@@ -31,7 +31,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Tuner tests
-        run: cargo test --release --no-default-features --lib tune::
+        run: "cargo test --release --no-default-features --lib tune::"
       - name: Build
         run: cargo build --release --no-default-features --example tune
       - name: Build the base for an A/B
