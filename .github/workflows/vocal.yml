@@ -62,21 +62,22 @@ jobs:
       - name: Corrections and checks
         run: |
           T=target/release/examples/tune
-          for t in twinkle cit16; do
+          for t in twinkle cit16 imy1; do
             [ -s vox/$t.wav ] || continue
-            for o in scale=chromatic pitch=+3 pitch=-4 pitch=-7; do
+            opts="scale=chromatic pitch=+3 pitch=-4 pitch=-7"
+            [ $t = imy1 ] && opts="pitch=-4 pitch=-7"
+            for o in $opts; do
               echo "== $t $o"
-              $T vox/$t.wav $o --out "out/$t ${o/=/_}.wav" | sed -n '/^pitch:/,$p'
+              o1=(--out "out/$t ${o/=/_}.wav"); o2=(--out "out/base $t ${o/=/_}.wav")
+              [ $t = imy1 ] && o1=() && o2=()
+              $T vox/$t.wav $o "${o1[@]}" | sed -n '/^pitch:/,$p'
               B=target/base/release/examples/tune
               if [ -x $B ]; then
                 echo "-- base"
-                $B vox/$t.wav $o --out "out/base $t ${o/=/_}.wav" | sed -n '/^pitch:/,$p'
+                $B vox/$t.wav $o "${o2[@]}" | sed -n '/^pitch:/,$p'
               fi
             done
           done
-          [ -s vox/imy1.wav ] || exit 0
-          echo "== imy1 pitch=-4"
-          $T vox/imy1.wav pitch=-4 | sed -n '/^pitch:/,$p'
       - uses: actions/upload-artifact@v4
         with:
           name: tuned-takes
