@@ -1,0 +1,60 @@
+name: vocal
+
+# The vocal tuner on real sung takes, downloaded here and never committed:
+# note tables, a scale correction and pitch shifts with their checks, and
+# the tuned takes as a workflow artifact to listen to.
+#   - "citation", a soprano singing one word (Wikimedia Commons, CC0)
+#   - "Twinkle Twinkle Little Star" sung with full lyrics (Wikimedia Commons)
+#   - snowflake, "I Miss You" a cappella (ccMixter, CC BY), 209 s
+
+on:
+  push:
+    branches: [main]
+    paths: ["src/tune/**", "examples/tune.rs", ".github/workflows/vocal.yml"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  takes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --no-default-features --example tune
+      - name: Fetch takes
+        run: |
+          command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
+          mkdir -p vox out
+          ua="patina-ci (vocal tuner test)"
+          curl -sfL -A "$ua" -o vox/cit.wav "https://upload.wikimedia.org/wikipedia/commons/6/66/Citation_sound_effect_-_the_English_word_citation_sung_by_a_soprano_singer.wav"
+          curl -sfL -A "$ua" -o vox/twinkle.ogg "https://upload.wikimedia.org/wikipedia/commons/4/4f/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg"
+          curl -sfL -A "$ua" -o vox/imy1.flac "https://ccmixter.org/content/snowflake/snowflake_-_I_Miss_You_1.flac"
+          ffmpeg -v error -y -i vox/twinkle.ogg -c:a pcm_s16le vox/twinkle.wav
+          ffmpeg -v error -y -i vox/imy1.flac -c:a pcm_s16le vox/imy1.wav
+          ffmpeg -v error -y -i vox/cit.wav -c:a pcm_s16le vox/cit16.wav
+          for f in vox/*.wav; do ffprobe -v error -show_entries format=duration:stream=sample_rate,channels -of csv=p=0 "$f" | tr '\n' ' '; echo " $f"; done
+      - name: What the tracker hears in the long take
+        run: target/release/examples/tune --voicing vox/imy1.wav
+      - name: Note tables
+        run: |
+          for t in cit16 twinkle imy1; do echo "== $t"; target/release/examples/tune vox/$t.wav; done
+      - name: Corrections and checks
+        run: |
+          T=target/release/examples/tune
+          for t in twinkle cit16; do
+            for o in scale=chromatic pitch=+3 pitch=-4 pitch=-7; do
+              echo "== $t $o"
+              $T vox/$t.wav $o --out "out/$t ${o/=/_}.wav" | sed -n '/^pitch:/,$p'
+            done
+          done
+          echo "== imy1 pitch=-4"
+          $T vox/imy1.wav pitch=-4 | sed -n '/^pitch:/,$p'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tuned-takes
+          path: out/
+          retention-days: 14
