@@ -177,6 +177,9 @@ USAGE:
     patina --params                          print every automatable parameter
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
+    patina tune <take.wav | song> [options]  the notes a vocal take sings, and a
+                                             tuned take before/after with checks
+                                             (patina tune --help)
     patina --help                            show this message
 
 RENDER OPTIONS:
@@ -212,6 +215,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // floor or soil under the subwoofer would feel (src/feel.rs)
     if args.get(1).map(String::as_str) == Some("feel") {
         return patina::feel::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina tune <take.wav | song.song> [options]`: the vocal tuner's
+    // note table, before/after and checks (src/tune)
+    if args.get(1).map(String::as_str) == Some("tune") {
+        return patina::tune::cli::cli(&args[2..]).map_err(Into::into);
     }
     // Help never touches the audio device: it must work on a headless box
     if args.iter().any(|a| a == "--help" || a == "-h") {

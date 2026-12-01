@@ -1,0 +1,216 @@
+# Vocal tuning: design note
+
+`track lead vocal=take.wav` tunes a recorded voice note by note, in the
+manner of Melodyne and Logic's Flex Pitch, and every choice is written in
+the song text. The code is `src/tune/`. This note records what was chosen
+and why.
+
+## What it has to do
+
+- Work on real sung takes, not only on synth voices.
+- Give note-level control. Detect the notes and the pitch line, then per
+  note: set the pitch (to a scale, to a written melody or by hand), keep
+  or reduce drift and vibrato, set the transition speed, and move or
+  stretch the timing.
+- Sound natural:
+  - the throat (formants) stays where it was;
+  - vibrato and slides stay unless asked;
+  - no hard steps unless asked;
+  - breaths and consonants are untouched;
+  - time changes without phasiness.
+- Let an agent check its own result in text.
+
+## Choices
+
+### Pitch tracking: pYIN
+
+The tracker is pYIN (Mauch and Dixon 2014), with librosa's defaults, which
+follow the reference implementation:
+
+- 100 thresholds with a Beta(2, 18) prior;
+- a Boltzmann(2) prior over the rank of each dip;
+- 0.01 of a threshold's weight to the deepest dip when no dip gets under it;
+- an HMM over 0.1-semitone bins, each with a voiced and an unvoiced copy;
+- a triangular transition of at most 35.92 octaves a second;
+- a voicing switch probability of 0.01;
+- Viterbi decoding.
+
+Frames are 5 ms apart, so vibrato is followed. The chosen bin is sharpened
+to its parabolic YIN dip.
+
+One change from textbook YIN: the difference function is taken
+symmetrically about the frame's centre. A one-sided window dates each
+estimate half a lag late, which lagged a 5.5 Hz vibrato by about 12 cents
+in our test. Tests hold a steady tone within 2 cents from 82 to 880 Hz,
+and a ±50-cent vibrato within 8 cents.
+
+### Notes: the Melodyne decomposition
+
+Melodyne's manual defines three parts of a note's pitch:
+
+- the **pitch center**, the note's "center of gravity";
+- **pitch drift**, slow and usually unintended;
+- **pitch modulation**, fast: vibrato and trills.
+
+For drift and modulation, 100% is the line as sung, 0% is flat and −100%
+is mirrored. Its Correct Pitch macro moves centers toward the semitone and
+reduces drift, and leaves modulation alone.
+
+We split the line the same way:
+
+- **slow** is a moving average run twice over 160 ms (a 320 ms triangle)
+  inside each note;
+- **drift** is slow minus the center;
+- **vibrato** is pitch minus slow.
+
+Notes come from an optimal piecewise-constant fit of the slow line:
+
+- A split must save as much as a 60-cent step held 100 ms either side.
+- Short pieces with no plateau, lying between their neighbours, are glides
+  and are dissolved into them.
+- A 6 dB level dip splits a re-sung note.
+
+Tony's note HMM (Mauch et al. 2015) was the alternative. The DP is simpler,
+deterministic, and splits sung steps but not drift or vibrato in the tests.
+
+### The new pitch line
+
+The new pitch line is the old one, moved and reshaped:
+
+    target(t) = C + drift × (slow(t) − c) + vibrato × (pitch(t) − slow(t))
+
+Here c is the sung center and C the new one.
+
+- **Defaults.** Drift and vibrato default to 1. A tuned note keeps every
+  scoop and wobble and is only re-centered. This is what keeps it from
+  sounding like auto-tune.
+- **Legato steps.** Between legato notes the sung slide is kept and its
+  ends move to the new centers. `transition=MS` replaces it with a smooth
+  glide of that length.
+- **Hard steps.** `transition=0` gives the hard step of the auto-tune
+  effect: zero retune speed, flat vibrato. It is never a default.
+- **Short slurred notes.** A note under 100 ms slurred between neighbours
+  rides their moves instead of snapping. It is part of the glide.
+
+### Resynthesis: TD-PSOLA on the take's own periods
+
+The options we weighed:
+
+- **WORLD** (DIO/Harvest + CheapTrick + D4C) re-synthesizes the voice from
+  a model. In copy-synthesis it scores below PSOLA: MOS 3.61 against 4.10,
+  with the original at 4.30 (Morrison et al., Interspeech 2020, Table 3).
+  It tends to voice breaths and consonants, which makes them buzzy.
+- **Phase vocoder with phase locking** (Laroche and Dolson 1999) plus a
+  true-envelope formant correction (Röbel and Rodet 2005) handles
+  polyphony and large shifts. But it smears transients, which needs
+  Röbel's 2003 transient handling. It risks phasiness, and it changes
+  every sample, including what nobody asked to change.
+- **TD-PSOLA** (Moulines and Charpentier 1990) moves whole glottal periods:
+  - the formants stay put by construction;
+  - it has no phase to lose, so no phasiness;
+  - time stretching repeats or drops periods, the way a singer holds a
+    vowel;
+  - its known limits (rough beyond about an octave, buzz from bad marks)
+    lie outside pitch correction's range, which is mostly under a few
+    semitones.
+
+  Melodyne's patent (US 8,022,286) covers its analysis and names no
+  resynthesis method.
+
+We chose TD-PSOLA, built as follows:
+
+- **Analysis marks.** Each mark is one waveform period from the last,
+  placed by cross-correlation with the period before. Marks are therefore
+  consistent cycle to cycle, which matters more than hitting the exact
+  glottal-closure instant.
+- **Unvoiced stretches** (breaths, s, t, k) are read where the clock is,
+  never repeated period by period, so a stretched breath does not buzz.
+- **Grains.** Half-windows are raised cosines whose neighbours sum to
+  exactly 1. A grain is never longer than its own period, which would
+  carry its neighbour's pulse as an echo.
+- **No change is no change.** With nothing asked, the output is the take
+  to rounding (`no_change_gives_back_the_take`). Breaths between notes
+  correlate 1.000 with the take.
+- **Timing.** A piecewise-linear time map. Each note's first 40 ms (the
+  consonant and attack) and the last 120 ms before an onset keep their own
+  speed. Only the sustained vowel stretches.
+- **Formant shift** (`formant=`) reads each grain faster or slower.
+
+### Checks
+
+`patina tune` re-tracks the output with the same pYIN and measures it
+against the plan. These measures are standard practice; they do not come
+from a perceptual study:
+
+- **Pitch:** each note's error against its target.
+- **Drift and vibrato:** what was kept, against what was asked.
+- **Transitions:** 20–80% times. A new step under 15 ms is the auto-tune
+  artifact and is flagged.
+- **Formants:** the log-spectral distance of the cepstral envelope from
+  the take's, beside what plain resampling would give.
+- **Voice quality:** jitter, shimmer and HNR before and after. Grain
+  artifacts raise the first two and lower the third.
+- **Breaths and consonants:** correlation of the unvoiced stretches with
+  the take.
+
+## Measured
+
+The take is VocalSet `m2_caro_straight` (CC BY 4.0, 44.1 kHz, 33 s,
+56 notes). It is not in the repo.
+
+| request | held-note error, mean / worst | envelope distance (PSOLA / resampling) | jitter | shimmer | HNR |
+|---|---|---|---|---|---|
+| `scale=D:major` | 1.8 / 28 cents | 2.2 / 2.0 dB (shifts small) | 0.56 → 0.54% | 0.45 → 0.44 dB | 16.2 → 16.5 dB |
+| `pitch=+3` | 1.0 / 4.2 cents | 3.1 / 10.6 dB | 0.56 → 0.51% | 0.45 → 0.41 dB | 16.2 → 17.2 dB |
+| `pitch=-4` | 1.6 / 15.6 cents | 3.0 / 13.1 dB | 0.56 → 0.54% | 0.45 → 0.49 dB | 16.2 → 14.6 dB |
+
+- **Breaths and consonants:** in every run, 13 stretches correlate 1.000
+  with the take.
+- **Vibrato:** `vibrato=0.5` halves the measured extent (±37 → ±19 cents,
+  ±75 → ±38).
+- **Downward shifts:** the lower HNR at −4 is PSOLA's known weakness
+  going down, where grains no longer overlap.
+
+## Not done yet
+
+- A note editor in the GUI.
+- Polyphonic material: PSOLA needs one voice.
+- Shifts beyond about an octave.
+- A true-envelope formant correction for very large shifts.
+- Tony's note HMM as an alternative segmenter.
+- Splitting and joining notes by hand.
+- A per-note `time=` warp inside a note.
+
+## Sources
+
+- M. Mauch and S. Dixon, "pYIN: a fundamental frequency estimator using
+  probabilistic threshold distributions", ICASSP 2014.
+- Reference code:
+  https://github.com/c4dm/pyin.
+- librosa's `pyin`.
+- M. Mauch et al., "Computer-aided melody note transcription using the
+  Tony software", 2015.
+- E. Moulines and F. Charpentier, "Pitch-synchronous waveform processing
+  techniques for text-to-speech synthesis using diphones", Speech
+  Communication 9, 1990.
+- T. Drugman et al., "Detection of glottal closure instants from speech
+  signals: a quantitative review", IEEE TASLP 20(3), 2012.
+- J. Laroche and M. Dolson, "Improved phase vocoder time-scale
+  modification of audio", IEEE TSAP 7(3), 1999.
+- A. Röbel and X. Rodet, "Efficient spectral envelope estimation and its
+  application to pitch shifting and envelope preservation", DAFx 2005.
+- A. Röbel, "A new approach to transient processing in the phase
+  vocoder", DAFx 2003.
+- M. Morise, F. Yokomori and K. Ozawa, "WORLD: a vocoder-based
+  high-quality speech synthesis system", IEICE E99-D(7), 2016.
+- M. Morrison et al., "Controllable neural prosody synthesis",
+  Interspeech 2020: copy-synthesis MOS for PSOLA and WORLD.
+- Celemony, Melodyne 5 manual: pitch center, modulation, drift,
+  Correct Pitch.
+- US patent 8,022,286.
+- Apple, Logic Pro Flex Pitch help: per-note drift, fine pitch, vibrato,
+  gain and formant; sibilants and plosives are retained.
+- T. Saitou, M. Unoki and M. Akagi, "Development of an F0 control model
+  based on F0 dynamic characteristics for singing-voice synthesis",
+  Speech Communication 46, 2005: overshoot, preparation, vibrato and fine
+  fluctuation all add to naturalness.

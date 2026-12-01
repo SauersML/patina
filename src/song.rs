@@ -2164,6 +2164,9 @@ pub struct Song {
     /// `bounce` lines: spans of the song rendered to reels for the
     /// sampler tracks that play them (`sample=@NAME`), filled at load.
     pub bounces: Vec<Bounce>,
+    /// `vocal=` tracks: recorded takes tuned at load (src/tune), each
+    /// playing on its tape-deck slot from its `at=` beat.
+    pub vocals: Vec<crate::tune::Vocal>,
 }
 
 /// A `bounce NAME from A..B tracks=x,y` line: the song's own render of
@@ -2721,6 +2724,7 @@ struct GenClock {
 
 fn parse_song(text: &str) -> Result<Song, String> {
     let mut song = parse_song_gens(text)?;
+    crate::tune::resolve(&mut song)?;
     resolve_bounces(&mut song)?;
     Ok(song)
 }
@@ -2790,6 +2794,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // `tuning NAME ...` tables (and the built-ins tracks name directly),
     // and every tuned note's key so far, per track: key -> (on, off, Hz)
     let mut tunings: Vec<(String, crate::tuning::Tuning)> = Vec::new();
+    // `vocal=` tracks: (line, track, slot, channel, at beat, path, request),
+    // and the `tune TRACK NOTES ...` lines that edit them
+    let mut vocal_specs: Vec<(usize, String, usize, u16, f64, String, crate::tune::Request)> = Vec::new();
+    let mut tune_lines: Vec<(usize, String, crate::tune::Select, crate::tune::NoteSettings)> = Vec::new();
     let mut tuned_keys: std::collections::HashMap<(usize, u8), Vec<(f64, f64, f64)>> =
         std::collections::HashMap::new();
 
@@ -2899,6 +2907,25 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let set = parse_pitch_set(spec).map_err(err)?;
                 mix.gran_pitches.retain(|(c, _)| *c != 0);
                 mix.gran_pitches.push((0, set));
+            }
+            "tune" => {
+                // `tune TRACK NOTES key=value...`: edit notes of a vocal
+                // take, numbered as `patina tune` lists them
+                let usage = "tune TRACK NOTES options (NOTES: 3, 3..5, 2,4, all)";
+                let mut it = line.split_whitespace().skip(1);
+                let track = it.next().ok_or_else(|| err(format!("tune needs a track: {usage}")))?;
+                let sel = it.next().ok_or_else(|| err(format!("tune needs the notes: {usage}")))?;
+                let sel = crate::tune::Select::parse(sel).map_err(err)?;
+                let mut set = crate::tune::NoteSettings::default();
+                for opt in it {
+                    if !set.parse_option(opt).map_err(err)? {
+                        return Err(err(format!(
+                            "tune: unknown option '{}' (pitch= correct= drift= vibrato= transition= formant= note_gain= shift= len=)",
+                            opt
+                        )));
+                    }
+                }
+                tune_lines.push((line_no, track.to_string(), sel, set));
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -3187,8 +3214,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut channel = 0u16;
                 // A sampler track: `sample=` loads a reel and the other
                 // tape-deck options refine its transport, in any order
+                // A vocal track: a recorded take on a tape-deck slot of its
+                // own, tuned at load (src/tune); its notes are the melody
+                // the take should sing, not sounds
+                let vocal_line = line.split_whitespace().skip(2).any(|o| o.starts_with("vocal="));
+                let mut vocal: Option<(String, f64, crate::tune::Request)> = None;
                 let mut smp: Option<crate::sampler::SlotConfig> =
-                    if line.split_whitespace().any(|o| o.starts_with("sample=")) {
+                    if line.split_whitespace().any(|o| o.starts_with("sample=")) || vocal_line {
                         Some(Default::default())
                     } else {
                         None
@@ -3232,6 +3264,47 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o.starts_with("additive=")
                 });
                 for opt in line.split_whitespace().skip(2) {
+                    if vocal_line {
+                        let (path, at, req) = vocal.get_or_insert_with(|| (String::new(), 0.0, Default::default()));
+                        if let Some(v) = opt.strip_prefix("vocal=") {
+                            if line.split_whitespace().any(|o| o.starts_with("sample=")) {
+                                return Err(err("a vocal= track is its own tape track: no sample=".into()));
+                            }
+                            smp_data = Some(std::sync::Arc::new(
+                                crate::sampler::load_wav_stereo(v).map_err(err)?,
+                            ));
+                            *path = v.to_string();
+                            continue;
+                        } else if let Some(v) = opt.strip_prefix("at=") {
+                            *at = resolve_seek(v, &sections).map_err(&err)?;
+                            if *at < 0.0 {
+                                return Err(err("at= is the beat the take starts on: 0 or later".into()));
+                            }
+                            continue;
+                        } else if let Some(v) = opt.strip_prefix("scale=") {
+                            req.scale = Some(crate::tune::Scale::parse(v).map_err(err)?);
+                            continue;
+                        } else if let Some(v) = opt.strip_prefix("timing=") {
+                            let t = v
+                                .parse_finite::<f64>()
+                                .map_err(|_| err(format!("invalid timing '{}'", v)))?;
+                            if !(0.0..=1.0).contains(&t) {
+                                return Err(err("timing= is 0..1 (how far onsets move to the written notes)".into()));
+                            }
+                            req.timing = t;
+                            continue;
+                        } else if req.defaults.parse_option(opt).map_err(err)? {
+                            continue;
+                        } else if ["chop=", "slice=", "loop", "psola", "stretch", "reverse", "beats=", "bits=", "rate=", "mode="]
+                            .iter()
+                            .any(|o| opt.starts_with(o))
+                        {
+                            return Err(err(format!(
+                                "{} is a tape-deck option; a vocal= track plays its take once, tuned",
+                                opt
+                            )));
+                        }
+                    }
                     if let Some(v) = opt.strip_prefix("vel=") {
                         vel = v
                             .parse_finite::<f32>()
@@ -3559,6 +3632,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if let Some(mut cfg) = smp {
                     let mut data = smp_data
                         .ok_or_else(|| err("sampler track needs sample=file.wav".into()))?;
+                    if vocal.is_some() {
+                        // the take plays once, at its own speed, from at=
+                        cfg.keytrack = false;
+                        cfg.mode = crate::sampler::PlayMode::OneShot;
+                    }
                     // Chop pads are drum pads: fire-and-forget unless the
                     // track says otherwise
                     if cfg.chop > 1 && !smp_mode_set {
@@ -3647,6 +3725,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     channel = crate::sampler::SAMPLER_CHANNEL_BASE + samplers.len() as u16;
                     samplers.push(crate::sampler::SamplerSlot { data, cfg });
+                    if let Some((path, at, req)) = vocal.take() {
+                        vocal_specs.push((line_no, name.clone(), samplers.len() - 1, channel, at, path, req));
+                    }
                 }
                 // A bare synth track gets a PRIVATE channel seeded from
                 // the panel's musical default. It used to play on channel
@@ -4786,6 +4867,41 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         gen.scouted = Some((bpm, tempo_lane.clone(), max_beat));
     }
     let time_of = tempo_map(bpm, &tempo_lane, max_beat);
+    // vocal takes: their anchors in seconds, the beat clock around them,
+    // and the `tune` lines that edit them
+    let mut vocals = Vec::new();
+    for (line_no, track, slot, channel, at_beat, path, mut request) in vocal_specs {
+        let take = &samplers[slot].data;
+        let secs = take.frames() as f64 / take.rate.max(1) as f64;
+        let last = max_beat.max(at_beat) + secs * 8.0 + 16.0;
+        let beat_secs: Vec<f64> = (0..=(last * 16.0).ceil() as usize).map(|k| time_of(k as f64 / 16.0)).collect();
+        for (_, t, sel, set) in tune_lines.iter().filter(|l| l.1 == track) {
+            request.edits.push((sel.clone(), set.clone()));
+            let _ = t;
+        }
+        let _ = line_no;
+        vocals.push(crate::tune::Vocal {
+            track,
+            path,
+            slot,
+            channel,
+            at_beat,
+            at_s: time_of(at_beat),
+            request,
+            beat_secs,
+            result: None,
+        });
+    }
+    for (line_no, track, _, _) in &tune_lines {
+        if !vocals.iter().any(|v| &v.track == track) {
+            return Err(format!(
+                "line {}: tune {}: no `track {} vocal=take.wav` line",
+                line_no + 1,
+                track,
+                track
+            ));
+        }
+    }
     // `bounce` lines: their spans in seconds, the channels they hear, and
     // the reels waiting on them
     let mut bounces = Vec::new();
@@ -4854,6 +4970,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         instruments,
         warnings,
         bounces,
+        vocals,
     })
 }
 

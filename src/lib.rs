@@ -72,6 +72,7 @@ pub mod spring;
 pub mod substrate;
 pub mod talker;
 pub mod tape;
+pub mod tune;
 pub mod tuning;
 pub mod vocoder;
 pub mod voice;

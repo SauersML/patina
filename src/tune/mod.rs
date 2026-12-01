@@ -1,0 +1,1179 @@
+// src/tune/mod.rs
+//
+// The vocal tuner: note-level pitch and timing correction of a recorded
+// voice, in the manner of Melodyne and Logic's Flex Pitch, written in the
+// song text (docs/vocal-tuning.md has the reasoning and the sources).
+//
+//   track lead vocal=take.wav at=8 scale=A:minor     # tune a take to A minor
+//   tune lead 3 pitch=E4 drift=0.3                   # one note, by number
+//   tune lead 5..7 vibrato=0.5 transition=80         # a run of them
+//
+// Pipeline, all at song load (offline):
+//   pyin.rs     pitch track (pYIN: YIN candidates + HMM), 5 ms frames
+//   notes.rs    notes: voiced runs cut where the drift line steps; per
+//               note a pitch center, drift and vibrato
+//   (here)      a plan per note: target center (the scale, the written
+//               melody on the track, or an edit), how much of the drift
+//               and vibrato to keep, the transition into it, formant,
+//               gain, where it starts and ends in the output
+//   resynth.rs  TD-PSOLA on the take's own periods: new pitch curve and
+//               time map, the throat kept
+//   check.rs    the result re-tracked and measured against the plan
+//
+// The new pitch of a note is its old pitch line moved and reshaped, never
+// a flat line drawn from scratch: target(t) = C + drift x (slow(t) - c)
+// + vibrato x (pitch(t) - slow(t)), with c the sung center and C the new
+// one. With drift = vibrato = 1 (the defaults) the note keeps every scoop,
+// wobble and vibrato it was sung with, only centered. Between legato
+// notes the sung slide is kept and its ends moved to the new centers;
+// `transition=MS` replaces it with a smooth glide of that length (0 is
+// the hard step of the auto-tune effect, available but never a default).
+
+pub mod check;
+pub mod cli;
+pub mod notes;
+pub mod pyin;
+pub mod resynth;
+
+use notes::{Curves, Note};
+use pyin::PitchTrack;
+use resynth::{Mark, TimeMap};
+
+/// A musical scale: a root pitch class and the classes in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scale {
+    pub name: String,
+    /// Pitch classes 0..12 (C = 0) in the scale.
+    pub classes: Vec<i32>,
+}
+
+const SCALES: &[(&str, &[i32])] = &[
+    ("major", &[0, 2, 4, 5, 7, 9, 11]),
+    ("minor", &[0, 2, 3, 5, 7, 8, 10]),
+    ("harmonic_minor", &[0, 2, 3, 5, 7, 8, 11]),
+    ("melodic_minor", &[0, 2, 3, 5, 7, 9, 11]),
+    ("dorian", &[0, 2, 3, 5, 7, 9, 10]),
+    ("phrygian", &[0, 1, 3, 5, 7, 8, 10]),
+    ("lydian", &[0, 2, 4, 6, 7, 9, 11]),
+    ("mixolydian", &[0, 2, 4, 5, 7, 9, 10]),
+    ("locrian", &[0, 1, 3, 5, 6, 8, 10]),
+    ("pentatonic", &[0, 2, 4, 7, 9]),
+    ("minor_pentatonic", &[0, 3, 5, 7, 10]),
+    ("blues", &[0, 3, 5, 6, 7, 10]),
+    ("chromatic", &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+];
+
+fn pitch_class(s: &str) -> Option<i32> {
+    let mut ch = s.chars();
+    let base: i32 = match ch.next()?.to_ascii_uppercase() {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let mut pc = base;
+    for c in ch {
+        match c {
+            '#' => pc += 1,
+            'b' => pc -= 1,
+            _ => return None,
+        }
+    }
+    Some(pc.rem_euclid(12))
+}
+
+impl Scale {
+    /// `A:minor`, `C#:major`, `chromatic`, or a list of notes `C,D,E,G,A`.
+    pub fn parse(s: &str) -> Result<Scale, String> {
+        let names: Vec<&str> = SCALES.iter().map(|(n, _)| *n).collect();
+        if s == "chromatic" {
+            return Ok(Scale {
+                name: s.into(),
+                classes: (0..12).collect(),
+            });
+        }
+        if s.contains(',') {
+            let mut classes = Vec::new();
+            for p in s.split(',') {
+                classes.push(
+                    pitch_class(p)
+                        .ok_or_else(|| format!("scale={}: '{}' is not a note name", s, p))?,
+                );
+            }
+            classes.sort();
+            classes.dedup();
+            return Ok(Scale {
+                name: s.into(),
+                classes,
+            });
+        }
+        let (root, mode) = s.split_once(':').ok_or_else(|| {
+            format!(
+                "scale={}: write ROOT:MODE (A:minor), chromatic, or notes C,D,E",
+                s
+            )
+        })?;
+        let r = pitch_class(root)
+            .ok_or_else(|| format!("scale={}: '{}' is not a note name", s, root))?;
+        let steps = SCALES
+            .iter()
+            .find(|(n, _)| *n == mode)
+            .map(|(_, st)| *st)
+            .ok_or_else(|| format!("scale={}: modes are {}", s, names.join(" ")))?;
+        let mut classes: Vec<i32> = steps.iter().map(|st| (r + st).rem_euclid(12)).collect();
+        classes.sort();
+        Ok(Scale {
+            name: s.into(),
+            classes,
+        })
+    }
+
+    /// The nearest scale pitch to `cents` (MIDI x 100).
+    pub fn snap(&self, cents: f64) -> f64 {
+        let k = (cents / 100.0).round() as i64;
+        let mut best = f64::MAX;
+        let mut best_c = cents;
+        for d in -12..=12 {
+            let key = k + d;
+            if self.classes.contains(&(key.rem_euclid(12) as i32)) {
+                let c = key as f64 * 100.0;
+                if (c - cents).abs() < best {
+                    best = (c - cents).abs();
+                    best_c = c;
+                }
+            }
+        }
+        best_c
+    }
+}
+
+/// Where a note's pitch goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PitchSet {
+    /// An absolute pitch, cents (MIDI x 100).
+    To(f64),
+    /// Moved by cents from where it was sung.
+    By(f64),
+    /// Left where it was sung.
+    Keep,
+}
+
+/// Per-note settings; on the track line they are every note's defaults,
+/// on a `tune` line they override the notes it names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NoteSettings {
+    pub pitch: Option<PitchSet>,
+    /// 0..1: how far the center moves to its target (1 = all the way).
+    pub correct: Option<f64>,
+    /// How much of the slow drift around the center is kept (1 = all,
+    /// 0 = a steady center, -1 = mirrored). -1..2.
+    pub drift: Option<f64>,
+    /// How much of the vibrato is kept (1 = as sung, 0 = none). 0..3.
+    pub vibrato: Option<f64>,
+    /// The glide into this note from the one before, ms (None = as sung).
+    pub transition: Option<f64>,
+    /// Formant shift, semitones (0 = the singer's own throat).
+    pub formant: Option<f64>,
+    /// Level change, dB.
+    pub gain: Option<f64>,
+    /// Move the note, beats (+ later).
+    pub shift: Option<f64>,
+    /// New length, beats.
+    pub len: Option<f64>,
+}
+
+impl NoteSettings {
+    fn over(&self, base: &NoteSettings) -> NoteSettings {
+        NoteSettings {
+            pitch: self.pitch.or(base.pitch),
+            correct: self.correct.or(base.correct),
+            drift: self.drift.or(base.drift),
+            vibrato: self.vibrato.or(base.vibrato),
+            transition: self.transition.or(base.transition),
+            formant: self.formant.or(base.formant),
+            gain: self.gain.or(base.gain),
+            shift: self.shift.or(base.shift),
+            len: self.len.or(base.len),
+        }
+    }
+
+    /// One `key=value` option. Returns Ok(false) when the key is not a
+    /// tuner option (so a track line can try its other options).
+    pub fn parse_option(&mut self, opt: &str) -> Result<bool, String> {
+        let Some((k, v)) = opt.split_once('=') else {
+            return Ok(false);
+        };
+        let num = |v: &str, lo: f64, hi: f64| -> Result<f64, String> {
+            let x: f64 = v
+                .parse()
+                .map_err(|_| format!("{}: '{}' is not a number", k, v))?;
+            if !x.is_finite() || x < lo || x > hi {
+                return Err(format!("{}={} is outside {}..{}", k, v, lo, hi));
+            }
+            Ok(x)
+        };
+        match k {
+            "pitch" => self.pitch = Some(parse_pitch_set(v)?),
+            "correct" => self.correct = Some(num(v, 0.0, 1.0)?),
+            "drift" => self.drift = Some(num(v, -1.0, 2.0)?),
+            "vibrato" => self.vibrato = Some(num(v, 0.0, 3.0)?),
+            "transition" => {
+                self.transition = if v == "keep" {
+                    None
+                } else {
+                    Some(num(v, 0.0, 2000.0)?)
+                }
+            }
+            "formant" => self.formant = Some(num(v, -12.0, 12.0)?),
+            "note_gain" => self.gain = Some(num(v, -48.0, 24.0)?),
+            "shift" => self.shift = Some(num(v, -64.0, 64.0)?),
+            "len" => self.len = Some(num(v, 0.01, 256.0)?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
+
+/// `E4`, `E4+12c`, `220hz`, `+1` (semitones), `-30c`, `keep`.
+pub fn parse_pitch_set(v: &str) -> Result<PitchSet, String> {
+    if v == "keep" {
+        return Ok(PitchSet::Keep);
+    }
+    if v.starts_with('+') || v.starts_with('-') {
+        if let Some(c) = v.strip_suffix('c') {
+            let x: f64 = c
+                .parse()
+                .map_err(|_| format!("pitch={}: not a cent offset", v))?;
+            return Ok(PitchSet::By(x));
+        }
+        let x: f64 = v
+            .parse()
+            .map_err(|_| format!("pitch={}: not a semitone offset", v))?;
+        return Ok(PitchSet::By(100.0 * x));
+    }
+    if let Some(h) = v.strip_suffix("hz") {
+        let f: f64 = h
+            .parse()
+            .map_err(|_| format!("pitch={}: not a frequency", v))?;
+        if f <= 0.0 {
+            return Err(format!("pitch={}: not a frequency", v));
+        }
+        return Ok(PitchSet::To(pyin::cents_of(f)));
+    }
+    // note name with an optional cents offset
+    let (name, cents) = match v.find(|c| c == '+' || c == '-') {
+        Some(i) if v.ends_with('c') => {
+            let off: f64 = v[i..v.len() - 1]
+                .parse()
+                .map_err(|_| format!("pitch={}: bad cents", v))?;
+            (&v[..i], off)
+        }
+        _ => (v, 0.0),
+    };
+    let split = name
+        .find(|c: char| c.is_ascii_digit() || c == '-')
+        .ok_or_else(|| format!("pitch={}: write a note like E4", v))?;
+    let pc =
+        pitch_class(&name[..split]).ok_or_else(|| format!("pitch={}: write a note like E4", v))?;
+    let oct: i32 = name[split..]
+        .parse()
+        .map_err(|_| format!("pitch={}: write a note like E4", v))?;
+    Ok(PitchSet::To(((oct + 1) * 12 + pc) as f64 * 100.0 + cents))
+}
+
+/// Which notes a `tune` line names: `3`, `3..5`, `2,4,9`, `all`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Select {
+    All,
+    Some(Vec<(usize, usize)>),
+}
+
+impl Select {
+    pub fn parse(s: &str) -> Result<Select, String> {
+        if s == "all" {
+            return Ok(Select::All);
+        }
+        let mut v = Vec::new();
+        for part in s.split(',') {
+            let (a, b) = match part.split_once("..") {
+                Some((a, b)) => (a, b),
+                None => (part, part),
+            };
+            let a: usize = a
+                .parse()
+                .map_err(|_| format!("tune: '{}' is not a note number (1, 3..5, 2,4, all)", s))?;
+            let b: usize = b
+                .parse()
+                .map_err(|_| format!("tune: '{}' is not a note number (1, 3..5, 2,4, all)", s))?;
+            if a == 0 || b < a {
+                return Err(format!("tune: '{}': notes count from 1, ranges run up", s));
+            }
+            v.push((a, b));
+        }
+        Ok(Select::Some(v))
+    }
+    pub fn has(&self, k: usize) -> bool {
+        match self {
+            Select::All => true,
+            Select::Some(v) => v.iter().any(|&(a, b)| (a..=b).contains(&k)),
+        }
+    }
+    pub fn max(&self) -> usize {
+        match self {
+            Select::All => 0,
+            Select::Some(v) => v.iter().map(|r| r.1).max().unwrap_or(0),
+        }
+    }
+}
+
+/// A note written on the vocal track's lane: the melody it should sing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Written {
+    /// Seconds on the take's clock (0 = the take's first sample).
+    pub start: f64,
+    pub end: f64,
+    pub cents: f64,
+}
+
+/// What a song asks of one take.
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    pub scale: Option<Scale>,
+    /// 0..1: how far onsets move to the written melody's.
+    pub timing: f64,
+    pub defaults: NoteSettings,
+    /// `tune` lines, in order (later ones win).
+    pub edits: Vec<(Select, NoteSettings)>,
+    pub melody: Vec<Written>,
+}
+
+/// A note's plan.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// The sung center and the new one, cents.
+    pub from: f64,
+    pub to: f64,
+    /// Where the target came from: "scale", "melody", "set", "keep", or
+    /// "glide" (a short slurred note riding its neighbours' moves).
+    pub why: &'static str,
+    pub drift: f64,
+    pub vibrato: f64,
+    pub transition: Option<f64>,
+    pub formant: f64,
+    pub gain_db: f64,
+    /// Output seconds (on the take's clock, after the time map).
+    pub out_start: f64,
+    pub out_end: f64,
+}
+
+/// The take's analysis.
+#[derive(Clone, Debug)]
+pub struct Analysis {
+    pub rate: u32,
+    pub track: PitchTrack,
+    pub notes: Vec<Note>,
+    pub curves: Curves,
+    pub runs: Vec<(usize, usize)>,
+}
+
+pub fn mono_of(left: &[f32], right: &[f32]) -> Vec<f32> {
+    left.iter().zip(right).map(|(l, r)| 0.5 * (l + r)).collect()
+}
+
+pub fn analyze(mono: &[f32], rate: u32) -> Analysis {
+    let track = pyin::track(mono, rate as f32);
+    let runs = notes::voiced_runs(&track);
+    let (notes, curves) = notes::detect(&track);
+    Analysis {
+        rate,
+        track,
+        notes,
+        curves,
+        runs,
+    }
+}
+
+/// A corrected take.
+#[derive(Clone, Debug)]
+pub struct Corrected {
+    pub left: Vec<f32>,
+    pub right: Vec<f32>,
+    pub plans: Vec<Plan>,
+    pub map: TimeMap,
+    /// Per take frame: the target pitch, cents (NaN where unvoiced).
+    pub target: Vec<f64>,
+    /// Lines worth telling the song's author (moved notes that collided).
+    pub warnings: Vec<String>,
+}
+
+fn smoothstep(x: f64) -> f64 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Decide every note's plan. `secs_per_beat(take_secs)` is the song's
+/// beat length where the take is at that moment.
+pub fn plan(
+    an: &Analysis,
+    req: &Request,
+    secs_per_beat: &dyn Fn(f64) -> f64,
+) -> (Vec<Plan>, Vec<String>) {
+    let mut warnings = Vec::new();
+    let notes = &an.notes;
+    for (sel, _) in &req.edits {
+        if sel.max() > notes.len() {
+            warnings.push(format!(
+                "tune: note {} named, but the take has {} notes (`patina tune <take.wav>` lists them)",
+                sel.max(),
+                notes.len()
+            ));
+        }
+    }
+    // the written note each sung note sings: most overlap, else nearest onset within 250 ms
+    let written: Vec<Option<usize>> = notes
+        .iter()
+        .map(|n| {
+            let mut best = None;
+            let mut best_ov = 0.0;
+            for (i, w) in req.melody.iter().enumerate() {
+                let ov = n.end.min(w.end) - n.start.max(w.start);
+                if ov > best_ov {
+                    best_ov = ov;
+                    best = Some(i);
+                }
+            }
+            best.or_else(|| {
+                req.melody
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| (i, (w.start - n.start).abs()))
+                    .filter(|x| x.1 < 0.25)
+                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+                    .map(|x| x.0)
+            })
+        })
+        .collect();
+    let mut plans = Vec::with_capacity(notes.len());
+    for (k, n) in notes.iter().enumerate() {
+        let mut s = req.defaults.clone();
+        for (sel, e) in &req.edits {
+            if sel.has(k + 1) {
+                s = e.over(&s);
+            }
+        }
+        let (target, why) = match s.pitch {
+            Some(PitchSet::To(c)) => (c, "set"),
+            Some(PitchSet::By(d)) => (n.center + d, "set"),
+            Some(PitchSet::Keep) => (n.center, "keep"),
+            None => match (written[k], &req.scale) {
+                (Some(i), _) => (req.melody[i].cents, "melody"),
+                (None, Some(sc)) => (sc.snap(n.center), "scale"),
+                (None, None) => (n.center, "keep"),
+            },
+        };
+        // an explicit pitch is where the note goes; `correct` scales a
+        // snap (scale or melody)
+        let amount = match why {
+            "scale" | "melody" => s.correct.unwrap_or(1.0),
+            _ => 1.0,
+        };
+        let to = n.center + amount * (target - n.center);
+        plans.push(Plan {
+            from: n.center,
+            to,
+            why,
+            drift: s.drift.unwrap_or(1.0),
+            vibrato: s.vibrato.unwrap_or(1.0),
+            transition: s.transition,
+            formant: s.formant.unwrap_or(0.0),
+            gain_db: s.gain.unwrap_or(0.0),
+            out_start: n.start,
+            out_end: n.end,
+        });
+        // timing: onsets toward the written melody (first sung note of a written one)
+        let first_of_written = written[k].is_some() && (k == 0 || written[k - 1] != written[k]);
+        let p = plans.last_mut().unwrap();
+        if req.timing > 0.0 && first_of_written {
+            let w = req.melody[written[k].unwrap()];
+            let d = req.timing * (w.start - n.start);
+            p.out_start += d;
+            p.out_end += d;
+        } else if req.timing > 0.0 && written[k].is_some() && k > 0 {
+            // a later piece of the same written note rides with the first
+            let d = plans[k - 1].out_start - notes[k - 1].start;
+            plans[k].out_start += d;
+            plans[k].out_end += d;
+        }
+        let p = &mut plans[k];
+        let spb = secs_per_beat(n.start);
+        if let Some(b) = s.shift {
+            p.out_start += b * spb;
+            p.out_end += b * spb;
+        }
+        if let Some(l) = s.len {
+            p.out_end = p.out_start + l * spb;
+        }
+    }
+    // A short note slurred between neighbours (under 100 ms) is part of
+    // the glide, not a note to land on: unless an edit names its pitch it
+    // moves with its neighbours, by the mean of their moves.
+    for k in 0..plans.len() {
+        let n = &notes[k];
+        let snapped = matches!(plans[k].why, "scale" | "melody");
+        let next_joined = k + 1 < notes.len() && notes[k + 1].joined;
+        if !snapped || n.len() >= 0.1 || !(n.joined || next_joined) {
+            continue;
+        }
+        let mut moves = Vec::new();
+        if n.joined && k > 0 && notes[k - 1].len() >= 0.1 {
+            moves.push(plans[k - 1].to - plans[k - 1].from);
+        }
+        if next_joined && notes[k + 1].len() >= 0.1 {
+            moves.push(plans[k + 1].to - plans[k + 1].from);
+        }
+        let d = if moves.is_empty() {
+            0.0
+        } else {
+            moves.iter().sum::<f64>() / moves.len() as f64
+        };
+        plans[k].to = plans[k].from + d;
+        plans[k].why = "glide";
+    }
+    // legato pairs stay joined: a moved onset moves the note before's end
+    for k in 1..plans.len() {
+        if notes[k].joined {
+            plans[k - 1].out_end = plans[k].out_start;
+        }
+    }
+    // keep order: every note at least 30 ms, never before the one before
+    for k in 0..plans.len() {
+        if k > 0 && plans[k].out_start < plans[k - 1].out_end - 1e-9 {
+            if !notes[k].joined {
+                warnings.push(format!(
+                    "tune: note {} would start before note {} ends; it starts as {} ends",
+                    k + 1,
+                    k,
+                    k
+                ));
+            }
+            plans[k].out_start = plans[k - 1].out_end;
+        }
+        if plans[k].out_end < plans[k].out_start + 0.03 {
+            plans[k].out_end = plans[k].out_start + 0.03;
+        }
+    }
+    (plans, warnings)
+}
+
+/// The time map a plan asks for (seconds on both sides), as sample knots.
+fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
+    let moved = notes
+        .iter()
+        .zip(plans)
+        .any(|(n, p)| (n.start - p.out_start).abs() > 1e-6 || (n.end - p.out_end).abs() > 1e-6);
+    if !moved {
+        return TimeMap::identity();
+    }
+    let mut knots: Vec<(f64, f64)> = Vec::new();
+    let push = |o: f64, t: f64, knots: &mut Vec<(f64, f64)>| {
+        if let Some(&(lo, lt)) = knots.last() {
+            if o <= lo + 1e-6 || t <= lt + 1e-6 {
+                return;
+            }
+        }
+        knots.push((o, t));
+    };
+    for (k, (n, p)) in notes.iter().zip(plans).enumerate() {
+        // the consonant before an unjoined note keeps its own time
+        if k > 0 && !n.joined {
+            let gap_in = n.start - notes[k - 1].end;
+            let gap_out = p.out_start - plans[k - 1].out_end;
+            let c = 0.12f64.min(gap_in).min(gap_out);
+            if c > 0.005 {
+                push(p.out_start - c, n.start - c, &mut knots);
+            }
+        }
+        push(p.out_start, n.start, &mut knots);
+        let (lin, lout) = (n.end - n.start, p.out_end - p.out_start);
+        let attack = 0.04f64.min(lin / 3.0).min(lout / 3.0);
+        if attack > 0.005 {
+            push(p.out_start + attack, n.start + attack, &mut knots);
+        }
+        push(p.out_end, n.end, &mut knots);
+    }
+    TimeMap {
+        knots: knots
+            .into_iter()
+            .map(|(o, t)| (o * rate, t * rate))
+            .collect(),
+    }
+}
+
+/// Build the target pitch line (cents per take frame) for the plans.
+pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
+    let hop = an.track.hop;
+    let n = an.track.len();
+    let pitch = &an.curves.pitch;
+    let slow = &an.curves.slow;
+    let mut q = vec![f64::NAN; n];
+    // the regular line inside every note
+    for (note, p) in an.notes.iter().zip(plans) {
+        for j in note.a..note.b.min(n) {
+            if pitch[j].is_nan() {
+                continue;
+            }
+            q[j] = p.to + p.drift * (slow[j] - note.center) + p.vibrato * (pitch[j] - slow[j]);
+        }
+    }
+    // transitions between legato notes, found on the pitch lightly
+    // smoothed (35 ms) so vibrato does not hide where a step is
+    let light: Vec<f64> = {
+        let filled: Vec<f64> = pitch
+            .iter()
+            .map(|v| if v.is_nan() { 0.0 } else { *v })
+            .collect();
+        let m = notes::moving_average(&filled, 7);
+        m.iter()
+            .zip(pitch)
+            .map(|(a, p)| if p.is_nan() { f64::NAN } else { *a })
+            .collect()
+    };
+    let ramp = (0.020 / hop).round().max(1.0) as isize;
+    let max_side = (0.150 / hop) as usize;
+    let min_side = (0.020 / hop).round() as usize;
+    for k in 1..an.notes.len() {
+        let (na, nb) = (&an.notes[k - 1], &an.notes[k]);
+        if !nb.joined {
+            continue;
+        }
+        let (pa, pb) = (&plans[k - 1], &plans[k]);
+        let b = nb.a;
+        let dc = (nb.center - na.center).abs().max(1.0);
+        // where the sung line leaves the note before and settles on this one
+        let mut l = b;
+        while l > na.a && b - l < max_side && (light[l - 1] - na.center).abs() > 0.3 * dc {
+            l -= 1;
+        }
+        let mut r = b;
+        while r < nb.b && r - b < max_side && (light[r] - nb.center).abs() > 0.3 * dc {
+            r += 1;
+        }
+        let l = l.min(b.saturating_sub(min_side)).max(na.a);
+        let r = r.max(b + min_side).min(nb.b);
+        // the line inside the transition
+        let alt = |j: usize| -> f64 {
+            let fast = pitch[j] - slow[j];
+            match pb.transition {
+                None => {
+                    // as sung, its ends moved to the new centers
+                    let u = smoothstep((j as f64 - l as f64) / (r - l).max(1) as f64);
+                    pitch[j] + (pa.to - pa.from) * (1.0 - u) + (pb.to - pb.from) * u
+                }
+                Some(ms) => {
+                    let h = 0.5 * ms / 1000.0 / hop;
+                    let u = if h < 0.5 {
+                        if (j as f64) < b as f64 {
+                            0.0
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        smoothstep((j as f64 - (b as f64 - h)) / (2.0 * h))
+                    };
+                    let v = pa.vibrato * (1.0 - u) + pb.vibrato * u;
+                    pa.to + (pb.to - pa.to) * u + v * fast
+                }
+            }
+        };
+        let (lo, hi) = match pb.transition {
+            Some(ms) => {
+                let h = (0.5 * ms / 1000.0 / hop).ceil() as usize;
+                (l.min(b.saturating_sub(h)).max(na.a), r.max(b + h).min(nb.b))
+            }
+            None => (l, r),
+        };
+        let lo_i = lo as isize - ramp;
+        let hi_i = hi as isize + ramp;
+        for ji in lo_i.max(na.a as isize)..hi_i.min(nb.b as isize) {
+            let j = ji as usize;
+            if pitch[j].is_nan() || q[j].is_nan() {
+                continue;
+            }
+            let w = if ji < lo as isize {
+                (ji - lo_i) as f64 / ramp as f64
+            } else if ji >= hi as isize {
+                (hi_i - ji) as f64 / ramp as f64
+            } else {
+                1.0
+            };
+            let w = smoothstep(w);
+            q[j] = (1.0 - w) * q[j] + w * alt(j);
+        }
+    }
+    q
+}
+
+/// Correct a take: plans in, audio out.
+pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Corrected {
+    let rate = an.rate as f64;
+    let hop = an.track.hop;
+    let n = an.track.len();
+    let target = target_curve(an, plans);
+    // shift per frame (cents); frames off any note borrow the nearest note's edge
+    let mut shift = vec![f64::NAN; n];
+    for j in 0..n {
+        if !target[j].is_nan() && !an.curves.pitch[j].is_nan() {
+            shift[j] = target[j] - an.curves.pitch[j];
+        }
+    }
+    let reach = (0.05 / hop) as usize;
+    let filled = {
+        let mut f = shift.clone();
+        for j in 0..n {
+            if !f[j].is_nan() {
+                continue;
+            }
+            let mut v = 0.0;
+            for d in 1..=reach {
+                if j >= d && !shift[j - d].is_nan() {
+                    v = shift[j - d];
+                    break;
+                }
+                if j + d < n && !shift[j + d].is_nan() {
+                    v = shift[j + d];
+                    break;
+                }
+            }
+            f[j] = v;
+        }
+        f
+    };
+    let frame_val = |v: &[f64], pos: f64| -> f64 {
+        let x = pos / rate / hop;
+        let j = x.floor().max(0.0) as usize;
+        if j + 1 >= v.len() {
+            return *v.last().unwrap_or(&0.0);
+        }
+        let f = x - j as f64;
+        v[j] * (1.0 - f) + v[j + 1] * f
+    };
+    // formant and gain per frame, ramped 20 ms at note edges
+    let mut formant = vec![0.0f64; n];
+    let mut gain = vec![0.0f64; n];
+    let ramp = (0.02 / hop).max(1.0);
+    for (note, p) in an.notes.iter().zip(plans) {
+        if p.formant == 0.0 && p.gain_db == 0.0 {
+            continue;
+        }
+        let a = note.a as f64 - ramp;
+        let b = note.b as f64 + ramp;
+        for j in (a.max(0.0) as usize)..(b.min(n as f64) as usize) {
+            let jf = j as f64;
+            let w = ((jf - a) / ramp).min((b - jf) / ramp).clamp(0.0, 1.0);
+            formant[j] += w * p.formant;
+            gain[j] += w * p.gain_db;
+        }
+    }
+    // analysis marks over the voiced runs (bridged gaps follow the filled line)
+    let runs_s: Vec<(f64, f64)> = an
+        .runs
+        .iter()
+        .map(|&(a, b)| (a as f64 * hop * rate, (b as f64 - 0.5) * hop * rate))
+        .collect();
+    let pitch = &an.curves.pitch;
+    let f0_at = |pos: f64| -> f64 {
+        let j = ((pos / rate / hop).round().max(0.0) as usize).min(n.saturating_sub(1));
+        if n == 0 || pitch[j].is_nan() {
+            0.0
+        } else {
+            pyin::hz_of(pitch[j])
+        }
+    };
+    let mono = mono_of(left, right);
+    let marks: Vec<Mark> = resynth::marks(&mono, an.rate as f32, &f0_at, &runs_s);
+    let map = time_map(&an.notes, plans, rate);
+    let out_len = map.to_out(left.len() as f64).round().max(0.0) as usize;
+    let ratio = |pos: f64| 2f64.powf(frame_val(&filled, pos) / 1200.0);
+    let fmt = |pos: f64| 2f64.powf(frame_val(&formant, pos) / 12.0);
+    let gn = |pos: f64| 10f64.powf(frame_val(&gain, pos) / 20.0);
+    let ctl = resynth::Controls {
+        ratio: &ratio,
+        formant: &fmt,
+        gain: &gn,
+    };
+    let mut outs = resynth::render(&[left, right], &marks, &map, out_len, &ctl);
+    let right_out = outs.pop().unwrap_or_default();
+    let left_out = outs.pop().unwrap_or_default();
+    Corrected {
+        left: left_out,
+        right: right_out,
+        plans: plans.to_vec(),
+        map,
+        target,
+        warnings: Vec::new(),
+    }
+}
+
+/// A `track NAME vocal=take.wav` line and what came of it.
+pub struct Vocal {
+    pub track: String,
+    pub path: String,
+    /// The tape-deck slot and channel that play the tuned take.
+    pub slot: usize,
+    pub channel: u16,
+    /// The beat (and song second) the take's first sample lands on.
+    pub at_beat: f64,
+    pub at_s: f64,
+    pub request: Request,
+    /// Song seconds at every 1/16 beat from 0: the beat clock the
+    /// `shift=`/`len=` edits and the readback speak.
+    pub beat_secs: Vec<f64>,
+    /// Filled once the song has parsed: the take, its analysis and the
+    /// corrected reel.
+    pub result: Option<VocalResult>,
+}
+
+pub struct VocalResult {
+    pub take: std::sync::Arc<crate::sampler::SampleData>,
+    pub analysis: Analysis,
+    pub corrected: Corrected,
+}
+
+impl Vocal {
+    /// Song seconds at a beat (linear past the table).
+    pub fn secs_of(&self, beat: f64) -> f64 {
+        let t = &self.beat_secs;
+        if t.len() < 2 {
+            return beat * 0.5;
+        }
+        let x = beat * 16.0;
+        let i = (x.floor().max(0.0) as usize).min(t.len() - 2);
+        t[i] + (x - i as f64) * (t[i + 1] - t[i])
+    }
+    /// The beat at a song second.
+    pub fn beat_of(&self, secs: f64) -> f64 {
+        let t = &self.beat_secs;
+        if t.len() < 2 {
+            return secs * 2.0;
+        }
+        let i = t.partition_point(|&v| v <= secs).clamp(1, t.len() - 1) - 1;
+        let span = (t[i + 1] - t[i]).max(1e-12);
+        (i as f64 + (secs - t[i]) / span) / 16.0
+    }
+    /// Seconds per beat at a song second.
+    pub fn secs_per_beat(&self, secs: f64) -> f64 {
+        let b = self.beat_of(secs);
+        self.secs_of(b + 1.0 / 16.0) * 16.0 - self.secs_of(b) * 16.0
+    }
+}
+
+/// Tune every vocal track of a parsed song: read the melody written on
+/// its lane (those notes are targets, not sounds), correct the take, put
+/// it on its slot and play it once from its `at=` beat.
+pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
+    use crate::song::{EventKind, SongEvent};
+    if song.vocals.is_empty() {
+        return Ok(());
+    }
+    let mut vocals = std::mem::take(&mut song.vocals);
+    for v in vocals.iter_mut() {
+        let ch = v.channel;
+        // the written melody: note-ons (with their tuning cents) to note-offs
+        let mut open: Vec<(u8, f64, f64)> = Vec::new();
+        let mut cents_next: std::collections::HashMap<u8, f32> = std::collections::HashMap::new();
+        let mut melody = Vec::new();
+        for e in &song.events {
+            match e.kind {
+                EventKind::Tune {
+                    note,
+                    channel,
+                    cents,
+                } if channel == ch => {
+                    cents_next.insert(note, cents);
+                }
+                EventKind::NoteOn { note, channel, .. } if channel == ch => {
+                    let c = cents_next.remove(&note).unwrap_or(0.0) as f64;
+                    open.push((note, e.time, note as f64 * 100.0 + c));
+                }
+                EventKind::NoteOff { note, channel } if channel == ch => {
+                    if let Some(i) = open.iter().position(|o| o.0 == note) {
+                        let (_, t0, c) = open.remove(i);
+                        melody.push(Written {
+                            start: t0 - v.at_s,
+                            end: e.time - v.at_s,
+                            cents: c,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (_, t0, c) in open {
+            melody.push(Written {
+                start: t0 - v.at_s,
+                end: t0 - v.at_s + 1.0,
+                cents: c,
+            });
+        }
+        melody.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+        song.events.retain(|e| {
+            !matches!(e.kind,
+                EventKind::NoteOn { channel, .. }
+                | EventKind::NoteOff { channel, .. }
+                | EventKind::Tune { channel, .. }
+                | EventKind::Bend { channel, .. } if channel == ch)
+        });
+        v.request.melody = melody;
+        let take = song.samplers[v.slot].data.clone();
+        let mono = mono_of(&take.left, &take.right);
+        let analysis = analyze(&mono, take.rate);
+        let at_s = v.at_s;
+        let spb = |t: f64| v.secs_per_beat(at_s + t);
+        let (plans, warnings) = plan(&analysis, &v.request, &spb);
+        let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
+        corrected.warnings = warnings;
+        for w in &corrected.warnings {
+            song.warnings.push(format!("vocal {}: {}", v.track, w));
+        }
+        let reel = crate::sampler::SampleData {
+            left: corrected.left.clone(),
+            right: corrected.right.clone(),
+            rate: take.rate,
+        };
+        let secs = reel.frames() as f64 / reel.rate.max(1) as f64;
+        song.samplers[v.slot].data = std::sync::Arc::new(reel);
+        let root = song.samplers[v.slot].cfg.root;
+        let on = SongEvent {
+            time: v.at_s,
+            kind: EventKind::NoteOn {
+                note: root,
+                velocity: 1.0,
+                channel: ch,
+            },
+        };
+        let off = SongEvent {
+            time: v.at_s + secs + 0.01,
+            kind: EventKind::NoteOff {
+                note: root,
+                channel: ch,
+            },
+        };
+        for e in [on, off] {
+            let i = song.events.partition_point(|x| x.time <= e.time);
+            song.events.insert(i, e);
+        }
+        v.result = Some(VocalResult {
+            take,
+            analysis,
+            corrected,
+        });
+    }
+    song.vocals = vocals;
+    Ok(())
+}
+
+/// The note table an agent reads: one line per note.
+pub fn note_table(an: &Analysis, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "{:>3}  {:>7} {:>7} {:>6}  {:<10} {:>7} {:>6} {:>12} {:>6}  {}\n",
+        "#", "start", "end", "beat", "note", "cents", "drift", "vibrato", "dB", "legato"
+    ));
+    for (k, n) in an.notes.iter().enumerate() {
+        let beat = beat_of.map_or("-".to_string(), |f| format!("{:.2}", f(n.start)));
+        let vib = n
+            .vibrato
+            .map_or("-".to_string(), |(r, e)| format!("{:.1}Hz ±{:.0}c", r, e));
+        s.push_str(&format!(
+            "{:>3}  {:>7.3} {:>7.3} {:>6}  {:<10} {:>7.1} {:>6.0} {:>12} {:>6.1}  {}\n",
+            k + 1,
+            n.start,
+            n.end,
+            beat,
+            notes::name_of(n.center),
+            n.center / 100.0,
+            n.drift,
+            vib,
+            n.level_db,
+            if n.joined { "~" } else { "" }
+        ));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sung-like take: glottal pulses through three formants, along a
+    /// pitch line in cents.
+    pub(crate) fn sing(line: &dyn Fn(f64) -> f64, secs: f64, rate: f32) -> Vec<f32> {
+        let n = (secs * rate as f64) as usize;
+        let res = |fc: f64, bw: f64| {
+            let r = (-std::f64::consts::PI * bw / rate as f64).exp();
+            (
+                2.0 * r * (std::f64::consts::TAU * fc / rate as f64).cos(),
+                -r * r,
+            )
+        };
+        let fs = [res(650.0, 80.0), res(1100.0, 90.0), res(2600.0, 120.0)];
+        let mut st = [[0.0f64; 2]; 3];
+        let mut ph = 0.0;
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / rate as f64;
+                ph += pyin::hz_of(line(t)) / rate as f64;
+                let mut x = if ph >= 1.0 {
+                    ph -= 1.0;
+                    1.0
+                } else {
+                    0.0
+                };
+                for (k, &(c, d)) in fs.iter().enumerate() {
+                    let y = x + c * st[k][0] + d * st[k][1];
+                    st[k][1] = st[k][0];
+                    st[k][0] = y;
+                    x = y;
+                }
+                (x * 0.002) as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_flat_take_lands_on_the_scale_and_keeps_its_vibrato_and_throat() {
+        let rate = 44100.0;
+        // A3 sung 35 cents flat with a 5.5 Hz +/-40 cent vibrato, a slide,
+        // then C4 25 cents sharp, steady
+        let line = |t: f64| {
+            if t < 0.9 {
+                5665.0 + 40.0 * (std::f64::consts::TAU * 5.5 * t).sin()
+            } else if t < 0.98 {
+                5665.0 + (6025.0 - 5665.0) * (t - 0.9) / 0.08
+            } else {
+                6025.0
+            }
+        };
+        let x = sing(&line, 1.7, rate);
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let req = Request {
+            scale: Some(Scale::parse("A:minor").unwrap()),
+            ..Default::default()
+        };
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        assert_eq!(plans[0].to, 5700.0);
+        assert_eq!(plans[1].to, 6000.0);
+        let cor = correct(&x, &x, &an, &plans);
+        let c = check::run(&an, &cor, &x, &x);
+        for n in &c.notes {
+            let a = n.after.as_ref().expect("measured");
+            assert!((a.center - n.target).abs() < 6.0, "{}", check::report(&c));
+        }
+        let (_, before) = c.notes[0].before.vibrato.unwrap();
+        let (_, after) = c.notes[0]
+            .after
+            .as_ref()
+            .unwrap()
+            .vibrato
+            .expect("vibrato kept");
+        assert!(
+            (after / before - 1.0).abs() < 0.2,
+            "vibrato {} -> {}",
+            before,
+            after
+        );
+        // four semitones up: the envelope stays where the take had it,
+        // where resampling would move it a third up
+        let mut up = Request::default();
+        up.defaults.pitch = Some(PitchSet::By(400.0));
+        let (plans, _) = plan(&an, &up, &|_| 0.5);
+        let cor4 = correct(&x, &x, &an, &plans);
+        let c4 = check::run(&an, &cor4, &x, &x);
+        for n in &c4.notes {
+            let a = n.after.as_ref().expect("measured");
+            assert!((a.center - n.target).abs() < 8.0, "{}", check::report(&c4));
+        }
+        let (o, r, _) = c4.formant_big.unwrap();
+        assert!(
+            o < 0.5 * r,
+            "throat kept: {} dB against resampling {} dB",
+            o,
+            r
+        );
+        assert!(
+            c.transitions
+                .iter()
+                .all(|t| t.2.map_or(true, |ms| ms >= 15.0)),
+            "{}",
+            check::report(&c)
+        );
+    }
+
+    #[test]
+    fn a_vocal_track_plays_its_tuned_take_from_its_beat() {
+        let rate = 44100.0;
+        let x = sing(&|_| 5680.0, 1.0, rate);
+        let path = std::env::temp_dir().join("patina-tune-take.wav");
+        let p = path.to_str().unwrap().to_string();
+        cli::write_wav(&p, &x, &x, rate as u32).unwrap();
+        let text = format!(
+            "bpm 120\ntrack lead vocal={} at=4\n>4 A3:2\ntune lead 1 vibrato=0.5\n",
+            p
+        );
+        let song = crate::song::parse_song_text(&text).unwrap();
+        let v = &song.vocals[0];
+        assert!((v.at_s - 2.0).abs() < 1e-9);
+        assert_eq!(v.request.melody.len(), 1);
+        let r = v.result.as_ref().unwrap();
+        assert_eq!(r.corrected.plans[0].why, "melody");
+        assert_eq!(r.corrected.plans[0].to, 5700.0);
+        // the written note is a target, not a sound: one note-on, at beat 4
+        let ons: Vec<f64> = song
+            .events
+            .iter()
+            .filter_map(|e| match e.kind {
+                crate::song::EventKind::NoteOn { channel, .. } if channel == v.channel => {
+                    Some(e.time)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ons, vec![2.0]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn scales_snap_to_their_notes() {
+        let am = Scale::parse("A:minor").unwrap();
+        assert_eq!(am.snap(6040.0), 6000.0); // C4 + 40c -> C4
+        assert_eq!(am.snap(6160.0), 6200.0); // C#4 + 60c -> D4
+        assert_eq!(am.snap(6130.0), 6200.0); // C#4 (not in A minor) + 30c -> D4
+        let list = Scale::parse("C,E,G").unwrap();
+        assert_eq!(list.snap(6260.0), 6400.0);
+        assert!(Scale::parse("H:minor").is_err());
+        assert!(Scale::parse("A:weird").is_err());
+    }
+
+    #[test]
+    fn pitch_settings_parse() {
+        assert_eq!(parse_pitch_set("E4").unwrap(), PitchSet::To(6400.0));
+        assert_eq!(parse_pitch_set("Eb4+12c").unwrap(), PitchSet::To(6312.0));
+        assert_eq!(parse_pitch_set("+1").unwrap(), PitchSet::By(100.0));
+        assert_eq!(parse_pitch_set("-30c").unwrap(), PitchSet::By(-30.0));
+        assert_eq!(parse_pitch_set("keep").unwrap(), PitchSet::Keep);
+        assert!(
+            matches!(parse_pitch_set("440hz").unwrap(), PitchSet::To(c) if (c - 6900.0).abs() < 1e-9)
+        );
+        let mut s = NoteSettings::default();
+        assert!(s.parse_option("drift=0.5").unwrap());
+        assert!(!s.parse_option("gain=2").unwrap());
+        assert!(s.parse_option("vibrato=9").is_err());
+        assert_eq!(Select::parse("3..5").unwrap(), Select::Some(vec![(3, 5)]));
+        assert!(Select::parse("0").is_err());
+    }
+}
