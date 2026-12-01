@@ -34,6 +34,11 @@ use crate::spectral::fft;
 #[derive(Clone, Debug)]
 pub struct NoteCheck {
     pub before: Note,
+    /// Planned output start and end (seconds on the take's clock), and
+    /// the onset measured on the output (first voiced frame near it).
+    pub out_start: f64,
+    pub out_end: f64,
+    pub onset: Option<f64>,
     pub target: f64,
     pub after: Option<Note>,
     pub why: &'static str,
@@ -273,8 +278,15 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             m
         });
         let _ = k;
+        let look = (0.1 / hop) as usize;
+        let onset = (a.saturating_sub(look)..(a + look).min(nf_out))
+            .find(|&j| !out_curves.pitch[j].is_nan())
+            .map(|j| j as f64 * hop);
         checks.push(NoteCheck {
             before: n.clone(),
+            out_start: p.out_start,
+            out_end: p.out_end,
+            onset,
             target: p.to,
             after,
             why: p.why,
@@ -484,7 +496,8 @@ fn f1(x: f64) -> String {
 }
 
 /// The before/after table and the checks, as text.
-pub fn report(c: &Checks) -> String {
+/// `beat_of` (take seconds to song beats) adds beats to the timing lines.
+pub fn report(c: &Checks, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
     let mut s = String::new();
     s.push_str(&format!(
         "{:>3}  {:<10} {:<10} {:<6} {:<10} {:>6}  {:>5} {:>5}  {:>12} {:>12}  {:>6}\n",
@@ -564,6 +577,39 @@ pub fn report(c: &Checks) -> String {
             ));
         }
         s.push('\n');
+    }
+    // notes the plan moved or stretched: where they were, where they were
+    // asked to go, and where the output's voice actually starts
+    for (k, n) in c.notes.iter().enumerate() {
+        let b = &n.before;
+        if (n.out_start - b.start).abs() < 0.001 && (n.out_end - b.end).abs() < 0.001 {
+            continue;
+        }
+        let beats = |t: f64| beat_of.map_or(String::new(), |f| format!(" (beat {:.2})", f(t)));
+        let moved = beat_of.map_or(String::new(), |f| {
+            format!(", {:+.3} beat", f(n.out_start) - f(b.start))
+        });
+        let onset = match n.onset {
+            Some(o) if !b.joined => format!(
+                "; measured onset {:.3} s ({:+.0} ms from the plan)",
+                o,
+                1000.0 * (o - n.out_start)
+            ),
+            _ => String::new(),
+        };
+        s.push_str(&format!(
+            "timing: note {} start {:.3}{} -> {:.3}{} s ({:+.3} s{}), length {:.3} -> {:.3} s{}\n",
+            k + 1,
+            b.start,
+            beats(b.start),
+            n.out_start,
+            beats(n.out_start),
+            n.out_start - b.start,
+            moved,
+            b.len(),
+            n.out_end - n.out_start,
+            onset
+        ));
     }
     let steps: Vec<_> = c
         .transitions

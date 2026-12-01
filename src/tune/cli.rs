@@ -30,6 +30,10 @@ TAKE OPTIONS (the track line's, applied to every note):
 OUTPUT:
     --out PATH     write the tuned take (a song: PATH-<track>.wav per track)
     --curve        print the pitch curve every 20 ms: sung, target, result
+    --render PATH  (a song) the tuned vocal tracks alone on the song's clock,
+                   dry and at the take's own level: no master reverb, tape,
+                   normalization or tail, so the tuning is judged alone
+                   (`patina --play x.song --render` is the full mix)
     --no-check     skip re-tracking the result (faster)
 ";
 
@@ -72,6 +76,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let mut out: Option<String> = None;
     let mut track: Option<String> = None;
     let mut curve = false;
+    let mut dry: Option<String> = None;
     let mut checks = true;
     let mut bpm: Option<f64> = None;
     let mut at = 0.0f64;
@@ -106,6 +111,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 at = value(i)?
                     .parse()
                     .map_err(|_| "--at needs a beat".to_string())?;
+                i += 1;
+            }
+            "--render" => {
+                dry = Some(value(i)?);
                 i += 1;
             }
             "--curve" => curve = true,
@@ -149,7 +158,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         if checks {
             let c = check::run(&an, &cor, &take.left, &take.right);
             println!();
-            print!("{}", check::report(&c));
+            let beat = bpm.map(|b| move |t: f64| at + t * b / 60.0);
+            let beat_ref: Option<&dyn Fn(f64) -> f64> =
+                beat.as_ref().map(|f| f as &dyn Fn(f64) -> f64);
+            print!("{}", check::report(&c, beat_ref));
             if curve {
                 print!("{}", check::curve(&an, &cor, &c, 4));
             }
@@ -163,6 +175,45 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let song = crate::song::load_song(input)?;
     if song.vocals.is_empty() {
         return Err(format!("{}: no `track NAME vocal=take.wav` lines", input));
+    }
+    if let Some(path) = &dry {
+        // every tuned take laid on the song's clock at its own rate and level
+        let rate = song
+            .vocals
+            .iter()
+            .find_map(|v| v.result.as_ref().map(|r| r.take.rate))
+            .unwrap_or(48000);
+        let (mut l, mut r): (Vec<f32>, Vec<f32>) = (Vec::new(), Vec::new());
+        for v in &song.vocals {
+            if track.as_ref().map_or(false, |t| t != &v.track) {
+                continue;
+            }
+            let Some(res) = &v.result else { continue };
+            if res.take.rate != rate {
+                return Err(format!(
+                    "--render: vocal {} is at {} Hz, another at {} Hz",
+                    v.track, res.take.rate, rate
+                ));
+            }
+            let at = (v.at_s * rate as f64).round() as usize;
+            let need = at + res.corrected.left.len();
+            if l.len() < need {
+                l.resize(need, 0.0);
+                r.resize(need, 0.0);
+            }
+            for (i, (a, b)) in res
+                .corrected
+                .left
+                .iter()
+                .zip(&res.corrected.right)
+                .enumerate()
+            {
+                l[at + i] += a;
+                r[at + i] += b;
+            }
+        }
+        write_wav(path, &l, &r, rate)?;
+        println!("wrote {} (the tuned vocals alone, dry)", path);
     }
     for v in &song.vocals {
         if track.as_ref().map_or(false, |t| t != &v.track) {
@@ -188,7 +239,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         if checks {
             let c = check::run(an, &r.corrected, &r.take.left, &r.take.right);
             println!();
-            print!("{}", check::report(&c));
+            print!("{}", check::report(&c, Some(&beat)));
             if curve {
                 print!("{}", check::curve(an, &r.corrected, &c, 4));
             }

@@ -339,11 +339,27 @@ pub fn per_note_slow(cv: &mut Curves, spans: &[(usize, usize)], hop: f64) {
     let w = ((SMOOTH_S / hop).round() as usize) | 1;
     for &(a, b) in spans {
         let b = b.min(cv.pitch.len());
-        if b <= a || cv.pitch[a..b].iter().any(|v| v.is_nan()) {
+        if b <= a {
             continue;
         }
-        let s = moving_average(&moving_average(&cv.pitch[a..b], w), w);
-        cv.slow[a..b].copy_from_slice(&s);
+        // unvoiced frames inside (a re-tracked output can have some): the
+        // line is held across them, and they stay NaN
+        let seg = &cv.pitch[a..b];
+        let Some(first) = seg.iter().position(|v| !v.is_nan()) else {
+            continue;
+        };
+        let mut filled = Vec::with_capacity(seg.len());
+        let mut last = seg[first];
+        for &v in seg {
+            if !v.is_nan() {
+                last = v;
+            }
+            filled.push(last);
+        }
+        let s = moving_average(&moving_average(&filled, w), w);
+        for (i, j) in (a..b).enumerate() {
+            cv.slow[j] = if seg[i].is_nan() { f64::NAN } else { s[i] };
+        }
     }
 }
 

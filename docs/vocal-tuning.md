@@ -135,6 +135,15 @@ We chose TD-PSOLA, built as follows:
   consonant and attack) and the last 120 ms before an onset keep their own
   speed. Only the sustained vowel stretches.
 - **Formant shift** (`formant=`) reads each grain faster or slower.
+- **Transitions stay at the edges.** Between legato notes, the blend from
+  one note's correction to the next is confined to the edges that the
+  measurement trims (15% of each note, at most 60 ms; 40% for an asked
+  `transition=`). A neighbour that is not being changed takes no part of
+  it. A first version let the blend reach 150 ms into a note: on a take
+  where two close notes were snapped in opposite directions, it added
+  drift (14 → 81 cents) and missed the target by 26 cents, and it moved
+  an unedited neighbour by 8 cents (`correcting_never_adds_drift_to_a_note`,
+  `an_edit_leaves_its_unedited_neighbour_alone`).
 
 ### Checks
 
@@ -170,6 +179,16 @@ The take is VocalSet `m2_caro_straight` (CC BY 4.0, 44.1 kHz, 33 s,
   ±75 → ±38).
 - **Downward shifts:** the lower HNR at −4 is PSOLA's known weakness
   going down, where grains no longer overlap.
+
+The same fixes, on a 10 s test take with 22 notes, tuned with `scale=D:major`:
+
+- held-note error: mean 0.7 cents, worst 2.7;
+- the two notes that had grown drift are now 14 → 14 and 28 → 34 cents,
+  and they land within 3 cents of their targets.
+
+An edit of notes 7 and 15 leaves note 16's core, frame by frame, within
+about 1 cent of the take. Its table center moves 2 to 4 cents because of
+the note's −46 dB tail, which the slow line averages in.
 
 ## Not done yet
 

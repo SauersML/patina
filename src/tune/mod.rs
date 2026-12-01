@@ -662,8 +662,37 @@ pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
         while r < nb.b && r - b < max_side && (light[r] - nb.center).abs() > 0.3 * dc {
             r += 1;
         }
-        let l = l.min(b.saturating_sub(min_side)).max(na.a);
-        let r = r.max(b + min_side).min(nb.b);
+        // The whole transition, its blend ramps included, stays inside
+        // the two notes' edges (what `notes::core` trims, 15% a side, at
+        // most 60 ms; 40% for an asked `transition=`): a correction never
+        // reaches into a note's core from its neighbour, so it cannot add
+        // drift there or move a note nobody edited. A neighbour that is
+        // not moving takes none of it.
+        let edge = |n: &Note, frac: f64| -> usize {
+            let len = (n.b - n.a) as f64;
+            let t = if pb.transition.is_some() {
+                len * frac
+            } else {
+                (len * 0.15).min(0.060 / hop)
+            };
+            (t as usize).saturating_sub(ramp as usize)
+        };
+        let still = |p: &Plan| (p.to - p.from).abs() < 1e-9 && p.drift == 1.0 && p.vibrato == 1.0;
+        let side_a = if still(pa) && pb.transition.is_none() {
+            0
+        } else {
+            edge(na, 0.4)
+        };
+        let side_b = if still(pb) && pb.transition.is_none() {
+            0
+        } else {
+            edge(nb, 0.4)
+        };
+        let l = l
+            .min(b.saturating_sub(min_side))
+            .max(b.saturating_sub(side_a))
+            .max(na.a);
+        let r = r.max(b + min_side).min(b + side_b).min(nb.b);
         // the line inside the transition
         let alt = |j: usize| -> f64 {
             let fast = pitch[j] - slow[j];
@@ -692,12 +721,21 @@ pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
         let (lo, hi) = match pb.transition {
             Some(ms) => {
                 let h = (0.5 * ms / 1000.0 / hop).ceil() as usize;
-                (l.min(b.saturating_sub(h)).max(na.a), r.max(b + h).min(nb.b))
+                (
+                    l.min(b.saturating_sub(h))
+                        .max(b.saturating_sub(side_a))
+                        .max(na.a),
+                    r.max(b + h).min(b + side_b).min(nb.b),
+                )
             }
             None => (l, r),
         };
-        let lo_i = lo as isize - ramp;
-        let hi_i = hi as isize + ramp;
+        if lo >= hi {
+            continue;
+        }
+        // ramps only on a side that moves
+        let lo_i = lo as isize - if side_a > 0 { ramp } else { 0 };
+        let hi_i = hi as isize + if side_b > 0 { ramp } else { 0 };
         for ji in lo_i.max(na.a as isize)..hi_i.min(nb.b as isize) {
             let j = ji as usize;
             if pitch[j].is_nan() || q[j].is_nan() {
@@ -1072,7 +1110,11 @@ mod tests {
         let c = check::run(&an, &cor, &x, &x);
         for n in &c.notes {
             let a = n.after.as_ref().expect("measured");
-            assert!((a.center - n.target).abs() < 6.0, "{}", check::report(&c));
+            assert!(
+                (a.center - n.target).abs() < 6.0,
+                "{}",
+                check::report(&c, None)
+            );
         }
         let (_, before) = c.notes[0].before.vibrato.unwrap();
         let (_, after) = c.notes[0]
@@ -1096,7 +1138,11 @@ mod tests {
         let c4 = check::run(&an, &cor4, &x, &x);
         for n in &c4.notes {
             let a = n.after.as_ref().expect("measured");
-            assert!((a.center - n.target).abs() < 8.0, "{}", check::report(&c4));
+            assert!(
+                (a.center - n.target).abs() < 8.0,
+                "{}",
+                check::report(&c4, None)
+            );
         }
         let (o, r, _) = c4.formant_big.unwrap();
         assert!(
@@ -1110,8 +1156,100 @@ mod tests {
                 .iter()
                 .all(|t| t.2.map_or(true, |ms| ms >= 15.0)),
             "{}",
-            check::report(&c)
+            check::report(&c, None)
         );
+    }
+
+    /// Two legato notes 64 cents apart (D#4+39c into D#4-25c, as in a
+    /// take Hypha tested), a little drift on each, then silence.
+    fn close_pair(rate: f32) -> Vec<f32> {
+        let line = |t: f64| {
+            if t < 0.32 {
+                6339.0 + 12.0 * (t / 0.32 - 0.5)
+            } else {
+                6275.0 - 10.0 * ((t - 0.32) / 0.25 - 0.5)
+            }
+        };
+        let mut x = sing(&line, 0.57, rate);
+        x.extend(std::iter::repeat(0.0).take((0.2 * rate) as usize));
+        x
+    }
+
+    #[test]
+    fn correcting_never_adds_drift_to_a_note() {
+        // regression: neighbours snapped opposite ways (E4 and D4) once
+        // spread their transition over the second note's core: drift
+        // 14 -> 81 cents and 26 cents off target
+        let rate = 24000.0;
+        let x = close_pair(rate);
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let req = Request {
+            scale: Some(Scale::parse("D:major").unwrap()),
+            ..Default::default()
+        };
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        assert_eq!((plans[0].to, plans[1].to), (6400.0, 6200.0));
+        let cor = correct(&x, &x, &an, &plans);
+        let c = check::run(&an, &cor, &x, &x);
+        for n in &c.notes {
+            let a = n.after.as_ref().expect("measured");
+            assert!(
+                a.drift <= n.before.drift + 8.0,
+                "drift added:\n{}",
+                check::report(&c, None)
+            );
+            assert!(
+                (a.center - n.target).abs() < 6.0,
+                "{}",
+                check::report(&c, None)
+            );
+        }
+    }
+
+    #[test]
+    fn an_edit_leaves_its_unedited_neighbour_alone() {
+        // regression: moving note 1 moved its legato neighbour 8 cents
+        let rate = 24000.0;
+        let x = close_pair(rate);
+        let an = analyze(&x, rate as u32);
+        let mut set = NoteSettings::default();
+        set.pitch = Some(PitchSet::To(6200.0));
+        let req = Request {
+            edits: vec![(Select::parse("1").unwrap(), set)],
+            ..Default::default()
+        };
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        let cor = correct(&x, &x, &an, &plans);
+        let c = check::run(&an, &cor, &x, &x);
+        let still = &c.notes[1];
+        let a = still.after.as_ref().unwrap();
+        assert!(
+            (a.center - still.before.center).abs() < 1.0,
+            "{}",
+            check::report(&c, None)
+        );
+        assert!(
+            a.drift <= still.before.drift + 3.0,
+            "{}",
+            check::report(&c, None)
+        );
+        // and its pitch line, frame by frame over its core, is the take's
+        // (the waveform itself may sit a fraction of a period later: PSOLA
+        // keeps the grain clock running from the moved note)
+        let (ca, cb) = notes::core(an.notes[1].a, an.notes[1].b, an.track.hop);
+        for j in ca..cb {
+            let (p0, p1) = (an.curves.pitch[j], c.out_curves.pitch[j]);
+            if !p0.is_nan() && !p1.is_nan() {
+                assert!(
+                    (p0 - p1).abs() < 3.0,
+                    "frame {}: {:.1} -> {:.1} cents",
+                    j,
+                    p0,
+                    p1
+                );
+            }
+        }
     }
 
     #[test]
