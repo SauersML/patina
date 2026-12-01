@@ -190,11 +190,33 @@ An edit of notes 7 and 15 leaves note 16's core, frame by frame, within
 about 1 cent of the take. Its table center moves 2 to 4 cents because of
 the note's −46 dB tail, which the slow line averages in.
 
+### Lowering: residual grains tried and dropped
+
+TD-PSOLA lowering leaves the grain windows short of each other, so the
+waveform dips once a period. We tried LP-PSOLA: grains cut from the
+linear-prediction residual (order 2 + kHz, 30 ms frames every 10 ms), with
+the take's envelope put back afterwards. It won on a synthetic pulse-train
+vowel, but it lost on real takes in CI (`vocal` workflow, A/B against the
+plain path):
+
+| take, shift | HNR after, plain / LP | jitter after, plain / LP | envelope distance, plain / LP |
+|---|---|---|---|
+| Twinkle, −4 | 20.2 / 19.5 dB | 0.42 / 0.45% | 3.05 / 3.12 dB |
+| Twinkle, −7 | 19.5 / 18.9 dB | 0.46 / 0.48% | 3.24 / 3.30 dB |
+| citation (soprano), −4 | 16.6 / 13.2 dB | 1.37 / 0.40% | 3.36 / 3.86 dB |
+| citation (soprano), −7 | 16.8 / 12.8 dB | 0.44 / 1.17% | 3.62 / 3.96 dB |
+
+The likely cause is that a high-order LPC on high voices models the
+harmonics rather than the envelope. The residual is then not pulse-like,
+and frame switching adds roughness. Lowering stays on plain TD-PSOLA.
+
 ## Not done yet
 
 - A note editor in the GUI.
 - Polyphonic material: PSOLA needs one voice.
-- Shifts beyond about an octave.
+- Shifts beyond about an octave, and a better lowering than plain TD-PSOLA
+  (to try next: grains aligned to glottal closures, a window filled to the
+  synthesis spacing from the grain's own decay).
 - A true-envelope formant correction for very large shifts.
 - Tony's note HMM as an alternative segmenter.
 - Splitting and joining notes by hand.

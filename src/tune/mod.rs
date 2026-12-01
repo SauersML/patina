@@ -844,27 +844,6 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
         gain: &gn,
     };
     let mut outs = resynth::render(&[left, right], &marks, &map, out_len, &ctl);
-    // where a note goes down (and keeps its formants), the grains come from
-    // the residual and the throat's filter is put back after (resynth.rs)
-    let down = |pos: f64| -> f64 {
-        let lower = (-frame_val(&filled, pos) / 30.0).clamp(0.0, 1.0);
-        let plain = (1.0 - frame_val(&formant, pos).abs() / 0.5).clamp(0.0, 1.0);
-        smoothstep(lower) * smoothstep(plain)
-    };
-    if filled.iter().any(|&c| c < -1.0) {
-        let lpc = resynth::Lpc::analyze(&mono, an.rate as f32);
-        let res = [lpc.residual(left), lpc.residual(right)];
-        let lp = resynth::render(&[&res[0], &res[1]], &marks, &map, out_len, &ctl);
-        for (out, e) in outs.iter_mut().zip(&lp) {
-            let y = lpc.shape(e, &map);
-            for (t, (o, v)) in out.iter_mut().zip(&y).enumerate() {
-                let b = down(map.to_take(t as f64)) as f32;
-                if b > 0.0 {
-                    *o += b * (v - *o);
-                }
-            }
-        }
-    }
     let right_out = outs.pop().unwrap_or_default();
     let left_out = outs.pop().unwrap_or_default();
     Corrected {
