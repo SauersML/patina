@@ -29,28 +29,32 @@ jobs:
         run: |
           command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
           mkdir -p vox out
-          ua="patina-ci (vocal tuner test)"
-          curl -sfL -A "$ua" -o vox/cit.wav "https://upload.wikimedia.org/wikipedia/commons/6/66/Citation_sound_effect_-_the_English_word_citation_sung_by_a_soprano_singer.wav"
-          curl -sfL -A "$ua" -o vox/twinkle.ogg "https://upload.wikimedia.org/wikipedia/commons/4/4f/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg"
-          curl -sfL -A "$ua" -o vox/imy1.flac "https://ccmixter.org/content/snowflake/snowflake_-_I_Miss_You_1.flac"
-          ffmpeg -v error -y -i vox/twinkle.ogg -c:a pcm_s16le vox/twinkle.wav
-          ffmpeg -v error -y -i vox/imy1.flac -c:a pcm_s16le vox/imy1.wav
-          ffmpeg -v error -y -i vox/cit.wav -c:a pcm_s16le vox/cit16.wav
+          ua="patina-ci/1.0 (https://github.com/SauersML/patina)"
+          get() { curl -sSfL --retry 3 --retry-delay 5 -A "$ua" -o "$1" "$2" || echo "could not fetch $1"; }
+          get vox/cit.wav "https://commons.wikimedia.org/wiki/Special:FilePath/Citation_sound_effect_-_the_English_word_citation_sung_by_a_soprano_singer.wav"
+          get vox/twinkle.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg"
+          get vox/imy1.flac "https://ccmixter.org/content/snowflake/snowflake_-_I_Miss_You_1.flac"
+          [ -s vox/twinkle.ogg ] && ffmpeg -v error -y -i vox/twinkle.ogg -c:a pcm_s16le vox/twinkle.wav
+          [ -s vox/imy1.flac ] && ffmpeg -v error -y -i vox/imy1.flac -c:a pcm_s16le vox/imy1.wav
+          [ -s vox/cit.wav ] && ffmpeg -v error -y -i vox/cit.wav -c:a pcm_s16le vox/cit16.wav
           for f in vox/*.wav; do ffprobe -v error -show_entries format=duration:stream=sample_rate,channels -of csv=p=0 "$f" | tr '\n' ' '; echo " $f"; done
       - name: What the tracker hears in the long take
+        if: hashFiles('vox/imy1.wav') != ''
         run: target/release/examples/tune --voicing vox/imy1.wav
       - name: Note tables
         run: |
-          for t in cit16 twinkle imy1; do echo "== $t"; target/release/examples/tune vox/$t.wav; done
+          for t in cit16 twinkle imy1; do [ -s vox/$t.wav ] || continue; echo "== $t"; target/release/examples/tune vox/$t.wav; done
       - name: Corrections and checks
         run: |
           T=target/release/examples/tune
           for t in twinkle cit16; do
+            [ -s vox/$t.wav ] || continue
             for o in scale=chromatic pitch=+3 pitch=-4 pitch=-7; do
               echo "== $t $o"
               $T vox/$t.wav $o --out "out/$t ${o/=/_}.wav" | sed -n '/^pitch:/,$p'
             done
           done
+          [ -s vox/imy1.wav ] || exit 0
           echo "== imy1 pitch=-4"
           $T vox/imy1.wav pitch=-4 | sed -n '/^pitch:/,$p'
       - uses: actions/upload-artifact@v4

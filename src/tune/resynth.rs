@@ -470,6 +470,145 @@ pub fn render(
     outs
 }
 
+// Source and filter, for lowering. Going down, the output marks sit
+// further apart than the take's periods, and a grain can be no longer than
+// its own period (longer would carry the next pulse), so between two
+// grains the windows no longer sum to one: the waveform dips mid-period,
+// once a period, and the voice turns hollow and buzzy (the known weakness
+// of TD-PSOLA downward). A lower voice really has the same throat ringing
+// longer between pulses. So, where a note goes down, the grains are cut
+// from the linear-prediction residual instead (LP-PSOLA: Moulines and
+// Charpentier 1990, sec. 4), which is nearly zero between pulses, and the
+// throat's filter is put back after, at the take's own envelope for that
+// moment: the resonances ring on through the longer period as they would.
+// With no change the two filters cancel exactly.
+
+/// Seconds between linear-prediction frames, and their window.
+const LPC_HOP_S: f64 = 0.010;
+const LPC_WIN_S: f64 = 0.030;
+
+/// The take's spectral envelope as an all-pole filter per frame.
+pub struct Lpc {
+    hop: usize,
+    order: usize,
+    /// Frame f (centered at f * hop): a_1..a_p, for x[n] ~ sum a_k x[n-k].
+    coefs: Vec<Vec<f64>>,
+}
+
+impl Lpc {
+    pub fn analyze(x: &[f32], rate: f32) -> Lpc {
+        let hop = ((LPC_HOP_S * rate as f64).round() as usize).max(1);
+        let half = ((0.5 * LPC_WIN_S * rate as f64).round() as usize).max(2);
+        let order = ((2.0 + rate as f64 / 1000.0).round() as usize).clamp(8, 50);
+        let window: Vec<f64> = (0..2 * half)
+            .map(|i| 0.5 - 0.5 * (PI * (i as f64 + 0.5) / half as f64).cos())
+            .collect();
+        let n_frames = x.len() / hop + 1;
+        let frame = |f: usize| -> Vec<f64> {
+            let c = f * hop;
+            let seg: Vec<f64> = (0..2 * half)
+                .map(|i| {
+                    let j = (c + i) as isize - half as isize;
+                    if j >= 0 && (j as usize) < x.len() {
+                        window[i] * x[j as usize] as f64
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let mut r = vec![0.0f64; order + 1];
+            for (k, rk) in r.iter_mut().enumerate() {
+                *rk = seg[k..].iter().zip(&seg).map(|(a, b)| a * b).sum();
+            }
+            levinson(&mut r, order)
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(4, |n| n.get())
+            .clamp(1, 16);
+        let chunk = n_frames.div_ceil(threads).max(1);
+        let mut coefs: Vec<Vec<f64>> = vec![Vec::new(); n_frames];
+        std::thread::scope(|sc| {
+            for (ci, part) in coefs.chunks_mut(chunk).enumerate() {
+                let frame = &frame;
+                sc.spawn(move || {
+                    for (i, slot) in part.iter_mut().enumerate() {
+                        *slot = frame(ci * chunk + i);
+                    }
+                });
+            }
+        });
+        Lpc { hop, order, coefs }
+    }
+
+    fn at(&self, pos: f64) -> &[f64] {
+        let f = ((pos / self.hop as f64).round().max(0.0) as usize).min(self.coefs.len() - 1);
+        &self.coefs[f]
+    }
+
+    /// What the filter leaves: e[n] = x[n] - sum a_k x[n-k].
+    pub fn residual(&self, x: &[f32]) -> Vec<f32> {
+        let mut e = vec![0.0f32; x.len()];
+        for (n, en) in e.iter_mut().enumerate() {
+            let a = self.at(n as f64);
+            let mut acc = x[n] as f64;
+            for (k, ak) in a.iter().enumerate().take(n.min(self.order)) {
+                acc -= ak * x[n - 1 - k] as f64;
+            }
+            *en = acc as f32;
+        }
+        e
+    }
+
+    /// The filter put back, output sample t taking the envelope of take
+    /// time `map.to_take(t)`: y[t] = e[t] + sum a_k y[t-k].
+    pub fn shape(&self, e: &[f32], map: &TimeMap) -> Vec<f32> {
+        let mut y = vec![0.0f64; e.len()];
+        for t in 0..e.len() {
+            let a = self.at(map.to_take(t as f64));
+            let mut acc = e[t] as f64;
+            for (k, ak) in a.iter().enumerate().take(t.min(self.order)) {
+                acc += ak * y[t - 1 - k];
+            }
+            y[t] = acc;
+        }
+        y.into_iter().map(|v| v as f32).collect()
+    }
+}
+
+/// Levinson-Durbin on autocorrelation r (r[0] gets a -40 dB floor and a
+/// little white noise so a near-silent or pure frame stays stable), with
+/// the poles pulled in slightly (bandwidth expansion, 0.998^k).
+fn levinson(r: &mut [f64], order: usize) -> Vec<f64> {
+    if r[0] <= 1e-12 {
+        return vec![0.0; order];
+    }
+    r[0] *= 1.0 + 1e-4;
+    let mut a = vec![0.0f64; order];
+    let mut err = r[0];
+    for i in 0..order {
+        let mut acc = r[i + 1];
+        for j in 0..i {
+            acc -= a[j] * r[i - j];
+        }
+        let k = acc / err;
+        if !k.is_finite() || k.abs() >= 1.0 {
+            break;
+        }
+        let prev = a.clone();
+        a[i] = k;
+        for j in 0..i {
+            a[j] = prev[j] - k * prev[i - 1 - j];
+        }
+        err *= 1.0 - k * k;
+    }
+    let mut g = 1.0;
+    for ak in a.iter_mut() {
+        g *= 0.998;
+        *ak *= g;
+    }
+    a
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,5 +694,88 @@ mod tests {
             let p = w[1] - w[0];
             assert!((p - rate as f64 / 220.0).abs() < 1.0, "period {}", p);
         }
+    }
+
+    /// Harmonic levels (dB) of `x` over [a, b) at multiples of f.
+    fn harmonics(x: &[f32], rate: f32, f: f64, a: usize, b: usize, count: usize) -> Vec<f64> {
+        let n = (b - a) as f64;
+        (1..=count)
+            .map(|h| {
+                let w = 2.0 * PI * h as f64 * f / rate as f64;
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, v) in x[a..b].iter().enumerate() {
+                    let win = 0.5 - 0.5 * (2.0 * PI * i as f64 / n).cos();
+                    re += win * *v as f64 * (w * i as f64).cos();
+                    im += win * *v as f64 * (w * i as f64).sin();
+                }
+                10.0 * (re * re + im * im).max(1e-30).log10()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn lowering_keeps_the_throat_ringing_between_pulses() {
+        // a voice taken down a fourth should sound like the same throat
+        // sung a fourth lower: compare harmonic levels with that voice
+        let rate = 24000.0;
+        let (f, ratio) = (200.0, 2f64.powf(-5.0 / 12.0));
+        let x = voice(f, 0.6, rate);
+        let runs = [(200.0, 14000.0)];
+        let m = marks(
+            &x,
+            rate,
+            &|p| {
+                if (200.0..14000.0).contains(&p) {
+                    f
+                } else {
+                    0.0
+                }
+            },
+            &runs,
+        );
+        let r = move |_: f64| ratio;
+        let one = |_: f64| 1.0;
+        let ctl = Controls {
+            ratio: &r,
+            formant: &one,
+            gain: &one,
+        };
+        let map = TimeMap::identity();
+        let plain = render(&[&x], &m, &map, x.len(), &ctl).remove(0);
+        let lpc = Lpc::analyze(&x, rate);
+        let e = lpc.residual(&x);
+        let lp = lpc.shape(&render(&[&e], &m, &map, x.len(), &ctl).remove(0), &map);
+        let ideal = voice(f * ratio, 0.6, rate);
+        let (a, b) = (4000, 12000);
+        let count = (3500.0 / (f * ratio)) as usize;
+        let want = harmonics(&ideal, rate, f * ratio, a, b, count);
+        let err = |y: &[f32]| -> f64 {
+            let got = harmonics(y, rate, f * ratio, a, b, count);
+            let d: Vec<f64> = got.iter().zip(&want).map(|(g, w)| g - w).collect();
+            let mean = d.iter().sum::<f64>() / d.len() as f64;
+            d.iter().map(|v| (v - mean).abs()).sum::<f64>() / d.len() as f64
+        };
+        let (e_plain, e_lp) = (err(&plain), err(&lp));
+        assert!(
+            e_lp < e_plain && e_lp < 3.0,
+            "harmonic error: grains of the waveform {:.2} dB, of the residual {:.2} dB",
+            e_plain,
+            e_lp
+        );
+    }
+
+    #[test]
+    fn the_residual_and_its_filter_cancel() {
+        let rate = 44100.0;
+        let x = voice(180.0, 0.3, rate);
+        let lpc = Lpc::analyze(&x, rate);
+        let y = lpc.shape(&lpc.residual(&x), &TimeMap::identity());
+        let worst = x
+            .iter()
+            .zip(&y)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        let peak = x.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        assert!(worst < 1e-3 * peak, "{} of {}", worst, peak);
     }
 }
