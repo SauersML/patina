@@ -12,6 +12,11 @@ on:
     branches: [main]
     paths: ["src/tune/**", "examples/tune.rs", ".github/workflows/vocal.yml"]
   workflow_dispatch:
+    inputs:
+      base:
+        description: "a commit to run the same corrections on, for an A/B"
+        required: false
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
@@ -21,12 +26,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Tuner tests
         run: cargo test --release --no-default-features --lib tune::
       - name: Build
         run: cargo build --release --no-default-features --example tune
+      - name: Build the base for an A/B
+        if: inputs.base != ''
+        run: |
+          git worktree add ../base "${{ inputs.base }}"
+          cp examples/tune.rs ../base/examples/tune.rs
+          cd ../base && cargo build --release --no-default-features --example tune --target-dir "$GITHUB_WORKSPACE/target/base"
       - name: Fetch takes
         run: |
           command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
@@ -54,6 +67,11 @@ jobs:
             for o in scale=chromatic pitch=+3 pitch=-4 pitch=-7; do
               echo "== $t $o"
               $T vox/$t.wav $o --out "out/$t ${o/=/_}.wav" | sed -n '/^pitch:/,$p'
+              B=target/base/release/examples/tune
+              if [ -x $B ]; then
+                echo "-- base"
+                $B vox/$t.wav $o --out "out/base $t ${o/=/_}.wav" | sed -n '/^pitch:/,$p'
+              fi
             done
           done
           [ -s vox/imy1.wav ] || exit 0
