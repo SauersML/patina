@@ -4517,7 +4517,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
-    if events.is_empty() {
+    if events.is_empty() && vocal_specs.is_empty() {
         return Err("song contains no events".into());
     }
 
