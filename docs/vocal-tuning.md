@@ -210,13 +210,39 @@ The likely cause is that a high-order LPC on high voices models the
 harmonics rather than the envelope. The residual is then not pulse-like,
 and frame switching adds roughness. Lowering stays on plain TD-PSOLA.
 
+### Lowering: marks on glottal closures (kept), gap filling (dropped)
+
+Two more attempts at lowering, each judged by an A/B in the `vocal` CI
+workflow against plain TD-PSOLA:
+
+- **Marks on glottal closures (kept).** Each run's marks are moved
+  together, all by the same share of a period, onto the sharpest change in
+  each cycle: the largest smoothed squared derivative, which is where a
+  cycle's energy starts. A grain's window then peaks on the pulse, and the
+  dip that lowering leaves between windows falls on the quiet end of the
+  period.
+  - Envelope distance: Twinkle 3.05 → 2.84 dB at −4 and 3.24 → 3.13 dB at
+    −7; at +3, 3.02 → 2.81 dB.
+  - Worst held-note error on Twinkle at −4: 22.7 → 17.3 cents.
+  - The soprano take and the long a cappella stay within 0.02 dB. HNR is
+    within 0.1 dB, except the soprano take, which loses 0.1 to 0.4 dB.
+- **Gap filled by each grain's own decay (dropped).** Each grain held full
+  weight until a half-period crossfade, and its last stretch was carried on
+  by linear prediction from its own cycle. This made envelope distance
+  0.5 to 1.5 dB worse on every take, and HNR slightly worse.
+
+The long a cappella (`imy1`, 209 s) with plain TD-PSOLA at −4: held notes
+0.5 cents mean error (worst 2.0), envelope distance 2.81 dB (6.33 for
+resampling), HNR 13.9 → 12.7 dB. Its 42 notes are right: the file is
+silence apart from three 15 s sung stretches, at about 45, 90 and 160 s,
+with 14 notes each (`--voicing` in `examples/tune.rs` shows this).
+
 ## Not done yet
 
 - A note editor in the GUI.
 - Polyphonic material: PSOLA needs one voice.
 - Shifts beyond about an octave, and a better lowering than plain TD-PSOLA
-  (to try next: grains aligned to glottal closures, a window filled to the
-  synthesis spacing from the grain's own decay).
+  (HNR still drops about 1 to 2 dB at −4 to −7).
 - A true-envelope formant correction for very large shifts.
 - Tony's note HMM as an alternative segmenter.
 - Splitting and joining notes by hand.

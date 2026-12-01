@@ -146,6 +146,7 @@ pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64
             m = best;
             ms.push(m);
         }
+        align_to_closures(x, &mut ms, rate);
         voiced_marks.push(ms);
     }
     // stitch: unvoiced marks fill the gaps
@@ -219,6 +220,76 @@ pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64
         );
     }
     out
+}
+
+/// Move a run's marks, all by the same share of a period, onto the
+/// glottal closures: the sharpest change in each cycle (the largest
+/// squared derivative, lightly smoothed), where a cycle's energy starts.
+/// The marks keep their spacing, so the grains still match cycle to cycle;
+/// centered on the closure, a grain's window peaks on the pulse and its
+/// tapers fall on the quiet end of the period, which is where lowering
+/// leaves the gaps between grains. Left alone when the closures do not
+/// sit at one phase (circular mean resultant under 0.3).
+fn align_to_closures(x: &[f32], ms: &mut [f64], rate: f32) {
+    if ms.len() < 3 {
+        return;
+    }
+    let smooth = ((0.00025 * rate as f64).round() as isize).max(1);
+    let d2 = |i: isize| -> f64 {
+        let mut acc = 0.0;
+        for j in i - smooth..=i + smooth {
+            if j >= 1 && (j as usize) < x.len() {
+                let d = (x[j as usize] - x[j as usize - 1]) as f64;
+                acc += d * d;
+            }
+        }
+        acc
+    };
+    let (mut cs, mut sn) = (0.0f64, 0.0f64);
+    let mut count = 0usize;
+    for k in 0..ms.len() - 1 {
+        let p = ms[k + 1] - ms[k];
+        if p < 4.0 {
+            continue;
+        }
+        let m = ms[k].round() as isize;
+        let half = (p * 0.5) as isize;
+        let mut best = m;
+        let mut best_v = f64::MIN;
+        for i in m - half..m + half {
+            let v = d2(i);
+            if v > best_v {
+                best_v = v;
+                best = i;
+            }
+        }
+        let th = 2.0 * PI * (best - m) as f64 / p;
+        cs += th.cos();
+        sn += th.sin();
+        count += 1;
+    }
+    if count == 0 {
+        return;
+    }
+    let r = (cs * cs + sn * sn).sqrt() / count as f64;
+    if r < 0.3 {
+        return;
+    }
+    let phase = sn.atan2(cs) / (2.0 * PI);
+    let n = ms.len();
+    let mean_p = (ms[n - 1] - ms[0]) / (n - 1) as f64;
+    for m in ms.iter_mut() {
+        *m += phase * mean_p;
+    }
+    // keep them in order and in the take
+    for k in 1..n {
+        if ms[k] <= ms[k - 1] + 1.0 {
+            ms[k] = ms[k - 1] + 1.0;
+        }
+    }
+    for m in ms.iter_mut() {
+        *m = m.clamp(0.0, (x.len() - 1) as f64);
+    }
 }
 
 /// A monotone piecewise-linear map between output time and take time,
