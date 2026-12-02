@@ -3287,6 +3287,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut gtr_capo: Option<u8> = None;
                 let mut gtr_tune: Option<[f32; crate::guitar::STRINGS]> = None;
                 let mut gtr_grid: Option<f64> = None;
+                let mut gtr_damp: Option<String> = None;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
                 let inst_line = line.split_whitespace().skip(2).any(|o| {
@@ -3457,6 +3458,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         })?);
                     } else if let Some(v) = opt.strip_prefix("tune=") {
                         gtr_tune = Some(crate::guitar::score::parse_tuning(v).map_err(err)?);
+                    } else if let Some(v) = opt.strip_prefix("damp=") {
+                        gtr_damp = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("grid=") {
                         let g = v
                             .parse_finite::<f64>()
@@ -3654,17 +3657,21 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     let tuning = gtr_tune.unwrap_or(crate::guitar::score::STANDARD);
                     let capo = gtr_capo.unwrap_or(0);
-                    gtr_score = Some(crate::guitar::score::GuitarScore::new(
+                    let mut score = crate::guitar::score::GuitarScore::new(
                         tuning,
                         capo,
                         gtr_grid.unwrap_or(0.5),
                         bpm,
-                    ));
+                    );
+                    if let Some(v) = &gtr_damp {
+                        score.damp_strings(v, 0.0).map_err(err)?;
+                    }
+                    gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
                         crate::guitar::GuitarSpec { preset, tuning, capo },
                     ));
-                } else if gtr_capo.is_some() || gtr_tune.is_some() || gtr_grid.is_some() {
-                    return Err(err("capo=, tune= and grid= belong to a guitar track".into()));
+                } else if gtr_capo.is_some() || gtr_tune.is_some() || gtr_grid.is_some() || gtr_damp.is_some() {
+                    return Err(err("capo=, tune=, grid= and damp= belong to a guitar track".into()));
                 }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {

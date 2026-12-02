@@ -38,6 +38,7 @@ jobs:
           $X note 6 0 steel 1.0 | tee -a out/checks.txt
           $X note 2 0 nylon 0.7 | tee -a out/checks.txt
           $X song songs/guitar.song | tee -a out/checks.txt
+          $X release | tee -a out/checks.txt
           $X harmonics | tee -a out/checks.txt
       # A/B against real guitars: CC0 recordings from Freesound (the public
       # 128 kbps previews), fetched at run time and checked by sha256. They
@@ -74,9 +75,13 @@ jobs:
             $X wav "$R/nyG.wav" G3 0.05
             echo "=== A/B model: the same notes"
             $X note 6 0 steel 0.8
+            $X note 6 0 steel 0.8 open
             $X note 1 0 steel 0.8
+            $X note 1 0 steel 0.8 open
             $X note 6 0 nylon 0.7
+            $X note 6 0 nylon 0.7 open
             $X note 3 0 nylon 0.7
+            $X note 3 0 nylon 0.7 open
           } | tee -a out/checks.txt
       - name: Render
         run: target/release/examples/guitar_check render songs/guitar.song out/guitar.wav

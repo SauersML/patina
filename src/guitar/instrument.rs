@@ -23,7 +23,14 @@ const BLOCK: u32 = 16;
 /// across the strings, a finger touching a harmonic node, a dead note.
 const R_LIFT: f64 = 2.5;
 const R_STOP: f64 = 3.0;
-const R_HARMONIC: f64 = 6.0;
+/// A harmonic's fingertip, a point resistance (see string.rs): a string
+/// loses the most energy into one per pass at R = 2 sqrt(T mu), 0.3-2.1
+/// N s/m over these strings (impedance 0.17-1.04); a light touch sits in
+/// that range. Far above it the finger reflects like a fret and the parts
+/// of the string either side ring on until it lifts.
+const R_HARMONIC: f64 = 1.0;
+/// How long a harmonic's touching finger stays after the pluck, s.
+const HARMONIC_HOLD_S: f64 = 0.072;
 const R_DEAD: f64 = 6.0;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
@@ -60,6 +67,11 @@ pub struct GuitarInstrument {
     stopped: [bool; STRINGS],
     /// palm-muted pluck flag per string (until its next pluck)
     palm_note: [bool; STRINGS],
+    /// a harmonic's touch point (m from the saddle) for the next pluck
+    harm_pin: [Option<f64>; STRINGS],
+    /// the song set the picking point (`gtr_pos`): it then holds for
+    /// harmonics too
+    pos_set: bool,
     /// which string a MIDI-style key is sounding on
     keys: [Option<u8>; STRINGS],
     queue: Vec<(u32, Action)>,
@@ -92,6 +104,8 @@ impl GuitarInstrument {
             bends: [BendState::default(); STRINGS],
             stopped: [false; STRINGS],
             palm_note: [false; STRINGS],
+            harm_pin: [None; STRINGS],
+            pos_set: false,
             keys: [None; STRINGS],
             queue: Vec::with_capacity(64),
             rng: Rng::new(crate::rng::seed(0x6017)),
@@ -103,7 +117,10 @@ impl GuitarInstrument {
 
     pub fn set_param(&mut self, param: Param, v: f32) -> bool {
         match param {
-            Param::GtrPos => self.p.pos = v,
+            Param::GtrPos => {
+                self.p.pos = v;
+                self.pos_set = true;
+            }
             Param::GtrFinger => self.p.finger = v,
             Param::GtrPalm => {
                 self.p.palm = v;
@@ -180,8 +197,9 @@ impl GuitarInstrument {
                     let scale = self.strings[s].scale();
                     let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
                     self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
-                    let lift = ((0.012 + 0.06) * self.sr) as u32;
+                    let lift = (HARMONIC_HOLD_S * self.sr) as u32;
                     self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
+                    self.harm_pin[s] = Some(x);
                 }
                 self.pluck_now(s, vel, up, dead);
             }
@@ -257,8 +275,27 @@ impl GuitarInstrument {
         // fingertip pulls up and away (free stroke, ~45 degrees)
         let pick_angle = if up { 0.3 } else { -0.3 };
         let angle = pick_angle * (1.0 - f) + 0.75 * f;
-        let x = (self.p.pos as f64 * scale + 0.004 * self.jitter())
-            .clamp(0.02, 0.5 * self.strings[s].length());
+        let width = 0.002 + 0.0075 * f;
+        let x = match self.harm_pin[s] {
+            // a harmonic: the player picks where the sounded mode moves,
+            // its antinode nearest the bridge, L/(2N) (unless the song set
+            // the picking point)
+            Some(xt) if !self.pos_set => {
+                let l = self.strings[s].length();
+                let n = sounded_mode(xt, l);
+                let x = l / (2.0 * n as f64) + 0.004 * self.jitter();
+                assert!(
+                    x > width,
+                    "string {}: harmonic mode {n} has its antinode {:.1} mm from the bridge, \
+                     under the {:.1} mm contact; set gtr_pos to pick it elsewhere",
+                    s + 1,
+                    1e3 * x,
+                    1e3 * width
+                );
+                x
+            }
+            _ => (self.p.pos as f64 * scale + 0.004 * self.jitter()).clamp(0.02, 0.5 * self.strings[s].length()),
+        };
         let fmax = 4.0 - 1.0 * f;
         let spec = PluckSpec {
             x,
@@ -266,7 +303,7 @@ impl GuitarInstrument {
             angle,
             // contact width: a plectrum's edge to a fingertip (Woodhouse
             // 2012 uses 7.5 mm for the finger)
-            width: 0.002 + 0.0075 * f,
+            width,
             // stick: a plectrum crossing the string to a finger holding it
             // (Derveaux 2003 used 15 ms; kept short so the note speaks on time)
             t_stick: 0.0015 + 0.008 * f,
@@ -275,6 +312,24 @@ impl GuitarInstrument {
             r_contact: 0.3 + 1.7 * f,
         };
         self.strings[s].pluck(spec);
+        // a harmonic: the touching finger holds the string still at the
+        // node while the pluck pulls it (a contact, not only a damper), so
+        // the string leaves with a kink there and its energy lies in the
+        // modes with a node at the touch. The finger's reaction is the
+        // static one: F G(x_t, x_p) / G(x_t, x_t), G the string's Green's
+        // function, x(L - x') / (T L) for x <= x'.
+        if let Some(xt) = self.harm_pin[s].take() {
+            let l = self.strings[s].length();
+            let xp = spec.x;
+            let ratio = if xp <= xt { xp / xt } else { (l - xp) / (l - xt) };
+            self.strings[s].pluck(PluckSpec {
+                x: xt,
+                force: -ratio * spec.force,
+                width: 0.004,
+                r_contact: 0.0,
+                ..spec
+            });
+        }
     }
 
     /// A strum: the pick crosses the strings in turn.
@@ -441,5 +496,20 @@ impl GuitarInstrument {
             }
         }
         ((l * VOLTS_PER_PA) as f32, (r * VOLTS_PER_PA) as f32)
+    }
+}
+
+/// The mode a harmonic touch at `xt` (m from the saddle) sounds on a
+/// vibrating length `l`: the lowest N with a node k l / N under the
+/// fingertip's pad (within half its 4 mm of the touch).
+pub(crate) fn sounded_mode(xt: f64, l: f64) -> u32 {
+    assert!(xt > 0.0 && xt < l, "harmonic touch at {xt} m on a {l} m string");
+    let mut n = 2u32;
+    loop {
+        let k = (xt * n as f64 / l).round();
+        if k >= 1.0 && (xt - k * l / n as f64).abs() < 0.002 {
+            return n;
+        }
+        n += 1;
     }
 }

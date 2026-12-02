@@ -78,13 +78,6 @@ const C_AIR: f64 = 343.0;
 const MIC_R: f64 = 1.0;
 /// The highest body mode, Hz.
 const TOP_HZ: f64 = 12_000.0;
-/// The bridge admittance's strongest low peak, dB re 1 m/s/N. Measured:
-/// -19.3 dB at a small steel-string guitar's main top mode (Hess 2013,
-/// Savart J. art. 19: the peak of his fitted two-oscillator model, Table 1,
-/// Q 11); about -15 dB on a classical guitar at the low E saddle (Elie,
-/// Gautier & David 2012, JASA 132, Fig. 7a, read off the plot: +4 dB re
-/// their 0.094 m/s/N reference). Between them.
-const TOP_PEAK_DB: f64 = -17.0;
 /// Statistical modes: mean gap below `STAT_KNEE_HZ`, Hz (Woodhouse 2004b).
 const STAT_GAP_HZ: f64 = 38.0;
 const STAT_KNEE_HZ: f64 = 2_500.0;
@@ -185,13 +178,19 @@ struct BodyData {
     /// saddle spacing, m
     spacing: f64,
     seed: u32,
+    /// the bridge admittance's strongest low peak, dB re 1 m/s/N, measured
+    /// with the Qs in `low` (they go together: mass = Q / (peak omega))
+    top_peak_db: f64,
 }
 
 // Martin D-28, steel strings.
 //   Coupled modes A0 102, T(1,1)2 193, T(1,1)3 204 Hz: Fletcher & Rossing
-//   1998 sec 9.7 (Figs 9.14-9.21). Q: not published for the D-28; we use
-//   Woodhouse 2004b's body-only values for a classical guitar (25/47/59,
-//   string damping removed) -- an assumption.
+//   1998 sec 9.7 (Figs 9.14-9.21). Q: not published for the D-28. The one
+//   published steel-string fit, Hess 2013 Table 1 (R_p 8.99 N s/m on m_p
+//   66.5 g, R_a 0.038 N s/m), gives coupled modes 116 Hz Q 17 and 219 Hz
+//   Q 11 with a bridge peak of -19.3 dB re 1 m/s/N (his Fig. 1b: 15 g/N at
+//   219 Hz): A0 and T(1,1)2 take those. His two-mass model has no back,
+//   so T(1,1)3 keeps the classical guitar's measured 49 (Woodhouse 2004b).
 //   Masses and areas: Hess 2013 (Savart J art. 19, Table 1) measured a
 //   small steel-string guitar (m_p 66.5 g, A 0.0375 m^2, V 11.8 L, hole
 //   0.00811 m^2). The dreadnought top is about 1.4x that area, so m_top =
@@ -209,7 +208,7 @@ struct BodyData {
 const STEEL: BodyData = BodyData {
     low: LowModel {
         target: [102.0, 193.0, 204.0],
-        q: [25.0, 47.0, 59.0],
+        q: [17.0, 11.0, 49.0],
         m_top: 0.092,
         m_back: 0.110,
         back_area: 0.2,
@@ -232,12 +231,18 @@ const STEEL: BodyData = BodyData {
     // Martin service data: 54.8 mm saddle spacing
     spacing: 0.0548,
     seed: 0x0d28,
+    top_peak_db: -19.3,
 };
 
 // Classical guitar, nylon strings.
-//   Coupled modes 91, 205, 225 Hz with body-only Q 25, 47, 59: Woodhouse
-//   2004b's fitted classical guitar (measured Q 20/33/49 with the strings'
-//   damping, corrected for it). We use his three modes rather than
+//   Coupled modes 91, 205, 225 Hz with Q 20, 33, 49: Woodhouse 2004b's
+//   classical guitar measured with its strings in place and damped, peak
+//   about -17 dB re 1 m/s/N at 205 Hz (his Fig. 8, dashed). His
+//   compensated body-only values (25/47/59, peak about -15) remove the
+//   strings' resistance as if every wave left for good, a bound he calls
+//   the worst case ("the actual influence ... rather less"); and the
+//   player's holding adds damping to these modes (his sec. 3.1), so the
+//   measured pair is the one that belongs to a guitar being played. We use his three modes rather than
 //   Christensen & Vistisen's two (100/214) because his Qs come with them.
 //   Masses, volume, hole: Christensen & Vistisen 1980 (m_p 80 g, V 13 L,
 //   88 mm hole, f_h 123 Hz); back 100 g an estimate; back area ratio as
@@ -250,7 +255,7 @@ const STEEL: BodyData = BodyData {
 const NYLON: BodyData = BodyData {
     low: LowModel {
         target: [91.0, 205.0, 225.0],
-        q: [25.0, 47.0, 59.0],
+        q: [20.0, 33.0, 49.0],
         m_top: 0.080,
         m_back: 0.100,
         back_area: 0.2,
@@ -269,6 +274,7 @@ const NYLON: BodyData = BodyData {
     // classical saddle spacing ~58 mm
     spacing: 0.058,
     seed: 0x0c1a,
+    top_peak_db: -17.0,
 };
 
 /// The low model as solved: everything a caller may want to print.
@@ -505,13 +511,17 @@ fn uni(r: &mut Rng) -> f64 {
     r.unipolar() as f64
 }
 
-/// A modal angle, rad: Laplace-distributed with an 18 degree scale (81 %
-/// within +-30 deg, 1 % beyond 80, clamped there; after Woodhouse 2004b's
-/// fitted spread).
+/// A modal angle, rad: Laplace-distributed with an 18 degree scale,
+/// truncated to Woodhouse 2004b's fitted range of +-80 deg (81 % within
+/// +-30 deg). Drawn by the truncated distribution's inverse, so no angle
+/// piles up at the edge of the range.
 fn modal_angle(r: &mut Rng) -> f64 {
-    let u = (1.0 - uni(r)).max(1e-12);
+    const SCALE: f64 = 18.0;
+    const LIMIT: f64 = 80.0;
+    let u = uni(r);
     let sign = if uni(r) < 0.5 { -1.0 } else { 1.0 };
-    (sign * 18.0 * -u.ln()).clamp(-80.0, 80.0).to_radians()
+    let deg = -SCALE * (1.0 - u * (1.0 - (-LIMIT / SCALE).exp())).ln();
+    (sign * deg).to_radians()
 }
 
 /// Solve the three low coupled modes. Returns (Hz, bridge mass, volume
@@ -599,6 +609,28 @@ fn solve_low(lm: &LowModel) -> ([(f64, f64, f64); 3], LowSolved) {
         f_back: (kb / lm.m_back).sqrt() / tp,
     };
     (out, solved)
+}
+
+/// The peak magnitude of the coupled modes' summed vertical driving-point
+/// admittance, m/s per N, scanned 0.02 Hz apart over 40-400 Hz.
+fn low_peak(modes: &[BodyMode]) -> f64 {
+    let mut best: f64 = 0.0;
+    let mut hz = 40.0;
+    while hz < 400.0 {
+        let w = 2.0 * PI * hz;
+        let (mut re, mut im) = (0.0, 0.0);
+        for m in modes {
+            // i w / (m (w0^2 - w^2 + i w w0 / Q))
+            let w0 = 2.0 * PI * m.hz;
+            let (a, b) = (w0 * w0 - w * w, w * w0 / m.q);
+            let d = m.mass * (a * a + b * b);
+            re += w * b / d;
+            im += w * a / d;
+        }
+        best = best.max((re * re + im * im).sqrt());
+        hz += 0.02;
+    }
+    best
 }
 
 /// K x = w^2 M x for symmetric K and diagonal M: eigenvalues ascending
@@ -716,14 +748,15 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     }
     // the low model's mass-line level per unit bridge force above its modes
     let piston_level: f64 = modes.iter().map(|m| m.rad[0] / m.mass).sum::<f64>().abs();
-    // The piston model's masses are the plate's, not what the saddle feels:
-    // with the published Qs its strongest mode peaked at -10 to -11 dB re
-    // 1 m/s/N, 5-9 dB over measured guitars. Every coupled mode is made
-    // heavier at the bridge by one factor so the strongest peaks at
-    // TOP_PEAK_DB (frequencies, Qs and the radiation per unit volume kept).
-    let peak = |m: &BodyMode| m.q / (m.mass * 2.0 * PI * m.hz);
-    let strongest = modes.iter().map(peak).fold(0.0, f64::max);
-    let heavier = (strongest / 10f64.powf(TOP_PEAK_DB / 20.0)).max(1.0);
+    // The piston masses are the plates', estimated; the saddle feels the
+    // measured admittance. Every coupled mode's bridge mass is scaled by
+    // one factor so the low modes' admittance together (the sum, as the
+    // published curves are measured, not one mode's peak alone) peaks at
+    // the published level; frequencies, Qs and the radiation per unit
+    // volume are kept. Steel: the factor comes out near 1 (the estimated
+    // masses already give Hess's peak).
+    let strongest = low_peak(&modes);
+    let heavier = strongest / 10f64.powf(data.top_peak_db / 20.0);
     for m in modes.iter_mut() {
         m.mass *= heavier;
     }

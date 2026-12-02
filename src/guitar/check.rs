@@ -194,7 +194,10 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
     let xd: Vec<f64> = x.iter().map(|&v| v as f64).collect();
     let late = (dur - t0 - 0.6).min(3.0);
     let f = if late > 0.5 {
-        strongest(&xd, sr, f1, 0.03, t0 + 0.5, t0 + 0.5 + late).unwrap_or(f_ph)
+        match strongest(&xd, sr, f1, 0.03, t0 + 0.5, t0 + 0.5 + late) {
+            Some(f) => f,
+            None => return "no ringing peak near the note from 0.5 s on\n".into(),
+        }
     } else {
         f_ph
     };
@@ -259,6 +262,26 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
             .collect();
         let _ = writeln!(out, "first partial's peaks {ta:.2}-{:.2} s: {}", ta + span, row.join(" | "));
     }
+    // the other open strings ringing in sympathy (their fundamentals not
+    // on one of this note's partials), against this note's partials 1, 5,
+    // 6 and 7, all over the same 0.15-0.9 s
+    if t0 + 0.9 <= dur {
+        let lv = |hz: f64| level_db(&xd, sr, hz, t0 + 0.15, 0.75);
+        let l1 = lv(f);
+        let own: Vec<String> = [5.0, 6.0, 7.0].iter().map(|k| format!("{k}: {:+.1}", lv(k * f) - l1)).collect();
+        let open = [82.41, 110.0, 146.83, 196.0, 246.94];
+        let sym: Vec<String> = open
+            .iter()
+            .filter(|&&o| (1..=16).all(|k| (cents(o, k as f64 * f)).abs() > 40.0))
+            .map(|&o| format!("{o:.0} Hz {:+.1}", lv(o) - l1))
+            .collect();
+        let _ = writeln!(
+            out,
+            "0.15-0.9 s, dB re partial 1: partials {} | open strings' fundamentals {}",
+            own.join(" "),
+            sym.join(" ")
+        );
+    }
     // pitch glide: tension modulation makes a hard pluck start sharp
     if let (Some((fa, _)), Some((fb, _))) = (
         partial(x, sr, f, 0.01, t0 + 0.01, t0 + 0.06),
@@ -270,15 +293,18 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
 }
 
 /// One string plucked on a dry instrument (the body's sound, no room).
-pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64) -> Vec<f32> {
+/// `others_open`: the other strings open and free to ring in sympathy;
+/// else they lie damped under the hand, as in a measurement.
+pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64, others_open: bool) -> Vec<f32> {
     let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
     let mut g = GuitarInstrument::new(&spec, SR as f32);
-    let s = (string.clamp(1, 6) - 1) as u8;
+    assert!((1..=STRINGS).contains(&string), "render_note: string {string}, not 1-{STRINGS}");
+    let s = (string - 1) as u8;
     g.event(&GtrEvent::Fret { s, fret, how: super::FretMove::Place });
-    // the other strings lie damped under the hand, as in a measurement
     for o in 0..STRINGS as u8 {
         if o != s {
-            g.event(&GtrEvent::Fret { s: o, fret: -1.0, how: super::FretMove::Place });
+            let f = if others_open { 0.0 } else { -1.0 };
+            g.event(&GtrEvent::Fret { s: o, fret: f, how: super::FretMove::Place });
         }
     }
     g.event(&GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: false });
@@ -384,7 +410,7 @@ pub fn check_body(preset: Preset) -> String {
     if let Some(top) = peaks.first() {
         let _ = writeln!(
             out,
-            "  strongest low peak {:.1} dB re 1 m/s/N at {:.0} Hz (measured: -19.3 small steel-string, Hess 2013; about -15 classical, Elie et al. 2012)",
+            "  strongest low peak {:.1} dB re 1 m/s/N at {:.0} Hz (measured: steel-string -19.3 at 219 Hz, Hess 2013; classical about -17 at 205 Hz, Woodhouse 2004b Fig. 8)",
             20.0 * top.1.log10(),
             top.0
         );
@@ -400,12 +426,47 @@ pub fn check_body(preset: Preset) -> String {
         band(1000.0, 4000.0)
     );
     let _ = writeln!(out, "  mean level 400-500 Hz {:.1} dB (the published dip)", band(400.0, 500.0));
+    // the low range point by point against the measured curves: Hess
+    // 2013's steel-string model (Table 1) and Woodhouse 2004b Fig. 8
+    let pts: Vec<String> = [100.0, 116.0, 130.0, 147.0, 165.0, 196.0, 220.0, 247.0]
+        .iter()
+        .map(|&f| format!("{f:.0} {:.1}", 20.0 * mag(f).log10()))
+        .collect();
+    let _ = writeln!(out, "  |Y| dB re 1 m/s/N: {}", pts.join(" | "));
+    let _ = writeln!(
+        out,
+        "  (Hess 2013 steel-string model: 100 -38.1 | 116 -29.0 | 147 -42.3 | 196 -28.1 | 219 -19.3; classical, Woodhouse 2004b Fig. 8, read off: about -50 near 110 Hz, -35 at 150 Hz, peak about -17 at 205 Hz)"
+    );
+    // the in-plane (horizontal) driving point beside the vertical
+    let horiz = |hz: f64| {
+        let w = 2.0 * PI * hz;
+        let (mut re, mut im) = (0.0, 0.0);
+        for m in body.modes() {
+            let wj = 2.0 * PI * m.hz;
+            let (dr, di) = (wj * wj - w * w, w * wj / m.q);
+            let d = m.mass * (dr * dr + di * di);
+            let k = 0.5 * (m.psi[2] * m.psi[2] + m.psi[3] * m.psi[3]);
+            re += w * di / d * k;
+            im += w * dr / d * k;
+        }
+        (re * re + im * im).sqrt().max(1e-12)
+    };
+    for (a, b) in [(80.0f64, 300.0f64), (300.0, 1000.0), (1000.0, 4000.0)] {
+        let n = 400;
+        let (mut sh, mut sv) = (0.0, 0.0);
+        for i in 0..n {
+            let f = a * (b / a).powf(i as f64 / n as f64);
+            sh += horiz(f).powi(2);
+            sv += mag(f).powi(2);
+        }
+        let _ = writeln!(out, "  in-plane / vertical admittance {a:.0}-{b:.0} Hz: {:+.1} dB", 10.0 * (sh / sv).log10());
+    }
     out
 }
 
 /// `patina guitar-check ...`: the report, or a usage error.
 pub fn run(args: &[String]) -> Result<String, String> {
-    let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] | \
+    let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] [open] | \
                  wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon] | harmonics";
     match args.first().map(String::as_str) {
         Some("body") => Ok(check_body(parse_preset(args.get(1))?)),
@@ -414,14 +475,22 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let preset = parse_preset(args.get(3))?;
             let vel: f32 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(0.8);
+            let open = match args.get(5).map(String::as_str) {
+                None => false,
+                Some("open") => true,
+                Some(o) => return Err(format!("note: '{o}' is not 'open'")),
+            };
             if !(1..=6).contains(&s) {
                 return Err("string is 1 (high e) to 6 (low E)".into());
             }
-            let x = render_note(preset, s, fret, vel, 4.0);
+            let x = render_note(preset, s, fret, vel, 4.0, open);
             let f1 = midi_hz(standard()[s - 1] as f64 + fret as f64);
             let phys = preset.strings()[s - 1];
             let b_model = super::string::inharmonicity(&phys, preset.neck().scale * 2f64.powf(-fret as f64 / 12.0), f1);
-            let mut out = format!("string {s} fret {fret} ({preset:?}, vel {vel}), dry body sound\n");
+            let mut out = format!(
+                "string {s} fret {fret} ({preset:?}, vel {vel}), dry body sound, other strings {}\n",
+                if open { "open" } else { "damped" }
+            );
             out += &analyse(&x, SR, f1, 0.05, Some((b_model, published_b(preset)[s - 1])));
             if preset == Preset::Nylon && s == 2 && fret == 0.0 {
                 // measured on a classical guitar, strings and body together
@@ -447,6 +516,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
         Some("song") => check_song(args.get(1).ok_or(usage)?),
         Some("harmonics") => check_harmonics(),
+        Some("release") => Ok(check_release()),
         Some("couple") => {
             let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
@@ -589,17 +659,63 @@ fn check_song(path: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cents, harmonic_table};
+    use super::{cents, harmonic_case, harmonic_table, hypha_songs, Preset, SYMPATHETIC};
 
-    /// `3/12*`, `3/7*`, `3/5*`, `3/2.67*`, `3*7`, `3*5`: each sounds the
-    /// partial its touch leaves (the 7th of G about 1372 Hz).
+    /// Modes 2-7 on all six strings, steel and nylon, plectrum and finger:
+    /// each harmonic's strongest sound is its partial, within 20 c.
     #[test]
     fn harmonics_sound_at_their_nodes() {
-        for (tok, k, want, got) in harmonic_table().unwrap() {
-            let c = cents(got, want);
-            println!("{tok}: partial {k}, want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
-            assert!(c.abs() < 20.0, "{tok}: {got} Hz, want partial {k} at {want} Hz");
+        let mut bad = Vec::new();
+        for open in [false, true] {
+            for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
+                for (s, n, want, got, raw, weighted) in harmonic_table(preset, finger, open).unwrap() {
+                    let c = cents(got, want);
+                    println!("{preset:?} finger {finger} others open {open} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+                    if c.abs() >= 20.0 {
+                        bad.push(format!(
+                            "{preset:?} finger {finger} others open {open} {s}*{n}: {got:.1} Hz, want {want:.1} ({raw:+.1} dB raw, {weighted:+.1} at 60 phon)"
+                        ));
+                    }
+                }
+            }
         }
+        assert!(bad.is_empty(), "harmonics off their partial:\n{}", bad.join("\n"));
+    }
+
+    /// The harmonics that lose to an open string left ringing still do,
+    /// by the verified margin within 3 dB: the realistic behaviour pinned,
+    /// so any change to it is seen.
+    #[test]
+    fn sympathetic_rivals_win_by_their_margin() {
+        let mut bad = Vec::new();
+        for &(preset, finger, s, n, rival, verified) in &SYMPATHETIC {
+            let (want, got, _raw, weighted) = harmonic_case(preset, finger, s, n, true, &[]).unwrap();
+            println!("{preset:?} finger {finger} {s}*{n}: got {got:.1} Hz, {weighted:+.1} dB at 60 phon (verified {verified:+.1})");
+            if cents(got, want).abs() < 20.0 || (weighted - verified).abs() > 3.0 {
+                bad.push(format!(
+                    "{preset:?} finger {finger} {s}*{n} against string {}: got {got:.1} Hz (want {want:.1}), {weighted:+.1} dB, verified {verified:+.1}",
+                    rival[0]
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "sympathetic cases changed:\n{}", bad.join("\n"));
+    }
+
+    /// Hypha's two harmonic lines, with a player's damping (nylon, fingers, room off):
+    /// every note is heard at the partial its touch sounds, within 20 c.
+    #[test]
+    fn hyphas_harmonic_lines_sound_their_partials() {
+        let mut bad = Vec::new();
+        for (line, rows) in hypha_songs().unwrap() {
+            for (tok, want, got, raw, weighted) in rows {
+                let c = cents(got, want);
+                println!("{line}: {tok}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+                if c.abs() >= 20.0 {
+                    bad.push(format!("{tok} in '{line}': {got:.1} Hz, want {want:.1} ({raw:+.1} dB raw, {weighted:+.1} at 60 phon)"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "Hypha's harmonics off their partial:\n{}", bad.join("\n"));
     }
 
     /// The demo song parses, and its guitars sound: finite, audible, under
@@ -621,44 +737,501 @@ mod tests {
 
 // --- natural harmonics touched at any node ---
 
-/// The harmonics a song text plays on string 3 (G, steel): each token's
-/// strongest sounding frequency against the partial its touch leaves,
-/// k f1 sqrt((1 + B k^2) / (1 + B)). (token, k, want Hz, got Hz).
-pub fn harmonic_table() -> Result<Vec<(&'static str, f64, f64, f64)>, String> {
-    let cases: [(&str, f64); 6] =
-        [("3/12*", 2.0), ("3/7*", 3.0), ("3/5*", 4.0), ("3/2.67*", 7.0), ("3*7", 7.0), ("3*5", 5.0)];
-    let mut text = String::from("bpm 60\ntrack g guitar=steel vel=0.8\n");
-    for (tok, _) in cases {
-        text += &format!("{tok}:3 ");
+/// ISO 226:2003 equal-loudness contours (Table 1): frequency, alpha_f,
+/// L_U, T_f.
+const ISO226: [(f64, f64, f64, f64); 29] = [
+    (20.0, 0.532, -31.6, 78.5),
+    (25.0, 0.506, -27.2, 68.7),
+    (31.5, 0.480, -23.0, 59.5),
+    (40.0, 0.455, -19.1, 51.1),
+    (50.0, 0.432, -15.9, 44.0),
+    (63.0, 0.409, -13.0, 37.5),
+    (80.0, 0.387, -10.3, 31.5),
+    (100.0, 0.367, -8.1, 26.5),
+    (125.0, 0.349, -6.2, 22.1),
+    (160.0, 0.330, -4.5, 17.9),
+    (200.0, 0.315, -3.1, 14.4),
+    (250.0, 0.301, -2.0, 11.4),
+    (315.0, 0.288, -1.1, 8.6),
+    (400.0, 0.276, -0.4, 6.2),
+    (500.0, 0.267, 0.0, 4.4),
+    (630.0, 0.259, 0.3, 3.0),
+    (800.0, 0.253, 0.5, 2.2),
+    (1000.0, 0.250, 0.0, 2.4),
+    (1250.0, 0.246, -2.7, 3.5),
+    (1600.0, 0.244, -4.1, 1.7),
+    (2000.0, 0.243, -1.0, -1.3),
+    (2500.0, 0.243, 1.7, -4.2),
+    (3150.0, 0.243, 2.5, -6.0),
+    (4000.0, 0.242, 1.2, -5.4),
+    (5000.0, 0.242, -2.1, -1.5),
+    (6300.0, 0.245, -7.1, 6.0),
+    (8000.0, 0.254, -11.2, 12.6),
+    (10000.0, 0.271, -10.7, 13.9),
+    (12500.0, 0.301, -3.1, 12.3),
+];
+
+/// The sound pressure level (dB) at which a tone at `hz` sounds as loud as
+/// `phon` phon (ISO 226:2003 eq. 1, interpolated in log frequency between
+/// the table's frequencies).
+pub fn iso226_spl(hz: f64, phon: f64) -> f64 {
+    assert!((ISO226[0].0..=ISO226[28].0).contains(&hz), "ISO 226 covers 20 Hz-12.5 kHz, not {hz} Hz");
+    let lp = |i: usize| {
+        let (_, af, lu, tf) = ISO226[i];
+        let a = 4.47e-3 * (10f64.powf(0.025 * phon) - 1.15) + (0.4 * 10f64.powf((tf + lu) / 10.0 - 9.0)).powf(af);
+        10.0 / af * a.log10() - lu + 94.0
+    };
+    let i = ISO226.windows(2).position(|w| hz <= w[1].0).unwrap();
+    let u = (hz / ISO226[i].0).ln() / (ISO226[i + 1].0 / ISO226[i].0).ln();
+    lp(i) * (1.0 - u) + lp(i + 1) * u
+}
+
+/// What is heard of x over [t0, t0 + 32768 samples), against the partial
+/// `want` Hz: every component's energy within +-1.5% of its frequency
+/// (Hann-windowed power summed over the band), and that energy weighted by
+/// how loud it sounds at 60 phon (ISO 226:2003). Returns (got Hz, raw
+/// margin dB, weighted margin dB): got is the loudest band's peak (fine
+/// scan), the margins are the band at `want` over the strongest band
+/// clear of it (centres more than 3% away), unweighted and weighted. The
+/// partial's own overtones (2, 3, ... times `want`: a harmonic at the 12th
+/// fret sounds modes 2, 4, 6 ... as one note) are the same note heard, not
+/// a rival, and are left out of both.
+fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), String> {
+    const HALF: f64 = 0.015;
+    let n = crate::spectral::FFT_MAX;
+    let s0 = (t0 * sr) as usize;
+    if s0 + n > x.len() {
+        return Err(format!("heard: {} samples from {t0} s needed, {} there", n, x.len()));
     }
-    text.push('\n');
-    let song = crate::song::parse_song_text(&text)?;
-    let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
-    let p = Preset::Steel;
-    let f1 = midi_hz(standard()[2] as f64);
-    let b = super::string::inharmonicity(&p.strings()[2], p.neck().scale, f1);
+    let mut re: Vec<f32> = (0..n)
+        .map(|i| (x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())) as f32)
+        .collect();
+    let mut im = vec![0.0f32; n];
+    crate::spectral::fft(&mut re, &mut im, false);
+    let bin = sr / n as f64;
+    // prefix sums of the power over bins
+    let mut cum = vec![0.0f64; n / 2 + 1];
+    for k in 0..n / 2 {
+        cum[k + 1] = cum[k] + (re[k] as f64).powi(2) + (im[k] as f64).powi(2);
+    }
+    let band = |hz: f64| {
+        let lo = ((hz * (1.0 - HALF) / bin).round() as usize).max(1);
+        let hi = ((hz * (1.0 + HALF) / bin).round() as usize).min(n / 2);
+        10.0 * (cum[hi + 1] - cum[lo]).max(1e-300).log10()
+    };
+    let weight = |hz: f64| 60.0 - iso226_spl(hz, 60.0);
+    let (lo, hi) = ((60.0 / bin).ceil() as usize, (5000.0 / bin) as usize);
+    let (mut top, mut top_w) = (0usize, f64::MIN);
+    let (mut other, mut other_w) = (f64::MIN, f64::MIN);
+    for k in lo..=hi {
+        let hz = k as f64 * bin;
+        let r = hz / want;
+        if r > 1.5 && (r / r.round() - 1.0).abs() <= 2.0 * HALF {
+            continue;
+        }
+        let e = band(hz);
+        let w = e + weight(hz);
+        if w > top_w {
+            top_w = w;
+            top = k;
+        }
+        if (hz / want - 1.0).abs() > 2.0 * HALF {
+            other = other.max(e);
+            other_w = other_w.max(w);
+        }
+    }
+    let f = top as f64 * bin;
+    let got = strongest(x, sr, f, HALF, t0, t0 + n as f64 / sr)
+        .ok_or_else(|| format!("heard: no peak within 1.5% of {f:.1} Hz"))?;
+    let e = band(want);
+    Ok((got, e - other, e + weight(want) - other_w))
+}
+
+/// The harmonics that, with every other string open, lose to an open
+/// string ringing in sympathy: (preset, finger, string, mode, the rival
+/// string and any next one that wins once it is damped, the margin at 60
+/// phon against the first, dB, as verified). The nylon G sits 2%
+/// under the body's 205 Hz mode (Woodhouse's measured classical guitar);
+/// the steel rival is the A string's second partial. A player damps the
+/// rival (`!G`, `damp=G`); left ringing, it wins by about this margin.
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 9] = [
+    (Preset::Steel, true, 1, 6, &[5], -1.9),
+    (Preset::Steel, true, 1, 7, &[5], -1.7),
+    (Preset::Steel, true, 2, 7, &[5], -0.7),
+    (Preset::Nylon, false, 2, 7, &[3], -2.4),
+    (Preset::Nylon, true, 1, 5, &[3], -0.4),
+    (Preset::Nylon, true, 1, 6, &[3], -6.5),
+    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -16.2),
+    (Preset::Nylon, true, 2, 6, &[3], -6.2),
+    (Preset::Nylon, true, 2, 7, &[3], -8.1),
+];
+
+/// One natural harmonic, string `s` (1-6) mode `n`, on `preset` with a
+/// plectrum or a `finger`, on a fresh guitar, picked where a song picks
+/// it: (want Hz, got Hz, raw margin dB, weighted margin dB), want = N f1
+/// sqrt((1 + B N^2) / (1 + B)), got and the margins as `heard` finds them
+/// 0.15-0.83 s after the pluck. `others_free`: the other strings open and
+/// ringing in sympathy, except `muted` (1-6, as a `!` mark mutes them);
+/// else they all lie damped under the hand, as in a measurement of one
+/// string.
+pub fn harmonic_case(
+    preset: Preset,
+    finger: bool,
+    s: usize,
+    n: usize,
+    others_free: bool,
+    muted: &[usize],
+) -> Result<(f64, f64, f64, f64), String> {
+    use crate::song::Param;
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+    let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
+    let f1 = midi_hz(standard()[s - 1] as f64);
+    let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);
+    let mut g = GuitarInstrument::new(&spec, SR as f32);
+    g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
+    for o in 0..STRINGS {
+        let open = o == s - 1 || (others_free && !muted.contains(&(o + 1)));
+        let fret = if open { 0.0 } else { -1.0 };
+        g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+    }
+    let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
+    g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+    let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
+    let k = n as f64;
+    let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+    let (got, raw, weighted) = heard(&x, SR, 0.15, want)?;
+    Ok((want, got, raw, weighted))
+}
+
+/// Every natural harmonic, modes 2 to 7 on all six strings: (string, mode,
+/// want, got, raw margin, weighted margin), as `harmonic_case`. With the
+/// others open, the `SYMPATHETIC` cases are played as a player plays
+/// them, their rival string damped.
+pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64, f64, f64)>, String> {
     let mut out = Vec::new();
-    for (i, (tok, k)) in cases.iter().enumerate() {
-        let t0 = 3.0 * i as f64 + 0.3;
-        // the strongest component over the guitar's range, then refined
-        let coarse = peaks(&x, SR, t0, 1.5, 150.0, 2500.0, 1.0);
-        let got = coarse
-            .first()
-            .and_then(|c| strongest(&x, SR, c.0, 0.004, t0, t0 + 1.5))
-            .unwrap_or(f64::NAN);
-        let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
-        out.push((*tok, *k, want, got));
+    for s in 1..=STRINGS {
+        for n in 2..=7 {
+            let muted: Vec<usize> = SYMPATHETIC
+                .iter()
+                .filter(|c| others_free && c.0 == preset && c.1 == finger && c.2 == s && c.3 == n)
+                .flat_map(|c| c.4.iter().copied())
+                .collect();
+            let (want, got, raw, weighted) = harmonic_case(preset, finger, s, n, others_free, &muted)?;
+            out.push((s, n, want, got, raw, weighted));
+        }
+    }
+    Ok(out)
+}
+
+/// Hypha's two harmonic lines (mails 6e7qov75, pdxtkuwo), as written plus
+/// the damping a player gives them (the strings the line does not play
+/// held muted, `damp=`; the G muted as the B's harmonic sounds), on a
+/// nylon guitar played with the fingers: per line, each note's (token,
+/// want Hz, got Hz, raw margin, weighted margin), heard 0.15-0.83 s after
+/// it starts. want: the partial of the mode the touch sounds.
+///
+/// Measured with the room off (bus reverb_wet 0, no reverb_send), as the
+/// 288 single-note cases are: the test is about the instrument. Hypha's
+/// songs send 0.2 to the reverb, and the bus reverb is on by default; the
+/// room sustains the body's knock (its ~205 Hz mode, gone from the dry
+/// guitar within ~0.1 s) for its 1.5 s T60, and in a full-mix FFT that
+/// tail can stand beside, or over, a soft high harmonic.
+pub fn hypha_songs() -> Result<Vec<(String, Vec<(String, f64, f64, f64, f64)>)>, String> {
+    let preset = Preset::Nylon;
+    let scale = preset.neck().scale;
+    let mut out = Vec::new();
+    for (line, toks) in [
+        ("damp=e,B,D,A 3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", vec![("3/12*", 0.0), ("3/7*", 3.0), ("3/5*", 6.0), ("3/2.67*", 9.0), ("6/2.67*", 13.0)]),
+        ("damp=e,D,A,E 3*7:4 3*5:4 2*7!G:4", vec![("3*7", 0.0), ("3*5", 4.0), ("2*7", 8.0)]),
+    ] {
+        let text = format!("bpm 60\nautomate reverb_wet\n0\ntrack t guitar=nylon vel=0.6 gtr_finger=1\n{line}\n");
+        let song = crate::song::parse_song_text(&text)?;
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+        let mut rows = Vec::new();
+        for (tok, t) in toks {
+            let s: usize = tok[..1].parse().unwrap();
+            // the touch, m from the saddle: over the fret, or at 1/N from the nut
+            let xt = match tok.split_once('/') {
+                Some((_, f)) => scale * 2f64.powf(-f.trim_end_matches('*').parse::<f64>().unwrap() / 12.0),
+                None => scale * (1.0 - 1.0 / tok[2..].parse::<f64>().unwrap()),
+            };
+            let n = super::instrument::sounded_mode(xt, scale) as f64;
+            let f1 = midi_hz(standard()[s - 1] as f64);
+            let b = super::string::inharmonicity(&preset.strings()[s - 1], scale, f1);
+            let want = n * f1 * ((1.0 + b * n * n) / (1.0 + b)).sqrt();
+            let (got, raw, weighted) = heard(&x, SR, t + 0.15, want)?;
+            rows.push((tok.to_string(), want, got, raw, weighted));
+        }
+        out.push((line.to_string(), rows));
     }
     Ok(out)
 }
 
 fn check_harmonics() -> Result<String, String> {
-    let mut out = String::from("natural harmonics on string 3 (G, steel): the strongest sounding frequency\n");
-    out += "  token      partial   want Hz    got Hz   cents\n";
-    for (tok, k, want, got) in harmonic_table()? {
-        out += &format!("  {tok:<9} {k:>7} {want:>9.1} {got:>9.1} {:>+7.1}\n", cents(got, want));
+    let mut out = String::new();
+    for others_free in [false, true] {
+        for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
+            out += &format!(
+                "natural harmonics, {preset:?}, {}, other strings {}: the strongest sound\n",
+                if finger { "finger" } else { "plectrum" },
+                if others_free { "open (ringing in sympathy)" } else { "damped" }
+            );
+            out += "  string mode   want Hz    got Hz   cents   margin dB raw / 60 phon\n";
+            for (s, n, want, got, raw, weighted) in harmonic_table(preset, finger, others_free)? {
+                out += &format!("  {s:>6} {n:>4} {want:>9.1} {got:>9.1} {:>+7.1}   {raw:>+6.1} / {weighted:>+6.1}\n", cents(got, want));
+            }
+        }
+    }
+    out += "harmonics left to ring against an open string (unmarked): margin at 60 phon, verified / now\n";
+    for &(preset, finger, s, n, rival, verified) in &SYMPATHETIC {
+        let (want, got, raw, weighted) = harmonic_case(preset, finger, s, n, true, &[])?;
+        out += &format!(
+            "  {preset:?} {} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz (string {}'s), {raw:+.1} dB raw, {verified:+.1} / {weighted:+.1} at 60 phon\n",
+            if finger { "finger" } else { "pick" },
+            rival[0]
+        );
+    }
+    for (line, rows) in hypha_songs()? {
+        out += &format!("Hypha's song (nylon, finger, room off): {line}\n");
+        out += "  note       want Hz    got Hz   cents   margin dB raw / 60 phon\n";
+        for (tok, want, got, raw, weighted) in rows {
+            out += &format!("  {tok:<9} {want:>8.1} {got:>9.1} {:>+7.1}   {raw:>+6.1} / {weighted:>+6.1}\n", cents(got, want));
+        }
     }
     Ok(out)
+}
+
+// --- the pluck's release step: the modal string against an exact string ---
+
+/// A harmonic's pluck as the instrument plays it (nylon high E, touched at
+/// the node 1/7 from the nut, picked with the finger at L/14), on a rigid
+/// bridge: the vertical bridge force, every sample, from the modal string.
+fn release_modal(secs: f64) -> (Vec<f64>, f64, f64, f64) {
+    use super::string::{GString, PluckSpec, Touch};
+    let preset = Preset::Nylon;
+    let mut st = GString::new(preset.strings()[0], preset.neck(), standard()[0], SR, 0);
+    let l = st.length();
+    let (xt, xp) = (l * (1.0 - 1.0 / 7.0), l / 14.0);
+    let spec = finger_spec(xp);
+    st.touch(Touch::Harmonic, xt, 0.004, 1.0);
+    st.pluck(spec);
+    st.pluck(PluckSpec { x: xt, force: -(xp / xt) * spec.force, width: 0.004, r_contact: 0.0, ..spec });
+    let lift = (0.072 * SR) as usize;
+    let mut out = Vec::with_capacity((secs * SR) as usize);
+    for i in 0..(secs * SR) as usize {
+        if i == lift {
+            st.untouch(Touch::Harmonic);
+        }
+        out.push(st.bridge_force(0.0, 0.0).0);
+        st.step(0.0, 0.0, 0.0, 0.0);
+    }
+    (out, l, st.tension(), preset.strings()[0].mu)
+}
+
+/// The instrument's finger pluck at vel 0.6 (instrument.rs pluck_now).
+fn finger_spec(x: f64) -> super::string::PluckSpec {
+    super::string::PluckSpec {
+        x,
+        force: 3.0 * 0.6f64.powf(1.5),
+        angle: 0.75,
+        width: 0.0095,
+        t_stick: 0.0095,
+        t_release: 0.00048,
+        r_contact: 2.0,
+    }
+}
+
+/// The same pluck on an exact string: the ideal string's wave equation on
+/// a grid with Courant number 1 (d'Alembert's solution, exact at the grid
+/// points; no modes to truncate), 16 steps a sample, the same Gaussian
+/// pluck force with the same rise and release, the same reaction at the
+/// node, the same fingertip and contact pads (implicit point dashpots),
+/// no losses or bending. The bridge force T du/dx at the saddle, averaged
+/// over each sample.
+fn release_exact(secs: f64, l: f64, t: f64, mu: f64) -> Vec<f64> {
+    let spec = finger_spec(l / 14.0);
+    let xt = l * (1.0 - 1.0 / 7.0);
+    let over = 16usize;
+    let dt = 1.0 / (SR * over as f64);
+    let c = (t / mu).sqrt();
+    let n = (l / (c * dt)).round() as usize;
+    let h = l / n as f64;
+    // the time step that makes the Courant number exactly 1 on this grid
+    let dt = h / c;
+    let gauss = |x0: f64, sw: f64| -> Vec<f64> {
+        let v: Vec<f64> = (0..=n).map(|j| (-0.5 * ((j as f64 * h - x0) / sw).powi(2)).exp()).collect();
+        let s: f64 = v.iter().sum::<f64>() * h;
+        v.iter().map(|w| w / s).collect()
+    };
+    let gp = gauss(spec.x, 0.25 * spec.width);
+    let gt = gauss(xt, 0.001);
+    let fv = spec.force * spec.angle.sin();
+    let ratio = spec.x / xt;
+    let rise = |tt: f64| -> f64 {
+        if tt < spec.t_stick {
+            0.5 * (1.0 - (PI * tt / spec.t_stick).cos())
+        } else if tt < spec.t_stick + spec.t_release {
+            0.5 * (1.0 + (PI * (tt - spec.t_stick) / spec.t_release).cos())
+        } else {
+            0.0
+        }
+    };
+    let smooth = |u: f64| {
+        let u = u.clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
+    let contact = |tt: f64| -> f64 {
+        if tt < spec.t_stick {
+            spec.r_contact * smooth(tt / 0.003f64.min(0.5 * spec.t_stick))
+        } else {
+            spec.r_contact * rise(tt)
+        }
+    };
+    let tip = |tt: f64| -> f64 {
+        if tt < 0.072 {
+            smooth(tt / 0.003)
+        } else {
+            1.0 - ((tt - 0.072) / 0.003).min(1.0)
+        }
+    };
+    let (mut u0, mut u1, mut u2) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
+    let k = dt * dt / (mu * h);
+    let pads = [&gp, &gt];
+    let wsq: Vec<f64> = pads.iter().map(|g| g.iter().map(|w| w * w).sum::<f64>() * h).collect();
+    let steps = (secs * SR) as usize * over;
+    let mut out = Vec::with_capacity(steps / over);
+    let mut acc = 0.0;
+    for i in 0..steps {
+        let tt = i as f64 * dt;
+        let f = rise(tt) * fv;
+        for j in 1..n {
+            // point forces on the grid: density g(x) times h is the share
+            let fj = (f * gp[j] - ratio * f * gt[j]) * h;
+            u2[j] = u1[j + 1] + u1[j - 1] - u0[j] + k * fj;
+        }
+        u2[0] = 0.0;
+        u2[n] = 0.0;
+        // the pads, implicit: v = (u2 - u0) / (2 dt) under each, damped
+        for (pi, g) in pads.iter().enumerate() {
+            let r = if pi == 0 { contact(tt) } else { tip(tt) };
+            if r == 0.0 {
+                continue;
+            }
+            let vstar: f64 = (1..n).map(|j| g[j] * (u2[j] - u0[j])).sum::<f64>() * h / (2.0 * dt);
+            // u2 += k df g h shifts the mean velocity by -r v wsq dt / (2 mu)
+            let v = vstar / (1.0 + r * wsq[pi] * dt / (2.0 * mu));
+            let df = -r * v;
+            for j in 1..n {
+                u2[j] += k * df * g[j] * h;
+            }
+        }
+        acc += t * u2[1] / h;
+        if (i + 1) % over == 0 {
+            out.push(acc / over as f64);
+            acc = 0.0;
+        }
+        std::mem::swap(&mut u0, &mut u1);
+        std::mem::swap(&mut u1, &mut u2);
+    }
+    out
+}
+
+/// |DFT| of x (first `secs`, the last half tapered by a half Hann) at hz, dB re 1 N.
+fn force_db(x: &[f64], hz: f64) -> f64 {
+    let n = x.len();
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, v) in x.iter().enumerate() {
+        let u = i as f64 / n as f64;
+        let w = if u < 0.5 { 1.0 } else { 0.5 + 0.5 * (PI * (u - 0.5) / 0.5).cos() };
+        let (s, c) = (2.0 * PI * hz * i as f64 / SR).sin_cos();
+        re += v * w * c;
+        im += v * w * s;
+    }
+    20.0 * ((re * re + im * im).sqrt() / SR).max(1e-30).log10()
+}
+
+/// `release`: (1) the bridge force of a harmonic's finger pluck from the
+/// modal string beside an exact string, rigid bridge, 80-300 Hz, and the
+/// static pre-load against F_v (1 - x_p/x_t); (2) the body under that
+/// pre-load built over the finger's 9.5 ms and over 100 ms, then let go:
+/// how much the onset rings the low modes against the release, and the
+/// static displacement against F/K, K the body's static stiffness at the
+/// saddle (sum of phi^2 / (m w^2) over every mode).
+pub fn check_release() -> String {
+    let secs = 0.5;
+    let mut out = String::from("release step: nylon string 1, touch 1/7 from the nut, finger at L/14, vel 0.6, rigid bridge\n");
+    let (modal, l, t, mu) = release_modal(secs);
+    let exact = release_exact(secs, l, t, mu);
+    let spec = finger_spec(l / 14.0);
+    let xt = l * (1.0 - 1.0 / 7.0);
+    let fb = spec.force * spec.angle.sin() * (1.0 - spec.x / xt);
+    let at = ((spec.t_stick - 0.0005) * SR) as usize;
+    out += &format!(
+        "  pre-load at the bridge just before release, N: modal {:.4}, exact string {:.4}, F_v (1 - x_p/x_t) {:.4}\n",
+        modal[at], exact[at], fb
+    );
+    out += "  bridge force spectrum, dB re 1 N/Hz (0-0.5 s):\n     Hz    modal    exact   modal-exact\n";
+    let mut hz = 80.0;
+    while hz <= 300.0 {
+        let (a, b) = (force_db(&modal, hz), force_db(&exact, hz));
+        out += &format!("  {hz:>5.0} {a:>8.1} {b:>8.1} {:>+9.1}\n", a - b);
+        hz += 20.0;
+    }
+    // (2) the body alone under the pre-load
+    let body0 = super::body::GuitarBody::new(Preset::Nylon, SR);
+    let comp: f64 = body0
+        .modes()
+        .iter()
+        .map(|m| m.phi[0] * m.phi[0] / (m.mass * (2.0 * PI * m.hz).powi(2)))
+        .sum();
+    let ws = fb * comp;
+    out += &format!(
+        "  body: static stiffness at saddle 1 {:.3e} N/m; pre-load {fb:.3} N gives {:.2} um, stored F^2/(2K) {:.3e} J\n",
+        1.0 / comp,
+        1e6 * ws,
+        0.5 * fb * fb * comp
+    );
+    for rise_s in [0.0095, 0.1] {
+        let mut b = super::body::GuitarBody::new(Preset::Nylon, SR);
+        let hold = rise_s + 0.4;
+        let total = hold + 0.3;
+        let (mut ring_on, mut ring_off, mut mean, mut nm) = (0.0f64, 0.0f64, 0.0, 0.0);
+        for i in 0..(total * SR) as usize {
+            let tt = i as f64 / SR;
+            let f = if tt < rise_s {
+                0.5 * (1.0 - (PI * tt / rise_s).cos())
+            } else if tt < hold {
+                1.0
+            } else if tt < hold + spec.t_release {
+                0.5 * (1.0 + (PI * (tt - hold) / spec.t_release).cos())
+            } else {
+                0.0
+            } * fb;
+            let mut fs = [(0.0, 0.0); STRINGS];
+            fs[0] = (f, 0.0);
+            b.step(&fs);
+            let w = b.bridge(0).0;
+            if tt >= rise_s && tt < rise_s + 0.1 {
+                ring_on = ring_on.max((w - ws).abs());
+            }
+            if tt >= hold - 0.1 && tt < hold {
+                mean += w;
+                nm += 1.0;
+            }
+            if tt >= hold + spec.t_release {
+                ring_off = ring_off.max(w.abs());
+            }
+        }
+        out += &format!(
+            "  body, pre-load built over {:.1} ms: displacement held {:.2} um (F/K {:.2}); ringing after the build {:.1} dB re F/K, after the release {:.1} dB re F/K\n",
+            1e3 * rise_s,
+            1e6 * mean / nm,
+            1e6 * ws,
+            20.0 * (ring_on / ws).log10(),
+            20.0 * (ring_off / ws).log10()
+        );
+    }
+    out
 }
 
 // --- string-body coupling: the linear prediction against the simulation ---
@@ -774,6 +1347,29 @@ fn peaks(x: &[f64], sr: f64, t0: f64, span: f64, lo: f64, hi: f64, df: f64) -> V
 }
 
 /// The strongest spectral peak within `tol` of `want` between t0 and t1 s.
+/// The level (dB re 1, a Hann window's amplitude) of the strongest
+/// component within 0.6% of `hz` over [t0, t0 + span).
+fn level_db(x: &[f64], sr: f64, hz: f64, t0: f64, span: f64) -> f64 {
+    let s0 = (t0 * sr) as usize;
+    let n = (span * sr) as usize;
+    assert!(s0 + n <= x.len(), "level_db: {t0}+{span} s past the end");
+    let win: Vec<f64> = (0..n).map(|i| x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())).collect();
+    let mut best = 0.0f64;
+    let mut f = 0.994 * hz;
+    while f <= 1.006 * hz {
+        let w = 2.0 * PI * f / sr;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in win.iter().enumerate() {
+            let (sn, cs) = (w * i as f64).sin_cos();
+            re += v * cs;
+            im += v * sn;
+        }
+        best = best.max((re * re + im * im).sqrt() * 4.0 / n as f64);
+        f += 0.25;
+    }
+    20.0 * best.max(1e-30).log10()
+}
+
 fn strongest(x: &[f64], sr: f64, want: f64, tol: f64, t0: f64, t1: f64) -> Option<f64> {
     peaks(x, sr, t0, t1 - t0, want * (1.0 - tol), want * (1.0 + tol), 0.05).first().map(|p| p.0)
 }
@@ -893,7 +1489,7 @@ pub fn check_couple(preset: Preset, s: usize, fret: f32) -> String {
             let _ = writeln!(out, "    {t0:.2}-{:.2} s: {}", t0 + span, row.join(" | "));
         }
     }
-    let x: Vec<f64> = render_note(preset, s, fret, 0.8, 4.0).iter().map(|&v| v as f64).collect();
+    let x: Vec<f64> = render_note(preset, s, fret, 0.8, 4.0, false).iter().map(|&v| v as f64).collect();
     let _ = writeln!(out, "  instrument render (dry pressure) peaks:");
     for (t0, span) in [(0.02, 0.5), (0.5, 3.0)] {
         let p = peaks(&x, SR, t0, span, 0.8 * f1, 1.2 * f1, 0.05);
