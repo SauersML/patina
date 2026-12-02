@@ -395,6 +395,11 @@ impl GuitarInstrument {
         self.strings[s % STRINGS].energy()
     }
 
+    /// Diagnosis: see GuitarBody::diag_scale.
+    pub fn diag_body(&mut self, inplane: f64, below_hz: f64, mass: f64) {
+        self.body.diag_scale(inplane, below_hz, mass);
+    }
+
     /// The harmonic finger's resistance (N s/m) and hold (s), for checks.
     pub fn set_harmonic_touch(&mut self, r: f64, hold: f64) {
         assert!(r > 0.0 && hold > 0.0, "harmonic touch {r} N s/m for {hold} s");
