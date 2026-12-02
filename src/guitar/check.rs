@@ -994,6 +994,8 @@ fn check_harmonics() -> Result<String, String> {
         ("line 2, G damped from the start, reverb", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,D,A,E 3*7:4 3*5:4!G 2*7:4", 8.0, 2, 7.0),
         ("2*7 alone, reverb, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
         ("2*7 alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, dry, others damped, gtr_pos=0.0714", "track t guitar=nylon vel=0.6 gtr_finger=1 gtr_pos=0.0714\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, dry, others damped, gtr_human=0", "track t guitar=nylon vel=0.6 gtr_finger=1 gtr_human=0\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
     ] {
         let song = crate::song::parse_song_text(&format!("bpm 60\n{text}\n"))?;
         let lr: Vec<(f32, f32)> = crate::song::render_offline(&song, SR as f32).collect();
@@ -1019,6 +1021,7 @@ fn check_harmonics() -> Result<String, String> {
         let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
         let mut g = GuitarInstrument::new(&spec, SR as f32);
         g.set_param(Param::GtrFinger, 1.0);
+        g.set_param(Param::GtrPos, 0.18);
         for o in 0..STRINGS {
             let fret = if o == 1 { 0.0 } else { -1.0 };
             g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
@@ -1039,7 +1042,7 @@ fn check_harmonics() -> Result<String, String> {
                 })
                 .collect();
             let (got, raw, w) = heard(&x, SR, 0.15, want)?;
-            out += &format!("  2*7 on the instrument, others damped ({side}): got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
+            out += &format!("  2*7 on the instrument, gtr_pos 0.18 set, others damped ({side}): got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
         }
     }
     for (line, rows) in hypha_songs()? {
