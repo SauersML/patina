@@ -942,7 +942,9 @@ impl GuitarScore {
             + if missing_fifth { 2.0 } else { 0.0 }
             + 0.3 * fingers as f32
             + top as f32
-            + if maxf - minf >= 3 { 4.0 } else { 0.0 };
+            + if maxf - minf >= 3 { 4.0 } else { 0.0 }
+            // an open string under a hand high on the neck: players barre
+            + if minf >= 4 { 2.0 * opens as f32 } else { 0.0 };
         if best.as_ref().map_or(true, |b| cost < b.0) {
             let mut shape: Shape = [None; STRINGS];
             for s in 0..STRINGS {
@@ -1249,7 +1251,20 @@ mod tests {
     fn run(tokens: &str) -> Vec<(f64, u8, GtrEvent)> {
         let mut g = GuitarScore::new(STANDARD, 0, 0.5, 120.0);
         let mut t = 0.0;
-        for tok in tokens.split_whitespace() {
+        // split as the song tokenizer does: a `[..]` group is one token
+        let mut toks: Vec<String> = Vec::new();
+        let mut depth = 0;
+        for w in tokens.split_whitespace() {
+            if depth > 0 {
+                let last = toks.last_mut().unwrap();
+                last.push(' ');
+                last.push_str(w);
+            } else {
+                toks.push(w.to_string());
+            }
+            depth += w.matches('[').count() as i32 - w.matches(']').count() as i32;
+        }
+        for tok in &toks {
             t += g.token(tok, t, ctx()).unwrap_or_else(|e| panic!("{}: {}", tok, e));
         }
         g.finish()

@@ -7571,7 +7571,7 @@ mod tests {
         let song = parse_song(
             "bpm 120\n\
              track g guitar=nylon capo=2 tune=dropd grid=0.25 gtr_pos=0.12 gtr_strum=0.03 vel=0.7\n\
-             C:4=d.du.udu.d.du.udu | G:4 | (3/5:0.5s7:0.5 2/8b2:1r:1)x2\n\
+             C:4=d.du.udud.du.udu | G:4 | (3/5:0.5s7:0.5 2/8b2:1r:1)x2\n\
              >20 X:1 [E2 B2 E3]\n\
              automate g.gtr_palm\n0 1:4\n",
         )
