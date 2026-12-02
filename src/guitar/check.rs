@@ -415,6 +415,18 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let b_model = super::string::inharmonicity(&phys, preset.neck().scale * 2f64.powf(-fret as f64 / 12.0), f1);
             let mut out = format!("string {s} fret {fret} ({preset:?}, vel {vel}), dry body sound\n");
             out += &analyse(&x, SR, f1, 0.05, Some((b_model, published_b(preset)[s - 1])));
+            if preset == Preset::Nylon && s == 2 && fret == 0.0 {
+                // measured on a classical guitar, strings and body together
+                // (Woodhouse 2004b, Acta Acustica 90, Fig. 5: Q of partials
+                // 1-9 of the open B3), as T60 = 3 ln 10 Q / (pi f)
+                let q = [631.0, 939.0, 1073.0, 1487.0, 1396.0, 1382.0, 1361.0, 1531.0, 1730.0];
+                let row: Vec<String> = q
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| format!("{:.2}", 3.0 * 10f64.ln() * q / (PI * f1 * (i + 1) as f64)))
+                    .collect();
+                out += &format!("  published on a guitar (Woodhouse 2004b), T60 of partials 1-9: {}\n", row.join(" "));
+            }
             Ok(out)
         }
         Some("wav") => {
@@ -768,7 +780,13 @@ pub fn check_couple(preset: Preset, s: usize, fret: f32) -> String {
         "string {s} fret {fret} ({preset:?}): want {f1:.2} Hz; uncoupled model {:.2} Hz, T {t:.1} N, L {l:.4} m",
         st.partial_hz(1)
     );
-    let _ = writeln!(out, "  linear theory (every body mode), roots near the fundamental:");
+    let _ = writeln!(
+        out,
+        "  the string alone (its loss law, a rigid bridge): partial 1 T60 {:.2} s, partial 2 {:.2} s",
+        6.91 / st.decay_rate(1),
+        6.91 / st.decay_rate(2)
+    );
+    let _ = writeln!(out, "  linear theory (every body mode, vertical), roots near the fundamental:");
     let mut starts = vec![((-sm[0].1, sm[0].0), true)];
     for m in &modes {
         if m.hz > 0.6 * f1 && m.hz < 1.5 * f1 {
