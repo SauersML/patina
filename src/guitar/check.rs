@@ -516,6 +516,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
         Some("song") => check_song(args.get(1).ok_or(usage)?),
         Some("harmonics") => check_harmonics(),
+        Some("release") => Ok(check_release()),
         Some("couple") => {
             let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
@@ -920,6 +921,239 @@ fn check_harmonics() -> Result<String, String> {
         }
     }
     Ok(out)
+}
+
+// --- the pluck's release step: the modal string against an exact string ---
+
+/// A harmonic's pluck as the instrument plays it (nylon high E, touched at
+/// the node 1/7 from the nut, picked with the finger at L/14), on a rigid
+/// bridge: the vertical bridge force, every sample, from the modal string.
+fn release_modal(secs: f64) -> (Vec<f64>, f64, f64, f64) {
+    use super::string::{GString, PluckSpec, Touch};
+    let preset = Preset::Nylon;
+    let mut st = GString::new(preset.strings()[0], preset.neck(), standard()[0], SR, 0);
+    let l = st.length();
+    let (xt, xp) = (l * (1.0 - 1.0 / 7.0), l / 14.0);
+    let spec = finger_spec(xp);
+    st.touch(Touch::Harmonic, xt, 0.004, 1.0);
+    st.pluck(spec);
+    st.pluck(PluckSpec { x: xt, force: -(xp / xt) * spec.force, width: 0.004, r_contact: 0.0, ..spec });
+    let lift = (0.072 * SR) as usize;
+    let mut out = Vec::with_capacity((secs * SR) as usize);
+    for i in 0..(secs * SR) as usize {
+        if i == lift {
+            st.untouch(Touch::Harmonic);
+        }
+        out.push(st.bridge_force(0.0, 0.0).0);
+        st.step(0.0, 0.0, 0.0, 0.0);
+    }
+    (out, l, st.tension(), preset.strings()[0].mu)
+}
+
+/// The instrument's finger pluck at vel 0.6 (instrument.rs pluck_now).
+fn finger_spec(x: f64) -> super::string::PluckSpec {
+    super::string::PluckSpec {
+        x,
+        force: 3.0 * 0.6f64.powf(1.5),
+        angle: 0.75,
+        width: 0.0095,
+        t_stick: 0.0095,
+        t_release: 0.00048,
+        r_contact: 2.0,
+    }
+}
+
+/// The same pluck on an exact string: the ideal string's wave equation on
+/// a grid with Courant number 1 (d'Alembert's solution, exact at the grid
+/// points; no modes to truncate), 16 steps a sample, the same Gaussian
+/// pluck force with the same rise and release, the same reaction at the
+/// node, the same fingertip and contact pads (implicit point dashpots),
+/// no losses or bending. The bridge force T du/dx at the saddle, averaged
+/// over each sample.
+fn release_exact(secs: f64, l: f64, t: f64, mu: f64) -> Vec<f64> {
+    let spec = finger_spec(l / 14.0);
+    let xt = l * (1.0 - 1.0 / 7.0);
+    let over = 16usize;
+    let dt = 1.0 / (SR * over as f64);
+    let c = (t / mu).sqrt();
+    let n = (l / (c * dt)).round() as usize;
+    let h = l / n as f64;
+    // the time step that makes the Courant number exactly 1 on this grid
+    let dt = h / c;
+    let gauss = |x0: f64, sw: f64| -> Vec<f64> {
+        let v: Vec<f64> = (0..=n).map(|j| (-0.5 * ((j as f64 * h - x0) / sw).powi(2)).exp()).collect();
+        let s: f64 = v.iter().sum::<f64>() * h;
+        v.iter().map(|w| w / s).collect()
+    };
+    let gp = gauss(spec.x, 0.25 * spec.width);
+    let gt = gauss(xt, 0.001);
+    let fv = spec.force * spec.angle.sin();
+    let ratio = spec.x / xt;
+    let rise = |tt: f64| -> f64 {
+        if tt < spec.t_stick {
+            0.5 * (1.0 - (PI * tt / spec.t_stick).cos())
+        } else if tt < spec.t_stick + spec.t_release {
+            0.5 * (1.0 + (PI * (tt - spec.t_stick) / spec.t_release).cos())
+        } else {
+            0.0
+        }
+    };
+    let smooth = |u: f64| {
+        let u = u.clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
+    let contact = |tt: f64| -> f64 {
+        if tt < spec.t_stick {
+            spec.r_contact * smooth(tt / 0.003f64.min(0.5 * spec.t_stick))
+        } else {
+            spec.r_contact * rise(tt)
+        }
+    };
+    let tip = |tt: f64| -> f64 {
+        if tt < 0.072 {
+            smooth(tt / 0.003)
+        } else {
+            1.0 - ((tt - 0.072) / 0.003).min(1.0)
+        }
+    };
+    let (mut u0, mut u1, mut u2) = (vec![0.0; n + 1], vec![0.0; n + 1], vec![0.0; n + 1]);
+    let k = dt * dt / (mu * h);
+    let pads = [&gp, &gt];
+    let wsq: Vec<f64> = pads.iter().map(|g| g.iter().map(|w| w * w).sum::<f64>() * h).collect();
+    let steps = (secs * SR) as usize * over;
+    let mut out = Vec::with_capacity(steps / over);
+    let mut acc = 0.0;
+    for i in 0..steps {
+        let tt = i as f64 * dt;
+        let f = rise(tt) * fv;
+        for j in 1..n {
+            // point forces on the grid: density g(x) times h is the share
+            let fj = (f * gp[j] - ratio * f * gt[j]) * h;
+            u2[j] = u1[j + 1] + u1[j - 1] - u0[j] + k * fj;
+        }
+        u2[0] = 0.0;
+        u2[n] = 0.0;
+        // the pads, implicit: v = (u2 - u0) / (2 dt) under each, damped
+        for (pi, g) in pads.iter().enumerate() {
+            let r = if pi == 0 { contact(tt) } else { tip(tt) };
+            if r == 0.0 {
+                continue;
+            }
+            let vstar: f64 = (1..n).map(|j| g[j] * (u2[j] - u0[j])).sum::<f64>() * h / (2.0 * dt);
+            // u2 += k df g h shifts the mean velocity by -r v wsq dt / (2 mu)
+            let v = vstar / (1.0 + r * wsq[pi] * dt / (2.0 * mu));
+            let df = -r * v;
+            for j in 1..n {
+                u2[j] += k * df * g[j] * h;
+            }
+        }
+        acc += t * u2[1] / h;
+        if (i + 1) % over == 0 {
+            out.push(acc / over as f64);
+            acc = 0.0;
+        }
+        std::mem::swap(&mut u0, &mut u1);
+        std::mem::swap(&mut u1, &mut u2);
+    }
+    out
+}
+
+/// |DFT| of x (first `secs`, the last half tapered by a half Hann) at hz, dB re 1 N.
+fn force_db(x: &[f64], hz: f64) -> f64 {
+    let n = x.len();
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, v) in x.iter().enumerate() {
+        let u = i as f64 / n as f64;
+        let w = if u < 0.5 { 1.0 } else { 0.5 + 0.5 * (PI * (u - 0.5) / 0.5).cos() };
+        let (s, c) = (2.0 * PI * hz * i as f64 / SR).sin_cos();
+        re += v * w * c;
+        im += v * w * s;
+    }
+    20.0 * ((re * re + im * im).sqrt() / SR).max(1e-30).log10()
+}
+
+/// `release`: (1) the bridge force of a harmonic's finger pluck from the
+/// modal string beside an exact string, rigid bridge, 80-300 Hz, and the
+/// static pre-load against F_v (1 - x_p/x_t); (2) the body under that
+/// pre-load built over the finger's 9.5 ms and over 100 ms, then let go:
+/// how much the onset rings the low modes against the release, and the
+/// static displacement against F/K, K the body's static stiffness at the
+/// saddle (sum of phi^2 / (m w^2) over every mode).
+pub fn check_release() -> String {
+    let secs = 0.5;
+    let mut out = String::from("release step: nylon string 1, touch 1/7 from the nut, finger at L/14, vel 0.6, rigid bridge\n");
+    let (modal, l, t, mu) = release_modal(secs);
+    let exact = release_exact(secs, l, t, mu);
+    let spec = finger_spec(l / 14.0);
+    let xt = l * (1.0 - 1.0 / 7.0);
+    let fb = spec.force * spec.angle.sin() * (1.0 - spec.x / xt);
+    let at = ((spec.t_stick - 0.0005) * SR) as usize;
+    out += &format!(
+        "  pre-load at the bridge just before release, N: modal {:.4}, exact string {:.4}, F_v (1 - x_p/x_t) {:.4}\n",
+        modal[at], exact[at], fb
+    );
+    out += "  bridge force spectrum, dB re 1 N/Hz (0-0.5 s):\n     Hz    modal    exact   modal-exact\n";
+    let mut hz = 80.0;
+    while hz <= 300.0 {
+        let (a, b) = (force_db(&modal, hz), force_db(&exact, hz));
+        out += &format!("  {hz:>5.0} {a:>8.1} {b:>8.1} {:>+9.1}\n", a - b);
+        hz += 20.0;
+    }
+    // (2) the body alone under the pre-load
+    let body0 = super::body::GuitarBody::new(Preset::Nylon, SR);
+    let comp: f64 = body0
+        .modes()
+        .iter()
+        .map(|m| m.phi[0] * m.phi[0] / (m.mass * (2.0 * PI * m.hz).powi(2)))
+        .sum();
+    let ws = fb * comp;
+    out += &format!(
+        "  body: static stiffness at saddle 1 {:.3e} N/m; pre-load {fb:.3} N gives {:.2} um, stored F^2/(2K) {:.3e} J\n",
+        1.0 / comp,
+        1e6 * ws,
+        0.5 * fb * fb * comp
+    );
+    for rise_s in [0.0095, 0.1] {
+        let mut b = super::body::GuitarBody::new(Preset::Nylon, SR);
+        let hold = rise_s + 0.4;
+        let total = hold + 0.3;
+        let (mut ring_on, mut ring_off, mut mean, mut nm) = (0.0f64, 0.0f64, 0.0, 0.0);
+        for i in 0..(total * SR) as usize {
+            let tt = i as f64 / SR;
+            let f = if tt < rise_s {
+                0.5 * (1.0 - (PI * tt / rise_s).cos())
+            } else if tt < hold {
+                1.0
+            } else if tt < hold + spec.t_release {
+                0.5 * (1.0 + (PI * (tt - hold) / spec.t_release).cos())
+            } else {
+                0.0
+            } * fb;
+            let mut fs = [(0.0, 0.0); STRINGS];
+            fs[0] = (f, 0.0);
+            b.step(&fs);
+            let w = b.bridge(0).0;
+            if tt >= rise_s && tt < rise_s + 0.1 {
+                ring_on = ring_on.max((w - ws).abs());
+            }
+            if tt >= hold - 0.1 && tt < hold {
+                mean += w;
+                nm += 1.0;
+            }
+            if tt >= hold + spec.t_release {
+                ring_off = ring_off.max(w.abs());
+            }
+        }
+        out += &format!(
+            "  body, pre-load built over {:.1} ms: displacement held {:.2} um (F/K {:.2}); ringing after the build {:.1} dB re F/K, after the release {:.1} dB re F/K\n",
+            1e3 * rise_s,
+            1e6 * mean / nm,
+            1e6 * ws,
+            20.0 * (ring_on / ws).log10(),
+            20.0 * (ring_off / ws).log10()
+        );
+    }
+    out
 }
 
 // --- string-body coupling: the linear prediction against the simulation ---
