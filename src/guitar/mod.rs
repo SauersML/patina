@@ -1,0 +1,157 @@
+// src/guitar/mod.rs
+//
+// A physically modelled acoustic guitar (`track NAME guitar`, or
+// `guitar=steel|nylon`). Six modal strings, each in two polarizations,
+// stand on one bridge; the bridge is the driving point of a modal body
+// (a coupled top-plate / back / cavity-air model for the low modes, the
+// published modes above it, and a statistical set above those). Every
+// string feels the bridge move, so open strings ring in sympathy. Plucks
+// are force pulses at a point (plectrum or finger), frets are unilateral
+// obstacles the string can buzz against, the fretting hand and the palm
+// are local dampers, and tension rises with the string's stretch
+// (Kirchhoff-Carrier), so a hard pluck starts sharp. docs/guitar-model.md
+// gives the model choice and its sources.
+//
+//   string.rs  one string: modes, damping, plucks, frets, touches
+//   body.rs    the body's modes, the bridge, the radiated sound
+//   presets.rs strings, necks and bodies (published data)
+//   score.rs   the song syntax of a guitar track (chords, strums,
+//              fingerpicking, hammer-ons, slides, bends, harmonics)
+//
+// One sample of the whole instrument (explicit, in this order):
+//   1. every string's force on the bridge from its state at n
+//   2. the body steps under those forces: bridge displacement at n+1 and
+//      the bridge's acceleration at n at every string
+//   3. every string steps, its end driven by that acceleration
+
+pub mod body;
+pub mod check;
+pub mod presets;
+pub mod score;
+pub mod string;
+
+use crate::song::Param;
+
+/// Strings on the instrument (string 1 is the high e, string 6 the low E,
+/// as guitarists number them; arrays here are indexed 0 = string 1).
+pub const STRINGS: usize = 6;
+
+/// How the fretting hand moves a string to a new fret.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FretMove {
+    /// put down (or lift) quietly: the string is re-terminated, nothing struck
+    Place,
+    /// hammer-on: the finger strikes the string onto the fret
+    Hammer,
+    /// pull-off: the finger leaves the old fret plucking the string sideways
+    Pull,
+}
+
+/// How a damping touch on the string is made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DampHow {
+    /// the fretting finger eases off and rests on the string (a note ends)
+    Lift,
+    /// the picking hand's palm across the strings (a stop)
+    Palm,
+}
+
+/// One thing a guitar track does, at its beat. `secs` fields hold the END
+/// BEAT while parsing and are turned into seconds once the tempo is known
+/// (see `GtrEvent::span_mut`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum GtrEvent {
+    /// Nothing (a cancelled event).
+    Nop,
+    /// The fretting hand moves string `s` (0 = high e) to `fret` (0 open,
+    /// fractional allowed; negative = muted: a finger lies on it).
+    Fret { s: u8, fret: f32, how: FretMove },
+    /// Slide string `s` to `fret`, arriving after `secs`.
+    Slide { s: u8, fret: f32, secs: f64 },
+    /// Pluck string `s`. `up`: an upstroke. `dead`: fretting hand muting
+    /// (a ghost thud). `harm`: a touching finger at this fret (a harmonic,
+    /// lifted just after the pluck). `palm`: palm-muted.
+    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool },
+    /// A strum across the strings: `frets[i]` is string i's fret (None =
+    /// muted by the hand, still hit by the pick), `up` the direction,
+    /// `top` how many strings from the edge the pick reaches (6 = all),
+    /// `chuck` = every string muted (percussive).
+    Strum { frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool },
+    /// Bend string `s` to `semis` above its fret, reaching it after `secs`.
+    Bend { s: u8, semis: f32, secs: f64 },
+    /// Vibrato on string `s`, `depth` semitones (0 stops it).
+    Vibrato { s: u8, depth: f32 },
+    /// Damp string `s` (255 = every string).
+    Damp { s: u8, how: DampHow },
+}
+
+impl GtrEvent {
+    /// The time span this event carries (an end beat while parsing).
+    pub fn span_mut(&mut self) -> Option<&mut f64> {
+        match self {
+            GtrEvent::Slide { secs, .. } | GtrEvent::Bend { secs, .. } => Some(secs),
+            _ => None,
+        }
+    }
+}
+
+/// The knobs a guitar track takes (track options and lanes).
+pub fn is_guitar_param(p: Param) -> bool {
+    matches!(
+        p,
+        Param::GtrPos
+            | Param::GtrFinger
+            | Param::GtrPalm
+            | Param::GtrAction
+            | Param::GtrStrum
+            | Param::GtrHuman
+            | Param::GtrVibRate
+    )
+}
+
+/// The knobs' live values.
+#[derive(Clone, Copy, Debug)]
+pub struct GtrParams {
+    /// where the picking hand plays, metres from the saddle as a fraction
+    /// of the scale length
+    pub pos: f32,
+    /// 0 plectrum .. 1 fingertip flesh
+    pub finger: f32,
+    /// palm mute, 0 off .. 1 heavy
+    pub palm: f32,
+    /// string height over the frets, times the preset's setup (low buzzes)
+    pub action: f32,
+    /// seconds a strum takes across six strings
+    pub strum: f32,
+    /// timing and force scatter of the hands (0 machine, 1 a player)
+    pub human: f32,
+    /// vibrato rate, Hz
+    pub vib_rate: f32,
+}
+
+impl Default for GtrParams {
+    fn default() -> Self {
+        GtrParams {
+            pos: 0.18,
+            finger: 0.0,
+            palm: 0.0,
+            action: 1.0,
+            strum: 0.025,
+            human: 1.0,
+            vib_rate: 5.5,
+        }
+    }
+}
+
+/// What a `track NAME guitar=...` line builds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuitarSpec {
+    pub preset: presets::Preset,
+    /// open-string pitches, MIDI note numbers (string 1 first), retuned
+    /// from standard by `tune=`
+    pub tuning: [f32; STRINGS],
+    pub capo: u8,
+}
+
+mod instrument;
+pub use instrument::GuitarInstrument;

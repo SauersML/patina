@@ -1,0 +1,40 @@
+name: guitar
+
+# The modelled guitar's objective checks and a render of its demo, as
+# downloadable artifacts (src/guitar/check.rs). Runs on guitar changes and
+# by hand.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["src/guitar/**", "songs/guitar*.song", ".github/workflows/guitar.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --no-default-features --example guitar_check
+      - name: Checks
+        run: |
+          mkdir -p out
+          X=target/release/examples/guitar_check
+          for g in steel nylon; do $X body $g | tee -a out/checks.txt; done
+          for n in "6 0" "5 0" "4 0" "3 0" "2 0" "1 0" "6 5" "1 12"; do
+            $X note $n steel 0.8 | tee -a out/checks.txt
+          done
+          $X note 6 0 steel 1.0 | tee -a out/checks.txt
+          $X note 2 0 nylon 0.7 | tee -a out/checks.txt
+          $X song songs/guitar.song | tee -a out/checks.txt
+      - name: Render
+        run: target/release/examples/guitar_check render songs/guitar.song out/guitar.wav
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guitar
+          path: out/

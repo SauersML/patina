@@ -1,0 +1,492 @@
+// src/guitar/check.rs
+//
+// Objective checks an agent can run on the guitar (`patina guitar-check`,
+// or headless `cargo run --release --no-default-features --example
+// guitar_check -- ...`):
+//
+//   body [steel|nylon]          the body model's bridge admittance peaks and
+//                               level against published measurements
+//   note S F [steel|nylon] [vel] one pluck, rendered dry: partial frequencies,
+//                               the fitted inharmonicity B against the
+//                               string's own and the measured B, each
+//                               partial's T60, the pitch glide of a hard pluck
+//   wav FILE NOTE [t0]          the same analysis on any recording (a render
+//                               or a real guitar), for an A/B
+//   song FILE                   render a song and check every guitar note
+//                               it plays: pitch (cents), B, T60 of partial 1
+//
+// Everything is measured from the audio, the way it would be measured on a
+// real instrument: heterodyned Hann-windowed DFTs refined by phase advance.
+
+use super::presets::Preset;
+use super::{GtrEvent, GuitarInstrument, GuitarSpec, STRINGS};
+use std::f64::consts::PI;
+use std::fmt::Write as _;
+
+const SR: f64 = 48000.0;
+
+/// Published low body modes (Hz) the model is held to.
+/// Steel: Martin D-28 freely supported (Fletcher & Rossing 1998, sec. 9.7):
+/// A0 102, T(1,1)2 193, T(1,1)3 204. Nylon: a classical guitar's
+/// (Woodhouse 2004b, Acta Acustica 90: 91, 205, 225 Hz; Christensen &
+/// Vistisen 1980 measured 100 and 214 on theirs).
+pub fn published_modes(p: Preset) -> &'static [(&'static str, f64)] {
+    match p {
+        Preset::Steel => &[("A0 / T(1,1)1", 102.0), ("T(1,1)2", 193.0), ("T(1,1)3", 204.0)],
+        Preset::Nylon => &[("A0 / T(1,1)1", 91.0), ("T(1,1)2", 205.0), ("T(1,1)3", 225.0)],
+    }
+}
+
+/// Measured inharmonicity of the strings (Woodhouse et al. 2012, Acta
+/// Acustica 98, Table I; strings 1..6): new Martin 80/20 bronze and
+/// D'Addario Pro Arte hard-tension nylon.
+pub fn published_b(p: Preset) -> [f64; STRINGS] {
+    match p {
+        Preset::Steel => [21e-6, 58e-6, 30e-6, 32e-6, 45e-6, 106e-6],
+        Preset::Nylon => [43e-6, 70e-6, 124e-6, 17e-6, 13e-6, 19e-6],
+    }
+}
+
+/// (phase, magnitude) of the component at `hz` in a Hann window of `win`
+/// samples starting at `start`.
+fn heterodyne(x: &[f32], sr: f64, hz: f64, start: usize, win: usize) -> (f64, f64) {
+    let (mut re, mut im) = (0.0, 0.0);
+    let w0 = 2.0 * PI * hz / sr;
+    for i in 0..win {
+        let n = start + i;
+        if n >= x.len() {
+            break;
+        }
+        let w = 0.5 - 0.5 * (2.0 * PI * i as f64 / win as f64).cos();
+        let ph = -w0 * n as f64;
+        re += x[n] as f64 * w * ph.cos();
+        im += x[n] as f64 * w * ph.sin();
+    }
+    (im.atan2(re), (re * re + im * im).sqrt() * 2.0 / (0.5 * win as f64))
+}
+
+/// The partial near `guess` (within `tol` of it) between t0 and t1 s:
+/// (frequency, amplitude at t0), or None if it is lost in the floor.
+pub fn partial(x: &[f32], sr: f64, guess: f64, tol: f64, t0: f64, t1: f64) -> Option<(f64, f64)> {
+    let span = (10.0 / guess).max(0.08);
+    let win = (sr * span) as usize;
+    let s0 = (t0 * sr) as usize;
+    if s0 + win >= x.len() {
+        return None;
+    }
+    let mut best = (guess, 0.0);
+    let steps = 160;
+    for k in 0..=steps {
+        let hz = guess * (1.0 - tol + 2.0 * tol * k as f64 / steps as f64);
+        let m = heterodyne(x, sr, hz, s0, win).1;
+        if m > best.1 {
+            best = (hz, m);
+        }
+    }
+    let refine = |hz: f64, ta: f64, tb: f64| -> f64 {
+        let a = heterodyne(x, sr, hz, (ta * sr) as usize, win).0;
+        let b = heterodyne(x, sr, hz, (tb * sr) as usize, win).0;
+        let mut d = b - a;
+        d -= (d / (2.0 * PI)).round() * 2.0 * PI;
+        hz + d / (2.0 * PI * (tb - ta))
+    };
+    let near = refine(best.0, t0, t0 + span * 0.5);
+    let t1 = t1.min((x.len() - win) as f64 / sr);
+    let f = if t1 > t0 + span { refine(near, t0, t1) } else { near };
+    Some((f, best.1))
+}
+
+/// Least squares on (f_k/k)^2 = f0^2 (1 + B k^2): (f0, B).
+pub fn fit_b(parts: &[(f64, f64)]) -> (f64, f64) {
+    let pts: Vec<(f64, f64)> = parts.iter().map(|&(k, f)| (k * k, (f / k) * (f / k))).collect();
+    let n = pts.len() as f64;
+    let (sx, sy) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0, a.1 + p.1));
+    let (mx, my) = (sx / n, sy / n);
+    let (mut sxy, mut sxx) = (0.0, 0.0);
+    for p in &pts {
+        sxy += (p.0 - mx) * (p.1 - my);
+        sxx += (p.0 - mx) * (p.0 - mx);
+    }
+    let slope = if sxx > 0.0 { sxy / sxx } else { 0.0 };
+    let f0sq = my - slope * mx;
+    (f0sq.max(0.0).sqrt(), slope / f0sq)
+}
+
+/// T60 of the component at `hz`: a line through its level (dB) in 50 ms
+/// steps from t0 while it stays 10 dB over the floor, up to t1.
+pub fn t60(x: &[f32], sr: f64, hz: f64, t0: f64, t1: f64) -> Option<f64> {
+    let win = ((sr * (6.0 / hz).max(0.05)) as usize).max(256);
+    let mut pts = Vec::new();
+    let mut t = t0;
+    let first = heterodyne(x, sr, hz, (t0 * sr) as usize, win).1;
+    if first <= 0.0 {
+        return None;
+    }
+    while t < t1 && ((t * sr) as usize + win) < x.len() {
+        let m = heterodyne(x, sr, hz, (t * sr) as usize, win).1;
+        let db = 20.0 * (m / first).max(1e-12).log10();
+        if db < -45.0 {
+            break;
+        }
+        pts.push((t, db));
+        t += 0.05;
+    }
+    if pts.len() < 4 {
+        return None;
+    }
+    let n = pts.len() as f64;
+    let (mx, my) = pts.iter().fold((0.0, 0.0), |a, p| (a.0 + p.0 / n, a.1 + p.1 / n));
+    let (mut sxy, mut sxx) = (0.0, 0.0);
+    for p in &pts {
+        sxy += (p.0 - mx) * (p.1 - my);
+        sxx += (p.0 - mx) * (p.0 - mx);
+    }
+    let slope = sxy / sxx;
+    (slope < 0.0).then(|| -60.0 / slope)
+}
+
+/// `E2`, `F#3`, `Bb1`: the MIDI note number (C4 = 60).
+pub fn note_number(s: &str) -> Option<f64> {
+    let mut c = s.chars();
+    let base = match c.next()?.to_ascii_uppercase() {
+        'C' => 0, 'D' => 2, 'E' => 4, 'F' => 5, 'G' => 7, 'A' => 9, 'B' => 11,
+        _ => return None,
+    };
+    let rest: String = c.collect();
+    let (acc, oct) = if let Some(r) = rest.strip_prefix('#') {
+        (1, r)
+    } else if let Some(r) = rest.strip_prefix('b') {
+        (-1, r)
+    } else {
+        (0, rest.as_str())
+    };
+    let o: i32 = oct.parse().ok()?;
+    Some((12 * (o + 1) + base + acc) as f64)
+}
+
+fn midi_hz(m: f64) -> f64 {
+    440.0 * ((m - 69.0) / 12.0).exp2()
+}
+
+fn cents(a: f64, b: f64) -> f64 {
+    1200.0 * (a / b).log2()
+}
+
+/// The note analysis shared by `note` and `wav`: up to 16 partials of a
+/// note whose first partial is near `f1`, starting `t0` s in.
+pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) -> String {
+    let mut out = String::new();
+    let dur = x.len() as f64 / sr;
+    let Some((f, a1)) = partial(x, sr, f1, 0.03, t0, (t0 + 0.6).min(dur - 0.1)) else {
+        return "no partial found near the note\n".into();
+    };
+    let _ = writeln!(out, "first partial {:.3} Hz ({:+.2} cents from {:.3})", f, cents(f, f1), f1);
+    let mut parts = vec![(1.0, f)];
+    let _ = writeln!(out, "  k     Hz        k*f1 cents  level dB   T60 s");
+    for k in 1..=16 {
+        let kf = k as f64;
+        // a stiff string's partial sits above k f1: follow the fitted B so far
+        let (f0, b) = if parts.len() >= 3 { fit_b(&parts) } else { (f, 0.0) };
+        let guess = f0 * kf * (1.0 + b.max(0.0) * kf * kf).sqrt();
+        if guess > 0.45 * sr || guess > 12000.0 {
+            break;
+        }
+        let Some((fk, ak)) = partial(x, sr, guess, 0.012, t0, (t0 + 0.5).min(dur - 0.1)) else { break };
+        let level = 20.0 * (ak / a1).max(1e-9).log10();
+        if level < -70.0 {
+            continue;
+        }
+        if k > 1 {
+            parts.push((kf, fk));
+        }
+        let tt = t60(x, sr, fk, t0 + 0.05, dur - 0.1);
+        let _ = writeln!(
+            out,
+            "{:>3} {:>9.2} {:>+12.1} {:>9.1} {:>8}",
+            k,
+            fk,
+            cents(fk, kf * f),
+            level,
+            tt.map_or("-".into(), |v| format!("{v:.2}"))
+        );
+    }
+    if parts.len() >= 4 {
+        let (f0, b) = fit_b(&parts);
+        let _ = writeln!(out, "fitted inharmonicity B = {:.2e} (f0 {:.3} Hz, {} partials)", b, f0, parts.len());
+        if let Some((model, measured)) = b_ref {
+            let _ = writeln!(
+                out,
+                "  string's own B {:.2e}; measured on a real string (Woodhouse 2012) {:.2e}",
+                model, measured
+            );
+        }
+    }
+    // pitch glide: tension modulation makes a hard pluck start sharp
+    if let (Some((fa, _)), Some((fb, _))) = (
+        partial(x, sr, f, 0.01, t0 + 0.01, t0 + 0.06),
+        partial(x, sr, f, 0.01, (t0 + 1.5).min(dur - 0.3), (t0 + 1.7).min(dur - 0.2)),
+    ) {
+        let _ = writeln!(out, "pitch glide (first 50 ms vs 1.5 s later): {:+.2} cents", cents(fa, fb));
+    }
+    out
+}
+
+/// One string plucked on a dry instrument (the body's sound, no room).
+pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64) -> Vec<f32> {
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+    let mut g = GuitarInstrument::new(&spec, SR as f32);
+    let s = (string.clamp(1, 6) - 1) as u8;
+    g.event(&GtrEvent::Fret { s, fret, how: super::FretMove::Place });
+    // the other strings lie damped under the hand, as in a measurement
+    for o in 0..STRINGS as u8 {
+        if o != s {
+            g.event(&GtrEvent::Fret { s: o, fret: -1.0, how: super::FretMove::Place });
+        }
+    }
+    g.event(&GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: false });
+    (0..(seconds * SR) as usize).map(|_| g.render().0).collect()
+}
+
+/// Standard tuning, MIDI, string 1 first.
+pub fn standard() -> [f32; STRINGS] {
+    [64.0, 59.0, 55.0, 50.0, 45.0, 40.0]
+}
+
+/// Read a WAV (16/24-bit PCM or 32-bit float), mixed to mono: (samples, rate).
+pub fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
+    let b = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        return Err(format!("{path}: not a WAV file"));
+    }
+    let (mut fmt, mut ch, mut rate, mut bits) = (0u16, 0u16, 0u32, 0u16);
+    let mut i = 12;
+    while i + 8 <= b.len() {
+        let id = &b[i..i + 4];
+        let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
+        let body = &b[i + 8..(i + 8 + len).min(b.len())];
+        if id == b"fmt " {
+            fmt = u16::from_le_bytes([body[0], body[1]]);
+            ch = u16::from_le_bytes([body[2], body[3]]);
+            rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
+            bits = u16::from_le_bytes([body[14], body[15]]);
+            if fmt == 0xFFFE && body.len() >= 26 {
+                fmt = u16::from_le_bytes([body[24], body[25]]);
+            }
+        } else if id == b"data" {
+            let ch = ch.max(1) as usize;
+            let bps = (bits / 8) as usize;
+            let frames = body.len() / (bps * ch);
+            let mut x = Vec::with_capacity(frames);
+            for f in 0..frames {
+                let mut acc = 0.0f32;
+                for c in 0..ch {
+                    let o = (f * ch + c) * bps;
+                    let v = match (fmt, bits) {
+                        (3, 32) => f32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]),
+                        (1, 16) => i16::from_le_bytes([body[o], body[o + 1]]) as f32 / 32768.0,
+                        (1, 24) => {
+                            (i32::from_le_bytes([0, body[o], body[o + 1], body[o + 2]]) >> 8) as f32
+                                / 8388608.0
+                        }
+                        _ => return Err(format!("{path}: unsupported WAV format {fmt}/{bits} bit")),
+                    };
+                    acc += v;
+                }
+                x.push(acc / ch as f32);
+            }
+            return Ok((x, rate as f64));
+        }
+        i += 8 + len + (len & 1);
+    }
+    Err(format!("{path}: no data chunk"))
+}
+
+fn parse_preset(a: Option<&String>) -> Result<Preset, String> {
+    match a {
+        None => Ok(Preset::Steel),
+        Some(s) => Preset::from_name(s).ok_or_else(|| format!("unknown guitar '{s}' ({})", Preset::NAMES)),
+    }
+}
+
+/// The body check: admittance peaks and level against the published ones.
+pub fn check_body(preset: Preset) -> String {
+    let body = super::body::GuitarBody::new(preset, SR);
+    let mut out = String::new();
+    let _ = writeln!(out, "bridge admittance (vertical, driving point, middle strings), {:?}", preset);
+    let mag = |hz: f64| {
+        let (a, b) = body.admittance(hz, 2);
+        let (c, d) = body.admittance(hz, 3);
+        (0.5 * ((a + c) * (a + c) + (b + d) * (b + d)).sqrt()).max(1e-12)
+    };
+    // peaks between 60 and 300 Hz on a 0.25 Hz grid
+    let grid: Vec<f64> = (0..960).map(|i| 60.0 + 0.25 * i as f64).collect();
+    let ys: Vec<f64> = grid.iter().map(|&f| mag(f)).collect();
+    let mut peaks = Vec::new();
+    for i in 1..ys.len() - 1 {
+        if ys[i] > ys[i - 1] && ys[i] >= ys[i + 1] {
+            peaks.push((grid[i], ys[i]));
+        }
+    }
+    peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    let _ = writeln!(out, "  published mode        published Hz   model Hz   error");
+    for &(name, hz) in published_modes(preset) {
+        let near = peaks
+            .iter()
+            .filter(|p| (p.0 / hz - 1.0).abs() < 0.12)
+            .min_by(|a, b| (a.0 - hz).abs().partial_cmp(&(b.0 - hz).abs()).unwrap());
+        match near {
+            Some(p) => {
+                let _ = writeln!(out, "  {:<20} {:>10.0} {:>10.1} {:>+7.1}%", name, hz, p.0, 100.0 * (p.0 / hz - 1.0));
+            }
+            None => {
+                let _ = writeln!(out, "  {:<20} {:>10.0}   no peak within 12%", name, hz);
+            }
+        }
+    }
+    let band = |a: f64, b: f64| {
+        let n = 400;
+        let s: f64 = (0..n).map(|i| mag(a * (b / a).powf(i as f64 / n as f64))).map(|y| y * y).sum();
+        10.0 * (s / n as f64).log10()
+    };
+    let _ = writeln!(
+        out,
+        "  mean level 1-4 kHz {:.1} dB re 1 m/s/N (published, Woodhouse et al. 2012 Fig. 2: about -40 to -50)",
+        band(1000.0, 4000.0)
+    );
+    let _ = writeln!(out, "  mean level 400-500 Hz {:.1} dB (the published dip)", band(400.0, 500.0));
+    out
+}
+
+/// `patina guitar-check ...`: the report, or a usage error.
+pub fn run(args: &[String]) -> Result<String, String> {
+    let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] | \
+                 wav FILE NOTE [t0] | song FILE.song";
+    match args.first().map(String::as_str) {
+        Some("body") => Ok(check_body(parse_preset(args.get(1))?)),
+        Some("note") => {
+            let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
+            let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
+            let preset = parse_preset(args.get(3))?;
+            let vel: f32 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(0.8);
+            if !(1..=6).contains(&s) {
+                return Err("string is 1 (high e) to 6 (low E)".into());
+            }
+            let x = render_note(preset, s, fret, vel, 4.0);
+            let f1 = midi_hz(standard()[s - 1] as f64 + fret as f64);
+            let phys = preset.strings()[s - 1];
+            let b_model = super::string::inharmonicity(&phys, preset.neck().scale * 2f64.powf(-fret as f64 / 12.0), f1);
+            let mut out = format!("string {s} fret {fret} ({preset:?}, vel {vel}), dry body sound\n");
+            out += &analyse(&x, SR, f1, 0.05, Some((b_model, published_b(preset)[s - 1])));
+            Ok(out)
+        }
+        Some("wav") => {
+            let path = args.get(1).ok_or(usage)?;
+            let note = args.get(2).ok_or(usage)?;
+            let midi = note_number(note).ok_or_else(|| format!("{note}: not a note name like E2 or F#3"))?;
+            let t0: f64 = args.get(3).and_then(|v| v.parse().ok()).unwrap_or(0.05);
+            let (x, sr) = read_wav(path)?;
+            Ok(format!("{path}, note {note}\n{}", analyse(&x, sr, midi_hz(midi), t0, None)))
+        }
+        Some("song") => check_song(args.get(1).ok_or(usage)?),
+        _ => Err(usage.into()),
+    }
+}
+
+/// Render a song and check each guitar note that sounds alone long enough
+/// to measure: its pitch against the fret, B, and partial 1's T60.
+fn check_song(path: &str) -> Result<String, String> {
+    let song = crate::song::load_song(path)?;
+    let mut out = String::new();
+    let guitars: Vec<(String, u16)> = song
+        .tracks
+        .iter()
+        .filter(|(_, ch)| {
+            crate::physical::instrument_for_channel(*ch)
+                .and_then(|i| song.instruments.get(i))
+                .map_or(false, |s| matches!(s.kind, crate::physical::InstrumentKind::Guitar(_)))
+        })
+        .cloned()
+        .collect();
+    if guitars.is_empty() {
+        return Err(format!("{path}: no guitar tracks"));
+    }
+    for (name, ch) in guitars {
+        let spec = match &song.instruments[crate::physical::instrument_for_channel(ch).unwrap()].kind {
+            crate::physical::InstrumentKind::Guitar(g) => g.clone(),
+            _ => unreachable!(),
+        };
+        let frames: Vec<(f32, f32)> = crate::song::render_offline_solo(&song, SR as f32, Some(ch)).collect();
+        let x: Vec<f32> = frames.iter().map(|f| 0.5 * (f.0 + f.1)).collect();
+        let _ = writeln!(out, "track {name}: {:.1} s", x.len() as f64 / SR);
+        // the plucks and their frets, in order
+        let mut fret = [0.0f32; STRINGS];
+        let mut plucks: Vec<(f64, usize, f32)> = Vec::new();
+        for e in &song.events {
+            if let crate::song::EventKind::Guitar { channel, ev } = &e.kind {
+                if *channel != ch {
+                    continue;
+                }
+                match *ev {
+                    GtrEvent::Fret { s, fret: f, .. } => fret[s as usize % STRINGS] = f,
+                    GtrEvent::Pluck { s, dead: false, harm: None, .. } => {
+                        plucks.push((e.time, s as usize % STRINGS, fret[s as usize % STRINGS]))
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let _ = writeln!(out, "  time s  string fret   want Hz    got Hz   cents        B     T60");
+        for (i, &(t, s, f)) in plucks.iter().enumerate() {
+            if f < 0.0 {
+                continue;
+            }
+            let next = plucks.get(i + 1).map_or(x.len() as f64 / SR, |p| p.0);
+            if next - t < 0.25 {
+                continue;
+            }
+            let want = midi_hz(spec.tuning[s] as f64 + spec.capo as f64 + f as f64);
+            let t0 = t + 0.04;
+            let Some((got, _)) = partial(&x, SR, want, 0.03, t0, (next - 0.1).max(t0 + 0.1)) else { continue };
+            let mut parts = vec![(1.0, got)];
+            for k in 2..=10 {
+                if let Some((fk, _)) = partial(&x, SR, got * k as f64, 0.01, t0, (next - 0.1).max(t0 + 0.1)) {
+                    parts.push((k as f64, fk));
+                }
+            }
+            let b = if parts.len() >= 4 { fit_b(&parts).1 } else { f64::NAN };
+            let tt = t60(&x, SR, got, t0, next - 0.05);
+            let _ = writeln!(
+                out,
+                "  {:>6.2} {:>7} {:>4} {:>9.2} {:>9.2} {:>+7.1} {:>9.2e} {:>7}",
+                t,
+                s + 1,
+                f,
+                want,
+                got,
+                cents(got, want),
+                b,
+                tt.map_or("-".into(), |v| format!("{v:.2}"))
+            );
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The demo song parses, and its guitars sound: finite, audible, under
+    /// the bus ceiling.
+    #[test]
+    fn the_guitar_demo_plays() {
+        let song = crate::song::load_song("songs/guitar.song").expect("songs/guitar.song parses");
+        let mut peak = 0.0f32;
+        for (i, (l, r)) in crate::song::render_offline(&song, 48000.0).enumerate() {
+            assert!(l.is_finite() && r.is_finite(), "non-finite sample at {i}");
+            peak = peak.max(l.abs()).max(r.abs());
+            if i > 48000 * 12 {
+                break;
+            }
+        }
+        assert!(peak > 1e-3, "the guitars are silent (peak {peak})");
+    }
+}
