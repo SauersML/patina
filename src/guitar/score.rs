@@ -603,7 +603,10 @@ impl GuitarScore {
             }
             None => (None, None, None),
         };
-        let vel = v1.or(v2).unwrap_or(ctx.vel).clamp(0.0, 1.0);
+        let vel = v1.or(v2).unwrap_or(ctx.vel);
+        if !(0.0..=1.0).contains(&vel) {
+            return Err(format!("{token}: velocity {vel} is outside 0-1"));
+        }
         let shift = s1.or(s2).unwrap_or(0.0);
         self.settle(t);
         // rest / stop
