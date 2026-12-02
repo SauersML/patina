@@ -35,24 +35,44 @@ jobs:
           $X note 6 0 steel 1.0 | tee -a out/checks.txt
           $X note 2 0 nylon 0.7 | tee -a out/checks.txt
           $X song songs/guitar.song | tee -a out/checks.txt
-      # A/B against a real guitar: a CC0 recording (Freesound 250147,
-      # Stan_Rech, "Acoustic Guitar Open E and e Strings", the public
-      # 128 kbps preview), fetched at run time and checked by sha256. It
-      # is never committed or uploaded: only the analysis goes in out/.
-      - name: A/B against a CC0 recording
+      # A/B against real guitars: CC0 recordings from Freesound (the public
+      # 128 kbps previews), fetched at run time and checked by sha256. They
+      # are never committed or uploaded: only the analysis goes in out/.
+      #   250147 Stan_Rech  "Acoustic Guitar Open E and e Strings" (steel)
+      #   248176, 248177 johnnypanic  "E String 03 / 02" (acoustic low E)
+      #   465490 TiMiDiTy  "Savarez-ESaite" (nylon, low E)
+      #   8403 SpeedY  "Clean_G_str_pluck" (nylon, G)
+      - name: A/B against CC0 recordings
         run: |
           R="$RUNNER_TEMP/ref"; mkdir -p "$R"
           X=target/release/examples/guitar_check
-          curl -fsSL -o "$R/e.mp3" https://cdn.freesound.org/previews/250/250147_4543524-hq.mp3
-          echo "3fc3c426f86172f47b832c118788fafe00693cd3c11be0ccca3fab7e8bba7d57  $R/e.mp3" | shasum -a 256 -c -
-          afconvert -f WAVE -d LEI16 "$R/e.mp3" "$R/e.wav"
+          get() {
+            curl -fsSL --retry 3 -o "$R/$1.mp3" "https://cdn.freesound.org/previews/$2"
+            echo "$3  $R/$1.mp3" | shasum -a 256 -c -
+            afconvert -f WAVE -d LEI16 "$R/$1.mp3" "$R/$1.wav"
+          }
+          get e 250/250147_4543524-hq.mp3 3fc3c426f86172f47b832c118788fafe00693cd3c11be0ccca3fab7e8bba7d57
+          get jp3 248/248176_24119-hq.mp3 c6323e379452e49b0298b895474978cc73f192a074381213cdc2fbb43f73bf13
+          get jp2 248/248177_24119-hq.mp3 a2b3f53c42596ba0fcbcd4502978ecb2aea13e3aab326c6cf7058b834e497d10
+          get nyE 465/465490_1328638-hq.mp3 fb6b318a8286cd2f2b0a87dac75c6cf49d38ca7e0ee78f25e9cfbc3bc9d33890
+          get nyG 8/8403_6479-hq.mp3 def0cc2e0a3a5b89eae3dd7dd3690020efaf93380af610ca59f7b19acb2c925d
           {
-            echo "=== A/B: real steel-string guitar (CC0, Freesound 250147), open low E from 0 s, open high e from 12 s"
+            echo "=== A/B real: Freesound 250147 (steel), open low E from 0 s, open high e from 12 s"
             $X wav "$R/e.wav" E2 0.05
             $X wav "$R/e.wav" E4 12.05
-            echo "=== the model, same notes (string 6 and 1 open, steel)"
+            echo "=== A/B real: Freesound 248176 (acoustic low E, tuned ~25 c flat)"
+            $X wav "$R/jp3.wav" E2 0.9
+            echo "=== A/B real: Freesound 248177 (acoustic low E)"
+            $X wav "$R/jp2.wav" E2 0.1
+            echo "=== A/B real: Freesound 465490 (nylon, low E)"
+            $X wav "$R/nyE.wav" E2 0.25
+            echo "=== A/B real: Freesound 8403 (nylon, G)"
+            $X wav "$R/nyG.wav" G3 0.05
+            echo "=== A/B model: the same notes"
             $X note 6 0 steel 0.8
             $X note 1 0 steel 0.8
+            $X note 6 0 nylon 0.7
+            $X note 3 0 nylon 0.7
           } | tee -a out/checks.txt
       - name: Render
         run: target/release/examples/guitar_check render songs/guitar.song out/guitar.wav
