@@ -677,8 +677,8 @@ impl GuitarScore {
         // (and stay so until they are played)
         let token: &str = match token.split_once('!') {
             Some((note, rest)) => {
-                // the list runs to an `@vel` or `~shift` tail, kept on the note
-                let end = rest.find(|c| c == '@' || c == '~').unwrap_or(rest.len());
+                // the list runs to a `:beats`, `@vel` or `~shift`, kept on the note
+                let end = rest.find(|c| c == ':' || c == '@' || c == '~').unwrap_or(rest.len());
                 let named = self.damp_list(&rest[..end])?;
                 if named.is_empty() {
                     return Err(format!("{token}: '!' names the strings to damp (e.g. !G,D)"));
@@ -1599,7 +1599,7 @@ mod tests {
         assert!(fret(&ev, 0.0, 0, -1.0) && fret(&ev, 0.0, 5, -1.0) && fret(&ev, 0.0, 4, -1.0), "{ev:?}");
         assert!(fret(&ev, 0.0, 5, 3.0), "{ev:?}");
         // one note's mark, before its pluck, its @vel kept
-        let ev = run("R:1 2*7:4!G,A@0.5");
+        let ev = run("R:1 2*7!G,A:4@0.5");
         assert!(fret(&ev, 1.0, 2, -1.0) && fret(&ev, 1.0, 4, -1.0), "{ev:?}");
         assert!(ev.iter().any(|e| matches!(e.2, GtrEvent::Pluck { s: 1, vel, .. } if vel == 0.5)), "{ev:?}");
         assert!(err("damp=H").contains("not a string"), "{}", err("damp=H"));

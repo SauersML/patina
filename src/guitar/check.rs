@@ -693,7 +693,8 @@ mod tests {
             println!("{preset:?} finger {finger} {s}*{n}: got {got:.1} Hz, {weighted:+.1} dB at 60 phon (verified {verified:+.1})");
             if cents(got, want).abs() < 20.0 || (weighted - verified).abs() > 3.0 {
                 bad.push(format!(
-                    "{preset:?} finger {finger} {s}*{n} against string {rival}: got {got:.1} Hz (want {want:.1}), {weighted:+.1} dB, verified {verified:+.1}"
+                    "{preset:?} finger {finger} {s}*{n} against string {}: got {got:.1} Hz (want {want:.1}), {weighted:+.1} dB, verified {verified:+.1}",
+                    rival[0]
                 ));
             }
         }
@@ -848,20 +849,21 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 
 /// The harmonics that, with every other string open, lose to an open
 /// string ringing in sympathy: (preset, finger, string, mode, the rival
-/// string, the margin at 60 phon, dB, as verified). The nylon G sits 2%
+/// string and any next one that wins once it is damped, the margin at 60
+/// phon against the first, dB, as verified). The nylon G sits 2%
 /// under the body's 205 Hz mode (Woodhouse's measured classical guitar);
 /// the steel rival is the A string's second partial. A player damps the
 /// rival (`!G`, `damp=G`); left ringing, it wins by about this margin.
-pub const SYMPATHETIC: [(Preset, bool, usize, usize, usize, f64); 9] = [
-    (Preset::Steel, true, 1, 6, 5, -1.9),
-    (Preset::Steel, true, 1, 7, 5, -1.7),
-    (Preset::Steel, true, 2, 7, 5, -0.7),
-    (Preset::Nylon, false, 2, 7, 3, -2.4),
-    (Preset::Nylon, true, 1, 5, 3, -0.4),
-    (Preset::Nylon, true, 1, 6, 3, -6.5),
-    (Preset::Nylon, true, 1, 7, 3, -16.2),
-    (Preset::Nylon, true, 2, 6, 3, -6.2),
-    (Preset::Nylon, true, 2, 7, 3, -8.1),
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 9] = [
+    (Preset::Steel, true, 1, 6, &[5], -1.9),
+    (Preset::Steel, true, 1, 7, &[5], -1.7),
+    (Preset::Steel, true, 2, 7, &[5], -0.7),
+    (Preset::Nylon, false, 2, 7, &[3], -2.4),
+    (Preset::Nylon, true, 1, 5, &[3], -0.4),
+    (Preset::Nylon, true, 1, 6, &[3], -6.5),
+    (Preset::Nylon, true, 1, 7, &[3, 2], -16.2),
+    (Preset::Nylon, true, 2, 6, &[3], -6.2),
+    (Preset::Nylon, true, 2, 7, &[3], -8.1),
 ];
 
 /// One natural harmonic, string `s` (1-6) mode `n`, on `preset` with a
@@ -912,7 +914,7 @@ pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result
             let muted: Vec<usize> = SYMPATHETIC
                 .iter()
                 .filter(|c| others_free && c.0 == preset && c.1 == finger && c.2 == s && c.3 == n)
-                .map(|c| c.4)
+                .flat_map(|c| c.4.iter().copied())
                 .collect();
             let (want, got, raw, weighted) = harmonic_case(preset, finger, s, n, others_free, &muted)?;
             out.push((s, n, want, got, raw, weighted));
@@ -978,8 +980,9 @@ fn check_harmonics() -> Result<String, String> {
     for &(preset, finger, s, n, rival, verified) in &SYMPATHETIC {
         let (want, got, raw, weighted) = harmonic_case(preset, finger, s, n, true, &[])?;
         out += &format!(
-            "  {preset:?} {} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz (string {rival}'s), {raw:+.1} dB raw, {verified:+.1} / {weighted:+.1} at 60 phon\n",
-            if finger { "finger" } else { "pick" }
+            "  {preset:?} {} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz (string {}'s), {raw:+.1} dB raw, {verified:+.1} / {weighted:+.1} at 60 phon\n",
+            if finger { "finger" } else { "pick" },
+            rival[0]
         );
     }
     for (line, rows) in hypha_songs()? {
