@@ -406,7 +406,7 @@ pub fn check_body(preset: Preset) -> String {
 /// `patina guitar-check ...`: the report, or a usage error.
 pub fn run(args: &[String]) -> Result<String, String> {
     let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] | \
-                 wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon]";
+                 wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon] | harmonics";
     match args.first().map(String::as_str) {
         Some("body") => Ok(check_body(parse_preset(args.get(1))?)),
         Some("note") => {
@@ -446,6 +446,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             Ok(format!("{path}, note {note}\n{}", analyse(&x, sr, midi_hz(midi), t0, None)))
         }
         Some("song") => check_song(args.get(1).ok_or(usage)?),
+        Some("harmonics") => check_harmonics(),
         Some("couple") => {
             let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
@@ -588,6 +589,19 @@ fn check_song(path: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{cents, harmonic_table};
+
+    /// `3/12*`, `3/7*`, `3/5*`, `3/2.67*`, `3*7`, `3*5`: each sounds the
+    /// partial its touch leaves (the 7th of G about 1372 Hz).
+    #[test]
+    fn harmonics_sound_at_their_nodes() {
+        for (tok, k, want, got) in harmonic_table().unwrap() {
+            let c = cents(got, want);
+            println!("{tok}: partial {k}, want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+            assert!(c.abs() < 20.0, "{tok}: {got} Hz, want partial {k} at {want} Hz");
+        }
+    }
+
     /// The demo song parses, and its guitars sound: finite, audible, under
     /// the bus ceiling.
     #[test]
@@ -603,6 +617,48 @@ mod tests {
         }
         assert!(peak > 1e-3, "the guitars are silent (peak {peak})");
     }
+}
+
+// --- natural harmonics touched at any node ---
+
+/// The harmonics a song text plays on string 3 (G, steel): each token's
+/// strongest sounding frequency against the partial its touch leaves,
+/// k f1 sqrt((1 + B k^2) / (1 + B)). (token, k, want Hz, got Hz).
+pub fn harmonic_table() -> Result<Vec<(&'static str, f64, f64, f64)>, String> {
+    let cases: [(&str, f64); 6] =
+        [("3/12*", 2.0), ("3/7*", 3.0), ("3/5*", 4.0), ("3/2.67*", 7.0), ("3*7", 7.0), ("3*5", 5.0)];
+    let mut text = String::from("bpm 60\ntrack g guitar=steel vel=0.8\n");
+    for (tok, _) in cases {
+        text += &format!("{tok}:3 ");
+    }
+    text.push('\n');
+    let song = crate::song::parse_song_text(&text)?;
+    let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+    let p = Preset::Steel;
+    let f1 = midi_hz(standard()[2] as f64);
+    let b = super::string::inharmonicity(&p.strings()[2], p.neck().scale, f1);
+    let mut out = Vec::new();
+    for (i, (tok, k)) in cases.iter().enumerate() {
+        let t0 = 3.0 * i as f64 + 0.3;
+        // the strongest component over the guitar's range, then refined
+        let coarse = peaks(&x, SR, t0, 1.5, 150.0, 2500.0, 1.0);
+        let got = coarse
+            .first()
+            .and_then(|c| strongest(&x, SR, c.0, 0.004, t0, t0 + 1.5))
+            .unwrap_or(f64::NAN);
+        let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+        out.push((*tok, *k, want, got));
+    }
+    Ok(out)
+}
+
+fn check_harmonics() -> Result<String, String> {
+    let mut out = String::from("natural harmonics on string 3 (G, steel): the strongest sounding frequency\n");
+    out += "  token      partial   want Hz    got Hz   cents\n";
+    for (tok, k, want, got) in harmonic_table()? {
+        out += &format!("  {tok:<9} {k:>7} {want:>9.1} {got:>9.1} {:>+7.1}\n", cents(got, want));
+    }
+    Ok(out)
 }
 
 // --- string-body coupling: the linear prediction against the simulation ---

@@ -20,7 +20,9 @@
 //!   the segment, `r` release the bend over the segment, `v` / `v0.4`
 //!   vibrato (semitones, default 0.25; with its own `:beats` a new segment,
 //!   else on the segment before it). `B1` pre-bends before the pluck.
-//!   Flags: `*` natural harmonic touched at the fret (`3/12*`, `6/7*`),
+//!   Flags: `*` natural harmonic touched at the fret (`3/12*`, `6/7*`, or a
+//!   fractional fret, `3/2.67*`); `S*N` touches string S at the node of mode N
+//!   (`3*7`, 1/7 of the string);
 //!   `*N` artificial harmonic touched at fret N (`3/2*14`), `L` let ring,
 //!   `M` palm-muted, `u` upstroke. E.g. `3/5:0.5h7:0.5p5:1`, `2/8b2:1r:1`,
 //!   `4/7:2v`, `6/0:0.5M`, `2/8B1:1r:1`.
@@ -681,8 +683,35 @@ impl GuitarScore {
             self.move_hand(placed.iter().map(|p| p.1 as f32));
             return Ok(d);
         }
-        // a string/fret note
         let first = head.as_bytes().first().copied().unwrap_or(b' ');
+        // a natural harmonic by its mode: `3*7` touches string 3 at the
+        // node of mode 7, 1/7 of the string from the nut (where fret
+        // -12 log2(1 - 1/7) = 2.67 would be)
+        if first.is_ascii_digit() && !head.contains('/') {
+            if let Some(star) = head.find('*') {
+                if let Ok(s) = head[..star].parse::<usize>() {
+                    if !(1..=STRINGS).contains(&s) {
+                        return Err(format!("string {}: strings are 1 (high e) to 6 (low E)", s));
+                    }
+                    if pattern.is_some() {
+                        return Err("a note takes no '=' pattern (patterns ride chords)".into());
+                    }
+                    let rest = &head[star + 1..];
+                    let (n, used) = num_prefix(rest)
+                        .ok_or_else(|| format!("'{}': S*N is string S touched at the node of mode N (3*7)", head))?;
+                    if n.fract() != 0.0 || n < 2.0 {
+                        return Err(format!("harmonic mode {} must be a whole number from 2", n));
+                    }
+                    let touch = -12.0 * (1.0 - 1.0 / n).log2();
+                    if touch > MAX_FRET as f64 {
+                        return Err(format!("mode {}'s node lies off the neck", n));
+                    }
+                    let chain = format!("*{:.6}{}", touch, &rest[used..]);
+                    return self.note(t, Some(s - 1), Some(Target::Fret(0.0)), &chain, vel, shift, ctx);
+                }
+            }
+        }
+        // a string/fret note
         if first.is_ascii_digit() && head.contains('/') {
             if pattern.is_some() {
                 return Err("a note takes no '=' pattern (patterns ride chords)".into());
