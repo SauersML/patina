@@ -1015,6 +1015,19 @@ fn check_harmonics() -> Result<String, String> {
             out += &format!("  {label} ({side}): want {want:.1}, got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
         }
     }
+    // the song's own events for 2*7, and its level at 212 and 1731.5 Hz
+    {
+        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\n")?;
+        for e in &song.events {
+            out += &format!("  event {:.4} s {:?}\n", e.time, e.kind);
+        }
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
+        out += &format!(
+            "  song 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
+            level_db(&x, SR, 212.1, 0.15, 0.6),
+            level_db(&x, SR, 1731.5, 0.15, 0.6)
+        );
+    }
     // the same 2*7, straight on the instrument (no song, no mix)
     {
         use crate::song::Param;
@@ -1032,6 +1045,14 @@ fn check_harmonics() -> Result<String, String> {
         let f1 = midi_hz(standard()[1] as f64);
         let b = super::string::inharmonicity(&Preset::Nylon.strings()[1], Preset::Nylon.neck().scale, f1);
         let want = 7.0 * f1 * ((1.0 + b * 49.0) / (1.0 + b)).sqrt();
+        {
+            let x: Vec<f64> = lr.iter().map(|f| f.0 as f64).collect();
+            out += &format!(
+                "  instrument 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
+                level_db(&x, SR, 212.1, 0.15, 0.6),
+                level_db(&x, SR, 1731.5, 0.15, 0.6)
+            );
+        }
         for (side, pick) in [("mid", 0usize), ("left", 1), ("right", 2)] {
             let x: Vec<f64> = lr
                 .iter()
