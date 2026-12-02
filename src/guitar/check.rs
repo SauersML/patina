@@ -665,12 +665,16 @@ mod tests {
     #[test]
     fn harmonics_sound_at_their_nodes() {
         let mut bad = Vec::new();
-        for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
-            for (s, n, want, got) in harmonic_table(preset, finger, false).unwrap() {
-                let c = cents(got, want);
-                println!("{preset:?} finger {finger} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
-                if c.abs() >= 20.0 {
-                    bad.push(format!("{preset:?} finger {finger} {s}*{n}: {got:.1} Hz, want {want:.1}"));
+        for open in [false, true] {
+            for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
+                for (s, n, want, got, margin) in harmonic_table(preset, finger, open).unwrap() {
+                    let c = cents(got, want);
+                    println!("{preset:?} finger {finger} others open {open} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+                    if c.abs() >= 20.0 {
+                        bad.push(format!(
+                            "{preset:?} finger {finger} others open {open} {s}*{n}: {got:.1} Hz, want {want:.1} ({margin:+.1} dB)"
+                        ));
+                    }
                 }
             }
         }
@@ -720,11 +724,12 @@ fn strongest_overall(x: &[f64], sr: f64, t0: f64) -> Result<f64, String> {
 
 /// Every natural harmonic, modes 2 to 7 on all six strings, on `preset`
 /// with a plectrum or a `finger`, each on a fresh guitar: (string, mode,
-/// want Hz, got Hz), want = N f1 sqrt((1 + B N^2) / (1 + B)), got = the
-/// strongest sound 0.15-0.83 s after the pluck. `others_free`: the other
+/// want Hz, got Hz, margin dB), want = N f1 sqrt((1 + B N^2) / (1 + B)),
+/// got = the strongest sound 0.15-0.83 s after the pluck, margin = the
+/// partial's level over the strongest sound's when they differ (else 0). `others_free`: the other
 /// strings open and ringing in sympathy; else they lie damped under the
 /// hand, as in a measurement of one string.
-pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64)>, String> {
+pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64, f64)>, String> {
     use crate::song::Param;
     let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
@@ -744,71 +749,21 @@ pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result
             let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
             let k = n as f64;
             let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
-            out.push((s, n, want, strongest_overall(&x, SR, 0.15)?));
+            let got = strongest_overall(&x, SR, 0.15)?;
+            let span = crate::spectral::FFT_MAX as f64 / SR;
+            let margin = if cents(got, want).abs() >= 20.0 {
+                level_db(&x, SR, want, 0.15, span) - level_db(&x, SR, got, 0.15, span)
+            } else {
+                0.0
+            };
+            out.push((s, n, want, got, margin));
         }
     }
     Ok(out)
 }
 
-fn harmonic_sweep() -> String {
-    use crate::song::Param;
-    let mut out = String::from("harmonic sweep: strongest Hz (partial N's level, fundamental's level, 196 Hz level, dB re partial N) others damped / open\n");
-    let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
-    for (preset, finger, s, n) in [(Preset::Steel, true, 3usize, 7usize), (Preset::Steel, false, 1, 7), (Preset::Nylon, true, 2, 7), (Preset::Nylon, true, 3, 5), (Preset::Steel, true, 5, 6)] {
-        for (r, hold) in [(0.5, 0.072), (1.0, 0.072), (2.0, 0.072), (3.0, 0.072), (1.0, 0.15), (2.0, 0.15), (1.0, 0.3)] {
-            let mut row = format!("  {preset:?} {} {s}*{n} R {r} hold {hold}:", if finger { "finger" } else { "pick" });
-            for free in [false, true] {
-                let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
-                let mut g = GuitarInstrument::new(&spec, SR as f32);
-                g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
-                g.set_harmonic_touch(r, hold);
-                for o in 0..STRINGS {
-                    let fret = if o == s - 1 || free { 0.0 } else { -1.0 };
-                    g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
-                }
-                let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
-                g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
-                let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
-                let f1 = midi_hz(standard()[s - 1] as f64);
-                let ln = level_db(&x, SR, n as f64 * f1, 0.15, 0.6);
-                let top = strongest_overall(&x, SR, 0.15).map(|f| format!("{f:.0}")).unwrap_or_else(|e| e);
-                row += &format!(" {top} ({ln:.0}, {:+.0}, {:+.0}) /", level_db(&x, SR, f1, 0.15, 0.6) - ln, level_db(&x, SR, 196.0, 0.15, 0.6) - ln);
-            }
-            out += &row;
-            out.push('\n');
-        }
-    }
-    out
-}
-
-fn body_sweep() -> String {
-    use crate::song::Param;
-    let mut out = String::from("body sweep (steel): open-string levels dB re partial 1, 0.15-0.9 s, other strings open\n");
-    for (inplane, mass, vel) in [(1.0, 1.0, 0.8f32), (1.0, 1.0, 0.4), (1.0, 1.0, 0.2), (1.0, 1.0, 0.05)] {
-        for (s, finger) in [(6usize, false), (1, false), (6, true)] {
-            let spec = GuitarSpec { preset: Preset::Steel, tuning: standard(), capo: 0 };
-            let mut g = GuitarInstrument::new(&spec, SR as f32);
-            g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
-            g.diag_body(inplane, 300.0, mass);
-            for o in 0..STRINGS {
-                g.event(&GtrEvent::Fret { s: o as u8, fret: 0.0, how: super::FretMove::Place });
-            }
-            g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel, up: false, dead: false, harm: None, palm: false });
-            let x: Vec<f64> = (0..(1.0 * SR) as usize).map(|_| g.render().0 as f64).collect();
-            let f1 = midi_hz(standard()[s - 1] as f64);
-            let l1 = level_db(&x, SR, f1, 0.15, 0.75);
-            let row: Vec<String> = [110.0, 146.83, 196.0]
-                .iter()
-                .map(|&o| format!("{o:.0} {:+.0}", level_db(&x, SR, o, 0.15, 0.75) - l1))
-                .collect();
-            out += &format!("  vel {vel} in-plane x{inplane} low-mode mass x{mass} string {s} {}: {}\n", if finger { "finger" } else { "pick" }, row.join(" "));
-        }
-    }
-    out
-}
-
 fn check_harmonics() -> Result<String, String> {
-    let mut out = body_sweep();
+    let mut out = String::new();
     for others_free in [false, true] {
         for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
             out += &format!(
@@ -816,9 +771,9 @@ fn check_harmonics() -> Result<String, String> {
                 if finger { "finger" } else { "plectrum" },
                 if others_free { "open (ringing in sympathy)" } else { "damped" }
             );
-            out += "  string mode   want Hz    got Hz   cents\n";
-            for (s, n, want, got) in harmonic_table(preset, finger, others_free)? {
-                out += &format!("  {s:>6} {n:>4} {want:>9.1} {got:>9.1} {:>+7.1}\n", cents(got, want));
+            out += "  string mode   want Hz    got Hz   cents  partial re strongest dB\n";
+            for (s, n, want, got, margin) in harmonic_table(preset, finger, others_free)? {
+                out += &format!("  {s:>6} {n:>4} {want:>9.1} {got:>9.1} {:>+7.1} {margin:>+7.1}\n", cents(got, want));
             }
         }
     }
