@@ -360,7 +360,7 @@ pub fn check_body(preset: Preset) -> String {
 /// `patina guitar-check ...`: the report, or a usage error.
 pub fn run(args: &[String]) -> Result<String, String> {
     let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] | \
-                 wav FILE NOTE [t0] | song FILE.song";
+                 wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon]";
     match args.first().map(String::as_str) {
         Some("body") => Ok(check_body(parse_preset(args.get(1))?)),
         Some("note") => {
@@ -388,6 +388,14 @@ pub fn run(args: &[String]) -> Result<String, String> {
             Ok(format!("{path}, note {note}\n{}", analyse(&x, sr, midi_hz(midi), t0, None)))
         }
         Some("song") => check_song(args.get(1).ok_or(usage)?),
+        Some("couple") => {
+            let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
+            let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
+            if !(1..=6).contains(&s) {
+                return Err("string is 1 (high e) to 6 (low E)".into());
+            }
+            Ok(check_couple(parse_preset(args.get(3))?, s, fret))
+        }
         _ => Err(usage.into()),
     }
 }
@@ -489,4 +497,220 @@ mod tests {
         }
         assert!(peak > 1e-3, "the guitars are silent (peak {peak})");
     }
+}
+
+// --- string-body coupling: the linear prediction against the simulation ---
+
+type C = (f64, f64);
+fn cmul(a: C, b: C) -> C {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+fn cdiv(a: C, b: C) -> C {
+    let d = b.0 * b.0 + b.1 * b.1;
+    ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+}
+
+/// 1 - H(s) G(s) for one string on the body's vertical modes: H the
+/// bridge receptance at the string, G the string's end force per unit end
+/// displacement, -(2T/L) sum_k s^2/D_k(s) - T/L (the model's own modes).
+fn coupling_residual(s: C, body: &[super::body::BodyMode], si: usize, t: f64, l: f64, sm: &[(f64, f64)]) -> C {
+    let s2 = cmul(s, s);
+    let mut h = (0.0, 0.0);
+    for m in body {
+        let w = 2.0 * PI * m.hz;
+        let d = (s2.0 + s.0 * w / m.q + w * w, s2.1 + s.1 * w / m.q);
+        let p = m.phi[si] * m.phi[si] / m.mass;
+        let r = cdiv((p, 0.0), d);
+        h = (h.0 + r.0, h.1 + r.1);
+    }
+    let mut g = (-t / l, 0.0);
+    for &(w, sig) in sm {
+        let d = (s2.0 + 2.0 * sig * s.0 + w * w, s2.1 + 2.0 * sig * s.1);
+        let r = cdiv(s2, d);
+        g = (g.0 - 2.0 * t / l * r.0, g.1 - 2.0 * t / l * r.1);
+    }
+    let hg = cmul(h, g);
+    (1.0 - hg.0, -hg.1)
+}
+
+/// Newton (secant) on the coupled system's characteristic equation from a
+/// start s0: the root, if it converges.
+fn coupled_root(s0: C, f: &dyn Fn(C) -> C) -> Option<C> {
+    let mut a = s0;
+    let mut b = (s0.0 - 0.3, s0.1 * 1.0005);
+    let (mut fa, mut fb) = (f(a), f(b));
+    for _ in 0..200 {
+        let den = (fb.0 - fa.0, fb.1 - fa.1);
+        if den.0 == 0.0 && den.1 == 0.0 {
+            break;
+        }
+        let step = cmul(fb, cdiv((b.0 - a.0, b.1 - a.1), den));
+        let c = (b.0 - step.0, b.1 - step.1);
+        a = b;
+        fa = fb;
+        b = c;
+        fb = f(b);
+        if (step.0 * step.0 + step.1 * step.1).sqrt() < 1e-9 * b.1.abs().max(1.0) {
+            return Some(b);
+        }
+    }
+    None
+}
+
+/// The spectrum's local peaks within `lo..hi` Hz of x[t0..t0+span] (Hann,
+/// scanned every `df` Hz): (Hz, dB), strongest first.
+fn peaks(x: &[f64], sr: f64, t0: f64, span: f64, lo: f64, hi: f64, df: f64) -> Vec<(f64, f64)> {
+    let s0 = (t0 * sr) as usize;
+    let n = ((span * sr) as usize).min(x.len().saturating_sub(s0));
+    let win: Vec<f64> = (0..n).map(|i| x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())).collect();
+    let mut spec = Vec::new();
+    let mut hz = lo;
+    while hz <= hi {
+        let w = 2.0 * PI * hz / sr;
+        let (c, s) = (w.cos(), w.sin());
+        // a rotating phasor, renormalised now and then
+        let (mut pr, mut pi_) = (1.0f64, 0.0f64);
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in win.iter().enumerate() {
+            re += v * pr;
+            im -= v * pi_;
+            let nr = pr * c - pi_ * s;
+            pi_ = pr * s + pi_ * c;
+            pr = nr;
+            if i % 4096 == 0 {
+                let m = (pr * pr + pi_ * pi_).sqrt();
+                pr /= m;
+                pi_ /= m;
+            }
+        }
+        spec.push((hz, (re * re + im * im).sqrt()));
+        hz += df;
+    }
+    let top = spec.iter().map(|p| p.1).fold(1e-30, f64::max);
+    let mut out: Vec<(f64, f64)> = (1..spec.len().saturating_sub(1))
+        .filter(|&i| spec[i].1 > spec[i - 1].1 && spec[i].1 >= spec[i + 1].1)
+        .map(|i| (spec[i].0, 20.0 * (spec[i].1 / top).log10()))
+        .filter(|p| p.1 > -40.0)
+        .collect();
+    out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    out.truncate(4);
+    out
+}
+
+/// One string alone on the body (or on a rigid bridge), plucked, its
+/// vertical bridge force recorded: what the coupling does, without the
+/// instrument's glue, the other strings or the radiation in between.
+fn couple_sim(preset: Preset, si: usize, fret: f32, rigid: bool, angle: f64, action: f64, secs: f64) -> Vec<f64> {
+    use super::string::{GString, PluckSpec};
+    let phys = preset.strings()[si];
+    let mut st = GString::new(phys, preset.neck(), standard()[si], SR, si);
+    st.set_fret(fret, super::FretMove::Place);
+    st.set_action(action);
+    st.pluck(PluckSpec {
+        x: 0.18 * st.scale(),
+        force: 2.0,
+        angle,
+        width: 0.002,
+        t_stick: 0.0015,
+        t_release: 0.0001,
+        r_contact: 0.3,
+    });
+    let mut body = super::body::GuitarBody::new(preset, SR);
+    let mut out = Vec::with_capacity((secs * SR) as usize);
+    for _ in 0..(secs * SR) as usize {
+        if rigid {
+            let f = st.bridge_force(0.0, 0.0);
+            out.push(f.0);
+            st.step(0.0, 0.0, 0.0, 0.0);
+        } else {
+            let w = body.bridge(si);
+            let f = st.bridge_force(w.0, w.1);
+            out.push(f.0);
+            let mut fs = [(0.0, 0.0); STRINGS];
+            fs[si] = f;
+            body.step(&fs);
+            let (az, ay) = body.accel(si);
+            st.step(w.0, w.1, az, ay);
+        }
+    }
+    out
+}
+
+/// `couple S F [preset]`: the coupled string's fundamental as the linear
+/// theory predicts it (roots of 1 = H G with every body mode), beside the
+/// simulation's spectrum (string alone on the body; on a rigid bridge;
+/// vertical-only pluck; action raised so no fret is touched) and the
+/// instrument's own dry render.
+pub fn check_couple(preset: Preset, s: usize, fret: f32) -> String {
+    use super::string::GString;
+    let si = s - 1;
+    let mut out = String::new();
+    let f1 = midi_hz(standard()[si] as f64 + fret as f64);
+    let mut st = GString::new(preset.strings()[si], preset.neck(), standard()[si], SR, si);
+    st.set_fret(fret, super::FretMove::Place);
+    let t = st.tension();
+    let l = st.length();
+    let sm: Vec<(f64, f64)> = (1..=200)
+        .filter(|&k| st.partial_hz(k) < 0.45 * SR)
+        .map(|k| (2.0 * PI * st.partial_hz(k), st.decay_rate(k)))
+        .collect();
+    let body = super::body::GuitarBody::new(preset, SR);
+    let modes = body.modes().to_vec();
+    let _ = writeln!(
+        out,
+        "string {s} fret {fret} ({preset:?}): want {f1:.2} Hz; uncoupled model {:.2} Hz, T {t:.1} N, L {l:.4} m",
+        st.partial_hz(1)
+    );
+    let res = |x: C| coupling_residual(x, &modes, si, t, l, &sm);
+    let _ = writeln!(out, "  linear theory (every body mode), roots near the fundamental:");
+    let mut starts = vec![(-sm[0].1, sm[0].0)];
+    for m in &modes {
+        if m.hz > 0.6 * f1 && m.hz < 1.5 * f1 {
+            let w = 2.0 * PI * m.hz;
+            starts.push((-w / (2.0 * m.q), w));
+        }
+    }
+    let mut roots: Vec<C> = Vec::new();
+    for s0 in starts {
+        if let Some(r) = coupled_root(s0, &res) {
+            if r.1 > 0.0 && !roots.iter().any(|q| (q.1 - r.1).abs() < 1e-3 * r.1) {
+                roots.push(r);
+            }
+        }
+    }
+    roots.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    for r in &roots {
+        let hz = r.1 / (2.0 * PI);
+        let _ = writeln!(
+            out,
+            "    {hz:8.2} Hz {:+7.1} c  T60 {:6.2} s",
+            1200.0 * (hz / f1).log2(),
+            6.91 / (-r.0).max(1e-9)
+        );
+    }
+    let variants: [(&str, bool, f64, f64); 4] = [
+        ("rigid bridge, vertical pluck", true, PI / 2.0, 10.0),
+        ("on the body, vertical pluck, no frets touched", false, PI / 2.0, 10.0),
+        ("on the body, pick angle -0.3", false, -0.3, 10.0),
+        ("on the body, vertical pluck, normal action", false, PI / 2.0, 1.0),
+    ];
+    for (name, rigid, angle, action) in variants {
+        let x = couple_sim(preset, si, fret, rigid, angle, action, 4.0);
+        let _ = writeln!(out, "  sim, {name}: bridge force spectrum peaks (Hz c dB)");
+        for (t0, span) in [(0.02, 0.5), (0.5, 3.0)] {
+            let p = peaks(&x, SR, t0, span, 0.8 * f1, 1.2 * f1, 0.05);
+            let row: Vec<String> =
+                p.iter().map(|(h, d)| format!("{h:.2} {:+.1}c {d:.0}", 1200.0 * (h / f1).log2())).collect();
+            let _ = writeln!(out, "    {t0:.2}-{:.2} s: {}", t0 + span, row.join(" | "));
+        }
+    }
+    let x: Vec<f64> = render_note(preset, s, fret, 0.8, 4.0).iter().map(|&v| v as f64).collect();
+    let _ = writeln!(out, "  instrument render (dry pressure) peaks:");
+    for (t0, span) in [(0.02, 0.5), (0.5, 3.0)] {
+        let p = peaks(&x, SR, t0, span, 0.8 * f1, 1.2 * f1, 0.05);
+        let row: Vec<String> =
+            p.iter().map(|(h, d)| format!("{h:.2} {:+.1}c {d:.0}", 1200.0 * (h / f1).log2())).collect();
+        let _ = writeln!(out, "    {t0:.2}-{:.2} s: {}", t0 + span, row.join(" | "));
+    }
+    out
 }

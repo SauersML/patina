@@ -25,6 +25,9 @@ jobs:
         run: |
           mkdir -p out
           X=target/release/examples/guitar_check
+          for n in "3 0" "5 0" "6 5" "6 0"; do
+            $X couple $n steel | tee -a out/checks.txt
+          done
           for g in steel nylon; do $X body $g | tee -a out/checks.txt; done
           for n in "6 0" "5 0" "4 0" "3 0" "2 0" "1 0" "6 5" "1 12"; do
             $X note $n steel 0.8 | tee -a out/checks.txt
