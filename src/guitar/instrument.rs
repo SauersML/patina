@@ -72,8 +72,6 @@ pub struct GuitarInstrument {
     /// the song set the picking point (`gtr_pos`): it then holds for
     /// harmonics too
     pos_set: bool,
-    /// the harmonic finger's resistance (N s/m) and hold (s)
-    harm_touch: (f64, f64),
     /// which string a MIDI-style key is sounding on
     keys: [Option<u8>; STRINGS],
     queue: Vec<(u32, Action)>,
@@ -108,7 +106,6 @@ impl GuitarInstrument {
             palm_note: [false; STRINGS],
             harm_pin: [None; STRINGS],
             pos_set: false,
-            harm_touch: (R_HARMONIC, HARMONIC_HOLD_S),
             keys: [None; STRINGS],
             queue: Vec::with_capacity(64),
             rng: Rng::new(crate::rng::seed(0x6017)),
@@ -199,8 +196,8 @@ impl GuitarInstrument {
                     // as soon as the string is away
                     let scale = self.strings[s].scale();
                     let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
-                    self.strings[s].touch(Touch::Harmonic, x, 0.004, self.harm_touch.0);
-                    let lift = (self.harm_touch.1 * self.sr) as u32;
+                    self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
+                    let lift = (HARMONIC_HOLD_S * self.sr) as u32;
                     self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
                     self.harm_pin[s] = Some(x);
                 }
@@ -416,32 +413,6 @@ impl GuitarInstrument {
         }
     }
 
-    /// String `s`'s vibrational energy now, J (checks and diagnosis).
-    pub fn string_energy(&self, s: usize) -> f64 {
-        self.strings[s % STRINGS].energy()
-    }
-
-    /// Diagnosis: see GuitarBody::diag_scale.
-    pub fn diag_body(&mut self, inplane: f64, below_hz: f64, mass: f64) {
-        self.body.diag_scale(inplane, below_hz, mass);
-    }
-
-    /// The harmonic finger's resistance (N s/m) and hold (s), for checks.
-    pub fn set_harmonic_touch(&mut self, r: f64, hold: f64) {
-        assert!(r > 0.0 && hold > 0.0, "harmonic touch {r} N s/m for {hold} s");
-        self.harm_touch = (r, hold);
-    }
-
-    /// String `s`'s energy in each polarization (vertical, horizontal), J.
-    pub fn string_energy_zy(&self, s: usize) -> (f64, f64) {
-        self.strings[s % STRINGS].energy_zy()
-    }
-
-    /// String `s`'s mode `i` (0-based) energy now, J (diagnosis).
-    pub fn string_mode_energy(&self, s: usize, i: usize) -> f64 {
-        self.strings[s % STRINGS].mode_energy(i)
-    }
-
     pub fn is_silent(&self) -> bool {
         self.asleep
     }
@@ -531,7 +502,7 @@ impl GuitarInstrument {
 /// The mode a harmonic touch at `xt` (m from the saddle) sounds on a
 /// vibrating length `l`: the lowest N with a node k l / N under the
 /// fingertip's pad (within half its 4 mm of the touch).
-fn sounded_mode(xt: f64, l: f64) -> u32 {
+pub(crate) fn sounded_mode(xt: f64, l: f64) -> u32 {
     assert!(xt > 0.0 && xt < l, "harmonic touch at {xt} m on a {l} m string");
     let mut n = 2u32;
     loop {

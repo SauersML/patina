@@ -658,7 +658,7 @@ fn check_song(path: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cents, harmonic_table, Preset};
+    use super::{cents, harmonic_table, hypha_songs, Preset};
 
     /// Modes 2-7 on all six strings, steel and nylon, plectrum and finger:
     /// each harmonic's strongest sound is its partial, within 20 c.
@@ -667,18 +667,35 @@ mod tests {
         let mut bad = Vec::new();
         for open in [false, true] {
             for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
-                for (s, n, want, got, margin) in harmonic_table(preset, finger, open).unwrap() {
+                for (s, n, want, got, raw, weighted) in harmonic_table(preset, finger, open).unwrap() {
                     let c = cents(got, want);
                     println!("{preset:?} finger {finger} others open {open} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
                     if c.abs() >= 20.0 {
                         bad.push(format!(
-                            "{preset:?} finger {finger} others open {open} {s}*{n}: {got:.1} Hz, want {want:.1} ({margin:+.1} dB)"
+                            "{preset:?} finger {finger} others open {open} {s}*{n}: {got:.1} Hz, want {want:.1} ({raw:+.1} dB raw, {weighted:+.1} at 60 phon)"
                         ));
                     }
                 }
             }
         }
         assert!(bad.is_empty(), "harmonics off their partial:\n{}", bad.join("\n"));
+    }
+
+    /// Hypha's two harmonic lines, as written (nylon, fingers, reverb):
+    /// every note is heard at the partial its touch sounds, within 20 c.
+    #[test]
+    fn hyphas_harmonic_lines_sound_their_partials() {
+        let mut bad = Vec::new();
+        for (line, rows) in hypha_songs().unwrap() {
+            for (tok, want, got, raw, weighted) in rows {
+                let c = cents(got, want);
+                println!("{line}: {tok}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+                if c.abs() >= 20.0 {
+                    bad.push(format!("{tok} in '{line}': {got:.1} Hz, want {want:.1} ({raw:+.1} dB raw, {weighted:+.1} at 60 phon)"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "Hypha's harmonics off their partial:\n{}", bad.join("\n"));
     }
 
     /// The demo song parses, and its guitars sound: finite, audible, under
@@ -700,13 +717,68 @@ mod tests {
 
 // --- natural harmonics touched at any node ---
 
-/// The strongest component of x[t0 s ..] over 60 Hz-5 kHz: a 32768-point
-/// Hann FFT for the bin, then a fine scan about it.
-fn strongest_overall(x: &[f64], sr: f64, t0: f64) -> Result<f64, String> {
+/// ISO 226:2003 equal-loudness contours (Table 1): frequency, alpha_f,
+/// L_U, T_f.
+const ISO226: [(f64, f64, f64, f64); 29] = [
+    (20.0, 0.532, -31.6, 78.5),
+    (25.0, 0.506, -27.2, 68.7),
+    (31.5, 0.480, -23.0, 59.5),
+    (40.0, 0.455, -19.1, 51.1),
+    (50.0, 0.432, -15.9, 44.0),
+    (63.0, 0.409, -13.0, 37.5),
+    (80.0, 0.387, -10.3, 31.5),
+    (100.0, 0.367, -8.1, 26.5),
+    (125.0, 0.349, -6.2, 22.1),
+    (160.0, 0.330, -4.5, 17.9),
+    (200.0, 0.315, -3.1, 14.4),
+    (250.0, 0.301, -2.0, 11.4),
+    (315.0, 0.288, -1.1, 8.6),
+    (400.0, 0.276, -0.4, 6.2),
+    (500.0, 0.267, 0.0, 4.4),
+    (630.0, 0.259, 0.3, 3.0),
+    (800.0, 0.253, 0.5, 2.2),
+    (1000.0, 0.250, 0.0, 2.4),
+    (1250.0, 0.246, -2.7, 3.5),
+    (1600.0, 0.244, -4.1, 1.7),
+    (2000.0, 0.243, -1.0, -1.3),
+    (2500.0, 0.243, 1.7, -4.2),
+    (3150.0, 0.243, 2.5, -6.0),
+    (4000.0, 0.242, 1.2, -5.4),
+    (5000.0, 0.242, -2.1, -1.5),
+    (6300.0, 0.245, -7.1, 6.0),
+    (8000.0, 0.254, -11.2, 12.6),
+    (10000.0, 0.271, -10.7, 13.9),
+    (12500.0, 0.301, -3.1, 12.3),
+];
+
+/// The sound pressure level (dB) at which a tone at `hz` sounds as loud as
+/// `phon` phon (ISO 226:2003 eq. 1, interpolated in log frequency between
+/// the table's frequencies).
+pub fn iso226_spl(hz: f64, phon: f64) -> f64 {
+    assert!((ISO226[0].0..=ISO226[28].0).contains(&hz), "ISO 226 covers 20 Hz-12.5 kHz, not {hz} Hz");
+    let lp = |i: usize| {
+        let (_, af, lu, tf) = ISO226[i];
+        let a = 4.47e-3 * (10f64.powf(0.025 * phon) - 1.15) + (0.4 * 10f64.powf((tf + lu) / 10.0 - 9.0)).powf(af);
+        10.0 / af * a.log10() - lu + 94.0
+    };
+    let i = ISO226.windows(2).position(|w| hz <= w[1].0).unwrap();
+    let u = (hz / ISO226[i].0).ln() / (ISO226[i + 1].0 / ISO226[i].0).ln();
+    lp(i) * (1.0 - u) + lp(i + 1) * u
+}
+
+/// What is heard of x over [t0, t0 + 32768 samples), against the partial
+/// `want` Hz: every component's energy within +-1.5% of its frequency
+/// (Hann-windowed power summed over the band), and that energy weighted by
+/// how loud it sounds at 60 phon (ISO 226:2003). Returns (got Hz, raw
+/// margin dB, weighted margin dB): got is the loudest band's peak (fine
+/// scan), the margins are the band at `want` over the strongest band
+/// clear of it (centres more than 3% away), unweighted and weighted.
+fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), String> {
+    const HALF: f64 = 0.015;
     let n = crate::spectral::FFT_MAX;
     let s0 = (t0 * sr) as usize;
     if s0 + n > x.len() {
-        return Err(format!("strongest_overall: {} samples from {t0} s needed, {} there", n, x.len()));
+        return Err(format!("heard: {} samples from {t0} s needed, {} there", n, x.len()));
     }
     let mut re: Vec<f32> = (0..n)
         .map(|i| (x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())) as f32)
@@ -714,22 +786,48 @@ fn strongest_overall(x: &[f64], sr: f64, t0: f64) -> Result<f64, String> {
     let mut im = vec![0.0f32; n];
     crate::spectral::fft(&mut re, &mut im, false);
     let bin = sr / n as f64;
-    let (lo, hi) = ((60.0 / bin) as usize, (5000.0 / bin) as usize);
-    let k = (lo..hi)
-        .max_by(|&a, &b| (re[a].hypot(im[a])).partial_cmp(&re[b].hypot(im[b])).unwrap())
-        .ok_or("strongest_overall: empty band")?;
-    strongest(x, sr, k as f64 * bin, 1.5 * bin / (k as f64 * bin), t0, t0 + n as f64 / sr)
-        .ok_or_else(|| format!("strongest_overall: no peak near {:.1} Hz", k as f64 * bin))
+    // prefix sums of the power over bins
+    let mut cum = vec![0.0f64; n / 2 + 1];
+    for k in 0..n / 2 {
+        cum[k + 1] = cum[k] + (re[k] as f64).powi(2) + (im[k] as f64).powi(2);
+    }
+    let band = |hz: f64| {
+        let lo = ((hz * (1.0 - HALF) / bin).round() as usize).max(1);
+        let hi = ((hz * (1.0 + HALF) / bin).round() as usize).min(n / 2);
+        10.0 * (cum[hi + 1] - cum[lo]).max(1e-300).log10()
+    };
+    let weight = |hz: f64| 60.0 - iso226_spl(hz, 60.0);
+    let (lo, hi) = ((60.0 / bin).ceil() as usize, (5000.0 / bin) as usize);
+    let (mut top, mut top_w) = (0usize, f64::MIN);
+    let (mut other, mut other_w) = (f64::MIN, f64::MIN);
+    for k in lo..=hi {
+        let hz = k as f64 * bin;
+        let e = band(hz);
+        let w = e + weight(hz);
+        if w > top_w {
+            top_w = w;
+            top = k;
+        }
+        if (hz / want - 1.0).abs() > 2.0 * HALF {
+            other = other.max(e);
+            other_w = other_w.max(w);
+        }
+    }
+    let f = top as f64 * bin;
+    let got = strongest(x, sr, f, HALF, t0, t0 + n as f64 / sr)
+        .ok_or_else(|| format!("heard: no peak within 1.5% of {f:.1} Hz"))?;
+    let e = band(want);
+    Ok((got, e - other, e + weight(want) - other_w))
 }
 
 /// Every natural harmonic, modes 2 to 7 on all six strings, on `preset`
-/// with a plectrum or a `finger`, each on a fresh guitar: (string, mode,
-/// want Hz, got Hz, margin dB), want = N f1 sqrt((1 + B N^2) / (1 + B)),
-/// got = the strongest sound 0.15-0.83 s after the pluck, margin = the
-/// partial's level over the strongest sound's when they differ (else 0). `others_free`: the other
+/// with a plectrum or a `finger`, each on a fresh guitar, picked where a
+/// song picks it: (string, mode, want Hz, got Hz, raw margin dB, weighted
+/// margin dB), want = N f1 sqrt((1 + B N^2) / (1 + B)), got and the
+/// margins as `heard` finds them 0.15-0.83 s after the pluck. `others_free`: the other
 /// strings open and ringing in sympathy; else they lie damped under the
 /// hand, as in a measurement of one string.
-pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64, f64)>, String> {
+pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64, f64, f64)>, String> {
     use crate::song::Param;
     let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
@@ -749,15 +847,45 @@ pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result
             let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
             let k = n as f64;
             let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
-            let got = strongest_overall(&x, SR, 0.15)?;
-            let span = crate::spectral::FFT_MAX as f64 / SR;
-            let margin = if cents(got, want).abs() >= 20.0 {
-                level_db(&x, SR, want, 0.15, span) - level_db(&x, SR, got, 0.15, span)
-            } else {
-                0.0
-            };
-            out.push((s, n, want, got, margin));
+            let (got, raw, weighted) = heard(&x, SR, 0.15, want)?;
+            out.push((s, n, want, got, raw, weighted));
         }
+    }
+    Ok(out)
+}
+
+/// Hypha's two harmonic lines (mails 6e7qov75, pdxtkuwo), exactly as
+/// written, on a nylon guitar played with the fingers, through the reverb:
+/// per line, each note's (token, want Hz, got Hz, raw margin, weighted
+/// margin), heard 0.15-0.83 s after it starts. want: the partial of the
+/// mode the touch sounds.
+pub fn hypha_songs() -> Result<Vec<(String, Vec<(String, f64, f64, f64, f64)>)>, String> {
+    let preset = Preset::Nylon;
+    let scale = preset.neck().scale;
+    let mut out = Vec::new();
+    for (line, toks) in [
+        ("3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", vec![("3/12*", 0.0), ("3/7*", 3.0), ("3/5*", 6.0), ("3/2.67*", 9.0), ("6/2.67*", 13.0)]),
+        ("3*7:4 3*5:4 2*7:4", vec![("3*7", 0.0), ("3*5", 4.0), ("2*7", 8.0)]),
+    ] {
+        let text = format!("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\n{line}\n");
+        let song = crate::song::parse_song_text(&text)?;
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+        let mut rows = Vec::new();
+        for (tok, t) in toks {
+            let s: usize = tok[..1].parse().unwrap();
+            // the touch, m from the saddle: over the fret, or at 1/N from the nut
+            let xt = match tok.split_once('/') {
+                Some((_, f)) => scale * 2f64.powf(-f.trim_end_matches('*').parse::<f64>().unwrap() / 12.0),
+                None => scale * (1.0 - 1.0 / tok[2..].parse::<f64>().unwrap()),
+            };
+            let n = super::instrument::sounded_mode(xt, scale) as f64;
+            let f1 = midi_hz(standard()[s - 1] as f64);
+            let b = super::string::inharmonicity(&preset.strings()[s - 1], scale, f1);
+            let want = n * f1 * ((1.0 + b * n * n) / (1.0 + b)).sqrt();
+            let (got, raw, weighted) = heard(&x, SR, t + 0.15, want)?;
+            rows.push((tok.to_string(), want, got, raw, weighted));
+        }
+        out.push((line.to_string(), rows));
     }
     Ok(out)
 }
@@ -771,23 +899,17 @@ fn check_harmonics() -> Result<String, String> {
                 if finger { "finger" } else { "plectrum" },
                 if others_free { "open (ringing in sympathy)" } else { "damped" }
             );
-            out += "  string mode   want Hz    got Hz   cents  partial re strongest dB\n";
-            for (s, n, want, got, margin) in harmonic_table(preset, finger, others_free)? {
-                out += &format!("  {s:>6} {n:>4} {want:>9.1} {got:>9.1} {:>+7.1} {margin:>+7.1}\n", cents(got, want));
+            out += "  string mode   want Hz    got Hz   cents   margin dB raw / 60 phon\n";
+            for (s, n, want, got, raw, weighted) in harmonic_table(preset, finger, others_free)? {
+                out += &format!("  {s:>6} {n:>4} {want:>9.1} {got:>9.1} {:>+7.1}   {raw:>+6.1} / {weighted:>+6.1}\n", cents(got, want));
             }
         }
     }
-    // Hypha's songs (mails 6e7qov75, pdxtkuwo), as written
-    for (line, toks) in [
-        ("3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", vec![("3/12*", 0.0), ("3/7*", 3.0), ("3/5*", 6.0), ("3/2.67*", 9.0), ("6/2.67*", 13.0)]),
-        ("3*7:4 3*5:4 2*7:4", vec![("3*7", 0.0), ("3*5", 4.0), ("2*7", 8.0)]),
-    ] {
-        let text = format!("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\n{line}\n");
-        let song = crate::song::parse_song_text(&text)?;
-        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+    for (line, rows) in hypha_songs()? {
         out += &format!("Hypha's song (nylon, finger, reverb): {line}\n");
-        for (tok, t) in toks {
-            out += &format!("  {tok:<9} {:.1} Hz\n", strongest_overall(&x, SR, t + 0.15)?);
+        out += "  note       want Hz    got Hz   cents   margin dB raw / 60 phon\n";
+        for (tok, want, got, raw, weighted) in rows {
+            out += &format!("  {tok:<9} {want:>8.1} {got:>9.1} {:>+7.1}   {raw:>+6.1} / {weighted:>+6.1}\n", cents(got, want));
         }
     }
     Ok(out)

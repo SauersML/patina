@@ -357,19 +357,6 @@ impl GuitarBody {
     }
 
     /// The bridge's displacement at string s (vertical z, horizontal y), m, now (sample n).
-    /// Diagnosis: scale every mode's in-plane participation by `inplane`
-    /// and the bridge mass of the modes below `below_hz` by `mass`.
-    pub fn diag_scale(&mut self, inplane: f64, below_hz: f64, mass: f64) {
-        for j in 0..self.psi.len() {
-            for s in 0..STRINGS {
-                self.psi[j][s] *= inplane;
-            }
-            if self.modes[j].hz < below_hz {
-                self.inv_m[j] /= mass;
-            }
-        }
-    }
-
     pub fn bridge(&self, s: usize) -> (f64, f64) {
         (self.w[s][0], self.w[s][1])
     }
