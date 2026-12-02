@@ -1028,6 +1028,28 @@ fn check_harmonics() -> Result<String, String> {
             level_db(&x, SR, 1731.5, 0.15, 0.6)
         );
     }
+    // an ordinary open B: the song against the instrument, partials 1 and 7
+    {
+        use crate::song::Param;
+        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2/0:4\n")?;
+        let xs: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
+        let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
+        let mut g = GuitarInstrument::new(&spec, SR as f32);
+        g.set_param(Param::GtrFinger, 1.0);
+        for o in 0..STRINGS {
+            let fret = if o == 1 { 0.0 } else { -1.0 };
+            g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+        }
+        g.event(&GtrEvent::Pluck { s: 1, vel: 0.6, up: false, dead: false, harm: None, palm: false });
+        let xi: Vec<f64> = (0..(1.0 * SR) as usize).map(|_| g.render().0 as f64).collect();
+        for (name, x) in [("song", &xs), ("instrument", &xi)] {
+            let row: Vec<String> = [1.0, 2.0, 3.0, 5.0, 7.0]
+                .iter()
+                .map(|k| format!("{k}: {:.1}", level_db(x, SR, k * 247.0, 0.15, 0.6)))
+                .collect();
+            out += &format!("  open B, {name} (left), partial levels dB: {}\n", row.join(" "));
+        }
+    }
     // the same 2*7, straight on the instrument (no song, no mix)
     {
         use crate::song::Param;
