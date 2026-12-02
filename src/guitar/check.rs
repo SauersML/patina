@@ -1028,6 +1028,16 @@ fn check_harmonics() -> Result<String, String> {
             level_db(&x, SR, 1731.5, 0.15, 0.6)
         );
     }
+    // the engine's floor: a guitar track that plays nothing but a muted thud far away
+    {
+        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,G,D,A,E R:4 2/0:0.01@0.01\n")?;
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
+        let row: Vec<String> = [200.8, 202.6, 205.7, 212.1, 227.7, 1731.5]
+            .iter()
+            .map(|&hz| format!("{hz}: {:.1}", level_db(&x, SR, hz, 0.15, 0.6)))
+            .collect();
+        out += &format!("  silent guitar track, song (left), 0.15-0.75 s, dB: {}\n", row.join(" "));
+    }
     // an ordinary open B: the song against the instrument, partials 1 and 7
     {
         use crate::song::Param;
