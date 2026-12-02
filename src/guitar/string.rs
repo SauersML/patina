@@ -33,10 +33,23 @@
 //   plucks               - a force at a point (a Gaussian of the contact
 //                          width), building while the string is held, then
 //                          let go; the holding finger or pick damps it meanwhile
-//   touches              - fingers, the palm, a harmonic, a dead-note hand:
-//                          local dashpots, taken on the diagonal of the
-//                          modal damping (each mode damped by its own shape
-//                          there); every change ramps over 3 ms
+//   touches              - fingers, the palm, a dead-note hand: soft pads,
+//                          a dashpot density over their width, taken on the
+//                          diagonal of the modal damping (each mode damped
+//                          by its own shape there); every change ramps over
+//                          3 ms
+//   a harmonic's finger  - a fingertip resting on a node: one body that
+//                          resists the mean velocity under it, a dashpot
+//                          solved in time against all the modes at once
+//                          (rank one, implicit). A mode with its node there
+//                          feels nothing; the others lose their energy into
+//                          the finger as a string does into a point
+//                          resistance (most per pass near R = 2 sqrt(T mu)).
+//                          On the diagonal instead, each mode would be
+//                          damped by its own shape over the pad's width, the
+//                          harmonic too, and a resistance above the
+//                          string's impedance overdamps and freezes modes a
+//                          point contact reflects
 //   tension modulation   - Kirchhoff-Carrier: the stretch of a big swing
 //                          raises the tension, dT = (EA/4) sum kappa^2 q^2,
 //                          so a hard pluck starts sharp and falls in pitch
@@ -255,6 +268,10 @@ pub struct GString {
     buzz: [BuzzFret; BUZZ_FRETS],
     nbuzz: usize,
     buzz_sin: Vec<f64>,
+    /// the harmonic finger's projection on each mode, and the string's
+    /// compliance there over one sample (sum of g b0 p^2)
+    tip: Vec<f64>,
+    tip_c: f64,
     min_clear: f64,
     kc: f64,
     rc: f64,
@@ -330,6 +347,8 @@ impl GString {
             buzz: [BuzzFret::default(); BUZZ_FRETS],
             nbuzz: 0,
             buzz_sin: vec![0.0; BUZZ_FRETS * MAX_MODES],
+            tip: vec![0.0; MAX_MODES],
+            tip_c: 0.0,
             min_clear: 0.0,
             kc: 0.0,
             rc: 0.0,
@@ -552,6 +571,27 @@ impl GString {
         }
         self.dtm = 0.25 * self.ea * s2;
         (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
+
+        // a harmonic's fingertip: force -R v at the tip, v from where the
+        // string will be with that force on it (implicit: stable at any R)
+        let r_tip = self.touches[Touch::Harmonic as usize].r;
+        if r_tip > 0.0 {
+            let tip = &self.tip[..k];
+            let gain = r_tip / dt / (1.0 + r_tip * self.tip_c / dt);
+            let (mut dz, mut dy) = (0.0, 0.0);
+            for i in 0..k {
+                dz += tip[i] * (self.qz[i] - self.qz1[i]);
+                dy += tip[i] * (self.qy[i] - self.qy1[i]);
+            }
+            let (gz, gy) = (-g * gain * dz, -g * gain * dy);
+            for i in 0..k {
+                self.qz[i] += self.b0[i] * gz * tip[i];
+                self.uz1[i] += gz * tip[i];
+                self.qy[i] += self.b0[i] * gy * tip[i];
+                self.uy1[i] += gy * tip[i];
+            }
+            self.sums();
+        }
 
         // the frets: one-sided springs under the string, solved against
         // where the string will be (implicit penalty: stable at any
@@ -831,8 +871,8 @@ impl GString {
         // the dampers: touches and the plucks' holding contacts
         let mut damp = [(0.0f64, 0.0f64, 0.0f64); 8];
         let mut nd = 0;
-        for d in &self.touches {
-            if d.r > 0.0 {
+        for (who, d) in self.touches.iter().enumerate() {
+            if d.r > 0.0 && who != Touch::Harmonic as usize {
                 damp[nd] = (d.x, d.sw, d.r);
                 nd += 1;
             }
@@ -902,6 +942,17 @@ impl GString {
                 self.b1[i] = step(2.0 * dt) - (1.0 + a1) * step(dt);
                 self.da1[i] = 0.0;
             }
+        }
+        // the harmonic finger: a Gaussian pad of the touch's width moving
+        // as one, so its projection is the pluck's
+        let h = self.touches[Touch::Harmonic as usize];
+        let g = 2.0 / (mu * l);
+        self.tip_c = 0.0;
+        for i in 0..k {
+            let kap = self.kap[i];
+            let p = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
+            self.tip[i] = p;
+            self.tip_c += g * self.b0[i] * p * p;
         }
         if geom {
             for pl in self.plucks.iter_mut() {
