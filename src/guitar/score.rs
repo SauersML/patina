@@ -65,8 +65,9 @@ pub const STANDARD: [f32; STRINGS] = [64.0, 59.0, 55.0, 50.0, 45.0, 40.0];
 
 /// `tune=`: a name or six notes low to high. Returned string 1 first.
 pub fn parse_tuning(v: &str) -> Result<[f32; STRINGS], String> {
-    // a named tuning may carry one offset for every string (`openg+40c`)
-    let (name, all) = split_cents(v)?;
+    // a named tuning may carry one offset for every string (`openg+40c`);
+    // a list carries its cents per string
+    let (name, all) = if v.contains(',') { (v, 0.0) } else { split_cents(v)? };
     let low_high: [f32; STRINGS] = match name {
         "standard" | "std" => [40.0, 45.0, 50.0, 55.0, 59.0, 64.0],
         "dropd" => [38.0, 45.0, 50.0, 55.0, 59.0, 64.0],
@@ -76,12 +77,6 @@ pub fn parse_tuning(v: &str) -> Result<[f32; STRINGS], String> {
         "opene" => [40.0, 47.0, 52.0, 56.0, 59.0, 64.0],
         "halfdown" => [39.0, 44.0, 49.0, 54.0, 58.0, 63.0],
         _ => {
-            if all != 0.0 {
-                return Err(format!(
-                    "tune={}: a list of notes takes its cents per string (B1+40c,F#2+40c,...)",
-                    v
-                ));
-            }
             let parts: Vec<&str> = v.split(',').collect();
             if parts.len() != STRINGS {
                 return Err(format!(
