@@ -505,13 +505,17 @@ fn uni(r: &mut Rng) -> f64 {
     r.unipolar() as f64
 }
 
-/// A modal angle, rad: Laplace-distributed with an 18 degree scale (81 %
-/// within +-30 deg, 1 % beyond 80, clamped there; after Woodhouse 2004b's
-/// fitted spread).
+/// A modal angle, rad: Laplace-distributed with an 18 degree scale,
+/// truncated to Woodhouse 2004b's fitted range of +-80 deg (81 % within
+/// +-30 deg). Drawn by the truncated distribution's inverse, so no angle
+/// piles up at the edge of the range.
 fn modal_angle(r: &mut Rng) -> f64 {
-    let u = (1.0 - uni(r)).max(1e-12);
+    const SCALE: f64 = 18.0;
+    const LIMIT: f64 = 80.0;
+    let u = uni(r);
     let sign = if uni(r) < 0.5 { -1.0 } else { 1.0 };
-    (sign * 18.0 * -u.ln()).clamp(-80.0, 80.0).to_radians()
+    let deg = -SCALE * (1.0 - u * (1.0 - (-LIMIT / SCALE).exp())).ln();
+    (sign * deg).to_radians()
 }
 
 /// Solve the three low coupled modes. Returns (Hz, bridge mass, volume

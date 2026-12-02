@@ -74,9 +74,13 @@ jobs:
             $X wav "$R/nyG.wav" G3 0.05
             echo "=== A/B model: the same notes"
             $X note 6 0 steel 0.8
+            $X note 6 0 steel 0.8 open
             $X note 1 0 steel 0.8
+            $X note 1 0 steel 0.8 open
             $X note 6 0 nylon 0.7
+            $X note 6 0 nylon 0.7 open
             $X note 3 0 nylon 0.7
+            $X note 3 0 nylon 0.7 open
           } | tee -a out/checks.txt
       - name: Render
         run: target/release/examples/guitar_check render songs/guitar.song out/guitar.wav

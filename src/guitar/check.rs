@@ -293,16 +293,18 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
 }
 
 /// One string plucked on a dry instrument (the body's sound, no room).
-pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64) -> Vec<f32> {
+/// `others_open`: the other strings open and free to ring in sympathy;
+/// else they lie damped under the hand, as in a measurement.
+pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64, others_open: bool) -> Vec<f32> {
     let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
     let mut g = GuitarInstrument::new(&spec, SR as f32);
     assert!((1..=STRINGS).contains(&string), "render_note: string {string}, not 1-{STRINGS}");
     let s = (string - 1) as u8;
     g.event(&GtrEvent::Fret { s, fret, how: super::FretMove::Place });
-    // the other strings lie damped under the hand, as in a measurement
     for o in 0..STRINGS as u8 {
         if o != s {
-            g.event(&GtrEvent::Fret { s: o, fret: -1.0, how: super::FretMove::Place });
+            let f = if others_open { 0.0 } else { -1.0 };
+            g.event(&GtrEvent::Fret { s: o, fret: f, how: super::FretMove::Place });
         }
     }
     g.event(&GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: false });
@@ -453,7 +455,7 @@ pub fn check_body(preset: Preset) -> String {
 
 /// `patina guitar-check ...`: the report, or a usage error.
 pub fn run(args: &[String]) -> Result<String, String> {
-    let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] | \
+    let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] [open] | \
                  wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon] | harmonics";
     match args.first().map(String::as_str) {
         Some("body") => Ok(check_body(parse_preset(args.get(1))?)),
@@ -462,14 +464,22 @@ pub fn run(args: &[String]) -> Result<String, String> {
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let preset = parse_preset(args.get(3))?;
             let vel: f32 = args.get(4).and_then(|v| v.parse().ok()).unwrap_or(0.8);
+            let open = match args.get(5).map(String::as_str) {
+                None => false,
+                Some("open") => true,
+                Some(o) => return Err(format!("note: '{o}' is not 'open'")),
+            };
             if !(1..=6).contains(&s) {
                 return Err("string is 1 (high e) to 6 (low E)".into());
             }
-            let x = render_note(preset, s, fret, vel, 4.0);
+            let x = render_note(preset, s, fret, vel, 4.0, open);
             let f1 = midi_hz(standard()[s - 1] as f64 + fret as f64);
             let phys = preset.strings()[s - 1];
             let b_model = super::string::inharmonicity(&phys, preset.neck().scale * 2f64.powf(-fret as f64 / 12.0), f1);
-            let mut out = format!("string {s} fret {fret} ({preset:?}, vel {vel}), dry body sound\n");
+            let mut out = format!(
+                "string {s} fret {fret} ({preset:?}, vel {vel}), dry body sound, other strings {}\n",
+                if open { "open" } else { "damped" }
+            );
             out += &analyse(&x, SR, f1, 0.05, Some((b_model, published_b(preset)[s - 1])));
             if preset == Preset::Nylon && s == 2 && fret == 0.0 {
                 // measured on a classical guitar, strings and body together
@@ -1046,7 +1056,7 @@ pub fn check_couple(preset: Preset, s: usize, fret: f32) -> String {
             let _ = writeln!(out, "    {t0:.2}-{:.2} s: {}", t0 + span, row.join(" | "));
         }
     }
-    let x: Vec<f64> = render_note(preset, s, fret, 0.8, 4.0).iter().map(|&v| v as f64).collect();
+    let x: Vec<f64> = render_note(preset, s, fret, 0.8, 4.0, false).iter().map(|&v| v as f64).collect();
     let _ = writeln!(out, "  instrument render (dry pressure) peaks:");
     for (t0, span) in [(0.02, 0.5), (0.5, 3.0)] {
         let p = peaks(&x, SR, t0, span, 0.8 * f1, 1.2 * f1, 0.05);
