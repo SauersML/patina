@@ -1051,6 +1051,12 @@ fn check_harmonics() -> Result<String, String> {
             );
         }
         let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
+        let top: Vec<String> = peaks(&x, SR, 0.15, 0.6, 60.0, 3000.0, 0.5)
+            .iter()
+            .take(8)
+            .map(|p| format!("{:.1} {:+.0}", p.0, p.1))
+            .collect();
+        out += &format!("  song 2*7 (left), strongest peaks 0.15-0.75 s (Hz dB): {}\n", top.join(" | "));
         out += &format!(
             "  song 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
             level_db(&x, SR, 212.1, 0.15, 0.6),
@@ -1108,6 +1114,12 @@ fn check_harmonics() -> Result<String, String> {
         let want = 7.0 * f1 * ((1.0 + b * 49.0) / (1.0 + b)).sqrt();
         {
             let x: Vec<f64> = lr.iter().map(|f| f.0 as f64).collect();
+            let top: Vec<String> = peaks(&x, SR, 0.15, 0.6, 60.0, 3000.0, 0.5)
+                .iter()
+                .take(8)
+                .map(|p| format!("{:.1} {:+.0}", p.0, p.1))
+                .collect();
+            out += &format!("  instrument 2*7 (left), strongest peaks (Hz dB): {}\n", top.join(" | "));
             out += &format!(
                 "  instrument 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
                 level_db(&x, SR, 212.1, 0.15, 0.6),
