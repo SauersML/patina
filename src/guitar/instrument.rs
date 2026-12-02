@@ -69,6 +69,8 @@ pub struct GuitarInstrument {
     palm_note: [bool; STRINGS],
     /// a harmonic's touch point (m from the saddle) for the next pluck
     harm_pin: [Option<f64>; STRINGS],
+    /// the harmonic finger's resistance (N s/m) and hold (s)
+    harm_touch: (f64, f64),
     /// which string a MIDI-style key is sounding on
     keys: [Option<u8>; STRINGS],
     queue: Vec<(u32, Action)>,
@@ -102,6 +104,7 @@ impl GuitarInstrument {
             stopped: [false; STRINGS],
             palm_note: [false; STRINGS],
             harm_pin: [None; STRINGS],
+            harm_touch: (R_HARMONIC, HARMONIC_HOLD_S),
             keys: [None; STRINGS],
             queue: Vec::with_capacity(64),
             rng: Rng::new(crate::rng::seed(0x6017)),
@@ -189,8 +192,8 @@ impl GuitarInstrument {
                     // as soon as the string is away
                     let scale = self.strings[s].scale();
                     let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
-                    self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
-                    let lift = (HARMONIC_HOLD_S * self.sr) as u32;
+                    self.strings[s].touch(Touch::Harmonic, x, 0.004, self.harm_touch.0);
+                    let lift = (self.harm_touch.1 * self.sr) as u32;
                     self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
                     self.harm_pin[s] = Some(x);
                 }
@@ -390,6 +393,12 @@ impl GuitarInstrument {
     /// String `s`'s vibrational energy now, J (checks and diagnosis).
     pub fn string_energy(&self, s: usize) -> f64 {
         self.strings[s % STRINGS].energy()
+    }
+
+    /// The harmonic finger's resistance (N s/m) and hold (s), for checks.
+    pub fn set_harmonic_touch(&mut self, r: f64, hold: f64) {
+        assert!(r > 0.0 && hold > 0.0, "harmonic touch {r} N s/m for {hold} s");
+        self.harm_touch = (r, hold);
     }
 
     /// String `s`'s energy in each polarization (vertical, horizontal), J.

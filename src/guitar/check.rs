@@ -729,8 +729,39 @@ pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result
     Ok(out)
 }
 
+fn harmonic_sweep() -> String {
+    use crate::song::Param;
+    let mut out = String::from("harmonic sweep: strongest Hz (partial N's level, fundamental's level, 196 Hz level, dB re partial N) others damped / open\n");
+    let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
+    for (preset, finger, s, n) in [(Preset::Steel, true, 3usize, 7usize), (Preset::Steel, false, 1, 7), (Preset::Nylon, true, 2, 7), (Preset::Nylon, true, 3, 5), (Preset::Steel, true, 5, 6)] {
+        for (r, hold) in [(0.5, 0.072), (1.0, 0.072), (2.0, 0.072), (3.0, 0.072), (1.0, 0.15), (2.0, 0.15), (1.0, 0.3)] {
+            let mut row = format!("  {preset:?} {} {s}*{n} R {r} hold {hold}:", if finger { "finger" } else { "pick" });
+            for free in [false, true] {
+                let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+                let mut g = GuitarInstrument::new(&spec, SR as f32);
+                g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
+                g.set_harmonic_touch(r, hold);
+                for o in 0..STRINGS {
+                    let fret = if o == s - 1 || free { 0.0 } else { -1.0 };
+                    g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+                }
+                let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
+                g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+                let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
+                let f1 = midi_hz(standard()[s - 1] as f64);
+                let ln = level_db(&x, SR, n as f64 * f1, 0.15, 0.6);
+                let top = strongest_overall(&x, SR, 0.15).map(|f| format!("{f:.0}")).unwrap_or_else(|e| e);
+                row += &format!(" {top} ({ln:.0}, {:+.0}, {:+.0}) /", level_db(&x, SR, f1, 0.15, 0.6) - ln, level_db(&x, SR, 196.0, 0.15, 0.6) - ln);
+            }
+            out += &row;
+            out.push('\n');
+        }
+    }
+    out
+}
+
 fn check_harmonics() -> Result<String, String> {
-    let mut out = String::new();
+    let mut out = harmonic_sweep();
     for others_free in [false, true] {
         for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
             out += &format!(
