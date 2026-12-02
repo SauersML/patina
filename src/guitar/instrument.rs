@@ -23,12 +23,13 @@ const BLOCK: u32 = 16;
 /// across the strings, a finger touching a harmonic node, a dead note.
 const R_LIFT: f64 = 2.5;
 const R_STOP: f64 = 3.0;
-/// A harmonic's fingertip, a point resistance (see string.rs): a string
-/// loses the most energy into one per pass at R = 2 sqrt(T mu), 0.3-2.1
-/// N s/m over these strings (impedance 0.17-1.04); a light touch sits in
-/// that range. Far above it the finger reflects like a fret and the parts
-/// of the string either side ring on until it lifts.
-const R_HARMONIC: f64 = 1.0;
+/// A harmonic's fingertip, a point resistance (see string.rs). What it
+/// must remove first is the fundamental, whose shape there is sin(pi/N):
+/// as a point dashpot it damps it at R sin^2(pi/N) / (mu L), fastest near
+/// critical, R = omega_1 mu L / sin^2(pi/N), 4-9 N s/m on these strings at
+/// N = 7. Below that the body, strongly coupled near the open G and A,
+/// hands the fundamental back once the finger lifts.
+const R_HARMONIC: f64 = 6.0;
 /// How long a harmonic's touching finger stays after the pluck, s.
 const HARMONIC_HOLD_S: f64 = 0.072;
 const R_DEAD: f64 = 6.0;
