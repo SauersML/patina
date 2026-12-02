@@ -995,6 +995,9 @@ fn check_harmonics() -> Result<String, String> {
         ("2*7 alone, reverb, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
         ("2*7 alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
         ("2*7 alone, dry, others damped, gtr_pos=0.0714", "track t guitar=nylon vel=0.6 gtr_finger=1 gtr_pos=0.0714\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, dry, tape all 0", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\nautomate tape_wow\n0:4\nautomate tape_flutter\n0:4\nautomate tape_drive\n0:4\nautomate tape_age\n0:4", 0.0, 2, 7.0),
+        ("2*7 alone, dry, wow+flutter 0", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\nautomate tape_wow\n0:4\nautomate tape_flutter\n0:4", 0.0, 2, 7.0),
+        ("2*7 alone, dry, age 0", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\nautomate tape_age\n0:4", 0.0, 2, 7.0),
         ("2*7 alone, dry, others damped, gtr_human=0", "track t guitar=nylon vel=0.6 gtr_finger=1 gtr_human=0\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
     ] {
         let song = crate::song::parse_song_text(&format!("bpm 60\n{text}\n"))?;
