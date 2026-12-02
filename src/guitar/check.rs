@@ -659,7 +659,7 @@ fn check_song(path: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cents, harmonic_table, hypha_songs, Preset};
+    use super::{cents, harmonic_case, harmonic_table, hypha_songs, Preset, SYMPATHETIC};
 
     /// Modes 2-7 on all six strings, steel and nylon, plectrum and finger:
     /// each harmonic's strongest sound is its partial, within 20 c.
@@ -682,7 +682,25 @@ mod tests {
         assert!(bad.is_empty(), "harmonics off their partial:\n{}", bad.join("\n"));
     }
 
-    /// Hypha's two harmonic lines, as written (nylon, fingers, reverb):
+    /// The harmonics that lose to an open string left ringing still do,
+    /// by the verified margin within 3 dB: the realistic behaviour pinned,
+    /// so any change to it is seen.
+    #[test]
+    fn sympathetic_rivals_win_by_their_margin() {
+        let mut bad = Vec::new();
+        for &(preset, finger, s, n, rival, verified) in &SYMPATHETIC {
+            let (want, got, _raw, weighted) = harmonic_case(preset, finger, s, n, true, &[]).unwrap();
+            println!("{preset:?} finger {finger} {s}*{n}: got {got:.1} Hz, {weighted:+.1} dB at 60 phon (verified {verified:+.1})");
+            if cents(got, want).abs() < 20.0 || (weighted - verified).abs() > 3.0 {
+                bad.push(format!(
+                    "{preset:?} finger {finger} {s}*{n} against string {rival}: got {got:.1} Hz (want {want:.1}), {weighted:+.1} dB, verified {verified:+.1}"
+                ));
+            }
+        }
+        assert!(bad.is_empty(), "sympathetic cases changed:\n{}", bad.join("\n"));
+    }
+
+    /// Hypha's two harmonic lines, with a player's damping (nylon, fingers, reverb):
     /// every note is heard at the partial its touch sounds, within 20 c.
     #[test]
     fn hyphas_harmonic_lines_sound_their_partials() {
@@ -828,42 +846,85 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
     Ok((got, e - other, e + weight(want) - other_w))
 }
 
-/// Every natural harmonic, modes 2 to 7 on all six strings, on `preset`
-/// with a plectrum or a `finger`, each on a fresh guitar, picked where a
-/// song picks it: (string, mode, want Hz, got Hz, raw margin dB, weighted
-/// margin dB), want = N f1 sqrt((1 + B N^2) / (1 + B)), got and the
-/// margins as `heard` finds them 0.15-0.83 s after the pluck. `others_free`: the other
-/// strings open and ringing in sympathy; else they lie damped under the
-/// hand, as in a measurement of one string.
-pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64, f64, f64)>, String> {
+/// The harmonics that, with every other string open, lose to an open
+/// string ringing in sympathy: (preset, finger, string, mode, the rival
+/// string, the margin at 60 phon, dB, as verified). The nylon G sits 2%
+/// under the body's 205 Hz mode (Woodhouse's measured classical guitar);
+/// the steel rival is the A string's second partial. A player damps the
+/// rival (`!G`, `damp=G`); left ringing, it wins by about this margin.
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, usize, f64); 9] = [
+    (Preset::Steel, true, 1, 6, 5, -1.9),
+    (Preset::Steel, true, 1, 7, 5, -1.7),
+    (Preset::Steel, true, 2, 7, 5, -0.7),
+    (Preset::Nylon, false, 2, 7, 3, -2.4),
+    (Preset::Nylon, true, 1, 5, 3, -0.4),
+    (Preset::Nylon, true, 1, 6, 3, -6.5),
+    (Preset::Nylon, true, 1, 7, 3, -16.2),
+    (Preset::Nylon, true, 2, 6, 3, -6.2),
+    (Preset::Nylon, true, 2, 7, 3, -8.1),
+];
+
+/// One natural harmonic, string `s` (1-6) mode `n`, on `preset` with a
+/// plectrum or a `finger`, on a fresh guitar, picked where a song picks
+/// it: (want Hz, got Hz, raw margin dB, weighted margin dB), want = N f1
+/// sqrt((1 + B N^2) / (1 + B)), got and the margins as `heard` finds them
+/// 0.15-0.83 s after the pluck. `others_free`: the other strings open and
+/// ringing in sympathy, except `muted` (1-6, as a `!` mark mutes them);
+/// else they all lie damped under the hand, as in a measurement of one
+/// string.
+pub fn harmonic_case(
+    preset: Preset,
+    finger: bool,
+    s: usize,
+    n: usize,
+    others_free: bool,
+    muted: &[usize],
+) -> Result<(f64, f64, f64, f64), String> {
     use crate::song::Param;
     let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
+    let f1 = midi_hz(standard()[s - 1] as f64);
+    let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);
+    let mut g = GuitarInstrument::new(&spec, SR as f32);
+    g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
+    for o in 0..STRINGS {
+        let open = o == s - 1 || (others_free && !muted.contains(&(o + 1)));
+        let fret = if open { 0.0 } else { -1.0 };
+        g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+    }
+    let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
+    g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+    let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
+    let k = n as f64;
+    let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+    let (got, raw, weighted) = heard(&x, SR, 0.15, want)?;
+    Ok((want, got, raw, weighted))
+}
+
+/// Every natural harmonic, modes 2 to 7 on all six strings: (string, mode,
+/// want, got, raw margin, weighted margin), as `harmonic_case`. With the
+/// others open, the `SYMPATHETIC` cases are played as a player plays
+/// them, their rival string damped.
+pub fn harmonic_table(preset: Preset, finger: bool, others_free: bool) -> Result<Vec<(usize, usize, f64, f64, f64, f64)>, String> {
     let mut out = Vec::new();
     for s in 1..=STRINGS {
-        let f1 = midi_hz(standard()[s - 1] as f64);
-        let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);
         for n in 2..=7 {
-            let mut g = GuitarInstrument::new(&spec, SR as f32);
-            g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
-            for o in 0..STRINGS {
-                let fret = if o == s - 1 || others_free { 0.0 } else { -1.0 };
-                g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
-            }
-            let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
-            g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
-            let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
-            let k = n as f64;
-            let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
-            let (got, raw, weighted) = heard(&x, SR, 0.15, want)?;
+            let muted: Vec<usize> = SYMPATHETIC
+                .iter()
+                .filter(|c| others_free && c.0 == preset && c.1 == finger && c.2 == s && c.3 == n)
+                .map(|c| c.4)
+                .collect();
+            let (want, got, raw, weighted) = harmonic_case(preset, finger, s, n, others_free, &muted)?;
             out.push((s, n, want, got, raw, weighted));
         }
     }
     Ok(out)
 }
 
-/// Hypha's two harmonic lines (mails 6e7qov75, pdxtkuwo), exactly as
-/// written, on a nylon guitar played with the fingers, through the reverb:
+/// Hypha's two harmonic lines (mails 6e7qov75, pdxtkuwo), as written plus
+/// the damping a player gives them (the strings the line does not play
+/// held muted, `damp=`; the G muted as the B's harmonic sounds), on a
+/// nylon guitar played with the fingers, through the reverb:
 /// per line, each note's (token, want Hz, got Hz, raw margin, weighted
 /// margin), heard 0.15-0.83 s after it starts. want: the partial of the
 /// mode the touch sounds.
@@ -872,8 +933,8 @@ pub fn hypha_songs() -> Result<Vec<(String, Vec<(String, f64, f64, f64, f64)>)>,
     let scale = preset.neck().scale;
     let mut out = Vec::new();
     for (line, toks) in [
-        ("3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", vec![("3/12*", 0.0), ("3/7*", 3.0), ("3/5*", 6.0), ("3/2.67*", 9.0), ("6/2.67*", 13.0)]),
-        ("3*7:4 3*5:4 2*7:4", vec![("3*7", 0.0), ("3*5", 4.0), ("2*7", 8.0)]),
+        ("damp=e,B,D,A 3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", vec![("3/12*", 0.0), ("3/7*", 3.0), ("3/5*", 6.0), ("3/2.67*", 9.0), ("6/2.67*", 13.0)]),
+        ("damp=e,D,A,E 3*7:4 3*5:4 2*7!G:4", vec![("3*7", 0.0), ("3*5", 4.0), ("2*7", 8.0)]),
     ] {
         let text = format!("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\n{line}\n");
         let song = crate::song::parse_song_text(&text)?;
@@ -912,6 +973,14 @@ fn check_harmonics() -> Result<String, String> {
                 out += &format!("  {s:>6} {n:>4} {want:>9.1} {got:>9.1} {:>+7.1}   {raw:>+6.1} / {weighted:>+6.1}\n", cents(got, want));
             }
         }
+    }
+    out += "harmonics left to ring against an open string (unmarked): margin at 60 phon, verified / now\n";
+    for &(preset, finger, s, n, rival, verified) in &SYMPATHETIC {
+        let (want, got, raw, weighted) = harmonic_case(preset, finger, s, n, true, &[])?;
+        out += &format!(
+            "  {preset:?} {} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz (string {rival}'s), {raw:+.1} dB raw, {verified:+.1} / {weighted:+.1} at 60 phon\n",
+            if finger { "finger" } else { "pick" }
+        );
     }
     for (line, rows) in hypha_songs()? {
         out += &format!("Hypha's song (nylon, finger, reverb): {line}\n");

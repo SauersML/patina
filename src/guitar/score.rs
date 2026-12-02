@@ -484,6 +484,8 @@ pub struct GuitarScore {
     hand: f32,
     shapes: HashMap<String, Shape>,
     events: Vec<(f64, u8, GtrEvent)>,
+    /// strings a `damp=` passage holds muted (until played or changed)
+    damped: [bool; STRINGS],
 }
 
 /// One token's timing context, from the track.
@@ -507,6 +509,7 @@ impl GuitarScore {
             hand: 1.0,
             shapes: HashMap::new(),
             events: Vec::new(),
+            damped: [false; STRINGS],
         }
     }
 
@@ -589,8 +592,106 @@ impl GuitarScore {
         }
     }
 
+    /// The strings a damp list names (index 0 = string 1): numbers 1-6, or
+    /// the open strings' note names in this tuning (`G`, `D`, `F#`, `Bb`).
+    /// A name two strings share picks the lower string in capitals and the
+    /// higher in lower case (`E` the low E, `e` the high e). An empty list
+    /// names none.
+    fn damp_list(&self, list: &str) -> Result<Vec<usize>, String> {
+        let mut out = Vec::new();
+        for name in list.split(',').filter(|n| !n.is_empty()) {
+            let s = if let Ok(n) = name.parse::<usize>() {
+                if !(1..=STRINGS).contains(&n) {
+                    return Err(format!("damp: string {n}: strings are 1 (high e) to 6 (low E)"));
+                }
+                n - 1
+            } else {
+                let b = name.as_bytes();
+                let pc = match b[0].to_ascii_uppercase() {
+                    b'C' => 0,
+                    b'D' => 2,
+                    b'E' => 4,
+                    b'F' => 5,
+                    b'G' => 7,
+                    b'A' => 9,
+                    b'B' => 11,
+                    _ => return Err(format!("damp: '{name}' is not a string (1-6 or an open string's note, e.g. G)")),
+                };
+                let acc = match &name[1..] {
+                    "" => 0,
+                    "#" => 1,
+                    "b" => -1,
+                    _ => return Err(format!("damp: '{name}' is not a string (1-6 or an open string's note, e.g. G)")),
+                };
+                let pc = (pc + acc as i32).rem_euclid(12);
+                let mut hits: Vec<usize> =
+                    (0..STRINGS).filter(|&s| (self.tuning[s].round() as i32).rem_euclid(12) == pc).collect();
+                // lowest pitch first
+                hits.sort_by(|&a, &b| self.tuning[a].partial_cmp(&self.tuning[b]).unwrap());
+                match (hits.first(), hits.last()) {
+                    (None, _) => return Err(format!("damp: no open string is {name} in this tuning")),
+                    (Some(&lo), Some(&hi)) => {
+                        if b[0].is_ascii_uppercase() {
+                            lo
+                        } else {
+                            hi
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            };
+            out.push(s);
+        }
+        Ok(out)
+    }
+
+    /// `damp=G,D` (a track option, or a token in the part): from `beat` the
+    /// named strings lie muted under the hand, a finger resting on each,
+    /// until they are played or a later `damp=` leaves them out; `damp=`
+    /// lifts them all.
+    pub fn damp_strings(&mut self, list: &str, beat: f64) -> Result<(), String> {
+        let named = self.damp_list(list)?;
+        let mut now = [false; STRINGS];
+        for &s in &named {
+            now[s] = true;
+        }
+        for s in 0..STRINGS {
+            if now[s] {
+                self.keep(s, beat);
+                self.place(s, None, beat);
+            } else if self.damped[s] && self.cur[s].is_none() {
+                self.place(s, Some(0.0), beat);
+            }
+        }
+        self.damped = now;
+        Ok(())
+    }
+
     /// Parse one token at cursor beat `t`; returns the beats it takes.
     pub fn token(&mut self, token: &str, t: f64, ctx: Ctx) -> Result<f64, String> {
+        if let Some(list) = token.strip_prefix("damp=") {
+            self.damp_strings(list, t)?;
+            return Ok(0.0);
+        }
+        // `!G,D` at a note's end: those strings are muted as it is played
+        // (and stay so until they are played)
+        let token: &str = match token.split_once('!') {
+            Some((note, rest)) => {
+                // the list runs to an `@vel` or `~shift` tail, kept on the note
+                let end = rest.find(|c| c == '@' || c == '~').unwrap_or(rest.len());
+                let named = self.damp_list(&rest[..end])?;
+                if named.is_empty() {
+                    return Err(format!("{token}: '!' names the strings to damp (e.g. !G,D)"));
+                }
+                for s in named {
+                    self.keep(s, t);
+                    self.place(s, None, t);
+                }
+                let rebuilt = format!("{note}{}", &rest[end..]);
+                return self.token(&rebuilt, t, ctx);
+            }
+            None => token,
+        };
         let (head, pattern) = match token.find('=') {
             Some(i) => (&token[..i], Some(&token[i + 1..])),
             None => (token, None),
@@ -1482,6 +1583,29 @@ mod tests {
         let mut g = GuitarScore::new(STANDARD, 2, 0.5, 120.0);
         g.token("F#4", 0.0, ctx()).unwrap();
         assert!(g.finish().iter().any(|e| matches!(e.2, GtrEvent::Pluck { s: 0, .. })));
+    }
+
+    #[test]
+    fn damp_marks_mute_open_strings() {
+        let fret = |ev: &[(f64, u8, GtrEvent)], beat: f64, s: u8, f: f32| {
+            ev.iter().any(|e| (e.0 - beat).abs() < 1e-9 && e.2 == GtrEvent::Fret { s, fret: f, how: FretMove::Place })
+        };
+        // a passage: G and D (strings 3, 4) muted, then lifted
+        let ev = run("damp=G,D 2*7:1 damp= 1/0:1");
+        assert!(fret(&ev, 0.0, 2, -1.0) && fret(&ev, 0.0, 3, -1.0), "{ev:?}");
+        assert!(fret(&ev, 1.0, 2, 0.0) && fret(&ev, 1.0, 3, 0.0), "{ev:?}");
+        // names by number, e and E apart, played strings stay muted no more
+        let ev = run("damp=e,E,5 6/3:1");
+        assert!(fret(&ev, 0.0, 0, -1.0) && fret(&ev, 0.0, 5, -1.0) && fret(&ev, 0.0, 4, -1.0), "{ev:?}");
+        assert!(fret(&ev, 0.0, 5, 3.0), "{ev:?}");
+        // one note's mark, before its pluck, its @vel kept
+        let ev = run("R:1 2*7:4!G,A@0.5");
+        assert!(fret(&ev, 1.0, 2, -1.0) && fret(&ev, 1.0, 4, -1.0), "{ev:?}");
+        assert!(ev.iter().any(|e| matches!(e.2, GtrEvent::Pluck { s: 1, vel, .. } if vel == 0.5)), "{ev:?}");
+        assert!(err("damp=H").contains("not a string"), "{}", err("damp=H"));
+        assert!(err("damp=F").contains("no open string is F"), "{}", err("damp=F"));
+        assert!(err("damp=7").contains("strings are 1"), "{}", err("damp=7"));
+        assert!(err("2*7!").contains("names the strings"), "{}", err("2*7!"));
     }
 
     #[test]
