@@ -365,6 +365,11 @@ impl GuitarInstrument {
         }
     }
 
+    /// String `s`'s vibrational energy now, J (checks and diagnosis).
+    pub fn string_energy(&self, s: usize) -> f64 {
+        self.strings[s % STRINGS].energy()
+    }
+
     pub fn is_silent(&self) -> bool {
         self.asleep
     }

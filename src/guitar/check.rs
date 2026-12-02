@@ -685,6 +685,14 @@ fn check_harmonics() -> Result<String, String> {
             out += &format!("  {tok:<9} {k:>7} {want:>9.1} {got:>9.1} {:>+7.1}\n", cents(got, want));
         }
     }
+    out += "harmonic probes\n";
+    for (preset, finger) in [(Preset::Steel, true), (Preset::Nylon, true), (Preset::Nylon, false)] {
+        for (s, n) in [(3, 7.0), (2, 7.0), (3, 5.0)] {
+            for free in [true, false] {
+                out += &harmonic_probe(preset, finger, s, n, free);
+            }
+        }
+    }
     // Hypha's song (mail 6e7qov75), as written
     out += "Hypha's song: track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2, peaks (Hz dB)\n";
     let toks = ["3/12*", "3/7*", "3/5*", "3/2.67*", "6/2.67*"];
@@ -701,6 +709,51 @@ fn check_harmonics() -> Result<String, String> {
         out += &format!("  {tok:<9} {}\n", row.join(" | "));
     }
     Ok(out)
+}
+
+/// One natural harmonic alone (string `s` 1-6 touched at mode `n`'s node),
+/// the other strings free or damped: each string's energy over time and
+/// the sound's strongest peaks. Where a harmonic's sound comes from.
+fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: f64, others_free: bool) -> String {
+    use crate::song::Param;
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+    let mut g = GuitarInstrument::new(&spec, SR as f32);
+    g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
+    g.set_param(Param::GtrHuman, 0.0);
+    let si = s - 1;
+    for o in 0..STRINGS {
+        let f = if o == si || others_free { 0.0 } else { -1.0 };
+        g.event(&GtrEvent::Fret { s: o as u8, fret: f, how: super::FretMove::Place });
+    }
+    let h = (-12.0 * (1.0 - 1.0 / n).log2()) as f32;
+    g.event(&GtrEvent::Pluck { s: si as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+    let marks = [0.01, 0.05, 0.1, 0.2, 0.5, 1.0, 1.8];
+    let mut e = vec![[0.0f64; STRINGS]; marks.len()];
+    let mut x = Vec::new();
+    let mut m = 0;
+    for i in 0..(2.0 * SR) as usize {
+        x.push(g.render().0 as f64);
+        if m < marks.len() && i as f64 >= marks[m] * SR {
+            for o in 0..STRINGS {
+                e[m][o] = g.string_energy(o);
+            }
+            m += 1;
+        }
+    }
+    let top = e[0][si].max(1e-30);
+    let mut out = format!(
+        "  {preset:?} {} string {s} mode {n}, others {}: energy dB re the touched string at 10 ms\n",
+        if finger { "finger" } else { "plectrum" },
+        if others_free { "free" } else { "damped" }
+    );
+    for (k, t) in marks.iter().enumerate() {
+        let row: Vec<String> = (0..STRINGS).map(|o| format!("{:6.0}", 10.0 * (e[k][o] / top).max(1e-30).log10())).collect();
+        out += &format!("    {t:4.2} s  strings 1-6: {}\n", row.join(" "));
+    }
+    let p = peaks(&x, SR, 0.3, 1.5, 60.0, 2500.0, 1.0);
+    let row: Vec<String> = p.iter().map(|p| format!("{:.0} Hz {:.0} dB", p.0, p.1)).collect();
+    out += &format!("    peaks 0.3-1.8 s: {}\n", row.join(" | "));
+    out
 }
 
 // --- string-body coupling: the linear prediction against the simulation ---
