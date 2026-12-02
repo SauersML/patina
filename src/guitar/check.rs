@@ -861,7 +861,7 @@ pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 9] = [
     (Preset::Nylon, false, 2, 7, &[3], -2.4),
     (Preset::Nylon, true, 1, 5, &[3], -0.4),
     (Preset::Nylon, true, 1, 6, &[3], -6.5),
-    (Preset::Nylon, true, 1, 7, &[3, 2], -16.2),
+    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -16.2),
     (Preset::Nylon, true, 2, 6, &[3], -6.2),
     (Preset::Nylon, true, 2, 7, &[3], -8.1),
 ];
@@ -984,6 +984,24 @@ fn check_harmonics() -> Result<String, String> {
             if finger { "finger" } else { "pick" },
             rival[0]
         );
+    }
+    out += "diagnosis: Hypha's failing notes in variants (heard 0.15 s after the note)\n";
+    for (label, text, t, s1, n) in [
+        ("line 1 as marked, dry", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,D,A 3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", 9.0, 3usize, 7.0),
+        ("3/2.67* alone, reverb, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,B,D,A,E 3/2.67*:4", 0.0, 3, 7.0),
+        ("3/2.67* alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,D,A,E 3/2.67*:4", 0.0, 3, 7.0),
+        ("line 2 as marked, dry", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,D,A,E 3*7:4 3*5:4 2*7!G:4", 8.0, 2, 7.0),
+        ("line 2, G damped from the start, reverb", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,D,A,E 3*7:4 3*5:4!G 2*7:4", 8.0, 2, 7.0),
+        ("2*7 alone, reverb, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+    ] {
+        let song = crate::song::parse_song_text(&format!("bpm 60\n{text}\n"))?;
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+        let f1 = midi_hz(standard()[s1 - 1] as f64);
+        let b = super::string::inharmonicity(&Preset::Nylon.strings()[s1 - 1], Preset::Nylon.neck().scale, f1);
+        let want = n * f1 * ((1.0 + b * n * n) / (1.0 + b)).sqrt();
+        let (got, raw, w) = heard(&x, SR, t + 0.15, want)?;
+        out += &format!("  {label}: want {want:.1}, got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
     }
     for (line, rows) in hypha_songs()? {
         out += &format!("Hypha's song (nylon, finger, reverb): {line}\n");
