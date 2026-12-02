@@ -25,6 +25,12 @@ can act:
   k f0 sqrt(1 + B k^2) with B from the string's measured bending stiffness
   (Woodhouse et al. 2012, Table I); per-mode losses from Woodhouse et al.
   2012's fitted loss law (friction, air and bending terms measured per string).
+  Two values are then moved toward recordings, inside the range Woodhouse
+  measured: the air term at his lowest value on every string (six CC0
+  recordings of four notes ring about twice as long in their fundamentals as
+  his per-string values gave), and the steel low E's stiffness at a measured
+  wound-string EI that matches three low E recordings on two guitars
+  (`src/guitar/presets.rs`; the A/B runs in CI).
   **Tension modulation** (Kirchhoff-Carrier): the tension follows the
   string's stretch each sample, so hard plucks start sharp.
   **Frets** are one-sided obstacles under the string at their real heights

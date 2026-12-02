@@ -121,15 +121,27 @@ const E_STEEL: f64 = 2.0e11;
 /// 17 match this rule within 8%). Wound strings: EI is Woodhouse 2012
 /// Table I's measured value (Martin 80/20), the core fitted to it. Losses:
 /// Woodhouse 2012 Table I, steel, new.
+///
+/// Tuned to recordings (CC0, the A/B in .github/workflows/guitar.yml),
+/// inside the range Woodhouse measured across his strings:
+/// - air damping eta_A: every string at 1.0 s^-1, his lowest (he measured
+///   1.0 to 2.5). Six recordings of four notes (steel and nylon) all ring
+///   about twice as long in their fundamentals as the model did with his
+///   per-string values (low E 16.5-33 s against 7.3).
+/// - low E stiffness: EI 255e-6 N m^2 (his D string's; he measured 234 to
+///   667e-6 on the wound strings) for B about 5.5e-5: three low E
+///   recordings on two guitars give B 3.0e-5, 5.6e-5 and 1.03e-4, where
+///   his own low E (667e-6, B 1.06e-4) sat at the stiff end.
 fn steel_ej16() -> [StringPhys; 6] {
     let notes = [64.0, 59.0, 55.0, 50.0, 45.0, 40.0];
     let mu = [5.70e-4, 1.014e-3, 2.074e-3, 3.683e-3, 6.343e-3, 9.747e-3];
     let gauge = [0.012, 0.016, 0.024, 0.032, 0.042, 0.053];
     // None = plain (core = gauge); Some = measured EI of the wound string
-    let ei: [Option<f64>; 6] = [None, None, Some(234e-6), Some(255e-6), Some(327e-6), Some(667e-6)];
+    let ei: [Option<f64>; 6] = [None, None, Some(234e-6), Some(255e-6), Some(327e-6), Some(255e-6)];
     let eta_f = [7e-5, 6e-5, 11e-5, 9e-5, 11e-5, 5e-5];
     let eta_b = [0.7e-2, 1.1e-2, 1.8e-2, 1.1e-2, 0.4e-2, 0.3e-2];
-    let eta_a = [2.5, 1.0, 1.2, 1.3, 1.2, 1.7];
+    // Woodhouse's per-string values were 2.5 1.0 1.2 1.3 1.2 1.7 (see above)
+    let eta_a = [1.0; 6];
     std::array::from_fn(|i| {
         let d_out = gauge[i] * INCH;
         let d_core = ei[i].map_or(d_out, |v| core_for_ei(v, E_STEEL));
@@ -162,7 +174,10 @@ fn nylon_ej45() -> [StringPhys; 6] {
     let ei = [130e-6, 160e-6, 310e-6, 51e-6, 40e-6, 57e-6];
     let eta_f = [40e-5, 40e-5, 14e-5, 5e-5, 7e-5, 2e-5];
     let eta_b = [2.4e-2, 2.0e-2, 2.0e-2, 2.0e-2, 2.5e-2, 2.0e-2];
-    let eta_a = [1.5, 1.2, 1.7, 1.2, 0.9, 1.2];
+    // air damping: every string at Woodhouse's lowest nylon value (his
+    // 1.5 1.2 1.7 1.2 0.9 1.2), as for the steel set: the recordings'
+    // fundamentals ring about twice as long as his per-string values gave
+    let eta_a = [0.9; 6];
     const E_NYLON_CORE: f64 = 5.0e9;
     std::array::from_fn(|i| {
         let d_out = gauge[i] * INCH;
