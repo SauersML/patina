@@ -17,6 +17,6 @@ C:4=b3a[21]b3a2 G:2=b3a2 C:2=[b1]...
 # A nylon-string classical guitar playing a melody: hammer-ons, pull-offs,
 # a slide, vibrato, and harmonics at the end
 track lead guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.18 pan=-0.2
->64 3/5:0.5h7:0.5 2/5:1 3/7:0.5p5:0.5 4/7:1 3/4:1s9:1 2/10:2v
+>56 3/5:0.5h7:0.5 2/5:1 3/7:0.5p5:0.5 4/7:1 3/4:1s9:1 2/10:2v
 1/8:0.5 2/10:0.5 3/9:1b1:1 4/7:1 5/7:2v0.3
 3/12*:1 4/12*:1 2/12*:1 1/12*:1 [E2 B3 E4]:4

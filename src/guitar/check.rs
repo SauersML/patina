@@ -90,9 +90,17 @@ pub fn partial(x: &[f32], sr: f64, guess: f64, tol: f64, t0: f64, t1: f64) -> Op
         d -= (d / (2.0 * PI)).round() * 2.0 * PI;
         hz + d / (2.0 * PI * (tb - ta))
     };
-    let near = refine(best.0, t0, t0 + span * 0.5);
+    // the phase advance over h seconds reads the frequency modulo 1/h Hz:
+    // lengthen h step by step, each estimate well inside the next one's
+    // ambiguity (one jump from half a window to t1 wrapped by whole
+    // multiples of 1/(t1 - t0) and read a coupled doublet many cents off)
     let t1 = t1.min((x.len() - win) as f64 / sr);
-    let f = if t1 > t0 + span { refine(near, t0, t1) } else { near };
+    let mut h = span * 0.5;
+    let mut f = refine(best.0, t0, t0 + h);
+    while t0 + h < t1 {
+        h = (2.0 * h).min(t1 - t0);
+        f = refine(f, t0, t0 + h);
+    }
     Some((f, best.1))
 }
 
@@ -220,6 +228,21 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
                 model, measured
             );
         }
+    }
+    // the first partial's spectrum: a string tuned near a strong body mode
+    // splits into two coupled modes (decaying fast), its in-plane
+    // polarisation rings on at the string's own pitch
+    let xd: Vec<f64> = x.iter().map(|&v| v as f64).collect();
+    for (ta, span) in [(t0, 0.5), (t0 + 0.5, 3.0)] {
+        if ta + span > dur {
+            break;
+        }
+        let row: Vec<String> = peaks(&xd, sr, ta, span, 0.88 * f1, 1.12 * f1, 0.05)
+            .iter()
+            .filter(|p| p.1 > -25.0)
+            .map(|(h, d)| format!("{h:.2} Hz {:+.1} c {d:.0} dB", cents(*h, f1)))
+            .collect();
+        let _ = writeln!(out, "first partial's peaks {ta:.2}-{:.2} s: {}", ta + span, row.join(" | "));
     }
     // pitch glide: tension modulation makes a hard pluck start sharp
     if let (Some((fa, _)), Some((fb, _))) = (
@@ -429,15 +452,36 @@ fn check_song(path: &str) -> Result<String, String> {
         // the plucks and their frets, in order
         let mut fret = [0.0f32; STRINGS];
         let mut plucks: Vec<(f64, usize, f32)> = Vec::new();
+        // strummed chords: (first stroke, frets, end of the chord's ring)
+        let mut chords: Vec<(f64, [Option<f32>; STRINGS], f64)> = Vec::new();
+        let mut open_chord = false;
         for e in &song.events {
             if let crate::song::EventKind::Guitar { channel, ev } = &e.kind {
                 if *channel != ch {
                     continue;
                 }
+                // whatever comes next ends a chord's span (a repeat stroke of
+                // the same shape extends it)
+                let same = |c: &(f64, [Option<f32>; STRINGS], f64)| {
+                    matches!(*ev, GtrEvent::Strum { frets, chuck: false, .. } if frets == c.1)
+                };
+                if open_chord && !matches!(*ev, GtrEvent::Nop) {
+                    let c = chords.last_mut().unwrap();
+                    if same(c) {
+                        c.2 = f64::INFINITY;
+                        continue;
+                    }
+                    c.2 = e.time;
+                    open_chord = false;
+                }
                 match *ev {
                     GtrEvent::Fret { s, fret: f, .. } => fret[s as usize % STRINGS] = f,
                     GtrEvent::Pluck { s, dead: false, harm: None, .. } => {
                         plucks.push((e.time, s as usize % STRINGS, fret[s as usize % STRINGS]))
+                    }
+                    GtrEvent::Strum { frets, chuck: false, .. } => {
+                        chords.push((e.time, frets, f64::INFINITY));
+                        open_chord = true;
                     }
                     _ => {}
                 }
@@ -476,6 +520,32 @@ fn check_song(path: &str) -> Result<String, String> {
                 tt.map_or("-".into(), |v| format!("{v:.2}"))
             );
         }
+        // strummed chords: each sounding string's pitch over the chord's
+        // span (B and T60 are not read: the strings ring together and are
+        // struck again)
+        if !chords.is_empty() {
+            let _ = writeln!(out, "  strummed chords: time s  string fret   want Hz    got Hz   cents");
+        }
+        let end = x.len() as f64 / SR;
+        for &(t, frets, until) in &chords {
+            let until = until.min(end);
+            if until - t < 0.3 {
+                continue;
+            }
+            let t0 = t + 0.06;
+            for s in (0..STRINGS).rev() {
+                let Some(f) = frets[s] else { continue };
+                if f < 0.0 {
+                    continue;
+                }
+                let want = midi_hz(spec.tuning[s] as f64 + spec.capo as f64 + f as f64);
+                let row = match partial(&x, SR, want, 0.015, t0, (until - 0.05).max(t0 + 0.1)) {
+                    Some((got, _)) => format!("{:>9.2} {:>+7.1}", got, cents(got, want)),
+                    None => format!("{:>9} {:>7}", "-", "-"),
+                };
+                let _ = writeln!(out, "  {:>22.2} {:>7} {:>4} {:>9.2} {row}", t, s + 1, f, want);
+            }
+        }
     }
     Ok(out)
 }
@@ -510,10 +580,18 @@ fn cdiv(a: C, b: C) -> C {
     ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
 }
 
-/// 1 - H(s) G(s) for one string on the body's vertical modes: H the
+/// The characteristic function of 1 = H(s) G(s) for one string on the body's vertical modes: H the
 /// bridge receptance at the string, G the string's end force per unit end
 /// displacement, -(2T/L) sum_k s^2/D_k(s) - T/L (the model's own modes).
-fn coupling_residual(s: C, body: &[super::body::BodyMode], si: usize, t: f64, l: f64, sm: &[(f64, f64)]) -> C {
+fn coupling_residual(
+    s: C,
+    body: &[super::body::BodyMode],
+    si: usize,
+    t: f64,
+    l: f64,
+    sm: &[(f64, f64)],
+    near_string: bool,
+) -> C {
     let s2 = cmul(s, s);
     let mut h = (0.0, 0.0);
     for m in body {
@@ -529,8 +607,10 @@ fn coupling_residual(s: C, body: &[super::body::BodyMode], si: usize, t: f64, l:
         let r = cdiv(s2, d);
         g = (g.0 - 2.0 * t / l * r.0, g.1 - 2.0 * t / l * r.1);
     }
-    let hg = cmul(h, g);
-    (1.0 - hg.0, -hg.1)
+    // 1/G - H near a string mode (G's pole), 1/H - G near a body mode
+    let (a, b) = if near_string { (g, h) } else { (h, g) };
+    let r = cdiv((1.0, 0.0), a);
+    (r.0 - b.0, r.1 - b.1)
 }
 
 /// Newton (secant) on the coupled system's characteristic equation from a
@@ -550,11 +630,15 @@ fn coupled_root(s0: C, f: &dyn Fn(C) -> C) -> Option<C> {
         fa = fb;
         b = c;
         fb = f(b);
-        if (step.0 * step.0 + step.1 * step.1).sqrt() < 1e-9 * b.1.abs().max(1.0) {
+        if (step.0 * step.0 + step.1 * step.1).sqrt() < 1e-7 * b.1.abs().max(1.0) {
             return Some(b);
         }
+        if !(b.0.is_finite() && b.1.is_finite()) {
+            return None;
+        }
     }
-    None
+    let r = f(b);
+    ((r.0 * r.0 + r.1 * r.1).sqrt() < 1e-6).then_some(b)
 }
 
 /// The spectrum's local peaks within `lo..hi` Hz of x[t0..t0+span] (Hann,
@@ -661,17 +745,17 @@ pub fn check_couple(preset: Preset, s: usize, fret: f32) -> String {
         "string {s} fret {fret} ({preset:?}): want {f1:.2} Hz; uncoupled model {:.2} Hz, T {t:.1} N, L {l:.4} m",
         st.partial_hz(1)
     );
-    let res = |x: C| coupling_residual(x, &modes, si, t, l, &sm);
     let _ = writeln!(out, "  linear theory (every body mode), roots near the fundamental:");
-    let mut starts = vec![(-sm[0].1, sm[0].0)];
+    let mut starts = vec![((-sm[0].1, sm[0].0), true)];
     for m in &modes {
         if m.hz > 0.6 * f1 && m.hz < 1.5 * f1 {
             let w = 2.0 * PI * m.hz;
-            starts.push((-w / (2.0 * m.q), w));
+            starts.push(((-w / (2.0 * m.q), w), false));
         }
     }
     let mut roots: Vec<C> = Vec::new();
-    for s0 in starts {
+    for (s0, near_string) in starts {
+        let res = |x: C| coupling_residual(x, &modes, si, t, l, &sm, near_string);
         if let Some(r) = coupled_root(s0, &res) {
             if r.1 > 0.0 && !roots.iter().any(|q| (q.1 - r.1).abs() < 1e-3 * r.1) {
                 roots.push(r);

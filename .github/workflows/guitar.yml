@@ -35,6 +35,25 @@ jobs:
           $X note 6 0 steel 1.0 | tee -a out/checks.txt
           $X note 2 0 nylon 0.7 | tee -a out/checks.txt
           $X song songs/guitar.song | tee -a out/checks.txt
+      # A/B against a real guitar: a CC0 recording (Freesound 250147,
+      # Stan_Rech, "Acoustic Guitar Open E and e Strings", the public
+      # 128 kbps preview), fetched at run time and checked by sha256. It
+      # is never committed or uploaded: only the analysis goes in out/.
+      - name: A/B against a CC0 recording
+        run: |
+          R="$RUNNER_TEMP/ref"; mkdir -p "$R"
+          X=target/release/examples/guitar_check
+          curl -fsSL -o "$R/e.mp3" https://cdn.freesound.org/previews/250/250147_4543524-hq.mp3
+          echo "3fc3c426f86172f47b832c118788fafe00693cd3c11be0ccca3fab7e8bba7d57  $R/e.mp3" | shasum -a 256 -c -
+          afconvert -f WAVE -d LEI16 "$R/e.mp3" "$R/e.wav"
+          {
+            echo "=== A/B: real steel-string guitar (CC0, Freesound 250147), open low E from 0 s, open high e from 12 s"
+            $X wav "$R/e.wav" E2 0.05
+            $X wav "$R/e.wav" E4 12.05
+            echo "=== the model, same notes (string 6 and 1 open, steel)"
+            $X note 6 0 steel 0.8
+            $X note 1 0 steel 0.8
+          } | tee -a out/checks.txt
       - name: Render
         run: target/release/examples/guitar_check render songs/guitar.song out/guitar.wav
       - uses: actions/upload-artifact@v4
