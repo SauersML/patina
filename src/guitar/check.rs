@@ -985,158 +985,60 @@ fn check_harmonics() -> Result<String, String> {
             rival[0]
         );
     }
-    out += "diagnosis: Hypha's failing notes in variants (heard 0.15 s after the note)\n";
+    out += "diagnosis: the bus reverb (heard 0.15 s after the note, mid)\n";
     for (label, text, t, s1, n) in [
-        ("line 1 as marked, dry", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,D,A 3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", 9.0, 3usize, 7.0),
-        ("3/2.67* alone, reverb, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,B,D,A,E 3/2.67*:4", 0.0, 3, 7.0),
-        ("3/2.67* alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,D,A,E 3/2.67*:4", 0.0, 3, 7.0),
-        ("line 2 as marked, dry", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,D,A,E 3*7:4 3*5:4 2*7!G:4", 8.0, 2, 7.0),
-        ("line 2, G damped from the start, reverb", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,D,A,E 3*7:4 3*5:4!G 2*7:4", 8.0, 2, 7.0),
-        ("2*7 alone, reverb, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
-        ("2*7 alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
-        ("2*7 alone, dry, others damped, gtr_pos=0.0714", "track t guitar=nylon vel=0.6 gtr_finger=1 gtr_pos=0.0714\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
-        ("2*7 alone, dry, tape all 0", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\nautomate tape_wow\n0 0:4\nautomate tape_flutter\n0 0:4\nautomate tape_drive\n0 0:4\nautomate tape_age\n0 0:4", 0.0, 2, 7.0),
-        ("2*7 alone, dry, wow+flutter 0", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\nautomate tape_wow\n0 0:4\nautomate tape_flutter\n0 0:4", 0.0, 2, 7.0),
-        ("2*7 alone, dry, age 0", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\nautomate tape_age\n0 0:4", 0.0, 2, 7.0),
-        ("2*7 alone, dry, others damped, gtr_human=0", "track t guitar=nylon vel=0.6 gtr_finger=1 gtr_human=0\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, default bus", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2usize, 7.0),
+        ("2*7 alone, reverb_wet 0", "automate reverb_wet\n0\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, reverb_wet 0.2", "automate reverb_wet\n0.2\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("2*7 alone, reverb_wet 0, send 0.2", "automate reverb_wet\n0\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
+        ("3/2.67* alone, default bus", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,D,A,E 3/2.67*:4", 0.0, 3, 7.0),
+        ("3/2.67* alone, reverb_wet 0", "automate reverb_wet\n0\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,D,A,E 3/2.67*:4", 0.0, 3, 7.0),
+        ("line 1, reverb_wet 0, send 0.2", "automate reverb_wet\n0\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,B,D,A 3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4", 9.0, 3, 7.0),
+        ("line 2, reverb_wet 0, send 0.2", "automate reverb_wet\n0\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\ndamp=e,D,A,E 3*7:4 3*5:4 2*7!G:4", 8.0, 2, 7.0),
     ] {
         let song = crate::song::parse_song_text(&format!("bpm 60\n{text}\n"))?;
-        let lr: Vec<(f32, f32)> = crate::song::render_offline(&song, SR as f32).collect();
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
         let f1 = midi_hz(standard()[s1 - 1] as f64);
         let b = super::string::inharmonicity(&Preset::Nylon.strings()[s1 - 1], Preset::Nylon.neck().scale, f1);
         let want = n * f1 * ((1.0 + b * n * n) / (1.0 + b)).sqrt();
-        for (side, pick) in [("mid", 0usize), ("left", 1), ("right", 2)] {
-            let x: Vec<f64> = lr
-                .iter()
-                .map(|f| match pick {
-                    0 => 0.5 * (f.0 + f.1) as f64,
-                    1 => f.0 as f64,
-                    _ => f.1 as f64,
-                })
-                .collect();
-            let (got, raw, w) = heard(&x, SR, t + 0.15, want)?;
-            out += &format!("  {label} ({side}): want {want:.1}, got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
-        }
-    }
-    // the song's own events for 2*7, and its level at 212 and 1731.5 Hz
-    {
-        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\n")?;
-        for e in &song.events {
-            out += &format!("  event {:.4} s {:?}\n", e.time, e.kind);
-        }
-        // the song's events replayed on a bare instrument, at their samples
-        {
-            let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
-            let mut g = GuitarInstrument::new(&spec, SR as f32);
-            let n = (1.0 * SR) as usize;
-            let mut x = Vec::with_capacity(n);
-            let mut next = 0;
-            for i in 0..n {
-                while next < song.events.len() && song.events[next].time * SR <= i as f64 {
-                    match &song.events[next].kind {
-                        crate::song::EventKind::Guitar { ev, .. } => g.event(ev),
-                        crate::song::EventKind::Param { param, value, .. } => {
-                            g.set_param(*param, *value);
-                        }
-                        _ => {}
-                    }
-                    next += 1;
-                }
-                x.push(g.render().0 as f64);
-            }
-            out += &format!(
-                "  song events on a bare instrument (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB\n",
-                level_db(&x, SR, 212.1, 0.15, 0.6),
-                level_db(&x, SR, 1731.5, 0.15, 0.6)
-            );
-        }
-        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
-        let top: Vec<String> = peaks(&x, SR, 0.15, 0.6, 60.0, 3000.0, 0.5)
+        let (got, raw, w) = heard(&x, SR, t + 0.15, want)?;
+        let top: Vec<String> = peaks(&x, SR, t + 0.15, 0.6, 60.0, 3000.0, 0.5)
             .iter()
-            .take(8)
             .map(|p| format!("{:.1} {:+.0}", p.0, p.1))
             .collect();
-        out += &format!("  song 2*7 (left), strongest peaks 0.15-0.75 s (Hz dB): {}\n", top.join(" | "));
-        out += &format!(
-            "  song 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
-            level_db(&x, SR, 212.1, 0.15, 0.6),
-            level_db(&x, SR, 1731.5, 0.15, 0.6)
-        );
+        out += &format!("  {label}: want {want:.1}, got {got:.1} Hz, {raw:+.1} / {w:+.1} dB; peaks {}\n", top.join(" | "));
     }
-    // the engine's floor: a guitar track that plays nothing but a muted thud far away
+    // what the bus hears in the note's first 0.15 s, before the touch has
+    // cleared the other modes: the bare instrument, 2*7 as the song plays it
     {
-        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,B,G,D,A,E R:4 2/0:0.01@0.01\n")?;
-        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
-        let row: Vec<String> = [200.8, 202.6, 205.7, 212.1, 227.7, 1731.5]
-            .iter()
-            .map(|&hz| format!("{hz}: {:.1}", level_db(&x, SR, hz, 0.15, 0.6)))
-            .collect();
-        out += &format!("  silent guitar track, song (left), 0.15-0.75 s, dB: {}\n", row.join(" "));
-    }
-    // an ordinary open B: the song against the instrument, partials 1 and 7
-    {
-        use crate::song::Param;
-        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2/0:4\n")?;
-        let xs: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
+        let song = crate::song::parse_song_text("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4\n")?;
         let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
         let mut g = GuitarInstrument::new(&spec, SR as f32);
-        g.set_param(Param::GtrFinger, 1.0);
-        for o in 0..STRINGS {
-            let fret = if o == 1 { 0.0 } else { -1.0 };
-            g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+        let mut x = Vec::new();
+        let mut next = 0;
+        for i in 0..(1.0 * SR) as usize {
+            while next < song.events.len() && song.events[next].time * SR <= i as f64 {
+                match &song.events[next].kind {
+                    crate::song::EventKind::Guitar { ev, .. } => g.event(ev),
+                    crate::song::EventKind::Param { param, value, .. } => {
+                        g.set_param(*param, *value);
+                    }
+                    _ => {}
+                }
+                next += 1;
+            }
+            x.push(g.render().0 as f64);
         }
-        g.event(&GtrEvent::Pluck { s: 1, vel: 0.6, up: false, dead: false, harm: None, palm: false });
-        let xi: Vec<f64> = (0..(1.0 * SR) as usize).map(|_| g.render().0 as f64).collect();
-        for (name, x) in [("song", &xs), ("instrument", &xi)] {
-            let row: Vec<String> = [1.0, 2.0, 3.0, 5.0, 7.0]
+        for (t0, span) in [(0.0, 0.05), (0.0, 0.15), (0.15, 0.6)] {
+            let top: Vec<String> = peaks(&x, SR, t0, span, 60.0, 3000.0, 2.0)
                 .iter()
-                .map(|k| format!("{k}: {:.1}", level_db(x, SR, k * 247.0, 0.15, 0.6)))
+                .map(|p| format!("{:.0} {:+.0}", p.0, p.1))
                 .collect();
-            out += &format!("  open B, {name} (left), partial levels dB: {}\n", row.join(" "));
-        }
-    }
-    // the same 2*7, straight on the instrument (no song, no mix)
-    {
-        use crate::song::Param;
-        let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
-        let mut g = GuitarInstrument::new(&spec, SR as f32);
-        g.set_param(Param::GtrFinger, 1.0);
-        g.set_param(Param::GtrPos, 0.18);
-        for o in 0..STRINGS {
-            let fret = if o == 1 { 0.0 } else { -1.0 };
-            g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
-        }
-        let h = (-12.0 * (1.0 - 1.0f64 / 7.0).log2()) as f32;
-        g.event(&GtrEvent::Pluck { s: 1, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
-        let lr: Vec<(f32, f32)> = (0..(1.0 * SR) as usize).map(|_| g.render()).collect();
-        let f1 = midi_hz(standard()[1] as f64);
-        let b = super::string::inharmonicity(&Preset::Nylon.strings()[1], Preset::Nylon.neck().scale, f1);
-        let want = 7.0 * f1 * ((1.0 + b * 49.0) / (1.0 + b)).sqrt();
-        {
-            let x: Vec<f64> = lr.iter().map(|f| f.0 as f64).collect();
-            let top: Vec<String> = peaks(&x, SR, 0.15, 0.6, 60.0, 3000.0, 0.5)
+            let row: Vec<String> = [205.0, 247.0, 1731.5]
                 .iter()
-                .take(8)
-                .map(|p| format!("{:.1} {:+.0}", p.0, p.1))
+                .map(|&hz| format!("{hz}: {:.1}", level_db(&x, SR, hz, t0, span)))
                 .collect();
-            out += &format!("  instrument 2*7 (left), strongest peaks (Hz dB): {}\n", top.join(" | "));
-            out += &format!(
-                "  instrument 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
-                level_db(&x, SR, 212.1, 0.15, 0.6),
-                level_db(&x, SR, 1731.5, 0.15, 0.6)
-            );
-        }
-        for (side, pick) in [("mid", 0usize), ("left", 1), ("right", 2)] {
-            let x: Vec<f64> = lr
-                .iter()
-                .map(|f| match pick {
-                    0 => 0.5 * (f.0 + f.1) as f64,
-                    1 => f.0 as f64,
-                    _ => f.1 as f64,
-                })
-                .collect();
-            let (got, raw, w) = heard(&x, SR, 0.15, want)?;
-            out += &format!("  2*7 on the instrument, gtr_pos 0.18 set, others damped ({side}): got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
+            out += &format!("  bare 2*7, {t0}-{} s: peaks {}; dB {}\n", t0 + span, top.join(" | "), row.join(" "));
         }
     }
     for (line, rows) in hypha_songs()? {
