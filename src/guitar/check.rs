@@ -774,7 +774,9 @@ mod tests {
             // a strum's first string lets go on its beat, the rest after it
             let mut firsts = Vec::new();
             for &b in &beats {
-                let first = log.iter().filter(|p| p.2 + 1 >= b).map(|p| p.2).min().unwrap();
+                let first = log.iter().filter(|p| p.2 + 1 >= b).map(|p| p.2).min().unwrap_or_else(|| {
+                    panic!("finger {finger}: nothing lets go at or after sample {b}; beats {beats:?}, plucks (string, push, release) {log:?}")
+                });
                 firsts.push(first);
             }
             for (&b, &r) in beats.iter().zip(&firsts) {

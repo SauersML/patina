@@ -29,9 +29,10 @@ const R_STOP: f64 = 3.0;
 /// that range. Far above it the finger reflects like a fret and the parts
 /// of the string either side ring on until it lifts.
 const R_HARMONIC: f64 = 1.0;
-/// How long a harmonic's touching finger stays after the string is
-/// released, s.
-const HARMONIC_HOLD_S: f64 = 0.0625;
+/// How long a harmonic's touching finger stays, s, counted from the start
+/// of the quickest stroke: it lifts HARMONIC_HOLD_S - quick_stroke after
+/// the string is released (62.5 ms after a fingertip, 70.5 after a pick).
+const HARMONIC_HOLD_S: f64 = 0.072;
 
 /// How long a fingertip takes to load the string before it lets go, s:
 /// Pavlidou (1997) measured 84-170 ms for a guitarist's finger. The push
@@ -339,7 +340,8 @@ impl GuitarInstrument {
             let scale = self.strings[s].scale();
             let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
             self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
-            let lift = self.clock + ((stick + HARMONIC_HOLD_S) * self.sr).round() as u64;
+            let f = self.p.finger.clamp(0.0, 1.0) as f64;
+            let lift = self.clock + ((stick + HARMONIC_HOLD_S - quick_stroke(f)) * self.sr).round() as u64;
             self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
             self.harm_pin[s] = Some(x);
         }
