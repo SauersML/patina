@@ -2145,16 +2145,30 @@ pub enum EventKind {
         hit: crate::sampler::SliceHit,
     },
     /// A guitar track's hands (guitar/score.rs); a span's end beat
-    /// becomes seconds like a Bend's.
+    /// becomes seconds like a Bend's. Sent `ahead` seconds before it is
+    /// due (`guitar::LEAD_S`, less at the song's start), so a pluck's push
+    /// can start early and the string lets go on the beat.
     Guitar {
         channel: u16,
         ev: crate::guitar::GtrEvent,
+        ahead: f64,
     },
 }
 
 pub struct SongEvent {
-    pub time: f64, // seconds from song start
+    pub time: f64, // seconds from song start, when it is sent
     pub kind: EventKind,
+}
+
+impl SongEvent {
+    /// When the event takes effect: its time, or for a guitar event sent
+    /// ahead, its beat.
+    pub fn at(&self) -> f64 {
+        match self.kind {
+            EventKind::Guitar { ahead, .. } => self.time + ahead,
+            _ => self.time,
+        }
+    }
 }
 
 /// A parsed song: the timed events plus each patch channel's parameter
@@ -2369,7 +2383,7 @@ fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
         &EventKind::Clock { beat, bpm } => vm.set_song_clock(beat, bpm),
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),
-        EventKind::Guitar { channel, ev } => vm.guitar_event(*channel, ev),
+        EventKind::Guitar { channel, ev, ahead } => vm.guitar_event(*channel, ev, *ahead),
         &EventKind::Tune {
             note,
             channel,
@@ -2665,7 +2679,7 @@ pub fn render_offline_set(
     }
     vm.warm_up();
     register_channels(&mut vm, song);
-    let end = song.events.last().map(|e| e.time).unwrap_or(0.0) + song.tail_seconds;
+    let end = song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds;
     OfflineRender {
         vm,
         events: &song.events,
@@ -4613,7 +4627,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     for (channel, track, g) in guitars {
         let a = events.len();
         for (beat, order, ev) in g.finish() {
-            events.push((beat, order, EventKind::Guitar { channel, ev }));
+            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0 }));
         }
         note_spans.push((a, events.len(), track));
     }
@@ -5070,25 +5084,31 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 .collect(),
         });
     }
+    let mut events: Vec<SongEvent> = events
+        .into_iter()
+        .map(|(beats, _, mut kind)| {
+            // A bend's off beat becomes its length in seconds
+            if let EventKind::Bend { seconds, .. } = &mut kind {
+                *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
+            }
+            let mut time = time_of(beats);
+            if let EventKind::Guitar { ev, ahead, .. } = &mut kind {
+                if let Some(end) = ev.span_mut() {
+                    *end = (time_of(*end) - time_of(beats)).max(0.0);
+                }
+                // sent ahead of its beat (from the song's start at the
+                // earliest), so a pluck can be pushed and let go on it
+                let sent = (time - crate::guitar::LEAD_S).max(0.0);
+                *ahead = time - sent;
+                time = sent;
+            }
+            SongEvent { time, kind }
+        })
+        .collect();
+    // (stable: events sent at one time keep their order)
+    events.sort_by(|a, b| a.time.total_cmp(&b.time));
     Ok(Song {
-        events: events
-            .into_iter()
-            .map(|(beats, _, mut kind)| {
-                // A bend's off beat becomes its length in seconds
-                if let EventKind::Bend { seconds, .. } = &mut kind {
-                    *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
-                }
-                if let EventKind::Guitar { ev, .. } = &mut kind {
-                    if let Some(end) = ev.span_mut() {
-                        *end = (time_of(*end) - time_of(beats)).max(0.0);
-                    }
-                }
-                SongEvent {
-                    time: time_of(beats),
-                    kind,
-                }
-            })
-            .collect(),
+        events,
         tail_seconds,
         channels,
         vox_wav,
@@ -7587,9 +7607,9 @@ mod tests {
             .events
             .iter()
             .filter_map(|e| match &e.kind {
-                EventKind::Guitar { ev, channel } => {
+                EventKind::Guitar { ev, channel, .. } => {
                     assert!(*channel >= crate::physical::INSTRUMENT_CHANNEL_BASE);
-                    Some((e.time, ev))
+                    Some((e.at(), ev))
                 }
                 _ => None,
             })
