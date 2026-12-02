@@ -25,7 +25,7 @@ const R_LIFT: f64 = 2.5;
 const R_STOP: f64 = 3.0;
 const R_HARMONIC: f64 = 6.0;
 /// How long a harmonic's touching finger stays after the pluck, s.
-const HARMONIC_HOLD_S: f64 = 0.15;
+const HARMONIC_HOLD_S: f64 = 0.072;
 const R_DEAD: f64 = 6.0;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
@@ -62,6 +62,8 @@ pub struct GuitarInstrument {
     stopped: [bool; STRINGS],
     /// palm-muted pluck flag per string (until its next pluck)
     palm_note: [bool; STRINGS],
+    /// a harmonic's touch point (m from the saddle) for the next pluck
+    harm_pin: [Option<f64>; STRINGS],
     /// which string a MIDI-style key is sounding on
     keys: [Option<u8>; STRINGS],
     queue: Vec<(u32, Action)>,
@@ -94,6 +96,7 @@ impl GuitarInstrument {
             bends: [BendState::default(); STRINGS],
             stopped: [false; STRINGS],
             palm_note: [false; STRINGS],
+            harm_pin: [None; STRINGS],
             keys: [None; STRINGS],
             queue: Vec::with_capacity(64),
             rng: Rng::new(crate::rng::seed(0x6017)),
@@ -181,14 +184,10 @@ impl GuitarInstrument {
                     // as soon as the string is away
                     let scale = self.strings[s].scale();
                     let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
-                    // as hard as damps the modes it must kill fastest (a
-                    // harder touch only overdamps them in this model), and
-                    // held while the body's low modes, which feed the
-                    // fundamental back after a lift, ring down
-                    let r = self.strings[s].critical_touch(x, 0.004).clamp(0.3, R_HARMONIC);
-                    self.strings[s].touch(Touch::Harmonic, x, 0.004, r);
+                    self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
                     let lift = (HARMONIC_HOLD_S * self.sr) as u32;
                     self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
+                    self.harm_pin[s] = Some(x);
                 }
                 self.pluck_now(s, vel, up, dead);
             }
@@ -282,6 +281,24 @@ impl GuitarInstrument {
             r_contact: 0.3 + 1.7 * f,
         };
         self.strings[s].pluck(spec);
+        // a harmonic: the touching finger holds the string still at the
+        // node while the pluck pulls it (a contact, not only a damper), so
+        // the string leaves with a kink there and its energy lies in the
+        // modes with a node at the touch. The finger's reaction is the
+        // static one: F G(x_t, x_p) / G(x_t, x_t), G the string's Green's
+        // function, x(L - x') / (T L) for x <= x'.
+        if let Some(xt) = self.harm_pin[s].take() {
+            let l = self.strings[s].length();
+            let xp = spec.x;
+            let ratio = if xp <= xt { xp / xt } else { (l - xp) / (l - xt) };
+            self.strings[s].pluck(PluckSpec {
+                x: xt,
+                force: -ratio * spec.force,
+                width: 0.004,
+                r_contact: 0.0,
+                ..spec
+            });
+        }
     }
 
     /// A strum: the pick crosses the strings in turn.

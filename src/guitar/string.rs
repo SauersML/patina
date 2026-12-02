@@ -437,7 +437,7 @@ impl GString {
     }
 
     pub fn pluck(&mut self, mut spec: PluckSpec) {
-        spec.x = spec.x.clamp(0.0005, self.len - 0.0005);
+        assert!(spec.x > 0.0 && spec.x < self.len, "pluck at {} m on a {} m string", spec.x, self.len);
         spec.t_stick = spec.t_stick.max(2.0 * self.dt);
         spec.t_release = spec.t_release.max(self.dt);
         let mut shape = vec![0.0; MAX_MODES];
@@ -452,27 +452,11 @@ impl GString {
     pub fn touch(&mut self, who: Touch, x: f64, width: f64, r: f64) {
         let d = &mut self.touches[who as usize];
         d.x = x;
-        d.sw = (0.25 * width).max(1e-4);
-        d.target = r.max(0.0);
+        assert!(width > 0.0 && r >= 0.0, "touch width {width} m, resistance {r} N s/m");
+        d.sw = 0.25 * width;
+        d.target = r;
         d.rate = (d.target - d.r).abs() / RAMP_S;
         self.dirty_damp = true;
-    }
-
-    /// The dashpot (N s/m) at `x` (a Gaussian `width` wide) that damps the
-    /// lowest mode without a node there critically: the fastest it can
-    /// die. A stiffer one only overdamps it here (modes are damped one by
-    /// one, so the string cannot be pinned) and it dies more slowly.
-    pub fn critical_touch(&self, x: f64, width: f64) -> f64 {
-        let sw = (0.25 * width).max(1e-4);
-        let (l, mu) = (self.len, self.mu);
-        for i in 0..self.k.max(1) {
-            let kap = (i + 1) as f64 * PI / l;
-            let avg = 0.5 * (1.0 - (2.0 * kap * x).cos() * (-2.0 * kap * kap * sw * sw).exp());
-            if avg > 0.05 {
-                return self.w0[i] * mu * l / avg;
-            }
-        }
-        0.0
     }
 
     pub fn untouch(&mut self, who: Touch) {
