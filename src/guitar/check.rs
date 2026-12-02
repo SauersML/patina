@@ -437,7 +437,7 @@ pub fn check_body(preset: Preset) -> String {
         }
         (re * re + im * im).sqrt().max(1e-12)
     };
-    for (a, b) in [(80.0, 300.0), (300.0, 1000.0), (1000.0, 4000.0)] {
+    for (a, b) in [(80.0f64, 300.0f64), (300.0, 1000.0), (1000.0, 4000.0)] {
         let n = 400;
         let (mut sh, mut sv) = (0.0, 0.0);
         for i in 0..n {
