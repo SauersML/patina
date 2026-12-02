@@ -682,8 +682,56 @@ pub fn harmonic_table(preset: Preset, finger: bool) -> Result<Vec<(usize, usize,
     Ok(out)
 }
 
+
+/// Diagnosis: string `s` (1-6) plucked open or as harmonic `n`, the other
+/// strings open: each string's energy over time and the loudest peaks.
+fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> String {
+    use crate::song::Param;
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+    let mut g = GuitarInstrument::new(&spec, SR as f32);
+    g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
+    g.set_param(Param::GtrHuman, 0.0);
+    let si = s - 1;
+    for o in 0..STRINGS {
+        g.event(&GtrEvent::Fret { s: o as u8, fret: 0.0, how: super::FretMove::Place });
+    }
+    let h = n.map(|n| (-12.0 * (1.0 - 1.0 / n).log2()) as f32);
+    g.event(&GtrEvent::Pluck { s: si as u8, vel: 0.6, up: false, dead: false, harm: h, palm: false });
+    let marks = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.5, 1.0];
+    let mut e = vec![[0.0f64; STRINGS]; marks.len()];
+    let mut x = Vec::new();
+    let mut m = 0;
+    for i in 0..(2.0 * SR) as usize {
+        x.push(g.render().0 as f64);
+        if m < marks.len() && i as f64 >= marks[m] * SR {
+            for o in 0..STRINGS {
+                e[m][o] = g.string_energy(o);
+            }
+            m += 1;
+        }
+    }
+    let top = e.iter().map(|r| r[si]).fold(1e-30, f64::max);
+    let mut out = format!(
+        "  {preset:?} {} string {s} {}: energy dB re the plucked string's most\n",
+        if finger { "finger" } else { "plectrum" },
+        match n { Some(n) => format!("harmonic {n}"), None => "open".into() }
+    );
+    for (k, t) in marks.iter().enumerate() {
+        let row: Vec<String> = (0..STRINGS).map(|o| format!("{:6.0}", 10.0 * (e[k][o] / top).max(1e-30).log10())).collect();
+        out += &format!("    {t:5.3} s  strings 1-6: {}\n", row.join(" "));
+    }
+    let p = peaks(&x, SR, 0.15, 0.75, 60.0, 5000.0, 1.0);
+    let row: Vec<String> = p.iter().take(8).map(|p| format!("{:.0} Hz {:.0} dB", p.0, p.1)).collect();
+    out += &format!("    peaks 0.15-0.9 s: {}\n", row.join(" | "));
+    out
+}
+
 fn check_harmonics() -> Result<String, String> {
     let mut out = String::new();
+    out += "harmonic probes\n";
+    for (preset, finger, st, n) in [(Preset::Steel, false, 3, None), (Preset::Steel, false, 3, Some(7.0)), (Preset::Steel, false, 1, None), (Preset::Steel, false, 1, Some(7.0)), (Preset::Nylon, true, 3, None), (Preset::Nylon, true, 3, Some(7.0)), (Preset::Nylon, true, 2, Some(7.0))] {
+        out += &harmonic_probe(preset, finger, st, n);
+    }
     for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
         out += &format!(
             "natural harmonics (S*N), {preset:?}, {}: the strongest sounding frequency\n",
