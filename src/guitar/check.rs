@@ -750,25 +750,20 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
         let row: Vec<String> = me.iter().take(6).map(|(k, v)| format!("{k}:{:.0}", 10.0 * (v / tot).log10())).collect();
         out += &format!("    {t} s, plucked string, top modes (dB re its total): {}\n", row.join(" "));
     }
-    let lvl = |hz: f64| -> f64 {
-        let s0 = (0.15 * SR) as usize;
-        let n = (0.75 * SR) as usize;
-        let mut best = 0.0f64;
-        for d in -6..=6 {
-            let w = 2.0 * PI * (hz + 0.5 * d as f64) / SR;
-            let (mut re, mut im) = (0.0, 0.0);
-            for i in 0..n {
-                let v = x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos());
-                re += v * (w * i as f64).cos();
-                im += v * (w * i as f64).sin();
-            }
-            best = best.max((re * re + im * im).sqrt() * 4.0 / n as f64);
-        }
-        20.0 * best.max(1e-30).log10()
-    };
     let f1 = midi_hz(standard()[si] as f64);
     let k = n.unwrap_or(7.0);
-    out += &format!("    level (dB re 1, 0.15-0.9 s): partial {k} {:.1} | 197 Hz {:.1} | 221 Hz {:.1}\n", lvl(k * f1), lvl(197.0), lvl(220.6));
+    let lv = |hz: f64| level_db(&x, SR, hz, 0.15, 0.75);
+    let l1 = lv(f1);
+    let sym: Vec<String> = [82.41, 110.0, 146.83, 196.0, 246.94, 329.63]
+        .iter()
+        .filter(|&&o| (1..=16).all(|j| cents(o, j as f64 * f1).abs() > 40.0))
+        .map(|&o| format!("{o:.0} Hz {:+.1}", lv(o) - l1))
+        .collect();
+    out += &format!(
+        "    0.15-0.9 s, dB re partial 1 ({l1:.1} dB): partial {k} {:+.1} | open strings' fundamentals {}\n",
+        lv(k * f1) - l1,
+        sym.join(" ")
+    );
     let p = peaks(&x, SR, 0.15, 0.75, 60.0, 5000.0, 1.0);
     let row: Vec<String> = p.iter().take(8).map(|p| format!("{:.0} Hz {:.0} dB", p.0, p.1)).collect();
     out += &format!("    peaks 0.15-0.9 s: {}\n", row.join(" | "));
