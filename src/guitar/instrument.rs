@@ -39,11 +39,12 @@ const HARMONIC_HOLD_S: f64 = 0.072;
 /// rises slowly enough that the body barely rings under it (the release
 /// step is what rings it).
 pub const FINGER_ONSET_S: f64 = 0.100;
-/// The same for a plectrum. The nearest published measurement is a
-/// harpsichord quill's (Le Carrou et al. 2013, SMAC: the whole
-/// plectrum-string interaction 12 +- 2 ms at a normal tempo, 36% of it
-/// slipping): 7.7 ms of sticking.
-pub const PICK_ONSET_S: f64 = 0.0077;
+/// The same for a plectrum: the quickest stroke, 1.5 ms, as before. No
+/// published measurement covers a hand-held flatpick; the nearest, a
+/// harpsichord quill's 7.7 ms of sticking (Le Carrou et al. 2013, SMAC:
+/// 12 +- 2 ms in all, 36% of it slipping), is a key-driven jack, and on
+/// the steel low E it put partials 2-8 8-14 dB under the recordings'.
+pub const PICK_ONSET_S: f64 = 0.0015;
 /// How far ahead of the beat a song tells the guitar what comes (the
 /// longest push), so every push can start early and the string is
 /// released on the beat.
@@ -511,6 +512,7 @@ impl GuitarInstrument {
     /// One stereo sample, volts.
     pub fn render(&mut self) -> (f32, f32) {
         if self.asleep {
+            self.clock += 1;
             return (0.0, 0.0);
         }
         // what the song said is due now, in the order it said it
