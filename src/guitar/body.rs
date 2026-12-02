@@ -78,6 +78,13 @@ const C_AIR: f64 = 343.0;
 const MIC_R: f64 = 1.0;
 /// The highest body mode, Hz.
 const TOP_HZ: f64 = 12_000.0;
+/// The bridge admittance's strongest low peak, dB re 1 m/s/N. Measured:
+/// -19.3 dB at a small steel-string guitar's main top mode (Hess 2013,
+/// Savart J. art. 19: the peak of his fitted two-oscillator model, Table 1,
+/// Q 11); about -15 dB on a classical guitar at the low E saddle (Elie,
+/// Gautier & David 2012, JASA 132, Fig. 7a, read off the plot: +4 dB re
+/// their 0.094 m/s/N reference). Between them.
+const TOP_PEAK_DB: f64 = -17.0;
 /// Statistical modes: mean gap below `STAT_KNEE_HZ`, Hz (Woodhouse 2004b).
 const STAT_GAP_HZ: f64 = 38.0;
 const STAT_KNEE_HZ: f64 = 2_500.0;
@@ -709,6 +716,17 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     }
     // the low model's mass-line level per unit bridge force above its modes
     let piston_level: f64 = modes.iter().map(|m| m.rad[0] / m.mass).sum::<f64>().abs();
+    // The piston model's masses are the plate's, not what the saddle feels:
+    // with the published Qs its strongest mode peaked at -10 to -11 dB re
+    // 1 m/s/N, 5-9 dB over measured guitars. Every coupled mode is made
+    // heavier at the bridge by one factor so the strongest peaks at
+    // TOP_PEAK_DB (frequencies, Qs and the radiation per unit volume kept).
+    let peak = |m: &BodyMode| m.q / (m.mass * 2.0 * PI * m.hz);
+    let strongest = modes.iter().map(peak).fold(0.0, f64::max);
+    let heavier = (strongest / 10f64.powf(TOP_PEAK_DB / 20.0)).max(1.0);
+    for m in modes.iter_mut() {
+        m.mass *= heavier;
+    }
 
     // 2. + 3. published and statistical modes: frequency, Q, shape, kind
     let mut upper: Vec<(f64, f64, Shape, ModeKind)> = data

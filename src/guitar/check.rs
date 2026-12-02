@@ -381,6 +381,14 @@ pub fn check_body(preset: Preset) -> String {
             }
         }
     }
+    if let Some(top) = peaks.first() {
+        let _ = writeln!(
+            out,
+            "  strongest low peak {:.1} dB re 1 m/s/N at {:.0} Hz (measured: -19.3 small steel-string, Hess 2013; about -15 classical, Elie et al. 2012)",
+            20.0 * top.1.log10(),
+            top.0
+        );
+    }
     let band = |a: f64, b: f64| {
         let n = 400;
         let s: f64 = (0..n).map(|i| mag(a * (b / a).powf(i as f64 / n as f64))).map(|y| y * y).sum();
