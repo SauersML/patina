@@ -773,7 +773,7 @@ fn harmonic_sweep() -> String {
 fn body_sweep() -> String {
     use crate::song::Param;
     let mut out = String::from("body sweep (steel): open-string levels dB re partial 1, 0.15-0.9 s, other strings open\n");
-    for (inplane, mass) in [(1.0, 1.0), (0.0, 1.0), (1.0, 3.0), (0.0, 3.0), (0.3, 1.0)] {
+    for (inplane, mass, vel) in [(1.0, 1.0, 0.8f32), (1.0, 1.0, 0.4), (1.0, 1.0, 0.2), (1.0, 1.0, 0.05)] {
         for (s, finger) in [(6usize, false), (1, false), (6, true)] {
             let spec = GuitarSpec { preset: Preset::Steel, tuning: standard(), capo: 0 };
             let mut g = GuitarInstrument::new(&spec, SR as f32);
@@ -782,7 +782,7 @@ fn body_sweep() -> String {
             for o in 0..STRINGS {
                 g.event(&GtrEvent::Fret { s: o as u8, fret: 0.0, how: super::FretMove::Place });
             }
-            g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.8, up: false, dead: false, harm: None, palm: false });
+            g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel, up: false, dead: false, harm: None, palm: false });
             let x: Vec<f64> = (0..(1.0 * SR) as usize).map(|_| g.render().0 as f64).collect();
             let f1 = midi_hz(standard()[s - 1] as f64);
             let l1 = level_db(&x, SR, f1, 0.15, 0.75);
@@ -790,7 +790,7 @@ fn body_sweep() -> String {
                 .iter()
                 .map(|&o| format!("{o:.0} {:+.0}", level_db(&x, SR, o, 0.15, 0.75) - l1))
                 .collect();
-            out += &format!("  in-plane x{inplane} low-mode mass x{mass} string {s} {}: {}\n", if finger { "finger" } else { "pick" }, row.join(" "));
+            out += &format!("  vel {vel} in-plane x{inplane} low-mode mass x{mass} string {s} {}: {}\n", if finger { "finger" } else { "pick" }, row.join(" "));
         }
     }
     out
@@ -798,7 +798,6 @@ fn body_sweep() -> String {
 
 fn check_harmonics() -> Result<String, String> {
     let mut out = body_sweep();
-    out += &harmonic_sweep();
     for others_free in [false, true] {
         for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
             out += &format!(
