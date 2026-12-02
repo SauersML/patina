@@ -65,28 +65,38 @@ pub const STANDARD: [f32; STRINGS] = [64.0, 59.0, 55.0, 50.0, 45.0, 40.0];
 
 /// `tune=`: a name or six notes low to high. Returned string 1 first.
 pub fn parse_tuning(v: &str) -> Result<[f32; STRINGS], String> {
-    let low_high: [i32; STRINGS] = match v {
-        "standard" | "std" => [40, 45, 50, 55, 59, 64],
-        "dropd" => [38, 45, 50, 55, 59, 64],
-        "dadgad" => [38, 45, 50, 55, 57, 62],
-        "openg" => [38, 43, 50, 55, 59, 62],
-        "opend" => [38, 45, 50, 54, 57, 62],
-        "opene" => [40, 47, 52, 56, 59, 64],
-        "halfdown" => [39, 44, 49, 54, 58, 63],
+    // a named tuning may carry one offset for every string (`openg+40c`)
+    let (name, all) = split_cents(v)?;
+    let low_high: [f32; STRINGS] = match name {
+        "standard" | "std" => [40.0, 45.0, 50.0, 55.0, 59.0, 64.0],
+        "dropd" => [38.0, 45.0, 50.0, 55.0, 59.0, 64.0],
+        "dadgad" => [38.0, 45.0, 50.0, 55.0, 57.0, 62.0],
+        "openg" => [38.0, 43.0, 50.0, 55.0, 59.0, 62.0],
+        "opend" => [38.0, 45.0, 50.0, 54.0, 57.0, 62.0],
+        "opene" => [40.0, 47.0, 52.0, 56.0, 59.0, 64.0],
+        "halfdown" => [39.0, 44.0, 49.0, 54.0, 58.0, 63.0],
         _ => {
-            let parts: Vec<&str> = v.split(',').collect();
-            if parts.len() != STRINGS {
+            if all != 0.0 {
                 return Err(format!(
-                    "tune={}: a name (standard dropd dadgad openg opend opene halfdown) or six \
-                     notes low to high, e.g. tune=D2,A2,D3,G3,B3,E4",
+                    "tune={}: a list of notes takes its cents per string (B1+40c,F#2+40c,...)",
                     v
                 ));
             }
-            let mut t = [0; STRINGS];
+            let parts: Vec<&str> = v.split(',').collect();
+            if parts.len() != STRINGS {
+                return Err(format!(
+                    "tune={}: a name (standard dropd dadgad openg opend opene halfdown), optionally \
+                     +Nc for every string, or six notes low to high, each optionally +Nc, e.g. \
+                     tune=D2,A2,D3,G3,B3,E4 or tune=B1+40c,F#2+40c,B2+40c,F#3+40c,B3+40c,D#4+40c",
+                    v
+                ));
+            }
+            let mut t = [0.0; STRINGS];
             for (i, p) in parts.iter().enumerate() {
-                t[i] = match pitch_prefix(p, true) {
-                    Some((m, n)) if n == p.len() => m,
-                    _ => return Err(format!("tune={}: '{}' is not a note like E2", v, p)),
+                let (note, cents) = split_cents(p)?;
+                t[i] = match pitch_prefix(note, true) {
+                    Some((m, n)) if n == note.len() => m as f32 + cents / 100.0,
+                    _ => return Err(format!("tune={}: '{}' is not a note like E2 or E2-15c", v, p)),
                 };
             }
             t
@@ -94,9 +104,30 @@ pub fn parse_tuning(v: &str) -> Result<[f32; STRINGS], String> {
     };
     let mut out = [0.0; STRINGS];
     for i in 0..STRINGS {
-        out[i] = low_high[STRINGS - 1 - i] as f32;
+        out[i] = low_high[STRINGS - 1 - i] + all / 100.0;
     }
     Ok(out)
+}
+
+/// A trailing cents offset, `+40c` or `-12.5c`: (the rest, cents). Under
+/// half a semitone either way: further off, the string is another note.
+fn split_cents(p: &str) -> Result<(&str, f32), String> {
+    let Some(body) = p.strip_suffix('c') else { return Ok((p, 0.0)) };
+    let Some(i) = body.rfind(|c| c == '+' || c == '-') else { return Ok((p, 0.0)) };
+    let (rest, num) = (&body[..i], &body[i..]);
+    if rest.is_empty() {
+        return Ok((p, 0.0));
+    }
+    let cents: f32 = num
+        .parse()
+        .map_err(|_| format!("tune: '{}': the cents after the note are a number, e.g. +40c", p))?;
+    if !(cents.abs() < 50.0) {
+        return Err(format!(
+            "tune: '{}': {} cents is half a semitone or more; name the nearer note instead",
+            p, cents
+        ));
+    }
+    Ok((rest, cents))
 }
 
 /// A note name at the start of `s`: letter, `#`/`b` accidentals, octave.
@@ -1621,5 +1652,13 @@ mod tests {
         assert!(err("x3201").contains("shape"), "{}", err("x3201"));
         assert!(parse_tuning("D2,A2,D3,G3,B3,E4").unwrap()[5] == 38.0);
         assert!(parse_tuning("weird").is_err());
+        // cents: per string, or once for a named tuning
+        let t = parse_tuning("B1+40c,F#2+40c,B2+40c,F#3+40c,B3+40c,D#4-12.5c").unwrap();
+        assert!((t[5] - 35.4).abs() < 1e-5 && (t[0] - (63.0 - 0.125)).abs() < 1e-5, "{t:?}");
+        let s = parse_tuning("standard+40c").unwrap();
+        assert!((s[0] - 64.4).abs() < 1e-5 && (s[5] - 40.4).abs() < 1e-5, "{s:?}");
+        assert!(parse_tuning("E2+50c,A2,D3,G3,B3,E4").is_err());
+        assert!(parse_tuning("E2+xc,A2,D3,G3,B3,E4").is_err());
+        assert!(parse_tuning("E2,A2,D3,G3,B3,E4+40c").is_ok());
     }
 }

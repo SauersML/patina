@@ -470,7 +470,8 @@ impl GuitarInstrument {
     pub fn note_on(&mut self, key: u8, _hz: f64, vel: f32) {
         let mut best: Option<(i32, usize)> = None;
         for s in 0..STRINGS {
-            let open = self.spec.tuning[s] + self.spec.capo as f32;
+            // (a string tuned some cents off still frets the same notes)
+            let open = (self.spec.tuning[s] + self.spec.capo as f32).round();
             let fret = key as f32 - open;
             if !(0.0..=19.0).contains(&fret) {
                 continue;
@@ -483,7 +484,7 @@ impl GuitarInstrument {
         }
         let Some((_, s)) = best else { return };
         self.keys[s] = Some(key);
-        let fret = key as f32 - self.spec.tuning[s] - self.spec.capo as f32;
+        let fret = key as f32 - (self.spec.tuning[s] + self.spec.capo as f32).round();
         self.event(&GtrEvent::Fret { s: s as u8, fret, how: FretMove::Place });
         self.event(&GtrEvent::Pluck { s: s as u8, vel, up: false, dead: false, harm: None, palm: false });
     }

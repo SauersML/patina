@@ -728,6 +728,22 @@ mod tests {
         assert!(bad.is_empty(), "Hypha's harmonics off their partial:\n{}", bad.join("\n"));
     }
 
+    /// A string tuned in cents (`tune=...+40c`) sounds that many cents
+    /// off the tempered note, played from a song.
+    #[test]
+    fn cents_in_tune_move_the_pitch() {
+        use super::SR;
+        let song = crate::song::parse_song_text(
+            "bpm 60\ntrack g guitar tune=standard+40c gtr_human=0\n1/0:2\n",
+        )
+        .unwrap();
+        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+        let want = super::midi_hz(64.4);
+        let got = super::strongest(&x, SR, want, 0.02, 0.5, 1.9).expect("a peak near E4+40c");
+        let c = super::cents(got, want);
+        assert!(c.abs() < 8.0, "open e tuned +40c: {got:.2} Hz, {c:+.1} c from {want:.2}");
+    }
+
     /// Every pluck a song sends ahead lets go on its beat (to the sample),
     /// strums' first strings included, the push before it as long as the
     /// picking hand takes (finger or pick) unless the string's last pluck
