@@ -410,7 +410,7 @@ pub fn check_body(preset: Preset) -> String {
     if let Some(top) = peaks.first() {
         let _ = writeln!(
             out,
-            "  strongest low peak {:.1} dB re 1 m/s/N at {:.0} Hz (measured: -19.3 small steel-string, Hess 2013; about -15 classical, Elie et al. 2012)",
+            "  strongest low peak {:.1} dB re 1 m/s/N at {:.0} Hz (measured: steel-string -19.3 at 219 Hz, Hess 2013; classical about -17 at 205 Hz, Woodhouse 2004b Fig. 8)",
             20.0 * top.1.log10(),
             top.0
         );
@@ -426,6 +426,17 @@ pub fn check_body(preset: Preset) -> String {
         band(1000.0, 4000.0)
     );
     let _ = writeln!(out, "  mean level 400-500 Hz {:.1} dB (the published dip)", band(400.0, 500.0));
+    // the low range point by point against the measured curves: Hess
+    // 2013's steel-string model (Table 1) and Woodhouse 2004b Fig. 8
+    let pts: Vec<String> = [100.0, 116.0, 130.0, 147.0, 165.0, 196.0, 220.0, 247.0]
+        .iter()
+        .map(|&f| format!("{f:.0} {:.1}", 20.0 * mag(f).log10()))
+        .collect();
+    let _ = writeln!(out, "  |Y| dB re 1 m/s/N: {}", pts.join(" | "));
+    let _ = writeln!(
+        out,
+        "  (Hess 2013 steel-string model: 100 -38.1 | 116 -29.0 | 147 -42.3 | 196 -28.1 | 219 -19.3; classical, Woodhouse 2004b Fig. 8, read off: about -50 near 110 Hz, -35 at 150 Hz, peak about -17 at 205 Hz)"
+    );
     // the in-plane (horizontal) driving point beside the vertical
     let horiz = |hz: f64| {
         let w = 2.0 * PI * hz;
