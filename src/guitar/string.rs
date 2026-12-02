@@ -660,6 +660,19 @@ impl GString {
         0.25 * self.mu * self.len * e
     }
 
+    /// Energy in the vertical and the horizontal polarization, J (diagnosis).
+    pub fn energy_zy(&self) -> (f64, f64) {
+        let (mut ez, mut ey) = (0.0, 0.0);
+        for i in 0..self.k {
+            let w2 = self.w0[i] * self.w0[i];
+            let vz = self.velocity(i, self.qz[i], self.qz1[i]);
+            let vy = self.velocity(i, self.qy[i], self.qy1[i]);
+            ez += vz * vz + w2 * self.qz[i] * self.qz[i];
+            ey += vy * vy + w2 * self.qy[i] * self.qy[i];
+        }
+        (0.25 * self.mu * self.len * ez, 0.25 * self.mu * self.len * ey)
+    }
+
     /// Mode `i`'s (0-based) energy, J, both polarizations (diagnosis).
     pub fn mode_energy(&self, i: usize) -> f64 {
         if i >= self.k {

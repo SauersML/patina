@@ -392,6 +392,11 @@ impl GuitarInstrument {
         self.strings[s % STRINGS].energy()
     }
 
+    /// String `s`'s energy in each polarization (vertical, horizontal), J.
+    pub fn string_energy_zy(&self, s: usize) -> (f64, f64) {
+        self.strings[s % STRINGS].energy_zy()
+    }
+
     /// String `s`'s mode `i` (0-based) energy now, J (diagnosis).
     pub fn string_mode_energy(&self, s: usize, i: usize) -> f64 {
         self.strings[s % STRINGS].mode_energy(i)

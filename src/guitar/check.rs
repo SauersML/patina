@@ -423,6 +423,30 @@ pub fn check_body(preset: Preset) -> String {
         band(1000.0, 4000.0)
     );
     let _ = writeln!(out, "  mean level 400-500 Hz {:.1} dB (the published dip)", band(400.0, 500.0));
+    // the in-plane (horizontal) driving point beside the vertical
+    let horiz = |hz: f64| {
+        let w = 2.0 * PI * hz;
+        let (mut re, mut im) = (0.0, 0.0);
+        for m in body.modes() {
+            let wj = 2.0 * PI * m.hz;
+            let (dr, di) = (wj * wj - w * w, w * wj / m.q);
+            let d = m.mass * (dr * dr + di * di);
+            let k = 0.5 * (m.psi[2] * m.psi[2] + m.psi[3] * m.psi[3]);
+            re += w * di / d * k;
+            im += w * dr / d * k;
+        }
+        (re * re + im * im).sqrt().max(1e-12)
+    };
+    for (a, b) in [(80.0, 300.0), (300.0, 1000.0), (1000.0, 4000.0)] {
+        let n = 400;
+        let (mut sh, mut sv) = (0.0, 0.0);
+        for i in 0..n {
+            let f = a * (b / a).powf(i as f64 / n as f64);
+            sh += horiz(f).powi(2);
+            sv += mag(f).powi(2);
+        }
+        let _ = writeln!(out, "  in-plane / vertical admittance {a:.0}-{b:.0} Hz: {:+.1} dB", 10.0 * (sh / sv).log10());
+    }
     out
 }
 
@@ -720,6 +744,7 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
     let marks = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.5, 1.0];
     let mut e = vec![[0.0f64; STRINGS]; marks.len()];
     let mut modes = Vec::new();
+    let mut zy = String::new();
     let mut x = Vec::new();
     let mut m = 0;
     for i in 0..(2.0 * SR) as usize {
@@ -727,6 +752,15 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
         if m < marks.len() && i as f64 >= marks[m] * SR {
             for o in 0..STRINGS {
                 e[m][o] = g.string_energy(o);
+            }
+            if marks[m] == 0.5 {
+                let row: Vec<String> = (0..STRINGS)
+                    .map(|o| {
+                        let (ez, ey) = g.string_energy_zy(o);
+                        format!("{:.0}/{:.0}", 10.0 * (ez / e[0][si]).max(1e-30).log10(), 10.0 * (ey / e[0][si]).max(1e-30).log10())
+                    })
+                    .collect();
+                zy = row.join(" ");
             }
             if marks[m] == 0.1 || marks[m] == 0.5 {
                 let mut me: Vec<(usize, f64)> = (0..40).map(|k| (k + 1, g.string_mode_energy(si, k))).collect();
@@ -746,6 +780,7 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
         let row: Vec<String> = (0..STRINGS).map(|o| format!("{:6.0}", 10.0 * (e[k][o] / top).max(1e-30).log10())).collect();
         out += &format!("    {t:5.3} s  strings 1-6: {}\n", row.join(" "));
     }
+    out += &format!("    0.5 s, vertical/horizontal energy dB re the plucked string at 2 ms, strings 1-6: {zy}\n");
     for (t, me, tot) in &modes {
         let row: Vec<String> = me.iter().take(6).map(|(k, v)| format!("{k}:{:.0}", 10.0 * (v / tot).log10())).collect();
         out += &format!("    {t} s, plucked string, top modes (dB re its total): {}\n", row.join(" "));
