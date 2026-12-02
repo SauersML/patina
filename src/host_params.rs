@@ -447,6 +447,13 @@ const EXCLUDED: &[Param] = &[
     // `modal=`), each its own body; the plugin's voices are the synth's
     Param::StrExcite,
     Param::StrDecay,
+    Param::GtrPos,
+    Param::GtrFinger,
+    Param::GtrPalm,
+    Param::GtrAction,
+    Param::GtrStrum,
+    Param::GtrHuman,
+    Param::GtrVibRate,
     Param::StrDamp,
     Param::StrStiff,
     Param::StrPos,

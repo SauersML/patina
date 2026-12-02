@@ -88,6 +88,7 @@ pub fn is_instrument_param(p: Param) -> bool {
     is_string_param(p)
         || is_modal_param(p)
         || crate::additive::is_additive_param(p)
+        || crate::guitar::is_guitar_param(p)
         || p == Param::ExciteGain
 }
 
@@ -99,6 +100,8 @@ pub fn param_owner(p: Param) -> &'static str {
         "modal="
     } else if crate::additive::is_additive_param(p) {
         "additive"
+    } else if crate::guitar::is_guitar_param(p) {
+        "guitar"
     } else {
         "string or modal="
     }
@@ -284,6 +287,7 @@ pub enum InstrumentKind {
     String,
     Modal(ModeSet),
     Additive(crate::additive::PartialSet),
+    Guitar(crate::guitar::GuitarSpec),
 }
 
 impl InstrumentKind {
@@ -293,12 +297,13 @@ impl InstrumentKind {
             InstrumentKind::String => is_string_param(p) || p == Param::ExciteGain,
             InstrumentKind::Modal(_) => is_modal_param(p) || p == Param::ExciteGain,
             InstrumentKind::Additive(_) => crate::additive::is_additive_param(p),
+            InstrumentKind::Guitar(_) => crate::guitar::is_guitar_param(p),
         }
     }
 
     /// Whether another track's audio can drive it (`excite=`).
     pub fn excitable(&self) -> bool {
-        !matches!(self, InstrumentKind::Additive(_))
+        !matches!(self, InstrumentKind::Additive(_) | InstrumentKind::Guitar(_))
     }
 }
 
@@ -1701,6 +1706,7 @@ pub enum Body {
     String(StringInstrument),
     Modal(ModalInstrument),
     Additive(crate::additive::AdditiveInstrument),
+    Guitar(Box<crate::guitar::GuitarInstrument>),
 }
 
 pub struct Instrument {
@@ -1718,6 +1724,9 @@ impl Instrument {
             InstrumentKind::Additive(set) => {
                 Body::Additive(crate::additive::AdditiveInstrument::new(sr, set.clone()))
             }
+            InstrumentKind::Guitar(spec) => {
+                Body::Guitar(Box::new(crate::guitar::GuitarInstrument::new(spec, sr)))
+            }
         };
         let mut inst = Instrument {
             body,
@@ -1729,7 +1738,7 @@ impl Instrument {
             match &mut inst.body {
                 Body::String(s) => s.p.excite = 3,
                 Body::Modal(m) => m.p.excite = 3,
-                Body::Additive(_) => {}
+                Body::Additive(_) | Body::Guitar(_) => {}
             }
         }
         inst
@@ -1741,6 +1750,7 @@ impl Instrument {
             Body::String(s) => s.note_on(key, hz, vel),
             Body::Modal(m) => m.note_on(key, hz, vel),
             Body::Additive(a) => a.note_on(key, hz, vel),
+            Body::Guitar(g) => g.note_on(key, hz, vel),
         }
     }
 
@@ -1749,6 +1759,7 @@ impl Instrument {
             Body::String(s) => s.note_off(key),
             Body::Modal(m) => m.note_off(key),
             Body::Additive(a) => a.note_off(key),
+            Body::Guitar(g) => g.note_off(key),
         }
     }
 
@@ -1757,6 +1768,7 @@ impl Instrument {
             Body::String(s) => s.bend(key, semitones, seconds, power),
             Body::Modal(m) => m.bend(key, semitones, seconds, power),
             Body::Additive(a) => a.bend(key, semitones, seconds, power),
+            Body::Guitar(g) => g.bend_key(key, semitones, seconds),
         }
     }
 
@@ -1766,6 +1778,7 @@ impl Instrument {
             Body::String(s) => s.set_gate(gate),
             Body::Modal(m) => m.set_gate(gate),
             Body::Additive(a) => a.set_gate(gate),
+            Body::Guitar(_) => {}
         }
     }
 
@@ -1823,6 +1836,7 @@ impl Instrument {
                 true
             }
             Body::Additive(a) => a.set_param(param, v),
+            Body::Guitar(g) => g.set_param(param, v),
         }
     }
 
@@ -1840,8 +1854,16 @@ impl Instrument {
                 (l as f32 * MODAL_V, r as f32 * MODAL_V)
             }
             Body::Additive(a) => a.render(),
+            Body::Guitar(g) => g.render(),
         };
         (guard(l), guard(r))
+    }
+
+    /// A guitar track's event (song.rs EventKind::Guitar).
+    pub fn guitar_event(&mut self, ev: &crate::guitar::GtrEvent) {
+        if let Body::Guitar(g) = &mut self.body {
+            g.event(ev);
+        }
     }
 
     pub fn is_silent(&self) -> bool {
@@ -1849,6 +1871,7 @@ impl Instrument {
             Body::String(s) => s.active_voices() == 0,
             Body::Modal(m) => m.active_voices() == 0,
             Body::Additive(a) => a.active_voices() == 0,
+            Body::Guitar(g) => g.is_silent(),
         }
     }
 }

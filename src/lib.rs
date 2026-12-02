@@ -50,6 +50,7 @@ pub mod fuzz;
 pub mod gen;
 pub mod glitch;
 pub mod granular;
+pub mod guitar;
 pub mod hpf;
 pub mod inserts;
 pub mod lfo;

@@ -2480,6 +2480,15 @@ impl VoiceManager {
     /// (the note's held length), along the channel's `bend_curve`, then
     /// holds there. Keyboard cards and sampler heads bend; a kit hit has
     /// no pitch to bend. Sent right after the note's note-on.
+    /// A guitar track's event (src/guitar): strums, plucks, the fretting hand.
+    pub fn guitar_event(&mut self, channel: u16, ev: &crate::guitar::GtrEvent) {
+        if let Some(i) = crate::physical::instrument_for_channel(channel) {
+            if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
+                inst.guitar_event(ev);
+            }
+        }
+    }
+
     pub fn bend_note(&mut self, channel: u16, note: u8, semitones: f32, seconds: f32) {
         if !semitones.is_finite() || !seconds.is_finite() || semitones == 0.0 {
             return;

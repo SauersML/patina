@@ -357,6 +357,25 @@ track wire modal=string modal_excite=2 modal_stretch=0.002 modal_damp=0.2 modal_
 - Every knob is a track option and a lane (`automate wire.str_decay`); unscoped, it turns every instrument that has it. Notes bend (`C4:2>G3`). On a sounding bank the decay, damping, stretch and brightness glide to a new value over about 10 ms, the spread pans over 5 ms, and a mode the count or the stretch drops dies away over 20 ms instead of being cut, so fast lanes never click. A body driven very hard bends under a ceiling 24 dB over a note's level instead of running away.
 - Demo: `songs/wire-and-bell.song`.
 
+## 🎸 Acoustic guitar
+
+`track NAME guitar` (a steel-string dreadnought) or `guitar=nylon` (a classical) is a physical model, no samples (`src/guitar/`, the model choice and its sources in [docs/guitar-model.md](docs/guitar-model.md)): six modal strings in two polarizations on one bridge, driving a modal body fitted to published measurements (Martin D-28: 102, 193, 204 Hz), so open strings ring in sympathy. Inharmonicity, losses and tensions come from measured strings; frets are real obstacles (hard playing or a low `gtr_action` buzzes); hard plucks start sharp (tension modulation); fingers, palm and harmonic touches are local dampers.
+
+```
+track strum guitar=steel vel=0.7
+C:4=d.du.udu G:4=d.du.udu Am:4=d.dx.udu F:4=d.du.udu   # strums, eighth-note slots
+track pick guitar=steel gtr_finger=1
+C:4=b3a2b3a2 G:4=b3a2b3a2                              # Travis picking on held shapes
+track lead guitar=nylon gtr_finger=1
+3/5:0.5h7:0.5 2/5:1 3/7:0.5p5:0.5 3/4:1s9:1 2/10:2v 3/9:1b1:1 3/12*:1 [E2 B3 E4]:4
+```
+
+- **Chords**: a name (`C Am G7 F#m7 Bb Cadd9 Dsus4 Em/B Cmaj7 Bm7b5 E_5`: open voicings as players use them, else a barre), a shape low to high (`x32010`, `8.10.10.9.8.8`), or `Am^5` (a voicing at or above fret 5). A chord holds for its `:beats` and plays a pattern, one character per `grid=` slot (default 0.5 beat): `d`/`u` strum down/up, `D`/`U` accented, `x` chuck, `.` nothing, `1`-`6` pluck a string, `b` the bass, `a` the alternate bass, `[61]` several at once. Strings that keep their fret into the next chord ring on; the rest are damped at the change.
+- **Notes**: `S/F` is string S (1 = high e, 6 = low E) at fret F (`5/x` a dead note), or a pitch (`E4`, `E4/2` on string 2, `[E2 B2 E3]` at once). Chains: `h7` hammer-on, `p5` pull-off, `s9` slide, `b2` bend up 2 semitones over the segment, `B1` pre-bend, `r` release, `v`/`v0.4` vibrato; flags `*` natural harmonic (`3/12*`), `*14` artificial, `L` let ring, `M` palm-muted, `u` upstroke. `R` rests (strings ring), `X` stops every string.
+- **Track options**: `capo=N`, `tune=` (`dropd dadgad openg opend opene halfdown` or `tune=D2,A2,D3,G3,B3,E4`), `grid=`. Knobs (track options and lanes): `gtr_pos` (picking point, fraction of the scale from the saddle), `gtr_finger` (0 plectrum, 1 fingertip), `gtr_palm` (palm mute), `gtr_action` (string height; low buzzes), `gtr_strum` (seconds a strum takes across six strings), `gtr_human` (the hands' scatter), `gtr_vib_rate`.
+- **Checks**: `patina guitar-check body steel` (bridge admittance peaks against the published modes), `note 6 0 steel 0.9` (partials, fitted B against the string's own and measured, each partial's T60, the pitch glide), `wav FILE E2` (the same on any recording, for an A/B), `song FILE.song` (every guitar note's pitch, B and decay). Headless: `cargo run --release --no-default-features --example guitar_check -- ...`; CI runs them and renders `songs/guitar.song` (`.github/workflows/guitar.yml`).
+- Demo: `songs/guitar.song`.
+
 ## 〰️ Additive voice
 
 `track NAME additive` plays each note as up to 512 sine partials (`src/additive.rs`, a port of Hypha's reference `tests/data/spec/additive.py`, matched sample for sample by the tests). Nine knobs shape the spectrum, and every one is a track option and a click-free lane:

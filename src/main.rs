@@ -221,6 +221,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.get(1).map(String::as_str) == Some("tune") {
         return patina::tune::cli::cli(&args[2..]).map_err(Into::into);
     }
+    // `patina guitar-check ...`: objective checks of the modelled guitar
+    // against published measurements (src/guitar/check.rs)
+    if args.get(1).map(String::as_str) == Some("guitar-check") {
+        let report = patina::guitar::check::run(&args[2..])?;
+        print!("{report}");
+        return Ok(());
+    }
     // Help never touches the audio device: it must work on a headless box
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{USAGE}");
