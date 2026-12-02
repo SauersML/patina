@@ -262,6 +262,26 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
             .collect();
         let _ = writeln!(out, "first partial's peaks {ta:.2}-{:.2} s: {}", ta + span, row.join(" | "));
     }
+    // the other open strings ringing in sympathy (their fundamentals not
+    // on one of this note's partials), against this note's partials 1, 5,
+    // 6 and 7, all over the same 0.15-0.9 s
+    if t0 + 0.9 <= dur {
+        let lv = |hz: f64| level_db(&xd, sr, hz, t0 + 0.15, 0.75);
+        let l1 = lv(f);
+        let own: Vec<String> = [5.0, 6.0, 7.0].iter().map(|k| format!("{k}: {:+.1}", lv(k * f) - l1)).collect();
+        let open = [82.41, 110.0, 146.83, 196.0, 246.94];
+        let sym: Vec<String> = open
+            .iter()
+            .filter(|&&o| (1..=16).all(|k| (cents(o, k as f64 * f)).abs() > 40.0))
+            .map(|&o| format!("{o:.0} Hz {:+.1}", lv(o) - l1))
+            .collect();
+        let _ = writeln!(
+            out,
+            "0.15-0.9 s, dB re partial 1: partials {} | open strings' fundamentals {}",
+            own.join(" "),
+            sym.join(" ")
+        );
+    }
     // pitch glide: tension modulation makes a hard pluck start sharp
     if let (Some((fa, _)), Some((fb, _))) = (
         partial(x, sr, f, 0.01, t0 + 0.01, t0 + 0.06),
@@ -900,6 +920,29 @@ fn peaks(x: &[f64], sr: f64, t0: f64, span: f64, lo: f64, hi: f64, df: f64) -> V
 }
 
 /// The strongest spectral peak within `tol` of `want` between t0 and t1 s.
+/// The level (dB re 1, a Hann window's amplitude) of the strongest
+/// component within 0.6% of `hz` over [t0, t0 + span).
+fn level_db(x: &[f64], sr: f64, hz: f64, t0: f64, span: f64) -> f64 {
+    let s0 = (t0 * sr) as usize;
+    let n = (span * sr) as usize;
+    assert!(s0 + n <= x.len(), "level_db: {t0}+{span} s past the end");
+    let win: Vec<f64> = (0..n).map(|i| x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())).collect();
+    let mut best = 0.0f64;
+    let mut f = 0.994 * hz;
+    while f <= 1.006 * hz {
+        let w = 2.0 * PI * f / sr;
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in win.iter().enumerate() {
+            let (sn, cs) = (w * i as f64).sin_cos();
+            re += v * cs;
+            im += v * sn;
+        }
+        best = best.max((re * re + im * im).sqrt() * 4.0 / n as f64);
+        f += 0.25;
+    }
+    20.0 * best.max(1e-30).log10()
+}
+
 fn strongest(x: &[f64], sr: f64, want: f64, tol: f64, t0: f64, t1: f64) -> Option<f64> {
     peaks(x, sr, t0, t1 - t0, want * (1.0 - tol), want * (1.0 + tol), 0.05).first().map(|p| p.0)
 }
