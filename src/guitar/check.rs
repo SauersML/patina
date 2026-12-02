@@ -772,7 +772,10 @@ pub fn iso226_spl(hz: f64, phon: f64) -> f64 {
 /// how loud it sounds at 60 phon (ISO 226:2003). Returns (got Hz, raw
 /// margin dB, weighted margin dB): got is the loudest band's peak (fine
 /// scan), the margins are the band at `want` over the strongest band
-/// clear of it (centres more than 3% away), unweighted and weighted.
+/// clear of it (centres more than 3% away), unweighted and weighted. The
+/// partial's own overtones (2, 3, ... times `want`: a harmonic at the 12th
+/// fret sounds modes 2, 4, 6 ... as one note) are the same note heard, not
+/// a rival, and are left out of both.
 fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), String> {
     const HALF: f64 = 0.015;
     let n = crate::spectral::FFT_MAX;
@@ -802,6 +805,10 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
     let (mut other, mut other_w) = (f64::MIN, f64::MIN);
     for k in lo..=hi {
         let hz = k as f64 * bin;
+        let r = hz / want;
+        if r > 1.5 && (r / r.round() - 1.0).abs() <= 2.0 * HALF {
+            continue;
+        }
         let e = band(hz);
         let w = e + weight(hz);
         if w > top_w {
