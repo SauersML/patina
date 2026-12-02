@@ -624,6 +624,28 @@ fn solve_low(lm: &LowModel) -> ([(f64, f64, f64); 3], LowSolved) {
     (out, solved)
 }
 
+/// The peak magnitude of the coupled modes' summed vertical driving-point
+/// admittance, m/s per N, scanned 0.02 Hz apart over 40-400 Hz.
+fn low_peak(modes: &[BodyMode]) -> f64 {
+    let mut best: f64 = 0.0;
+    let mut hz = 40.0;
+    while hz < 400.0 {
+        let w = 2.0 * PI * hz;
+        let (mut re, mut im) = (0.0, 0.0);
+        for m in modes {
+            // i w / (m (w0^2 - w^2 + i w w0 / Q))
+            let w0 = 2.0 * PI * m.hz;
+            let (a, b) = (w0 * w0 - w * w, w * w0 / m.q);
+            let d = m.mass * (a * a + b * b);
+            re += w * b / d;
+            im += w * a / d;
+        }
+        best = best.max((re * re + im * im).sqrt());
+        hz += 0.02;
+    }
+    best
+}
+
 /// K x = w^2 M x for symmetric K and diagonal M: eigenvalues ascending
 /// and their eigenvectors (in x).
 fn sym_gen_eig3(k: &[[f64; 3]; 3], m: &[f64; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
@@ -739,14 +761,14 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     }
     // the low model's mass-line level per unit bridge force above its modes
     let piston_level: f64 = modes.iter().map(|m| m.rad[0] / m.mass).sum::<f64>().abs();
-    // The piston model's masses are the plate's, not what the saddle feels:
-    // with the published Qs its strongest mode peaked at -10 to -11 dB re
-    // 1 m/s/N, 5-9 dB over measured guitars. Every coupled mode is made
-    // heavier at the bridge by one factor so the strongest peaks at
-    // the measured peak (frequencies, Qs and the radiation per unit volume
-    // kept).
-    let peak = |m: &BodyMode| m.q / (m.mass * 2.0 * PI * m.hz);
-    let strongest = modes.iter().map(peak).fold(0.0, f64::max);
+    // The piston masses are the plates', estimated; the saddle feels the
+    // measured admittance. Every coupled mode's bridge mass is scaled by
+    // one factor so the low modes' admittance together (the sum, as the
+    // published curves are measured, not one mode's peak alone) peaks at
+    // the published level; frequencies, Qs and the radiation per unit
+    // volume are kept. Steel: the factor comes out near 1 (the estimated
+    // masses already give Hess's peak).
+    let strongest = low_peak(&modes);
     let heavier = strongest / 10f64.powf(data.top_peak_db / 20.0);
     for m in modes.iter_mut() {
         m.mass *= heavier;
