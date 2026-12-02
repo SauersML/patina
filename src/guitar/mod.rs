@@ -154,4 +154,4 @@ pub struct GuitarSpec {
 }
 
 mod instrument;
-pub use instrument::GuitarInstrument;
+pub use instrument::{GuitarInstrument, LEAD_S};

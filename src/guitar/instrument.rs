@@ -29,16 +29,43 @@ const R_STOP: f64 = 3.0;
 /// that range. Far above it the finger reflects like a fret and the parts
 /// of the string either side ring on until it lifts.
 const R_HARMONIC: f64 = 1.0;
-/// How long a harmonic's touching finger stays after the pluck, s.
-const HARMONIC_HOLD_S: f64 = 0.072;
+/// How long a harmonic's touching finger stays after the string is
+/// released, s.
+const HARMONIC_HOLD_S: f64 = 0.0625;
+
+/// How long a fingertip takes to load the string before it lets go, s:
+/// Pavlidou (1997) measured 84-170 ms for a guitarist's finger. The push
+/// rises slowly enough that the body barely rings under it (the release
+/// step is what rings it).
+pub const FINGER_ONSET_S: f64 = 0.100;
+/// The same for a plectrum. The nearest published measurement is a
+/// harpsichord quill's (Le Carrou et al. 2013, SMAC: the whole
+/// plectrum-string interaction 12 +- 2 ms at a normal tempo, 36% of it
+/// slipping): 7.7 ms of sticking.
+pub const PICK_ONSET_S: f64 = 0.0077;
+/// How far ahead of the beat a song tells the guitar what comes (the
+/// longest push), so every push can start early and the string is
+/// released on the beat.
+pub const LEAD_S: f64 = FINGER_ONSET_S;
+/// The quickest stroke, s: the push when there is no time ahead for a
+/// longer one (a key played live, a note at the very start of a song, a
+/// string plucked again before a full push fits). The release then lands
+/// this much after the event.
+fn quick_stroke(f: f64) -> f64 {
+    0.0015 + 0.008 * f
+}
 const R_DEAD: f64 = 6.0;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
 #[derive(Clone, Copy, Debug)]
 enum Action {
-    Pluck { s: usize, vel: f32, up: bool, dead: bool },
+    /// The picking hand starts loading string `s`; it lets go `stick`
+    /// seconds later. `harm`: a finger touches this fret's node first.
+    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64 },
     Untouch { s: usize, who: Touch },
+    /// A chuck: the strumming hand lies across the string.
+    Mute { s: usize },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,7 +101,17 @@ pub struct GuitarInstrument {
     pos_set: bool,
     /// which string a MIDI-style key is sounding on
     keys: [Option<u8>; STRINGS],
-    queue: Vec<(u32, Action)>,
+    /// the hands' moves, by the sample they happen on
+    queue: Vec<(u64, Action)>,
+    /// events heard ahead of time (a song's), by the sample they are due
+    pending: Vec<(u64, GtrEvent)>,
+    /// the sample each string's last scheduled pluck lets go
+    released: [u64; STRINGS],
+    /// samples rendered
+    clock: u64,
+    /// (string, sample its push starts, sample it lets go), every pluck
+    #[cfg(test)]
+    pub(crate) log: Vec<(usize, u64, u64)>,
     rng: Rng,
     n: u32,
     quiet: u32,
@@ -108,6 +145,11 @@ impl GuitarInstrument {
             pos_set: false,
             keys: [None; STRINGS],
             queue: Vec::with_capacity(64),
+            pending: Vec::with_capacity(64),
+            released: [0; STRINGS],
+            clock: 0,
+            #[cfg(test)]
+            log: Vec::new(),
             rng: Rng::new(crate::rng::seed(0x6017)),
             n: 0,
             quiet: 0,
@@ -169,8 +211,56 @@ impl GuitarInstrument {
         self.quiet = 0;
     }
 
+    /// An event that happens now.
     pub fn event(&mut self, ev: &GtrEvent) {
+        self.event_ahead(ev, 0.0);
+    }
+
+    /// An event due `ahead` seconds from now (a song tells the guitar
+    /// `LEAD_S` early): a pluck's push starts before it, so the string is
+    /// released when it is due; the rest wait their time. The fretting
+    /// hand's moves on a plucked string due by its pluck happen as the
+    /// push starts (the finger is down before the string is pulled).
+    pub fn event_ahead(&mut self, ev: &GtrEvent, ahead: f64) {
         self.wake();
+        let due = self.clock + (ahead * self.sr).round() as u64;
+        match *ev {
+            GtrEvent::Pluck { s, vel, up, dead, harm, palm } => {
+                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, due);
+            }
+            GtrEvent::Strum { frets, vel, up, top, chuck } => self.strum(frets, vel, up, top, chuck, due),
+            _ => self.pending.push((due, ev.clone())),
+        }
+    }
+
+    /// The picking hand: a push on string `s` that lets go at `due` (or
+    /// as soon after as the quickest stroke allows).
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, due: u64) {
+        let f = self.p.finger.clamp(0.0, 1.0) as f64;
+        let onset = (((1.0 - f) * PICK_ONSET_S + f * FINGER_ONSET_S) * self.sr).round() as u64;
+        let quick = (quick_stroke(f) * self.sr).round() as u64;
+        // not before now, nor before the string's last pluck has let go
+        let free = self.clock.max(self.released[s]);
+        let start = free.max(due.saturating_sub(onset));
+        let release = due.max(start + quick);
+        // the slip, and a sample's room, before the next push may start
+        let slip = ((0.00008 + 0.0004 * f) * self.sr).ceil() as u64;
+        self.released[s] = release + slip + 1;
+        // the fretting hand's moves on this string up to the beat come
+        // first: the finger is down before the string is pulled
+        for e in self.pending.iter_mut() {
+            if e.0 > start && e.0 <= due && on_string(&e.1, s) {
+                e.0 = start;
+            }
+        }
+        let stick = (release - start) as f64 / self.sr;
+        #[cfg(test)]
+        self.log.push((s, start, release));
+        self.queue.push((start, Action::Pluck { s, vel, up, dead, harm, palm, stick }));
+    }
+
+    fn apply(&mut self, ev: &GtrEvent) {
         match *ev {
             GtrEvent::Nop => {}
             GtrEvent::Fret { s, fret, how } => {
@@ -188,22 +278,8 @@ impl GuitarInstrument {
                 let f = self.fret_of(fret);
                 self.strings[s as usize % STRINGS].slide_to(f, secs.max(0.005));
             }
-            GtrEvent::Pluck { s, vel, up, dead, harm, palm } => {
-                let s = s as usize % STRINGS;
-                self.palm_note[s] = palm;
-                if let Some(h) = harm {
-                    // a finger touches the node over the fret and lifts
-                    // as soon as the string is away
-                    let scale = self.strings[s].scale();
-                    let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
-                    self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
-                    let lift = (HARMONIC_HOLD_S * self.sr) as u32;
-                    self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
-                    self.harm_pin[s] = Some(x);
-                }
-                self.pluck_now(s, vel, up, dead);
-            }
-            GtrEvent::Strum { frets, vel, up, top, chuck } => self.strum(frets, vel, up, top, chuck),
+            // (plucks and strums are scheduled as they are heard)
+            GtrEvent::Pluck { .. } | GtrEvent::Strum { .. } => unreachable!("plucks are scheduled, not pending"),
             GtrEvent::Bend { s, semis, secs } => {
                 let b = &mut self.bends[s as usize % STRINGS];
                 b.from = b.now;
@@ -254,7 +330,19 @@ impl GuitarInstrument {
         }
     }
 
-    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool) {
+    #[allow(clippy::too_many_arguments)]
+    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64) {
+        self.palm_note[s] = palm;
+        if let Some(h) = harm {
+            // a finger touches the node over the fret and lifts as soon
+            // as the string is away
+            let scale = self.strings[s].scale();
+            let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
+            self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
+            let lift = self.clock + ((stick + HARMONIC_HOLD_S) * self.sr).round() as u64;
+            self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
+            self.harm_pin[s] = Some(x);
+        }
         if self.stopped[s] {
             self.stopped[s] = false;
             self.strings[s].untouch(Touch::Palm);
@@ -304,9 +392,9 @@ impl GuitarInstrument {
             // contact width: a plectrum's edge to a fingertip (Woodhouse
             // 2012 uses 7.5 mm for the finger)
             width,
-            // stick: a plectrum crossing the string to a finger holding it
-            // (Derveaux 2003 used 15 ms; kept short so the note speaks on time)
-            t_stick: 0.0015 + 0.008 * f,
+            // stick: the push, scheduled so the string lets go on the beat
+            // (schedule_pluck)
+            t_stick: stick,
             // slip: ~0.5 ms for a fingertip (Pavlidou 1997)
             t_release: 0.00008 + 0.0004 * f,
             r_contact: 0.3 + 1.7 * f,
@@ -333,7 +421,7 @@ impl GuitarInstrument {
     }
 
     /// A strum: the pick crosses the strings in turn.
-    fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool) {
+    fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, due: u64) {
         // strings in the order the pick meets them (index 0 = string 1)
         let mut order: Vec<usize> = if up {
             (0..(top as usize).clamp(1, STRINGS)).collect()
@@ -358,14 +446,15 @@ impl GuitarInstrument {
         let mut t = 0.0;
         for (k, &s) in order.iter().enumerate() {
             let dead = chuck || frets[s].is_none();
-            if chuck {
-                let x = 0.5 * self.strings[s].scale();
-                self.strings[s].touch(Touch::Mute, x, 0.06, R_DEAD);
-            }
             // the pick loses a little to each string it crosses
             let v = vel * (1.0 - 0.15 * k as f32 / (n.max(2) - 1) as f32);
-            let delay = (t * self.sr) as u32;
-            self.queue.push((delay, Action::Pluck { s, vel: v, up, dead }));
+            let at = due + (t * self.sr) as u64;
+            self.schedule_pluck(s, v, up, dead, None, false, at);
+            if chuck {
+                // the hand lies across the string as the push starts
+                let start = self.queue.last().map_or(at, |q| q.0);
+                self.queue.push((start, Action::Mute { s }));
+            }
             let gap = sweep / (n.max(2) - 1) as f64;
             t += (gap * (1.0 + 0.25 * self.jitter())).max(0.0);
         }
@@ -422,22 +511,34 @@ impl GuitarInstrument {
         if self.asleep {
             return (0.0, 0.0);
         }
-        // the hands' scheduled moves
-        if !self.queue.is_empty() {
+        // what the song said is due now, in the order it said it
+        while let Some(i) = self.pending.iter().position(|e| e.0 <= self.clock) {
+            let (_, ev) = self.pending.remove(i);
+            self.apply(&ev);
+        }
+        // then the hands' scheduled moves
+        if self.queue.iter().any(|q| q.0 <= self.clock) {
+            let now = self.clock;
             let mut i = 0;
             while i < self.queue.len() {
-                if self.queue[i].0 == 0 {
-                    let (_, a) = self.queue.swap_remove(i);
+                if self.queue[i].0 <= now {
+                    let (_, a) = self.queue.remove(i);
                     match a {
-                        Action::Pluck { s, vel, up, dead } => self.pluck_now(s, vel, up, dead),
+                        Action::Pluck { s, vel, up, dead, harm, palm, stick } => {
+                            self.pluck_now(s, vel, up, dead, harm, palm, stick)
+                        }
                         Action::Untouch { s, who } => self.strings[s].untouch(who),
+                        Action::Mute { s } => {
+                            let x = 0.5 * self.strings[s].scale();
+                            self.strings[s].touch(Touch::Mute, x, 0.06, R_DEAD);
+                        }
                     }
                 } else {
-                    self.queue[i].0 -= 1;
                     i += 1;
                 }
             }
         }
+        self.clock += 1;
         // bends and vibrato, once a block
         if self.n % BLOCK == 0 {
             let dt = BLOCK as f64 / self.sr;
@@ -486,7 +587,7 @@ impl GuitarInstrument {
         // sleep once everything has died away and nothing is pending
         if self.n % 256 == 0 {
             let e: f64 = self.strings.iter().map(|s| s.energy()).sum();
-            if e < 1e-13 && self.queue.is_empty() && (l.abs() + r.abs()) < 1e-7 {
+            if e < 1e-13 && self.queue.is_empty() && self.pending.is_empty() && (l.abs() + r.abs()) < 1e-7 {
                 self.quiet += 1;
                 if self.quiet > 8 {
                     self.asleep = true;
@@ -511,5 +612,14 @@ pub(crate) fn sounded_mode(xt: f64, l: f64) -> u32 {
             return n;
         }
         n += 1;
+    }
+}
+
+/// Whether `ev` moves string `s` (the fretting hand's moves and damps
+/// that go with a pluck on it).
+fn on_string(ev: &GtrEvent, s: usize) -> bool {
+    match *ev {
+        GtrEvent::Fret { s: t, .. } | GtrEvent::Slide { s: t, .. } | GtrEvent::Damp { s: t, .. } => t as usize % STRINGS == s && t != 255,
+        _ => false,
     }
 }

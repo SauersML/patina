@@ -307,8 +307,18 @@ pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: 
             g.event(&GtrEvent::Fret { s: o, fret: f, how: super::FretMove::Place });
         }
     }
-    g.event(&GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: false });
+    pluck_on_time(&mut g, &GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: false });
     (0..(seconds * SR) as usize).map(|_| g.render().0).collect()
+}
+
+/// A pluck as a song plays it: told `LEAD_S` ahead, the push starts early
+/// and the string lets go at the end of the lead, which is where the
+/// returned render starts (the lead's samples are played and dropped).
+fn pluck_on_time(g: &mut GuitarInstrument, ev: &GtrEvent) {
+    g.event_ahead(ev, super::LEAD_S);
+    for _ in 0..(super::LEAD_S * SR).round() as usize {
+        g.render();
+    }
 }
 
 /// Standard tuning, MIDI, string 1 first.
@@ -563,7 +573,7 @@ fn check_song(path: &str) -> Result<String, String> {
         let mut chords: Vec<(f64, [Option<f32>; STRINGS], f64)> = Vec::new();
         let mut open_chord = false;
         for e in &song.events {
-            if let crate::song::EventKind::Guitar { channel, ev } = &e.kind {
+            if let crate::song::EventKind::Guitar { channel, ev, .. } = &e.kind {
                 if *channel != ch {
                     continue;
                 }
@@ -578,16 +588,16 @@ fn check_song(path: &str) -> Result<String, String> {
                         c.2 = f64::INFINITY;
                         continue;
                     }
-                    c.2 = e.time;
+                    c.2 = e.at();
                     open_chord = false;
                 }
                 match *ev {
                     GtrEvent::Fret { s, fret: f, .. } => fret[s as usize % STRINGS] = f,
                     GtrEvent::Pluck { s, dead: false, harm: None, .. } => {
-                        plucks.push((e.time, s as usize % STRINGS, fret[s as usize % STRINGS]))
+                        plucks.push((e.at(), s as usize % STRINGS, fret[s as usize % STRINGS]))
                     }
                     GtrEvent::Strum { frets, chuck: false, .. } => {
-                        chords.push((e.time, frets, f64::INFINITY));
+                        chords.push((e.at(), frets, f64::INFINITY));
                         open_chord = true;
                     }
                     _ => {}
@@ -716,6 +726,75 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "Hypha's harmonics off their partial:\n{}", bad.join("\n"));
+    }
+
+    /// Every pluck a song sends ahead lets go on its beat (to the sample),
+    /// strums' first strings included, the push before it as long as the
+    /// picking hand takes (finger or pick) unless the string's last pluck
+    /// leaves less room; and the song's notes, strums and length are
+    /// where they were.
+    #[test]
+    fn plucks_let_go_on_the_beat() {
+        use super::super::instrument::{FINGER_ONSET_S, PICK_ONSET_S};
+        use super::SR;
+        use crate::guitar::GtrEvent;
+        for (finger, onset) in [(1.0, FINGER_ONSET_S), (0.0, PICK_ONSET_S)] {
+            let text = format!(
+                "bpm 90\ntrack g guitar=nylon gtr_finger={finger}\nR:1 2/0:1 2/3:0.5 3/2:0.5 1/0 4/2:0.25 4/4:0.25 Am:2 2*7:1\n"
+            );
+            let song = crate::song::parse_song_text(&text).unwrap();
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0 };
+            let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
+            // the song's beats for each pluck, and each strum's first string
+            let mut beats: Vec<u64> = Vec::new();
+            let mut next = 0;
+            let end = song.events.iter().map(|e| e.at()).fold(0.0, f64::max) + 0.5;
+            for i in 0..(end * SR) as usize {
+                let t = i as f64 / SR;
+                while next < song.events.len() && song.events[next].time <= t {
+                    let e = &song.events[next];
+                    match &e.kind {
+                        crate::song::EventKind::Guitar { ev, ahead, .. } => {
+                            if matches!(ev, GtrEvent::Pluck { .. } | GtrEvent::Strum { .. }) {
+                                assert!((ahead - super::super::LEAD_S).abs() < 1e-9, "sent {ahead} s ahead");
+                                beats.push((e.at() * SR).ceil() as u64);
+                            }
+                            g.event_ahead(ev, *ahead);
+                        }
+                        crate::song::EventKind::Param { param, value, .. } => {
+                            g.set_param(*param, *value);
+                        }
+                        _ => {}
+                    }
+                    next += 1;
+                }
+                g.render();
+            }
+            let log = g.log.clone();
+            // a strum's first string lets go on its beat, the rest after it
+            let mut firsts = Vec::new();
+            for &b in &beats {
+                let first = log.iter().filter(|p| p.2 + 1 >= b).map(|p| p.2).min().unwrap();
+                firsts.push(first);
+            }
+            for (&b, &r) in beats.iter().zip(&firsts) {
+                assert!(r.abs_diff(b) <= 1, "finger {finger}: a pluck due at sample {b} let go at {r}");
+            }
+            // the push: the hand's whole onset unless the string's last
+            // pluck left less room
+            let n = (onset * SR).round() as u64;
+            let mut full = 0;
+            for (i, &(s, start, release)) in log.iter().enumerate() {
+                let prev = log[..i].iter().filter(|p| p.0 == s).map(|p| p.2).max();
+                let room = prev.map_or(u64::MAX, |r| start.saturating_sub(r));
+                if release - start == n {
+                    full += 1;
+                } else {
+                    assert!(room <= 2, "finger {finger}: string {s} pushed {} samples, not {n}, with room", release - start);
+                }
+            }
+            assert!(full >= beats.len(), "finger {finger}: {full} full pushes of {} plucks", log.len());
+        }
     }
 
     /// The demo song parses, and its guitars sound: finite, audible, under
@@ -895,7 +974,7 @@ pub fn harmonic_case(
         g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
     }
     let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
-    g.event(&GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+    pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
     let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
     let k = n as f64;
     let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
@@ -1035,7 +1114,7 @@ fn finger_spec(x: f64) -> super::string::PluckSpec {
         force: 3.0 * 0.6f64.powf(1.5),
         angle: 0.75,
         width: 0.0095,
-        t_stick: 0.0095,
+        t_stick: super::instrument::FINGER_ONSET_S,
         t_release: 0.00048,
         r_contact: 2.0,
     }
@@ -1191,7 +1270,8 @@ pub fn check_release() -> String {
         1e6 * ws,
         0.5 * fb * fb * comp
     );
-    for rise_s in [0.0095, 0.1] {
+    // the push before (the 9.5 ms stick) and now
+    for rise_s in [0.0095, super::instrument::FINGER_ONSET_S] {
         let mut b = super::body::GuitarBody::new(Preset::Nylon, SR);
         let hold = rise_s + 0.4;
         let total = hold + 0.3;
