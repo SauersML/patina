@@ -185,8 +185,18 @@ fn cents(a: f64, b: f64) -> f64 {
 pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) -> String {
     let mut out = String::new();
     let dur = x.len() as f64 / sr;
-    let Some((f, a1)) = partial(x, sr, f1, 0.03, t0, (t0 + 0.6).min(dur - 0.1)) else {
+    let Some((f_ph, a1)) = partial(x, sr, f1, 0.03, t0, (t0 + 0.6).min(dur - 0.1)) else {
         return "no partial found near the note\n".into();
+    };
+    // the pitch that rings: the strongest spectral peak from 0.5 s on (a
+    // string near a strong body mode starts as two coupled modes that
+    // beat, which no single phase track reads; they are listed below)
+    let xd: Vec<f64> = x.iter().map(|&v| v as f64).collect();
+    let late = (dur - t0 - 0.6).min(3.0);
+    let f = if late > 0.5 {
+        strongest(&xd, sr, f1, 0.03, t0 + 0.5, t0 + 0.5 + late).unwrap_or(f_ph)
+    } else {
+        f_ph
     };
     let _ = writeln!(out, "first partial {:.3} Hz ({:+.2} cents from {:.3})", f, cents(f, f1), f1);
     let mut parts = vec![(1.0, f)];
@@ -199,7 +209,13 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
         if guess > 0.45 * sr || guess > 12000.0 {
             break;
         }
-        let Some((fk, ak)) = partial(x, sr, guess, 0.012, t0, (t0 + 0.5).min(dur - 0.1)) else { break };
+        let Some((fk, ak)) = (if k == 1 {
+            Some((f, a1))
+        } else {
+            partial(x, sr, guess, 0.012, t0, (t0 + 0.5).min(dur - 0.1))
+        }) else {
+            break;
+        };
         let level = 20.0 * (ak / a1).max(1e-9).log10();
         if level < -70.0 {
             continue;
@@ -232,7 +248,6 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
     // the first partial's spectrum: a string tuned near a strong body mode
     // splits into two coupled modes (decaying fast), its in-plane
     // polarisation rings on at the string's own pitch
-    let xd: Vec<f64> = x.iter().map(|&v| v as f64).collect();
     for (ta, span) in [(t0, 0.5), (t0 + 0.5, 3.0)] {
         if ta + span > dur {
             break;
@@ -448,6 +463,7 @@ fn check_song(path: &str) -> Result<String, String> {
         };
         let frames: Vec<(f32, f32)> = crate::song::render_offline_solo(&song, SR as f32, Some(ch)).collect();
         let x: Vec<f32> = frames.iter().map(|f| 0.5 * (f.0 + f.1)).collect();
+        let xd: Vec<f64> = x.iter().map(|&v| v as f64).collect();
         let _ = writeln!(out, "track {name}: {:.1} s", x.len() as f64 / SR);
         // the plucks and their frets, in order
         let mut fret = [0.0f32; STRINGS];
@@ -498,7 +514,7 @@ fn check_song(path: &str) -> Result<String, String> {
             }
             let want = midi_hz(spec.tuning[s] as f64 + spec.capo as f64 + f as f64);
             let t0 = t + 0.04;
-            let Some((got, _)) = partial(&x, SR, want, 0.03, t0, (next - 0.1).max(t0 + 0.1)) else { continue };
+            let Some(got) = strongest(&xd, SR, want, 0.03, t0, (next - 0.05).max(t0 + 0.2)) else { continue };
             let mut parts = vec![(1.0, got)];
             for k in 2..=10 {
                 if let Some((fk, _)) = partial(&x, SR, got * k as f64, 0.01, t0, (next - 0.1).max(t0 + 0.1)) {
@@ -539,8 +555,8 @@ fn check_song(path: &str) -> Result<String, String> {
                     continue;
                 }
                 let want = midi_hz(spec.tuning[s] as f64 + spec.capo as f64 + f as f64);
-                let row = match partial(&x, SR, want, 0.015, t0, (until - 0.05).max(t0 + 0.1)) {
-                    Some((got, _)) => format!("{:>9.2} {:>+7.1}", got, cents(got, want)),
+                let row = match strongest(&xd, SR, want, 0.015, t0, (until - 0.05).max(t0 + 0.2)) {
+                    Some(got) => format!("{:>9.2} {:>+7.1}", got, cents(got, want)),
                     None => format!("{:>9} {:>7}", "-", "-"),
                 };
                 let _ = writeln!(out, "  {:>22.2} {:>7} {:>4} {:>9.2} {row}", t, s + 1, f, want);
@@ -681,6 +697,11 @@ fn peaks(x: &[f64], sr: f64, t0: f64, span: f64, lo: f64, hi: f64, df: f64) -> V
     out
 }
 
+/// The strongest spectral peak within `tol` of `want` between t0 and t1 s.
+fn strongest(x: &[f64], sr: f64, want: f64, tol: f64, t0: f64, t1: f64) -> Option<f64> {
+    peaks(x, sr, t0, t1 - t0, want * (1.0 - tol), want * (1.0 + tol), 0.05).first().map(|p| p.0)
+}
+
 /// One string alone on the body (or on a rigid bridge), plucked, its
 /// vertical bridge force recorded: what the coupling does, without the
 /// instrument's glue, the other strings or the radiation in between.
@@ -734,9 +755,11 @@ pub fn check_couple(preset: Preset, s: usize, fret: f32) -> String {
     st.set_fret(fret, super::FretMove::Place);
     let t = st.tension();
     let l = st.length();
+    // the modes the string runs (past them partial_hz reads 0 and the
+    // decay rate is infinite)
     let sm: Vec<(f64, f64)> = (1..=200)
-        .filter(|&k| st.partial_hz(k) < 0.45 * SR)
         .map(|k| (2.0 * PI * st.partial_hz(k), st.decay_rate(k)))
+        .take_while(|&(w, sig)| w > 0.0 && w < PI * SR * 0.9 && sig.is_finite())
         .collect();
     let body = super::body::GuitarBody::new(preset, SR);
     let modes = body.modes().to_vec();
