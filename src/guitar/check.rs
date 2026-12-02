@@ -1021,6 +1021,32 @@ fn check_harmonics() -> Result<String, String> {
         for e in &song.events {
             out += &format!("  event {:.4} s {:?}\n", e.time, e.kind);
         }
+        // the song's events replayed on a bare instrument, at their samples
+        {
+            let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
+            let mut g = GuitarInstrument::new(&spec, SR as f32);
+            let n = (1.0 * SR) as usize;
+            let mut x = Vec::with_capacity(n);
+            let mut next = 0;
+            for i in 0..n {
+                while next < song.events.len() && song.events[next].time * SR <= i as f64 {
+                    match &song.events[next].kind {
+                        crate::song::EventKind::Guitar { ev, .. } => g.event(ev),
+                        crate::song::EventKind::Param { param, value, .. } => {
+                            g.set_param(*param, *value);
+                        }
+                        _ => {}
+                    }
+                    next += 1;
+                }
+                x.push(g.render().0 as f64);
+            }
+            out += &format!(
+                "  song events on a bare instrument (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB\n",
+                level_db(&x, SR, 212.1, 0.15, 0.6),
+                level_db(&x, SR, 1731.5, 0.15, 0.6)
+            );
+        }
         let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).collect();
         out += &format!(
             "  song 2*7 (left): 212.1 Hz {:.1} dB, 1731.5 Hz {:.1} dB, 0.15-0.75 s\n",
