@@ -932,19 +932,18 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// string ringing in sympathy: (preset, finger, string, mode, the rival
 /// string and any next one that wins once it is damped, the margin at 60
 /// phon against the first, dB, as verified). The nylon G sits 2%
-/// under the body's 205 Hz mode (Woodhouse's measured classical guitar);
-/// the steel rival is the A string's second partial. A player damps the
-/// rival (`!G`, `damp=G`); left ringing, it wins by about this margin.
-pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 9] = [
-    (Preset::Steel, true, 1, 6, &[5], -1.9),
-    (Preset::Steel, true, 1, 7, &[5], -1.7),
-    (Preset::Steel, true, 2, 7, &[5], -0.7),
-    (Preset::Nylon, false, 2, 7, &[3], -2.4),
-    (Preset::Nylon, true, 1, 5, &[3], -0.4),
-    (Preset::Nylon, true, 1, 6, &[3], -6.5),
-    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -16.2),
-    (Preset::Nylon, true, 2, 6, &[3], -6.2),
-    (Preset::Nylon, true, 2, 7, &[3], -8.1),
+/// under the body's 205 Hz mode (Woodhouse's measured classical guitar).
+/// A player damps the rival (`!G`, `damp=G`); left ringing, it wins by
+/// about this margin. (Since the fingertip's push takes 100 ms the push
+/// no longer knocks the body, and the steel 1*6, 1*7, 2*7 and the nylon
+/// 1*5 played with the finger beat the open strings: they are in the
+/// main suite.)
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 5] = [
+    (Preset::Nylon, false, 2, 7, &[3], -4.2),
+    (Preset::Nylon, true, 1, 6, &[3], -1.3),
+    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -9.7),
+    (Preset::Nylon, true, 2, 6, &[3], -3.8),
+    (Preset::Nylon, true, 2, 7, &[3], -3.5),
 ];
 
 /// One natural harmonic, string `s` (1-6) mode `n`, on `preset` with a
