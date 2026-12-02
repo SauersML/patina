@@ -996,12 +996,51 @@ fn check_harmonics() -> Result<String, String> {
         ("2*7 alone, dry, others damped", "track t guitar=nylon vel=0.6 gtr_finger=1\ndamp=e,G,D,A,E 2*7:4", 0.0, 2, 7.0),
     ] {
         let song = crate::song::parse_song_text(&format!("bpm 60\n{text}\n"))?;
-        let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+        let lr: Vec<(f32, f32)> = crate::song::render_offline(&song, SR as f32).collect();
         let f1 = midi_hz(standard()[s1 - 1] as f64);
         let b = super::string::inharmonicity(&Preset::Nylon.strings()[s1 - 1], Preset::Nylon.neck().scale, f1);
         let want = n * f1 * ((1.0 + b * n * n) / (1.0 + b)).sqrt();
-        let (got, raw, w) = heard(&x, SR, t + 0.15, want)?;
-        out += &format!("  {label}: want {want:.1}, got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
+        for (side, pick) in [("mid", 0usize), ("left", 1), ("right", 2)] {
+            let x: Vec<f64> = lr
+                .iter()
+                .map(|f| match pick {
+                    0 => 0.5 * (f.0 + f.1) as f64,
+                    1 => f.0 as f64,
+                    _ => f.1 as f64,
+                })
+                .collect();
+            let (got, raw, w) = heard(&x, SR, t + 0.15, want)?;
+            out += &format!("  {label} ({side}): want {want:.1}, got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
+        }
+    }
+    // the same 2*7, straight on the instrument (no song, no mix)
+    {
+        use crate::song::Param;
+        let spec = GuitarSpec { preset: Preset::Nylon, tuning: standard(), capo: 0 };
+        let mut g = GuitarInstrument::new(&spec, SR as f32);
+        g.set_param(Param::GtrFinger, 1.0);
+        for o in 0..STRINGS {
+            let fret = if o == 1 { 0.0 } else { -1.0 };
+            g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+        }
+        let h = (-12.0 * (1.0 - 1.0f64 / 7.0).log2()) as f32;
+        g.event(&GtrEvent::Pluck { s: 1, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+        let lr: Vec<(f32, f32)> = (0..(1.0 * SR) as usize).map(|_| g.render()).collect();
+        let f1 = midi_hz(standard()[1] as f64);
+        let b = super::string::inharmonicity(&Preset::Nylon.strings()[1], Preset::Nylon.neck().scale, f1);
+        let want = 7.0 * f1 * ((1.0 + b * 49.0) / (1.0 + b)).sqrt();
+        for (side, pick) in [("mid", 0usize), ("left", 1), ("right", 2)] {
+            let x: Vec<f64> = lr
+                .iter()
+                .map(|f| match pick {
+                    0 => 0.5 * (f.0 + f.1) as f64,
+                    1 => f.0 as f64,
+                    _ => f.1 as f64,
+                })
+                .collect();
+            let (got, raw, w) = heard(&x, SR, 0.15, want)?;
+            out += &format!("  2*7 on the instrument, others damped ({side}): got {got:.1} Hz, {raw:+.1} / {w:+.1} dB\n");
+        }
     }
     for (line, rows) in hypha_songs()? {
         out += &format!("Hypha's song (nylon, finger, reverb): {line}\n");
