@@ -458,6 +458,23 @@ impl GString {
         self.dirty_damp = true;
     }
 
+    /// The dashpot (N s/m) at `x` (a Gaussian `width` wide) that damps the
+    /// lowest mode without a node there critically: the fastest it can
+    /// die. A stiffer one only overdamps it here (modes are damped one by
+    /// one, so the string cannot be pinned) and it dies more slowly.
+    pub fn critical_touch(&self, x: f64, width: f64) -> f64 {
+        let sw = (0.25 * width).max(1e-4);
+        let (l, mu) = (self.len, self.mu);
+        for i in 0..self.k.max(1) {
+            let kap = (i + 1) as f64 * PI / l;
+            let avg = 0.5 * (1.0 - (2.0 * kap * x).cos() * (-2.0 * kap * kap * sw * sw).exp());
+            if avg > 0.05 {
+                return self.w0[i] * mu * l / avg;
+            }
+        }
+        0.0
+    }
+
     pub fn untouch(&mut self, who: Touch) {
         let d = &mut self.touches[who as usize];
         if d.target != 0.0 || d.r != 0.0 {

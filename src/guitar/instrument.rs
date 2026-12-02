@@ -24,6 +24,8 @@ const BLOCK: u32 = 16;
 const R_LIFT: f64 = 2.5;
 const R_STOP: f64 = 3.0;
 const R_HARMONIC: f64 = 6.0;
+/// How long a harmonic's touching finger stays after the pluck, s.
+const HARMONIC_HOLD_S: f64 = 0.15;
 const R_DEAD: f64 = 6.0;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
@@ -179,8 +181,13 @@ impl GuitarInstrument {
                     // as soon as the string is away
                     let scale = self.strings[s].scale();
                     let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
-                    self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
-                    let lift = ((0.012 + 0.06) * self.sr) as u32;
+                    // as hard as damps the modes it must kill fastest (a
+                    // harder touch only overdamps them in this model), and
+                    // held while the body's low modes, which feed the
+                    // fundamental back after a lift, ring down
+                    let r = self.strings[s].critical_touch(x, 0.004).clamp(0.3, R_HARMONIC);
+                    self.strings[s].touch(Touch::Harmonic, x, 0.004, r);
+                    let lift = (HARMONIC_HOLD_S * self.sr) as u32;
                     self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
                 }
                 self.pluck_now(s, vel, up, dead);
