@@ -589,16 +589,18 @@ fn check_song(path: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cents, harmonic_table};
+    use super::{cents, harmonic_table, Preset};
 
-    /// `3/12*`, `3/7*`, `3/5*`, `3/2.67*`, `3*7`, `3*5`: each sounds the
-    /// partial its touch leaves (the 7th of G about 1372 Hz).
+    /// Every harmonic case on steel and nylon, plectrum and finger, sounds the
+    /// partial its touch leaves (`3/2.67*` and `3*7`: G's 7th, about 1372 Hz).
     #[test]
     fn harmonics_sound_at_their_nodes() {
-        for (tok, k, want, got) in harmonic_table().unwrap() {
-            let c = cents(got, want);
-            println!("{tok}: partial {k}, want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
-            assert!(c.abs() < 20.0, "{tok}: {got} Hz, want partial {k} at {want} Hz");
+        for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
+            for (tok, k, want, got) in harmonic_table(preset, finger).unwrap() {
+                let c = cents(got, want);
+                println!("{preset:?} finger {finger} {tok}: partial {k}, want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+                assert!(c.abs() < 20.0, "{preset:?} finger {finger} {tok}: {got} Hz, want partial {k} at {want} Hz");
+            }
         }
     }
 
@@ -621,42 +623,82 @@ mod tests {
 
 // --- natural harmonics touched at any node ---
 
-/// The harmonics a song text plays on string 3 (G, steel): each token's
-/// strongest sounding frequency against the partial its touch leaves,
-/// k f1 sqrt((1 + B k^2) / (1 + B)). (token, k, want Hz, got Hz).
-pub fn harmonic_table() -> Result<Vec<(&'static str, f64, f64, f64)>, String> {
-    let cases: [(&str, f64); 6] =
-        [("3/12*", 2.0), ("3/7*", 3.0), ("3/5*", 4.0), ("3/2.67*", 7.0), ("3*7", 7.0), ("3*5", 5.0)];
-    let mut text = String::from("bpm 60\ntrack g guitar=steel vel=0.8\n");
-    for (tok, _) in cases {
-        text += &format!("{tok}:3 ");
+/// The harmonic cases: (token, the partial its touch leaves, string).
+const HARMONICS: [(&str, f64, usize); 8] = [
+    ("3/12*", 2.0, 3),
+    ("3/7*", 3.0, 3),
+    ("3/5*", 4.0, 3),
+    ("3/2.67*", 7.0, 3),
+    ("3*7", 7.0, 3),
+    ("3*5", 5.0, 3),
+    ("6/2.67*", 7.0, 6),
+    ("1*4", 4.0, 1),
+];
+
+/// Render `tokens` (each `secs` long) on a track with `opts`, and read each
+/// one's sounding frequencies: the strongest peaks from 0.3 s in.
+fn harmonic_peaks(opts: &str, tokens: &[&str], secs: f64) -> Result<Vec<Vec<(f64, f64)>>, String> {
+    let mut text = format!("bpm 60\ntrack t {opts}\n");
+    for tok in tokens {
+        text += &format!("{tok}:{secs} ");
     }
     text.push('\n');
     let song = crate::song::parse_song_text(&text)?;
     let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
-    let p = Preset::Steel;
-    let f1 = midi_hz(standard()[2] as f64);
-    let b = super::string::inharmonicity(&p.strings()[2], p.neck().scale, f1);
+    Ok((0..tokens.len())
+        .map(|i| {
+            let t0 = secs * i as f64 + 0.3;
+            peaks(&x, SR, t0, (secs - 0.5).min(1.5), 60.0, 2500.0, 1.0)
+                .iter()
+                .filter_map(|c| strongest(&x, SR, c.0, 0.004, t0, t0 + (secs - 0.5).min(1.5)).map(|f| (f, c.1)))
+                .collect()
+        })
+        .collect())
+}
+
+/// Every harmonic case on `preset` (plectrum or `finger`): (token, k,
+/// want Hz, got Hz), want = k f1 sqrt((1 + B k^2) / (1 + B)).
+pub fn harmonic_table(preset: Preset, finger: bool) -> Result<Vec<(&'static str, f64, f64, f64)>, String> {
+    let name = if preset == Preset::Nylon { "nylon" } else { "steel" };
+    let opts = format!("guitar={name} vel=0.6 gtr_finger={}", if finger { 1 } else { 0 });
+    let toks: Vec<&str> = HARMONICS.iter().map(|h| h.0).collect();
+    let got = harmonic_peaks(&opts, &toks, 3.0)?;
     let mut out = Vec::new();
-    for (i, (tok, k)) in cases.iter().enumerate() {
-        let t0 = 3.0 * i as f64 + 0.3;
-        // the strongest component over the guitar's range, then refined
-        let coarse = peaks(&x, SR, t0, 1.5, 150.0, 2500.0, 1.0);
-        let got = coarse
-            .first()
-            .and_then(|c| strongest(&x, SR, c.0, 0.004, t0, t0 + 1.5))
-            .unwrap_or(f64::NAN);
+    for (i, &(tok, k, s)) in HARMONICS.iter().enumerate() {
+        let f1 = midi_hz(standard()[s - 1] as f64);
+        let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);
         let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
-        out.push((*tok, *k, want, got));
+        out.push((tok, k, want, got[i].first().map_or(f64::NAN, |p| p.0)));
     }
     Ok(out)
 }
 
 fn check_harmonics() -> Result<String, String> {
-    let mut out = String::from("natural harmonics on string 3 (G, steel): the strongest sounding frequency\n");
-    out += "  token      partial   want Hz    got Hz   cents\n";
-    for (tok, k, want, got) in harmonic_table()? {
-        out += &format!("  {tok:<9} {k:>7} {want:>9.1} {got:>9.1} {:>+7.1}\n", cents(got, want));
+    let mut out = String::new();
+    for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
+        out += &format!(
+            "natural harmonics, {preset:?}, {}: the strongest sounding frequency\n",
+            if finger { "finger" } else { "plectrum" }
+        );
+        out += "  token      partial   want Hz    got Hz   cents\n";
+        for (tok, k, want, got) in harmonic_table(preset, finger)? {
+            out += &format!("  {tok:<9} {k:>7} {want:>9.1} {got:>9.1} {:>+7.1}\n", cents(got, want));
+        }
+    }
+    // Hypha's song (mail 6e7qov75), as written
+    out += "Hypha's song: track t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2, peaks (Hz dB)\n";
+    let toks = ["3/12*", "3/7*", "3/5*", "3/2.67*", "6/2.67*"];
+    let mut text = String::from("bpm 60\ntrack t guitar=nylon vel=0.6 gtr_finger=1 reverb_send=0.2\n");
+    text += "3/12*:3 3/7*:3 3/5*:3 3/2.67*:4 6/2.67*:4\n";
+    let song = crate::song::parse_song_text(&text)?;
+    let x: Vec<f64> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect();
+    for (i, (tok, t)) in toks.iter().zip([0.0, 3.0, 6.0, 9.0, 13.0]).enumerate() {
+        let span: f64 = if i < 3 { 2.5 } else { 3.5 };
+        let row: Vec<String> = peaks(&x, SR, t + 0.3, span.min(1.5), 60.0, 2500.0, 1.0)
+            .iter()
+            .map(|p| format!("{:.0} {:.0}", p.0, p.1))
+            .collect();
+        out += &format!("  {tok:<9} {}\n", row.join(" | "));
     }
     Ok(out)
 }
