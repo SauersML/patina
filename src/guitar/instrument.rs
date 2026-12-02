@@ -387,6 +387,11 @@ impl GuitarInstrument {
         self.strings[s % STRINGS].energy()
     }
 
+    /// String `s`'s mode `i` (0-based) energy now, J (diagnosis).
+    pub fn string_mode_energy(&self, s: usize, i: usize) -> f64 {
+        self.strings[s % STRINGS].mode_energy(i)
+    }
+
     pub fn is_silent(&self) -> bool {
         self.asleep
     }

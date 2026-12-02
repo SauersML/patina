@@ -699,6 +699,7 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
     g.event(&GtrEvent::Pluck { s: si as u8, vel: 0.6, up: false, dead: false, harm: h, palm: false });
     let marks = [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.5, 1.0];
     let mut e = vec![[0.0f64; STRINGS]; marks.len()];
+    let mut modes = Vec::new();
     let mut x = Vec::new();
     let mut m = 0;
     for i in 0..(2.0 * SR) as usize {
@@ -706,6 +707,11 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
         if m < marks.len() && i as f64 >= marks[m] * SR {
             for o in 0..STRINGS {
                 e[m][o] = g.string_energy(o);
+            }
+            if marks[m] == 0.1 || marks[m] == 0.5 {
+                let mut me: Vec<(usize, f64)> = (0..40).map(|k| (k + 1, g.string_mode_energy(si, k))).collect();
+                me.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+                modes.push((marks[m], me, g.string_energy(si)));
             }
             m += 1;
         }
@@ -720,6 +726,29 @@ fn harmonic_probe(preset: Preset, finger: bool, s: usize, n: Option<f64>) -> Str
         let row: Vec<String> = (0..STRINGS).map(|o| format!("{:6.0}", 10.0 * (e[k][o] / top).max(1e-30).log10())).collect();
         out += &format!("    {t:5.3} s  strings 1-6: {}\n", row.join(" "));
     }
+    for (t, me, tot) in &modes {
+        let row: Vec<String> = me.iter().take(6).map(|(k, v)| format!("{k}:{:.0}", 10.0 * (v / tot).log10())).collect();
+        out += &format!("    {t} s, plucked string, top modes (dB re its total): {}\n", row.join(" "));
+    }
+    let lvl = |hz: f64| -> f64 {
+        let s0 = (0.15 * SR) as usize;
+        let n = (0.75 * SR) as usize;
+        let mut best = 0.0f64;
+        for d in -6..=6 {
+            let w = 2.0 * PI * (hz + 0.5 * d as f64) / SR;
+            let (mut re, mut im) = (0.0, 0.0);
+            for i in 0..n {
+                let v = x[s0 + i] * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos());
+                re += v * (w * i as f64).cos();
+                im += v * (w * i as f64).sin();
+            }
+            best = best.max((re * re + im * im).sqrt() * 4.0 / n as f64);
+        }
+        20.0 * best.max(1e-30).log10()
+    };
+    let f1 = midi_hz(standard()[si] as f64);
+    let k = n.unwrap_or(7.0);
+    out += &format!("    level (dB re 1, 0.15-0.9 s): partial {k} {:.1} | 197 Hz {:.1} | 221 Hz {:.1}\n", lvl(k * f1), lvl(197.0), lvl(220.6));
     let p = peaks(&x, SR, 0.15, 0.75, 60.0, 5000.0, 1.0);
     let row: Vec<String> = p.iter().take(8).map(|p| format!("{:.0} Hz {:.0} dB", p.0, p.1)).collect();
     out += &format!("    peaks 0.15-0.9 s: {}\n", row.join(" | "));

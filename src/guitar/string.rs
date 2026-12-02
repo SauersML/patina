@@ -620,6 +620,17 @@ impl GString {
         0.25 * self.mu * self.len * e
     }
 
+    /// Mode `i`'s (0-based) energy, J, both polarizations (diagnosis).
+    pub fn mode_energy(&self, i: usize) -> f64 {
+        if i >= self.k {
+            return 0.0;
+        }
+        let w2 = self.w0[i] * self.w0[i];
+        let vz = self.velocity(i, self.qz[i], self.qz1[i]);
+        let vy = self.velocity(i, self.qy[i], self.qy1[i]);
+        0.25 * self.mu * self.len * (vz * vz + vy * vy + w2 * (self.qz[i] * self.qz[i] + self.qy[i] * self.qy[i]))
+    }
+
     /// Total fret contact force in the last sample, N (0 = no buzz).
     pub fn contact_force(&self) -> f64 {
         self.contact
