@@ -3321,6 +3321,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut gtr_grid: Option<f64> = None;
                 let mut gtr_damp: Option<String> = None;
                 let mut gtr_gauge6: Option<crate::guitar::presets::Gauge6> = None;
+                let mut gtr_mics: Option<crate::guitar::body::Mics> = None;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
                 let inst_line = line.split_whitespace().skip(2).any(|o| {
@@ -3493,6 +3494,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         gtr_tune = Some(crate::guitar::score::parse_tuning(v).map_err(err)?);
                     } else if let Some(v) = opt.strip_prefix("damp=") {
                         gtr_damp = Some(v.to_string());
+                    } else if let Some(v) = opt.strip_prefix("mics=") {
+                        gtr_mics = Some(crate::guitar::parse_mics(v).map_err(err)?);
                     } else if let Some(v) = opt.strip_prefix("gauge6=") {
                         gtr_gauge6 = Some(crate::guitar::presets::Gauge6::from_name(v).ok_or_else(|| {
                             err(format!(
@@ -3699,6 +3702,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let tuning = gtr_tune.unwrap_or(crate::guitar::score::STANDARD);
                     let capo = gtr_capo.unwrap_or(0);
                     let gauge6 = gtr_gauge6.unwrap_or_default();
+                    if let Some(m) = &gtr_mics {
+                        crate::guitar::body::GuitarBody::check_mics(preset, m).map_err(err)?;
+                    }
                     if gauge6 != crate::guitar::presets::Gauge6::Set
                         && preset != crate::guitar::presets::Preset::Steel
                     {
@@ -3715,15 +3721,16 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
-                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6 },
+                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6, mics: gtr_mics },
                     ));
                 } else if gtr_capo.is_some()
                     || gtr_tune.is_some()
                     || gtr_grid.is_some()
                     || gtr_damp.is_some()
                     || gtr_gauge6.is_some()
+                    || gtr_mics.is_some()
                 {
-                    return Err(err("capo=, tune=, grid=, damp= and gauge6= belong to a guitar track".into()));
+                    return Err(err("capo=, tune=, grid=, damp=, gauge6= and mics= belong to a guitar track".into()));
                 }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {

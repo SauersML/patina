@@ -296,7 +296,7 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
 /// `others_open`: the other strings open and free to ring in sympathy;
 /// else they lie damped under the hand, as in a measurement.
 pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64, others_open: bool) -> Vec<f32> {
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default() };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
     let mut g = GuitarInstrument::new(&spec, SR as f32);
     assert!((1..=STRINGS).contains(&string), "render_note: string {string}, not 1-{STRINGS}");
     let s = (string - 1) as u8;
@@ -363,7 +363,7 @@ fn check_chain(preset: Preset) -> String {
         .collect();
     out += &format!("  body |p/F| {}\n", resp.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
     for s in [6usize, 4, 2, 1] {
-        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default() };
+        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
         let mut g = GuitarInstrument::new(&spec, SR as f32);
         g.set_param(crate::song::Param::GtrHuman, 0.0);
         for o in 0..STRINGS {
@@ -883,7 +883,7 @@ mod tests {
                 "bpm 90\ntrack g guitar=nylon gtr_finger={finger}\nR:1 2/0:1 2/3:0.5 3/2:0.5 1/0 4/2:0.25 4/4:0.25 Am:2 2*7:1\n"
             );
             let song = crate::song::parse_song_text(&text).unwrap();
-            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default() };
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None };
             let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
             // the song's beats for each pluck, and each strum's first string
             let mut beats: Vec<u64> = Vec::new();
@@ -1077,11 +1077,16 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// about this margin. (Since the fingertip's push takes 100 ms the push
 /// no longer knocks the body, and the steel 1*6, 1*7, 2*7 and the nylon
 /// 1*5 played with the finger beat the open strings: they are in the
-/// main suite.)
+/// main suite.) The margins are read on the left microphone of the
+/// default pair; since the body's parts are heard from their own places
+/// (body.rs, positional microphones) the nylon 2*7 (plectrum) and 1*7
+/// (finger) partials reach that microphone 3.4 and 3.9 dB nearer to
+/// the 195 Hz rival than with the old single far-field pressure (-4.2 and
+/// -9.7 then).
 pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 5] = [
-    (Preset::Nylon, false, 2, 7, &[3], -4.2),
+    (Preset::Nylon, false, 2, 7, &[3], -0.8),
     (Preset::Nylon, true, 1, 6, &[3], -1.3),
-    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -9.7),
+    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -5.8),
     (Preset::Nylon, true, 2, 6, &[3], -3.8),
     (Preset::Nylon, true, 2, 7, &[3], -3.5),
 ];
@@ -1103,7 +1108,7 @@ pub fn harmonic_case(
     muted: &[usize],
 ) -> Result<(f64, f64, f64, f64), String> {
     use crate::song::Param;
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default() };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
     let f1 = midi_hz(standard()[s - 1] as f64);
     let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);

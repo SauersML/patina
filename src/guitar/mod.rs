@@ -153,7 +153,30 @@ pub struct GuitarSpec {
     pub capo: u8,
     /// the low string (`gauge6=`)
     pub gauge6: presets::Gauge6,
+    /// the two microphones (`mics=`), m in the body's frame; None: the
+    /// body's default pair
+    pub mics: Option<body::Mics>,
 }
 
 mod instrument;
 pub use instrument::{GuitarInstrument, LEAD_S};
+
+/// `mics=x,y,z/x,y,z`: two microphones, m, in the body's frame (x from the
+/// tail end along the body toward the neck, y across toward the bass
+/// side, z out of the top; see body.rs).
+pub fn parse_mics(v: &str) -> Result<body::Mics, String> {
+    let bad = || format!("mics={v}: two points x,y,z/x,y,z in metres (x along the body from the tail, y across, z out of the top)");
+    let pts: Vec<&str> = v.split('/').collect();
+    if pts.len() != 2 {
+        return Err(bad());
+    }
+    let mut m = [[0.0; 3]; 2];
+    for (i, p) in pts.iter().enumerate() {
+        let xs: Vec<f64> = p.split(',').map(|t| t.parse::<f64>()).collect::<Result<_, _>>().map_err(|_| bad())?;
+        if xs.len() != 3 || xs.iter().any(|x| !x.is_finite() || x.abs() > 2.5) {
+            return Err(bad());
+        }
+        m[i] = [xs[0], xs[1], xs[2]];
+    }
+    Ok(m)
+}
