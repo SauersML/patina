@@ -1297,6 +1297,23 @@ mod tests {
         }
     }
 
+    /// A spaced pair (one ~10 cm past the tail end, 35 cm out; one ~4 cm
+    /// past the neck joint, 10 cm out) opens the bass: the low top/back/air
+    /// sources sit at different distances from each microphone, so side/mid
+    /// rises from below -25 dB to about -8 dB at 62 Hz with a few tens of
+    /// degrees between the channels. This is the pair fitted on three clean
+    /// notes of a stereo acoustic recording and checked on four others.
+    #[test]
+    fn a_spaced_pair_opens_the_bass() {
+        let mics = [[-0.1, -0.1, 0.35], [0.55, -0.3, 0.1]];
+        GuitarBody::check_mics(Preset::Steel, &mics).unwrap();
+        let bands = mic_bands(GuitarBody::with_mics(Preset::Steel, SR, Some(mics)));
+        eprintln!("spaced pair (side/mid, L-R, phase): {bands:.1?}");
+        assert!((-14.0..-3.0).contains(&bands[0].0), "62 Hz side/mid {:.1} dB", bands[0].0);
+        assert!((-20.0..-6.0).contains(&bands[1].0), "125 Hz side/mid {:.1} dB", bands[1].0);
+        assert!((15.0..60.0).contains(&bands[0].2.abs()), "62 Hz phase {:.1} deg", bands[0].2);
+    }
+
     /// Distance and travel time: of two microphones on the top's normal at
     /// 0.5 and 1 m, the nearer hears the low modes ~6 dB louder and
     /// 0.5/343 s earlier (52 degrees ahead at 100 Hz).
