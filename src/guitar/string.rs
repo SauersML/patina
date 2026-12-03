@@ -98,6 +98,9 @@ const HAMMER_N: f64 = 4.0;
 const PULL_N: f64 = 1.5;
 /// The fretting fingertip's centre behind its fret wire, m (as `Lift`).
 const TIP_BEHIND: f64 = 0.006;
+/// A fingertip's flesh on the string damps it this much, N s/m (the
+/// contact damping of a pick at gtr_finger 1 in `instrument.rs`).
+const R_FLESH: f64 = 2.0;
 /// A slide's fret crossing ticks the string this hard (a small click).
 const SLIDE_CLICK_N: f64 = 0.15;
 
@@ -438,6 +441,9 @@ impl GString {
                     // clearance there; released at once that snap made
                     // pull-offs 5-10 dB too strong against a recording's
                     // 27 pull-offs; likely the flesh carries it up.)
+                    // It is a fingertip's flesh on the string, so it holds
+                    // it with a fingertip pluck's contact damping (as a
+                    // pick at gtr_finger 1), not a nail's none.
                     let tip = (old + TIP_BEHIND).min(new - 0.002);
                     self.pluck(PluckSpec {
                         x: tip,
@@ -446,7 +452,7 @@ impl GString {
                         width: 0.008,
                         t_stick: 0.003,
                         t_release: 0.0005,
-                        r_contact: 0.0,
+                        r_contact: R_FLESH,
                     })
                 }
             }
