@@ -1089,6 +1089,8 @@ param_table! {
     GtrStrum:        "gtr_strum",      None,      (0.002, 0.2, Log);
     GtrHuman:        "gtr_human",      None,      (0.0, 2.0, Lin);
     GtrVibRate:      "gtr_vib_rate",   None,      (1.0, 12.0, Lin);
+    // the stroke's direction, degrees from the top's plane (+ away from it)
+    GtrAngle:        "gtr_angle",      None,      (-90.0, 90.0, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1683,7 +1685,8 @@ impl Param {
             | Param::GtrAction
             | Param::GtrStrum
             | Param::GtrHuman
-            | Param::GtrVibRate => vm.set_instrument_all(self, value),
+            | Param::GtrVibRate
+            | Param::GtrAngle => vm.set_instrument_all(self, value),
         }
     }
 

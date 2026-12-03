@@ -106,6 +106,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrStrum
             | Param::GtrHuman
             | Param::GtrVibRate
+            | Param::GtrAngle
     )
 }
 
@@ -127,6 +128,9 @@ pub struct GtrParams {
     pub human: f32,
     /// vibrato rate, Hz
     pub vib_rate: f32,
+    /// the stroke's direction at release, degrees from the top's plane
+    /// (+ away from it); None: from `finger`
+    pub angle: Option<f32>,
 }
 
 impl Default for GtrParams {
@@ -139,6 +143,7 @@ impl Default for GtrParams {
             strum: 0.025,
             human: 1.0,
             vib_rate: 5.5,
+            angle: None,
         }
     }
 }

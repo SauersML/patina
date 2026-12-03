@@ -204,6 +204,7 @@ impl GuitarInstrument {
             Param::GtrStrum => self.p.strum = v,
             Param::GtrHuman => self.p.human = v,
             Param::GtrVibRate => self.p.vib_rate = v,
+            Param::GtrAngle => self.p.angle = Some(v),
             _ => return false,
         }
         true
@@ -438,7 +439,16 @@ impl GuitarInstrument {
         // the plectrum pulls almost along the top, a little into it; the
         // fingertip pulls up and away (free stroke, ~45 degrees)
         let pick_angle = if up { 0.3 } else { -0.3 };
-        let angle = pick_angle * (1.0 - f) + 0.75 * f;
+        // The direction splits the string's energy between its vertical
+        // polarization (driving the top: loud, quick to decay) and the
+        // in-plane one (weakly coupled: it rings on and feeds the vertical
+        // through the body). A fingernail stroke is a finger's stroke with
+        // a hard edge: free (+, away from the top) or rest (-, into it),
+        // not a plectrum's; the song can say which.
+        let angle = match self.p.angle {
+            Some(deg) => (deg as f64).to_radians(),
+            None => pick_angle * (1.0 - f) + 0.75 * f,
+        };
         let width = 0.002 + 0.0075 * f;
         let x = match self.harm_pin[s] {
             // a harmonic: the player picks where the sounded mode moves,
