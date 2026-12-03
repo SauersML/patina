@@ -1077,11 +1077,16 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// about this margin. (Since the fingertip's push takes 100 ms the push
 /// no longer knocks the body, and the steel 1*6, 1*7, 2*7 and the nylon
 /// 1*5 played with the finger beat the open strings: they are in the
-/// main suite.)
+/// main suite.) The margins are read on the left microphone of the
+/// default pair; since the body's parts are heard from their own places
+/// (body.rs, positional microphones) the nylon 2*7 (plectrum) and 1*7
+/// (finger) partials reach that microphone 3.4 and 3.9 dB lower against
+/// the 195 Hz rival than with the old single far-field pressure (-4.2 and
+/// -9.7 then).
 pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 5] = [
-    (Preset::Nylon, false, 2, 7, &[3], -4.2),
+    (Preset::Nylon, false, 2, 7, &[3], -0.8),
     (Preset::Nylon, true, 1, 6, &[3], -1.3),
-    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -9.7),
+    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -5.8),
     (Preset::Nylon, true, 2, 6, &[3], -3.8),
     (Preset::Nylon, true, 2, 7, &[3], -3.5),
 ];
