@@ -199,16 +199,24 @@ struct Geometry {
 }
 
 impl Geometry {
-    /// The same body `s` times the size (see `BODY_SIZE`).
+    /// The same body `s` times the size (see `BODY_SIZE`), grown about the
+    /// saddle: the bridge stays where it is in the frame, so microphones
+    /// placed for the preset's body (`mics=`) keep their place relative to
+    /// the bridge and the soundhole's side of it; the tail end moves out.
     fn scaled(&self, s: f64) -> Geometry {
-        let p = |v: [f64; 3]| [v[0] * s, v[1] * s, v[2] * s];
+        if s == 1.0 {
+            return *self;
+        }
+        let b = self.bridge;
+        let p = |v: [f64; 3]| [b[0] + (v[0] - b[0]) * s, b[1] + (v[1] - b[1]) * s, b[2] + (v[2] - b[2]) * s];
+        let x = |v: f64| b[0] + (v - b[0]) * s;
         Geometry {
-            bridge: p(self.bridge),
+            bridge: b,
             top: p(self.top),
             back: p(self.back),
             hole: p(self.hole),
             hole_r: self.hole_r * s,
-            bouts: [(self.bouts[0].0 * s, self.bouts[0].1 * s), (self.bouts[1].0 * s, self.bouts[1].1 * s)],
+            bouts: [(x(self.bouts[0].0), self.bouts[0].1 * s), (x(self.bouts[1].0), self.bouts[1].1 * s)],
         }
     }
     /// The pistons, then the ~10 cm cells of the top (centres on a 10 cm
