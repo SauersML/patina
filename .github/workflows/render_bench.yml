@@ -68,6 +68,25 @@ jobs:
             t1=$(python3 -c 'import time; print(time.time())')
             echo "concurrent $v: $N renders of guitar_segment in $(python3 -c "print(round($t1-$t0, 2))") s" | tee -a out/bench.txt
           done
+      - name: Legacy scatter renders bit-exact
+        # `gtr_human_stream legacy` must reproduce the guitar's old one
+        # stream per track: head renders each song with that line, base with
+        # it too if base knows it, else as written (a base from before
+        # per-note seeding), and the two must be bit-identical.
+        run: |
+          B="$RUNNER_TEMP/bin"; O="$RUNNER_TEMP/out"
+          for song in bench/guitar_segment.song songs/guitar.song; do
+            n=$(basename "$song" .song)
+            { echo "gtr_human_stream legacy"; cat "$song"; } > "$O/legacy-$n.song"
+            "$B/head" --play "$O/legacy-$n.song" --render "$O/head-legacy-$n.wav" --no-normalize >/dev/null
+            if ! "$B/base" --play "$O/legacy-$n.song" --render "$O/base-legacy-$n.wav" --no-normalize >/dev/null 2>&1 \
+                || [ ! -s "$O/base-legacy-$n.wav" ]; then
+              "$B/base" --play "$song" --render "$O/base-legacy-$n.wav" --no-normalize >/dev/null
+            fi
+            r=$(python3 bench/nulltest.py "$O/base-legacy-$n.wav" "$O/head-legacy-$n.wav")
+            echo "$n legacy scatter: $r" | tee -a out/bench.txt
+            case "$r" in *bit-identical*) ;; *) echo "::error::$n: gtr_human_stream legacy is not bit-exact against base"; exit 1 ;; esac
+          done
       - name: Guitar checks, base and head
         run: |
           B="$RUNNER_TEMP/bin"
