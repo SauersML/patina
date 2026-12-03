@@ -141,7 +141,7 @@ impl GuitarInstrument {
             spec: spec.clone(),
             p: GtrParams::default(),
             strings,
-            body: GuitarBody::with_mics(spec.preset, sr, spec.mics),
+            body: GuitarBody::with_size(spec.preset, sr, spec.mics, spec.body_size),
             bends: [BendState::default(); STRINGS],
             stopped: [false; STRINGS],
             palm_note: [false; STRINGS],

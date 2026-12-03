@@ -156,6 +156,9 @@ pub struct GuitarSpec {
     /// the two microphones (`mics=`), m in the body's frame; None: the
     /// body's default pair
     pub mics: Option<body::Mics>,
+    /// the body's size as a scale of the preset's (`body_size=`, 1: the
+    /// preset's own body; see `body::BODY_SIZE`)
+    pub body_size: f64,
 }
 
 mod instrument;
