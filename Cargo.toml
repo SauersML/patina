@@ -73,3 +73,10 @@ egui = { version = "0.31", optional = true }
 # The tape engine runs 8x-oversampled hysteresis; keep debug builds realtime
 [profile.dev]
 opt-level = 2
+
+# Offline renders are long single-threaded loops: one codegen unit and
+# whole-program LTO let the guitar's and the voices' per-sample code inline
+# across modules (no fast-math: the samples are the same bits).
+[profile.release]
+lto = "fat"
+codegen-units = 1

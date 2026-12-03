@@ -1,0 +1,99 @@
+name: render bench
+
+# The offline render's speed and its output, before and after: the PR's
+# base and head are built alike, each renders the bench songs (best of 3,
+# realtime factor), several renders run at once (the cost of concurrent
+# bounces), and the renders are null-tested against each other along with
+# the guitar's objective checks.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "commit to compare against"
+        required: true
+        default: "main"
+  pull_request:
+    paths: ["src/**", "Cargo.toml", "Cargo.lock", "bench/**", ".github/workflows/render_bench.yml"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build head and base
+        run: |
+          BASE="${{ github.event.pull_request.base.sha || inputs.base }}"
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          cargo build --release --bin patina --example guitar_check
+          mkdir -p "$RUNNER_TEMP/bin"
+          cp target/release/patina "$RUNNER_TEMP/bin/head"
+          cp target/release/examples/guitar_check "$RUNNER_TEMP/bin/head_check"
+          (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target/base" \
+            cargo build --release --bin patina --example guitar_check)
+          cp target/base/release/patina "$RUNNER_TEMP/bin/base"
+          cp target/base/release/examples/guitar_check "$RUNNER_TEMP/bin/base_check"
+      - name: Time and null-test renders
+        run: |
+          B="$RUNNER_TEMP/bin"; O="$RUNNER_TEMP/out"; mkdir -p "$O" out
+          sysctl -n machdep.cpu.brand_string hw.ncpu | tee out/bench.txt
+          for song in bench/guitar_segment.song songs/guitar.song; do
+            n=$(basename "$song" .song)
+            for v in base head; do
+              best=""
+              for i in 1 2 3; do
+                line=$("$B/$v" --play "$song" --render "$O/$v-$n.wav" --no-normalize | grep '^Rendered')
+                s=$(echo "$line" | sed -E 's/.* in ([0-9.]+)s .*/\1/')
+                if [ -z "$best" ] || [ "$(echo "$s < $best" | bc)" = 1 ]; then best=$s; bestline=$line; fi
+              done
+              echo "$n $v: $bestline" | tee -a out/bench.txt
+            done
+            echo "$n $(python3 bench/nulltest.py "$O/base-$n.wav" "$O/head-$n.wav")" | tee -a out/bench.txt
+            shasum -a 256 "$O/base-$n.wav" "$O/head-$n.wav" | tee -a out/bench.txt
+          done
+          # concurrent bounces: one per core at once, wall time for all
+          N=$(sysctl -n hw.ncpu)
+          for v in base head; do
+            t0=$(python3 -c 'import time; print(time.time())')
+            for i in $(seq "$N"); do
+              "$B/$v" --play bench/guitar_segment.song --render "$O/par-$v-$i.wav" --no-normalize >/dev/null &
+            done
+            wait
+            t1=$(python3 -c 'import time; print(time.time())')
+            echo "concurrent $v: $N renders of guitar_segment in $(python3 -c "print(round($t1-$t0, 2))") s" | tee -a out/bench.txt
+          done
+      - name: Guitar checks, base and head
+        run: |
+          B="$RUNNER_TEMP/bin"
+          for v in base head; do
+            X="$B/${v}_check"; f="out/checks-$v.txt"; : > "$f"
+            for n in "3 0" "5 0" "6 5" "6 0" "1 0"; do $X couple $n steel >> "$f"; done
+            for n in "6 0" "3 0" "2 0"; do $X couple $n nylon >> "$f"; done
+            for g in steel nylon; do $X body $g >> "$f"; done
+            for n in "6 0" "5 0" "4 0" "3 0" "2 0" "1 0" "6 5" "1 12"; do $X note $n steel 0.8 >> "$f"; done
+            $X note 6 0 steel 1.0 >> "$f"
+            $X note 2 0 nylon 0.7 >> "$f"
+            $X song songs/guitar.song >> "$f"
+            $X release >> "$f"
+            for g in steel nylon; do $X chain $g >> "$f"; done
+            $X repluck >> "$f"
+            $X harmonics >> "$f"
+          done
+          if diff out/checks-base.txt out/checks-head.txt > out/checks.diff; then
+            echo "guitar checks: identical output, base and head" | tee -a out/bench.txt
+          else
+            echo "guitar checks: $(grep -c '^<' out/checks.diff) lines differ (out/checks.diff)" | tee -a out/bench.txt
+            head -60 out/checks.diff
+          fi
+      - name: Summary
+        run: cat out/bench.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: render-bench
+          path: out/
