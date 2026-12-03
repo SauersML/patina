@@ -307,7 +307,7 @@ pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: 
             g.event(&GtrEvent::Fret { s: o, fret: f, how: super::FretMove::Place });
         }
     }
-    pluck_on_time(&mut g, &GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: false });
+    pluck_on_time(&mut g, &GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: 0.0 });
     (0..(seconds * SR) as usize).map(|_| g.render().0).collect()
 }
 
@@ -362,7 +362,7 @@ pub fn repluck_render(preset: Preset, finger: bool, s: usize, v1: f32, v2: f32, 
         let fret = if o == s - 1 { 0.0 } else { -1.0 };
         g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
     }
-    let ev = |v: f32| GtrEvent::Pluck { s: (s - 1) as u8, vel: v, up: false, dead: false, harm: None, palm: false };
+    let ev = |v: f32| GtrEvent::Pluck { s: (s - 1) as u8, vel: v, up: false, dead: false, harm: None, palm: 0.0 };
     let mut x = Vec::new();
     if v1 > 0.0 {
         pluck_on_time(&mut g, &ev(v1));
@@ -525,7 +525,7 @@ fn check_chain(preset: Preset) -> String {
             let fret = if o == s - 1 { 0.0 } else { -1.0 };
             g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
         }
-        pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.7, up: false, dead: false, harm: None, palm: false });
+        pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.7, up: false, dead: false, harm: None, palm: 0.0 });
         let (mut f, mut p) = (Vec::new(), Vec::new());
         for _ in 0..crate::spectral::FFT_MAX {
             let (l, _) = g.render();
@@ -1098,6 +1098,31 @@ mod tests {
     /// picking hand takes (finger or pick) unless the string's last pluck
     /// leaves less room; and the song's notes, strums and length are
     /// where they were.
+    /// `gtr_push` sets how long the hand holds the string before it lets
+    /// go, whatever gtr_finger is; 0 leaves it to gtr_finger; it still lets
+    /// go on the beat.
+    #[test]
+    fn gtr_push_sets_the_stroke_length() {
+        use super::super::instrument::FINGER_ONSET_S;
+        use super::SR;
+        use crate::guitar::GtrEvent;
+        use crate::song::Param;
+        for (push, want) in [(0.02f32, 0.02f64), (0.0, 0.6 * FINGER_ONSET_S + 0.4 * 0.0015)] {
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Steel, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None };
+            let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
+            g.set_param(Param::GtrFinger, 0.6);
+            g.set_param(Param::GtrPush, push);
+            g.event_ahead(&GtrEvent::Pluck { s: 3, vel: 0.7, up: false, dead: false, harm: None, palm: 0.0 }, super::super::LEAD_S);
+            for _ in 0..(0.2 * SR) as usize {
+                g.render();
+            }
+            let (_, start, release) = g.log[0];
+            let held = (release - start) as f64 / SR;
+            assert!((held - want).abs() < 1.5 / SR, "push {push}: held {held} s, want {want}");
+            assert_eq!(release, (super::super::LEAD_S * SR).round() as u64, "lets go on the beat");
+        }
+    }
+
     #[test]
     fn plucks_let_go_on_the_beat() {
         use super::super::instrument::{FINGER_ONSET_S, PICK_ONSET_S};
@@ -1345,7 +1370,7 @@ pub fn harmonic_case(
         g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
     }
     let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
-    pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: false });
+    pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: 0.0 });
     let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
     let k = n as f64;
     let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();

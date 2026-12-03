@@ -25,7 +25,7 @@
 //!   fractional fret, `3/2.67*`); `S*N` touches string S at the node of mode N
 //!   (`3*7`, 1/7 of the string);
 //!   `*N` artificial harmonic touched at fret N (`3/2*14`), `L` let ring,
-//!   `M` palm-muted, `u` upstroke. E.g. `3/5:0.5h7:0.5p5:1`, `2/8b2:1r:1`,
+//!   `M` palm-muted (`M0.3` a lighter palm, 0..1), `u` upstroke. E.g. `3/5:0.5h7:0.5p5:1`, `2/8b2:1r:1`,
 //!   `4/7:2v`, `6/0:0.5M`, `2/8B1:1r:1`.
 //! * Pitches: `E4`, `C#3:1`, `E4/2` (on string 2), chains with pitch
 //!   targets (`A3/3:0.5hB3`). `[E2 B2 E3]` plays pitches together on
@@ -807,7 +807,7 @@ impl GuitarScore {
                 self.keep(s, t);
                 self.place(s, Some(f as f32), t.min(on));
                 self.push(on, O_PLUCK, GtrEvent::Pluck {
-                    s: s as u8, vel, up: false, dead: false, harm: None, palm: false,
+                    s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0,
                 });
                 self.damp_at(s, t + d, false);
             }
@@ -1184,7 +1184,7 @@ impl GuitarScore {
                             Pick::Alt => alt,
                         };
                         self.push(on, O_PLUCK, GtrEvent::Pluck {
-                            s: s as u8, vel, up: false, dead: shape[s].is_none(), harm: None, palm: false,
+                            s: s as u8, vel, up: false, dead: shape[s].is_none(), harm: None, palm: 0.0,
                         });
                     }
                 }
@@ -1234,7 +1234,7 @@ impl GuitarScore {
     ) -> Result<f64, String> {
         // parse the chain
         let mut segs = vec![Seg { tech: Tech::Pluck, dur: None, vib: None }];
-        let (mut ring, mut palm, mut up) = (false, false, false);
+        let (mut ring, mut palm, mut up) = (false, 0.0f32, false);
         let mut harm: Option<Option<f32>> = None;
         let mut prebend = 0.0f32;
         let mut i = 0;
@@ -1306,7 +1306,19 @@ impl GuitarScore {
                     });
                 }
                 'L' => ring = true,
-                'M' => palm = true,
+                // `M` palm-muted (0.6), `M0.3` with its own amount, 0..1
+                'M' => {
+                    palm = match num_prefix(&chain[i..]) {
+                        Some((v, n)) => {
+                            i += n;
+                            if !(v > 0.0 && v <= 1.0) {
+                                return Err(format!("palm mute amount M{} must lie in (0, 1]", v));
+                            }
+                            v as f32
+                        }
+                        None => 0.6,
+                    };
+                }
                 'u' => up = true,
                 c => {
                     return Err(format!(
@@ -1549,14 +1561,18 @@ mod tests {
         assert!(has(3.0, &GtrEvent::Bend { s: 1, semis: 0.0, secs: 4.0 }));
         assert!(has(4.0, &GtrEvent::Vibrato { s: 3, depth: 0.25 }));
         assert!(has(6.0, &GtrEvent::Vibrato { s: 3, depth: 0.0 }));
-        assert!(has(6.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(12.0), palm: false }));
+        assert!(has(6.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(12.0), palm: 0.0 }));
         assert!(has(6.0, &GtrEvent::Fret { s: 2, fret: 0.0, how: FretMove::Place }));
         assert!(has(7.0, &GtrEvent::Fret { s: 2, fret: 2.0, how: FretMove::Place }));
-        assert!(has(7.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(14.0), palm: false }));
+        assert!(has(7.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(14.0), palm: 0.0 }));
         assert!(has(8.0, &GtrEvent::Fret { s: 4, fret: -1.0, how: FretMove::Place }));
-        assert!(has(8.0, &GtrEvent::Pluck { s: 4, vel: 0.8, up: false, dead: true, harm: None, palm: false }));
-        assert!(has(8.5, &GtrEvent::Pluck { s: 5, vel: 0.8, up: false, dead: false, harm: None, palm: true }));
+        assert!(has(8.0, &GtrEvent::Pluck { s: 4, vel: 0.8, up: false, dead: true, harm: None, palm: 0.0 }));
+        assert!(has(8.5, &GtrEvent::Pluck { s: 5, vel: 0.8, up: false, dead: false, harm: None, palm: 0.6 }));
         assert!(has(9.0, &GtrEvent::Damp { s: 5, how: DampHow::Lift }));
+        // a palm mute with its own amount
+        let ev = run("6/0:1M0.3 6/0:1M 6/0:1LM0.85");
+        let palms: Vec<f32> = ev.iter().filter_map(|e| match e.2 { GtrEvent::Pluck { palm, .. } => Some(palm), _ => None }).collect();
+        assert_eq!(palms, vec![0.3, 0.6, 0.85]);
         // slide arrives after min(half the segment, 0.12 s = 0.24 beat)
         let ev = run("3/5:1s9:1");
         assert!(ev.iter().any(|e| e.0 == 1.0
