@@ -57,6 +57,16 @@ fn quick_stroke(f: f64) -> f64 {
     0.0015 + 0.008 * f
 }
 const R_DEAD: f64 = 6.0;
+/// How long before a picked note the fretting hand leaves the string's
+/// last note when it changes frets on that string, s: the old finger eases
+/// off (the note stops, as at its end) and the new one lands, so the pick
+/// meets a quiet string. Measured on a fingerpicked steel-string recording:
+/// the old note's upper partials fall 40-80 ms before the pick at every
+/// fret change on one string (G#3 -> G3 on string 3 at 82.84 for 82.89;
+/// open B3 -> C#4 on string 2 at 83.60-83.66 for 83.72, 84.56-84.58 for
+/// 84.63, 52.64-52.68 for 52.72), with no trace of the new note before it.
+/// A finger's push starts earlier than this and moves the hand with it.
+const LH_LEAD_S: f64 = 0.05;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
@@ -68,6 +78,9 @@ enum Action {
     Untouch { s: usize, who: Touch },
     /// A chuck: the strumming hand lies across the string.
     Mute { s: usize },
+    /// The fretting hand leaves string `s` for fret `fret` ahead of its pick
+    /// (LH_LEAD_S): the finger on the old note eases off.
+    Prepare { s: usize, fret: f32 },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -184,6 +197,7 @@ impl GuitarInstrument {
             Param::GtrStrum => self.p.strum = v,
             Param::GtrHuman => self.p.human = v,
             Param::GtrVibRate => self.p.vib_rate = v,
+            Param::GtrSlide => self.p.slide = v,
             _ => return false,
         }
         true
@@ -231,7 +245,7 @@ impl GuitarInstrument {
         let due = self.clock + (ahead * self.sr).round() as u64;
         match *ev {
             GtrEvent::Pluck { s, vel, up, dead, harm, palm } => {
-                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, due);
+                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, due, true);
             }
             GtrEvent::Strum { frets, vel, up, top, chuck } => self.strum(frets, vel, up, top, chuck, due),
             _ => self.pending.push((due, ev.clone())),
@@ -241,7 +255,9 @@ impl GuitarInstrument {
     /// The picking hand: a push on string `s` that lets go at `due` (or
     /// as soon after as the quickest stroke allows).
     #[allow(clippy::too_many_arguments)]
-    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, due: u64) {
+    /// `hand`: a note of its own (not one string of a strum), so the
+    /// fretting hand changes to it ahead of the pick (LH_LEAD_S).
+    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, due: u64, hand: bool) {
         let f = self.p.finger.clamp(0.0, 1.0) as f64;
         let onset = (((1.0 - f) * PICK_ONSET_S + f * FINGER_ONSET_S) * self.sr).round() as u64;
         let quick = (quick_stroke(f) * self.sr).round() as u64;
@@ -254,9 +270,22 @@ impl GuitarInstrument {
         self.released[s] = release + slip + 1;
         // the fretting hand's moves on this string up to the beat come
         // first: the finger is down before the string is pulled
+        let mut placed = None;
         for e in self.pending.iter_mut() {
             if e.0 > start && e.0 <= due && on_string(&e.1, s) {
                 e.0 = start;
+                if let GtrEvent::Fret { fret, how: FretMove::Place, .. } = e.1 {
+                    placed = Some(fret);
+                }
+            }
+        }
+        // a new fret on this string: the hand leaves the old note ahead of
+        // the pick (only where the string has sounded that long already, and
+        // the push itself starts later)
+        if let (true, false, None, Some(fret)) = (hand, dead, harm, placed) {
+            let at = due.saturating_sub((LH_LEAD_S * self.sr).round() as u64);
+            if at > free && at < start {
+                self.queue.push((at, Action::Prepare { s, fret }));
             }
         }
         let stick = (release - start) as f64 / self.sr;
@@ -281,7 +310,10 @@ impl GuitarInstrument {
             }
             GtrEvent::Slide { s, fret, secs } => {
                 let f = self.fret_of(fret);
-                self.strings[s as usize % STRINGS].slide_to(f, secs.max(0.005));
+                // the hand takes at most gtr_slide seconds (half the
+                // segment otherwise)
+                let secs = secs.min(self.p.slide as f64).max(0.005);
+                self.strings[s as usize % STRINGS].slide_to(f, secs);
             }
             // (plucks and strums are scheduled as they are heard)
             GtrEvent::Pluck { .. } | GtrEvent::Strum { .. } => unreachable!("plucks are scheduled, not pending"),
@@ -460,7 +492,7 @@ impl GuitarInstrument {
             // the pick loses a little to each string it crosses
             let v = vel * (1.0 - 0.15 * k as f32 / (n.max(2) - 1) as f32);
             let at = due + (t * self.sr) as u64;
-            self.schedule_pluck(s, v, up, dead, None, false, at);
+            self.schedule_pluck(s, v, up, dead, None, false, at, false);
             if chuck {
                 // the hand lies across the string as the push starts
                 let start = self.queue.last().map_or(at, |q| q.0);
@@ -550,6 +582,16 @@ impl GuitarInstrument {
                         Action::Mute { s } => {
                             let x = 0.5 * self.strings[s].scale();
                             self.strings[s].touch(Touch::Mute, x, 0.06, R_DEAD);
+                        }
+                        Action::Prepare { s, fret } => {
+                            // still on another fret (or open): that finger
+                            // eases off and lies on the string, as at a
+                            // note's end; the new one presses as the push
+                            // starts
+                            let now = self.strings[s].fret();
+                            if now >= 0.0 && (now - self.fret_of(fret)).abs() > 0.01 {
+                                self.damp(s, DampHow::Lift);
+                            }
                         }
                     }
                 } else {

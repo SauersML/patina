@@ -897,6 +897,50 @@ fn check_song(path: &str) -> Result<String, String> {
 mod tests {
     use super::{cents, harmonic_case, harmonic_table, hypha_songs, Preset, SYMPATHETIC};
 
+    /// A fret change on one string under the plectrum: the fretting hand
+    /// leaves the old note ahead of the pick (LH_LEAD_S, as the recording's
+    /// fingerpicker does), so 15-35 ms before the pick the old note has
+    /// stopped where a re-pick at the same fret lets it ring, and the new
+    /// note then sounds as it does from rest.
+    #[test]
+    fn a_fret_change_leaves_the_old_note_first() {
+        let sr = super::SR;
+        let render = |first: Option<f32>, second: f32| -> Vec<f64> {
+            let mut text = String::from(
+                "bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel tune=B1+36c,F#2+37c,B2+38c,F#3+41c,B3+38.5c,D#4+35c \
+                 gauge6=pb070 gtr_human=0 gtr_finger=0\n",
+            );
+            if let Some(f) = first {
+                text += &format!(">1 1/{f}:1L@0.6 ");
+            }
+            text += &format!(">1.5 1/{second}:1L@0.6\n");
+            let song = crate::song::parse_song_text(&text).expect("fret change song");
+            crate::song::render_offline(&song, sr as f32).map(|f| f.0 as f64).take((1.7 * sr) as usize).collect()
+        };
+        // the level at one frequency over [a, b) s, dB
+        let at = |x: &[f64], hz: f64, a: f64, b: f64| -> f64 {
+            let (i0, i1) = ((a * sr) as usize, (b * sr) as usize);
+            let n = (i1 - i0) as f64;
+            let w = 2.0 * std::f64::consts::PI * hz / sr;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (k, v) in x[i0..i1].iter().enumerate() {
+                let h = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * k as f64 / n).cos();
+                re += v * h * (w * k as f64).cos();
+                im -= v * h * (w * k as f64).sin();
+            }
+            20.0 * ((re * re + im * im).sqrt() + 1e-30).log10()
+        };
+        let (f5, f3) = (super::midi_hz(63.35 + 5.0), super::midi_hz(63.35 + 3.0));
+        let change = render(Some(5.0), 3.0);
+        let same = render(Some(5.0), 5.0);
+        let fresh = render(None, 3.0);
+        let (old_c, old_s) = (at(&change[..], f5, 1.465, 1.485), at(&same[..], f5, 1.465, 1.485));
+        let (new_c, new_f) = (at(&change[..], f3, 1.52, 1.62), at(&fresh[..], f3, 1.52, 1.62));
+        println!("old note 15-35 ms before the pick: {:+.1} dB against a same-fret re-pick; new note {:+.1} dB against a pick from rest", old_c - old_s, new_c - new_f);
+        assert!(old_s - old_c > 10.0, "the old note still rings: {old_c:.1} vs {old_s:.1} dB");
+        assert!((new_c - new_f).abs() < 1.5, "the new note is not whole: {new_c:.1} vs {new_f:.1} dB");
+    }
+
     /// A damped note (no L) and then a new pick on the same string: the new
     /// pick sounds as it does from rest, 20 ms to 0.5 s after the note ends,
     /// plectrum and fingertip, a fretted note to a lower fret on string 1

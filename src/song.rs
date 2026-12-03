@@ -1073,7 +1073,8 @@ param_table! {
     // The guitar (guitar/, `track NAME guitar`): the picking point as a
     // fraction of the scale from the saddle, plectrum 0 .. fingertip 1,
     // palm mute, string height times the setup's, seconds a strum takes
-    // across six strings, the hands' scatter, vibrato rate in Hz
+    // across six strings, the hands' scatter, vibrato rate in Hz, the
+    // longest a slide takes to arrive (seconds; the hand's speed)
     GtrPos:          "gtr_pos",        None,      (0.03, 0.5, Lin);
     GtrFinger:       "gtr_finger",     None,      (0.0, 1.0, Lin);
     GtrPalm:         "gtr_palm",       None,      (0.0, 1.0, Lin);
@@ -1081,6 +1082,7 @@ param_table! {
     GtrStrum:        "gtr_strum",      None,      (0.002, 0.2, Log);
     GtrHuman:        "gtr_human",      None,      (0.0, 2.0, Lin);
     GtrVibRate:      "gtr_vib_rate",   None,      (1.0, 12.0, Lin);
+    GtrSlide:        "gtr_slide",      None,      (0.005, 1.0, Log);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1675,7 +1677,8 @@ impl Param {
             | Param::GtrAction
             | Param::GtrStrum
             | Param::GtrHuman
-            | Param::GtrVibRate => vm.set_instrument_all(self, value),
+            | Param::GtrVibRate
+            | Param::GtrSlide => vm.set_instrument_all(self, value),
         }
     }
 
