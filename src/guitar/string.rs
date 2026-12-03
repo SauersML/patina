@@ -188,7 +188,7 @@ fn press_dl(nk: &Neck, action: f64, index: usize, f: f64, comp: f64) -> f64 {
 /// r = sqrt(T12 / T0); a few rounds, as T0 and the stretch move with c. A
 /// saddle slot leaves about 6 mm: a string that would need more (a heavy
 /// baritone string on a standard bridge) stays sharp up the neck.
-fn saddle_setback(p: &StringPhys, nk: &Neck, index: usize) -> f64 {
+pub(crate) fn saddle_setback(p: &StringPhys, nk: &Neck, index: usize) -> f64 {
     let ei = p.ei();
     let ea = p.ea();
     let f1 = 440.0 * 2f64.powf((p.note as f64 - 69.0) / 12.0);
