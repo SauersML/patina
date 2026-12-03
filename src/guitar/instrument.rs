@@ -56,6 +56,33 @@ pub const LEAD_S: f64 = FINGER_ONSET_S;
 fn quick_stroke(f: f64) -> f64 {
     0.0015 + 0.008 * f
 }
+/// How the slip (the contact letting go) shortens as the pluck gets
+/// harder, relative to a pluck at velocity 0.6 (the checks' finger pluck),
+/// where the slip times below were measured. Once the string starts to leave, it moves away at about
+/// F / (2 Z) (a point force let go on a string of impedance Z), and the
+/// contact unloads as the string leaves its compression d(F), so the slip
+/// takes about 2 Z d(F) / F. A linear contact would make that the same at
+/// every force; real contacts stiffen:
+///   - fingertip pulp: exponential, F = a (exp(d / d0) - 1), so
+///     d = d0 ln(1 + F / a) (Serina, Mote & Rempel 1997, J. Biomech. 30
+///     1035: a = 0.05-0.25 N over the pulp's first millimeter or so;
+///     Pawluk & Howe 1999 the same shape under dynamic loading);
+///   - a plectrum's or a nail's rounded edge on the string: a Hertzian
+///     contact, d proportional to F^(2/3).
+/// So the slip scales as ln(1 + F/a) / F for flesh and F^(-1/3) for an
+/// edge, blended by `gtr_finger` as the other contact numbers are. A soft
+/// pluck lets go slowly and sounds darker; a hard one snaps. Kept within
+/// a factor of 4 either way (a very soft touch is not a slower slip than
+/// a slow pull-away of the finger).
+fn release_scale(force: f64, fmax: f64, f: f64) -> f64 {
+    const PULP_A: f64 = 0.1;
+    let fr = fmax * 0.6f64.powf(1.5);
+    let force = force.max(1e-3 * fmax);
+    let pulp = ((1.0 + force / PULP_A).ln() / force) / ((1.0 + fr / PULP_A).ln() / fr);
+    let edge = (fr / force).powf(1.0 / 3.0);
+    ((1.0 - f) * edge + f * pulp).clamp(0.25, 4.0)
+}
+
 const R_DEAD: f64 = 6.0;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
@@ -312,7 +339,11 @@ impl GuitarInstrument {
         let start = free.max(due.saturating_sub(onset));
         let release = due.max(start + quick);
         // the slip, and a sample's room, before the next push may start
-        let slip = ((0.00008 + 0.0004 * f) * self.sr).ceil() as u64;
+        // (the slip as pluck_now will make it, at the softest the hand's
+        // 6% scatter can make this pluck)
+        let fmax = 4.0 - 1.0 * f;
+        let soft = fmax * (0.94 * vel as f64).clamp(0.0, 1.0).powf(1.5);
+        let slip = ((0.00008 + 0.0004 * f) * release_scale(soft, fmax, f) * self.sr).ceil() as u64;
         self.released[s] = release + slip + 1;
         // the fretting hand's moves on this string up to the beat come
         // first: the finger is down before the string is pulled
@@ -463,9 +494,10 @@ impl GuitarInstrument {
         #[cfg(test)]
         self.human_log.push(HumanRec::Pluck { s, onset, fret, vel, x });
         let fmax = 4.0 - 1.0 * f;
+        let force = fmax * vel.powf(1.5);
         let spec = PluckSpec {
             x,
-            force: fmax * vel.powf(1.5),
+            force,
             angle,
             // contact width: a plectrum's edge to a fingertip (Woodhouse
             // 2012 uses 7.5 mm for the finger)
@@ -473,8 +505,9 @@ impl GuitarInstrument {
             // stick: the push, scheduled so the string lets go on the beat
             // (schedule_pluck)
             t_stick: stick,
-            // slip: ~0.5 ms for a fingertip (Pavlidou 1997)
-            t_release: 0.00008 + 0.0004 * f,
+            // slip: ~0.5 ms for a fingertip (Pavlidou 1997), at a
+            // mezzo-forte force; harder plucks let go faster (release_scale)
+            t_release: (0.00008 + 0.0004 * f) * release_scale(force, fmax, f),
             r_contact: 0.3 + 1.7 * f,
         };
         self.strings[s].pluck(spec);
