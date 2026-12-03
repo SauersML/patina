@@ -152,9 +152,9 @@ pub fn inharmonicity(p: &StringPhys, length: f64, f1: f64) -> f64 {
 /// How much longer string `index` (0 = high e) is, nut to saddle, with a
 /// finger pressing it at fret position `f` than along its rest line, m.
 /// The rest line and the crowns are `frets_under`'s; the fingertip sits
-/// PRESS_BEHIND of the fret gap behind the fret, `nk.press` below its crown.
-fn press_dl(nk: &Neck, action: f64, index: usize, f: f64, comp: f64) -> f64 {
-    if f <= 0.0 || nk.press <= 0.0 {
+/// PRESS_BEHIND of the fret gap behind the fret, `press` m below its crown.
+fn press_dl(nk: &Neck, action: f64, index: usize, f: f64, comp: f64, press: f64) -> f64 {
+    if f <= 0.0 || press <= 0.0 {
         return 0.0;
     }
     let sc = nk.scale;
@@ -173,7 +173,7 @@ fn press_dl(nk: &Neck, action: f64, index: usize, f: f64, comp: f64) -> f64 {
     let h = |s: f64| h1 + (s - s1) * (h12 - h1) / (s12 - s1);
     let sn = fret_s(f);
     let sf = sn - PRESS_BEHIND * (sn - fret_s((f - 1.0).max(0.0)));
-    let pts = [(0.0, h(0.0)), (sf, crown(sn) - nk.press), (sn, crown(sn)), (total, h(total))];
+    let pts = [(0.0, h(0.0)), (sf, crown(sn) - press), (sn, crown(sn)), (total, h(total))];
     let mut l = 0.0;
     for w in pts.windows(2) {
         l += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
@@ -197,7 +197,7 @@ pub(crate) fn saddle_setback(p: &StringPhys, nk: &Neck, index: usize) -> f64 {
     for _ in 0..6 {
         let total = sc + c;
         let t0 = solve_tension(p.mu, ei, total, f1);
-        let r = (1.0 + ea * press_dl(nk, 1.0, index, 12.0, c) / (total * t0)).sqrt();
+        let r = (1.0 + ea * press_dl(nk, 1.0, index, 12.0, c, nk.press) / (total * t0)).sqrt();
         c = (r - 1.0) * sc / (2.0 - r);
     }
     c.clamp(0.0, 0.006)
@@ -296,6 +296,8 @@ pub struct GString {
     comp: f64,
     /// the tension the fretting finger's press adds now, N
     press_dt: f64,
+    /// this note's press over the neck's normal one (a player's hand varies)
+    press_scale: f64,
     /// what the fretting hand asked for (negative = muted)
     fret: f32,
     /// the fret position the length comes from (slides move it)
@@ -385,6 +387,7 @@ impl GString {
             tension: t0,
             comp,
             press_dt: 0.0,
+            press_scale: 1.0,
             fret: 0.0,
             fret_pos: 0.0,
             muted: false,
@@ -558,7 +561,14 @@ impl GString {
 
     /// The tension a finger pressing at fret position `f` adds, N (0 open).
     fn press_at(&self, f: f64) -> f64 {
-        self.ea * press_dl(&self.neck, self.action, self.index, f, self.comp) / (self.neck.scale + self.comp)
+        let press = self.neck.press * self.press_scale;
+        self.ea * press_dl(&self.neck, self.action, self.index, f, self.comp, press) / (self.neck.scale + self.comp)
+    }
+
+    /// How hard the next fretting presses, times the neck's normal press
+    /// (it takes effect at the next fret change).
+    pub fn set_press(&mut self, scale: f64) {
+        self.press_scale = scale.max(0.0);
     }
 
     pub fn pluck(&mut self, mut spec: PluckSpec) {
