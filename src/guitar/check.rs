@@ -934,8 +934,8 @@ mod tests {
         let change = render(Some(5.0), 3.0);
         let same = render(Some(5.0), 5.0);
         let fresh = render(None, 3.0);
-        let (old_c, old_s) = (at(&change, f5, 1.465, 1.485), at(&same, f5, 1.465, 1.485));
-        let (new_c, new_f) = (at(&change, f3, 1.52, 1.62), at(&fresh, f3, 1.52, 1.62));
+        let (old_c, old_s) = (at(&change[..], f5, 1.465, 1.485), at(&same[..], f5, 1.465, 1.485));
+        let (new_c, new_f) = (at(&change[..], f3, 1.52, 1.62), at(&fresh[..], f3, 1.52, 1.62));
         println!("old note 15-35 ms before the pick: {:+.1} dB against a same-fret re-pick; new note {:+.1} dB against a pick from rest", old_c - old_s, new_c - new_f);
         assert!(old_s - old_c > 10.0, "the old note still rings: {old_c:.1} vs {old_s:.1} dB");
         assert!((new_c - new_f).abs() < 1.5, "the new note is not whole: {new_c:.1} vs {new_f:.1} dB");
