@@ -57,6 +57,10 @@ fn quick_stroke(f: f64) -> f64 {
     0.0015 + 0.008 * f
 }
 const R_DEAD: f64 = 6.0;
+
+/// How much a player's fretting press varies note to note, as a share of
+/// the neck's normal press, at gtr_human 1.
+const PRESS_SCATTER: f64 = 0.33;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
@@ -117,6 +121,9 @@ pub struct GuitarInstrument {
     #[cfg(test)]
     pub(crate) log: Vec<(usize, u64, u64)>,
     rng: Rng,
+    /// the fretting hand's press, note to note (its own stream, so the
+    /// timing and force scatter stay as they were)
+    press_rng: Rng,
     n: u32,
     quiet: u32,
     asleep: bool,
@@ -156,6 +163,7 @@ impl GuitarInstrument {
             #[cfg(test)]
             log: Vec::new(),
             rng: Rng::new(crate::rng::seed(0x6017)),
+            press_rng: Rng::new(crate::rng::seed(0x9e55)),
             n: 0,
             quiet: 0,
             asleep: true,
@@ -276,6 +284,11 @@ impl GuitarInstrument {
                     self.strings[s].set_fret(-1.0, FretMove::Place);
                 } else {
                     let f = self.fret_of(fret);
+                    // a player presses a little harder or softer each time:
+                    // a third of the press either way at gtr_human 1 (an
+                    // assumption), about +-1 cent at the low frets
+                    let m = 1.0 + PRESS_SCATTER * self.press_rng.bipolar() as f64 * self.p.human as f64;
+                    self.strings[s].set_press(m.max(0.0));
                     self.strings[s].set_fret(f, how);
                 }
             }
