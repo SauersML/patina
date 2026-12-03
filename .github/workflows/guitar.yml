@@ -21,6 +21,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --release --no-default-features --example guitar_check
+      - name: Probe renders
+        run: |
+          mkdir -p out/probe
+          for s in mics_default mics_fitted; do
+            target/release/examples/guitar_check render probe/$s.song out/probe/$s.wav
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: probe
+          path: out/probe/
       - name: Checks
         run: |
           mkdir -p out
