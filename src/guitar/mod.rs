@@ -71,7 +71,7 @@ pub enum GtrEvent {
     /// Pluck string `s`. `up`: an upstroke. `dead`: fretting hand muting
     /// (a ghost thud). `harm`: a touching finger at this fret (a harmonic,
     /// lifted just after the pluck). `palm`: palm-muted.
-    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool },
+    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32 },
     /// A strum across the strings: `frets[i]` is string i's fret (None =
     /// muted by the hand, still hit by the pick), `up` the direction,
     /// `top` how many strings from the edge the pick reaches (6 = all),
@@ -106,6 +106,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrStrum
             | Param::GtrHuman
             | Param::GtrVibRate
+            | Param::GtrPush
     )
 }
 
@@ -127,6 +128,9 @@ pub struct GtrParams {
     pub human: f32,
     /// vibrato rate, Hz
     pub vib_rate: f32,
+    /// seconds the picking hand holds and loads the string before it
+    /// lets go; 0 = from `finger` (1.5 ms plectrum .. 100 ms fingertip)
+    pub push: f32,
 }
 
 impl Default for GtrParams {
@@ -139,6 +143,7 @@ impl Default for GtrParams {
             strum: 0.025,
             human: 1.0,
             vib_rate: 5.5,
+            push: 0.0,
         }
     }
 }
