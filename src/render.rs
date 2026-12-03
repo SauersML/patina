@@ -249,7 +249,7 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
                  \"semis\":{:.4},\"gain\":{:.4},\"pan\":{:.4},\"ch\":{}",
                 hit.slice, hit.note, hit.velocity, hit.reverse, hit.semis, hit.gain, hit.pan, channel
             ),
-            crate::song::EventKind::Guitar { channel, ev, ahead } => {
+            crate::song::EventKind::Guitar { channel, ev, ahead, .. } => {
                 format!("\"type\":\"guitar\",\"ev\":\"{:?}\",\"ch\":{},\"ahead\":{:.6}", ev, channel, ahead)
             }
             crate::song::EventKind::Tune {

@@ -296,7 +296,7 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
 /// `others_open`: the other strings open and free to ring in sympathy;
 /// else they lie damped under the hand, as in a measurement.
 pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64, others_open: bool) -> Vec<f32> {
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None, human: Default::default() };
     let mut g = GuitarInstrument::new(&spec, SR as f32);
     assert!((1..=STRINGS).contains(&string), "render_note: string {string}, not 1-{STRINGS}");
     let s = (string - 1) as u8;
@@ -320,6 +320,7 @@ fn open_b_spec(preset: Preset) -> GuitarSpec {
         capo: 0,
         gauge6: super::presets::Gauge6::Pb070,
         mics: None,
+        human: Default::default(),
     }
 }
 
@@ -518,7 +519,7 @@ fn check_chain(preset: Preset) -> String {
         .collect();
     out += &format!("  body |p/F| {}\n", resp.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
     for s in [6usize, 4, 2, 1] {
-        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
+        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None, human: Default::default() };
         let mut g = GuitarInstrument::new(&spec, SR as f32);
         g.set_param(crate::song::Param::GtrHuman, 0.0);
         for o in 0..STRINGS {
@@ -1108,7 +1109,7 @@ mod tests {
                 "bpm 90\ntrack g guitar=nylon gtr_finger={finger}\nR:1 2/0:1 2/3:0.5 3/2:0.5 1/0 4/2:0.25 4/4:0.25 Am:2 2*7:1\n"
             );
             let song = crate::song::parse_song_text(&text).unwrap();
-            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None };
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None, human: Default::default() };
             let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
             // the song's beats for each pluck, and each strum's first string
             let mut beats: Vec<u64> = Vec::new();
@@ -1333,7 +1334,7 @@ pub fn harmonic_case(
     muted: &[usize],
 ) -> Result<(f64, f64, f64, f64), String> {
     use crate::song::Param;
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None, human: Default::default() };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
     let f1 = midi_hz(standard()[s - 1] as f64);
     let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);

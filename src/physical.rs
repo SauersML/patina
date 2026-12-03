@@ -1860,9 +1860,9 @@ impl Instrument {
     }
 
     /// A guitar track's event (song.rs EventKind::Guitar).
-    pub fn guitar_event(&mut self, ev: &crate::guitar::GtrEvent, ahead: f64) {
+    pub fn guitar_event(&mut self, ev: &crate::guitar::GtrEvent, ahead: f64, at: f64) {
         if let Body::Guitar(g) = &mut self.body {
-            g.event_ahead(ev, ahead);
+            g.event_song(ev, ahead, at);
         }
     }
 
