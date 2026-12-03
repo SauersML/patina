@@ -39,6 +39,7 @@ jobs:
           $X note 2 0 nylon 0.7 | tee -a out/checks.txt
           $X song songs/guitar.song | tee -a out/checks.txt
           $X release | tee -a out/checks.txt
+          for g in steel nylon; do $X chain $g | tee -a out/checks.txt; done
           $X harmonics | tee -a out/checks.txt
       # A/B against real guitars: CC0 recordings from Freesound (the public
       # 128 kbps previews), fetched at run time and checked by sha256. They
