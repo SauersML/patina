@@ -456,6 +456,7 @@ const EXCLUDED: &[Param] = &[
     Param::GtrHuman,
     Param::GtrVibRate,
     Param::GtrAngle,
+    Param::GtrPush,
     Param::StrDamp,
     Param::StrStiff,
     Param::StrPos,

@@ -1096,6 +1096,10 @@ param_table! {
     // free stroke pulling away from the top, - a rest stroke or slap
     // pushing into it; unset: from gtr_finger, -17 plectrum .. +43 finger)
     GtrAngle:        "gtr_angle",      None,      (-90.0, 90.0, Lin);
+    // seconds the picking finger or thumb holds and loads the string
+    // before it lets go (0: from gtr_finger, 1.5 ms plectrum .. 100 ms
+    // fingertip): how fast the stroke is
+    GtrPush:         "gtr_push",       None,      (0.0, 0.1, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1692,7 +1696,8 @@ impl Param {
             | Param::GtrStrum
             | Param::GtrHuman
             | Param::GtrVibRate
-            | Param::GtrAngle => vm.set_instrument_all(self, value),
+            | Param::GtrAngle
+            | Param::GtrPush => vm.set_instrument_all(self, value),
         }
     }
 

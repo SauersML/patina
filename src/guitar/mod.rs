@@ -54,6 +54,12 @@ pub enum DampHow {
     Lift,
     /// the picking hand's palm across the strings (a stop)
     Palm,
+    /// a fingertip of the fretting hand leaning lightly on the ringing
+    /// string a quarter of its vibrating length from the fret or nut, a
+    /// dashpot of `a` times the string's wave impedance (a light graze is
+    /// ~0.005; 3 stops it); it stays until the string is next played, and
+    /// `Lean(0.0)` lifts it
+    Lean(f32),
 }
 
 /// One thing a guitar track does, at its beat. `secs` fields hold the END
@@ -71,7 +77,7 @@ pub enum GtrEvent {
     /// Pluck string `s`. `up`: an upstroke. `dead`: fretting hand muting
     /// (a ghost thud). `harm`: a touching finger at this fret (a harmonic,
     /// lifted just after the pluck). `palm`: palm-muted.
-    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool },
+    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32 },
     /// A strum across the strings: `frets[i]` is string i's fret (None =
     /// muted by the hand, still hit by the pick), `up` the direction,
     /// `top` how many strings from the edge the pick reaches (6 = all),
@@ -108,6 +114,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrHuman
             | Param::GtrVibRate
             | Param::GtrAngle
+            | Param::GtrPush
     )
 }
 
@@ -137,6 +144,9 @@ pub struct GtrParams {
     /// the stroke's direction, degrees from the top's plane (+ away from
     /// it); None: from `finger`
     pub angle: Option<f32>,
+    /// seconds the picking hand holds and loads the string before it
+    /// lets go; 0 = from `finger` (1.5 ms plectrum .. 100 ms fingertip)
+    pub push: f32,
 }
 
 impl Default for GtrParams {
@@ -151,6 +161,7 @@ impl Default for GtrParams {
             human: 1.0,
             vib_rate: 5.5,
             angle: None,
+            push: 0.0,
         }
     }
 }
