@@ -1072,15 +1072,22 @@ param_table! {
     StrMute:         "str_mute",       None,      (0.0, 1.0, Lin);
     // The guitar (guitar/, `track NAME guitar`): the picking point as a
     // fraction of the scale from the saddle, plectrum 0 .. fingertip 1,
-    // palm mute, string height times the setup's, seconds a strum takes
-    // across six strings, the hands' scatter, vibrato rate in Hz
+    // the edge the string slips off (0 hard: a plectrum's or a nail's ..
+    // 1 a fingertip's flesh; unset, it follows the hand), palm mute,
+    // string height times the setup's, seconds a strum takes across six
+    // strings, the hands' scatter, vibrato rate in Hz
     GtrPos:          "gtr_pos",        None,      (0.03, 0.5, Lin);
     GtrFinger:       "gtr_finger",     None,      (0.0, 1.0, Lin);
+    GtrEdge:         "gtr_edge",       None,      (0.0, 1.0, Lin);
     GtrPalm:         "gtr_palm",       None,      (0.0, 1.0, Lin);
     GtrAction:       "gtr_action",     None,      (0.2, 3.0, Log);
     GtrStrum:        "gtr_strum",      None,      (0.002, 0.2, Log);
     GtrHuman:        "gtr_human",      None,      (0.0, 2.0, Lin);
     GtrVibRate:      "gtr_vib_rate",   None,      (1.0, 12.0, Lin);
+    // ...and the stroke's direction, degrees from the top's plane (+ a
+    // free stroke pulling away from the top, - a rest stroke or slap
+    // pushing into it; unset: from gtr_finger, -17 plectrum .. +43 finger)
+    GtrAngle:        "gtr_angle",      None,      (-90.0, 90.0, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1671,11 +1678,13 @@ impl Param {
             | Param::AddWidth
             | Param::GtrPos
             | Param::GtrFinger
+            | Param::GtrEdge
             | Param::GtrPalm
             | Param::GtrAction
             | Param::GtrStrum
             | Param::GtrHuman
-            | Param::GtrVibRate => vm.set_instrument_all(self, value),
+            | Param::GtrVibRate
+            | Param::GtrAngle => vm.set_instrument_all(self, value),
         }
     }
 
@@ -3322,6 +3331,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut gtr_damp: Option<String> = None;
                 let mut gtr_gauge6: Option<crate::guitar::presets::Gauge6> = None;
                 let mut gtr_mics: Option<crate::guitar::body::Mics> = None;
+                let mut gtr_body_size: Option<f64> = None;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
                 let inst_line = line.split_whitespace().skip(2).any(|o| {
@@ -3496,6 +3506,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         gtr_damp = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("mics=") {
                         gtr_mics = Some(crate::guitar::parse_mics(v).map_err(err)?);
+                    } else if let Some(v) = opt.strip_prefix("body_size=") {
+                        let (lo, hi) = crate::guitar::body::BODY_SIZE;
+                        gtr_body_size = Some(v.parse::<f64>().ok().filter(|x| (lo..=hi).contains(x)).ok_or_else(|| {
+                            err(format!("body_size={}: a scale of the body, {}-{} (1 is the preset's own)", v, lo, hi))
+                        })?);
                     } else if let Some(v) = opt.strip_prefix("gauge6=") {
                         gtr_gauge6 = Some(crate::guitar::presets::Gauge6::from_name(v).ok_or_else(|| {
                             err(format!(
@@ -3702,8 +3717,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let tuning = gtr_tune.unwrap_or(crate::guitar::score::STANDARD);
                     let capo = gtr_capo.unwrap_or(0);
                     let gauge6 = gtr_gauge6.unwrap_or_default();
+                    let body_size = gtr_body_size.unwrap_or(1.0);
                     if let Some(m) = &gtr_mics {
-                        crate::guitar::body::GuitarBody::check_mics(preset, m).map_err(err)?;
+                        crate::guitar::body::GuitarBody::check_mics_sized(preset, m, body_size).map_err(err)?;
                     }
                     if gauge6 != crate::guitar::presets::Gauge6::Set
                         && preset != crate::guitar::presets::Preset::Steel
@@ -3721,7 +3737,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
-                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6, mics: gtr_mics },
+                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6, mics: gtr_mics, body_size },
                     ));
                 } else if gtr_capo.is_some()
                     || gtr_tune.is_some()
@@ -3729,8 +3745,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     || gtr_damp.is_some()
                     || gtr_gauge6.is_some()
                     || gtr_mics.is_some()
+                    || gtr_body_size.is_some()
                 {
-                    return Err(err("capo=, tune=, grid=, damp=, gauge6= and mics= belong to a guitar track".into()));
+                    return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar track".into()));
                 }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {

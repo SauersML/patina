@@ -296,7 +296,7 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
 /// `others_open`: the other strings open and free to ring in sympathy;
 /// else they lie damped under the hand, as in a measurement.
 pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64, others_open: bool) -> Vec<f32> {
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None, body_size: 1.0 };
     let mut g = GuitarInstrument::new(&spec, SR as f32);
     assert!((1..=STRINGS).contains(&string), "render_note: string {string}, not 1-{STRINGS}");
     let s = (string - 1) as u8;
@@ -320,6 +320,7 @@ fn open_b_spec(preset: Preset) -> GuitarSpec {
         capo: 0,
         gauge6: super::presets::Gauge6::Pb070,
         mics: None,
+        body_size: 1.0,
     }
 }
 
@@ -518,7 +519,7 @@ fn check_chain(preset: Preset) -> String {
         .collect();
     out += &format!("  body |p/F| {}\n", resp.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
     for s in [6usize, 4, 2, 1] {
-        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
+        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None, body_size: 1.0 };
         let mut g = GuitarInstrument::new(&spec, SR as f32);
         g.set_param(crate::song::Param::GtrHuman, 0.0);
         for o in 0..STRINGS {
@@ -966,6 +967,46 @@ mod tests {
         assert!(bad.is_empty(), "re-pick:\n{}", bad.join("\n"));
     }
 
+    /// A nail lets the string go like a plectrum's edge: with the finger's
+    /// push, angle and force unchanged, a hard edge's quick, narrow release
+    /// (`gtr_edge=0`) keeps the upper partials that the flesh's slower,
+    /// wider one (the finger's own edge, unset) rounds off, and leaves the
+    /// fundamental as it was.
+    #[test]
+    fn a_nail_lets_go_like_a_pick() {
+        let preset = Preset::Steel;
+        let f1 = super::midi_hz(64.0);
+        let b = super::super::string::inharmonicity(&preset.strings()[0], preset.neck().scale, f1);
+        let render = |opts: &str| -> Vec<f64> {
+            // the string set high over the frets (gtr_action=3): a hard pull
+            // away from the top swings back onto the top frets, and their
+            // buzz fills the upper partials whatever the edge
+            let text = format!("bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel gtr_finger=1 gtr_human=0 gtr_action=3 {opts}\n>1.0 1/0:2L@0.5\n");
+            let song = crate::song::parse_song_text(&text).unwrap();
+            crate::song::render_offline(&song, super::SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect()
+        };
+        // partial k over 100 ms from 10 ms after the release, dB
+        let level = |x: &[f64], k: f64| -> f64 {
+            let (i0, n) = ((1.01 * super::SR) as usize, (0.1 * super::SR) as usize);
+            let seg = &x[i0..i0 + n];
+            let fk = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+            let w = 2.0 * std::f64::consts::PI * fk / super::SR;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, v) in seg.iter().enumerate() {
+                let h = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+                re += v * h * (w * i as f64).cos();
+                im -= v * h * (w * i as f64).sin();
+            }
+            10.0 * (re * re + im * im + 1e-30).log10()
+        };
+        let (flesh, nail) = (render(""), render("gtr_edge=0"));
+        let low = level(&nail, 1.0) - level(&flesh, 1.0);
+        let high = (12..=18).map(|k| level(&nail, k as f64) - level(&flesh, k as f64)).sum::<f64>() / 7.0;
+        println!("nail re flesh: partial 1 {low:+.1} dB, partials 12-18 {high:+.1} dB");
+        assert!(low.abs() < 1.5, "a nail moved the fundamental {low:+.1} dB");
+        assert!(high > 6.0, "a nail kept the upper partials only {high:+.1} dB over flesh");
+    }
+
     /// Modes 2-7 on all six strings, steel and nylon, plectrum and finger:
     /// each harmonic's strongest sound is its partial, within 20 c.
     #[test]
@@ -1108,7 +1149,7 @@ mod tests {
                 "bpm 90\ntrack g guitar=nylon gtr_finger={finger}\nR:1 2/0:1 2/3:0.5 3/2:0.5 1/0 4/2:0.25 4/4:0.25 Am:2 2*7:1\n"
             );
             let song = crate::song::parse_song_text(&text).unwrap();
-            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None };
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None, body_size: 1.0 };
             let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
             // the song's beats for each pluck, and each strum's first string
             let mut beats: Vec<u64> = Vec::new();
@@ -1333,7 +1374,7 @@ pub fn harmonic_case(
     muted: &[usize],
 ) -> Result<(f64, f64, f64, f64), String> {
     use crate::song::Param;
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default(), mics: None, body_size: 1.0 };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
     let f1 = midi_hz(standard()[s - 1] as f64);
     let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);

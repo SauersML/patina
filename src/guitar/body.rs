@@ -102,6 +102,21 @@ const STAT_GAP_GROWTH: f64 = 0.6;
 /// Radiated level is flat to here, then falls 6 dB/octave (assumption).
 const RAD_FLAT_TO_HZ: f64 = 4_000.0;
 
+/// `body_size=`: the range of body sizes, as a scale of the preset's body.
+///
+/// A body `s` times the size is the same design scaled in every length,
+/// plate thicknesses and bracing included, same woods (the similarity
+/// scaling of the violin family's design studies, Schelleng 1963, Science
+/// 140 3562; Hutchins 1967): every mode frequency goes as 1/s (a plate's
+/// as thickness / width^2, the Helmholtz air mode as
+/// sqrt(hole area / (volume x neck length))), every mass as s^3, every
+/// area as s^2, the cavity as s^3, so the modes per hertz go as s and the
+/// bridge's admittance at a scaled frequency as s^-2 (n / 4M). The
+/// saddles, strings and neck are not scaled: a bigger box under the same
+/// strings. 1 is the preset's own body. Bigger than about 1.1 is a jumbo
+/// or baritone box (A0 near 90 Hz for the steel body at 1.13).
+pub const BODY_SIZE: (f64, f64) = (0.8, 1.3);
+
 /// Target mean bridge conductance Re(Y), dB re 1 m/s/N, against Hz,
 /// interpolated in log frequency (read off Woodhouse et al. 2012 Fig 2:
 /// coupled-mode cluster 150-250 Hz, dip 400-500, then |Y| in -40..-50 dB;
@@ -168,6 +183,7 @@ pub type Mics = [[f64; 3]; 2];
 
 /// Where the body's radiating parts are, m (x from the tail end along the
 /// body, y across, z out of the top).
+#[derive(Clone, Copy)]
 struct Geometry {
     /// the bridge (saddle) centre
     bridge: [f64; 3],
@@ -183,6 +199,26 @@ struct Geometry {
 }
 
 impl Geometry {
+    /// The same body `s` times the size (see `BODY_SIZE`), grown about the
+    /// saddle: the bridge stays where it is in the frame, so microphones
+    /// placed for the preset's body (`mics=`) keep their place relative to
+    /// the bridge and the soundhole's side of it; the tail end moves out.
+    fn scaled(&self, s: f64) -> Geometry {
+        if s == 1.0 {
+            return *self;
+        }
+        let b = self.bridge;
+        let p = |v: [f64; 3]| [b[0] + (v[0] - b[0]) * s, b[1] + (v[1] - b[1]) * s, b[2] + (v[2] - b[2]) * s];
+        let x = |v: f64| b[0] + (v - b[0]) * s;
+        Geometry {
+            bridge: b,
+            top: p(self.top),
+            back: p(self.back),
+            hole: p(self.hole),
+            hole_r: self.hole_r * s,
+            bouts: [(x(self.bouts[0].0), self.bouts[0].1 * s), (x(self.bouts[1].0), self.bouts[1].1 * s)],
+        }
+    }
     /// The pistons, then the ~10 cm cells of the top (centres on a 10 cm
     /// grid inside the outline, off the soundhole).
     fn sources(&self) -> Vec<[f64; 3]> {
@@ -434,8 +470,13 @@ impl GuitarBody {
     /// Whether `mics` can hear `preset`'s body: every radiating part
     /// 0.02-3 m from each microphone.
     pub fn check_mics(preset: Preset, mics: &Mics) -> Result<(), String> {
+        Self::check_mics_sized(preset, mics, 1.0)
+    }
+
+    /// `check_mics` for the body `size` times the preset's (`body_size=`).
+    pub fn check_mics_sized(preset: Preset, mics: &Mics, size: f64) -> Result<(), String> {
         for (i, m) in mics.iter().enumerate() {
-            for p in data_of(preset).geo.sources() {
+            for p in data_of(preset).geo.scaled(size).sources() {
                 let r = ((m[0] - p[0]).powi(2) + (m[1] - p[1]).powi(2) + (m[2] - p[2]).powi(2)).sqrt();
                 if !(0.02..=MAX_MIC_M).contains(&r) {
                     return Err(format!(
@@ -452,13 +493,26 @@ impl GuitarBody {
 
     /// The body heard by microphones at `mics` (None: the default pair).
     pub fn with_mics(preset: Preset, sr: f64, mics: Option<Mics>) -> Self {
+        Self::with_size(preset, sr, mics, 1.0)
+    }
+
+    /// The preset's body made `size` times as big (`body_size=`, see
+    /// `BODY_SIZE`), heard by microphones at `mics` (None: its default pair).
+    pub fn with_size(preset: Preset, sr: f64, mics: Option<Mics>, size: f64) -> Self {
+        assert!(
+            (BODY_SIZE.0..=BODY_SIZE.1).contains(&size),
+            "body_size={size}: {}-{}",
+            BODY_SIZE.0,
+            BODY_SIZE.1
+        );
         let data = data_of(preset);
-        let (modes, low) = build_modes(data, sr);
+        let (modes, low) = build_modes(data, sr, size);
         let n = modes.len();
         let dt = 1.0 / sr;
-        let sources = data.geo.sources();
-        let mics = mics.unwrap_or_else(|| data.geo.default_mics());
-        if let Err(e) = Self::check_mics(preset, &mics) {
+        let geo = data.geo.scaled(size);
+        let sources = geo.sources();
+        let mics = mics.unwrap_or_else(|| geo.default_mics());
+        if let Err(e) = Self::check_mics_sized(preset, &mics, size) {
             panic!("{e}");
         }
         let mut mic_gain = [Vec::new(), Vec::new()];
@@ -949,7 +1003,9 @@ fn solve3(a: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
     x
 }
 
-fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
+/// The body's modes at `s` times the preset's size (`BODY_SIZE`; 1 is the
+/// preset itself, and at 1 every number below is the unscaled one exactly).
+fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
     let top = TOP_HZ.min(0.45 * sr);
     let mut rng = Rng::new(crate::rng::seed(data.seed));
     // saddle positions across the bridge, -1 (high e) .. +1 (low E)
@@ -960,11 +1016,23 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     let _ = data.spacing; // shapes are linear in xi, so the width cancels
     let c0 = RHO_AIR / (4.0 * PI * MIC_R);
 
-    // 1. the coupled modes
-    let (low, parts, solved) = solve_low(&data.low);
+    // 1. the coupled modes (scaled: frequencies 1/s, masses s^3, areas s^2,
+    // the cavity s^3)
+    let l = &data.low;
+    let lm = LowModel {
+        target: [l.target[0] / s, l.target[1] / s, l.target[2] / s],
+        q: l.q,
+        m_top: l.m_top * s * s * s,
+        m_back: l.m_back * s * s * s,
+        back_area: l.back_area,
+        a_hole: l.a_hole * s * s,
+        vol: l.vol * s * s * s,
+        f_helm: l.f_helm / s,
+    };
+    let (low, parts, solved) = solve_low(&lm);
     // which top cell each higher mode radiates from: its own stream, so the
     // modes keep the draws they had
-    let n_cells = data.geo.sources().len() - 3;
+    let n_cells = data.geo.scaled(s).sources().len() - 3;
     let mut cell_rng = Rng::new(crate::rng::seed(data.seed ^ 0x5eed_ce11));
     let mut modes = Vec::new();
     for i in 0..3 {
@@ -997,8 +1065,9 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     // the published level; frequencies, Qs and the radiation per unit
     // volume are kept. Steel: the factor comes out near 1 (the estimated
     // masses already give Hess's peak).
+    // (a body s times the size: the published peak's admittance times s^-2)
     let strongest = low_peak(&modes);
-    let heavier = strongest / 10f64.powf(data.top_peak_db / 20.0);
+    let heavier = strongest / 10f64.powf((data.top_peak_db - 40.0 * s.log10()) / 20.0);
     for m in modes.iter_mut() {
         m.mass *= heavier;
     }
@@ -1007,16 +1076,20 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     let mut upper: Vec<(f64, f64, Shape, ModeKind)> = data
         .published
         .iter()
-        .filter(|m| m.0 < top)
-        .map(|&(f, q, sh)| (f, q, sh, ModeKind::Published))
+        .filter(|m| m.0 / s < top)
+        .map(|&(f, q, sh)| (f / s, q, sh, ModeKind::Published))
         .collect();
     // Rayleigh gaps with unit mean: sigma sqrt(-2 ln u), sigma = sqrt(2/pi)
     let rayleigh_sigma = (2.0 / PI).sqrt();
+    // (scaled: the bands' edges as 1/s, except the top of the bank; the mean
+    // gap at f is the unscaled one at f s, over s)
+    let gap_at = |f: f64| stat_gap(f * s) / s;
     for &(lo, hi) in data.stat_bands {
-        let mut f = lo;
+        let hi = if hi >= TOP_HZ { hi } else { hi / s };
+        let mut f = lo / s;
         loop {
             let u = (1.0 - uni(&mut rng)).max(1e-12);
-            f += stat_gap(f) * rayleigh_sigma * (-2.0 * u.ln()).sqrt();
+            f += gap_at(f) * rayleigh_sigma * (-2.0 * u.ln()).sqrt();
             if f >= hi.min(top) {
                 break;
             }
@@ -1032,10 +1105,10 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
         // (the statistical modes use their mean gap: the density is what
         // sets the mean, the random gaps only scatter the peaks)
         let gap = if kind == ModeKind::Statistical {
-            stat_gap(hz)
+            gap_at(hz)
         } else {
-            let below = if j > 0 { upper[j - 1].0 } else { hz - stat_gap(hz) };
-            let above = if j + 1 < n { upper[j + 1].0 } else { hz + stat_gap(hz) };
+            let below = if j > 0 { upper[j - 1].0 } else { hz - gap_at(hz) };
+            let above = if j + 1 < n { upper[j + 1].0 } else { hz + gap_at(hz) };
             0.5 * (above - below)
         };
         let mut phi = [0.0; STRINGS];
@@ -1056,7 +1129,8 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
         // mean Re Y = n / (4 M) with n = 1/gap modes per Hz, averaged over
         // the six saddles (M is the mass at unit participation)
         let phi2 = phi.iter().map(|x| x * x).sum::<f64>() / STRINGS as f64;
-        let mass = phi2 / (4.0 * mean_conductance(hz) * gap);
+        // (scaled: the conductance at f is the unscaled one at f s, times s^-2)
+        let mass = phi2 / (4.0 * (mean_conductance(hz * s) / (s * s)) * gap);
         let tilt = modal_angle(&mut rng).tan();
         let mut psi = [0.0; STRINGS];
         for s in 0..STRINGS {
@@ -1065,7 +1139,9 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
         // radiation: mean |p|^2 per unit force from a mode is
         // c0^2 S^2 w_j pi Q / (2 M^2) times its density 1/(2 pi gap), so
         // S = 2 L g M sqrt(gap / (w_j Q)) gives mean |p| = c0 L g
-        let g = if hz <= RAD_FLAT_TO_HZ { 1.0 } else { RAD_FLAT_TO_HZ / hz };
+        // (a thicker plate reaches coincidence lower: the knee as 1/s)
+        let rad_flat = RAD_FLAT_TO_HZ / s;
+        let g = if hz <= rad_flat { 1.0 } else { rad_flat / hz };
         let size = 2.0 * piston_level * g * mass * (gap / (2.0 * PI * hz * q)).sqrt();
         let sign0 = if uni(&mut rng) < 0.5 { -1.0 } else { 1.0 };
         // (a second sign was once drawn here for the other microphone;
@@ -1100,6 +1176,42 @@ mod tests {
 
     fn mag((a, b): (f64, f64)) -> f64 {
         (a * a + b * b).sqrt()
+    }
+
+    /// body_size=: at 1 the body is the preset's to the bit; at s every
+    /// coupled and published mode sits at 1/s of its frequency, the bank
+    /// has more modes per hertz, and the low modes' admittance peak is s^-2
+    /// of the preset's.
+    #[test]
+    fn body_size_scales_every_mode() {
+        for preset in [Preset::Steel, Preset::Nylon] {
+            let a = GuitarBody::new(preset, SR);
+            let one = GuitarBody::with_size(preset, SR, None, 1.0);
+            assert_eq!(a.modes().len(), one.modes().len());
+            for (x, y) in a.modes().iter().zip(one.modes()) {
+                assert_eq!(x.hz.to_bits(), y.hz.to_bits());
+                assert_eq!(x.mass.to_bits(), y.mass.to_bits());
+                assert_eq!(x.rad[0].to_bits(), y.rad[0].to_bits());
+            }
+            let s = 1.13;
+            let c = GuitarBody::with_size(preset, SR, None, s);
+            for i in 0..3 {
+                let r = c.modes()[i].hz * s / a.modes()[i].hz;
+                assert!((r - 1.0).abs() < 1e-6, "{preset:?} coupled mode {i}: ratio {r}");
+            }
+            let publ = |b: &GuitarBody| -> Vec<f64> {
+                b.modes().iter().filter(|m| m.kind == ModeKind::Published).map(|m| m.hz).collect()
+            };
+            let (pa, pc) = (publ(&a), publ(&c));
+            assert_eq!(pa.len(), pc.len());
+            for (x, y) in pa.iter().zip(&pc) {
+                assert!((y * s / x - 1.0).abs() < 1e-12);
+            }
+            assert!(c.modes().len() > a.modes().len(), "{preset:?}: {} modes at 1.13, {} at 1", c.modes().len(), a.modes().len());
+            let db = 20.0 * (low_peak(&c.modes()[..3]) / low_peak(&a.modes()[..3])).log10();
+            assert!((db + 40.0 * s.log10()).abs() < 0.05, "{preset:?}: peak {db:.2} dB, want {:.2}", -40.0 * s.log10());
+            println!("{preset:?} at {s}: A0 {:.1} Hz, {} modes, peak {db:+.2} dB", c.modes()[0].hz, c.modes().len());
+        }
     }
 
     #[test]
