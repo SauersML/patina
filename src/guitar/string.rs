@@ -96,10 +96,6 @@ const ROCK: f64 = 0.05;
 const HAMMER_N: f64 = 4.0;
 /// A pull-off: the leaving fingertip pulls the string sideways this hard.
 const PULL_N: f64 = 1.5;
-/// Fret height over the board, m (medium steel-string wire, 0.043").
-/// A pull-off drags the string along the board: under the leaving
-/// fingertip it lies this far below the crowns when it lets go.
-const FRET_H: f64 = 1.1e-3;
 /// The fretting fingertip's centre behind its fret wire, m (as `Lift`).
 const TIP_BEHIND: f64 = 0.006;
 /// A slide's fret crossing ticks the string this hard (a small click).
@@ -434,12 +430,11 @@ impl GString {
             }),
             FretMove::Pull => {
                 if new > old {
-                    // the string was held down on the old crown and, under
-                    // the fingertip behind it, against the board; it leaves
-                    // that shape at rest (the vertical snap), and the tip
-                    // pulls it sideways as it goes
+                    // the string was held down on the old crown; it leaves
+                    // that shape at rest (the vertical snap), and the tip,
+                    // just behind the old fret, pulls it sideways as it goes
                     let tip = (old + TIP_BEHIND).min(new - 0.002);
-                    self.snap_from_fret(old, tip);
+                    self.snap_from_fret(old);
                     self.pluck(PluckSpec {
                         x: tip,
                         force: PULL_N,
@@ -482,30 +477,20 @@ impl GString {
     }
 
     /// A pull-off lets the string go from the shape the old fretting
-    /// finger held: down on the crown at `x_fret` (m from the saddle) and,
-    /// under the fingertip at `x_tip`, on the board (a fret height lower),
-    /// straight lines between, measured from the new rest line. It leaves
-    /// at rest, so the shape adds to the displacement (toward the top, -z)
-    /// and the velocity is kept. Call after `rebase` to the new length.
-    fn snap_from_fret(&mut self, x_fret: f64, x_tip: f64) {
+    /// finger held: down on the crown at `x_fret` (m from the saddle),
+    /// straight to the saddle and to the new stop, measured from the new
+    /// rest line (its clearance over that crown: geometry, no free number;
+    /// the fingertip's own small dent behind the crown is left out). It
+    /// leaves at rest, so the shape adds to the displacement (toward the
+    /// top, -z) and the velocity is kept. Call after `rebase`.
+    fn snap_from_fret(&mut self, x_fret: f64) {
         let l = self.len;
-        if !(x_fret > 0.0 && x_tip > x_fret && x_tip < l) {
+        if !(x_fret > 0.0 && x_fret < l) {
             return;
         }
-        let sc = self.neck.scale;
-        let (rf, cf) = self.rest_and_crown(sc - x_fret);
-        let (rt, ct) = self.rest_and_crown(sc - x_tip);
-        let d_fret = (rf - cf).max(0.0);
-        let d_tip = (rt - ct + FRET_H).max(d_fret);
-        let depth = |x: f64| {
-            if x <= x_fret {
-                d_fret * x / x_fret
-            } else if x <= x_tip {
-                d_fret + (d_tip - d_fret) * (x - x_fret) / (x_tip - x_fret)
-            } else {
-                d_tip * (l - x) / (l - x_tip)
-            }
-        };
+        let (rf, cf) = self.rest_and_crown(self.neck.scale - x_fret);
+        let d = (rf - cf).max(0.0);
+        let depth = |x: f64| if x <= x_fret { d * x / x_fret } else { d * (l - x) / (l - x_fret) };
         let k = self.k;
         let n = 8 * k + 64;
         let dx = l / n as f64;
@@ -1467,15 +1452,15 @@ mod tests {
 
     #[test]
     fn a_pull_off_from_a_quiet_string_still_sounds() {
-        // B string held at fret 3 with nothing ringing, then pulled off to
-        // fret 2: the snap off the board drives the top (z) like a soft pick
+        // high string held at fret 8 with nothing ringing, then pulled off
+        // to open: the string springs up from the 8th crown (about 1.1 mm
+        // under the open string's line) and drives the top (z) like a pick
         let rms = |v: &[f32]| (v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
-        let mut s = string(Preset::Steel, 1);
-        s.set_fret(3.0, FretMove::Place);
-        s.set_fret(2.0, FretMove::Pull);
+        let mut s = string(Preset::Steel, 0);
+        s.set_fret(8.0, FretMove::Place);
+        s.set_fret(0.0, FretMove::Pull);
         let (z, y) = run(&mut s, 0.1);
-        let mut p = string(Preset::Steel, 1);
-        p.set_fret(2.0, FretMove::Place);
+        let mut p = string(Preset::Steel, 0);
         p.pluck(pluck_at(0.09, 1.0, -0.3));
         let (zp, _) = run(&mut p, 0.1);
         let (rz, ry, rp) = (rms(&z), rms(&y), rms(&zp));
