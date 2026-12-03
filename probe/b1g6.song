@@ -1,0 +1,6 @@
+# probe: open B1 on gauge6=pb070 at +33 c, thumb, vel 0.7, four plucks (room off)
+bpm 60
+automate reverb_wet
+0
+track gtr guitar=steel gauge6=pb070 tune=B1+33c,F#2+37c,B2+38c,F#3+41c,B3+38c,D#4+35c gtr_finger=1 gtr_human=0
+>1 B1/6:2.8@0.7 >4 B1/6:2.8@0.7
