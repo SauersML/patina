@@ -7688,6 +7688,50 @@ mod tests {
         }
     }
 
+    /// A slack string under a stepped `gtr_action` lane (the report: five
+    /// strings let down to A1, a 96/s plectrum tremolo, the action stepped
+    /// 0.2 <-> 1.2 or 0.2 <-> 2.0 at 27 Hz) used to blow up: a raw peak
+    /// pinned at full scale, then silence for the rest of the song. Each
+    /// passage stays finite, within 2.5x the peak of the same tremolo with
+    /// the action held at either end, and still sounds in its last half
+    /// second.
+    #[test]
+    fn stepped_action_on_slack_strings_stays_bounded() {
+        let order = [6, 2, 4, 1, 5, 3];
+        let render = |lane: &str| -> Vec<f32> {
+            let picks: Vec<String> = (0..288).map(|k| format!("{}/0:0.0104167@1.000", order[k % 6])).collect();
+            let text = format!(
+                "bpm 60\ntail 0.5\n\
+                 track g guitar=steel tune=A1,A1+9c,A1-13c,A1+22c,A1-6c,A2+16c gtr_finger=0 gtr_pos=0.08 gtr_human=0.3\n\
+                 {}\nautomate g.gtr_action\n{lane}\n",
+                picks.join(" ")
+            );
+            let song = parse_song(&text).unwrap();
+            render_offline(&song, 48000.0).map(|(l, r)| l.abs().max(r.abs())).collect()
+        };
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |a, &v| a.max(v));
+        let rms = |x: &[f32]| (x.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        // the last half second of the tremolo (it runs 3 s)
+        let end = |x: &[f32]| x[(2.5 * 48000.0) as usize..(3.0 * 48000.0) as usize].to_vec();
+        // the references: the same tremolo with the action held at either end
+        let held = |a: f64| {
+            let x = render(&format!("{a} {a}:3"));
+            assert!(x.iter().all(|v| v.is_finite()) && peak(&x) > 0.0);
+            (peak(&x), rms(&end(&x)))
+        };
+        let low = held(0.2);
+        for hi in [1.2, 2.0] {
+            let high = held(hi);
+            let (p0, r0) = (low.0.max(high.0), low.1.min(high.1));
+            let x = render(&format!("{{0.2 + {}*(0.5 + 0.5*square(27*s))}}:3@1024", hi - 0.2));
+            let (p, r) = (peak(&x), rms(&end(&x)));
+            println!("action 0.2 <-> {hi} at 27 Hz: peak {p:.3} (held {p0:.3}), last 0.5 s rms {r:.4} (held {r0:.4})");
+            assert!(x.iter().all(|v| v.is_finite()), "0.2 <-> {hi}: not finite");
+            assert!(p < 2.5 * p0, "0.2 <-> {hi}: peak {p} against {p0} held");
+            assert!(r > 0.3 * r0, "0.2 <-> {hi}: silent at the end (rms {r} against {r0} held)");
+        }
+    }
+
     /// Velocity response and mono mode are voice-level patch lines: the
     /// neutral base keeps the original response, a patch sets them, a
     /// saved patch carries them, and per-track automation reaches them.

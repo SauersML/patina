@@ -1338,6 +1338,37 @@ mod tests {
         assert!(e_hard.is_finite() && e_hard < 1e-2);
     }
 
+    /// The action stepped 2.0 <-> 0.2 at 27 Hz under a ringing slack
+    /// string (string 2 let down to A1): the frets come up under it and
+    /// drop away 54 times a second. A setup change does no work on the
+    /// string, so once the pluck has let go its energy never grows (it
+    /// used to: each step put the frets inside the string and the contact
+    /// spring threw it off, more each time, until it ran to infinity).
+    #[test]
+    fn stepped_action_on_a_slack_string_adds_no_energy() {
+        let p = Preset::Steel.strings()[1];
+        let mut s = GString::new(p, Preset::Steel.neck(), 33.0, SR, 1);
+        s.set_action(0.2);
+        s.pluck(pluck_at(0.06, 1.5, 0.5 * PI));
+        for _ in 0..(0.01 * SR) as usize {
+            s.step(0.0, 0.0, 0.0, 0.0);
+        }
+        let e0 = s.energy();
+        let (mut e_max, mut buzzed) = (0.0f64, 0.0f64);
+        let half = (SR / 54.0) as usize;
+        for n in 0..(2.0 * SR) as usize {
+            if n % half == 0 {
+                s.set_action(if (n / half) % 2 == 0 { 2.0 } else { 0.2 });
+            }
+            s.step(0.0, 0.0, 0.0, 0.0);
+            e_max = e_max.max(s.energy());
+            buzzed = buzzed.max(s.contact_force());
+        }
+        println!("stepped action, slack string: energy {e0:.3e} after the pluck, {e_max:.3e} max, contact {buzzed:.3} N peak");
+        assert!(e_max.is_finite() && e_max < 1.25 * e0, "{e0} -> {e_max}");
+        assert!(buzzed > 0.0, "the slack string never met a fret");
+    }
+
     #[test]
     fn tension_modulation_starts_sharp() {
         let early = |force: f64| {
