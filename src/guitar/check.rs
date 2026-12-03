@@ -977,7 +977,10 @@ mod tests {
         let f1 = super::midi_hz(64.0);
         let b = super::super::string::inharmonicity(&preset.strings()[0], preset.neck().scale, f1);
         let render = |opts: &str| -> Vec<f64> {
-            let text = format!("bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel gtr_finger=1 gtr_human=0 {opts}\n>1.0 1/0:2L@0.7\n");
+            // the string set high over the frets (gtr_action=3): a hard pull
+            // away from the top swings back onto the top frets, and their
+            // buzz fills the upper partials whatever the edge
+            let text = format!("bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel gtr_finger=1 gtr_human=0 gtr_action=3 {opts}\n>1.0 1/0:2L@0.5\n");
             let song = crate::song::parse_song_text(&text).unwrap();
             crate::song::render_offline(&song, super::SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect()
         };
