@@ -158,23 +158,10 @@ struct Damper {
 
 /// A pluck in flight: its spec, time since it began, and its force's
 /// projection on each mode (sin(kappa x) times the Gaussian's transform).
-/// `hold`: the motion the string already had when the pick caught it, along
-/// the pull, followed mode by mode (see `GString::hold`).
 struct Pluck {
     spec: PluckSpec,
     t: f64,
     shape: Vec<f64>,
-    hold: Option<Hold>,
-}
-
-/// The string's earlier motion under a pick that holds it: modal
-/// displacements now and one sample back, the last sample's holding force
-/// per mode, and the contact's displacement when the pick caught it.
-struct Hold {
-    q: Vec<f64>,
-    q1: Vec<f64>,
-    u1: Vec<f64>,
-    caught: f64,
 }
 
 impl Pluck {
@@ -477,20 +464,7 @@ impl GString {
         if spec.r_contact > 0.0 {
             self.dirty_damp = true;
         }
-        // the pick meets the string where it is: what the string was doing
-        // there is followed so that the hold can stop it (`hold`)
-        let (sa, ca) = spec.angle.sin_cos();
-        let k = self.k;
-        let q: Vec<f64> = (0..k).map(|i| sa * self.qz[i] + ca * self.qy[i]).collect();
-        let hold = if q.iter().any(|v| *v != 0.0) {
-            let q1: Vec<f64> = (0..k).map(|i| sa * self.qz1[i] + ca * self.qy1[i]).collect();
-            let u1: Vec<f64> = (0..k).map(|i| sa * self.uz1[i] + ca * self.uy1[i]).collect();
-            let caught = (0..k).map(|i| shape[i] * q[i]).sum();
-            Some(Hold { q, q1, u1, caught })
-        } else {
-            None
-        };
-        self.plucks.push(Pluck { spec, t: 0.0, shape, hold });
+        self.plucks.push(Pluck { spec, t: 0.0, shape });
     }
 
     /// Place (or move) a damping touch: centre x (m from saddle), width (m), resistance (N s/m).
@@ -502,6 +476,17 @@ impl GString {
         d.target = r;
         d.rate = (d.target - d.r).abs() / RAMP_S;
         self.dirty_damp = true;
+    }
+
+    /// Take a touch away at once (no ramp): the hand has already left.
+    pub fn lift_now(&mut self, who: Touch) {
+        let d = &mut self.touches[who as usize];
+        if d.target != 0.0 || d.r != 0.0 {
+            d.target = 0.0;
+            d.r = 0.0;
+            d.rate = 0.0;
+            self.dirty_damp = true;
+        }
     }
 
     pub fn untouch(&mut self, who: Touch) {
@@ -597,15 +582,6 @@ impl GString {
         }
         self.dtm = 0.25 * self.ea * s2;
         (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
-
-        // a pick holding the string: it caught the string where it was and
-        // carries that point with it, so whatever the string was already
-        // doing there is stopped (the caught offset eased out over the push)
-        // while the push's own deflection builds; the string leaves the pick
-        // from the push's deflection, not from that plus the old motion
-        if self.plucks.iter().any(|p| p.hold.is_some()) {
-            self.hold(dtm);
-        }
 
         // a harmonic's fingertip: force -R v at the tip, v from where the
         // string will be with that force on it (implicit: stable at any R)
@@ -982,8 +958,6 @@ impl GString {
             for pl in self.plucks.iter_mut() {
                 pl.spec.x = pl.spec.x.min(l - 0.0005);
                 pluck_shape(&pl.spec, &self.kap[..k], &mut pl.shape);
-                // the modes changed under the pick: it lets the old motion be
-                pl.hold = None;
             }
         }
         self.frets_under();
@@ -1063,61 +1037,6 @@ impl GString {
     }
 
     /// The state's sums: the stretch dT and the bridge-end slopes.
-    /// One sample of every holding pick: the old motion along the pull
-    /// steps freely (the modes' own recursion at this sample's tension) and
-    /// the force that puts the contact where the pick carries it is solved
-    /// against where the modes will be (implicit, like the frets), then
-    /// applied to the string and to the old motion alike. On a string at rest
-    /// when it was caught there is no old motion and nothing is done.
-    fn hold(&mut self, dtm: f64) {
-        let k = self.k;
-        let g = 2.0 / (self.mu * self.len);
-        let mut changed = false;
-        for p in self.plucks.iter_mut() {
-            let Some(h) = p.hold.as_mut() else { continue };
-            let s = &p.spec;
-            let t = p.t;
-            // how firmly it holds: fully through the push, letting go with
-            // the force; where it carries the caught point: back to the push's
-            // own line over the push (the force's rise)
-            let (grip, carry) = if t < s.t_stick {
-                (1.0, 0.5 * (1.0 + (PI * t / s.t_stick).cos()))
-            } else if t < s.t_stick + s.t_release {
-                (0.5 * (1.0 + (PI * (t - s.t_stick) / s.t_release).cos()), 0.0)
-            } else {
-                (0.0, 0.0)
-            };
-            let (mut c, mut comp) = (0.0, 0.0);
-            for i in 0..k.min(h.q.len()) {
-                let a1 = (self.a1[i] + dtm * self.da1[i]).clamp(-self.lim[i], self.lim[i]);
-                let z = a1 * h.q[i] - self.a2[i] * h.q1[i] + self.b1[i] * h.u1[i];
-                h.q1[i] = h.q[i];
-                h.q[i] = z;
-                h.u1[i] = 0.0;
-                c += p.shape[i] * z;
-                comp += g * self.b0[i] * p.shape[i] * p.shape[i];
-            }
-            if grip <= 0.0 || comp <= 0.0 {
-                continue;
-            }
-            let f = grip * (carry * h.caught - c) / comp;
-            let (sa, ca) = s.angle.sin_cos();
-            for i in 0..k.min(h.q.len()) {
-                let u = g * f * p.shape[i];
-                h.q[i] += self.b0[i] * u;
-                h.u1[i] = u;
-                self.qz[i] += self.b0[i] * u * sa;
-                self.uz1[i] += u * sa;
-                self.qy[i] += self.b0[i] * u * ca;
-                self.uy1[i] += u * ca;
-            }
-            changed = true;
-        }
-        if changed {
-            self.sums();
-        }
-    }
-
     fn sums(&mut self) {
         let k = self.k;
         let (mut s2, mut z1, mut z3, mut y1, mut y3) = (0.0, 0.0, 0.0, 0.0, 0.0);
