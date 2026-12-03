@@ -145,6 +145,23 @@ fn smoothstep(u: f64) -> f64 {
     u * u * (3.0 - 2.0 * u)
 }
 
+/// The fret whose wire stops the string while a sliding finger is at
+/// `hand` (fret positions) on its way from `from` to `to`. A fretting finger
+/// sits between two wires and presses the string onto the one on the
+/// bridge side, so the stop moves on by one fret as the finger crosses the
+/// wire between two fretting positions, half-way from one to the next; the
+/// slide starts and ends exactly on `from` and `to` (fractional ones too).
+fn stopped_fret(from: f64, to: f64, hand: f64) -> f64 {
+    let k = (hand + 0.5).floor();
+    if k == (from + 0.5).floor() {
+        from
+    } else if k == (to + 0.5).floor() {
+        to
+    } else {
+        k
+    }
+}
+
 /// A local dashpot on the string: a Gaussian of standard deviation `sw`
 /// at `x`, resistance `r` N s/m now, gliding to `target`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -717,15 +734,23 @@ impl GString {
         let bt = BLOCK as f64 * self.dt;
         if let Some(mut sl) = self.slide {
             sl.t += bt;
-            let pos = sl.from + (sl.to - sl.from) * smoothstep(sl.t / sl.secs);
-            // a fret crossed: the string ticks over its crown
-            if pos.floor() != self.fret_pos.floor() && pos.max(self.fret_pos) >= 1.0 {
-                self.click = true;
+            let done = sl.t >= sl.secs;
+            // the hand moves smoothly, but on a fretted neck the string is
+            // stopped by the wire on the bridge side of the finger: the
+            // sounding length changes in steps, one fret at a time, as the
+            // finger passes over each wire, and each step re-terminates the
+            // string at once (projected, as a fret put down), with a tick as
+            // it rides over the crown. (A smooth glide is a bottleneck's.)
+            let hand = sl.from + (sl.to - sl.from) * smoothstep(sl.t / sl.secs);
+            let stop = if done { sl.to } else { stopped_fret(sl.from, sl.to, hand) };
+            if (stop - self.fret_pos).abs() > 1e-9 {
+                if stop.max(self.fret_pos) >= 1.0 {
+                    self.click = true;
+                }
+                self.fret_pos = stop;
+                self.rebase(self.neck.scale * 2f64.powf(-stop / 12.0));
             }
-            self.fret_pos = pos;
-            self.len = self.neck.scale * 2f64.powf(-pos / 12.0);
-            self.slide = if sl.t >= sl.secs { None } else { Some(sl) };
-            self.dirty_geom = true;
+            self.slide = if done { None } else { Some(sl) };
         }
         for d in self.touches.iter_mut() {
             if d.r != d.target {
@@ -1314,6 +1339,44 @@ mod tests {
         h.set_fret(3.0, FretMove::Hammer);
         run(&mut h, 0.01);
         assert!(h.energy() > 0.0);
+    }
+
+    #[test]
+    fn slide_steps_through_the_frets() {
+        // the finger slides 10 -> 12 over 60 ms: the string sounds fret 10,
+        // then 11, then 12, never in between (the recording's own slide,
+        // ref 3.49-3.56 s: C#6 1131 Hz, D6 1192-1204 Hz for 25-30 ms, D#6
+        // 1267 Hz), and keeps sounding
+        let mut s = string(Preset::Steel, 0);
+        s.set_fret(10.0, FretMove::Place);
+        s.pluck(pluck_at(0.1, 0.5, 0.5 * PI));
+        run(&mut s, 0.1);
+        let e0 = s.energy();
+        s.slide_to(12.0, 0.06);
+        let mut seen = Vec::new();
+        let mut at11 = 0usize;
+        let n = (0.07 * SR) as usize;
+        for _ in 0..n {
+            s.step(0.0, 0.0, 0.0, 0.0);
+            let f = s.fret() as f64;
+            if seen.last() != Some(&f) {
+                seen.push(f);
+            }
+            if f == 11.0 {
+                at11 += 1;
+            }
+        }
+        let share = at11 as f64 / (0.06 * SR);
+        println!("slide 10 -> 12: frets {seen:?}, {:.0}% of the slide on 11", 100.0 * share);
+        assert_eq!(seen, vec![10.0, 11.0, 12.0]);
+        assert!(share > 0.2 && share < 0.6, "{share}");
+        let e1 = s.energy();
+        println!("energy {e0:.3e} -> {e1:.3e}");
+        assert!(e1 > 0.2 * e0 && e1 < 1.5 * e0, "{e0} -> {e1}");
+        let (z, _) = run(&mut s, 1.0);
+        let want = midi_hz(s.p.note as f64 + 12.0);
+        let got = measure_hz(&z, SR as f32, want, 0.1, 0.9);
+        assert!(cents(got, want).abs() < 1.0, "{got} vs {want}");
     }
 
     #[test]
