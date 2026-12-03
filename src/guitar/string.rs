@@ -478,6 +478,17 @@ impl GString {
         self.dirty_damp = true;
     }
 
+    /// Take a touch away at once (no ramp): the hand has already left.
+    pub fn lift_now(&mut self, who: Touch) {
+        let d = &mut self.touches[who as usize];
+        if d.target != 0.0 || d.r != 0.0 {
+            d.target = 0.0;
+            d.r = 0.0;
+            d.rate = 0.0;
+            self.dirty_damp = true;
+        }
+    }
+
     pub fn untouch(&mut self, who: Touch) {
         let d = &mut self.touches[who as usize];
         if d.target != 0.0 || d.r != 0.0 {

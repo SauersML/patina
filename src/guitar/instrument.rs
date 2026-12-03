@@ -353,7 +353,12 @@ impl GuitarInstrument {
             self.stopped[s] = false;
             self.strings[s].untouch(Touch::Palm);
         }
-        self.strings[s].untouch(Touch::Finger);
+        // the fretting finger that rested on the string to end the last
+        // note is the one now on the new fret (or clear of the string): it
+        // has left before the pick pulls, not 3 ms after the push starts (a
+        // plectrum's push is 1.5 ms: the old ramp left it half on the
+        // string through the pluck, -4 dB on the fundamental, -10 on h2)
+        self.strings[s].lift_now(Touch::Finger);
         self.apply_palm(s);
         let scale = self.strings[s].scale();
         if dead {
