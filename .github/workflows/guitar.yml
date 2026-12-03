@@ -24,7 +24,7 @@ jobs:
       - name: Probe renders
         run: |
           mkdir -p out/probe
-          for s in bass_lvl; do
+          for s in bass_lvl bass_lvl_mics; do
             target/release/examples/guitar_check render probe/$s.song out/probe/$s.wav
           done
       - uses: actions/upload-artifact@v4
