@@ -296,7 +296,7 @@ pub fn analyse(x: &[f32], sr: f64, f1: f64, t0: f64, b_ref: Option<(f64, f64)>) 
 /// `others_open`: the other strings open and free to ring in sympathy;
 /// else they lie damped under the hand, as in a measurement.
 pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: f64, others_open: bool) -> Vec<f32> {
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default() };
     let mut g = GuitarInstrument::new(&spec, SR as f32);
     assert!((1..=STRINGS).contains(&string), "render_note: string {string}, not 1-{STRINGS}");
     let s = (string - 1) as u8;
@@ -363,7 +363,7 @@ fn check_chain(preset: Preset) -> String {
         .collect();
     out += &format!("  body |p/F| {}\n", resp.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
     for s in [6usize, 4, 2, 1] {
-        let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+        let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default() };
         let mut g = GuitarInstrument::new(&spec, SR as f32);
         g.set_param(crate::song::Param::GtrHuman, 0.0);
         for o in 0..STRINGS {
@@ -814,6 +814,60 @@ mod tests {
         assert!(c.abs() < 8.0, "open e tuned +40c: {got:.2} Hz, {c:+.1} c from {want:.2}");
     }
 
+    /// gauge6=pb070 (D'Addario's .070 baritone low B, built from chart data,
+    /// nothing fitted) strung to B1+33c: its partials 1-13, read off a
+    /// render, give the stiffness the string's own numbers predict, inside
+    /// the range measured on clean open-B1 plucks of a real guitar in open B
+    /// (B ~1.9e-4 from partials 1/7/11/13; 1.5-2.3e-4 allows that reading's
+    /// scatter). The set's own low E tuned down to B1 reads well below it.
+    #[test]
+    fn gauge6_pb070_is_the_stiff_low_b() {
+        use super::SR;
+        let mut got = Vec::new();
+        for g6 in ["set", "pb070"] {
+            let song = crate::song::parse_song_text(&format!(
+                "bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel gauge6={g6} \
+                 tune=B1+33c,F#2+37c,B2+38c,F#3+41c,B3+38c,D#4+35c gtr_finger=1 gtr_human=0\n6/0:4@0.7\n"
+            ))
+            .unwrap();
+            let x: Vec<f32> = crate::song::render_offline(&song, SR as f32).map(|f| 0.5 * (f.0 + f.1)).collect();
+            let f1 = super::midi_hz(35.33);
+            let mut parts = Vec::new();
+            for k in 1..=13 {
+                let k = k as f64;
+                if let Some((f, _)) = super::partial(&x, SR, k * f1 * (1.0 + 0.5 * 1.5e-4 * k * k), 0.01, 0.6, 2.6) {
+                    parts.push((k, f));
+                }
+            }
+            assert!(parts.len() >= 10, "gauge6={g6}: only {} partials found", parts.len());
+            let (f0, b) = super::fit_b(&parts);
+            let spec = crate::guitar::presets::Gauge6::from_name(g6).unwrap();
+            let phys = Preset::Steel.strings_with(spec)[5];
+            let want = crate::guitar::string::inharmonicity(&phys, Preset::Steel.neck().scale, f0);
+            println!("gauge6={g6}: f0 {f0:.2} Hz, B {b:.3e} (string's own {want:.3e}), mu {:.2} g/m", phys.mu * 1e3);
+            assert!((b / want - 1.0).abs() < 0.15, "gauge6={g6}: B {b:.3e} read, {want:.3e} predicted");
+            assert!(super::cents(f0, f1).abs() < 5.0, "gauge6={g6}: f0 {f0:.2} Hz, want {f1:.2}");
+            got.push(b);
+        }
+        assert!(got[0] < 1.3e-4, "the set's low E at B1: B {:.3e}", got[0]);
+        assert!((1.5e-4..2.3e-4).contains(&got[1]), "pb070 at B1: B {:.3e}, measured 1.9e-4", got[1]);
+    }
+
+    /// gauge6= is parsed on guitar tracks only, by name, steel only.
+    #[test]
+    fn gauge6_names_and_errors() {
+        let ok = crate::song::parse_song_text("track g guitar=steel gauge6=pb070\n6/0:1\n");
+        assert!(ok.is_ok(), "{:?}", ok.err());
+        for (text, msg) in [
+            ("track g guitar=steel gauge6=pb999\n6/0:1\n", "the low strings are"),
+            ("track g guitar=nylon gauge6=pb070\n6/0:1\n", "steel string"),
+            ("track g gauge6=pb070\nC4\n", "belong to a guitar"),
+        ] {
+            let e = crate::song::parse_song_text(text).err().unwrap_or_default();
+            assert!(e.contains(msg), "{text:?}: error {e:?}, want {msg:?}");
+        }
+    }
+
     /// Every pluck a song sends ahead lets go on its beat (to the sample),
     /// strums' first strings included, the push before it as long as the
     /// picking hand takes (finger or pick) unless the string's last pluck
@@ -829,7 +883,7 @@ mod tests {
                 "bpm 90\ntrack g guitar=nylon gtr_finger={finger}\nR:1 2/0:1 2/3:0.5 3/2:0.5 1/0 4/2:0.25 4/4:0.25 Am:2 2*7:1\n"
             );
             let song = crate::song::parse_song_text(&text).unwrap();
-            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0 };
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Nylon, tuning: super::standard(), capo: 0, gauge6: Default::default() };
             let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
             // the song's beats for each pluck, and each strum's first string
             let mut beats: Vec<u64> = Vec::new();
@@ -1049,7 +1103,7 @@ pub fn harmonic_case(
     muted: &[usize],
 ) -> Result<(f64, f64, f64, f64), String> {
     use crate::song::Param;
-    let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+    let spec = GuitarSpec { preset, tuning: standard(), capo: 0, gauge6: Default::default() };
     let len = 0.15 + crate::spectral::FFT_MAX as f64 / SR + 0.01;
     let f1 = midi_hz(standard()[s - 1] as f64);
     let b = super::string::inharmonicity(&preset.strings()[s - 1], preset.neck().scale, f1);

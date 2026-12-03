@@ -41,6 +41,16 @@ impl Preset {
         }
     }
 
+    /// The six strings with the low string `g` (`gauge6=`).
+    pub fn strings_with(&self, g: Gauge6) -> [StringPhys; 6] {
+        let mut s = self.strings();
+        if g == Gauge6::Pb070 {
+            assert_eq!(*self, Preset::Steel, "gauge6=pb070 is a steel string");
+            s[5] = steel_pb070(&s[5]);
+        }
+        s
+    }
+
     /// The neck and its setup.
     pub fn neck(&self) -> Neck {
         match self {
@@ -68,6 +78,30 @@ impl Preset {
             },
         }
     }
+}
+
+/// The low (6th) string: the set's own, or a heavier one strung for a
+/// lowered tuning (`gauge6=`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gauge6 {
+    /// the preset's set
+    #[default]
+    Set,
+    /// D'Addario phosphor bronze .070 wound, the low B of their baritone
+    /// set XTAPB1670 (16 22 29w 48w 60w 70w, B to B): for open B, B
+    /// standard or other tunings that drop string 6 to B1 on a 25.4" scale
+    Pb070,
+}
+
+impl Gauge6 {
+    pub fn from_name(s: &str) -> Option<Gauge6> {
+        match s {
+            "set" => Some(Gauge6::Set),
+            "pb070" | "70" | "baritone" => Some(Gauge6::Pb070),
+            _ => None,
+        }
+    }
+    pub const NAMES: &'static str = "set pb070";
 }
 
 /// One string as made (SI units).
@@ -157,6 +191,31 @@ fn steel_ej16() -> [StringPhys; 6] {
             winding: if ei[i].is_some() { 0.5 * (d_out - d_core) } else { 0.0 },
         }
     })
+}
+
+/// D'Addario PB070, built from the set's low E (`low_e`, the PB053) by the
+/// published data, nothing fitted to a recording:
+/// - unit weight: the PB070 / PB053 ratio of D'Addario's phosphor-bronze
+///   chart (17.29 / 10.17 g/m as converted at wirestrungharp.com, table 3)
+///   applied to the PB053 weight this set uses, so both come from one
+///   chart basis: 1.70 x 9.747 = 16.57 g/m;
+/// - bending stiffness: the core scaled with the gauge (70/53) from the
+///   low E's, so EI grows as its fourth power (255 -> 776 e-6 N m^2);
+/// - losses: the low E's.
+/// Strung to B1 +33 c (62.9 Hz) on the 645 mm scale this makes 109 N (the
+/// low E at E2: 110 N) and B = 1.69e-4.
+fn steel_pb070(low_e: &StringPhys) -> StringPhys {
+    let ratio = 0.070 / 0.053;
+    let d_core = low_e.d_core * ratio;
+    let d_out = 0.070 * INCH;
+    StringPhys {
+        note: 35.0,
+        mu: low_e.mu * 17.29 / 10.17,
+        d_out,
+        d_core,
+        winding: 0.5 * (d_out - d_core),
+        ..*low_e
+    }
 }
 
 /// D'Addario EJ45 (normal tension: 28.5 32.7 41.0 nylon, 29w 35w 43w).
