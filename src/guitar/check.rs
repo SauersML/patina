@@ -968,6 +968,46 @@ mod tests {
         assert!(bad.is_empty(), "re-pick:\n{}", bad.join("\n"));
     }
 
+    /// A nail lets the string go like a plectrum's edge: with the finger's
+    /// push, angle and force unchanged, a hard edge's quick, narrow release
+    /// (`gtr_edge=0`) keeps the upper partials that the flesh's slower,
+    /// wider one (the finger's own edge, unset) rounds off, and leaves the
+    /// fundamental as it was.
+    #[test]
+    fn a_nail_lets_go_like_a_pick() {
+        let preset = Preset::Steel;
+        let f1 = super::midi_hz(64.0);
+        let b = super::super::string::inharmonicity(&preset.strings()[0], preset.neck().scale, f1);
+        let render = |opts: &str| -> Vec<f64> {
+            // the string set high over the frets (gtr_action=3): a hard pull
+            // away from the top swings back onto the top frets, and their
+            // buzz fills the upper partials whatever the edge
+            let text = format!("bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel gtr_finger=1 gtr_human=0 gtr_action=3 {opts}\n>1.0 1/0:2L@0.5\n");
+            let song = crate::song::parse_song_text(&text).unwrap();
+            crate::song::render_offline(&song, super::SR as f32).map(|f| 0.5 * (f.0 + f.1) as f64).collect()
+        };
+        // partial k over 100 ms from 10 ms after the release, dB
+        let level = |x: &[f64], k: f64| -> f64 {
+            let (i0, n) = ((1.01 * super::SR) as usize, (0.1 * super::SR) as usize);
+            let seg = &x[i0..i0 + n];
+            let fk = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();
+            let w = 2.0 * std::f64::consts::PI * fk / super::SR;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, v) in seg.iter().enumerate() {
+                let h = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos();
+                re += v * h * (w * i as f64).cos();
+                im -= v * h * (w * i as f64).sin();
+            }
+            10.0 * (re * re + im * im + 1e-30).log10()
+        };
+        let (flesh, nail) = (render(""), render("gtr_edge=0"));
+        let low = level(&nail, 1.0) - level(&flesh, 1.0);
+        let high = (12..=18).map(|k| level(&nail, k as f64) - level(&flesh, k as f64)).sum::<f64>() / 7.0;
+        println!("nail re flesh: partial 1 {low:+.1} dB, partials 12-18 {high:+.1} dB");
+        assert!(low.abs() < 1.5, "a nail moved the fundamental {low:+.1} dB");
+        assert!(high > 6.0, "a nail kept the upper partials only {high:+.1} dB over flesh");
+    }
+
     /// Modes 2-7 on all six strings, steel and nylon, plectrum and finger:
     /// each harmonic's strongest sound is its partial, within 20 c.
     #[test]
