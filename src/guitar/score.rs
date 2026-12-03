@@ -4,7 +4,8 @@
 //!
 //! Track options: `capo=N` (0..12), `tune=` a name (standard dropd dadgad
 //! openg opend opene halfdown) or six notes low to high
-//! (`tune=D2,A2,D3,G3,B3,E4`), `grid=` (beats per pattern slot, default
+//! (`tune=D2,A2,D3,G3,B3,E4`), `gauge6=pb070` (a heavier low string for
+//! tunings that drop it to B1, steel), `grid=` (beats per pattern slot, default
 //! 0.5), the usual `vel= len= swing=`, mixer options and the `gtr_*` knobs.
 //! Frets are counted from the capo, as tab writes them.
 //!

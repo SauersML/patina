@@ -125,7 +125,7 @@ pub struct GuitarInstrument {
 impl GuitarInstrument {
     pub fn new(spec: &GuitarSpec, sr: f32) -> Self {
         let sr = sr as f64;
-        let phys = spec.preset.strings();
+        let phys = spec.preset.strings_with(spec.gauge6);
         let neck = spec.preset.neck();
         let strings = (0..STRINGS)
             .map(|i| {

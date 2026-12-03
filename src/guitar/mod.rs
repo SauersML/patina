@@ -151,6 +151,8 @@ pub struct GuitarSpec {
     /// from standard by `tune=`
     pub tuning: [f32; STRINGS],
     pub capo: u8,
+    /// the low string (`gauge6=`)
+    pub gauge6: presets::Gauge6,
 }
 
 mod instrument;
