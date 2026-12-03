@@ -65,6 +65,12 @@ impl Preset {
                 action12: (2.16e-3, 1.52e-3),
                 relief: 0.10e-3,
                 frets: 20,
+                // half the height of Martin's ~1.1 mm fret wire (an
+                // assumption: a firm press, short of the board). With the
+                // saddle intonated at the 12th fret (string.rs) it gives
+                // the usual compensated saddle: 2.4 mm (e) .. 4.7 mm (E)
+                // with the B string 2 mm further back than the e
+                press: 0.5e-3,
             },
             // classical: 650 mm, 19 frets; 12th-fret action 2.8-4.0 mm, relief
             // 0.2-0.5 mm, nut gap ~0.2 mm (treble; the bass 0.1 mm more, an
@@ -75,6 +81,8 @@ impl Preset {
                 action12: (4.0e-3, 3.0e-3),
                 relief: 0.30e-3,
                 frets: 19,
+                // the same press (an assumption)
+                press: 0.5e-3,
             },
         }
     }
@@ -273,4 +281,9 @@ pub struct Neck {
     pub relief: f64,
     /// frets on the board
     pub frets: u8,
+    /// how far a normal fretting press pushes the string below the fret's
+    /// crown just behind the fret, m: the string runs nut -> fingertip ->
+    /// crown -> saddle, longer than its rest line, so its tension rises
+    /// and fretted notes play sharp (most at the low frets)
+    pub press: f64,
 }
