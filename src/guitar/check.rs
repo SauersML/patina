@@ -417,6 +417,24 @@ fn check_repluck() -> String {
             }
         }
     }
+    // a damped note (no L), then a new pick on the same string `gap` after
+    // the note ends: the new pick against itself from rest, dB
+    let _ = writeln!(out, "damped note (0.5 s, no L) then a new pick on the same string, partials 1-2 over 250 ms, dB re the same pick from rest");
+    for finger in [false, true] {
+        for (s, f_a, f_b) in [(1usize, 5.0f32, 3.0f32), (1, 0.0, 3.0), (6, 5.0, 0.0)] {
+            let f1 = midi_hz(spec.tuning[s - 1] as f64 + f_b as f64);
+            let b = super::string::inharmonicity(&strings[s - 1], preset.neck().scale * 2f64.powf(-f_b as f64 / 12.0), f1);
+            let mut row = Vec::new();
+            for gap in [0.0, 0.02, 0.05, 0.115, 0.25, 0.5] {
+                let t2 = 1.5 + gap;
+                let both = damped_then_pick(finger, s, Some(f_a), f_b, t2);
+                let once = damped_then_pick(finger, s, None, f_b, t2);
+                let (a, c) = (partials_db(&both, t2 + 0.01, f1, b), partials_db(&once, t2 + 0.01, f1, b));
+                row.push(format!("{:.0} ms {:+.1}/{:+.1}", gap * 1e3, a[0] - c[0], a[1] - c[1]));
+            }
+            let _ = writeln!(out, "  {} s{s} f{f_a} then f{f_b}: {}", if finger { "finger" } else { "pick  " }, row.join("  "));
+        }
+    }
     // the open strings' own decay after one pick from rest (partials 1-2,
     // dB/s between 0.3 and 2.3 s), the plectrum
     for s in [6usize, 5, 4, 3, 2, 1] {
@@ -427,6 +445,23 @@ fn check_repluck() -> String {
         let _ = writeln!(out, "  decay s{s} ({f1:.1} Hz) from rest: h1 {:+.1} dB/s, h2 {:+.1} dB/s", (c[0] - a[0]) / 2.0, (c[1] - a[1]) / 2.0);
     }
     out
+}
+
+/// Through the song syntax, open B tuning (room off): on string `s`, a
+/// damped note at fret `first` from 1 s to 1.5 s (None: none), then a let-ring
+/// pick at fret `second` at `t2` s, velocity 0.6. The left channel.
+pub fn damped_then_pick(finger: bool, s: usize, first: Option<f32>, second: f32, t2: f64) -> Vec<f64> {
+    let mut text = format!(
+        "bpm 60\nautomate reverb_wet\n0\ntrack g guitar=steel tune=B1+36c,F#2+37c,B2+38c,F#3+41c,B3+38.5c,D#4+35c \
+         gauge6=pb070 gtr_human=0 gtr_finger={}\n",
+        if finger { 1 } else { 0 }
+    );
+    if let Some(f) = first {
+        text += &format!(">1 {s}/{f}:0.5@0.6 ");
+    }
+    text += &format!(">{t2} {s}/{second}:1L@0.6\n");
+    let song = crate::song::parse_song_text(&text).expect("damped_then_pick song");
+    crate::song::render_offline(&song, SR as f32).map(|f| f.0 as f64).take(((t2 + 0.4) * SR) as usize).collect()
 }
 
 /// A pluck as a song plays it: told `LEAD_S` ahead, the push starts early
