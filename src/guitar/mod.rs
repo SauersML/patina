@@ -106,6 +106,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrStrum
             | Param::GtrHuman
             | Param::GtrVibRate
+            | Param::GtrAngle
     )
 }
 
@@ -127,6 +128,9 @@ pub struct GtrParams {
     pub human: f32,
     /// vibrato rate, Hz
     pub vib_rate: f32,
+    /// the stroke's direction, degrees from the top's plane (+ away from
+    /// it); None: from `finger`
+    pub angle: Option<f32>,
 }
 
 impl Default for GtrParams {
@@ -139,6 +143,7 @@ impl Default for GtrParams {
             strum: 0.025,
             human: 1.0,
             vib_rate: 5.5,
+            angle: None,
         }
     }
 }
@@ -159,6 +164,41 @@ pub struct GuitarSpec {
     /// the body's size as a scale of the preset's (`body_size=`, 1: the
     /// preset's own body; see `body::BODY_SIZE`)
     pub body_size: f64,
+    /// where the hands' per-pluck scatter (`gtr_human`) is drawn from
+    pub human: HumanSeed,
+}
+
+/// Where a guitar's per-pluck scatter (`gtr_human`: each pluck's force and
+/// picking point, a strum's sweep and the gaps between its strings) comes
+/// from.
+///
+/// By default each note seeds its own: a hash of the track (its name), the
+/// string, the time the note is due (song seconds, to 0.1 ms) and the
+/// string's fret as it is plucked; a strum hashes the track, its time and
+/// its shape. Editing one note then changes only that note's scatter. Two
+/// notes with the same key (one string, one time, one fret) still differ:
+/// the k-th of them (in the order they are played) adds k to its hash.
+///
+/// `legacy` (song line `gtr_human_stream legacy`): one stream per guitar,
+/// drawn in the order the notes are played, as every song rendered before
+/// per-note seeding was; an added or removed note shifts the scatter of
+/// every later one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct HumanSeed {
+    /// the track's identity (a hash of its name; 0 off a song)
+    pub track: u64,
+    pub legacy: bool,
+}
+
+impl HumanSeed {
+    /// A song track's seed: FNV-1a of its name.
+    pub fn for_track(name: &str) -> Self {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for b in name.bytes() {
+            h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        HumanSeed { track: h, legacy: false }
+    }
 }
 
 mod instrument;
@@ -182,4 +222,14 @@ pub fn parse_mics(v: &str) -> Result<body::Mics, String> {
         m[i] = [xs[0], xs[1], xs[2]];
     }
     Ok(m)
+}
+
+/// Each row's four lanes added pairwise, (l0 + l1) + (l2 + l3).
+#[inline(always)]
+pub(crate) fn pairwise<const N: usize>(acc: &[[f64; 4]; N]) -> [f64; N] {
+    let mut r = [0.0; N];
+    for i in 0..N {
+        r[i] = (acc[i][0] + acc[i][1]) + (acc[i][2] + acc[i][3]);
+    }
+    r
 }

@@ -79,7 +79,7 @@
 // (a plate radiating below / near coincidence).
 
 use super::presets::Preset;
-use super::STRINGS;
+use super::{pairwise, STRINGS};
 use crate::rng::Rng;
 use std::f64::consts::PI;
 
@@ -430,9 +430,19 @@ pub struct GuitarBody {
     psis: [Vec<f64>; STRINGS],
     /// scratch: each mode's acceleration this sample
     qdd: Vec<f64>,
+    /// When every mode's shape across the saddles is a line,
+    /// phi_s = a + b xi_s, psi_s = t phi_s (xi_s the saddle's place, -1..1;
+    /// the shapes `build_modes` makes): per mode (a, b, t a, t b), so a
+    /// mode's force and its bridge sums take four products, not twelve.
+    /// The force's columns carry 1/mass.
+    line: Option<LineShapes>,
     /// per mode: (source, volume per unit q), flattened; `src_at[j]..src_at[j+1]`
     src: Vec<(usize, f64)>,
     src_at: Vec<usize>,
+    /// the same by source: (mode, volume per unit q), modes in order;
+    /// `by_src_at[k]..by_src_at[k+1]`
+    by_src: Vec<(u32, f64)>,
+    by_src_at: Vec<usize>,
     /// each source's volume acceleration this sample, m^3/s^2
     vacc: Vec<f64>,
     /// each source's recent volume accelerations (ring, `ring` long)
@@ -545,8 +555,11 @@ impl GuitarBody {
             phis: std::array::from_fn(|_| Vec::with_capacity(n)),
             psis: std::array::from_fn(|_| Vec::with_capacity(n)),
             qdd: vec![0.0; n],
+            line: None,
             src: Vec::new(),
             src_at: vec![0],
+            by_src: Vec::new(),
+            by_src_at: Vec::new(),
             vacc: vec![0.0; sources.len()],
             hist: vec![vec![0.0; ring]; sources.len()],
             ring,
@@ -580,7 +593,19 @@ impl GuitarBody {
             b.src.extend(m.src.iter().filter(|e| e.1 != 0.0));
             b.src_at.push(b.src.len());
         }
+        b.by_src_at.push(0);
+        for k in 0..b.vacc.len() {
+            for j in 0..n {
+                for &(kk, vol) in &b.src[b.src_at[j]..b.src_at[j + 1]] {
+                    if kk == k {
+                        b.by_src.push((j as u32, vol));
+                    }
+                }
+            }
+            b.by_src_at.push(b.by_src.len());
+        }
         b.make_taps();
+        b.line = LineShapes::fit(&b.modes);
         b
     }
 
@@ -614,9 +639,102 @@ impl GuitarBody {
     /// as positive z displacement.
     pub fn step(&mut self, f: &[(f64, f64); STRINGS]) {
         let inv_dt2 = 1.0 / (self.dt * self.dt);
-        for v in self.vacc.iter_mut() {
-            *v = 0.0;
+        let n = self.q.len();
+        if let Some(line) = &self.line {
+            // the forces' four moments across the saddles
+            let (mut fa, mut fb, mut ga, mut gb) = (0.0, 0.0, 0.0, 0.0);
+            for s in 0..STRINGS {
+                let x = saddle_xi(s);
+                fa += f[s].0;
+                fb += x * f[s].0;
+                ga += f[s].1;
+                gb += x * f[s].1;
+            }
+            let (a1, a2, b0, b1) = (&self.a1[..n], &self.a2[..n], &self.b0[..n], &self.b1[..n]);
+            let (q, q1, u1, qdd) = (&mut self.q[..n], &mut self.q1[..n], &mut self.u1[..n], &mut self.qdd[..n]);
+            let (ua, ub, uta, utb) = (&line.ua[..n], &line.ub[..n], &line.uta[..n], &line.utb[..n]);
+            let (ca, cb, cta, ctb) = (&line.a[..n], &line.b[..n], &line.ta[..n], &line.tb[..n]);
+            // every mode one step (elementwise: SIMD)
+            for j in 0..n {
+                let u = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
+                let (qj, q1j) = (q[j], q1[j]);
+                let qn = a1[j] * qj - a2[j] * q1j + b0[j] * u + b1[j] * u1[j];
+                qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
+                q1[j] = qj;
+                q[j] = qn;
+                u1[j] = u;
+            }
+            // the bridge's four moments, in LANES interleaved partial sums
+            // (a fixed order)
+            let q = &*q;
+            let mut acc = [[0.0f64; LANES]; 4];
+            let whole = n - n % LANES;
+            for ((((q4, a4), b4), ta4), tb4) in q[..whole]
+                .chunks_exact(LANES)
+                .zip(ca.chunks_exact(LANES))
+                .zip(cb.chunks_exact(LANES))
+                .zip(cta.chunks_exact(LANES))
+                .zip(ctb.chunks_exact(LANES))
+            {
+                for l in 0..LANES {
+                    acc[0][l] += a4[l] * q4[l];
+                    acc[1][l] += b4[l] * q4[l];
+                    acc[2][l] += ta4[l] * q4[l];
+                    acc[3][l] += tb4[l] * q4[l];
+                }
+            }
+            let mut m = pairwise(&acc);
+            for j in whole..n {
+                m[0] += ca[j] * q[j];
+                m[1] += cb[j] * q[j];
+                m[2] += cta[j] * q[j];
+                m[3] += ctb[j] * q[j];
+            }
+            self.w2 = self.w1;
+            self.w1 = self.w;
+            for s in 0..STRINGS {
+                let x = saddle_xi(s);
+                self.w[s] = [m[0] + x * m[1], m[2] + x * m[3]];
+            }
+            self.gather_sources();
+        } else {
+            self.step_general(f, inv_dt2);
         }
+        // each source into its delay line, then each microphone hears every
+        // source R/c ago (4-point Lagrange interpolation), scaled 1/(4 pi R)
+        let mask = self.ring - 1;
+        self.pos = (self.pos + 1) & mask;
+        for (h, v) in self.hist.iter_mut().zip(&self.vacc) {
+            h[self.pos] = *v;
+        }
+        let mut p = [0.0; 2];
+        for (i, pi) in p.iter_mut().enumerate() {
+            for (k, (&(n, [c0, c1, c2, c3]), &gain)) in self.mic_tap[i].iter().zip(&self.mic_gain[i]).enumerate() {
+                let h = &self.hist[k];
+                let at = |o: usize| h[(self.pos + self.ring * 2 - n - o + 1) & mask];
+                // samples at delays n-1, n, n+1, n+2: Lagrange weights for d = n + f
+                let (ym1, y0, y1, y2) = (at(0), at(1), at(2), at(3));
+                *pi += gain * (c0 * ym1 + c1 * y0 + c2 * y1 + c3 * y2);
+            }
+        }
+        self.p = (p[0], p[1]);
+    }
+
+    /// Each source's volume acceleration: its modes' shares, in mode
+    /// order (the same sums a scatter over the modes makes, one running
+    /// sum a source, no store between the adds).
+    fn gather_sources(&mut self) {
+        for (k, v) in self.vacc.iter_mut().enumerate() {
+            let mut a = 0.0;
+            for &(j, vol) in &self.by_src[self.by_src_at[k]..self.by_src_at[k + 1]] {
+                a += vol * self.qdd[j as usize];
+            }
+            *v = a;
+        }
+    }
+
+    /// `step`'s modes for any shapes: twelve participations a mode.
+    fn step_general(&mut self, f: &[(f64, f64); STRINGS], inv_dt2: f64) {
         // every mode one step under its share of the strings' forces: no
         // sums across modes here, so it runs as SIMD (each mode's
         // arithmetic as written per mode, bit for bit)
@@ -645,10 +763,6 @@ impl GuitarBody {
         // strings)
         let mut wn = [0.0f64; 2 * STRINGS];
         for j in 0..n {
-            let qdd = self.qdd[j];
-            for &(k, vol) in &self.src[self.src_at[j]..self.src_at[j + 1]] {
-                self.vacc[k] += vol * qdd;
-            }
             let (pp, qn) = (&self.pp[j], self.q[j]);
             for l in 0..2 * STRINGS {
                 wn[l] += pp[l] * qn;
@@ -659,24 +773,7 @@ impl GuitarBody {
         for s in 0..STRINGS {
             self.w[s] = [wn[s], wn[STRINGS + s]];
         }
-        // each source into its delay line, then each microphone hears every
-        // source R/c ago (4-point Lagrange interpolation), scaled 1/(4 pi R)
-        let mask = self.ring - 1;
-        self.pos = (self.pos + 1) & mask;
-        for (h, v) in self.hist.iter_mut().zip(&self.vacc) {
-            h[self.pos] = *v;
-        }
-        let mut p = [0.0; 2];
-        for (i, pi) in p.iter_mut().enumerate() {
-            for (k, (&(n, [c0, c1, c2, c3]), &gain)) in self.mic_tap[i].iter().zip(&self.mic_gain[i]).enumerate() {
-                let h = &self.hist[k];
-                let at = |o: usize| h[(self.pos + self.ring * 2 - n - o + 1) & mask];
-                // samples at delays n-1, n, n+1, n+2: Lagrange weights for d = n + f
-                let (ym1, y0, y1, y2) = (at(0), at(1), at(2), at(3));
-                *pi += gain * (c0 * ym1 + c1 * y0 + c2 * y1 + c3 * y2);
-            }
-        }
-        self.p = (p[0], p[1]);
+        self.gather_sources();
     }
 
     /// Bridge acceleration (z, y) at string s for the sample just stepped, m/s^2.
@@ -730,6 +827,78 @@ impl GuitarBody {
             im += hi * k;
         }
         (re, im)
+    }
+}
+
+/// Lanes of the partial sums across modes in `step`.
+const LANES: usize = 4;
+
+/// Saddle s's place across the bridge, -1 (high e) .. +1 (low E).
+fn saddle_xi(s: usize) -> f64 {
+    (s as f64 - 2.5) / 2.5
+}
+
+/// The modes' shapes as lines across the saddles (see `GuitarBody::line`).
+struct LineShapes {
+    /// the bridge's moments: a, b, t a, t b
+    a: Vec<f64>,
+    b: Vec<f64>,
+    ta: Vec<f64>,
+    tb: Vec<f64>,
+    /// the same over the mode's mass (the force's columns)
+    ua: Vec<f64>,
+    ub: Vec<f64>,
+    uta: Vec<f64>,
+    utb: Vec<f64>,
+}
+
+impl LineShapes {
+    /// The lines through every mode's shape, or None if one is not a line
+    /// (to 1e-12 of its size).
+    fn fit(modes: &[BodyMode]) -> Option<Self> {
+        let n = modes.len();
+        let mut l = LineShapes {
+            a: Vec::with_capacity(n),
+            b: Vec::with_capacity(n),
+            ta: Vec::with_capacity(n),
+            tb: Vec::with_capacity(n),
+            ua: Vec::with_capacity(n),
+            ub: Vec::with_capacity(n),
+            uta: Vec::with_capacity(n),
+            utb: Vec::with_capacity(n),
+        };
+        for m in modes {
+            // least squares over the six saddles (sum xi = 0)
+            let (mut sp, mut sxp, mut sxx, mut spp, mut sqp) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for s in 0..STRINGS {
+                let x = saddle_xi(s);
+                sp += m.phi[s];
+                sxp += x * m.phi[s];
+                sxx += x * x;
+                spp += m.phi[s] * m.phi[s];
+                sqp += m.psi[s] * m.phi[s];
+            }
+            let a = sp / STRINGS as f64;
+            let b = sxp / sxx;
+            let t = if spp > 0.0 { sqp / spp } else { 0.0 };
+            let size = m.phi.iter().chain(&m.psi).fold(0.0f64, |z, v| z.max(v.abs()));
+            for s in 0..STRINGS {
+                let p = a + b * saddle_xi(s);
+                if (m.phi[s] - p).abs() > 1e-12 * size || (m.psi[s] - t * m.phi[s]).abs() > 1e-12 * size {
+                    return None;
+                }
+            }
+            let im = 1.0 / m.mass;
+            l.a.push(a);
+            l.b.push(b);
+            l.ta.push(t * a);
+            l.tb.push(t * b);
+            l.ua.push(a * im);
+            l.ub.push(b * im);
+            l.uta.push(t * a * im);
+            l.utb.push(t * b * im);
+        }
+        Some(l)
     }
 }
 
