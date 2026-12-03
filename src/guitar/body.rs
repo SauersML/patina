@@ -56,15 +56,27 @@
 // No mode can go unstable at any sample rate (modes above 0.45 sr are
 // left out).
 //
-// Sound: two microphones 1 m away, each the monopole pressure
-// p = rho/(4 pi r) d^2(volume)/dt^2 of the body. The low coupled modes
-// carry their exact volume weights; the higher modes get random-sign
-// weights (shared by both microphones below 400 Hz, independent above
-// 700 Hz, so the bass is mono and the top end is wide). Their size is an
-// ASSUMPTION, not a measurement: chosen so the mean radiated pressure per
-// unit bridge force continues the low model's own high-frequency level
-// (the top piston's mass line, rho/(4 pi r) A/M) flat to 4 kHz and falls
-// 6 dB/octave above (a plate radiating below / near coincidence).
+// Sound: two microphones at places in front of (or around) the body, each
+// hearing every radiating part of the body as a monopole at its own
+// place: p = rho/(4 pi R) d^2(volume)/dt^2, delayed by R/c, R the distance
+// from that part to that microphone. The parts: the three pistons of the
+// low model (the top's breathing area, centred near the bridge; the back,
+// behind it; the air plug in the soundhole), each with its exact volume
+// in each coupled mode; and the higher modes, each radiating from one
+// ~10 cm cell of the top (its net, uncancelled volume sits somewhere on
+// the plate; which cell is drawn at random, fixed per body). So the width
+// is geometry: two microphones far away hear the pistons alike (mono bass)
+// and the cells with path differences that decorrelate the top end; two
+// near ones hear the soundhole and the top in different proportions, and
+// the low end opens too. Coordinates (`Mics`): x along the body from the
+// tail end toward the neck, y across it (toward the bass side +), z out
+// of the top, m. The default pair sits 1 m from the bridge, 30 degrees
+// either side of the top's normal.
+// The higher modes' volume size is an ASSUMPTION, not a measurement:
+// chosen so the mean radiated pressure per unit bridge force 1 m away
+// continues the low model's own high-frequency level (the top piston's
+// mass line, rho/(4 pi r) A/M) flat to 4 kHz and falls 6 dB/octave above
+// (a plate radiating below / near coincidence).
 
 use super::presets::Preset;
 use super::STRINGS;
@@ -74,8 +86,11 @@ use std::f64::consts::PI;
 /// Air density, kg/m^3, and speed of sound, m/s (Hess 2013's values).
 const RHO_AIR: f64 = 1.205;
 const C_AIR: f64 = 343.0;
-/// Microphone distance, m.
+/// The reference distance the modes' `rad` weights are given at, m.
 const MIC_R: f64 = 1.0;
+/// The longest path a microphone may be from any part of the body, m
+/// (sets the delay lines).
+const MAX_MIC_M: f64 = 3.0;
 /// The highest body mode, Hz.
 const TOP_HZ: f64 = 12_000.0;
 /// Statistical modes: mean gap below `STAT_KNEE_HZ`, Hz (Woodhouse 2004b).
@@ -86,10 +101,6 @@ const STAT_KNEE_HZ: f64 = 2_500.0;
 const STAT_GAP_GROWTH: f64 = 0.6;
 /// Radiated level is flat to here, then falls 6 dB/octave (assumption).
 const RAD_FLAT_TO_HZ: f64 = 4_000.0;
-/// The two microphones' higher-mode weights are identical below the first
-/// frequency and independent above the second.
-const MONO_BELOW_HZ: f64 = 400.0;
-const WIDE_ABOVE_HZ: f64 = 700.0;
 
 /// Target mean bridge conductance Re(Y), dB re 1 m/s/N, against Hz,
 /// interpolated in log frequency (read off Woodhouse et al. 2012 Fig 2:
@@ -141,10 +152,60 @@ pub struct BodyMode {
     pub phi: [f64; STRINGS],
     /// in-plane (horizontal, across the top) participation: tan(theta) phi
     pub psi: [f64; STRINGS],
-    /// pressure at each microphone per unit modal acceleration, Pa s^2/m
-    /// (rho/(4 pi r) times the mode's volume displacement per unit q)
+    /// pressure 1 m away per unit modal acceleration, Pa s^2/m (rho/(4 pi
+    /// r) times the mode's net volume displacement per unit q), both
+    /// entries alike: the far-field reference (`pressure_response`)
     pub rad: [f64; 2],
     pub kind: ModeKind,
+    /// where it radiates from: its volume per unit q at each source
+    /// (`Geometry::sources` order: top, back, soundhole, then the cells)
+    pub src: Vec<(usize, f64)>,
+}
+
+/// Two microphones' positions, m, in the body's frame (see the header).
+pub type Mics = [[f64; 3]; 2];
+
+/// Where the body's radiating parts are, m (x from the tail end along the
+/// body, y across, z out of the top).
+struct Geometry {
+    /// the bridge (saddle) centre
+    bridge: [f64; 3],
+    /// the top piston's centre (its breathing area around the bridge)
+    top: [f64; 3],
+    /// the back piston's centre (behind the top by the body's depth)
+    back: [f64; 3],
+    /// the soundhole's centre and radius
+    hole: [f64; 3],
+    hole_r: f64,
+    /// the top's outline: lower and upper bout circles (x, radius)
+    bouts: [(f64, f64); 2],
+}
+
+impl Geometry {
+    /// The pistons, then the ~10 cm cells of the top (centres on a 10 cm
+    /// grid inside the outline, off the soundhole).
+    fn sources(&self) -> Vec<[f64; 3]> {
+        let mut v = vec![self.top, self.back, self.hole];
+        let mut x = 0.05;
+        while x < self.bouts[1].0 + self.bouts[1].1 {
+            let mut y = -0.15;
+            while y < 0.151 {
+                let inside = self.bouts.iter().any(|&(bx, r)| ((x - bx) * (x - bx) + y * y).sqrt() < r);
+                let off_hole = ((x - self.hole[0]).powi(2) + y * y).sqrt() > self.hole_r;
+                if inside && off_hole {
+                    v.push([x, y, 0.0]);
+                }
+                y += 0.1;
+            }
+            x += 0.1;
+        }
+        v
+    }
+    /// The default pair: 1 m from the bridge, 30 degrees either side.
+    fn default_mics(&self) -> Mics {
+        let b = self.bridge;
+        [[b[0], b[1] - 0.5, b[2] + 0.866], [b[0], b[1] + 0.5, b[2] + 0.866]]
+    }
 }
 
 /// The low three-piston model's inputs (SI units).
@@ -171,6 +232,7 @@ struct LowModel {
 /// One instrument's body data.
 struct BodyData {
     low: LowModel,
+    geo: Geometry,
     /// published higher modes: Hz, Q, shape
     published: &'static [(f64, f64, Shape)],
     /// frequency bands the statistical modes fill, Hz
@@ -205,7 +267,19 @@ struct BodyData {
 //   Their Q is not published: 50, the middle of Woodhouse's 30-80.
 //   The 55 Hz bar-bending mode is a free-free mode of the unheld guitar,
 //   left out (the player's body clamps it).
+// Geometry (Martin D-28, 14-fret dreadnought): body 508 mm long, bouts
+// 397 / 292 mm wide, depth ~120 mm at the back's centre; the 14th fret at
+// the body joint puts the saddle 288 mm from it, 220 mm from the tail;
+// the 4 in soundhole's centre ~150 mm from the joint.
 const STEEL: BodyData = BodyData {
+    geo: Geometry {
+        bridge: [0.22, 0.0, 0.0],
+        top: [0.20, 0.0, 0.0],
+        back: [0.25, 0.0, -0.115],
+        hole: [0.36, 0.0, 0.0],
+        hole_r: 0.051,
+        bouts: [(0.15, 0.199), (0.40, 0.146)],
+    },
     low: LowModel {
         target: [102.0, 193.0, 204.0],
         q: [17.0, 11.0, 49.0],
@@ -252,7 +326,18 @@ const STEEL: BodyData = BodyData {
 //   980 (48), 1010 (80), 1174 (58), 1194 (39); shapes not given (Tilted).
 //   The 260-840 Hz gap between those and the coupled modes is filled by
 //   the statistical set (Woodhouse fitted 51 modes below 1.4 kHz).
+// Geometry (classical, 12-fret): body ~485 mm, bouts ~365 / 280 mm,
+// depth ~100 mm; the 12th fret at the joint puts the saddle 325 mm from
+// it, 160 mm from the tail; the 88 mm soundhole's centre ~150 mm from it.
 const NYLON: BodyData = BodyData {
+    geo: Geometry {
+        bridge: [0.16, 0.0, 0.0],
+        top: [0.15, 0.0, 0.0],
+        back: [0.20, 0.0, -0.10],
+        hole: [0.335, 0.0, 0.0],
+        hole_r: 0.044,
+        bouts: [(0.14, 0.183), (0.38, 0.14)],
+    },
     low: LowModel {
         target: [91.0, 205.0, 225.0],
         q: [20.0, 33.0, 49.0],
@@ -302,7 +387,18 @@ pub struct GuitarBody {
     inv_m: Vec<f64>,
     phi: Vec<[f64; STRINGS]>,
     psi: Vec<[f64; STRINGS]>,
-    rad: Vec<[f64; 2]>,
+    /// per mode: (source, volume per unit q), flattened; `src_at[j]..src_at[j+1]`
+    src: Vec<(usize, f64)>,
+    src_at: Vec<usize>,
+    /// each source's volume acceleration this sample, m^3/s^2
+    vacc: Vec<f64>,
+    /// each source's recent volume accelerations (ring, `ring` long)
+    hist: Vec<Vec<f64>>,
+    ring: usize,
+    pos: usize,
+    /// per microphone, per source: rho/(4 pi R) and the delay R/c in samples
+    mic_gain: [Vec<f64>; 2],
+    mic_delay: [Vec<f64>; 2],
     q: Vec<f64>,
     q1: Vec<f64>,
     u1: Vec<f64>,
@@ -314,14 +410,64 @@ pub struct GuitarBody {
 }
 
 impl GuitarBody {
+    /// The body heard by the default pair (1 m from the bridge, 30 degrees
+    /// either side).
     pub fn new(preset: Preset, sr: f64) -> Self {
-        let data = match preset {
-            Preset::Steel => &STEEL,
-            Preset::Nylon => &NYLON,
-        };
+        Self::with_mics(preset, sr, None)
+    }
+
+    /// The default microphone pair of `preset`'s body.
+    pub fn default_mics(preset: Preset) -> Mics {
+        data_of(preset).geo.default_mics()
+    }
+
+    /// Whether `mics` can hear `preset`'s body: every radiating part
+    /// 0.02-3 m from each microphone.
+    pub fn check_mics(preset: Preset, mics: &Mics) -> Result<(), String> {
+        for (i, m) in mics.iter().enumerate() {
+            for p in data_of(preset).geo.sources() {
+                let r = ((m[0] - p[0]).powi(2) + (m[1] - p[1]).powi(2) + (m[2] - p[2]).powi(2)).sqrt();
+                if !(0.02..=MAX_MIC_M).contains(&r) {
+                    return Err(format!(
+                        "mics=: microphone {} at {:?} m is {r:.3} m from a part of the body at {:?} (keep 0.02-{MAX_MIC_M} m)",
+                        i + 1,
+                        m,
+                        p
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The body heard by microphones at `mics` (None: the default pair).
+    pub fn with_mics(preset: Preset, sr: f64, mics: Option<Mics>) -> Self {
+        let data = data_of(preset);
         let (modes, low) = build_modes(data, sr);
         let n = modes.len();
         let dt = 1.0 / sr;
+        let sources = data.geo.sources();
+        let mics = mics.unwrap_or_else(|| data.geo.default_mics());
+        if let Err(e) = Self::check_mics(preset, &mics) {
+            panic!("{e}");
+        }
+        let mut mic_gain = [Vec::new(), Vec::new()];
+        let mut mic_delay = [Vec::new(), Vec::new()];
+        for (i, m) in mics.iter().enumerate() {
+            for p in &sources {
+                let r = ((m[0] - p[0]).powi(2) + (m[1] - p[1]).powi(2) + (m[2] - p[2]).powi(2)).sqrt();
+                mic_gain[i].push(RHO_AIR / (4.0 * PI * r));
+                mic_delay[i].push(r / C_AIR * sr);
+            }
+        }
+        // the travel time all paths share comes off (a recording lines up
+        // with its playing; what is left are the differences between paths,
+        // the nearest arriving one sample late, as the interpolation needs)
+        let nearest = mic_delay.iter().flatten().fold(f64::INFINITY, |a, &d| a.min(d));
+        for d in mic_delay.iter_mut().flatten() {
+            *d += 1.0 - nearest;
+        }
+        let ring = ((MAX_MIC_M / C_AIR * sr) as usize + 8).next_power_of_two();
         let mut b = GuitarBody {
             modes,
             low,
@@ -333,7 +479,14 @@ impl GuitarBody {
             inv_m: Vec::with_capacity(n),
             phi: Vec::with_capacity(n),
             psi: Vec::with_capacity(n),
-            rad: Vec::with_capacity(n),
+            src: Vec::new(),
+            src_at: vec![0],
+            vacc: vec![0.0; sources.len()],
+            hist: vec![vec![0.0; ring]; sources.len()],
+            ring,
+            pos: 0,
+            mic_gain,
+            mic_delay,
             q: vec![0.0; n],
             q1: vec![0.0; n],
             u1: vec![0.0; n],
@@ -351,7 +504,8 @@ impl GuitarBody {
             b.inv_m.push(1.0 / m.mass);
             b.phi.push(m.phi);
             b.psi.push(m.psi);
-            b.rad.push(m.rad);
+            b.src.extend_from_slice(&m.src);
+            b.src_at.push(b.src.len());
         }
         b
     }
@@ -368,7 +522,9 @@ impl GuitarBody {
     pub fn step(&mut self, f: &[(f64, f64); STRINGS]) {
         let inv_dt2 = 1.0 / (self.dt * self.dt);
         let mut wn = [[0.0f64; 2]; STRINGS];
-        let (mut p0, mut p1) = (0.0, 0.0);
+        for v in self.vacc.iter_mut() {
+            *v = 0.0;
+        }
         for j in 0..self.q.len() {
             let phi = &self.phi[j];
             let psi = &self.psi[j];
@@ -381,8 +537,9 @@ impl GuitarBody {
             let q1 = self.q1[j];
             let qn = self.a1[j] * q - self.a2[j] * q1 + self.b0[j] * u + self.b1[j] * self.u1[j];
             let qdd = (qn - 2.0 * q + q1) * inv_dt2;
-            p0 += self.rad[j][0] * qdd;
-            p1 += self.rad[j][1] * qdd;
+            for &(k, vol) in &self.src[self.src_at[j]..self.src_at[j + 1]] {
+                self.vacc[k] += vol * qdd;
+            }
             self.q1[j] = q;
             self.q[j] = qn;
             self.u1[j] = u;
@@ -394,7 +551,32 @@ impl GuitarBody {
         self.w2 = self.w1;
         self.w1 = self.w;
         self.w = wn;
-        self.p = (p0, p1);
+        // each source into its delay line, then each microphone hears every
+        // source R/c ago (4-point Lagrange interpolation), scaled 1/(4 pi R)
+        let mask = self.ring - 1;
+        self.pos = (self.pos + 1) & mask;
+        for (h, v) in self.hist.iter_mut().zip(&self.vacc) {
+            h[self.pos] = *v;
+        }
+        let mut p = [0.0; 2];
+        for (i, pi) in p.iter_mut().enumerate() {
+            for k in 0..self.hist.len() {
+                let d = self.mic_delay[i][k];
+                let n = d.floor();
+                let f = d - n;
+                let n = n as usize;
+                let h = &self.hist[k];
+                let at = |o: usize| h[(self.pos + self.ring * 2 - n - o + 1) & mask];
+                // samples at delays n-1, n, n+1, n+2: Lagrange weights for d = n + f
+                let (ym1, y0, y1, y2) = (at(0), at(1), at(2), at(3));
+                let c0 = -f * (f - 1.0) * (f - 2.0) / 6.0;
+                let c1 = (f + 1.0) * (f - 1.0) * (f - 2.0) / 2.0;
+                let c2 = -(f + 1.0) * f * (f - 2.0) / 2.0;
+                let c3 = (f + 1.0) * f * (f - 1.0) / 6.0;
+                *pi += self.mic_gain[i][k] * (c0 * ym1 + c1 * y0 + c2 * y1 + c3 * y2);
+            }
+        }
+        self.p = (p[0], p[1]);
     }
 
     /// Bridge acceleration (z, y) at string s for the sample just stepped, m/s^2.
@@ -406,7 +588,7 @@ impl GuitarBody {
         )
     }
 
-    /// Sound pressure at the two microphones for the sample just stepped, Pa at 1 m.
+    /// Sound pressure at the two microphones for the sample just stepped, Pa.
     pub fn out(&self) -> (f64, f64) {
         self.p
     }
@@ -448,6 +630,13 @@ impl GuitarBody {
             im += hi * k;
         }
         (re, im)
+    }
+}
+
+fn data_of(preset: Preset) -> &'static BodyData {
+    match preset {
+        Preset::Steel => &STEEL,
+        Preset::Nylon => &NYLON,
     }
 }
 
@@ -527,7 +716,7 @@ fn modal_angle(r: &mut Rng) -> f64 {
 /// Solve the three low coupled modes. Returns (Hz, bridge mass, volume
 /// displacement per unit bridge displacement) per mode, low to high, and
 /// the solved parameters.
-fn solve_low(lm: &LowModel) -> ([(f64, f64, f64); 3], LowSolved) {
+fn solve_low(lm: &LowModel) -> ([(f64, f64, f64); 3], [[f64; 3]; 3], LowSolved) {
     let ka = RHO_AIR * C_AIR * C_AIR / lm.vol;
     let wh = 2.0 * PI * lm.f_helm;
     let m_air = ka * lm.a_hole * lm.a_hole / (wh * wh);
@@ -591,12 +780,14 @@ fn solve_low(lm: &LowModel) -> ([(f64, f64, f64); 3], LowSolved) {
     assert!(ok, "guitar body: the low three-piston model did not reach its published modes");
     let ((w2, vecs), a) = eig(&p);
     let mut out = [(0.0, 0.0, 0.0); 3];
+    let mut parts = [[0.0; 3]; 3];
     for i in 0..3 {
         let v = vecs[i];
         let x = [1.0, v[1] / v[0], v[2] / v[0]];
         let m: f64 = (0..3).map(|k| masses[k] * x[k] * x[k]).sum();
         let s: f64 = (0..3).map(|k| a[k] * x[k]).sum();
         out[i] = (w2[i].sqrt() / tp, m, s);
+        parts[i] = [a[0] * x[0], a[1] * x[1], a[2] * x[2]];
     }
     let (kt, kb) = (p[0].exp(), p[1].exp());
     let solved = LowSolved {
@@ -608,7 +799,7 @@ fn solve_low(lm: &LowModel) -> ([(f64, f64, f64); 3], LowSolved) {
         f_top: (kt / lm.m_top).sqrt() / tp,
         f_back: (kb / lm.m_back).sqrt() / tp,
     };
-    (out, solved)
+    (out, parts, solved)
 }
 
 /// The peak magnitude of the coupled modes' summed vertical driving-point
@@ -724,7 +915,11 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
     let c0 = RHO_AIR / (4.0 * PI * MIC_R);
 
     // 1. the coupled modes
-    let (low, solved) = solve_low(&data.low);
+    let (low, parts, solved) = solve_low(&data.low);
+    // which top cell each higher mode radiates from: its own stream, so the
+    // modes keep the draws they had
+    let n_cells = data.geo.sources().len() - 3;
+    let mut cell_rng = Rng::new(crate::rng::seed(data.seed ^ 0x5eed_ce11));
     let mut modes = Vec::new();
     for i in 0..3 {
         let (hz, mass, vol) = low[i];
@@ -744,6 +939,7 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
             psi,
             rad: [c0 * vol, c0 * vol],
             kind: ModeKind::Coupled,
+            src: (0..3).map(|k| (k, parts[i][k])).collect(),
         });
     }
     // the low model's mass-line level per unit bridge force above its modes
@@ -826,17 +1022,18 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
         let g = if hz <= RAD_FLAT_TO_HZ { 1.0 } else { RAD_FLAT_TO_HZ / hz };
         let size = 2.0 * piston_level * g * mass * (gap / (2.0 * PI * hz * q)).sqrt();
         let sign0 = if uni(&mut rng) < 0.5 { -1.0 } else { 1.0 };
-        let sign1 = if uni(&mut rng) < 0.5 { -1.0 } else { 1.0 };
-        let same = ((WIDE_ABOVE_HZ - hz) / (WIDE_ABOVE_HZ - MONO_BELOW_HZ)).clamp(0.0, 1.0);
-        let s1 = same * sign0 + (1.0 - same * same).sqrt() * sign1;
+        // (a second sign was once drawn here for the other microphone;
+        // drawn still, so every later mode keeps its frequency and Q)
+        let _ = uni(&mut rng);
         modes.push(BodyMode {
             hz,
             q,
             mass,
             phi,
             psi,
-            rad: [c0 * size * sign0, c0 * size * s1],
+            rad: [c0 * size * sign0, c0 * size * sign0],
             kind,
+            src: vec![(3 + ((uni(&mut cell_rng) * n_cells as f64) as usize).min(n_cells - 1), size * sign0)],
         });
     }
     (modes, solved)
@@ -1026,6 +1223,114 @@ mod tests {
             // close to the fourth-order (24 dB/octave) bass reflex slope
             assert!(p50 / p25 > 10.0);
         }
+    }
+
+    /// The two microphones' response to a 1 N s vertical impulse midway
+    /// between strings 3 and 4, by octave band from 62.5 Hz: (side/mid dB,
+    /// L-R dB, cross-phase deg of the band's summed cross-spectrum), from
+    /// 16 log-spaced DFT bins per band over 0.5 s.
+    fn mic_bands(mut b: GuitarBody) -> Vec<(f64, f64, f64)> {
+        let n = (0.5 * SR) as usize;
+        let mut l = Vec::with_capacity(n);
+        let mut r = Vec::with_capacity(n);
+        let mut f = [(0.0, 0.0); STRINGS];
+        for i in 0..n {
+            let g = if i == 0 { 0.5 * SR } else { 0.0 };
+            f[2].0 = g;
+            f[3].0 = g;
+            b.step(&f);
+            let (p0, p1) = b.out();
+            l.push(p0);
+            r.push(p1);
+        }
+        let dft = |x: &[f64], hz: f64| {
+            let w = 2.0 * PI * hz / SR;
+            x.iter().enumerate().fold((0.0, 0.0), |a, (i, v)| (a.0 + v * (w * i as f64).cos(), a.1 - v * (w * i as f64).sin()))
+        };
+        let mut out = Vec::new();
+        let mut lo = 62.5;
+        while lo < 16_000.0 {
+            let (mut ll, mut rr, mut cr, mut ci, mut ss, mut mm) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            for k in 0..16 {
+                let hz = lo * 2f64.powf((k as f64 + 0.5) / 16.0);
+                let (a, bb) = (dft(&l, hz), dft(&r, hz));
+                ll += a.0 * a.0 + a.1 * a.1;
+                rr += bb.0 * bb.0 + bb.1 * bb.1;
+                cr += a.0 * bb.0 + a.1 * bb.1;
+                ci += a.1 * bb.0 - a.0 * bb.1;
+                ss += (a.0 - bb.0).powi(2) + (a.1 - bb.1).powi(2);
+                mm += (a.0 + bb.0).powi(2) + (a.1 + bb.1).powi(2);
+            }
+            out.push((10.0 * (ss / mm).log10(), 10.0 * (ll / rr).log10(), ci.atan2(cr).to_degrees()));
+            lo *= 2.0;
+        }
+        out
+    }
+
+    /// Two microphones at one point hear exactly the same.
+    #[test]
+    fn mics_at_one_point_hear_alike() {
+        let m = [0.3, 0.1, 0.4];
+        let mut b = GuitarBody::with_mics(Preset::Steel, SR, Some([m, m]));
+        let mut f = [(0.0, 0.0); STRINGS];
+        for i in 0..4800 {
+            f[2].0 = if i == 0 { 1.0 } else { 0.0 };
+            b.step(&f);
+            let (p0, p1) = b.out();
+            assert_eq!(p0, p1);
+        }
+    }
+
+    /// The default pair, 1 m from the bridge 30 degrees either side: the
+    /// pistons reach both alike (mono bass), the top's cells with path
+    /// differences that open the top end.
+    #[test]
+    fn default_pair_is_mono_low_and_wide_high() {
+        for p in [Preset::Steel, Preset::Nylon] {
+            let bands = mic_bands(GuitarBody::new(p, SR));
+            eprintln!("{p:?} default pair (side/mid, L-R, phase): {bands:.1?}");
+            assert!(bands[0].0 < -25.0 && bands[1].0 < -25.0, "{p:?}: bass side/mid {:.1} {:.1} dB", bands[0].0, bands[1].0);
+            for b in &bands[5..8] {
+                assert!((-14.0..3.0).contains(&b.0), "{p:?}: top-end side/mid {:.1} dB", b.0);
+            }
+        }
+    }
+
+    /// Distance and travel time: of two microphones on the top's normal at
+    /// 0.5 and 1 m, the nearer hears the low modes ~6 dB louder and
+    /// 0.5/343 s earlier (52 degrees ahead at 100 Hz).
+    #[test]
+    fn mics_hear_distance_and_delay() {
+        let g = STEEL.geo.bridge;
+        let mics = [[g[0], 0.0, 0.5], [g[0], 0.0, 1.0]];
+        let mut b = GuitarBody::with_mics(Preset::Steel, SR, Some(mics));
+        let mut f = [(0.0, 0.0); STRINGS];
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for i in 0..(SR as usize) {
+            f[2].0 = if i == 0 { 1.0 } else { 0.0 };
+            b.step(&f);
+            let (p0, p1) = b.out();
+            l.push(p0);
+            r.push(p1);
+        }
+        let dft = |x: &[f64], hz: f64| {
+            let w = 2.0 * PI * hz / SR;
+            x.iter().enumerate().fold((0.0, 0.0), |a, (i, v)| (a.0 + v * (w * i as f64).cos(), a.1 - v * (w * i as f64).sin()))
+        };
+        let (a, c) = (dft(&l, 100.0), dft(&r, 100.0));
+        let level = 10.0 * ((a.0 * a.0 + a.1 * a.1) / (c.0 * c.0 + c.1 * c.1)).log10();
+        let lead = (a.1 * c.0 - a.0 * c.1).atan2(a.0 * c.0 + a.1 * c.1).to_degrees();
+        eprintln!("0.5 m vs 1 m at 100 Hz: {level:+.2} dB, near one {lead:+.1} deg");
+        assert!((level - 6.0).abs() < 1.5, "level {level:+.2} dB, want ~+6");
+        let want = 360.0 * 100.0 * 0.5 / C_AIR;
+        assert!((lead - want).abs() < 8.0, "phase {lead:+.1} deg, want +{want:.1}");
+    }
+
+    /// Microphones too near (or inside) the body are refused.
+    #[test]
+    fn mics_must_be_outside_the_body() {
+        assert!(GuitarBody::check_mics(Preset::Steel, &[STEEL.geo.hole, [0.2, 0.0, 1.0]]).is_err());
+        assert!(GuitarBody::check_mics(Preset::Steel, &GuitarBody::default_mics(Preset::Steel)).is_ok());
     }
 
     #[test]
