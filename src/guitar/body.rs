@@ -79,7 +79,7 @@
 // (a plate radiating below / near coincidence).
 
 use super::presets::Preset;
-use super::STRINGS;
+use super::{pairwise, STRINGS};
 use crate::rng::Rng;
 use std::f64::consts::PI;
 
@@ -403,6 +403,10 @@ pub struct GuitarBody {
     /// per mode: (source, volume per unit q), flattened; `src_at[j]..src_at[j+1]`
     src: Vec<(usize, f64)>,
     src_at: Vec<usize>,
+    /// the same by source: (mode, volume per unit q), modes in order;
+    /// `by_src_at[k]..by_src_at[k+1]`
+    by_src: Vec<(u32, f64)>,
+    by_src_at: Vec<usize>,
     /// each source's volume acceleration this sample, m^3/s^2
     vacc: Vec<f64>,
     /// each source's recent volume accelerations (ring, `ring` long)
@@ -500,6 +504,8 @@ impl GuitarBody {
             line: None,
             src: Vec::new(),
             src_at: vec![0],
+            by_src: Vec::new(),
+            by_src_at: Vec::new(),
             vacc: vec![0.0; sources.len()],
             hist: vec![vec![0.0; ring]; sources.len()],
             ring,
@@ -532,6 +538,17 @@ impl GuitarBody {
             }
             b.src.extend(m.src.iter().filter(|e| e.1 != 0.0));
             b.src_at.push(b.src.len());
+        }
+        b.by_src_at.push(0);
+        for k in 0..b.vacc.len() {
+            for j in 0..n {
+                for &(kk, vol) in &b.src[b.src_at[j]..b.src_at[j + 1]] {
+                    if kk == k {
+                        b.by_src.push((j as u32, vol));
+                    }
+                }
+            }
+            b.by_src_at.push(b.by_src.len());
         }
         b.make_taps();
         b.line = LineShapes::fit(&b.modes);
@@ -568,9 +585,6 @@ impl GuitarBody {
     /// as positive z displacement.
     pub fn step(&mut self, f: &[(f64, f64); STRINGS]) {
         let inv_dt2 = 1.0 / (self.dt * self.dt);
-        for v in self.vacc.iter_mut() {
-            *v = 0.0;
-        }
         let n = self.q.len();
         if let Some(line) = &self.line {
             // the forces' four moments across the saddles
@@ -586,38 +600,41 @@ impl GuitarBody {
             let (q, q1, u1, qdd) = (&mut self.q[..n], &mut self.q1[..n], &mut self.u1[..n], &mut self.qdd[..n]);
             let (ua, ub, uta, utb) = (&line.ua[..n], &line.ub[..n], &line.uta[..n], &line.utb[..n]);
             let (ca, cb, cta, ctb) = (&line.a[..n], &line.b[..n], &line.ta[..n], &line.tb[..n]);
-            // every mode one step; the bridge's four moments ride along in
-            // LANES interleaved partial sums (a fixed order)
-            let mut acc = [[0.0f64; LANES]; 4];
-            macro_rules! mode {
-                ($j:expr, $l:expr, $acc:ident) => {{
-                    let j = $j;
-                    let u = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
-                    let (qj, q1j) = (q[j], q1[j]);
-                    let qn = a1[j] * qj - a2[j] * q1j + b0[j] * u + b1[j] * u1[j];
-                    qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
-                    q1[j] = qj;
-                    q[j] = qn;
-                    u1[j] = u;
-                    $acc[0][$l] += ca[j] * qn;
-                    $acc[1][$l] += cb[j] * qn;
-                    $acc[2][$l] += cta[j] * qn;
-                    $acc[3][$l] += ctb[j] * qn;
-                }};
+            // every mode one step (elementwise: SIMD)
+            for j in 0..n {
+                let u = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
+                let (qj, q1j) = (q[j], q1[j]);
+                let qn = a1[j] * qj - a2[j] * q1j + b0[j] * u + b1[j] * u1[j];
+                qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
+                q1[j] = qj;
+                q[j] = qn;
+                u1[j] = u;
             }
+            // the bridge's four moments, in LANES interleaved partial sums
+            // (a fixed order)
+            let q = &*q;
+            let mut acc = [[0.0f64; LANES]; 4];
             let whole = n - n % LANES;
-            for c in (0..whole).step_by(LANES) {
+            for ((((q4, a4), b4), ta4), tb4) in q[..whole]
+                .chunks_exact(LANES)
+                .zip(ca.chunks_exact(LANES))
+                .zip(cb.chunks_exact(LANES))
+                .zip(cta.chunks_exact(LANES))
+                .zip(ctb.chunks_exact(LANES))
+            {
                 for l in 0..LANES {
-                    mode!(c + l, l, acc);
+                    acc[0][l] += a4[l] * q4[l];
+                    acc[1][l] += b4[l] * q4[l];
+                    acc[2][l] += ta4[l] * q4[l];
+                    acc[3][l] += tb4[l] * q4[l];
                 }
             }
-            let mut tail = [[0.0f64; 1]; 4];
+            let mut m = pairwise(&acc);
             for j in whole..n {
-                mode!(j, 0, tail);
-            }
-            let mut m = acc.map(|a| (a[0] + a[1]) + (a[2] + a[3]));
-            for (m, t) in m.iter_mut().zip(tail) {
-                *m += t[0];
+                m[0] += ca[j] * q[j];
+                m[1] += cb[j] * q[j];
+                m[2] += cta[j] * q[j];
+                m[3] += ctb[j] * q[j];
             }
             self.w2 = self.w1;
             self.w1 = self.w;
@@ -625,12 +642,7 @@ impl GuitarBody {
                 let x = saddle_xi(s);
                 self.w[s] = [m[0] + x * m[1], m[2] + x * m[3]];
             }
-            for j in 0..n {
-                let qdd = self.qdd[j];
-                for &(k, vol) in &self.src[self.src_at[j]..self.src_at[j + 1]] {
-                    self.vacc[k] += vol * qdd;
-                }
-            }
+            self.gather_sources();
         } else {
             self.step_general(f, inv_dt2);
         }
@@ -652,6 +664,19 @@ impl GuitarBody {
             }
         }
         self.p = (p[0], p[1]);
+    }
+
+    /// Each source's volume acceleration: its modes' shares, in mode
+    /// order (the same sums a scatter over the modes makes, one running
+    /// sum a source, no store between the adds).
+    fn gather_sources(&mut self) {
+        for (k, v) in self.vacc.iter_mut().enumerate() {
+            let mut a = 0.0;
+            for &(j, vol) in &self.by_src[self.by_src_at[k]..self.by_src_at[k + 1]] {
+                a += vol * self.qdd[j as usize];
+            }
+            *v = a;
+        }
     }
 
     /// `step`'s modes for any shapes: twelve participations a mode.
@@ -684,10 +709,6 @@ impl GuitarBody {
         // strings)
         let mut wn = [0.0f64; 2 * STRINGS];
         for j in 0..n {
-            let qdd = self.qdd[j];
-            for &(k, vol) in &self.src[self.src_at[j]..self.src_at[j + 1]] {
-                self.vacc[k] += vol * qdd;
-            }
             let (pp, qn) = (&self.pp[j], self.q[j]);
             for l in 0..2 * STRINGS {
                 wn[l] += pp[l] * qn;
@@ -698,6 +719,7 @@ impl GuitarBody {
         for s in 0..STRINGS {
             self.w[s] = [wn[s], wn[STRINGS + s]];
         }
+        self.gather_sources();
     }
 
     /// Bridge acceleration (z, y) at string s for the sample just stepped, m/s^2.

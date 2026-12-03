@@ -180,3 +180,13 @@ pub fn parse_mics(v: &str) -> Result<body::Mics, String> {
     }
     Ok(m)
 }
+
+/// Each row's four lanes added pairwise, (l0 + l1) + (l2 + l3).
+#[inline(always)]
+pub(crate) fn pairwise<const N: usize>(acc: &[[f64; 4]; N]) -> [f64; N] {
+    let mut r = [0.0; N];
+    for i in 0..N {
+        r[i] = (acc[i][0] + acc[i][1]) + (acc[i][2] + acc[i][3]);
+    }
+    r
+}
