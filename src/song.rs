@@ -1072,10 +1072,13 @@ param_table! {
     StrMute:         "str_mute",       None,      (0.0, 1.0, Lin);
     // The guitar (guitar/, `track NAME guitar`): the picking point as a
     // fraction of the scale from the saddle, plectrum 0 .. fingertip 1,
-    // palm mute, string height times the setup's, seconds a strum takes
-    // across six strings, the hands' scatter, vibrato rate in Hz
+    // the edge the string slips off (0 hard: a plectrum's or a nail's ..
+    // 1 a fingertip's flesh; unset, it follows the hand), palm mute,
+    // string height times the setup's, seconds a strum takes across six
+    // strings, the hands' scatter, vibrato rate in Hz
     GtrPos:          "gtr_pos",        None,      (0.03, 0.5, Lin);
     GtrFinger:       "gtr_finger",     None,      (0.0, 1.0, Lin);
+    GtrEdge:         "gtr_edge",       None,      (0.0, 1.0, Lin);
     GtrPalm:         "gtr_palm",       None,      (0.0, 1.0, Lin);
     GtrAction:       "gtr_action",     None,      (0.2, 3.0, Log);
     GtrStrum:        "gtr_strum",      None,      (0.002, 0.2, Log);
@@ -1675,6 +1678,7 @@ impl Param {
             | Param::AddWidth
             | Param::GtrPos
             | Param::GtrFinger
+            | Param::GtrEdge
             | Param::GtrPalm
             | Param::GtrAction
             | Param::GtrStrum

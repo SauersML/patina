@@ -449,6 +449,7 @@ const EXCLUDED: &[Param] = &[
     Param::StrDecay,
     Param::GtrPos,
     Param::GtrFinger,
+    Param::GtrEdge,
     Param::GtrPalm,
     Param::GtrAction,
     Param::GtrStrum,
