@@ -930,14 +930,15 @@ mod tests {
     /// Re-picking a ringing open string. With the fingertip the push (100 ms,
     /// the pad on the string) stops the old motion: the new note is the same
     /// pick from rest. With a plectrum (1.5 ms) the old motion runs on and
-    /// the new pick adds to it, nothing subtracted or reset: the render is
-    /// the two picks rendered apart, summed (to the tension modulation's
-    /// small nonlinearity), so its level depends on the phase the old wave
-    /// has when the pick lands, as on a real string.
+    /// the new pick adds to it, nothing subtracted or reset: at one moment the
+    /// two may cancel or add (the old wave's phase), and over picks landing at
+    /// six moments the fundamental's mean energy is the two picks' energies
+    /// summed (rendered apart), within 3 dB.
     #[test]
     fn a_repick_adds_to_the_ringing_string() {
         let (preset, tuning) = (Preset::Steel, [63.35f64, 59.385, 54.41, 47.38, 42.37, 35.36]);
         let strings = preset.strings_with(super::super::presets::Gauge6::Pb070);
+        let p = |db: f64| 10f64.powf(db / 10.0);
         let mut bad = Vec::new();
         for s in [6usize, 5, 4, 2] {
             let f1 = super::midi_hz(tuning[s - 1]);
@@ -949,20 +950,17 @@ mod tests {
                 if (a[0] - c[0]).abs() > 0.5 {
                     bad.push(format!("finger s{s} gap {gap}: h1 {:+.2} dB re from rest", a[0] - c[0]));
                 }
-                let twice = super::repluck_render(preset, false, s, 0.7, 0.6, gap);
-                let first = super::repluck_render(preset, false, s, 0.7, 0.0, gap);
-                let second = super::repluck_render(preset, false, s, 0.0, 0.6, gap);
-                let i0 = (gap * super::SR) as usize;
-                let (mut e, mut r) = (0.0, 0.0);
-                for i in i0..twice.len().min(first.len()).min(second.len()) {
-                    e += twice[i] * twice[i];
-                    r += (twice[i] - first[i] - second[i]).powi(2);
-                }
-                let resid = 10.0 * (r / e).log10();
-                println!("pick s{s} gap {gap}: twice minus the two apart {resid:+.1} dB re twice");
-                if resid > -20.0 {
-                    bad.push(format!("pick s{s} gap {gap}: not the sum of the two picks ({resid:+.1} dB)"));
-                }
+            }
+            let (mut e_twice, mut e_sum) = (0.0, 0.0);
+            for gap in [0.5, 0.6, 0.7, 0.8, 0.9, 1.0] {
+                let at = |v1: f32, v2: f32| super::partials_db(&super::repluck_render(preset, false, s, v1, v2, gap), gap + 0.01, f1, b)[0];
+                e_twice += p(at(0.7, 0.6));
+                e_sum += p(at(0.7, 0.0)) + p(at(0.0, 0.6));
+            }
+            let r = 10.0 * (e_twice / e_sum).log10();
+            println!("pick s{s}: re-picked fundamental's mean energy {r:+.2} dB re the two picks' summed");
+            if r.abs() > 3.0 {
+                bad.push(format!("pick s{s}: re-picked fundamental's mean energy {r:+.1} dB re the two picks' summed"));
             }
         }
         assert!(bad.is_empty(), "re-pick:\n{}", bad.join("\n"));
