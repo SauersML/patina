@@ -93,9 +93,11 @@ const BLOCK: u32 = 16;
 /// nothing clicks.
 const RAMP_S: f64 = 0.003;
 
-/// Frets watched for buzz each sample: the ones the fundamental reaches
-/// first (least clearance over its mode shape).
-const BUZZ_FRETS: usize = 4;
+/// Frets watched for buzz each sample: the ones the string reaches first,
+/// least clearance over the larger of the fundamental's shape and the last
+/// pluck's (a triangle peaked under the picking hand: a stroke over the end
+/// of the fingerboard reaches the frets under it first).
+const BUZZ_FRETS: usize = 8;
 
 /// Share of the tension change that rocks the bridge vertically (the
 /// string pulls over a saddle the height of the bridge above the top, so
@@ -292,6 +294,8 @@ pub struct GString {
     tip: Vec<f64>,
     tip_c: f64,
     min_clear: f64,
+    /// where the last pluck held the string, m from the saddle (0: none)
+    pluck_x: f64,
     /// a fret's clearance is above its target (it waits under the string)
     raised: bool,
     kc: f64,
@@ -372,6 +376,7 @@ impl GString {
             tip: vec![0.0; MAX_MODES],
             tip_c: 0.0,
             min_clear: 0.0,
+            pluck_x: 0.0,
             raised: false,
             kc: 0.0,
             rc: 0.0,
@@ -487,7 +492,12 @@ impl GString {
         if spec.r_contact > 0.0 {
             self.dirty_damp = true;
         }
+        let moved = (spec.x - self.pluck_x).abs() > 0.005;
+        self.pluck_x = spec.x;
         self.plucks.push(Pluck { spec, t: 0.0, shape });
+        if moved {
+            self.frets_under();
+        }
     }
 
     /// Place (or move) a damping touch: centre x (m from saddle), width (m), resistance (N s/m).
@@ -1050,7 +1060,17 @@ impl GString {
             }
             let s = sc - x;
             let clear = (rest(s) - crown(s)).max(0.05e-3);
-            let shape = (PI * x / l).sin().max(1e-3);
+            let px = self.pluck_x;
+            let tri = if px > 0.0 && px < l {
+                if x <= px {
+                    x / px
+                } else {
+                    (l - x) / (l - px)
+                }
+            } else {
+                0.0
+            };
+            let shape = (PI * x / l).sin().max(tri).max(1e-3);
             cand[nc] = (clear / shape, x, clear);
             nc += 1;
         }
@@ -1483,6 +1503,30 @@ mod tests {
         println!("stepped action, slack string: energy {e0:.3e} after the pluck, {e_max:.3e} max, contact {buzzed:.3} N peak");
         assert!(e_max.is_finite() && e_max < 1.25 * e0, "{e0} -> {e_max}");
         assert!(buzzed > 0.0, "the slack string never met a fret");
+    }
+
+    #[test]
+    fn rest_stroke_over_the_board_end_slaps_the_frets() {
+        // a hard thumb at 0.38 of the scale (over frets 17-18 on a 14-fret
+        // body) on the open D string at the setup's normal action: pulled
+        // mostly along the top it grazes the frets under the hand (about
+        // 1 N peak); pushed into the top (a rest stroke or slap) it hits
+        // them several times harder
+        let peak = |angle: f64| {
+            let mut s = string(Preset::Steel, 3);
+            s.pluck(pluck_at(0.245, 4.0, angle));
+            let mut m: f64 = 0.0;
+            for _ in 0..(0.3 * SR) as usize {
+                s.step(0.0, 0.0, 0.0, 0.0);
+                m = m.max(s.contact_force());
+            }
+            (m, s.energy())
+        };
+        let (free, _) = peak(0.33);
+        let (slap, e) = peak(-1.2);
+        println!("thumb 4 N at 0.245 m: free stroke {free:.3} N fret contact, slap {slap:.3} N");
+        assert!(slap > 0.5 && slap > 4.0 * free, "free {free} slap {slap}");
+        assert!(e.is_finite());
     }
 
     #[test]

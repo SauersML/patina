@@ -204,6 +204,7 @@ impl GuitarInstrument {
             Param::GtrStrum => self.p.strum = v,
             Param::GtrHuman => self.p.human = v,
             Param::GtrVibRate => self.p.vib_rate = v,
+            Param::GtrAngle => self.p.angle = Some(v),
             _ => return false,
         }
         true
@@ -438,7 +439,12 @@ impl GuitarInstrument {
         // the plectrum pulls almost along the top, a little into it; the
         // fingertip pulls up and away (free stroke, ~45 degrees)
         let pick_angle = if up { 0.3 } else { -0.3 };
-        let angle = pick_angle * (1.0 - f) + 0.75 * f;
+        // unless the song says how the stroke goes: a thumb's rest stroke
+        // or a slap pushes the string into the top, toward the frets
+        let angle = match self.p.angle {
+            Some(deg) => (deg as f64).to_radians(),
+            None => pick_angle * (1.0 - f) + 0.75 * f,
+        };
         let width = 0.002 + 0.0075 * f;
         let x = match self.harm_pin[s] {
             // a harmonic: the player picks where the sounded mode moves,
