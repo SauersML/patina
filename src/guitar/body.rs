@@ -386,8 +386,14 @@ pub struct GuitarBody {
     b0: Vec<f64>,
     b1: Vec<f64>,
     inv_m: Vec<f64>,
-    phi: Vec<[f64; STRINGS]>,
-    psi: Vec<[f64; STRINGS]>,
+    /// per mode, the participations as the bridge sums them: phi at each
+    /// string, then psi at each string
+    pp: Vec<[f64; 2 * STRINGS]>,
+    /// the same by string (`phis[s][j]`), so the modal forces run as SIMD
+    phis: [Vec<f64>; STRINGS],
+    psis: [Vec<f64>; STRINGS],
+    /// scratch: each mode's acceleration this sample
+    qdd: Vec<f64>,
     /// per mode: (source, volume per unit q), flattened; `src_at[j]..src_at[j+1]`
     src: Vec<(usize, f64)>,
     src_at: Vec<usize>,
@@ -400,6 +406,9 @@ pub struct GuitarBody {
     /// per microphone, per source: rho/(4 pi R) and the delay R/c in samples
     mic_gain: [Vec<f64>; 2],
     mic_delay: [Vec<f64>; 2],
+    /// per microphone, per source: whole samples of delay and the four
+    /// Lagrange weights of its fraction (fixed, so made once)
+    mic_tap: [Vec<(usize, [f64; 4])>; 2],
     q: Vec<f64>,
     q1: Vec<f64>,
     u1: Vec<f64>,
@@ -478,8 +487,10 @@ impl GuitarBody {
             b0: Vec::with_capacity(n),
             b1: Vec::with_capacity(n),
             inv_m: Vec::with_capacity(n),
-            phi: Vec::with_capacity(n),
-            psi: Vec::with_capacity(n),
+            pp: Vec::with_capacity(n),
+            phis: std::array::from_fn(|_| Vec::with_capacity(n)),
+            psis: std::array::from_fn(|_| Vec::with_capacity(n)),
+            qdd: vec![0.0; n],
             src: Vec::new(),
             src_at: vec![0],
             vacc: vec![0.0; sources.len()],
@@ -488,6 +499,7 @@ impl GuitarBody {
             pos: 0,
             mic_gain,
             mic_delay,
+            mic_tap: [Vec::new(), Vec::new()],
             q: vec![0.0; n],
             q1: vec![0.0; n],
             u1: vec![0.0; n],
@@ -503,12 +515,38 @@ impl GuitarBody {
             b.b0.push(b0);
             b.b1.push(b1);
             b.inv_m.push(1.0 / m.mass);
-            b.phi.push(m.phi);
-            b.psi.push(m.psi);
+            let mut pp = [0.0; 2 * STRINGS];
+            pp[..STRINGS].copy_from_slice(&m.phi);
+            pp[STRINGS..].copy_from_slice(&m.psi);
+            b.pp.push(pp);
+            for s in 0..STRINGS {
+                b.phis[s].push(m.phi[s]);
+                b.psis[s].push(m.psi[s]);
+            }
             b.src.extend(m.src.iter().filter(|e| e.1 != 0.0));
             b.src_at.push(b.src.len());
         }
+        b.make_taps();
         b
+    }
+
+    /// Each microphone's taps from its delays: d = n + f samples, the
+    /// 4-point Lagrange weights of f.
+    fn make_taps(&mut self) {
+        for i in 0..2 {
+            self.mic_tap[i] = self.mic_delay[i]
+                .iter()
+                .map(|&d| {
+                    let n = d.floor();
+                    let f = d - n;
+                    let c0 = -f * (f - 1.0) * (f - 2.0) / 6.0;
+                    let c1 = (f + 1.0) * (f - 1.0) * (f - 2.0) / 2.0;
+                    let c2 = -(f + 1.0) * f * (f - 2.0) / 2.0;
+                    let c3 = (f + 1.0) * f * (f - 1.0) / 6.0;
+                    (n as usize, [c0, c1, c2, c3])
+                })
+                .collect();
+        }
     }
 
     /// The bridge's displacement at string s (vertical z, horizontal y), m, now (sample n).
@@ -522,36 +560,51 @@ impl GuitarBody {
     /// as positive z displacement.
     pub fn step(&mut self, f: &[(f64, f64); STRINGS]) {
         let inv_dt2 = 1.0 / (self.dt * self.dt);
-        let mut wn = [[0.0f64; 2]; STRINGS];
         for v in self.vacc.iter_mut() {
             *v = 0.0;
         }
-        for j in 0..self.q.len() {
-            let phi = &self.phi[j];
-            let psi = &self.psi[j];
-            let mut g = 0.0;
-            for s in 0..STRINGS {
-                g += phi[s] * f[s].0 + psi[s] * f[s].1;
+        // every mode one step under its share of the strings' forces: no
+        // sums across modes here, so it runs as SIMD (each mode's
+        // arithmetic as written per mode, bit for bit)
+        let n = self.q.len();
+        {
+            let (a1, a2, b0, b1, inv_m) = (&self.a1[..n], &self.a2[..n], &self.b0[..n], &self.b1[..n], &self.inv_m[..n]);
+            let (q, q1, u1, qdd) = (&mut self.q[..n], &mut self.q1[..n], &mut self.u1[..n], &mut self.qdd[..n]);
+            let ph: [&[f64]; STRINGS] = std::array::from_fn(|s| &self.phis[s][..n]);
+            let ps: [&[f64]; STRINGS] = std::array::from_fn(|s| &self.psis[s][..n]);
+            for j in 0..n {
+                let mut g = 0.0;
+                for s in 0..STRINGS {
+                    g += ph[s][j] * f[s].0 + ps[s][j] * f[s].1;
+                }
+                let u = g * inv_m[j];
+                let (qj, q1j) = (q[j], q1[j]);
+                let qn = a1[j] * qj - a2[j] * q1j + b0[j] * u + b1[j] * u1[j];
+                qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
+                q1[j] = qj;
+                q[j] = qn;
+                u1[j] = u;
             }
-            let u = g * self.inv_m[j];
-            let q = self.q[j];
-            let q1 = self.q1[j];
-            let qn = self.a1[j] * q - self.a2[j] * q1 + self.b0[j] * u + self.b1[j] * self.u1[j];
-            let qdd = (qn - 2.0 * q + q1) * inv_dt2;
+        }
+        // the sums across modes, in mode order: the sources' volume
+        // accelerations, and the bridge at each string (SIMD across the
+        // strings)
+        let mut wn = [0.0f64; 2 * STRINGS];
+        for j in 0..n {
+            let qdd = self.qdd[j];
             for &(k, vol) in &self.src[self.src_at[j]..self.src_at[j + 1]] {
                 self.vacc[k] += vol * qdd;
             }
-            self.q1[j] = q;
-            self.q[j] = qn;
-            self.u1[j] = u;
-            for s in 0..STRINGS {
-                wn[s][0] += phi[s] * qn;
-                wn[s][1] += psi[s] * qn;
+            let (pp, qn) = (&self.pp[j], self.q[j]);
+            for l in 0..2 * STRINGS {
+                wn[l] += pp[l] * qn;
             }
         }
         self.w2 = self.w1;
         self.w1 = self.w;
-        self.w = wn;
+        for s in 0..STRINGS {
+            self.w[s] = [wn[s], wn[STRINGS + s]];
+        }
         // each source into its delay line, then each microphone hears every
         // source R/c ago (4-point Lagrange interpolation), scaled 1/(4 pi R)
         let mask = self.ring - 1;
@@ -561,20 +614,12 @@ impl GuitarBody {
         }
         let mut p = [0.0; 2];
         for (i, pi) in p.iter_mut().enumerate() {
-            for k in 0..self.hist.len() {
-                let d = self.mic_delay[i][k];
-                let n = d.floor();
-                let f = d - n;
-                let n = n as usize;
+            for (k, (&(n, [c0, c1, c2, c3]), &gain)) in self.mic_tap[i].iter().zip(&self.mic_gain[i]).enumerate() {
                 let h = &self.hist[k];
                 let at = |o: usize| h[(self.pos + self.ring * 2 - n - o + 1) & mask];
                 // samples at delays n-1, n, n+1, n+2: Lagrange weights for d = n + f
                 let (ym1, y0, y1, y2) = (at(0), at(1), at(2), at(3));
-                let c0 = -f * (f - 1.0) * (f - 2.0) / 6.0;
-                let c1 = (f + 1.0) * (f - 1.0) * (f - 2.0) / 2.0;
-                let c2 = -(f + 1.0) * f * (f - 2.0) / 2.0;
-                let c3 = (f + 1.0) * f * (f - 1.0) / 6.0;
-                *pi += self.mic_gain[i][k] * (c0 * ym1 + c1 * y0 + c2 * y1 + c3 * y2);
+                *pi += gain * (c0 * ym1 + c1 * y0 + c2 * y1 + c3 * y2);
             }
         }
         self.p = (p[0], p[1]);

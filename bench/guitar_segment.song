@@ -1,0 +1,42 @@
+# Render benchmark (.github/workflows/render_bench.yml): an 8-second
+# fingerpicked segment on one guitar, the shape the offline renders take
+# (a retuned steel guitar with the heavy sixth, absolute-time notes, a
+# recording chain and reverb). Not music; a fixed load for timing.
+bpm 60
+tail 0.90
+recording_chain tilt=+3.0 corner=200
+automate reverb_wet
+0.10
+track gtr guitar=steel tune=C2+20c,G2+20c,C3+20c,G3+20c,C4+20c,E4+20c gauge6=pb070 gtr_finger=0 gtr_human=0 gtr_pos=0.12
+>0.05 6/0:1.50L@0.40
+>0.30 3/0:0.80L@0.50
+>0.55 2/0:0.60L@0.55
+>0.80 4/0:0.70L@0.50
+>1.05 5/0:1.20L@0.40
+>1.30 1/7:0.50L@0.55
+>1.55 3/0:0.90L@0.50
+>1.80 2/2:0.70L@0.55
+>2.05 6/0:2.00L@0.45
+>2.30 4/2:0.60L@0.50
+>2.55 1/5:0.80L@0.60
+>2.80 3/2:0.70L@0.50
+>3.05 5/0:1.10L@0.45
+>3.30 2/0:0.50L@0.55
+>3.55 1/3:0.220h5:0.600L@0.60
+>3.90 4/0:0.80L@0.50
+>4.15 6/0:1.80L@0.45
+>4.40 3/0:0.70L@0.50
+>4.65 1/7:0.60L@0.55
+>4.90 2/0:0.70L@0.50
+>5.15 5/0:1.30L@0.40
+>5.40 4/0:0.60L@0.55
+>5.65 1/0:0.50L@0.60
+>5.90 3/0:1.00L@0.45
+>6.15 6/0:1.60L@0.45
+>6.40 2/1:0.200h3:0.500L@0.55
+>6.75 4/0:0.70L@0.50
+>7.00 1/8:0.70L@0.55
+>7.25 5/0:0.60L@0.40
+>7.50 damp=4
+>7.55 3/0:0.60L@0.50
+>7.70 2/0:0.40L@0.50

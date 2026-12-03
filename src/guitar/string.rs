@@ -236,6 +236,8 @@ pub struct GString {
     k: usize,
     // per mode
     kap: Vec<f64>,
+    /// kappa^2 (the stretch's weights)
+    kap2: Vec<f64>,
     kap3: Vec<f64>,
     end: Vec<f64>,
     w0: Vec<f64>,
@@ -317,6 +319,7 @@ impl GString {
             action: 1.0,
             k: 0,
             kap: z(),
+            kap2: z(),
             kap3: z(),
             end,
             w0: z(),
@@ -547,11 +550,7 @@ impl GString {
         // its momentary tension, and it cannot gain energy the way a
         // stiffness fed back as a force would)
         let dtm = self.dtm;
-        let mut l1 = 0.0;
-        // the new state's sums ride along (see `sums`)
-        let (mut s2, mut z1, mut z3, mut y1, mut y3) = (0.0, 0.0, 0.0, 0.0, 0.0);
         {
-            let (kap, kap3) = (&self.kap[..k], &self.kap3[..k]);
             let (a1v, a2, b0, b1, da1, lim) = (
                 &self.a1[..k],
                 &self.a2[..k],
@@ -562,8 +561,10 @@ impl GString {
             );
             let (qz, qz1, uz, uz1) = (&mut self.qz[..k], &mut self.qz1[..k], &self.uz[..k], &mut self.uz1[..k]);
             let (qy, qy1, uy, uy1) = (&mut self.qy[..k], &mut self.qy1[..k], &self.uy[..k], &mut self.uy1[..k]);
+            // no sums in this loop, so it runs as SIMD: each mode's arithmetic
+            // is the same as written per mode (bit for bit)
             for i in 0..k {
-                let a1 = (a1v[i] + dtm * da1[i]).clamp(-lim[i], lim[i]);
+                let a1 = clamp(a1v[i] + dtm * da1[i], lim[i]);
                 let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * uz[i] + b1[i] * uz1[i];
                 let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * uy[i] + b1[i] * uy1[i];
                 qz1[i] = qz[i];
@@ -572,14 +573,10 @@ impl GString {
                 qy1[i] = qy[i];
                 qy[i] = y;
                 uy1[i] = uy[i];
-                l1 += z.abs();
-                s2 += kap[i] * kap[i] * (z * z + y * y);
-                z1 += kap[i] * z;
-                z3 += kap3[i] * z;
-                y1 += kap[i] * y;
-                y3 += kap3[i] * y;
             }
         }
+        // the new state's sums, in mode order (see `sums`)
+        let (l1, s2, z1, z3, y1, y3) = self.state_sums();
         self.dtm = 0.25 * self.ea * s2;
         (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
 
@@ -901,6 +898,7 @@ impl GString {
                 sigma += r * avg / (mu * l);
             }
             self.kap[i] = kap;
+            self.kap2[i] = kap * kap;
             self.kap3[i] = kap * k2;
             self.w0[i] = w0;
             let w2 = w0 * w0;
@@ -1038,22 +1036,43 @@ impl GString {
 
     /// The state's sums: the stretch dT and the bridge-end slopes.
     fn sums(&mut self) {
-        let k = self.k;
-        let (mut s2, mut z1, mut z3, mut y1, mut y3) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        let (kap, kap3, qz, qy) = (&self.kap[..k], &self.kap3[..k], &self.qz[..k], &self.qy[..k]);
-        for i in 0..k {
-            let (z, y) = (qz[i], qy[i]);
-            s2 += kap[i] * kap[i] * (z * z + y * y);
-            z1 += kap[i] * z;
-            z3 += kap3[i] * z;
-            y1 += kap[i] * y;
-            y3 += kap3[i] * y;
-        }
+        let (_, s2, z1, z3, y1, y3) = self.state_sums();
         self.dtm = 0.25 * self.ea * s2;
         self.sz1 = z1;
         self.sz3 = z3;
         self.sy1 = y1;
         self.sy3 = y3;
+    }
+
+    /// sum |qz| (the fret watch), sum kappa^2 (qz^2 + qy^2) and the
+    /// bridge-end slopes, each in mode order.
+    #[inline(always)]
+    fn state_sums(&self) -> (f64, f64, f64, f64, f64, f64) {
+        let k = self.k;
+        let (mut l1, mut s2, mut z1, mut z3, mut y1, mut y3) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        let (kap, kap2, kap3, qz, qy) = (&self.kap[..k], &self.kap2[..k], &self.kap3[..k], &self.qz[..k], &self.qy[..k]);
+        for i in 0..k {
+            let (z, y) = (qz[i], qy[i]);
+            l1 += z.abs();
+            s2 += kap2[i] * (z * z + y * y);
+            z1 += kap[i] * z;
+            z3 += kap3[i] * z;
+            y1 += kap[i] * y;
+            y3 += kap3[i] * y;
+        }
+        (l1, s2, z1, z3, y1, y3)
+    }
+}
+
+/// `x.clamp(-lim, lim)` for lim > 0 without clamp's ordering assert, so a
+/// loop of them vectorizes; the same value for every non-NaN x.
+#[inline(always)]
+fn clamp(x: f64, lim: f64) -> f64 {
+    let x = if x < -lim { -lim } else { x };
+    if x > lim {
+        lim
+    } else {
+        x
     }
 }
 
