@@ -158,8 +158,9 @@ pub struct BodyMode {
     pub rad: [f64; 2],
     pub kind: ModeKind,
     /// where it radiates from: its volume per unit q at each source
-    /// (`Geometry::sources` order: top, back, soundhole, then the cells)
-    pub src: Vec<(usize, f64)>,
+    /// (`Geometry::sources` order: top, back, soundhole, then the cells);
+    /// unused entries carry 0
+    pub src: [(usize, f64); 3],
 }
 
 /// Two microphones' positions, m, in the body's frame (see the header).
@@ -504,7 +505,7 @@ impl GuitarBody {
             b.inv_m.push(1.0 / m.mass);
             b.phi.push(m.phi);
             b.psi.push(m.psi);
-            b.src.extend_from_slice(&m.src);
+            b.src.extend(m.src.iter().filter(|e| e.1 != 0.0));
             b.src_at.push(b.src.len());
         }
         b
@@ -939,7 +940,7 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
             psi,
             rad: [c0 * vol, c0 * vol],
             kind: ModeKind::Coupled,
-            src: (0..3).map(|k| (k, parts[i][k])).collect(),
+            src: [(0, parts[i][0]), (1, parts[i][1]), (2, parts[i][2])],
         });
     }
     // the low model's mass-line level per unit bridge force above its modes
@@ -1033,7 +1034,7 @@ fn build_modes(data: &BodyData, sr: f64) -> (Vec<BodyMode>, LowSolved) {
             psi,
             rad: [c0 * size * sign0, c0 * size * sign0],
             kind,
-            src: vec![(3 + ((uni(&mut cell_rng) * n_cells as f64) as usize).min(n_cells - 1), size * sign0)],
+            src: [(3 + ((uni(&mut cell_rng) * n_cells as f64) as usize).min(n_cells - 1), size * sign0), (0, 0.0), (0, 0.0)],
         });
     }
     (modes, solved)
