@@ -9,43 +9,111 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A newer push to a pull request or branch cancels that ref's older runs. main, tags and manual runs each get a
+# group of their own (the run id), so they are never cancelled or replaced while pending.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
+  # What this run needs. A pull request that only touches docs skips everything (jobs report "skipped", which
+  # satisfies a required check). Pull requests test on Linux: the suite is DSP and has no macOS-only paths; the
+  # macOS suite runs on a pull request only when it touches what is built differently on macOS (build.rs, the AU,
+  # Cargo files, xtask, workflows). main and tags run everything.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.f.outputs.code }}
+      macos: ${{ steps.f.outputs.macos }}
+    steps:
+      - id: f
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          code=true macos=true
+          # Any failure to list the files leaves both true: everything runs.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
+             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename'); then
+            code=false macos=false
+            while IFS= read -r f; do
+              case "$f" in
+                *.md | docs/* | LICENSE*) ;;
+                *) code=true ;;
+              esac
+              case "$f" in
+                build.rs | Cargo.toml | Cargo.lock | .cargo/* | src/au/* | xtask/* | .github/workflows/*) macos=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "macos=$macos" >> "$GITHUB_OUTPUT"
+          echo "code=$code macos=$macos"
+
+  test-linux:
+    name: Test suite (Linux)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      # Only main saves caches; pull requests restore main's (many PR copies would evict each other and main's).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test
+      - run: cargo check --no-default-features --features plugin
+
   test:
     name: Test suite (macOS)
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test
       - run: cargo check --no-default-features --features plugin
 
+  # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
   bundle:
     name: Bundle plugins (${{ matrix.name }})
-    needs: test
+    needs: [changes, test-linux, test]
+    if: >-
+      !cancelled() && needs.changes.outputs.code == 'true' && needs.test-linux.result == 'success' &&
+      (needs.test.result == 'success' || needs.test.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macos-universal
-            os: macos-latest
-            # Universal binary: Apple Silicon + Intel in one bundle
-            bundle: >-
-              rustup target add x86_64-apple-darwin aarch64-apple-darwin &&
-              cargo xtask bundle-universal patina --release --no-default-features --features plugin
-          - name: windows
-            os: windows-latest
-            bundle: cargo xtask bundle patina --release --no-default-features --features plugin
-          - name: linux
-            os: ubuntu-latest
-            bundle: cargo xtask bundle patina --release --no-default-features --features plugin
-    runs-on: ${{ matrix.os }}
+        name: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "linux"]' || '["macos-universal", "windows", "linux"]') }}
+    runs-on: ${{ matrix.name == 'macos-universal' && 'macos-latest' || matrix.name == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
+        if: matrix.name == 'macos-universal'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo xtask bundle-universal patina --release --no-default-features --features plugin
       - name: Bundle
-        run: ${{ matrix.bundle }}
+        if: matrix.name != 'macos-universal'
+        run: cargo xtask bundle patina --release --no-default-features --features plugin
         shell: bash
       - uses: actions/upload-artifact@v4
         with:

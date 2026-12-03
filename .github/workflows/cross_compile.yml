@@ -1,10 +1,20 @@
 name: Cross-Compile
 
+# Release binaries for every target, on main, tags and by hand. Pull requests don't run this: the build workflow
+# already tests and bundles them on Linux and Windows (and on macOS when macOS-specific files change), and these
+# three release builds, two of them on macOS, repeated that on every push.
 on:
   push:
     branches:
       - main
-  pull_request:
+    tags: ["v*"]
+  workflow_dispatch:
+
+# main, tags and manual runs each get a group of their own, so they are never cancelled; any other ref's newer run
+# cancels its older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -68,6 +78,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # 4) Install cross (only if "use_cross" is true)
       - name: Install cross
