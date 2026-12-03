@@ -14,6 +14,14 @@
 //                            # long pad doesn't end with beats of silence.
 //   tail 0.25                # seconds rendered after the final event;
 //                            # short for an abrupt ending, long for reverb.
+//   gtr_human_stream legacy  # guitar tracks: where `gtr_human`'s per-pluck
+//                            # scatter comes from. `note` (default): each
+//                            # note's own, seeded from (track name, string,
+//                            # beat time, fret), so editing one note leaves
+//                            # every other note's scatter alone. `legacy`:
+//                            # one stream per track drawn in note order (an
+//                            # added note shifts every later one), for
+//                            # rendering a song made before bit-exact.
 //   section CH1 144..180     # name a beat range. Sections make the beat
 //                            # arithmetic the parser's job: `>CH1` seeks
 //                            # any track to the section start, `>CH1.end`
@@ -2152,6 +2160,10 @@ pub enum EventKind {
         channel: u16,
         ev: crate::guitar::GtrEvent,
         ahead: f64,
+        /// When it is due, seconds from the song's start (its beat): with
+        /// the track and the string, what identifies a note for its
+        /// `gtr_human` scatter.
+        at: f64,
     },
 }
 
@@ -2387,7 +2399,7 @@ fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
         &EventKind::Clock { beat, bpm } => vm.set_song_clock(beat, bpm),
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),
-        EventKind::Guitar { channel, ev, ahead } => vm.guitar_event(*channel, ev, *ahead),
+        EventKind::Guitar { channel, ev, ahead, at } => vm.guitar_event(*channel, ev, *ahead, *at),
         &EventKind::Tune {
             note,
             channel,
@@ -2800,6 +2812,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut gate = 0.9_f64;
     let mut tail_seconds = DEFAULT_TAIL_SECONDS;
+    // `gtr_human_stream legacy`: every guitar track draws its scatter from
+    // one stream in note order, as before per-note seeding
+    let mut gtr_human_legacy = false;
     let mut events: Vec<RawEvent> = Vec::new();
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
@@ -2987,6 +3002,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                 }
                 tune_lines.push((line_no, track.to_string(), sel, set));
+            }
+            "gtr_human_stream" => {
+                gtr_human_legacy = match line.split_whitespace().nth(1) {
+                    Some("note") => false,
+                    Some("legacy") => true,
+                    _ => {
+                        return Err(err("gtr_human_stream is `note` (each pluck's scatter from \
+                                        the note itself, the default) or `legacy` (one stream \
+                                        per track, in note order, as songs rendered before)"
+                            .into()))
+                    }
+                };
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -3721,7 +3748,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
-                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6, mics: gtr_mics },
+                        crate::guitar::GuitarSpec {
+                            preset,
+                            tuning,
+                            capo,
+                            gauge6,
+                            mics: gtr_mics,
+                            human: crate::guitar::HumanSeed::for_track(&name),
+                        },
                     ));
                 } else if gtr_capo.is_some()
                     || gtr_tune.is_some()
@@ -4672,7 +4706,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     for (channel, track, g) in guitars {
         let a = events.len();
         for (beat, order, ev) in g.finish() {
-            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0 }));
+            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0, at: 0.0 }));
         }
         note_spans.push((a, events.len(), track));
     }
@@ -5137,7 +5171,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
             }
             let mut time = time_of(beats);
-            if let EventKind::Guitar { ev, ahead, .. } = &mut kind {
+            if let EventKind::Guitar { ev, ahead, at, .. } = &mut kind {
                 if let Some(end) = ev.span_mut() {
                     *end = (time_of(*end) - time_of(beats)).max(0.0);
                 }
@@ -5145,6 +5179,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // earliest), so a pluck can be pushed and let go on it
                 let sent = (time - crate::guitar::LEAD_S).max(0.0);
                 *ahead = time - sent;
+                *at = time;
                 time = sent;
             }
             SongEvent { time, kind }
@@ -5152,6 +5187,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if gtr_human_legacy {
+        for i in &mut instruments {
+            if let crate::physical::InstrumentKind::Guitar(g) = &mut i.kind {
+                g.human.legacy = true;
+            }
+        }
+    }
     Ok(Song {
         events,
         tail_seconds,
