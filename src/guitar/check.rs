@@ -1069,7 +1069,10 @@ mod tests {
             let (f0, b) = super::fit_b(&parts);
             let spec = crate::guitar::presets::Gauge6::from_name(g6).unwrap();
             let phys = Preset::Steel.strings_with(spec)[5];
-            let want = crate::guitar::string::inharmonicity(&phys, Preset::Steel.neck().scale, f0);
+            // the string sounds nut to saddle, and the saddle sits behind the scale length (intonation)
+            let neck = Preset::Steel.neck();
+            let open_len = neck.scale + crate::guitar::string::saddle_setback(&phys, &neck, 5);
+            let want = crate::guitar::string::inharmonicity(&phys, open_len, f0);
             println!("gauge6={g6}: f0 {f0:.2} Hz, B {b:.3e} (string's own {want:.3e}), mu {:.2} g/m", phys.mu * 1e3);
             assert!((b / want - 1.0).abs() < 0.15, "gauge6={g6}: B {b:.3e} read, {want:.3e} predicted");
             assert!(super::cents(f0, f1).abs() < 5.0, "gauge6={g6}: f0 {f0:.2} Hz, want {f1:.2}");
