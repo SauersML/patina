@@ -91,8 +91,8 @@ const BUZZ_FRETS: usize = 4;
 /// small, so it adds the 2f "tension" component without dominating.
 const ROCK: f64 = 0.05;
 
-/// A hammer-on: the fingertip strikes the string onto the fret with about
-/// this force for about a millisecond (a fixed moderate strike).
+/// A hammer-on: the fingertip strikes the string onto the fret with up to
+/// this force (a note at full velocity) for about a millisecond.
 const HAMMER_N: f64 = 4.0;
 /// A pull-off: the leaving fingertip pulls the string sideways this hard.
 const PULL_N: f64 = 1.5;
@@ -419,9 +419,11 @@ impl GString {
         self.rebase(new);
         match how {
             FretMove::Place => {}
-            FretMove::Hammer => self.pluck(PluckSpec {
+            // the strike scales with how hard the note is played, by the
+            // picking hand's law (force ~ velocity^1.5)
+            FretMove::Hammer(v) => self.pluck(PluckSpec {
                 x: new - 0.005,
-                force: HAMMER_N,
+                force: HAMMER_N * (v.clamp(0.0, 1.0) as f64).powf(1.5),
                 angle: -0.5 * PI,
                 width: 0.008,
                 t_stick: 0.0005,
@@ -1345,7 +1347,7 @@ mod tests {
         assert!(e3 < 1.02 * e2 && e3 > 0.5 * e2, "{e2} -> {e3}");
         // a hammer-on from silence speaks
         let mut h = string(Preset::Steel, 5);
-        h.set_fret(3.0, FretMove::Hammer);
+        h.set_fret(3.0, FretMove::Hammer(1.0));
         run(&mut h, 0.01);
         assert!(h.energy() > 0.0);
     }

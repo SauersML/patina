@@ -41,8 +41,9 @@ pub const STRINGS: usize = 6;
 pub enum FretMove {
     /// put down (or lift) quietly: the string is re-terminated, nothing struck
     Place,
-    /// hammer-on: the finger strikes the string onto the fret
-    Hammer,
+    /// hammer-on: the finger strikes the string onto the fret, as hard as
+    /// the note is played (its velocity, 0..1)
+    Hammer(f32),
     /// pull-off: the finger leaves the old fret plucking the string sideways
     Pull,
 }

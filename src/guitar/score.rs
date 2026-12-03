@@ -1364,7 +1364,7 @@ impl GuitarScore {
                 Tech::Pluck | Tech::Hold => {}
                 Tech::Hammer(tg) | Tech::Pull(tg) => {
                     let f = self.fret_of(s, tg)?;
-                    let how = if matches!(seg.tech, Tech::Hammer(_)) { FretMove::Hammer } else { FretMove::Pull };
+                    let how = if matches!(seg.tech, Tech::Hammer(_)) { FretMove::Hammer(vel) } else { FretMove::Pull };
                     self.push(start, O_FRET, GtrEvent::Fret { s: s as u8, fret: f, how });
                     self.cur[s] = Some(f);
                     frets_used.push(f);
@@ -1541,7 +1541,7 @@ mod tests {
         let ev = run("3/5:0.5h7:0.5p5:1 2/8b2:1r:1 4/7:2v 3/12* 3/2*14 5/x:0.5 6/0:0.5M");
         let has = |b: f64, want: &GtrEvent| ev.iter().any(|e| e.0 == b && &e.2 == want);
         assert!(has(0.0, &GtrEvent::Fret { s: 2, fret: 5.0, how: FretMove::Place }));
-        assert!(has(0.5, &GtrEvent::Fret { s: 2, fret: 7.0, how: FretMove::Hammer }));
+        assert!(has(0.5, &GtrEvent::Fret { s: 2, fret: 7.0, how: FretMove::Hammer(0.8) }));
         assert!(has(1.0, &GtrEvent::Fret { s: 2, fret: 5.0, how: FretMove::Pull }));
         assert!(has(2.0, &GtrEvent::Damp { s: 2, how: DampHow::Lift }));
         assert!(has(2.0, &GtrEvent::Bend { s: 1, semis: 0.0, secs: 2.0 }) == false);
@@ -1597,7 +1597,7 @@ mod tests {
         }).collect();
         assert_eq!(plucks, vec![(0.0, 0), (1.0, 2), (1.5, 1), (2.5, 2), (3.5, 5), (3.5, 4), (3.5, 3)]);
         assert!(ev.iter().any(|e| e.2 == GtrEvent::Fret { s: 1, fret: 5.0, how: FretMove::Place }));
-        assert!(ev.iter().any(|e| e.0 == 3.0 && e.2 == GtrEvent::Fret { s: 2, fret: 4.0, how: FretMove::Hammer }));
+        assert!(ev.iter().any(|e| e.0 == 3.0 && e.2 == GtrEvent::Fret { s: 2, fret: 4.0, how: FretMove::Hammer(0.8) }));
         // chord names vs pitches: G7 A7 C9 are chords, E5 a pitch
         let ev = run("G7");
         assert!(matches!(ev.last().unwrap().2, GtrEvent::Damp { .. }));
