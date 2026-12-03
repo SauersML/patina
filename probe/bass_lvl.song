@@ -1,0 +1,26 @@
+# probe: named clean notes, one every 3 s, at the converter's velocities; chain on, room off
+bpm 60
+recording_chain tilt=+4.6 corner=191
+automate reverb_wet
+0
+track gtr guitar=steel tune=B1+36c,F#2+37c,B2+38c,F#3+41c,B3+38.5c,D#4+35c gauge6=pb070 gtr_finger=0 gtr_human=0
+>1 5/0:2.5@0.7   # low fit ref 99.54
+>4 6/5:2.5@0.55   # low chk ref 6.97
+>7 4/0:2.5@0.55   # low fit ref 121.69
+>10 4/5:2.5@0.7   # low chk ref 7.29
+>13 5/1:2.5@0.55   # low fit ref 170.14
+>16 4/4:2.5@0.7   # low chk ref 121.08
+>19 5/0:2.5@0.55   # low fit ref 178.505
+>22 4/2:2.5@0.55   # low chk ref 122.48
+>25 4/2:2.5@0.55   # low fit ref 202.795
+>28 5/2:2.5@0.55   # low chk ref 173.81
+>31 1/0:2.5@0.7   # high fit ref 50.15
+>34 2/2:2.5@0.55   # high chk ref 52.72
+>37 3/2:2.5@0.55   # high fit ref 77.89
+>40 1/10:2.5@0.55   # high chk ref 2.85
+>43 2/0:2.5@0.55   # high fit ref 146.28
+>46 1/12:2.5@0.55   # high chk ref 4.27
+>49 1/0:2.5@0.55   # high fit ref 150.3
+>52 2/2:2.5@0.55   # high chk ref 72.89
+>55 1/0:2.5@0.55   # high fit ref 73.7
+>58 3/0:2.5@0.55   # high chk ref 204.425
