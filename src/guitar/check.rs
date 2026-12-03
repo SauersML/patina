@@ -1080,7 +1080,7 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// main suite.) The margins are read on the left microphone of the
 /// default pair; since the body's parts are heard from their own places
 /// (body.rs, positional microphones) the nylon 2*7 (plectrum) and 1*7
-/// (finger) partials reach that microphone 3.4 and 3.9 dB lower against
+/// (finger) partials reach that microphone 3.4 and 3.9 dB nearer to
 /// the 195 Hz rival than with the old single far-field pressure (-4.2 and
 /// -9.7 then).
 pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 5] = [
