@@ -55,6 +55,16 @@
 //                          so a hard pluck starts sharp and falls in pitch
 //   the frets            - one-sided springs under the string (buzz)
 //
+// Intonation: the fretting finger pushes the string below the fret's crown
+// (Neck::press), so a fretted string is longer than its rest line and its
+// tension rises by EA dL / L, evenly along it (it slides over the crown;
+// Varieschi & Gower 2010, Am. J. Phys. 78 47). The saddle is set back from
+// the scale length the way a luthier intonates it: until the 12th fret,
+// pressed so, sounds the octave of the open string, with the strings at
+// the pitch they are made for (StringPhys::note). So low frets play a few
+// cents sharp and a string tuned down from its design pitch plays sharp
+// all the way up the neck (lower tension, the same stretch).
+//
 // Frets: a fret change re-terminates the string. The state (displacement
 // and velocity) is projected from the old modes onto the new ones on a
 // grid (the old string beyond its end at rest; the part cut off by a
@@ -90,6 +100,10 @@ const BUZZ_FRETS: usize = 4;
 /// a stretch also presses on it). An assumption, not a measured number:
 /// small, so it adds the 2f "tension" component without dominating.
 const ROCK: f64 = 0.05;
+
+/// Where the fretting fingertip presses, as a share of the fret gap behind
+/// the fret (players are taught to press just behind it).
+const PRESS_BEHIND: f64 = 0.25;
 
 /// A hammer-on: the fingertip strikes the string onto the fret with about
 /// this force for about a millisecond (a fixed moderate strike).
@@ -133,6 +147,60 @@ pub fn inharmonicity(p: &StringPhys, length: f64, f1: f64) -> f64 {
     let ei = p.ei();
     let t = solve_tension(p.mu, ei, length, f1);
     PI * PI * ei / (t * length * length)
+}
+
+/// How much longer string `index` (0 = high e) is, nut to saddle, with a
+/// finger pressing it at fret position `f` than along its rest line, m.
+/// The rest line and the crowns are `frets_under`'s; the fingertip sits
+/// PRESS_BEHIND of the fret gap behind the fret, `nk.press` below its crown.
+fn press_dl(nk: &Neck, action: f64, index: usize, f: f64, comp: f64) -> f64 {
+    if f <= 0.0 || nk.press <= 0.0 {
+        return 0.0;
+    }
+    let sc = nk.scale;
+    let total = sc + comp;
+    let fret_s = |j: f64| sc * (1.0 - 2f64.powf(-j / 12.0));
+    let s_end = fret_s(nk.frets as f64);
+    let crown = |s: f64| {
+        let u = (s / s_end).clamp(0.0, 1.0);
+        -4.0 * nk.relief * u * (1.0 - u)
+    };
+    let t = index as f64 / 5.0;
+    let lerp = |(bass, treble): (f64, f64)| treble + t * (bass - treble);
+    let (s1, s12) = (fret_s(1.0), fret_s(12.0));
+    let h1 = action * lerp(nk.nut_action) + crown(s1);
+    let h12 = action * lerp(nk.action12) + crown(s12);
+    let h = |s: f64| h1 + (s - s1) * (h12 - h1) / (s12 - s1);
+    let sn = fret_s(f);
+    let sf = sn - PRESS_BEHIND * (sn - fret_s((f - 1.0).max(0.0)));
+    let pts = [(0.0, h(0.0)), (sf, crown(sn) - nk.press), (sn, crown(sn)), (total, h(total))];
+    let mut l = 0.0;
+    for w in pts.windows(2) {
+        l += (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
+    }
+    (l - total.hypot(h(total) - h(0.0))).max(0.0)
+}
+
+/// The saddle's setback past the scale length, m: a luthier's intonation
+/// at the 12th fret for this string at the pitch it is made for (its
+/// `note`), the factory action and the neck's press. The octave needs
+/// sqrt(T12 / T0) (L + c) = 2 (L/2 + c), so c = L (r - 1) / (2 - r) with
+/// r = sqrt(T12 / T0); a few rounds, as T0 and the stretch move with c. A
+/// saddle slot leaves about 6 mm: a string that would need more (a heavy
+/// baritone string on a standard bridge) stays sharp up the neck.
+fn saddle_setback(p: &StringPhys, nk: &Neck, index: usize) -> f64 {
+    let ei = p.ei();
+    let ea = p.ea();
+    let f1 = 440.0 * 2f64.powf((p.note as f64 - 69.0) / 12.0);
+    let sc = nk.scale;
+    let mut c = 0.0;
+    for _ in 0..6 {
+        let total = sc + c;
+        let t0 = solve_tension(p.mu, ei, total, f1);
+        let r = (1.0 + ea * press_dl(nk, 1.0, index, 12.0, c) / (total * t0)).sqrt();
+        c = (r - 1.0) * sc / (2.0 - r);
+    }
+    c.clamp(0.0, 0.006)
 }
 
 /// The tension that puts the first partial of a stiff string at `f1`.
@@ -224,6 +292,10 @@ pub struct GString {
     /// tension at the open pitch, and now (bends)
     t0: f64,
     tension: f64,
+    /// the saddle's setback past the scale length, m (intonation)
+    comp: f64,
+    /// the tension the fretting finger's press adds now, N
+    press_dt: f64,
     /// what the fretting hand asked for (negative = muted)
     fret: f32,
     /// the fret position the length comes from (slides move it)
@@ -298,7 +370,9 @@ impl GString {
     pub fn new(p: StringPhys, neck: Neck, open_midi: f32, sr: f64, index: usize) -> Self {
         let ei = p.ei();
         let f1 = 440.0 * 2f64.powf((open_midi as f64 - 69.0) / 12.0);
-        let t0 = solve_tension(p.mu, ei, neck.scale, f1);
+        let comp = saddle_setback(&p, &neck, index);
+        let open_len = neck.scale + comp;
+        let t0 = solve_tension(p.mu, ei, open_len, f1);
         let z = || vec![0.0; MAX_MODES];
         let end = (0..MAX_MODES).map(|i| 2.0 / ((i + 1) as f64 * PI)).collect();
         let mut s = GString {
@@ -311,10 +385,12 @@ impl GString {
             ea: p.ea(),
             t0,
             tension: t0,
+            comp,
+            press_dt: 0.0,
             fret: 0.0,
             fret_pos: 0.0,
             muted: false,
-            len: neck.scale,
+            len: open_len,
             slide: None,
             action: 1.0,
             k: 0,
@@ -365,7 +441,7 @@ impl GString {
             dirty_geom: false,
             dirty_damp: false,
             click: false,
-            len_at_last: neck.scale,
+            len_at_last: open_len,
         };
         s.recompute();
         s
@@ -381,7 +457,12 @@ impl GString {
             // most of a passing wave; more pins the string toward a node)
             self.fret = fret;
             self.muted = true;
-            let x = (self.neck.scale * 2f64.powf(-3.0 / 12.0)).min(0.9 * self.len);
+            if self.press_dt != 0.0 {
+                // the hand lies across: no finger presses to a fret
+                self.press_dt = 0.0;
+                self.dirty_geom = true;
+            }
+            let x = self.stop_len(3.0).min(0.9 * self.len);
             let z = (self.tension * self.mu).sqrt();
             self.touch(Touch::Mute, x, 0.03, 3.0 * z);
             return;
@@ -393,7 +474,12 @@ impl GString {
         let old = self.len;
         self.fret = fret;
         self.fret_pos = fret as f64;
-        let new = self.neck.scale * 2f64.powf(-fret as f64 / 12.0);
+        let new = self.stop_len(fret as f64);
+        let press = self.press_at(fret as f64);
+        if (press - self.press_dt).abs() > 1e-12 * self.t0 {
+            self.press_dt = press;
+            self.dirty_geom = true;
+        }
         if (new - old).abs() < 1e-9 {
             return;
         }
@@ -434,7 +520,8 @@ impl GString {
         if secs <= BLOCK as f64 * self.dt {
             self.fret = fret;
             self.fret_pos = fret.max(0.0) as f64;
-            self.len = self.neck.scale * 2f64.powf(-self.fret_pos / 12.0);
+            self.len = self.stop_len(self.fret_pos);
+            self.press_dt = self.press_at(self.fret_pos);
             self.dirty_geom = true;
             self.retune();
             return;
@@ -456,6 +543,25 @@ impl GString {
     pub fn set_action(&mut self, scale: f64) {
         self.action = scale.max(0.0);
         self.dirty_damp = true;
+        // a higher string is pressed further: fretted notes go sharper
+        // (the saddle keeps its factory setback)
+        if !self.muted {
+            let press = self.press_at(self.fret_pos);
+            if (press - self.press_dt).abs() > 1e-12 * self.t0 {
+                self.press_dt = press;
+                self.dirty_geom = true;
+            }
+        }
+    }
+
+    /// Vibrating length at fret position `f`: the fret to the (set back) saddle, m.
+    fn stop_len(&self, f: f64) -> f64 {
+        self.neck.scale * 2f64.powf(-f / 12.0) + self.comp
+    }
+
+    /// The tension a finger pressing at fret position `f` adds, N (0 open).
+    fn press_at(&self, f: f64) -> f64 {
+        self.ea * press_dl(&self.neck, self.action, self.index, f, self.comp) / (self.neck.scale + self.comp)
     }
 
     pub fn pluck(&mut self, mut spec: PluckSpec) {
@@ -505,7 +611,7 @@ impl GString {
     pub fn bridge_force(&self, wz: f64, wy: f64) -> (f64, f64) {
         // the end's slope pulls with the whole tension (the stretch's
         // included); the bending stiffness adds its shear EI kappa^3 q
-        let t = self.tension + self.dtm;
+        let t = self.tension + self.press_dt + self.dtm;
         let fz = t * (self.sz1 - wz / self.len) + self.ei * self.sz3 + ROCK * self.dtm;
         let fy = t * (self.sy1 - wy / self.len) + self.ei * self.sy3;
         (fz, fy)
@@ -651,9 +757,19 @@ impl GString {
         self.len
     }
 
-    /// Scale length (open), m.
+    /// Open vibrating length, nut to the (set back) saddle, m.
     pub fn scale(&self) -> f64 {
-        self.neck.scale
+        self.neck.scale + self.comp
+    }
+
+    /// The saddle's setback past the scale length, m (intonation).
+    pub fn saddle_setback(&self) -> f64 {
+        self.comp
+    }
+
+    /// The tension the fretting finger's press adds now, N.
+    pub fn press_tension(&self) -> f64 {
+        self.press_dt
     }
 
     /// Total modal energy, J (for sleeping).
@@ -673,7 +789,7 @@ impl GString {
         self.contact
     }
 
-    /// Tension now (bend included, stretch not), N.
+    /// Tension now (bend included; the press and the stretch not), N.
     pub fn tension(&self) -> f64 {
         self.tension
     }
@@ -723,7 +839,9 @@ impl GString {
                 self.click = true;
             }
             self.fret_pos = pos;
-            self.len = self.neck.scale * 2f64.powf(-pos / 12.0);
+            self.len = self.stop_len(pos);
+            // the finger keeps pressing as it slides
+            self.press_dt = self.press_at(pos);
             self.slide = if sl.t >= sl.secs { None } else { Some(sl) };
             self.dirty_geom = true;
         }
@@ -850,7 +968,7 @@ impl GString {
         self.dirty_geom = false;
         self.dirty_damp = false;
         self.len_at_last = self.len;
-        let (l, t, mu, ei, dt) = (self.len, self.tension, self.mu, self.ei, self.dt);
+        let (l, t, mu, ei, dt) = (self.len, self.tension + self.press_dt, self.mu, self.ei, self.dt);
         let f_max = F_TOP.min(0.45 / dt);
         let b = PI * PI * ei / (t * l * l);
         let f0 = (t / mu).sqrt() / (2.0 * l);
@@ -983,14 +1101,16 @@ impl GString {
         let h1 = self.action * lerp(nk.nut_action) + crown(s1);
         let h12 = self.action * lerp(nk.action12) + crown(s12);
         let h = |s: f64| h1 + (s - s1) * (h12 - h1) / (s12 - s1);
-        let h_saddle = h(sc);
+        // nut to the saddle, set back past the scale length
+        let total = sc + self.comp;
+        let h_saddle = h(total);
         let l = self.len;
-        let s_stop = sc - l;
+        let s_stop = total - l;
         let fretted = s_stop > 1e-6;
         let rest = |s: f64| {
             if fretted {
                 let c = crown(s_stop);
-                c + (s - s_stop) / (sc - s_stop) * (h_saddle - c)
+                c + (s - s_stop) / (total - s_stop) * (h_saddle - c)
             } else {
                 h(s)
             }
@@ -1000,11 +1120,11 @@ impl GString {
         let mut cand = [(f64::INFINITY, 0.0f64, 0.0f64); 32];
         let mut nc = 0;
         for j in 1..=nk.frets.min(31) {
-            let x = sc * 2f64.powf(-(j as f64) / 12.0);
+            let x = sc * 2f64.powf(-(j as f64) / 12.0) + self.comp;
             if x >= l - 0.001 {
                 continue;
             }
-            let s = sc - x;
+            let s = total - x;
             let clear = (rest(s) - crown(s)).max(0.05e-3);
             let shape = (PI * x / l).sin().max(1e-3);
             cand[nc] = (clear / shape, x, clear);
@@ -1195,7 +1315,8 @@ mod tests {
         for (preset, chart, scale_ref) in [(Preset::Steel, ej16, 0.6477), (Preset::Nylon, ej45, 0.650)] {
             for i in 0..6 {
                 let s = string(preset, i);
-                let l = preset.neck().scale;
+                // the open length runs to the saddle, set back past the scale
+                let l = s.scale();
                 let want = chart[i] * (l / scale_ref).powi(2);
                 let got = s.tension();
                 println!("{preset:?} string {}: T {got:.1} N (chart {want:.1}), B {:.2e}", i + 1, inharmonicity(&s.p, l, midi_hz(s.p.note as f64)));
@@ -1217,16 +1338,35 @@ mod tests {
                 assert!(cents(got, want).abs() < 0.5, "{preset:?} {i}: {got} vs {want}");
             }
         }
-        for fret in [5.0f32, 12.0] {
+        // fretted: the press raises the tension, the saddle's setback puts
+        // the 12th fret back on the octave, so the low frets play sharp
+        // (about 3.4 cents at the 5th on the low E; the 1st, 6.6)
+        for (fret, lo, hi) in [(1.0f32, 4.0, 9.0), (5.0, 1.5, 5.5), (12.0, -0.5, 0.5)] {
             let mut s = string(Preset::Steel, 5);
             s.set_fret(fret, FretMove::Place);
             s.pluck(pluck_at(0.1, 0.05, 0.5 * PI));
             let (z, _) = run(&mut s, 1.6);
             let want = midi_hz(40.0 + fret as f64);
             let got = measure_hz(&z, SR as f32, want, 0.3, 1.3);
-            println!("low E fret {fret}: {:.3} cents", cents(got, want));
-            assert!(cents(got, want).abs() < 0.5, "fret {fret}: {got} vs {want}");
+            let c = cents(got, want);
+            println!("low E fret {fret}: {c:.3} cents (press {:.2} N, saddle back {:.2} mm)", s.press_tension(), 1e3 * s.saddle_setback());
+            assert!(c > lo && c < hi, "fret {fret}: {got} vs {want} ({c:.2} c)");
         }
+    }
+
+    /// The saddle a luthier would cut for this set intonated at the 12th
+    /// fret: about 2-3 mm back on the high e, the B string 1.5-2.5 mm behind
+    /// it (the usual step in a compensated saddle), 4-5 mm on the low E.
+    #[test]
+    fn saddle_setback_is_a_compensated_saddle() {
+        let c: Vec<f64> = (0..6).map(|i| 1e3 * string(Preset::Steel, i).saddle_setback()).collect();
+        println!("saddle setback, mm, e..E: {c:.2?}");
+        assert!((1.5..3.5).contains(&c[0]), "{c:?}");
+        assert!(c[1] - c[0] > 1.0 && c[1] - c[0] < 3.0, "{c:?}");
+        assert!((3.5..6.0).contains(&c[5]), "{c:?}");
+        // an open string is untouched by the press
+        let s = string(Preset::Steel, 0);
+        assert_eq!(s.press_tension(), 0.0);
     }
 
     #[test]
@@ -1298,11 +1438,11 @@ mod tests {
         let e1 = s.energy();
         println!("energy before {e0:.3e} J, after fret 5 {e1:.3e} ({:.2})", e1 / e0);
         assert!(e1 < 1.02 * e0 && e1 > 0.2 * e0, "{e0} -> {e1}");
-        // and it now sounds at fret 5
+        // and it now sounds at fret 5 (a few cents sharp: the press)
         let (z, _) = run(&mut s, 1.4);
         let want = midi_hz(45.0);
         let got = measure_hz(&z, SR as f32, want, 0.2, 1.2);
-        assert!(cents(got, want).abs() < 0.5, "{got} vs {want}");
+        assert!(cents(got, want) > 1.0 && cents(got, want) < 6.0, "{got} vs {want}");
         // lifting back to open: nothing is gained from nowhere
         let e2 = s.energy();
         s.set_fret(0.0, FretMove::Place);
@@ -1381,16 +1521,17 @@ mod tests {
         run(&mut s, 0.15);
         let (z, _) = run(&mut s, 1.0);
         let want = midi_hz(57.0);
-        let got = measure_hz(&z, SR as f32, want, 0.1, 0.8);
-        println!("slide to fret 2: {:.3} cents, energy {:.2e}", cents(got, want), s.energy());
-        assert!(cents(got, want).abs() < 0.5, "{got} vs {want}");
+        let slid = measure_hz(&z, SR as f32, want, 0.1, 0.8);
+        // the finger presses as it slides: fret 2 plays a few cents sharp
+        println!("slide to fret 2: {:.3} cents, energy {:.2e}", cents(slid, want), s.energy());
+        assert!(cents(slid, want) > 1.0 && cents(slid, want) < 7.0, "{slid} vs {want}");
         s.set_bend(1.0);
         let (z, _) = run(&mut s, 0.9);
-        let want = midi_hz(58.0);
-        let got = measure_hz(&z, SR as f32, want, 0.1, 0.7);
-        println!("bend +1: {:.3} cents", cents(got, want));
-        // bending raises B too, so a few hundredths of a cent over
-        assert!(cents(got, want).abs() < 1.0, "{got} vs {want}");
+        let got = measure_hz(&z, SR as f32, slid * 2f64.powf(1.0 / 12.0), 0.1, 0.7);
+        println!("bend +1: {:.3} cents over the slid note", cents(got, slid) - 100.0);
+        // bending raises B too, and the press's share of the tension does
+        // not bend: a few tenths of a cent under a semitone
+        assert!((cents(got, slid) - 100.0).abs() < 1.0, "{got} vs {slid}");
     }
 
     #[test]
