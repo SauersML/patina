@@ -382,8 +382,12 @@ impl GuitarInstrument {
         let start = free.max(due.saturating_sub(onset));
         let release = due.max(start + quick);
         // the slip, and a sample's room, before the next push may start
-        let soft = soft_edge(f, self.edge_set.then_some(self.p.edge as f64));
-        let slip = ((0.00008 + 0.0004 * soft) * self.sr).ceil() as u64;
+        // (the slip as pluck_now will make it, at the softest the hand's
+        // 6% scatter can make this pluck; off the edge the string slips from)
+        let edge = soft_edge(f, self.edge_set.then_some(self.p.edge as f64));
+        let fmax = 4.0 - 1.0 * f;
+        let soft = fmax * (0.94 * vel as f64).clamp(0.0, 1.0).powf(1.5);
+        let slip = ((0.00008 + 0.0004 * edge) * release_scale(soft, fmax, edge) * self.sr).ceil() as u64;
         self.released[s] = release + slip + 1;
         // the fretting hand's moves on this string up to the beat come
         // first: the finger is down before the string is pulled
