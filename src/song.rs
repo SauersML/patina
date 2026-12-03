@@ -2205,6 +2205,10 @@ pub struct Song {
     /// `vocal=` tracks: recorded takes tuned at load (src/tune), each
     /// playing on its tape-deck slot from its `at=` beat.
     pub vocals: Vec<crate::tune::Vocal>,
+    /// `recording_chain tilt= corner=`: a fit to one recording's chain
+    /// (microphones, placement, EQ) on the finished mix, offline renders
+    /// only. Not part of any instrument (src/recchain.rs).
+    pub recording_chain: Option<crate::recchain::RecordingChain>,
 }
 
 /// A `bounce NAME from A..B tracks=x,y` line: the song's own render of
@@ -2527,6 +2531,8 @@ pub struct OfflineRender<'a> {
     total: usize,
     sample_rate: f64,
     peak_voices: usize,
+    /// the song's `recording_chain`, on the finished mix
+    chain: Option<crate::recchain::ChainFilter>,
 }
 
 impl OfflineRender<'_> {
@@ -2627,7 +2633,11 @@ impl Iterator for OfflineRender<'_> {
                 .max(self.vm.voices.iter().filter(|v| v.is_active()).count());
         }
         self.frame += 1;
-        Some(self.vm.render_next())
+        let out = self.vm.render_next();
+        Some(match self.chain.as_mut() {
+            Some(c) => c.process(out.0, out.1),
+            None => out,
+        })
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -2689,6 +2699,7 @@ pub fn render_offline_set(
         total: (end * sample_rate as f64) as usize,
         sample_rate: sample_rate as f64,
         peak_voices: 0,
+        chain: song.recording_chain.as_ref().map(|c| crate::recchain::ChainFilter::new(c, sample_rate as f64)),
     }
 }
 
@@ -2810,6 +2821,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // Strip routing: shapers as they come, `duck_from=` keys resolved
     // once every track is known (line, keyed channel, key spec)
     let mut mix = SongMix::default();
+    let mut recording_chain: Option<crate::recchain::RecordingChain> = None;
     let mut duck_from: Vec<(usize, u16, String)> = Vec::new();
     // Cross-track routes, resolved like duck keys once every track is
     // known (line, driven channel, where it lands, source track)
@@ -2895,6 +2907,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     .map_err(|_| err("invalid gate".into()))?;
                 warnings.extend(range_warning("gate", gate as f32, 0.05, 1.0).map(&err));
                 gate = gate.clamp(0.05, 1.0);
+            }
+            "recording_chain" => {
+                // a fit to a recording's chain, not an instrument: see
+                // src/recchain.rs
+                recording_chain =
+                    Some(crate::recchain::RecordingChain::parse(&line["recording_chain".len()..]).map_err(&err)?);
             }
             "body" => {
                 // the mix bus inside a body: `body cathedral`, `body room..hall`
@@ -5140,6 +5158,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         warnings,
         bounces,
         vocals,
+        recording_chain,
     })
 }
 
