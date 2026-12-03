@@ -1,0 +1,6 @@
+# probe: open B1 (s6) at +0 c, thumb, four velocities, for the pitch glide (room off)
+bpm 60
+automate reverb_wet
+0
+track gtr guitar=steel tune=B1,F#2,B2,F#3,B3,D#4 gtr_finger=1 gtr_human=0
+>1 B1/6:2.8@0.4 >4 B1/6:2.8@0.6 >7 B1/6:2.8@0.8 >10 B1/6:2.8@1.0

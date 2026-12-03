@@ -1,0 +1,6 @@
+# probe: isolated single notes, one per string, for early partial levels (room off)
+bpm 60
+automate reverb_wet
+0
+track gtr guitar=steel tune=B1+35c,F#2+37c,B2+38c,F#3+41c,B3+38c,D#4+35c gtr_finger=0 gtr_human=0
+>1 D#4/1:2.5@0.7 >4 G#3/3:2.5@0.7 >7 F#2/5:2.5@0.7 >10 C#4/2:2.5@0.7 >13 D#3/4:2.5@0.7 >16 E2/6:2.5@0.7 >19 D#5/1:2.5@0.7
