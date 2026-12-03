@@ -1,0 +1,6 @@
+# probe: open low E and high e, standard tuning, fingertip (room off)
+bpm 60
+automate reverb_wet
+0
+track gtr guitar=steel gtr_finger=1 gtr_human=0
+>1 E2/6:2.5@0.7 >4 E4/1:2.5@0.7
