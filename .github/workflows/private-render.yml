@@ -1,0 +1,46 @@
+name: private-render
+
+# Renders songs held in repository secrets (not in the repo) and uploads
+# them encrypted with HAND_KEY, so neither the song nor its audio is public.
+on:
+  push:
+    branches: [private-render]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  render:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --no-default-features --example guitar_check
+      - name: Render
+        env:
+          WET: ${{ secrets.HAND_SONG_WET }}
+          DRY: ${{ secrets.HAND_SONG_DRY }}
+          KEY: ${{ secrets.HAND_KEY }}
+        run: |
+          set +e
+          mkdir -p priv enc
+          echo "$WET" | base64 -d | gunzip > priv/wet.song
+          echo "$DRY" | base64 -d | gunzip > priv/dry.song
+          rc=0
+          for s in wet dry; do
+            /usr/bin/time -p target/release/examples/guitar_check render priv/$s.song priv/$s.wav > priv/$s.log 2>&1 || { rc=1; echo "$s: render failed"; }
+            ls -l priv/$s.wav 2>/dev/null | awk '{print $5}'
+          done
+          for f in priv/*.wav priv/*.log; do
+            [ -f "$f" ] && openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:KEY -in "$f" -out enc/$(basename "$f").enc
+          done
+          rm -rf priv
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: enc
+          path: enc/
+          retention-days: 2
