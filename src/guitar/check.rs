@@ -417,6 +417,15 @@ fn check_repluck() -> String {
             }
         }
     }
+    // the open strings' own decay after one pick from rest (partials 1-2,
+    // dB/s between 0.3 and 2.3 s), the plectrum
+    for s in [6usize, 5, 4, 3, 2, 1] {
+        let f1 = midi_hz(spec.tuning[s - 1] as f64);
+        let b = super::string::inharmonicity(&strings[s - 1], preset.neck().scale, f1);
+        let x = repluck_render(preset, false, s, 0.7, 0.7, 2.6);
+        let (a, c) = (partials_db(&x, 0.3, f1, b), partials_db(&x, 2.3, f1, b));
+        let _ = writeln!(out, "  decay s{s} ({f1:.1} Hz) from rest: h1 {:+.1} dB/s, h2 {:+.1} dB/s", (c[0] - a[0]) / 2.0, (c[1] - a[1]) / 2.0);
+    }
     out
 }
 
