@@ -96,6 +96,12 @@ const ROCK: f64 = 0.05;
 const HAMMER_N: f64 = 4.0;
 /// A pull-off: the leaving fingertip pulls the string sideways this hard.
 const PULL_N: f64 = 1.5;
+/// Fret height over the board, m (medium steel-string wire, 0.043").
+/// A pull-off drags the string along the board: under the leaving
+/// fingertip it lies this far below the crowns when it lets go.
+const FRET_H: f64 = 1.1e-3;
+/// The fretting fingertip's centre behind its fret wire, m (as `Lift`).
+const TIP_BEHIND: f64 = 0.006;
 /// A slide's fret crossing ticks the string this hard (a small click).
 const SLIDE_CLICK_N: f64 = 0.15;
 
@@ -428,8 +434,14 @@ impl GString {
             }),
             FretMove::Pull => {
                 if new > old {
+                    // the string was held down on the old crown and, under
+                    // the fingertip behind it, against the board; it leaves
+                    // that shape at rest (the vertical snap), and the tip
+                    // pulls it sideways as it goes
+                    let tip = (old + TIP_BEHIND).min(new - 0.002);
+                    self.snap_from_fret(old, tip);
                     self.pluck(PluckSpec {
-                        x: old - 0.004,
+                        x: tip,
                         force: PULL_N,
                         angle: 0.0,
                         width: 0.008,
@@ -440,6 +452,80 @@ impl GString {
                 }
             }
         }
+    }
+
+    /// Heights at `s` m from the nut: the string's rest line at its
+    /// present length, and the fret crowns' plane (as in `frets_under`).
+    fn rest_and_crown(&self, s: f64) -> (f64, f64) {
+        let nk = self.neck;
+        let sc = nk.scale;
+        let fret_s = |j: f64| sc * (1.0 - 2f64.powf(-j / 12.0));
+        let s_end = fret_s(nk.frets as f64);
+        let crown = |s: f64| {
+            let u = (s / s_end).clamp(0.0, 1.0);
+            -4.0 * nk.relief * u * (1.0 - u)
+        };
+        let t = self.index as f64 / 5.0;
+        let lerp = |(bass, treble): (f64, f64)| treble + t * (bass - treble);
+        let (s1, s12) = (fret_s(1.0), fret_s(12.0));
+        let h1 = self.action * lerp(nk.nut_action) + crown(s1);
+        let h12 = self.action * lerp(nk.action12) + crown(s12);
+        let h = |s: f64| h1 + (s - s1) * (h12 - h1) / (s12 - s1);
+        let s_stop = sc - self.len;
+        let rest = if s_stop > 1e-6 {
+            let c = crown(s_stop);
+            c + (s - s_stop) / (sc - s_stop) * (h(sc) - c)
+        } else {
+            h(s)
+        };
+        (rest, crown(s))
+    }
+
+    /// A pull-off lets the string go from the shape the old fretting
+    /// finger held: down on the crown at `x_fret` (m from the saddle) and,
+    /// under the fingertip at `x_tip`, on the board (a fret height lower),
+    /// straight lines between, measured from the new rest line. It leaves
+    /// at rest, so the shape adds to the displacement (toward the top, -z)
+    /// and the velocity is kept. Call after `rebase` to the new length.
+    fn snap_from_fret(&mut self, x_fret: f64, x_tip: f64) {
+        let l = self.len;
+        if !(x_fret > 0.0 && x_tip > x_fret && x_tip < l) {
+            return;
+        }
+        let sc = self.neck.scale;
+        let (rf, cf) = self.rest_and_crown(sc - x_fret);
+        let (rt, ct) = self.rest_and_crown(sc - x_tip);
+        let d_fret = (rf - cf).max(0.0);
+        let d_tip = (rt - ct + FRET_H).max(d_fret);
+        let depth = |x: f64| {
+            if x <= x_fret {
+                d_fret * x / x_fret
+            } else if x <= x_tip {
+                d_fret + (d_tip - d_fret) * (x - x_fret) / (x_tip - x_fret)
+            } else {
+                d_tip * (l - x) / (l - x_tip)
+            }
+        };
+        let k = self.k;
+        let n = 8 * k + 64;
+        let dx = l / n as f64;
+        let mut a = std::mem::take(&mut self.tmp);
+        a[..k].fill(0.0);
+        for j in 0..n {
+            let x = (j as f64 + 0.5) * dx;
+            let u = depth(x) * 2.0 * dx / l;
+            for (i, ai) in a[..k].iter_mut().enumerate() {
+                *ai += u * (self.kap[i] * x).sin();
+            }
+        }
+        for i in 0..k {
+            let v = self.velocity(i, self.qz[i], self.qz1[i]);
+            self.qz[i] -= a[i];
+            self.qz1[i] = self.previous(i, self.qz[i], v);
+            self.uz1[i] = 0.0;
+        }
+        self.tmp = a;
+        self.sums();
     }
 
     /// Slide to `fret` over `secs`.
@@ -1377,6 +1463,24 @@ mod tests {
         let want = midi_hz(s.p.note as f64 + 12.0);
         let got = measure_hz(&z, SR as f32, want, 0.1, 0.9);
         assert!(cents(got, want).abs() < 1.0, "{got} vs {want}");
+    }
+
+    #[test]
+    fn a_pull_off_from_a_quiet_string_still_sounds() {
+        // B string held at fret 3 with nothing ringing, then pulled off to
+        // fret 2: the snap off the board drives the top (z) like a soft pick
+        let rms = |v: &[f32]| (v.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        let mut s = string(Preset::Steel, 1);
+        s.set_fret(3.0, FretMove::Place);
+        s.set_fret(2.0, FretMove::Pull);
+        let (z, y) = run(&mut s, 0.1);
+        let mut p = string(Preset::Steel, 1);
+        p.set_fret(2.0, FretMove::Place);
+        p.pluck(pluck_at(0.09, 1.0, -0.3));
+        let (zp, _) = run(&mut p, 0.1);
+        let (rz, ry, rp) = (rms(&z), rms(&y), rms(&zp));
+        println!("pull-off from rest: bridge force z {rz:.3e} y {ry:.3e} N rms; a 1 N pick z {rp:.3e} ({:+.1} dB)", 20.0 * (rz / rp).log10());
+        assert!(rz.is_finite() && rz > 0.1 * rp && rz < 3.0 * rp, "{rz} vs {rp}");
     }
 
     #[test]
