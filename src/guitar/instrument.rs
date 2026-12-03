@@ -14,7 +14,7 @@ use crate::song::Param;
 
 /// Volts on the bus per pascal of sound pressure at the microphones (1 m):
 /// a mezzo-forte strum sits near one oscillator's level.
-const VOLTS_PER_PA: f64 = 6.0;
+pub(crate) const VOLTS_PER_PA: f64 = 6.0;
 
 /// Coefficient work (bends, vibrato) runs once a block.
 const BLOCK: u32 = 16;
@@ -111,6 +111,8 @@ pub struct GuitarInstrument {
     released: [u64; STRINGS],
     /// samples rendered
     clock: u64,
+    /// the strings' summed vertical force on the bridge, last sample, N
+    bridge_fz: f64,
     /// (string, sample its push starts, sample it lets go), every pluck
     #[cfg(test)]
     pub(crate) log: Vec<(usize, u64, u64)>,
@@ -150,6 +152,7 @@ impl GuitarInstrument {
             pending: Vec::with_capacity(64),
             released: [0; STRINGS],
             clock: 0,
+            bridge_fz: 0.0,
             #[cfg(test)]
             log: Vec::new(),
             rng: Rng::new(crate::rng::seed(0x6017)),
@@ -506,6 +509,12 @@ impl GuitarInstrument {
         }
     }
 
+    /// The strings' summed vertical force on the bridge in the sample just
+    /// rendered, N (for measuring the sound chain: force, body, microphones).
+    pub fn bridge_force(&self) -> f64 {
+        self.bridge_fz
+    }
+
     pub fn is_silent(&self) -> bool {
         self.asleep
     }
@@ -580,6 +589,7 @@ impl GuitarInstrument {
             w[s] = self.body.bridge(s);
             f[s] = self.strings[s].bridge_force(w[s].0, w[s].1);
         }
+        self.bridge_fz = f.iter().map(|x| x.0).sum();
         // 2. the body moves
         self.body.step(&f);
         // 3. the strings feel the bridge move

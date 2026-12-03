@@ -321,6 +321,74 @@ fn pluck_on_time(g: &mut GuitarInstrument, ev: &GtrEvent) {
     }
 }
 
+/// Where the treble goes, link by link: single plectrum plucks (vel 0.7,
+/// the other strings damped) on strings 6, 4, 2 and 1, open, through the
+/// whole instrument. Octave-band levels over the first second of (a) the
+/// strings' vertical force on the bridge, (b) the pressure at microphone 1,
+/// and (c) their ratio, against (d) the body's mean pressure response per
+/// newton, |p/F|, from its modes (rms over each band). dB re 1 N, 1 Pa,
+/// 1 Pa/N.
+fn check_chain(preset: Preset) -> String {
+    const BANDS: [f64; 9] = [63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+    let band_db = |x: &[f64], fc: f64| -> f64 {
+        // power in the octave around fc from a Hann-windowed FFT
+        let n = crate::spectral::FFT_MAX;
+        let mut re: Vec<f32> = (0..n)
+            .map(|i| (x.get(i).copied().unwrap_or(0.0) * (0.5 - 0.5 * (2.0 * PI * i as f64 / n as f64).cos())) as f32)
+            .collect();
+        let mut im = vec![0.0f32; n];
+        crate::spectral::fft(&mut re, &mut im, false);
+        let bin = SR / n as f64;
+        let (lo, hi) = ((fc / 2f64.sqrt() / bin).ceil() as usize, ((fc * 2f64.sqrt() / bin) as usize).min(n / 2));
+        let e: f64 = (lo..=hi).map(|k| (re[k] as f64).powi(2) + (im[k] as f64).powi(2)).sum();
+        10.0 * e.max(1e-300).log10()
+    };
+    let body = super::body::GuitarBody::new(preset, SR);
+    let mut out = format!("sound chain, {preset:?}, plectrum vel 0.7, open strings, first {:.2} s, octave bands (dB)\n", crate::spectral::FFT_MAX as f64 / SR);
+    out += &format!("  band Hz   {}\n", BANDS.iter().map(|b| format!("{:>7.0}", b)).collect::<String>());
+    let resp: Vec<f64> = BANDS
+        .iter()
+        .map(|&fc| {
+            let mut e = 0.0f64;
+            let mut n = 0.0f64;
+            let mut f = fc / 2f64.sqrt();
+            while f < fc * 2f64.sqrt() && f < 0.45 * SR {
+                let (a, b) = body.pressure_response(f);
+                e += a * a + b * b;
+                n += 1.0;
+                f *= 1.002;
+            }
+            10.0 * (e / n.max(1.0)).max(1e-300).log10()
+        })
+        .collect();
+    out += &format!("  body |p/F| {}\n", resp.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
+    for s in [6usize, 4, 2, 1] {
+        let spec = GuitarSpec { preset, tuning: standard(), capo: 0 };
+        let mut g = GuitarInstrument::new(&spec, SR as f32);
+        g.set_param(crate::song::Param::GtrHuman, 0.0);
+        for o in 0..STRINGS {
+            let fret = if o == s - 1 { 0.0 } else { -1.0 };
+            g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+        }
+        pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.7, up: false, dead: false, harm: None, palm: false });
+        let (mut f, mut p) = (Vec::new(), Vec::new());
+        for _ in 0..crate::spectral::FFT_MAX {
+            let (l, _) = g.render();
+            f.push(g.bridge_force());
+            p.push(l as f64 / super::instrument::VOLTS_PER_PA);
+        }
+        let fd: Vec<f64> = BANDS.iter().map(|&b| band_db(&f, b)).collect();
+        let pd: Vec<f64> = BANDS.iter().map(|&b| band_db(&p, b)).collect();
+        out += &format!("  string {s} force {}\n", fd.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
+        out += &format!("  string {s} mic   {}\n", pd.iter().map(|d| format!("{:>7.1}", d)).collect::<String>());
+        out += &format!(
+            "  string {s} mic/F {}\n",
+            fd.iter().zip(&pd).map(|(a, b)| format!("{:>7.1}", b - a)).collect::<String>()
+        );
+    }
+    out
+}
+
 /// Standard tuning, MIDI, string 1 first.
 pub fn standard() -> [f32; STRINGS] {
     [64.0, 59.0, 55.0, 50.0, 45.0, 40.0]
@@ -477,9 +545,11 @@ pub fn check_body(preset: Preset) -> String {
 /// `patina guitar-check ...`: the report, or a usage error.
 pub fn run(args: &[String]) -> Result<String, String> {
     let usage = "usage: guitar-check body [steel|nylon] | note STRING FRET [steel|nylon] [vel] [open] | \
-                 wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon] | harmonics";
+                 wav FILE NOTE [t0] | song FILE.song | couple STRING FRET [steel|nylon] | harmonics | \
+                 chain [steel|nylon]";
     match args.first().map(String::as_str) {
         Some("body") => Ok(check_body(parse_preset(args.get(1))?)),
+        Some("chain") => Ok(check_chain(parse_preset(args.get(1))?)),
         Some("note") => {
             let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
