@@ -197,6 +197,7 @@ impl GuitarInstrument {
             Param::GtrStrum => self.p.strum = v,
             Param::GtrHuman => self.p.human = v,
             Param::GtrVibRate => self.p.vib_rate = v,
+            Param::GtrSlide => self.p.slide = v,
             _ => return false,
         }
         true
@@ -309,7 +310,10 @@ impl GuitarInstrument {
             }
             GtrEvent::Slide { s, fret, secs } => {
                 let f = self.fret_of(fret);
-                self.strings[s as usize % STRINGS].slide_to(f, secs.max(0.005));
+                // the hand takes at most gtr_slide seconds (half the
+                // segment otherwise)
+                let secs = secs.min(self.p.slide as f64).max(0.005);
+                self.strings[s as usize % STRINGS].slide_to(f, secs);
             }
             // (plucks and strums are scheduled as they are heard)
             GtrEvent::Pluck { .. } | GtrEvent::Strum { .. } => unreachable!("plucks are scheduled, not pending"),

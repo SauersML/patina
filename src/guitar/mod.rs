@@ -106,6 +106,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrStrum
             | Param::GtrHuman
             | Param::GtrVibRate
+            | Param::GtrSlide
     )
 }
 
@@ -127,6 +128,9 @@ pub struct GtrParams {
     pub human: f32,
     /// vibrato rate, Hz
     pub vib_rate: f32,
+    /// the longest a slide takes to arrive, s (a slide arrives after half
+    /// its segment, or this, whichever is sooner)
+    pub slide: f32,
 }
 
 impl Default for GtrParams {
@@ -139,6 +143,7 @@ impl Default for GtrParams {
             strum: 0.025,
             human: 1.0,
             vib_rate: 5.5,
+            slide: 0.12,
         }
     }
 }
