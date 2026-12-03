@@ -54,6 +54,12 @@ pub enum DampHow {
     Lift,
     /// the picking hand's palm across the strings (a stop)
     Palm,
+    /// a fingertip of the fretting hand leaning lightly on the ringing
+    /// string a quarter of its vibrating length from the fret or nut, a
+    /// dashpot of `a` times the string's wave impedance (a light graze is
+    /// ~0.005; 3 stops it); it stays until the string is next played, and
+    /// `Lean(0.0)` lifts it
+    Lean(f32),
 }
 
 /// One thing a guitar track does, at its beat. `secs` fields hold the END

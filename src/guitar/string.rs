@@ -681,6 +681,11 @@ impl GString {
         self.tension
     }
 
+    /// The string's wave impedance sqrt(T mu), N s/m.
+    pub fn impedance(&self) -> f64 {
+        (self.tension * self.mu).sqrt()
+    }
+
     /// The model's decay rate of partial `k` (1-based) as it stands, 1/s.
     pub fn decay_rate(&self, k: usize) -> f64 {
         let i = k - 1;
