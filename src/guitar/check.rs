@@ -1150,7 +1150,7 @@ mod tests {
         use crate::guitar::GtrEvent;
         use crate::song::Param;
         for (push, want) in [(0.02f32, 0.02f64), (0.0, 0.6 * FINGER_ONSET_S + 0.4 * 0.0015)] {
-            let spec = crate::guitar::GuitarSpec { preset: Preset::Steel, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None };
+            let spec = crate::guitar::GuitarSpec { preset: Preset::Steel, tuning: super::standard(), capo: 0, gauge6: Default::default(), mics: None, human: Default::default(), body_size: 1.0 };
             let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
             g.set_param(Param::GtrFinger, 0.6);
             g.set_param(Param::GtrPush, push);
