@@ -345,6 +345,19 @@ impl GuitarInstrument {
                     st.touch(Touch::Finger, x, 0.012, R_LIFT);
                 }
             }
+            DampHow::Lean(a) => {
+                if a > 0.0 {
+                    // a point dashpot drains mode k by R sin^2(k pi x / L)
+                    // / (mu L): at 3/4 of the length from the saddle the 2nd
+                    // partial goes twice as fast as the 1st and the 5th as the
+                    // 1st (the recording's open D#4 under a hovering hand)
+                    let x = 0.75 * st.length();
+                    let r = a as f64 * st.impedance();
+                    st.touch(Touch::Finger, x, 0.010, r);
+                } else {
+                    st.untouch(Touch::Finger);
+                }
+            }
             DampHow::Palm => {
                 let x = st.scale() * 0.12;
                 st.touch(Touch::Palm, x, 0.03, R_STOP);

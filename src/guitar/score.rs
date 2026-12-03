@@ -700,6 +700,28 @@ impl GuitarScore {
             self.damp_strings(list, t)?;
             return Ok(0.0);
         }
+        // `lean=1@0.005,2@0.01`: a fretting fingertip leans lightly on each
+        // ringing string (amount in the string's wave impedances), until
+        // the string is next played; `lean=` lifts every lean
+        if let Some(list) = token.strip_prefix("lean=") {
+            if list.is_empty() {
+                self.push(t, O_DAMP, GtrEvent::Damp { s: 255, how: DampHow::Lean(0.0) });
+                return Ok(0.0);
+            }
+            for item in list.split(',') {
+                let (name, amt) = item
+                    .split_once('@')
+                    .ok_or_else(|| format!("lean: '{item}' needs an amount, e.g. lean=1@0.005"))?;
+                let a: f32 = amt.parse().map_err(|_| format!("lean: '{amt}' is not a number"))?;
+                if !(0.0..=3.0).contains(&a) {
+                    return Err(format!("lean: amount {a} must lie in 0-3 (wave impedances)"));
+                }
+                for s in self.damp_list(name)? {
+                    self.push(t, O_DAMP, GtrEvent::Damp { s: s as u8, how: DampHow::Lean(a) });
+                }
+            }
+            return Ok(0.0);
+        }
         // `!G,D` at a note's end: those strings are muted as it is played
         // (and stay so until they are played)
         let token: &str = match token.split_once('!') {
@@ -1569,6 +1591,11 @@ mod tests {
         assert!(has(8.0, &GtrEvent::Pluck { s: 4, vel: 0.8, up: false, dead: true, harm: None, palm: 0.0 }));
         assert!(has(8.5, &GtrEvent::Pluck { s: 5, vel: 0.8, up: false, dead: false, harm: None, palm: 0.6 }));
         assert!(has(9.0, &GtrEvent::Damp { s: 5, how: DampHow::Lift }));
+        // a light lean, then lifted
+        let ev = run("1/0:1L lean=1@0.005,G@0.01 R:1 lean=");
+        assert!(ev.iter().any(|e| e.0 == 1.0 && e.2 == GtrEvent::Damp { s: 0, how: DampHow::Lean(0.005) }));
+        assert!(ev.iter().any(|e| e.0 == 1.0 && e.2 == GtrEvent::Damp { s: 2, how: DampHow::Lean(0.01) }));
+        assert!(ev.iter().any(|e| e.0 == 2.0 && e.2 == GtrEvent::Damp { s: 255, how: DampHow::Lean(0.0) }));
         // a palm mute with its own amount
         let ev = run("6/0:1M0.3 6/0:1M 6/0:1LM0.85");
         let palms: Vec<f32> = ev.iter().filter_map(|e| match e.2 { GtrEvent::Pluck { palm, .. } => Some(palm), _ => None }).collect();
