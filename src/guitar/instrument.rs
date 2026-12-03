@@ -57,8 +57,8 @@ fn quick_stroke(f: f64) -> f64 {
     0.0015 + 0.008 * f
 }
 /// How the slip (the contact letting go) shortens as the pluck gets
-/// harder, relative to a pluck at velocity 0.7, where the slip times above
-/// were measured. Once the string starts to leave, it moves away at about
+/// harder, relative to a pluck at velocity 0.6 (the checks' finger pluck),
+/// where the slip times below were measured. Once the string starts to leave, it moves away at about
 /// F / (2 Z) (a point force let go on a string of impedance Z), and the
 /// contact unloads as the string leaves its compression d(F), so the slip
 /// takes about 2 Z d(F) / F. A linear contact would make that the same at
@@ -76,7 +76,7 @@ fn quick_stroke(f: f64) -> f64 {
 /// a slow pull-away of the finger).
 fn release_scale(force: f64, fmax: f64, f: f64) -> f64 {
     const PULP_A: f64 = 0.1;
-    let fr = fmax * 0.7f64.powf(1.5);
+    let fr = fmax * 0.6f64.powf(1.5);
     let force = force.max(1e-3 * fmax);
     let pulp = ((1.0 + force / PULP_A).ln() / force) / ((1.0 + fr / PULP_A).ln() / fr);
     let edge = (fr / force).powf(1.0 / 3.0);
