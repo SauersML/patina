@@ -14,6 +14,14 @@
 //                            # long pad doesn't end with beats of silence.
 //   tail 0.25                # seconds rendered after the final event;
 //                            # short for an abrupt ending, long for reverb.
+//   gtr_human_stream legacy  # guitar tracks: where `gtr_human`'s per-pluck
+//                            # scatter comes from. `note` (default): each
+//                            # note's own, seeded from (track name, string,
+//                            # beat time, fret), so editing one note leaves
+//                            # every other note's scatter alone. `legacy`:
+//                            # one stream per track drawn in note order (an
+//                            # added note shifts every later one), for
+//                            # rendering a song made before bit-exact.
 //   section CH1 144..180     # name a beat range. Sections make the beat
 //                            # arithmetic the parser's job: `>CH1` seeks
 //                            # any track to the section start, `>CH1.end`
@@ -1072,15 +1080,22 @@ param_table! {
     StrMute:         "str_mute",       None,      (0.0, 1.0, Lin);
     // The guitar (guitar/, `track NAME guitar`): the picking point as a
     // fraction of the scale from the saddle, plectrum 0 .. fingertip 1,
-    // palm mute, string height times the setup's, seconds a strum takes
-    // across six strings, the hands' scatter, vibrato rate in Hz
+    // the edge the string slips off (0 hard: a plectrum's or a nail's ..
+    // 1 a fingertip's flesh; unset, it follows the hand), palm mute,
+    // string height times the setup's, seconds a strum takes across six
+    // strings, the hands' scatter, vibrato rate in Hz
     GtrPos:          "gtr_pos",        None,      (0.03, 0.5, Lin);
     GtrFinger:       "gtr_finger",     None,      (0.0, 1.0, Lin);
+    GtrEdge:         "gtr_edge",       None,      (0.0, 1.0, Lin);
     GtrPalm:         "gtr_palm",       None,      (0.0, 1.0, Lin);
     GtrAction:       "gtr_action",     None,      (0.2, 3.0, Log);
     GtrStrum:        "gtr_strum",      None,      (0.002, 0.2, Log);
     GtrHuman:        "gtr_human",      None,      (0.0, 2.0, Lin);
     GtrVibRate:      "gtr_vib_rate",   None,      (1.0, 12.0, Lin);
+    // ...and the stroke's direction, degrees from the top's plane (+ a
+    // free stroke pulling away from the top, - a rest stroke or slap
+    // pushing into it; unset: from gtr_finger, -17 plectrum .. +43 finger)
+    GtrAngle:        "gtr_angle",      None,      (-90.0, 90.0, Lin);
     // seconds the picking finger or thumb holds and loads the string
     // before it lets go (0: from gtr_finger, 1.5 ms plectrum .. 100 ms
     // fingertip): how fast the stroke is
@@ -1675,11 +1690,13 @@ impl Param {
             | Param::AddWidth
             | Param::GtrPos
             | Param::GtrFinger
+            | Param::GtrEdge
             | Param::GtrPalm
             | Param::GtrAction
             | Param::GtrStrum
             | Param::GtrHuman
             | Param::GtrVibRate
+            | Param::GtrAngle
             | Param::GtrPush => vm.set_instrument_all(self, value),
         }
     }
@@ -2157,6 +2174,10 @@ pub enum EventKind {
         channel: u16,
         ev: crate::guitar::GtrEvent,
         ahead: f64,
+        /// When it is due, seconds from the song's start (its beat): with
+        /// the track and the string, what identifies a note for its
+        /// `gtr_human` scatter.
+        at: f64,
     },
 }
 
@@ -2392,7 +2413,7 @@ fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
         &EventKind::Clock { beat, bpm } => vm.set_song_clock(beat, bpm),
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),
-        EventKind::Guitar { channel, ev, ahead } => vm.guitar_event(*channel, ev, *ahead),
+        EventKind::Guitar { channel, ev, ahead, at } => vm.guitar_event(*channel, ev, *ahead, *at),
         &EventKind::Tune {
             note,
             channel,
@@ -2805,6 +2826,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut gate = 0.9_f64;
     let mut tail_seconds = DEFAULT_TAIL_SECONDS;
+    // `gtr_human_stream legacy`: every guitar track draws its scatter from
+    // one stream in note order, as before per-note seeding
+    let mut gtr_human_legacy = false;
     let mut events: Vec<RawEvent> = Vec::new();
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
@@ -2992,6 +3016,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                 }
                 tune_lines.push((line_no, track.to_string(), sel, set));
+            }
+            "gtr_human_stream" => {
+                gtr_human_legacy = match line.split_whitespace().nth(1) {
+                    Some("note") => false,
+                    Some("legacy") => true,
+                    _ => {
+                        return Err(err("gtr_human_stream is `note` (each pluck's scatter from \
+                                        the note itself, the default) or `legacy` (one stream \
+                                        per track, in note order, as songs rendered before)"
+                            .into()))
+                    }
+                };
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -3327,6 +3363,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut gtr_damp: Option<String> = None;
                 let mut gtr_gauge6: Option<crate::guitar::presets::Gauge6> = None;
                 let mut gtr_mics: Option<crate::guitar::body::Mics> = None;
+                let mut gtr_body_size: Option<f64> = None;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
                 let inst_line = line.split_whitespace().skip(2).any(|o| {
@@ -3501,6 +3538,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         gtr_damp = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("mics=") {
                         gtr_mics = Some(crate::guitar::parse_mics(v).map_err(err)?);
+                    } else if let Some(v) = opt.strip_prefix("body_size=") {
+                        let (lo, hi) = crate::guitar::body::BODY_SIZE;
+                        gtr_body_size = Some(v.parse::<f64>().ok().filter(|x| (lo..=hi).contains(x)).ok_or_else(|| {
+                            err(format!("body_size={}: a scale of the body, {}-{} (1 is the preset's own)", v, lo, hi))
+                        })?);
                     } else if let Some(v) = opt.strip_prefix("gauge6=") {
                         gtr_gauge6 = Some(crate::guitar::presets::Gauge6::from_name(v).ok_or_else(|| {
                             err(format!(
@@ -3707,8 +3749,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let tuning = gtr_tune.unwrap_or(crate::guitar::score::STANDARD);
                     let capo = gtr_capo.unwrap_or(0);
                     let gauge6 = gtr_gauge6.unwrap_or_default();
+                    let body_size = gtr_body_size.unwrap_or(1.0);
                     if let Some(m) = &gtr_mics {
-                        crate::guitar::body::GuitarBody::check_mics(preset, m).map_err(err)?;
+                        crate::guitar::body::GuitarBody::check_mics_sized(preset, m, body_size).map_err(err)?;
                     }
                     if gauge6 != crate::guitar::presets::Gauge6::Set
                         && preset != crate::guitar::presets::Preset::Steel
@@ -3726,7 +3769,15 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
-                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6, mics: gtr_mics },
+                        crate::guitar::GuitarSpec {
+                            preset,
+                            tuning,
+                            capo,
+                            gauge6,
+                            mics: gtr_mics,
+                            human: crate::guitar::HumanSeed::for_track(&name),
+                            body_size,
+                        },
                     ));
                 } else if gtr_capo.is_some()
                     || gtr_tune.is_some()
@@ -3734,8 +3785,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     || gtr_damp.is_some()
                     || gtr_gauge6.is_some()
                     || gtr_mics.is_some()
+                    || gtr_body_size.is_some()
                 {
-                    return Err(err("capo=, tune=, grid=, damp=, gauge6= and mics= belong to a guitar track".into()));
+                    return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar track".into()));
                 }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
@@ -4677,7 +4729,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     for (channel, track, g) in guitars {
         let a = events.len();
         for (beat, order, ev) in g.finish() {
-            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0 }));
+            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0, at: 0.0 }));
         }
         note_spans.push((a, events.len(), track));
     }
@@ -5142,7 +5194,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
             }
             let mut time = time_of(beats);
-            if let EventKind::Guitar { ev, ahead, .. } = &mut kind {
+            if let EventKind::Guitar { ev, ahead, at, .. } = &mut kind {
                 if let Some(end) = ev.span_mut() {
                     *end = (time_of(*end) - time_of(beats)).max(0.0);
                 }
@@ -5150,6 +5202,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // earliest), so a pluck can be pushed and let go on it
                 let sent = (time - crate::guitar::LEAD_S).max(0.0);
                 *ahead = time - sent;
+                *at = time;
                 time = sent;
             }
             SongEvent { time, kind }
@@ -5157,6 +5210,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if gtr_human_legacy {
+        for i in &mut instruments {
+            if let crate::physical::InstrumentKind::Guitar(g) = &mut i.kind {
+                g.human.legacy = true;
+            }
+        }
+    }
     Ok(Song {
         events,
         tail_seconds,
@@ -7690,6 +7750,50 @@ mod tests {
                 Ok(_) => panic!("{song:?} parsed"),
                 Err(e) => assert!(e.contains(want), "{song:?}: {e}"),
             }
+        }
+    }
+
+    /// A slack string under a stepped `gtr_action` lane (the report: five
+    /// strings let down to A1, a 96/s plectrum tremolo, the action stepped
+    /// 0.2 <-> 1.2 or 0.2 <-> 2.0 at 27 Hz) used to blow up: a raw peak
+    /// pinned at full scale, then silence for the rest of the song. Each
+    /// passage stays finite, within 2.5x the peak of the same tremolo with
+    /// the action held at either end, and still sounds in its last half
+    /// second.
+    #[test]
+    fn stepped_action_on_slack_strings_stays_bounded() {
+        let order = [6, 2, 4, 1, 5, 3];
+        let render = |lane: &str| -> Vec<f32> {
+            let picks: Vec<String> = (0..288).map(|k| format!("{}/0:0.0104167@1.000", order[k % 6])).collect();
+            let text = format!(
+                "bpm 60\ntail 0.5\n\
+                 track g guitar=steel tune=A1,A1+9c,A1-13c,A1+22c,A1-6c,A2+16c gtr_finger=0 gtr_pos=0.08 gtr_human=0.3\n\
+                 {}\nautomate g.gtr_action\n{lane}\n",
+                picks.join(" ")
+            );
+            let song = parse_song(&text).unwrap();
+            render_offline(&song, 48000.0).map(|(l, r)| l.abs().max(r.abs())).collect()
+        };
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |a, &v| a.max(v));
+        let rms = |x: &[f32]| (x.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        // the last half second of the tremolo (it runs 3 s)
+        let end = |x: &[f32]| x[(2.5 * 48000.0) as usize..(3.0 * 48000.0) as usize].to_vec();
+        // the references: the same tremolo with the action held at either end
+        let held = |a: f64| {
+            let x = render(&format!("{a} {a}:3"));
+            assert!(x.iter().all(|v| v.is_finite()) && peak(&x) > 0.0);
+            (peak(&x), rms(&end(&x)))
+        };
+        let low = held(0.2);
+        for hi in [1.2, 2.0] {
+            let high = held(hi);
+            let (p0, r0) = (low.0.max(high.0), low.1.min(high.1));
+            let x = render(&format!("{{0.2 + {}*(0.5 + 0.5*square(27*s))}}:3@1024", hi - 0.2));
+            let (p, r) = (peak(&x), rms(&end(&x)));
+            println!("action 0.2 <-> {hi} at 27 Hz: peak {p:.3} (held {p0:.3}), last 0.5 s rms {r:.4} (held {r0:.4})");
+            assert!(x.iter().all(|v| v.is_finite()), "0.2 <-> {hi}: not finite");
+            assert!(p < 2.5 * p0, "0.2 <-> {hi}: peak {p} against {p0} held");
+            assert!(r > 0.3 * r0, "0.2 <-> {hi}: silent at the end (rms {r} against {r0} held)");
         }
     }
 

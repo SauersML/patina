@@ -35,7 +35,12 @@ can act:
   string's stretch each sample, so hard plucks start sharp.
   **Frets** are one-sided obstacles under the string at their real heights
   (action, relief, nut height from the maker's setup specs): a hard pluck or a
-  low action makes the string slap the next fret (buzz). A change of fret
+  low action makes the string slap the next fret (buzz). A setup change
+  (`gtr_action`) never moves a fret into the string: one that would come up
+  inside it waits where the string is and rises as the string moves off, so
+  the contact only takes energy and any lane, stepped at any rate, stays
+  stable (a step used to throw a slack string off the frets harder each time,
+  until it ran to infinity). A change of fret
   projects the string's state onto the new length's modes (hammer-ons,
   pull-offs, chord changes), slides change the length continuously, bends raise
   the tension. Fingers, palm and harmonic touches are local dampers.
