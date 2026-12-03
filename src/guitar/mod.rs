@@ -101,6 +101,7 @@ pub fn is_guitar_param(p: Param) -> bool {
         p,
         Param::GtrPos
             | Param::GtrFinger
+            | Param::GtrNail
             | Param::GtrPalm
             | Param::GtrAction
             | Param::GtrStrum
@@ -117,6 +118,10 @@ pub struct GtrParams {
     pub pos: f32,
     /// 0 plectrum .. 1 fingertip flesh
     pub finger: f32,
+    /// a finger's nail: 0 the string leaves the fingertip's flesh, 1 it
+    /// leaves the nail's hard edge (the push and the hand stay the
+    /// finger's; only the contact the string slips off changes)
+    pub nail: f32,
     /// palm mute, 0 off .. 1 heavy
     pub palm: f32,
     /// string height over the frets, times the preset's setup (low buzzes)
@@ -134,6 +139,7 @@ impl Default for GtrParams {
         GtrParams {
             pos: 0.18,
             finger: 0.0,
+            nail: 0.0,
             palm: 0.0,
             action: 1.0,
             strum: 0.025,
