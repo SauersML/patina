@@ -61,6 +61,18 @@
 // shorter length is lost, as the finger pins it). Slides change L smoothly
 // and keep each mode's adiabatic invariant (energy / frequency); bends
 // raise T the same way.
+//
+// A setup change (gtr_action) or a new fret under the string moves an
+// obstacle, and an obstacle moved into the string does work on it, F v,
+// with v the step over one sample (a lane step of 1 mm is 48 m/s at
+// 48 kHz, faster than the string ever moves): the contact spring throws
+// the string off, each step harder than the last on a slack string, until
+// the state runs to infinity. A fret is only moved through empty space
+// instead: one that would come up inside the string is put where the
+// string is and rises the rest of the way as the string moves off it, so
+// the contact only ever takes energy (an obstacle standing still, solved
+// implicitly). The string still lands on the closer frets on its next
+// swing down; nothing strikes it.
 
 use super::presets::{Neck, StringPhys};
 use super::FretMove;
@@ -198,6 +210,11 @@ impl Pluck {
 #[derive(Clone, Copy, Debug, Default)]
 struct BuzzFret {
     x: f64,
+    /// the clearance the setup asks for
+    target: f64,
+    /// the clearance now: above `target` only while a fret that came up
+    /// under the string waits for the string to make room (it never moves
+    /// into the string, so the contact does no work)
     clear: f64,
     /// the point's displacement after one step per newton of force on it
     /// (sum over modes of (2/(mu L)) b0 sin^2): the implicit contact solve
@@ -275,6 +292,8 @@ pub struct GString {
     tip: Vec<f64>,
     tip_c: f64,
     min_clear: f64,
+    /// a fret's clearance is above its target (it waits under the string)
+    raised: bool,
     kc: f64,
     rc: f64,
     // the state's sums for the bridge force and the tension modulation
@@ -353,6 +372,7 @@ impl GString {
             tip: vec![0.0; MAX_MODES],
             tip_c: 0.0,
             min_clear: 0.0,
+            raised: false,
             kc: 0.0,
             rc: 0.0,
             dtm: 0.0,
@@ -606,6 +626,7 @@ impl GString {
         // stiffness, where an explicit spring would pump energy in)
         self.contact = 0.0;
         if l1 + wz.abs() > self.min_clear {
+            let mut raised = false;
             for j in 0..self.nbuzz {
                 let b = self.buzz[j];
                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
@@ -615,7 +636,15 @@ impl GString {
                     zn += self.qz[i] * sv[i];
                     zo += self.qz1[i] * sv[i];
                 }
-                let pen = -b.clear - zn;
+                // a fret moved up under the string rises only as far as
+                // the string has left it room (see the header)
+                let mut clear = b.clear;
+                if clear > b.target {
+                    clear = b.target.max(clear.min(-zn));
+                    self.buzz[j].clear = clear;
+                    raised |= clear > b.target;
+                }
+                let pen = -clear - zn;
                 if pen <= 0.0 {
                     continue;
                 }
@@ -631,9 +660,16 @@ impl GString {
                 }
                 self.contact += f;
             }
+            self.raised = raised;
             if self.contact > 0.0 {
                 self.sums();
             }
+        } else if self.raised {
+            // the string is clear of every fret's target: all are home
+            for b in &mut self.buzz[..self.nbuzz] {
+                b.clear = b.target;
+            }
+            self.raised = false;
         }
     }
 
@@ -1013,10 +1049,16 @@ impl GString {
         cand[..nc].sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let k = self.k;
         let g = 2.0 / (self.mu * l);
+        // where the frets stand now: a fret the string was watching keeps
+        // its clearance if the new one is closer (it waits for the string,
+        // see the header); one new to the watch waits wherever it stands
+        let (old, n_old) = (self.buzz, self.nbuzz);
+        let now = |x: f64| old[..n_old].iter().find(|b| b.x == x).map_or(f64::INFINITY, |b| b.clear);
         self.nbuzz = nc.min(BUZZ_FRETS);
         self.min_clear = f64::INFINITY;
+        self.raised = false;
         for j in 0..self.nbuzz {
-            let (_, x, clear) = cand[j];
+            let (_, x, target) = cand[j];
             let sv = &mut self.buzz_sin[j * MAX_MODES..(j + 1) * MAX_MODES];
             let mut comp = 0.0;
             for i in 0..k {
@@ -1024,8 +1066,10 @@ impl GString {
                 sv[i] = s;
                 comp += g * self.b0[i] * s * s;
             }
-            self.buzz[j] = BuzzFret { x, clear, compliance: comp };
-            self.min_clear = self.min_clear.min(clear);
+            let clear = target.max(now(x));
+            self.buzz[j] = BuzzFret { x, target, clear, compliance: comp };
+            self.min_clear = self.min_clear.min(target);
+            self.raised |= clear > target;
         }
         // the spring: half the explicit stability limit for the point's
         // effective mass mu L / K, with light (5% critical) contact damping
@@ -1336,6 +1380,37 @@ mod tests {
         assert!(hard > 0.01, "{hard}");
         assert_eq!(soft, 0.0);
         assert!(e_hard.is_finite() && e_hard < 1e-2);
+    }
+
+    /// The action stepped 2.0 <-> 0.2 at 27 Hz under a ringing slack
+    /// string (string 2 let down to A1): the frets come up under it and
+    /// drop away 54 times a second. A setup change does no work on the
+    /// string, so once the pluck has let go its energy never grows (it
+    /// used to: each step put the frets inside the string and the contact
+    /// spring threw it off, more each time, until it ran to infinity).
+    #[test]
+    fn stepped_action_on_a_slack_string_adds_no_energy() {
+        let p = Preset::Steel.strings()[1];
+        let mut s = GString::new(p, Preset::Steel.neck(), 33.0, SR, 1);
+        s.set_action(0.2);
+        s.pluck(pluck_at(0.06, 0.1, 0.5 * PI));
+        for _ in 0..(0.01 * SR) as usize {
+            s.step(0.0, 0.0, 0.0, 0.0);
+        }
+        let e0 = s.energy();
+        let (mut e_max, mut buzzed) = (0.0f64, 0.0f64);
+        let half = (SR / 54.0) as usize;
+        for n in 0..(2.0 * SR) as usize {
+            if n % half == 0 {
+                s.set_action(if (n / half) % 2 == 0 { 2.0 } else { 0.2 });
+            }
+            s.step(0.0, 0.0, 0.0, 0.0);
+            e_max = e_max.max(s.energy());
+            buzzed = buzzed.max(s.contact_force());
+        }
+        println!("stepped action, slack string: energy {e0:.3e} after the pluck, {e_max:.3e} max, contact {buzzed:.3} N peak");
+        assert!(e_max.is_finite() && e_max < 1.25 * e0, "{e0} -> {e_max}");
+        assert!(buzzed > 0.0, "the slack string never met a fret");
     }
 
     #[test]
