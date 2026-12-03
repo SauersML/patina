@@ -543,14 +543,16 @@ impl GString {
         let g = 2.0 / (self.mu * self.len);
         let dt = self.dt;
 
-        // forcing: the end's acceleration and the plucks in flight
-        {
+        // forcing: the end's acceleration and the plucks in flight. With
+        // no pluck pushing, the end's share is made inside the mode loop.
+        let forced = self.plucks.iter().any(|p| p.force() != 0.0);
+        if forced {
             let (uz, uy, end) = (&mut self.uz[..k], &mut self.uy[..k], &self.end[..k]);
             for i in 0..k {
                 uz[i] = -az * end[i];
                 uy[i] = -ay * end[i];
             }
-            for p in self.plucks.iter_mut() {
+            for p in self.plucks.iter() {
                 let f = p.force();
                 if f != 0.0 {
                     let (s, c) = p.spec.angle.sin_cos();
@@ -561,16 +563,19 @@ impl GString {
                         uy[i] += fy * sh[i];
                     }
                 }
-                p.t += dt;
             }
+        }
+        for p in self.plucks.iter_mut() {
+            p.t += dt;
         }
 
         // every mode one exact step; the stretch shifts each frequency
         // through a1 (dT is slow beside the modes, so this is the mode at
         // its momentary tension, and it cannot gain energy the way a
-        // stiffness fed back as a force would)
+        // stiffness fed back as a force would). The new state's sums ride
+        // along in LANES interleaved partial sums (see `state_sums`).
         let dtm = self.dtm;
-        {
+        let r = {
             let (a1v, a2, b0, b1, da1, lim) = (
                 &self.a1[..k],
                 &self.a2[..k],
@@ -579,24 +584,57 @@ impl GString {
                 &self.da1[..k],
                 &self.lim[..k],
             );
+            let (kap, kap2, kap3, end) = (&self.kap[..k], &self.kap2[..k], &self.kap3[..k], &self.end[..k]);
             let (qz, qz1, uz, uz1) = (&mut self.qz[..k], &mut self.qz1[..k], &self.uz[..k], &mut self.uz1[..k]);
             let (qy, qy1, uy, uy1) = (&mut self.qy[..k], &mut self.qy1[..k], &self.uy[..k], &mut self.uy1[..k]);
-            // no sums in this loop, so it runs as SIMD: each mode's arithmetic
-            // is the same as written per mode (bit for bit)
-            for i in 0..k {
-                let a1 = clamp(a1v[i] + dtm * da1[i], lim[i]);
-                let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * uz[i] + b1[i] * uz1[i];
-                let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * uy[i] + b1[i] * uy1[i];
-                qz1[i] = qz[i];
-                qz[i] = z;
-                uz1[i] = uz[i];
-                qy1[i] = qy[i];
-                qy[i] = y;
-                uy1[i] = uy[i];
+            // mode i's step, its sums into `acc[..][l]`
+            macro_rules! mode {
+                ($i:expr, $l:expr, $acc:ident, $forced:expr) => {{
+                    let i = $i;
+                    let (ezi, eyi) = if $forced { (uz[i], uy[i]) } else { (-az * end[i], -ay * end[i]) };
+                    let a1 = clamp(a1v[i] + dtm * da1[i], lim[i]);
+                    let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * ezi + b1[i] * uz1[i];
+                    let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * eyi + b1[i] * uy1[i];
+                    qz1[i] = qz[i];
+                    qz[i] = z;
+                    uz1[i] = ezi;
+                    qy1[i] = qy[i];
+                    qy[i] = y;
+                    uy1[i] = eyi;
+                    $acc[0][$l] += z.abs();
+                    $acc[1][$l] += kap2[i] * (z * z + y * y);
+                    $acc[2][$l] += kap[i] * z;
+                    $acc[3][$l] += kap3[i] * z;
+                    $acc[4][$l] += kap[i] * y;
+                    $acc[5][$l] += kap3[i] * y;
+                }};
             }
-        }
-        // the new state's sums, in mode order (see `sums`)
-        let (l1, s2, z1, z3, y1, y3) = self.state_sums();
+            let mut acc = [[0.0f64; LANES]; 6];
+            let whole = k - k % LANES;
+            if forced {
+                for c in (0..whole).step_by(LANES) {
+                    for l in 0..LANES {
+                        mode!(c + l, l, acc, true);
+                    }
+                }
+            } else {
+                for c in (0..whole).step_by(LANES) {
+                    for l in 0..LANES {
+                        mode!(c + l, l, acc, false);
+                    }
+                }
+            }
+            let mut tail = [[0.0f64; 1]; 6];
+            for i in whole..k {
+                mode!(i, 0, tail, forced);
+            }
+            let mut r = acc.map(|a| (a[0] + a[1]) + (a[2] + a[3]));
+            for (r, t) in r.iter_mut().zip(tail) {
+                *r += t[0];
+            }
+            r
+        };
+        let (l1, s2, z1, z3, y1, y3) = (r[0], r[1], r[2], r[3], r[4], r[5]);
         self.dtm = 0.25 * self.ea * s2;
         (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
 
