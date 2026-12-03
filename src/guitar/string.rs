@@ -586,11 +586,8 @@ impl GString {
         if r_tip > 0.0 {
             let tip = &self.tip[..k];
             let gain = r_tip / dt / (1.0 + r_tip * self.tip_c / dt);
-            let (mut dz, mut dy) = (0.0, 0.0);
-            for i in 0..k {
-                dz += tip[i] * (self.qz[i] - self.qz1[i]);
-                dy += tip[i] * (self.qy[i] - self.qy1[i]);
-            }
+            let dz = dot_diff(tip, &self.qz[..k], &self.qz1[..k]);
+            let dy = dot_diff(tip, &self.qy[..k], &self.qy1[..k]);
             let (gz, gy) = (-g * gain * dz, -g * gain * dy);
             for i in 0..k {
                 self.qz[i] += self.b0[i] * gz * tip[i];
@@ -610,11 +607,8 @@ impl GString {
                 let b = self.buzz[j];
                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
                 let wend = wz * (1.0 - b.x / self.len);
-                let (mut zn, mut zo) = (wend, wend);
-                for i in 0..k {
-                    zn += self.qz[i] * sv[i];
-                    zo += self.qz1[i] * sv[i];
-                }
+                let (zn, zo) = dot2(sv, &self.qz[..k], &self.qz1[..k]);
+                let (zn, zo) = (wend + zn, wend + zo);
                 let pen = -b.clear - zn;
                 if pen <= 0.0 {
                     continue;
@@ -1045,23 +1039,87 @@ impl GString {
     }
 
     /// sum |qz| (the fret watch), sum kappa^2 (qz^2 + qy^2) and the
-    /// bridge-end slopes, each in mode order.
+    /// bridge-end slopes. Each sum runs in LANES interleaved partial sums
+    /// (mode i into lane i % LANES), added pairwise at the end, then the
+    /// modes past the last whole group: a fixed order, so the same bits on
+    /// every machine and run, and SIMD where one running sum was a chain
+    /// of dependent adds.
     #[inline(always)]
     fn state_sums(&self) -> (f64, f64, f64, f64, f64, f64) {
         let k = self.k;
-        let (mut l1, mut s2, mut z1, mut z3, mut y1, mut y3) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let (kap, kap2, kap3, qz, qy) = (&self.kap[..k], &self.kap2[..k], &self.kap3[..k], &self.qz[..k], &self.qy[..k]);
-        for i in 0..k {
-            let (z, y) = (qz[i], qy[i]);
-            l1 += z.abs();
-            s2 += kap2[i] * (z * z + y * y);
-            z1 += kap[i] * z;
-            z3 += kap3[i] * z;
-            y1 += kap[i] * y;
-            y3 += kap3[i] * y;
+        let mut acc = [[0.0f64; LANES]; 6];
+        let whole = k - k % LANES;
+        for c in (0..whole).step_by(LANES) {
+            let g = c..c + LANES;
+            let (z4, y4) = (&qz[g.clone()], &qy[g.clone()]);
+            let (k1, k2, k3) = (&kap[g.clone()], &kap2[g.clone()], &kap3[g]);
+            for l in 0..LANES {
+                let (z, y) = (z4[l], y4[l]);
+                acc[0][l] += z.abs();
+                acc[1][l] += k2[l] * (z * z + y * y);
+                acc[2][l] += k1[l] * z;
+                acc[3][l] += k3[l] * z;
+                acc[4][l] += k1[l] * y;
+                acc[5][l] += k3[l] * y;
+            }
         }
-        (l1, s2, z1, z3, y1, y3)
+        let mut r = acc.map(|a| (a[0] + a[1]) + (a[2] + a[3]));
+        for i in whole..k {
+            let (z, y) = (qz[i], qy[i]);
+            r[0] += z.abs();
+            r[1] += kap2[i] * (z * z + y * y);
+            r[2] += kap[i] * z;
+            r[3] += kap3[i] * z;
+            r[4] += kap[i] * y;
+            r[5] += kap3[i] * y;
+        }
+        (r[0], r[1], r[2], r[3], r[4], r[5])
     }
+}
+
+/// Lanes of the partial sums in the dot products below (and `state_sums`).
+const LANES: usize = 4;
+
+/// (sum w a, sum w b) in LANES interleaved partial sums, added pairwise,
+/// then the tail: a fixed order, SIMD.
+#[inline(always)]
+fn dot2(w: &[f64], a: &[f64], b: &[f64]) -> (f64, f64) {
+    let k = w.len();
+    let (a, b) = (&a[..k], &b[..k]);
+    let (mut sa, mut sb) = ([0.0f64; LANES], [0.0f64; LANES]);
+    let whole = k - k % LANES;
+    for ((w4, a4), b4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)).zip(b.chunks_exact(LANES)) {
+        for l in 0..LANES {
+            sa[l] += a4[l] * w4[l];
+            sb[l] += b4[l] * w4[l];
+        }
+    }
+    let (mut ra, mut rb) = ((sa[0] + sa[1]) + (sa[2] + sa[3]), (sb[0] + sb[1]) + (sb[2] + sb[3]));
+    for i in whole..k {
+        ra += a[i] * w[i];
+        rb += b[i] * w[i];
+    }
+    (ra, rb)
+}
+
+/// sum w (a - b), as `dot2`.
+#[inline(always)]
+fn dot_diff(w: &[f64], a: &[f64], b: &[f64]) -> f64 {
+    let k = w.len();
+    let (a, b) = (&a[..k], &b[..k]);
+    let mut s = [0.0f64; LANES];
+    let whole = k - k % LANES;
+    for ((w4, a4), b4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)).zip(b.chunks_exact(LANES)) {
+        for l in 0..LANES {
+            s[l] += w4[l] * (a4[l] - b4[l]);
+        }
+    }
+    let mut r = (s[0] + s[1]) + (s[2] + s[3]);
+    for i in whole..k {
+        r += w[i] * (a[i] - b[i]);
+    }
+    r
 }
 
 /// `x.clamp(-lim, lim)` for lim > 0 without clamp's ordering assert, so a
