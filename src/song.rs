@@ -14,6 +14,14 @@
 //                            # long pad doesn't end with beats of silence.
 //   tail 0.25                # seconds rendered after the final event;
 //                            # short for an abrupt ending, long for reverb.
+//   gtr_human_stream legacy  # guitar tracks: where `gtr_human`'s per-pluck
+//                            # scatter comes from. `note` (default): each
+//                            # note's own, seeded from (track name, string,
+//                            # beat time, fret), so editing one note leaves
+//                            # every other note's scatter alone. `legacy`:
+//                            # one stream per track drawn in note order (an
+//                            # added note shifts every later one), for
+//                            # rendering a song made before bit-exact.
 //   section CH1 144..180     # name a beat range. Sections make the beat
 //                            # arithmetic the parser's job: `>CH1` seeks
 //                            # any track to the section start, `>CH1.end`
@@ -2157,6 +2165,10 @@ pub enum EventKind {
         channel: u16,
         ev: crate::guitar::GtrEvent,
         ahead: f64,
+        /// When it is due, seconds from the song's start (its beat): with
+        /// the track and the string, what identifies a note for its
+        /// `gtr_human` scatter.
+        at: f64,
     },
 }
 
@@ -2392,7 +2404,7 @@ fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
         &EventKind::Clock { beat, bpm } => vm.set_song_clock(beat, bpm),
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),
-        EventKind::Guitar { channel, ev, ahead } => vm.guitar_event(*channel, ev, *ahead),
+        EventKind::Guitar { channel, ev, ahead, at } => vm.guitar_event(*channel, ev, *ahead, *at),
         &EventKind::Tune {
             note,
             channel,
@@ -2805,6 +2817,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut gate = 0.9_f64;
     let mut tail_seconds = DEFAULT_TAIL_SECONDS;
+    // `gtr_human_stream legacy`: every guitar track draws its scatter from
+    // one stream in note order, as before per-note seeding
+    let mut gtr_human_legacy = false;
     let mut events: Vec<RawEvent> = Vec::new();
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
@@ -2992,6 +3007,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                 }
                 tune_lines.push((line_no, track.to_string(), sel, set));
+            }
+            "gtr_human_stream" => {
+                gtr_human_legacy = match line.split_whitespace().nth(1) {
+                    Some("note") => false,
+                    Some("legacy") => true,
+                    _ => {
+                        return Err(err("gtr_human_stream is `note` (each pluck's scatter from \
+                                        the note itself, the default) or `legacy` (one stream \
+                                        per track, in note order, as songs rendered before)"
+                            .into()))
+                    }
+                };
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -3726,7 +3753,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
-                        crate::guitar::GuitarSpec { preset, tuning, capo, gauge6, mics: gtr_mics },
+                        crate::guitar::GuitarSpec {
+                            preset,
+                            tuning,
+                            capo,
+                            gauge6,
+                            mics: gtr_mics,
+                            human: crate::guitar::HumanSeed::for_track(&name),
+                        },
                     ));
                 } else if gtr_capo.is_some()
                     || gtr_tune.is_some()
@@ -4677,7 +4711,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     for (channel, track, g) in guitars {
         let a = events.len();
         for (beat, order, ev) in g.finish() {
-            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0 }));
+            events.push((beat, order, EventKind::Guitar { channel, ev, ahead: 0.0, at: 0.0 }));
         }
         note_spans.push((a, events.len(), track));
     }
@@ -5142,7 +5176,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
             }
             let mut time = time_of(beats);
-            if let EventKind::Guitar { ev, ahead, .. } = &mut kind {
+            if let EventKind::Guitar { ev, ahead, at, .. } = &mut kind {
                 if let Some(end) = ev.span_mut() {
                     *end = (time_of(*end) - time_of(beats)).max(0.0);
                 }
@@ -5150,6 +5184,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // earliest), so a pluck can be pushed and let go on it
                 let sent = (time - crate::guitar::LEAD_S).max(0.0);
                 *ahead = time - sent;
+                *at = time;
                 time = sent;
             }
             SongEvent { time, kind }
@@ -5157,6 +5192,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    if gtr_human_legacy {
+        for i in &mut instruments {
+            if let crate::physical::InstrumentKind::Guitar(g) = &mut i.kind {
+                g.human.legacy = true;
+            }
+        }
+    }
     Ok(Song {
         events,
         tail_seconds,
@@ -7690,6 +7732,50 @@ mod tests {
                 Ok(_) => panic!("{song:?} parsed"),
                 Err(e) => assert!(e.contains(want), "{song:?}: {e}"),
             }
+        }
+    }
+
+    /// A slack string under a stepped `gtr_action` lane (the report: five
+    /// strings let down to A1, a 96/s plectrum tremolo, the action stepped
+    /// 0.2 <-> 1.2 or 0.2 <-> 2.0 at 27 Hz) used to blow up: a raw peak
+    /// pinned at full scale, then silence for the rest of the song. Each
+    /// passage stays finite, within 2.5x the peak of the same tremolo with
+    /// the action held at either end, and still sounds in its last half
+    /// second.
+    #[test]
+    fn stepped_action_on_slack_strings_stays_bounded() {
+        let order = [6, 2, 4, 1, 5, 3];
+        let render = |lane: &str| -> Vec<f32> {
+            let picks: Vec<String> = (0..288).map(|k| format!("{}/0:0.0104167@1.000", order[k % 6])).collect();
+            let text = format!(
+                "bpm 60\ntail 0.5\n\
+                 track g guitar=steel tune=A1,A1+9c,A1-13c,A1+22c,A1-6c,A2+16c gtr_finger=0 gtr_pos=0.08 gtr_human=0.3\n\
+                 {}\nautomate g.gtr_action\n{lane}\n",
+                picks.join(" ")
+            );
+            let song = parse_song(&text).unwrap();
+            render_offline(&song, 48000.0).map(|(l, r)| l.abs().max(r.abs())).collect()
+        };
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |a, &v| a.max(v));
+        let rms = |x: &[f32]| (x.iter().map(|&v| (v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+        // the last half second of the tremolo (it runs 3 s)
+        let end = |x: &[f32]| x[(2.5 * 48000.0) as usize..(3.0 * 48000.0) as usize].to_vec();
+        // the references: the same tremolo with the action held at either end
+        let held = |a: f64| {
+            let x = render(&format!("{a} {a}:3"));
+            assert!(x.iter().all(|v| v.is_finite()) && peak(&x) > 0.0);
+            (peak(&x), rms(&end(&x)))
+        };
+        let low = held(0.2);
+        for hi in [1.2, 2.0] {
+            let high = held(hi);
+            let (p0, r0) = (low.0.max(high.0), low.1.min(high.1));
+            let x = render(&format!("{{0.2 + {}*(0.5 + 0.5*square(27*s))}}:3@1024", hi - 0.2));
+            let (p, r) = (peak(&x), rms(&end(&x)));
+            println!("action 0.2 <-> {hi} at 27 Hz: peak {p:.3} (held {p0:.3}), last 0.5 s rms {r:.4} (held {r0:.4})");
+            assert!(x.iter().all(|v| v.is_finite()), "0.2 <-> {hi}: not finite");
+            assert!(p < 2.5 * p0, "0.2 <-> {hi}: peak {p} against {p0} held");
+            assert!(r > 0.3 * r0, "0.2 <-> {hi}: silent at the end (rms {r} against {r0} held)");
         }
     }
 

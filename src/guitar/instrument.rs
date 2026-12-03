@@ -64,7 +64,8 @@ const R_PALM: f64 = 12.0;
 enum Action {
     /// The picking hand starts loading string `s`; it lets go `stick`
     /// seconds later. `harm`: a finger touches this fret's node first.
-    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64 },
+    /// `onset`: the note's time (`onset_key`), for its scatter's seed.
+    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64, onset: i64 },
     Untouch { s: usize, who: Touch },
     /// A chuck: the strumming hand lies across the string.
     Mute { s: usize },
@@ -116,7 +117,20 @@ pub struct GuitarInstrument {
     /// (string, sample its push starts, sample it lets go), every pluck
     #[cfg(test)]
     pub(crate) log: Vec<(usize, u64, u64)>,
+    /// the scatter's generator: the one stream (`HumanSeed::legacy`), or
+    /// reseeded from each note's key before its draws
     rng: Rng,
+    /// the guitar's track and which way its scatter is seeded
+    human: super::HumanSeed,
+    /// note keys heard lately, their time and how many times each came
+    /// (the occurrence index that keeps identical notes apart)
+    seen: Vec<(u64, i64, u32)>,
+    /// every scatter record, in the order drawn
+    #[cfg(test)]
+    pub(crate) human_log: Vec<HumanRec>,
+    /// every raw draw of the scatter's generator, in order
+    #[cfg(test)]
+    pub(crate) draws: Vec<f32>,
     n: u32,
     quiet: u32,
     asleep: bool,
@@ -156,6 +170,12 @@ impl GuitarInstrument {
             #[cfg(test)]
             log: Vec::new(),
             rng: Rng::new(crate::rng::seed(0x6017)),
+            human: spec.human,
+            seen: Vec::with_capacity(16),
+            #[cfg(test)]
+            human_log: Vec::new(),
+            #[cfg(test)]
+            draws: Vec::new(),
             n: 0,
             quiet: 0,
             asleep: true,
@@ -209,7 +229,36 @@ impl GuitarInstrument {
 
     /// Human scatter, +-1 scaled by `gtr_human`.
     fn jitter(&mut self) -> f64 {
-        self.rng.bipolar() as f64 * self.p.human as f64
+        let d = self.rng.bipolar();
+        #[cfg(test)]
+        self.draws.push(d);
+        d as f64 * self.p.human as f64
+    }
+
+    /// Per-note seeding (not `legacy`): point the scatter at the note whose
+    /// key (its identity apart from the track) is `key`, at `onset`. The
+    /// k-th note with the same key and time hashes in k as well. Once per
+    /// note, never per sample.
+    fn seed_note(&mut self, key: u64, onset: i64) {
+        if self.human.legacy {
+            return;
+        }
+        // keys more than 2 s from this note's time are not heard again
+        // (a song's notes arrive within LEAD_S of their time)
+        self.seen.retain(|e| (e.1 - onset).abs() <= 20_000);
+        let key = mix(self.human.track, key);
+        let k = match self.seen.iter_mut().find(|e| e.0 == key && e.1 == onset) {
+            Some(e) => {
+                e.2 += 1;
+                e.2 - 1
+            }
+            None => {
+                self.seen.push((key, onset, 1));
+                0
+            }
+        };
+        let h = mix(key, k as u64);
+        self.rng = Rng::new((h ^ (h >> 32)) as u32);
     }
 
     fn wake(&mut self) {
@@ -222,19 +271,32 @@ impl GuitarInstrument {
         self.event_ahead(ev, 0.0);
     }
 
+    /// A song's event: `ahead` as `event_ahead`, `at` the song time it is
+    /// due, s (its notes' identity for their scatter, so the scatter does
+    /// not hang on when the guitar last fell silent).
+    pub fn event_song(&mut self, ev: &GtrEvent, ahead: f64, at: f64) {
+        self.event_at(ev, ahead, Some(at));
+    }
+
     /// An event due `ahead` seconds from now (a song tells the guitar
     /// `LEAD_S` early): a pluck's push starts before it, so the string is
     /// released when it is due; the rest wait their time. The fretting
     /// hand's moves on a plucked string due by its pluck happen as the
     /// push starts (the finger is down before the string is pulled).
     pub fn event_ahead(&mut self, ev: &GtrEvent, ahead: f64) {
+        self.event_at(ev, ahead, None);
+    }
+
+    fn event_at(&mut self, ev: &GtrEvent, ahead: f64, at: Option<f64>) {
         self.wake();
         let due = self.clock + (ahead * self.sr).round() as u64;
+        // (off a song: the guitar's own clock)
+        let onset = onset_key(at.unwrap_or(self.clock as f64 / self.sr + ahead));
         match *ev {
             GtrEvent::Pluck { s, vel, up, dead, harm, palm } => {
-                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, due);
+                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, due, onset);
             }
-            GtrEvent::Strum { frets, vel, up, top, chuck } => self.strum(frets, vel, up, top, chuck, due),
+            GtrEvent::Strum { frets, vel, up, top, chuck } => self.strum(frets, vel, up, top, chuck, due, onset),
             _ => self.pending.push((due, ev.clone())),
         }
     }
@@ -242,7 +304,7 @@ impl GuitarInstrument {
     /// The picking hand: a push on string `s` that lets go at `due` (or
     /// as soon after as the quickest stroke allows).
     #[allow(clippy::too_many_arguments)]
-    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, due: u64) {
+    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, due: u64, note_at: i64) {
         let f = self.p.finger.clamp(0.0, 1.0) as f64;
         let onset = (((1.0 - f) * PICK_ONSET_S + f * FINGER_ONSET_S) * self.sr).round() as u64;
         let quick = (quick_stroke(f) * self.sr).round() as u64;
@@ -263,7 +325,7 @@ impl GuitarInstrument {
         let stick = (release - start) as f64 / self.sr;
         #[cfg(test)]
         self.log.push((s, start, release));
-        self.queue.push((start, Action::Pluck { s, vel, up, dead, harm, palm, stick }));
+        self.queue.push((start, Action::Pluck { s, vel, up, dead, harm, palm, stick, onset: note_at }));
     }
 
     fn apply(&mut self, ev: &GtrEvent) {
@@ -337,7 +399,7 @@ impl GuitarInstrument {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64) {
+    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64, onset: i64) {
         self.palm_note[s] = palm;
         if let Some(h) = harm {
             // a finger touches the node over the fret and lifts as soon
@@ -370,6 +432,9 @@ impl GuitarInstrument {
             self.strings[s].untouch(Touch::Mute);
         }
         let f = self.p.finger.clamp(0.0, 1.0) as f64;
+        // the note: this string, at this time, at the fret it now stands at
+        let fret = self.strings[s].fret();
+        self.seed_note(mix(mix(PLUCK_TAG, s as u64), mix(onset as u64, fret.to_bits() as u64)), onset);
         let vel = (vel as f64 * (1.0 + 0.06 * self.jitter())).clamp(0.0, 1.0);
         // the plectrum pulls almost along the top, a little into it; the
         // fingertip pulls up and away (free stroke, ~45 degrees)
@@ -401,6 +466,8 @@ impl GuitarInstrument {
             }
             _ => (self.p.pos as f64 * scale + 0.004 * self.jitter()).clamp(0.02, 0.5 * self.strings[s].length()),
         };
+        #[cfg(test)]
+        self.human_log.push(HumanRec::Pluck { s, onset, fret, vel, x });
         let fmax = 4.0 - 1.0 * f;
         let spec = PluckSpec {
             x,
@@ -438,7 +505,8 @@ impl GuitarInstrument {
     }
 
     /// A strum: the pick crosses the strings in turn.
-    fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, due: u64) {
+    #[allow(clippy::too_many_arguments)]
+    fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, due: u64, onset: i64) {
         // strings in the order the pick meets them (index 0 = string 1)
         let mut order: Vec<usize> = if up {
             (0..(top as usize).clamp(1, STRINGS)).collect()
@@ -455,26 +523,39 @@ impl GuitarInstrument {
         if up {
             order.sort_unstable();
         }
+        // the strum: its time, direction, reach and shape
+        let mut key = mix(mix(STRUM_TAG, onset as u64), (up as u64) | ((chuck as u64) << 1) | ((top as u64) << 8));
+        for f in frets {
+            key = mix(key, f.map_or(u64::MAX, |f| f.to_bits() as u64));
+        }
+        self.seed_note(key, onset);
         let n = order.len();
         // the sweep: `gtr_strum` across six strings, a harder strum faster
         let sweep = self.p.strum as f64 * (n as f64 - 1.0) / 5.0
             * (1.15 - 0.3 * vel as f64)
             * (1.0 + 0.15 * self.jitter());
+        #[cfg(test)]
+        let mut gaps = Vec::new();
         let mut t = 0.0;
         for (k, &s) in order.iter().enumerate() {
             let dead = chuck || frets[s].is_none();
             // the pick loses a little to each string it crosses
             let v = vel * (1.0 - 0.15 * k as f32 / (n.max(2) - 1) as f32);
             let at = due + (t * self.sr) as u64;
-            self.schedule_pluck(s, v, up, dead, None, false, at);
+            self.schedule_pluck(s, v, up, dead, None, false, at, onset);
             if chuck {
                 // the hand lies across the string as the push starts
                 let start = self.queue.last().map_or(at, |q| q.0);
                 self.queue.push((start, Action::Mute { s }));
             }
             let gap = sweep / (n.max(2) - 1) as f64;
-            t += (gap * (1.0 + 0.25 * self.jitter())).max(0.0);
+            let gap = (gap * (1.0 + 0.25 * self.jitter())).max(0.0);
+            #[cfg(test)]
+            gaps.push(gap);
+            t += gap;
         }
+        #[cfg(test)]
+        self.human_log.push(HumanRec::Strum { onset, sweep, gaps });
     }
 
     // --- keys (MIDI and plain notes) --------------------------------------
@@ -549,8 +630,8 @@ impl GuitarInstrument {
                 if self.queue[i].0 <= now {
                     let (_, a) = self.queue.remove(i);
                     match a {
-                        Action::Pluck { s, vel, up, dead, harm, palm, stick } => {
-                            self.pluck_now(s, vel, up, dead, harm, palm, stick)
+                        Action::Pluck { s, vel, up, dead, harm, palm, stick, onset } => {
+                            self.pluck_now(s, vel, up, dead, harm, palm, stick, onset)
                         }
                         Action::Untouch { s, who } => self.strings[s].untouch(who),
                         Action::Mute { s } => {
@@ -626,6 +707,35 @@ impl GuitarInstrument {
     }
 }
 
+/// Domain tags: a pluck's key and a strum's never meet.
+const PLUCK_TAG: u64 = 0x706c_7563_6b00_0001;
+const STRUM_TAG: u64 = 0x7374_7275_6d00_0002;
+
+/// A note's time as its key holds it: song seconds to 0.1 ms (the same at
+/// any sample rate).
+fn onset_key(t: f64) -> i64 {
+    (t * 1e4).round() as i64
+}
+
+/// Fold `x` into the hash `h` (splitmix64's finalizer).
+fn mix(h: u64, x: u64) -> u64 {
+    let mut z = (h ^ x).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// One note's scatter as drawn (tests compare them across edits).
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum HumanRec {
+    /// a pluck: its string, time, fret, and the force (velocity) and
+    /// picking point the scatter gave it
+    Pluck { s: usize, onset: i64, fret: f32, vel: f64, x: f64 },
+    /// a strum: its time, sweep and the gaps between its strings
+    Strum { onset: i64, sweep: f64, gaps: Vec<f64> },
+}
+
 /// The mode a harmonic touch at `xt` (m from the saddle) sounds on a
 /// vibrating length `l`: the lowest N with a node k l / N under the
 /// fingertip's pad (within half its 4 mm of the touch).
@@ -647,5 +757,203 @@ fn on_string(ev: &GtrEvent, s: usize) -> bool {
     match *ev {
         GtrEvent::Fret { s: t, .. } | GtrEvent::Slide { s: t, .. } | GtrEvent::Damp { s: t, .. } => t as usize % STRINGS == s && t != 255,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::{parse_song_text, render_offline, EventKind};
+    use std::collections::BTreeMap;
+
+    const SR: f64 = 48000.0;
+
+    /// A song's first track (a guitar) through the instrument as the
+    /// engine sends it: its scatter records and raw draws.
+    fn play(text: &str) -> (Vec<HumanRec>, Vec<f32>) {
+        let song = parse_song_text(text).unwrap();
+        let crate::physical::InstrumentKind::Guitar(spec) = &song.instruments[0].kind else {
+            panic!("not a guitar")
+        };
+        let mut g = GuitarInstrument::new(spec, SR as f32);
+        let end = song.events.iter().map(|e| e.at()).fold(0.0, f64::max) + 0.2;
+        let mut next = 0;
+        for i in 0..(end * SR) as usize {
+            let t = i as f64 / SR;
+            while next < song.events.len() && song.events[next].time <= t {
+                match &song.events[next].kind {
+                    EventKind::Guitar { ev, ahead, at, .. } => g.event_song(ev, *ahead, *at),
+                    EventKind::Param { param, value, .. } => {
+                        g.set_param(*param, *value);
+                    }
+                    _ => {}
+                }
+                next += 1;
+            }
+            g.render();
+        }
+        (g.human_log, g.draws)
+    }
+
+    /// Each note's scatter by its identity (kind, string, time, fret, k-th
+    /// of that key), its values as bits.
+    fn by_note(log: &[HumanRec]) -> BTreeMap<(u8, usize, i64, u32, usize), Vec<u64>> {
+        let mut m = BTreeMap::new();
+        for r in log {
+            let (id, v) = match r {
+                HumanRec::Pluck { s, onset, fret, vel, x } => {
+                    ((0, *s, *onset, fret.to_bits(), 0), vec![vel.to_bits(), x.to_bits()])
+                }
+                HumanRec::Strum { onset, sweep, gaps } => {
+                    let mut v = vec![sweep.to_bits()];
+                    v.extend(gaps.iter().map(|g| g.to_bits()));
+                    ((1, 0, *onset, 0, 0), v)
+                }
+            };
+            let mut id = id;
+            while m.contains_key(&id) {
+                id.4 += 1;
+            }
+            m.insert(id, v);
+        }
+        m
+    }
+
+    /// The notes whose scatter differs between two renders: present in
+    /// one only, or with other values.
+    fn changed(a: &[HumanRec], b: &[HumanRec]) -> Vec<(u8, usize, i64, u32, usize)> {
+        let (a, b) = (by_note(a), by_note(b));
+        let mut out: Vec<_> = a.keys().chain(b.keys()).filter(|k| a.get(k) != b.get(k)).copied().collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    const BASE: &str = "3/5:0.5 2/7:0.5 R:0.5 1/5:0.5 Am:2=d.du 4/2:0.5 3/2:0.5 5/2:0.5 4/2:0.5 G:2=dudu 2/8:0.5 1/0:0.5 6/3:1";
+
+    fn song(tokens: &str, legacy: bool) -> String {
+        format!(
+            "bpm 120\n{}track g guitar=steel\n{tokens}\n",
+            if legacy { "gtr_human_stream legacy\n" } else { "" }
+        )
+    }
+
+    /// Editing exactly one note (adding one in a rest, removing one,
+    /// changing one's fret, changing one's velocity) leaves every other
+    /// note's scatter (force, picking point, strum sweep and gaps)
+    /// bit-identical. The same edits under `gtr_human_stream legacy` move
+    /// the notes after them (the fault per-note seeding removes).
+    #[test]
+    fn one_edited_note_changes_only_its_own_scatter() {
+        let (base, _) = play(&song(BASE, false));
+        let plucks = base.iter().filter(|r| matches!(r, HumanRec::Pluck { .. })).count();
+        let strums = base.iter().filter(|r| matches!(r, HumanRec::Strum { .. })).count();
+        assert!(plucks > 20 && strums >= 5, "{plucks} plucks, {strums} strums");
+        // the edit, the note it touches (seconds, string index; a beat is
+        // 0.5 s), and whether it shifts the old single stream
+        let edits: [(&str, String, (f64, usize), bool); 4] = [
+            ("add", BASE.replacen("R:0.5", "5/3:0.5", 1), (0.5, 4), true),
+            ("remove", BASE.replacen("2/7:0.5", "R:0.5", 1), (0.25, 1), true),
+            ("change fret", BASE.replacen("3/5:0.5", "3/7:0.5", 1), (0.0, 2), false),
+            ("change velocity", BASE.replacen("1/5:0.5", "1/5:0.5@0.4", 1), (0.75, 0), false),
+        ];
+        let (lb, _) = play(&song(BASE, true));
+        for (what, tokens, (t, s), shifts) in edits {
+            assert_ne!(tokens, BASE);
+            let (edited, _) = play(&song(&tokens, false));
+            let diff = changed(&base, &edited);
+            let want = vec![(s, onset_key(t))];
+            let got: Vec<(usize, i64)> = diff.iter().map(|k| (k.1, k.2)).collect();
+            assert!(diff.iter().all(|k| k.0 == 0), "{what}: a strum's scatter moved: {diff:?}");
+            let mut g = got.clone();
+            g.dedup();
+            assert_eq!(g, want, "{what}: the notes whose scatter changed: {diff:?}");
+            println!("{what}: {} of {} notes changed, only the edited one", diff.len(), by_note(&base).len());
+
+            // legacy: adding or removing a note moves every note after it (a
+            // changed note draws as many values, so it moves only itself)
+            let (le, _) = play(&song(&tokens, true));
+            let ld = changed(&lb, &le);
+            println!("{what}, legacy: {} notes changed", ld.len());
+            if shifts {
+                assert!(ld.len() > 10, "{what}, legacy: only {ld:?}");
+            } else {
+                assert!(ld.len() <= 2, "{what}, legacy: {ld:?}");
+            }
+        }
+    }
+
+    /// Two notes with one key (one string, one time, one fret, written
+    /// twice with a seek) still get scatter of their own, the same in
+    /// every render.
+    #[test]
+    fn identical_notes_differ_deterministically() {
+        let text = song("1/0:1 2/1:1 >0 1/0:1 >1 2/1:1", false);
+        let (a, _) = play(&text);
+        let (b, _) = play(&text);
+        assert_eq!(by_note(&a), by_note(&b));
+        let xs: Vec<(usize, i64, u64)> = a
+            .iter()
+            .filter_map(|r| match r {
+                HumanRec::Pluck { s, onset, x, .. } => Some((*s, *onset, x.to_bits())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(xs.len(), 4, "{xs:?}");
+        for s in [0, 1] {
+            let same: Vec<_> = xs.iter().filter(|p| p.0 == s).collect();
+            assert_eq!(same.len(), 2);
+            assert_eq!(same[0].1, same[1].1, "one time");
+            assert_ne!(same[0].2, same[1].2, "string {}: the twin notes drew the same scatter", s + 1);
+        }
+    }
+
+    /// `gtr_human_stream legacy` draws exactly the one stream every guitar
+    /// drew before per-note seeding (seed(0x6017), in the order the notes
+    /// are played), and per-note seeding draws as many values.
+    #[test]
+    fn legacy_stream_is_the_old_stream() {
+        let (_, legacy) = play(&song(BASE, true));
+        let mut old = Rng::new(crate::rng::seed(0x6017));
+        let want: Vec<u32> = legacy.iter().map(|_| old.bipolar().to_bits()).collect();
+        let got: Vec<u32> = legacy.iter().map(|d| d.to_bits()).collect();
+        assert_eq!(got, want);
+        let (_, note) = play(&song(BASE, false));
+        assert_eq!(note.len(), legacy.len());
+        assert_ne!(note, legacy);
+        assert!(parse_song_text("gtr_human_stream sometimes\ntrack g guitar\n1/0\n").is_err());
+    }
+
+    /// The sound: a note added in a first passage leaves a second one (after
+    /// a stop and four seconds' rest) as it was, to the residue of the
+    /// stopped strings; under `legacy` it changes every note after it.
+    #[test]
+    fn an_added_note_leaves_later_audio_alone() {
+        let a = "3/5:0.5 2/7:0.5 R:0.5 1/5:0.5 Am:2=d.du X:1 R:8 1/0:0.5 2/1:0.5 3/2:0.5 4/2:0.5 C:2=d.du";
+        let b = a.replacen("R:0.5", "5/3:0.5", 1);
+        // the second passage: from beat 13 (6.5 s), its pushes from 6.4 s
+        let from = (6.4 * SR) as usize;
+        let diff = |legacy: bool| -> (f64, f64) {
+            let r = |t: &str| -> Vec<f32> {
+                let s = parse_song_text(&format!("tail 1\n{}", song(t, legacy))).unwrap();
+                render_offline(&s, SR as f32).map(|(l, r)| 0.5 * (l + r)).collect()
+            };
+            let (x, y) = (r(a), r(&b));
+            assert_eq!(x.len(), y.len());
+            let peak = x[from..].iter().fold(0.0f64, |m, &v| m.max(v.abs() as f64));
+            let d = x[from..].iter().zip(&y[from..]).fold(0.0f64, |m, (&p, &q)| m.max((p - q).abs() as f64));
+            (d, peak)
+        };
+        let (dn, pn) = diff(false);
+        let (dl, pl) = diff(true);
+        let db = |d: f64, p: f64| 20.0 * (d.max(1e-30) / p).log10();
+        println!(
+            "second passage, max |a-b| under its peak: per-note {:.1} dB, legacy {:.1} dB",
+            db(dn, pn),
+            db(dl, pl)
+        );
+        assert!(pn > 1e-3 && pl > 1e-3, "the second passage sounds: {pn} {pl}");
+        assert!(db(dl, pl) > -40.0, "legacy: the added note should move the later notes");
+        assert!(db(dn, pn) < db(dl, pl) - 40.0, "per-note: the later passage moved");
     }
 }

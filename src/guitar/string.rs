@@ -61,9 +61,21 @@
 // shorter length is lost, as the finger pins it). Slides change L smoothly
 // and keep each mode's adiabatic invariant (energy / frequency); bends
 // raise T the same way.
+//
+// A setup change (gtr_action) or a new fret under the string moves an
+// obstacle, and an obstacle moved into the string does work on it, F v,
+// with v the step over one sample (a lane step of 1 mm is 48 m/s at
+// 48 kHz, faster than the string ever moves): the contact spring throws
+// the string off, each step harder than the last on a slack string, until
+// the state runs to infinity. A fret is only moved through empty space
+// instead: one that would come up inside the string is put where the
+// string is and rises the rest of the way as the string moves off it, so
+// the contact only ever takes energy (an obstacle standing still, solved
+// implicitly). The string still lands on the closer frets on its next
+// swing down; nothing strikes it.
 
 use super::presets::{Neck, StringPhys};
-use super::FretMove;
+use super::{pairwise, FretMove};
 use std::f64::consts::PI;
 
 /// Mode cap.
@@ -200,6 +212,11 @@ impl Pluck {
 #[derive(Clone, Copy, Debug, Default)]
 struct BuzzFret {
     x: f64,
+    /// the clearance the setup asks for
+    target: f64,
+    /// the clearance now: above `target` only while a fret that came up
+    /// under the string waits for the string to make room (it never moves
+    /// into the string, so the contact does no work)
     clear: f64,
     /// the point's displacement after one step per newton of force on it
     /// (sum over modes of (2/(mu L)) b0 sin^2): the implicit contact solve
@@ -279,6 +296,8 @@ pub struct GString {
     min_clear: f64,
     /// where the last pluck held the string, m from the saddle (0: none)
     pluck_x: f64,
+    /// a fret's clearance is above its target (it waits under the string)
+    raised: bool,
     kc: f64,
     rc: f64,
     // the state's sums for the bridge force and the tension modulation
@@ -358,6 +377,7 @@ impl GString {
             tip_c: 0.0,
             min_clear: 0.0,
             pluck_x: 0.0,
+            raised: false,
             kc: 0.0,
             rc: 0.0,
             dtm: 0.0,
@@ -533,14 +553,16 @@ impl GString {
         let g = 2.0 / (self.mu * self.len);
         let dt = self.dt;
 
-        // forcing: the end's acceleration and the plucks in flight
-        {
+        // forcing: the end's acceleration and the plucks in flight. With
+        // no pluck pushing, the end's share is made inside the mode loop.
+        let forced = self.plucks.iter().any(|p| p.force() != 0.0);
+        if forced {
             let (uz, uy, end) = (&mut self.uz[..k], &mut self.uy[..k], &self.end[..k]);
             for i in 0..k {
                 uz[i] = -az * end[i];
                 uy[i] = -ay * end[i];
             }
-            for p in self.plucks.iter_mut() {
+            for p in self.plucks.iter() {
                 let f = p.force();
                 if f != 0.0 {
                     let (s, c) = p.spec.angle.sin_cos();
@@ -551,14 +573,17 @@ impl GString {
                         uy[i] += fy * sh[i];
                     }
                 }
-                p.t += dt;
             }
+        }
+        for p in self.plucks.iter_mut() {
+            p.t += dt;
         }
 
         // every mode one exact step; the stretch shifts each frequency
         // through a1 (dT is slow beside the modes, so this is the mode at
         // its momentary tension, and it cannot gain energy the way a
-        // stiffness fed back as a force would)
+        // stiffness fed back as a force would). The new state's sums ride
+        // along in LANES interleaved partial sums (see `state_sums`).
         let dtm = self.dtm;
         {
             let (a1v, a2, b0, b1, da1, lim) = (
@@ -569,23 +594,32 @@ impl GString {
                 &self.da1[..k],
                 &self.lim[..k],
             );
+            let end = &self.end[..k];
             let (qz, qz1, uz, uz1) = (&mut self.qz[..k], &mut self.qz1[..k], &self.uz[..k], &mut self.uz1[..k]);
             let (qy, qy1, uy, uy1) = (&mut self.qy[..k], &mut self.qy1[..k], &self.uy[..k], &mut self.uy1[..k]);
-            // no sums in this loop, so it runs as SIMD: each mode's arithmetic
-            // is the same as written per mode (bit for bit)
-            for i in 0..k {
-                let a1 = clamp(a1v[i] + dtm * da1[i], lim[i]);
-                let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * uz[i] + b1[i] * uz1[i];
-                let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * uy[i] + b1[i] * uy1[i];
-                qz1[i] = qz[i];
-                qz[i] = z;
-                uz1[i] = uz[i];
-                qy1[i] = qy[i];
-                qy[i] = y;
-                uy1[i] = uy[i];
+            // no sums in this loop, so it runs as SIMD
+            macro_rules! modes {
+                ($forced:expr) => {
+                    for i in 0..k {
+                        let (ezi, eyi) = if $forced { (uz[i], uy[i]) } else { (-az * end[i], -ay * end[i]) };
+                        let a1 = clamp(a1v[i] + dtm * da1[i], lim[i]);
+                        let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * ezi + b1[i] * uz1[i];
+                        let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * eyi + b1[i] * uy1[i];
+                        qz1[i] = qz[i];
+                        qz[i] = z;
+                        uz1[i] = ezi;
+                        qy1[i] = qy[i];
+                        qy[i] = y;
+                        uy1[i] = eyi;
+                    }
+                };
+            }
+            if forced {
+                modes!(true);
+            } else {
+                modes!(false);
             }
         }
-        // the new state's sums, in mode order (see `sums`)
         let (l1, s2, z1, z3, y1, y3) = self.state_sums();
         self.dtm = 0.25 * self.ea * s2;
         (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
@@ -596,11 +630,8 @@ impl GString {
         if r_tip > 0.0 {
             let tip = &self.tip[..k];
             let gain = r_tip / dt / (1.0 + r_tip * self.tip_c / dt);
-            let (mut dz, mut dy) = (0.0, 0.0);
-            for i in 0..k {
-                dz += tip[i] * (self.qz[i] - self.qz1[i]);
-                dy += tip[i] * (self.qy[i] - self.qy1[i]);
-            }
+            let dz = dot_diff(tip, &self.qz[..k], &self.qz1[..k]);
+            let dy = dot_diff(tip, &self.qy[..k], &self.qy1[..k]);
             let (gz, gy) = (-g * gain * dz, -g * gain * dy);
             for i in 0..k {
                 self.qz[i] += self.b0[i] * gz * tip[i];
@@ -616,16 +647,22 @@ impl GString {
         // stiffness, where an explicit spring would pump energy in)
         self.contact = 0.0;
         if l1 + wz.abs() > self.min_clear {
+            let mut raised = false;
             for j in 0..self.nbuzz {
                 let b = self.buzz[j];
                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
                 let wend = wz * (1.0 - b.x / self.len);
-                let (mut zn, mut zo) = (wend, wend);
-                for i in 0..k {
-                    zn += self.qz[i] * sv[i];
-                    zo += self.qz1[i] * sv[i];
+                let (zn, zo) = dot2(sv, &self.qz[..k], &self.qz1[..k]);
+                let (zn, zo) = (wend + zn, wend + zo);
+                // a fret moved up under the string rises only as far as
+                // the string has left it room (see the header)
+                let mut clear = b.clear;
+                if clear > b.target {
+                    clear = b.target.max(clear.min(-zn));
+                    self.buzz[j].clear = clear;
+                    raised |= clear > b.target;
                 }
-                let pen = -b.clear - zn;
+                let pen = -clear - zn;
                 if pen <= 0.0 {
                     continue;
                 }
@@ -641,9 +678,16 @@ impl GString {
                 }
                 self.contact += f;
             }
+            self.raised = raised;
             if self.contact > 0.0 {
                 self.sums();
             }
+        } else if self.raised {
+            // the string is clear of every fret's target: all are home
+            for b in &mut self.buzz[..self.nbuzz] {
+                b.clear = b.target;
+            }
+            self.raised = false;
         }
     }
 
@@ -1033,10 +1077,16 @@ impl GString {
         cand[..nc].sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let k = self.k;
         let g = 2.0 / (self.mu * l);
+        // where the frets stand now: a fret the string was watching keeps
+        // its clearance if the new one is closer (it waits for the string,
+        // see the header); one new to the watch waits wherever it stands
+        let (old, n_old) = (self.buzz, self.nbuzz);
+        let now = |x: f64| old[..n_old].iter().find(|b| b.x == x).map_or(f64::INFINITY, |b| b.clear);
         self.nbuzz = nc.min(BUZZ_FRETS);
         self.min_clear = f64::INFINITY;
+        self.raised = false;
         for j in 0..self.nbuzz {
-            let (_, x, clear) = cand[j];
+            let (_, x, target) = cand[j];
             let sv = &mut self.buzz_sin[j * MAX_MODES..(j + 1) * MAX_MODES];
             let mut comp = 0.0;
             for i in 0..k {
@@ -1044,8 +1094,10 @@ impl GString {
                 sv[i] = s;
                 comp += g * self.b0[i] * s * s;
             }
-            self.buzz[j] = BuzzFret { x, clear, compliance: comp };
-            self.min_clear = self.min_clear.min(clear);
+            let clear = target.max(now(x));
+            self.buzz[j] = BuzzFret { x, target, clear, compliance: comp };
+            self.min_clear = self.min_clear.min(target);
+            self.raised |= clear > target;
         }
         // the spring: half the explicit stability limit for the point's
         // effective mass mu L / K, with light (5% critical) contact damping
@@ -1065,23 +1117,87 @@ impl GString {
     }
 
     /// sum |qz| (the fret watch), sum kappa^2 (qz^2 + qy^2) and the
-    /// bridge-end slopes, each in mode order.
+    /// bridge-end slopes. Each sum runs in LANES interleaved partial sums
+    /// (mode i into lane i % LANES), added pairwise at the end, then the
+    /// modes past the last whole group: a fixed order, so the same bits on
+    /// every machine and run, and SIMD where one running sum was a chain
+    /// of dependent adds.
     #[inline(always)]
     fn state_sums(&self) -> (f64, f64, f64, f64, f64, f64) {
         let k = self.k;
-        let (mut l1, mut s2, mut z1, mut z3, mut y1, mut y3) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
         let (kap, kap2, kap3, qz, qy) = (&self.kap[..k], &self.kap2[..k], &self.kap3[..k], &self.qz[..k], &self.qy[..k]);
-        for i in 0..k {
-            let (z, y) = (qz[i], qy[i]);
-            l1 += z.abs();
-            s2 += kap2[i] * (z * z + y * y);
-            z1 += kap[i] * z;
-            z3 += kap3[i] * z;
-            y1 += kap[i] * y;
-            y3 += kap3[i] * y;
+        let mut acc = [[0.0f64; LANES]; 6];
+        let whole = k - k % LANES;
+        for c in (0..whole).step_by(LANES) {
+            let g = c..c + LANES;
+            let (z4, y4) = (&qz[g.clone()], &qy[g.clone()]);
+            let (k1, k2, k3) = (&kap[g.clone()], &kap2[g.clone()], &kap3[g]);
+            for l in 0..LANES {
+                let (z, y) = (z4[l], y4[l]);
+                acc[0][l] += z.abs();
+                acc[1][l] += k2[l] * (z * z + y * y);
+                acc[2][l] += k1[l] * z;
+                acc[3][l] += k3[l] * z;
+                acc[4][l] += k1[l] * y;
+                acc[5][l] += k3[l] * y;
+            }
         }
-        (l1, s2, z1, z3, y1, y3)
+        let mut r = pairwise(&acc);
+        for i in whole..k {
+            let (z, y) = (qz[i], qy[i]);
+            r[0] += z.abs();
+            r[1] += kap2[i] * (z * z + y * y);
+            r[2] += kap[i] * z;
+            r[3] += kap3[i] * z;
+            r[4] += kap[i] * y;
+            r[5] += kap3[i] * y;
+        }
+        (r[0], r[1], r[2], r[3], r[4], r[5])
     }
+}
+
+/// Lanes of the partial sums in the dot products below (and `state_sums`).
+const LANES: usize = 4;
+
+/// (sum w a, sum w b) in LANES interleaved partial sums, added pairwise,
+/// then the tail: a fixed order, SIMD.
+#[inline(always)]
+fn dot2(w: &[f64], a: &[f64], b: &[f64]) -> (f64, f64) {
+    let k = w.len();
+    let (a, b) = (&a[..k], &b[..k]);
+    let (mut sa, mut sb) = ([0.0f64; LANES], [0.0f64; LANES]);
+    let whole = k - k % LANES;
+    for ((w4, a4), b4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)).zip(b.chunks_exact(LANES)) {
+        for l in 0..LANES {
+            sa[l] += a4[l] * w4[l];
+            sb[l] += b4[l] * w4[l];
+        }
+    }
+    let (mut ra, mut rb) = ((sa[0] + sa[1]) + (sa[2] + sa[3]), (sb[0] + sb[1]) + (sb[2] + sb[3]));
+    for i in whole..k {
+        ra += a[i] * w[i];
+        rb += b[i] * w[i];
+    }
+    (ra, rb)
+}
+
+/// sum w (a - b), as `dot2`.
+#[inline(always)]
+fn dot_diff(w: &[f64], a: &[f64], b: &[f64]) -> f64 {
+    let k = w.len();
+    let (a, b) = (&a[..k], &b[..k]);
+    let mut s = [0.0f64; LANES];
+    let whole = k - k % LANES;
+    for ((w4, a4), b4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)).zip(b.chunks_exact(LANES)) {
+        for l in 0..LANES {
+            s[l] += w4[l] * (a4[l] - b4[l]);
+        }
+    }
+    let mut r = (s[0] + s[1]) + (s[2] + s[3]);
+    for i in whole..k {
+        r += w[i] * (a[i] - b[i]);
+    }
+    r
 }
 
 /// `x.clamp(-lim, lim)` for lim > 0 without clamp's ordering assert, so a
@@ -1356,6 +1472,37 @@ mod tests {
         assert!(hard > 0.01, "{hard}");
         assert_eq!(soft, 0.0);
         assert!(e_hard.is_finite() && e_hard < 1e-2);
+    }
+
+    /// The action stepped 2.0 <-> 0.2 at 27 Hz under a ringing slack
+    /// string (string 2 let down to A1): the frets come up under it and
+    /// drop away 54 times a second. A setup change does no work on the
+    /// string, so once the pluck has let go its energy never grows (it
+    /// used to: each step put the frets inside the string and the contact
+    /// spring threw it off, more each time, until it ran to infinity).
+    #[test]
+    fn stepped_action_on_a_slack_string_adds_no_energy() {
+        let p = Preset::Steel.strings()[1];
+        let mut s = GString::new(p, Preset::Steel.neck(), 33.0, SR, 1);
+        s.set_action(0.2);
+        s.pluck(pluck_at(0.06, 0.1, 0.5 * PI));
+        for _ in 0..(0.01 * SR) as usize {
+            s.step(0.0, 0.0, 0.0, 0.0);
+        }
+        let e0 = s.energy();
+        let (mut e_max, mut buzzed) = (0.0f64, 0.0f64);
+        let half = (SR / 54.0) as usize;
+        for n in 0..(2.0 * SR) as usize {
+            if n % half == 0 {
+                s.set_action(if (n / half) % 2 == 0 { 2.0 } else { 0.2 });
+            }
+            s.step(0.0, 0.0, 0.0, 0.0);
+            e_max = e_max.max(s.energy());
+            buzzed = buzzed.max(s.contact_force());
+        }
+        println!("stepped action, slack string: energy {e0:.3e} after the pluck, {e_max:.3e} max, contact {buzzed:.3} N peak");
+        assert!(e_max.is_finite() && e_max < 1.25 * e0, "{e0} -> {e_max}");
+        assert!(buzzed > 0.0, "the slack string never met a fret");
     }
 
     #[test]
