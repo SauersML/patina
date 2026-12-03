@@ -967,9 +967,10 @@ mod tests {
     }
 
     /// A nail lets the string go like a plectrum's edge: with the finger's
-    /// push, angle and force unchanged, the nail's quick, narrow release
-    /// keeps the upper partials that the flesh's slower, wider one rounds
-    /// off, and leaves the fundamental as it was.
+    /// push, angle and force unchanged, a hard edge's quick, narrow release
+    /// (`gtr_edge=0`) keeps the upper partials that the flesh's slower,
+    /// wider one (the finger's own edge, unset) rounds off, and leaves the
+    /// fundamental as it was.
     #[test]
     fn a_nail_lets_go_like_a_pick() {
         let preset = Preset::Steel;
@@ -994,7 +995,7 @@ mod tests {
             }
             10.0 * (re * re + im * im + 1e-30).log10()
         };
-        let (flesh, nail) = (render(""), render("gtr_nail=1"));
+        let (flesh, nail) = (render(""), render("gtr_edge=0"));
         let low = level(&nail, 1.0) - level(&flesh, 1.0);
         let high = (12..=18).map(|k| level(&nail, k as f64) - level(&flesh, k as f64)).sum::<f64>() / 7.0;
         println!("nail re flesh: partial 1 {low:+.1} dB, partials 12-18 {high:+.1} dB");
