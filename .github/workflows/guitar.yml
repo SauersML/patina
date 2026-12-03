@@ -40,6 +40,7 @@ jobs:
           $X song songs/guitar.song | tee -a out/checks.txt
           $X release | tee -a out/checks.txt
           for g in steel nylon; do $X chain $g | tee -a out/checks.txt; done
+          $X repluck | tee -a out/checks.txt
           $X harmonics | tee -a out/checks.txt
       # A/B against real guitars: CC0 recordings from Freesound (the public
       # 128 kbps previews), fetched at run time and checked by sha256. They

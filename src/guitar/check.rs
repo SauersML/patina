@@ -311,6 +311,115 @@ pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: 
     (0..(seconds * SR) as usize).map(|_| g.render().0).collect()
 }
 
+/// Open B tuning as the freestyle songs play it (string 1 first): D#4 +35 c,
+/// B3 +38.5, F#3 +41, B2 +38, F#2 +37, B1 +36, the low string a .070.
+fn open_b_spec(preset: Preset) -> GuitarSpec {
+    GuitarSpec {
+        preset,
+        tuning: [63.35, 59.385, 54.41, 47.38, 42.37, 35.36],
+        capo: 0,
+        gauge6: super::presets::Gauge6::Pb070,
+        mics: None,
+    }
+}
+
+/// Partials 1-4 of the open string `s` (1-6), dB re 1, over 250 ms from
+/// `from` s, by a DFT at each stretched partial (searched +-10 c).
+fn partials_db(x: &[f64], from: f64, f1: f64, b: f64) -> [f64; 4] {
+    let (i0, n) = ((from * SR) as usize, (0.25 * SR) as usize);
+    let seg = &x[i0..(i0 + n).min(x.len())];
+    let mut out = [0.0; 4];
+    for (k, o) in out.iter_mut().enumerate() {
+        let kk = (k + 1) as f64;
+        let fk = kk * f1 * ((1.0 + b * kk * kk) / (1.0 + b)).sqrt();
+        let mut best: f64 = 0.0;
+        for c in -4..=4 {
+            let f = fk * 2f64.powf(2.5 * c as f64 / 1200.0);
+            let w = 2.0 * PI * f / SR;
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, v) in seg.iter().enumerate() {
+                let h = 0.5 - 0.5 * (2.0 * PI * i as f64 / seg.len() as f64).cos();
+                re += v * h * (w * i as f64).cos();
+                im -= v * h * (w * i as f64).sin();
+            }
+            best = best.max((re * re + im * im).sqrt());
+        }
+        *o = 20.0 * (best + 1e-30).log10();
+    }
+    out
+}
+
+/// One open string `s` (1-6), open B tuning, the others damped, picked at
+/// `v1` and again `gap` s later at `v2` (`v1` = 0: only the second pluck,
+/// from rest). The dry left-microphone render from the first release.
+pub fn repluck_render(preset: Preset, finger: bool, s: usize, v1: f32, v2: f32, gap: f64) -> Vec<f64> {
+    use crate::song::Param;
+    let spec = open_b_spec(preset);
+    let mut g = GuitarInstrument::new(&spec, SR as f32);
+    g.set_param(Param::GtrFinger, if finger { 1.0 } else { 0.0 });
+    g.set_param(Param::GtrHuman, 0.0);
+    for o in 0..STRINGS {
+        let fret = if o == s - 1 { 0.0 } else { -1.0 };
+        g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
+    }
+    let ev = |v: f32| GtrEvent::Pluck { s: (s - 1) as u8, vel: v, up: false, dead: false, harm: None, palm: false };
+    let mut x = Vec::new();
+    if v1 > 0.0 {
+        pluck_on_time(&mut g, &ev(v1));
+    } else {
+        for _ in 0..(super::LEAD_S * SR).round() as usize {
+            g.render();
+        }
+    }
+    // the second pick is told LEAD_S ahead of its release at `gap`
+    let tell = ((gap - super::LEAD_S) * SR).round() as usize;
+    for _ in 0..tell {
+        x.push(g.render().0 as f64);
+    }
+    g.event_ahead(&ev(v2), super::LEAD_S);
+    for _ in 0..((super::LEAD_S + 0.3) * SR).round() as usize {
+        x.push(g.render().0 as f64);
+    }
+    x
+}
+
+/// Re-picking a ringing open string: strings 6, 5, 4, 2, plectrum and
+/// fingertip, the second pick at 1, 0.85 and 0.5 of the first (0.7), 0.5-1 s
+/// later. Partials 1-4 over 250 ms after the second release against the
+/// same pick from rest, dB (re-picked minus from rest).
+fn check_repluck() -> String {
+    let preset = Preset::Steel;
+    let spec = open_b_spec(preset);
+    let strings = preset.strings_with(spec.gauge6);
+    let mut out = String::from(
+        "re-picked open string, partials 1-4 over 250 ms after the second release, dB: re-picked minus the same pick from rest\n",
+    );
+    for finger in [false, true] {
+        for s in [6usize, 5, 4, 2] {
+            let f1 = midi_hz(spec.tuning[s - 1] as f64);
+            let b = super::string::inharmonicity(&strings[s - 1], preset.neck().scale, f1);
+            for ratio in [1.0f32, 0.85, 0.5] {
+                let v2 = 0.7 * ratio;
+                let mut rows = Vec::new();
+                for gap in [0.5, 0.6, 0.7, 0.8, 0.9, 1.0] {
+                    let twice = repluck_render(preset, finger, s, 0.7, v2, gap);
+                    let once = repluck_render(preset, finger, s, 0.0, v2, gap);
+                    let (a, c) = (partials_db(&twice, gap + 0.01, f1, b), partials_db(&once, gap + 0.01, f1, b));
+                    rows.push(format!("{:+.1}/{:+.1}/{:+.1}/{:+.1}", a[0] - c[0], a[1] - c[1], a[2] - c[2], a[3] - c[3]));
+                }
+                let _ = writeln!(
+                    out,
+                    "  {} s{s} v2 {:.2}: gaps 0.5..1.0 s: {}",
+                    if finger { "finger" } else { "pick  " },
+                    v2,
+                    rows.join("  ")
+                );
+            }
+        }
+    }
+    out
+}
+
 /// A pluck as a song plays it: told `LEAD_S` ahead, the push starts early
 /// and the string lets go at the end of the lead, which is where the
 /// returned render starts (the lead's samples are played and dropped).
@@ -597,6 +706,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         Some("song") => check_song(args.get(1).ok_or(usage)?),
         Some("harmonics") => check_harmonics(),
         Some("release") => Ok(check_release()),
+        Some("repluck") => Ok(check_repluck()),
         Some("couple") => {
             let s: usize = args.get(1).and_then(|v| v.parse().ok()).ok_or(usage)?;
             let fret: f32 = args.get(2).and_then(|v| v.parse().ok()).ok_or(usage)?;
