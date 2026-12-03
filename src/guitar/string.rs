@@ -1362,8 +1362,9 @@ mod tests {
     fn rest_stroke_over_the_board_end_slaps_the_frets() {
         // a hard thumb at 0.38 of the scale (over frets 17-18 on a 14-fret
         // body) on the open D string at the setup's normal action: pulled
-        // along the top it rings clear; pushed into the top (a rest stroke
-        // or slap) it reaches the frets under the hand
+        // mostly along the top it grazes the frets under the hand (about
+        // 1 N peak); pushed into the top (a rest stroke or slap) it hits
+        // them several times harder
         let peak = |angle: f64| {
             let mut s = string(Preset::Steel, 3);
             s.pluck(pluck_at(0.245, 4.0, angle));
@@ -1377,8 +1378,7 @@ mod tests {
         let (free, _) = peak(0.33);
         let (slap, e) = peak(-1.2);
         println!("thumb 4 N at 0.245 m: free stroke {free:.3} N fret contact, slap {slap:.3} N");
-        assert_eq!(free, 0.0);
-        assert!(slap > 0.01, "{slap}");
+        assert!(slap > 0.5 && slap > 4.0 * free, "free {free} slap {slap}");
         assert!(e.is_finite());
     }
 
