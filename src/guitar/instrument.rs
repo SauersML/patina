@@ -56,7 +56,46 @@ pub const LEAD_S: f64 = FINGER_ONSET_S;
 fn quick_stroke(f: f64) -> f64 {
     0.0015 + 0.008 * f
 }
+/// How the slip (the contact letting go) shortens as the pluck gets
+/// harder, relative to a pluck at velocity 0.6 (the checks' finger pluck),
+/// where the slip times below were measured. Once the string starts to leave, it moves away at about
+/// F / (2 Z) (a point force let go on a string of impedance Z), and the
+/// contact unloads as the string leaves its compression d(F), so the slip
+/// takes about 2 Z d(F) / F. A linear contact would make that the same at
+/// every force; real contacts stiffen:
+///   - fingertip pulp: exponential, F = a (exp(d / d0) - 1), so
+///     d = d0 ln(1 + F / a) (Serina, Mote & Rempel 1997, J. Biomech. 30
+///     1035: a = 0.05-0.25 N over the pulp's first millimeter or so;
+///     Pawluk & Howe 1999 the same shape under dynamic loading);
+///   - a plectrum's or a nail's rounded edge on the string: a Hertzian
+///     contact, d proportional to F^(2/3).
+/// So the slip scales as ln(1 + F/a) / F for flesh and F^(-1/3) for an
+/// edge, blended by `gtr_finger` as the other contact numbers are. A soft
+/// pluck lets go slowly and sounds darker; a hard one snaps. Kept within
+/// a factor of 4 either way (a very soft touch is not a slower slip than
+/// a slow pull-away of the finger).
+fn release_scale(force: f64, fmax: f64, f: f64) -> f64 {
+    const PULP_A: f64 = 0.1;
+    let fr = fmax * 0.6f64.powf(1.5);
+    let force = force.max(1e-3 * fmax);
+    let pulp = ((1.0 + force / PULP_A).ln() / force) / ((1.0 + fr / PULP_A).ln() / fr);
+    let edge = (fr / force).powf(1.0 / 3.0);
+    ((1.0 - f) * edge + f * pulp).clamp(0.25, 4.0)
+}
+
 const R_DEAD: f64 = 6.0;
+
+/// How soft the edge the string slips off is, 0 (a plectrum's, or a
+/// fingernail's) .. 1 (a fingertip's flesh), when the song set it apart
+/// from the hand (`edge`); else the hand's. A nail is hard and thin like
+/// a plectrum: the string leaves its edge in about the plectrum's 80 us
+/// over about its 2 mm, while the finger behind it still pushes as long
+/// as a finger does (the push, the pull's angle, the resting pad's
+/// damping and the force stay the hand's). Flesh lets go over about
+/// 0.5 ms (Pavlidou 1997) across Woodhouse's 7.5 mm.
+fn soft_edge(finger: f64, edge: Option<f64>) -> f64 {
+    edge.unwrap_or(finger).clamp(0.0, 1.0)
+}
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
@@ -64,7 +103,7 @@ const R_PALM: f64 = 12.0;
 enum Action {
     /// The picking hand starts loading string `s`; it lets go `stick`
     /// seconds later. `harm`: a finger touches this fret's node first.
-    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64 },
+    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stick: f64 },
     Untouch { s: usize, who: Touch },
     /// A chuck: the strumming hand lies across the string.
     Mute { s: usize },
@@ -94,13 +133,16 @@ pub struct GuitarInstrument {
     bends: [BendState; STRINGS],
     /// the palm or a stop touching a string (cleared on its next pluck)
     stopped: [bool; STRINGS],
-    /// palm-muted pluck flag per string (until its next pluck)
-    palm_note: [bool; STRINGS],
+    /// a palm-muted pluck's own palm amount per string (until its next
+    /// pluck; 0 = none)
+    palm_note: [f32; STRINGS],
     /// a harmonic's touch point (m from the saddle) for the next pluck
     harm_pin: [Option<f64>; STRINGS],
     /// the song set the picking point (`gtr_pos`): it then holds for
     /// harmonics too
     pos_set: bool,
+    /// the song set `gtr_edge` (else the edge follows the hand)
+    edge_set: bool,
     /// which string a MIDI-style key is sounding on
     keys: [Option<u8>; STRINGS],
     /// the hands' moves, by the sample they happen on
@@ -144,9 +186,10 @@ impl GuitarInstrument {
             body: GuitarBody::with_mics(spec.preset, sr, spec.mics),
             bends: [BendState::default(); STRINGS],
             stopped: [false; STRINGS],
-            palm_note: [false; STRINGS],
+            palm_note: [0.0; STRINGS],
             harm_pin: [None; STRINGS],
             pos_set: false,
+            edge_set: false,
             keys: [None; STRINGS],
             queue: Vec::with_capacity(64),
             pending: Vec::with_capacity(64),
@@ -169,6 +212,10 @@ impl GuitarInstrument {
                 self.pos_set = true;
             }
             Param::GtrFinger => self.p.finger = v,
+            Param::GtrEdge => {
+                self.p.edge = v;
+                self.edge_set = true;
+            }
             Param::GtrPalm => {
                 self.p.palm = v;
                 for s in 0..STRINGS {
@@ -184,6 +231,7 @@ impl GuitarInstrument {
             Param::GtrStrum => self.p.strum = v,
             Param::GtrHuman => self.p.human = v,
             Param::GtrVibRate => self.p.vib_rate = v,
+            Param::GtrPush => self.p.push = v,
             _ => return false,
         }
         true
@@ -191,12 +239,18 @@ impl GuitarInstrument {
 
     /// The palm near the saddle, from the lane or a palm-muted note.
     fn apply_palm(&mut self, s: usize) {
-        let amt = if self.palm_note[s] { self.p.palm.max(0.6) } else { self.p.palm } as f64;
+        let amt = self.p.palm.max(self.palm_note[s]).clamp(0.0, 1.0) as f64;
         if self.stopped[s] {
             return;
         }
         if amt > 0.0 {
-            self.strings[s].touch(Touch::Palm, 0.016, 0.016, R_PALM * amt);
+            // a light mute is the palm's edge just touching the strings at
+            // the saddle; a heavier one presses more of the palm on them,
+            // further from the saddle (16 mm wide at 16 mm at the old fixed
+            // amount 0.6), so it reaches the low partials too
+            let x = 0.010 + 0.010 * amt;
+            let width = 0.010 + 0.010 * amt;
+            self.strings[s].touch(Touch::Palm, x, width, R_PALM * amt);
         } else {
             self.strings[s].untouch(Touch::Palm);
         }
@@ -241,16 +295,31 @@ impl GuitarInstrument {
     /// The picking hand: a push on string `s` that lets go at `due` (or
     /// as soon after as the quickest stroke allows).
     #[allow(clippy::too_many_arguments)]
-    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, due: u64) {
+    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, due: u64) {
         let f = self.p.finger.clamp(0.0, 1.0) as f64;
-        let onset = (((1.0 - f) * PICK_ONSET_S + f * FINGER_ONSET_S) * self.sr).round() as u64;
+        // the push: the string's deflection at release over the speed the
+        // hand moves. Pavlidou's 84-170 ms is a slow, deliberate classical
+        // stroke; a fast thumb in a running bass lets go of a ringing
+        // string within ~15-25 ms (its dip in a recording), so a song may
+        // set the stroke's length itself (`gtr_push`)
+        let push = if self.p.push > 0.0 {
+            (self.p.push as f64).clamp(PICK_ONSET_S, LEAD_S)
+        } else {
+            (1.0 - f) * PICK_ONSET_S + f * FINGER_ONSET_S
+        };
+        let onset = (push * self.sr).round() as u64;
         let quick = (quick_stroke(f) * self.sr).round() as u64;
         // not before now, nor before the string's last pluck has let go
         let free = self.clock.max(self.released[s]);
         let start = free.max(due.saturating_sub(onset));
         let release = due.max(start + quick);
         // the slip, and a sample's room, before the next push may start
-        let slip = ((0.00008 + 0.0004 * f) * self.sr).ceil() as u64;
+        // (the slip as pluck_now will make it, at the softest the hand's
+        // 6% scatter can make this pluck; off the edge the string slips from)
+        let edge = soft_edge(f, self.edge_set.then_some(self.p.edge as f64));
+        let fmax = 4.0 - 1.0 * f;
+        let soft = fmax * (0.94 * vel as f64).clamp(0.0, 1.0).powf(1.5);
+        let slip = ((0.00008 + 0.0004 * edge) * release_scale(soft, fmax, edge) * self.sr).ceil() as u64;
         self.released[s] = release + slip + 1;
         // the fretting hand's moves on this string up to the beat come
         // first: the finger is down before the string is pulled
@@ -327,6 +396,19 @@ impl GuitarInstrument {
                     st.touch(Touch::Finger, x, 0.012, R_LIFT);
                 }
             }
+            DampHow::Lean(a) => {
+                if a > 0.0 {
+                    // a point dashpot drains mode k by R sin^2(k pi x / L)
+                    // / (mu L): at 3/4 of the length from the saddle the 2nd
+                    // partial goes twice as fast as the 1st and the 5th as the
+                    // 1st (the recording's open D#4 under a hovering hand)
+                    let x = 0.75 * st.length();
+                    let r = a as f64 * st.impedance();
+                    st.touch(Touch::Finger, x, 0.010, r);
+                } else {
+                    st.untouch(Touch::Finger);
+                }
+            }
             DampHow::Palm => {
                 let x = st.scale() * 0.12;
                 st.touch(Touch::Palm, x, 0.03, R_STOP);
@@ -336,7 +418,7 @@ impl GuitarInstrument {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: bool, stick: f64) {
+    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stick: f64) {
         self.palm_note[s] = palm;
         if let Some(h) = harm {
             // a finger touches the node over the fret and lifts as soon
@@ -374,7 +456,10 @@ impl GuitarInstrument {
         // fingertip pulls up and away (free stroke, ~45 degrees)
         let pick_angle = if up { 0.3 } else { -0.3 };
         let angle = pick_angle * (1.0 - f) + 0.75 * f;
-        let width = 0.002 + 0.0075 * f;
+        // the edge the string slips off: flesh, or a nail as hard and thin
+        // as a plectrum (`soft_edge`)
+        let soft = soft_edge(f, self.edge_set.then_some(self.p.edge as f64));
+        let width = 0.002 + 0.0075 * soft;
         let x = match self.harm_pin[s] {
             // a harmonic: the player picks where the sounded mode moves,
             // its antinode nearest the bridge, L/(2N) (unless the song set
@@ -396,9 +481,10 @@ impl GuitarInstrument {
             _ => (self.p.pos as f64 * scale + 0.004 * self.jitter()).clamp(0.02, 0.5 * self.strings[s].length()),
         };
         let fmax = 4.0 - 1.0 * f;
+        let force = fmax * vel.powf(1.5);
         let spec = PluckSpec {
             x,
-            force: fmax * vel.powf(1.5),
+            force,
             angle,
             // contact width: a plectrum's edge to a fingertip (Woodhouse
             // 2012 uses 7.5 mm for the finger)
@@ -406,8 +492,10 @@ impl GuitarInstrument {
             // stick: the push, scheduled so the string lets go on the beat
             // (schedule_pluck)
             t_stick: stick,
-            // slip: ~0.5 ms for a fingertip (Pavlidou 1997)
-            t_release: 0.00008 + 0.0004 * f,
+            // slip: ~0.5 ms off a fingertip (Pavlidou 1997), ~80 us off a
+            // plectrum's or a nail's edge, at a mezzo-forte force; harder
+            // plucks let go faster (release_scale, by the edge's contact)
+            t_release: (0.00008 + 0.0004 * soft) * release_scale(force, fmax, soft),
             r_contact: 0.3 + 1.7 * f,
         };
         self.strings[s].pluck(spec);
@@ -460,7 +548,7 @@ impl GuitarInstrument {
             // the pick loses a little to each string it crosses
             let v = vel * (1.0 - 0.15 * k as f32 / (n.max(2) - 1) as f32);
             let at = due + (t * self.sr) as u64;
-            self.schedule_pluck(s, v, up, dead, None, false, at);
+            self.schedule_pluck(s, v, up, dead, None, 0.0, at);
             if chuck {
                 // the hand lies across the string as the push starts
                 let start = self.queue.last().map_or(at, |q| q.0);
@@ -494,7 +582,7 @@ impl GuitarInstrument {
         self.keys[s] = Some(key);
         let fret = key as f32 - (self.spec.tuning[s] + self.spec.capo as f32).round();
         self.event(&GtrEvent::Fret { s: s as u8, fret, how: FretMove::Place });
-        self.event(&GtrEvent::Pluck { s: s as u8, vel, up: false, dead: false, harm: None, palm: false });
+        self.event(&GtrEvent::Pluck { s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0 });
     }
 
     pub fn note_off(&mut self, key: u8) {

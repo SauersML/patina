@@ -30,6 +30,11 @@ pub struct RecordingChain {
     pub tilt: f64,
     /// Hz where the slope starts
     pub corner: f64,
+    /// dB: the recording's own level (its preamp and mastering gain), on
+    /// the finished mix after the engine's soft limit, so a song can sit at
+    /// the recording's loudness without driving the limit's tanh (which
+    /// takes the most off the strongest attacks)
+    pub gain: f64,
 }
 
 /// Spacing of the zero/pole pairs, octaves.
@@ -39,7 +44,7 @@ impl RecordingChain {
     /// `tilt=+4.6 corner=191` (both required). Tilt within +-12 dB/oct,
     /// corner 20 Hz - 10 kHz.
     pub fn parse(opts: &str) -> Result<RecordingChain, String> {
-        let (mut tilt, mut corner) = (None, None);
+        let (mut tilt, mut corner, mut gain) = (None, None, 0.0);
         for o in opts.split_whitespace() {
             let (k, v) = o.split_once('=').ok_or_else(|| format!("recording_chain: '{o}' is not key=value"))?;
             let x: f64 = v
@@ -51,7 +56,8 @@ impl RecordingChain {
             match k {
                 "tilt" => tilt = Some(x),
                 "corner" => corner = Some(x),
-                _ => return Err(format!("recording_chain: unknown '{k}' (tilt= dB/octave, corner= Hz)")),
+                "gain" => gain = x,
+                _ => return Err(format!("recording_chain: unknown '{k}' (tilt= dB/octave, corner= Hz, gain= dB)")),
             }
         }
         let (Some(tilt), Some(corner)) = (tilt, corner) else {
@@ -63,7 +69,10 @@ impl RecordingChain {
         if !(20.0..=10_000.0).contains(&corner) {
             return Err(format!("recording_chain: corner={corner} outside 20-10000 Hz"));
         }
-        Ok(RecordingChain { tilt, corner })
+        if !(-24.0..=24.0).contains(&gain) {
+            return Err(format!("recording_chain: gain={gain} outside +-24 dB"));
+        }
+        Ok(RecordingChain { tilt, corner, gain })
     }
 
     /// The analog zero/pole pairs (Hz) under `top` Hz.
@@ -91,6 +100,8 @@ pub struct ChainFilter {
     sec: Vec<(f64, f64, f64)>,
     /// per channel, per section: (x1, y1)
     st: [Vec<(f64, f64)>; 2],
+    /// the recording's level, linear
+    g: f64,
 }
 
 impl ChainFilter {
@@ -108,7 +119,7 @@ impl ChainFilter {
             })
             .collect();
         let n = sec.len();
-        ChainFilter { sec, st: [vec![(0.0, 0.0); n], vec![(0.0, 0.0); n]] }
+        ChainFilter { sec, st: [vec![(0.0, 0.0); n], vec![(0.0, 0.0); n]], g: 10f64.powf(c.gain / 20.0) }
     }
 
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
@@ -120,14 +131,14 @@ impl ChainFilter {
                 *x = y;
             }
         }
-        (out[0] as f32, out[1] as f32)
+        ((out[0] * self.g) as f32, (out[1] * self.g) as f32)
     }
 
     /// The exact magnitude response at `hz`, dB (sample rate `sr`).
     pub fn response_db(&self, hz: f64, sr: f64) -> f64 {
         let w = 2.0 * PI * hz / sr;
         let (c, s) = (w.cos(), -w.sin());
-        let mut db = 0.0;
+        let mut db = 20.0 * self.g.log10();
         for &(b0, b1, a1) in &self.sec {
             let num = ((b0 + b1 * c).powi(2) + (b1 * s).powi(2)).sqrt();
             let den = ((1.0 + a1 * c).powi(2) + (a1 * s).powi(2)).sqrt();
@@ -148,7 +159,7 @@ mod tests {
     fn the_stage_is_a_tilt_above_its_corner() {
         let sr = 48_000.0;
         for (tilt, corner) in [(4.6, 191.0), (3.4, 191.0), (-3.0, 500.0), (6.0, 1000.0), (-6.0, 300.0)] {
-            let f = ChainFilter::new(&RecordingChain { tilt, corner }, sr);
+            let f = ChainFilter::new(&RecordingChain { tilt, corner, gain: 0.0 }, sr);
             for hz in [20.0, 0.25 * corner] {
                 let g = f.response_db(hz, sr);
                 assert!(g.abs() < 0.6, "tilt {tilt} corner {corner}: {g:+.2} dB at {hz} Hz, want 0");
@@ -172,7 +183,7 @@ mod tests {
     #[test]
     fn the_running_filter_matches_its_response() {
         let sr = 48_000.0;
-        let c = RecordingChain { tilt: 4.6, corner: 191.0 };
+        let c = RecordingChain { tilt: 4.6, corner: 191.0, gain: 0.0 };
         let mut f = ChainFilter::new(&c, sr);
         let n = 48_000;
         let mut e = (0.0, 0.0);
@@ -202,7 +213,7 @@ mod tests {
         ))
         .unwrap();
         let c = with.recording_chain.unwrap();
-        assert_eq!(c, RecordingChain { tilt: 4.6, corner: 191.0 });
+        assert_eq!(c, RecordingChain { tilt: 4.6, corner: 191.0, gain: 0.0 });
         let mut f = ChainFilter::new(&c, 48_000.0);
         let a: Vec<(f32, f32)> = crate::song::render_offline(&plain, 48_000.0).map(|(l, r)| f.process(l, r)).collect();
         let b: Vec<(f32, f32)> = crate::song::render_offline(&with, 48_000.0).collect();
@@ -213,7 +224,7 @@ mod tests {
 
     #[test]
     fn parse_needs_both_numbers() {
-        assert_eq!(RecordingChain::parse("tilt=+4.6 corner=191").unwrap(), RecordingChain { tilt: 4.6, corner: 191.0 });
+        assert_eq!(RecordingChain::parse("tilt=+4.6 corner=191").unwrap(), RecordingChain { tilt: 4.6, corner: 191.0, gain: 0.0 });
         for bad in ["tilt=4.6", "corner=191", "tilt=40 corner=191", "tilt=4 corner=5", "tilt=4 corner=191 q=1"] {
             assert!(RecordingChain::parse(bad).is_err(), "{bad}");
         }
