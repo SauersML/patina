@@ -121,6 +121,12 @@ const NEWTON_MAX_ITERS: usize = 8;
 const PARAM_SLEW_TAU_S: f32 = 0.004;
 /// Crossfade time of the output saturation stage's bypass (see `sat_fade`).
 const SAT_FADE_S: f32 = 0.002;
+/// Where the digital filter is fully out of the path: the top of the
+/// cutoff knob (`process_digital`).
+const DIGITAL_OPEN_HZ: f32 = 20_000.0;
+/// The digital ladder's loop gain ceiling, just under the threshold of
+/// self-oscillation (4) where a linear loop would grow without bound.
+const DIGITAL_K_MAX: f32 = 3.98;
 
 pub struct LadderFilter {
     model: CircuitModel,
@@ -421,10 +427,14 @@ impl LadderFilter {
         }
         self.saturation += (self.target_saturation - self.saturation) * self.param_slew_k;
 
+        if self.model == CircuitModel::Digital {
+            return self.process_digital(input, cutoff_mult);
+        }
+
         let fc_top = match self.model {
             // The 4072's documented bandwidth ceiling
             CircuitModel::Arp => ARP_FC_MAX.min(self.sample_rate * 0.49),
-            CircuitModel::Moog => self.sample_rate * 0.49,
+            CircuitModel::Moog | CircuitModel::Digital => self.sample_rate * 0.49,
         };
         let fc = (self.cutoff * cutoff_mult * (1.0 + self.thermal_drift)).clamp(16.0, fc_top);
 
@@ -532,7 +542,54 @@ impl LadderFilter {
                 out = ARP_RAIL * self.sat_adaa.process(out / ARP_RAIL);
                 out
             }
+            CircuitModel::Digital => unreachable!("handled above"),
         }
+    }
+
+    /// The digital circuit's filter: a LINEAR four-pole ladder, each pole
+    /// a trapezoidal (topology-preserving) integrator and the resonance
+    /// loop solved in closed form, so there is no unit delay in the loop
+    /// and the cutoff lands exactly where it is set (Zavalishin, "The Art
+    /// of VA Filter Design", the linear ladder). No transistors: no
+    /// saturation, no mismatch, no thermal drift; `drive` and `saturation`
+    /// do nothing here (the voice's shaper is the distortion stage).
+    /// The resonance knob (0..4) is the loop gain itself, held just under
+    /// the self-oscillation threshold of 4 where a linear loop would grow
+    /// without bound, and half of the 1/(1+k) passband loss is made up.
+    ///
+    /// At the top of the knob the filter leaves the path: over the last
+    /// third of an octave below `DIGITAL_OPEN_HZ` (or 0.45 of the rate,
+    /// if lower) the output crossfades to the unfiltered input, and at
+    /// the top it IS the input, so a wide-open digital voice is its
+    /// oscillators exactly, as a software synth with its filter switched
+    /// off. The poles keep running underneath, so a cutoff coming back
+    /// down picks up a settled state.
+    fn process_digital(&mut self, input: f32, cutoff_mult: f32) -> f32 {
+        // (`process` has already slewed the panel controls)
+        let open = DIGITAL_OPEN_HZ.min(0.45 * self.sample_rate);
+        let fc = (self.cutoff * cutoff_mult).clamp(16.0, open);
+        let g = (PI * fc / self.sample_rate).tan();
+        let a = g / (1.0 + g);
+        let b = 1.0 / (1.0 + g);
+        let k = self.resonance.clamp(0.0, DIGITAL_K_MAX);
+        // Each pole answers y = a x + b s, so the last pole's output is
+        // a^4 u + (what the states alone contribute), u the loop's input
+        let s = self.v;
+        let from_states = b * (a * a * a * s[0] + a * a * s[1] + a * s[2] + s[3]);
+        let a4 = a * a * a * a;
+        let mut x = (input - k * from_states) / (1.0 + k * a4);
+        for st in &mut self.v {
+            let v = (x - *st) * a;
+            let y = v + *st;
+            *st = y + v;
+            x = y;
+        }
+        let wet = x * (1.0 + 0.5 * k);
+        // 0 a third of an octave below the top, 1 at it (smoothstep in
+        // octaves): how much of the dry input replaces the poles
+        let t = ((fc / open).log2() * 3.0 + 1.0).clamp(0.0, 1.0);
+        let dry = t * t * (3.0 - 2.0 * t);
+        wet + (input - wet) * dry
     }
 }
 
@@ -570,6 +627,40 @@ mod tests {
             }
         }
         peak / level
+    }
+
+    /// The digital ladder at the top of its knob is out of the path: the
+    /// output is the input, sample for sample.
+    #[test]
+    fn digital_wide_open_is_the_input() {
+        let sr = 48000.0;
+        let mut f = LadderFilter::new(sr, 3);
+        f.set_model(CircuitModel::Digital);
+        f.set_cutoff(20_000.0);
+        f.set_resonance(0.0);
+        for _ in 0..4800 {
+            f.process(0.0, 1.0);
+        }
+        for i in 0..4800 {
+            let x = (TAU * 37.0 * i as f32 / sr).sin() * 0.7 + if i % 97 == 0 { 0.3 } else { 0.0 };
+            let y = f.process(x, 1.0);
+            assert!((y - x).abs() < 1e-6, "sample {i}: {y} vs {x}");
+        }
+    }
+
+    /// The digital ladder is linear and zero-delay: -12 dB at the set
+    /// cutoff relative to its own passband, at any level.
+    #[test]
+    fn digital_cutoff_lands_where_it_is_set() {
+        for level in [0.05, 2.0] {
+            let cfg = |f: &mut LadderFilter| {
+                f.set_model(CircuitModel::Digital);
+                f.set_cutoff(1000.0);
+                f.set_resonance(0.0);
+            };
+            let db = 20.0 * (gain_at(cfg, 1000.0, level) / gain_at(cfg, 62.5, level)).log10();
+            assert!((-12.3..=-11.7).contains(&db), "level {level}: {db:.2} dB at fc");
+        }
     }
 
     /// A drive or saturation move under a held note must glide, not step:

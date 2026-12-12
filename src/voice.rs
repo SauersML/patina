@@ -42,6 +42,12 @@ const VCA_FLOOR: f32 = 3.2e-4;
 /// OVERDRIVEN" under NO PROBLEM.
 const MIXER_GAIN: f32 = 0.45;
 
+/// The digital circuit's DC blocker corner: below the lowest key (A0 is
+/// 27.5 Hz), so it takes a pulse's DC and leaves every note's
+/// fundamental, where the analog cards' output coupling sits at
+/// `DC_BLOCK_HZ`.
+const DIGITAL_DC_HZ: f32 = 5.0;
+
 /// Exponential-converter calibration reference (~C4). V/oct scaling error
 /// accumulates in cents per octave away from this point.
 const CAL_REF_HZ: f32 = 261.63;
@@ -196,6 +202,8 @@ pub struct Voice {
     /// Post-ladder coupling pole, derived from the rate so the corner sits
     /// at the same frequency instead of doubling at 96 kHz.
     dc_pole: f32,
+    /// The digital circuit's blocker pole, at `DIGITAL_DC_HZ`.
+    dc_pole_digital: f32,
     /// This card's sensitivity to the shared chassis state (rail and heat):
     /// every board reacts to the same environment, each by its own amount.
     substrate_sens: f32,
@@ -331,6 +339,7 @@ impl Voice {
             dc_x1: 0.0,
             dc_y1: 0.0,
             dc_pole: crate::smoothing::dc_blocker_pole(crate::smoothing::DC_BLOCK_HZ, sample_rate),
+            dc_pole_digital: crate::smoothing::dc_blocker_pole(DIGITAL_DC_HZ, sample_rate),
             substrate_sens,
             prev_prefilter: 0.0,
             prefilter_delta: 0.0,
@@ -724,6 +733,14 @@ impl Voice {
         let frequency = Oscillator::note_to_frequency(note)
             * ((self.unison_cents + self.tune_cents) / 1200.0 * std::f32::consts::LN_2).exp();
         let octaves_from_ref = (frequency / CAL_REF_HZ).log2();
+        if self.circuit == CircuitModel::Digital {
+            // Exact: no converter to mistrack, no ramp reset to flatten
+            for osc in &self.oscs {
+                osc.set_frequency(frequency);
+            }
+            self.note = Some(note);
+            return;
+        }
         for (osc, err_cents_per_oct) in self.oscs.iter().zip(self.voct_error) {
             // V/oct tracking error grows with distance from the calibration
             // point, then the finite reset time flattens the top end
@@ -806,7 +823,10 @@ impl Voice {
         self.drift_rng ^= self.drift_rng >> 17;
         self.drift_rng ^= self.drift_rng << 5;
         let r = (self.drift_rng >> 8) as f32 / (1u32 << 24) as f32 - 0.5;
-        self.common_drift = (self.common_drift + r * 2.4e-5) * 0.9995;
+        let digital = self.circuit == CircuitModel::Digital;
+        // (a digital card has no controller card to walk: it holds at 0)
+        let walk = if digital { 0.0 } else { r * 2.4e-5 };
+        self.common_drift = (self.common_drift + walk) * 0.9995;
 
         // Glide: the CV settles toward the target note; exponential in
         // octave space, so the audible swoop is geometric in frequency
@@ -836,6 +856,8 @@ impl Voice {
             * match self.circuit {
                 CircuitModel::Moog => 1.0,
                 CircuitModel::Arp => 0.4,
+                // No chassis: rail sag and heat never reach the DSP
+                CircuitModel::Digital => 0.0,
             };
         let pitch_mult =
             pitch_mult * self.pitch_shift_ratio * (1.0 + (substrate.pitch_mult - 1.0) * temp_sens);
@@ -875,7 +897,8 @@ impl Voice {
                 self.osc_core(pitch_mult, pulse_width, self.fm_mean_k, self.sample_rate)
             }
         };
-        let osc = core + noise + bleed;
+        // (no neighboring card's trace capacitance on a digital voice)
+        let osc = core + noise + if digital { 0.0 } else { bleed };
         let osc = if self.noise_osc.active() {
             osc + self.noise_osc.render()
         } else {
@@ -904,12 +927,23 @@ impl Voice {
             self.shaper.bypassed();
             osc
         };
-        let filtered = self.hpf.process(self.filter.process(driven, cutoff_mult));
+        let filtered = self.filter.process(driven, cutoff_mult);
+        // A digital high-pass at its 16 Hz floor is switched off rather
+        // than left as four poles shaving the sub-bass
+        let filtered = if digital {
+            self.hpf.process_open_at_floor(filtered)
+        } else {
+            self.hpf.process(filtered)
+        };
         // Post-filter DC block (ARP R162 / Moog output coupling): removes
         // the operating-point DC the unipolar and asymmetric pulses push
-        // through the ladder, before the VCA can gate it into thumps
+        // through the ladder, before the VCA can gate it into thumps. A
+        // digital card has no coupling capacitor: its blocker sits at
+        // DIGITAL_DC_HZ, under the keyboard, so only a pulse's or a
+        // shaper's DC goes and the lowest octave stays whole.
         let filtered = {
-            let y = filtered - self.dc_x1 + self.dc_pole * self.dc_y1;
+            let pole = if digital { self.dc_pole_digital } else { self.dc_pole };
+            let y = filtered - self.dc_x1 + pole * self.dc_y1;
             self.dc_x1 = filtered;
             self.dc_y1 = y;
             y
@@ -921,7 +955,8 @@ impl Voice {
         let vel_gain = (1.0 - self.vel_amp) + self.vel_amp * self.velocity * self.velocity;
         // The VCA never fully closes: the -60 dB floor keeps the
         // free-running oscillators faintly alive between notes
-        let sample = filtered * (amp_env * vel_gain + VCA_FLOOR) * self.unison_gain;
+        let floor = if digital { 0.0 } else { VCA_FLOOR };
+        let sample = filtered * (amp_env * vel_gain + floor) * self.unison_gain;
 
         (sample * self.pan_l, sample * self.pan_r)
     }

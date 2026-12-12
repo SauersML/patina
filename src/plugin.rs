@@ -84,6 +84,7 @@ enum CircuitParam {
     Moog,
     #[name = "ARP"]
     Arp,
+    Digital,
 }
 
 #[derive(Enum, PartialEq, Clone, Copy)]

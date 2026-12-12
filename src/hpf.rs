@@ -49,6 +49,19 @@ impl HighPassLadder {
         self.target_cutoff = cutoff.clamp(16.0, ceiling);
     }
 
+    /// `process` for a circuit whose high-pass is a switch, not a
+    /// coupling: at the 16 Hz floor the input passes untouched (four poles
+    /// at 16 Hz still take 3 dB from a 35 Hz fundamental), and over the
+    /// first quarter octave above it the poles fade in, so a cutoff moving
+    /// off the floor never steps. The poles always run, so the state is
+    /// settled whenever they are heard.
+    #[inline]
+    pub fn process_open_at_floor(&mut self, input: f32) -> f32 {
+        let hp = self.process(input);
+        let w = ((self.cutoff / 16.0).log2() * 4.0).clamp(0.0, 1.0);
+        input + (hp - input) * w
+    }
+
     #[inline]
     pub fn process(&mut self, input: f32) -> f32 {
         let cutoff = self.cutoff + (self.target_cutoff - self.cutoff) * self.slew_k;

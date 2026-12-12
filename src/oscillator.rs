@@ -37,6 +37,25 @@ pub enum CircuitModel {
     /// shifts the filter's operating point; sine from a single transistor
     /// rounding ("Q3's nonlinearity"), smoother than the diode ladder.
     Arp,
+    /// An ideal digital (virtual-analog) voice, the way software synths
+    /// and DSP keyboards build one: exact pitch (no drift walk, no
+    /// tracking residue, no V/oct error), every waveform at the same
+    /// level and perfectly symmetric (no duty error, skew or integrator
+    /// sag), a true sine, a bipolar pulse, no output-stage clipping; a
+    /// linear zero-delay-feedback ladder that steps out of the path at
+    /// the top of its range; a VCA that closes to silence.
+    Digital,
+}
+
+impl CircuitModel {
+    /// The `circuit` selector's positions: 0 Moog, 1 ARP, 2 digital.
+    pub fn from_value(value: f32) -> Self {
+        match value.round() as i32 {
+            i32::MIN..=0 => CircuitModel::Moog,
+            1 => CircuitModel::Arp,
+            _ => CircuitModel::Digital,
+        }
+    }
 }
 
 // The oscillator speaks VOLTS. Both service manuals put program level at
@@ -175,6 +194,7 @@ impl Oscillator {
         match self.model {
             CircuitModel::Moog => 1.0,
             CircuitModel::Arp => 0.35,
+            CircuitModel::Digital => 0.0,
         }
     }
 
@@ -231,13 +251,14 @@ impl Oscillator {
         let walk = match self.model {
             CircuitModel::Moog => 1.2e-5,
             CircuitModel::Arp => 0.45e-5,
+            CircuitModel::Digital => 0.0,
         };
         self.drift =
             (self.drift + (rand01(&mut self.rng) - 0.5) * (walk * self.drift_walk_scale)) * self.drift_leak;
         // The 901B's additive-Hz tracking residue (see hz_offset)
         let f_off = match self.model {
             CircuitModel::Moog => self.hz_offset,
-            CircuitModel::Arp => 0.0,
+            CircuitModel::Arp | CircuitModel::Digital => 0.0,
         };
         let detuned_frequency =
             (frequency * self.freq_mult * (1.0 + self.drift + common_drift) * pitch_mult + f_off)
@@ -307,6 +328,7 @@ impl Oscillator {
                 let (hi, lo) = match self.model {
                     CircuitModel::Moog => (1.0f32, -0.92f32),
                     CircuitModel::Arp => (1.0f32, 0.0f32),
+                    CircuitModel::Digital => (1.0f32, -1.0f32),
                 };
                 (hi - lo) * 0.5 * self.polyblep(t, dtf)
             }
@@ -322,6 +344,8 @@ impl Oscillator {
         let (amp_saw, amp_sine, amp_tri, amp_pulse) = match self.model {
             CircuitModel::Moog => (AMP_SAW, AMP_SINE, AMP_TRI, AMP_PULSE),
             CircuitModel::Arp => (PROGRAM_V, PROGRAM_V, PROGRAM_V, 2.0 * PROGRAM_V),
+            // One level for every wave, the pulse swinging +/- like the saw
+            CircuitModel::Digital => (PROGRAM_V, PROGRAM_V, PROGRAM_V, PROGRAM_V),
         };
         // The four converters, each computed only when audible. They all
         // read the SAME ramp (t), so every mixed combination is
@@ -339,12 +363,18 @@ impl Oscillator {
         let tri_out =
             |o: &Self| amp_tri * o.fold_triangle(o.polyblep_triangle(t, detuned_frequency));
         let sine_out = |o: &Self| {
-            let tri = o.fold_triangle(o.polyblep_triangle(t, detuned_frequency));
             let shaped = match o.model {
                 // 901-B: the 1N34 diode-ladder rounding network
-                CircuitModel::Moog => o.diode_sine(tri),
+                CircuitModel::Moog => {
+                    o.diode_sine(o.fold_triangle(o.polyblep_triangle(t, detuned_frequency)))
+                }
                 // 4027-1: single-transistor peak rounding, no diode knee
-                CircuitModel::Arp => Self::transistor_round(tri),
+                CircuitModel::Arp => Self::transistor_round(
+                    o.fold_triangle(o.polyblep_triangle(t, detuned_frequency)),
+                ),
+                // A table-exact sine on the same ramp, in phase with the
+                // triangle (rising zero crossing at t = 0.25)
+                CircuitModel::Digital => -(std::f32::consts::TAU * t).cos(),
             };
             amp_sine * shaped
         };
@@ -440,6 +470,7 @@ impl Oscillator {
         let (hi, lo) = match self.model {
             CircuitModel::Moog => (1.0f32, -0.92f32),
             CircuitModel::Arp => (1.0f32, 0.0f32),
+            CircuitModel::Digital => (1.0f32, -1.0f32),
         };
         let edge = (hi - lo) * 0.5;
         let dt = frequency / self.sample_rate;
@@ -504,6 +535,8 @@ impl Oscillator {
                     x.signum() * (11.5 + 2.0 * ((a - 11.5) / 2.0).tanh())
                 }
             }
+            // Floating point has no rails
+            CircuitModel::Digital => x,
         }
     }
 

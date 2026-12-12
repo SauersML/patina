@@ -94,6 +94,9 @@ impl Envelope {
         let target: f32 = match model {
             CircuitModel::Moog => 1.25,
             CircuitModel::Arp => 1.38,
+            // A digital contour has no capacitor to charge: the attack
+            // aims far past the top, so its ramp is close to a straight line
+            CircuitModel::Digital => 3.0,
         };
         self.overshoot.store(target.to_bits(), Ordering::Relaxed);
     }

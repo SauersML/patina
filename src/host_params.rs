@@ -127,7 +127,7 @@ pub const WAVEFORM_VARIANTS: [Waveform; 4] = [
 ];
 
 const WAVE_NAMES: &[&str] = &["Sine", "Square", "Sawtooth", "Triangle"];
-const CIRCUIT_NAMES: &[&str] = &["Moog", "ARP"];
+const CIRCUIT_NAMES: &[&str] = &["Moog", "ARP", "Digital"];
 const SYNC_NAMES: &[&str] = &["Off", "On"];
 const MONO_NAMES: &[&str] = &["Poly", "Mono"];
 const CHORUS_NAMES: &[&str] = &["Off", "I", "II", "III", "IV"];

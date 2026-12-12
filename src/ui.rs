@@ -1104,17 +1104,13 @@ impl SynthUI {
                 }
                 ui.add_space(10.0);
                 ui.label(legend("circuit"));
-                let circ_sel = if self.circuit == CircuitModel::Arp {
-                    1
-                } else {
-                    0
+                let circ_sel = match self.circuit {
+                    CircuitModel::Moog => 0,
+                    CircuitModel::Arp => 1,
+                    CircuitModel::Digital => 2,
                 };
-                if let Some(i) = segmented(ui, "circuit", &["MOOG", "ARP"], circ_sel) {
-                    self.circuit = if i == 1 {
-                        CircuitModel::Arp
-                    } else {
-                        CircuitModel::Moog
-                    };
+                if let Some(i) = segmented(ui, "circuit", &["MOOG", "ARP", "DIGI"], circ_sel) {
+                    self.circuit = CircuitModel::from_value(i as f32);
                     Param::CircuitSel.apply(&mut self.voice_manager.lock(), i as f32);
                 }
                 param_knob(

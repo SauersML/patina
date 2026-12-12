@@ -828,7 +828,7 @@ param_table! {
     Osc3Wave:        "osc3_wave",      Some(115), (0.0, 3.0, Step);
     Osc3Pitch:       "osc3_pitch",     Some(88),  (-24.0, 24.0, Step);
     Osc3Level:       "osc3_level",     Some(87),  (0.0, 1.0, Lin);
-    CircuitSel:      "circuit",        Some(116), (0.0, 1.0, Step);
+    CircuitSel:      "circuit",        Some(116), (0.0, 2.0, Step);
     KeyTrack:        "key_track",      Some(105), (0.0, 1.0, Lin);
     OscFm:           "osc_fm",         Some(89),  (0.0, 1.0, Lin);
     SyncSel:         "sync",           Some(117), (0.0, 1.0, Step);
@@ -1292,6 +1292,7 @@ impl Param {
             Param::CircuitSel => match v.circuit {
                 crate::oscillator::CircuitModel::Moog => 0.0,
                 crate::oscillator::CircuitModel::Arp => 1.0,
+                crate::oscillator::CircuitModel::Digital => 2.0,
             },
             Param::SyncSel => if v.sync { 1.0 } else { 0.0 },
             Param::MonoSel => if v.mono { 1.0 } else { 0.0 },
@@ -1534,11 +1535,7 @@ impl Param {
             Param::Osc3Wave => vm.set_osc_wave(2, waveform_from_value(value)),
             Param::Osc3Pitch => vm.set_osc_pitch(2, value),
             Param::Osc3Level => vm.set_osc_level(2, value),
-            Param::CircuitSel => vm.set_circuit(if value.round() as i32 >= 1 {
-                crate::oscillator::CircuitModel::Arp
-            } else {
-                crate::oscillator::CircuitModel::Moog
-            }),
+            Param::CircuitSel => vm.set_circuit(crate::oscillator::CircuitModel::from_value(value)),
             Param::KeyTrack => vm.set_key_track(value),
             Param::OscFm => vm.set_osc_fm(value),
             Param::SyncSel => vm.set_sync(value.round() as i32 >= 1),
@@ -1960,13 +1957,7 @@ impl Param {
             Param::Osc3Wave => p.osc3_wave = waveform_from_value(value),
             Param::Osc3Pitch => p.osc3_pitch = value,
             Param::Osc3Level => p.osc3_level = value,
-            Param::CircuitSel => {
-                p.circuit = if value.round() as i32 >= 1 {
-                    crate::oscillator::CircuitModel::Arp
-                } else {
-                    crate::oscillator::CircuitModel::Moog
-                }
-            }
+            Param::CircuitSel => p.circuit = crate::oscillator::CircuitModel::from_value(value),
             Param::KeyTrack => p.key_track = value,
             Param::OscFm => p.osc_fm = value,
             Param::SyncSel => p.sync = value.round() as i32 >= 1,
