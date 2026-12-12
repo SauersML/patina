@@ -893,6 +893,18 @@ mod tests {
         )
     }
 
+    /// A lift releases the fret. The next visit to the same fret must
+    /// put the finger back, even if no other fret intervened.
+    #[test]
+    fn refret_after_lift() {
+        let (log, _) = play(&song("2/3:0.25 R:0.25 2/3:0.25 3/2:0.25 2/3:0.25", false));
+        let frets: Vec<_> = log.iter().filter_map(|r| match r {
+            HumanRec::Pluck { s: 1, fret, .. } => Some(*fret),
+            _ => None,
+        }).collect();
+        assert_eq!(frets, [3.0, 3.0, 3.0]);
+    }
+
     /// Editing exactly one note (adding one in a rest, removing one,
     /// changing one's fret, changing one's velocity) leaves every other
     /// note's scatter (force, picking point, strum sweep and gaps)

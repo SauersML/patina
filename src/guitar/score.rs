@@ -506,6 +506,8 @@ pub struct GuitarScore {
     /// beats per second at the song's base tempo (slide arrival times)
     bps: f64,
     cur: [Option<f32>; STRINGS],
+    /// A fretted note ended and its finger is no longer down.
+    lifted: [bool; STRINGS],
     bend: [f32; STRINGS],
     pending: [Option<Pending>; STRINGS],
     hand: f32,
@@ -531,6 +533,7 @@ impl GuitarScore {
             grid,
             bps: bpm / 60.0,
             cur: [Some(0.0); STRINGS],
+            lifted: [false; STRINGS],
             bend: [0.0; STRINGS],
             pending: Default::default(),
             hand: 1.0,
@@ -555,10 +558,15 @@ impl GuitarScore {
         self.events.len() - 1
     }
 
-    /// Forget damps that are already final (before `t`).
+    /// Commit lifts strictly before `t`. At `t` a common finger can
+    /// still carry through (`keep`), or a rest can extend a chord.
     fn settle(&mut self, t: f64) {
-        for p in self.pending.iter_mut() {
+        for (s, p) in self.pending.iter_mut().enumerate() {
             if p.as_ref().map_or(false, |p| p.beat < t - EPS) {
+                // DampHow::Lift returns a fretted string to the nut/capo.
+                // Mirror that here or `place` skips the next visit to the
+                // same fret and the pluck sounds open. Leave mutes alone.
+                self.lifted[s] = matches!(self.cur[s], Some(f) if f > 0.0);
                 *p = None;
             }
         }
@@ -580,7 +588,8 @@ impl GuitarScore {
     }
 
     fn place(&mut self, s: usize, fret: Option<f32>, beat: f64) {
-        if self.cur[s] != fret {
+        if self.lifted[s] || self.cur[s] != fret {
+            self.lifted[s] = false;
             self.push(
                 beat,
                 O_FRET,
