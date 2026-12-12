@@ -23,12 +23,20 @@ pub struct Tuning {
     pub period: f64,
     pub root: u8,
     pub root_hz: f64,
+    /// A4's frequency the root key is pitched against.
+    pub a4: f64,
+    /// `root=bass`: the scale is re-rooted on every chord's lowest note,
+    /// which keeps its 12-TET pitch while the others take the scale's
+    /// intervals above it: adaptive just intonation, a chord at a time,
+    /// so every chord is pure in every key (`over`).
+    pub follow_bass: bool,
 }
 
 /// Built-in scales, by name.
 pub const BUILTINS: &[&str] = &[
     "12tet",
     "just",
+    "harmonic",
     "pythagorean",
     "meantone",
     "werckmeister3",
@@ -66,6 +74,19 @@ fn builtin(name: &str) -> Option<(Vec<f64>, f64)> {
                 9.0 / 5.0,
                 15.0 / 8.0,
             ]),
+            1200.0,
+        ),
+        // the overtone series over the root, from its 16th harmonic: every
+        // key is a harmonic n/16 (17/16 19/16 21/16 ...), so every interval
+        // over the root is the root's own partial (the third 5/4, the
+        // fourth 21/16, the minor seventh 7/4, the major seventh 15/8,
+        // the tritone 11/8, the minor sixth 13/8, the sixth 27/16): a
+        // chord over its root fuses into one tone
+        "harmonic" => (
+            [16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 24.0, 26.0, 27.0, 28.0, 30.0]
+                .iter()
+                .map(|&n| ratio_cents(n / 16.0))
+                .collect(),
             1200.0,
         ),
         // pure fifths from Eb to G#
@@ -212,6 +233,25 @@ impl Tuning {
             period: 1200.0,
             root: 60,
             root_hz: equal_hz(60.0, 440.0),
+            a4: 440.0,
+            follow_bass: false,
+        }
+    }
+
+    /// This scale rooted on key `bass` (at its 12-TET pitch against
+    /// `a4`): what a `root=bass` tuning plays for a chord whose lowest
+    /// note is `bass`. Any other tuning is returned as it is.
+    pub fn over(&self, bass: u8) -> Tuning {
+        if !self.follow_bass {
+            return self.clone();
+        }
+        Tuning {
+            degrees: self.degrees.clone(),
+            period: self.period,
+            root: bass,
+            root_hz: equal_hz(bass as f64, self.a4),
+            a4: self.a4,
+            follow_bass: false,
         }
     }
 
@@ -226,9 +266,12 @@ impl Tuning {
     ) -> Result<Self, String> {
         let mut scale: Option<(Vec<f64>, f64)> = None;
         let mut root: u8 = 60;
+        let mut follow_bass = false;
         let mut a4 = 440.0f64;
         for &tok in tokens {
-            if let Some(v) = tok.strip_prefix("root=") {
+            if tok == "root=bass" {
+                follow_bass = true;
+            } else if let Some(v) = tok.strip_prefix("root=") {
                 root = parse_note(v)?;
             } else if let Some(v) = tok.strip_prefix("a4=") {
                 a4 = v
@@ -276,6 +319,8 @@ impl Tuning {
             period,
             root,
             root_hz: equal_hz(root as f64, a4),
+            a4,
+            follow_bass,
         })
     }
 
@@ -287,6 +332,8 @@ impl Tuning {
             period,
             root: 60,
             root_hz: equal_hz(60.0, 440.0),
+            a4: 440.0,
+            follow_bass: false,
         })
     }
 
@@ -367,6 +414,32 @@ mod tests {
         for k in 0..128 {
             assert!((std.hz(k) - equal_hz(k as f64, 440.0)).abs() < 1e-9 * std.hz(k));
         }
+    }
+
+    /// The harmonic scale's keys are the root's own partials over 16:
+    /// F over C is the 21st (471 cents, not 498), Bb the 7th.
+    #[test]
+    fn harmonic_keys_are_partials() {
+        let h = Tuning::named("harmonic").unwrap();
+        for (key, n) in [(60, 16.0), (62, 18.0), (64, 20.0), (65, 21.0), (67, 24.0), (69, 27.0), (70, 28.0), (71, 30.0)] {
+            assert!((h.hz(key) / h.hz(60) - n / 16.0).abs() < 1e-12, "key {key}");
+        }
+    }
+
+    /// root=bass roots the scale on the lowest note of each chord at its
+    /// 12-TET pitch: over Db, F is 5/4 (-14 cents); over Eb it is 9/8.
+    #[test]
+    fn root_bass_follows_the_chord() {
+        let t = Tuning::parse(&["harmonic", "root=bass"], note, no_files).unwrap();
+        assert!(t.follow_bass);
+        let over_db = t.over(37);
+        assert!((over_db.hz(37) - equal_hz(37.0, 440.0)).abs() < 1e-9);
+        assert!((over_db.hz(53) / over_db.hz(37) - 2.5).abs() < 1e-12);
+        let over_eb = t.over(39);
+        assert!((over_eb.hz(53) / over_eb.hz(39) - 2.25).abs() < 1e-12);
+        // a fixed root is not re-rooted
+        let fixed = Tuning::parse(&["just", "root=D4"], note, no_files).unwrap();
+        assert_eq!(fixed.over(37).root, 62);
     }
 
     /// root= keeps that key at its equal-tempered pitch, a4= moves

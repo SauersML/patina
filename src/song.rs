@@ -225,16 +225,24 @@
 //
 // Free tuning (tuning.rs). Every track plays 12-TET at A4 = 440 Hz unless
 // its track line names a tuning: `tuning=NAME`, a built-in (12tet, just,
-// pythagorean, meantone, werckmeister3, edoN such as edo19 or edo31, bp)
-// on C, or a table defined above it:
+// harmonic, pythagorean, meantone, werckmeister3, edoN such as edo19 or
+// edo31, bp) on C, or a table defined above it. `harmonic` is the
+// overtone series over the root, the keys its partials over 16 (17/16
+// 9/8 19/16 5/4 21/16 11/8 3/2 13/8 27/16 7/4 15/8):
 //   tuning NAME BASE [root=NOTE] [a4=HZ]
 // BASE is a built-in, cents=c1,c2,...,period or ratios=r1,r2,...,period
 // (the pitches after the root, the last one the period, as Scala lists
 // them), or scl=FILE (a Scala .scl file). Keys map to scale steps one for
 // one up from the root key, which keeps its 12-TET pitch against a4: a
 // 12-note scale lands where its names say (D is the second step from C),
-// an edo19 octave spans 19 keys, bp repeats at the tritave (3:1). Cents
-// and Hz notes work on any pitched track, tuned or not. A tuned note plays
+// an edo19 octave spans 19 keys, bp repeats at the tritave (3:1).
+// `root=bass` roots the scale anew on every chord's lowest note, which
+// keeps its 12-TET pitch while the chord's other notes take the scale's
+// intervals over it: adaptive just intonation, so every chord is pure in
+// every key and one key moves by a comma from chord to chord (F is 5/4
+// over Db, 9/8 over Eb); `tuning pure harmonic root=bass`, and a lone
+// note plays its 12-TET pitch. Cents and Hz notes work on any pitched
+// track, tuned or not. A tuned note plays
 // the key nearest its pitch that the track is not holding at another pitch
 // and sends the engine its cents: synth, vox (the carrier), sampler and
 // instrument tracks sound them exactly; the voice box's own voice and the
@@ -4343,6 +4351,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             0.0
                         };
                         let sound_beat = (track_beat + shift + lean).max(0.0);
+                        // A `root=bass` tuning roots itself on this chord's
+                        // lowest note (adaptive just intonation)
+                        let rebased = tuning
+                            .filter(|t| t.follow_bass)
+                            .and_then(|t| notes.iter().min().map(|&bass| t.over(bass)));
+                        let tuning = rebased.as_ref().or(tuning);
                         if let Some(lyric) = lyric {
                             if channel != crate::vox::VOX_CHANNEL {
                                 return Err(err(format!(

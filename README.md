@@ -331,7 +331,8 @@ track drone
 110hz:16 [110hz 165hz 220hz]:16
 ```
 
-- Built-ins: `12tet`, `just`, `pythagorean`, `meantone` (quarter-comma), `werckmeister3`, `edoN` (any N, `edo19`, `edo24`, `edo31`, ...), `bp` (Bohlen-Pierce, 13 steps to the 3:1 tritave). A `tuning NAME BASE` line names a table with its own `root=` (the key that keeps its 12-TET pitch, C4 by default) and `a4=` (440 by default).
+- Built-ins: `12tet`, `just`, `harmonic` (the overtone series over the root: every key one of its partials over 16, so the fourth is 21/16 and the minor seventh 7/4), `pythagorean`, `meantone` (quarter-comma), `werckmeister3`, `edoN` (any N, `edo19`, `edo24`, `edo31`, ...), `bp` (Bohlen-Pierce, 13 steps to the 3:1 tritave). A `tuning NAME BASE` line names a table with its own `root=` (the key that keeps its 12-TET pitch, C4 by default) and `a4=` (440 by default).
+- `root=bass` is adaptive just intonation: the scale is rooted anew on each chord's lowest note, which keeps its 12-TET pitch, and the rest of the chord takes the scale's intervals over it, so every chord is pure in any key and a held note moves by a comma when the chord under it changes (`tuning pure harmonic root=bass`).
 - Keys map to scale steps one for one from the root (the Scala convention), so a 12-note scale lands where its note names say and a 19- or 31-step one runs up the keyboard a step a key.
 - The engine plays every pitch as a key plus cents. Two different pitches near one key never share it: the second takes the nearest free key, so each keeps its own note-off. Synth, vox (the carrier), sampler and instrument tracks sound the cents exactly; 12-TET songs send none and render bit-for-bit as before.
 - Demo: `songs/just-and-otherwise.song`.
