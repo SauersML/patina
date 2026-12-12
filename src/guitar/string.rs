@@ -423,22 +423,31 @@ impl GString {
             return;
         }
         self.rebase(new);
+        // Scale only the extra impulse from the left hand. The wave already
+        // on the string survives even a feather-light legato transition.
+        let force_scale = match how {
+            FretMove::HammerForce(x) | FretMove::PullForce(x) => x.clamp(0.0, 2.0) as f64,
+            _ => 1.0,
+        };
+        if force_scale == 0.0 {
+            return;
+        }
         match how {
             FretMove::Place => {}
-            FretMove::Hammer => self.pluck(PluckSpec {
+            FretMove::Hammer | FretMove::HammerForce(_) => self.pluck(PluckSpec {
                 x: new - 0.005,
-                force: HAMMER_N,
+                force: HAMMER_N * force_scale,
                 angle: -0.5 * PI,
                 width: 0.008,
                 t_stick: 0.0005,
                 t_release: 0.0005,
                 r_contact: 0.0,
             }),
-            FretMove::Pull => {
+            FretMove::Pull | FretMove::PullForce(_) => {
                 if new > old {
                     self.pluck(PluckSpec {
                         x: old - 0.004,
-                        force: PULL_N,
+                        force: PULL_N * force_scale,
                         angle: 0.0,
                         width: 0.008,
                         t_stick: 0.003,
@@ -1455,6 +1464,28 @@ mod tests {
         h.set_fret(3.0, FretMove::Hammer);
         run(&mut h, 0.01);
         assert!(h.energy() > 0.0);
+    }
+
+    #[test]
+    fn legato_force_controls_the_extra_impulse() {
+        for (full, scaled, from, to) in [
+            (FretMove::Hammer, FretMove::HammerForce as fn(f32) -> FretMove, 0.0, 3.0),
+            (FretMove::Pull, FretMove::PullForce as fn(f32) -> FretMove, 5.0, 2.0),
+        ] {
+            let energy = |how| {
+                let mut s = string(Preset::Steel, 1);
+                s.set_fret(from, FretMove::Place);
+                s.set_fret(to, how);
+                run(&mut s, 0.02);
+                assert_eq!(s.fret(), to);
+                s.energy()
+            };
+            let normal = energy(full);
+            assert_eq!(energy(scaled(1.0)), normal);
+            assert_eq!(energy(scaled(0.0)), 0.0);
+            let soft = energy(scaled(0.4));
+            assert!(soft > 0.0 && soft < normal, "{soft} vs {normal}");
+        }
     }
 
     #[test]

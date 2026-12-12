@@ -45,6 +45,9 @@ pub enum FretMove {
     Hammer,
     /// pull-off: the finger leaves the old fret plucking the string sideways
     Pull,
+    /// Hammer or pull with an explicit force multiplier, independent of the pick.
+    HammerForce(f32),
+    PullForce(f32),
 }
 
 /// How a damping touch on the string is made.

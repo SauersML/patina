@@ -213,8 +213,7 @@ enum Target {
 #[derive(Clone, Copy, Debug)]
 enum Tech {
     Pluck,
-    Hammer(Target),
-    Pull(Target),
+    Legato(Target, FretMove),
     Slide(Target),
     Bend(f32),
     Release,
@@ -1302,8 +1301,23 @@ impl GuitarScore {
                     }
                     last.dur = Some(d);
                 }
-                'h' => segs.push(Seg { tech: Tech::Hammer(target(&mut i, "h")?), dur: None, vib: None }),
-                'p' => segs.push(Seg { tech: Tech::Pull(target(&mut i, "p")?), dur: None, vib: None }),
+                'h' | 'p' => {
+                    let hammer = c == 'h';
+                    let tg = target(&mut i, if hammer { "h" } else { "p" })?;
+                    let how = if b.get(i) == Some(&b'x') {
+                        i += 1;
+                        let x = num(&mut i, "legato force multiplier x")?;
+                        if !(0.0..=2.0).contains(&x) {
+                            return Err("legato force multiplier must be in 0..2".into());
+                        }
+                        if hammer { FretMove::HammerForce(x as f32) } else { FretMove::PullForce(x as f32) }
+                    } else if hammer {
+                        FretMove::Hammer
+                    } else {
+                        FretMove::Pull
+                    };
+                    segs.push(Seg { tech: Tech::Legato(tg, how), dur: None, vib: None });
+                }
                 's' => segs.push(Seg { tech: Tech::Slide(target(&mut i, "s")?), dur: None, vib: None }),
                 'b' => segs.push(Seg { tech: Tech::Bend(num(&mut i, "b")? as f32), dur: None, vib: None }),
                 'r' => segs.push(Seg { tech: Tech::Release, dur: None, vib: None }),
@@ -1406,9 +1420,8 @@ impl GuitarScore {
             let start = base + at;
             match seg.tech {
                 Tech::Pluck | Tech::Hold => {}
-                Tech::Hammer(tg) | Tech::Pull(tg) => {
+                Tech::Legato(tg, how) => {
                     let f = self.fret_of(s, tg)?;
-                    let how = if matches!(seg.tech, Tech::Hammer(_)) { FretMove::Hammer } else { FretMove::Pull };
                     self.push(start, O_FRET, GtrEvent::Fret { s: s as u8, fret: f, how });
                     self.cur[s] = Some(f);
                     frets_used.push(f);
@@ -1616,6 +1629,16 @@ mod tests {
         // pre-bend at the pluck, released after
         let ev = run("2/8B1:1r:1");
         assert_eq!(ev[1], (0.0, O_FRET, GtrEvent::Bend { s: 1, semis: 1.0, secs: 0.0 }));
+    }
+
+    #[test]
+    fn left_hand_dynamics_belong_to_each_transition() {
+        let ev = run("2/3:0.5h5x1.2:0.25p3x0.4:0.25L@0.6");
+        assert!(ev.iter().any(|e| matches!(e.2, GtrEvent::Pluck { vel: 0.6, .. })));
+        assert!(ev.iter().any(|e| e.0 == 0.5 && e.2 == GtrEvent::Fret { s: 1, fret: 5.0, how: FretMove::HammerForce(1.2) }));
+        assert!(ev.iter().any(|e| e.0 == 0.75 && e.2 == GtrEvent::Fret { s: 1, fret: 3.0, how: FretMove::PullForce(0.4) }));
+        assert!(err("2/3h5x2.1").contains("force multiplier"));
+        assert!(err("2/3p0x").contains("force multiplier"));
     }
 
     #[test]
