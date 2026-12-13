@@ -43,7 +43,8 @@
 // Triggering: velocity IS the accent bus. On the hardware the accent line
 // adds voltage to the trigger pulse, which both raises the VCA peak and
 // excites the resonators harder (hotter first cycles -> more waveshaper
-// bite). Both effects are modeled.
+// bite). Both effects are modeled. A continuous performance VCA extends
+// this beyond the original panel, so a quiet hit can be a ghost note.
 //
 // Epistemic status: topologies and signal flows are SCHEMATIC (TR-909
 // service notes); the resonator center frequencies, envelope time
@@ -233,6 +234,15 @@ fn accent_of(velocity: f32) -> f32 {
     }
 }
 
+/// Split the dynamics between excitation and output. With accent alone,
+/// the old 55–70% minimum trigger and saturated stages made a 22% strike
+/// only 2–4 dB below full on the shells, rim and clap. Keep the accent
+/// coloration but give even a saturated hit room to retreat. Unity at 1.
+#[inline]
+fn performance_gain(accent: f32) -> f32 {
+    accent * (1.15 - 0.15 * accent)
+}
+
 /// A panel-knob write, 0..1. Every knob is also an automation lane, and
 /// automation values are parsed floats — `automate bd_tune NaN` is a
 /// song the parser accepts. `f32::clamp` returns NaN unchanged, and a NaN
@@ -405,7 +415,10 @@ impl Kick {
         // its little band-pass), 1.5 ms time constant
         self.click *= rc_coef(0.0015, self.sample_rate);
         self.click_phase += 1700.0 / self.sample_rate;
-        let click = (self.click_phase * std::f32::consts::TAU).cos() * self.click;
+        // The click starts at a zero crossing, not at the cosine peak.
+        // Round its leading edge without delaying the shell.
+        let click = (self.click_phase * std::f32::consts::TAU).sin() * self.click
+            * (self.t_since / 0.00024).min(1.0);
 
         // Waveshaper: DRIVE sets how far into the diode/transistor curve
         // the shell swings. Accent-hot hits push deeper (SCHEMATIC: the
@@ -418,7 +431,7 @@ impl Kick {
 
         // Back to volts; makeup keeps DRIVE about character, not loudness
         let v = shaped * 8.0 / gain.max(1.0).sqrt() / gain.min(1.0).max(0.25);
-        v * self.level
+        v * self.level * performance_gain(self.accent)
     }
 }
 
@@ -445,6 +458,8 @@ struct Snare {
     phase2: f32,
     amp: f32,
     amp_coef: f32,
+    rise: f32,
+    stroke: usize,
     bend: f32, // onset pitch bend cap
     noise_env: f32,
     noise_coef: f32,
@@ -464,6 +479,8 @@ impl Snare {
         Self {
             sample_rate,
             phase1: 0.0,
+            rise: 0.0,
+            stroke: 0,
             phase2: 0.31, // the two bridged-Ts don't start in phase
             amp: 0.0,
             amp_coef: 0.0,
@@ -485,12 +502,16 @@ impl Snare {
     fn trigger(&mut self, vel: f32) {
         self.accent = accent_of(vel);
         self.phase1 = 0.0;
-        self.phase2 = 0.31;
+        // Small, repeatable strike-position differences on rolls; keep
+        // the shell frequencies fixed and the first hit at nominal phase.
+        self.phase2 = [0.31, 0.277, 0.339, 0.294, 0.322][self.stroke];
+        self.stroke = (self.stroke + 1) % 5;
+        self.rise = 0.0;
         self.amp = 0.55 + 0.45 * self.accent;
         // Shell T60 ~60..180 ms across the extended decay knob
         let t60 = 0.06 + 0.12 * self.decay;
         self.amp_coef = rc_coef(t60 / 6.91, self.sample_rate);
-        self.bend = 1.0;
+        self.bend = 0.50 + 0.50 * self.accent;
         self.noise_env = (0.5 + 0.5 * self.accent) * self.snappy;
         // Noise T60 ~90..420 ms
         let noise_t60 = 0.09 + 0.33 * self.decay;
@@ -540,8 +561,12 @@ impl Snare {
         // feeds both dividers on the board): dark = round, up = crack.
         // Uses the accent-scaled tone so soft hits stay round.
         let gain = 1.0 + 2.2 * tone_eff + 0.5 * self.accent;
-        let shaped = self.shaper.process((shell + snap * 1.6) * gain);
-        shaped * 6.0 / gain.sqrt() * self.level
+        // The upper shell starts off phase. A finite stick contact avoids
+        // stepping straight to that displacement, particularly on flams.
+        let contact = 0.0011 - 0.00065 * self.accent;
+        self.rise = (self.rise + 1.0 / (contact * self.sample_rate)).min(1.0);
+        let shaped = self.shaper.process((shell + snap * 1.36) * gain * self.rise);
+        shaped * 6.0 / gain.sqrt() * self.level * performance_gain(self.accent)
     }
 }
 
@@ -612,9 +637,9 @@ impl Rim {
             self.amps[i] *= self.coefs[i];
             sum += (self.phases[i] * std::f32::consts::TAU).sin() * self.amps[i];
         }
-        // Hard into the clipper: the rim IS its distortion
-        let shaped = self.shaper.process(sum * (2.5 + self.accent));
-        shaped * 5.0 * self.level
+        // Only dig into the diodes for accents; a tap has a hollow center.
+        let shaped = self.shaper.process(sum * (0.85 + 1.65 * self.accent));
+        shaped * 5.0 * self.level * performance_gain(self.accent)
     }
 }
 
@@ -703,7 +728,7 @@ impl Clap {
         let high = noise - self.svf_low - q * self.svf_band;
         self.svf_band += f * high;
 
-        self.svf_band * env * 7.0 * self.level
+        self.svf_band * env * 7.0 * self.level * performance_gain(self.accent)
     }
 }
 
@@ -776,7 +801,7 @@ impl Hats {
 
     fn trigger_closed(&mut self, vel: f32) {
         self.accent_ch = accent_of(vel);
-        self.ch_env = 0.6 + 0.4 * self.accent_ch;
+        self.ch_env = (0.6 + 0.4 * self.accent_ch) * performance_gain(self.accent_ch);
         // CH T60 ~25..140 ms
         let t60 = 0.025 + 0.115 * self.ch_decay;
         self.ch_coef = rc_coef(t60 / 6.91, self.sample_rate);
@@ -789,7 +814,7 @@ impl Hats {
 
     fn trigger_open(&mut self, vel: f32) {
         self.accent_oh = accent_of(vel);
-        self.oh_env = 0.55 + 0.45 * self.accent_oh;
+        self.oh_env = (0.55 + 0.45 * self.accent_oh) * performance_gain(self.accent_oh);
         self.oh_fast = 0.5;
         // OH T60 ~0.15..1.0 s
         let t60 = 0.15 + 0.85 * self.oh_decay;
@@ -825,7 +850,9 @@ impl Hats {
         let bright = bright - self.post_hp;
         // Top rolloff rides the accent: soft hats are duller, not just
         // quieter — same stick-energy physics as the snare coupling.
-        let acc = self.accent_ch.max(self.accent_oh);
+        // A dead open hat must not keep a soft closed hat bright forever.
+        let acc = (self.ch_env * self.accent_ch + self.oh_env * self.accent_oh)
+            / (self.ch_env + self.oh_env).max(1e-9);
         let lp_fc = 14000.0 * (0.45 + 0.55 * acc);
         let lp_k = 1.0 - (-std::f32::consts::TAU * lp_fc / self.sample_rate).exp();
         self.lp += lp_k * (bright - self.lp);
@@ -923,6 +950,10 @@ impl DrumMachine {
 
     /// Trigger a named voice directly — the trigger bus itself.
     pub fn trigger(&mut self, voice: DrumVoice, velocity: f32) {
+        // A zero velocity event must not restart a decay or choke a hat.
+        if accent_of(velocity) == 0.0 {
+            return;
+        }
         match voice {
             DrumVoice::Kick => self.kick.trigger(velocity),
             DrumVoice::Snare => self.snare.trigger(velocity),
@@ -1421,6 +1452,55 @@ mod tests {
             .iter()
             .fold(0.0f32, |a, &s| a.max(s.abs()));
         assert!(tail < peak * 0.02, "rim must be all transient, tail={tail}");
+    }
+
+    #[test]
+    fn every_pad_has_a_real_ghost_note() {
+        let mut min_gap = f64::INFINITY;
+        for voice in DrumVoice::ALL {
+            let measure = |vel| {
+                let mut dm = DrumMachine::new(SR);
+                dm.trigger(voice, vel);
+                hit_db(&render(&mut dm, 4800))
+            };
+            let (ghost, mid, full) = (measure(0.22), measure(0.6), measure(1.0));
+            println!("{voice:?} ghost {:+.2} dB, medium {:+.2} dB relative to accent", ghost-full, mid-full);
+            assert!(ghost < mid && mid < full);
+            min_gap = min_gap.min(full - ghost);
+        }
+        assert!(min_gap > 10.0, "the flattest pad only spans {min_gap:.2} dB");
+    }
+
+    #[test]
+    fn zero_velocity_neither_sounds_nor_chokes() {
+        let mut dm = DrumMachine::new(SR);
+        for voice in DrumVoice::ALL {
+            dm.trigger(voice, 0.0);
+        }
+        assert!(!dm.is_active());
+        assert!(render(&mut dm, 4800).iter().all(|&x| x == 0.0));
+        dm.trigger(DrumVoice::OpenHat, 1.0);
+        let decay = dm.hats.oh_coef;
+        dm.trigger(DrumVoice::ClosedHat, 0.0);
+        assert_eq!(dm.hats.oh_coef, decay);
+    }
+
+    #[test]
+    fn spent_open_hat_does_not_brighten_closed_stick() {
+        let mut a = DrumMachine::new(SR);
+        a.trigger(DrumVoice::OpenHat, 1.0);
+        render(&mut a, (2.0 * SR) as usize);
+        // Same oscillator/noise state, different remembered velocity.
+        a.hats.oh_env = 0.0;
+        let mut b = DrumMachine::new(SR);
+        b.trigger(DrumVoice::OpenHat, 1.0);
+        render(&mut b, (2.0 * SR) as usize);
+        b.hats.oh_env = 0.0;
+        b.hats.accent_oh = 0.0;
+        for kit in [&mut a, &mut b] {
+            kit.trigger(DrumVoice::ClosedHat, 0.22);
+        }
+        assert_eq!(render(&mut a, 4800), render(&mut b, 4800));
     }
 
     #[test]
