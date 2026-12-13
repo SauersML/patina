@@ -523,9 +523,7 @@ pub struct Ctx {
 }
 
 impl GuitarScore {
-    /// `_bpm`: the song's tempo (unused since slides take their time cap,
-    /// `gtr_slide`, in seconds at the instrument)
-    pub fn new(tuning: [f32; STRINGS], capo: u8, grid: f64, _bpm: f64) -> Self {
+    pub fn new(tuning: [f32; STRINGS], capo: u8, grid: f64) -> Self {
         GuitarScore {
             tuning,
             capo: capo as f32,
@@ -1465,7 +1463,7 @@ mod tests {
     }
 
     fn run(tokens: &str) -> Vec<(f64, u8, GtrEvent)> {
-        let mut g = GuitarScore::new(STANDARD, 0, 0.5, 120.0);
+        let mut g = GuitarScore::new(STANDARD, 0, 0.5);
         let mut t = 0.0;
         // split as the song tokenizer does: a `[..]` group is one token
         let mut toks: Vec<String> = Vec::new();
@@ -1487,7 +1485,7 @@ mod tests {
     }
 
     fn err(tok: &str) -> String {
-        let mut g = GuitarScore::new(STANDARD, 0, 0.5, 120.0);
+        let mut g = GuitarScore::new(STANDARD, 0, 0.5);
         g.token(tok, 0.0, ctx()).unwrap_err()
     }
 
@@ -1497,7 +1495,7 @@ mod tests {
 
     #[test]
     fn library_shapes_are_their_chords() {
-        let g = GuitarScore::new(STANDARD, 0, 0.5, 120.0);
+        let g = GuitarScore::new(STANDARD, 0, 0.5);
         for (name, shape) in OPEN_CHORDS {
             let c = parse_chord_name(name).unwrap();
             assert_eq!(&c.key, name, "library key");
@@ -1515,7 +1513,7 @@ mod tests {
 
     #[test]
     fn voicings_found_by_search() {
-        let mut g = GuitarScore::new(STANDARD, 0, 0.5, 120.0);
+        let mut g = GuitarScore::new(STANDARD, 0, 0.5);
         assert_eq!(g.chord("C").unwrap(), sh("x32010"));
         assert_eq!(g.chord("B").unwrap(), sh("x24442"));
         assert_eq!(g.chord("F#m").unwrap(), sh("244222"));
@@ -1527,7 +1525,7 @@ mod tests {
             g.chord(name).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
         // drop D: the library is for standard tuning; D still voices
-        let mut d = GuitarScore::new(parse_tuning("dropd").unwrap(), 0, 0.5, 120.0);
+        let mut d = GuitarScore::new(parse_tuning("dropd").unwrap(), 0, 0.5);
         let s = d.chord("D").unwrap();
         assert_eq!(s[5], Some(0.0), "drop-D D uses the low D: {:?}", s);
     }
@@ -1682,7 +1680,7 @@ mod tests {
         let ev = run("E_5:2=dd x32010 8.10.10.9.8.8:1=x");
         assert_eq!(ev.iter().filter(|e| matches!(e.2, GtrEvent::Strum { .. })).count(), 7);
         // capo: frets from the capo
-        let mut g = GuitarScore::new(STANDARD, 2, 0.5, 120.0);
+        let mut g = GuitarScore::new(STANDARD, 2, 0.5);
         g.token("F#4", 0.0, ctx()).unwrap();
         assert!(g.finish().iter().any(|e| matches!(e.2, GtrEvent::Pluck { s: 0, .. })));
     }

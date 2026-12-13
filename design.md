@@ -1,318 +1,27 @@
-# Rust Analog Synth Design Document
+# patina design notes
 
-## 1. Overview and Goals
+## 1. Setter idempotence (house rule)
 
-This document outlines the design for a Rust-based analog synthesizer simulator. Our primary goals are:
+- Song automation re-asserts parameter values every block, so **every
+  setter that allocates, rebuilds filters, re-randomizes, or otherwise
+  resets state MUST early-return when the value is unchanged**. A
+  setter that only stores a float may skip the guard.
+- Violations are subtle and audible: `Talker::set_clarity` once rebuilt
+  its output filters per call and the cascade never rang up (the voice
+  lost its top end); `Chorus::set_mode` rebuilt BBD voices per set
+  event. Guarded examples: `Talker::set_clarity`, `Chorus::set_mode` /
+  `set_rate` / `set_depth`, `Tape::set_drive` / `set_age`,
+  `VoxBox::set_mode`, `BusComp::set_makeup` (every other `BusComp`
+  setter stores a value or a time constant and needs no guard;
+  `buscomp::tests::reasserting_settings_is_a_no_op` pins it), the strip
+  inserts' `Eq3::set` (redesigns a band only on a change) and
+  `Dist::set_mode` (reseeds its ADAA memory only on a change;
+  `inserts::tests::reasserting_a_setting_is_a_no_op`).
+- The next structural parameter you add will hit this trap: write the
+  guard first, and a test that re-asserting the same value leaves
+  internal state untouched (see `chorus::tests::reasserting_the_same_mode_is_a_no_op`).
 
-1. Create a modular, extensible system that can grow from a basic synthesizer to a complex one.
-2. Ensure clean separation of concerns between audio processing, UI, and MIDI handling.
-3. Maintain real-time performance for audio processing.
-4. Allow for easy addition of new features and components.
-5. Leverage Rust's strengths in safety, concurrency, and performance.
-6. Accurately emulate the sound and behavior of analog synthesizer hardware.
-
-## 2. Architecture Design
-
-We will use a layered architecture with clear interfaces between components:
-
-```
-+-------------------+
-|    User Interface |
-+-------------------+
-          |
-+-------------------+
-|    MIDI Handler   |
-+-------------------+
-          |
-+-------------------+
-|    Synth Engine   |
-+-------------------+
-    |            |
-+-------+    +-------+
-| Voice |    |Effects|
-+-------+    +-------+
-    |
-+---------------------------+
-| Oscillator | Filter | LFO |
-+---------------------------+
-    |
-+-------------------+
-|     Envelope      |
-+-------------------+
-```
-
-## 3. Component Breakdown
-
-1. **Synth Engine**: Coordinates all audio processing.
-   - Manages voices using an object pool
-   - Applies global effects
-   - Handles audio device interaction
-
-2. **Voice**: Represents a single synthesizer voice.
-   - Contains Oscillator, Envelope, Filter, and LFO
-   - Implemented as a struct with no runtime polymorphism
-   - Add slight detuning between voices for a richer sound
-   - Implement voice stealing algorithm for polyphony
-
-3. **Oscillator**: Generates raw waveforms.
-   - Implemented as a struct with methods for different waveform types
-   - Uses atomic types for thread-safe parameter updates
-   - Implement analog-style waveform generation with subtle imperfections
-   - Add hard sync capability
-   - Implement FM (Frequency Modulation) between oscillators
-   - Add phase modulation capabilities
-
-4. **Envelope**: Modulates amplitude over time (ADSR).
-   - Implemented as a struct with methods for each stage
-   - Implement non-linear ADSR curves to mimic analog behavior
-   - Add voltage-controlled amplifier (VCA) emulation
-
-5. **Filter**: Shapes the tone of the voice.
-   - Uses traits for different filter types
-   - Implement multiple filter types (Lowpass, Highpass, Bandpass)
-   - Add resonance control
-   - Implement self-oscillation capability
-   - Add filter overdrive/saturation
-   - Emulate analog filter non-linearities and instabilities
-
-6. **LFO (Low Frequency Oscillator)**:
-   - Implement various LFO shapes (sine, triangle, square, random)
-   - Allow LFO to modulate various parameters (pitch, filter cutoff, etc.)
-   - Generative lanes (src/gen.rs): any automation lane takes `{expr}:D`
-     (an expression for D beats at 128 steps a beat, `@N` for N),
-     `{expr}` alone (to the song's end), or `automate x: {expr} during
-     SECTION`. Expressions read t (seconds), b (beats), s, p and v, with
-     math, cycles, steps, step sequences, noise and chaotic systems that
-     are pure functions of time (Lorenz, Rossler, logistic, Henon,
-     Kuramoto coupled oscillators, double pendulum). They are evaluated
-     at load into ordinary parameter events (a song with a `{` is parsed
-     twice so t follows a tempo lane anywhere in the file); held values
-     send one event; the engine's knob smoothing takes the steps
-
-7. **Effects**: Applies post-processing effects.
-   - Implements a trait object-based plugin system for flexibility
-   - Add analog-style chorus
-   - Implement tape-style delay
-   - Add reverb emulation
-   - Per-track strip inserts (src/inserts.rs): a three-band EQ, a drive
-     stage (tanh / hard clip / foldback, ADAA-antialiased; bitcrush and
-     sample-rate reduction), a tempo-synced volume shaper, a sidechain
-     duck keyed by any track; and the master clipper and look-ahead
-     limiter (src/limiter.rs) before the arrangement trim. All out by
-     default, and out is bit-identical. A strip with an insert that has
-     memory (EQ, drive, compressor) takes its channel's summed voice
-     cards once a sample; plain strips still run per card. Engaged, the
-     master stage replaces the tanh soft limit, so its ceiling is the
-     true peak
-   - Buses (`bus NAME tracks=...`, voice_manager.rs): a member's strip
-     output adds into its bus's input instead of the dry sum, and after
-     every instrument has rendered each bus runs once through a strip of
-     its own on a reserved channel (BUS_CHANNEL_BASE + i), so every strip
-     insert, lane and duck key works on a group unchanged. Sends tap the
-     members as before. `bus mix` is a strip on MIX_CHANNEL read after
-     the tape and the bus glitch for its fader, duck and shaper only. A
-     song without buses sums exactly as before
-   - Duck keys: a kit's kick (default), another channel's note-ons
-     (`duck_from=`), the song's DuckHit events (`duck_at=`, expanded at
-     parse), or an onset detector (inserts.rs OnsetDetector) reading the
-     source channel's raw-output tap one sample late
-     (`duck_from=TRACK.onset`)
-   - Resampling (`bounce NAME from A..B tracks=...`, song.rs
-     resolve_bounces): after the parse, each bounce is an offline render
-     of the song soloed to its tracks, cut to its span and loaded into
-     the reels of the `sample=@NAME` tracks. Bounces render in
-     dependency order (one that hears a track playing another renders
-     after it); a cycle is a parse error. The reel is scaled by the
-     inverse of the deck gain, the bus scale and the output trim, so a
-     pick at velocity 1 replays at the printed level
-   - Slice tracks (`slice=N`, sampler.rs): a pick is a SliceOn event
-     whose SliceHit carries the slice, direction, semitones, gain and
-     pan; the head plays that slice as its region. Transposition is by
-     resample, or with `stretch` by 40 ms Hann grains at half overlap,
-     each placed by WSOLA (best correlation over +/-8 ms with what the
-     playing grain reads next), read at the pitch's speed while the
-     time cursor walks at the tape's own speed. Keyboard notes take the
-     old path unchanged (hit gain 1, pan 0, no hit semitones)
-   - Cross-track routing (src/xmod.rs): any track's strip signal (after
-     its inserts, before its fader) drives another track at audio rate.
-     Song syntax, on the driven track: `fm_from=SRC fm=D` (linear FM,
-     f0·(1 + D·m)), `filter_fm_from=SRC filter_fm=D` (D octaves per unit),
-     `ringmod_from=SRC ringmod=D` (times 1 − D + D·m), and
-     `feed_from=SRC feed=G feed_time=S feed_tone=HZ feed_limit=DB` (routed
-     feedback through a delay, a lowpass, a DC blocker and a safety
-     limiter). Routes read their sources one sample late, so any graph,
-     loops included, runs in one pass in any track order. FM'd cards run
-     their oscillators 4x oversampled through half-band decimators; the
-     ring modulator multiplies at 2x; the feed limiter is a gain rider
-     into a 2x-oversampled soft saturator and a soft guard at the
-     ceiling. Songs with no routes build none of it (bit-identical)
-   - Mix-bus compressor (src/buscomp.rs): the SSL G-series bus comp,
-     after the effect returns and before the tape, like a console bus
-     compressor printing to cassette. Out by default and bit-identical
-     when out; its sidechain listens while out so the meter reads and IN
-     lands on a settled gain. comp_ratio is the ratio N:1 (1..20); before
-     dd3d1c8 it was the switch position (0 = 2:1, 1 = 4:1, 2 or more =
-     10:1), so an old song converts 0, 1, 2+ to 2, 4, 10
-
-8. **Physical instruments** (src/physical.rs): a stiff waveguide string
-   and a modal resonator bank, one per song track, each its own strip.
-   - String: a delay loop solved to the note's period exactly, a one-pole
-     loss fitted to the T60 and its damping, a fitted allpass cascade for
-     stiffness (partial k at k f0 sqrt(1 + B k^2)); plucked, struck or
-     bowed (stick-slip friction) at a point along it
-   - Modal bank: up to 512 two-pole modes from a preset or a `modes`
-     table, a port of Hypha's numpy reference; struck, noise-burst,
-     noise-bowed, or driven by another track's audio (`excite=`)
-   - Knob changes on a sounding bank glide; leaving modes die away; the
-     output bends under a ceiling, so no setting runs away
-   - Song syntax: `track lute string str_stiff=0.0003 str_decay=4`,
-     `track bell modal=bell`, `modes chime 1 2.76:2 5.4:1:0.5`,
-     `track plate modal=plate excite=drums`
-
-9. **Additive voice** (src/additive.rs): up to 512 sine partials a note
-   (ratio, amp, pan each), shaped by tilt, odd/even, inharmonic stretch,
-   detune spread, a moving comb and a stereo fan; a port of Hypha's
-   numpy reference
-   - Knobs glide (~15 ms), then are read per 64-sample block and
-     interpolated across it; partials are complex rotators carried from
-     block to block, so no sine runs per sample
-   - Song syntax: `track pad additive add_partials=256 add_tilt=0.7`,
-     `partials organ 1 2:0.5 3:0.3:-0.5`, `track org additive=organ`,
-     lanes such as `automate pad.add_comb_phase`
-
-10. **Free tuning** (src/tuning.rs): notes in Hz (`220hz`) or cents
-    (`A4+13.7c`), and tuning tables (`tuning dj just root=D4`, `edo19`,
-    `bp`, `cents=` / `ratios=` lists, Scala `scl=` files) that a track
-    names with `tuning=`. The parser gives each pitch the nearest key the
-    track is not holding at another pitch and sends its cents ahead of the
-    note-on; every pitched engine adds them, and 12-TET sends none
-
-11. **MIDI Handler**: Processes MIDI input.
-   - Uses a custom enum for type-safe MIDI events
-
-12. **User Interface**: Provides control over synth parameters.
-   - Implemented using egui for immediate mode GUI
-   - Communicates with audio thread via Arc<Mutex<>>
-
-13. **Real-time Audio Processing:**
-    - Use lock-free data structures and atomic types for parameter updates
-    - Minimize allocations in the audio callback
-    - Implement oversampling for alias reduction
-
-## 4. Rust-Specific Design Considerations
-
-1. **Thread Safety and Communication**:
-   - Use `Arc<Mutex<>>` for shared state that requires complex operations
-   - Implement a lock-free ring buffer for audio thread communication
-   - Use atomics for simple shared state (e.g., global volume)
-
-2. **Memory Management**:
-   - Implement an object pool for voice allocation to avoid runtime allocations
-   - Use `const` generics for fixed-size audio buffers
-
-3. **Zero-Cost Abstractions**:
-   - Define traits for Oscillator, Envelope, and Filter interfaces
-   - Use static dispatch where possible for performance
-
-4. **Type Safety**:
-   - Implement newtype patterns for units like Frequency and Amplitude
-   - Use a type-safe builder pattern for synth configuration
-
-5. **Error Handling**:
-   - Define a custom `SynthError` enum that encapsulates all possible errors
-   - Use `Result` types consistently, avoiding panics in audio threads
-
-6. **Concurrency Patterns**:
-   - Use channels for non-real-time communication between threads
-   - Explore lock-free data structures for real-time parameter updates
-
-7. **Optimization**:
-   - Utilize SIMD instructions for audio processing where applicable
-   - Avoid allocations and blocking operations in the audio thread
-
-8. **SIMD Optimization**:
-   - Use Rust's SIMD intrinsics for parallel processing of audio samples
-
-9. **Setter Idempotence (house rule)**:
-   - Song automation re-asserts parameter values every block, so **every
-     setter that allocates, rebuilds filters, re-randomizes, or otherwise
-     resets state MUST early-return when the value is unchanged**. A
-     setter that only stores a float may skip the guard.
-   - Violations are subtle and audible: `Talker::set_clarity` once rebuilt
-     its output filters per call and the cascade never rang up (the voice
-     lost its top end); `Chorus::set_mode` rebuilt BBD voices per set
-     event. Guarded examples: `Talker::set_clarity`, `Chorus::set_mode` /
-     `set_rate` / `set_depth`, `Tape::set_drive` / `set_age`,
-     `VoxBox::set_mode`, `BusComp::set_makeup` (every other `BusComp`
-     setter stores a value or a time constant and needs no guard;
-     `buscomp::tests::reasserting_settings_is_a_no_op` pins it), the strip
-     inserts' `Eq3::set` (redesigns a band only on a change) and
-     `Dist::set_mode` (reseeds its ADAA memory only on a change;
-     `inserts::tests::reasserting_a_setting_is_a_no_op`).
-   - The next structural parameter you add will hit this trap: write the
-     guard first, and a test that re-asserting the same value leaves
-     internal state untouched (see `chorus::tests::reasserting_the_same_mode_is_a_no_op`).
-
-## 5. Key Rust Patterns and Features to Utilize
-
-1. **Traits**: For defining common interfaces (e.g., `Oscillator`, `Effect`)
-2. **Enums**: For representing different types (e.g., waveforms, MIDI events)
-3. **Generics** and **PhantomData**: For type-safe configurations
-4. **Atomic Types**: For lock-free sharing of simple values
-5. **Channels**: For communication between non-audio threads
-6. **Unsafe Code**: Carefully used for performance-critical sections, with clear safety documentation
-7. **Macros**: For generating repetitive code (e.g., parameter setters)
-8. **Type State Pattern**: For enforcing correct usage of the synthesizer API
-9. **Const Generics**: For compile-time configuration of oversampling rates and buffer sizes
-
-## 6. Analog-Specific Considerations
-
-1. **Oscillator Drift**:
-   - Implement subtle frequency drift to emulate temperature changes in analog circuits
-   - Use noise generators to add slight instability to oscillator pitch
-
-2. **Filter Behavior**:
-   - Model non-linear behavior of filter cutoff and resonance
-   - Implement filter saturation for overdrive effects
-   - Ladder filter
-
-3. **Envelope Non-Linearity**:
-   - Model the non-linear charging and discharging of capacitors in analog ADSR circuits
-
-4. **Component Tolerances**:
-   - Simulate variations in component values to add subtle differences between voices
-
-5. **Analog Warmth**:
-   - Implement soft clipping and saturation throughout the signal path
-   - Add subtle harmonic distortion to mimic analog circuitry
-
-6. **Noise and Imperfections**:
-   - Add low-level noise to various stages of the signal path
-   - Implement "zipper noise" reduction for parameter changes
-
-7. **Power Supply Simulation**:
-   - Model subtle fluctuations in power supply to affect overall sound
-
-8. **Anti-Aliasing**:
-   - Implement oversampling and appropriate anti-aliasing filters
-
-9. **Analog-Style Modulation**:
-   - Implement cross-modulation between oscillators
-   - Allow audio-rate modulation of filter parameters
-
-## 7. Performance Optimizations
-
-1. Implement vectorized operations using SIMD for core DSP functions
-2. Optimize memory access patterns for cache-friendly processing
-3. Implement multi-threading for parallel voice processing
-
-## 8. Future Considerations
-
-1. Explore async Rust for non-audio tasks if beneficial
-2. Consider FFI for integrating with existing audio or MIDI libraries
-3. Investigate using WebAssembly for a web-based version of the synthesizer
-4. Implement a flexible audio graph using traits and generics
-## 9. Feel: what the floor does (`patina feel`)
+## 2. Feel: what the floor does (`patina feel`)
 
 `patina feel <song.song | file.wav | file.mid>` plays a piece through a
 modelled big sound system and reports what a body in the floor or soil
@@ -335,7 +44,7 @@ analysis rate. The exact analog response is what the JSON and
 `examples/feel_venues.rs` print, and the tests hold the digital filters to
 it (within 1% at 50 Hz for the whole chain, 0.2% for Wk).
 
-### 9.1 Sound system
+### 2.1 Sound system
 
 - **Mono**: (L + R) / 2. A song is first normalized the way `--render`
   normalizes a bounce (peak to −1 dBFS), since that is the file a sound
@@ -351,7 +60,7 @@ it (within 1% at 50 Hz for the whole chain, 0.2% for Wk).
   L-Acoustics KS28 is −10 dB at 25 Hz); the house sub is a sealed box,
   2nd order (Qtc 0.707) at 25 Hz. `--sub-hz`, `--sealed`, `--vented`.
 
-### 9.2 Level: digital full scale to pressure and force
+### 2.2 Level: digital full scale to pressure and force
 
 `--level` names the peak SPL at 1 m (half space, sub on the ground) that a
 full-scale sub-band signal reaches, i.e. where the system's limiter sits:
@@ -386,7 +95,7 @@ or any number (`--level 128`). Assumptions, all stated in every report:
   scale slightly on a transient), and the system is linear throughout:
   soil strains here are around 10⁻⁶, far below where soil softens.
 
-### 9.3 Venues
+### 2.3 Venues
 
 Each venue reduces to a static compliance C at the body (metres per
 pascal of the sub's 1 m pressure), one resonance f0 and its Q:
@@ -475,7 +184,7 @@ perception threshold once weighted); per pascal the timber floor moves 20
 to 550 times more than either (most near its 28 Hz resonance) and rings
 nine times longer than the field.
 
-### 9.4 Human feel
+### 2.4 Human feel
 
 - **Wk** (ISO 2631-1:1997, vertical whole-body), built from the
   standard's Annex A: band limiting (Butterworth high-pass 0.4 Hz,
@@ -497,7 +206,7 @@ nine times longer than the field.
   uncomfortable; 1.25-2.5 very; over 2 extremely uncomfortable. The bands
   overlap on purpose; a value in two is reported as between them.
 
-### 9.5 What the report reads
+### 2.5 What the report reads
 
 - **Hits** (a kick or a bass note's onset): on the Wk signal's 25 ms
   r.m.s. at 5 ms hops, a rise of 6 dB over the quietest point 15-60 ms
@@ -566,7 +275,7 @@ nine times longer than the field.
   tactile transducer at that scale needs its own calibration (shaker,
   amplifier, the mass on it); the file keeps the waveform and the scale.
 
-### 9.6 Not modelled
+### 2.6 Not modelled
 
 The sound on the body through the air (chest and trouser-leg buzz, which
 at a festival is most of what is felt), horizontal ground motion, room
@@ -575,7 +284,7 @@ far harder than any PA), limiters and power compression, the body's own
 mass loading the soil (it moves with the ground here), and anything from
 the tops.
 
-### 9.7 Sources
+### 2.7 Sources
 
 - ISO 2631-1:1997, Mechanical vibration and shock: evaluation of human
   exposure to whole-body vibration, Annex A (weightings), Table 3, Annex C.
@@ -592,7 +301,7 @@ the tops.
 - EN 1995-1-1 (Eurocode 5) 7.3: timber floor vibration, 1% damping.
 - L-Acoustics KS28 data sheet: 143 dB peak at 1 m.
 
-## 10. Space: grains, spectra, a head and bodies
+## 3. Space: grains, spectra, a head and bodies
 
 Four inserts that change where and in what a sound is heard: a granular
 engine (src/granular.rs), a spectral processor (src/spectral_fx.rs),
@@ -614,7 +323,7 @@ line (`gran=0.7`) reaches that track's insert; an unscoped lane
 range in the parameter table (`patina --params`); none is a host
 parameter.
 
-### 10.1 Granular
+### 3.1 Granular
 
 ```
 track pad patch=aurora gran=0.7 gran_size=150 gran_density=40 gran_spray=0.4 gran_pan_scatter=0.8
@@ -682,7 +391,7 @@ to Poisson onsets). Not a lane: `gran_pitches=0,7,12` on the track line
   so 256 always sounding, with pitch scatter and reverse) renders in
   26 s of CPU time.
 
-### 10.2 Spectral inserts
+### 3.2 Spectral inserts
 
 ```
 track voice patch=cassette-choir gain=0      # muted, still feeding the morph
@@ -723,7 +432,7 @@ about 1 kHz), `spec_mix`.
   has it (0.019 against 0.018).
 - **Cost**: four full inserts plus one on the bus, 60 s: 11 s.
 
-### 10.3 Binaural placement
+### 3.3 Binaural placement
 
 ```
 track bird patch=glintbell azimuth=-60 distance=3
@@ -763,7 +472,7 @@ unscoped placement lane is an error.
 - **Cost**: eight placed, orbiting and moving tracks for 60 s: 36 s of CPU,
   against 21 s for the same song unplaced.
 
-### 10.4 Bodies
+### 3.4 Bodies
 
 ```
 track bell patch=mallet body=glass..cathedral body_mix=0.8
@@ -808,7 +517,7 @@ an error.
 - **Cost**: five bodies morphing at once (four tracks and the bus, 85
   responses), 60 s: 40 s of CPU.
 
-### 10.5 Sources
+### 3.5 Sources
 
 - C. P. Brown and R. O. Duda, "A structural model for binaural sound
   synthesis", IEEE Trans. Speech and Audio Processing 6(5), 1998.
