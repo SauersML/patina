@@ -3124,13 +3124,6 @@ impl VoiceManager {
 
     // --- The voice box --------------------------------------------------
 
-    /// Queue a syllable for the voice; the next vox note-on sings it.
-    pub fn set_lyric(&mut self, channel: u16, syl: Syllable) {
-        if channel == VOX_CHANNEL {
-            self.vox.source.set_syllable(syl);
-        }
-    }
-
     /// Speak a syllable ahead of its note (the vowel-on-the-beat lead):
     /// the onset consonants start now; the vox note-on that follows
     /// pitches and holds the nucleus.

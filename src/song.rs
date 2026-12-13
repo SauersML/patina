@@ -2395,12 +2395,6 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
     Ok(song)
 }
 
-/// A voice from `patches/NAME.patch` — a song track's `patch=`, or the
-/// `--patch` a MIDI file's channels play.
-pub(crate) fn load_patch_file(name: &str) -> Result<ParamValues, String> {
-    params_from_patch(&read_patch_file(name)?)
-}
-
 /// The text of `patches/NAME.patch`.
 pub(crate) fn read_patch_file(name: &str) -> Result<String, String> {
     let path = format!("patches/{}.patch", name);

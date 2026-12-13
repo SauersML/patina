@@ -48,10 +48,6 @@ impl PitchTrack {
     pub fn voiced(&self, j: usize) -> bool {
         self.f0.get(j).map_or(false, |&f| f > 0.0)
     }
-    /// The frame nearest `t` seconds.
-    pub fn frame_at(&self, t: f64) -> usize {
-        ((t / self.hop).round().max(0.0) as usize).min(self.f0.len().saturating_sub(1))
-    }
 }
 
 /// Lowest and highest f0 the tracker looks for (a bass's low E to a

@@ -1098,11 +1098,6 @@ impl VoxSource {
         x * 0.28 + hiss * 0.45
     }
 
-    /// True while anything is sounding or queued.
-    pub fn speaking(&self) -> bool {
-        self.cur.is_some() || !self.queue.is_empty()
-    }
-
     /// The prosody's current pitch offset in semitones (test telemetry).
     #[cfg(test)]
     pub(crate) fn prosody_st(&self) -> f32 {
