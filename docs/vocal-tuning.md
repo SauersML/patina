@@ -85,7 +85,10 @@ Here c is the sung center and C the new one.
   scoop and wobble and is only re-centered. This is what keeps it from
   sounding like auto-tune.
 - **Legato steps.** Between legato notes the sung slide is kept and its
-  ends move to the new centers. `transition=MS` replaces it with a smooth
+  ends move to the new centers. Inside the slide each note's own line is
+  blended (its center, drift and vibrato settings), so a note asked to
+  hold flatter is as flat at its edge as in its core; with both at 1 this
+  is the sung slide moved. `transition=MS` replaces it with a smooth
   glide of that length.
 - **Hard steps.** `transition=0` gives the hard step of the auto-tune
   effect: zero retune speed, flat vibrato. It is never a default.

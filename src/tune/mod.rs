@@ -698,9 +698,16 @@ pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
             let fast = pitch[j] - slow[j];
             match pb.transition {
                 None => {
-                    // as sung, its ends moved to the new centers
+                    // As sung, read by each note's own settings and blended:
+                    // with drift and vibrato at 1 this is the sung slide with
+                    // its ends moved to the new centers; a note asked to hold
+                    // flatter keeps its edge as flat as its core, so the
+                    // slide never splices the raw sung wobble back in.
                     let u = smoothstep((j as f64 - l as f64) / (r - l).max(1) as f64);
-                    pitch[j] + (pa.to - pa.from) * (1.0 - u) + (pb.to - pb.from) * u
+                    let s = if slow[j].is_nan() { pitch[j] } else { slow[j] };
+                    let line =
+                        |p: &Plan, c: f64| p.to + p.drift * (s - c) + p.vibrato * (pitch[j] - s);
+                    line(pa, na.center) * (1.0 - u) + line(pb, nb.center) * u
                 }
                 Some(ms) => {
                     let h = 0.5 * ms / 1000.0 / hop;
@@ -1204,6 +1211,47 @@ mod tests {
                 "{}",
                 check::report(&c, None)
             );
+        }
+    }
+
+    #[test]
+    fn a_flattened_note_keeps_its_edge_as_flat_as_its_core() {
+        // regression: a legato step between two notes asked for no drift
+        // and no vibrato spliced the raw sung wobble back in at their
+        // shared edge, a bump the size of the wobble on a held note
+        let rate = 24000.0;
+        let line = |t: f64| {
+            let base = if t < 0.4 { 6000.0 } else { 6300.0 };
+            base + 40.0 * (std::f64::consts::TAU * 6.0 * t).sin()
+        };
+        let mut x = sing(&line, 0.8, rate);
+        x.extend(std::iter::repeat(0.0).take((0.2 * rate) as usize));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        assert!(an.notes[1].joined, "{}", note_table(&an, None));
+        let mut set = NoteSettings::default();
+        set.drift = Some(0.0);
+        set.vibrato = Some(0.0);
+        let req = Request {
+            edits: vec![(Select::parse("all").unwrap(), set)],
+            ..Default::default()
+        };
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        let q = target_curve(&an, &plans);
+        let (lo, hi) = (plans[0].to.min(plans[1].to), plans[0].to.max(plans[1].to));
+        for n in &an.notes {
+            for j in n.a..n.b {
+                if !q[j].is_nan() {
+                    assert!(
+                        q[j] > lo - 2.0 && q[j] < hi + 2.0,
+                        "frame {}: {:.1} cents outside {:.1}..{:.1}",
+                        j,
+                        q[j],
+                        lo,
+                        hi
+                    );
+                }
+            }
         }
     }
 
