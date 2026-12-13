@@ -251,6 +251,8 @@ pub struct GString {
     len: f64,
     slide: Option<Slide>,
     action: f64,
+    /// Additional high-frequency internal loss factor (dimensionless).
+    extra_loss: f64,
     /// modes in use
     k: usize,
     // per mode
@@ -340,6 +342,7 @@ impl GString {
             len: neck.scale,
             slide: None,
             action: 1.0,
+            extra_loss: 0.0,
             k: 0,
             kap: z(),
             kap2: z(),
@@ -483,6 +486,17 @@ impl GString {
         if (t - self.tension).abs() > 1e-12 * self.t0 {
             self.tension = t;
             self.dirty_geom = true;
+        }
+    }
+
+    /// Extra internal dissipation, independent of palm or finger contact.
+    /// The loss factor rolls into its plateau over the upper partials;
+    /// 600 Hz and the maximum loss are voicing choices, not measurements.
+    pub fn set_loss(&mut self, amount: f64) {
+        let loss = 0.004 * amount.clamp(0.0, 1.0);
+        if loss != self.extra_loss {
+            self.extra_loss = loss;
+            self.dirty_damp = true;
         }
     }
 
@@ -959,6 +973,14 @@ impl GString {
             // Woodhouse 2012 eq. 4
             let eta = (t * (p.eta_f + p.eta_a / w0) + ei * p.eta_b * k2) / (t + ei * k2);
             let mut sigma = 0.5 * w0 * eta;
+            // An optional smooth high-frequency loss shelf. As with the
+            // preset loss, sigma = omega * eta / 2, not an output filter:
+            // the bridge and sympathetic strings hear the shorter decay.
+            if self.extra_loss > 0.0 {
+                const WC: f64 = 2.0 * PI * 600.0;
+                let w2 = w0 * w0;
+                sigma += 0.5 * w0 * self.extra_loss * w2 / (w2 + WC * WC);
+            }
             // a dashpot R spread as a Gaussian about x damps mode k by
             // R <sin^2(kappa x)> / (mu L) (its share of the modal mass)
             for &(x, sw, r) in &damp[..nd] {
@@ -1395,6 +1417,23 @@ mod tests {
             println!("partial {k}: {:.2} cents off B's, stretch {harm:.2} cents", cents(got, want));
             assert!(cents(got, want).abs() < 1.5, "partial {k}: {got} vs {want}");
         }
+    }
+
+    #[test]
+    fn extra_loss_shortens_upper_partials_without_retuning() {
+        let mut s = string(Preset::Steel, 5);
+        let before = s.a2.clone();
+        let frequencies = s.w0.clone();
+        s.set_loss(1.0);
+        s.recompute();
+        // a2 = exp(-2 sigma dt); compare actual pole radii, per second.
+        let extra = |i: usize| (before[i] / s.a2[i]).ln() / (2.0 * s.dt);
+        assert!(extra(0) > 0.0 && extra(0) < 0.05);
+        assert!(extra(11) > 8.0);
+        assert_eq!(s.w0, frequencies);
+        s.set_loss(0.0);
+        s.recompute();
+        assert_eq!(s.a2, before);
     }
 
     #[test]

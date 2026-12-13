@@ -226,6 +226,11 @@ impl GuitarInstrument {
             Param::GtrVibRate => self.p.vib_rate = v,
             Param::GtrAngle => self.p.angle = Some(v),
             Param::GtrPush => self.p.push = v,
+            Param::GtrLoss => {
+                for string in &mut self.strings {
+                    string.set_loss(v as f64);
+                }
+            }
             _ => return false,
         }
         true

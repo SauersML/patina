@@ -117,6 +117,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrHuman
             | Param::GtrVibRate
             | Param::GtrAngle
+            | Param::GtrLoss
             | Param::GtrPush
     )
 }

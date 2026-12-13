@@ -1108,6 +1108,7 @@ param_table! {
     // before it lets go (0: from gtr_finger, 1.5 ms plectrum .. 100 ms
     // fingertip): how fast the stroke is
     GtrPush:         "gtr_push",       None,      (0.0, 0.1, Lin);
+    GtrLoss:         "gtr_loss",       None,      (0.0, 1.0, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1702,6 +1703,7 @@ impl Param {
             | Param::GtrHuman
             | Param::GtrVibRate
             | Param::GtrAngle
+            | Param::GtrLoss
             | Param::GtrPush => vm.set_instrument_all(self, value),
         }
     }
