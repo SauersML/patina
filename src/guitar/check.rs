@@ -1381,12 +1381,14 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// radiation restored, Nylon pick 2*7 (+12.7 dB) and Nylon finger 1*6
 /// (+4.8 dB), and Nylon finger 2*7 (+0.9 dB with per-sample pick contact
 /// release) now beat the open G string and join the main suite, while
-/// Steel finger 2*7 (vs open A2/E2 partials) and Nylon finger 2*4 (vs
-/// open G3 at 195.4 Hz) enter the sympathetic rival set.
-pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 4] = [
+/// Steel finger 2*7 (vs open A2/E2 partials) enters the sympathetic
+/// rival set. Nylon finger 2*4 (vs open G3 at 195.4 Hz) entered it at a
+/// 0.0 dB tie; with the force-dependent slip (#14) and the set-back
+/// saddle (#19) together it sounds at its partial (987.8 Hz for 988.3)
+/// and is checked with the main suite.
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 3] = [
     (Preset::Steel, true, 2, 7, &[5, 6], -6.8),
     (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -12.7),
-    (Preset::Nylon, true, 2, 4, &[3], 0.0),
     (Preset::Nylon, true, 2, 6, &[3], -3.7),
 ];
 
