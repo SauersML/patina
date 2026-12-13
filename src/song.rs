@@ -1109,7 +1109,8 @@ param_table! {
     // the edge the string slips off (0 hard: a plectrum's or a nail's ..
     // 1 a fingertip's flesh; unset, it follows the hand), palm mute,
     // string height times the setup's, seconds a strum takes across six
-    // strings, the hands' scatter, vibrato rate in Hz
+    // strings, the hands' scatter, vibrato rate in Hz, the longest a slide
+    // takes to arrive (seconds; the hand's speed)
     GtrPos:          "gtr_pos",        None,      (0.03, 0.5, Lin);
     GtrFinger:       "gtr_finger",     None,      (0.0, 1.0, Lin);
     GtrEdge:         "gtr_edge",       None,      (0.0, 1.0, Lin);
@@ -1127,6 +1128,7 @@ param_table! {
     // fingertip): how fast the stroke is
     GtrPush:         "gtr_push",       None,      (0.0, 0.1, Lin);
     GtrLoss:         "gtr_loss",       None,      (0.0, 1.0, Lin);
+    GtrSlide:        "gtr_slide",      None,      (0.005, 1.0, Log);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1731,7 +1733,8 @@ impl Param {
             | Param::GtrVibRate
             | Param::GtrAngle
             | Param::GtrLoss
-            | Param::GtrPush => vm.set_instrument_all(self, value),
+            | Param::GtrPush
+            | Param::GtrSlide => vm.set_instrument_all(self, value),
         }
     }
 
@@ -7891,9 +7894,10 @@ mod tests {
         // the bend's span: 1 beat at 120 bpm = 0.5 s
         assert!(gtr.iter().any(|(_, e)| matches!(e, GtrEvent::Bend { semis, secs, .. }
             if *semis == 2.0 && (*secs - 0.5).abs() < 1e-9)));
-        // the slide arrives after 0.12 s
+        // the slide's event carries half its segment, 0.25 beat at 120 bpm
+        // = 0.125 s (the instrument caps it at gtr_slide, 0.12 s)
         assert!(gtr.iter().any(|(_, e)| matches!(e, GtrEvent::Slide { secs, .. }
-            if (*secs - 0.12).abs() < 1e-6)));
+            if (*secs - 0.125).abs() < 1e-6)));
         // the stop at beat 20 = 10 s
         assert!(gtr.iter().any(|(t, e)| (*t - 10.0).abs() < 1e-9
             && matches!(e, GtrEvent::Damp { s: 255, .. })));

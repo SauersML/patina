@@ -119,6 +119,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrAngle
             | Param::GtrLoss
             | Param::GtrPush
+            | Param::GtrSlide
     )
 }
 
@@ -151,6 +152,9 @@ pub struct GtrParams {
     /// seconds the picking hand holds and loads the string before it
     /// lets go; 0 = from `finger` (1.5 ms plectrum .. 100 ms fingertip)
     pub push: f32,
+    /// the longest a slide takes to arrive, s (a slide arrives after half
+    /// its segment, or this, whichever is sooner)
+    pub slide: f32,
 }
 
 impl Default for GtrParams {
@@ -166,6 +170,7 @@ impl Default for GtrParams {
             vib_rate: 5.5,
             angle: None,
             push: 0.0,
+            slide: 0.12,
         }
     }
 }
