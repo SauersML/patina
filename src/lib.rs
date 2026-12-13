@@ -71,6 +71,7 @@ pub mod sources;
 pub mod spectral;
 pub mod spectral_fx;
 pub mod spring;
+pub mod strings;
 pub mod substrate;
 pub mod talker;
 pub mod tape;
