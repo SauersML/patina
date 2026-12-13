@@ -80,6 +80,7 @@ pub fn is_modal_param(p: Param) -> bool {
             | Param::ModalBurst
             | Param::ModalMute
             | Param::ModalSeed
+            | Param::ModalDiffuse
     )
 }
 
@@ -373,6 +374,8 @@ pub struct ModalParams {
     pub modes: usize,
     pub hard: f32,
     pub burst: f32,
+    /// Fraction of a noise strike radiated as diffuse contact instead of discrete modes.
+    pub diffuse: f32,
     pub mute: f32,
     /// 0 = free-running per-voice RNG; >0 = reset RNG to this seed on each attack
     pub seed: u32,
@@ -390,6 +393,7 @@ impl Default for ModalParams {
             modes: MAX_MODES,
             hard: 0.7,
             burst: 0.05,
+            diffuse: 0.0,
             mute: 0.0,
             seed: 0,
         }
@@ -1271,6 +1275,12 @@ struct ModalVoice {
     burst_len: usize,
     burst_c: f64,
     burst_z: f64,
+    // Direct contact uses the same random stream as the resonators. Sample
+    // its colour and mix at note-on so automation cannot step a ringing hit.
+    diffuse: f64,
+    contact_hp: f64,
+    contact_lp: f64,
+    contact_z: [f64; 4],
     rng: Rng,
     gate: f64,
     /// how far the damper has shortened every T60 (1 = not at all)
@@ -1306,6 +1316,10 @@ impl ModalVoice {
             burst_len: 0,
             burst_c: 0.0,
             burst_z: 0.0,
+            diffuse: 0.0,
+            contact_hp: 0.0,
+            contact_lp: 0.0,
+            contact_z: [0.0; 4],
             rng: Rng::new(crate::rng::seed(0x40da1 + index as u32)),
             gate: 0.0,
             damper: 1.0,
@@ -1392,6 +1406,7 @@ impl ModalVoice {
             self.gate = (self.gate - down).max(0.0);
         }
         let mut x = input * self.gate;
+        let mut direct = 0.0;
         if let Some(s) = &self.strike {
             x += s[self.burst_n] * self.vel;
             self.burst_n += 1;
@@ -1403,7 +1418,28 @@ impl ModalVoice {
             let t = self.burst_n as f64 / self.burst_len as f64;
             let noise = self.rng.bipolar() as f64;
             self.burst_z = noise * (1.0 - self.burst_c) + self.burst_c * self.burst_z;
-            x += self.burst_z * (1.0 - t) * (1.0 - t) * self.vel * 6.0;
+            let strike = self.burst_z * (1.0 - t) * (1.0 - t) * self.vel * 6.0;
+            if self.diffuse == 0.0 {
+                x += strike;
+            } else {
+                // Scrape, wires and air radiate over a continuum between the
+                // poles. Two high-pass and two low-pass sections keep that
+                // component clear of the fundamental and the Nyquist edge.
+                let mut contact = noise;
+                for z in &mut self.contact_z[..2] {
+                    *z += self.contact_hp * (contact - *z);
+                    contact -= *z;
+                }
+                for z in &mut self.contact_z[2..] {
+                    *z += self.contact_lp * (contact - *z);
+                    contact = *z;
+                }
+                // The contacts separate progressively. Unlike the quadratic
+                // blow driving the body, they persist into the back of a hit.
+                let env = (1.0 - t * t) * (1.0 - t * t);
+                direct = 0.62 * self.vel * self.diffuse * contact * env;
+                x += strike * (1.0 - self.diffuse);
+            }
             self.burst_n += 1;
         }
         if p.excite == 2 {
@@ -1450,8 +1486,8 @@ impl ModalVoice {
         let (near, far) = (((1.0 + self.spread) / 2.0).sqrt(), ((1.0 - self.spread) / 2.0).sqrt());
         let even = (al[0] + al[1]) + (al[2] + al[3]);
         let odd = (ar[0] + ar[1]) + (ar[2] + ar[3]);
-        let l = even * near + odd * far;
-        let r = even * far + odd * near;
+        let l = even * near + odd * far + direct;
+        let r = even * far + odd * near + direct;
         self.n_sample += 1;
         if self.n > self.count && self.n_sample >= self.fade_until {
             for m in self.count..self.n {
@@ -1589,6 +1625,13 @@ impl ModalInstrument {
                 let fc = (500.0 + 15000.0 * p.hard as f64).min(0.45 * sr);
                 v.burst_c = (-2.0 * PI * fc / sr).exp();
                 v.burst_z = 0.0;
+                v.diffuse = p.diffuse.clamp(0.0, 1.0) as f64;
+                if v.diffuse > 0.0 {
+                    let pole = |hz: f64| 1.0 - (-2.0 * PI * hz.min(0.45 * sr) / sr).exp();
+                    v.contact_hp = pole(0.19 * fc);
+                    v.contact_lp = pole(0.55 * fc);
+                    v.contact_z = [0.0; 4];
+                }
                 if p.seed > 0 {
                     v.rng = Rng::new(crate::rng::seed(p.seed));
                 }
@@ -1848,6 +1891,7 @@ impl Instrument {
                     Param::ModalModes => p.modes = v.round() as usize,
                     Param::ModalHard => p.hard = v,
                     Param::ModalBurst => p.burst = v,
+                    Param::ModalDiffuse => p.diffuse = v,
                     Param::ModalMute => p.mute = v,
                     Param::ModalSeed => p.seed = v.round().max(0.0) as u32,
                     _ => return false,
@@ -1859,6 +1903,7 @@ impl Instrument {
                         | Param::ModalBurst
                         | Param::ModalMute
                         | Param::ModalSeed
+                        | Param::ModalDiffuse
                 ) {
                     m.changed();
                 }
@@ -2370,6 +2415,37 @@ pub(crate) mod tests {
                     assert!(peak <= GUARD_V, "{kind:?} end {end} excite {excite}: peak {peak} V");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn modal_diffuse_is_seeded_and_latched_only_on_noise_strikes() {
+        let kind = InstrumentKind::Modal(ModeSet::preset("plate").unwrap());
+        let hit = |excite, mix, seed, change| {
+            let mut inst = Instrument::new(&spec(kind.clone()), SR);
+            inst.set_param(Param::ModalExcite, excite);
+            inst.set_param(Param::ModalBurst, 0.025);
+            inst.set_param(Param::ModalSeed, seed);
+            inst.set_param(Param::ModalDiffuse, mix);
+            inst.note_on(60, 0.0, 0.8);
+            (0..2400).map(|i| {
+                if change && i == 80 {
+                    inst.set_param(Param::ModalDiffuse, 0.0);
+                }
+                inst.render(0.0).0
+            }).collect::<Vec<_>>()
+        };
+        let wet = hit(1.0, 1.0, 42.0, false);
+        assert_eq!(wet, hit(1.0, 1.0, 42.0, true));
+        assert_ne!(wet, hit(1.0, 1.0, 43.0, false));
+        assert!(wet.iter().all(|v| v.is_finite()));
+        assert!(wet[400..800].iter().any(|v| v.abs() > 0.01));
+        assert!(wet[1201..].iter().all(|&v| v == 0.0));
+        assert_eq!(hit(0.0, 0.0, 42.0, false), hit(0.0, 1.0, 42.0, false));
+        let dry = hit(1.0, 0.0, 42.0, false);
+        let half = hit(1.0, 0.5, 42.0, false);
+        for ((a, b), c) in wet.iter().zip(dry).zip(half) {
+            assert!((0.5 * (*a + b) - c).abs() < 1e-5);
         }
     }
 

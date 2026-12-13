@@ -1166,6 +1166,7 @@ param_table! {
     ModalBurst:      "modal_burst",    None,      (0.001, 4.0, Log);
     ModalMute:       "modal_mute",     None,      (0.0, 1.0, Lin);
     ModalSeed:       "modal_seed",     None,      (0.0, 65535.0, Step);
+    ModalDiffuse:    "modal_diffuse",  None,      (0.0, 1.0, Lin);
     // How hard an instrument's `excite=` track drives its body (linear)
     ExciteGain:      "excite_gain",    None,      (0.0, 16.0, Lin);
     // The granular engine (granular.rs): grains from a live capture
@@ -1742,6 +1743,7 @@ impl Param {
             | Param::ModalBurst
             | Param::ModalMute
             | Param::ModalSeed
+            | Param::ModalDiffuse
             | Param::ExciteGain
             | Param::AddPartials
             | Param::AddTilt
