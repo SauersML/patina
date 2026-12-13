@@ -96,6 +96,10 @@ const R_DEAD: f64 = 6.0;
 fn soft_edge(finger: f64, edge: Option<f64>) -> f64 {
     edge.unwrap_or(finger).clamp(0.0, 1.0)
 }
+
+/// How much a player's fretting press varies note to note, as a share of
+/// the neck's normal press, at gtr_human 1.
+const PRESS_SCATTER: f64 = 0.33;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
@@ -173,6 +177,10 @@ pub struct GuitarInstrument {
     /// every raw draw of the scatter's generator, in order
     #[cfg(test)]
     pub(crate) draws: Vec<f32>,
+    /// the fretting hand's press, note to note, under `HumanSeed::legacy`
+    /// (its own stream, so the timing and force scatter stay as they were);
+    /// per-note seeding draws it from the fret change itself (`press_draw`)
+    press_rng: Rng,
     n: u32,
     quiet: u32,
     asleep: bool,
@@ -219,6 +227,7 @@ impl GuitarInstrument {
             human_log: Vec::new(),
             #[cfg(test)]
             draws: Vec::new(),
+            press_rng: Rng::new(crate::rng::seed(0x9e55)),
             n: 0,
             quiet: 0,
             asleep: true,
@@ -320,6 +329,19 @@ impl GuitarInstrument {
         self.rng = Rng::new((h ^ (h >> 32)) as u32);
     }
 
+    /// The press scatter's draw (+-1) for a fret change on string `s` to
+    /// fret `f`, now. Under `legacy`, the press's own stream; per note, a
+    /// hash of the track, the string, the fret and the time, so an edit to
+    /// one note leaves every other note's press as it was.
+    fn press_draw(&mut self, s: usize, f: f32) -> f64 {
+        if self.human.legacy {
+            return self.press_rng.bipolar() as f64;
+        }
+        let t = onset_key(self.clock as f64 / self.sr);
+        let h = mix(mix(self.human.track, PRESS_TAG), mix(mix(s as u64, f.to_bits() as u64), t as u64));
+        Rng::new((h ^ (h >> 32)) as u32).bipolar() as f64
+    }
+
     fn wake(&mut self) {
         self.asleep = false;
         self.quiet = 0;
@@ -413,6 +435,11 @@ impl GuitarInstrument {
                     self.strings[s].set_fret(-1.0, FretMove::Place);
                 } else {
                     let f = self.fret_of(fret);
+                    // a player presses a little harder or softer each time:
+                    // a third of the press either way at gtr_human 1 (an
+                    // assumption), about +-1 cent at the low frets
+                    let m = 1.0 + PRESS_SCATTER * self.press_draw(s, f) * self.p.human as f64;
+                    self.strings[s].set_press(m.max(0.0));
                     self.strings[s].set_fret(f, how);
                 }
             }
@@ -803,6 +830,7 @@ impl GuitarInstrument {
 /// Domain tags: a pluck's key and a strum's never meet.
 const PLUCK_TAG: u64 = 0x706c_7563_6b00_0001;
 const STRUM_TAG: u64 = 0x7374_7275_6d00_0002;
+const PRESS_TAG: u64 = 0x7072_6573_7300_0003;
 
 /// A note's time as its key holds it: song seconds to 0.1 ms (the same at
 /// any sample rate).

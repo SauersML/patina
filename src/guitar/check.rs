@@ -1110,7 +1110,10 @@ mod tests {
             let (f0, b) = super::fit_b(&parts);
             let spec = crate::guitar::presets::Gauge6::from_name(g6).unwrap();
             let phys = Preset::Steel.strings_with(spec)[5];
-            let want = crate::guitar::string::inharmonicity(&phys, Preset::Steel.neck().scale, f0);
+            // the string sounds nut to saddle, and the saddle sits behind the scale length (intonation)
+            let neck = Preset::Steel.neck();
+            let open_len = neck.scale + crate::guitar::string::saddle_setback(&phys, &neck, 5);
+            let want = crate::guitar::string::inharmonicity(&phys, open_len, f0);
             println!("gauge6={g6}: f0 {f0:.2} Hz, B {b:.3e} (string's own {want:.3e}), mu {:.2} g/m", phys.mu * 1e3);
             assert!((b / want - 1.0).abs() < 0.15, "gauge6={g6}: B {b:.3e} read, {want:.3e} predicted");
             assert!(super::cents(f0, f1).abs() < 5.0, "gauge6={g6}: f0 {f0:.2} Hz, want {f1:.2}");
@@ -1378,12 +1381,14 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// radiation restored, Nylon pick 2*7 (+12.7 dB) and Nylon finger 1*6
 /// (+4.8 dB), and Nylon finger 2*7 (+0.9 dB with per-sample pick contact
 /// release) now beat the open G string and join the main suite, while
-/// Steel finger 2*7 (vs open A2/E2 partials) and Nylon finger 2*4 (vs
-/// open G3 at 195.4 Hz) enter the sympathetic rival set.
-pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 4] = [
+/// Steel finger 2*7 (vs open A2/E2 partials) enters the sympathetic
+/// rival set. Nylon finger 2*4 (vs open G3 at 195.4 Hz) entered it at a
+/// 0.0 dB tie; with the force-dependent slip (#14) and the set-back
+/// saddle (#19) together it sounds at its partial (987.8 Hz for 988.3)
+/// and is checked with the main suite.
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 3] = [
     (Preset::Steel, true, 2, 7, &[5, 6], -6.8),
     (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -12.7),
-    (Preset::Nylon, true, 2, 4, &[3], 0.0),
     (Preset::Nylon, true, 2, 6, &[3], -3.7),
 ];
 
