@@ -393,7 +393,8 @@
 // levels bd_ sd_ rs_ cp_level, linear gains to 4 = +12 dB over the
 // panel's full 1, and hh_level to 16 = +24 dB, so a closed hat can be
 // as loud as the kick to the ear, not just at peak): bd_level, bd_tune,
-// bd_attack, bd_decay, bd_sweep, bd_drive, sd_level, sd_tune, sd_tone,
+// bd_attack, bd_decay, bd_sweep, bd_sweep_time (seconds; 0 = stock 909),
+// bd_sweep_curve (-1..1; 0 = linear in octaves), bd_drive, sd_level, sd_tune, sd_tone,
 // sd_snappy, sd_decay, rs_level, rs_tune, cp_level, cp_decay, hh_level,
 // hh_tune, hh_metal, ch_decay, oh_decay, dr_drive, dr_tone (bus lowpass:
 // 1 = wire, 0 = felt blanket — the dusty-kit knob). Per kit track via
@@ -933,6 +934,8 @@ param_table! {
     BdAttack:        "bd_attack",      Some(22),  (0.0, 1.0, Lin);
     BdDecay:         "bd_decay",       Some(23),  (0.0, 1.0, Lin);
     BdSweep:         "bd_sweep",       Some(24),  (0.0, 1.0, Lin);
+    BdSweepTime:     "bd_sweep_time",  None,      (0.0, 2.0, Lin);
+    BdSweepCurve:    "bd_sweep_curve", None,      (-1.0, 1.0, Lin);
     BdDrive:         "bd_drive",       Some(25),  (0.0, 1.0, Lin);
     SdLevel:         "sd_level",       Some(26),  (0.0, 4.0, Lin);
     SdTune:          "sd_tune",        Some(27),  (0.0, 1.0, Lin);
@@ -1409,6 +1412,8 @@ impl Param {
             Param::BdAttack => v.bd_attack,
             Param::BdDecay => v.bd_decay,
             Param::BdSweep => v.bd_sweep,
+            Param::BdSweepTime => v.bd_sweep_time,
+            Param::BdSweepCurve => v.bd_sweep_curve,
             Param::BdDrive => v.bd_drive,
             Param::SdLevel => v.sd_level,
             Param::SdTune => v.sd_tune,
@@ -1640,6 +1645,8 @@ impl Param {
             | Param::BdAttack
             | Param::BdDecay
             | Param::BdSweep
+            | Param::BdSweepTime
+            | Param::BdSweepCurve
             | Param::BdDrive
             | Param::SdLevel
             | Param::SdTune
@@ -1794,6 +1801,8 @@ impl Param {
             | P::BdAttack
             | P::BdDecay
             | P::BdSweep
+            | P::BdSweepTime
+            | P::BdSweepCurve
             | P::BdDrive
             | P::SdLevel
             | P::SdTune
@@ -8060,6 +8069,64 @@ mod tests {
             vm.params.bd_drive
         );
     }
+
+    /// Kick glide controls (`bd_sweep_time`, `bd_sweep_curve`) automate both
+    /// globally and scoped per kit track without leaking across boards.
+    #[test]
+    fn kick_sweep_glide_automates_globally_and_per_kit() {
+        let song = parse_song(
+            "bpm 120
+             tail 0.6
+             track stock kit=909
+             BD:4
+             track glide kit=909
+             BD:4
+             automate glide.bd_sweep
+0.72
+             automate glide.bd_sweep_time
+0.18
+             automate glide.bd_sweep_curve
+0.25
+             automate glide.bd_attack
+0.0
+             automate glide.bd_drive
+0.0
+",
+        )
+        .unwrap();
+        let mut vm = VoiceManager::new(48000.0, 4);
+        register_channels(&mut vm, &song);
+        for e in &song.events {
+            dispatch(&mut vm, &e.kind);
+        }
+        // Scoped automation on board 1 must not move board 0's panel.
+        assert_eq!(vm.params.bd_sweep_time, 0.0);
+        assert_eq!(vm.params.bd_sweep_curve, 0.0);
+        // Board 1's stem must actually differ from board 0's stock kick.
+        let stock_stem = stem_bits(&song, channel_of(&song, "stock"));
+        let glide_stem = stem_bits(&song, channel_of(&song, "glide"));
+        assert_ne!(stock_stem, glide_stem);
+
+        // Unscoped automation lands on the shared panel.
+        let global = parse_song(
+            "bpm 120
+             track beat kit=909
+             BD:4
+             automate bd_sweep_time
+0.22
+             automate bd_sweep_curve
+-0.3
+",
+        )
+        .unwrap();
+        let mut vm2 = VoiceManager::new(48000.0, 4);
+        for e in &global.events {
+            dispatch(&mut vm2, &e.kind);
+        }
+        assert!((vm2.params.bd_sweep_time - 0.22).abs() < 1e-4);
+        assert!((vm2.params.bd_sweep_curve - (-0.3)).abs() < 1e-4);
+    }
+
 
     /// One stem's samples, bit for bit: `channel` soloed through the
     /// full engine.

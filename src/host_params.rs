@@ -321,6 +321,8 @@ const PRESENTATION: &[Row] = &[
     flt (Param::NoiseRes,       "Noise Filter Resonance", Percent),
     sel (Param::NoiseModeSel,   "Noise Filter Mode",     NOISE_MODE_NAMES),
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
+    flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
+    flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept

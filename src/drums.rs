@@ -254,12 +254,21 @@ fn performance_gain(accent: f32) -> f32 {
 /// to the stop, as they always did.
 #[inline]
 fn knob(current: f32, v: f32) -> f32 {
+    knob_in(current, v, 0.0, 1.0)
+}
+
+#[inline]
+fn knob_in(current: f32, v: f32, lo: f32, hi: f32) -> f32 {
     if v.is_nan() {
         current
     } else {
-        v.clamp(0.0, 1.0)
+        v.clamp(lo, hi)
     }
 }
+
+/// Maximum duration of the kick's continuous pitch glide, in seconds.
+/// Zero selects the stock 909 dual-RC discharge (4 ms / 45 ms).
+pub const SWEEP_TIME_MAX: f32 = 2.0;
 
 /// A voice LEVEL knob: a linear gain from silence to LEVEL_MAX. The panel
 /// level of 1 is the stock board's full level; the range above it (to
@@ -347,6 +356,7 @@ struct Kick {
     amp_coef: f32,
     sweep_fast: f32, // pitch-envelope caps, 0..1 each
     sweep_slow: f32,
+    sweep_x: f32, // continuous glide progress, 0..1 (1 = landed)
     click: f32, // click resonator envelope
     beater: [Ring; 3],
     felt_lp: f32,
@@ -360,6 +370,9 @@ struct Kick {
     attack: f32,
     decay: f32,
     sweep: f32,
+    sweep_time: f32,  // seconds; 0 = stock 909 dual-RC (4 ms / 45 ms)
+    sweep_curve: f32, // -1..1; 0 = linear in octaves
+    sweep_power: f32, // cached curve_power(sweep_curve)
     drive: f32,
 }
 
@@ -372,6 +385,7 @@ impl Kick {
             amp_coef: 0.0,
             sweep_fast: 0.0,
             sweep_slow: 0.0,
+            sweep_x: 1.0,
             click: 0.0,
             beater: [Ring::default(); 3],
             felt_lp: 0.0,
@@ -384,6 +398,9 @@ impl Kick {
             attack: 0.5,
             decay: 0.45,
             sweep: 0.5,
+            sweep_time: 0.0,
+            sweep_curve: 0.0,
+            sweep_power: 1.0,
             drive: 0.25,
         }
     }
@@ -401,6 +418,7 @@ impl Kick {
         self.amp_coef = rc_coef(t60 / 6.91, self.sample_rate);
         self.sweep_fast = 1.0;
         self.sweep_slow = 1.0;
+        self.sweep_x = 0.0;
         // Click path: the attack knob's transient burst. Quadratic in the
         // accent so ghost kicks are nearly clickless — low stick energy
         // excites the shell, not the beater snap. This is what lets a
@@ -440,10 +458,23 @@ impl Kick {
         // documented accent/trigger envelope shapes F1–F3 (2–4.5 ms attack,
         // 5–25 ms total, service notes sheet 3).
         let f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune);
-        let depth = self.sweep * 2.0; // 0.5 -> 1.0 = stock depths
-        self.sweep_fast *= rc_coef(0.004, self.sample_rate);
-        self.sweep_slow *= rc_coef(0.045, self.sample_rate);
-        let f = f0 * (1.0 + depth * (2.2 * self.sweep_fast + 0.55 * self.sweep_slow));
+        let f = if self.sweep_time <= 0.0 {
+            let depth = self.sweep * 2.0; // 0.5 -> 1.0 = stock depths
+            self.sweep_fast *= rc_coef(0.004, self.sample_rate);
+            self.sweep_slow *= rc_coef(0.045, self.sample_rate);
+            f0 * (1.0 + depth * (2.2 * self.sweep_fast + 0.55 * self.sweep_slow))
+        } else if self.sweep_x < 1.0 {
+            // Continuous octave-space pitch glide (CHOICE): starts 4 * sweep
+            // octaves above f0 (0..4 octaves = 1x..16x; 0.5 = 2 oct = 4x,
+            // matching stock 3.75x within a semitone) and lands cleanly on f0
+            // after sweep_time seconds along (1 - x)^power, then holds f0.
+            let off = 4.0 * self.sweep * (1.0 - self.sweep_x).powf(self.sweep_power);
+            let inc = 1.0 / (self.sweep_time.max(1e-4) * self.sample_rate);
+            self.sweep_x = (self.sweep_x + inc).min(1.0);
+            (f0 * off.exp2()).min(0.45 * self.sample_rate)
+        } else {
+            f0
+        };
 
         self.phase += f / self.sample_rate;
         if self.phase >= 1.0 {
@@ -1151,6 +1182,13 @@ impl DrumMachine {
     pub fn set_bd_sweep(&mut self, v: f32) {
         self.kick.sweep = knob(self.kick.sweep, v);
     }
+    pub fn set_bd_sweep_time(&mut self, v: f32) {
+        self.kick.sweep_time = knob_in(self.kick.sweep_time, v, 0.0, SWEEP_TIME_MAX);
+    }
+    pub fn set_bd_sweep_curve(&mut self, v: f32) {
+        self.kick.sweep_curve = knob_in(self.kick.sweep_curve, v, -1.0, 1.0);
+        self.kick.sweep_power = crate::voice::curve_power(self.kick.sweep_curve);
+    }
     pub fn set_bd_drive(&mut self, v: f32) {
         self.kick.drive = knob(self.kick.drive, v);
     }
@@ -1745,12 +1783,14 @@ mod tests {
     #[test]
     fn a_non_finite_knob_cannot_poison_the_board() {
         type Knob = fn(&mut DrumMachine, f32);
-        let knobs: [(&str, Knob); 22] = [
+        let knobs: [(&str, Knob); 24] = [
             ("bd_level", DrumMachine::set_bd_level),
             ("bd_tune", DrumMachine::set_bd_tune),
             ("bd_attack", DrumMachine::set_bd_attack),
             ("bd_decay", DrumMachine::set_bd_decay),
             ("bd_sweep", DrumMachine::set_bd_sweep),
+            ("bd_sweep_time", DrumMachine::set_bd_sweep_time),
+            ("bd_sweep_curve", DrumMachine::set_bd_sweep_curve),
             ("bd_drive", DrumMachine::set_bd_drive),
             ("sd_level", DrumMachine::set_sd_level),
             ("sd_tune", DrumMachine::set_sd_tune),
@@ -1942,6 +1982,190 @@ mod tests {
         assert_eq!(sliver.len(), gm.len());
         for (a, b) in sliver.iter().zip(&gm) {
             assert!((a - b).abs() < 1e-6, "sliver kick differs from GM kick");
+        }
+    }
+
+    /// Default kick sweep settings (`bd_sweep_time = 0.0`) preserve the legacy
+    /// 909 dual-RC pitch envelope bit-for-bit, independent of `bd_sweep_curve`,
+    /// and settle rapidly to the tuned fundamental.
+    #[test]
+    fn kick_default_sweep_matches_legacy_909_bit_for_bit() {
+        let render_kick = |sweep_time: f32, sweep_curve: f32| -> Vec<u32> {
+            let mut dm = DrumMachine::new(SR);
+            dm.set_bd_sweep_time(sweep_time);
+            dm.set_bd_sweep_curve(sweep_curve);
+            dm.trigger(DrumVoice::Kick, 1.0);
+            render(&mut dm, (0.5 * SR) as usize)
+                .into_iter()
+                .map(f32::to_bits)
+                .collect()
+        };
+        let mut stock = DrumMachine::new(SR);
+        stock.trigger(DrumVoice::Kick, 1.0);
+        let stock_bits: Vec<u32> = render(&mut stock, (0.5 * SR) as usize)
+            .into_iter()
+            .map(f32::to_bits)
+            .collect();
+        assert_eq!(stock_bits, render_kick(0.0, 0.0));
+        // When sweep_time == 0.0 (stock 909), sweep_curve has no effect.
+        assert_eq!(stock_bits, render_kick(0.0, 0.75));
+        assert_eq!(stock_bits, render_kick(0.0, -0.5));
+
+        // Verify the stock 909 dual-RC time constants (4 ms / 45 ms): by 150 ms
+        // the shell has already settled near f0.
+        let mut clean = DrumMachine::new(SR);
+        clean.set_bd_attack(0.0);
+        clean.set_bd_drive(0.0);
+        clean.trigger(DrumVoice::Kick, 1.0);
+        let out = render(&mut clean, (0.4 * SR) as usize);
+        let f0 = 42.0 * (88.0f32 / 42.0).powf(0.35);
+        let mid_hz = crossings(&out[(0.15 * SR) as usize..(0.35 * SR) as usize]) as f32 / 0.2;
+        assert!(
+            (mid_hz - f0).abs() < f0 * 0.1,
+            "legacy 909 should settle near {f0:.1} Hz by 150 ms, got {mid_hz:.1} Hz"
+        );
+    }
+
+    /// Estimate mean instantaneous frequency in a clean-sine window using
+    /// linearly interpolated rising zero crossings.
+    fn interp_hz(samples: &[f32], sr: f32) -> f32 {
+        let mut xs = Vec::new();
+        for (i, w) in samples.windows(2).enumerate() {
+            if w[0] <= 0.0 && w[1] > 0.0 {
+                let frac = -w[0] / (w[1] - w[0]);
+                xs.push(i as f32 + frac);
+            }
+        }
+        assert!(xs.len() >= 2, "need at least 2 rising crossings, got {}", xs.len());
+        let cycles = (xs.len() - 1) as f32;
+        let span_s = (xs[xs.len() - 1] - xs[0]) / sr;
+        cycles / span_s
+    }
+
+    /// A long kick pitch glide (~180 ms from ~350 Hz down to ~50 Hz) descends
+    /// smoothly and monotonically in instantaneous frequency, responds to
+    /// `bd_sweep_curve`, and lands on the tuned fundamental with a clean
+    /// low-distortion sine tail (H2 < -30 dB, H3 < -30 dB).
+    #[test]
+    fn kick_long_glide_descends_smoothly_with_clean_sub_tail() {
+        let tune = 0.236f32; // ~50 Hz
+        let f0 = 42.0 * (88.0f32 / 42.0).powf(tune);
+        let sweep = 0.70f32; // 2.8 octaves -> ~348 Hz start
+        let glide_s = 0.18f32;
+
+        let run = |curve: f32| -> Vec<f32> {
+            let mut dm = DrumMachine::new(SR);
+            dm.set_bd_tune(tune);
+            dm.set_bd_attack(0.0);
+            dm.set_bd_drive(0.0);
+            dm.set_bd_decay(0.75);
+            dm.set_bd_sweep(sweep);
+            dm.set_bd_sweep_time(glide_s);
+            dm.set_bd_sweep_curve(curve);
+            dm.trigger(DrumVoice::Kick, 1.0);
+            render(&mut dm, (0.55 * SR) as usize)
+        };
+
+        let linear = run(0.0);
+        // Probe consecutive windows across the 180 ms glide and the tail.
+        let wins: [(f32, f32); 5] = [
+            (0.002, 0.025),
+            (0.040, 0.075),
+            (0.085, 0.125),
+            (0.135, 0.178),
+            (0.220, 0.480),
+        ];
+        let freqs: Vec<f32> = wins
+            .iter()
+            .map(|&(a, b)| interp_hz(&linear[(a * SR) as usize..(b * SR) as usize], SR))
+            .collect();
+        // Onset window starts well up near ~350 Hz (mean over 2..25 ms ~270-335 Hz)
+        assert!(
+            freqs[0] > 240.0 && freqs[0] < 360.0,
+            "expected onset near ~300 Hz, got {:?}",
+            freqs
+        );
+        // Strictly descending across the entire glide into the sub tail
+        for w in freqs.windows(2) {
+            assert!(
+                w[0] > w[1] * 1.15,
+                "glide should descend monotonically across windows: {:?}",
+                freqs
+            );
+        }
+        // Tail locked onto f0
+        let tail_hz = freqs[4];
+        assert!(
+            (tail_hz - f0).abs() < f0 * 0.02,
+            "tail should hold f0={f0:.2} Hz within 2%, got {tail_hz:.2} Hz"
+        );
+
+        // Clean low-distortion sine tail: H2 < -30 dB and H3 < -30 dB
+        let tail = &linear[(0.22 * SR) as usize..(0.48 * SR) as usize];
+        let h1 = goertzel(tail, f0);
+        let h2 = goertzel(tail, 2.0 * f0);
+        let h3 = goertzel(tail, 3.0 * f0);
+        let h2_db = 20.0 * (h2 / h1.max(1e-9)).log10();
+        let h3_db = 20.0 * (h3 / h1.max(1e-9)).log10();
+        assert!(
+            h2_db < -30.0 && h3_db < -30.0,
+            "tail should be a clean sine: H2={h2_db:.1} dB, H3={h3_db:.1} dB"
+        );
+
+        // Curve shapes the midpoint pitch: positive drops faster, negative lingers higher.
+        let fast = run(0.4);
+        let slow = run(-0.4);
+        let mid_a = (0.075 * SR) as usize;
+        let mid_b = (0.115 * SR) as usize;
+        let f_fast = interp_hz(&fast[mid_a..mid_b], SR);
+        let f_lin = interp_hz(&linear[mid_a..mid_b], SR);
+        let f_slow = interp_hz(&slow[mid_a..mid_b], SR);
+        assert!(
+            f_fast < f_lin * 0.75 && f_lin < f_slow * 0.8,
+            "curve should shape midpoint pitch: fast={f_fast:.1} < lin={f_lin:.1} < slow={f_slow:.1}"
+        );
+        // All curves still land cleanly on f0 in the tail.
+        for (label, sig) in [("fast", &fast), ("slow", &slow)] {
+            let hz = interp_hz(&sig[(0.22 * SR) as usize..(0.48 * SR) as usize], SR);
+            assert!(
+                (hz - f0).abs() < f0 * 0.02,
+                "{label} curve tail should hold f0={f0:.2} Hz, got {hz:.2} Hz"
+            );
+        }
+    }
+
+    /// Extreme glide parameters and sample rates must stay finite and bounded.
+    #[test]
+    fn kick_glide_extreme_params_stay_finite_and_bounded() {
+        let cases = [
+            (0.0, 0.0, 0.0, 0.0, 0.0),
+            (1.0, 1.0, 1e-9, -1.0, 1.0),
+            (1.0, 1.0, 1e-4, 1.0, 1.0),
+            (1.0, 1.0, 2.0, -1.0, 1.0),
+            (1.0, 1.0, 100.0, 10.0, 1.0),
+            (0.0, 1.0, -5.0, -10.0, 0.0),
+            (1.0, 1.0, f32::INFINITY, f32::INFINITY, 1.0),
+            (1.0, 1.0, f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0),
+            (0.5, 0.5, f32::NAN, f32::NAN, 0.5),
+        ];
+        for sr in [crate::MIN_SAMPLE_RATE as f32, 44100.0, 48000.0, 192000.0] {
+            for &(tune, sweep, time, curve, drive) in &cases {
+                let mut dm = DrumMachine::new(sr);
+                dm.set_bd_tune(tune);
+                dm.set_bd_sweep(sweep);
+                dm.set_bd_sweep_time(time);
+                dm.set_bd_sweep_curve(curve);
+                dm.set_bd_drive(drive);
+                dm.set_bd_decay(1.0);
+                dm.trigger(DrumVoice::Kick, 1.0);
+                for n in 0..(0.15 * sr) as usize {
+                    let (l, r) = dm.render_next();
+                    assert!(
+                        l.is_finite() && r.is_finite() && l.abs() < 20.0 && r.abs() < 20.0,
+                        "sr={sr} tune={tune} sweep={sweep} time={time} curve={curve} drive={drive} n={n}: ({l}, {r})"
+                    );
+                }
+            }
         }
     }
 }

@@ -117,6 +117,8 @@ bd_tune 0.35
 bd_attack 0.5
 bd_decay 0.45
 bd_sweep 0.5
+bd_sweep_time 0
+bd_sweep_curve 0
 bd_drive 0.25
 sd_level 0.75
 sd_tune 0.4
