@@ -3861,7 +3861,6 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         tuning,
                         capo,
                         gtr_grid.unwrap_or(0.5),
-                        bpm,
                     );
                     if let Some(v) = &gtr_damp {
                         score.damp_strings(v, 0.0).map_err(err)?;
