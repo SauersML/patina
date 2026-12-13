@@ -2574,6 +2574,14 @@ impl OfflineRender<'_> {
         self
     }
 
+    /// The lanes as if they had just stalled: the first `rounds` samples'
+    /// cards render on one thread, then the lanes resume (tests).
+    #[cfg(test)]
+    fn with_stalled_lanes(mut self, rounds: usize) -> Self {
+        self.vm.stall_card_lanes(rounds);
+        self
+    }
+
     pub fn peak_voices(&self) -> usize {
         self.peak_voices
     }
@@ -7566,12 +7574,20 @@ mod tests {
         let serial: Vec<(f32, f32)> = render_offline(&song, 48000.0).collect();
         let parallel: Vec<(f32, f32)> =
             render_offline(&song, 48000.0).with_card_lanes(3).collect();
-        assert_eq!(serial.len(), parallel.len());
-        for (i, (s, p)) in serial.iter().zip(&parallel).enumerate() {
-            assert!(
-                s.0.to_bits() == p.0.to_bits() && s.1.to_bits() == p.1.to_bits(),
-                "sample {i}: serial {s:?} vs parallel {p:?}"
-            );
+        // after a stall the owner renders alone for a while, then hands the
+        // cards back to the lanes: still the same render
+        let stalled: Vec<(f32, f32)> = render_offline(&song, 48000.0)
+            .with_card_lanes(3)
+            .with_stalled_lanes(50_000)
+            .collect();
+        for (name, other) in [("parallel", &parallel), ("after a stall", &stalled)] {
+            assert_eq!(serial.len(), other.len());
+            for (i, (s, p)) in serial.iter().zip(other.iter()).enumerate() {
+                assert!(
+                    s.0.to_bits() == p.0.to_bits() && s.1.to_bits() == p.1.to_bits(),
+                    "sample {i}: serial {s:?} vs {name} {p:?}"
+                );
+            }
         }
     }
 

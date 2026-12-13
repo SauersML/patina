@@ -1011,10 +1011,30 @@ unsafe impl Send for PoolShared {}
 /// the serial loop. Workers spin between samples, which is right for a
 /// render that keeps them fed and wrong for an audio callback, so only the
 /// offline renderer ever builds one.
+///
+/// A spin barrier per sample is only as fast as its slowest lane: on a
+/// machine with more runnable threads than cores, one preempted lane holds
+/// every sample for a scheduler quantum (milliseconds against a few
+/// microseconds of work), and a bounce that takes seconds alone took most
+/// of an hour. So the owner times any round that outlasts a few thousand
+/// spins; past `STALL` it yields to the stalled lane and renders the next
+/// `SERIAL_ROUNDS` samples' cards alone while the workers sleep, then tries
+/// the lanes again. Either way every card renders into its own slot, so the
+/// output stays bit-identical.
 pub struct CardPool {
     shared: Arc<PoolShared>,
     workers: Vec<std::thread::JoinHandle<()>>,
+    /// Rounds the owner still renders alone after a stall.
+    serial_left: AtomicUsize,
 }
+
+/// A round that has not finished this long after the owner's own lane is
+/// stalled on a preempted worker, not on work: a sample's cards take
+/// microseconds.
+const STALL: std::time::Duration = std::time::Duration::from_millis(1);
+/// Samples rendered on the owner alone after a stall (a second at 48 kHz)
+/// before the lanes are tried again.
+const SERIAL_ROUNDS: usize = 48_000;
 
 /// Render one lane's cards of a published job.
 ///
@@ -1064,12 +1084,14 @@ fn card_worker(shared: &PoolShared, lane: usize) {
             }
             // Stay hot across the owner's serial bus work (a few us per
             // sample): a yielded thread costs far more to wake than it
-            // saves. Only a long gap (the render stalled) yields.
+            // saves. Only a long gap (the owner rendering alone after a
+            // stall, or between renders) sleeps, so idle lanes stop taking
+            // cores from the ones doing work.
             spins = spins.saturating_add(1);
-            if spins < 1 << 24 {
+            if spins < 1 << 20 {
                 std::hint::spin_loop();
             } else {
-                std::thread::yield_now();
+                std::thread::sleep(std::time::Duration::from_micros(100));
             }
         };
         seen = epoch;
@@ -1106,7 +1128,11 @@ impl CardPool {
                     .expect("spawn card worker")
             })
             .collect();
-        Self { shared, workers }
+        Self {
+            shared,
+            workers,
+            serial_left: AtomicUsize::new(0),
+        }
     }
 
     fn run(
@@ -1124,6 +1150,14 @@ impl CardPool {
             len,
             shared,
         };
+        let left = self.serial_left.load(Ordering::Relaxed);
+        if left > 0 {
+            self.serial_left.store(left - 1, Ordering::Relaxed);
+            // SAFETY: no round is in flight (the last one finished before
+            // its call returned), so every card is this thread's alone.
+            unsafe { run_lane(&job, 0, 1) };
+            return;
+        }
         // SAFETY: every worker reported done for the previous round before
         // the last call returned, and none reads the job again until the
         // epoch below is published.
@@ -1134,9 +1168,30 @@ impl CardPool {
         // wait below, which holds until every worker has finished.
         unsafe { run_lane(&job, 0, self.shared.lanes) };
         let want = self.shared.lanes - 1;
+        let mut spins = 0u32;
+        let mut since: Option<std::time::Instant> = None;
+        let mut stalled = false;
         while self.shared.done.load(Ordering::Acquire) != want {
+            if stalled {
+                std::thread::yield_now();
+                continue;
+            }
             std::hint::spin_loop();
+            spins = spins.wrapping_add(1);
+            if spins % 4096 == 0
+                && since.get_or_insert_with(std::time::Instant::now).elapsed() > STALL
+            {
+                stalled = true;
+                self.serial_left.store(SERIAL_ROUNDS, Ordering::Relaxed);
+            }
         }
+    }
+
+    /// Act as if a round just stalled: the owner renders the next `rounds`
+    /// samples' cards alone (tests reach the fallback this way).
+    #[cfg(test)]
+    fn stall_for(&self, rounds: usize) {
+        self.serial_left.store(rounds, Ordering::Relaxed);
     }
 }
 
@@ -3677,6 +3732,15 @@ impl VoiceManager {
     /// bounces only: the workers spin between samples.
     pub fn set_card_lanes(&mut self, lanes: usize) {
         self.card_pool = (lanes > 1).then(|| CardPool::new(lanes));
+    }
+
+    /// Put the card lanes in their after-a-stall state for `rounds`
+    /// samples (tests of the fallback; no-op without lanes).
+    #[cfg(test)]
+    pub(crate) fn stall_card_lanes(&mut self, rounds: usize) {
+        if let Some(pool) = &self.card_pool {
+            pool.stall_for(rounds);
+        }
     }
 
     pub fn set_echo(&mut self, wet: f32) {
