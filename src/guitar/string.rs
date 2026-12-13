@@ -175,6 +175,7 @@ struct Damper {
 struct Pluck {
     spec: PluckSpec,
     t: f64,
+    resistance: f64,
     shape: Vec<f64>,
 }
 
@@ -286,8 +287,6 @@ pub struct GString {
     tmp: Vec<f64>,
     touches: [Damper; 4],
     plucks: Vec<Pluck>,
-    /// a pluck's holding contact was damping at the last recompute
-    held: bool,
     buzz: [BuzzFret; BUZZ_FRETS],
     nbuzz: usize,
     buzz_sin: Vec<f64>,
@@ -372,7 +371,6 @@ impl GString {
             tmp: z(),
             touches: [Damper::default(); 4],
             plucks: Vec::with_capacity(4),
-            held: false,
             buzz: [BuzzFret::default(); BUZZ_FRETS],
             nbuzz: 0,
             buzz_sin: vec![0.0; BUZZ_FRETS * MAX_MODES],
@@ -512,12 +510,9 @@ impl GString {
         spec.t_release = spec.t_release.max(self.dt);
         let mut shape = vec![0.0; MAX_MODES];
         pluck_shape(&spec, &self.kap[..self.k], &mut shape);
-        if spec.r_contact > 0.0 {
-            self.dirty_damp = true;
-        }
         let moved = (spec.x - self.pluck_x).abs() > 0.005;
         self.pluck_x = spec.x;
-        self.plucks.push(Pluck { spec, t: 0.0, shape });
+        self.plucks.push(Pluck { spec, t: 0.0, resistance: 0.0, shape });
         if moved {
             self.frets_under();
         }
@@ -566,8 +561,25 @@ impl GString {
 
     /// One sample: the bridge at this string is at (wz, wy) and accelerates at (az, ay).
     pub fn step(&mut self, wz: f64, wy: f64, az: f64, ay: f64) {
+        // Contact follows the pluck, not the phase of the control block.
+        // The force can let go in just four samples. Keep its damper in
+        // sync, including the first zero after release. No coefficient
+        // updates on the (typically much longer) constant hold.
+        let mut changed = false;
+        for p in &mut self.plucks {
+            if p.spec.r_contact > 0.0 {
+                let r = p.contact();
+                if r != p.resistance {
+                    p.resistance = r;
+                    changed = true;
+                }
+            }
+        }
         if self.tick % BLOCK == 0 {
+            self.dirty_damp |= changed;
             self.block();
+        } else if changed && !self.dirty_geom {
+            self.recompute();
         }
         self.tick = self.tick.wrapping_add(1);
         // (wy enters only through the bridge force: no frets sideways)
@@ -816,10 +828,6 @@ impl GString {
                 self.dirty_damp = true;
             }
         }
-        let holding = self.plucks.iter().any(|p| p.spec.r_contact > 0.0 && !p.done());
-        if holding || self.held {
-            self.dirty_damp = true;
-        }
         self.plucks.retain(|p| !p.done());
         if self.dirty_geom {
             self.retune();
@@ -956,13 +964,11 @@ impl GString {
                 nd += 1;
             }
         }
-        self.held = false;
         for p in &self.plucks {
-            let r = p.contact();
+            let r = p.resistance;
             if r > 0.0 && nd < damp.len() {
                 damp[nd] = (p.spec.x, 0.25 * p.spec.width.max(4e-4), r);
                 nd += 1;
-                self.held = true;
             }
         }
         let p = self.p;
@@ -1525,6 +1531,28 @@ mod tests {
             let soft = energy(scaled(0.4));
             assert!(soft > 0.0 && soft < normal, "{soft} vs {normal}");
         }
+    }
+
+    #[test]
+    fn nail_release_does_not_depend_on_block_phase() {
+        // A hard nail at 48 kHz slips in about four samples. Moving the
+        // same isolated note through a block must not change its tone.
+        let mut levels = Vec::new();
+        for phase in 0..BLOCK {
+            let mut s = string(Preset::Steel, 0);
+            for _ in 0..phase { s.step(0.0, 0.0, 0.0, 0.0); }
+            s.pluck(PluckSpec {
+                t_stick: 0.014, t_release: 0.00008, r_contact: 1.7,
+                ..pluck_at(0.105, 0.35, 0.5 * PI)
+            });
+            let (z, _) = run(&mut s, 0.036);
+            let e: f64 = z[(0.015 * SR) as usize..].iter().map(|&v| (v as f64).powi(2)).sum();
+            levels.push(10.0 * e.log10());
+        }
+        let spread = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - levels.iter().copied().fold(f64::INFINITY, f64::min);
+        println!("nail release block-phase spread: {spread:.4} dB");
+        assert!(spread < 0.05);
     }
 
     #[test]
