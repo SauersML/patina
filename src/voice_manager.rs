@@ -98,6 +98,8 @@ pub struct ParamValues {
     pub reverb_wet: f32,
     pub reverb_tone: f32,
     pub reverb_pre: f32,
+    /// The reverb's input low cut, Hz (`reverb::LOW_CUT_OFF` = out).
+    pub reverb_lowcut: f32,
     /// The echo (echo.rs): insert level, time (s), feedback, loop
     /// lowpass (Hz), ping-pong crossfeed.
     pub echo: f32,
@@ -311,6 +313,7 @@ impl Default for ParamValues {
             reverb_wet: 0.5,
             reverb_tone: 5500.0,
             reverb_pre: 0.012,
+            reverb_lowcut: crate::reverb::LOW_CUT_OFF,
             echo: 0.0,
             echo_time: 0.5,
             echo_feedback: 0.35,
@@ -3663,6 +3666,11 @@ impl VoiceManager {
     pub fn set_reverb_pre(&mut self, seconds: f32) {
         self.params.reverb_pre = Param::ReverbPre.clamp(seconds);
         self.reverb.set_pre(self.params.reverb_pre);
+    }
+
+    pub fn set_reverb_lowcut(&mut self, hz: f32) {
+        self.params.reverb_lowcut = Param::ReverbLowcut.clamp(hz);
+        self.reverb.set_low_cut(self.params.reverb_lowcut);
     }
 
     /// Render the cards on `lanes` threads (1 = the serial loop). Offline

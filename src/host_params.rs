@@ -284,6 +284,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::UnisonDetune,  "Unison Detune", Plain(" ct")),
     flt (Param::ReverbTone,  "Reverb Tone",     Hertz),
     flt (Param::ReverbPre,   "Reverb Predelay", Plain(" s")),
+    flt (Param::ReverbLowcut, "Reverb Low Cut", Hertz),
     flt (Param::DrumTone,  "Drum Bus Tone",   Fraction),
     flt (Param::Spread,    "Stereo Spread",   Percent),
     flt (Param::Width,     "Stereo Width",    Percent),

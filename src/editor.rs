@@ -405,6 +405,7 @@ impl EditorState {
                         self.pknob(ui, "reverb_wet", Some("Rvb Mix"), false);
                         self.pknob(ui, "reverb_tone", Some("Rvb Tone"), false);
                         self.pknob(ui, "reverb_pre", Some("Rvb Pre"), false);
+                        self.pknob(ui, "reverb_lowcut", Some("Rvb Low"), false);
                     });
                 })
             });

@@ -870,8 +870,10 @@ param_table! {
     VelFilter:       "vel_filter",     None,      (0.0, 4.0, Lin);
     ReverbDecay:     "reverb_decay",   None,      (0.0, 0.99, Lin);
     ReverbWet:       "reverb_wet",     Some(91),  (0.0, 1.0, Lin);
-    ReverbTone:      "reverb_tone",    None,      (800.0, 12000.0, Log);
+    ReverbTone:      "reverb_tone",    None,      (800.0, 20000.0, Log);
     ReverbPre:       "reverb_pre",     None,      (0.0, 0.08, Lin);
+    // the tank's input low cut, Hz; 20 (its floor) = out of the path
+    ReverbLowcut:    "reverb_lowcut",  None,      (20.0, 2000.0, Log);
     // The echo (echo.rs): insert level, time in seconds, feedback, the
     // loop lowpass, and how far repeats cross sides
     EchoWet:         "echo",           None,      (0.0, 1.0, Lin);
@@ -1357,6 +1359,7 @@ impl Param {
             Param::ReverbWet => v.reverb_wet,
             Param::ReverbTone => v.reverb_tone,
             Param::ReverbPre => v.reverb_pre,
+            Param::ReverbLowcut => v.reverb_lowcut,
             Param::EchoWet => v.echo,
             Param::EchoTime => v.echo_time,
             Param::EchoFeedback => v.echo_feedback,
@@ -1574,6 +1577,7 @@ impl Param {
             Param::ReverbWet => vm.set_reverb_wet(value),
             Param::ReverbTone => vm.set_reverb_tone(value),
             Param::ReverbPre => vm.set_reverb_pre(value),
+            Param::ReverbLowcut => vm.set_reverb_lowcut(value),
             Param::EchoWet => vm.set_echo(value),
             Param::EchoTime => vm.set_echo_time(value),
             Param::EchoFeedback => vm.set_echo_feedback(value),
