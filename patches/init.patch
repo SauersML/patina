@@ -30,6 +30,7 @@ pulse_width 0.5
 unison 1
 unison_detune 12
 spread 0
+spread_mode 0
 osc1_level 1
 supersaw 0
 supersaw_detune 0.4

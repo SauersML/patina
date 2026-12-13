@@ -213,6 +213,10 @@ pub struct Voice {
     prefilter_delta: f32,
     /// Which song channel configured this voice (0 = the live panel).
     channel: u16,
+    /// The pan slot this card's note took on a fan-spread track (see
+    /// `voice_manager::fan_position`): a slot stays taken while the note is
+    /// held, and the track's next note takes the lowest free one.
+    fan_slot: u8,
     /// This voice's base pulse width; the manager passes only the LFO's
     /// PWM offset, so different channels can hold different widths.
     pulse_width: f32,
@@ -296,6 +300,7 @@ impl Voice {
             ],
             circuit: CircuitModel::Moog,
             channel: 0,
+            fan_slot: 0,
             pulse_width: 0.5,
             sample_rate,
             envelope: Envelope::new(sample_rate),
@@ -470,6 +475,14 @@ impl Voice {
 
     pub fn set_channel(&mut self, channel: u16) {
         self.channel = channel;
+    }
+
+    pub fn fan_slot(&self) -> u8 {
+        self.fan_slot
+    }
+
+    pub fn set_fan_slot(&mut self, slot: u8) {
+        self.fan_slot = slot;
     }
 
     /// An idle card handed to another track: once its new patch is

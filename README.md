@@ -12,7 +12,7 @@ format for programmatic playback and parameter automation.
 - 🛝 Glide per US 3,991,645: the keyboard CV lags through an RC before the exponential converter, so portamento settles exponentially in octave space — the authentic Minimoog/303 swoop
 - 📊 Analog-style exponential ADSR amplitude envelope
 - 🎯 Dedicated filter envelope (±5 octaves), velocity-to-filter, and keyboard tracking
-- 🔊 Polyphonic voices with age-based stealing; the STEREO knob fans successive notes across the field the way a rotating assigner over pan-potted voice cards does (Oberheim-style), so chords spread and balance while a held note never moves
+- 🔊 Polyphonic voices with age-based stealing; the STEREO knob fans successive notes across the field the way a rotating assigner over pan-potted voice cards does (Oberheim-style), so chords spread and balance while a held note never moves. `spread_mode 1` sets the cards' pans in a fan from the center instead (slot 0 in the middle, then right and left a quarter of the way out per pair) and gives each note the lowest slot its track's held notes leave free, so a chord struck low to high spreads from its bass, its upper voices widest, the same way every time; `spread_card=` starts a part further out on the fan
 - 🎛️ Moog-inspired ladder filter: 4 tanh stages, 2× oversampled, resonance to self-oscillation, drive, saturation, transistor mismatch, thermal drift
 - 🧈 Per-sample parameter smoothing — no zipper noise under automation
 - 🌀 Juno-style chorus (modes I–IV), stereo reverb, a 905-style dual-spring reverb (dispersive, fixed mechanical decay, wet/dry only), and a physically-modeled cassette tape stage (wow, flutter, saturation, age)

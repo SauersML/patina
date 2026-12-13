@@ -140,6 +140,7 @@ pub const COMP_RELEASE_NAMES: &[&str] = &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "A
 const KEY_SYNC_NAMES: &[&str] = &["Free", "Sync"];
 const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
 const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
+const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
@@ -319,6 +320,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::NoiseCutoff,    "Noise Filter Cutoff",   Hertz),
     flt (Param::NoiseRes,       "Noise Filter Resonance", Percent),
     sel (Param::NoiseModeSel,   "Noise Filter Mode",     NOISE_MODE_NAMES),
+    sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -404,6 +406,8 @@ const EXCLUDED: &[Param] = &[
     Param::PitchShift,
     Param::TrackGain,
     Param::TrackPan,
+    // a song part's first slot on the voice cards' fan
+    Param::SpreadCard,
     Param::ReverbSend,
     Param::SpringSend,
     Param::ChorusSend,

@@ -111,6 +111,13 @@ pub struct ParamValues {
     pub unison_detune: f32,
     /// How far the voice cards fan out across the stereo field, 0..1.
     pub spread: f32,
+    /// How notes find their place in the field: 0 = the rotating assigner
+    /// (`stereo_position`, successive notes), 1 = the fan (`fan_position`,
+    /// each held note on the lowest free slot of a center-out fan).
+    pub spread_mode: f32,
+    /// On a fan track, the slot its first note takes: a part that plays
+    /// on a higher group of the fan's cards (a split's upper part).
+    pub spread_card: f32,
     pub chorus_mode: ChorusMode,
     /// Keyboard register the UI should sit at; patches set it so a bass
     /// preset arrives with the keys already down where it lives.
@@ -322,6 +329,8 @@ impl Default for ParamValues {
             unison: 1.0,
             unison_detune: 12.0,
             spread: 0.0,
+            spread_mode: 0.0,
+            spread_card: 0.0,
             chorus_mode: ChorusMode::Off,
             ui_octave: 4.0,
             chorus_rate: 0.5,
@@ -405,6 +414,25 @@ impl Default for ParamValues {
 pub fn stereo_position(age: u64) -> f32 {
     const PHI_FRAC: f64 = 0.618_033_988_749_894_8;
     ((age as f64 * PHI_FRAC).fract() * 2.0 - 1.0) as f32
+}
+
+/// The other common way a polysynth's card pans are set: a fan out from
+/// the center. Slot 0 sits in the middle, then each pair steps a quarter
+/// of the way out, right then left (1 and 2 at a quarter, 3 and 4 at a
+/// half, ... 7 at the edge, further slots on the edges). With an
+/// assigner that gives each new note the lowest free slot, a chord struck
+/// low to high fans out from its bass, its upper voices widest, and every
+/// chord voiced alike lands alike.
+pub fn fan_position(slot: u32) -> f32 {
+    if slot == 0 {
+        return 0.0;
+    }
+    let step = (slot.div_ceil(2) as f32 / 4.0).min(1.0);
+    if slot % 2 == 1 {
+        step
+    } else {
+        -step
+    }
 }
 
 /// The output bus's DC blocker corner. It strips DC and leaves every
@@ -2359,7 +2387,25 @@ impl VoiceManager {
                 self.params.spread,
             ),
         };
-        let note_position = stereo_position(age);
+        let (spread_mode, spread_card) = match &chan_params {
+            Some(p) => (p.spread_mode, p.spread_card),
+            None => (self.params.spread_mode, self.params.spread_card),
+        };
+        // A fan track's note takes the lowest slot its held notes leave
+        // free (a stack shares its note's slot)
+        let fan_slot = (spread_mode >= 0.5).then(|| {
+            (0u8..=u8::MAX)
+                .find(|&s| {
+                    !self.voices.iter().any(|v| {
+                        v.is_held() && v.channel() == channel && v.fan_slot() == s
+                    })
+                })
+                .unwrap_or(0)
+        });
+        let note_position = match fan_slot {
+            Some(s) => fan_position(s as u32 + spread_card.max(0.0).round() as u32),
+            None => stereo_position(age),
+        };
         let count = (unison_count.round() as usize).clamp(1, 4);
 
         // Mono: the channel's one card stack takes the note. Poly:
@@ -2449,6 +2495,7 @@ impl VoiceManager {
                 self.voices[i].set_unison_cents(offset);
                 self.voices[i].set_tune_cents(cents);
                 self.voices[i].set_stereo_position(note_position, stack_position, count, spread);
+                self.voices[i].set_fan_slot(fan_slot.unwrap_or(0));
                 self.voices[i].trigger(note, velocity, age, glide_from);
             }
         }
@@ -3793,6 +3840,14 @@ impl VoiceManager {
         self.params.spread = Param::Spread.clamp(v);
     }
 
+    pub fn set_spread_mode(&mut self, v: f32) {
+        self.params.spread_mode = Param::SpreadMode.clamp(v.round());
+    }
+
+    pub fn set_spread_card(&mut self, v: f32) {
+        self.params.spread_card = Param::SpreadCard.clamp(v.round());
+    }
+
     pub fn set_chorus_mix(&mut self, mix: f32) {
         self.chorus.set_mix(mix);
     }
@@ -4152,6 +4207,45 @@ mod tests {
             balance.abs() < 1.5,
             "chord leans {balance:.2} dB to one side"
         );
+    }
+
+    /// The fan: slot 0 in the middle, then right and left a quarter of the
+    /// way out per pair, the edges from slot 7 on; a fan track's note takes
+    /// the lowest slot its held notes leave free, and a stack shares it.
+    #[test]
+    fn a_fan_track_takes_the_lowest_free_slot() {
+        let fan: Vec<f32> = (0..11).map(fan_position).collect();
+        assert_eq!(fan, [0.0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0, 1.0, -1.0]);
+        let mut vm = VoiceManager::new(48000.0, 16);
+        let mut p = ParamValues::neutral();
+        p.spread = 0.8;
+        p.spread_mode = 1.0;
+        vm.set_channel_params(1, p);
+        let slot_of = |vm: &VoiceManager, note: u8| {
+            let slots: Vec<u8> = vm
+                .voices
+                .iter()
+                .filter(|v| v.is_held() && v.note == Some(note))
+                .map(|v| v.fan_slot())
+                .collect();
+            assert_eq!(slots.len(), 1, "note {note} on {} cards", slots.len());
+            slots[0]
+        };
+        for n in [36, 43, 52, 55, 60] {
+            vm.note_on_channel(n, 0.8, 1);
+        }
+        let slots: Vec<u8> = [36, 43, 52, 55, 60].iter().map(|&n| slot_of(&vm, n)).collect();
+        assert_eq!(slots, [0, 1, 2, 3, 4]);
+        // a note let go frees its slot; the next note takes it
+        vm.note_off_channel(43, 1);
+        vm.note_on_channel(47, 0.8, 1);
+        assert_eq!(slot_of(&vm, 47), 1);
+        // another track's notes keep their own slots
+        let mut q = ParamValues::neutral();
+        q.spread_mode = 1.0;
+        vm.set_channel_params(2, q);
+        vm.note_on_channel(72, 0.8, 2);
+        assert_eq!(slot_of(&vm, 72), 0);
     }
 
     /// Successive notes land spread across the field and balance about the

@@ -883,8 +883,16 @@ param_table! {
     EchoPingPong:    "echo_pingpong",  None,      (0.0, 1.0, Lin);
     Unison:          "unison",         None,      (1.0, 4.0, Step);
     UnisonDetune:    "unison_detune",  None,      (0.0, 40.0, Lin);
-    // Stereo spread of the voice cards (0 = every note centered)
+    // Stereo spread of the voice cards (0 = every note centered); how
+    // notes are placed (0 = the rotating assigner: successive notes fan
+    // out by the golden ratio; 1 = the fan: each held note takes the
+    // lowest free slot of a center-out fan, so a chord struck low to high
+    // spreads from its bass, right then left, its upper voices widest);
+    // and the fan slot a track's first note takes (a part on a higher
+    // group of cards)
     Spread:          "spread",         None,      (0.0, 1.0, Lin);
+    SpreadMode:      "spread_mode",    None,      (0.0, 1.0, Step);
+    SpreadCard:      "spread_card",    None,      (0.0, 15.0, Step);
     ChorusModeSel:   "chorus_mode",    Some(112), (0.0, 4.0, Step);
     ChorusRate:      "chorus_rate",    Some(111), (0.1, 10.0, Log);
     ChorusDepth:     "chorus_depth",   Some(93),  (0.0, 1.0, Lin);
@@ -1368,6 +1376,8 @@ impl Param {
             Param::Unison => v.unison,
             Param::UnisonDetune => v.unison_detune,
             Param::Spread => v.spread,
+            Param::SpreadMode => v.spread_mode,
+            Param::SpreadCard => v.spread_card,
             Param::ChorusRate => v.chorus_rate,
             Param::ChorusDepth => v.chorus_depth,
             Param::ChorusHiss => v.chorus_hiss,
@@ -1586,6 +1596,8 @@ impl Param {
             Param::Unison => vm.set_unison(value),
             Param::UnisonDetune => vm.set_unison_detune(value),
             Param::Spread => vm.set_spread(value),
+            Param::SpreadMode => vm.set_spread_mode(value),
+            Param::SpreadCard => vm.set_spread_card(value),
             Param::ChorusModeSel => {
                 let mode = match value.round() as i32 {
                     i32::MIN..=0 => ChorusMode::Off,
@@ -2002,6 +2014,8 @@ impl Param {
             Param::UnisonDetune => p.unison_detune = value,
             // Spread is voice-level too: where THIS track's notes sit
             Param::Spread => p.spread = value,
+            Param::SpreadMode => p.spread_mode = self.clamp(value).round(),
+            Param::SpreadCard => p.spread_card = self.clamp(value).round(),
             // The kick-bass, wall and riser controls are the card's own
             Param::PitchEnv => p.pitch_env = self.clamp(value),
             Param::PitchEnvTime => p.pitch_env_time = self.clamp(value),
@@ -7589,6 +7603,58 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `spread_mode=1` fans a chord out from its bass the same way every
+    /// time it is struck: the lowest note in the middle, then right, left,
+    /// right and left again a step wider each pair; a note let go frees
+    /// its slot for the next; `spread_card=` starts a track further out.
+    #[test]
+    fn a_fan_track_spreads_each_chord_from_its_bass() {
+        // L/R balance (dB, + = left) of the partial at `hz` over 0.5..1.5 s
+        let balance = |text: &str, hz: f32| -> f32 {
+            let song = parse_song(text).unwrap();
+            let out: Vec<(f32, f32)> = render_offline(&song, 48000.0).collect();
+            let (mut l, mut r) = ((0.0f64, 0.0f64), (0.0f64, 0.0f64));
+            for (i, (a, b)) in out[24000..72000].iter().enumerate() {
+                let ph = std::f64::consts::TAU * hz as f64 * (24000 + i) as f64 / 48000.0;
+                let (c, s) = (ph.cos(), ph.sin());
+                l = (l.0 + *a as f64 * c, l.1 + *a as f64 * s);
+                r = (r.0 + *b as f64 * c, r.1 + *b as f64 * s);
+            }
+            (10.0 * ((l.0 * l.0 + l.1 * l.1) / (r.0 * r.0 + r.1 * r.1)).log10()) as f32
+        };
+        // a fan track: spread 0.8, its notes from slot `card` on
+        let fan = |name: &str, card: u32, notes: &str| {
+            format!(
+                "track {name} patch=init\n{notes}\nautomate {name}.spread\n0.8\n\
+                 automate {name}.spread_mode\n1\nautomate {name}.spread_card\n{card}\n"
+            )
+        };
+        let song = |tracks: String| format!("bpm 120\ntail 0\nautomate reverb_wet\n0\n{tracks}");
+        // slot 1 at a quarter of 0.85 * spread to the right: L/R -2.34 dB
+        let theta = (1.0 + 0.25 * 0.85 * 0.8f32) * std::f32::consts::FRAC_PI_4;
+        let step = 20.0 * (theta.sin() / theta.cos()).log10();
+        let chord = song(fan("pad", 0, "[C3 E3 G3]:4"));
+        let (c, e, g) = (
+            balance(&chord, 130.81),
+            balance(&chord, 164.81),
+            balance(&chord, 196.0),
+        );
+        assert!(c.abs() < 0.1, "the bass sits in the middle: {c:.2} dB");
+        assert!((e + step).abs() < 0.2, "the second note sits right: {e:.2} dB");
+        assert!((g - step).abs() < 0.2, "the third note sits left: {g:.2} dB");
+        // struck after a four-note chord, the same chord lands the same way
+        let again = song(fan("pad", 0, "[C2 D3 F3 A3]:1 [C3 E3 G3]:4"));
+        let e_again = balance(&again, 164.81);
+        assert!((e_again - e).abs() < 0.05, "E3 moved: {e:.2} then {e_again:.2} dB");
+        let held = song(fan("pad", 0, "C3:6") + &fan("pad2", 2, "E3:6"));
+        let (c2, e2) = (balance(&held, 130.81), balance(&held, 164.81));
+        assert!(c2.abs() < 0.1, "a track's own first note is its slot 0: {c2:.2} dB");
+        assert!(
+            (e2 - step).abs() < 0.2,
+            "spread_card=2 puts the part's first note on slot 2: {e2:.2} dB"
+        );
     }
 
     /// A card one track let go of starts the next track's note from that
