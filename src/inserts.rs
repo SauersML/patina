@@ -5,6 +5,8 @@
 // bit-identical: a strip that never had an insert set never runs one.
 //
 //   Eq3      low shelf, peaking mid, high shelf (RBJ cookbook biquads)
+//   StripFilter  automatable resonant multimode filter (LP/BP/HP, 24 or 12
+//            dB/oct ZDF/TPT SVF) with pre-drive into stage saturation
 //   Dist     a drive stage with five circuits on a switch: tanh, hard
 //            clip, foldback (the three waveshapers antialiased by
 //            first-order ADAA), bitcrush and sample-rate reduction (the
@@ -443,6 +445,270 @@ impl Eq3 {
             }
         }
         (x[0] as f32, x[1] as f32)
+    }
+}
+
+/// Strip filter response and slope switch (`flt_mode`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FltMode {
+    /// 24 dB/oct (4-pole cascaded TPT SVF) lowpass.
+    Lp24,
+    /// 24 dB/oct (two cascaded 2-pole TPT SVF) bandpass, unity peak.
+    Bp24,
+    /// 24 dB/oct (4-pole cascaded TPT SVF) highpass.
+    Hp24,
+    /// 12 dB/oct (2-pole TPT SVF) lowpass.
+    Lp12,
+    /// 12 dB/oct (2-pole TPT SVF) bandpass, unity peak.
+    Bp12,
+    /// 12 dB/oct (2-pole TPT SVF) highpass.
+    Hp12,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SvfKind {
+    Lp,
+    Bp,
+    Hp,
+}
+
+impl FltMode {
+    pub fn from_value(v: f32) -> Self {
+        match v.round() as i32 {
+            i32::MIN..=0 => FltMode::Lp24,
+            1 => FltMode::Bp24,
+            2 => FltMode::Hp24,
+            3 => FltMode::Lp12,
+            4 => FltMode::Bp12,
+            _ => FltMode::Hp12,
+        }
+    }
+
+    #[inline]
+    fn is_4pole(self) -> bool {
+        matches!(self, FltMode::Lp24 | FltMode::Bp24 | FltMode::Hp24)
+    }
+
+    #[inline]
+    fn kind(self) -> SvfKind {
+        match self {
+            FltMode::Lp24 | FltMode::Lp12 => SvfKind::Lp,
+            FltMode::Bp24 | FltMode::Bp12 => SvfKind::Bp,
+            FltMode::Hp24 | FltMode::Hp12 => SvfKind::Hp,
+        }
+    }
+}
+
+/// Pre-drive at full `flt_drive`, dB.
+pub const FLT_MAX_DRIVE_DB: f64 = 24.0;
+
+#[inline]
+fn svf_step(v0: f64, g: f64, k: f64, ic1: &mut f64, ic2: &mut f64, kind: SvfKind) -> f64 {
+    let a1 = 1.0 / (1.0 + g * (g + k));
+    let a2 = g * a1;
+    let a3 = g * a2;
+    let v3 = v0 - *ic2;
+    let v1 = a1 * *ic1 + a2 * v3;
+    let v2 = *ic2 + a2 * *ic1 + a3 * v3;
+    *ic1 = 2.0 * v1 - *ic1;
+    *ic2 = 2.0 * v2 - *ic2;
+    match kind {
+        SvfKind::Lp => v2,
+        SvfKind::Bp => k * v1,
+        SvfKind::Hp => v0 - k * v1 - v2,
+    }
+}
+
+#[inline]
+fn soft_sat(u: f64, sat_k: f64) -> f64 {
+    if sat_k <= 1e-9 {
+        u
+    } else {
+        (u * sat_k).tanh() / sat_k
+    }
+}
+
+/// Automatable resonant multimode strip filter (TPT/ZDF SVF in f64).
+/// Audio-rate smoothed in log-frequency, Q, pre-drive and wet/dry mix so
+/// fast sweeps and snap openings stay zipper-free and unconditionally
+/// stable. At `flt_drive = 0` it is strictly linear; above 0 the pre-drive
+/// pushes both the input and resonant stage peaks into smooth tanh
+/// saturation with gentle gain compensation.
+#[derive(Clone)]
+pub struct StripFilter {
+    sample_rate: f64,
+    max_cutoff: f64,
+    mode: FltMode,
+    log_cutoff: f64,
+    log_cutoff_cur: f64,
+    q: f64,
+    q_cur: f64,
+    drive: f64,
+    drive_cur: f64,
+    mix: f64,
+    mix_cur: f64,
+    smooth_k: f64,
+    s1_ic1: [f64; 2],
+    s1_ic2: [f64; 2],
+    s2_ic1: [f64; 2],
+    s2_ic2: [f64; 2],
+    fresh: bool,
+}
+
+impl StripFilter {
+    pub fn new(sample_rate: f32) -> Self {
+        let sr = sample_rate as f64;
+        let max_cutoff = (0.46 * sr).min(20_000.0).max(20.0);
+        let lc = max_cutoff.log2();
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        StripFilter {
+            sample_rate: sr,
+            max_cutoff,
+            mode: FltMode::Lp24,
+            log_cutoff: lc,
+            log_cutoff_cur: lc,
+            q,
+            q_cur: q,
+            drive: 0.0,
+            drive_cur: 0.0,
+            mix: 1.0,
+            mix_cur: 1.0,
+            smooth_k: crate::smoothing::approach(0.003, sample_rate) as f64,
+            s1_ic1: [0.0; 2],
+            s1_ic2: [0.0; 2],
+            s2_ic1: [0.0; 2],
+            s2_ic2: [0.0; 2],
+            fresh: true,
+        }
+    }
+
+    /// Guarded: re-asserting the same mode leaves integrator state untouched.
+    pub fn set_mode(&mut self, v: f32) {
+        if !v.is_finite() {
+            return;
+        }
+        let mode = FltMode::from_value(v);
+        if mode != self.mode {
+            if mode.is_4pole() && !self.mode.is_4pole() {
+                self.s2_ic1 = [0.0; 2];
+                self.s2_ic2 = [0.0; 2];
+            }
+            self.mode = mode;
+        }
+    }
+
+    pub fn mode(&self) -> FltMode {
+        self.mode
+    }
+
+    pub fn set_cutoff(&mut self, v: f32) {
+        if v.is_finite() {
+            let lc = (v as f64).clamp(20.0, self.max_cutoff).log2();
+            self.log_cutoff = lc;
+            if self.fresh {
+                self.log_cutoff_cur = lc;
+            }
+        }
+    }
+
+    pub fn set_q(&mut self, v: f32) {
+        if v.is_finite() {
+            let q = (v as f64).clamp(0.5, 20.0);
+            self.q = q;
+            if self.fresh {
+                self.q_cur = q;
+            }
+        }
+    }
+
+    pub fn set_drive(&mut self, v: f32) {
+        if v.is_finite() {
+            let d = (v as f64).clamp(0.0, 1.0);
+            self.drive = d;
+            if self.fresh {
+                self.drive_cur = d;
+            }
+        }
+    }
+
+    pub fn set_mix(&mut self, v: f32) {
+        if v.is_finite() {
+            let m = (v as f64).clamp(0.0, 1.0);
+            self.mix = m;
+            if self.fresh {
+                self.mix_cur = m;
+            }
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.mix > 0.0 || self.mix_cur > 1e-5
+    }
+
+    /// One stereo sample in bus units.
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        self.fresh = false;
+        let sk = self.smooth_k;
+        self.log_cutoff_cur += (self.log_cutoff - self.log_cutoff_cur) * sk;
+        self.q_cur += (self.q - self.q_cur) * sk;
+        self.drive_cur += (self.drive - self.drive_cur) * sk;
+        self.mix_cur += (self.mix - self.mix_cur) * sk;
+        if self.mix == 0.0 && self.mix_cur <= 1e-5 {
+            self.mix_cur = 0.0;
+            self.s1_ic1 = [0.0; 2];
+            self.s1_ic2 = [0.0; 2];
+            self.s2_ic1 = [0.0; 2];
+            self.s2_ic2 = [0.0; 2];
+            return (l, r);
+        }
+        let fc = self.log_cutoff_cur.exp2().clamp(20.0, self.max_cutoff);
+        let g = (PI * fc / self.sample_rate).tan();
+        let kind = self.mode.kind();
+        let is_4pole = self.mode.is_4pole();
+        let (k1, k2) = match self.mode {
+            FltMode::Lp24 | FltMode::Hp24 => {
+                // 4th-order Butterworth pole Qs at default q = 1/sqrt(2)
+                // (zero passband ripple, -3 dB at fc, -24 dB/oct stopband),
+                // scaled smoothly so Q1 * Q2 = q for resonant peaks.
+                const Q1_BUTT: f64 = 1.306_562_964_876_376_6;
+                const Q2_BUTT: f64 = 0.541_196_100_146_197;
+                let s = (self.q_cur / std::f64::consts::FRAC_1_SQRT_2).sqrt();
+                (1.0 / (Q1_BUTT * s), 1.0 / (Q2_BUTT * s))
+            }
+            FltMode::Bp24 => {
+                let k = 1.0 / self.q_cur;
+                (k, k)
+            }
+            FltMode::Lp12 | FltMode::Bp12 | FltMode::Hp12 => (1.0 / self.q_cur, 0.0),
+        };
+        let driven = self.drive_cur > 1e-6;
+        let (pre, post, sat_k) = if driven {
+            let pre = (self.drive_cur * FLT_MAX_DRIVE_DB / 20.0 * LN_10).exp();
+            (pre, pre.powf(-0.6), self.drive_cur * 1.25)
+        } else {
+            (1.0, 1.0, 0.0)
+        };
+        let input = [l as f64, r as f64];
+        let mut wet = [0.0f32; 2];
+        for c in 0..2 {
+            let x = input[c] * pre;
+            let mut y = svf_step(x, g, k1, &mut self.s1_ic1[c], &mut self.s1_ic2[c], kind);
+            if driven {
+                y = soft_sat(y, sat_k);
+            }
+            if is_4pole {
+                y = svf_step(y, g, k2, &mut self.s2_ic1[c], &mut self.s2_ic2[c], kind);
+                if driven {
+                    y = soft_sat(y, sat_k);
+                }
+            }
+            wet[c] = (y * post) as f32;
+        }
+        let m = self.mix_cur as f32;
+        if m >= 1.0 {
+            return (wet[0], wet[1]);
+        }
+        (l + m * (wet[0] - l), r + m * (wet[1] - r))
     }
 }
 
@@ -922,5 +1188,88 @@ mod tests {
         assert_eq!(d.beats, 0.75);
         assert_eq!(d.level(0.1), 1.0);
         assert!((d.level(0.6) - 4.0 / 9.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn strip_filter_slopes_modes_and_resonance() {
+        let gain_db = |mode: f32, fc: f32, q: f32, test_hz: f32| -> f32 {
+            let mut f = StripFilter::new(SR);
+            f.set_mode(mode);
+            f.set_cutoff(fc);
+            f.set_q(q);
+            let x = sine(test_hz, 0.1, 48000);
+            let y: Vec<f32> = x.iter().map(|&v| f.process(v, v).0).collect();
+            20.0 * (rms(&y[24000..]) / rms(&x[24000..])).log10()
+        };
+        assert!(gain_db(0.0, 2000.0, 0.7071, 200.0).abs() < 0.15);
+        assert!((gain_db(0.0, 2000.0, 0.7071, 2000.0) + 3.01).abs() < 0.3);
+        let lp24_oct = gain_db(0.0, 2000.0, 0.7071, 4000.0);
+        assert!((lp24_oct + 24.5).abs() < 1.5, "LP24 +1 oct = {lp24_oct:.2} dB");
+        let lp24_2oct = gain_db(0.0, 2000.0, 0.7071, 8000.0);
+        assert!(lp24_2oct < -45.0, "LP24 +2 oct = {lp24_2oct:.2} dB");
+        let lp12_oct = gain_db(3.0, 2000.0, 0.7071, 4000.0);
+        assert!((lp12_oct + 12.4).abs() < 1.0, "LP12 +1 oct = {lp12_oct:.2} dB");
+        assert!(gain_db(2.0, 2000.0, 0.7071, 10000.0).abs() < 0.2);
+        let hp24_oct = gain_db(2.0, 2000.0, 0.7071, 1000.0);
+        assert!((hp24_oct + 24.0).abs() < 1.2, "HP24 -1 oct = {hp24_oct:.2} dB");
+        assert!(gain_db(1.0, 2000.0, 2.0, 2000.0).abs() < 0.3);
+        assert!(gain_db(1.0, 2000.0, 2.0, 500.0) < -20.0);
+        assert!(gain_db(1.0, 2000.0, 2.0, 8000.0) < -20.0);
+        assert!(gain_db(4.0, 2000.0, 2.0, 2000.0).abs() < 0.3);
+        let res_pk = gain_db(0.0, 2000.0, 4.0, 2000.0);
+        assert!((res_pk - 12.0).abs() < 0.8, "LP24 Q=4 peak = {res_pk:.2} dB");
+    }
+
+    #[test]
+    fn strip_filter_drive_saturates_and_sweeps_smoothly() {
+        let run_peak = |drive: f32| -> f32 {
+            let mut f = StripFilter::new(SR);
+            f.set_mode(0.0);
+            f.set_cutoff(1500.0);
+            f.set_q(8.0);
+            f.set_drive(drive);
+            let x = sine(1500.0, 0.4, 24000);
+            let y: Vec<f32> = x.iter().map(|&v| f.process(v, v).0).collect();
+            y[12000..].iter().map(|v| v.abs()).fold(0.0f32, f32::max)
+        };
+        let clean_pk = run_peak(0.0);
+        let sat_pk = run_peak(0.8);
+        assert!(clean_pk > 2.5, "clean Q=8 peak should be hot: {clean_pk}");
+        assert!(sat_pk < clean_pk * 0.5 && sat_pk > 0.1, "drive should compress peak: clean={clean_pk} sat={sat_pk}");
+
+        let mut f = StripFilter::new(SR);
+        f.set_mode(0.0);
+        f.set_cutoff(250.0);
+        f.set_q(6.0);
+        let x = sine(800.0, 0.3, 4000);
+        let mut prev = 0.0f32;
+        let mut max_step = 0.0f32;
+        for (i, &v) in x.iter().enumerate() {
+            if i == 2000 {
+                f.set_cutoff(16000.0);
+            }
+            let y = f.process(v, v).0;
+            assert!(y.is_finite());
+            if i >= 2000 {
+                max_step = max_step.max((y - prev).abs());
+            }
+            prev = y;
+        }
+        assert!(max_step < 0.25, "hard cutoff step clicked: max_step={max_step}");
+
+        let mut dry_f = StripFilter::new(SR);
+        dry_f.set_cutoff(300.0);
+        dry_f.set_mix(0.0);
+        assert!(!dry_f.is_active());
+        assert_eq!(dry_f.process(0.25, -0.5), (0.25, -0.5));
+        let mut idemp = StripFilter::new(SR);
+        idemp.set_mode(0.0);
+        idemp.set_cutoff(1200.0);
+        for &v in &x[..1000] {
+            idemp.process(v, v);
+        }
+        let state = idemp.s1_ic1;
+        idemp.set_mode(0.0);
+        assert_eq!(idemp.s1_ic1, state);
     }
 }

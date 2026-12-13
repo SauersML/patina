@@ -432,6 +432,11 @@ const EXCLUDED: &[Param] = &[
     Param::EqMidQ,
     Param::EqHigh,
     Param::EqHighFreq,
+    Param::FltMode,
+    Param::FltCutoff,
+    Param::FltQ,
+    Param::FltDrive,
+    Param::FltMix,
     // Cross-track routes need a second track to listen to
     Param::XFm,
     Param::XFilterFm,

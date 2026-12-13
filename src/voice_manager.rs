@@ -549,6 +549,7 @@ pub struct ChannelMix {
     comp_knobs: StripCompKnobs,
     eq: Option<Box<crate::inserts::Eq3>>,
     dist: Option<Box<crate::inserts::Dist>>,
+    filter: Option<Box<crate::inserts::StripFilter>>,
     /// The tempo-synced volume shaper (`shape=`) and its smoothed gain.
     shaper: Option<Box<(crate::inserts::Shaper, f32)>>,
     shape_depth: f32,
@@ -709,6 +710,7 @@ impl ChannelMix {
             comp_knobs: StripCompKnobs::default(),
             eq: None,
             dist: None,
+            filter: None,
             shaper: None,
             shape_depth: 1.0,
             shape_k: crate::smoothing::approach(0.002, sample_rate),
@@ -784,6 +786,7 @@ impl ChannelMix {
     fn rings_on(&self) -> bool {
         self.eq.is_some()
             || self.dist.is_some()
+            || self.filter.is_some()
             || self.glitch.is_some()
             || self.xmod.is_some()
             || self.gran.is_some()
@@ -940,6 +943,12 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
         if d.is_active() {
             let (dl, dr) = d.process(l * TO_BUS, r * TO_BUS);
             (l, r) = (dl / TO_BUS, dr / TO_BUS);
+        }
+    }
+    if let Some(flt) = m.filter.as_mut() {
+        if flt.is_active() {
+            let (fl, fr) = flt.process(l * TO_BUS, r * TO_BUS);
+            (l, r) = (fl / TO_BUS, fr / TO_BUS);
         }
     }
     // What this strip lends the tracks it drives: after the inserts,
@@ -1695,6 +1704,10 @@ impl VoiceManager {
             m.dist
                 .get_or_insert_with(|| Box::new(crate::inserts::Dist::new(sr)))
         }
+        fn flt(m: &mut ChannelMix, sr: f32) -> &mut crate::inserts::StripFilter {
+            m.filter
+                .get_or_insert_with(|| Box::new(crate::inserts::StripFilter::new(sr)))
+        }
         match param {
             P::TrackGain => {
                 m.gain = value;
@@ -1761,6 +1774,11 @@ impl VoiceManager {
             P::Dist => dist(m, sr).set_amount(value),
             P::DistMode => dist(m, sr).set_mode(value),
             P::DistMix => dist(m, sr).set_mix(value),
+            P::FltMode => flt(m, sr).set_mode(value),
+            P::FltCutoff => flt(m, sr).set_cutoff(value),
+            P::FltQ => flt(m, sr).set_q(value),
+            P::FltDrive => flt(m, sr).set_drive(value),
+            P::FltMix => flt(m, sr).set_mix(value),
             P::EqLow => eq(m, EqKnob::LowGain),
             P::EqLowFreq => eq(m, EqKnob::LowFreq),
             P::EqMid => eq(m, EqKnob::MidGain),

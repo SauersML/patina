@@ -76,7 +76,12 @@
 //                                # dist= (0..1, 0 = out) through
 //                                # dist_mode= (0 tanh, 1 hard clip, 2
 //                                # foldback, 3 bitcrush, 4 sample-rate
-//                                # reduce), dist_mix= (wet 0..1). The
+//                                # reduce), dist_mix= (wet 0..1);
+//                                # flt_mode= (0 LP24, 1 BP24, 2 HP24, 3
+//                                # LP12, 4 BP12, 5 HP12), flt_cutoff= Hz,
+//                                # flt_q= (0.5..20, 0.707 Butterworth),
+//                                # flt_drive= (0..1 pre-drive saturation),
+//                                # flt_mix= (wet 0..1). The
 //                                # shapers drive up to +36 dB and make up
 //                                # half of it in dB: denser, peaks down,
 //                                # RMS up (a -9 dBFS supersaw chord at
@@ -1020,6 +1025,14 @@ param_table! {
     EqMidQ:          "eq_mid_q",       None,      (0.2, 10.0, Log);
     EqHigh:          "eq_high",        None,      (-24.0, 24.0, Lin);
     EqHighFreq:      "eq_high_freq",   None,      (1000.0, 20000.0, Log);
+    // Strip resonant multimode filter (inserts.rs), after the drive:
+    // 0 LP24, 1 BP24, 2 HP24, 3 LP12, 4 BP12, 5 HP12; cutoff Hz, Q, pre-drive
+    // into resonant stage saturation (0 = linear) and wet/dry blend (default 1)
+    FltMode:         "flt_mode",       None,      (0.0, 5.0, Step);
+    FltCutoff:       "flt_cutoff",     None,      (20.0, 20000.0, Log);
+    FltQ:            "flt_q",          None,      (0.5, 20.0, Log);
+    FltDrive:        "flt_drive",      None,      (0.0, 1.0, Lin);
+    FltMix:          "flt_mix",        None,      (0.0, 1.0, Lin);
     // Cross-track modulation (xmod.rs), on the strip of the track a
     // route drives, from the track its `fm_from=` (`filter_fm_from=`,
     // `ringmod_from=`, `feed_from=`) names: linear FM depth (the
@@ -1501,6 +1514,11 @@ impl Param {
             | Param::EqMidQ
             | Param::EqHigh
             | Param::EqHighFreq
+            | Param::FltMode
+            | Param::FltCutoff
+            | Param::FltQ
+            | Param::FltDrive
+            | Param::FltMix
             | Param::XFm
             | Param::XFilterFm
             | Param::XRing
@@ -1867,6 +1885,11 @@ impl Param {
                 | P::EqMidQ
                 | P::EqHigh
                 | P::EqHighFreq
+                | P::FltMode
+                | P::FltCutoff
+                | P::FltQ
+                | P::FltDrive
+                | P::FltMix
                 | P::XFm
                 | P::XFilterFm
                 | P::XRing
@@ -9632,6 +9655,11 @@ mod tests {
             "d.comp_attack",
             "d.dist",
             "d.eq_high",
+            "d.flt_mode",
+            "d.flt_cutoff",
+            "d.flt_q",
+            "d.flt_drive",
+            "d.flt_mix",
             "d.shape_depth",
             "d.duck_hold",
         ] {
@@ -9704,6 +9732,25 @@ mod tests {
             sig > 0.0 && db < -50.0,
             "the chord's EQ is {db:.1} dB off one EQ on the sum"
         );
+    }
+
+    #[test]
+    fn strip_filter_cuts_drum_highs_and_bypasses_cleanly_at_mix_zero() {
+        let take = |opts: &str| -> Vec<(f32, f32)> {
+            let text = format!(
+                "tail 0.05\nautomate reverb_wet\n0\nautomate echo\n0\n                 track d kit=909 {opts}\nOH:2\n"
+            );
+            render_offline(&parse_song(&text).unwrap(), 48000.0).collect()
+        };
+        let rms = |f: &[(f32, f32)]| {
+            (f.iter().map(|&(l, r)| (l * l + r * r) as f64).sum::<f64>() / f.len() as f64).sqrt()
+        };
+        let plain = take("");
+        let bypassed = take("flt_mode=0 flt_cutoff=800 flt_mix=0");
+        assert_eq!(plain, bypassed, "flt_mix=0 must match untouched track bit-for-bit");
+        let closed = take("flt_mode=0 flt_cutoff=1500 flt_q=0.707");
+        let db = 20.0 * (rms(&closed) / rms(&plain)).log10();
+        assert!(db < -15.0, "LP24 at 1.5 kHz only cut OH by {db:.1} dB");
     }
 
     /// The master limiter's ceiling is the bounce's true peak (the DC
