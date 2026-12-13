@@ -487,57 +487,82 @@ impl BodySpec<4> {
                 scale: 1.0,
             },
             low: LowModel {
+                // Published Stradivarius signature modes (Bissinger 2008 / Curtin / Schleske):
+                // warm f-hole A0 (~275 Hz, Q~9.5) + balanced twin main-wood B1-/B1+ (460/530 Hz, Q~18-20).
+                // Peak bridge-top mobility is ~-25.5 dB re 1 m/(s N) (~53 mm/(s N)), preventing
+                // excessive wolf-note energy drain on stopped G4/A4 while preserving rich sympathetic coupling.
                 target: [275.0, 460.0, 530.0],
-                q: [18.0, 38.0, 36.0],
-                m_top: 0.015,
-                m_back: 0.018,
-                back_area: 0.35,
-                a_hole: 0.0012, // 12.0 cm^2 total twin f-holes
+                q: [9.5, 18.0, 20.0],
+                m_top: 0.017,
+                m_back: 0.020,
+                back_area: 0.72,
+                a_hole: 0.0014, // 14.0 cm^2 total twin f-holes
                 vol: 0.0020,    // 2.0 L cavity
-                f_helm: 290.0,
+                f_helm: 285.0,
             },
             extra_low: vec![ExtraLowMode {
                 hz: 400.0,
-                q: 35.0,
-                peak_db: -23.0,
+                q: 22.0,
+                peak_db: -31.0,
                 shape: Shape::Odd,
-                rad_scale: 0.12,
+                rad_scale: 0.16,
             }],
             published: vec![
-                (680.0, 35.0, Shape::Odd, Some((1, 0))),
-                (820.0, 40.0, Shape::Even, Some((0, 1))),
-                (960.0, 38.0, Shape::Tilted, Some((1, 1))),
+                (680.0, 22.0, Shape::Odd, Some((1, 0))),
+                (820.0, 24.0, Shape::Even, Some((0, 1))),
+                (960.0, 24.0, Shape::Tilted, Some((1, 1))),
             ],
             stat_bands: vec![(1050.0, TOP_HZ)],
             stat_gap_hz: 65.0,
             stat_knee_hz: 3_000.0,
             stat_gap_growth: 0.6,
+            // Dunnwald (1991) / Bissinger (2008) Stradivarius conductance envelope
+            // paired with finite-baffle orthotropic sigma(f) and passive StandingBridge hill:
+            // warm 600-950 Hz, clean transition dip around 1.25 kHz, singing broad bridge
+            // hill at 2.0-3.0 kHz, and silky rolloff above 4 kHz.
             mean_conductance: vec![
-                (550.0, -36.0),
-                (600.0, -38.0),
-                (1_200.0, -38.0),
-                (2_000.0, -35.0),
-                (3_000.0, -35.0),
-                (8_000.0, -46.0),
-                (12_000.0, -50.0),
+                (550.0, -37.0),
+                (850.0, -39.0),
+                (1_250.0, -53.0),
+                (1_750.0, -53.0),
+                (2_400.0, -54.0),
+                (3_500.0, -64.0),
+                (5_500.0, -73.0),
+                (10_000.0, -84.0),
             ],
-            top_peak_db: -15.5,
+            top_peak_db: -25.5,
             soundpost_treble_gain: 0.48,
             saddle_xi: linear_saddle_xi::<4>(),
             plate: PlateRadiationSpec {
                 plate_area: 0.046,
                 plate_perim: 0.90,
-                m_top: 0.068,
-                m_struct: 0.16,
-                f_loc: 1_800.0,
-                coinc_hz: 4_200.0,
+                m_top: 0.085,
+                m_struct: 0.14,
+                f_loc: 2_200.0,
+                coinc_hz: 4_500.0,
                 orthotropy_ratio: 1.0 / 12.0,
                 t11_bout_frac: 0.55,
             },
             radiation: RadiationModel::OrthotropicPlate,
             seed: 0x57ad_1715,
-            body_hold_damp: 0.0,
+            body_hold_damp: 0.12,
         }
+    }
+
+    /// Darker, fuller Guarneri del Gesu violin corpus preset.
+    pub fn violin_guarneri() -> Self {
+        let mut s = Self::violin_strad();
+        s.low.target = [268.0, 445.0, 515.0];
+        s.seed = 0x60a4_1742;
+        s
+    }
+
+    /// Intimate chamber violin corpus preset (slightly softer bridge hill).
+    pub fn violin_chamber() -> Self {
+        let mut s = Self::violin_strad();
+        s.body_hold_damp = 0.20;
+        s.seed = 0xc4a8_1730;
+        s
     }
 }
 
@@ -978,6 +1003,191 @@ impl<const N: usize> AcousticBody<N> {
             *v = a;
         }
         self.p = self.mics.step(&self.vacc);
+    }
+
+    /// Advance the body by one sample with exact 1-step implicit coupling to a
+    /// passive standing bridge rocking force `f_rock` applied as
+    /// `f[N-1].0 += g_bass * f_rock` and `f[0].0 -= g_treble * f_rock`.
+    ///
+    /// Calls `solve_f_rock(w_r_free, w_r_prev, c_rock) -> f_rock`, where `w_r_free`
+    /// is the next generalized foot rocking displacement `g_bass*w[N-1].0 - g_treble*w[0].0`
+    /// at `f_rock = 0`, `w_r_prev` is its previous value, and `c_rock >= 0` is the exact
+    /// one-step rocking compliance `dw_r / df_rock`. Returns the applied `f_rock`.
+    pub fn step_rocking_coupled<F>(
+        &mut self,
+        f_base: &[(f64, f64); N],
+        g_bass: f64,
+        g_treble: f64,
+        solve_f_rock: F,
+    ) -> f64
+    where
+        F: FnOnce(f64, f64, f64) -> f64,
+    {
+        let inv_dt2 = 1.0 / (self.dt * self.dt);
+        let n = self.q.len();
+        let w_r_prev = if N == 1 {
+            (g_bass - g_treble) * self.w[0][0]
+        } else {
+            g_bass * self.w[N - 1][0] - g_treble * self.w[0][0]
+        };
+
+        let f_rock = if let Some(line) = &self.line {
+            let (mut fa, mut fb, mut ga, mut gb) = (0.0, 0.0, 0.0, 0.0);
+            for s in 0..N {
+                let x = self.saddle_xi[s];
+                fa += f_base[s].0;
+                fb += x * f_base[s].0;
+                ga += f_base[s].1;
+                gb += x * f_base[s].1;
+            }
+            let fa_r = g_bass - g_treble;
+            let fb_r = if N == 1 {
+                (g_bass - g_treble) * self.saddle_xi[0]
+            } else {
+                g_bass * self.saddle_xi[N - 1] - g_treble * self.saddle_xi[0]
+            };
+
+            let (a1, a2, b0, b1) = (&self.a1[..n], &self.a2[..n], &self.b0[..n], &self.b1[..n]);
+            let (q, q1, u1, qdd) = (
+                &mut self.q[..n],
+                &mut self.q1[..n],
+                &mut self.u1[..n],
+                &mut self.qdd[..n],
+            );
+            let (ua, ub, uta, utb) = (&line.ua[..n], &line.ub[..n], &line.uta[..n], &line.utb[..n]);
+            let (ca, cb, cta, ctb) = (&line.a[..n], &line.b[..n], &line.ta[..n], &line.tb[..n]);
+
+            // Pass 1: free modal step under f_base, accumulating w_r_free & c_rock
+            let mut w_r_free = 0.0;
+            let mut c_rock = 0.0;
+            for j in 0..n {
+                let u_base = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
+                let (qj, q1j) = (q[j], q1[j]);
+                let q_free = a1[j] * qj - a2[j] * q1j + b0[j] * u_base + b1[j] * u1[j];
+                let phi_r = ca[j] * fa_r + cb[j] * fb_r;
+                let u_r = ua[j] * fa_r + ub[j] * fb_r;
+                w_r_free += phi_r * q_free;
+                c_rock += b0[j] * phi_r * u_r;
+                // Temporarily store q_free in qdd, u_base in u1? Keep q/q1 intact until Pass 2!
+                qdd[j] = q_free;
+            }
+
+            let f_rock = solve_f_rock(w_r_free, w_r_prev, c_rock.max(0.0));
+
+            // Pass 2: add exact f_rock response and finalize state + saddle displacements
+            let (mut m0, mut m1, mut m2, mut m3) = (0.0, 0.0, 0.0, 0.0);
+            for j in 0..n {
+                let u_base = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
+                let u_r = ua[j] * fa_r + ub[j] * fb_r;
+                let u_tot = u_base + u_r * f_rock;
+                let (qj, q1j) = (q[j], q1[j]);
+                let qn = qdd[j] + b0[j] * u_r * f_rock;
+                qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
+                q1[j] = qj;
+                q[j] = qn;
+                u1[j] = u_tot;
+                m0 += ca[j] * qn;
+                m1 += cb[j] * qn;
+                m2 += cta[j] * qn;
+                m3 += ctb[j] * qn;
+            }
+            self.w2 = self.w1;
+            self.w1 = self.w;
+            for s in 0..N {
+                let x = self.saddle_xi[s];
+                self.w[s] = [m0 + x * m1, m2 + x * m3];
+            }
+            f_rock
+        } else {
+            let (a1, a2, b0, b1, inv_m) = (
+                &self.a1[..n],
+                &self.a2[..n],
+                &self.b0[..n],
+                &self.b1[..n],
+                &self.inv_m[..n],
+            );
+            let (q, q1, u1, qdd) = (
+                &mut self.q[..n],
+                &mut self.q1[..n],
+                &mut self.u1[..n],
+                &mut self.qdd[..n],
+            );
+            let ph: [&[f64]; N] = std::array::from_fn(|s| &self.phis[s][..n]);
+            let ps: [&[f64]; N] = std::array::from_fn(|s| &self.psis[s][..n]);
+
+            let mut w_r_free = 0.0;
+            let mut c_rock = 0.0;
+            for j in 0..n {
+                let mut g = 0.0;
+                for s in 0..N {
+                    g += ph[s][j] * f_base[s].0 + ps[s][j] * f_base[s].1;
+                }
+                let u_base = g * inv_m[j];
+                let (qj, q1j) = (q[j], q1[j]);
+                let q_free = a1[j] * qj - a2[j] * q1j + b0[j] * u_base + b1[j] * u1[j];
+                let phi_r = if N == 1 {
+                    (g_bass - g_treble) * ph[0][j]
+                } else {
+                    g_bass * ph[N - 1][j] - g_treble * ph[0][j]
+                };
+                let u_r = phi_r * inv_m[j];
+                w_r_free += phi_r * q_free;
+                c_rock += b0[j] * phi_r * u_r;
+                qdd[j] = q_free;
+            }
+
+            let f_rock = solve_f_rock(w_r_free, w_r_prev, c_rock.max(0.0));
+
+            for j in 0..n {
+                let mut g = 0.0;
+                for s in 0..N {
+                    g += ph[s][j] * f_base[s].0 + ps[s][j] * f_base[s].1;
+                }
+                let phi_r = if N == 1 {
+                    (g_bass - g_treble) * ph[0][j]
+                } else {
+                    g_bass * ph[N - 1][j] - g_treble * ph[0][j]
+                };
+                let u_r = phi_r * inv_m[j];
+                let u_tot = g * inv_m[j] + u_r * f_rock;
+                let (qj, q1j) = (q[j], q1[j]);
+                let qn = qdd[j] + b0[j] * u_r * f_rock;
+                qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
+                q1[j] = qj;
+                q[j] = qn;
+                u1[j] = u_tot;
+            }
+            let mut wz = [0.0f64; N];
+            let mut wy = [0.0f64; N];
+            for s in 0..N {
+                let phs = &self.phis[s][..n];
+                let pss = &self.psis[s][..n];
+                let (mut sz, mut sy) = (0.0, 0.0);
+                for j in 0..n {
+                    let qj = self.q[j];
+                    sz += phs[j] * qj;
+                    sy += pss[j] * qj;
+                }
+                wz[s] = sz;
+                wy[s] = sy;
+            }
+            self.w2 = self.w1;
+            self.w1 = self.w;
+            for s in 0..N {
+                self.w[s] = [wz[s], wy[s]];
+            }
+            f_rock
+        };
+
+        for (k, v) in self.vacc.iter_mut().enumerate() {
+            let mut a = 0.0;
+            for &(j, vol) in &self.by_src[self.by_src_at[k]..self.by_src_at[k + 1]] {
+                a += vol * self.qdd[j as usize];
+            }
+            *v = a;
+        }
+        self.p = self.mics.step(&self.vacc);
+        f_rock
     }
 
     fn step_general(&mut self, f: &[(f64, f64); N], inv_dt2: f64) {
@@ -1668,7 +1878,7 @@ fn build_modes<const N: usize>(spec: &BodySpec<N>, sr: f64, s: f64) -> (Vec<Body
             if f >= hi_s.min(top) {
                 break;
             }
-            let q = 30.0 + 50.0 * uni(&mut rng);
+            let q = (30.0 + 50.0 * uni(&mut rng)) * (if spec.body_hold_damp > 0.0 { 0.60 * hold_scale } else { 1.0 });
             upper.push((f, q, Shape::Tilted, ModeKind::Statistical, None));
         }
     }

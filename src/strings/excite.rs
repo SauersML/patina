@@ -205,13 +205,13 @@ pub struct BowParams {
 impl Default for BowParams {
     fn default() -> Self {
         BowParams {
-            mu_s: 1.2,
-            mu_d: 0.4,
-            v0: 0.05,
-            hair_width: 0.0032, // sigma_b = 0.8 mm (RFC §3.1.4)
-            rosin_noise: 0.02,
+            mu_s: 1.18,
+            mu_d: 0.39,
+            v0: 0.052,
+            hair_width: 0.0044, // tilted violin bow ribbon (~4.4 mm contact, smooths >6 kHz buzz)
+            rosin_noise: 0.04,  // realistic subtle rosined-horsehair grain
             angle: 0.0,
-            torsional_y: 0.0,
+            torsional_y: 0.10,  // Woodhouse & Loach (1999) torsional corner rounding
             torsional_tau: 0.00015,
         }
     }

@@ -113,9 +113,7 @@ impl<const N: usize> BridgeCoupling<N> {
                 }
             }
             BridgeCoupling::StandingBridge(sb) => {
-                let f_body = sb.step_forces(f_strings);
-                body.step(&f_body);
-                sb.update_return(body);
+                sb.step_coupled(body, f_strings);
             }
         }
     }
@@ -183,7 +181,7 @@ impl StandingBridgeSpec {
             f_bh: 2550.0,
             q_bh: 5.5,
             m_bh: 1.1e-3,
-            z_plate_load: 42.0,
+            z_plate_load: 30.0,
             m_mute_max: 4.8e-3,
             f_bv: 5800.0,
             q_bv: 8.0,
@@ -274,34 +272,30 @@ impl BridgeResonator {
         self.k_spring * qn
     }
 
-    /// Continuous-time complex force transfer `H(jw) = w0^2 / (w0^2 - w^2 + j w w0 / Q)`.
-    fn transfer(&self, hz: f64) -> (f64, f64) {
-        let w = 2.0 * PI * hz;
-        let w0 = 2.0 * PI * self.hz;
-        let w02 = w0 * w0;
-        let dr = w02 - w * w;
-        let di = w * w0 / self.q;
-        let d = dr * dr + di * di;
-        (w02 * dr / d, -w02 * di / d)
-    }
 }
 
-/// Carved standing violin/cello bridge with bridge-hill formant, out-of-plane bounce,
-/// soundpost bass/treble foot asymmetry, physical bridge mute, and optional tailpiece
-/// afterlength absorber.
+/// Carved standing violin/cello bridge with strictly passive two-port
+/// mass-spring-damper rocking (bridge-hill formant), out-of-plane bounce,
+/// soundpost bass/treble foot asymmetry, and physical bridge mute.
 pub struct StandingBridge<const N: usize> {
     spec: StandingBridgeSpec,
     size: f64,
     dt: f64,
     mute: f64,
-    bh: BridgeResonator,
+    // Passive in-plane rocking crown oscillator (y_b, v_b, a_b) coupled via
+    // waist spring k_bh + waist damper c_waist to corpus feet w_r, plus
+    // passive internal crown damping c_int (wood + radiation loading).
+    f_bh_eff: f64,
+    q_bh_eff: f64,
+    m_bh: f64,
+    k_bh: f64,
+    c_waist: f64,
+    c_int: f64,
+    y_b: f64,
+    v_b: f64,
+    a_b: f64,
+    // Out-of-plane vertical bounce resonator
     bv: BridgeResonator,
-    tailpiece: Option<BridgeResonator>,
-    // Passive low-passed rocking return state (keeps loop phase strictly in-phase
-    // across A0/CBR/B1-/B1+ while preventing >180 deg phase reversal above bridge hill).
-    ret_lp_a: f64,
-    ret_w_rock: f64,
-    ret_a_rock: f64,
 }
 
 impl<const N: usize> StandingBridge<N> {
@@ -312,14 +306,16 @@ impl<const N: usize> StandingBridge<N> {
             size,
             dt,
             mute: 0.0,
-            bh: BridgeResonator::new(spec.f_bh / size, 2.5, spec.m_bh * size.powi(3), dt),
+            f_bh_eff: spec.f_bh / size,
+            q_bh_eff: 2.1,
+            m_bh: spec.m_bh * size.powi(3),
+            k_bh: 0.0,
+            c_waist: 0.0,
+            c_int: 0.0,
+            y_b: 0.0,
+            v_b: 0.0,
+            a_b: 0.0,
             bv: BridgeResonator::new(spec.f_bv / size, spec.q_bv, spec.m_bv * size.powi(3), dt),
-            tailpiece: spec.tailpiece_hz.map(|f| {
-                BridgeResonator::new(f / size, spec.tailpiece_q, 0.004 * size.powi(3), dt)
-            }),
-            ret_lp_a: (-2.0 * PI * (0.35 * spec.f_bh / size) * dt).exp(),
-            ret_w_rock: 0.0,
-            ret_a_rock: 0.0,
         };
         sb.update_bh_for_mute();
         sb
@@ -343,12 +339,12 @@ impl<const N: usize> StandingBridge<N> {
 
     /// Current effective bridge-hill resonant frequency, Hz (drops to ~1.1 kHz at mute=1).
     pub fn bridge_hill_hz(&self) -> f64 {
-        self.bh.hz
+        self.f_bh_eff
     }
 
     /// Current effective loaded bridge-hill Q.
     pub fn bridge_hill_q(&self) -> f64 {
-        self.bh.q
+        self.q_bh_eff
     }
 
     /// Bass-to-treble foot gain asymmetry in dB (`20 log10(bass / treble)`).
@@ -356,10 +352,15 @@ impl<const N: usize> StandingBridge<N> {
         20.0 * (self.spec.bass_foot_gain / self.spec.treble_foot_gain.max(1e-6)).log10()
     }
 
-    /// Continuous-time bridge-hill force transfer `|H_bh(f)|` in dB (re DC = 0 dB).
+    /// Continuous-time clamped-foot bridge-hill force transfer `|H_bh(f)|` in dB (re DC = 0 dB).
     pub fn bridge_hill_db(&self, hz: f64) -> f64 {
-        let (re, im) = self.bh.transfer(hz);
-        20.0 * re.hypot(im).max(1e-12).log10()
+        let w = 2.0 * PI * hz;
+        let nr = self.k_bh;
+        let ni = w * self.c_waist;
+        let dr = self.k_bh - self.m_bh * w * w;
+        let di = w * (self.c_waist + self.c_int);
+        let mag = (nr * nr + ni * ni).sqrt() / (dr * dr + di * di).sqrt().max(1e-18);
+        20.0 * mag.max(1e-12).log10()
     }
 
     fn update_bh_for_mute(&mut self) {
@@ -368,20 +369,85 @@ impl<const N: usize> StandingBridge<N> {
         let m0 = self.spec.m_bh * s3;
         let dm = self.mute * self.spec.m_mute_max * s3;
         let m_eff = m0 + dm;
-        // Same waist stiffness k_bh, heavier crown mass => f_bh scales as sqrt(m0 / m_eff)
         let f_eff = (self.spec.f_bh / s) * (m0 / m_eff).sqrt();
-        // Loaded Q combines unloaded bridge waist Q, top-plate radiation loading, and rubber mute loss
-        let eta_int = 1.0 / self.spec.q_bh.max(0.6);
         let w_eff = 2.0 * PI * f_eff;
+        // Waist internal viscoelastic damping (Q_waist ~ 8 -> sharp >3.5 kHz rolloff)
+        let eta_waist = 1.0 / (self.spec.q_bh.max(0.6) * 1.45);
+        // Loaded bridge damping (unloaded waist loss + plate loading + rubber mute)
+        let eta_int = 1.0 / self.spec.q_bh.max(0.6);
         let z_plate = self.spec.z_plate_load * s * s;
         let eta_load = (w_eff * m0) / (2.0 * z_plate.max(1.0));
-        let eta_mute = 0.14 * self.mute;
-        let q_eff = (1.0 / (eta_int + eta_load + eta_mute)).max(0.75);
-        self.bh.recompute(f_eff, q_eff, m_eff, self.dt);
+        let eta_mute = 0.16 * self.mute;
+        let eta_tot = eta_int + eta_load + eta_mute;
+        let q_eff = (1.0 / eta_tot).max(0.75);
+
+        self.f_bh_eff = f_eff;
+        self.q_bh_eff = q_eff;
+        self.m_bh = m_eff;
+        self.k_bh = m_eff * w_eff * w_eff;
+        self.c_waist = (m_eff * w_eff * eta_waist).min(m_eff * w_eff * eta_tot);
+        self.c_int = (m_eff * w_eff * eta_tot - self.c_waist).max(0.0);
     }
 
-    /// Filter string forces `(Fz, Fy)` through the bridge hill, bounce mode, optional
-    /// tailpiece absorber, and asymmetric bass/treble foot distribution.
+    /// Solve one strictly passive trapezoidal step of the rocking bridge crown
+    /// given total horizontal string force `fy_tot` and corpus foot affine law
+    /// `w_r_next = w_r_free + c_rock * f_rock`. Returns `f_rock` and updates crown state.
+    #[inline]
+    fn solve_rocking_step(
+        &mut self,
+        fy_tot: f64,
+        w_r_free: f64,
+        w_r_prev: f64,
+        c_rock: f64,
+    ) -> f64 {
+        let dt = self.dt;
+        let inv_dt = 1.0 / dt;
+        let inv_m = 1.0 / self.m_bh;
+        let half_cint = 0.5 * dt * self.c_int * inv_m;
+        let gamma = 1.0 + half_cint;
+        let inv_gamma = 1.0 / gamma;
+
+        let v_free = ((1.0 - half_cint) * self.v_b + dt * inv_m * fy_tot) * inv_gamma;
+        let y_free = self.y_b + 0.5 * dt * (self.v_b + v_free);
+        let alpha_v = dt * inv_m * inv_gamma;
+        let alpha_y = 0.5 * dt * alpha_v;
+
+        let rhs = self.k_bh * (0.5 * (y_free + self.y_b) - 0.5 * (w_r_free + w_r_prev))
+            + self.c_waist * (0.5 * (v_free + self.v_b) - (w_r_free - w_r_prev) * inv_dt);
+        let den = 1.0
+            + self.k_bh * (0.5 * alpha_y + 0.5 * c_rock)
+            + self.c_waist * (0.5 * alpha_v + c_rock * inv_dt);
+        let f_rock = rhs / den;
+
+        let v_next = v_free - alpha_v * f_rock;
+        let y_next = y_free - alpha_y * f_rock;
+        self.a_b = (v_next - self.v_b) * inv_dt;
+        self.v_b = v_next;
+        self.y_b = y_next;
+        f_rock
+    }
+
+    /// Strictly passive 1-step implicit coupled advance of bridge + `AcousticBody`.
+    pub fn step_coupled(&mut self, body: &mut AcousticBody<N>, f_strings: &[(f64, f64); N]) {
+        let mut fz_tot = 0.0;
+        let mut fy_tot = 0.0;
+        for s in 0..N {
+            fz_tot += f_strings[s].0;
+            fy_tot += f_strings[s].1;
+        }
+        let f_bounce = self.bv.step_force(fz_tot);
+        let share_z = f_bounce / N as f64;
+        let f_base = [(share_z, 0.0); N];
+        let g_bass = self.spec.bass_foot_gain;
+        let g_treble = self.spec.treble_foot_gain;
+
+        body.step_rocking_coupled(&f_base, g_bass, g_treble, |w_r_free, w_r_prev, c_rock| {
+            self.solve_rocking_step(fy_tot, w_r_free, w_r_prev, c_rock)
+        });
+    }
+
+    /// Standalone clamped-foot bridge force filter (`w_r = 0`), used by tests and
+    /// one-way diagnostics.
     pub fn step_forces(&mut self, f_strings: &[(f64, f64); N]) -> [(f64, f64); N] {
         let mut fz_tot = 0.0;
         let mut fy_tot = 0.0;
@@ -389,69 +455,35 @@ impl<const N: usize> StandingBridge<N> {
             fz_tot += f_strings[s].0;
             fy_tot += f_strings[s].1;
         }
-
-        // Optional lightweight tailpiece afterlength absorber on horizontal force
-        let fy_net = if let Some(tp) = &mut self.tailpiece {
-            let f_abs = tp.step_force(fy_tot);
-            // Narrow absorption notch around tailpiece resonance
-            fy_tot - self.spec.tailpiece_coupling * (f_abs - fy_tot).clamp(-0.5 * fy_tot.abs() - 1.0, 0.5 * fy_tot.abs() + 1.0) * 0.05
-        } else {
-            fy_tot
-        };
-
-        let f_rock = self.bh.step_force(fy_net);
+        let f_rock = self.solve_rocking_step(fy_tot, 0.0, 0.0, 0.0);
         let f_bounce = self.bv.step_force(fz_tot);
-
-        // Map filtered rocking & bounce forces onto body saddles:
-        // Index 0 = treble side (E5, soundpost foot), Index N-1 = bass side (G3, bass-bar foot).
         let mut f_body = [(0.0, 0.0); N];
         if N == 1 {
             f_body[0] = (
                 f_bounce + (self.spec.bass_foot_gain - self.spec.treble_foot_gain) * f_rock,
-                f_rock,
+                0.0,
             );
             return f_body;
         }
-
-        let inv_n = 1.0 / N as f64;
-        // Share bounce vertically and residual in-plane shear across saddles without
-        // dividing by total force (which cancels when strings move out of phase).
-        let share_z = f_bounce * inv_n;
-        let share_y = 0.25 * f_rock * inv_n;
+        let share_z = f_bounce / N as f64;
         for s in 0..N {
-            f_body[s] = (share_z, share_y);
+            f_body[s] = (share_z, 0.0);
         }
-        // Asymmetric foot rocking couple: converts horizontal bowing into breathing + odd plate motion
         f_body[N - 1].0 += self.spec.bass_foot_gain * f_rock;
         f_body[0].0 -= self.spec.treble_foot_gain * f_rock;
         f_body
     }
 
-    /// Update passive low-passed rocking return from corpus feet after `body.step()`.
-    #[inline]
-    pub fn update_return(&mut self, body: &AcousticBody<N>) {
-        let w_rock_raw = self.spec.bass_foot_gain * body.bridge(N - 1).0
-            - self.spec.treble_foot_gain * body.bridge(0).0;
-        let a_rock_raw = self.spec.bass_foot_gain * body.accel(N - 1).0
-            - self.spec.treble_foot_gain * body.accel(0).0;
-        let a = self.ret_lp_a;
-        self.ret_w_rock = a * self.ret_w_rock + (1.0 - a) * w_rock_raw;
-        self.ret_a_rock = a * self.ret_a_rock + (1.0 - a) * a_rock_raw;
-    }
-
-    /// Bridge displacement `(wz, wy)` at string `s` (coupling corpus breathing & rocking
-    /// back into horizontal string motion so wolf notes & sympathetic resonance work).
+    /// Bridge crown displacement `(wz, wy)` felt by string `s`.
     #[inline]
     pub fn string_bridge_disp(&self, body: &AcousticBody<N>, s: usize) -> (f64, f64) {
-        let (wz, wy) = body.bridge(s);
-        (wz, wy + 0.15 * self.ret_w_rock)
+        (body.bridge(s).0, self.y_b)
     }
 
-    /// Bridge acceleration `(az, ay)` at string `s`.
+    /// Bridge crown acceleration `(az, ay)` felt by string `s`.
     #[inline]
     pub fn string_bridge_accel(&self, body: &AcousticBody<N>, s: usize) -> (f64, f64) {
-        let (az, ay) = body.accel(s);
-        (az, ay + 0.15 * self.ret_a_rock)
+        (body.accel(s).0, self.a_b)
     }
 }
 

@@ -243,4 +243,59 @@ mod tests {
         assert!(acc.is_finite() && acc.abs() > 1e-6, "expected audible non-NaN output");
         let _ = xrt;
     }
+
+    #[test]
+    fn fully_coupled_violin_is_strictly_passive_and_stable_for_sustained_bowing() {
+        let sr = 48_000.0;
+        // (a) Passive plucked ringdown (zero bow): total mechanical energy must decay monotonically
+        {
+            let mut bank = make_violin_bank(sr);
+            bank.strings[2].pluck(PluckSpec::plain(0.08, 0.8, 0.3, 0.004, 0.002, 0.0002, 0.5));
+            let mut e_10ms = 0.0;
+            let mut max_after = 0.0f64;
+            for i in 0..(3.0 * sr) as usize {
+                let (l, r) = bank.step();
+                assert!(l.is_finite() && r.is_finite(), "non-finite sample at {i}");
+                let e = bank.total_energy();
+                if i == (0.01 * sr) as usize {
+                    e_10ms = e;
+                } else if i > (0.01 * sr) as usize {
+                    max_after = max_after.max(e);
+                }
+            }
+            assert!(e_10ms > 1e-6, "pluck should inject energy");
+            assert!(
+                max_after <= e_10ms * 1.01,
+                "passive coupled bridge must never inject energy: e@10ms={e_10ms:.4e} max_after={max_after:.4e}"
+            );
+            assert!(
+                bank.total_energy() < e_10ms * 0.05,
+                "ringdown should decay cleanly over 3s"
+            );
+        }
+
+        // (b) Tacet exact 6s coupled D-string bowed repro with vibrato & glissando
+        {
+            let mut bank = make_violin_bank(sr);
+            bank.strings[2].set_fretless_pos(3.0);
+            bank.strings[2].attach_bow(BowParams::default(), 0x5808);
+            let mut max_amp = 0.0f64;
+            for i in 0..(6.0 * sr) as usize {
+                let t = i as f64 / sr;
+                let ramp = (t / 0.062).min(1.0);
+                bank.strings[2].bow_control(0.223, 0.685 * ramp, 0.122);
+                if i == (0.38 * sr) as usize {
+                    bank.strings[2].set_vibrato(0.134, 5.5);
+                }
+                if i == (1.47 * sr) as usize {
+                    bank.strings[2].gliss_to(5.0, 0.15);
+                }
+                let (l, r) = bank.step();
+                let a = l.abs().max(r.abs());
+                assert!(a.is_finite() && a < 5.0, "coupled violin unstable at t={t:.4}s: {a}");
+                max_amp = max_amp.max(a);
+            }
+            assert!(max_amp > 0.01, "bowed violin should radiate audibly, peak={max_amp}");
+        }
+    }
 }

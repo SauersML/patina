@@ -324,12 +324,18 @@ pub struct Fingerboard {
     pub pos: f64,
     /// Active glissando glide, if any.
     pub gliss: Option<Gliss>,
-    /// Vibrato half-peak depth in semitones (`0.0` = off; symmetric `±depth` on stopped notes).
+    /// Target vibrato half-peak depth in semitones (`0.0` = off; symmetric `±depth` on stopped notes).
     pub vib_depth: f64,
+    /// Smoothed current vibrato depth (avoids robotic step-on snaps).
+    pub vib_depth_now: f64,
     /// Vibrato rate, Hz (typical violin: `5.5..6.2 Hz`).
     pub vib_rate: f64,
     /// Vibrato oscillator phase in `[0, 1)`.
     pub vib_phase: f64,
+    /// Slow organic drift clock (s) for human rate/depth micro-variation.
+    pub vib_drift_t: f64,
+    /// Amount of organic human micro-variation on vibrato (`0.0` pure sine .. `1.0` natural).
+    pub vib_human: f64,
     /// Soft fingertip effective damping length `alpha_tip`, m (RFC §3.3: `1.2e-3`).
     pub alpha_tip: f64,
     /// Fingertip viscoelastic corner frequency `f_tip`, Hz (RFC §3.3: `1800.0`).
@@ -345,8 +351,11 @@ impl Fingerboard {
             pos: 0.0,
             gliss: None,
             vib_depth: 0.0,
+            vib_depth_now: 0.0,
             vib_rate: 5.8,
             vib_phase: 0.0,
+            vib_drift_t: 0.0,
+            vib_human: 0.7,
             alpha_tip: 1.2e-3,
             f_tip: 1800.0,
             effective_pos: 0.0,
@@ -409,13 +418,31 @@ impl Fingerboard {
 
         // Open strings (pos <= 0.05) do not vibrate; smoothly gate vibrato in above open.
         let stop_gate = smoothstep((self.pos - 0.05) / 0.15);
-        let eff_depth = self.vib_depth * stop_gate;
+        let target_depth = self.vib_depth * stop_gate;
+        // Smooth 55 ms depth slew so vibrato enters/exits organically without clicks.
+        let slew = 1.0 - (-bt / 0.055).exp();
+        self.vib_depth_now += (target_depth - self.vib_depth_now) * slew;
+        if self.vib_depth_now < 1e-5 && target_depth == 0.0 {
+            self.vib_depth_now = 0.0;
+        }
+        let eff_depth = self.vib_depth_now;
         let vib_offset = if eff_depth > 0.0 || self.vib_phase > 0.0 {
-            self.vib_phase = (self.vib_phase + self.vib_rate * bt).fract();
-            if eff_depth == 0.0 && self.vib_phase < self.vib_rate * bt {
+            self.vib_drift_t += bt;
+            let h = self.vib_human.clamp(0.0, 1.5);
+            // Gentle irrational-ratio drift in rate (±5.5%) and depth (±9%) so vibrato breathes.
+            let rate_mod = 1.0 + h * (0.035 * (2.0 * PI * 0.43 * self.vib_drift_t).sin()
+                + 0.022 * (2.0 * PI * 1.17 * self.vib_drift_t).sin());
+            let depth_mod = 1.0 + h * (0.065 * (2.0 * PI * 0.61 * self.vib_drift_t + 0.9).sin()
+                + 0.030 * (2.0 * PI * 1.53 * self.vib_drift_t + 2.1).sin());
+            let inst_rate = (self.vib_rate * rate_mod).clamp(0.5, 15.0);
+            self.vib_phase = (self.vib_phase + inst_rate * bt).fract();
+            if eff_depth == 0.0 && self.vib_phase < inst_rate * bt {
                 self.vib_phase = 0.0;
             }
-            eff_depth * (2.0 * PI * self.vib_phase).sin()
+            // Slight asymmetry (real fingertip rolls slightly flatter more easily than sharper)
+            let ph = 2.0 * PI * self.vib_phase;
+            let wave = ph.sin() - 0.06 * h * (1.0 - (2.0 * ph).cos());
+            eff_depth * depth_mod * wave
         } else {
             0.0
         };
