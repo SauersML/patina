@@ -558,6 +558,18 @@ impl ModalString {
         }
     }
 
+    /// Update effective bow-hair ribbon width in meters (flat wide hair sul tasto,
+    /// tilted narrow edge sul ponticello); refreshes corner-rounding damping when changed.
+    pub fn set_bow_hair_width(&mut self, width: f64) {
+        let w = width.clamp(0.0018, 0.012);
+        if let Some(b) = &mut self.bow {
+            if (b.params.hair_width - w).abs() > 2e-4 {
+                b.params.hair_width = w;
+                self.dirty_damp = true;
+            }
+        }
+    }
+
     /// Smoothly retune the open-string reference pitch in place (preserving string ID and state).
     pub fn retune_open(&mut self, open_midi: f32) {
         let f1 = midi_to_hz(open_midi as f64);

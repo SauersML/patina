@@ -22,6 +22,8 @@ pub mod excite;
 pub mod metrics;
 pub mod stop;
 pub mod string;
+pub mod violin;
+pub mod violin_score;
 
 use std::f64::consts::PI;
 

@@ -298,4 +298,5 @@ mod tests {
             assert!(max_amp > 0.01, "bowed violin should radiate audibly, peak={max_amp}");
         }
     }
+
 }

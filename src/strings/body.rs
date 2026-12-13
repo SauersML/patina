@@ -488,11 +488,9 @@ impl BodySpec<4> {
             },
             low: LowModel {
                 // Published Stradivarius signature modes (Bissinger 2008 / Curtin / Schleske):
-                // warm f-hole A0 (~275 Hz, Q~9.5) + balanced twin main-wood B1-/B1+ (460/530 Hz, Q~18-20).
-                // Peak bridge-top mobility is ~-25.5 dB re 1 m/(s N) (~53 mm/(s N)), preventing
-                // excessive wolf-note energy drain on stopped G4/A4 while preserving rich sympathetic coupling.
+                // warm f-hole A0 (~275 Hz, Q~10) + broad singing main-wood B1-/B1+ (460/530 Hz, Q~14-16).
                 target: [275.0, 460.0, 530.0],
-                q: [9.5, 18.0, 20.0],
+                q: [10.0, 14.0, 15.5],
                 m_top: 0.017,
                 m_back: 0.020,
                 back_area: 0.72,
@@ -502,35 +500,38 @@ impl BodySpec<4> {
             },
             extra_low: vec![ExtraLowMode {
                 hz: 400.0,
-                q: 22.0,
+                q: 20.0,
                 peak_db: -31.0,
                 shape: Shape::Odd,
                 rad_scale: 0.16,
             }],
+            // 690-970 Hz corpus modes (C3/C4 breathing + tilted modes) give smooth
+            // E5-B5 singing projection without placing a wolf resonance directly on E5 (659 Hz).
             published: vec![
-                (680.0, 22.0, Shape::Odd, Some((1, 0))),
-                (820.0, 24.0, Shape::Even, Some((0, 1))),
-                (960.0, 24.0, Shape::Tilted, Some((1, 1))),
+                (705.0, 15.0, Shape::Even, Some((0, 1))),
+                (815.0, 18.0, Shape::Even, Some((0, 1))),
+                (945.0, 20.0, Shape::Tilted, Some((1, 1))),
             ],
             stat_bands: vec![(1050.0, TOP_HZ)],
             stat_gap_hz: 65.0,
             stat_knee_hz: 3_000.0,
             stat_gap_growth: 0.6,
             // Dunnwald (1991) / Bissinger (2008) Stradivarius conductance envelope
-            // paired with finite-baffle orthotropic sigma(f) and passive StandingBridge hill:
-            // warm 600-950 Hz, clean transition dip around 1.25 kHz, singing broad bridge
-            // hill at 2.0-3.0 kHz, and silky rolloff above 4 kHz.
+            // calibrated against omega * sqrt(sigma_ortho(f)) and passive StandingBridge hill:
+            // warm 600-900 Hz, clean Dunnwald transition dip (1.2-1.7 kHz),
+            // balanced vocal bridge hill (2.0-3.0 kHz), and silky >4 kHz rolloff.
             mean_conductance: vec![
                 (550.0, -37.0),
                 (850.0, -39.0),
-                (1_250.0, -53.0),
-                (1_750.0, -53.0),
-                (2_400.0, -54.0),
-                (3_500.0, -64.0),
-                (5_500.0, -73.0),
-                (10_000.0, -84.0),
+                (1_250.0, -54.0),
+                (1_750.0, -61.5),
+                (2_400.0, -64.5),
+                (3_500.0, -68.0),
+                (5_000.0, -72.0),
+                (8_000.0, -78.0),
+                (12_000.0, -85.0),
             ],
-            top_peak_db: -25.5,
+            top_peak_db: -24.5,
             soundpost_treble_gain: 0.48,
             saddle_xi: linear_saddle_xi::<4>(),
             plate: PlateRadiationSpec {
@@ -553,14 +554,36 @@ impl BodySpec<4> {
     pub fn violin_guarneri() -> Self {
         let mut s = Self::violin_strad();
         s.low.target = [268.0, 445.0, 515.0];
+        s.mean_conductance = vec![
+            (550.0, -36.0),
+            (850.0, -39.0),
+            (1_250.0, -55.0),
+            (1_750.0, -63.0),
+            (2_400.0, -66.5),
+            (3_500.0, -70.0),
+            (5_000.0, -74.0),
+            (8_000.0, -81.0),
+            (12_000.0, -88.0),
+        ];
         s.seed = 0x60a4_1742;
         s
     }
 
-    /// Intimate chamber violin corpus preset (slightly softer bridge hill).
+    /// Intimate chamber violin corpus preset (warm, velvety, softer bridge hill).
     pub fn violin_chamber() -> Self {
         let mut s = Self::violin_strad();
-        s.body_hold_damp = 0.20;
+        s.body_hold_damp = 0.22;
+        s.mean_conductance = vec![
+            (550.0, -37.0),
+            (850.0, -39.5),
+            (1_250.0, -56.0),
+            (1_750.0, -64.0),
+            (2_400.0, -67.5),
+            (3_500.0, -71.5),
+            (5_000.0, -75.0),
+            (8_000.0, -82.0),
+            (12_000.0, -89.0),
+        ];
         s.seed = 0xc4a8_1730;
         s
     }

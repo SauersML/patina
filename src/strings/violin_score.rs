@@ -1,0 +1,682 @@
+// src/strings/violin_score.rs
+//
+//! Song score parser for `track NAME violin` (`violin=strad|guarneri|chamber`).
+//!
+//! Track options:
+//!   - `violin` or `violin=strad|guarneri|chamber`
+//!   - `tune=standard|cross|sawmill|calico|baroque` or 4 notes low to high (`tune=G3,D4,A4,E5`)
+//!   - `mics=...`, `body_size=0.8..1.3`, `vel=`, `len=`, `swing=`, mixer options, and `vln_*` knobs
+//!
+//! Score tokens (`|`, `>N` seeks, `(..)xN` repeats work as on any track):
+//!   - `R` / `R:2` / `.` / `.:2` — rest: smoothly lifts the bow (strings ring in sympathy)
+//!   - `X` / `X:1` — stop: damps all strings and lifts the bow
+//!   - Pitches: `G3`, `F#4:1.5`, `Bb5@0.8`, `A4/3` (on string 3 = D), `F#4-14c` (cents offset)
+//!   - Explicit string/semitone: `S/F` (`1`=E5 .. `4`=G3, `0` open, fractions ok: `3/2.5`)
+//!   - Double stops / chords: `[G3 D4]:2`, `[D4 B4]:1.5v0.2`, `[3/0 2/2]:2`
+//!   - Continuous fretless portamento: `D4>G4:2`, `A4/3>C5:1.5Lv0.3`, `3/0>3/5:2`
+//!   - Modifiers (suffixes in any order):
+//!       `d` down-bow, `u` up-bow, `L` legato slur (no bow change), `s` spiccato,
+//!       `p` pizzicato, `t` sul tasto, `P` sul ponticello, `*` / `*N` harmonic,
+//!       `v` / `v0.3` vibrato depth (semitones; `v0` off), `:beats`, `@vel`, `~shift`.
+
+use super::violin::{VlnEvent, STANDARD_TUNING, VIOLIN_STRINGS};
+
+/// Highest stopped semitone above open string allowed in score notation.
+pub const MAX_SEMI: f32 = 28.0;
+
+const EPS: f64 = 1e-5;
+
+/// Event sort order at one beat.
+pub const O_LIFT: u8 = 1;
+pub const O_DAMP: u8 = 2;
+pub const O_FINGER: u8 = 3;
+pub const O_BOW: u8 = 4;
+pub const O_GLIDE: u8 = 5;
+
+/// Track context passed from `song.rs` for each token.
+#[derive(Clone, Copy, Debug)]
+pub struct Ctx {
+    pub vel: f32,
+    pub len: f64,
+    pub swing: f64,
+}
+
+/// Parse a `tune=` option into open string MIDI pitches (string 1 E5 first .. string 4 G3).
+pub fn parse_tuning(s: &str) -> Result<[f32; VIOLIN_STRINGS], String> {
+    let lower = s.to_ascii_lowercase();
+    match lower.as_str() {
+        "standard" | "gdae" => return Ok(STANDARD_TUNING),
+        "cross" | "aeae" => return Ok([76.0, 69.0, 64.0, 57.0]),
+        "sawmill" | "adad" => return Ok([74.0, 69.0, 62.0, 57.0]),
+        "calico" => return Ok([73.0, 69.0, 64.0, 57.0]),
+        "baroque" | "415" => return Ok([75.0, 68.0, 61.0, 54.0]),
+        _ => {}
+    }
+    let parts: Vec<&str> = s.split("," ).collect();
+    if parts.len() != VIOLIN_STRINGS {
+        return Err(format!(
+            "tune={s}: expected standard, cross, sawmill, calico, baroque, or 4 notes low to high (e.g. G3,D4,A4,E5)"
+        ));
+    }
+    let mut low_to_high = [0.0f32; VIOLIN_STRINGS];
+    for (i, p) in parts.iter().enumerate() {
+        let (midi, rest) = parse_pitch_prefix(p.trim())
+            .ok_or_else(|| format!("tune={s}: bad note {p}"))?;
+        if !rest.is_empty() {
+            return Err(format!("tune={s}: trailing text {rest} in {p}"));
+        }
+        low_to_high[i] = midi;
+    }
+    // Store string 1 (highest, E5) first .. string 4 (lowest, G3)
+    Ok([low_to_high[3], low_to_high[2], low_to_high[1], low_to_high[0]])
+}
+
+/// Parse a pitch like `G3`, `F#4`, `Bb5`, `F#4-14c`, `A4+5.5c` from the start of `s`.
+/// Returns `(midi_float, remaining_slice)`.
+fn parse_pitch_prefix(s: &str) -> Option<(f32, &str)> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let pc = match bytes[0] {
+        b'C' | b'c' => 0,
+        b'D' | b'd' => 2,
+        b'E' | b'e' => 4,
+        b'F' | b'f' => 5,
+        b'G' | b'g' => 7,
+        b'A' | b'a' => 9,
+        b'B' | b'b' => 11,
+        _ => return None,
+    };
+    let mut idx = 1usize;
+    let mut acc = 0i32;
+    if idx < bytes.len() {
+        if bytes[idx] == b'#' {
+            acc = 1;
+            idx += 1;
+        } else if bytes[idx] == b'b' {
+            acc = -1;
+            idx += 1;
+        }
+    }
+    if idx >= bytes.len() || !bytes[idx].is_ascii_digit() {
+        return None;
+    }
+    let oct = (bytes[idx] - b'0') as i32;
+    idx += 1;
+    let mut midi = ((oct + 1) * 12 + pc + acc) as f32;
+
+    // Optional +/-Nc cents offset (e.g. -14c, +6.5c)
+    if idx < bytes.len() && (bytes[idx] == b'+' || bytes[idx] == b'-') {
+        let sign = if bytes[idx] == b'-' { -1.0f32 } else { 1.0f32 };
+        let num_start = idx + 1;
+        let mut j = num_start;
+        let mut saw_dot = false;
+        while j < bytes.len() {
+            if bytes[j].is_ascii_digit() {
+                j += 1;
+            } else if bytes[j] == b'.' && !saw_dot {
+                saw_dot = true;
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if j > num_start && j < bytes.len() && (bytes[j] == b'c' || bytes[j] == b'C') {
+            if let Ok(cents) = s[num_start..j].parse::<f32>() {
+                midi += sign * cents / 100.0;
+                idx = j + 1;
+            }
+        }
+    }
+    Some((midi, &s[idx..]))
+}
+
+#[derive(Clone, Debug)]
+struct NoteSpec {
+    /// Explicit string index (0=E5..3=G3) if forced via `S/F` or `PITCH/S`.
+    string: Option<usize>,
+    /// Target MIDI pitch (or stopped semitones if `is_explicit_semi` is true).
+    val: f32,
+    is_explicit_semi: bool,
+    /// Optional portamento target (same encoding as val).
+    glide_val: Option<(f32, bool)>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Modifiers {
+    dur: Option<f64>,
+    vel: Option<f32>,
+    shift: f64,
+    dir: i8,
+    slur: bool,
+    spiccato: bool,
+    pizz: bool,
+    pos_override: Option<f32>,
+    harmonic: Option<usize>,
+    vib: Option<f32>,
+}
+
+fn parse_float_prefix(s: &str, allow_sign: bool) -> Option<(f64, &str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    if allow_sign && i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        i += 1;
+    }
+    let start_digits = i;
+    let mut saw_dot = false;
+    let mut saw_digit = false;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            saw_digit = true;
+            i += 1;
+        } else if bytes[i] == b'.' && !saw_dot {
+            saw_dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if !saw_digit || i == start_digits {
+        return None;
+    }
+    let v = s[..i].parse::<f64>().ok()?;
+    if !v.is_finite() {
+        return None;
+    }
+    Some((v, &s[i..]))
+}
+
+/// Parse one note atom (without suffixes): `S/F`, `PITCH`, `PITCH/S`, with optional `>TARGET`.
+fn parse_note_atom(s: &str) -> Result<(NoteSpec, &str), String> {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return Err("empty note".into());
+    }
+    let (string, val, is_explicit_semi, mut rest) = if bytes.len() >= 3
+        && (b'1'..=b'4').contains(&bytes[0])
+        && bytes[1] == b'/'
+    {
+        let si = (bytes[0] - b'1') as usize;
+        let (semi, r) = parse_float_prefix(&s[2..], false)
+            .ok_or_else(|| format!("expected semitone after {}/", bytes[0] as char))?;
+        let semi_f = semi as f32;
+        if !(0.0..=MAX_SEMI).contains(&semi_f) {
+            return Err(format!("semitone {semi_f} out of range 0..={MAX_SEMI}"));
+        }
+        (Some(si), semi_f, true, r)
+    } else if let Some((midi, r0)) = parse_pitch_prefix(s) {
+        let mut r = r0;
+        let mut forced = None;
+        if r.starts_with("/") {
+            let rb = r.as_bytes();
+            if rb.len() >= 2 && (b'1'..=b'4').contains(&rb[1]) {
+                forced = Some((rb[1] - b'1') as usize);
+                r = &r[2..];
+            } else {
+                return Err("string hint after / must be 1..4 (1=E5..4=G3)".into());
+            }
+        }
+        (forced, midi, false, r)
+    } else {
+        return Err(format!("unrecognized violin note: {s}"));
+    };
+
+    // Optional portamento target `>TARGET`
+    let mut glide_val = None;
+    if let Some(after_gt) = rest.strip_prefix(">") {
+        let ab = after_gt.as_bytes();
+        if ab.len() >= 3 && (b'1'..=b'4').contains(&ab[0]) && ab[1] == b'/' {
+            let g_si = (ab[0] - b'1') as usize;
+            if let Some(si) = string {
+                if g_si != si {
+                    return Err("portamento glide must stay on the same string".into());
+                }
+            }
+            let (semi, r2) = parse_float_prefix(&after_gt[2..], false)
+                .ok_or_else(|| "expected semitone after glide string/".to_string())?;
+            glide_val = Some((semi as f32, true));
+            rest = r2;
+        } else if let Some((g_midi, r2)) = parse_pitch_prefix(after_gt) {
+            glide_val = Some((g_midi, false));
+            rest = r2;
+        } else if let Some((semi, r2)) = parse_float_prefix(after_gt, false) {
+            glide_val = Some((semi as f32, true));
+            rest = r2;
+        } else {
+            return Err(format!("bad portamento target after > in {s}"));
+        }
+    }
+
+    Ok((NoteSpec { string, val, is_explicit_semi, glide_val }, rest))
+}
+
+fn parse_modifiers(mut s: &str) -> Result<Modifiers, String> {
+    let mut m = Modifiers::default();
+    while !s.is_empty() {
+        let b = s.as_bytes()[0];
+        match b {
+            b':' => {
+                let (v, r) = parse_float_prefix(&s[1..], false)
+                    .ok_or_else(|| format!("expected beat duration after : in {s}"))?;
+                if v < 0.0 {
+                    return Err("duration must be non-negative".into());
+                }
+                m.dur = Some(v);
+                s = r;
+            }
+            b'@' => {
+                let (v, r) = parse_float_prefix(&s[1..], false)
+                    .ok_or_else(|| format!("expected velocity after @ in {s}"))?;
+                m.vel = Some((v as f32).clamp(0.0, 1.0));
+                s = r;
+            }
+            b'~' => {
+                let (v, r) = parse_float_prefix(&s[1..], true)
+                    .ok_or_else(|| format!("expected shift after ~ in {s}"))?;
+                m.shift = v;
+                s = r;
+            }
+            b'd' => {
+                m.dir = 1;
+                s = &s[1..];
+            }
+            b'u' => {
+                m.dir = -1;
+                s = &s[1..];
+            }
+            b'L' => {
+                m.slur = true;
+                s = &s[1..];
+            }
+            b's' => {
+                m.spiccato = true;
+                s = &s[1..];
+            }
+            b'p' => {
+                m.pizz = true;
+                s = &s[1..];
+            }
+            b't' => {
+                m.pos_override = Some(0.21);
+                s = &s[1..];
+            }
+            b'P' => {
+                m.pos_override = Some(0.055);
+                s = &s[1..];
+            }
+            b'*' => {
+                if let Some((n, r)) = parse_float_prefix(&s[1..], false) {
+                    let ni = n.round() as usize;
+                    if !(2..=8).contains(&ni) {
+                        return Err(format!("harmonic partial *{ni} must be 2..8"));
+                    }
+                    m.harmonic = Some(ni);
+                    s = r;
+                } else {
+                    m.harmonic = Some(2);
+                    s = &s[1..];
+                }
+            }
+            b'v' => {
+                if let Some((depth, r)) = parse_float_prefix(&s[1..], false) {
+                    m.vib = Some((depth as f32).clamp(0.0, 1.5));
+                    s = r;
+                } else {
+                    m.vib = Some(0.24);
+                    s = &s[1..];
+                }
+            }
+            _ => {
+                return Err(format!("unknown violin modifier starting at {s}"));
+            }
+        }
+    }
+    Ok(m)
+}
+
+/// Stateful score parser for one violin track.
+pub struct ViolinScore {
+    tuning: [f32; VIOLIN_STRINGS],
+    hand_pos: f32,
+    pending_lift: Option<(usize, f64)>,
+    events: Vec<(f64, u8, VlnEvent)>,
+}
+
+impl ViolinScore {
+    pub fn new(tuning: [f32; VIOLIN_STRINGS]) -> Self {
+        ViolinScore {
+            tuning,
+            hand_pos: 2.0,
+            pending_lift: None,
+            events: Vec::new(),
+        }
+    }
+
+    fn cancel_lift_if_at(&mut self, beat: f64) {
+        if let Some((idx, lift_beat)) = self.pending_lift {
+            if (beat - lift_beat).abs() <= 1e-4 {
+                self.events[idx].2 = VlnEvent::Nop;
+                self.pending_lift = None;
+            } else if beat > lift_beat + 1e-4 {
+                self.pending_lift = None;
+            }
+        }
+    }
+
+    /// Choose the best distinct string assignment for 1..=4 notes near `self.hand_pos`.
+    fn assign_strings(&self, specs: &[NoteSpec]) -> Result<Vec<(usize, f32, Option<f32>)>, String> {
+        if specs.is_empty() || specs.len() > VIOLIN_STRINGS {
+            return Err(format!("violin chord must have 1..={VIOLIN_STRINGS} notes"));
+        }
+        // Gather candidates per note: (string_idx, stop_semi, glide_stop_semi)
+        let mut cands: Vec<Vec<(usize, f32, Option<f32>)>> = Vec::with_capacity(specs.len());
+        for ns in specs {
+            let mut list = Vec::new();
+            let range: Vec<usize> = match ns.string {
+                Some(s) => vec![s],
+                None => (0..VIOLIN_STRINGS).collect(),
+            };
+            for s in range {
+                let semi = if ns.is_explicit_semi {
+                    ns.val
+                } else {
+                    ns.val - self.tuning[s]
+                };
+                if semi < -0.05 || semi > MAX_SEMI {
+                    continue;
+                }
+                let semi = semi.max(0.0);
+                let g_semi = match ns.glide_val {
+                    Some((gv, true)) => {
+                        if gv < -0.05 || gv > MAX_SEMI {
+                            continue;
+                        }
+                        Some(gv.max(0.0))
+                    }
+                    Some((gv, false)) => {
+                        let gs = gv - self.tuning[s];
+                        if gs < -0.05 || gs > MAX_SEMI {
+                            continue;
+                        }
+                        Some(gs.max(0.0))
+                    }
+                    None => None,
+                };
+                list.push((s, semi, g_semi));
+            }
+            if list.is_empty() {
+                return Err("note out of violin string range".into());
+            }
+            cands.push(list);
+        }
+
+        // Exhaustive search (at most 4^4 = 256 combos) minimizing shift + non-adjacent bow penalty
+        let mut best: Option<(f32, Vec<(usize, f32, Option<f32>)>)> = None;
+        let mut cur: Vec<(usize, f32, Option<f32>)> = Vec::with_capacity(specs.len());
+        let mut used = [false; VIOLIN_STRINGS];
+
+        fn dfs(
+            i: usize,
+            cands: &[Vec<(usize, f32, Option<f32>)>],
+            used: &mut [bool; VIOLIN_STRINGS],
+            cur: &mut Vec<(usize, f32, Option<f32>)>,
+            hand_pos: f32,
+            best: &mut Option<(f32, Vec<(usize, f32, Option<f32>)>)>,
+        ) {
+            if i == cands.len() {
+                let mut cost = 0.0f32;
+                let mut stopped_min = f32::INFINITY;
+                let mut stopped_max = f32::NEG_INFINITY;
+                let mut s_min = VIOLIN_STRINGS;
+                let mut s_max = 0usize;
+                for &(s, semi, _) in cur.iter() {
+                    s_min = s_min.min(s);
+                    s_max = s_max.max(s);
+                    if semi < 1e-3 {
+                        // Open string: slight preference when hand is low, small penalty if high
+                        cost += 0.25 + 0.05 * hand_pos;
+                    } else {
+                        cost += (semi - hand_pos).abs() * 0.8 + semi * 0.22;
+                        stopped_min = stopped_min.min(semi);
+                        stopped_max = stopped_max.max(semi);
+                    }
+                }
+                if stopped_max > stopped_min {
+                    let span = stopped_max - stopped_min;
+                    if span > 5.0 {
+                        cost += (span - 5.0) * 6.0;
+                    }
+                }
+                // Prefer adjacent strings for bowable double-stops
+                if cur.len() >= 2 {
+                    let gap = (s_max - s_min + 1) as i32 - cur.len() as i32;
+                    cost += (gap as f32) * 18.0;
+                }
+                if best.as_ref().map_or(true, |b| cost < b.0) {
+                    *best = Some((cost, cur.clone()));
+                }
+                return;
+            }
+            for &cand in &cands[i] {
+                if used[cand.0] {
+                    continue;
+                }
+                used[cand.0] = true;
+                cur.push(cand);
+                dfs(i + 1, cands, used, cur, hand_pos, best);
+                cur.pop();
+                used[cand.0] = false;
+            }
+        }
+
+        dfs(0, &cands, &mut used, &mut cur, self.hand_pos, &mut best);
+        best.map(|(_, v)| v)
+            .ok_or_else(|| "cannot finger chord on distinct violin strings".into())
+    }
+
+    /// Parse one token at `beat` and return how many beats to advance.
+    pub fn token(&mut self, token: &str, beat: f64, ctx: Ctx) -> Result<f64, String> {
+        // Rest: R / R:beats / . / .:beats
+        if let Some(rest_tail) = token.strip_prefix("R").or_else(|| token.strip_prefix(".")) {
+            let m = parse_modifiers(rest_tail)?;
+            let dur = m.dur.unwrap_or(ctx.len);
+            if dur <= EPS {
+                return Ok(0.0);
+            }
+            let at = (beat + m.shift).max(0.0);
+            self.cancel_lift_if_at(at);
+            self.events.push((at, O_LIFT, VlnEvent::BowLift));
+            self.pending_lift = None;
+            return Ok(dur);
+        }
+
+        // Damp + rest: X / X:beats
+        if let Some(damp_tail) = token.strip_prefix("X") {
+            let m = parse_modifiers(damp_tail)?;
+            let dur = m.dur.unwrap_or(ctx.len);
+            let at = (beat + m.shift).max(0.0);
+            self.cancel_lift_if_at(at);
+            self.events.push((at, O_DAMP, VlnEvent::Damp { s: 255 }));
+            self.pending_lift = None;
+            return Ok(dur.max(0.0));
+        }
+
+        // Parse chord `[n1 n2 ...]` or single note
+        let (specs, tail) = if let Some(inner_start) = token.strip_prefix("[") {
+            let end = inner_start
+                .find("]")
+                .ok_or_else(|| "unclosed [ in violin chord".to_string())?;
+            let inside = &inner_start[..end];
+            let after = &inner_start[end + 1..];
+            let mut specs = Vec::new();
+            for part in inside.split_whitespace() {
+                let (ns, rem) = parse_note_atom(part)?;
+                if !rem.is_empty() {
+                    return Err(format!("unexpected trailing {rem} inside chord note {part}"));
+                }
+                specs.push(ns);
+            }
+            (specs, after)
+        } else {
+            let (ns, after) = parse_note_atom(token)?;
+            (vec![ns], after)
+        };
+
+        let m = parse_modifiers(tail)?;
+        let dur = m.dur.unwrap_or(ctx.len);
+        if dur <= EPS {
+            return Ok(0.0);
+        }
+        let vel = m.vel.unwrap_or(ctx.vel).clamp(0.05, 1.0);
+        let ph = beat.rem_euclid(0.5);
+        let lean = if ctx.swing != 0.5 && (ph - 0.25).abs() < 1e-6 {
+            (ctx.swing - 0.5) * 0.5
+        } else {
+            0.0
+        };
+        let at = (beat + m.shift + lean).max(0.0);
+        let end = at + dur;
+
+        let assigned = self.assign_strings(&specs)?;
+        // Update hand position from stopped notes
+        let mut stopped_sum = 0.0f32;
+        let mut stopped_n = 0.0f32;
+        for &(_, semi, g_semi) in &assigned {
+            let eff = g_semi.unwrap_or(semi);
+            if eff > 1e-3 {
+                stopped_sum += eff;
+                stopped_n += 1.0;
+            }
+        }
+        if stopped_n > 0.0 {
+            self.hand_pos = (stopped_sum / stopped_n).clamp(1.0, 19.0);
+        }
+
+        if m.pizz {
+            self.cancel_lift_if_at(at);
+            self.pending_lift = None;
+            for &(s, semi, _) in &assigned {
+                self.events.push((
+                    at,
+                    O_FINGER,
+                    VlnEvent::Finger {
+                        s: s as u8,
+                        stop: if semi > 1e-3 { Some(semi) } else { None },
+                        glide_secs: 0.0,
+                        harmonic: m.harmonic,
+                    },
+                ));
+                self.events.push((
+                    at,
+                    O_BOW,
+                    VlnEvent::Pizz {
+                        s: s as u8,
+                        vel,
+                        harmonic: m.harmonic,
+                    },
+                ));
+            }
+            return Ok(dur);
+        }
+
+        self.cancel_lift_if_at(at);
+        let mut strings = [false; VIOLIN_STRINGS];
+        for &(s, semi, g_semi) in &assigned {
+            strings[s] = true;
+            self.events.push((
+                at,
+                O_FINGER,
+                VlnEvent::Finger {
+                    s: s as u8,
+                    stop: if semi > 1e-3 { Some(semi) } else { None },
+                    glide_secs: 0.0,
+                    harmonic: m.harmonic,
+                },
+            ));
+            if let Some(target_semi) = g_semi {
+                self.events.push((
+                    at,
+                    O_GLIDE,
+                    VlnEvent::Finger {
+                        s: s as u8,
+                        stop: if target_semi > 1e-3 { Some(target_semi) } else { None },
+                        // Stored as end beat here; song.rs converts span_mut() to seconds
+                        glide_secs: end,
+                        harmonic: m.harmonic,
+                    },
+                ));
+            }
+        }
+
+        self.events.push((
+            at,
+            O_BOW,
+            VlnEvent::Bow {
+                strings,
+                vel,
+                dir: m.dir,
+                slur: m.slur,
+                spiccato: m.spiccato,
+                pos_override: m.pos_override,
+                vib: m.vib,
+            },
+        ));
+
+        if !m.spiccato {
+            let idx = self.events.len();
+            self.events.push((end, O_LIFT, VlnEvent::BowLift));
+            self.pending_lift = Some((idx, end));
+        } else {
+            self.pending_lift = None;
+        }
+
+        Ok(dur)
+    }
+
+    /// Emit all non-cancelled events.
+    pub fn finish(self) -> Vec<(f64, u8, VlnEvent)> {
+        self.events
+            .into_iter()
+            .filter(|(_, _, e)| !matches!(e, VlnEvent::Nop))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn violin_score_parses_slurs_gliss_doublestops_and_pizz() {
+        let mut sc = ViolinScore::new(STANDARD_TUNING);
+        let ctx = Ctx { vel: 0.75, len: 1.0, swing: 0.5 };
+        let mut b = 0.0;
+        for tok in [
+            "G#4:1d",
+            "A4:1Lv0.28",
+            "A4>C5:1.5Lv0.32",
+            "[D4 B4]:2t",
+            "3/0:0.5s",
+            "G3:1p",
+            "R:1",
+        ] {
+            b += sc.token(tok, b, ctx).expect(tok);
+        }
+        assert!((b - 8.0).abs() < 1e-6);
+        let evs = sc.finish();
+        // Verify consecutive bowed notes cancelled intermediate BowLift, slur kept, glide end-beat set
+        assert!(evs.iter().any(|(_, _, e)| matches!(e, VlnEvent::Bow { slur: true, vib: Some(v), .. } if (*v - 0.28).abs() < 1e-3)));
+        assert!(evs.iter().any(|(_, _, e)| matches!(e, VlnEvent::Finger { glide_secs, .. } if (*glide_secs - 3.5).abs() < 1e-3)));
+        assert!(evs.iter().any(|(_, _, e)| matches!(e, VlnEvent::Bow { strings, pos_override: Some(p), .. } if strings.iter().filter(|&&x| x).count() == 2 && *p > 0.2)));
+        assert!(evs.iter().any(|(_, _, e)| matches!(e, VlnEvent::Pizz { s: 3, .. })));
+    }
+
+    #[test]
+    fn violin_tuning_parser_works() {
+        assert_eq!(parse_tuning("standard").unwrap(), STANDARD_TUNING);
+        assert_eq!(parse_tuning("G3,D4,A4,E5").unwrap(), STANDARD_TUNING);
+        let cross = parse_tuning("cross").unwrap();
+        assert_eq!(cross, [76.0, 69.0, 64.0, 57.0]);
+    }
+}

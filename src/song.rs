@@ -1137,6 +1137,18 @@ param_table! {
     GtrPush:         "gtr_push",       None,      (0.0, 0.1, Lin);
     GtrLoss:         "gtr_loss",       None,      (0.0, 1.0, Lin);
     GtrSlide:        "gtr_slide",      None,      (0.005, 1.0, Log);
+    // The violin (strings/violin.rs, `track NAME violin`): signed bow velocity
+    // (m/s, + down-bow / - up-bow when automated), normal force (N), contact
+    // point beta from bridge, vibrato depth (semitones), vibrato rate (Hz),
+    // physical bridge mute, extra high-frequency loss, organic humanization
+    VlnBow:          "vln_bow",        None,      (-1.5, 1.5, Lin);
+    VlnForce:        "vln_force",      None,      (0.0, 4.0, Lin);
+    VlnPos:          "vln_pos",        None,      (0.02, 0.35, Lin);
+    VlnVib:          "vln_vib",        None,      (0.0, 1.5, Lin);
+    VlnVibRate:      "vln_vib_rate",   None,      (1.0, 12.0, Lin);
+    VlnMute:         "vln_mute",       None,      (0.0, 1.0, Lin);
+    VlnLoss:         "vln_loss",       None,      (0.0, 1.0, Lin);
+    VlnHuman:        "vln_human",      None,      (0.0, 2.0, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1751,7 +1763,15 @@ impl Param {
             | Param::GtrAngle
             | Param::GtrLoss
             | Param::GtrPush
-            | Param::GtrSlide => vm.set_instrument_all(self, value),
+            | Param::GtrSlide
+            | Param::VlnBow
+            | Param::VlnForce
+            | Param::VlnPos
+            | Param::VlnVib
+            | Param::VlnVibRate
+            | Param::VlnMute
+            | Param::VlnLoss
+            | Param::VlnHuman => vm.set_instrument_all(self, value),
         }
     }
 
@@ -2237,6 +2257,13 @@ pub enum EventKind {
         /// `gtr_human` scatter.
         at: f64,
     },
+    /// A violin track's bowing, fingering, pizzicato and vibrato (strings/violin_score.rs).
+    Violin {
+        channel: u16,
+        ev: crate::strings::violin::VlnEvent,
+        ahead: f64,
+        at: f64,
+    },
 }
 
 pub struct SongEvent {
@@ -2250,6 +2277,7 @@ impl SongEvent {
     pub fn at(&self) -> f64 {
         match self.kind {
             EventKind::Guitar { ahead, .. } => self.time + ahead,
+            EventKind::Violin { ahead, .. } => self.time + ahead,
             _ => self.time,
         }
     }
@@ -2466,6 +2494,7 @@ fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),
         EventKind::Guitar { channel, ev, ahead, at } => vm.guitar_event(*channel, ev, *ahead, *at),
+        EventKind::Violin { channel, ev, ahead, at } => vm.violin_event(*channel, ev, *ahead, *at),
         &EventKind::Tune {
             note,
             channel,
@@ -2824,6 +2853,8 @@ enum TrackMode {
         tuning: Option<usize>,
         /// index into `guitars`: a guitar track's tokens go to its parser
         guitar: Option<usize>,
+        /// index into `violins`: a violin track's tokens go to its parser
+        violin: Option<usize>,
     },
     Automation {
         param: Param,
@@ -2917,6 +2948,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut instruments: Vec<crate::physical::InstrumentSpec> = Vec::new();
     // guitar tracks' parsers: (channel, track index, parser)
     let mut guitars: Vec<(u16, usize, crate::guitar::score::GuitarScore)> = Vec::new();
+    // violin tracks' parsers: (channel, track index, parser)
+    let mut violins: Vec<(u16, usize, crate::strings::violin_score::ViolinScore)> = Vec::new();
     let mut excite_from: Vec<(usize, usize, String)> = Vec::new();
     // `bus` lines: (line, bus channel, member track names), resolved once
     // every track is known
@@ -3400,10 +3433,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut inst_excite: Option<String> = None;
                 let mut inst_opts: Vec<(Param, f32)> = Vec::new();
                 let mut track_tuning: Option<usize> = None;
-                // a guitar: its preset, capo, tuning and pattern grid
+                // a guitar or violin: preset, capo, tuning, mics, body size
                 let mut gtr_preset: Option<crate::guitar::presets::Preset> = None;
+                let mut vln_preset: Option<crate::strings::violin::VlnPreset> = None;
                 let mut gtr_capo: Option<u8> = None;
-                let mut gtr_tune: Option<[f32; crate::guitar::STRINGS]> = None;
+                let mut raw_tune: Option<String> = None;
                 let mut gtr_grid: Option<f64> = None;
                 let mut gtr_damp: Option<String> = None;
                 let mut gtr_gauge6: Option<crate::guitar::presets::Gauge6> = None;
@@ -3420,6 +3454,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o.starts_with("additive=")
                         || o == "guitar"
                         || o.starts_with("guitar=")
+                        || o == "violin"
+                        || o.starts_with("violin=")
                 });
                 for opt in line.split_whitespace().skip(2) {
                     if vocal_line {
@@ -3560,7 +3596,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         };
                         inst_kind = Some(crate::physical::InstrumentKind::Additive(set));
                     } else if opt == "guitar" || opt.starts_with("guitar=") {
-                        if inst_kind.is_some() || gtr_preset.is_some() {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
                             return Err(err("a track plays one instrument".into()));
                         }
                         let v = opt.strip_prefix("guitar=").unwrap_or("steel");
@@ -3573,12 +3609,26 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 ))
                             },
                         )?);
+                    } else if opt == "violin" || opt.starts_with("violin=") {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
+                            return Err(err("a track plays one instrument".into()));
+                        }
+                        let v = opt.strip_prefix("violin=").unwrap_or("strad");
+                        vln_preset = Some(crate::strings::violin::VlnPreset::from_name(v).ok_or_else(
+                            || {
+                                err(format!(
+                                    "violin={}: the violins are {}",
+                                    v,
+                                    crate::strings::violin::VlnPreset::NAMES
+                                ))
+                            },
+                        )?);
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
                             err(format!("capo={}: a fret 0-12", v))
                         })?);
                     } else if let Some(v) = opt.strip_prefix("tune=") {
-                        gtr_tune = Some(crate::guitar::score::parse_tuning(v).map_err(err)?);
+                        raw_tune = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("damp=") {
                         gtr_damp = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("mics=") {
@@ -3782,6 +3832,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                 }
                 let mut gtr_score = None;
+                let mut vln_score = None;
                 if let Some(preset) = gtr_preset {
                     if inst_kind.is_some() {
                         return Err(err("a track plays one instrument".into()));
@@ -3791,7 +3842,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                         six notes low to high), not tuning="
                             .into()));
                     }
-                    let tuning = gtr_tune.unwrap_or(crate::guitar::score::STANDARD);
+                    let tuning = match &raw_tune {
+                        Some(v) => crate::guitar::score::parse_tuning(v).map_err(err)?,
+                        None => crate::guitar::score::STANDARD,
+                    };
                     let capo = gtr_capo.unwrap_or(0);
                     let gauge6 = gtr_gauge6.unwrap_or_default();
                     let body_size = gtr_body_size.unwrap_or(1.0);
@@ -3824,15 +3878,47 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             body_size,
                         },
                     ));
+                } else if let Some(preset) = vln_preset {
+                    if inst_kind.is_some() {
+                        return Err(err("a track plays one instrument".into()));
+                    }
+                    if gtr_capo.is_some()
+                        || gtr_grid.is_some()
+                        || gtr_damp.is_some()
+                        || gtr_gauge6.is_some()
+                    {
+                        return Err(err("capo=, grid=, damp= and gauge6= belong to a guitar track".into()));
+                    }
+                    if track_tuning.is_some() {
+                        return Err(err("a violin is tuned with tune= (standard cross sawmill calico baroque or four notes low to high), not tuning=".into()));
+                    }
+                    let tuning = match &raw_tune {
+                        Some(v) => crate::strings::violin_score::parse_tuning(v).map_err(err)?,
+                        None => crate::strings::violin::STANDARD_TUNING,
+                    };
+                    let body_size = gtr_body_size.unwrap_or(1.0);
+                    if let Some(m) = &gtr_mics {
+                        crate::strings::violin::ViolinSpec::check_mics_sized(preset, m, body_size).map_err(err)?;
+                    }
+                    vln_score = Some(crate::strings::violin_score::ViolinScore::new(tuning));
+                    inst_kind = Some(crate::physical::InstrumentKind::Violin(
+                        crate::strings::violin::ViolinSpec {
+                            preset,
+                            tuning,
+                            mics: gtr_mics,
+                            human: crate::strings::HumanSeed::for_track(&name),
+                            body_size,
+                        },
+                    ));
                 } else if gtr_capo.is_some()
-                    || gtr_tune.is_some()
+                    || raw_tune.is_some()
                     || gtr_grid.is_some()
                     || gtr_damp.is_some()
                     || gtr_gauge6.is_some()
                     || gtr_mics.is_some()
                     || gtr_body_size.is_some()
                 {
-                    return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar track".into()));
+                    return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar or violin track".into()));
                 }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
@@ -4043,6 +4129,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     guitars.push((channel, track_channels.len() - 1, g));
                     guitars.len() - 1
                 });
+                let violin = vln_score.map(|v| {
+                    violins.push((channel, track_channels.len() - 1, v));
+                    violins.len() - 1
+                });
                 mode = TrackMode::Notes {
                     vel,
                     len,
@@ -4052,6 +4142,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     slices: slice_track,
                     tuning: track_tuning,
                     guitar,
+                    violin,
                 };
             }
             "automate" => {
@@ -4295,9 +4386,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     slices,
                     tuning,
                     guitar,
+                    violin,
                 } => {
                     let swing = *swing;
                     let guitar = *guitar;
+                    let violin = *violin;
                     let (vel, len, channel, track, slices) = (*vel, *len, *channel, *track, *slices);
                     let tuning = tuning.map(|i| &tunings[i].1);
                     let first_event = events.len();
@@ -4315,6 +4408,15 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         if let Some(g) = guitar {
                             let ctx = crate::guitar::score::Ctx { vel, len, swing };
                             track_beat += guitars[g]
+                                .2
+                                .token(&token, track_beat, ctx)
+                                .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                            continue;
+                        }
+                        // A violin track's tokens: strings/violin_score.rs
+                        if let Some(v) = violin {
+                            let ctx = crate::strings::violin_score::Ctx { vel, len, swing };
+                            track_beat += violins[v]
                                 .2
                                 .token(&token, track_beat, ctx)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
@@ -4785,6 +4887,15 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         note_spans.push((a, events.len(), track));
     }
 
+    // Violin tracks' events join the song (cancelled lifts dropped)
+    for (channel, track, v) in violins {
+        let a = events.len();
+        for (beat, order, ev) in v.finish() {
+            events.push((beat, order, EventKind::Violin { channel, ev, ahead: 0.0, at: 0.0 }));
+        }
+        note_spans.push((a, events.len(), track));
+    }
+
     // Phase lanes: each laned track's events (note-ons, note-offs, lyric
     // onsets, bends and the off beat a bend glides to) move from beat b
     // to b + phase(b). Automation stays on the song clock.
@@ -4800,6 +4911,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     *off = (*off + phase_at(lane, *off)).max(0.0);
                 }
                 if let EventKind::Guitar { ev, .. } = &mut e.2 {
+                    if let Some(off) = ev.span_mut() {
+                        *off = (*off + phase_at(lane, *off)).max(0.0);
+                    }
+                }
+                if let EventKind::Violin { ev, .. } = &mut e.2 {
                     if let Some(off) = ev.span_mut() {
                         *off = (*off + phase_at(lane, *off)).max(0.0);
                     }
@@ -5252,6 +5368,15 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // sent ahead of its beat (from the song's start at the
                 // earliest), so a pluck can be pushed and let go on it
                 let sent = (time - crate::guitar::LEAD_S).max(0.0);
+                *ahead = time - sent;
+                *at = time;
+                time = sent;
+            }
+            if let EventKind::Violin { ev, ahead, at, .. } = &mut kind {
+                if let Some(end) = ev.span_mut() {
+                    *end = (time_of(*end) - time_of(beats)).max(0.0);
+                }
+                let sent = (time - crate::strings::violin::LEAD_S).max(0.0);
                 *ahead = time - sent;
                 *at = time;
                 time = sent;
@@ -10160,5 +10285,21 @@ mod tests {
         let reel = &song.samplers[1].data;
         let peak = reel.left.iter().fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(peak > 0.05, "bounce b heard m playing bounce a: peak {peak}");
+    }
+
+    #[test]
+    fn violin_track_parses_slurs_lanes_and_refuses_guitar_opts() {
+        let song = parse_song(concat!(
+            "bpm 90\n",
+            "track v violin=strad vln_force=0.72 vln_pos=0.11 vln_vib_rate=5.8\n",
+            "D4:1d F4:0.5L A4>C5:1.5Lv0.24 [D4 A4]:1u G3:0.5p R:0.5\n",
+            "automate vln_vib\n",
+            "0.0 0.0:1 0.25:2\n",
+        ))
+        .unwrap();
+        assert_eq!(song.instruments.len(), 1);
+        assert!(song.events.iter().any(|e| matches!(e.kind, EventKind::Violin { .. })));
+        let bad = parse_song("bpm 90\ntrack v violin=strad capo=2\nA4\n").err().unwrap_or_default();
+        assert!(bad.contains("guitar track"), "got: {bad}");
     }
 }

@@ -2648,6 +2648,15 @@ impl VoiceManager {
         }
     }
 
+    /// A violin track's event (src/strings/violin.rs): bowing, fingers, pizz, vibrato.
+    pub fn violin_event(&mut self, channel: u16, ev: &crate::strings::violin::VlnEvent, ahead: f64, at: f64) {
+        if let Some(i) = crate::physical::instrument_for_channel(channel) {
+            if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
+                inst.violin_event(ev, ahead, at);
+            }
+        }
+    }
+
     pub fn bend_note(&mut self, channel: u16, note: u8, semitones: f32, seconds: f32) {
         if !semitones.is_finite() || !seconds.is_finite() || semitones == 0.0 {
             return;

@@ -179,33 +179,34 @@ impl StandingBridgeSpec {
     pub fn violin_strad() -> Self {
         StandingBridgeSpec {
             f_bh: 2550.0,
-            q_bh: 5.5,
+            q_bh: 4.6,
             m_bh: 1.1e-3,
             z_plate_load: 30.0,
             m_mute_max: 4.8e-3,
             f_bv: 5800.0,
-            q_bv: 8.0,
+            q_bv: 6.5,
             m_bv: 2.0e-3,
             bass_foot_gain: 1.0,
             treble_foot_gain: 0.48,
             tailpiece_hz: Some(2600.0),
-            tailpiece_q: 40.0,
-            tailpiece_coupling: 0.08,
+            tailpiece_q: 24.0,
+            tailpiece_coupling: 0.04,
         }
     }
 
-    /// Guarneri del Gesu violin bridge preset (`f_bh = 2350 Hz`).
+    /// Guarneri del Gesu violin bridge preset (`f_bh = 2350 Hz`, loaded Q ~ 2.0).
     pub fn violin_guarneri() -> Self {
         let mut s = Self::violin_strad();
         s.f_bh = 2350.0;
+        s.q_bh = 4.5;
         s
     }
 
-    /// Chamber violin bridge preset (`f_bh = 2700 Hz`, `Q = 4.5`).
+    /// Chamber violin bridge preset (`f_bh = 2700 Hz`, loaded Q ~ 1.8).
     pub fn violin_chamber() -> Self {
         let mut s = Self::violin_strad();
         s.f_bh = 2700.0;
-        s.q_bh = 4.5;
+        s.q_bh = 4.2;
         s
     }
 }

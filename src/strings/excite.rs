@@ -211,7 +211,7 @@ impl Default for BowParams {
             hair_width: 0.0044, // tilted violin bow ribbon (~4.4 mm contact, smooths >6 kHz buzz)
             rosin_noise: 0.04,  // realistic subtle rosined-horsehair grain
             angle: 0.0,
-            torsional_y: 0.10,  // Woodhouse & Loach (1999) torsional corner rounding
+            torsional_y: 0.06,  // Woodhouse & Loach (1999) torsional corner rounding
             torsional_tau: 0.00015,
         }
     }

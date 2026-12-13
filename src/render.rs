@@ -252,6 +252,9 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
             crate::song::EventKind::Guitar { channel, ev, ahead, .. } => {
                 format!("\"type\":\"guitar\",\"ev\":\"{:?}\",\"ch\":{},\"ahead\":{:.6}", ev, channel, ahead)
             }
+            crate::song::EventKind::Violin { channel, ev, ahead, .. } => {
+                format!("\"type\":\"violin\",\"ev\":\"{:?}\",\"ch\":{},\"ahead\":{:.6}", ev, channel, ahead)
+            }
             crate::song::EventKind::Tune {
                 note,
                 channel,
