@@ -407,7 +407,14 @@ pub fn stereo_position(age: u64) -> f32 {
     ((age as f64 * PHI_FRAC).fract() * 2.0 - 1.0) as f32
 }
 
-/// One-pole high-pass at ~10 Hz that strips DC offset from the output bus.
+/// The output bus's DC blocker corner. It strips DC and leaves every
+/// note's fundamental: the analog cards' 34.5 Hz output coupling
+/// (`DC_BLOCK_HZ`), used here before, took 3 dB off a 35 Hz bass note and
+/// 4.4 dB off A0 in every mix, on top of whatever the cards already did.
+const OUTPUT_DC_HZ: f32 = 10.0;
+
+/// One-pole high-pass at `OUTPUT_DC_HZ` that strips DC offset from the
+/// output bus, ahead of the master's gain stages.
 struct DcBlocker {
     x1: f32,
     y1: f32,
@@ -419,7 +426,7 @@ impl DcBlocker {
         Self {
             x1: 0.0,
             y1: 0.0,
-            pole: crate::smoothing::dc_blocker_pole(crate::smoothing::DC_BLOCK_HZ, sample_rate),
+            pole: crate::smoothing::dc_blocker_pole(OUTPUT_DC_HZ, sample_rate),
         }
     }
 
@@ -3641,6 +3648,13 @@ impl VoiceManager {
             Some(b) => b.process(left, right),
             None => (left, right),
         };
+        // The output DC blocker, before the master's own gain stages: a
+        // `bus mix` gate, the width, the trim or a stop after it leaves
+        // true silence, where a high-pass after them turned every hard
+        // edge into a tail of the last sample decaying at its corner.
+        let left = self.dc_left.process(left);
+        let right = self.dc_right.process(right);
+
         // `bus mix`: the finished mix's own fader, duck and step gate
         let (left, right) = match self.mix_strip {
             true => match self.channel_mix.get_mut(&MIX_CHANNEL) {
@@ -3672,27 +3686,22 @@ impl VoiceManager {
             // The master clipper and limiter: the finished mix's peak
             // control, before the arrangement trim so a fade still fades.
             // Engaged, it is the engine's last word on peaks: the DC
-            // blocker runs before it (a 34.5 Hz high-pass after a
-            // brickwall rotates the kick's phase and put peaks 1.5 dB over
-            // the ceiling), and the tanh soft limit gives way to a plain
+            // blocker runs before it (a high-pass after a brickwall
+            // rotates the kick's phase and put peaks 1.5 dB over the
+            // ceiling), and the tanh soft limit gives way to a plain
             // safety clamp (tanh took a -1 dBFS ceiling down to -3 dBFS
             // and saturated everything held near it). The trim is at most
             // 1, so the ceiling is the output's true peak.
-            let left = self.dc_left.process(left);
-            let right = self.dc_right.process(right);
             let (left, right) = self.master_peak.process(left, right);
             (
                 (left * self.output_gain).clamp(-1.0, 1.0),
                 (right * self.output_gain).clamp(-1.0, 1.0),
             )
         } else {
-            // Out (the default): exactly the engine's original stage
+            // Out (the default): the engine's original stage
             let left = left * self.output_gain;
             let right = right * self.output_gain;
-            (
-                soft_limit(self.dc_left.process(left)),
-                soft_limit(self.dc_right.process(right)),
-            )
+            (soft_limit(left), soft_limit(right))
         };
 
         if self.scope.len() >= SCOPE_LEN {
@@ -3997,6 +4006,30 @@ fn soft_limit(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The output bus's DC blocker takes DC and leaves the lowest notes:
+    /// a 35 Hz sine (Db1) comes through within half a dB, and a constant
+    /// offset is gone a fifth of a second later.
+    #[test]
+    fn output_dc_blocker_keeps_the_bass_and_takes_the_dc() {
+        let sr = 48000.0;
+        let mut dc = DcBlocker::new(sr);
+        let (mut peak, n) = (0.0f32, (sr * 2.0) as usize);
+        for i in 0..n {
+            let x = (std::f32::consts::TAU * 35.0 * i as f32 / sr).sin();
+            let y = dc.process(x);
+            if i > n / 2 {
+                peak = peak.max(y.abs());
+            }
+        }
+        assert!(20.0 * peak.log10() > -0.5, "35 Hz through at {peak}");
+        let mut dc = DcBlocker::new(sr);
+        let mut y = 1.0;
+        for _ in 0..(sr * 0.2) as usize {
+            y = dc.process(1.0);
+        }
+        assert!(y.abs() < 0.01, "DC left: {y}");
+    }
 
     /// A strip's own compressor (`comp=`): out is bit-identical to no
     /// compressor at all, and in, it makes the part denser (lower crest).

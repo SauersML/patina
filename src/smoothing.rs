@@ -38,8 +38,10 @@ pub fn dc_blocker_pole(cutoff_hz: f32, sample_rate: f32) -> f32 {
     (-TAU * cutoff_hz / sample_rate).exp()
 }
 
-/// The DC-blocker corner used across the instrument's signal path: the
-/// voice's post-ladder coupling, the master bus, and the fuzz pedal.
+/// The DC-blocker corner of the analog coupling in the signal path: the
+/// voice's post-ladder coupling and the fuzz pedal. (The master bus used
+/// it too, until it was found taking 3 dB off every 35 Hz bass note in
+/// the mix; the bus now has its own `OUTPUT_DC_HZ` in voice_manager.)
 ///
 /// The value is not arbitrary and not new — all three sites carried a
 /// hard-coded pole of `0.9955`, which IS this corner, but only at 48 kHz.
