@@ -17,9 +17,9 @@
 //!   note, fractions ok), then `:beats`, `@vel`, `~shift` as on any note,
 //!   and a chain of techniques, each a new segment with its own `:beats`
 //!   (default `len=`): `h7` hammer-on, `p5` pull-off, `s9` slide (arrives
-//!   after min(half the segment, 0.12 s)), `b2` bend to +2 semitones over
-//!   the segment, `r` release the bend over the segment, `v` / `v0.4`
-//!   vibrato (semitones, default 0.25; with its own `:beats` a new segment,
+//!   after half the segment, at most `gtr_slide` seconds, default 0.12),
+//!   `b2` bend to +2 semitones over the segment, `r` release the bend over
+//!   the segment, `v` / `v0.4` vibrato (semitones, default 0.25; with its own `:beats` a new segment,
 //!   else on the segment before it). `B1` pre-bends before the pluck.
 //!   Flags: `*` natural harmonic touched at the fret (`3/12*`, `6/7*`, or a
 //!   fractional fret, `3/2.67*`); `S*N` touches string S at the node of mode N
@@ -502,8 +502,6 @@ pub struct GuitarScore {
     tuning: [f32; STRINGS],
     capo: f32,
     grid: f64,
-    /// beats per second at the song's base tempo (slide arrival times)
-    bps: f64,
     cur: [Option<f32>; STRINGS],
     /// A fretted note ended and its finger is no longer down.
     lifted: [bool; STRINGS],
@@ -525,12 +523,13 @@ pub struct Ctx {
 }
 
 impl GuitarScore {
-    pub fn new(tuning: [f32; STRINGS], capo: u8, grid: f64, bpm: f64) -> Self {
+    /// `_bpm`: the song's tempo (unused since slides take their time cap,
+    /// `gtr_slide`, in seconds at the instrument)
+    pub fn new(tuning: [f32; STRINGS], capo: u8, grid: f64, _bpm: f64) -> Self {
         GuitarScore {
             tuning,
             capo: capo as f32,
             grid,
-            bps: bpm / 60.0,
             cur: [Some(0.0); STRINGS],
             lifted: [false; STRINGS],
             bend: [0.0; STRINGS],
@@ -1428,7 +1427,8 @@ impl GuitarScore {
                 }
                 Tech::Slide(tg) => {
                     let f = self.fret_of(s, tg)?;
-                    let arrive = (d * 0.5).min(0.12 * self.bps);
+                    // half the segment; the instrument caps it at gtr_slide s
+                    let arrive = d * 0.5;
                     self.push(start, O_MOVE, GtrEvent::Slide { s: s as u8, fret: f, secs: start + arrive });
                     self.cur[s] = Some(f);
                     frets_used.push(f);
@@ -1622,10 +1622,10 @@ mod tests {
         let ev = run("6/0:1M0.3 6/0:1M 6/0:1LM0.85");
         let palms: Vec<f32> = ev.iter().filter_map(|e| match e.2 { GtrEvent::Pluck { palm, .. } => Some(palm), _ => None }).collect();
         assert_eq!(palms, vec![0.3, 0.6, 0.85]);
-        // slide arrives after min(half the segment, 0.12 s = 0.24 beat)
+        // slide: half the segment (the instrument caps it at gtr_slide s)
         let ev = run("3/5:1s9:1");
         assert!(ev.iter().any(|e| e.0 == 1.0
-            && matches!(e.2, GtrEvent::Slide { s: 2, fret, secs } if fret == 9.0 && (secs - 1.24).abs() < 1e-9)));
+            && matches!(e.2, GtrEvent::Slide { s: 2, fret, secs } if fret == 9.0 && (secs - 1.5).abs() < 1e-9)));
         // pre-bend at the pluck, released after
         let ev = run("2/8B1:1r:1");
         assert_eq!(ev[1], (0.0, O_FRET, GtrEvent::Bend { s: 1, semis: 1.0, secs: 0.0 }));
