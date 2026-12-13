@@ -62,16 +62,6 @@ pub struct Checks {
     pub out_curves: Curves,
 }
 
-/// Mean absolute pitch error over notes that have a target to hit.
-impl Checks {
-    pub fn pitch_errors(&self) -> Vec<f64> {
-        self.notes
-            .iter()
-            .filter_map(|c| c.after.as_ref().map(|a| a.center - c.target))
-            .collect()
-    }
-}
-
 fn smooth_pitch(c: &Curves, w: usize) -> Vec<f64> {
     // a short moving average over voiced frames (NaN stays NaN)
     let n = c.pitch.len();

@@ -176,10 +176,10 @@ pub struct GuitarInstrument {
     /// (string, sample its push starts, sample it lets go), every pluck
     #[cfg(test)]
     pub(crate) log: Vec<(usize, u64, u64)>,
-    /// the scatter's generator: the one stream (`HumanSeed::legacy`), or
-    /// reseeded from each note's key before its draws
+    /// the scatter's generator, reseeded from each note's key before its
+    /// draws
     rng: Rng,
-    /// the guitar's track and which way its scatter is seeded
+    /// the guitar's track (its scatter's seed)
     human: super::HumanSeed,
     /// note keys heard lately, their time and how many times each came
     /// (the occurrence index that keeps identical notes apart)
@@ -190,10 +190,6 @@ pub struct GuitarInstrument {
     /// every raw draw of the scatter's generator, in order
     #[cfg(test)]
     pub(crate) draws: Vec<f32>,
-    /// the fretting hand's press, note to note, under `HumanSeed::legacy`
-    /// (its own stream, so the timing and force scatter stay as they were);
-    /// per-note seeding draws it from the fret change itself (`press_draw`)
-    press_rng: Rng,
     n: u32,
     quiet: u32,
     asleep: bool,
@@ -240,7 +236,6 @@ impl GuitarInstrument {
             human_log: Vec::new(),
             #[cfg(test)]
             draws: Vec::new(),
-            press_rng: Rng::new(crate::rng::seed(0x9e55)),
             n: 0,
             quiet: 0,
             asleep: true,
@@ -317,14 +312,11 @@ impl GuitarInstrument {
         d as f64 * self.p.human as f64
     }
 
-    /// Per-note seeding (not `legacy`): point the scatter at the note whose
+    /// Per-note seeding: point the scatter at the note whose
     /// key (its identity apart from the track) is `key`, at `onset`. The
     /// k-th note with the same key and time hashes in k as well. Once per
     /// note, never per sample.
     fn seed_note(&mut self, key: u64, onset: i64) {
-        if self.human.legacy {
-            return;
-        }
         // keys more than 2 s from this note's time are not heard again
         // (a song's notes arrive within LEAD_S of their time)
         self.seen.retain(|e| (e.1 - onset).abs() <= 20_000);
@@ -344,13 +336,10 @@ impl GuitarInstrument {
     }
 
     /// The press scatter's draw (+-1) for a fret change on string `s` to
-    /// fret `f`, now. Under `legacy`, the press's own stream; per note, a
-    /// hash of the track, the string, the fret and the time, so an edit to
-    /// one note leaves every other note's press as it was.
-    fn press_draw(&mut self, s: usize, f: f32) -> f64 {
-        if self.human.legacy {
-            return self.press_rng.bipolar() as f64;
-        }
+    /// fret `f`, now: a hash of the track, the string, the fret and the
+    /// time, so an edit to one note leaves every other note's press as it
+    /// was.
+    fn press_draw(&self, s: usize, f: f32) -> f64 {
         let t = onset_key(self.clock as f64 / self.sr);
         let h = mix(mix(self.human.track, PRESS_TAG), mix(mix(s as u64, f.to_bits() as u64), t as u64));
         Rng::new((h ^ (h >> 32)) as u32).bipolar() as f64
@@ -994,18 +983,15 @@ mod tests {
 
     const BASE: &str = "3/5:0.5 2/7:0.5 R:0.5 1/5:0.5 Am:2=d.du 4/2:0.5 3/2:0.5 5/2:0.5 4/2:0.5 G:2=dudu 2/8:0.5 1/0:0.5 6/3:1";
 
-    fn song(tokens: &str, legacy: bool) -> String {
-        format!(
-            "bpm 120\n{}track g guitar=steel\n{tokens}\n",
-            if legacy { "gtr_human_stream legacy\n" } else { "" }
-        )
+    fn song(tokens: &str) -> String {
+        format!("bpm 120\ntrack g guitar=steel\n{tokens}\n")
     }
 
     /// A lift releases the fret. The next visit to the same fret must
     /// put the finger back, even if no other fret intervened.
     #[test]
     fn refret_after_lift() {
-        let (log, _) = play(&song("2/3:0.25 R:0.25 2/3:0.25 3/2:0.25 2/3:0.25", false));
+        let (log, _) = play(&song("2/3:0.25 R:0.25 2/3:0.25 3/2:0.25 2/3:0.25"));
         let frets: Vec<_> = log.iter().filter_map(|r| match r {
             HumanRec::Pluck { s: 1, fret, .. } => Some(*fret),
             _ => None,
@@ -1016,26 +1002,24 @@ mod tests {
     /// Editing exactly one note (adding one in a rest, removing one,
     /// changing one's fret, changing one's velocity) leaves every other
     /// note's scatter (force, picking point, strum sweep and gaps)
-    /// bit-identical. The same edits under `gtr_human_stream legacy` move
-    /// the notes after them (the fault per-note seeding removes).
+    /// bit-identical.
     #[test]
     fn one_edited_note_changes_only_its_own_scatter() {
-        let (base, _) = play(&song(BASE, false));
+        let (base, _) = play(&song(BASE));
         let plucks = base.iter().filter(|r| matches!(r, HumanRec::Pluck { .. })).count();
         let strums = base.iter().filter(|r| matches!(r, HumanRec::Strum { .. })).count();
         assert!(plucks > 20 && strums >= 5, "{plucks} plucks, {strums} strums");
-        // the edit, the note it touches (seconds, string index; a beat is
-        // 0.5 s), and whether it shifts the old single stream
-        let edits: [(&str, String, (f64, usize), bool); 4] = [
-            ("add", BASE.replacen("R:0.5", "5/3:0.5", 1), (0.5, 4), true),
-            ("remove", BASE.replacen("2/7:0.5", "R:0.5", 1), (0.25, 1), true),
-            ("change fret", BASE.replacen("3/5:0.5", "3/7:0.5", 1), (0.0, 2), false),
-            ("change velocity", BASE.replacen("1/5:0.5", "1/5:0.5@0.4", 1), (0.75, 0), false),
+        // the edit and the note it touches (seconds, string index; a beat
+        // is 0.5 s)
+        let edits: [(&str, String, (f64, usize)); 4] = [
+            ("add", BASE.replacen("R:0.5", "5/3:0.5", 1), (0.5, 4)),
+            ("remove", BASE.replacen("2/7:0.5", "R:0.5", 1), (0.25, 1)),
+            ("change fret", BASE.replacen("3/5:0.5", "3/7:0.5", 1), (0.0, 2)),
+            ("change velocity", BASE.replacen("1/5:0.5", "1/5:0.5@0.4", 1), (0.75, 0)),
         ];
-        let (lb, _) = play(&song(BASE, true));
-        for (what, tokens, (t, s), shifts) in edits {
+        for (what, tokens, (t, s)) in edits {
             assert_ne!(tokens, BASE);
-            let (edited, _) = play(&song(&tokens, false));
+            let (edited, _) = play(&song(&tokens));
             let diff = changed(&base, &edited);
             let want = vec![(s, onset_key(t))];
             let got: Vec<(usize, i64)> = diff.iter().map(|k| (k.1, k.2)).collect();
@@ -1044,17 +1028,6 @@ mod tests {
             g.dedup();
             assert_eq!(g, want, "{what}: the notes whose scatter changed: {diff:?}");
             println!("{what}: {} of {} notes changed, only the edited one", diff.len(), by_note(&base).len());
-
-            // legacy: adding or removing a note moves every note after it (a
-            // changed note draws as many values, so it moves only itself)
-            let (le, _) = play(&song(&tokens, true));
-            let ld = changed(&lb, &le);
-            println!("{what}, legacy: {} notes changed", ld.len());
-            if shifts {
-                assert!(ld.len() > 10, "{what}, legacy: only {ld:?}");
-            } else {
-                assert!(ld.len() <= 2, "{what}, legacy: {ld:?}");
-            }
         }
     }
 
@@ -1063,7 +1036,7 @@ mod tests {
     /// every render.
     #[test]
     fn identical_notes_differ_deterministically() {
-        let text = song("1/0:1 2/1:1 >0 1/0:1 >1 2/1:1", false);
+        let text = song("1/0:1 2/1:1 >0 1/0:1 >1 2/1:1");
         let (a, _) = play(&text);
         let (b, _) = play(&text);
         assert_eq!(by_note(&a), by_note(&b));
@@ -1083,34 +1056,18 @@ mod tests {
         }
     }
 
-    /// `gtr_human_stream legacy` draws exactly the one stream every guitar
-    /// drew before per-note seeding (seed(0x6017), in the order the notes
-    /// are played), and per-note seeding draws as many values.
-    #[test]
-    fn legacy_stream_is_the_old_stream() {
-        let (_, legacy) = play(&song(BASE, true));
-        let mut old = Rng::new(crate::rng::seed(0x6017));
-        let want: Vec<u32> = legacy.iter().map(|_| old.bipolar().to_bits()).collect();
-        let got: Vec<u32> = legacy.iter().map(|d| d.to_bits()).collect();
-        assert_eq!(got, want);
-        let (_, note) = play(&song(BASE, false));
-        assert_eq!(note.len(), legacy.len());
-        assert_ne!(note, legacy);
-        assert!(parse_song_text("gtr_human_stream sometimes\ntrack g guitar\n1/0\n").is_err());
-    }
-
     /// The sound: a note added in a first passage leaves a second one (after
     /// a stop and four seconds' rest) as it was, to the residue of the
-    /// stopped strings; under `legacy` it changes every note after it.
+    /// stopped strings.
     #[test]
     fn an_added_note_leaves_later_audio_alone() {
         let a = "3/5:0.5 2/7:0.5 R:0.5 1/5:0.5 Am:2=d.du X:1 R:8 1/0:0.5 2/1:0.5 3/2:0.5 4/2:0.5 C:2=d.du";
         let b = a.replacen("R:0.5", "5/3:0.5", 1);
         // the second passage: from beat 13 (6.5 s), its pushes from 6.4 s
         let from = (6.4 * SR) as usize;
-        let diff = |legacy: bool| -> (f64, f64) {
+        let diff = || -> (f64, f64) {
             let r = |t: &str| -> Vec<f32> {
-                let s = parse_song_text(&format!("tail 1\n{}", song(t, legacy))).unwrap();
+                let s = parse_song_text(&format!("tail 1\n{}", song(t))).unwrap();
                 render_offline(&s, SR as f32).map(|(l, r)| 0.5 * (l + r)).collect()
             };
             let (x, y) = (r(a), r(&b));
@@ -1119,16 +1076,10 @@ mod tests {
             let d = x[from..].iter().zip(&y[from..]).fold(0.0f64, |m, (&p, &q)| m.max((p - q).abs() as f64));
             (d, peak)
         };
-        let (dn, pn) = diff(false);
-        let (dl, pl) = diff(true);
+        let (dn, pn) = diff();
         let db = |d: f64, p: f64| 20.0 * (d.max(1e-30) / p).log10();
-        println!(
-            "second passage, max |a-b| under its peak: per-note {:.1} dB, legacy {:.1} dB",
-            db(dn, pn),
-            db(dl, pl)
-        );
-        assert!(pn > 1e-3 && pl > 1e-3, "the second passage sounds: {pn} {pl}");
-        assert!(db(dl, pl) > -40.0, "legacy: the added note should move the later notes");
-        assert!(db(dn, pn) < db(dl, pl) - 40.0, "per-note: the later passage moved");
+        println!("second passage, max |a-b| under its peak: {:.1} dB", db(dn, pn));
+        assert!(pn > 1e-3, "the second passage sounds: {pn}");
+        assert!(db(dn, pn) < -80.0, "the later passage moved");
     }
 }

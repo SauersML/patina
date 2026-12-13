@@ -205,16 +205,10 @@ pub struct GuitarSpec {
 /// its shape. Editing one note then changes only that note's scatter. Two
 /// notes with the same key (one string, one time, one fret) still differ:
 /// the k-th of them (in the order they are played) adds k to its hash.
-///
-/// `legacy` (song line `gtr_human_stream legacy`): one stream per guitar,
-/// drawn in the order the notes are played, as every song rendered before
-/// per-note seeding was; an added or removed note shifts the scatter of
-/// every later one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HumanSeed {
     /// the track's identity (a hash of its name; 0 off a song)
     pub track: u64,
-    pub legacy: bool,
 }
 
 impl HumanSeed {
@@ -224,7 +218,7 @@ impl HumanSeed {
         for b in name.bytes() {
             h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
         }
-        HumanSeed { track: h, legacy: false }
+        HumanSeed { track: h }
     }
 }
 

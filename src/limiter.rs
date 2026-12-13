@@ -92,8 +92,6 @@ pub struct MasterPeak {
     held_sum: f64,
     wpos: usize,
     gain: f32,
-    /// The gain applied to the last sample, for meters and tests.
-    last_gain: f32,
     /// Has processed a sample. Settings made before that (a song's
     /// downbeat) land where they are set instead of gliding there from
     /// the defaults: a -2 dBFS ceiling gliding down from -1 let the first
@@ -125,7 +123,6 @@ impl MasterPeak {
             held_sum: (d + 1) as f64,
             wpos: 0,
             gain: 1.0,
-            last_gain: 1.0,
             started: false,
         }
     }
@@ -176,11 +173,6 @@ impl MasterPeak {
 
     pub fn is_active(&self) -> bool {
         self.clip_on || self.limit_on
-    }
-
-    /// The gain the limiter applied to the last sample (1 = none).
-    pub fn gain_reduction(&self) -> f32 {
-        self.last_gain
     }
 
     pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
@@ -239,7 +231,6 @@ impl MasterPeak {
             // the sample leaving the look-ahead line is D samples old
             let (dl, dr) = std::mem::replace(&mut self.delay[self.dpos], (xl, xr));
             self.dpos = (self.dpos + 1) % self.delay.len();
-            self.last_gain = smooth;
             // the construction guarantees the ceiling; the clamp only
             // catches the last bit of float rounding
             l = (dl * smooth).clamp(-c, c);

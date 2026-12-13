@@ -14,14 +14,6 @@
 //                            # long pad doesn't end with beats of silence.
 //   tail 0.25                # seconds rendered after the final event;
 //                            # short for an abrupt ending, long for reverb.
-//   gtr_human_stream legacy  # guitar tracks: where `gtr_human`'s per-pluck
-//                            # scatter comes from. `note` (default): each
-//                            # note's own, seeded from (track name, string,
-//                            # beat time, fret), so editing one note leaves
-//                            # every other note's scatter alone. `legacy`:
-//                            # one stream per track drawn in note order (an
-//                            # added note shifts every later one), for
-//                            # rendering a song made before bit-exact.
 //   section CH1 144..180     # name a beat range. Sections make the beat
 //                            # arithmetic the parser's job: `>CH1` seeks
 //                            # any track to the section start, `>CH1.end`
@@ -2435,12 +2427,6 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
     Ok(song)
 }
 
-/// A voice from `patches/NAME.patch` — a song track's `patch=`, or the
-/// `--patch` a MIDI file's channels play.
-pub(crate) fn load_patch_file(name: &str) -> Result<ParamValues, String> {
-    params_from_patch(&read_patch_file(name)?)
-}
-
 /// The text of `patches/NAME.patch`.
 pub(crate) fn read_patch_file(name: &str) -> Result<String, String> {
     let path = format!("patches/{}.patch", name);
@@ -2900,9 +2886,6 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut gate = 0.9_f64;
     let mut tail_seconds = DEFAULT_TAIL_SECONDS;
-    // `gtr_human_stream legacy`: every guitar track draws its scatter from
-    // one stream in note order, as before per-note seeding
-    let mut gtr_human_legacy = false;
     let mut events: Vec<RawEvent> = Vec::new();
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
@@ -3090,18 +3073,6 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                 }
                 tune_lines.push((line_no, track.to_string(), sel, set));
-            }
-            "gtr_human_stream" => {
-                gtr_human_legacy = match line.split_whitespace().nth(1) {
-                    Some("note") => false,
-                    Some("legacy") => true,
-                    _ => {
-                        return Err(err("gtr_human_stream is `note` (each pluck's scatter from \
-                                        the note itself, the default) or `legacy` (one stream \
-                                        per track, in note order, as songs rendered before)"
-                            .into()))
-                    }
-                };
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -5290,13 +5261,6 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
-    if gtr_human_legacy {
-        for i in &mut instruments {
-            if let crate::physical::InstrumentKind::Guitar(g) = &mut i.kind {
-                g.human.legacy = true;
-            }
-        }
-    }
     Ok(Song {
         events,
         tail_seconds,
@@ -5316,18 +5280,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
 
 /// The warning for a value outside what `param` takes, if it is.
 fn clamp_warning(param: Param, value: f32) -> Option<String> {
-    let w = clamp_warning_as(param.name(), param, value)?;
-    // comp_ratio was the card's switch position (0, 1, 2) before it was
-    // the ratio itself: say so where an old song's 0 lands
-    Some(if param == Param::CompRatio && value < 1.0 {
-        format!(
-            "{} (comp_ratio is the ratio N:1 now, 1..20; the old switch positions 0, 1, 2 \
-             are 2, 4 and 10)",
-            w
-        )
-    } else {
-        w
-    })
+    clamp_warning_as(param.name(), param, value)
 }
 
 /// The same, naming the value as the song wrote it (`res=` on a sampler
@@ -9819,8 +9772,7 @@ mod tests {
     }
 
     /// comp_ratio is the ratio N:1 with a real range, on a strip and on
-    /// the bus; an old song's switch position 0 is clamped with a warning
-    /// that says what changed.
+    /// the bus; values outside 1..20 are clamped with a warning.
     #[test]
     fn comp_ratio_is_the_ratio() {
         let song = parse_song(
@@ -9837,9 +9789,9 @@ mod tests {
             })
             .collect();
         assert_eq!(ratios, vec![6.0, 20.0]);
-        let old = parse_song("track d kit=909\nBD\nautomate comp_ratio\n0\n").unwrap();
-        assert_eq!(old.warnings.len(), 1);
-        assert!(old.warnings[0].contains("old switch positions 0, 1, 2 are 2, 4 and 10"));
+        let under = parse_song("track d kit=909\nBD\nautomate comp_ratio\n0\n").unwrap();
+        assert_eq!(under.warnings.len(), 1);
+        assert!(under.warnings[0].contains("comp_ratio 0 clamped to 1"), "{:?}", under.warnings);
         let over = parse_song("track d kit=909\nBD\nautomate comp_ratio\n30\n").unwrap();
         assert!(over.warnings[0].contains("comp_ratio 30 clamped to 20"), "{:?}", over.warnings);
     }
