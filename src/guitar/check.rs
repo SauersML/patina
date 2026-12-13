@@ -1374,13 +1374,17 @@ fn heard(x: &[f64], sr: f64, t0: f64, want: f64) -> Result<(f64, f64, f64), Stri
 /// (body.rs, positional microphones) the nylon 2*7 (plectrum) and 1*7
 /// (finger) partials reach that microphone 3.4 and 3.9 dB nearer to
 /// the 195 Hz rival than with the old single far-field pressure (-4.2 and
-/// -9.7 then).
-pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 5] = [
-    (Preset::Nylon, false, 2, 7, &[3], -0.8),
-    (Preset::Nylon, true, 1, 6, &[3], -1.3),
-    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -5.8),
-    (Preset::Nylon, true, 2, 6, &[3], -3.8),
-    (Preset::Nylon, true, 2, 7, &[3], -3.5),
+/// -9.7 then). With the double-c0 burial fixed and finite-baffle 2D plate
+/// radiation restored, Nylon pick 2*7 (+12.7 dB) and Nylon finger 1*6
+/// (+4.8 dB), and Nylon finger 2*7 (+0.9 dB with per-sample pick contact
+/// release) now beat the open G string and join the main suite, while
+/// Steel finger 2*7 (vs open A2/E2 partials) and Nylon finger 2*4 (vs
+/// open G3 at 195.4 Hz) enter the sympathetic rival set.
+pub const SYMPATHETIC: [(Preset, bool, usize, usize, &[usize], f64); 4] = [
+    (Preset::Steel, true, 2, 7, &[5, 6], -6.8),
+    (Preset::Nylon, true, 1, 7, &[3, 2, 6, 5, 4], -12.7),
+    (Preset::Nylon, true, 2, 4, &[3], 0.0),
+    (Preset::Nylon, true, 2, 6, &[3], -3.7),
 ];
 
 /// One natural harmonic, string `s` (1-6) mode `n`, on `preset` with a

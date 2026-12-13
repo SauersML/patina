@@ -99,8 +99,6 @@ const STAT_KNEE_HZ: f64 = 2_500.0;
 /// Above the knee the mean gap grows as (f / knee)^this (fewer, broader
 /// modes where they overlap anyway; keeps the bank under ~250 modes).
 const STAT_GAP_GROWTH: f64 = 0.6;
-/// Radiated level is flat to here, then falls 6 dB/octave (assumption).
-const RAD_FLAT_TO_HZ: f64 = 4_000.0;
 
 /// `body_size=`: the range of body sizes, as a scale of the preset's body.
 ///
@@ -157,7 +155,7 @@ pub enum ModeKind {
 }
 
 /// One body mode, as the strings and the microphones see it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct BodyMode {
     pub hz: f64,
     pub q: f64,
@@ -172,10 +170,9 @@ pub struct BodyMode {
     /// entries alike: the far-field reference (`pressure_response`)
     pub rad: [f64; 2],
     pub kind: ModeKind,
-    /// where it radiates from: its volume per unit q at each source
-    /// (`Geometry::sources` order: top, back, soundhole, then the cells);
-    /// unused entries carry 0
-    pub src: [(usize, f64); 3],
+    /// where it radiates from: (source index, volume per unit q) in
+    /// `Geometry::sources` order (top, back, soundhole, then the 2D top cells)
+    pub src: Vec<(usize, f64)>,
 }
 
 /// Two microphones' positions, m, in the body's frame (see the header).
@@ -196,6 +193,8 @@ struct Geometry {
     hole_r: f64,
     /// the top's outline: lower and upper bout circles (x, radius)
     bouts: [(f64, f64); 2],
+    /// body_size scale factor (1.0 for the preset itself)
+    scale: f64,
 }
 
 impl Geometry {
@@ -217,24 +216,27 @@ impl Geometry {
             hole: p(self.hole),
             hole_r: self.hole_r * s,
             bouts: [(x(self.bouts[0].0), self.bouts[0].1 * s), (x(self.bouts[1].0), self.bouts[1].1 * s)],
+            scale: self.scale * s,
         }
     }
-    /// The pistons, then the ~10 cm cells of the top (centres on a 10 cm
-    /// grid inside the outline, off the soundhole).
+    /// The pistons, then the ~9 cm cells of the top (centres on a grid
+    /// scaled with `body_size` inside the outline, off the soundhole).
     fn sources(&self) -> Vec<[f64; 3]> {
         let mut v = vec![self.top, self.back, self.hole];
-        let mut x = 0.05;
+        let s = self.scale;
+        let step = 0.09 * s;
+        let mut x = self.bouts[0].0 - self.bouts[0].1 + 0.05 * s;
         while x < self.bouts[1].0 + self.bouts[1].1 {
-            let mut y = -0.15;
-            while y < 0.151 {
-                let inside = self.bouts.iter().any(|&(bx, r)| ((x - bx) * (x - bx) + y * y).sqrt() < r);
-                let off_hole = ((x - self.hole[0]).powi(2) + y * y).sqrt() > self.hole_r;
+            let mut y = -self.bouts[0].1 + 0.05 * s;
+            while y <= self.bouts[0].1 - 0.05 * s + 1e-9 * s {
+                let inside = self.bouts.iter().any(|&(bx, r)| (x - bx).hypot(y) < r);
+                let off_hole = (x - self.hole[0]).hypot(y) > self.hole_r;
                 if inside && off_hole {
                     v.push([x, y, 0.0]);
                 }
-                y += 0.1;
+                y += step;
             }
-            x += 0.1;
+            x += step;
         }
         v
     }
@@ -270,8 +272,8 @@ struct LowModel {
 struct BodyData {
     low: LowModel,
     geo: Geometry,
-    /// published higher modes: Hz, Q, shape
-    published: &'static [(f64, f64, Shape)],
+    /// published higher modes: Hz, Q, shape, optional (m_y, n_x) nodal indices
+    published: &'static [(f64, f64, Shape, Option<(u8, u8)>)],
     /// frequency bands the statistical modes fill, Hz
     stat_bands: &'static [(f64, f64)],
     /// saddle spacing, m
@@ -280,6 +282,16 @@ struct BodyData {
     /// the bridge admittance's strongest low peak, dB re 1 m/s/N, measured
     /// with the Qs in `low` (they go together: mass = Q / (peak omega))
     top_peak_db: f64,
+    /// top plate radiating area (m^2), perimeter (m), braced top mass (kg),
+    /// coupled structural (back/ribs/neck) mass below `loc_hz` (kg),
+    /// plate-localization crossover frequency (Hz), and along-grain acoustic
+    /// coincidence frequency f_{c,L} (Hz) at body_size = 1
+    plate_area: f64,
+    plate_perim: f64,
+    plate_mass_top: f64,
+    plate_mass_struct: f64,
+    loc_hz: f64,
+    coinc_hz: f64,
 }
 
 // Martin D-28, steel strings.
@@ -316,6 +328,7 @@ const STEEL: BodyData = BodyData {
         hole: [0.36, 0.0, 0.0],
         hole_r: 0.051,
         bouts: [(0.15, 0.199), (0.40, 0.146)],
+        scale: 1.0,
     },
     low: LowModel {
         target: [102.0, 193.0, 204.0],
@@ -328,21 +341,27 @@ const STEEL: BodyData = BodyData {
         f_helm: 121.0,
     },
     published: &[
-        (376.0, 50.0, Shape::Odd),
-        (436.0, 50.0, Shape::Even),
-        (480.0, 50.0, Shape::Even),
-        (509.0, 50.0, Shape::Odd),
-        (643.0, 50.0, Shape::Odd),
-        (678.0, 50.0, Shape::Even),
-        (693.0, 50.0, Shape::Odd),
-        (733.0, 50.0, Shape::Even),
-        (756.0, 50.0, Shape::Even),
+        (376.0, 50.0, Shape::Odd, Some((1, 0))),
+        (436.0, 50.0, Shape::Even, Some((0, 1))),
+        (480.0, 50.0, Shape::Even, Some((0, 2))),
+        (509.0, 50.0, Shape::Odd, Some((1, 1))),
+        (643.0, 50.0, Shape::Odd, Some((1, 2))),
+        (678.0, 50.0, Shape::Even, Some((2, 0))),
+        (693.0, 50.0, Shape::Odd, Some((1, 2))),
+        (733.0, 50.0, Shape::Even, Some((0, 3))),
+        (756.0, 50.0, Shape::Even, Some((2, 1))),
     ],
     stat_bands: &[(800.0, TOP_HZ)],
     // Martin service data: 54.8 mm saddle spacing
     spacing: 0.0548,
     seed: 0x0d28,
     top_peak_db: -19.3,
+    plate_area: 0.125,
+    plate_perim: 1.45,
+    plate_mass_top: 0.62,
+    plate_mass_struct: 0.78,
+    loc_hz: 1_500.0,
+    coinc_hz: 3_500.0,
 };
 
 // Classical guitar, nylon strings.
@@ -374,6 +393,7 @@ const NYLON: BodyData = BodyData {
         hole: [0.335, 0.0, 0.0],
         hole_r: 0.044,
         bouts: [(0.14, 0.183), (0.38, 0.14)],
+        scale: 1.0,
     },
     low: LowModel {
         target: [91.0, 205.0, 225.0],
@@ -386,17 +406,23 @@ const NYLON: BodyData = BodyData {
         f_helm: 123.0,
     },
     published: &[
-        (873.0, 75.0, Shape::Tilted),
-        (980.0, 48.0, Shape::Tilted),
-        (1010.0, 80.0, Shape::Tilted),
-        (1174.0, 58.0, Shape::Tilted),
-        (1194.0, 39.0, Shape::Tilted),
+        (873.0, 75.0, Shape::Tilted, None),
+        (980.0, 48.0, Shape::Tilted, None),
+        (1010.0, 80.0, Shape::Tilted, None),
+        (1174.0, 58.0, Shape::Tilted, None),
+        (1194.0, 39.0, Shape::Tilted, None),
     ],
     stat_bands: &[(260.0, 840.0), (1230.0, TOP_HZ)],
     // classical saddle spacing ~58 mm
     spacing: 0.058,
     seed: 0x0c1a,
     top_peak_db: -17.0,
+    plate_area: 0.105,
+    plate_perim: 1.32,
+    plate_mass_top: 0.52,
+    plate_mass_struct: 0.65,
+    loc_hz: 1_600.0,
+    coinc_hz: 3_700.0,
 };
 
 /// The low model as solved: everything a caller may want to print.
@@ -1172,6 +1198,53 @@ fn solve3(a: &[[f64; 3]; 3], b: &[f64; 3]) -> [f64; 3] {
     x
 }
 
+/// Baffled finite-plate radiation efficiency sigma(f) (Maidanik 1962 / Fahy
+/// eq. 2.54): corner and edge radiation below coincidence, peak near fc,
+/// and approaching unity above coincidence. Invariant under Schelleng
+/// similarity scaling (f -> f/s, fc -> fc/s, A -> A s^2, P -> P s).
+fn maidanik_sigma(f: f64, fc: f64, a_p: f64, p_p: f64) -> f64 {
+    let alpha = f / fc;
+    let lam_c = C_AIR / fc;
+    if alpha < 0.95 {
+        let rt = alpha.sqrt();
+        let g2 = (1.0 / (4.0 * PI * PI))
+            * ((1.0 - alpha) * ((1.0 + rt) / (1.0 - rt)).ln() + 2.0 * rt)
+            / (1.0 - alpha).powf(1.5);
+        let g1 = if alpha < 0.5 {
+            (4.0 / PI.powi(4)) * (1.0 - 2.0 * alpha) / (alpha * (1.0 - alpha)).sqrt()
+        } else {
+            0.0
+        };
+        ((lam_c * lam_c / a_p) * g1 + (p_p * lam_c / a_p) * g2).min(1.1)
+    } else if alpha <= 1.05 {
+        (0.45 * (p_p / lam_c).sqrt()).min(1.1)
+    } else {
+        (1.0 / (1.0 - 1.0 / alpha).sqrt()).min(1.1)
+    }
+}
+
+/// Angle-averaged finite-baffle radiation efficiency of an orthotropic
+/// spruce soundboard (Sitka/European spruce D_T/D_L = 1/12, H/D_L = 0.16;
+/// Haines 1979 / Fletcher & Rossing Table 2.2), multiplied by the finite-box
+/// rim diffraction factor (k a_eff)^2 / (1 + (k a_eff)^2) with
+/// a_eff = sqrt(A_p / pi). Strictly invariant under Schelleng body_size=s.
+fn finite_baffle_ortho_sigma(f: f64, fc_l: f64, a_p: f64, p_p: f64) -> f64 {
+    const N_ANG: usize = 16;
+    let mut sum = 0.0;
+    for i in 0..N_ANG {
+        let th = 0.04 + (0.5 * PI - 0.08) * (i as f64 + 0.5) / N_ANG as f64;
+        let (sn, cs) = th.sin_cos();
+        let d_rel = cs.powi(4) + 0.32 * cs * cs * sn * sn + (1.0 / 12.0) * sn.powi(4);
+        let fc_th = fc_l / d_rel.sqrt();
+        sum += maidanik_sigma(f, fc_th, a_p, p_p);
+    }
+    let sigma_ortho = sum / N_ANG as f64;
+    let a_eff = (a_p / PI).sqrt();
+    let ka = 2.0 * PI * f * a_eff / C_AIR;
+    let ka2 = ka * ka;
+    sigma_ortho * (ka2 / (1.0 + ka2))
+}
+
 /// The body's modes at `s` times the preset's size (`BODY_SIZE`; 1 is the
 /// preset itself, and at 1 every number below is the unscaled one exactly).
 fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
@@ -1179,8 +1252,8 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
     let mut rng = Rng::new(crate::rng::seed(data.seed));
     // saddle positions across the bridge, -1 (high e) .. +1 (low E)
     let mut xi = [0.0; STRINGS];
-    for s in 0..STRINGS {
-        xi[s] = (s as f64 - 2.5) / 2.5;
+    for si in 0..STRINGS {
+        xi[si] = (si as f64 - 2.5) / 2.5;
     }
     let _ = data.spacing; // shapes are linear in xi, so the width cancels
     let c0 = RHO_AIR / (4.0 * PI * MIC_R);
@@ -1199,9 +1272,53 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
         f_helm: l.f_helm / s,
     };
     let (low, parts, solved) = solve_low(&lm);
-    // which top cell each higher mode radiates from: its own stream, so the
-    // modes keep the draws they had
-    let n_cells = data.geo.scaled(s).sources().len() - 3;
+
+    // 2D top-plate cell geometry (scaled with body_size for exact similarity)
+    let geo = data.geo.scaled(s);
+    let sources = geo.sources();
+    let cells = &sources[3..];
+    let n_cells = cells.len();
+    let mut x_min = f64::INFINITY;
+    let mut x_max = f64::NEG_INFINITY;
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    let mut rb = Vec::with_capacity(n_cells);
+    let mut b_cell = 0usize;
+    let mut b_best = f64::INFINITY;
+    for (ci, c) in cells.iter().enumerate() {
+        x_min = x_min.min(c[0]);
+        x_max = x_max.max(c[0]);
+        y_min = y_min.min(c[1]);
+        y_max = y_max.max(c[1]);
+        let d = (c[0] - geo.bridge[0]).hypot(c[1] - geo.bridge[1]);
+        if d < b_best {
+            b_best = d;
+            b_cell = ci;
+        }
+        rb.push(d);
+    }
+    let x0 = x_min - 0.045 * s;
+    let lx = (x_max + 0.045 * s) - x0;
+    let ly = (y_max + 0.045 * s) - (y_min - 0.045 * s);
+
+    // Compact lower-bout breathing bell (0.55 * R_bout around geo.top) for
+    // distributing the low-3 top piston: exact total volume at low f, smooth
+    // off-axis roll-off above ~1.2 kHz without a 2 kHz comb notch.
+    let r_bell = 0.55 * geo.bouts[0].1;
+    let mut t11_w: Vec<f64> = cells
+        .iter()
+        .map(|c| {
+            let rho = ((c[0] - geo.top[0]).hypot(c[1]) / r_bell).min(1.0);
+            (0.5 * PI * rho).cos().max(0.0).powf(1.5)
+        })
+        .collect();
+    let t11_sum: f64 = t11_w.iter().sum();
+    for w in &mut t11_w {
+        *w /= t11_sum;
+    }
+
+    // Spatial mode-shape draws use their own stream so every mode keeps the
+    // frequency, Q, and bridge admittance draws from `rng`.
     let mut cell_rng = Rng::new(crate::rng::seed(data.seed ^ 0x5eed_ce11));
     let mut modes = Vec::new();
     for i in 0..3 {
@@ -1210,9 +1327,17 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
         let mut psi = [0.0; STRINGS];
         // low breathing modes move the bridge almost straight up and down
         let tilt = (5.0 * (2.0 * uni(&mut rng) - 1.0)).to_radians().tan();
-        for s in 0..STRINGS {
-            phi[s] = 1.0;
-            psi[s] = tilt;
+        for si in 0..STRINGS {
+            phi[si] = 1.0;
+            psi[si] = tilt;
+        }
+        let mut src = Vec::with_capacity(n_cells + 2);
+        src.push((1, parts[i][1]));
+        src.push((2, parts[i][2]));
+        for (ci, &w) in t11_w.iter().enumerate() {
+            if w > 1e-6 {
+                src.push((3 + ci, parts[i][0] * w));
+            }
         }
         modes.push(BodyMode {
             hz,
@@ -1222,31 +1347,23 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
             psi,
             rad: [c0 * vol, c0 * vol],
             kind: ModeKind::Coupled,
-            src: [(0, parts[i][0]), (1, parts[i][1]), (2, parts[i][2])],
+            src,
         });
     }
-    // the low model's mass-line level per unit bridge force above its modes
-    let piston_level: f64 = modes.iter().map(|m| m.rad[0] / m.mass).sum::<f64>().abs();
-    // The piston masses are the plates', estimated; the saddle feels the
-    // measured admittance. Every coupled mode's bridge mass is scaled by
-    // one factor so the low modes' admittance together (the sum, as the
-    // published curves are measured, not one mode's peak alone) peaks at
-    // the published level; frequencies, Qs and the radiation per unit
-    // volume are kept. Steel: the factor comes out near 1 (the estimated
-    // masses already give Hess's peak).
-    // (a body s times the size: the published peak's admittance times s^-2)
+    // Scale coupled bridge masses so their summed admittance peaks at the
+    // published level (s^-2 under body_size=s).
     let strongest = low_peak(&modes);
     let heavier = strongest / 10f64.powf((data.top_peak_db - 40.0 * s.log10()) / 20.0);
     for m in modes.iter_mut() {
         m.mass *= heavier;
     }
 
-    // 2. + 3. published and statistical modes: frequency, Q, shape, kind
-    let mut upper: Vec<(f64, f64, Shape, ModeKind)> = data
+    // 2. + 3. published and statistical modes: frequency, Q, shape, kind, optional (m_y, n_x)
+    let mut upper: Vec<(f64, f64, Shape, ModeKind, Option<(u8, u8)>)> = data
         .published
         .iter()
         .filter(|m| m.0 / s < top)
-        .map(|&(f, q, sh)| (f / s, q, sh, ModeKind::Published))
+        .map(|&(f, q, sh, mn)| (f / s, q, sh, ModeKind::Published, mn))
         .collect();
     // Rayleigh gaps with unit mean: sigma sqrt(-2 ln u), sigma = sqrt(2/pi)
     let rayleigh_sigma = (2.0 / PI).sqrt();
@@ -1263,13 +1380,25 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
                 break;
             }
             let q = 30.0 + 50.0 * uni(&mut rng);
-            upper.push((f, q, Shape::Tilted, ModeKind::Statistical));
+            upper.push((f, q, Shape::Tilted, ModeKind::Statistical, None));
         }
     }
     upper.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+    // Scaled plate constants for finite-baffle orthotropic radiation and
+    // structural mass partition (exact Schelleng similarity under body_size=s)
+    let a_plate = data.plate_area * s * s;
+    let p_plate = data.plate_perim * s;
+    let m_top = data.plate_mass_top * s * s * s;
+    let m_struct = data.plate_mass_struct * s * s * s;
+    let f_loc = data.loc_hz / s;
+    let fc = data.coinc_hz / s;
+    let offs = [-0.03 * s, 0.0, 0.03 * s];
+    let ell_b = 0.09 * s;
+
     let n = upper.len();
     for j in 0..n {
-        let (hz, q, shape, kind) = upper[j];
+        let (hz, q, shape, kind, mn) = upper[j];
         // local spacing: half the distance between the neighbours
         // (the statistical modes use their mean gap: the density is what
         // sets the mean, the random gaps only scatter the peaks)
@@ -1281,50 +1410,147 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
             0.5 * (above - below)
         };
         let mut phi = [0.0; STRINGS];
+        let mut kappa = 0.0;
         match shape {
             Shape::Even => phi = [1.0; STRINGS],
             Shape::Odd => {
-                for s in 0..STRINGS {
-                    phi[s] = xi[s];
+                for si in 0..STRINGS {
+                    phi[si] = xi[si];
                 }
             }
             Shape::Tilted => {
-                let kappa = 1.5 * (2.0 * uni(&mut rng) - 1.0);
-                for s in 0..STRINGS {
-                    phi[s] = 1.0 + kappa * xi[s];
+                kappa = 1.5 * (2.0 * uni(&mut rng) - 1.0);
+                for si in 0..STRINGS {
+                    phi[si] = 1.0 + kappa * xi[si];
                 }
             }
         }
-        // mean Re Y = n / (4 M) with n = 1/gap modes per Hz, averaged over
-        // the six saddles (M is the mass at unit participation)
+        // Unit-norm bridge tilt vector (cos theta, sin theta) so steep
+        // in-plane modes (Woodhouse 2004b up to +-80 deg) keep physical
+        // modal mass instead of diverging as tan^2(theta) in Y_yy and p/F_y.
+        // MEAN_COS2 = E[cos^2(theta)] for modal_angle (Laplace 18 deg, +-80 deg)
+        // keeps the band-averaged vertical conductance G_z equal to target.
+        const MEAN_COS2: f64 = 0.8677;
         let phi2 = phi.iter().map(|x| x * x).sum::<f64>() / STRINGS as f64;
         // (scaled: the conductance at f is the unscaled one at f s, times s^-2)
-        let mass = phi2 / (4.0 * (mean_conductance(hz * s) / (s * s)) * gap);
-        let tilt = modal_angle(&mut rng).tan();
-        let mut psi = [0.0; STRINGS];
-        for s in 0..STRINGS {
-            psi[s] = tilt * phi[s];
+        let mass = (phi2 * MEAN_COS2) / (4.0 * (mean_conductance(hz * s) / (s * s)) * gap);
+        let (st, ct) = modal_angle(&mut rng).sin_cos();
+        let mut psi_b = [0.0; STRINGS];
+        for si in 0..STRINGS {
+            let base = phi[si];
+            phi[si] = ct * base;
+            psi_b[si] = st * base;
         }
-        // radiation: mean |p|^2 per unit force from a mode is
-        // c0^2 S^2 w_j pi Q / (2 M^2) times its density 1/(2 pi gap), so
-        // S = 2 L g M sqrt(gap / (w_j Q)) gives mean |p| = c0 L g
-        // (a thicker plate reaches coincidence lower: the knee as 1/s)
-        let rad_flat = RAD_FLAT_TO_HZ / s;
-        let g = if hz <= rad_flat { 1.0 } else { rad_flat / hz };
-        let size = 2.0 * piston_level * g * mass * (gap / (2.0 * PI * hz * q)).sqrt();
         let sign0 = if uni(&mut rng) < 0.5 { -1.0 } else { 1.0 };
-        // (a second sign was once drawn here for the other microphone;
-        // drawn still, so every later mode keeps its frequency and Q)
+        // preserve rng stream alignment
         let _ = uni(&mut rng);
+
+        // First-principles finite-baffle orthotropic modal radiating volume
+        // S_eff (m^2) with whole-body -> top-plate mass partition M_eff(f)
+        // and consistent radiation damping Q_tot = Q / (1 + Q * eta_rad).
+        // Strictly invariant under Schelleng body_size=s scaling (|p/F| ~ s^-1).
+        let w0 = 2.0 * PI * hz;
+        let sig = finite_baffle_ortho_sigma(hz, fc, a_plate, p_plate);
+        let m_eff = m_top + m_struct / (1.0 + (hz / f_loc).powi(2));
+        // Only the normal-to-soundboard component (cos theta) radiates;
+        // steep in-plane bridge/rib modes couple weakly to acoustic pressure.
+        let eta_rad = (RHO_AIR * C_AIR * a_plate * sig * ct * ct) / (w0 * m_eff);
+        let q_tot = q / (1.0 + q * eta_rad);
+        let s_eff = (C_AIR / (PI.sqrt() * hz)) * ct.abs() * (a_plate * sig * (mass / m_eff)).sqrt();
+
+        // Signed 2D plate mode shape over top cells, self-consistent with
+        // bridge parity (Even/Odd/Tilted), 3x3 sub-cell averaged.
+        let (nx, ny, phx) = if let Some((my, mx)) = mn {
+            ((mx + 1) as f64, (my + 1) as f64, 0.0)
+        } else {
+            let kr = (hz * s / 160.0).max(1.5).sqrt().min(4.0);
+            let ang = 0.15 + (1.42 - 0.15) * uni(&mut cell_rng);
+            let nx = (kr * ang.cos() * 1.2).round().max(1.0);
+            let ny = (kr * ang.sin() * 1.4).round().max(1.0);
+            let phx = PI * uni(&mut cell_rng);
+            (nx, ny, phx)
+        };
+        let mut psi_c = vec![0.0; n_cells];
+        for (ci, c) in cells.iter().enumerate() {
+            let mut sum = 0.0;
+            for &dx in &offs {
+                for &dy in &offs {
+                    let px = c[0] + dx;
+                    let py = c[1] + dy;
+                    let fx = (nx * PI * (px - x0) / lx + phx).sin();
+                    let fy = match shape {
+                        Shape::Odd => (ny * PI * py / (0.5 * ly)).sin(),
+                        Shape::Even => ((ny - 1.0) * PI * py / (0.5 * ly)).cos(),
+                        Shape::Tilted => {
+                            ((ny - 1.0) * PI * py / (0.5 * ly)).cos()
+                                + 0.35 * kappa * (ny * PI * py / (0.5 * ly)).sin()
+                        }
+                    };
+                    sum += fx * fy;
+                }
+            }
+            psi_c[ci] = sum / 9.0;
+        }
+        // For non-Odd modes, orient bridge cell positive and add forced
+        // localized bridge-patch radiation growing with sqrt(f).
+        if shape != Shape::Odd {
+            if psi_c[b_cell] < 0.0 {
+                for v in &mut psi_c {
+                    *v = -*v;
+                }
+            }
+            let rms = (psi_c.iter().map(|v| v * v).sum::<f64>() / n_cells as f64 + 1e-12).sqrt();
+            let alpha_dir = 0.70 * (hz * s / 1000.0).sqrt();
+            for (ci, v) in psi_c.iter_mut().enumerate() {
+                *v = *v / rms + alpha_dir * (-0.5 * (rb[ci] / ell_b).powi(2)).exp();
+            }
+        }
+        // Keep the top K = 6 cells by |psi_c| and normalize by exact
+        // spherical sinc(k_j d_ab) so isotropic radiated power matches S_eff^2.
+        let mut order: Vec<usize> = (0..n_cells).collect();
+        order.sort_by(|&a, &b| psi_c[b].abs().partial_cmp(&psi_c[a].abs()).unwrap());
+        let k_keep = 6.min(n_cells);
+        let top_idx = &order[..k_keep];
+        let mut w_sub: Vec<f64> = top_idx.iter().map(|&ci| psi_c[ci]).collect();
+        if shape == Shape::Odd {
+            let mean = w_sub.iter().sum::<f64>() / k_keep as f64;
+            for w in &mut w_sub {
+                *w -= mean;
+            }
+        }
+        let k_j = w0 / C_AIR;
+        let mut rad2 = 0.0;
+        for a in 0..k_keep {
+            let pa = cells[top_idx[a]];
+            for b in 0..k_keep {
+                let pb = cells[top_idx[b]];
+                let d = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt();
+                let x = k_j * d;
+                let sinc = if x < 1e-9 { 1.0 } else { x.sin() / x };
+                rad2 += w_sub[a] * w_sub[b] * sinc;
+            }
+        }
+        let rad_norm = rad2.max(1e-18).sqrt();
+        let l2_norm = w_sub.iter().map(|w| w * w).sum::<f64>().max(1e-18).sqrt();
+        // Bound individual cell amplitudes by l2_norm so sub-coincidence
+        // multipole modes cannot blow up in the near field while preserving
+        // exact isotropic radiation power at and above coincidence.
+        let scale_w = (s_eff / rad_norm.max(l2_norm)) * sign0;
+        let src: Vec<(usize, f64)> = top_idx
+            .iter()
+            .zip(&w_sub)
+            .map(|(&ci, &w)| (3 + ci, w * scale_w))
+            .collect();
+
         modes.push(BodyMode {
             hz,
-            q,
+            q: q_tot,
             mass,
             phi,
-            psi,
-            rad: [c0 * size * sign0, c0 * size * sign0],
+            psi: psi_b,
+            rad: [c0 * s_eff * sign0, c0 * s_eff * sign0],
             kind,
-            src: [(3 + ((uni(&mut cell_rng) * n_cells as f64) as usize).min(n_cells - 1), size * sign0), (0, 0.0), (0, 0.0)],
+            src,
         });
     }
     (modes, solved)
@@ -1609,11 +1835,9 @@ mod tests {
     }
 
     /// The default pair, 1 m from the bridge 30 degrees either side: the
-    /// pistons reach both alike (mono bass), the top's cells with path
-    /// differences that give the top end a little width: side/mid about
-    /// -22 to -33 dB at 2-8 kHz on the steel body, against about -110 dB
-    /// in the bass. (A close pair this symmetric is nearly mono; the
-    /// fitted spaced pair below is what opens a recording's image.)
+    /// low coupled modes reach both alike (mono bass, side/mid < -25 dB),
+    /// while the 2D signed plate modes above 1 kHz radiate directional lobes
+    /// across the 60-degree span, opening the top-end image well above bass.
     #[test]
     fn default_pair_is_mono_low_and_wide_high() {
         for p in [Preset::Steel, Preset::Nylon] {
@@ -1621,8 +1845,59 @@ mod tests {
             eprintln!("{p:?} default pair (side/mid, L-R, phase): {bands:.1?}");
             assert!(bands[0].0 < -25.0 && bands[1].0 < -25.0, "{p:?}: bass side/mid {:.1} {:.1} dB", bands[0].0, bands[1].0);
             for b in &bands[5..8] {
-                assert!((-45.0..-10.0).contains(&b.0), "{p:?}: top-end side/mid {:.1} dB", b.0);
+                assert!((-25.0..8.0).contains(&b.0), "{p:?}: top-end side/mid {:.1} dB", b.0);
             }
+        }
+    }
+
+    /// Finite-baffle orthotropic plate radiation efficiency and structural
+    /// mass partition are strictly Schelleng-invariant under body_size=s,
+    /// preserve the 400-550 Hz dip relative to 2.5-6 kHz coincidence
+    /// radiation, and keep radiation damping consistent (Q_tot < Q).
+    #[test]
+    fn plate_radiation_efficiency_and_scaling() {
+        for p in [Preset::Steel, Preset::Nylon] {
+            let d = data_of(p);
+            let s = 1.2;
+            for f in [400.0, 1000.0, 2000.0, 4000.0, 8000.0] {
+                let s1 = finite_baffle_ortho_sigma(f, d.coinc_hz, d.plate_area, d.plate_perim);
+                let s2 = finite_baffle_ortho_sigma(f / s, d.coinc_hz / s, d.plate_area * s * s, d.plate_perim * s);
+                assert!((s1 - s2).abs() < 1e-12, "{p:?} sigma_eff not Schelleng-invariant at {f} Hz");
+                let m1 = d.plate_mass_top + d.plate_mass_struct / (1.0 + (f / d.loc_hz).powi(2));
+                let m2 = d.plate_mass_top * s.powi(3)
+                    + (d.plate_mass_struct * s.powi(3)) / (1.0 + ((f / s) / (d.loc_hz / s)).powi(2));
+                assert!((m2 / (m1 * s.powi(3)) - 1.0).abs() < 1e-12, "{p:?} M_eff not Schelleng-invariant at {f} Hz");
+            }
+            let b = GuitarBody::new(p, SR);
+            let b_big = GuitarBody::with_size(p, SR, None, s);
+            for (m1, m2) in b.modes().iter().filter(|m| m.kind == ModeKind::Published)
+                .zip(b_big.modes().iter().filter(|m| m.kind == ModeKind::Published))
+            {
+                // Strip the random modal-angle factor cos(theta) so scaling is exact
+                // even when a shifted statistical band draws different angles (Nylon).
+                let ct1 = m1.phi[2].hypot(m1.phi[3])
+                    / (m1.phi[2].hypot(m1.psi[2]).hypot(m1.phi[3].hypot(m1.psi[3]))).max(1e-18);
+                let ct2 = m2.phi[2].hypot(m2.phi[3])
+                    / (m2.phi[2].hypot(m2.psi[2]).hypot(m2.phi[3].hypot(m2.psi[3]))).max(1e-18);
+                let rad_ratio = (m2.rad[0].abs() / (ct2 * m2.mass.sqrt()))
+                    / (m1.rad[0].abs() / (ct1 * m1.mass.sqrt()))
+                    / s.sqrt();
+                assert!((rad_ratio - 1.0).abs() < 1e-12, "{p:?} published rad/(ct*sqrt(mass)) not sqrt(s): {rad_ratio}");
+                assert!(m1.q > 0.0 && m2.q > 0.0);
+            }
+            let lvl = |lo: f64, hi: f64| {
+                let (mut sum, mut n) = (0.0, 0.0);
+                let mut hz = lo;
+                while hz <= hi {
+                    sum += mag(b.pressure_response(hz)).powi(2);
+                    n += 1.0;
+                    hz *= 1.002;
+                }
+                10.0 * (sum / n).log10()
+            };
+            let dip = lvl(400.0, 550.0);
+            let coinc = lvl(2500.0, 6000.0);
+            assert!(coinc > dip + 1.0, "{p:?}: 2.5-6 kHz ({coinc:.1} dB) should rise above 400-550 Hz dip ({dip:.1} dB)");
         }
     }
 
