@@ -527,7 +527,9 @@
 // by modal_spread; the lowest modal_modes modes sound. modal_excite: 0
 // strike (a mallet pulse, harder with modal_hard and the velocity), 1 a
 // noise burst modal_burst seconds long, 2 a noise bow (sustained while the
-// note is held), 3 none. modal_mute damps a released note. 8 voices.
+// note is held), 3 none. modal_mute damps a released note. modal_seed
+// (0 = free-running default, 1..65535 = fixed integer seed reset on each
+// attack independent of allocated voice). 8 voices.
 //   modes NAME ratio[:t60[:gain]] ...   a body of the song's own for
 // modal=NAME (t60 default 3 s, gain default 1/ratio), defined above it.
 //   excite=TRACK feeds TRACK's audio into the body: its raw output before
@@ -1141,6 +1143,7 @@ param_table! {
     ModalHard:       "modal_hard",     None,      (0.0, 1.0, Lin);
     ModalBurst:      "modal_burst",    None,      (0.001, 4.0, Log);
     ModalMute:       "modal_mute",     None,      (0.0, 1.0, Lin);
+    ModalSeed:       "modal_seed",     None,      (0.0, 65535.0, Step);
     // How hard an instrument's `excite=` track drives its body (linear)
     ExciteGain:      "excite_gain",    None,      (0.0, 16.0, Lin);
     // The granular engine (granular.rs): grains from a live capture
@@ -1707,6 +1710,7 @@ impl Param {
             | Param::ModalHard
             | Param::ModalBurst
             | Param::ModalMute
+            | Param::ModalSeed
             | Param::ExciteGain
             | Param::AddPartials
             | Param::AddTilt

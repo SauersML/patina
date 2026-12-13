@@ -79,6 +79,7 @@ pub fn is_modal_param(p: Param) -> bool {
             | Param::ModalHard
             | Param::ModalBurst
             | Param::ModalMute
+            | Param::ModalSeed
     )
 }
 
@@ -368,6 +369,8 @@ pub struct ModalParams {
     pub hard: f32,
     pub burst: f32,
     pub mute: f32,
+    /// 0 = free-running per-voice RNG; >0 = reset RNG to this seed on each attack
+    pub seed: u32,
 }
 
 impl Default for ModalParams {
@@ -383,6 +386,7 @@ impl Default for ModalParams {
             hard: 0.7,
             burst: 0.05,
             mute: 0.0,
+            seed: 0,
         }
     }
 }
@@ -1580,6 +1584,14 @@ impl ModalInstrument {
                 let fc = (500.0 + 15000.0 * p.hard as f64).min(0.45 * sr);
                 v.burst_c = (-2.0 * PI * fc / sr).exp();
                 v.burst_z = 0.0;
+                if p.seed > 0 {
+                    v.rng = Rng::new(crate::rng::seed(p.seed));
+                }
+            }
+            2 => {
+                if p.seed > 0 {
+                    v.rng = Rng::new(crate::rng::seed(p.seed));
+                }
             }
             _ => {}
         }
@@ -1825,11 +1837,16 @@ impl Instrument {
                     Param::ModalHard => p.hard = v,
                     Param::ModalBurst => p.burst = v,
                     Param::ModalMute => p.mute = v,
+                    Param::ModalSeed => p.seed = v.round().max(0.0) as u32,
                     _ => return false,
                 }
                 if !matches!(
                     param,
-                    Param::ModalExcite | Param::ModalHard | Param::ModalBurst | Param::ModalMute
+                    Param::ModalExcite
+                        | Param::ModalHard
+                        | Param::ModalBurst
+                        | Param::ModalMute
+                        | Param::ModalSeed
                 ) {
                     m.changed();
                 }
@@ -2332,5 +2349,60 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// modal_seed=0 preserves free-running noise across hits; modal_seed>0
+    /// resets the burst RNG on every attack independent of allocated voice.
+    #[test]
+    fn modal_seed_re_strikes_deterministically_across_voices() {
+        let kind = InstrumentKind::Modal(ModeSet::preset("plate").unwrap());
+        let render_hit = |inst: &mut Instrument, key: u8, n: usize| -> Vec<(f32, f32)> {
+            inst.note_on(key, 0.0, 0.9);
+            let out: Vec<(f32, f32)> = (0..n).map(|_| inst.render(0.0)).collect();
+            inst.note_off(key);
+            out
+        };
+
+        // Default seed=0: two sequential hits differ (free-running RNG).
+        let mut free_a = Instrument::new(&spec(kind.clone()), SR);
+        free_a.set_param(Param::ModalExcite, 1.0);
+        free_a.set_param(Param::ModalBurst, 0.015);
+        free_a.set_param(Param::ModalDecay, 0.05);
+        let h1 = render_hit(&mut free_a, 60, 1024);
+        for _ in 0..8000 { free_a.render(0.0); }
+        let h2 = render_hit(&mut free_a, 60, 1024);
+        let diff_free: f32 = h1.iter().zip(&h2).map(|(a, b)| (a.0 - b.0).abs()).fold(0.0, f32::max);
+        assert!(diff_free > 1e-3, "default modal_seed=0 should vary hit-to-hit (diff={diff_free})");
+
+        // Fixed seed=42: identical on sequential hits AND across different allocated voices.
+        let mut det = Instrument::new(&spec(kind.clone()), SR);
+        det.set_param(Param::ModalExcite, 1.0);
+        det.set_param(Param::ModalBurst, 0.015);
+        det.set_param(Param::ModalDecay, 0.05);
+        det.set_param(Param::ModalSeed, 42.0);
+        let d1 = render_hit(&mut det, 60, 1024);
+        for _ in 0..24000 { det.render(0.0); }
+        let d2 = render_hit(&mut det, 60, 1024);
+        assert_eq!(d1, d2, "modal_seed=42 sequential hits must be bit-identical");
+
+        // Allocate voice 1 instead of voice 0 by occupying voice 0 on a fresh instrument.
+        let mut det_v1 = Instrument::new(&spec(kind.clone()), SR);
+        det_v1.set_param(Param::ModalExcite, 1.0);
+        det_v1.set_param(Param::ModalBurst, 0.015);
+        det_v1.set_param(Param::ModalDecay, 0.05);
+        det_v1.set_param(Param::ModalSeed, 42.0);
+        det_v1.note_on(36, 0.0, 0.0); // occupies voice 0 with zero-velocity excitation
+        let d_v1 = render_hit(&mut det_v1, 60, 1024);
+        assert_eq!(d1, d_v1, "modal_seed=42 must be identical regardless of allocated voice");
+
+        // Different seed produces a different waveform.
+        let mut det43 = Instrument::new(&spec(kind), SR);
+        det43.set_param(Param::ModalExcite, 1.0);
+        det43.set_param(Param::ModalBurst, 0.015);
+        det43.set_param(Param::ModalDecay, 0.05);
+        det43.set_param(Param::ModalSeed, 43.0);
+        let d43 = render_hit(&mut det43, 60, 1024);
+        let diff_seed: f32 = d1.iter().zip(&d43).map(|(a, b)| (a.0 - b.0).abs()).fold(0.0, f32::max);
+        assert!(diff_seed > 1e-3, "different modal_seed should produce different waveforms");
     }
 }

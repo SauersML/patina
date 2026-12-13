@@ -480,6 +480,7 @@ const EXCLUDED: &[Param] = &[
     Param::ModalHard,
     Param::ModalBurst,
     Param::ModalMute,
+    Param::ModalSeed,
     Param::ExciteGain,
     Param::AddPartials,
     Param::AddTilt,
