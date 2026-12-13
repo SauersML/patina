@@ -2433,6 +2433,7 @@ impl VoiceManager {
                     let (victim, held) = (self.voices[i].channel(), self.voices[i].is_held());
                     self.record_steal(victim, channel, held, false);
                 }
+                let handed_over = idle.is_some() && self.voices[i].channel() != channel;
                 self.voices[i].set_channel(channel);
                 if let Some(p) = &chan_params {
                     self.voices[i].apply_params(p);
@@ -2441,6 +2442,9 @@ impl VoiceManager {
                     // previously claimed by a song channel comes home here
                     let p = self.params;
                     self.voices[i].apply_params(&p);
+                }
+                if handed_over {
+                    self.voices[i].settle_for_new_patch();
                 }
                 self.voices[i].set_unison_cents(offset);
                 self.voices[i].set_tune_cents(cents);

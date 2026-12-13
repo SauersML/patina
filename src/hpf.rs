@@ -49,6 +49,13 @@ impl HighPassLadder {
         self.target_cutoff = cutoff.clamp(16.0, ceiling);
     }
 
+    /// Snap to the target cutoff with the stages empty: a card that
+    /// changes hands starts from its new patch, not the last one's state.
+    pub fn settle(&mut self) {
+        self.cutoff = self.target_cutoff;
+        self.s = [0.0; 4];
+    }
+
     /// `process` for a circuit whose high-pass is a switch, not a
     /// coupling: at the 16 Hz floor the input passes untouched (four poles
     /// at 16 Hz still take 3 dB from a 35 Hz fundamental), and over the

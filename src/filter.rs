@@ -232,6 +232,24 @@ impl LadderFilter {
         self.target_saturation = saturation.clamp(0.0, 2.0);
     }
 
+    /// A card that changes hands starts from its new patch's knobs and a
+    /// discharged ladder, not from the last patch's: the slewed knobs
+    /// snap to their targets (a cutoff gliding down from the previous
+    /// patch's 20 kHz let a driven sine's harmonics through as a click)
+    /// and the stages, the feedback DC and the output stage empty.
+    pub fn settle(&mut self) {
+        self.cutoff = self.target_cutoff;
+        self.resonance = self.target_resonance;
+        self.drive = self.target_drive;
+        self.drive_makeup = self.drive.sqrt().max(0.5);
+        self.saturation = self.target_saturation;
+        self.sat_fade = if self.saturation > 0.02 { 1.0 } else { 0.0 };
+        self.sat_adaa = AdaaTanh::new();
+        self.v = [0.0; 4];
+        self.vin_prev = 0.0;
+        self.fb_dc = 0.0;
+    }
+
     /// Diagnostic for tests: worst Newton iteration count since last call.
     #[cfg(test)]
     fn take_max_iters(&mut self) -> usize {

@@ -7591,6 +7591,62 @@ mod tests {
         }
     }
 
+    /// A card one track let go of starts the next track's note from that
+    /// track's patch at rest: a driven, key-synced analog sine (kick808)
+    /// that takes over a bright digital pad's idle cards attacks as
+    /// cleanly as it does alone (the stale open filter and coupling charge
+    /// made a click 50 dB over the note's own top end).
+    #[test]
+    fn a_card_that_changes_hands_carries_nothing_over() {
+        let pad = "track pad patch=init\n([C3 G3 C4 E4 B4]:0.25 R:1.75)x4\n\
+                   automate pad.circuit\n2\nautomate pad.cutoff\n20000\n\
+                   automate pad.release\n0.01\n";
+        let kick = "track k patch=kick808\n(R:1 C2:0.5 R:0.5)x4\n";
+        let top_end = |text: &str, solo: u16| -> Vec<f32> {
+            let song = parse_song(text).unwrap();
+            let out: Vec<(f32, f32)> = render_offline_solo(&song, 48000.0, Some(solo)).collect();
+            // a 4-pole 3 kHz high-pass (two cascaded 2-pole RBJ sections)
+            let (w, q) = (
+                std::f32::consts::TAU * 3000.0 / 48000.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+            );
+            let (cw, al) = (w.cos(), w.sin() / (2.0 * q));
+            let a0 = 1.0 + al;
+            let b = [
+                (1.0 + cw) / 2.0 / a0,
+                -(1.0 + cw) / a0,
+                (1.0 + cw) / 2.0 / a0,
+            ];
+            let a = [-2.0 * cw / a0, (1.0 - al) / a0];
+            let mut x: Vec<f32> = out.iter().map(|f| 0.5 * (f.0 + f.1)).collect();
+            for _ in 0..2 {
+                let (mut x1, mut x2, mut y1, mut y2) = (0.0f32, 0.0, 0.0, 0.0);
+                for v in x.iter_mut() {
+                    let y = b[0] * *v + b[1] * x1 + b[2] * x2 - a[0] * y1 - a[1] * y2;
+                    (x2, x1, y2, y1) = (x1, *v, y1, y);
+                    *v = y;
+                }
+            }
+            // each kick's first 20 ms (beats 1, 3, 5, 7 at 120 bpm)
+            (0..4)
+                .map(|k| {
+                    let a = (0.5 + k as f32) * 48000.0;
+                    let a = a as usize;
+                    x[a..a + 960].iter().fold(0.0f32, |m, v| m.max(v.abs()))
+                })
+                .collect()
+        };
+        let alone = top_end(&format!("bpm 120\ntail 0\n{kick}"), 1);
+        let after_pad = top_end(&format!("bpm 120\ntail 0\n{pad}{kick}"), 2);
+        for (k, (a, p)) in alone.iter().zip(&after_pad).enumerate() {
+            let db = 20.0 * (p / a.max(1e-9)).log10();
+            assert!(
+                db.abs() < 6.0,
+                "kick {k}: top end {db:.1} dB off its solo render ({p} vs {a})"
+            );
+        }
+    }
+
     /// `( ... )xN` groups expand to N repetitions; `>B` seeks the track
     /// cursor to absolute beat B, in both note and automation tracks.
     #[test]

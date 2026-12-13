@@ -472,6 +472,16 @@ impl Voice {
         self.channel = channel;
     }
 
+    /// An idle card handed to another track: once its new patch is
+    /// applied, its filters and output coupling start from that patch at
+    /// rest instead of carrying the last track's charge into the attack.
+    pub fn settle_for_new_patch(&mut self) {
+        self.filter.settle();
+        self.hpf.settle();
+        self.dc_x1 = 0.0;
+        self.dc_y1 = 0.0;
+    }
+
     pub fn set_pulse_width(&mut self, width: f32) {
         self.pulse_width = width.clamp(0.05, 0.95);
     }
