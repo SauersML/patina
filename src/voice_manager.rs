@@ -4066,8 +4066,12 @@ mod tests {
         // first hit is always let through at full level
         let (dry, on) = (&dry[24000..], &on[24000..]);
         let rms = |x: &[f32]| 20.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt().log10();
+        // The compressed loop sits near 10.1 dB of crest. The dry loop with
+        // its full bass (the output keeps everything over 10 Hz) is about
+        // 10.9 dB, so the margin is half a dB, not the 1 dB that held while
+        // the output shaved the kick's body under 35 Hz.
         assert!(
-            crest(on) < crest(dry) - 1.0,
+            crest(on) < crest(dry) - 0.5,
             "compressed crest {:.1} dB (rms {:.1}) vs dry {:.1} dB (rms {:.1})",
             crest(on), rms(on), crest(dry), rms(dry)
         );
