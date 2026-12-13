@@ -301,6 +301,34 @@ fn rc_coef(tau: f32, sample_rate: f32) -> f32 {
 // Bass drum
 // ---------------------------------------------------------------------------
 
+/// Short damped modes excited by a strike (or the changing wire contact).
+/// The poles are set once per hit, not per sample. Output of a unit impulse
+/// is r^n sin((n+1) omega). Coefficients are bounded for all supported rates.
+#[derive(Clone, Copy, Default)]
+struct Ring {
+    a: f32,
+    b: f32,
+    g: f32,
+    y: f32,
+    old: f32,
+}
+
+impl Ring {
+    fn new(sr: f32, hz: f32, t60: f32) -> Self {
+        let r = rc_coef(t60 / 6.91, sr);
+        let w = std::f32::consts::TAU * (hz / sr).min(0.43);
+        Self { a: 2.0 * r * w.cos(), b: -r * r, g: w.sin(), ..Self::default() }
+    }
+
+    #[inline]
+    fn step(&mut self, input: f32) -> f32 {
+        let y = self.a * self.y + self.b * self.old + input * self.g;
+        self.old = self.y;
+        self.y = y;
+        y
+    }
+}
+
 /// The 909 kick: a swept, kicked resonator into a waveshaper into a VCA.
 ///
 /// The shell is modeled as the ringing mode of the bridged-T (a damped
@@ -320,7 +348,9 @@ struct Kick {
     sweep_fast: f32, // pitch-envelope caps, 0..1 each
     sweep_slow: f32,
     click: f32, // click resonator envelope
-    click_phase: f32,
+    beater: [Ring; 3],
+    felt_lp: f32,
+    felt_seed: u32,
     accent: f32,  // trigger voltage this hit, 0..1
     t_since: f32, // seconds since trigger (for the short anti-thump ramp)
     shaper: AdaaTanh,
@@ -343,7 +373,9 @@ impl Kick {
             sweep_fast: 0.0,
             sweep_slow: 0.0,
             click: 0.0,
-            click_phase: 0.0,
+            beater: [Ring::default(); 3],
+            felt_lp: 0.0,
+            felt_seed: 0x4daf_7183,
             accent: 0.0,
             t_since: 1.0,
             shaper: AdaaTanh::new(),
@@ -374,7 +406,19 @@ impl Kick {
         // excites the shell, not the beater snap. This is what lets a
         // velocity-ramped kick figure read as a player easing off.
         self.click = self.attack * (0.12 + 0.88 * self.accent * self.accent);
-        self.click_phase = 0.0;
+        // Drum head flexure, shell knock, then a much shorter beater mode.
+        // These and the wire modes below are voicing choices, not claims
+        // about the circuit. Low orders scale with the shell tuning.
+        let base = 42.0 * (88.0f32 / 42.0).powf(self.tune);
+        self.beater = [
+            Ring::new(self.sample_rate, base * 2.14, 0.081),
+            Ring::new(self.sample_rate, base * 4.23, 0.041),
+            Ring::new(self.sample_rate, 840.0 + 320.0 * self.accent, 0.014),
+        ];
+        for mode in &mut self.beater {
+            mode.step(self.click);
+        }
+        self.felt_lp = 0.0;
         self.t_since = 0.0;
     }
 
@@ -411,14 +455,15 @@ impl Kick {
         let ramp = (self.t_since / 0.0004).min(1.0);
         let shell = (self.phase * std::f32::consts::TAU).sin() * self.amp * ramp;
 
-        // Click circuit: a damped ~1.7 kHz ping (the trigger pulse through
-        // its little band-pass), 1.5 ms time constant
-        self.click *= rc_coef(0.0015, self.sample_rate);
-        self.click_phase += 1700.0 / self.sample_rate;
-        // The click starts at a zero crossing, not at the cosine peak.
-        // Round its leading edge without delaying the shell.
-        let click = (self.click_phase * std::f32::consts::TAU).sin() * self.click
-            * (self.t_since / 0.00024).min(1.0);
+        // The beater is a short, filtered scrape on the head, not the
+        // same 1.7 kHz sine ping every time. A hard hit reveals more edge.
+        self.click *= rc_coef(0.0021, self.sample_rate);
+        let knock = 0.39 * self.beater[0].step(0.0)
+            + 0.32 * self.beater[1].step(0.0)
+            + 0.22 * self.beater[2].step(0.0);
+        let felt = white(&mut self.felt_seed);
+        self.felt_lp += (1.0 - rc_coef(0.00009, self.sample_rate)) * (felt - self.felt_lp);
+        let click = (knock + self.felt_lp * self.click * (0.6 + self.accent)) * ramp;
 
         // Waveshaper: DRIVE sets how far into the diode/transistor curve
         // the shell swings. Accent-hot hits push deeper (SCHEMATIC: the
@@ -456,6 +501,9 @@ struct Snare {
     sample_rate: f32,
     phase1: f32,
     phase2: f32,
+    head: [Ring; 3],
+    wires: [Ring; 3],
+    wire_rise: f32,
     amp: f32,
     amp_coef: f32,
     rise: f32,
@@ -481,7 +529,10 @@ impl Snare {
             phase1: 0.0,
             rise: 0.0,
             stroke: 0,
-            phase2: 0.31, // the two bridged-Ts don't start in phase
+            phase2: 0.31,
+            head: [Ring::default(); 3],
+            wires: [Ring::default(); 3],
+            wire_rise: 0.0,
             amp: 0.0,
             amp_coef: 0.0,
             bend: 0.0,
@@ -507,6 +558,24 @@ impl Snare {
         self.phase2 = [0.31, 0.277, 0.339, 0.294, 0.322][self.stroke];
         self.stroke = (self.stroke + 1) % 5;
         self.rise = 0.0;
+        self.wire_rise = 0.0;
+        let sr = self.sample_rate;
+        let f0 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune);
+        let decay = 0.75 + 0.50 * self.decay;
+        self.head = [
+            Ring::new(sr, 2.14 * f0, 0.087 * decay),
+            Ring::new(sr, 2.65 * f0, 0.060 * decay),
+            Ring::new(sr, 3.60 * f0, 0.038 * decay),
+        ];
+        let contact = self.phase2 - 0.31;
+        for (mode, weight) in self.head.iter_mut().zip([0.40 + contact, 0.31, 0.24 - contact]) {
+            mode.step(weight * (0.36 + self.accent * 0.64));
+        }
+        self.wires = [
+            Ring::new(sr, 1180.0, 0.011),
+            Ring::new(sr, 2190.0, 0.007),
+            Ring::new(sr, 3670.0, 0.005),
+        ];
         self.amp = 0.55 + 0.45 * self.accent;
         // Shell T60 ~60..180 ms across the extended decay knob
         let t60 = 0.06 + 0.12 * self.decay;
@@ -531,7 +600,7 @@ impl Snare {
         // 2 ms spike decaying over ~20 ms (SCHEMATIC, sheet 3) — which is
         // the 909 snare's onset "doip".
         self.bend *= rc_coef(0.006, self.sample_rate); // τ≈6 ms -> ~20 ms bend
-        let f1 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune) * (1.0 + 0.9 * self.bend);
+        let f1 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune) * (1.0 + 0.34 * self.bend);
         let f2 = f1 * SNARE_SHELL_RATIO;
         self.phase1 += f1 / self.sample_rate;
         self.phase1 -= self.phase1.floor();
@@ -555,17 +624,24 @@ impl Snare {
         self.noise_lp += lp_k * (noise - self.noise_lp);
         let hp_k = 1.0 - (-std::f32::consts::TAU * 400.0 / self.sample_rate).exp();
         self.noise_hp += hp_k * (self.noise_lp - self.noise_hp);
-        let snap = (self.noise_lp - self.noise_hp) * self.noise_env;
+        // The loose wires respond to head motion after the initial wood
+        // attack. Weight their ringing separately from broadband rattle.
+        self.wire_rise += (1.0 - self.wire_rise) * (1.0 - rc_coef(0.0018, self.sample_rate));
+        let body = self.head[0].step(0.0) + self.head[1].step(0.0) + self.head[2].step(0.0);
+        let brush = self.noise_lp - self.noise_hp;
+        let feed = brush * (0.38 + 0.62 * shell.abs().min(1.0)) * (48000.0 / self.sample_rate).sqrt();
+        let shimmer = self.wires[0].step(feed) + self.wires[1].step(feed) + self.wires[2].step(feed);
+        let snap = (brush * 0.82 + shimmer * 0.092) * self.noise_env * self.wire_rise;
 
         // TONE also sets how hard the shells hit the shaper (the knob
         // feeds both dividers on the board): dark = round, up = crack.
         // Uses the accent-scaled tone so soft hits stay round.
-        let gain = 1.0 + 2.2 * tone_eff + 0.5 * self.accent;
+        let gain = 0.91 + 1.12 * tone_eff + 0.30 * self.accent;
         // The upper shell starts off phase. A finite stick contact avoids
         // stepping straight to that displacement, particularly on flams.
         let contact = 0.0011 - 0.00065 * self.accent;
         self.rise = (self.rise + 1.0 / (contact * self.sample_rate)).min(1.0);
-        let shaped = self.shaper.process((shell + snap * 1.36) * gain * self.rise);
+        let shaped = self.shaper.process((shell * 0.72 + body + snap * 1.35) * gain * self.rise);
         shaped * 6.0 / gain.sqrt() * self.level * performance_gain(self.accent)
     }
 }
@@ -619,8 +695,8 @@ impl Rim {
         self.accent = accent_of(vel);
         for (i, (_, lvl, t60)) in RIM_MODES.iter().enumerate() {
             self.phases[i] = 0.0;
-            self.amps[i] = lvl * (0.6 + 0.4 * self.accent);
-            self.coefs[i] = rc_coef(t60 / 6.91, self.sample_rate);
+            self.amps[i] = lvl * (0.6 + 0.4 * self.accent) * [0.68, 1.0, 0.82][i];
+            self.coefs[i] = rc_coef(t60 * [1.26, 1.3, 0.76][i] / 6.91, self.sample_rate);
         }
     }
 
@@ -638,7 +714,7 @@ impl Rim {
             sum += (self.phases[i] * std::f32::consts::TAU).sin() * self.amps[i];
         }
         // Only dig into the diodes for accents; a tap has a hollow center.
-        let shaped = self.shaper.process(sum * (0.85 + 1.65 * self.accent));
+        let shaped = self.shaper.process(sum * (0.68 + 0.73 * self.accent));
         shaped * 5.0 * self.level * performance_gain(self.accent)
     }
 }
@@ -665,6 +741,7 @@ struct Clap {
     // Two-pole resonant band-pass state (Chamberlin SVF at ~1.1 kHz)
     svf_band: f32,
     svf_low: f32,
+    air: Ring,
     accent: f32,
     level: f32,
     decay: f32,
@@ -682,6 +759,7 @@ impl Clap {
             next_burst: 0.0,
             svf_band: 0.0,
             svf_low: 0.0,
+            air: Ring::new(sample_rate, 2260.0, 0.0035),
             accent: 0.0,
             level: 0.75,
             decay: 0.5,
@@ -719,7 +797,8 @@ impl Clap {
         }
         self.burst *= rc_coef(0.007, self.sample_rate);
         self.tail *= self.tail_coef;
-        let env = self.burst + self.tail;
+        // The third palm excites the room; it need not be the loudest.
+        let env = self.burst * (if self.bursts_left == 0 { 0.72 } else { 1.0 }) + self.tail;
 
         // Band-pass ~1.1 kHz, Q ~ 2 (Chamberlin SVF, stable at this fc)
         let f = 2.0 * (std::f32::consts::PI * 1100.0 / self.sample_rate).sin();
@@ -728,7 +807,8 @@ impl Clap {
         let high = noise - self.svf_low - q * self.svf_band;
         self.svf_band += f * high;
 
-        self.svf_band * env * 7.0 * self.level * performance_gain(self.accent)
+        let air = self.air.step(noise) * (48000.0 / self.sample_rate).sqrt();
+        (self.svf_band * 0.82 + air * 0.054) * env * 6.3 * self.level * performance_gain(self.accent)
     }
 }
 
@@ -826,16 +906,26 @@ impl Hats {
         if self.ch_env < 1e-5 && self.oh_env < 1e-5 {
             return 0.0;
         }
-        // The bank: six square waves. PolyBLEP is unnecessary here — every
-        // partial that could alias audibly is >20 dB under the HPF'd mass
-        // of edges, and the hardware lineage (606/808) is itself a pile of
-        // untamed squares. A one-pole at ~14 kHz rounds the very top.
+        // Band-limit each edge before the steep hat filter: a digital
+        // discontinuity otherwise folds into the very band we keep.
+        #[inline]
+        fn edge(t: f32, dt: f32) -> f32 {
+            if t < dt {
+                -(1.0 - t / dt).powi(2)
+            } else if t > 1.0 - dt {
+                (1.0 + (t - 1.0) / dt).powi(2)
+            } else {
+                0.0
+            }
+        }
         let tune_mult = 0.75 + 0.6 * self.tune;
         let mut bank = 0.0;
         for (i, f) in HAT_BANK.iter().enumerate() {
-            self.phases[i] += f * tune_mult / self.sample_rate;
-            self.phases[i] -= self.phases[i].floor();
-            bank += if self.phases[i] < 0.5 { 1.0 } else { -1.0 };
+            let dt = f * tune_mult / self.sample_rate;
+            let t = (self.phases[i] + dt).fract();
+            self.phases[i] = t;
+            let square = if t < 0.5 { 1.0 } else { -1.0 };
+            bank += square + edge(t, dt) - edge((t + 0.5).fract(), dt);
         }
         bank /= 6.0;
         let noise = white(&mut self.rng);
@@ -853,7 +943,9 @@ impl Hats {
         // A dead open hat must not keep a soft closed hat bright forever.
         let acc = (self.ch_env * self.accent_ch + self.oh_env * self.accent_oh)
             / (self.ch_env + self.oh_env).max(1e-9);
-        let lp_fc = 14000.0 * (0.45 + 0.55 * acc);
+        // After the stick transient the diffuse metal wash is darker.
+        let glint = (self.ch_env + self.oh_fast * 2.0).min(1.0);
+        let lp_fc = (8200.0 + 5000.0 * glint) * (0.43 + 0.57 * acc);
         let lp_k = 1.0 - (-std::f32::consts::TAU * lp_fc / self.sample_rate).exp();
         self.lp += lp_k * (bright - self.lp);
 
@@ -864,7 +956,7 @@ impl Hats {
         self.oh_fast *= rc_coef(0.030, self.sample_rate);
         let env = self.ch_env + self.oh_env * (1.0 + self.oh_fast);
 
-        self.lp * env * 5.5 * self.level
+        self.lp * env * 6.65 * self.level
     }
 }
 
@@ -1452,6 +1544,20 @@ mod tests {
             .iter()
             .fold(0.0f32, |a, &s| a.max(s.abs()));
         assert!(tail < peak * 0.02, "rim must be all transient, tail={tail}");
+    }
+
+    #[test]
+    fn kick_beater_changes_grain_without_moving_the_sub() {
+        let mut dm = DrumMachine::new(SR);
+        dm.trigger(DrumVoice::Kick, 1.0);
+        let first = render(&mut dm, 48000);
+        dm.trigger(DrumVoice::Kick, 1.0);
+        let second = render(&mut dm, 48000);
+        let difference = |a: usize, b: usize| -> f32 {
+            (a..b).map(|i| (first[i] - second[i]).abs()).sum::<f32>() / (b - a) as f32
+        };
+        assert!(difference(0, 240) > 0.01);
+        assert!(difference(4800, 9600) < 1e-5);
     }
 
     #[test]
