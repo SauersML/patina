@@ -406,6 +406,7 @@ const EXCLUDED: &[Param] = &[
     Param::PitchShift,
     Param::TrackGain,
     Param::TrackPan,
+    Param::TrackStereo,
     // a song part's first slot on the voice cards' fan
     Param::SpreadCard,
     Param::ReverbSend,

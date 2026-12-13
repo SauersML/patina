@@ -570,6 +570,8 @@ pub struct ChannelMix {
     bin: Option<Box<crate::binaural::Binaural>>,
     /// The body the track sounds inside (`body=glass`), if any.
     body: Option<Box<crate::body::Body>>,
+    /// The stereo image (`stereo=`), before the pan; out until set.
+    image: Option<Box<crate::inserts::Imager>>,
 }
 
 /// The duck envelope's stage. Release is where it rests (decaying toward
@@ -713,6 +715,7 @@ impl ChannelMix {
             side: (0.0, 0.0),
             bin: None,
             body: None,
+            image: None,
         }
     }
 
@@ -781,6 +784,7 @@ impl ChannelMix {
             || self.spec.is_some()
             || self.bin.is_some()
             || self.body.is_some()
+            || self.image.is_some()
     }
 
     /// A key trigger: run the duck envelope from where it stands.
@@ -947,6 +951,11 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(c) = m.comp.as_mut() {
         let (cl, cr) = c.process(l * TO_BUS, r * TO_BUS);
         (l, r) = (cl / TO_BUS, cr / TO_BUS);
+    }
+    // the image comes before the pan and the sends: a widened part fills
+    // the rooms as wide as it sounds dry
+    if let Some(im) = m.image.as_mut() {
+        (l, r) = im.process(l, r);
     }
     // A placed track goes to its point around the head instead of the
     // pan, and its sends hear the source at a constant level (the room
@@ -1691,6 +1700,14 @@ impl VoiceManager {
                 m.pan = value;
                 if m.fresh {
                     m.cur_pan = value;
+                }
+            }
+            P::TrackStereo => {
+                // out (bit-identical) until a song moves it off 1
+                if m.image.is_some() || value != 1.0 {
+                    m.image
+                        .get_or_insert_with(|| Box::new(crate::inserts::Imager::new(sr)))
+                        .set_width(value);
                 }
             }
             P::ReverbSend => m.rev_send = value,

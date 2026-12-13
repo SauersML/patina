@@ -13,6 +13,9 @@
 //   Shaper   a tempo-synced volume shaper: a named curve (`pump`, `saw`,
 //            `ramp`, `sine`, `square`, `tri`) or a trance-gate step
 //            pattern (`x.x.xx.x`), riding the song's beat clock
+//   Imager   the stereo image (`stereo=`): narrows a track toward mono,
+//            or widens it, a mono source too, without touching its mono
+//            sum
 //
 // Levels here are BUS units: the strip runs in volts, and the caller
 // converts with the same factor the strip compressor uses, so "1.0" is
@@ -528,6 +531,96 @@ impl OnsetDetector {
     }
 }
 
+/// One Schroeder all-pass section: flat magnitude, a phase that turns
+/// fast across frequency.
+#[derive(Clone)]
+struct Allpass {
+    buf: Vec<f32>,
+    pos: usize,
+    g: f32,
+}
+
+impl Allpass {
+    fn new(len: usize, g: f32) -> Self {
+        Self {
+            buf: vec![0.0; len.max(1)],
+            pos: 0,
+            g,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        // w[n] = x[n] + g w[n-D], y[n] = w[n-D] - g w[n]:
+        // (z^-D - g) / (1 - g z^-D)
+        let delayed = self.buf[self.pos];
+        let w = x + self.g * delayed;
+        self.buf[self.pos] = w;
+        self.pos = (self.pos + 1) % self.buf.len();
+        delayed - self.g * w
+    }
+}
+
+/// The strip's stereo image (`stereo=`, 0..2). At 1 the track passes
+/// untouched. Under 1 its side is scaled down (0 = mono). Over 1 it is
+/// widened the way an imager's "stereoize" does, so a mono source widens
+/// too: the side gains the track's own mid through a chain of all-passes
+/// (flat in level, its phase turning quickly across the band), so the
+/// two speakers part ways, uncorrelated at 2, while their sum, the mono
+/// mix, stays exactly the mid it was. Widening adds up to 3 dB of power
+/// across the two speakers and none to the mono sum.
+#[derive(Clone)]
+pub struct Imager {
+    target: f32,
+    width: f32,
+    k: f32,
+    chain: [Allpass; 4],
+}
+
+impl Imager {
+    pub fn new(sample_rate: f32) -> Self {
+        // section lengths 0.77, 1.85, 3.1 and 4.4 ms, mutually prime at
+        // 48 kHz: the phase turns a full cycle every few hundred Hz, so
+        // a clap's or a pad's band decorrelates while a transient smears
+        // over a few milliseconds of the side only
+        let scale = sample_rate / 48000.0;
+        let len = |n: f32| (n * scale).round() as usize;
+        Self {
+            target: 1.0,
+            width: 1.0,
+            k: crate::smoothing::approach(0.005, sample_rate),
+            chain: [
+                Allpass::new(len(37.0), 0.5),
+                Allpass::new(len(89.0), 0.5),
+                Allpass::new(len(149.0), 0.5),
+                Allpass::new(len(211.0), 0.5),
+            ],
+        }
+    }
+
+    pub fn set_width(&mut self, width: f32) {
+        self.target = width.clamp(0.0, 2.0);
+    }
+
+    #[inline]
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        self.width += (self.target - self.width) * self.k;
+        let mid = 0.5 * (l + r);
+        let side = 0.5 * (l - r);
+        // the chain always runs, so a widening move starts from a settled
+        // decorrelator instead of an empty one
+        let mut d = mid;
+        for ap in self.chain.iter_mut() {
+            d = ap.process(d);
+        }
+        if self.width == 1.0 && self.target == 1.0 {
+            return (l, r);
+        }
+        let side = side * self.width.min(1.0) + d * (self.width - 1.0).max(0.0);
+        (mid + side, mid - side)
+    }
+}
+
 /// A tempo-synced volume shaper (`shape=` on a track line).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaper {
@@ -616,6 +709,55 @@ impl Shaper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `stereo=`: 1 passes the track untouched, 0 folds it to mono, and 2
+    /// turns a mono source into two uncorrelated speakers of the same
+    /// level while the mono sum stays exactly what it was.
+    #[test]
+    fn the_imager_widens_a_mono_source_and_keeps_its_mono_sum() {
+        let sr = 48000.0;
+        let mut rng = 0x1234_5678u32;
+        let mut noise = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        let input: Vec<(f32, f32)> = (0..96000)
+            .map(|_| {
+                let (a, b) = (noise(), noise());
+                (0.5 * a + 0.1 * b, 0.5 * a - 0.1 * b)
+            })
+            .collect();
+        let run = |w: f32| -> Vec<(f32, f32)> {
+            let mut im = Imager::new(sr);
+            im.set_width(w);
+            im.width = w;
+            input.iter().map(|&(l, r)| im.process(l, r)).collect()
+        };
+        assert_eq!(run(1.0), input, "1 must pass the track bit for bit");
+        for (&(l, r), &(a, b)) in run(0.0).iter().zip(&input) {
+            assert_eq!(l, r, "0 must be mono");
+            assert!((l - 0.5 * (a + b)).abs() < 1e-6);
+        }
+        // a mono source at 2
+        let mono: Vec<f32> = (0..96000).map(|_| noise()).collect();
+        let mut im = Imager::new(sr);
+        im.set_width(2.0);
+        im.width = 2.0;
+        let out: Vec<(f32, f32)> = mono.iter().map(|&x| im.process(x, x)).collect();
+        let (mut ll, mut rr, mut lr) = (0.0f64, 0.0f64, 0.0f64);
+        for (&(l, r), &x) in out.iter().zip(&mono).skip(4800) {
+            assert!((l + r - 2.0 * x).abs() < 1e-5, "the mono sum moved");
+            ll += (l * l) as f64;
+            rr += (r * r) as f64;
+            lr += (l * r) as f64;
+        }
+        let rho = lr / (ll * rr).sqrt();
+        assert!(rho.abs() < 0.1, "the speakers still correlate at {rho:.3}");
+        let tilt = 10.0 * (ll / rr).log10();
+        assert!(tilt.abs() < 0.5, "one speaker {tilt:.2} dB over the other");
+    }
 
     const SR: f32 = 48000.0;
 
