@@ -220,7 +220,7 @@ impl EditorState {
                         pos2(rail.left(), rail.bottom()),
                         pos2(rail.right(), rail.bottom()),
                     ],
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x35, 0xdf, 0xf5, 60)),
+                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x35, 0xdf, 0xf5, 60)),
                 );
 
                 let content = Rect::from_min_max(

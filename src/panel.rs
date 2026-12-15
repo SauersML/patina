@@ -146,7 +146,7 @@ pub fn glass_shapes(rect: Rect, rounding: f32) -> Vec<Shape> {
             rect.expand(expand),
             CornerRadius::same((rounding + expand) as u8),
             Stroke::new(
-                2.0,
+                2.0_f32,
                 Color32::from_rgba_unmultiplied(0x10, 0x2a, 0x38, alpha),
             ),
             egui::StrokeKind::Outside,
@@ -169,7 +169,7 @@ pub fn glass_shapes(rect: Rect, rounding: f32) -> Vec<Shape> {
     shapes.push(Shape::rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 170)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 170)),
         egui::StrokeKind::Inside,
     ));
     shapes
@@ -192,7 +192,7 @@ pub fn gloss_fill(painter: &egui::Painter, rect: Rect, rounding: f32) {
     painter.rect_stroke(
         rect,
         cr,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xc9, 0xf2, 0xfb, 220)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0xc9, 0xf2, 0xfb, 220)),
         egui::StrokeKind::Inside,
     );
 }
@@ -354,7 +354,7 @@ pub fn knob_sized(
         let (r0, r1) = if i % 5 == 0 { (g.3, g.4) } else { (g.3, g.5) };
         painter.line_segment(
             [center + dir * r0, center + dir * r1],
-            Stroke::new(1.0, HAIRLINE_HI),
+            Stroke::new(1.0_f32, HAIRLINE_HI),
         );
     }
 
@@ -372,7 +372,7 @@ pub fn knob_sized(
             .collect();
         painter.add(Shape::line(
             points,
-            Stroke::new(2.5, if engaged { TOUCH_HI } else { TOUCH }),
+            Stroke::new(2.5_f32, if engaged { TOUCH_HI } else { TOUCH }),
         ));
     }
     // Arc endpoint
@@ -394,9 +394,9 @@ pub fn knob_sized(
         center,
         g.7,
         if engaged {
-            Stroke::new(1.2, Color32::from_rgba_unmultiplied(0x1e, 0xc2, 0xe8, 150))
+            Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(0x1e, 0xc2, 0xe8, 150))
         } else {
-            Stroke::new(1.0, HAIRLINE_HI)
+            Stroke::new(1.0_f32, HAIRLINE_HI)
         },
     );
 
@@ -404,7 +404,7 @@ pub fn knob_sized(
     painter.line_segment(
         [center + dir * g.8, center + dir * g.9],
         Stroke::new(
-            2.0,
+            2.0_f32,
             if engaged {
                 TOUCH_HI
             } else {
@@ -435,8 +435,8 @@ pub fn drum_glyph(painter: &egui::Painter, rect: Rect, which: usize, color: Colo
     } else {
         color
     };
-    let s = Stroke::new(1.7, color);
-    let thin = Stroke::new(1.2, color);
+    let s = Stroke::new(1.7_f32, color);
+    let thin = Stroke::new(1.2_f32, color);
     let c = rect.center();
     let w = rect.width().min(rect.height() * 1.6);
     match which {
@@ -468,14 +468,14 @@ pub fn drum_glyph(painter: &egui::Painter, rect: Rect, which: usize, color: Colo
                     pos2(c.x - w * 0.42, c.y - w * 0.44),
                     pos2(c.x + w * 0.20, top),
                 ],
-                Stroke::new(1.8, color),
+                Stroke::new(1.8_f32, color),
             );
             painter.line_segment(
                 [
                     pos2(c.x + w * 0.42, c.y - w * 0.44),
                     pos2(c.x - w * 0.20, top),
                 ],
-                Stroke::new(1.8, color),
+                Stroke::new(1.8_f32, color),
             );
         }
         2 => {
@@ -487,7 +487,7 @@ pub fn drum_glyph(painter: &egui::Painter, rect: Rect, which: usize, color: Colo
                     pos2(c.x + w * 0.45, c.y - w * 0.42),
                     pos2(c.x - w * 0.05, shell.top() + 1.0),
                 ],
-                Stroke::new(2.2, color),
+                Stroke::new(2.2_f32, color),
             );
             painter.circle_filled(pos2(c.x - w * 0.05, shell.top() + 1.0), 1.8, color);
         }
@@ -584,7 +584,7 @@ pub fn wave_glyph(painter: &egui::Painter, rect: Rect, waveform: Waveform, color
             pos2(r, mid),
         ],
     };
-    painter.add(Shape::line(points, Stroke::new(1.6, color)));
+    painter.add(Shape::line(points, Stroke::new(1.6_f32, color)));
 }
 
 /// Segmented waveform selector: one hairline container, four cells.
@@ -629,14 +629,14 @@ pub fn waveform_selector(ui: &mut egui::Ui, id: &str, selected: &mut Waveform) -
                     pos2(cell_rect.left(), cell_rect.top() + 7.0),
                     pos2(cell_rect.left(), cell_rect.bottom() - 7.0),
                 ],
-                Stroke::new(1.0, HAIRLINE),
+                Stroke::new(1.0_f32, HAIRLINE),
             );
         }
     }
     painter.rect_stroke(
         rect,
         CornerRadius::same(7),
-        Stroke::new(1.0, HAIRLINE),
+        Stroke::new(1.0_f32, HAIRLINE),
         egui::StrokeKind::Inside,
     );
     changed
@@ -690,14 +690,14 @@ pub fn segmented(ui: &mut egui::Ui, id: &str, labels: &[&str], selected: usize) 
                     pos2(cell_rect.left(), cell_rect.top() + 6.0),
                     pos2(cell_rect.left(), cell_rect.bottom() - 6.0),
                 ],
-                Stroke::new(1.0, WELL_LINE),
+                Stroke::new(1.0_f32, WELL_LINE),
             );
         }
     }
     painter.rect_stroke(
         rect,
         CornerRadius::same(7),
-        Stroke::new(1.0, HAIRLINE),
+        Stroke::new(1.0_f32, HAIRLINE),
         egui::StrokeKind::Inside,
     );
     result
@@ -980,7 +980,7 @@ pub fn step_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     painter.rect_stroke(
         rect,
         CornerRadius::same(6),
-        Stroke::new(1.0, HAIRLINE),
+        Stroke::new(1.0_f32, HAIRLINE),
         egui::StrokeKind::Inside,
     );
     painter.text(
