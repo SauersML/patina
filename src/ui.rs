@@ -467,13 +467,13 @@ impl SynthUI {
         v.widgets.hovered.corner_radius = CornerRadius::same(6);
         v.widgets.active.corner_radius = CornerRadius::same(6);
         v.widgets.open.corner_radius = CornerRadius::same(6);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, TXT_MID);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0, TXT);
-        v.widgets.active.fg_stroke = Stroke::new(1.0, TOUCH);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0, HAIRLINE);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, HAIRLINE_HI);
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TXT_MID);
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TXT);
+        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TOUCH);
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_HI);
         v.selection.bg_fill = Color32::from_rgb(0x10, 0x3a, 0x46);
-        v.selection.stroke = Stroke::new(1.0, TOUCH);
+        v.selection.stroke = Stroke::new(1.0_f32, TOUCH);
 
         ctx.set_style(style);
     }
@@ -871,7 +871,7 @@ impl SynthUI {
         painter.rect_stroke(
             cell,
             CornerRadius::same(6),
-            Stroke::new(1.0, color),
+            Stroke::new(1.0_f32, color),
             egui::StrokeKind::Inside,
         );
         painter.text(
@@ -885,7 +885,7 @@ impl SynthUI {
         painter.rect_stroke(
             bar,
             CornerRadius::same(8),
-            Stroke::new(1.0, HAIRLINE),
+            Stroke::new(1.0_f32, HAIRLINE),
             egui::StrokeKind::Inside,
         );
     }
@@ -919,7 +919,7 @@ impl SynthUI {
                 painter.rect_stroke(
                     chip,
                     CornerRadius::same(6),
-                    Stroke::new(1.0, WELL_LINE),
+                    Stroke::new(1.0_f32, WELL_LINE),
                     egui::StrokeKind::Inside,
                 );
                 painter.text(
@@ -1677,7 +1677,7 @@ impl SynthUI {
         painter.rect_stroke(
             rect,
             CornerRadius::same(10),
-            Stroke::new(1.0, HAIRLINE),
+            Stroke::new(1.0_f32, HAIRLINE),
             egui::StrokeKind::Inside,
         );
 
@@ -1687,7 +1687,7 @@ impl SynthUI {
                 pos2(inner.left(), inner.center().y),
                 pos2(inner.right(), inner.center().y),
             ],
-            Stroke::new(1.0, WELL_LINE),
+            Stroke::new(1.0_f32, WELL_LINE),
         );
         painter.text(
             pos2(rect.left() + 12.0, rect.top() + 6.0),
@@ -1765,9 +1765,9 @@ impl SynthUI {
         painter.add(Shape::mesh(mesh));
         painter.add(Shape::line(
             mean_pts.clone(),
-            Stroke::new(3.0, Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 40)),
+            Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 40)),
         ));
-        painter.add(Shape::line(mean_pts, Stroke::new(1.3, CYAN)));
+        painter.add(Shape::line(mean_pts, Stroke::new(1.3_f32, CYAN)));
     }
 
     // -----------------------------------------------------------------------
@@ -1905,7 +1905,7 @@ impl SynthUI {
                     );
                     painter.line_segment(
                         [key_rect.right_top(), key_rect.right_bottom()],
-                        Stroke::new(1.0, Color32::from_rgba_premultiplied(0, 0, 0, 30)),
+                        Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0, 0, 0, 30)),
                     );
 
                     if key_index == 0 {
@@ -1995,7 +1995,7 @@ impl SynthUI {
                     painter.rect_stroke(
                         key_rect,
                         rounding,
-                        Stroke::new(1.0, INSET),
+                        Stroke::new(1.0_f32, INSET),
                         egui::StrokeKind::Inside,
                     );
 
@@ -2071,7 +2071,7 @@ impl SynthUI {
             painter.rect_stroke(
                 r,
                 CornerRadius::same(5),
-                Stroke::new(1.0, if lit > 0.3 { TOUCH } else { EBONY_EDGE }),
+                Stroke::new(1.0_f32, if lit > 0.3 { TOUCH } else { EBONY_EDGE }),
                 egui::StrokeKind::Inside,
             );
             let glyph_rect = Rect::from_center_size(
