@@ -1,0 +1,11 @@
+# One bare square wave: C7, then C5. No effects, filter open.
+bpm 60
+gate 1
+automate reverb_wet
+0
+track p patch=init vel=0.7
+C7:2 R:0.5 C5:2 R:1
+automate p.waveform
+1
+automate p.cutoff
+18000

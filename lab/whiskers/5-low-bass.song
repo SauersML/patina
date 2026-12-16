@@ -1,0 +1,10 @@
+# The shipped bass rawbass (two saws and a sub), low and dry.
+bpm 96
+gate 0.9
+automate reverb_wet
+0
+track b patch=rawbass vel=0.8
+C2:0.75 C2:0.25 R:0.5 Eb2:0.5 F2:1 C2:0.5 Bb1:0.5
+C2:0.75 C2:0.25 R:0.5 G2:0.5 F2:0.5 Eb2:0.5 C2:1
+C2:0.75 C2:0.25 R:0.5 Eb2:0.5 F2:1 G2:0.5 Bb2:0.5
+C3:0.75 C2:0.25 R:0.5 Bb1:0.5 C2:2 R:1

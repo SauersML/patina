@@ -1,0 +1,8 @@
+# A short tune on the shipped patch sunlead, C6 to C7, dry.
+bpm 104
+gate 0.95
+automate reverb_wet
+0
+track p patch=sunlead vel=0.8
+G5:0.5 C6:0.5 E6:1 D6:0.5 C6:0.5 G6:1.5 E6:0.5 A6:0.5 G6:0.5 E6:0.5 G6:0.5 C7:2
+B6:0.5 A6:0.5 G6:1 E6:0.5 D6:0.5 E6:1.5 G5:0.5 D6:0.5 E6:0.5 D6:0.5 B5:0.5 C6:3 R:1
