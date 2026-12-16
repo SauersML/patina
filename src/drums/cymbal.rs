@@ -180,7 +180,7 @@ impl Cymbal {
                 *drive = 0.0;
             }
         }
-        if self.loudness < 3e-5 && self.ring + self.feed + self.bloom == 0.0 {
+        if self.loudness < 1e-4 && self.ring + self.feed + self.bloom == 0.0 {
             for m in &mut self.modes {
                 (m.re, m.im) = ([0.0; LANES], [0.0; LANES]);
             }
@@ -207,21 +207,30 @@ impl Cymbal {
     }
 
     /// Every mode one sample on. This loop is nearly all of a cymbal's
-    /// cost, so a plate that is only ringing skips the push.
+    /// cost: each line fills one array from copies, which the compiler
+    /// turns into vector instructions, and a plate that is only ringing
+    /// skips the push.
     #[inline]
     fn swing<const PUSHED: bool>(&mut self, ring: f32, bloom: f32) -> (f32, f32) {
         let (mut left, mut right) = ([0.0f32; LANES], [0.0f32; LANES]);
         for m in &mut self.modes {
-            for i in 0..LANES {
-                let (re, im) = (m.re[i], m.im[i]);
-                m.re[i] = re * m.c[i] - im * m.s[i];
-                if PUSHED {
-                    m.re[i] += ring * m.ring[i] + bloom * m.bloom[i];
+            let (re, im, c, s) = (m.re, m.im, m.c, m.s);
+            let mut x: [f32; LANES] = std::array::from_fn(|i| re[i] * c[i] - im[i] * s[i]);
+            let y: [f32; LANES] = std::array::from_fn(|i| re[i] * s[i] + im[i] * c[i]);
+            if PUSHED {
+                let (r, b) = (m.ring, m.bloom);
+                for i in 0..LANES {
+                    x[i] += ring * r[i] + bloom * b[i];
                 }
-                m.im[i] = re * m.s[i] + im * m.c[i];
-                left[i] += m.re[i] * m.left[i];
-                right[i] += m.re[i] * m.right[i];
             }
+            let (l, r) = (m.left, m.right);
+            for i in 0..LANES {
+                left[i] += x[i] * l[i];
+            }
+            for i in 0..LANES {
+                right[i] += x[i] * r[i];
+            }
+            (m.re, m.im) = (x, y);
         }
         (left.iter().sum(), right.iter().sum())
     }

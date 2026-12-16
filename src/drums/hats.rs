@@ -25,6 +25,11 @@ const BRONZE: &Curve = &[
 pub(super) struct Hats {
     pub(super) plate: Cymbal,
     stick: Stick,
+    /// A second low-pass on the stick: a 909's hit starts no brighter than
+    /// it goes on.
+    tip: f32,
+    tip_k: f32,
+    sample_rate: f32,
     rng: u32,
     /// Where the foot wants the pedal and how far open the pair is: 0 shut,
     /// 1 open.
@@ -42,6 +47,9 @@ impl Hats {
         Self {
             plate: Cymbal::new(sample_rate, 330.0, BRONZE, 5 + board),
             stick: Stick::new(sample_rate).lasting(0.0015),
+            tip: 0.0,
+            tip_k: 1.0,
+            sample_rate,
             rng: crate::rng::seed(105 + board),
             pedal: 0.0,
             gap: 0.0,
@@ -55,18 +63,18 @@ impl Hats {
 
     pub(super) fn trigger_closed(&mut self, vel: f32) {
         self.pedal = 0.0;
-        self.strike(vel, 1.0, 1.0, 18.0);
+        self.strike(vel, 1.0, 1.0, 37.0);
     }
 
     /// The foot alone: the pair claps shut, no stick.
     pub(super) fn trigger_pedal(&mut self, vel: f32) {
         self.pedal = 0.0;
-        self.strike(vel, 0.4, 0.7, 0.4);
+        self.strike(vel, 0.4, 0.7, 0.9);
     }
 
     pub(super) fn trigger_open(&mut self, vel: f32) {
         self.pedal = 1.0;
-        self.strike(vel, 0.46, 0.88, 11.6);
+        self.strike(vel, 0.46, 0.88, 24.5);
     }
 
     fn strike(&mut self, vel: f32, ring: f32, bloom: f32, stick: f32) {
@@ -75,7 +83,10 @@ impl Hats {
         // recorded layers of a closed hat (Virtuosity Drums, CC0) but not
         // quite as far
         self.plate.reach(20_000.0 * hit);
-        self.stick.reach(13_000.0 * hit.sqrt());
+        // (a floor, or a hit at velocity 0 would freeze the filter)
+        let corner = 6000.0 * hit.sqrt().max(0.05);
+        self.stick.reach(corner);
+        self.tip_k = crate::smoothing::one_pole(corner, self.sample_rate);
         self.plate.strike(ring * hit, bloom * hit * hit);
         // Between the ring (hit) and the bloom (its square), so a hit starts
         // about 6 dB over what follows at any strength, like a 909's
@@ -110,7 +121,12 @@ impl Hats {
             );
         }
         let (left, right) = self.plate.step();
-        let stick = self.stick.step(white(&mut self.rng));
+        let click = self.stick.step(white(&mut self.rng));
+        self.tip += self.tip_k * (click - self.tip);
+        if click == 0.0 && self.tip.abs() < 1e-9 {
+            self.tip = 0.0;
+        }
+        let stick = self.tip;
         let level = 0.38 * self.level;
         ((left + 0.46 * stick) * level, (right + 0.54 * stick) * level)
     }
@@ -228,5 +244,13 @@ mod tests {
         assert_eq!(h.render(), (0.0, 0.0));
         h.trigger_closed(0.5);
         assert!((0..480).any(|_| h.render().0.abs() > 0.01));
+        // Velocity 0 right after a hit leaves no offset behind
+        h.trigger_open(1.0);
+        for _ in 0..24 {
+            h.render();
+        }
+        h.trigger_open(0.0);
+        let mean = (0..24_000).map(|_| h.render().0).skip(480).sum::<f32>() / 23_520.0;
+        assert!(mean.abs() < 1e-3, "offset {mean}");
     }
 }
