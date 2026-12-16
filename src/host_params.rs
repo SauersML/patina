@@ -967,6 +967,20 @@ impl Wheels {
     }
 }
 
+/// What a saved project depends on in a knob, as the lists of what has shipped
+/// have it (host_params_shipped.txt, tests/data): VST3 stores automation as a
+/// share of the way, so the way counts too.
+#[cfg(test)]
+pub(crate) fn shipped_line(def: &ParamDef) -> String {
+    match def {
+        ParamDef::Float(f) => {
+            let log = matches!(f.display, Display::Seconds | Display::Hertz);
+            format!("{} {} to {}{}", f.id, f.min, f.max, if log { " log" } else { "" })
+        }
+        ParamDef::Choice(c) => format!("{}: {}", c.id, c.variants.join(", ")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -998,14 +1012,7 @@ mod tests {
     /// has shipped, and old projects play something else.
     #[test]
     fn saved_projects_find_their_knobs() {
-        let line = |def: &ParamDef| match def {
-            ParamDef::Float(f) => {
-                let log = matches!(f.display, Display::Seconds | Display::Hertz);
-                format!("{} {} to {}{}", f.id, f.min, f.max, if log { " log" } else { "" })
-            }
-            ParamDef::Choice(c) => format!("{}: {}", c.id, c.variants.join(", ")),
-        };
-        let table: Vec<String> = param_defs().iter().map(line).collect();
+        let table: Vec<String> = param_defs().iter().map(shipped_line).collect();
         let shipped: Vec<&str> = include_str!("host_params_shipped.txt").lines().collect();
         for (i, (now, then)) in table.iter().zip(&shipped).enumerate() {
             assert_eq!(now, then, "parameter {i} changed: saved projects would play something else");

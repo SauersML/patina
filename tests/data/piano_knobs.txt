@@ -8,13 +8,13 @@ pno_res 0 to 3
 pno_width 0 to 2
 reverb_wet 0 to 1
 reverb_decay 0 to 0.99
-reverb_tone 800 to 20000
+reverb_tone 800 to 20000 log
 reverb_pre 0 to 0.08
-reverb_lowcut 20 to 2000
+reverb_lowcut 20 to 2000 log
 echo 0 to 1
-echo_time 0.02 to 2.5
+echo_time 0.02 to 2.5 log
 echo_feedback 0 to 0.95
-echo_tone 500 to 12000
+echo_tone 500 to 12000 log
 echo_pingpong 0 to 1
 tape_wow 0 to 1
 tape_flutter 0 to 1
