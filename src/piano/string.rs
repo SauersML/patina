@@ -21,13 +21,9 @@
 // moving against each other barely moves it and sings on. The double decay,
 // the beats and their irregularity from partial to partial all fall out.
 //
-// The hammer. A mass on a felt spring F = K (u^p + tau d(u^p)/dt), solved
-// against the moving string at four times the sample rate, implicitly (the
-// force and the compression it causes agree at every step). Harder blows
-// compress the felt into its stiff range, so contact shortens and the
-// spectrum opens by itself. A blow lasts a few milliseconds; its force is
-// kept and played into the bank, and from then on the note is nothing but
-// decaying modes: one complex rotation each per sample.
+// The hammer (hammer.rs) is solved against the moving string and its force
+// played into the bank; from then on the note is nothing but decaying modes:
+// one complex rotation each per sample.
 //
 // Longitudinal waves. A string that swings wide is stretched twice a cycle;
 // the stretch travels as a sound wave along the wire and rings its own
@@ -36,6 +32,7 @@
 
 use super::board::{tilt_db, Board, BLOCK};
 use super::scale::{ratio, KeyScale, Preset, LAST_DAMPER};
+use crate::hammer::{self, Anvil, Blow, BLOW_S};
 use crate::rng::{self, Rng};
 use std::f64::consts::PI;
 
@@ -43,8 +40,6 @@ use std::f64::consts::PI;
 pub const G: usize = 32;
 /// Lanes summed abreast.
 const L: usize = 16;
-/// The longest a hammer stays, s.
-const BLOW_S: f64 = 0.032;
 /// Oscillators per partial, at most: three strings and their sway.
 const FAM: usize = 4;
 /// Partials of the sympathetic bank per group of G.
@@ -54,6 +49,9 @@ const SYMP_PER_GROUP: usize = G / 2;
 const HUSH: f64 = 2.5e-5;
 /// Longitudinal resonances.
 const LONG: usize = 8;
+/// Partials a key sounds, and partials its hammer meets, at most.
+const PARTIALS: usize = 128;
+const MET: usize = 224;
 
 // --- a little complex arithmetic -------------------------------------------
 
@@ -336,19 +334,33 @@ struct ModeSpec {
     hush: f64,
 }
 
+/// `n` of them, the ones there kept, in room for `most`, as many as there can
+/// ever be: another tuning may bring more, and it may be the audio thread
+/// that asks.
+fn fit<T: Clone>(v: &mut Vec<T>, n: usize, most: usize, new: T) {
+    if v.capacity() < most {
+        v.reserve_exact(most - v.len());
+    }
+    v.resize(n, new);
+}
+
 impl Bank {
-    fn build(&mut self, modes: &[ModeSpec]) {
-        let n = modes.len().div_ceil(G);
-        let zero = || ([0.0f32; G], [0.0f32; G]);
-        self.w = (0..n).map(|_| zero()).collect();
-        self.g = (0..n).map(|_| zero()).collect();
-        self.damp = vec![[0.0; G]; n];
-        self.turn = vec![[0.0; G]; n];
-        self.keep = vec![[0.0; G]; n];
+    /// Over these modes, of at most `most`.
+    fn build<'a>(&mut self, modes: impl ExactSizeIterator<Item = &'a ModeSpec>, most: usize) {
+        let (n, most) = (modes.len().div_ceil(G), most.div_ceil(G));
+        let zero = ([0.0f32; G], [0.0f32; G]);
         // a bank rebuilt while it rings keeps ringing
-        self.z.resize_with(n, zero);
-        self.live.resize(n, false);
-        for (i, m) in modes.iter().enumerate() {
+        fit(&mut self.z, n, most, zero);
+        fit(&mut self.live, n, most, false);
+        for v in [&mut self.w, &mut self.g] {
+            v.clear();
+            fit(v, n, most, zero);
+        }
+        for v in [&mut self.damp, &mut self.turn, &mut self.keep] {
+            v.clear();
+            fit(v, n, most, [0.0; G]);
+        }
+        for (i, m) in modes.enumerate() {
             let (a, q) = (i / G, i % G);
             self.w[a].0[q] = m.w.0 as f32;
             self.w[a].1[q] = m.w.1 as f32;
@@ -449,43 +461,24 @@ pub struct Setup {
     pub corda: f64,
 }
 
-/// The work space of a blow, one for the whole instrument.
-pub struct Anvil {
-    cr: Vec<f64>,
-    ci: Vec<f64>,
-    f: Vec<f64>,
-    fir: Vec<f64>,
+/// Room to work a key out in, so that a key retuned while it plays needs no
+/// memory of its own.
+pub struct Desk {
+    /// member, partial, mode, and what `Key::back` keeps of it
+    modes: Vec<(usize, usize, ModeSpec, C)>,
+    symp: Vec<ModeSpec>,
+    /// the partials as the hammer meets them
+    met: Vec<hammer::Mode>,
 }
 
-impl Anvil {
-    pub fn new(sr: f64) -> Self {
-        let os = oversample(sr);
-        // a windowed-sinc low pass at 0.45 of the sample rate
-        let n = 10 * os + 1;
-        let mut fir: Vec<f64> = (0..n)
-            .map(|i| {
-                let x = i as f64 - (n - 1) as f64 / 2.0;
-                let c = 0.90 / os as f64;
-                let s = if x == 0.0 { c } else { (PI * c * x).sin() / (PI * x) };
-                s * (0.5 - 0.5 * (2.0 * PI * (i as f64 + 0.5) / n as f64).cos())
-            })
-            .collect();
-        let sum: f64 = fir.iter().sum();
-        fir.iter_mut().for_each(|v| *v /= sum);
-        Anvil { cr: vec![0.0; 256], ci: vec![0.0; 256], f: vec![0.0; (BLOW_S * sr) as usize * os + 1], fir }
+impl Default for Desk {
+    fn default() -> Self {
+        Desk {
+            modes: Vec::with_capacity(PARTIALS * FAM),
+            symp: Vec::with_capacity(4 * G),
+            met: Vec::with_capacity(MET),
+        }
     }
-}
-
-fn oversample(sr: f64) -> usize {
-    ((192000.0 / sr).round() as usize).clamp(1, 8)
-}
-
-/// What a blow did, for the checks.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Blow {
-    pub peak: f64,
-    /// contact time, s
-    pub contact: f64,
 }
 
 pub struct Key {
@@ -500,18 +493,11 @@ pub struct Key {
     /// in the hammer's way per unit of bridge force
     back: Vec<(usize, C)>,
     partials: usize,
-    /// per simulated partial: (rad/s, shape at the hammer, loss 1/s, bridge
-    /// force per metre)
-    sim: Vec<[f64; 4]>,
-    /// total mass on the hammer's side, kg (half the struck strings')
-    m_sim: f64,
-    /// compliance of the partials left out of the simulation, m/N
-    c_rest: f64,
-    /// the coming force, N, from the current block on
-    blow: Vec<f32>,
-    blow_at: usize,
-    blow_end: usize,
-    pub last: Blow,
+    pub blow: Blow,
+    /// what an earlier blow still had to give when this one began, N
+    owed: Vec<f32>,
+    owed_at: usize,
+    owed_end: usize,
     /// longitudinal resonances: rotation, state, gain
     long: [[f32; 5]; LONG],
     long_on: bool,
@@ -525,7 +511,8 @@ pub struct Key {
 }
 
 impl Key {
-    pub fn new(midi: usize, scale: KeyScale, setup: Setup, preset: Preset, board: &Board, sr: f64) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(midi: usize, scale: KeyScale, setup: Setup, preset: Preset, board: &Board, anvil: &Anvil, desk: &mut Desk, sr: f64) -> Self {
         let mut k = Key {
             midi,
             scale,
@@ -536,13 +523,10 @@ impl Key {
             symp: Bank::default(),
             back: Vec::new(),
             partials: 0,
-            sim: Vec::new(),
-            m_sim: 1.0,
-            c_rest: 0.0,
-            blow: vec![0.0; (BLOW_S * sr) as usize + 4 * BLOCK],
-            blow_at: 0,
-            blow_end: 0,
-            last: Blow::default(),
+            blow: Blow::with_room(MET),
+            owed: vec![0.0; (BLOW_S * sr) as usize + 4 * BLOCK],
+            owed_at: 0,
+            owed_end: 0,
             long: [[0.0; 5]; LONG],
             long_on: false,
             damper: 0.0,
@@ -551,7 +535,7 @@ impl Key {
             own: [0.0; BLOCK],
             sounding: false,
         };
-        k.build(setup, board);
+        k.build(setup, board, anvil, desk);
         k
     }
 
@@ -559,7 +543,8 @@ impl Key {
         self.midi <= LAST_DAMPER
     }
 
-    pub fn build(&mut self, setup: Setup, board: &Board) {
+    pub fn build(&mut self, setup: Setup, board: &Board, anvil: &Anvil, desk: &mut Desk) {
+        self.part(anvil);
         self.setup = setup;
         let (sc, sr) = (self.scale, self.sr);
         let dt = 1.0 / sr;
@@ -597,8 +582,10 @@ impl Key {
             hit += struck[j];
         }
         let top = (0.45 * sr).min(16_000.0);
-        let mut modes: Vec<(usize, usize, ModeSpec, C)> = Vec::new();
-        let mut symp: Vec<ModeSpec> = Vec::new();
+        let Desk { modes, symp, met } = desk;
+        modes.clear();
+        symp.clear();
+        met.clear();
         let groups = match self.midi {
             0..=40 => 3,
             41..=52 => 2,
@@ -606,7 +593,7 @@ impl Key {
         };
         let symp_n = groups * SYMP_PER_GROUP;
         let mut n = 0;
-        while n < 128 {
+        while n < PARTIALS {
             n += 1;
             let nf = n as f64;
             let f = setup.hz * ratio(nf, sc.b);
@@ -687,34 +674,36 @@ impl Key {
         }
         self.partials = n;
         // members of a kind together: the fast ones leave as a group
-        modes.sort_by_key(|m| {
+        modes.sort_unstable_by_key(|m| {
             let sigma = -m.2.w.0.hypot(m.2.w.1).ln() * sr;
             (((m.1 - 1) / (G / 2)) * 100 + (sigma.log2() * 2.0).clamp(-40.0, 40.0) as usize, m.1, m.0)
         });
-        self.back = modes.iter().map(|m| (m.1, m.3)).collect();
-        let specs: Vec<ModeSpec> = modes.into_iter().map(|m| m.2).collect();
-        self.bank.build(&specs);
-        self.symp.build(&symp);
+        self.back.clear();
+        fit(&mut self.back, modes.len(), PARTIALS * fam, (0, C(0.0, 0.0)));
+        for (b, m) in self.back.iter_mut().zip(modes.iter()) {
+            *b = (m.1, m.3);
+        }
+        self.bank.build(modes.iter().map(|m| &m.2), PARTIALS * fam);
+        self.symp.build(symp.iter(), 2 * symp_n);
         // the hammer's view: the struck strings as one, partials far past
         // hearing, and what lies beyond as plain give
-        let os = oversample(sr) as f64;
-        self.sim.clear();
-        self.m_sim = hit * m_mode;
-        self.c_rest = 0.0;
+        let mass = hit * m_mode;
+        let mut rest = 0.0;
         for n in 1..=1500usize {
             let nf = n as f64;
             let f = setup.hz * ratio(nf, sc.b);
             let w = 2.0 * PI * f;
             let half = 0.5 * nf * PI * sc.width / sc.len;
             let shape = (nf * PI * sc.strike).sin() * if half > 1e-3 { half.sin() / half } else { 1.0 };
-            if self.sim.len() < 224 && f < 0.4 * sr * os {
+            if met.len() < MET && f < 0.4 * anvil.rate() {
                 let khz = f / 1000.0;
                 let loss = sc.loss[0] + sc.loss[1] * khz + sc.loss[2] * khz * khz;
-                self.sim.push([w, shape, loss.min(4000.0), sc.tension * nf * PI / sc.len]);
+                met.push(hammer::Mode { w, shape, loss: loss.min(4000.0), mass });
             } else {
-                self.c_rest += shape * shape / (self.m_sim * w * w);
+                rest += shape * shape / (mass * w * w);
             }
         }
+        self.blow.aim(anvil, met, rest);
         // the wire's own sound waves: slow in a wound string (the copper
         // rides along), five thousand metres a second in plain steel
         self.long_on = self.midi <= 64;
@@ -742,11 +731,10 @@ impl Key {
     /// The hammer arrives `offset` samples into the coming block at `speed`
     /// m/s, its felt `hard` times the table's stiffness.
     pub fn strike(&mut self, offset: usize, speed: f64, hard: f64, anvil: &mut Anvil) {
-        let os = oversample(self.sr);
-        let dt = 1.0 / (self.sr * os as f64);
+        self.part(anvil);
         let sc = self.scale;
-        let n = self.sim.len();
-        let (cr, ci) = (&mut anvil.cr[..n], &mut anvil.ci[..n]);
+        let n = self.blow.modes;
+        let [cr, ci] = &mut anvil.start;
         cr.fill(0.0);
         ci.fill(0.0);
         // where the strings are when it lands: they may still be ringing
@@ -765,135 +753,36 @@ impl Key {
                 ci[p - 1] += z.1;
             }
         }
-        const Q: usize = 8;
-        let m = n.div_ceil(Q);
-        let mut step = [[[0.0f64; Q]; 5]; 32];
-        let mut give = self.c_rest;
-        for (i, &[w, shape, loss, _]) in self.sim.iter().enumerate() {
-            let e = (-loss * dt).exp();
-            let (s, c) = (w * dt).sin_cos();
-            let k = shape / (self.m_sim * w * w);
-            let (a, q) = (i / Q, i % Q);
-            step[a][0][q] = e * c;
-            step[a][1][q] = e * s;
-            step[a][2][q] = shape;
-            // a force held through one step
-            step[a][3][q] = k * (1.0 - c);
-            step[a][4][q] = -k * s;
-            give += shape * k * (1.0 - c);
-        }
-        let mut st = [[[0.0f64; Q]; 2]; 32];
-        for i in 0..n {
-            st[i / Q][0][i % Q] = cr[i];
-            st[i / Q][1][i % Q] = ci[i];
-        }
-        let mut y0 = 0.0;
-        for i in 0..n {
-            y0 += cr[i] * self.sim[i][1];
-        }
-        let (k, p) = (sc.k * hard, sc.p);
-        let lag = sc.relax / dt;
-        let soft = give + 0.5 * dt * dt / sc.mass;
-        let (mut y, mut v) = (y0, speed);
-        let (mut u, mut felt_was) = (0.0f64, 0.0f64);
-        let (mut peak, mut first, mut last, mut apart) = (0.0f64, usize::MAX, 0usize, 0usize);
-        let total = anvil.f.len();
-        let mut end = total;
-        for t in 0..total {
-            let mut free = [0.0f64; Q];
-            for a in 0..m {
-                let [zr, zi] = &mut st[a];
-                let [wr, wi, sh, _, _] = &step[a];
-                for q in 0..Q {
-                    let (r, i) = (zr[q], zi[q]);
-                    zr[q] = r * wr[q] - i * wi[q];
-                    zi[q] = r * wi[q] + i * wr[q];
-                    free[q] += zr[q] * sh[q];
-                }
-            }
-            let ys: f64 = free.iter().sum();
-            let u0 = y + v * dt - ys;
-            let mut f = 0.0;
-            if u0 > 0.0 {
-                // u + soft K((1 + lag) u^p - lag was) = u0, by Newton from
-                // the last compression
-                u = if u > 0.0 { u.min(u0) } else { 0.5 * u0 };
-                for _ in 0..12 {
-                    let up1 = u.powf(p - 1.0);
-                    let raw = k * ((1.0 + lag) * up1 * u - lag * felt_was);
-                    let (fr, df) = if raw > 0.0 { (raw, k * (1.0 + lag) * p * up1) } else { (0.0, 0.0) };
-                    let e = u + soft * fr - u0;
-                    let nu = (u - e / (1.0 + soft * df)).clamp(0.05 * u, u0);
-                    let done = (nu - u).abs() < 1e-9 * u0 + 1e-14;
-                    u = nu;
-                    f = fr;
-                    if done {
-                        break;
-                    }
-                }
-                felt_was = u.powf(p);
-            } else {
-                u = 0.0;
-                felt_was = 0.0;
-            }
-            if f > 0.0 {
-                for a in 0..m {
-                    let [zr, zi] = &mut st[a];
-                    let [_, _, _, gr, gi] = &step[a];
-                    for q in 0..Q {
-                        zr[q] += f * gr[q];
-                        zi[q] += f * gi[q];
-                    }
-                }
-                peak = peak.max(f);
-                first = first.min(t);
-                last = t;
-                apart = 0;
-            } else {
-                apart += 1;
-            }
-            y += v * dt - 0.5 * f * dt * dt / sc.mass;
-            v -= f * dt / sc.mass;
-            anvil.f[t] = f;
-            // on its way back and clear of the string for a millisecond
-            if first != usize::MAX && v < 0.0 && apart as f64 * dt > 1.2e-3 {
-                end = t + 1;
-                break;
-            }
-        }
-        if first != usize::MAX {
-            self.last = Blow { peak, contact: (last - first + 1) as f64 * dt };
-        }
-        // to the sample rate, onto whatever force is still coming
-        let have = self.blow_end.saturating_sub(self.blow_at);
-        self.blow.copy_within(self.blow_at..self.blow_at + have, 0);
-        self.blow[have..].fill(0.0);
-        self.blow_at = 0;
-        let taps = anvil.fir.len();
-        let cnt = ((end + taps) / os + 1).min(self.blow.len() - offset);
-        for i in 0..cnt {
-            let c = i * os;
-            let mut s = 0.0;
-            for (j, h) in anvil.fir.iter().enumerate() {
-                if c >= j && c - j < end {
-                    s += h * anvil.f[c - j];
-                }
-            }
-            self.blow[offset + i] += s as f32;
-        }
-        self.blow_end = have.max(offset + cnt).div_ceil(BLOCK) * BLOCK;
-        self.blow_end = self.blow_end.min(self.blow.len() / BLOCK * BLOCK);
+        let head = hammer::Head { mass: sc.mass, k: sc.k * hard, p: sc.p, relax: sc.relax };
+        self.blow.land(anvil, head, speed, offset);
         self.sounding = true;
     }
 
+    /// Work a blow still in flight out to its end, onto whatever an earlier
+    /// one is owed: the hammer is wanted again.
+    fn part(&mut self, anvil: &Anvil) {
+        if !self.blow.on() {
+            return;
+        }
+        let have = self.owed_end - self.owed_at;
+        self.owed.copy_within(self.owed_at..self.owed_end, 0);
+        self.owed[have..].fill(0.0);
+        self.owed_at = 0;
+        self.owed_end = have.max(self.blow.push(anvil, &mut self.owed)).next_multiple_of(BLOCK);
+    }
+
     /// Bridge force of the struck strings over the next block, in `own`.
-    pub fn render(&mut self, damper: f32) {
+    pub fn render(&mut self, damper: f32, anvil: &Anvil) {
         self.own = [0.0; BLOCK];
         let dt = 1.0 / self.sr as f32;
         let bend = if self.bend[0] == 0.0 { 0.0 } else { (self.bend[0] / 12.0).exp2() - 1.0 };
-        if self.blow_at < self.blow_end {
-            let x: [f32; BLOCK] = self.blow[self.blow_at..self.blow_at + BLOCK].try_into().unwrap();
-            self.blow_at += BLOCK;
+        if self.struck() {
+            let mut x = [0.0f32; BLOCK];
+            if self.owed_at < self.owed_end {
+                x.copy_from_slice(&self.owed[self.owed_at..self.owed_at + BLOCK]);
+                self.owed_at += BLOCK;
+            }
+            self.blow.push(anvil, &mut x);
             self.bank.run(Some(&x), damper, bend, dt, &mut self.own);
         } else {
             self.bank.run(None, damper, bend, dt, &mut self.own);
@@ -917,10 +806,15 @@ impl Key {
                 *o += a;
             }
         }
-        self.sounding = self.blow_at < self.blow_end || self.bank.any_live() || humming;
+        self.sounding = self.struck() || self.bank.any_live() || humming;
         if !self.sounding {
             self.long.iter_mut().for_each(|m| (m[2], m[3]) = (0.0, 0.0));
         }
+    }
+
+    /// Whether a hammer's force is still to come.
+    fn struck(&self) -> bool {
+        self.owed_at < self.owed_end || self.blow.on()
     }
 
     /// The strings answering the bridge: `x` is the force others put on it.
