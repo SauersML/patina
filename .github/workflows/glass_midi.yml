@@ -1,0 +1,38 @@
+name: glass-midi
+# glass-gnome: the .mid reader's wheel range, red then green, and the round trip with wishlist-whale's writer. (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/glass-gnome-midi"]
+permissions:
+  contents: read
+concurrency:
+  group: glass-midi-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      - name: Red, the new tests on the old reader
+        run: |
+          cp src/midi_file.rs new.rs; git show 2f2c42e:src/midi_file.rs > old.rs
+          python3 -c "m='#[cfg(test)]\nmod tests {'; o,n=open('old.rs').read(),open('new.rs').read(); assert o.count(m)==n.count(m)==1; open('src/midi_file.rs','w').write(o.split(m)[0]+m+n.split(m)[1])"
+          set +e; cargo test --lib --test midi_there_and_back --no-fail-fast -- midi_file:: comes_back > red.txt 2>&1; set -e
+          grep -E '^error|^test |panicked|semitones|left:|right:|^test result' red.txt || tail -40 red.txt
+          cp new.rs src/midi_file.rs; touch src/midi_file.rs
+          [ "$(grep -E '^test .* [.]{3} FAILED$' red.txt | LC_ALL=C sort | tr '\n' ' ')" = "test midi_file::tests::a_bend_past_the_engines_end_is_told_once ... FAILED test midi_file::tests::the_wheel_bends_as_far_as_the_file_says ... FAILED test the_pitch_comes_back ... FAILED " ]
+      - name: Green, the reader, the writer and the way there and back
+        if: ${{ !cancelled() }}
+        run: |
+          git diff --exit-code -- src
+          cargo test --lib --test midi_there_and_back --no-fail-fast > green.txt 2>&1 || true
+          grep -vE '\.\.\. ok$|Compiling|Download' green.txt | tail -150; grep -c '\.\.\. ok$' green.txt; grep -E 'midi_|comes_back' green.txt | grep ok
+          [ "$(grep -E '^test .* [.]{3} FAILED$' green.txt)" = "test audition::tests::a_part_of_a_song_keeps_every_duck_key ... FAILED" ]

@@ -122,6 +122,14 @@ impl Audition {
         Ok(Self { range, preroll, solo, mute })
     }
 
+    /// The part asked for, for what reads a song instead of playing it
+    /// (midi_write.rs): the channels heard (None = all of them), and the
+    /// range in seconds.
+    pub fn part(&self, song: &Song) -> Result<(Option<Vec<u16>>, f64, Option<f64>), String> {
+        let (from, to) = self.range.as_ref().map_or(Ok((0.0, None)), |spec| span(song, spec))?;
+        Ok((self.heard(song)?, from, to))
+    }
+
     /// Rewrite `song` into the part asked for.
     pub fn cut(&self, song: &mut Song) -> Result<Cut, String> {
         let mut cut = Cut { heard: self.heard(song)?, ..Cut::default() };

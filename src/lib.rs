@@ -102,6 +102,8 @@ pub mod aurora_gpu;
 pub mod midi_file;
 #[cfg(feature = "app")]
 pub mod midi_handler;
+#[cfg(feature = "app")]
+pub mod midi_write;
 #[cfg(any(feature = "app", feature = "editor"))]
 pub mod panel;
 #[cfg(any(feature = "app", feature = "editor"))]
