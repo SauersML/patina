@@ -1,0 +1,30 @@
+name: magpie-click
+# A sound with macros loaded under a held note: tests, two deliberate faults, a table.
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/magpie-click"]
+permissions:
+  contents: read
+concurrency:
+  group: magpie-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  click:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What a build needs
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - name: Tests, faults, sounds
+        run: bash lab/magpie_click.sh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: magpie-click
+          path: out
