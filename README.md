@@ -66,14 +66,15 @@ More songs are in [`songs/`](songs), each with notes at the top.
 | [Instruments](docs/instruments.md) | piano, guitar, bowed strings, bells, metal plate, additive voice, a growling throat: all modelled, no samples |
 | [Make your own synth](docs/own-synth.md) | an instrument in a few lines of the song: oscillators, FM, noise, strings, filters, your own formulas |
 | [Effects](docs/effects.md) | beat repeat and tape stop, grains, spectral freeze and morph, 3D for headphones, rooms and bodies |
-| [Recordings and voices](docs/recordings.md) | a tape-deck sampler, a voice box that sings, vocal tuning |
+| [Recordings and voices](docs/recordings.md) | a tape-deck sampler, a voice box that sings, vocal tuning, chord tuning |
 | [Rendering and checking](docs/rendering.md) | WAVs, stems, loudness, part of a song, `patina listen`, `patina feel` |
 | [Playing live](docs/playing.md) | the window, a song's sound on your keys, MIDI, OSC |
 | [Installing](docs/install.md) | the app, and the plug-ins: Audio Unit, CLAP, VST3 |
 | [How it works inside](docs/inside.md) | the circuits and what they are modelled on |
 
 For builders: [performance](docs/performance.md), the [909's circuits](docs/tr909-circuit-reference.md),
-the [guitar's model](docs/guitar-model.md), the [vocal tuner](docs/vocal-tuning.md).
+the [guitar's model](docs/guitar-model.md), the [vocal tuner](docs/vocal-tuning.md),
+the [chord tuner](docs/chord-tuning.md).
 And [None of Them Knows](films): five films whose music is patina and whose pictures
 are x86-64 assembly.
 
