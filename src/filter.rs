@@ -74,6 +74,7 @@
 use std::f32::consts::PI;
 
 use crate::adaa::AdaaTanh;
+use crate::lanes::{self, select};
 use crate::oscillator::CircuitModel;
 
 /// Lambert's continued fraction for tanh, evaluated as an 11/10 rational
@@ -424,10 +425,9 @@ impl LadderFilter {
         self.v = v;
     }
 
-    /// Process one sample. `cutoff_mult` is the per-sample modulation
-    /// multiplier on the (smoothed) base cutoff — filter envelope, key
-    /// tracking, velocity, LFO, substrate all arrive through it.
-    pub fn process(&mut self, input: f32, cutoff_mult: f32) -> f32 {
+    /// The panel's slews and the thermal walk, once a sample.
+    #[inline]
+    fn slew(&mut self) {
         // Slow thermal drift, bounded random walk (SCHEMATIC: matched-pair
         // temperature sensitivity; magnitude as before)
         self.thermal_drift = (self.thermal_drift + (rand01(&mut self.rng) - 0.5) * 1e-4) * 0.9995;
@@ -444,17 +444,135 @@ impl LadderFilter {
             self.drive_makeup = self.drive.sqrt().max(0.5);
         }
         self.saturation += (self.target_saturation - self.saturation) * self.param_slew_k;
+    }
+
+    /// Where the cutoff stands this sample.
+    #[inline]
+    fn cutoff_hz(&self, cutoff_mult: f32) -> f32 {
+        (self.cutoff * cutoff_mult * (1.0 + self.thermal_drift)).clamp(16.0, self.fc_top())
+    }
+
+    #[inline]
+    fn fc_top(&self) -> f32 {
+        match self.model {
+            // The 4072's documented bandwidth ceiling
+            CircuitModel::Arp => ARP_FC_MAX.min(self.sample_rate * 0.49),
+            CircuitModel::Moog | CircuitModel::Digital => self.sample_rate * 0.49,
+        }
+    }
+
+    /// Program volts into the Moog ladder: (the midpoint input in units of
+    /// 2 VT, the feedback coefficient).
+    #[inline]
+    fn moog_in(&mut self, input: f32) -> (f32, f32) {
+        // Regeneration pot R22 is 50K REVERSE-AUDIO (dwg #1149):
+        // feedback rises fast in the first half of travel and
+        // creeps at the top. Scaled so the oscillation threshold
+        // (k=4) lands at knob 3/4 — the service manual's
+        // "regeneration 7-8 of 10" falls out of the taper instead
+        // of being pasted on (SCHEMATIC)
+        let x = self.resonance * 0.25;
+        let k = 4.267 * self.res_cal * (1.0 - (1.0 - x) * (1.0 - x));
+
+        // Program volts through the input attenuator; drive is the
+        // attenuator's setting (more drive = more ladder current)
+        let vin = input * INPUT_ATTEN * self.drive;
+        let vin_avg_a = (vin + self.vin_prev) * 0.5 / (2.0 * VT);
+        self.vin_prev = vin;
+        (vin_avg_a, k)
+    }
+
+    /// The Moog ladder's state back to program volts.
+    #[inline]
+    fn moog_out(&mut self) -> f32 {
+        // Output: -V4, back to program level. sqrt(drive) make-up
+        // keeps the drive knob about grit rather than volume
+        // (CHOICE); unity through-gain at resonance minimum per
+        // the 904A calibration
+        let mut out = -self.v[3] / (INPUT_ATTEN * self.drive_makeup);
+
+        // Partial make-up for the exact 1/(1+k) passband loss. The
+        // hardware does NOT do this — players ride the volume;
+        // labeled a convenience (CHOICE)
+        out *= 1.0 + self.resonance * 0.3;
+
+        // Output saturation stage with antiderivative antialiasing,
+        // referenced to program level
+        let was_heard = self.sat_fade > 0.0;
+        self.sat_fade = if self.saturation > 0.02 {
+            (self.sat_fade + self.sat_fade_step).min(1.0)
+        } else {
+            (self.sat_fade - self.sat_fade_step).max(0.0)
+        };
+        if self.sat_fade > 0.0 {
+            let pv = crate::oscillator::PROGRAM_V;
+            let sat = self.saturation.max(0.02);
+            let x = out * sat / pv;
+            // Coming back from bypass, the stage's last input is
+            // stale, and dividing by a saturation near the 0.02
+            // threshold magnified that one bad quotient ~50x
+            if !was_heard {
+                self.sat_adaa.seed(x);
+            }
+            let shaped = pv * self.sat_adaa.process(x) / sat;
+            out += (shaped - out) * self.sat_fade;
+        }
+        out
+    }
+
+    /// Program volts into the ARP cascade: (pair-level volts, feedback).
+    #[inline]
+    fn arp_in(&mut self, input: f32) -> (f32, f32) {
+        // The 2600's resonance slider is 100K LINEAR (panel silk):
+        // k rises evenly along the whole travel, reaching the
+        // oscillation threshold only at the top — "when the Q is
+        // at maximum, the VCF will oscillate". The margin is
+        // trimmed (service manual 'VCF cal') so the oscillation
+        // settles at the spec'd 13-14 V p-p, not more (SCHEMATIC)
+        let k = self.resonance * self.res_cal * 1.02;
+
+        let vin = input * ARP_ATTEN * self.drive;
+        let vin_avg = (vin + self.vin_prev) * 0.5;
+        self.vin_prev = vin;
+        (vin_avg, k)
+    }
+
+    /// The ARP cascade's state back to program volts, at feedback `k`.
+    #[inline]
+    fn arp_out(&mut self, k: f32) -> f32 {
+        // Back to program level (gain trimmed for unity passband,
+        // service manual 2.9.3 step 4), plus the dual-gang pot's
+        // level compensation: the second resonance gang restores
+        // what 1/(1+k) takes away, so the 4072 keeps its body at
+        // high resonance. The gang law 0.65*k is the one constant
+        // jointly trimmed to BOTH manual specs: passband held near
+        // unity under resonance AND 13-14 V p-p self-oscillation
+        let mut out = self.v[3] / (ARP_ATTEN * self.drive_makeup);
+        out *= 1.0 + 0.65 * k;
+
+        // The TL074/LM3900 output stages clip at the +/-15 V
+        // rails; transparent at program level, engaged by
+        // self-oscillation (which the manual specs at 13-14 V p-p)
+        out = ARP_RAIL * self.sat_adaa.process(out / ARP_RAIL);
+        out
+    }
+
+    /// Which circuit this is, for whoever sorts filters into batches.
+    pub(crate) fn model(&self) -> CircuitModel {
+        self.model
+    }
+
+    /// Process one sample. `cutoff_mult` is the per-sample modulation
+    /// multiplier on the (smoothed) base cutoff — filter envelope, key
+    /// tracking, velocity, LFO, substrate all arrive through it.
+    pub fn process(&mut self, input: f32, cutoff_mult: f32) -> f32 {
+        self.slew();
 
         if self.model == CircuitModel::Digital {
             return self.process_digital(input, cutoff_mult);
         }
 
-        let fc_top = match self.model {
-            // The 4072's documented bandwidth ceiling
-            CircuitModel::Arp => ARP_FC_MAX.min(self.sample_rate * 0.49),
-            CircuitModel::Moog | CircuitModel::Digital => self.sample_rate * 0.49,
-        };
-        let fc = (self.cutoff * cutoff_mult * (1.0 + self.thermal_drift)).clamp(16.0, fc_top);
+        let fc = self.cutoff_hz(cutoff_mult);
 
         // 2x oversampling; exact placement via tan prewarp per substep
         let t_step = 0.5 / self.sample_rate;
@@ -468,21 +586,7 @@ impl LadderFilter {
 
         match self.model {
             CircuitModel::Moog => {
-                // Regeneration pot R22 is 50K REVERSE-AUDIO (dwg #1149):
-                // feedback rises fast in the first half of travel and
-                // creeps at the top. Scaled so the oscillation threshold
-                // (k=4) lands at knob 3/4 — the service manual's
-                // "regeneration 7-8 of 10" falls out of the taper instead
-                // of being pasted on (SCHEMATIC)
-                let x = self.resonance * 0.25;
-                let k = 4.267 * self.res_cal * (1.0 - (1.0 - x) * (1.0 - x));
-
-                // Program volts through the input attenuator; drive is the
-                // attenuator's setting (more drive = more ladder current)
-                let vin = input * INPUT_ATTEN * self.drive;
-                let vin_avg_a = (vin + self.vin_prev) * 0.5 / (2.0 * VT);
-                self.vin_prev = vin;
-
+                let (vin_avg_a, k) = self.moog_in(input);
                 for _ in 0..2 {
                     self.midpoint_step(vin_avg_a, g, k);
                     // AC-coupled regeneration (dwg #1149): track the
@@ -490,52 +594,10 @@ impl LadderFilter {
                     self.fb_dc += self.fb_dc_a * (self.v[3] - self.fb_dc);
                 }
 
-                // Output: -V4, back to program level. sqrt(drive) make-up
-                // keeps the drive knob about grit rather than volume
-                // (CHOICE); unity through-gain at resonance minimum per
-                // the 904A calibration
-                let mut out = -self.v[3] / (INPUT_ATTEN * self.drive_makeup);
-
-                // Partial make-up for the exact 1/(1+k) passband loss. The
-                // hardware does NOT do this — players ride the volume;
-                // labeled a convenience (CHOICE)
-                out *= 1.0 + self.resonance * 0.3;
-
-                // Output saturation stage with antiderivative antialiasing,
-                // referenced to program level
-                let was_heard = self.sat_fade > 0.0;
-                self.sat_fade = if self.saturation > 0.02 {
-                    (self.sat_fade + self.sat_fade_step).min(1.0)
-                } else {
-                    (self.sat_fade - self.sat_fade_step).max(0.0)
-                };
-                if self.sat_fade > 0.0 {
-                    let pv = crate::oscillator::PROGRAM_V;
-                    let sat = self.saturation.max(0.02);
-                    let x = out * sat / pv;
-                    // Coming back from bypass, the stage's last input is
-                    // stale, and dividing by a saturation near the 0.02
-                    // threshold magnified that one bad quotient ~50x
-                    if !was_heard {
-                        self.sat_adaa.seed(x);
-                    }
-                    let shaped = pv * self.sat_adaa.process(x) / sat;
-                    out += (shaped - out) * self.sat_fade;
-                }
-                out
+                self.moog_out()
             }
             CircuitModel::Arp => {
-                // The 2600's resonance slider is 100K LINEAR (panel silk):
-                // k rises evenly along the whole travel, reaching the
-                // oscillation threshold only at the top — "when the Q is
-                // at maximum, the VCF will oscillate". The margin is
-                // trimmed (service manual 'VCF cal') so the oscillation
-                // settles at the spec'd 13-14 V p-p, not more (SCHEMATIC)
-                let k = self.resonance * self.res_cal * 1.02;
-
-                let vin = input * ARP_ATTEN * self.drive;
-                let vin_avg = (vin + self.vin_prev) * 0.5;
-                self.vin_prev = vin;
+                let (vin_avg, k) = self.arp_in(input);
 
                 // DC-coupled feedback: no regeneration-cap tracking. The
                 // manual's checkout self-oscillates the VCF at 10 Hz —
@@ -544,21 +606,7 @@ impl LadderFilter {
                     self.midpoint_step_arp(vin_avg, g, k);
                 }
 
-                // Back to program level (gain trimmed for unity passband,
-                // service manual 2.9.3 step 4), plus the dual-gang pot's
-                // level compensation: the second resonance gang restores
-                // what 1/(1+k) takes away, so the 4072 keeps its body at
-                // high resonance. The gang law 0.65*k is the one constant
-                // jointly trimmed to BOTH manual specs: passband held near
-                // unity under resonance AND 13-14 V p-p self-oscillation
-                let mut out = self.v[3] / (ARP_ATTEN * self.drive_makeup);
-                out *= 1.0 + 0.65 * k;
-
-                // The TL074/LM3900 output stages clip at the +/-15 V
-                // rails; transparent at program level, engaged by
-                // self-oscillation (which the manual specs at 13-14 V p-p)
-                out = ARP_RAIL * self.sat_adaa.process(out / ARP_RAIL);
-                out
+                self.arp_out(k)
             }
             CircuitModel::Digital => unreachable!("handled above"),
         }
@@ -611,8 +659,260 @@ impl LadderFilter {
     }
 }
 
+/// Filters a batch steps at once.
+pub(crate) const BATCH: usize = 8;
+
+/// One sample of up to `BATCH` analog filters of one circuit, their Newton
+/// solves side by side: `load` each, `solve`, `store` each. It is
+/// `LadderFilter::process` to the bit (`a_batch_is_the_filters_one_by_one`)
+/// at a fraction of the cost, because a voice's four stages are a chain but
+/// the voices are not one another's.
+pub(crate) struct LadderBatch {
+    moog: bool,
+    octaves: [f32; BATCH],
+    /// Base cutoff, drift, circuit ceiling, and pi times the half step.
+    cutoff: [f32; BATCH],
+    drift: [f32; BATCH],
+    top: [f32; BATCH],
+    sample_rate: [f32; BATCH],
+    mismatch: [[f32; BATCH]; 4],
+    drive: [f32; BATCH],
+    k: [f32; BATCH],
+    v: [[f32; BATCH]; 4],
+    fb_dc: [f32; BATCH],
+    fb_dc_a: [f32; BATCH],
+}
+
+impl LadderBatch {
+    pub(crate) fn new(model: CircuitModel) -> Self {
+        debug_assert!(model != CircuitModel::Digital);
+        // Unused lanes hold a closed filter at rest, which converges at once
+        Self {
+            moog: model == CircuitModel::Moog,
+            octaves: [0.0; BATCH],
+            cutoff: [16.0; BATCH],
+            drift: [1.0; BATCH],
+            top: [16.0; BATCH],
+            sample_rate: [48000.0; BATCH],
+            mismatch: [[1.0; BATCH]; 4],
+            drive: [0.0; BATCH],
+            k: [0.0; BATCH],
+            v: [[0.0; BATCH]; 4],
+            fb_dc: [0.0; BATCH],
+            fb_dc_a: [0.0; BATCH],
+        }
+    }
+
+    /// Filter `f`'s next sample into lane `i`: its input, and the octaves
+    /// its cutoff is modulated by.
+    #[inline]
+    pub(crate) fn load(&mut self, i: usize, f: &mut LadderFilter, input: f32, octaves: f32) {
+        f.slew();
+        self.octaves[i] = octaves;
+        self.cutoff[i] = f.cutoff;
+        self.drift[i] = 1.0 + f.thermal_drift;
+        self.top[i] = f.fc_top();
+        self.sample_rate[i] = f.sample_rate;
+        (self.drive[i], self.k[i]) = if self.moog { f.moog_in(input) } else { f.arp_in(input) };
+        self.fb_dc[i] = f.fb_dc;
+        self.fb_dc_a[i] = f.fb_dc_a;
+        for s in 0..4 {
+            self.mismatch[s][i] = f.mismatch[s];
+            self.v[s][i] = f.v[s];
+        }
+    }
+
+    pub(crate) fn solve(&mut self) {
+        let mult = lanes::exp2(self.octaves);
+        let mut x = [0.0; BATCH];
+        for i in 0..BATCH {
+            let fc = self.cutoff[i] * mult[i] * self.drift[i];
+            let fc = select(fc < 16.0, 16.0, fc);
+            let fc = select(fc > self.top[i], self.top[i], fc);
+            x[i] = PI * fc * (0.5 / self.sample_rate[i]);
+        }
+        let g_base = lanes::tan(x);
+        let mut g = [[0.0; BATCH]; 4];
+        for s in 0..4 {
+            for i in 0..BATCH {
+                g[s][i] = g_base[i] * self.mismatch[s][i];
+            }
+        }
+        for _ in 0..2 {
+            if self.moog {
+                midpoint_batch::<true>(&mut self.v, &self.drive, &g, &self.k, &self.fb_dc);
+                for i in 0..BATCH {
+                    self.fb_dc[i] += self.fb_dc_a[i] * (self.v[3][i] - self.fb_dc[i]);
+                }
+            } else {
+                midpoint_batch::<false>(&mut self.v, &self.drive, &g, &self.k, &self.fb_dc);
+            }
+        }
+    }
+
+    /// Lane `i`'s state back into its filter; the filter's output.
+    #[inline]
+    pub(crate) fn store(&self, i: usize, f: &mut LadderFilter) -> f32 {
+        for s in 0..4 {
+            f.v[s] = self.v[s][i];
+        }
+        f.fb_dc = self.fb_dc[i];
+        if self.moog {
+            f.moog_out()
+        } else {
+            f.arp_out(self.k[i])
+        }
+    }
+}
+
+/// `midpoint_step` (MOOG) or `midpoint_step_arp` of every lane. A lane that
+/// has converged keeps its state while the others go on.
+#[inline(always)]
+fn midpoint_batch<const MOOG: bool>(
+    v: &mut [[f32; BATCH]; 4],
+    drive: &[f32; BATCH],
+    g: &[[f32; BATCH]; 4],
+    k: &[f32; BATCH],
+    fb_dc: &[f32; BATCH],
+) {
+    let p = *v;
+    let mut done = [0u32; BATCH];
+    for iter in 1.. {
+        let mut stop = [0u32; BATCH];
+        let mut step = [[0.0f32; BATCH]; 4];
+        for i in 0..BATCH {
+            let c = |s: usize| 4.0 * VT * g[s][i];
+            // (t0 is the Moog pair's own feedback term; the ARP has none)
+            let (t, f) = if MOOG {
+                let a_half = 0.5 / (2.0 * VT);
+                let s0 = drive[i] + (0.5 / (2.0 * VT)) * k[i] * (v[3][i] + p[3][i])
+                    - fb_dc[i] * k[i] / (2.0 * VT);
+                let half = |s: usize| tanh_lane(a_half * (v[s][i] + p[s][i]));
+                let t = [tanh_lane(s0), half(0), half(1), half(2), half(3)];
+                let f = [
+                    v[0][i] - p[0][i] + c(0) * (t[1] + t[0]),
+                    v[1][i] - p[1][i] - c(1) * (t[1] - t[2]),
+                    v[2][i] - p[2][i] - c(2) * (t[2] - t[3]),
+                    v[3][i] - p[3][i] - c(3) * (t[3] - t[4]),
+                ];
+                (t, f)
+            } else {
+                let a = 1.0 / (2.0 * VT);
+                let m = |s: usize| 0.5 * (v[s][i] + p[s][i]);
+                let t = [
+                    0.0,
+                    tanh_lane(a * (drive[i] - k[i] * m(3) - m(0))),
+                    tanh_lane(a * (m(0) - m(1))),
+                    tanh_lane(a * (m(1) - m(2))),
+                    tanh_lane(a * (m(2) - m(3))),
+                ];
+                let f = std::array::from_fn(|s| v[s][i] - p[s][i] - c(s) * t[s + 1]);
+                (t, f)
+            };
+            let f: [f32; 4] = f;
+            let mut worst = f[0].abs();
+            for r in &f[1..] {
+                worst = select(r.abs() > worst, r.abs(), worst);
+            }
+            stop[i] = (worst < NEWTON_TOL) as u32;
+
+            let u = [1.0 - t[0] * t[0], 1.0 - t[1] * t[1], 1.0 - t[2] * t[2], 1.0 - t[3] * t[3], 1.0 - t[4] * t[4]];
+            let g = [g[0][i], g[1][i], g[2][i], g[3][i]];
+            let d = [1.0 + g[0] * u[1], 1.0 + g[1] * u[2], 1.0 + g[2] * u[3], 1.0 + g[3] * u[4]];
+            // The two circuits' Jacobians differ in which pair couples a
+            // stage to the one before it, and in the feedback corner
+            let (e, q) = if MOOG {
+                (g[0] * k[i] * u[0], [g[1] * u[1], g[2] * u[2], g[3] * u[3]])
+            } else {
+                (g[0] * u[1] * k[i], [g[1] * u[2], g[2] * u[3], g[3] * u[4]])
+            };
+            let b2 = q[0] / d[1];
+            let a2 = -f[1] / d[1];
+            let b3 = q[1] * b2 / d[2];
+            let a3 = (-f[2] + q[1] * a2) / d[2];
+            let b4 = q[2] * b3 / d[3];
+            let a4 = (-f[3] + q[2] * a3) / d[3];
+            let delta = (-f[0] - e * a4) / (d[0] + e * b4);
+            step[0][i] = delta;
+            step[1][i] = a2 + b2 * delta;
+            step[2][i] = a3 + b3 * delta;
+            step[3][i] = a4 + b4 * delta;
+        }
+        let mut left = 0;
+        for i in 0..BATCH {
+            done[i] |= stop[i];
+            left += 1 - done[i];
+        }
+        if left == 0 || iter > NEWTON_MAX_ITERS {
+            return;
+        }
+        for s in 0..4 {
+            for i in 0..BATCH {
+                v[s][i] = select(done[i] != 0, v[s][i], v[s][i] + step[s][i]);
+            }
+        }
+    }
+}
+
+/// `transistor_tanh`, its clamps written as selections.
+#[inline(always)]
+fn tanh_lane(x: f32) -> f32 {
+    let x = select(x < -8.0, -8.0, x);
+    let x = select(x > 8.0, 8.0, x);
+    let z = x * x;
+    let numerator =
+        13749310575.0 + z * (1964187225.0 + z * (64324260.0 + z * (675675.0 + z * (2145.0 + z))));
+    let denominator = 13749310575.0
+        + z * (6547290750.0 + z * (413513100.0 + z * (7567560.0 + z * (45045.0 + z * 66.0))));
+    let y = x * numerator / denominator;
+    let y = select(y < -1.0, -1.0, y);
+    select(y > 1.0, 1.0, y)
+}
+
 #[cfg(test)]
 mod tests {
+    /// Batched filters are the same filters: states, noise walks and
+    /// outputs, both circuits, loud, self-oscillating and swept.
+    #[test]
+    fn a_batch_is_the_filters_one_by_one() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp] {
+            for n in [3, 8] {
+                let new = || -> Vec<LadderFilter> {
+                    (0..n)
+                        .map(|i| {
+                            let mut f = LadderFilter::new(48000.0, i as u32);
+                            f.set_model(model);
+                            f.set_cutoff(200.0 * (i + 1) as f32 * (i + 1) as f32);
+                            f.set_resonance(0.55 * i as f32);
+                            f.set_drive(1.0 + i as f32);
+                            f
+                        })
+                        .collect()
+                };
+                let (mut one, mut many) = (new(), new());
+                for t in 0..20000 {
+                    let mut io = [(0.0, 0.0); BATCH];
+                    for i in 0..n {
+                        let x = (TAU * 110.0 * (i + 1) as f32 * t as f32 / 48000.0).sin();
+                        io[i] = (x * i as f32 * 3.0, 3.0 * (t as f32 * 1e-3 + i as f32).sin());
+                    }
+                    let want: Vec<f32> = one.iter_mut().zip(&io).map(|(f, x)| f.process(x.0, x.1.exp2())).collect();
+                    let mut batch = LadderBatch::new(model);
+                    for i in 0..n {
+                        batch.load(i, &mut many[i], io[i].0, io[i].1);
+                    }
+                    batch.solve();
+                    for i in 0..n {
+                        io[i].0 = batch.store(i, &mut many[i]);
+                    }
+                    for i in 0..n {
+                        assert_eq!(io[i].0.to_bits(), want[i].to_bits(), "{model:?} {i} of {n} at {t}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn transistor_curve_matches_tanh_across_operating_range() {
         for i in -100000..=100000 {

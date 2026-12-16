@@ -2645,6 +2645,18 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
         Part::Master => matches!(channel, 0 | GRAN_SEND_CHANNEL),
         _ => !matches!(channel, 0 | GRAN_SEND_CHANNEL),
     };
+    // A song that never speaks does without the voice box (in its default
+    // circuit, whose silence is zeros)
+    if !matches!(part, Part::Master)
+        && !song.lead.iter().chain(&song.events).any(|e| match e.kind {
+            EventKind::VoxLead { .. } => true,
+            EventKind::NoteOn { channel, .. } => channel == crate::vox::VOX_CHANNEL,
+            EventKind::Param { param, .. } => param == Param::VoxModeSel,
+            _ => false,
+        })
+    {
+        vm.leave_out_vox();
+    }
     // Every kit track's board exists from the first sample, as board 0
     // always has, so unscoped drum automation at beat 0 reaches them all
     if !matches!(part, Part::Master) {

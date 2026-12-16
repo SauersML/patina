@@ -1123,6 +1123,81 @@ fn run_card(voice: &mut Voice, input: CardIn, shared: &CardShared) -> Option<(f3
     ))
 }
 
+/// Every card for one sample on this thread, their filters solved in
+/// batches of one circuit: `run_card` for each, to the bit.
+fn run_cards(
+    voices: &mut [Voice],
+    inputs: &[CardIn],
+    outputs: &mut [Option<(f32, f32)>],
+    shared: &CardShared,
+) {
+    use crate::filter::{LadderBatch, BATCH};
+    use crate::oscillator::CircuitModel;
+    use crate::voice::ToFilter;
+    // the cards waiting on a filter of each circuit
+    let mut waiting = [[(0usize, ToFilter::default()); BATCH]; 2];
+    let mut n = [0usize; 2];
+    let flush = |voices: &mut [Voice],
+                 outputs: &mut [Option<(f32, f32)>],
+                 model: CircuitModel,
+                 cards: &[(usize, ToFilter)]| {
+        // (one or two filters are quicker on their own)
+        if cards.len() < 3 {
+            for &(i, to) in cards {
+                let y = voices[i].filter.process(to.input, to.octaves.exp2());
+                outputs[i] = Some(voices[i].from_filter(y, to.amp_env));
+            }
+            return;
+        }
+        let mut batch = LadderBatch::new(model);
+        for (lane, &(i, to)) in cards.iter().enumerate() {
+            batch.load(lane, &mut voices[i].filter, to.input, to.octaves);
+        }
+        batch.solve();
+        for (lane, &(i, to)) in cards.iter().enumerate() {
+            let y = batch.store(lane, &mut voices[i].filter);
+            outputs[i] = Some(voices[i].from_filter(y, to.amp_env));
+        }
+    };
+    for i in 0..voices.len() {
+        let voice = &mut voices[i];
+        if voice.channel() == VOX_CHANNEL {
+            voice.set_cv_override(shared.vox_cv);
+        }
+        if voice.skip_if_idle() {
+            outputs[i] = None;
+            continue;
+        }
+        let input = inputs[i];
+        voice.set_fm_oversample(input.fm_os);
+        let to = voice.to_filter(
+            shared.noise,
+            input.pitch_mult,
+            input.cutoff_mod,
+            input.pwm_mod,
+            shared.substrate,
+            input.bleed,
+        );
+        let c = match voice.filter.model() {
+            CircuitModel::Moog => 0,
+            CircuitModel::Arp => 1,
+            CircuitModel::Digital => {
+                let y = voice.filter.process(to.input, to.octaves.exp2());
+                outputs[i] = Some(voice.from_filter(y, to.amp_env));
+                continue;
+            }
+        };
+        waiting[c][n[c]] = (i, to);
+        n[c] += 1;
+        if n[c] == BATCH {
+            n[c] = 0;
+            flush(voices, outputs, [CircuitModel::Moog, CircuitModel::Arp][c], &waiting[c]);
+        }
+    }
+    flush(voices, outputs, CircuitModel::Moog, &waiting[0][..n[0]]);
+    flush(voices, outputs, CircuitModel::Arp, &waiting[1][..n[1]]);
+}
+
 #[derive(Clone, Copy)]
 struct CardJob {
     voices: *mut Voice,
@@ -1516,6 +1591,8 @@ pub struct VoiceManager {
     /// The master clipper and look-ahead limiter (limiter.rs), between
     /// the stereo width and the arrangement trim.
     master_peak: crate::limiter::MasterPeak,
+    /// Nothing will ever speak or play the voice box (`leave_out_vox`).
+    vox_absent: bool,
     /// Instruments another thread renders ahead of this engine
     /// (pipeline.rs): slot i's sample, set before every `desk_next`.
     /// Outer None: rendered here. Inner None: silent, its strip skipped.
@@ -1622,6 +1699,7 @@ impl VoiceManager {
             bus_body: None,
             spec_links: Vec::new(),
             master_peak: crate::limiter::MasterPeak::new(sample_rate),
+            vox_absent: false,
             ahead: Vec::new(),
             stems: None,
             solo: None,
@@ -3418,6 +3496,13 @@ impl VoiceManager {
         self.vox.process(0.0);
     }
 
+    /// Leave the voice box out of a render that never sends it a note or a
+    /// syllable. At rest it computes a silent throat through every band of
+    /// the vocoder, twenty-odd filters a sample, to put out zero.
+    pub(crate) fn leave_out_vox(&mut self) {
+        self.vox_absent = true;
+    }
+
     /// Render instrument `index` elsewhere: `desk_next` takes its samples
     /// from `feed_ahead` from now on.
     pub(crate) fn set_ahead(&mut self, index: usize) {
@@ -3630,11 +3715,7 @@ impl VoiceManager {
         };
         match &self.card_pool {
             Some(pool) => pool.run(&mut self.voices, &self.card_in, &mut self.card_out, shared),
-            None => {
-                for i in 0..count {
-                    self.card_out[i] = run_card(&mut self.voices[i], self.card_in[i], &shared);
-                }
-            }
+            None => run_cards(&mut self.voices, &self.card_in, &mut self.card_out, &shared),
         }
         // Sum in voice order on this thread, as the serial loop always
         // did: the strips (their compressors, the sends) and the bus see
@@ -3702,23 +3783,26 @@ impl VoiceManager {
         // The voice box: speech (formant voice or recorded wav) vocoding
         // the carrier, plus however much raw voice vox_dry lets out. Mono,
         // center — one mouth (with its own strip on the desk).
-        let vox_out = self.vox.process(carrier);
-        if !self.taps.is_empty() {
-            tap_add(&mut self.taps, VOX_CHANNEL, vox_out, vox_out);
-        }
-        if self.solo.as_ref().map_or(true, |s| s.contains(&VOX_CHANNEL)) {
-            onto_desk(
-                &mut self.channel_mix,
-                &mut self.buses,
-                &mut self.stems,
-                VOX_CHANNEL,
-                (vox_out, vox_out),
-                &mut sends,
-                &mut left,
-                &mut right,
-            );
-        } else {
-            strip_unheard(&mut self.channel_mix, VOX_CHANNEL, vox_out, vox_out);
+        // (a song that never speaks leaves it out: it would add zeros)
+        if !self.vox_absent {
+            let vox_out = self.vox.process(carrier);
+            if !self.taps.is_empty() {
+                tap_add(&mut self.taps, VOX_CHANNEL, vox_out, vox_out);
+            }
+            if self.solo.as_ref().map_or(true, |s| s.contains(&VOX_CHANNEL)) {
+                onto_desk(
+                    &mut self.channel_mix,
+                    &mut self.buses,
+                    &mut self.stems,
+                    VOX_CHANNEL,
+                    (vox_out, vox_out),
+                    &mut sends,
+                    &mut left,
+                    &mut right,
+                );
+            } else {
+                strip_unheard(&mut self.channel_mix, VOX_CHANNEL, vox_out, vox_out);
+            }
         }
 
         // The rhythm section renders on the same bus, in the same volts.

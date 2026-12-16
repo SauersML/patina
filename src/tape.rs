@@ -57,6 +57,7 @@
 // rejected). All four knobs at zero leaves the unit transparent, and every
 // parameter is freely automatable.
 
+use crate::oxide::Oxide;
 use crate::rng::Rng;
 use std::f32::consts::PI;
 
@@ -78,7 +79,7 @@ const SCRAPE_DEPTH_S: f32 = 0.0000012;
 
 // --- Magnetics ---
 const OS: usize = 8;
-const N_LAYERS: usize = 3;
+const N_LAYERS: usize = crate::oxide::LAYERS;
 /// Depth of each oxide sublayer's center below the surface, in um.
 const LAYER_DEPTH_UM: [f32; N_LAYERS] = [0.4, 1.7, 3.5];
 /// Head-field decay into the coating: H(d) = H0 / (1 + d / FIELD_DEPTH_UM).
@@ -178,12 +179,11 @@ pub struct Tape {
     up1: [Halfband; 2],
     up2: [Halfband; 2],
     up3: [Halfband; 2],
-    hysteresis: [[JilesAtherton; N_LAYERS]; 2],
+    /// Both channels' layers: hysteresis and spacing loss (oxide.rs).
+    oxide: Oxide,
     barkhausen_level: f32,
     noise_rng: Rng,
-    wallace_alpha: [[f32; N_LAYERS]; 2],
     wallace_stale: bool,
-    wallace_state: [[[f32; 2]; N_LAYERS]; 2],
     down1: [Halfband; 2],
     down2: [Halfband; 2],
     down3: [Halfband; 2],
@@ -318,12 +318,10 @@ impl Tape {
             up1: [Halfband::new(); 2],
             up2: [Halfband::new(); 2],
             up3: [Halfband::new(); 2],
-            hysteresis: [[JilesAtherton::new(); N_LAYERS]; 2],
+            oxide: Oxide::new(DEPTH_FACTOR),
             barkhausen_level: 0.0,
             noise_rng: Rng::new(0x0DDB_1A5E),
-            wallace_alpha: [[1.0; N_LAYERS]; 2],
             wallace_stale: true,
-            wallace_state: [[[0.0; 2]; N_LAYERS]; 2],
             down1: [Halfband::new(); 2],
             down2: [Halfband::new(); 2],
             down3: [Halfband::new(); 2],
@@ -596,7 +594,7 @@ impl Tape {
                 for l in 0..N_LAYERS {
                     let d = (self.spacing_age_um + LAYER_DEPTH_UM[l] + lift) * az;
                     let f0 = TAPE_SPEED_UM_S / (2.0 * PI * d);
-                    self.wallace_alpha[ch][l] = one_pole_alpha(os_rate, f0);
+                    self.oxide.alpha[ch][l] = one_pole_alpha(os_rate, f0);
                 }
             }
             self.wallace_stale = lift > 1e-4;
@@ -614,9 +612,8 @@ impl Tape {
 
         let bias_sub = self.bias_table;
 
-        let mut out = [left, right];
+        let mut out = self.record_and_play([left, right], &bias_sub);
         for (ch, sample) in out.iter_mut().enumerate() {
-            *sample = self.process_channel(*sample, ch, &bias_sub);
             if !sample.is_finite() {
                 // Safety net for a live audio path: flush and go quiet for
                 // one sample rather than emit garbage
@@ -647,14 +644,28 @@ impl Tape {
     fn preroll_oxide(&mut self) {
         let bias_sub = self.bias_table;
         for _ in 0..(PREROLL_S * self.sample_rate) as usize {
-            for ch in 0..2 {
-                self.process_channel(0.0, ch, &bias_sub);
-            }
+            self.record_and_play([0.0; 2], &bias_sub);
         }
         self.oxide_primed = true;
     }
 
-    fn process_channel(&mut self, x: f32, ch: usize, bias_sub: &[f32; OS]) -> f32 {
+    /// One sample of both channels onto the tape and off it again.
+    fn record_and_play(&mut self, x: [f32; 2], bias_sub: &[f32; OS]) -> [f32; 2] {
+        let mut field = [[0.0f32; OS]; 2];
+        for ch in 0..2 {
+            field[ch] = self.record_field(x[ch], ch, bias_sub);
+        }
+        // --- The oxide: bias + program through depth-resolved hysteresis ---
+        let gain = self.makeup / N_LAYERS as f32;
+        let rng = &mut self.noise_rng;
+        let mag = self.oxide.record(&field, self.barkhausen_level, gain, &mut || rng.bipolar());
+        [self.play(&mag[0], 0), self.play(&mag[1], 1)]
+    }
+
+    /// The record side: program in, the biased field at the head out, at
+    /// the oversampled rate.
+    #[inline]
+    fn record_field(&mut self, x: f32, ch: usize, bias_sub: &[f32; OS]) -> [f32; OS] {
         // --- Record side: exact 120 us emphasis, then the alignment trims ---
         let shelved = self.record_eq[ch].process(x);
         let emphasized = shelved
@@ -671,32 +682,15 @@ impl Tape {
             sub[2 * i] = p;
             sub[2 * i + 1] = q;
         }
-
-        // --- The oxide: bias + program through depth-resolved hysteresis ---
-        let gain = self.makeup / N_LAYERS as f32;
-        let mut mag = [0.0f32; OS];
-        for s in 0..OS {
-            let h_surface = sub[s] * self.field_scale + bias_sub[s];
-            let mut acc = 0.0;
-            for l in 0..N_LAYERS {
-                let ja = &mut self.hysteresis[ch][l];
-                let m_prev = ja.m;
-                let m = ja.step(h_surface * DEPTH_FACTOR[l]);
-                // Barkhausen: magnetization moves in particle avalanches, so
-                // the noise power rides on how much switching just happened
-                let avalanche = (m - m_prev).abs().sqrt();
-                let noise = self.noise_rng.bipolar();
-                let m_noisy = m + noise * self.barkhausen_level * avalanche;
-                // This layer's spacing loss, at the oversampled rate
-                let st = &mut self.wallace_state[ch][l];
-                let alpha = self.wallace_alpha[ch][l];
-                st[0] += alpha * (m_noisy - st[0]);
-                st[1] += alpha * (st[0] - st[1]);
-                acc += st[1];
-            }
-            mag[s] = acc * gain;
+        for (s, bias) in sub.iter_mut().zip(bias_sub) {
+            *s = *s * self.field_scale + bias;
         }
+        sub
+    }
 
+    /// The playback side: the layers' summed flux in, the deck's output.
+    #[inline]
+    fn play(&mut self, mag: &[f32; OS], ch: usize) -> f32 {
         // --- Decimate back to base rate (bias vanishes in the cascade) ---
         let d4 = [
             self.down3[ch].down(mag[0], mag[1]),
@@ -757,8 +751,7 @@ impl Tape {
     }
 
     fn reset_channel(&mut self, ch: usize) {
-        self.hysteresis[ch] = [JilesAtherton::new(); N_LAYERS];
-        self.wallace_state[ch] = [[0.0; 2]; N_LAYERS];
+        self.oxide.erase(ch);
         self.up1[ch] = Halfband::new();
         self.up2[ch] = Halfband::new();
         self.up3[ch] = Halfband::new();
@@ -964,6 +957,8 @@ fn bilinear_root(sample_rate: f32, freq: f32) -> f32 {
 // Jiles-Atherton hysteresis
 // ---------------------------------------------------------------------------
 
+/// (One cell, for calibration and tests: the tape itself runs six at once,
+/// the same arithmetic, in oxide.rs.)
 /// Jiles-Atherton magnetic hysteresis, normalized to saturation
 /// magnetization Ms = 1. Parameters follow published tape-oxide fits
 /// (Chowdhury 2019, scaled by Ms): `a` domain density, `k` coercivity,
@@ -987,10 +982,10 @@ impl JilesAtherton {
         Self {
             m: 0.0,
             h_prev: 0.0,
-            a: 0.063,
-            k: 0.077,
-            c: 0.17,
-            alpha: 1.6e-3,
+            a: crate::oxide::A,
+            k: crate::oxide::K,
+            c: crate::oxide::C,
+            alpha: crate::oxide::ALPHA,
         }
     }
 
@@ -1683,6 +1678,48 @@ mod tests {
                 switched < 1.5 * steady,
                 "drive {drive} age {age} wow {wow}: switching step {switched} vs sine step {steady}"
             );
+        }
+    }
+
+    /// The vector oxide is the scalar one, every bit: field, hysteresis,
+    /// avalanche noise and spacing loss, loud and quiet, through a still
+    /// field too (which must leave a cell as it is).
+    #[test]
+    fn the_lanes_are_the_scalar_oxide() {
+        let alpha = [[0.3, 0.2, 0.1], [0.25, 0.15, 0.05]];
+        let mut lanes = Oxide::new(DEPTH_FACTOR);
+        lanes.alpha = alpha;
+        let mut cells = [[JilesAtherton::new(); N_LAYERS]; 2];
+        let mut poles = [[[0.0f32; 2]; N_LAYERS]; 2];
+        let (mut a, mut b) = (Rng::new(77), Rng::new(77));
+        for n in 0..4000 {
+            let level = if n < 2000 { 0.7 } else { 0.01 };
+            let field: [[f32; OS]; 2] = std::array::from_fn(|ch| {
+                std::array::from_fn(|s| {
+                    let t = (n * OS + s) as f32;
+                    if n % 500 == 0 {
+                        return 0.1;
+                    }
+                    level * (t * (0.01 + 0.003 * ch as f32)).sin() + BIAS_AMP * (t * PI / 4.0).sin()
+                })
+            });
+            let got = lanes.record(&field, BARKHAUSEN, 0.7, &mut || a.bipolar());
+            for ch in 0..2 {
+                for s in 0..OS {
+                    let mut acc = 0.0;
+                    for l in 0..N_LAYERS {
+                        let cell = &mut cells[ch][l];
+                        let before = cell.m;
+                        let m = cell.step(field[ch][s] * DEPTH_FACTOR[l]);
+                        let noisy = m + b.bipolar() * BARKHAUSEN * (m - before).abs().sqrt();
+                        let st = &mut poles[ch][l];
+                        st[0] += alpha[ch][l] * (noisy - st[0]);
+                        st[1] += alpha[ch][l] * (st[0] - st[1]);
+                        acc += st[1];
+                    }
+                    assert_eq!(got[ch][s].to_bits(), (acc * 0.7).to_bits(), "frame {n} channel {ch} step {s}");
+                }
+            }
         }
     }
 

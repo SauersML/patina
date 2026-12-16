@@ -265,6 +265,15 @@ pub(crate) fn curve_power(curve: f32) -> f32 {
     (4.0 * curve.clamp(-1.0, 1.0)).exp2()
 }
 
+/// A card stopped at its filter: the input, the octaves its cutoff is
+/// modulated by, and the amplitude envelope waiting on the other side.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ToFilter {
+    pub input: f32,
+    pub octaves: f32,
+    pub amp_env: f32,
+}
+
 impl Voice {
     pub fn new(sample_rate: f32, index: usize) -> Self {
         let seed = (index as u32).wrapping_add(1);
@@ -833,6 +842,24 @@ impl Voice {
         if self.skip_if_idle() {
             return (0.0, 0.0);
         }
+        let to = self.to_filter(noise, pitch_mult, lfo_cutoff_oct, pw_offset, substrate, bleed);
+        let filtered = self.filter.process(to.input, to.octaves.exp2());
+        self.from_filter(filtered, to.amp_env)
+    }
+
+    /// The first half of `render_next`: the card up to its filter's input.
+    /// Split there so the filters of many cards can be solved side by side
+    /// (`filter::process_batch`). The card must be awake.
+    #[inline]
+    pub(crate) fn to_filter(
+        &mut self,
+        noise: f32,
+        pitch_mult: f32,
+        lfo_cutoff_oct: f32,
+        pw_offset: f32,
+        substrate: SubstrateState,
+        bleed: f32,
+    ) -> ToFilter {
         let pulse_width = (self.pulse_width + pw_offset).clamp(0.05, 0.95);
         let amp_env = self.envelope.next_sample();
         let filter_env = self.filter_env.next_sample();
@@ -941,8 +968,6 @@ impl Voice {
             + vel_oct
             + lfo_cutoff_oct
             + substrate.cutoff_oct * temp_sens;
-        let cutoff_mult = mod_oct.exp2();
-
         // The drive stage, so the ladder after it is a post-filter
         let driven = if self.shaper.active() {
             self.shaper.process(osc)
@@ -950,7 +975,14 @@ impl Voice {
             self.shaper.bypassed();
             osc
         };
-        let filtered = self.filter.process(driven, cutoff_mult);
+        ToFilter { input: driven, octaves: mod_oct, amp_env }
+    }
+
+    /// The second half: the filter's output through the high-pass, the
+    /// blocker, the VCA and the pan.
+    #[inline]
+    pub(crate) fn from_filter(&mut self, filtered: f32, amp_env: f32) -> (f32, f32) {
+        let digital = self.circuit == CircuitModel::Digital;
         // A digital high-pass at its 16 Hz floor is switched off rather
         // than left as four poles shaving the sub-bass
         let filtered = if digital {
