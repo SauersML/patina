@@ -296,6 +296,33 @@ pub fn latency_seconds(value: impl Fn(Param) -> f32) -> f32 {
     crate::tape::Tape::delay_s([TapeWow, TapeFlutter, TapeDrive, TapeAge].map(value).iter().sum())
 }
 
+/// The host's song position and tempo, for the engine's beat clock.
+#[derive(Default)]
+pub struct HostClock {
+    beat: Option<f64>,
+}
+
+impl HostClock {
+    /// At the start of every block: where the host says its song is, and whether
+    /// it is `playing`. Stopped, it keeps naming one beat, and the engine's own
+    /// count runs on, so what follows the beat goes on moving under notes
+    /// played by hand. A host that does not say it plays shows it by moving.
+    pub fn follow(
+        &mut self,
+        vm: &mut VoiceManager,
+        playing: bool,
+        beat: Option<f64>,
+        bpm: Option<f64>,
+    ) {
+        let Some(bpm) = bpm else { return };
+        match beat {
+            Some(at) if playing || beat != self.beat => vm.set_song_clock(at, bpm),
+            _ => vm.set_tempo(bpm),
+        }
+        self.beat = beat;
+    }
+}
+
 /// Seconds until the sound is 60 dB down after the last key is up, as `value`
 /// has the knobs set: the note rings out, then its echoes, then the room after
 /// the last of those. A host that asks keeps the plugin running, or a bounce
@@ -977,6 +1004,34 @@ mod tests {
             let told = latency_seconds(|p| if p == knob { 0.2 } else { 0.0 });
             assert!((late - told).abs() < 5e-4, "{}: {late} s late, told {told} s", knob.name());
         }
+    }
+
+    /// The engine is on the host's beat while the song plays, from the first
+    /// block after play on, and keeps the host's tempo while it stands still.
+    #[test]
+    fn the_engine_follows_the_hosts_song() {
+        let mut vm = VoiceManager::new(48000.0, 1);
+        let mut clock = HostClock::default();
+        let mut block = |playing: bool, beat: Option<f64>, bpm: f64| {
+            clock.follow(&mut vm, playing, beat, Some(bpm));
+            for _ in 0..4800 {
+                vm.render_next();
+            }
+            vm.song_clock()
+        };
+        let near = |got: (f64, f64), beat: f64, bpm: f64| {
+            assert!((got.0 - beat).abs() < 1e-6 && (got.1 - bpm).abs() < 1e-6, "{got:?}");
+        };
+        near(block(true, Some(16.0), 90.0), 16.15, 90.0);
+        near(block(true, Some(16.15), 90.0), 16.3, 90.0);
+        // back to 4 and stopped there, at another tempo
+        near(block(false, Some(4.0), 90.0), 4.15, 90.0);
+        near(block(false, Some(4.0), 60.0), 4.25, 60.0);
+        // play, from where it stands
+        near(block(true, Some(4.0), 60.0), 4.1, 60.0);
+        // a host that never says it plays, and one without a song
+        near(block(false, Some(4.1), 60.0), 4.2, 60.0);
+        near(block(false, None, 60.0), 4.3, 60.0);
     }
 
     /// Nothing is still sounding when the tail is over, so a host that stops
