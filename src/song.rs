@@ -1836,6 +1836,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // Named beat ranges (`section CH1 144..180`), for seeks and `during`
     let mut sections: std::collections::HashMap<String, (f64, f64)> =
         std::collections::HashMap::new();
+    // Every section a knob is set `during`: (knob, channel, start, end,
+    // its value unless it is an expression), and where in `events` the
+    // `base` values are
+    let mut during: Vec<(Param, u16, f64, f64, Option<f32>)> = Vec::new();
+    let mut bases: Vec<usize> = Vec::new();
     // Values the parser clamped into range, reported line by line
     let mut warnings: Vec<String> = Vec::new();
     // Strip routing: shapers as they come, `duck_from=` keys resolved
@@ -3326,6 +3331,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         warnings.push(err(w));
                     }
                     if let Some(base) = base {
+                        bases.push(events.len());
                         events.push((
                             0.0,
                             1,
@@ -3336,6 +3342,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         let &(a, b) = sections.get(sname).ok_or_else(|| {
                             err(format!("unknown section '{}' (define it above)", sname))
                         })?;
+                        during.push((param, channel, a, b, gen_value.is_none().then_some(value)));
                         if let Some(expr) = gen_value {
                             let seg = GenSegment { start: a, dur: Some(b - a), rate: GEN_STEPS_PER_BEAT };
                             let (points, warn) = seg
@@ -3353,6 +3360,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             ));
                         }
                         if let Some(base) = base {
+                            bases.push(events.len());
                             events.push((
                                 b,
                                 1,
@@ -3979,6 +3987,25 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         *off = (*off + phase_at(lane, *off)).max(0.0);
                     }
                 }
+            }
+        }
+    }
+
+    // `base` is the value outside a knob's sections: where one of them
+    // plays (the one that started last), its value stands
+    for i in bases.into_iter().rev() {
+        let (beat, _, EventKind::Param { param, channel, .. }) = events[i] else {
+            continue;
+        };
+        let section = during
+            .iter()
+            .filter(|d| (d.0, d.1) == (param, channel) && (d.2..d.3).contains(&beat))
+            .max_by(|x, y| x.2.total_cmp(&y.2));
+        match section {
+            None => {}
+            Some(&(.., Some(value))) => events[i].2 = param_event(param, value, channel),
+            Some(_) => {
+                events.remove(i);
             }
         }
     }
