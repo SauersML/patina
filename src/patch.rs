@@ -6,7 +6,7 @@
 // calls the live setters — the UI follows automatically, and you can click
 // through presets while holding a chord to morph the sound underneath it.
 
-use crate::song::{Param, ParseFinite, PARAM_DEFS};
+use crate::song::{Param, PARAM_DEFS};
 use crate::voice_manager::{ParamValues, VoiceManager};
 use std::path::Path;
 
@@ -78,13 +78,10 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
         }
         let mut it = line.split_whitespace();
         let name = it.next().unwrap();
-        let value: f32 = it
-            .next()
-            .ok_or_else(|| format!("line {}: '{}' has no value", no + 1, name))?
-            .parse_finite()
-            .map_err(|_| format!("line {}: bad value for '{}'", no + 1, name))?;
+        let value = it.next().ok_or_else(|| format!("line {}: '{}' has no value", no + 1, name))?;
         let param = Param::from_name(name)
             .ok_or_else(|| format!("line {}: unknown parameter '{}'", no + 1, name))?;
+        let value = param.parse_value(value).map_err(|e| format!("line {}: {e}", no + 1))?;
         param.apply(vm, value);
     }
     Ok(())
@@ -101,7 +98,7 @@ pub fn serialize(p: &ParamValues) -> String {
     let mut out = String::from("# Patina patch\n");
     for def in PARAM_DEFS {
         if let Some(v) = def.param.read(p) {
-            out.push_str(&format!("{} {}\n", def.name, v));
+            out.push_str(&format!("{} {}\n", def.name, def.param.show_value(v)));
         }
     }
     out

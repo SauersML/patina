@@ -550,6 +550,11 @@ impl Oscillator {
         self.last_hz
     }
 
+    /// Where the ramp stands, 0..1.
+    pub fn phase(&self) -> f64 {
+        self.phase
+    }
+
     /// Restart the ramp (key sync): `phase` 0.25 puts the triangle and
     /// sine at their rising zero crossing, so a synced kick starts from
     /// silence the same way on every hit. The sub divider restarts with it.
