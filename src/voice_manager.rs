@@ -817,6 +817,16 @@ struct ChannelLfo {
     depths: (f32, f32, f32),
     modulation: (f32, f32, f32),
     per_beat: f32,
+    own: Option<OwnWheels>,
+}
+
+/// A pitch wheel and a mod wheel that are one channel's alone, as every
+/// instrument of a .mid file has them. A channel without follows the song's.
+#[derive(Clone, Copy)]
+struct OwnWheels {
+    bend: f32,
+    bend_target: f32,
+    vibrato: f32,
 }
 
 impl ChannelLfo {
@@ -829,6 +839,7 @@ impl ChannelLfo {
             depths: (params.lfo_pitch, params.lfo_filter, params.lfo_pwm),
             modulation: (1.0, 0.0, 0.0),
             per_beat: params.lfo_per_beat,
+            own: None,
         }
     }
 
@@ -2121,7 +2132,11 @@ impl VoiceManager {
         self.channel_params.insert(channel, p);
         self.channel_lfos
             .entry(channel)
-            .and_modify(|lfo| lfo.configure(&p))
+            .and_modify(|lfo| {
+                lfo.configure(&p);
+                // (they were the last song's)
+                lfo.own = None;
+            })
             .or_insert_with(|| ChannelLfo::new(self.sample_rate, &p));
         self.update_channel_pitch_shift(channel, p.pitch_shift);
     }
@@ -3568,6 +3583,24 @@ impl VoiceManager {
         self.song_mod_wheel = Param::ModWheel.clamp(value);
     }
 
+    /// One channel's own pitch wheel. From its first turn on, or that of its
+    /// mod wheel, the song's two leave the channel alone.
+    pub fn set_channel_bend(&mut self, channel: u16, semitones: f32) {
+        self.own_wheels(channel).bend_target = bend_ratio(semitones);
+    }
+
+    /// One channel's own mod wheel.
+    pub fn set_channel_mod_wheel(&mut self, channel: u16, value: f32) {
+        self.own_wheels(channel).vibrato = Param::ModWheel.clamp(value);
+    }
+
+    fn own_wheels(&mut self, channel: u16) -> &mut OwnWheels {
+        let p = self.channel_params.get(&channel).unwrap_or(&self.params);
+        // (a song's channels all have their LFO before it plays)
+        let lfo = self.channel_lfos.entry(channel).or_insert_with(|| ChannelLfo::new(self.sample_rate, p));
+        lfo.own.get_or_insert(OwnWheels { bend: 1.0, bend_target: 1.0, vibrato: 0.0 })
+    }
+
     /// Whether the song has words for the voice box, which is then the song's:
     /// it follows the song's wheels and pedal, and not the player's.
     pub(crate) fn set_song_sings(&mut self, sings: bool) {
@@ -4252,7 +4285,13 @@ impl VoiceManager {
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for (&id, channel) in self.channel_lfos.iter_mut() {
-            let (bend, wheel) = wheels[(!alike && by_hand(&self.hands, id)) as usize];
+            let (bend, wheel) = match channel.own.as_mut() {
+                None => wheels[(!alike && by_hand(&self.hands, id)) as usize],
+                Some(own) => {
+                    own.bend += (own.bend_target - own.bend) * self.bend_smooth_k;
+                    (own.bend, own.vibrato)
+                }
+            };
             let sample = if channel.per_beat > 0.0 {
                 channel.generator.step((channel.per_beat as f64 * self.beat_step) as f32)
             } else {

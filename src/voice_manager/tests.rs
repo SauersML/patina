@@ -1220,6 +1220,78 @@ fn a_key_up_leaves_the_songs_note_alone() {
     }
 }
 
+/// A channel with wheels of its own sounds as it would under the song's, to
+/// the bit, and the song's leave it alone. Channels without don't notice.
+#[test]
+fn a_channel_can_have_its_own_wheels() {
+    let hear = |channel: u16, turn: &dyn Fn(&mut VoiceManager)| -> Vec<(f32, f32)> {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        for ch in [1, 2] {
+            vm.set_channel_params(ch, ParamValues::default());
+        }
+        vm.note_on_channel(57, 0.8, channel);
+        turn(&mut vm);
+        (0..9600).map(|_| vm.render_next()).collect()
+    };
+    let still = hear(1, &|_| ());
+    let songs = hear(1, &|vm| {
+        vm.set_song_bend(-2.0);
+        vm.set_song_mod_wheel(0.7);
+    });
+    let own = |vm: &mut VoiceManager| {
+        vm.set_channel_bend(1, -2.0);
+        vm.set_channel_mod_wheel(1, 0.7);
+    };
+    assert!(songs != still, "the wheels do nothing");
+    assert!(hear(1, &own) == songs, "its own wheels sound otherwise");
+    let both = |vm: &mut VoiceManager| {
+        own(vm);
+        vm.set_song_bend(5.0);
+        vm.set_song_mod_wheel(1.0);
+    };
+    assert!(hear(1, &both) == songs, "the song's wheels turn it too");
+    assert!(hear(2, &own) == hear(2, &|_| ()), "another channel hears them");
+    // the next song starts with none
+    let again = |vm: &mut VoiceManager| {
+        own(vm);
+        vm.set_channel_params(1, ParamValues::default());
+    };
+    assert!(hear(1, &again) == still, "they are still there");
+}
+
+/// A note struck with its channel's wheel already up starts where the wheel
+/// is. (With the channel's `pitch_shift` in the wheel's place it would start as
+/// written and slide there: a chirp on every note.)
+#[test]
+fn a_note_struck_under_a_turned_wheel_starts_bent() {
+    // the cycles in a sine's first 25 ms
+    let cycles = |key: u8, semitones: f32| {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        vm.set_reverb_wet(0.0);
+        let mut sine = ParamValues::neutral();
+        (sine.waveform, sine.cutoff, sine.attack, sine.sustain) = (Waveform::Sine, 20_000.0, 0.002, 1.0);
+        vm.set_channel_params(1, sine);
+        vm.set_channel_bend(1, semitones);
+        for _ in 0..12_000 {
+            vm.render_next();
+        }
+        vm.note_on_channel(key, 0.8, 1);
+        let heard: Vec<f32> = (0..1200).map(|_| vm.render_next().0).collect();
+        let edge = heard.iter().fold(0.0f32, |a, x| a.max(x.abs())) * 0.2;
+        let (mut low, mut count) = (true, 0i32);
+        for x in heard {
+            if low && x > edge {
+                count += 1;
+            }
+            low = if low { x <= edge } else { x < -edge };
+        }
+        count
+    };
+    let (written, bent, there) = (cycles(69, 0.0), cycles(69, 12.0), cycles(81, 0.0));
+    assert!((10..=12).contains(&written) && (20..=23).contains(&there), "{written} and {there} cycles");
+    assert!((bent - there).abs() <= 1, "{bent} cycles, and {there} where the wheel is");
+}
+
 /// The player's foot and the song's `automate pedal` are two pedals: each
 /// holds its own notes, and neither lifts the other's.
 #[test]
