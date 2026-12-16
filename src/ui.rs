@@ -1,7 +1,7 @@
 use eframe::egui::epaint::Mesh;
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Rect, RichText,
-    Sense, Shape, Stroke, TextureOptions, Vec2,
+    Sense, Shape, Stroke, Vec2,
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -12,19 +12,17 @@ use std::time::Duration;
 use crate::aurora_gpu;
 use crate::chorus::ChorusMode;
 use crate::oscillator::{CircuitModel, Waveform};
-use crate::panel_render;
 use crate::song::{Curve, Param};
 use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
 
 // The design system and widget set live in crate::panel, shared with the
 // plugin editor (src/editor.rs) so every surface speaks the same language.
 use crate::panel::{
-    card, drum_glyph, fmt_hz, fmt_pct, fmt_time, fmt_x, gloss_fill, gr_meter, gr_needle_step,
+    brass_key, card, drum_glyph, fmt_hz, fmt_pct, fmt_time, fmt_x, gr_meter, gr_needle_step,
     gradient_quad, knob, knob_sized, legend, rail_shapes, rotary_switch, segmented, step_button,
-    sublegend, tracked, vseparator, waveform_selector, Textures, BG0, BG2, BG2_HOVER, CYAN,
-    CYAN_BRIGHT, EBONY, EBONY_EDGE, GLASS_RECTS, GPU_ON, HAIRLINE, HAIRLINE_HI, INSET, IVORY,
-    IVORY_SHADE, TOUCH, TOUCH_DEEP, TOUCH_HI, TOUCH_INK, TXT, TXT_LOW, TXT_MID, WELL_LINE,
-    WELL_TXT, WELL_TXT_HOVER,
+    sublegend, vseparator, waveform_selector, Plate, EBONY, EBONY_EDGE, HAIRLINE, INSET, IVORY,
+    IVORY_SHADE, LAMPLIGHT, PHOSPHOR, SKY, TOUCH, TOUCH_DEEP, TOUCH_HI, TOUCH_INK, TOUCH_TXT, TXT,
+    TXT_MID, WELL_LINE, WELL_TXT, WELL_TXT_HOVER,
 };
 
 mod sounds;
@@ -32,6 +30,12 @@ mod sounds;
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 980.0];
 pub const WINDOW_MIN: [f32; 2] = [1000.0, 640.0];
+
+/// What a new window has behind its controls: the plate, or the sky.
+const SKY_BY_DEFAULT: bool = false;
+
+/// The computer keys' letters, on ivory.
+const KEY_HINT: Color32 = Color32::from_rgb(0x4f, 0x47, 0x37);
 
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -279,7 +283,11 @@ pub struct SynthUI {
     theme_applied: bool,
     notes_active: bool,
     display: DisplaySnapshot,
-    textures: Option<Textures>,
+    plate: Option<Plate>,
+    /// The animated sky behind the trays, for those who like it, and whether
+    /// this window can draw it.
+    sky: bool,
+    can_draw_sky: bool,
     /// Slow-smoothed engine signals feeding the sky: loudness, filter
     /// openness, and an integrated cloud-drift phase.
     mood_energy: f32,
@@ -287,7 +295,7 @@ pub struct SynthUI {
     sky_phase: f32,
     /// Seconds the sky has moved for; it rests while the window sleeps.
     sky_time: f32,
-    /// Resize debounce: the backdrop rebakes once the size holds still.
+    /// Resize debounce: the plate is painted again once the size holds.
     pending_size: [usize; 2],
     size_stable_frames: u32,
 }
@@ -296,10 +304,6 @@ pub struct SynthUI {
 // Widgets
 // ---------------------------------------------------------------------------
 
-/// Rotary control in the language of hardware panel legends: etched tick
-/// marks, a dome-shaded cap, a thin amber value arc (grown from 12 o'clock
-/// for bipolar ranges), and a quiet tabular readout. Drag vertically or
-/// scroll; Shift for fine control; double-click to reset.
 /// A knob bound to a `Param`: range and taper come from THE range table
 /// (`Param::range`), and changes flow through `Param::apply` — the same
 /// path songs, patches, and MIDI use. The UI is just another performer.
@@ -447,7 +451,9 @@ impl SynthUI {
             theme_applied: false,
             notes_active: false,
             display: DisplaySnapshot::new(),
-            textures: None,
+            plate: None,
+            sky: SKY_BY_DEFAULT,
+            can_draw_sky: false,
             mood_energy: 0.0,
             mood_bright: 1.0,
             sky_phase: 0.0,
@@ -562,101 +568,43 @@ impl SynthUI {
     }
 
     fn apply_theme(ctx: &egui::Context) {
-        let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = vec2(10.0, 10.0);
-        style.spacing.button_padding = vec2(10.0, 4.0);
-
-        let v = &mut style.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = Color32::TRANSPARENT;
-        v.window_fill = BG0;
-        v.override_text_color = Some(TXT);
-        v.widgets.inactive.bg_fill = BG2;
-        v.widgets.hovered.bg_fill = BG2_HOVER;
-        v.widgets.active.bg_fill = INSET;
-        v.widgets.inactive.corner_radius = CornerRadius::same(6);
-        v.widgets.hovered.corner_radius = CornerRadius::same(6);
-        v.widgets.active.corner_radius = CornerRadius::same(6);
-        v.widgets.open.corner_radius = CornerRadius::same(6);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TXT_MID);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TXT);
-        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TOUCH);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_HI);
-        v.selection.bg_fill = Color32::from_rgb(0x10, 0x3a, 0x46);
-        v.selection.stroke = Stroke::new(1.0_f32, TOUCH);
-
-        ctx.set_style(style);
-    }
-
-    /// Announce that the WGSL sky/glass pipeline is installed; the CPU
-    /// frost path then stays dormant as a fallback.
-    pub fn set_gpu_available(&mut self, on: bool) {
-        GPU_ON.store(on, AtomicOrdering::Relaxed);
-    }
-
-    /// Bake (or rebake) the raster layers. The backdrop renders at window
-    /// size; frost panels derive from it, so they are dropped with it. A
-    /// resize debounce keeps drag-resizing cheap. When the GPU pipeline is
-    /// live, the backdrop bake shrinks to a placeholder — only the wood and
-    /// knob sprites are needed.
-    fn ensure_textures(&mut self, ctx: &egui::Context) {
-        if GPU_ON.load(AtomicOrdering::Relaxed) {
-            if self.textures.is_none() {
-                let rgb = panel_render::render_backdrop(8, 8);
-                let backdrop = ctx.load_texture(
-                    "patina-backdrop",
-                    panel_render::backdrop_image(8, 8, &rgb),
-                    TextureOptions::LINEAR,
-                );
-                self.textures = Some(Textures {
-                    backdrop,
-                    backdrop_rgb: rgb,
-                    backdrop_size: [8, 8],
-                    frost: HashMap::new(),
-                });
-            }
-            return;
-        }
-        let screen = ctx.screen_rect();
-        let size = [
-            (screen.width().max(320.0)) as usize,
-            (screen.height().max(240.0)) as usize,
-        ];
-        let stale = match &self.textures {
-            None => true,
-            Some(t) => {
-                (t.backdrop_size[0] as i32 - size[0] as i32).abs() > 8
-                    || (t.backdrop_size[1] as i32 - size[1] as i32).abs() > 8
-            }
-        };
-        if !stale {
-            return;
-        }
-        if self.pending_size == size {
-            self.size_stable_frames += 1;
-        } else {
-            self.pending_size = size;
-            self.size_stable_frames = 0;
-        }
-        // First bake happens immediately; rebakes wait for a stable size
-        if self.textures.is_some() && self.size_stable_frames < 12 {
-            ctx.request_repaint();
-            return;
-        }
-
-        let rgb = panel_render::render_backdrop(size[0], size[1]);
-        let backdrop = ctx.load_texture(
-            "patina-backdrop",
-            panel_render::backdrop_image(size[0], size[1], &rgb),
-            TextureOptions::LINEAR,
-        );
-        self.textures = Some(Textures {
-            backdrop,
-            backdrop_rgb: rgb,
-            backdrop_size: size,
-            frost: HashMap::new(),
+        crate::panel::dress(ctx);
+        ctx.all_styles_mut(|style| {
+            style.spacing.item_spacing = vec2(10.0, 10.0);
+            style.spacing.button_padding = vec2(10.0, 4.0);
         });
+    }
+
+    /// The sky's shader is installed, so the player may choose it.
+    pub fn set_gpu_available(&mut self, on: bool) {
+        self.can_draw_sky = on;
+    }
+
+    pub fn show_sky(&mut self, on: bool) {
+        self.sky = on;
+    }
+
+    /// Paint the plate at the window's size: at once the first time, and
+    /// after a resize as soon as the size has settled.
+    fn fit_plate(&mut self, ctx: &egui::Context) {
+        let screen = ctx.screen_rect().size().max(vec2(320.0, 240.0));
+        let size = [screen.x as usize, screen.y as usize];
+        if let Some(plate) = &self.plate {
+            if (0..2).all(|i| plate.size[i].abs_diff(size[i]) <= 8) {
+                return;
+            }
+            self.size_stable_frames = if self.pending_size == size {
+                self.size_stable_frames + 1
+            } else {
+                0
+            };
+            self.pending_size = size;
+            if self.size_stable_frames < 12 {
+                ctx.request_repaint();
+                return;
+            }
+        }
+        self.plate = Some(Plate::paint(ctx, size));
     }
 
     pub fn update(&mut self, ctx: &egui::Context) {
@@ -674,7 +622,9 @@ impl SynthUI {
             self.release_window_notes();
             return;
         }
-        self.ensure_textures(ctx);
+        self.fit_plate(ctx);
+        let sky = self.sky && self.can_draw_sky;
+        SKY.store(sky, AtomicOrdering::Relaxed);
 
         // A display refresh never waits for an audio buffer. Retain the
         // previous snapshot when audio owns the engine; controls and notes
@@ -807,7 +757,7 @@ impl SynthUI {
         // immediately and the `Doorbell` reports the engine; only what is
         // still in motion asks for another frame here.
         let moving = self.display.sounding()
-            || self.mood_energy > 0.01
+            || (sky && self.mood_energy > 0.01)
             || self.display.comp_gr > 0.05
             || self.comp_needle.abs() > 0.05
             || self.ghost_flash > 0.01;
@@ -819,29 +769,14 @@ impl SynthUI {
         self.sky_time += drift;
         let time = self.sky_time;
 
-        // Backdrop on the panels' shared layer, before they run: the WGSL
-        // sky when the GPU pipeline is live, the baked image otherwise.
-        // Glass panes paint here too, from last frame's rects, so they are
-        // always under the controls.
-        if GPU_ON.load(AtomicOrdering::Relaxed) {
+        // Behind everything: the sky, or the plate
+        let behind = ctx.layer_painter(egui::LayerId::background());
+        if sky {
             let mood = [self.mood_energy, self.mood_bright, self.sky_phase];
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            painter.add(aurora_gpu::sky_shape(ctx.screen_rect(), time, mood));
-            let mut rects = GLASS_RECTS.lock();
-            for (i, rect) in rects.drain(..).enumerate() {
-                let slot = (i as u32 + 1) % 64;
-                painter.add(aurora_gpu::glass_shape(
-                    rect,
-                    ctx.screen_rect(),
-                    time,
-                    12.0,
-                    mood,
-                    slot,
-                ));
-            }
-        } else if let Some(tex) = &self.textures {
-            ctx.layer_painter(egui::LayerId::background()).image(
-                tex.backdrop.id(),
+            behind.add(aurora_gpu::sky_shape(ctx.screen_rect(), time, mood));
+        } else if let Some(plate) = &self.plate {
+            behind.image(
+                plate.texture.id(),
                 ctx.screen_rect(),
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
@@ -852,10 +787,11 @@ impl SynthUI {
 
         egui::TopBottomPanel::top("header")
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                left: 86,
+                // macOS draws the window's three buttons in this corner
+                left: if cfg!(target_os = "macos") { 86 } else { 20 },
                 right: 20,
-                top: 12,
-                bottom: 10,
+                top: 9,
+                bottom: 7,
             }))
             .show(ctx, |ui| self.draw_header(ui));
 
@@ -881,7 +817,7 @@ impl SynthUI {
                 painter.set(bg_idx, Shape::Vec(rail_shapes(shelf)));
             });
 
-        let mut tex = self.textures.take();
+        let plate = self.plate.take();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 20,
@@ -898,28 +834,28 @@ impl SynthUI {
                     self.draw_preset_strip(ui);
                     let top = egui::Layout::left_to_right(egui::Align::TOP);
                     let full = ui.available_width();
-                    self.draw_oscillator_card(ui, tex.as_mut(), Some(full));
+                    self.draw_oscillator_card(ui, plate.as_ref(), Some(full));
                     ui.with_layout(top, |ui| {
-                        self.draw_envelope_card(ui, tex.as_mut(), None);
-                        self.draw_filter_card(ui, tex.as_mut(), None);
+                        self.draw_envelope_card(ui, plate.as_ref(), None);
+                        self.draw_filter_card(ui, plate.as_ref(), None);
                         let rest = ui.available_width();
-                        self.draw_filter_env_card(ui, tex.as_mut(), Some(rest));
+                        self.draw_filter_env_card(ui, plate.as_ref(), Some(rest));
                     });
                     ui.with_layout(top, |ui| {
-                        self.draw_lfo_card(ui, tex.as_mut(), None);
+                        self.draw_lfo_card(ui, plate.as_ref(), None);
                         let rest = ui.available_width();
-                        self.draw_effects_card(ui, tex.as_mut(), Some(rest));
+                        self.draw_effects_card(ui, plate.as_ref(), Some(rest));
                     });
-                    self.draw_rhythm_card(ui, tex.as_mut(), Some(full));
+                    self.draw_rhythm_card(ui, plate.as_ref(), Some(full));
                     // The master section: the bus compressor beside the output
                     // it feeds, as on the console's centre section
                     ui.with_layout(top, |ui| {
-                        self.draw_mix_bus_card(ui, tex.as_mut(), None);
+                        self.draw_mix_bus_card(ui, plate.as_ref(), None);
                         self.draw_scope(ui, bottom);
                     });
                 });
             });
-        self.textures = tex;
+        self.plate = plate;
     }
 
     /// Preset strip, in the spirit of the Minitmoog's preset panel
@@ -934,15 +870,15 @@ impl SynthUI {
         painter.text(
             pos2(bar.left() + 12.0, bar.center().y),
             Align2::LEFT_CENTER,
-            tracked("patch"),
-            FontId::proportional(9.0),
-            TXT_LOW,
+            "Patch",
+            FontId::proportional(13.0),
+            WELL_TXT,
         );
 
         // As many factory names as fit; the others are in the menu with the
         // player's own patches, under the name of the current one if it is
         // not on the strip
-        let cell_w = |name: &str| 22.0 + name.chars().count() as f32 * 7.2;
+        let cell_w = |name: &str| 22.0 + name.chars().count() as f32 * 6.6;
         let save_w = 54.0;
         let end = bar.right() - save_w - 11.0;
         let fitting = |menu_w: f32| {
@@ -953,7 +889,7 @@ impl SynthUI {
             };
             crate::patch::FACTORY.iter().take_while(fits).count()
         };
-        let mut menu_name = "more".to_string();
+        let mut menu_name = "More".to_string();
         let mut shown = fitting(cell_w(&menu_name) + 14.0);
         let on_strip = |n: usize| {
             let mut names = crate::patch::FACTORY[..n].iter();
@@ -978,7 +914,7 @@ impl SynthUI {
                 self.select_patch(name, text);
             }
             if selected {
-                gloss_fill(&painter, cell, 6.0);
+                brass_key(&painter, cell, 6.0);
             } else if changed {
                 painter.rect_stroke(
                     cell,
@@ -1000,7 +936,7 @@ impl SynthUI {
                 cell.center(),
                 Align2::CENTER_CENTER,
                 *name,
-                FontId::proportional(10.5),
+                FontId::proportional(13.5),
                 color,
             );
             if changed {
@@ -1058,12 +994,12 @@ impl SynthUI {
         painter.text(
             cell.center(),
             Align2::CENTER_CENTER,
-            tracked(if self.save_error.is_some() {
-                "failed"
+            if self.save_error.is_some() {
+                "Failed"
             } else {
-                "save"
-            }),
-            FontId::proportional(9.5),
+                "Save"
+            },
+            FontId::proportional(13.0),
             color,
         );
 
@@ -1085,7 +1021,7 @@ impl SynthUI {
         name: &str,
         shown: usize,
     ) {
-        let w = 36.0 + name.chars().count() as f32 * 7.2;
+        let w = 36.0 + name.chars().count() as f32 * 6.6;
         let cell = Rect::from_min_max(
             pos2(end - w, bar.top() + 4.0),
             pos2(end, bar.bottom() - 4.0),
@@ -1099,7 +1035,7 @@ impl SynthUI {
         let selected = current && self.patch_untouched();
         let painter = ui.painter();
         if selected {
-            gloss_fill(painter, cell, 6.0);
+            brass_key(painter, cell, 6.0);
         } else {
             let edge = if current { TOUCH } else { WELL_LINE };
             painter.rect_stroke(
@@ -1114,7 +1050,7 @@ impl SynthUI {
             pos2(cell.left() + 11.0, cell.center().y),
             Align2::LEFT_CENTER,
             name,
-            FontId::proportional(10.5),
+            FontId::proportional(13.5),
             color,
         );
         let tip = pos2(cell.right() - 13.0, cell.center().y + 2.0);
@@ -1140,7 +1076,7 @@ impl SynthUI {
                     let saved = self.saved.iter().map(|(n, t)| (n.as_str(), t.as_str()));
                     for (name, text) in factory.chain(saved) {
                         let on = self.is_chosen(name, text);
-                        let ink = if on { CYAN_BRIGHT } else { TXT };
+                        let ink = if on { TOUCH } else { TXT };
                         if ui
                             .selectable_label(on, RichText::new(name).color(ink))
                             .clicked()
@@ -1162,12 +1098,7 @@ impl SynthUI {
             .with_clip_rect(ui.ctx().screen_rect())
             .add(Shape::Noop);
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tracked("Patina"))
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::from_rgb(0xe8, 0xf2, 0xf5)),
-            );
+            ui.label(RichText::new("Patina").size(22.0).color(TOUCH_TXT));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1177,7 +1108,7 @@ impl SynthUI {
                 {
                     self.shift_octave(1);
                 }
-                let (chip, chip_resp) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::hover());
+                let (chip, chip_resp) = ui.allocate_exact_size(vec2(72.0, 24.0), Sense::hover());
                 chip_resp.on_hover_text("octave · arrow keys or + / -");
                 let painter = ui.painter();
                 painter.rect_filled(chip, CornerRadius::same(6), INSET);
@@ -1190,9 +1121,9 @@ impl SynthUI {
                 painter.text(
                     chip.center(),
                     Align2::CENTER_CENTER,
-                    format!("OCT {}", self.current_octave),
-                    FontId::monospace(10.5),
-                    CYAN,
+                    format!("Octave {}", self.current_octave),
+                    FontId::proportional(13.0),
+                    TXT,
                 );
                 if step_button(ui, "-")
                     .on_hover_text("octave down · arrow-down or -")
@@ -1201,19 +1132,30 @@ impl SynthUI {
                     self.shift_octave(-1);
                 }
                 if !self.offers.is_empty() {
+                    ui.add_space(12.0);
                     if let Some(channel) = sounds::row(ui, &self.offers, self.display.keys) {
                         self.voice_manager.lock().play_keys_on(channel);
                         self.display.keys = channel;
                     }
                 }
+                if self.can_draw_sky {
+                    ui.add_space(14.0);
+                    let (word, color) = ("Sky", if self.sky { TOUCH } else { TXT_MID });
+                    let word = RichText::new(word).size(13.0).color(color);
+                    if ui
+                        .add(egui::Button::new(word).frame(false))
+                        .on_hover_text("a living sky behind the controls")
+                        .clicked()
+                    {
+                        self.sky = !self.sky;
+                    }
+                }
             });
         });
-        ui.add_space(10.0);
         let screen = ui.ctx().screen_rect();
-        let core = ui.min_rect().expand2(vec2(0.0, 12.0));
         let rail = Rect::from_min_max(
-            pos2(screen.left(), screen.top()),
-            pos2(screen.right(), core.bottom()),
+            screen.min,
+            pos2(screen.right(), ui.min_rect().bottom() + 7.0),
         );
         ui.painter()
             .with_clip_rect(screen)
@@ -1223,12 +1165,12 @@ impl SynthUI {
     fn draw_oscillator_card(
         &mut self,
         ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
+        plate: Option<&Plate>,
         fill: Option<f32>,
     ) {
-        card(ui, "Oscillator", tex, fill, |ui| {
+        card(ui, "Oscillator", plate, fill, |ui| {
             ui.horizontal(|ui| {
-                ui.label(legend("osc 1"));
+                ui.label(legend("Osc 1"));
                 ui.vertical(|ui| {
                     ui.add_space(10.0);
                     if waveform_selector(ui, "osc1wave", &mut self.waveform) {
@@ -1334,7 +1276,7 @@ impl SynthUI {
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 for which in 1..=2usize {
-                    ui.label(legend(if which == 1 { "osc 2" } else { "osc 3" }));
+                    ui.label(legend(if which == 1 { "Osc 2" } else { "Osc 3" }));
                     let (wave, pitch, level) = if which == 1 {
                         (
                             &mut self.osc2_wave,
@@ -1374,13 +1316,13 @@ impl SynthUI {
                     }
                 }
                 ui.add_space(10.0);
-                ui.label(legend("circuit"));
+                ui.label(legend("Circuit"));
                 let circ_sel = match self.circuit {
                     CircuitModel::Moog => 0,
                     CircuitModel::Arp => 1,
                     CircuitModel::Digital => 2,
                 };
-                if let Some(i) = segmented(ui, "circuit", &["MOOG", "ARP", "DIGI"], circ_sel) {
+                if let Some(i) = segmented(ui, "circuit", &["Moog", "ARP", "Digi"], circ_sel) {
                     self.circuit = CircuitModel::from_value(i as f32);
                     Param::CircuitSel.apply(&mut self.voice_manager.lock(), i as f32);
                 }
@@ -1401,7 +1343,7 @@ impl SynthUI {
                     fmt_pct,
                 );
                 if let Some(i) =
-                    segmented(ui, "sync", &["FREE", "SYNC"], if self.sync { 1 } else { 0 })
+                    segmented(ui, "sync", &["Free", "Sync"], if self.sync { 1 } else { 0 })
                 {
                     self.sync = i == 1;
                     Param::SyncSel.apply(&mut self.voice_manager.lock(), i as f32);
@@ -1410,13 +1352,8 @@ impl SynthUI {
         });
     }
 
-    fn draw_envelope_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Envelope", tex, fill, |ui| {
+    fn draw_envelope_card(&mut self, ui: &mut egui::Ui, plate: Option<&Plate>, fill: Option<f32>) {
+        card(ui, "Envelope", plate, fill, |ui| {
             ui.horizontal(|ui| {
                 param_knob(
                     ui,
@@ -1454,13 +1391,8 @@ impl SynthUI {
         });
     }
 
-    fn draw_filter_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Filter", tex, fill, |ui| {
+    fn draw_filter_card(&mut self, ui: &mut egui::Ui, plate: Option<&Plate>, fill: Option<f32>) {
+        card(ui, "Filter", plate, fill, |ui| {
             ui.horizontal(|ui| {
                 param_knob(
                     ui,
@@ -1517,10 +1449,10 @@ impl SynthUI {
     fn draw_filter_env_card(
         &mut self,
         ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
+        plate: Option<&Plate>,
         fill: Option<f32>,
     ) {
-        card(ui, "Filter Env", tex, fill, |ui| {
+        card(ui, "Filter Env", plate, fill, |ui| {
             ui.horizontal(|ui| {
                 param_knob(
                     ui,
@@ -1566,8 +1498,8 @@ impl SynthUI {
         });
     }
 
-    fn draw_lfo_card(&mut self, ui: &mut egui::Ui, tex: Option<&mut Textures>, fill: Option<f32>) {
-        card(ui, "LFO", tex, fill, |ui| {
+    fn draw_lfo_card(&mut self, ui: &mut egui::Ui, plate: Option<&Plate>, fill: Option<f32>) {
+        card(ui, "LFO", plate, fill, |ui| {
             ui.horizontal(|ui| {
                 param_knob(
                     ui,
@@ -1623,18 +1555,13 @@ impl SynthUI {
         });
     }
 
-    fn draw_effects_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Effects", tex, fill, |ui| {
+    fn draw_effects_card(&mut self, ui: &mut egui::Ui, plate: Option<&Plate>, fill: Option<f32>) {
+        card(ui, "Effects", plate, fill, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(sublegend("Chorus"));
                     ui.add_space(4.0);
-                    let modes = ["OFF", "I", "II", "III", "IV"];
+                    let modes = ["Off", "I", "II", "III", "IV"];
                     let selected = match self.chorus_mode {
                         ChorusMode::Off => 0,
                         ChorusMode::I => 1,
@@ -1675,56 +1602,66 @@ impl SynthUI {
                 vseparator(ui, 150.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(sublegend("Reverb"));
-                    ui.horizontal(|ui| {
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Decay",
-                            Param::ReverbDecay,
-                            &mut self.reverb_decay,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Mix",
-                            Param::ReverbWet,
-                            &mut self.reverb_wet,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Spring",
-                            Param::SpringWet,
-                            &mut self.spring,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Echo",
-                            Param::EchoWet,
-                            &mut self.echo,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Time",
-                            Param::EchoTime,
-                            &mut self.echo_time,
-                            fmt_time,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Repeat",
-                            Param::EchoFeedback,
-                            &mut self.echo_feedback,
-                            fmt_pct,
-                        );
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(sublegend("Reverb"));
+                            ui.horizontal(|ui| {
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Decay",
+                                    Param::ReverbDecay,
+                                    &mut self.reverb_decay,
+                                    fmt_pct,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Mix",
+                                    Param::ReverbWet,
+                                    &mut self.reverb_wet,
+                                    fmt_pct,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Spring",
+                                    Param::SpringWet,
+                                    &mut self.spring,
+                                    fmt_pct,
+                                );
+                            });
+                        });
+                        vseparator(ui, 90.0);
+                        ui.vertical(|ui| {
+                            ui.label(sublegend("Echo"));
+                            ui.horizontal(|ui| {
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Mix",
+                                    Param::EchoWet,
+                                    &mut self.echo,
+                                    fmt_pct,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Time",
+                                    Param::EchoTime,
+                                    &mut self.echo_time,
+                                    fmt_time,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Repeat",
+                                    Param::EchoFeedback,
+                                    &mut self.echo_feedback,
+                                    fmt_pct,
+                                );
+                            });
+                        });
                     });
                     ui.horizontal_top(|ui| {
                         ui.vertical(|ui| {
@@ -1785,17 +1722,12 @@ impl SynthUI {
     /// The mix-bus compressor (buscomp.rs): IN switch, threshold, the three
     /// stepped switches, make-up, the parallel mix, the sidechain high-pass,
     /// and the moving-coil gain-reduction meter the card is known by.
-    fn draw_mix_bus_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Mix Bus", tex, fill, |ui| {
+    fn draw_mix_bus_card(&mut self, ui: &mut egui::Ui, plate: Option<&Plate>, fill: Option<f32>) {
+        card(ui, "Mix Bus", plate, fill, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.add_space(22.0);
-                    if let Some(i) = segmented(ui, "comp_in", &["OUT", "IN"], self.comp_in as usize)
+                    if let Some(i) = segmented(ui, "comp_in", &["Out", "In"], self.comp_in as usize)
                     {
                         self.comp_in = i == 1;
                         Param::CompIn.apply(&mut self.voice_manager.lock(), i as f32);
@@ -1826,10 +1758,12 @@ impl SynthUI {
                         "Release",
                         Param::CompRelease,
                         &mut self.comp_release,
-                        &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "AUTO"][..],
+                        &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "auto"][..],
                     ),
                 ] {
-                    if let Some(i) = rotary_switch(ui, label, *position, names, false) {
+                    let now = param.switch_value(*position as f32);
+                    let worn = crate::patch::init_value(param).is_some_and(|v| v != now);
+                    if let Some(i) = rotary_switch(ui, label, *position, names, worn, false) {
                         *position = i;
                         param.apply(&mut self.voice_manager.lock(), param.switch_value(i as f32));
                     }
@@ -1866,13 +1800,8 @@ impl SynthUI {
     /// The rhythm section: the 909 board's 21 knobs in one dense row
     /// (voice names ride the knob labels; the pads live on the keyboard
     /// shelf, under the right hand where the QWERTY cluster is).
-    fn draw_rhythm_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Rhythm 909", tex, fill, |ui| {
+    fn draw_rhythm_card(&mut self, ui: &mut egui::Ui, plate: Option<&Plate>, fill: Option<f32>) {
+        card(ui, "Rhythm 909", plate, fill, |ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             // Full-word group headers; the pictographic glyphs live only
             // on the pads by the keyboard
@@ -1936,8 +1865,8 @@ impl SynthUI {
         });
     }
 
-    /// Output oscilloscope. The one place the interface goes cyan: the
-    /// signal itself, trigger-stabilized on a rising zero crossing.
+    /// Output oscilloscope. The signal itself, in the green light
+    /// kept for sound, trigger-stabilized on a rising zero crossing.
     fn draw_scope(&self, ui: &mut egui::Ui, bottom: f32) {
         let width = ui.available_width().max(160.0);
         let height = (bottom - ui.cursor().top()).clamp(90.0, 170.0);
@@ -1962,12 +1891,12 @@ impl SynthUI {
         painter.text(
             pos2(rect.left() + 12.0, rect.top() + 6.0),
             Align2::LEFT_TOP,
-            tracked("out"),
-            FontId::proportional(8.5),
+            "Out",
+            FontId::proportional(12.0),
             WELL_TXT,
         );
         if self.notes_active {
-            painter.circle_filled(pos2(rect.left() + 40.0, rect.top() + 10.5), 2.0, CYAN);
+            painter.circle_filled(pos2(rect.left() + 40.0, rect.top() + 10.5), 2.0, PHOSPHOR);
         }
 
         let samples = &self.display.scope[..self.display.scope_len];
@@ -2021,7 +1950,7 @@ impl SynthUI {
         }
         // Filled min/max envelope as a translucent band
         let mut mesh = Mesh::default();
-        let band_color = Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 70);
+        let band_color = PHOSPHOR.gamma_multiply(0.27);
         for (i, chunk) in band.chunks_exact(2).enumerate() {
             let ((x, ty), (_, by)) = (chunk[0], chunk[1]);
             mesh.colored_vertex(pos2(x, ty), band_color);
@@ -2035,12 +1964,9 @@ impl SynthUI {
         painter.add(Shape::mesh(mesh));
         painter.add(Shape::line(
             mean_pts.clone(),
-            Stroke::new(
-                3.0_f32,
-                Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 40),
-            ),
+            Stroke::new(3.0_f32, PHOSPHOR.gamma_multiply(0.16)),
         ));
-        painter.add(Shape::line(mean_pts, Stroke::new(1.3_f32, CYAN)));
+        painter.add(Shape::line(mean_pts, Stroke::new(1.3_f32, PHOSPHOR)));
     }
 
     // -----------------------------------------------------------------------
@@ -2144,17 +2070,13 @@ impl SynthUI {
                         painter.rect_filled(
                             key_rect.expand(2.0),
                             rounding,
-                            Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, 50),
+                            TOUCH.gamma_multiply(0.20),
                         );
                     }
                     let hovered = hovered_note == Some(note) && !pressed;
                     painter.rect_filled(key_rect, rounding, if pressed { TOUCH } else { IVORY });
                     if hovered {
-                        painter.rect_filled(
-                            key_rect,
-                            rounding,
-                            Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, 34),
-                        );
+                        painter.rect_filled(key_rect, rounding, TOUCH.gamma_multiply(0.13));
                     }
                     if !pressed {
                         // Ivory sheen: light falls from the top
@@ -2163,8 +2085,8 @@ impl SynthUI {
                                 key_rect.min,
                                 pos2(key_rect.right(), key_rect.top() + 30.0),
                             ),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 60),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0),
+                            LAMPLIGHT.gamma_multiply(0.35),
+                            Color32::TRANSPARENT,
                         ));
                     }
                     let shade = Rect::from_min_max(
@@ -2186,12 +2108,8 @@ impl SynthUI {
                             pos2(key_rect.center().x, key_rect.max.y - 28.0),
                             Align2::CENTER_CENTER,
                             format!("C{}", self.current_octave + visual_octave as i32),
-                            FontId::proportional(8.5),
-                            if pressed {
-                                TOUCH_INK
-                            } else {
-                                Color32::from_rgb(0xb8, 0xb1, 0x9e)
-                            },
+                            FontId::proportional(11.0),
+                            if pressed { TOUCH_INK } else { KEY_HINT },
                         );
                     }
                     if let Some(hint) = self.key_hint(visual_octave, key_index) {
@@ -2199,12 +2117,8 @@ impl SynthUI {
                             pos2(key_rect.center().x, key_rect.max.y - 15.0),
                             Align2::CENTER_CENTER,
                             hint,
-                            FontId::proportional(10.0),
-                            if pressed {
-                                TOUCH_INK
-                            } else {
-                                Color32::from_rgb(0xa3, 0x9c, 0x88)
-                            },
+                            FontId::proportional(12.5),
+                            if pressed { TOUCH_INK } else { KEY_HINT },
                         );
                     }
                 }
@@ -2243,11 +2157,7 @@ impl SynthUI {
                         if pressed { TOUCH_DEEP } else { EBONY },
                     );
                     if hovered {
-                        painter.rect_filled(
-                            key_rect,
-                            rounding,
-                            Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, 60),
-                        );
+                        painter.rect_filled(key_rect, rounding, TOUCH.gamma_multiply(0.24));
                     }
                     if !pressed {
                         // Glossy ebony: lit top face
@@ -2256,8 +2166,8 @@ impl SynthUI {
                                 key_rect.min + vec2(1.0, 0.0),
                                 pos2(key_rect.right() - 1.0, key_rect.top() + 16.0),
                             ),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 34),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0),
+                            LAMPLIGHT.gamma_multiply(0.2),
+                            Color32::TRANSPARENT,
                         ));
                         let edge = Rect::from_min_max(
                             pos2(key_rect.min.x, key_rect.max.y - 4.0),
@@ -2277,8 +2187,8 @@ impl SynthUI {
                             pos2(key_rect.center().x, key_rect.max.y - 12.0),
                             Align2::CENTER_CENTER,
                             hint,
-                            FontId::proportional(9.5),
-                            if pressed { TOUCH_INK } else { TXT_LOW },
+                            FontId::proportional(12.0),
+                            if pressed { TOUCH_INK } else { WELL_TXT },
                         );
                     }
                 }
@@ -2322,15 +2232,11 @@ impl SynthUI {
                 painter.rect_filled(
                     r,
                     CornerRadius::same(5),
-                    Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, (lit * 110.0) as u8),
+                    PHOSPHOR.gamma_multiply(lit * 0.43),
                 );
             }
             if hovered {
-                painter.rect_filled(
-                    r,
-                    CornerRadius::same(5),
-                    Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14),
-                );
+                painter.rect_filled(r, CornerRadius::same(5), LAMPLIGHT.gamma_multiply(0.06));
             }
             // Lit top face, like the ebony keys
             painter.add(gradient_quad(
@@ -2338,13 +2244,13 @@ impl SynthUI {
                     r.min + vec2(1.0, 0.0),
                     pos2(r.right() - 1.0, r.top() + 12.0),
                 ),
-                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 26),
-                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0),
+                LAMPLIGHT.gamma_multiply(0.12),
+                Color32::TRANSPARENT,
             ));
             painter.rect_stroke(
                 r,
                 CornerRadius::same(5),
-                Stroke::new(1.0_f32, if lit > 0.3 { TOUCH } else { EBONY_EDGE }),
+                Stroke::new(1.0_f32, if lit > 0.3 { PHOSPHOR } else { EBONY_EDGE }),
                 egui::StrokeKind::Inside,
             );
             let glyph_rect = Rect::from_center_size(
@@ -2355,19 +2261,15 @@ impl SynthUI {
                 painter,
                 glyph_rect,
                 glyph,
-                if lit > 0.25 {
-                    CYAN_BRIGHT
-                } else {
-                    Color32::from_rgb(0xd8, 0xdd, 0xe2)
-                },
+                if lit > 0.25 { Color32::WHITE } else { TXT_MID },
                 ghost,
             );
             painter.text(
                 pos2(r.center().x, r.bottom() - 8.0),
                 Align2::CENTER_CENTER,
                 hint,
-                FontId::monospace(8.5),
-                if lit > 0.25 { CYAN } else { WELL_TXT },
+                FontId::proportional(11.0),
+                if lit > 0.25 { PHOSPHOR } else { WELL_TXT },
             );
             if hovered && down {
                 struck = Some(idx);
@@ -2865,9 +2767,8 @@ mod tests {
         let mut ui = SynthUI::new(Arc::clone(&vm));
         let (name, text) = crate::patch::FACTORY[1];
         let (init, init_text) = crate::patch::FACTORY[0];
-        let lit = |ui: &SynthUI, name: &str, text: &str| {
-            ui.is_chosen(name, text) && ui.patch_untouched()
-        };
+        let lit =
+            |ui: &SynthUI, name: &str, text: &str| ui.is_chosen(name, text) && ui.patch_untouched();
         assert!(lit(&ui, init, init_text), "the synth powers on in Init");
         ui.select_patch(name, text);
         assert!(lit(&ui, name, text) && !lit(&ui, init, init_text));

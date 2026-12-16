@@ -7,9 +7,9 @@ use crate::keys::Offer;
 
 const HEIGHT: f32 = 24.0;
 /// The word in front of the names.
-const LEGEND: f32 = 48.0;
+const LEGEND: f32 = 78.0;
 /// A longer name is cut short; the hover text has all of it.
-const CELL_MAX: f32 = 110.0;
+const CELL_MAX: f32 = 130.0;
 
 /// Draw the row. Returns the channel of the sound that was clicked.
 pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u16> {
@@ -22,7 +22,6 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
     let room = ui.available_width() - LEGEND - 24.0;
     let scale = (room / wanted).clamp(0.1, 1.0);
 
-    ui.add_space(12.0);
     let size = vec2(LEGEND + wanted * scale + 4.0, HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter().clone();
@@ -36,9 +35,9 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
     painter.text(
         pos2(bar.left() + 10.0, bar.center().y),
         Align2::LEFT_CENTER,
-        tracked("keys"),
-        FontId::proportional(9.0),
-        TXT_LOW,
+        "Keys play",
+        FontId::proportional(13.0),
+        WELL_TXT,
     );
 
     let mut clicked = None;
@@ -50,7 +49,7 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
         let response = ui.interact(cell, ui.id().with(("keys", channel)), Sense::click());
         let lit = channel == playing;
         if lit {
-            gloss_fill(&painter, cell, 5.0);
+            brass_key(&painter, cell, 5.0);
         }
         let color = if lit {
             TOUCH_INK
@@ -61,7 +60,7 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
         };
         let mut text = egui::text::LayoutJob::simple_singleline(
             name.to_string(),
-            FontId::proportional(10.5),
+            FontId::proportional(13.0),
             color,
         );
         text.wrap = egui::text::TextWrapping::truncate_at_width(w - 8.0);
@@ -150,7 +149,7 @@ mod tests {
         let ctx = egui::Context::default();
         window(&ctx, &mut ui, WINDOW[0], vec![]);
         let output = window(&ctx, &mut ui, WINDOW[0], vec![]);
-        assert!(find(&output, &tracked("Patina")).is_some());
-        assert!(find(&output, &tracked("keys")).is_none());
+        assert!(find(&output, "Patina").is_some());
+        assert!(find(&output, "Keys play").is_none());
     }
 }
