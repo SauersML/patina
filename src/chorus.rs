@@ -113,6 +113,11 @@ pub struct Chorus {
     /// to (1 - m) dry + wet, half the signal swing in one sample, and Off
     /// dropped the voices along with the whole wet signal at once.
     mix_heard: f32,
+    /// The same for what the tracks send: 1 from the first send on, 0 once
+    /// Off has faded it out. The sends used to stop within one sample.
+    send_heard: f32,
+    /// Samples since something was last sent, up to the length of the line
+    unsent: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -194,6 +199,8 @@ impl Chorus {
             voices_heard: false,
             wet_dry_mix: 0.5,
             mix_heard: 0.0,
+            send_heard: 0.0,
+            unsent: size,
         }
     }
 
@@ -325,14 +332,27 @@ impl Chorus {
         send_left: f32,
         send_right: f32,
     ) -> (f32, f32) {
-        if self.mode == ChorusMode::Off {
+        let off = self.mode == ChorusMode::Off;
+        let sent = send_left != 0.0 || send_right != 0.0;
+        if sent && !off && self.unsent == self.size {
+            // (nothing was sounding: a note keeps its attack)
+            self.send_heard = 1.0;
+        } else if sent || off {
+            let target = if off { 0.0 } else { 1.0 };
+            self.send_heard += (target - self.send_heard) * self.depth_smooth_k;
+        }
+        self.unsent = if sent { 0 } else { (self.unsent + 1).min(self.size) };
+        if off {
             self.mix_heard += (0.0 - self.mix_heard) * self.depth_smooth_k;
-            if self.mix_heard < 1e-4 {
-                if self.mix_heard != 0.0 {
+            // (the sends well past hearing: what they left in the line loses
+            // only 12 dB a round, and emptying it cuts that off)
+            if self.mix_heard < 1e-4 && self.send_heard < 1e-8 {
+                if self.mix_heard != 0.0 || self.send_heard != 0.0 {
                     // Faded out: empty the line, so switching back on
                     // starts from silence rather than replaying the audio
                     // it held when it was switched off
                     self.mix_heard = 0.0;
+                    self.send_heard = 0.0;
                     self.buffer_left.fill(0.0);
                     self.buffer_right.fill(0.0);
                     self.low_pass_left.prev = 0.0;
@@ -375,8 +395,8 @@ impl Chorus {
         };
 
         let m = self.mix_heard.clamp(0.0, 1.0);
-        let fed_left = input_left * m + send_left;
-        let fed_right = input_right * m + send_right;
+        let fed_left = input_left * m + send_left * self.send_heard;
+        let fed_right = input_right * m + send_right * self.send_heard;
 
         let high_passed_left = self.high_pass_left.process(fed_left);
         let high_passed_right = self.high_pass_right.process(fed_right);
@@ -400,7 +420,7 @@ impl Chorus {
 
         // BBD hiss rides the line at the level the line is actually fed
         let n_gain = if send_left != 0.0 || send_right != 0.0 {
-            m.max(0.25)
+            m.max(0.25 * self.send_heard)
         } else {
             m
         };
@@ -867,6 +887,76 @@ mod tests {
             ghost < 0.01,
             "re-engaged chorus replayed old audio: {ghost}"
         );
+    }
+
+    /// `count` samples of a sine that is only sent, from sample `n` on, and
+    /// the largest second difference in what comes out.
+    fn send_sine(chorus: &mut Chorus, hz: f32, n: &mut usize, last: &mut [f32; 2], count: usize) -> f32 {
+        let mut step = 0.0f32;
+        for _ in 0..count {
+            // (whole periods in 2400 samples: five at 100 Hz, eleven at 220)
+            let x = (std::f32::consts::TAU * hz * (*n % 2400) as f32 / 48000.0).sin() * 0.5;
+            let (y, _) = chorus.process_with_send(0.0, 0.0, x, x);
+            step = step.max((y - 2.0 * last[0] + last[1]).abs());
+            *last = [y, last[0]];
+            *n += 1;
+        }
+        step
+    }
+
+    /// The switch fades what the tracks send as it fades the bus, off and on
+    /// again under a held note, also with the bus kept dry (`chorus_mix 0`).
+    /// At 100 Hz the rounds in the line add up, so that emptying it would show.
+    #[test]
+    fn the_sends_fade_with_the_switch() {
+        for (mix, hz, place) in (0..40).map(|i| ([0.0, 0.8][i / 20], [100.0, 220.0][i / 10 % 2], i % 10)) {
+            let mut chorus = Chorus::new(48000.0);
+            chorus.set_hiss(0.0);
+            let (mut n, mut last) = (0, [0.0; 2]);
+            chorus.set_mode(ChorusMode::II);
+            chorus.set_mix(mix);
+            send_sine(&mut chorus, hz, &mut n, &mut last, 4800);
+            let steady = send_sine(&mut chorus, hz, &mut n, &mut last, 24_000 + place * 1009);
+            assert!(steady > 1e-4, "nothing is heard: {steady}");
+            chorus.set_mode(ChorusMode::Off);
+            let off = send_sine(&mut chorus, hz, &mut n, &mut last, 4800);
+            let emptied = send_sine(&mut chorus, hz, &mut n, &mut last, 19_200);
+            assert_eq!(last, [0.0; 2], "off, and still heard");
+            chorus.set_mode(ChorusMode::II);
+            chorus.set_mix(mix);
+            let on = send_sine(&mut chorus, hz, &mut n, &mut last, 4800);
+            // (a glide sets in with a corner of its own, up to twice as sharp)
+            assert!(
+                off < 4.0 * steady && emptied < 0.2 * steady && on < 4.0 * steady,
+                "mix {mix}, {hz} Hz, place {place}: {off} going off, {emptied} at its end, {on} coming on; steady {steady}"
+            );
+        }
+    }
+
+    /// Switched off, the line forgets what was sent, and the next note after
+    /// a silence is sent in full from its first sample.
+    #[test]
+    fn a_switched_off_line_keeps_no_sends() {
+        let mut chorus = Chorus::new(48000.0);
+        chorus.set_hiss(0.0);
+        let (mut n, mut last) = (0, [0.0; 2]);
+        chorus.set_mode(ChorusMode::II);
+        chorus.set_mix(0.0);
+        send_sine(&mut chorus, 220.0, &mut n, &mut last, 9600);
+        chorus.set_mode(ChorusMode::Off);
+        send_sine(&mut chorus, 220.0, &mut n, &mut last, 24_000);
+        chorus.set_mode(ChorusMode::II);
+        chorus.set_mix(0.0);
+        let old = (0..4800).map(|_| chorus.process(0.0, 0.0).0.abs()).fold(0.0, f32::max);
+        assert_eq!(old, 0.0, "it played old audio");
+        // What the first sample of a send leaves in the line
+        let first = |c: &mut Chorus| {
+            c.process_with_send(0.0, 0.0, 0.5, 0.5);
+            c.buffer_left[(c.index + c.size - 1) % c.size]
+        };
+        let mut fresh = Chorus::new(48000.0);
+        fresh.set_mode(ChorusMode::II);
+        assert_eq!(first(&mut chorus), first(&mut fresh), "the note lost its attack");
     }
 
     /// A held sine through the chorus, on the bus or as a send, while the
