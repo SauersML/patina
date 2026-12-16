@@ -2,7 +2,7 @@
 // song through the full engine faster than realtime and writes a stereo
 // 32-bit float WAV — analysis-grade, so even the tape noise floor (well
 // below the 16-bit LSB) survives the file format. `--bits 16` writes
-// dithered 16-bit PCM instead, for delivery.
+// dithered 16-bit PCM instead, for delivery, and `--bits 24` the same at 24.
 
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Error, ErrorKind, Read, Result, Seek, SeekFrom, Write};
@@ -18,7 +18,7 @@ pub(crate) struct Meter {
     hops: [f64; 4],
     completed_hops: usize,
     frames: usize,
-    peak: f32,
+    pub(crate) peak: f32,
     square_sum: f64,
     blocks: Vec<f64>,
 }
@@ -174,7 +174,7 @@ fn render_stems_cut(
             total,
             threads,
             None,
-            Some(&channels),
+            crate::pipeline::Outputs::Stems(&channels),
             crate::song::card_lanes(),
         );
         let mut files = tapped
@@ -378,7 +378,8 @@ impl RenderOptions {
     --lufs <N>       a finished master: turn the mix up into a limiter until it
                      reads N LUFS (-14 suits streaming), true peak -1 dBTP
                      (--render, --say)
-    --bits <N>       sample format of --render, --render-stems and --say:
+    --bits <N>       sample format of --render, --render-stems, --multitrack
+                     and --say:
                      32 = float (default, analysis-grade), 24 and 16 = PCM
                      with TPDF dither (16: half the size, plays anywhere)
     --threads <N>    threads one render runs on (default: every core; the
@@ -430,7 +431,7 @@ impl RenderOptions {
 
 /// How fast `n` frames were rendered. On a shared machine the wall clock
 /// measures the neighbours, so the CPU time, this render's own, is beside it.
-fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>) {
+pub(crate) fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>) {
     let seconds = n as f64 / 48000.0;
     let elapsed = start.elapsed().as_secs_f64();
     let cpu = cpu_seconds().zip(cpu).map_or(String::new(), |(b, a)| format!(", {:.2}s of CPU", b - a));
@@ -441,7 +442,7 @@ fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>
 }
 
 /// CPU seconds this process has used, on every thread.
-fn cpu_seconds() -> Option<f64> {
+pub(crate) fn cpu_seconds() -> Option<f64> {
     #[cfg(unix)]
     {
         extern "C" {
@@ -583,14 +584,17 @@ fn write_wav(
 /// goes. Peak normalization then scales the file in bounded chunks,
 /// preserving the single stochastic engine performance; a 16- or 24-bit file is
 /// converted from it in place, the gain folded into that one pass.
-struct WavFile {
+pub(crate) struct WavFile {
     file: BufWriter<std::fs::File>,
     data_len: u32,
-    meter: Meter,
+    pub(crate) meter: Meter,
 }
 
+/// The seed of a bounce's dither.
+const DITHER: u32 = 0x16B1_D17E;
+
 impl WavFile {
-    fn create(path: &str, frames: usize) -> Result<Self> {
+    pub(crate) fn create(path: &str, frames: usize) -> Result<Self> {
         let data_len = frames
             .checked_mul(8)
             .and_then(|n| u32::try_from(n).ok())
@@ -613,16 +617,30 @@ impl WavFile {
     }
 
     #[inline]
-    fn push(&mut self, frame: (f32, f32)) -> Result<()> {
+    pub(crate) fn push(&mut self, frame: (f32, f32)) -> Result<()> {
         self.meter.push(frame);
         self.file.write_all(&frame.0.to_le_bytes())?;
         self.file.write_all(&frame.1.to_le_bytes())
     }
 
     fn finish(self, normalize: bool, format: SampleFormat) -> Result<(f32, f32, f32)> {
+        let mut gain = 1.0;
+        if normalize && self.meter.peak > 1e-6 {
+            gain = 0.891 / self.meter.peak;
+            println!(
+                "Normalized: peak {:.3} -> -1 dBFS ({:+.1} dB)",
+                self.meter.peak,
+                20.0 * gain.log10()
+            );
+        }
+        self.finish_at(gain, format, DITHER)
+    }
+
+    /// The same at a gain of the caller's, and with a dither of its own.
+    pub(crate) fn finish_at(self, gain: f32, format: SampleFormat, dither: u32) -> Result<(f32, f32, f32)> {
         let Self { file, data_len, meter } = self;
         let file = file.into_inner().map_err(|e| e.into_error())?;
-        finish_wav(file, data_len, meter, normalize, format)
+        finish_wav(file, data_len, meter, gain, format, dither)
     }
 }
 
@@ -630,40 +648,30 @@ fn finish_wav(
     mut file: std::fs::File,
     data_len: u32,
     meter: Meter,
-    normalize: bool,
+    gain: f32,
     format: SampleFormat,
+    dither: u32,
 ) -> Result<(f32, f32, f32)> {
-    let gain = if normalize && meter.peak > 1e-6 {
-        let gain = 0.891 / meter.peak;
-        if format == SampleFormat::Float32 {
-            let mut chunk = [0u8; 64 * 1024];
-            let mut offset = 44u64;
-            let end = offset + data_len as u64;
-            while offset < end {
-                let n = ((end - offset) as usize).min(chunk.len());
-                file.seek(SeekFrom::Start(offset))?;
-                file.read_exact(&mut chunk[..n])?;
-                for bytes in chunk[..n].chunks_exact_mut(4) {
-                    let sample = f32::from_le_bytes(bytes.try_into().unwrap()) * gain;
-                    bytes.copy_from_slice(&sample.to_le_bytes());
-                }
-                file.seek(SeekFrom::Start(offset))?;
-                file.write_all(&chunk[..n])?;
-                offset += n as u64;
+    if format == SampleFormat::Float32 && gain != 1.0 {
+        let mut chunk = [0u8; 64 * 1024];
+        let mut offset = 44u64;
+        let end = offset + data_len as u64;
+        while offset < end {
+            let n = ((end - offset) as usize).min(chunk.len());
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut chunk[..n])?;
+            for bytes in chunk[..n].chunks_exact_mut(4) {
+                let sample = f32::from_le_bytes(bytes.try_into().unwrap()) * gain;
+                bytes.copy_from_slice(&sample.to_le_bytes());
             }
-            file.flush()?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(&chunk[..n])?;
+            offset += n as u64;
         }
-        println!(
-            "Normalized: peak {:.3} -> -1 dBFS ({:+.1} dB)",
-            meter.peak,
-            20.0 * gain.log10()
-        );
-        gain
-    } else {
-        1.0
-    };
+        file.flush()?;
+    }
     if format != SampleFormat::Float32 {
-        float_to_pcm_in_place(&mut file, data_len, gain, format)?;
+        float_to_pcm_in_place(&mut file, data_len, gain, format, dither)?;
     }
     Ok(meter.levels(gain))
 }
@@ -694,16 +702,17 @@ fn write_header(w: &mut impl Write, data_len: u32, format: SampleFormat) -> Resu
 /// same file, scaling by `gain` on the way. Each 4-byte float becomes a
 /// shorter sample, so the write position always trails the read position and
 /// no second file is needed. The dither is TPDF (two independent uniforms,
-/// a triangle one LSB either side) from a fixed seed, so a bounce is
+/// a triangle one LSB either side) from the seed given, so a bounce is
 /// reproducible to the bit.
 fn float_to_pcm_in_place(
     file: &mut std::fs::File,
     data_len: u32,
     gain: f32,
     format: SampleFormat,
+    dither: u32,
 ) -> Result<()> {
     let bytes = if format == SampleFormat::Pcm24 { 3 } else { 2 };
-    let mut rng = crate::rng::Rng::new(crate::rng::seed(0x16B1_D17E));
+    let mut rng = crate::rng::Rng::new(crate::rng::seed(dither));
     let mut chunk = [0u8; 64 * 1024];
     let mut out = [0u8; 48 * 1024];
     let end = 44 + data_len as u64;
