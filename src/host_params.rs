@@ -861,6 +861,12 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
     Ok(defs.iter().map(value).collect())
 }
 
+/// The knobs as the Audio Unit saves them: one line for each, `<id> <value>`.
+/// `{:?}` on f32 round-trips exactly through str::parse.
+pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32) -> String {
+    defs.iter().enumerate().map(|(i, def)| format!("{} {:?}\n", def.id(), value(i))).collect()
+}
+
 /// Route one MIDI note-on to the keyboard voices or, on GM channel 10
 /// (0-indexed 9), the live 909 board (board 0; a song's further kit
 /// tracks have boards of their own). Velocity is 0..1.
