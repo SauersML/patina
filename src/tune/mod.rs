@@ -690,11 +690,17 @@ fn some_of(notes: &[usize]) -> String {
 
 /// Say which notes (from 1) have no written one to go to, and which of two
 /// reasons it is: nobody wrote it (`nowhere`), or that isn't clear.
-fn left_alone(what: &str, which: &[usize], nowhere: impl Fn(usize) -> bool, warnings: &mut Vec<String>) {
+fn left_alone(
+    what: &str,
+    which: &[usize],
+    nowhere: impl Fn(usize) -> bool,
+    hint: &str,
+    warnings: &mut Vec<String>,
+) {
     let (new, unclear): (Vec<usize>, Vec<usize>) = which.iter().partition(|&&k| nowhere(k));
     for (notes, why) in [(unclear, "no written note is clearly its own"), (new, "written nowhere")] {
         if !notes.is_empty() {
-            warnings.push(format!("tune: {} for {}: {}", what, some_of(&notes), why));
+            warnings.push(format!("tune: {} for {}: {}{}", what, some_of(&notes), why, hint));
         }
     }
 }
@@ -781,7 +787,7 @@ pub fn plan(
     if timing > 0.0 && !req.melody.is_empty() {
         let (starts, lost) = to_melody(notes, &found, &req.melody, timing, placed.as_deref());
         onsets = Some(starts);
-        left_alone("time as sung", &lost, |k| found[k - 1].place, &mut warnings);
+        left_alone("time as sung", &lost, |k| found[k - 1].place, "", &mut warnings);
     }
     let mut plans: Vec<Plan> = Vec::with_capacity(notes.len());
     // what the hand asks of each note's time: later by, and how long, beats
@@ -886,8 +892,11 @@ pub fn plan(
         alone[k] = false;
     }
     let alone: Vec<usize> = (0..notes.len()).filter(|&k| alone[k]).map(|k| k + 1).collect();
-    let pitch = if req.scale.is_some() { "pitch by the scale" } else { "pitch as sung" };
-    left_alone(pitch, &alone, |k| found[k - 1].pitch, &mut warnings);
+    let (pitch, hint) = match req.scale {
+        Some(_) => ("pitch by the scale", ""),
+        None => ("pitch as sung", " (scale= would tune them)"),
+    };
+    left_alone(pitch, &alone, |k| found[k - 1].pitch, hint, &mut warnings);
     // legato pairs stay joined: a moved onset moves the note before's end
     for k in 1..plans.len() {
         if notes[k].joined {
@@ -1982,7 +1991,8 @@ mod tests {
         let mut req = with_melody(&melody, Some(1.0));
         let (plans, warnings) = plan(&an, &req, &|_| 0.5);
         assert!(plans[0].to == 6104.0 && plans[0].out_start == 0.2, "{:?}", plans);
-        assert_eq!(warnings[1..], ["tune: pitch as sung for 1: no written note is clearly its own"]);
+        let hint = "(scale= would tune them)";
+        assert_eq!(warnings[1..], [format!("tune: pitch as sung for 1: no written note is clearly its own {hint}")]);
         req.scale = Some(Scale::parse("chromatic").unwrap());
         let (plans, warnings) = plan(&an, &req, &|_| 0.5);
         assert!(plans[0].to == 6100.0 && plans[0].out_start == 0.2, "{:?}", plans);
@@ -2076,7 +2086,9 @@ mod tests {
         let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
         assert!(plans[2].out_start == 9.0 && (plans[3].out_start - 9.3).abs() < 1e-9, "{:?}", plans);
         assert!(plans[2].to == 6500.0 && plans[3].to == 6400.0, "{:?}", plans);
-        assert_eq!(warnings, ["tune: time as sung for 3, 4: written nowhere", "tune: pitch as sung for 3, 4: written nowhere"]);
+        let time = "tune: time as sung for 3, 4: written nowhere";
+        let pitch = "tune: pitch as sung for 3, 4: written nowhere (scale= would tune them)";
+        assert_eq!(warnings, [time, pitch]);
     }
 
     #[test]
