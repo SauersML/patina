@@ -24,7 +24,10 @@
 // period would carry its neighbour's pulse: an echo). In unvoiced
 // stretches the grain is read at tau itself (noise is not repeated
 // period by period, so a stretched breath does not buzz) and the marks
-// keep their analysis spacing. Half-windows are raised cosines whose
+// keep their analysis spacing. Every voiced run starts at its own place on
+// the output clock: a corrected phrase ends up to half a period off the
+// marks, and without that start every later phrase would come out as much
+// too early or late. Half-windows are raised cosines whose
 // neighbours' halves sum to exactly one, so with no pitch or time change
 // the output is the take itself (to rounding): what nobody asked to
 // change is not touched.
@@ -467,20 +470,34 @@ pub fn render(
                 take_len.max(1.0)
             }
         };
+        // the first mark of every voiced run, and its place in the output
+        let starts: Vec<(usize, f64)> = (1..marks.len())
+            .filter(|&i| marks[i].voiced && !marks[i - 1].voiced)
+            .map(|i| (i, map.to_out(marks[i].pos)))
+            .collect();
+        let mut coming = 0;
         let mut t = 0.0f64;
         let end = out_len as f64;
         while t < end + 1.0 {
+            while coming < starts.len() && starts[coming].1 <= t + 1e-6 {
+                coming += 1;
+            }
+            let start = starts.get(coming).copied();
             let tau = map.to_take(t);
-            let m = nearest(tau);
+            let mut m = nearest(tau);
+            if let Some((first, _)) = start {
+                m = m.min(first - 1); // not before its place
+            }
             let mk = marks[m];
             let (src, cap_l, cap_r, step) = if mk.voiced {
                 let r = (ctl.ratio)(mk.pos).clamp(0.25, 4.0);
                 let right = spacing(m);
-                let left = if m > 0 {
-                    mk.pos - marks[m - 1].pos
-                } else {
-                    right
-                };
+                // back to the pulse before; the breath between two runs has none
+                let left = marks[..m]
+                    .iter()
+                    .rev()
+                    .find(|k| k.voiced)
+                    .map_or(f64::INFINITY, |k| mk.pos - k.pos);
                 (mk.pos, left, right, right / r)
             } else {
                 // unvoiced: read where the clock is, keep the analysis spacing
@@ -497,7 +514,15 @@ pub fn render(
                 k,
                 gain,
             });
-            t += step.max(1.0);
+            let step = step.max(1.0);
+            t = match start {
+                Some((_, place)) if place - t < step + 1e-6 => place,
+                // two even steps rather than a whole one and a sliver
+                Some((_, place)) if !mk.voiced && place - t < 2.0 * step => {
+                    t + 0.5 * (place - t)
+                }
+                _ => t + step,
+            };
         }
     }
     let mut outs: Vec<Vec<f32>> = channels.iter().map(|_| vec![0.0f32; out_len]).collect();
@@ -612,6 +637,53 @@ mod tests {
             worst,
             peak
         );
+    }
+
+    #[test]
+    fn an_edit_ends_with_its_phrase() {
+        // the first and third phrase go a semitone up; a noisy breath comes
+        // before the second, and the fourth follows the third without a rest
+        let rate = 48000.0;
+        let mut x = voice(196.0, 1.0, rate);
+        let peak = x.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        let mut seed = 1u32;
+        for v in &mut x[12000..15000] {
+            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            *v = 0.2 * peak * (seed as f32 / u32::MAX as f32 * 2.0 - 1.0);
+        }
+        let runs = [
+            (2000.0, 12000.0),
+            (15000.0, 26000.0),
+            (29000.0, 38000.0),
+            (38000.0, 47000.0),
+        ];
+        let sung = |p: f64| runs.iter().any(|&(a, b)| (a..b).contains(&p));
+        let m = marks(&x, rate, &|p| if sung(p) { 196.0 } else { 0.0 }, &runs);
+        let up = |p: f64| {
+            if p < 12000.0 || (29000.0..38000.0).contains(&p) {
+                2f64.powf(1.0 / 12.0)
+            } else {
+                1.0
+            }
+        };
+        let one = |_: f64| 1.0;
+        let ctl = Controls {
+            ratio: &up,
+            formant: &one,
+            gain: &one,
+        };
+        let out = render(&[&x], &m, &TimeMap::identity(), x.len(), &ctl);
+        let off = |a: usize, b: usize| {
+            (a..b).fold(0.0f32, |w, i| w.max((x[i] - out[0][i]).abs())) / peak
+        };
+        assert!(off(3000, 11000) > 0.1, "the first phrase did not change");
+        assert!(off(30000, 37000) > 0.1, "the third phrase did not change");
+        // from three periods after each until a period before the next, every
+        // sample is the take's, to rounding
+        for (a, b) in [(12735, 28755), (38735, x.len())] {
+            let rest = off(a, b);
+            assert!(rest < 1e-6, "{}..{} off by {} of the peak", a, b, rest);
+        }
     }
 
     #[test]

@@ -1283,8 +1283,8 @@ mod tests {
             check::report(&c, None)
         );
         // and its pitch line, frame by frame over its core, is the take's
-        // (the waveform itself may sit a fraction of a period later: PSOLA
-        // keeps the grain clock running from the moved note)
+        // (the waveform itself may sit a fraction of a period later: within
+        // a phrase the grain clock runs on from the moved note)
         let (ca, cb) = notes::core(an.notes[1].a, an.notes[1].b, an.track.hop);
         for j in ca..cb {
             let (p0, p1) = (an.curves.pitch[j], c.out_curves.pitch[j]);
