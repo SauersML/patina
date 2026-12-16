@@ -679,10 +679,15 @@ impl Voice {
 
     pub fn set_sync(&mut self, on: bool) {
         if on && !self.sync_on {
-            self.oscs[1].hold();
-            self.late = None;
+            self.restart_sync();
         }
         self.sync_on = on;
+    }
+
+    /// What waits a step under sync starts over from where the cores stand.
+    fn restart_sync(&mut self) {
+        self.oscs[1].hold();
+        self.late = None;
     }
 
     pub fn set_ring(&mut self, amount: f32) {
@@ -752,6 +757,7 @@ impl Voice {
                 osc.reset_phase(0.25);
             }
             self.supersaw.sync();
+            self.restart_sync();
         }
         if reassign {
             self.envelope.note_on_stolen();
@@ -1552,6 +1558,37 @@ mod tests {
         for (levels, name) in [([0.0, 1.0, 0.0], "2"), ([0.0, 0.0, 1.0], "3")] {
             let off = first.iter().zip(run(levels)).skip(100).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(off < 0.01, "oscillator {name} is off oscillator 1 by {off} V");
+        }
+    }
+
+    /// Sync switched on in the middle of a note picks up the wave where it
+    /// stands, however long ago it was last on.
+    #[test]
+    fn hard_sync_comes_on_without_a_jump() {
+        let sr = 48_000.0;
+        let mut v = Voice::new(sr, 1);
+        v.set_circuit(CircuitModel::Digital);
+        v.set_waveform(Waveform::Sine);
+        v.set_osc_waveform(1, Waveform::Sine);
+        v.set_detune(0.0);
+        v.set_osc_level(1, 1.0);
+        for osc in &mut v.oscs {
+            osc.reset_phase(0.25);
+            osc.set_frequency(100.0);
+        }
+        let mut last: Option<f32> = None;
+        for n in 0..9_600 {
+            if n % 1_234 == 600 {
+                v.set_sync(!v.sync_on);
+            }
+            let k = v.fm_mean_k;
+            let y = v.osc_core(1.0, 0.5, k, sr);
+            if let Some(last) = last.replace(y) {
+                // Two sines of 5 V at 100 Hz rise by 0.06 V a sample at most
+                // behind the mixer, and a switch skips or repeats one sample
+                let step = (y - last).abs();
+                assert!(step < 0.15, "sample {n}: a jump of {step} V");
+            }
         }
     }
 
