@@ -1,7 +1,6 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, SizedSample};
 use dasp_sample::FromSample;
-#[cfg(any(windows, test))]
 use eframe::egui_wgpu::wgpu;
 use eframe::{egui, egui_wgpu};
 use parking_lot::Mutex;
@@ -23,7 +22,15 @@ use patina::voice_manager::VoiceManager;
 const RESCAN_EVERY: Duration = Duration::from_secs(1);
 
 impl eframe::App for SynthApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // A picture drawn without a graphics card takes a while. wgpu takes the
+        // next one all the same, and on Windows they pile up: seconds from a
+        // click to its picture, and a crash when the window closes.
+        if self.by_hand {
+            if let Some(pen) = frame.wgpu_render_state() {
+                let _ = pen.device.poll(wgpu::Maintain::Wait);
+            }
+        }
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
             if let Some(booth) = self.sound.look() {
@@ -57,6 +64,8 @@ impl eframe::App for SynthApp {
 
 struct SynthApp {
     ui: SynthUI,
+    /// There is no graphics card: the processor draws the window.
+    by_hand: bool,
     sound: Sound,
     /// Owns every open MIDI input; dropping the app closes the ports.
     midi: MidiHandler,
@@ -474,16 +483,24 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         "Patina",
         options,
         Box::new(|cc| {
+            let mut by_hand = false;
             // The WGSL sky/glass pipeline lives in egui's callback resources
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 let by = rs.adapter.get_info();
                 println!("Window: drawn by {} ({:?})", by.name, by.backend);
-                patina::aurora_gpu::init(rs);
-                ui.set_gpu_available(true);
+                by_hand = by.device_type == wgpu::DeviceType::Cpu;
+                if by_hand {
+                    // (it would keep the whole processor busy)
+                    println!("Window: no graphics card, so the sky stands still");
+                } else {
+                    patina::aurora_gpu::init(rs);
+                    ui.set_gpu_available(true);
+                }
             }
             doorbell.answer(cc.egui_ctx.clone());
             Ok(Box::new(SynthApp {
                 ui,
+                by_hand,
                 sound,
                 midi,
                 scanned_at: Instant::now(),
