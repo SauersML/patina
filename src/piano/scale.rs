@@ -102,6 +102,9 @@ pub struct KeyScale {
     pub damp_t60: f64,
     /// where along the bridge it stands, 0 bass end .. 1 treble end
     pub bridge: f64,
+    /// how loudly the board speaks for a string swinging along it, against
+    /// one swinging up and down: the level of the aftersound
+    pub lean: f64,
 }
 
 pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
@@ -163,6 +166,7 @@ pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
         ],
         damp_t60: at_log(&[(21.0, 0.75), (36.0, 0.50), (60.0, 0.24), (89.0, 0.13)], k),
         bridge: ((k - 21.0) / 87.0).clamp(0.0, 1.0),
+        lean: at(&[(36.0, 0.73), (60.0, 0.36), (84.0, 0.70)], k.clamp(36.0, 84.0)),
     }
 }
 
