@@ -120,10 +120,11 @@ reported.
 ## Lanes
 
 `automate TRACK.KNOB` turns a knob over time. Knobs of the whole song (`reverb_wet`,
-`tape_age`, `limit`) go without a track; a synth track's own knobs need its name, or
-you turn the panel's. The first token is where it starts. `V:D@shape` goes to V over D beats, `R:D` holds,
-`>16 V` jumps at beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`,
-`step`.
+`tape_age`, `limit`) go without a track. A synth track's own knobs need its name:
+`automate cutoff` without one turns every note that sounds at that moment, on any
+track, and the next note is back at its track's own setting. The first token is where
+the lane starts. `V:D@shape` goes to V over D beats, `R:D` holds, `>16 V` jumps at
+beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 
 `set reverb_wet=0.2 lead.cutoff=900` sets knobs that stay put, any number on a line,
 under the `track` line they belong to. A lane written after it takes over.
@@ -163,7 +164,7 @@ automate bass.pan
 - **Chaos**: `lorenz(time[,axis,rho,sigma,beta])`, `rossler(time[,axis,a,b,c])`, `logistic(n, r[,x0])` (period doubling from r = 3, chaos past 3.57; step `r`, since a slow sweep lingers on the old cycle), `henon(n[,axis,a,b])`, `kuramoto(time, k[,which,n,spread])` (n coupled oscillators: their mean, how far they agree with `which=-1`, or one of them), `pendulum(time[,axis,damping])` (a double one).
 - `automate x: {formula} during CH1` runs it through each section. The tempo and phase lanes take formulas of `b` with a length, not `t`.
 
-Jumps glide through the knob's smoothing, so nothing clicks. Demo:
+Jumps glide through the knob's smoothing and don't click; only a send lands at once. Demo:
 `songs/generative.song`.
 
 ### Phase
