@@ -5,7 +5,7 @@ with its own [strip](mixer.md). Is the one you want missing? [Make it](own-synth
 
 ## Piano
 
-`track NAME piano` is a physically modelled grand, no samples (`src/piano/`); `piano=felt` is a small, close-miked piano with the practice felt down. It takes ordinary note tokens:
+`track NAME piano` is a physically modelled grand, no samples (`src/piano/`); `piano=felt` is a small, close-miked piano with the practice felt down, and `piano=brief` is the grand as it was before its decay was fitted: held notes die away sooner. It takes ordinary note tokens:
 
 ```
 track pno piano vel=0.4 reverb_send=0.3
@@ -21,7 +21,7 @@ track low piano=felt pno_tone=0.4 pno_noise=1.5
 - **Soundboard**: about two thousand generated modes. The same set gives the bridge admittance that sets each partial's decay and the stereo response you hear. Low strings add longitudinal "phantom" partials.
 - **Pedal**: `pno_pedal` 0 to 1 moves at a foot's speed; around 0.5 the dampers only brush the strings. Lifted strings answer whatever the bridge does, so the pedal blooms. The top keys have no dampers. Put both hands on one track, as above: they then share a soundboard, a foot and the sympathetic strings.
 - **Knobs** (track options and lanes; default in brackets): `pno_tone` felt soft to hard [0.5], `pno_lid` dark to bright, 8 dB either way above 2.5 kHz [0.5], `pno_detune` unison mistuning [1; 3 is an old piano, 8 a saloon], `pno_corda` una corda [0], `pno_res` sympathetic strings [1], `pno_noise` knock, keys, dampers and pedal [1], `pno_width` [1], `pno_mic` inside the lid 0 to out in the room 1 [0.35], `pno_decay` every ringing time [1], `pno_stretch` octave stretch, derived from the strings' own inharmonicity [1; 0 is plain equal temperament]. Tone and una corda act on the next blow, detune, decay and stretch when a key is next struck. `tuning=` and cents (`A4+13.7c`) work as on any track, and the unplayed strings are tuned to the same scale.
-- What is measured and what is not: levels, decays, spectra and knock were fitted against the grand in the University of Iowa's Musical Instrument Samples (`examples/piano_notes.rs` writes single notes for such comparisons); lengths, tensions and felt constants are plausible values, not one maker's drawing. `src/piano/scale.rs` and `board.rs` say which is which.
+- What is measured and what is not: levels, decays, spectra and knock were fitted against the grand in the University of Iowa's Musical Instrument Samples (`examples/piano_notes.rs` writes single notes for such comparisons); lengths, tensions and felt constants are plausible values, not one maker's drawing. `src/piano/scale.rs` and `board.rs` say which is which, and [piano-model.md](piano-model.md) how far each key's decay is from the recorded one.
 - Demo: `songs/first-rain.song`.
 
 ## Acoustic guitar

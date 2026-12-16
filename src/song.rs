@@ -658,9 +658,10 @@
 //   track wire modal=string modal_excite=2 modal_stretch=0.002 modal_damp=0.2 modal_spread=0.4 attack=0.4
 //   track cello string=bow str_pressure=0.6 str_pos=0.11 attack=0.15
 //
-// Piano (piano/): `track NAME piano` (a grand) or `piano=felt` (small,
-// close, practice felt down) plays ordinary notes and chords. Its knobs are
-// track options and lanes: pno_tone (felt, 0..1), pno_lid (dark..bright),
+// Piano (piano/): `track NAME piano` (a grand), `piano=brief` (the same
+// grand, its notes dying sooner) or `piano=felt` (small, close, practice
+// felt down) plays ordinary notes and chords. Its knobs are track options
+// and lanes: pno_tone (felt, 0..1), pno_lid (dark..bright),
 // pno_detune, pno_pedal (0..1, half-pedals between), pno_corda, pno_res
 // (sympathetic strings), pno_noise, pno_width, pno_mic (close..room),
 // pno_decay, pno_stretch (1 = stretched octaves, 0 = none):
