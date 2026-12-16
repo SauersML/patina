@@ -1,0 +1,19 @@
+# The break kit through `bounce` and `slice=`: the bar as played, the same bar from its 28 slices in order, then cut up
+bpm 156
+meter 7/4
+tail 1
+section SOURCE 0..7
+section SAME 7..14
+section CUT 14..21
+automate reverb_wet
+0
+track beat kit=break gain=0.3
+BD=9.7.....'..8..5..'9.......'..7.
+SD=....9..2'.3.29..3'.2.28.3.'2.36
+CH=7.4.6.4.'7.4.6.4.'7.4.6.4.'7...
+OH=........'........'........'..5.
+|
+bounce brk from SOURCE tracks=beat
+track cut sample=@brk slice=28 vel=1
+>SAME 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+>CUT 0 1 2 3 4 4 4 7 12 12r 12 13 0 1 21 21 4 5 4 7 12+5 12+3 12 12-2 21 25r 26 27

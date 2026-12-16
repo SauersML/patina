@@ -1,0 +1,61 @@
+name: break-kit
+
+# The break kit on lab/break-kit only, never merged: one Linux job that plays
+# and tests it, and the app for the Mac.
+on:
+  push:
+    branches: ["lab/break-kit"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: break-kit
+  cancel-in-progress: true
+
+jobs:
+  break-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: test
+          save-if: false
+      - name: Build, and play the bar
+        run: bash lab/render.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: break-kit, path: out, retention-days: 14 }
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - name: Drum and song tests
+        run: "cargo test --features editor --lib -- drums:: song::"
+      - name: The plug-in's own tests
+        if: success() || failure()
+        run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
+      - name: Every other library test
+        if: success() || failure()
+        run: "cargo test --features editor --lib -- --skip drums:: --skip song::"
+
+  app-for-the-mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --bin patina
+      - name: It starts and plays the bar
+        run: |
+          mkdir -p app
+          cp target/release/patina app/patina-macOS_arm64
+          file app/patina-macOS_arm64
+          app/patina-macOS_arm64 --play lab/bar.song --render app/bar-on-the-mac.wav
+      - uses: actions/upload-artifact@v4
+        with: { name: patina-macOS_arm64, path: app, retention-days: 14 }
