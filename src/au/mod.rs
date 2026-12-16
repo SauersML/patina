@@ -155,6 +155,8 @@ struct UnitState {
     preset_name: String,
     /// The macros of that preset.
     wiring: Wiring,
+    /// Its lines that only a newer Patina can read (`host_params::unread_lines`).
+    unread: String,
     last_render_error: OSStatus,
     offline_render: u32,
     should_allocate: u32,
@@ -233,6 +235,7 @@ impl AuUnit {
                 preset_number: -1,
                 preset_name: "Untitled".to_string(),
                 wiring: Wiring::default(),
+                unread: String::new(),
                 last_render_error: noErr,
                 offline_render: 0,
                 should_allocate: 1,
@@ -392,9 +395,9 @@ impl AuUnit {
     // --- ClassInfo (preset/state) serialization -----------------------------
 
     fn save_state(&self) -> CFMutableDictionaryRef {
-        let (number, name) = {
+        let (number, name, unread) = {
             let st = self.state.lock();
-            (st.preset_number, st.preset_name.clone())
+            (st.preset_number, st.preset_name.clone(), st.unread.clone())
         };
         unsafe {
             let dict = CFDictionaryCreateMutable(
@@ -422,7 +425,7 @@ impl AuUnit {
             CFRelease(k);
             CFRelease(v);
 
-            let blob = crate::host_params::state_text(&self.defs, |i| self.value(i), &self.wiring());
+            let blob = crate::host_params::state_text(&self.defs, |i| self.value(i), &self.wiring()) + &unread;
             let k = cfstring("data");
             let d = CFDataCreate(kCFAllocatorDefault, blob.as_ptr(), blob.len() as CFIndex);
             CFDictionarySetValue(dict, k, d);
@@ -454,27 +457,14 @@ impl AuUnit {
 
             // A preset always describes the complete surface: reset to
             // defaults, then lay the saved values on top.
-            let mut values: Vec<f32> = self.defs.iter().map(ParamDef::default_value).collect();
-            let mut wiring = Wiring::default();
-            if let Some(text) = saved_text(plist) {
-                wiring = Wiring::of_state(&text).unwrap_or_default();
-                for line in text.lines() {
-                    let mut parts = line.splitn(2, ' ');
-                    let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
-                        continue;
-                    };
-                    let Ok(v) = raw.trim().parse::<f32>() else {
-                        continue;
-                    };
-                    if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
-                        values[idx] = v;
-                    }
-                }
-            }
-            self.set_sound(&values, wiring);
+            let text = saved_text(plist).unwrap_or_default();
+            let values = host_params::state_values(&self.defs, &text);
+            let unread = host_params::unread_lines(&self.defs, &text);
+            self.set_sound(&values, Wiring::of_state(&text).unwrap_or_default());
 
             {
                 let mut st = self.state.lock();
+                st.unread = unread;
                 if let Some(n) = cfnumber_to_i32(get("preset-number")) {
                     st.preset_number = n;
                 }
@@ -1153,6 +1143,7 @@ unsafe extern "C" fn au_set_property(
                 let mut st = unit.state.lock();
                 st.preset_number = preset.presetNumber;
                 if let Some(name) = factory {
+                    st.unread.clear();
                     st.preset_name = name;
                 } else if !preset.presetName.is_null() {
                     st.preset_name = cfstring_to_string(preset.presetName);
@@ -2311,6 +2302,55 @@ mod tests {
             CFRelease(saved);
         }
         assert_eq!(names(), named);
+    }
+
+    /// A project from a newer Patina, opened and saved in this one, still has what
+    /// only the newer one can read, and every knob of ours once. The next sound has
+    /// nothing of it, whether it comes from the bank or from a project.
+    #[test]
+    fn what_a_newer_patina_saved_is_saved_again() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        let newer = "cutoff 900.0\nwarble 0.3\nmacro growl=0.4 warble=0..1\n";
+        let kept = "\nwarble 0.3\nmacro growl=0.4 warble=0..1\n";
+        unsafe {
+            let plain = unit.save_state();
+            let state = unit.save_state();
+            let key = cfstring("data");
+            let data = CFDataCreate(kCFAllocatorDefault, newer.as_ptr(), newer.len() as CFIndex);
+            CFDictionarySetValue(state, key, data);
+            CFRelease(key);
+            CFRelease(data);
+            // (twice, as nothing may pile up)
+            for _ in 0..2 {
+                assert_eq!(unit.restore_state(state), noErr);
+                assert_eq!(unit.value(unit.id_of(Param::Cutoff).unwrap()), 900.0);
+                let again = unit.save_state();
+                let text = saved_text(again).unwrap();
+                assert!(text.ends_with(kept) && text.matches("warble").count() == 2, "{text}");
+                for def in &unit.defs {
+                    let lines = text.lines().filter(|line| line.split(' ').next() == Some(def.id()));
+                    assert_eq!(lines.count(), 1, "`{}`", def.id());
+                }
+                assert_eq!(unit.restore_state(again), noErr);
+                CFRelease(again);
+            }
+            let clean = |from: &str| {
+                let now = unit.save_state();
+                assert!(!saved_text(now).unwrap().contains("warble"), "carried into a sound from {from}");
+                CFRelease(now);
+            };
+            assert_eq!(unit.restore_state(plain), noErr);
+            clean("a project");
+            assert_eq!(unit.restore_state(state), noErr);
+            let ember = AUPreset { presetNumber: 1, presetName: ptr::null() };
+            let (given, size) = (&ember as *const AUPreset as *const c_void, size_of::<AUPreset>() as u32);
+            let global = kAudioUnitScope_Global;
+            assert_eq!(au_set_property(u.0, kAudioUnitProperty_PresentPreset, global, 0, given, size), noErr);
+            clean("the bank");
+            CFRelease(plain);
+            CFRelease(state);
+        }
     }
 
     /// The tape plays 6 ms behind. The next reset tells the host, once, and
