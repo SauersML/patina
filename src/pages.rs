@@ -19,8 +19,8 @@ use crate::host_params::{self, Display, ParamDef};
 use crate::oscillator::{CircuitModel, Oscillator, PROGRAM_V};
 use crate::panel::{
     arc, contour, gr_meter, keys, knob, moved, ring, rotary_switch, wave_glyph, well, wheel_travel,
-    Dial, Travel, DULL, HERO_DIAL, INSET, LAMPLIGHT, LARGE_DIAL, MEDIUM_DIAL, PHOSPHOR, SMALL_DIAL,
-    TOUCH, TOUCH_HI, TOUCH_INK, TOUCH_TXT, TXT, TXT_LOW, TXT_MID, WELL_LINE, WELL_TXT,
+    Dial, Travel, BAR_DIAL, DULL, HERO_DIAL, INSET, LAMPLIGHT, LARGE_DIAL, MEDIUM_DIAL, PHOSPHOR,
+    SMALL_DIAL, TOUCH, TOUCH_HI, TOUCH_INK, TOUCH_TXT, TXT, TXT_LOW, TXT_MID, WELL_LINE, WELL_TXT,
 };
 use crate::song::Param;
 use crate::sources::{self, NoiseMode};
@@ -461,7 +461,6 @@ impl Panel {
             let corner = stage.at(x, y) - vec2(dial.cell.x / 2.0, dial.center);
             Rect::from_min_size(corner, dial.cell)
         };
-        const DRAG: &str = "drag or scroll · shift for fine · double-click resets";
         const STEP: &str = "drag, scroll or click · it steps";
         const PUSH: &str = "click";
         let worn = self.is_moved(id);
@@ -540,11 +539,34 @@ impl Panel {
         if PAGES[self.page].name == "Synth" && (response.contains_pointer() || response.dragged()) {
             reach(ui.painter(), stage, id, stage.at(x, y));
         }
-        response.on_hover_ui(|ui| {
-            ui.set_max_width(260.0);
-            ui.label(RichText::new(help(id)).size(14.0).color(TXT));
-            ui.label(RichText::new(how).size(12.0).color(TXT_LOW));
-        });
+        explain(response, id, how);
+    }
+
+    /// The volume in the bar at the top, within reach from every page. While
+    /// the mouse is on it, its name makes room for its reading. For a layout
+    /// from right to left.
+    pub fn volume(&mut self, ui: &mut egui::Ui) {
+        const ID: &str = "volume";
+        let ParamDef::Float(def) = &self.defs[self.index_of[ID]] else {
+            unreachable!("{ID} is a selector")
+        };
+        let (min, max, init, display) = (def.min, def.max, def.default, def.display);
+        let mut value = self.get(ID);
+        let none = |_| String::new();
+        let turned = knob(ui, "", &mut value, min, max, init, false, none, &BAR_DIAL);
+        if turned.changed() {
+            self.set(ID, value);
+        }
+        let word = match turned.hovered() || turned.dragged() {
+            true => reading(ID, value, display),
+            false => "Volume".to_string(),
+        };
+        let (cell, _) = ui.allocate_exact_size(vec2(44.0, 20.0), Sense::hover());
+        let color = if self.is_moved(ID) { TOUCH_TXT } else { TXT };
+        let font = FontId::proportional(13.5);
+        ui.painter()
+            .text(cell.right_center(), Align2::RIGHT_CENTER, word, font, color);
+        explain(turned, ID, DRAG);
     }
 
     /// The glass with the filter in it, and the ring that turns the cutoff.
@@ -1265,6 +1287,17 @@ fn help(id: &str) -> &'static str {
     }
 }
 
+const DRAG: &str = "drag or scroll · shift for fine · double-click resets";
+
+/// What a control does and how it is moved, for a mouse that rests on it.
+fn explain(control: egui::Response, id: &str, how: &str) {
+    control.on_hover_ui(|ui| {
+        ui.set_max_width(260.0);
+        ui.label(RichText::new(help(id)).size(14.0).color(TXT));
+        ui.label(RichText::new(how).size(12.0).color(TXT_LOW));
+    });
+}
+
 /// What stands under a knob: a word where a number would say little, else
 /// what every host reads out.
 fn reading(id: &str, v: f32, display: Display) -> String {
@@ -1554,6 +1587,45 @@ mod tests {
         assert!(long(0.9) > long(0.1) + 20, "{} {}", long(0.9), long(0.1));
         let snare = |kit: f32| Hit::played("Snare", vec![(Param::DrumKit, kit)], 200).columns;
         assert!(snare(0.0) != snare(1.0), "both kits draw the same snare");
+    }
+
+    /// Dragging the volume in the bar turns the synth's volume.
+    #[test]
+    fn the_bar_turns_the_volume() {
+        let values = host_params::param_defs();
+        let values = values.iter().map(|d| d.default_value()).collect();
+        let shelf = Arc::new(Shelf(std::sync::Mutex::new(values)));
+        let mut panel = Panel::new(shelf.clone());
+        let volume = panel.index_of["volume"];
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 58.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let bar = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                bar.show(ctx, |ui| {
+                    let layout = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(layout, |ui| panel.volume(ui));
+                });
+            });
+            shelf.get(volume)
+        };
+        let knob = pos2(400.0 - BAR_DIAL.cell.x / 2.0, 29.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let before = frame(vec![egui::Event::PointerMoved(knob)]);
+        frame(vec![button(knob, true)]);
+        let lower = knob + vec2(0.0, 20.0);
+        frame(vec![egui::Event::PointerMoved(lower)]);
+        let after = frame(vec![button(lower, false)]);
+        assert!(after < before - 0.05, "{before} became {after}");
     }
 
     /// Writes down which knob is taken (true) and let go of.
