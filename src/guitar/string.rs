@@ -420,7 +420,10 @@ pub struct GString {
     uz1: Vec<f64>,
     uy: Vec<f64>,
     uy1: Vec<f64>,
-    // scratch for re-basing (velocities, old L omega)
+    // scratch for a new length: all fields before and after (`rebase`),
+    // velocities and old L omega (`retune`)
+    was: Vec<Fields>,
+    now: Vec<Fields>,
     vz: Vec<f64>,
     vy: Vec<f64>,
     lw: Vec<f64>,
@@ -519,6 +522,8 @@ impl GString {
             uz1: z(),
             uy: z(),
             uy1: z(),
+            was: vec![[0.0; FIELDS]; MAX_MODES],
+            now: vec![[0.0; FIELDS]; MAX_MODES],
             vz: z(),
             vy: z(),
             lw: z(),
@@ -1138,37 +1143,22 @@ impl GString {
     fn rebase(&mut self, new_len: f64) {
         let k_old = self.k;
         let l_old = self.len;
-        for i in 0..k_old {
-            self.vz[i] = self.velocity(i, self.qz[i], self.qz1[i]);
-            self.vy[i] = self.velocity(i, self.qy[i], self.qy1[i]);
+        let (mut was, mut now) = (std::mem::take(&mut self.was), std::mem::take(&mut self.now));
+        for (i, was) in was[..k_old].iter_mut().enumerate() {
+            let (qz, qy) = (self.qz[i], self.qy[i]);
+            *was = [qz, self.velocity(i, qz, self.qz1[i]), qy, self.velocity(i, qy, self.qy1[i])];
         }
         self.len = new_len;
         self.recompute_geom(true);
         let k = self.k;
-        let mut out = std::mem::take(&mut self.tmp);
-        for (src_is_v, pol) in [(false, 0), (true, 0), (false, 1), (true, 1)] {
-            let src: &[f64] = match (src_is_v, pol) {
-                (false, 0) => &self.qz,
-                (true, 0) => &self.vz,
-                (false, _) => &self.qy,
-                (true, _) => &self.vy,
-            };
-            project(&src[..k_old], l_old, &mut out[..k], new_len);
-            let dst = match (src_is_v, pol) {
-                (false, 0) => &mut self.qz,
-                (true, 0) => &mut self.vz,
-                (false, _) => &mut self.qy,
-                (true, _) => &mut self.vy,
-            };
-            dst[..k].copy_from_slice(&out[..k]);
-        }
-        self.tmp = out;
-        for i in 0..k {
-            self.qz1[i] = self.previous(i, self.qz[i], self.vz[i]);
-            self.qy1[i] = self.previous(i, self.qy[i], self.vy[i]);
+        project(&was[..k_old], l_old, &mut now[..k], new_len);
+        for (i, &[qz, vz, qy, vy]) in now[..k].iter().enumerate() {
+            (self.qz[i], self.qz1[i]) = (qz, self.previous(i, qz, vz));
+            (self.qy[i], self.qy1[i]) = (qy, self.previous(i, qy, vy));
             self.uz1[i] = 0.0;
             self.uy1[i] = 0.0;
         }
+        (self.was, self.now) = (was, now);
         for i in k..k_old.max(k) {
             self.clear_mode(i);
         }
@@ -1562,7 +1552,14 @@ fn pluck_shape(spec: &PluckSpec, kap: &[f64], out: &mut [f64]) {
     }
 }
 
-/// Project the field sum_i a[i] sin((i+1) pi x / l_old), at rest beyond
+/// What every mode of a string holds, side by side: displacement and velocity
+/// away from the top, then the same two along it.
+const FIELDS: usize = 4;
+type Fields = [f64; FIELDS];
+/// Grid points `project` works abreast.
+const ABREAST: usize = 4;
+
+/// Project the fields sum_i a[i] sin((i+1) pi x / l_old), at rest beyond
 /// l_old, onto the modes of length l_new (out[j], j < out.len()), by the
 /// midpoint rule on a grid of 2K + 32 points (exact for the sines when the
 /// lengths agree). When the string got shorter the finger pins it at the
@@ -1570,57 +1567,83 @@ fn pluck_shape(spec: &PluckSpec, kap: &[f64], out: &mut [f64]) {
 /// there, a straight line from the bridge, so the field less
 /// u(l_new) x / l_new (cutting it off instead, or easing it to zero over a
 /// few mm, makes a kink whose stretch is new energy: 7x the string's in a
-/// test). Sines come from recurrences: no trig per point.
-fn project(a: &[f64], l_old: f64, out: &mut [f64], l_new: f64) {
-    let (ko, kn) = (a.len(), out.len());
-    let n = 2 * ko.max(kn) + 32;
+/// test). Sines come from recurrences: no trig per point. The fields share
+/// them, and a few grid points go abreast, because a recurrence waits for
+/// itself: six frets put down at once took longer than 64 frames. Every sum
+/// is still made in the order of the grid.
+fn project(a: &[Fields], l_old: f64, out: &mut [Fields], l_new: f64) {
+    let n = 2 * a.len().max(out.len()) + 32;
     let dx = l_new / n as f64;
-    out.fill(0.0);
+    out.fill([0.0; FIELDS]);
     let (ds_o, dc_o) = (PI * dx / l_old).sin_cos();
     let (ds_n, dc_n) = (PI * dx / l_new).sin_cos();
     let (mut so, mut co) = (0.5 * PI * dx / l_old).sin_cos();
-    let (mut s_n, mut c_n) = (0.5 * PI * dx / l_new).sin_cos();
-    // the field at the new end (zero unless the string got shorter)
-    let mut u_end = 0.0;
+    let (mut sn, mut cn) = (0.5 * PI * dx / l_new).sin_cos();
+    // the fields at the new end (zero unless the string got shorter)
+    let mut u_end = [0.0; FIELDS];
     if l_new < l_old {
         let (s1, c1) = (PI * l_new / l_old).sin_cos();
         let (mut sp, mut s) = (0.0, s1);
-        for &ai in a {
-            u_end += ai * s;
+        for a in a {
+            for (u, a) in u_end.iter_mut().zip(a) {
+                *u += a * s;
+            }
             let nx = 2.0 * c1 * s - sp;
             sp = s;
             s = nx;
         }
     }
     let w = 2.0 / n as f64;
-    for i in 0..n {
-        let x = (i as f64 + 0.5) * dx;
-        if x >= l_old {
-            break;
+    let mut i = 0;
+    while i < n {
+        // the next points on the old string: where they are, and the sine and
+        // twice the cosine each recurrence starts from (0 on lanes left over)
+        let mut x = [0.0; ABREAST];
+        let (mut old, mut new) = ([[0.0; ABREAST]; 2], [[0.0; ABREAST]; 2]);
+        for (q, x) in x.iter_mut().enumerate() {
+            let at = (i as f64 + 0.5) * dx;
+            if i == n || at >= l_old {
+                i = n;
+                break;
+            }
+            *x = at;
+            (old[0][q], old[1][q]) = (so, 2.0 * co);
+            (new[0][q], new[1][q]) = (sn, 2.0 * cn);
+            (so, co) = (so * dc_o + co * ds_o, co * dc_o - so * ds_o);
+            (sn, cn) = (sn * dc_n + cn * ds_n, cn * dc_n - sn * ds_n);
+            i += 1;
         }
-        let mut u = 0.0;
-        let (mut sp, mut s, two_c) = (0.0, so, 2.0 * co);
-        for &ai in a {
-            u += ai * s;
-            let nx = two_c * s - sp;
-            sp = s;
-            s = nx;
+        // the fields there
+        let mut u = [[0.0; ABREAST]; FIELDS];
+        let (mut sp, [mut s, two_c]) = ([0.0; ABREAST], old);
+        for a in a {
+            for (u, a) in u.iter_mut().zip(a) {
+                for q in 0..ABREAST {
+                    u[q] += a * s[q];
+                }
+            }
+            for q in 0..ABREAST {
+                (sp[q], s[q]) = (s[q], two_c[q] * s[q] - sp[q]);
+            }
         }
-        u -= u_end * x / l_new;
-        let wu = w * u;
-        let (mut sp, mut s, two_c) = (0.0, s_n, 2.0 * c_n);
+        let mut wu = [[0.0; FIELDS]; ABREAST];
+        for q in 0..ABREAST {
+            for f in 0..FIELDS {
+                wu[q][f] = w * (u[f][q] - u_end[f] * x[q] / l_new);
+            }
+        }
+        // and what each new mode has of them, point after point
+        let (mut sp, [mut s, two_c]) = ([0.0; ABREAST], new);
         for o in out.iter_mut() {
-            *o += wu * s;
-            let nx = two_c * s - sp;
-            sp = s;
-            s = nx;
+            for (wu, s) in wu.iter().zip(&s) {
+                for f in 0..FIELDS {
+                    o[f] += wu[f] * s;
+                }
+            }
+            for q in 0..ABREAST {
+                (sp[q], s[q]) = (s[q], two_c[q] * s[q] - sp[q]);
+            }
         }
-        let (a_s, a_c) = (so * dc_o + co * ds_o, co * dc_o - so * ds_o);
-        so = a_s;
-        co = a_c;
-        let (b_s, b_c) = (s_n * dc_n + c_n * ds_n, c_n * dc_n - s_n * ds_n);
-        s_n = b_s;
-        c_n = b_c;
     }
 }
 
@@ -1785,18 +1808,99 @@ mod tests {
         }
     }
 
+    /// `project` as it was: one field, one grid point at a time.
+    fn project_alone(a: &[f64], l_old: f64, out: &mut [f64], l_new: f64) {
+        let (ko, kn) = (a.len(), out.len());
+        let n = 2 * ko.max(kn) + 32;
+        let dx = l_new / n as f64;
+        out.fill(0.0);
+        let (ds_o, dc_o) = (PI * dx / l_old).sin_cos();
+        let (ds_n, dc_n) = (PI * dx / l_new).sin_cos();
+        let (mut so, mut co) = (0.5 * PI * dx / l_old).sin_cos();
+        let (mut s_n, mut c_n) = (0.5 * PI * dx / l_new).sin_cos();
+        // the field at the new end (zero unless the string got shorter)
+        let mut u_end = 0.0;
+        if l_new < l_old {
+            let (s1, c1) = (PI * l_new / l_old).sin_cos();
+            let (mut sp, mut s) = (0.0, s1);
+            for &ai in a {
+                u_end += ai * s;
+                let nx = 2.0 * c1 * s - sp;
+                sp = s;
+                s = nx;
+            }
+        }
+        let w = 2.0 / n as f64;
+        for i in 0..n {
+            let x = (i as f64 + 0.5) * dx;
+            if x >= l_old {
+                break;
+            }
+            let mut u = 0.0;
+            let (mut sp, mut s, two_c) = (0.0, so, 2.0 * co);
+            for &ai in a {
+                u += ai * s;
+                let nx = two_c * s - sp;
+                sp = s;
+                s = nx;
+            }
+            u -= u_end * x / l_new;
+            let wu = w * u;
+            let (mut sp, mut s, two_c) = (0.0, s_n, 2.0 * c_n);
+            for o in out.iter_mut() {
+                *o += wu * s;
+                let nx = two_c * s - sp;
+                sp = s;
+                s = nx;
+            }
+            let (a_s, a_c) = (so * dc_o + co * ds_o, co * dc_o - so * ds_o);
+            so = a_s;
+            co = a_c;
+            let (b_s, b_c) = (s_n * dc_n + c_n * ds_n, c_n * dc_n - s_n * ds_n);
+            s_n = b_s;
+            c_n = b_c;
+        }
+    }
+
+    /// Four fields and several grid points abreast give what each field gives
+    /// on its own, to the bit: longer, shorter, equal, and by a hair.
+    #[test]
+    fn fields_projected_together_are_each_as_if_alone() {
+        let mut r = crate::rng::Rng::new(crate::rng::seed(77));
+        for (ko, kn) in [(1, 1), (53, 67), (67, 53), (100, 101), (147, 60), (60, 147), (MAX_MODES, MAX_MODES)] {
+            for (l_old, l_new) in [(0.65, 0.65), (0.65, 0.5474), (0.5474, 0.65), (0.65, 0.2), (0.2, 0.65), (0.6, 0.6001)] {
+                let a: Vec<Fields> = (0..ko).map(|i| std::array::from_fn(|_| r.bipolar() as f64 / (1.0 + i as f64))).collect();
+                let mut out = vec![[1.0; FIELDS]; kn];
+                project(&a, l_old, &mut out, l_new);
+                for f in 0..FIELDS {
+                    let one: Vec<f64> = a.iter().map(|a| a[f]).collect();
+                    let mut alone = vec![0.0; kn];
+                    project_alone(&one, l_old, &mut alone, l_new);
+                    let same = out.iter().zip(&alone).all(|(o, b)| o[f].to_bits() == b.to_bits());
+                    assert!(same, "{ko} modes at {l_old} m onto {kn} at {l_new} m, field {f}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn projection_is_exact_at_the_same_length() {
         let a: Vec<f64> = (0..100).map(|i| ((i * 37 % 11) as f64 - 5.0) / (1.0 + i as f64)).collect();
-        let mut out = vec![0.0; 100];
-        project(&a, 0.6, &mut out, 0.6);
+        // (every field the same)
+        let all = |a: &[f64], l_new: f64| -> Vec<f64> {
+            let a: Vec<Fields> = a.iter().map(|&x| [x; FIELDS]).collect();
+            let mut out = vec![[0.0; FIELDS]; 100];
+            project(&a, 0.6, &mut out, l_new);
+            out.iter().map(|o| o[0]).collect()
+        };
+        let out = all(&a, 0.6);
         let err = a.iter().zip(&out).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max);
         println!("projection identity error {err:.2e}");
         assert!(err < 1e-9, "{err}");
         // a single mode onto a string 3/4 as long: the norm cannot grow
         let mut b = vec![0.0; 100];
         b[0] = 1.0;
-        project(&b, 0.6, &mut out, 0.45);
+        let out = all(&b, 0.45);
         let n2: f64 = out.iter().map(|x| x * x).sum();
         println!("mode 1 onto 3/4 length: |q|^2 {n2:.3}, first {:?}", &out[..4]);
         assert!(n2 < 1.0);
