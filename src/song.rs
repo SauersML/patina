@@ -908,9 +908,9 @@ pub enum EventKind {
         cents: f32,
     },
     /// The song's beat clock: at this event the song is at `beat`, moving
-    /// at `bpm` until the next one. Only songs whose strips ride the beat
-    /// (`shape=`) carry these: one at the downbeat, then one wherever the
-    /// tempo lane moves.
+    /// at `bpm` until the next one. Every song carries these, and so does a
+    /// .mid file that counts in beats: one at the downbeat, then one wherever
+    /// the tempo moves.
     Clock { beat: f64, bpm: f64 },
     /// A listed sidechain hit (`duck_at=`): the strip on `channel` ducks.
     DuckHit { channel: u16 },
