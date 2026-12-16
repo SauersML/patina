@@ -25,9 +25,11 @@ LANES=dict(
  whirr=dict(osc1_level=0,noise_osc=1,noise_mode=1,noise_cutoff=5200,noise_res=.22,cutoff=20000,attack=.03,decay=.06,sustain=.3,release=.04),
  hat=dict(hh_level=6,hh_metal=.5,ch_decay=.28,oh_decay=.32,hh_tune=.55),
  clap=dict(sd_level=.8,rs_level=1.2,cp_level=1.0,cp_decay=.35,sd_snappy=.75,sd_tune=.6),
- tune=dict(cutoff=2300,attack=.018,filter_attack=.05,filter_env=1.1,filter_sustain=.8,release=.5),
+ tune=dict(cutoff=2300,attack=.018,filter_attack=.05,filter_env=1.1,filter_sustain=.8,release=.5,hpf=16),
  kick=dict(bd_tune=.16,bd_decay=.42,bd_attack=.35,bd_drive=.2),
  bass=dict(cutoff=430,resonance=.4),
+ # like tune, these play patches with a high-pass of their own; the film was mixed with it open
+ pad=dict(hpf=16),voice=dict(hpf=16),ctr=dict(hpf=16),
 )
 # the loom's own wood, tuned: a beam whose modes are octaves and fifths of its note, a stick that only clicks. ratio:t60:gain
 BODIES='''modes beam 1:0.09:1 2:0.06:0.55 3:0.045:0.3 4:0.03:0.2 6:0.02:0.12
