@@ -10,7 +10,10 @@ on:
     branches: [main] # keeps the one build cache every pull request starts from
     paths: &looks
       - "src/ui.rs"
-      - "src/panel*.rs"
+      - "src/panel.rs"
+      - "src/pages.rs"
+      - "src/metal.rs"
+      - "assets/fonts/**"
       - "src/editor.rs"
       - "src/raster.rs"
       - "src/aurora_gpu.rs"
