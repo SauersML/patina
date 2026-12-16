@@ -22,6 +22,7 @@
 //   resynth.rs  TD-PSOLA on the take's own periods: new pitch curve and
 //               time map, the throat kept
 //   check.rs    the result re-tracked and measured against the plan
+//   desk.rs     edits by hand, written into the song's text
 //
 // The new pitch of a note is its old pitch line moved and reshaped, never
 // a flat line drawn from scratch: target(t) = C + drift x (slow(t) - c)
@@ -34,6 +35,7 @@
 
 pub mod check;
 pub mod cli;
+pub mod desk;
 pub mod notes;
 pub mod pyin;
 pub mod resynth;
