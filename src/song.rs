@@ -3068,7 +3068,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         if crate::synth::is_block(&text) {
                             return Err(err(format!("patches/{v}.patch is a synth block: a track plays it with synth={v}")));
                         }
-                        for (param, value) in patch_lines(&text).map_err(err)? {
+                        let lines = patch_lines(&text).map_err(err)?;
+                        // (a kit for the keys: on a track only the synth behind it would play)
+                        let set = |p: Param| lines.iter().any(|&(param, value)| param == p && value >= 0.5);
+                        if set(Param::DrumKeys) {
+                            let kit = if set(Param::DrumKit) { "break" } else { "909" };
+                            return Err(err(format!("patch '{v}' puts the drums on the keys: a track plays them with kit={kit}")));
+                        }
+                        for (param, value) in lines {
                             warnings.extend(
                                 clamp_warning(param, value)
                                     .map(|w| err(format!("patch '{}': {}", v, w))),

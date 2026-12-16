@@ -1,0 +1,17 @@
+# Dusty Break Kit
+# for: the break kit off an old tape: more room, less treble, a little unsteady
+# tags: drums kit acoustic break lofi
+# keys: C1 kick, D1 snare, F#1 closed hat, A#1 open hat, C#2 crash, D#2 ride
+# A soft snare is a ghost note, with more wires and less stick. No two hits
+# are alike.
+dr_keys 1
+dr_kit 1
+volume 0.88
+br_room 0.5
+br_dust 0.8
+dr_tone 0.7
+dr_drive 0.15
+tape_wow 0.1
+tape_flutter 0.15
+tape_age 0.35
+cr_level 0.65
