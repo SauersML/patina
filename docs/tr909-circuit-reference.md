@@ -241,6 +241,11 @@ TRIG ─► pulse (IC48a: Q64/Q63, R400 47K, R402 1M, R398 10K, C111 0.018, ENV 
 - Bandpass centres, f0 = 1/(2π·C·√(Rin·Rfb)) (DERIVED): **F2 ≈ 219 Hz**,
   **F1 ≈ 496 Hz**, **F3 ≈ 1054 Hz**.
 - **Clip:** diodes D91/D92 (asymmetric) add the sharp odd-harmonic attack.
+- **Measured** (4 hits, source as in section 3): lines at 217 and 484 Hz;
+  against the 1 kHz octave, 125 Hz to 8 kHz lie at −4, −1, −3, 0, −11, −14
+  and −24 dB; brightness 1.9 kHz in the first 5 ms, 320 Hz at 10 ms. So the
+  knock leaves the machine: read as a two-pole high-pass at 1.5 kHz (what
+  0.01 µF, 22 K and 4.7 K would make), IC50b would take 30 dB off it.
 - **Envelope:** very short (ENV ~ C119 0.047 µF); whole event a few ms.
 - **LEVEL:** VR19 100 kΩ(B). **After S/N 415300, R417 12K → 3.3K** ("more
   realistic sound"; sheet 9 shows the R417 3.3K vs 12K decay comparison).

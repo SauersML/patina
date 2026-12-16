@@ -140,6 +140,7 @@ impl Snare {
 
 #[cfg(test)]
 mod tests {
+    use crate::drums::tests::octave;
     use crate::drums::{DrumMachine, DrumVoice};
 
     const SR: f32 = 48000.0;
@@ -148,23 +149,6 @@ mod tests {
         let mut dm = DrumMachine::new(SR);
         dm.trigger(DrumVoice::Snare, vel);
         (0..SR as usize / 2).map(|_| dm.render_next().0).collect()
-    }
-
-    /// Energy in the octave around `hz`, in dB (a two-pole band-pass).
-    fn octave(x: &[f32], hz: f32) -> f32 {
-        let g = (std::f32::consts::PI * hz / SR).tan();
-        let k = std::f32::consts::FRAC_1_SQRT_2;
-        let a = 1.0 / (1.0 + g * (g + k));
-        let (mut band, mut low, mut sum) = (0.0f32, 0.0f32, 0.0f32);
-        for &v in x {
-            let high = (v - low - (g + k) * band) * a;
-            let b = band + g * high;
-            let l = low + g * b;
-            sum += (b * k).powi(2);
-            band = b + g * high;
-            low = l + g * b;
-        }
-        10.0 * sum.log10()
     }
 
     /// A recorded 909 has its wires at 4 to 8 kHz and a hole at 1 to 2 kHz.
