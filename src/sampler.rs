@@ -582,7 +582,7 @@ const SINC_MAX_STRETCH: f32 = 4.0;
 
 /// Zeroth-order modified Bessel function (power series — converges fast
 /// for the argument range a Kaiser window uses).
-fn bessel_i0(x: f32) -> f32 {
+pub(crate) fn bessel_i0(x: f32) -> f32 {
     let mut sum = 1.0f32;
     let mut term = 1.0f32;
     for k in 1..=24 {
