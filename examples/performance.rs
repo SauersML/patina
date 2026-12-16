@@ -23,34 +23,18 @@ const CASES: &[(&str, &str)] = &[
     ("idle", "track t\nC3:0.1"),
     ("init-1", "track t\nC3:4"),
     ("init-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
-    (
-        "init-32",
-        "track t\n[C2 C#2 D2 D#2 E2 F2 F#2 G2 G#2 A2 A#2 B2 C3 C#3 D3 D#3 E3 F3 F#3 G3 G#3 A3 A#3 B3 \
-         C4 C#4 D4 D#4 E4 F4 F#4 G4]:4",
-    ),
-    // (a track plays on its own knobs, so these lanes are the track's)
-    ("arp-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.circuit\n1"),
-    ("digital-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.circuit\n2"),
-    ("hot-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.resonance\n3.6\nautomate t.drive\n5"),
-    ("supersaw", "track t patch=superwall\n[C3 G3 C4 E4]:4"),
-    ("vocoder", "track t vox\n[A2 E3 A3 C4]:4=AA"),
-    ("violin", "track t violin\nA4:4"),
-    ("section", "track t violin players=10\nA4:4"),
-    ("guitar", "track t guitar=steel\nC:4=d.du.udu"),
-    ("piano", "track t piano\n[C2 C3 G3 E4]:1 [G2 B3 D4 G4]:1 [A2 C4 E4 A4]:1 [F2 A3 C4 F4]:1"),
-    ("drums", "track t kit=909 len=0.125\n([BD CH] CH [SD OH] CH [BD CP] CH [SD RS] CH)x4"),
-    (
-        "effects",
-        "automate fuzz\n0.3\nautomate spring\n0.3\nautomate echo\n0.3\nautomate reverb_wet\n0.4\n\
-         automate chorus_mode\n4\nautomate comp_in\n1\nautomate tape_wow\n0.3\nautomate tape_drive\n0.5\n\
-         automate tape_age\n0.3\ntrack t\nC3:4",
-    ),
-    ("tape", "automate tape_drive\n0.5\ntrack t\nC3:4"),
-    // the deck switched on, and its drive moving, while it plays
-    ("tape-on", "automate tape_drive\n0 R:1.02 0.5:0.01@step\ntrack t\nC3:4"),
-    ("tape-knob", "automate tape_drive\n0.2 0.6:4\ntrack t\nC3:4"),
-    ("spectral", "track t spec_blur=0.6\nC3:4"),
-    ("song", "songs/strobe-engine.song 174..184"),
+    ("hollowpad-1", "track t patch=hollowpad\nC3:4"),
+    ("hollowpad-8", "track t patch=hollowpad\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    ("nc-bass-1", "track t patch=nc-bass\nC3:4"),
+    ("nc-bass-8", "track t patch=nc-bass\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    ("glasslead-1", "track t patch=glasslead\nC3:4"),
+    ("glasslead-8", "track t patch=glasslead\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    ("aurora-1", "track t patch=aurora\nC3:4"),
+    ("aurora-8", "track t patch=aurora\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    ("storylead-1", "track t patch=storylead\nC3:4"),
+    ("storylead-8", "track t patch=storylead\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    ("heliograph-1", "track t patch=heliograph\nC3:4"),
+    ("heliograph-8", "track t patch=heliograph\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
 ];
 
 fn load(source: &str) -> song::Song {

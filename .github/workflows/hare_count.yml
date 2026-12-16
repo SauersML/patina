@@ -1,0 +1,48 @@
+name: hare count
+
+# Instructions of the oscillator's new edges (#92) and of hard sync. On this lab branch only, never on main.
+on:
+  push:
+    branches: ["lab/speed-hare-sync"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hare-count
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+
+jobs:
+  count:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build before, edges and sync, all with these cases
+        run: |
+          for t in before:f7606a9f8f640c2d512accde24f3eec84658beeb edges:371d023a491b1b9e5e49c775f539b03176004ed0 sync:a24b5a0ad9ff84eba507b5f6e61928c5b65ec1f2; do
+            name=${t%%:*}; git fetch -q origin ceiling-cat/both-ears-up; git worktree add -q --detach "../$name" "$(git rev-parse --verify "${t#*:}^{commit}")"
+            cp examples/performance.rs "../$name/examples/"
+            (cd "../$name" && git log --oneline -1 && cargo build --release --no-default-features --example performance 2>&1 | tail -2) || echo "::error::$name does not build"
+          done
+          # (a24b5a0 has never been compiled: if it can't be, the commit before it is counted)
+          if [ ! -x ../sync/target/release/examples/performance ]; then
+            echo "::warning::counting e4a9f5b instead"
+            git -C ../sync checkout -q --force e4a9f5b85095f27607105e545ab690dda6782a4d; cp examples/performance.rs ../sync/examples/
+            (cd ../sync && cargo build --release --no-default-features --example performance 2>&1 | tail -2)
+          fi
+          sha256sum ../*/target/release/examples/performance
+      - run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
+      - name: "#92: f7606a9 to 371d023"
+        run: python3 bench/live.py --count ../edges/target/release/examples/performance ../before/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "hard sync: 371d023 to a24b5a0"
+        run: python3 bench/live.py --count ../sync/target/release/examples/performance ../edges/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
