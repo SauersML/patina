@@ -519,10 +519,25 @@ impl Voice {
     /// applied, its filters and output coupling start from that patch at
     /// rest instead of carrying the last track's charge into the attack.
     pub fn settle_for_new_patch(&mut self) {
+        let broken = !self.dc_y1.is_finite();
         self.filter.settle();
         self.hpf.settle();
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
+        if broken {
+            self.mend();
+        }
+    }
+
+    /// A NaN that got as far as the output coupling can sit in what remembers
+    /// between the oscillators and the filter, too: the decimators, the node
+    /// they start from, the drive stage. (The cores run on ahead of all that.)
+    fn mend(&mut self) {
+        self.prev_prefilter = 0.0;
+        if let Some(os) = &mut self.fm_os {
+            os.prime(0.0);
+        }
+        self.shaper.bypassed();
     }
 
     pub fn set_pulse_width(&mut self, width: f32) {
@@ -750,6 +765,10 @@ impl Voice {
         // bend; key sync restarts the cores so every hit starts alike
         self.pitch_env_x = 0.0;
         self.bend_oct = 0.0;
+        // (a card that broke would keep its NaN for good)
+        if !self.dc_y1.is_finite() {
+            self.settle_for_new_patch();
+        }
         if self.key_sync {
             for osc in &mut self.oscs {
                 osc.reset_phase(0.25);
@@ -1244,6 +1263,59 @@ mod tests {
             }
         }
         sr / best.1 as f32
+    }
+
+    /// A card that broke in its mixer plays its next note like one that
+    /// didn't: broken just now or a while ago, under another track's FM before
+    /// or after, with its drive stage in, and handed to another track.
+    #[test]
+    fn a_new_gate_mends_a_broken_card() {
+        let neutral = SubstrateState {
+            pitch_mult: 1.0,
+            cutoff_oct: 0.0,
+        };
+        let play = |v: &mut Voice, n: usize| -> Vec<f32> {
+            (0..n).map(|_| v.render_next(0.0, 1.0, 0.0, 0.0, neutral, 0.0).0).collect()
+        };
+        for n in 0..32 {
+            let is = |bit: usize| n & bit > 0;
+            let (fm, drive, handed) = ([is(1), is(2)], if is(4) { 24.0 } else { 0.0 }, is(8));
+            let wait = if is(16) { 480 } else { 0 };
+            let which = format!("fm {fm:?}, drive {drive} dB, handed {handed}, gate {wait} samples later");
+            let second_note = |breaks: bool| {
+                let mut v = Voice::new(48000.0, 0);
+                v.set_waveform(Waveform::Sawtooth);
+                v.set_osc_waveform(1, Waveform::Sawtooth);
+                v.shaper.set_drive_db(drive);
+                v.set_fm_oversample(fm[0]);
+                v.trigger(57, 1.0, 0, None);
+                play(&mut v, 2400);
+                let level = v.osc_level[0];
+                if breaks {
+                    v.set_osc_level(1, f32::NAN);
+                }
+                let mut out = play(&mut v, 1);
+                v.set_osc_level(1, level);
+                out.extend(play(&mut v, wait));
+                let silent = out.iter().filter(|y| !y.is_finite()).count();
+                let all = if breaks { out.len() } else { 0 };
+                assert_eq!(silent, all, "breaks {breaks}, samples that are no number: {which}");
+                if handed {
+                    v.settle_for_new_patch();
+                }
+                v.trigger(60, 1.0, 1, None);
+                v.set_fm_oversample(fm[1]);
+                play(&mut v, 14_400)
+            };
+            let (whole, mended) = (second_note(false), second_note(true));
+            assert!(mended.iter().all(|y| y.is_finite()), "still broken: {which}");
+            // The oscillators ran on, so it is the same note as soon as the
+            // filters have forgotten what was in them at the gate
+            let late = 12_000..14_400;
+            let peak = whole[late.clone()].iter().fold(0.0f32, |m, y| m.max(y.abs()));
+            let apart = late.fold(0.0f32, |m, i| m.max((whole[i] - mended[i]).abs()));
+            assert!(peak > 0.1 && apart < 0.01 * peak, "{apart} V apart at a peak of {peak} V: {which}");
+        }
     }
 
     fn held_voice_f0(fm: f32, osc2_wave: Waveform, osc2_semis: f32, pw: f32) -> f32 {
