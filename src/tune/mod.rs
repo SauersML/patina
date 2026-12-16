@@ -289,7 +289,7 @@ pub fn parse_pitch_set(v: &str) -> Result<PitchSet, String> {
 }
 
 /// Which notes a `tune` line names: `3`, `3..5`, `@1.42s`, `@1.2s..3.4s`,
-/// a list of those (`2,4,@1.42s`), or `all`.
+/// `@1.42s:E3`, a list of those (`2,4,@1.42s`), or `all`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Select {
     All,
@@ -304,6 +304,9 @@ pub enum Pick {
     /// What is sung between these seconds of the take, or at one moment
     /// when they are equal (`notes::names`).
     Time(f64, f64),
+    /// Of those, the notes sung within a quarter tone of this pitch (cents):
+    /// one note of a chord, or every E3 of a phrase.
+    Pitch(f64, f64, f64),
 }
 
 /// `1.42s`: a moment of the take.
@@ -314,15 +317,26 @@ fn take_secs(v: &str) -> Option<f64> {
 
 impl Pick {
     fn parse(s: &str) -> Result<Pick, String> {
-        let wrong = || format!("tune: '{}' names no notes (3, 3..5, @1.42s, @1.2s..3.4s, all)", s);
-        if let Some(times) = s.strip_prefix('@') {
+        let wrong = || {
+            format!("tune: '{}' names no notes (3, 3..5, @1.42s, @1.2s..3.4s, @1.42s:E3, all)", s)
+        };
+        if let Some(name) = s.strip_prefix('@') {
             let secs = |v: &str| take_secs(v).ok_or_else(wrong);
-            return match times.split_once("..") {
-                None => secs(times).map(|t| Pick::Time(t, t)),
-                Some((a, b)) => match (secs(a)?, secs(b)?) {
-                    (a, b) if a < b => Ok(Pick::Time(a, b)),
-                    _ => Err(format!("tune: '{}': ranges run up", s)),
-                },
+            let (times, pitch) = match name.split_once(':') {
+                Some((times, pitch)) => (times, Some(pitch)),
+                None => (name, None),
+            };
+            let (a, b) = match times.split_once("..") {
+                None => (secs(times)?, secs(times)?),
+                Some((a, b)) => (secs(a)?, secs(b)?),
+            };
+            if times.contains("..") && a >= b {
+                return Err(format!("tune: '{}': ranges run up", s));
+            }
+            return match pitch.map(parse_pitch_set) {
+                None => Ok(Pick::Time(a, b)),
+                Some(Ok(PitchSet::To(cents))) => Ok(Pick::Pitch(a, b, cents)),
+                Some(_) => Err(wrong()),
             };
         }
         let (a, b) = s.split_once("..").unwrap_or((s, s));
@@ -339,6 +353,9 @@ impl Pick {
         match *self {
             Pick::Numbers(a, b) => (a..=b).contains(&k),
             Pick::Time(a, b) => notes::names(a, b, n.start, n.end),
+            Pick::Pitch(a, b, cents) => {
+                notes::names(a, b, n.start, n.end) && (n.center - cents).abs() <= 50.0
+            }
         }
     }
 
@@ -362,6 +379,11 @@ impl Pick {
             }
             Pick::Time(a, b) => {
                 format!("tune: no note in @{}s..{}s (`patina tune` lists them)", a, b)
+            }
+            Pick::Pitch(a, b, cents) => {
+                let to = if a == b { String::new() } else { format!("..{}s", b) };
+                let name = notes::name_of(cents);
+                format!("tune: no {} at @{}s{} (`patina tune` lists the notes)", name, a, to)
             }
         })
     }
@@ -415,7 +437,7 @@ pub struct Request {
 }
 
 pub const LINE_USAGE: &str = "tune needs a track, the notes and what to do with them: \
-    tune TRACK 3 pitch=E4 (notes: 3, 3..5, 2,4, @1.42s, all), \
+    tune TRACK 3 pitch=E4 (notes: 3, 3..5, 2,4, @1.42s, @1.42s:E3, all), \
     tune TRACK cut @1.42s, tune TRACK join @1.02s..2.1s";
 
 impl Request {
@@ -1507,7 +1529,39 @@ mod tests {
                 Pick::Time(1.2, 3.4)
             ])
         );
-        for bad in ["0", "5..3", "@1.42", "@-1s", "@nans", "@3s..1s", "@", "3,"] {
+        for bad in ["0", "5..3", "@1.42", "@-1s", "@nans", "@3s..1s", "@1s..1s", "@", "3,"] {
+            assert!(Select::parse(bad).is_err(), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn a_note_of_a_chord_is_named_by_its_pitch() {
+        // an E chord strummed at 1 s, its G# 30 cents flat, then E3 alone
+        let one = analyze(&close_pair(24000.0), 24000).notes[0].clone();
+        let heard: Vec<Note> = [
+            (1.0, 2.0, 4000.0),
+            (1.01, 2.0, 5200.0),
+            (1.02, 2.0, 5570.0),
+            (1.03, 2.0, 6400.0),
+            (2.5, 3.0, 5195.0),
+        ]
+        .iter()
+        .map(|&(start, end, center)| Note { start, end, center, ..one.clone() })
+        .collect();
+        let named = |sel: &str| -> Vec<usize> {
+            let sel = Select::parse(sel).unwrap();
+            (0..heard.len()).filter(|&k| sel.has(k + 1, &heard[k])).collect()
+        };
+        assert_eq!(named("@1.42s"), vec![0, 1, 2, 3]);
+        assert_eq!(named("@1.42s:E3"), vec![1]);
+        assert_eq!(named("@1.42s:G#3"), vec![2]);
+        assert_eq!(named("@1.42s:Ab3,@1.42s:E2"), vec![0, 2]);
+        assert_eq!(named("@1s..3s:E3"), vec![1, 4]);
+        // the octave is not the note, and a note that isn't there is said
+        assert_eq!(named("@2.7s:E4"), Vec::<usize>::new());
+        let said = Select::parse("@2.7s:E4").unwrap().missing(&heard);
+        assert!(said.len() == 1 && said[0].contains("no E4 at @2.7s ("), "{:?}", said);
+        for bad in ["@1.42s:", "@1.42s:H3", "@1.42s:+1", "@1.42s:keep", "3:E3", "@1.42:E3"] {
             assert!(Select::parse(bad).is_err(), "{}", bad);
         }
     }
