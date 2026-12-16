@@ -602,20 +602,28 @@ impl PlateModes {
 
 /// `bilinear` for a mode's `tight` coefficients. It leaves out only zeros, and
 /// adds the rest in `bilinear`'s order (every other of its eight sums is empty),
-/// so the result is the same to the bit.
+/// so the result is the same to the bit. Five rows go side by side: in one row
+/// alone every addition waits for the one before it.
 fn tight(c: &[f64], pu: &[f64; HALF], pv: &[f64; HALF]) -> f64 {
-    let row = |c: &[f64]| {
-        let mut s = [0.0f64; 4];
-        let (cc, cp) = (c.chunks_exact(4), pv.chunks_exact(4));
-        let rest: f64 = cc.remainder().iter().zip(cp.remainder()).map(|(x, y)| x * y).sum();
-        for (x, y) in cc.zip(cp) {
-            for j in 0..4 {
-                s[j] += x[j] * y[j];
+    const ROWS: usize = 5;
+    const FOURS: usize = HALF / 4 * 4;
+    const { assert!(HALF % ROWS == 0) };
+    let mut rows = [0.0f64; HALF];
+    for (c, rows) in c.as_chunks::<HALF>().0.chunks_exact(ROWS).zip(rows.chunks_exact_mut(ROWS)) {
+        let mut s = [[0.0f64; 4]; ROWS];
+        for k in (0..FOURS).step_by(4) {
+            for (s, c) in s.iter_mut().zip(c) {
+                for j in 0..4 {
+                    s[j] += c[k + j] * pv[k + j];
+                }
             }
         }
-        s.iter().sum::<f64>() + rest
-    };
-    c.chunks_exact(HALF).zip(pu).map(|(c, p)| p * row(c)).sum()
+        for ((row, s), c) in rows.iter_mut().zip(s).zip(c) {
+            let rest: f64 = c[FOURS..].iter().zip(&pv[FOURS..]).map(|(x, y)| x * y).sum();
+            *row = s.iter().sum::<f64>() + rest;
+        }
+    }
+    rows.iter().zip(pu).map(|(row, p)| p * row).sum()
 }
 
 fn bilinear(c: &[f64], pu: &[f64], pv: &[f64]) -> f64 {
