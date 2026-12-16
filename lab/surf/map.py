@@ -44,6 +44,10 @@ def cases():
     c["dry saw"] = o + DRY + "waveform 2\n"
     for p in (0.25, 0.5, 0.75, 1):
         c[f"dry yawn at {p}"] = o + DRY + f"wt yawn\nwt_pos {p}\n"
+    # Three notes at once, dry: root, major third, fifth
+    c["triad saw"] = o + DRY + "waveform 2\nwith 4,7\n"
+    for p in (0.25, 0.5, 0.75, 1):
+        c[f"triad yawn at {p}"] = o + DRY + f"wt yawn\nwt_pos {p}\nwith 4,7\n"
     c["yawn moving"] = o + "wt yawn\nwobble 7\n"
     c["yawn through the ladder, drive 4"] = o + "wt yawn\nwt_pos 0.7\ndrive 4\nsaturation 1\ncircuit 0\n"
     c["saw through the ladder, drive 4"] = o + "waveform 2\ndrive 4\nsaturation 1\ncircuit 0\n"
@@ -131,7 +135,7 @@ def one(item):
     secs = min(4.0, max(1.0, 0.7 + 1.5 * max(knob(text, "attack", 0), knob(text, "filter_attack", 0))))
     try:
         ref = render(FIX, text, REF, secs)
-        got = {("fix", r): render(FIX, text, r, secs) for r in (44100, 48000)}
+        got = {("fix", r): render(MAIN, text, r, secs) for r in (44100, 48000)}
         got |= {("main", r): x for (_, r), x in got.items()}
     except subprocess.CalledProcessError as e:
         print("FAILED", name, e, flush=True); return []

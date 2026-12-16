@@ -36,7 +36,9 @@ fn main() {
     }
     // `wobble HZ`: wt_pos goes 0..1..0 that often, a step every 1/700 s, as a lane sends it
     let wobble: f32 = text.lines().find_map(|l| l.strip_prefix("wobble ")).map_or(0.0, |v| v.parse().unwrap());
-    let text: String = text.lines().filter(|l| !l.starts_with("wobble ")).map(|l| format!("{l}\n")).collect();
+    // `with 4,7`: these many semitones over each note sound along with it
+    let with: Vec<u8> = text.lines().find_map(|l| l.strip_prefix("with ")).map_or(Vec::new(), |v| v.split(',').map(|n| n.trim().parse().unwrap()).collect());
+    let text: String = text.lines().filter(|l| !l.starts_with("wobble ") && !l.starts_with("with ")).map(|l| format!("{l}\n")).collect();
     let every = (rate / 700.0).round() as usize;
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
     for note in a[3].split(',').map(|n| n.parse::<u8>().unwrap()) {
@@ -47,6 +49,9 @@ fn main() {
             vm.render_next();
         }
         vm.note_on(note, 0.8);
+        for up in &with {
+            vm.note_on(note + up, 0.8);
+        }
         for i in 0..(secs * rate) as usize {
             if wobble > 0.0 && i % every == 0 {
                 let x = (i / every) as f32 / 700.0 * wobble;
