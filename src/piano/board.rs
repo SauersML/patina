@@ -307,7 +307,8 @@ pub fn voicing(h: &[[Vec<f32>; 2]], keys: &[(f64, f64, f64)], sr: f64, preset: P
                         spec[z].1[v] as f64 * (1.0 - t) + spec[z + 1].1[v] as f64 * t,
                     )
                 };
-                let (a, b) = (at(k), at(n - k));
+                // (bin 0 is its own mirror)
+                let (a, b) = (at(k), at((n - k) % n));
                 // |L|^2 + |R|^2
                 0.5 * (a.0 * a.0 + a.1 * a.1 + b.0 * b.0 + b.1 * b.1)
             };
