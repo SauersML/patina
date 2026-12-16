@@ -642,6 +642,15 @@ pub struct Block {
     pub lanes: Vec<usize>,
     /// 8 lanes a tile, a row each
     pub tiles: Vec<Lane>,
+    /// the same on its side, two columns a lane (`turned`)
+    pub turned: Vec<Lane>,
+}
+
+/// Every tile's columns, two after each other in a lane: what is summed along
+/// the rows goes eight rows abreast this way.
+pub fn turned(tiles: &[Lane]) -> Vec<Lane> {
+    let side = |t: &[Lane], k: usize| Lane(std::array::from_fn(|i| t[i % 8].0[2 * k + i / 8]));
+    tiles.chunks_exact(8).flat_map(|t| (0..8).map(move |k| side(t, k))).collect()
 }
 
 /// How much of each stress's coupling the kept tiles hold.
@@ -869,7 +878,7 @@ fn tile(dense: Vec<(usize, usize, Vec<f32>)>, by_class: &[Vec<Slot>; 4], modes: 
         .zip(kept)
         .map(|((row, col, block), kept)| {
             let w = by_class[col].len();
-            let mut b = Block { row, col, ends: Vec::new(), lanes: Vec::new(), tiles: Vec::new() };
+            let mut b = Block { row, col, ends: Vec::new(), lanes: Vec::new(), tiles: Vec::new(), turned: Vec::new() };
             for t in 0..by_class[row].len() / 8 {
                 for l in (0..w / 16).filter(|l| kept[t * (w / 16) + l]) {
                     b.lanes.push(l);
@@ -877,6 +886,7 @@ fn tile(dense: Vec<(usize, usize, Vec<f32>)>, by_class: &[Vec<Slot>; 4], modes: 
                 }
                 b.ends.push(b.lanes.len());
             }
+            b.turned = turned(&b.tiles);
             b
         })
         .collect()
