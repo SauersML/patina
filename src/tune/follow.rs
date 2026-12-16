@@ -19,26 +19,26 @@ use super::Written;
 /// A singer is at most about this far from the beat, seconds, ...
 const LATE_S: f64 = 0.1;
 /// ... and at best about this far, ...
-const PROMPT_S: f64 = 0.04;
+const PROMPT_S: f64 = 0.03;
 /// ... and this far from the pitch, cents.
-const OFF_CENTS: f64 = 50.0;
+const OFF_CENTS: f64 = 35.0;
 /// A wrong pitch costs no more than this: the tuner is there to correct it.
-const WRONG_PITCH: f64 = 3.0;
+const WRONG_PITCH: f64 = 6.0;
 /// A shorter note hardly shows its pitch, seconds.
 const SHORT_S: f64 = 0.15;
 /// A sung note that is written nowhere; one shorter than `SHORT_S` is cheaper,
 /// down to half.
-const UNWRITTEN: f64 = 3.5;
+const UNWRITTEN: f64 = 4.25;
 /// A written note that nobody sang, or that the tuner didn't hear.
-const UNSUNG: f64 = 3.0;
+const UNSUNG: f64 = 1.0;
 /// Two written notes heard as one; if one of them is shorter than `SHORT_S`
 /// this is cheaper, down to half.
-const TWO_IN_ONE: f64 = 2.0;
+const TWO_IN_ONE: f64 = 0.5;
 /// One more piece of a written note, and one that doesn't follow it legato.
-const PIECE: f64 = 1.2;
-const APART: f64 = 0.4;
+const PIECE: f64 = 0.9;
+const APART: f64 = 1.6;
 /// Something is clear if every reading that says otherwise costs so much more.
-const CLEAR: f64 = 1.0;
+const CLEAR: f64 = 1.4;
 /// Nobody is this far off, seconds.
 const REACH_S: f64 = 1.0;
 /// So many clear notes tell a singer's habits.
@@ -129,12 +129,11 @@ impl Score<'_> {
         (self.late / LATE_S).ln() + rising((self.notes[i].start - self.melody[j].start) / self.late)
     }
 
-    /// It is one more piece of written note `j`, and holds all up to `last`.
-    fn goes(&self, i: usize, j: usize, last: usize) -> f64 {
+    /// It is one more piece of written note `j`.
+    fn goes(&self, i: usize, j: usize) -> f64 {
         let n = &self.notes[i];
-        // it can go on until the next one begins, but not start after its end
-        let next = self.melody.get(last + 1).map_or(f64::INFINITY, |w| w.start);
-        let over = (n.start - self.melody[j].end).max(n.end - next.max(self.melody[last].end)).max(0.0);
+        // (it can end late, but not start after the written end)
+        let over = (n.start - self.melody[j].end).max(0.0);
         PIECE + if n.joined { 0.0 } else { APART } + rising(over / self.late)
     }
 
@@ -176,9 +175,9 @@ impl Score<'_> {
                 }
             };
             let part = Part::Goes(j);
-            all[2] = Some(((part, Some(j)), self.goes(i, j, j) + pitch(j), (j + 1, Held::Sung)));
+            all[2] = Some(((part, Some(j)), self.goes(i, j) + pitch(j), (j + 1, Held::Sung)));
             all[3] = self.two_in_one(i, j, self.notes[i].start).map(|(tone, more)| {
-                ((part, Some(tone)), self.goes(i, j, j + 1) + more + pitch(tone), (j + 2, Held::Sung))
+                ((part, Some(tone)), self.goes(i, j) + more + pitch(tone), (j + 2, Held::Sung))
             });
         }
         let after = if held == Held::Over { Held::Over } else { Held::Paused };
