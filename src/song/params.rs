@@ -1139,6 +1139,11 @@ impl Param {
         }
     }
 
+    /// Whether this knob is part of a voice's patch.
+    pub(crate) fn is_voice(self) -> bool {
+        self.apply_to_params(&mut ParamValues::default(), self.range().0)
+    }
+
     /// Whether automation addressed to one track's channel lands on that
     /// track alone. Voice-level controls live in the channel's snapshot
     /// and strip controls on its desk strip; the tape deck's transport
@@ -1173,7 +1178,7 @@ impl Param {
         if crate::voice_manager::bus_for_channel(channel).is_some() {
             return glitch || self.is_strip() || self.is_strip_comp_knob();
         }
-        if self.apply_to_params(&mut ParamValues::default(), self.range().0) {
+        if self.is_voice() {
             return true;
         }
         if self.is_strip() || self.is_strip_comp_knob() || self.is_strip_insert() {
