@@ -256,6 +256,8 @@ USAGE:
     patina --params                          print every automatable parameter
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
+    patina listen <song>                     what a mixing engineer would notice:
+                                             hidden tracks, fights, mono, level
     patina tune <take.wav | song> [options]  the notes a vocal take sings, and a
                                              tuned take before/after with checks
                                              (patina tune --help)
@@ -287,6 +289,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // floor or soil under the subwoofer would feel (src/feel.rs)
     if args.get(1).map(String::as_str) == Some("feel") {
         return patina::feel::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina listen <song.song>`: what a mixing engineer would notice
+    // (src/listen.rs)
+    if args.get(1).map(String::as_str) == Some("listen") {
+        return patina::listen::cli(&args[2..]).map_err(Into::into);
     }
     // `patina tune <take.wav | song.song> [options]`: the vocal tuner's
     // note table, before/after and checks (src/tune)
