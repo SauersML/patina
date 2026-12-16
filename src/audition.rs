@@ -30,6 +30,7 @@
 // a solo costs what the soloed track costs. A dropped track that keys a
 // duck, excites a body or modulates a heard track stays in, unheard.
 
+use crate::drums::kit_for_channel;
 use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
 use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
@@ -236,7 +237,7 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
                 song.tracks
                     .iter()
                     .map(|t| t.1)
-                    .filter(|&c| crate::drums::kit_for_channel(c).is_some()),
+                    .filter(|&c| kit_for_channel(c).is_some()),
             );
         }
         // An exciter that is a bus is its members
@@ -378,10 +379,18 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
         // pianos with the pedal down, whose lifted keys ring on
         let mut pedal: HashSet<u16> = HashSet::new();
+        // the synth's own pedal, one for every keyboard track: a key lifted
+        // over it is still held
+        let mut foot = false;
+        let keyboard = |ch: u16| {
+            !deck(ch) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
+        };
         let mut tuned: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
         let mut clock: Option<(f64, f64, f64)> = None;
+        // the syllable the voice is on, and whether its note has begun
+        let mut sung: Option<(EventKind, bool)> = None;
         for mut e in events {
             if e.time >= p {
                 if to.is_some_and(|t| e.at() >= t) {
@@ -393,8 +402,11 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
             }
             let ch = channel_of(&e.kind);
             if lead && ch != 0 && deck(ch) {
-                e.time = (e.time - lead_from).max(0.0);
-                deck_events.push(e);
+                // (a head from before that is done: only its knobs stand)
+                if e.time >= lead_from || matches!(e.kind, EventKind::Param { .. }) {
+                    e.time = (e.time - lead_from).max(0.0);
+                    deck_events.push(e);
+                }
                 continue;
             }
             match e.kind {
@@ -407,11 +419,22 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                             held.retain(|h| h.0 .0 != channel || h.1.last().is_some_and(|e| !is_off(e)));
                         }
                     }
+                    if param == Param::SustainPedal {
+                        foot = value >= 0.5;
+                        if !foot {
+                            held.retain(|h| !keyboard(h.0 .0) || h.1.last().is_some_and(|e| !is_off(e)));
+                        }
+                    }
                     now.push(e.kind)
                 }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
                 EventKind::Tune { .. } => tuned = Some(e),
+                // a drum is hit, not held (and a MIDI file never lets go of it)
+                EventKind::NoteOn { channel, .. } if kit_for_channel(channel).is_some() => tuned = None,
                 EventKind::NoteOn { note, channel, .. } => {
+                    if let (VOX_CHANNEL, Some(s)) = (channel, &mut sung) {
+                        s.1 = true;
+                    }
                     held.retain(|h| h.0 != (channel, note));
                     let mut v: Vec<SongEvent> = tuned.take().into_iter().collect();
                     v.push(e);
@@ -424,23 +447,35 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 EventKind::NoteOff { note, channel } => {
                     let rings = pedal.contains(&channel);
+                    let stays = foot && keyboard(channel);
                     held.retain_mut(|h| {
                         let this = h.0 == (channel, note);
-                        if this && rings && p - h.1[0].time < RING_S {
+                        if this && (stays || rings && p - h.1[0].time < RING_S) {
                             h.1.push(e.clone());
                             return true;
                         }
                         !this
-                    })
+                    });
+                    // the last key up closes the syllable, unless it is the
+                    // next note's, begun early
+                    let down = |h: &((u16, u8), Vec<SongEvent>)| {
+                        h.0 .0 == channel && !h.1.last().is_some_and(is_off)
+                    };
+                    if channel == VOX_CHANNEL && !held.iter().any(down) {
+                        sung = sung.filter(|s| !s.1);
+                    }
                 }
                 EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut hands, e, p),
-                // hits, syllables and picks that have been and gone
-                EventKind::DuckHit { .. } | EventKind::VoxLead { .. } | EventKind::SliceOn { .. } => {}
+                EventKind::VoxLead { .. } => sung = Some((e.kind, false)),
+                // hits and picks that have been and gone
+                EventKind::DuckHit { .. } | EventKind::SliceOn { .. } => {}
             }
         }
         if let Some((t, beat, bpm)) = clock {
             now.insert(0, EventKind::Clock { beat: beat + (p - t) * bpm / 60.0, bpm });
         }
+        // (before the note-on that pitches and holds it)
+        now.extend(sung.map(|s| s.0));
         for (_, evs) in held {
             for mut e in evs {
                 // a glide that would be over by now is
@@ -647,6 +682,117 @@ mod tests {
         // (0.84 here; what is left is the room and the tape, modulated from
         // other phases. Half a beat off is another note, near 0.)
         assert!(r > 0.8, "correlation {r:.3}");
+    }
+
+    /// A sung note held into the range is still singing: the syllable began
+    /// before the range did, ahead of its note.
+    #[test]
+    fn a_range_inside_a_sung_note_has_its_voice() {
+        let both = |text: &str, from: usize, to: usize| {
+            let song = parse_song_text(text).unwrap();
+            let full: Vec<_> = render_offline_solo(&song, RATE, None)
+                .skip(from * 48000)
+                .take((to - from) * 48000)
+                .collect();
+            (rms(&cut(text, range(&format!("{from}..{to}")))), rms(&full))
+        };
+        let song = |score: &str| format!("bpm 60\ntail 0\ntrack choir vox\n{score}\n");
+        // held since long before the pre-roll; then a pre-roll (from 7) that
+        // starts between the consonant and its note
+        for (score, from, to) in [("[A2 E3 A3]:12=AA", 8, 10), ("R:7 [A2 E3 A3]:6=S-AA", 8, 10)] {
+            let (part, full) = both(&song(score), from, to);
+            assert!(full > 1e-3, "{score}: the whole song sings ({full})");
+            assert!(db(part, full).abs() < 2.0, "{score}: {part} in the range, {full} in the song");
+        }
+        // a syllable that is over stays over, and the next one has not begun
+        let (part, full) = both(&song("[A2 E3 A3]:2=AA R:8 [A2 E3 A3]:2=AA"), 6, 8);
+        assert!(part < full * 1.5 + 1e-4, "{part} in the range, {full} in the song");
+    }
+
+    /// A chord let go over the synth's sustain pedal sounds until the pedal
+    /// lifts, in a range as in the song.
+    #[test]
+    fn a_range_keeps_what_the_pedal_holds() {
+        let both = |lane: &str| {
+            let text = format!("bpm 120\ntail 14\ntrack pad\n[C3 G3]:0.5\nautomate pedal\n{lane}\n");
+            let song = parse_song_text(&text).unwrap();
+            let full: Vec<_> =
+                render_offline_solo(&song, RATE, None).skip(8 * 48000).take(4 * 48000).collect();
+            (rms(&cut(&text, range("16..24"))), rms(&full))
+        };
+        let (part, full) = both("1");
+        assert!(full > 1e-2, "the song holds the chord ({full})");
+        assert!(db(part, full).abs() < 1.5, "{part} in the range, {full} in the song");
+        // lifted at beat 4, long before the range
+        let (part, full) = both("1 1:4 0:0.1");
+        assert!(part < 1e-3 && full < 1e-3, "{part} in the range, {full} in the song");
+    }
+
+    /// The pedal is the synth's: a recording that ended is not started again
+    /// because the pedal is still down.
+    #[test]
+    fn the_pedal_does_not_hold_the_tape() {
+        let text = "bpm 120\ntail 24\ntrack a\nC4:1 E4:1\n\
+            bounce tune from 0..2 tracks=a\n\
+            track mem sample=@tune mode=oneshot root=C3\n>2 C3:0.5\n\
+            automate pedal\n1\n";
+        let mut song = parse_song_text(text).unwrap();
+        let mem = song.tracks.iter().find(|t| t.0 == "mem").unwrap().1;
+        let starts = |song: &Song| {
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == mem);
+            song.lead.iter().chain(&song.events).filter(on).count()
+        };
+        assert_eq!(starts(&song), 1);
+        range("40..44").cut(&mut song).unwrap();
+        assert_eq!(starts(&song), 0, "the tape is struck again at the range's start");
+    }
+
+    /// A recording that ended long before the range stays ended, also when
+    /// the deck is run ahead for another one.
+    #[test]
+    fn a_reel_that_is_over_is_not_played_again() {
+        let text = "bpm 120\ntail 0\ntrack a\n(C4 E4 G4 C5)x2\n\
+            bounce tune from 0..8 tracks=a\n\
+            track old sample=@tune mode=oneshot root=C3\n>8 C3:0.5\n\
+            track held sample=@tune loop gain=0 root=C3\n>44 C3:16\n";
+        let full: Vec<_> = render_offline_solo(&parse_song_text(text).unwrap(), RATE, None).collect();
+        let part = rms(&cut(text, range("48..56")));
+        let (played, over) = (rms(&full[4 * 48000..8 * 48000]), rms(&full[24 * 48000..28 * 48000]));
+        assert!(played > 1e-2 && over < 1e-3, "the song: {played} at beat 8, {over} at beat 48");
+        assert!(part < 1e-3, "{part} in the range");
+    }
+
+    /// Drums hit before the range are not hit again where it starts: not a
+    /// long note's, nor those of a MIDI file, whose drums have no note-off.
+    #[test]
+    fn a_range_does_not_hit_the_drums_again() {
+        let hits = |midi: bool| {
+            let mut song =
+                parse_song_text("bpm 120\ntail 1\ntrack k kit=909\nBD SD OH:14 BD\n").unwrap();
+            if midi {
+                song.events.retain(|e| !matches!(e.kind, EventKind::NoteOff { .. }));
+            }
+            range("8..18").cut(&mut song).unwrap();
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { .. });
+            song.events.iter().filter(on).map(|e| e.time).collect::<Vec<_>>()
+        };
+        // (beat 16, from the pre-roll's start at beat 6)
+        assert_eq!(hits(false), [5.0]);
+        assert_eq!(hits(true), [5.0]);
+
+        // A tuned hit takes its tuning with it: the next held note must not
+        // carry it into the range
+        let mut song =
+            parse_song_text("bpm 120\ntail 1\ntrack k kit=909\nBD\ntrack pad\n>1 C3:16\n").unwrap();
+        let hit = song.events.iter().position(|e| matches!(e.kind, EventKind::NoteOn { .. })).unwrap();
+        let (time, EventKind::NoteOn { note, channel, .. }) = (song.events[hit].time, &song.events[hit].kind)
+        else {
+            unreachable!()
+        };
+        let kind = EventKind::Tune { note: *note, channel: *channel, cents: 500.0 };
+        song.events.insert(hit, SongEvent { time, kind });
+        range("8..16").cut(&mut song).unwrap();
+        assert!(!song.events.iter().any(|e| matches!(e.kind, EventKind::Tune { .. })));
     }
 
     /// A solo keeps what keys and drives it, and drops the rest; its level
