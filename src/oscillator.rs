@@ -356,7 +356,7 @@ impl Oscillator {
         // Walk from the last sample to this one. A leg ends where the ramp
         // wraps or is reset; `left` is how many samples are still to go.
         let mut left = 1.0f64;
-        let mut reset = sync.map(|x| x.clamp(0.0, 1.0) as f64);
+        let mut reset = sync.filter(|x| x.is_finite()).map(|x| x.clamp(0.0, 1.0) as f64);
         let (from, to) = (last.duty as f64, self.duty as f64);
         let past_duty = |phase: f64, left: f64| phase - (to + (from - to) * left);
         let high = loop {
@@ -371,7 +371,9 @@ impl Oscillator {
                 let x = end + (left - end) * b / (b - a);
                 Held::edge(height, x as f32, &mut last.pulse, &mut pulse);
             }
-            if wrap < stop && reset.take().is_none() {
+            // (asked this way round, a phase that is no number ends it too)
+            let wraps = wrap >= stop;
+            if !wraps && reset.take().is_none() {
                 self.phase = phase;
                 break b < 0.0;
             }
@@ -836,6 +838,23 @@ mod tests {
             let most = run(0.0).iter().zip(run(1e-6)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
             assert!(most < 0.02, "{wave:?}: a start 1e-6 cycles later moves a sample by {most} V");
         }
+    }
+
+    /// Whatever has blown up elsewhere, the walk between two samples ends,
+    /// and the next good reset brings the core back.
+    #[test]
+    fn a_synced_step_always_ends() {
+        let mut slave = digital(Waveform::Sawtooth, 700.0);
+        slave.hold();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            slave.step_synced(0.0, 1.0, 0.5, Some(bad), true);
+            slave.step_synced(0.0, bad, 0.5, Some(0.5), true);
+        }
+        slave.phase = f64::NAN;
+        slave.step_synced(0.0, 1.0, 0.5, None, true);
+        slave.step_synced(0.0, 1.0, 0.5, Some(0.5), true);
+        slave.step_synced(0.0, 1.0, 0.5, None, true);
+        assert!(slave.step_synced(0.0, 1.0, 0.5, None, true).is_finite());
     }
 
     /// The derived sine is a rounded triangle, not sin(): it must carry a
