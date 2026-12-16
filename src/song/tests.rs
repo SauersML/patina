@@ -4287,3 +4287,27 @@ fn a_panic_silences_every_kind_of_track() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// MIDI's all-notes-off is the player's. Some keyboards may send it at every
+/// rest, and the song they play along with goes on, the same to the bit.
+#[test]
+fn all_notes_off_leaves_a_playing_song_alone() {
+    const SONG: &str = "bpm 120\nautomate pedal\n  1\ntrack lead\n  A3:2 C4:2\n\
+                        track glow additive release=1\n  A2:3 R:1\ntrack grand piano\n  E4:4\n";
+    let hear = |notes_off: bool| {
+        let mut vm = VoiceManager::new(48_000.0, 8);
+        let mut player = Player::new(&mut vm, parse_song(SONG).unwrap());
+        (0..96_000)
+            .map(|i| {
+                if notes_off && i % 12_000 == 6_000 {
+                    vm.all_notes_off();
+                }
+                player.step(&mut vm);
+                vm.render_next()
+            })
+            .collect::<Vec<_>>()
+    };
+    let alone = hear(false);
+    assert!(alone.iter().any(|x| x.0.abs() > 0.01));
+    assert!(hear(true) == alone, "it took something of the song's");
+}
