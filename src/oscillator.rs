@@ -371,9 +371,7 @@ impl Oscillator {
                 let x = end + (left - end) * b / (b - a);
                 Held::edge(height, x as f32, &mut last.pulse, &mut pulse);
             }
-            // (asked this way round, a phase that is no number ends it too)
-            let wraps = wrap >= stop;
-            if !wraps && reset.take().is_none() {
+            if wrap < stop && reset.take().is_none() {
                 self.phase = phase;
                 break b < 0.0;
             }
@@ -841,7 +839,7 @@ mod tests {
     }
 
     /// Whatever has blown up elsewhere, the walk between two samples ends,
-    /// and the next good reset brings the core back.
+    /// and the core comes back.
     #[test]
     fn a_synced_step_always_ends() {
         let mut slave = digital(Waveform::Sawtooth, 700.0);
