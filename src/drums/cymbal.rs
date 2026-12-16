@@ -15,7 +15,7 @@
 //
 // The coupled plate itself is far too dear, so its three effects are put
 // in directly: `ring` (energy at the hit), `bloom` (energy arriving over
-// ~10 ms, driven by the SQUARE of the hit) and `chaos` (each mode's pitch
+// the next 10 to 100 ms, driven by the SQUARE of the hit) and `chaos` (each mode's pitch
 // jitters with the plate's loudness). Fitted band by band to recordings of
 // a played kit (Virtuosity Drums, CC0): this split follows every band
 // above 1 kHz within 1-3 dB over the first second.
@@ -69,7 +69,7 @@ pub(super) struct Cymbal {
 }
 
 impl Cymbal {
-    pub(super) fn new(sample_rate: f32, lowest_hz: f32, curve: &Curve, seed: u32) -> Self {
+    pub(super) fn new(sample_rate: f32, lowest_hz: f32, curve: &Curve, bloom_s: f32, seed: u32) -> Self {
         let mut rng = crate::rng::seed(seed);
         let mut hz = lowest_hz;
         let mut modes = vec![Modes::default(); GROUPS];
@@ -100,7 +100,7 @@ impl Cymbal {
             ring_k: rc_coef(0.0008, sample_rate),
             feed: 0.0,
             bloom: 0.0,
-            bloom_k: rc_coef(0.006, sample_rate),
+            bloom_k: rc_coef(bloom_s, sample_rate),
             push: 0.05 * (48000.0 / sample_rate).sqrt(),
             turn_len,
             until_turn: 0,

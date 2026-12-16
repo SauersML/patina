@@ -53,6 +53,7 @@ mod clap;
 mod cymbal;
 mod hats;
 mod kick;
+mod overheads;
 mod rim;
 mod snare;
 #[cfg(test)]
@@ -61,6 +62,7 @@ mod tests;
 use clap::Clap;
 use hats::Hats;
 use kick::Kick;
+use overheads::{Overhead, CRASH, RIDE};
 use rim::Rim;
 use snare::Snare;
 
@@ -170,7 +172,7 @@ impl DrumVoice {
     /// a MIDI note stays silent.
     pub fn has_sound(self) -> bool {
         use DrumVoice::*;
-        !matches!(self, LowTom | MidTom | HighTom | Crash | Ride)
+        !matches!(self, LowTom | MidTom | HighTom)
     }
 
     /// Which voice a note strikes, by either route. `None` = not ours.
@@ -190,8 +192,9 @@ impl DrumVoice {
             41 | 43 => DrumVoice::LowTom,
             45 | 47 => DrumVoice::MidTom,
             48 | 50 => DrumVoice::HighTom,
-            49 | 57 => DrumVoice::Crash,
-            51 | 59 => DrumVoice::Ride,
+            // with the nearest thing to GM's china, splash and ride bell
+            49 | 52 | 55 | 57 => DrumVoice::Crash,
+            51 | 53 | 59 => DrumVoice::Ride,
             _ => return None,
         })
     }
@@ -229,8 +232,8 @@ impl DrumVoice {
             DrumVoice::LowTom => 43,    // G1  (41 accepted too)
             DrumVoice::MidTom => 47,    // B1  (45 accepted too)
             DrumVoice::HighTom => 50,   // D2  (48 accepted too)
-            DrumVoice::Crash => 49,     // C#2 (57 accepted too)
-            DrumVoice::Ride => 51,      // D#2 (59 accepted too)
+            DrumVoice::Crash => 49,     // C#2 (52, 55, 57 accepted too)
+            DrumVoice::Ride => 51,      // D#2 (53, 59 accepted too)
         }
     }
 
@@ -406,6 +409,8 @@ pub struct DrumMachine {
     rim: Rim,
     clap: Clap,
     hats: Hats,
+    ride: Overhead,
+    crash: Overhead,
     /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
     /// registers cascaded (IC32+IC33), clocked by 4070 XORs (IC31) —
     /// flat, bright pseudo-random noise, one source shared by snare and
@@ -440,6 +445,8 @@ impl DrumMachine {
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
             hats: Hats::new(sample_rate, 0),
+            ride: Overhead::new(sample_rate, &RIDE, 0),
+            crash: Overhead::new(sample_rate, &CRASH, 0),
             noise_rng: 0x6D2B_79F5,
             drive: 0.0,
             drive_target: 0.0,
@@ -463,6 +470,8 @@ impl DrumMachine {
             let n = index as u32;
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
             board.hats = Hats::new(sample_rate, n);
+            board.ride = Overhead::new(sample_rate, &RIDE, n);
+            board.crash = Overhead::new(sample_rate, &CRASH, n);
         }
         board
     }
@@ -489,6 +498,8 @@ impl DrumMachine {
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),
             DrumVoice::PedalHat => self.hats.trigger_pedal(velocity),
+            DrumVoice::Ride => self.ride.trigger(velocity),
+            DrumVoice::Crash => self.crash.trigger(velocity),
             // no sound yet (`has_sound`)
             _ => {}
         }
@@ -505,6 +516,8 @@ impl DrumMachine {
                 self.hats.plate.level() * (1.0 - self.hats.pedal)
             }
             DrumVoice::OpenHat => self.hats.plate.level() * self.hats.pedal,
+            DrumVoice::Ride => self.ride.plate.level(),
+            DrumVoice::Crash => self.crash.plate.level(),
             _ => 0.0,
         }
     }
@@ -528,6 +541,8 @@ impl DrumMachine {
             || self.clap.burst > 1e-4
             || self.clap.tail > 1e-4
             || self.hats.plate.is_awake()
+            || self.ride.plate.is_awake()
+            || self.crash.plate.is_awake()
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -542,10 +557,12 @@ impl DrumMachine {
         let rs = self.rim.render();
         let cp = self.clap.render(noise);
         let (hh_l, hh_r) = self.hats.render();
+        let (rd_l, rd_r) = self.ride.render();
+        let (cr_l, cr_r) = self.crash.render();
 
         // Equal-power-ish constant pans (CHOICE, desk layout)
-        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh_l;
-        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh_r;
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh_l + rd_l + cr_l;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh_r + rd_r + cr_r;
 
         // Bus drive: the mixer channel into the red. Unity when off.
         self.drive += (self.drive_target - self.drive) * self.bus_smooth_k;

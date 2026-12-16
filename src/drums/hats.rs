@@ -38,7 +38,7 @@ pub(super) struct Hats {
 impl Hats {
     pub(super) fn new(sample_rate: f32, board: u32) -> Self {
         Self {
-            plate: Cymbal::new(sample_rate, 330.0, BRONZE, 5 + board),
+            plate: Cymbal::new(sample_rate, 330.0, BRONZE, 0.006, 5 + board),
             stick: Stick::new(sample_rate),
             rng: crate::rng::seed(105 + board),
             pedal: 0.0,
