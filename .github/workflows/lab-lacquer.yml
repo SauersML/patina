@@ -1,0 +1,47 @@
+name: lab lacquer icon
+# The Mac's app with its icon, as scripts/bundle-app.sh makes it: in Finder, in the Dock, and its window (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/lacquer-icon-look"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-lacquer-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The app
+        run: |
+          mkdir -p "$RUNNER_TEMP/look"
+          scripts/bundle-app.sh
+          codesign --verify --strict target/bundled/Patina.app
+          ls -l target/bundled/Patina.app/Contents/Resources
+      - name: Its icon in Finder
+        run: |
+          swiftc -O lab/eye.swift -o "$RUNNER_TEMP/eye"
+          "$RUNNER_TEMP/eye" icon "$PWD/target/bundled/Patina.app" "$RUNNER_TEMP/look/finder.png"
+      - name: Opened from Finder, with the Dock
+        timeout-minutes: 2
+        run: |
+          open target/bundled/Patina.app
+          sleep 15
+          screencapture -x "$RUNNER_TEMP/look/dock.png"
+          pkill -x Patina
+      - name: Its window
+        timeout-minutes: 6
+        run: bash lab/look.sh target/bundled/Patina.app/Contents/MacOS/Patina "$RUNNER_TEMP/look"
+      - name: The icon's test
+        if: "!cancelled()"
+        run: cargo test --locked --bin patina the_icon
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: look
+          path: ${{ runner.temp }}/look
