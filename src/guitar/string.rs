@@ -1215,30 +1215,50 @@ impl GString {
                 p.pad.press(p.spec.x, 0.25 * p.spec.width.max(4e-4), p.resistance, kap, mu * l, sigma);
             }
         }
-        for i in 0..k {
-            let (w0, sigma, k2) = (self.w0[i], self.sigma[i], self.kap2[i]);
-            let w2 = w0 * w0;
-            if sigma < w0 * (1.0 - 1e-9) {
-                let wd = (w2 - sigma * sigma).sqrt();
-                let r = (-sigma * dt).exp();
-                let (s1, c1) = (wd * dt).sin_cos();
-                let (s2, c2) = (2.0 * wd * dt).sin_cos();
-                let r2 = r * r;
+        // (MAX_MODES is whole groups, so what runs past k is room, not modes)
+        for at in (0..k).step_by(TURNS) {
+            let of = |v: &[f64]| -> [f64; TURNS] { v[at..at + TURNS].try_into().unwrap() };
+            let (w0, sigma, k2) = (of(&self.w0), of(&self.sigma), of(&self.kap2));
+            let (mut wd, mut fall, mut turn) = ([0.0; TURNS], [0.0; TURNS], [0.0; TURNS]);
+            for q in 0..TURNS {
+                wd[q] = (w0[q] * w0[q] - sigma[q] * sigma[q]).sqrt();
+                (fall[q], turn[q]) = (sigma[q] * dt, wd[q] * dt);
+            }
+            let (r, (s1, c1)) = (exp_neg(fall), sin_cos(turn));
+            let [mut a1, mut a2, mut lim, mut b0, mut b1, mut da1] = [[0.0; TURNS]; 6];
+            for q in 0..TURNS {
+                let (r, s1, c1, w2) = (r[q], s1[q], c1[q], w0[q] * w0[q]);
+                let (s2, c2) = (2.0 * s1 * c1, (c1 - s1) * (c1 + s1));
+                let (r2, lean) = (r * r, sigma[q] / wd[q]);
                 // unit step response (1/w0^2)(1 - e^{-sigma t}(cos + sigma/wd sin))
-                let step1 = (1.0 - r * (c1 + sigma / wd * s1)) / w2;
-                let step2 = (1.0 - r2 * (c2 + sigma / wd * s2)) / w2;
-                let a1 = 2.0 * r * c1;
-                self.wd[i] = wd;
-                self.cs[i] = c1;
-                self.sn[i] = s1;
-                self.a1[i] = a1;
-                self.a2[i] = r2;
-                self.lim[i] = 2.0 * r;
-                self.b0[i] = step1;
-                self.b1[i] = step2 - (1.0 + a1) * step1;
+                let step1 = (1.0 - r * (c1 + lean * s1)) / w2;
+                let step2 = (1.0 - r2 * (c2 + lean * s2)) / w2;
+                a1[q] = 2.0 * r * c1;
+                a2[q] = r2;
+                lim[q] = 2.0 * r;
+                b0[q] = step1;
+                b1[q] = step2 - (1.0 + a1[q]) * step1;
                 // d a1 / dT: the frequency's share of the stretch
-                self.da1[i] = -r * dt * s1 / wd * k2 / mu;
-            } else {
+                da1[q] = -r * dt * s1 / wd[q] * k2[q] / mu;
+            }
+            for (to, v) in [
+                (&mut self.wd, wd),
+                (&mut self.cs, c1),
+                (&mut self.sn, s1),
+                (&mut self.a1, a1),
+                (&mut self.a2, a2),
+                (&mut self.lim, lim),
+                (&mut self.b0, b0),
+                (&mut self.b1, b1),
+                (&mut self.da1, da1),
+            ] {
+                to[at..at + TURNS].copy_from_slice(&v);
+            }
+        }
+        for i in 0..k {
+            let (w0, sigma) = (self.w0[i], self.sigma[i]);
+            let w2 = w0 * w0;
+            if sigma >= w0 * (1.0 - 1e-9) {
                 // overdamped (a heavy touch): two real decays
                 let root = (sigma * sigma - w2).max(1e-12 * w2).sqrt();
                 let l2 = -sigma - root;
@@ -1552,6 +1572,87 @@ fn pluck_shape(spec: &PluckSpec, kap: &[f64], out: &mut [f64]) {
         *o = (k * spec.x).sin() * (-0.5 * k * k * sw * sw).exp();
     }
 }
+
+/// Modes whose decay and turn are worked out abreast.
+const TURNS: usize = 4;
+
+/// e^-x of every lane, for 0 <= x < 700, within a unit in the last place or
+/// two: a power of two times a Taylor series. A pick on the string asks for
+/// this and for `sin_cos` of every mode in every sample, and the C library
+/// answers one at a time.
+#[inline(always)]
+fn exp_neg(x: [f64; TURNS]) -> [f64; TURNS] {
+    // 1/n!, from n = 13 down
+    const INV: [f64; 14] = {
+        let mut c = [1.0; 14];
+        let mut i = 13;
+        while i > 0 {
+            c[i - 1] = c[i] * (14 - i) as f64;
+            i -= 1;
+        }
+        let mut n = 0;
+        while n < 14 {
+            c[n] = 1.0 / c[n];
+            n += 1;
+        }
+        c
+    };
+    let mut out = [0.0; TURNS];
+    for q in 0..TURNS {
+        let near = x[q] * std::f64::consts::LOG2_E + ROUND;
+        let k = near - ROUND;
+        let r = (k * 0.6931471803691238 - x[q]) + k * 1.9082149292705877e-10;
+        let mut p = 0.0;
+        for c in INV {
+            p = p * r + c;
+        }
+        // (the low bits of `near` are k)
+        out[q] = p * f64::from_bits(1023u64.wrapping_sub(near.to_bits() & 0xfff) << 52);
+    }
+    out
+}
+
+/// Sine and cosine of every lane, for 0 <= x < 3.9, as `exp_neg`: the
+/// polynomials are fdlibm's.
+#[inline(always)]
+fn sin_cos(x: [f64; TURNS]) -> ([f64; TURNS], [f64; TURNS]) {
+    const S: [f64; 6] = [
+        1.58969099521155010221e-10,
+        -2.50507602534068634195e-08,
+        2.75573137070700676789e-06,
+        -1.98412698298579493134e-04,
+        8.33333333332248946124e-03,
+        -1.66666666666666324348e-01,
+    ];
+    const C: [f64; 6] = [
+        -1.13596475577881948265e-11,
+        2.08757232129817482790e-09,
+        -2.75573143513906633035e-07,
+        2.48015872894767294178e-05,
+        -1.38888888888741095749e-03,
+        4.16666666666666019037e-02,
+    ];
+    let (mut sin, mut cos) = ([0.0; TURNS], [0.0; TURNS]);
+    for q in 0..TURNS {
+        // quarter turns, and what is left of the angle
+        let k = (x[q] * std::f64::consts::FRAC_2_PI + ROUND) - ROUND;
+        let r = (x[q] - k * 1.5707963267341256) - k * 6.077100506506192e-11;
+        let z = r * r;
+        let (mut s, mut c) = (0.0, 0.0);
+        for n in 0..6 {
+            s = s * z + S[n];
+            c = c * z + C[n];
+        }
+        let (s, c) = (r + r * z * s, (1.0 - 0.5 * z) + z * z * c);
+        let (up, over) = (k == 1.0, k == 2.0);
+        sin[q] = if up { c } else if over { -s } else { s };
+        cos[q] = if up { -s } else if over { -c } else { c };
+    }
+    (sin, cos)
+}
+
+/// Adding it and taking it away again rounds to a whole number.
+const ROUND: f64 = 6755399441055744.0;
 
 /// What every mode of a string holds, side by side: displacement and velocity
 /// away from the top, then the same two along it.
@@ -2140,6 +2241,62 @@ mod tests {
                 assert_eq!(dot_rows([w], &a)[0].to_bits(), sum.to_bits(), "{k} modes");
             }
         }
+    }
+
+    /// The lanes' exponential, sine and cosine against the C library's.
+    #[test]
+    fn lanes_turn_as_the_library_does() {
+        let (mut fall, mut turn) = (0.0f64, 0.0f64);
+        for n in 0..200_000 {
+            let x = std::array::from_fn(|q| (n * TURNS + q) as f64 * 4.8e-6);
+            let (e, (s, c)) = (exp_neg(x), sin_cos(x));
+            for q in 0..TURNS {
+                fall = fall.max((e[q] / (-x[q]).exp() - 1.0).abs());
+                turn = turn.max((s[q] - x[q].sin()).abs()).max((c[q] - x[q].cos()).abs());
+            }
+        }
+        for x in [20.0, 300.0, 690.0f64] {
+            fall = fall.max((exp_neg([x; TURNS])[0] / (-x).exp() - 1.0).abs());
+        }
+        println!("exp {fall:.1e}, sin and cos {turn:.1e}");
+        assert!(fall < 1e-15 && turn < 5e-16, "{fall:e} {turn:e}");
+    }
+
+    /// Every mode's step is what the formulas say with the C library's
+    /// functions, held by nothing, by a finger, and by a heavy palm that
+    /// leaves some modes no turn at all.
+    #[test]
+    fn a_held_string_takes_the_step_it_should() {
+        let mut stopped = 0;
+        for (index, hold) in [(0, 0.0), (0, 2.0), (3, 0.3), (5, 2.0), (5, 400.0)] {
+            let mut s = string(Preset::Steel, index);
+            if hold > 0.0 {
+                s.touch(Touch::Palm, 0.02, 0.02, hold);
+                run(&mut s, 0.1);
+            }
+            let dt = s.dt;
+            for i in 0..s.k {
+                let (w0, sigma) = (s.w0[i], s.sigma[i]);
+                if sigma >= w0 * (1.0 - 1e-9) {
+                    stopped += 1;
+                    assert_eq!(s.wd[i], 0.0);
+                    continue;
+                }
+                let wd = (w0 * w0 - sigma * sigma).sqrt();
+                let step = |t: f64| (1.0 - (-sigma * t).exp() * ((wd * t).cos() + sigma / wd * (wd * t).sin())) / (w0 * w0);
+                let a1 = 2.0 * (-sigma * dt).exp() * (wd * dt).cos();
+                let b1 = step(2.0 * dt) - (1.0 + a1) * step(dt);
+                for (what, got, want, of) in [
+                    ("a1", s.a1[i], a1, 1.0),
+                    ("a2", s.a2[i], (-2.0 * sigma * dt).exp(), 1.0),
+                    ("b0", s.b0[i], step(dt), step(dt)),
+                    ("b1", s.b1[i], b1, step(dt)),
+                ] {
+                    assert!((got - want).abs() < 1e-10 * of.abs(), "string {index} held {hold}, mode {i}: {what} {got:e} for {want:e}");
+                }
+            }
+        }
+        assert!(stopped > 0, "the palm was too light");
     }
 
     /// What `recompute_geom` keeps while a contact's damping moves is what it
