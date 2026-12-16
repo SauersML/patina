@@ -1797,7 +1797,8 @@ impl TakeOn {
 }
 
 /// What `song` sets on the panel with its first event: for the whole song, and
-/// on the first kit, whose knobs are the panel's.
+/// on the first kit, whose knobs are the panel's. (So are the voice box's, but no
+/// window has a knob for it.)
 fn sets_at_the_start(song: &Song) -> Vec<(Param, f32)> {
     // (a string is told of its note a little ahead)
     let first = song.events.first().map_or(0.0, |e| e.time.max(0.0));
