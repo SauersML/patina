@@ -319,12 +319,18 @@ impl Heard {
 
     /// Track `t` with so many dB less around `hz`: in the shelf or the bell,
     /// with the frequency the song has there, if it uses it; None where an
-    /// automation moves it. (The bell goes no lower than 100 Hz.)
+    /// automation moves it or the knob ends. (The bell goes no lower than
+    /// 100 Hz.)
     fn cut(&self, t: usize, hz: f32, db: f32) -> Option<Move> {
         let low = hz < 150.0;
         match self.tracks[t].eq[usize::from(!low)] {
             Band::Rides => None,
-            Band::Set { gain, hz, q } => Some(Move::Cut { low, hz, q, was: Some(gain), to: gain - db }),
+            Band::Set { gain, hz, q } => {
+                // (divided, not times 0.01: that would leave a tail of digits)
+                let to = ((gain - db) * 100.0).round() / 100.0 + 0.0;
+                let least = if low { Param::EqLow } else { Param::EqMid }.range().0;
+                (to >= least).then_some(Move::Cut { low, hz, q, was: Some(gain), to })
+            }
             Band::Free => {
                 let hz = if low { 150.0 } else { hz.min(10_000.0).round() };
                 Some(Move::Cut { low, hz, q: 0.7, was: None, to: -db })
