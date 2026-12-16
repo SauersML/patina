@@ -24,7 +24,7 @@ USAGE:
 
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
-    vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB
+    vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB|off
     --bpm N --at BEAT   print note starts as beats of a song at N bpm
 
 OUTPUT:
