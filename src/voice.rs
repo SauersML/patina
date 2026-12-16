@@ -112,7 +112,7 @@ impl PhaseMod {
     fn advance(&mut self) {
         let k = if std::mem::take(&mut self.snap) { 1.0 } else { self.k };
         for (now, index) in self.now.iter_mut().zip(self.index) {
-            *now += (index * self.scale - *now) * k;
+            *now = crate::smoothing::flush(*now + (index * self.scale - *now) * k);
         }
         if self.index == [0.0; 2] && self.now.iter().all(|&n| n < 1e-3) {
             self.now = [0.0; 2];
@@ -1156,12 +1156,14 @@ impl Voice {
         // heard); only the output stages of a converter nobody can hear are
         // skipped. Osc 2 is heard through its level, the FM bus, or the ring
         // modulator; osc 3 only through its level; the sub only through its.
+        // Under phase modulation osc 1 is read as a sine further down, and
+        // each modulator is heard while its index is up.
         let o1 = self.oscs[0].step(
             self.common_drift,
             pitch_mult * fm_mult,
             pulse_width,
             None,
-            true,
+            !self.pm.on,
             self.sub_level > 0.0,
         );
         let sync = if self.sync_on {
@@ -1171,7 +1173,7 @@ impl Voice {
         };
         // The supersaw bank rides oscillator 1's exact frequency and
         // crossfades in over its wave
-        let o1 = if self.supersaw_amt > 0.0 {
+        let o1 = if self.supersaw_amt > 0.0 && !self.pm.on {
             let bank = self.supersaw.render(
                 self.oscs[0].last_hz(),
                 rate,
@@ -1188,9 +1190,9 @@ impl Voice {
             o1
         };
         let o2_heard =
-            self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4 || self.pm.on;
+            self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4 || self.pm.now[0] != 0.0;
         let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, false);
-        let o3_heard = self.osc_level[1] > 0.0 || self.pm.on;
+        let o3_heard = self.osc_level[1] > 0.0 || self.pm.now[1] != 0.0;
         let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, false);
         self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
         // Phase modulation: oscillator 1's ramp read as a sine, its phase
