@@ -357,8 +357,9 @@ impl Knobs {
 /// Seconds from a note to its sound, as `value` has the knobs set. A host that
 /// is told plays the track that much earlier, in time with the others.
 pub fn latency_seconds(value: impl Fn(Param) -> f32) -> f32 {
-    use Param::{TapeAge, TapeDrive, TapeFlutter, TapeWow};
-    crate::tape::Tape::delay_s([TapeWow, TapeFlutter, TapeDrive, TapeAge].map(value).iter().sum())
+    use Param::{TapeAge, TapeAzimuth, TapeDrive, TapeFlutter, TapeWow};
+    let knobs = [TapeWow, TapeFlutter, TapeDrive, TapeAge, TapeAzimuth];
+    crate::tape::Tape::delay_s(knobs.map(|knob| value(knob).abs()).iter().sum())
 }
 
 /// The host's song position and tempo, for the engine's beat clock.
@@ -634,6 +635,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::Macro6,         "Macro 6",               Percent),
     flt (Param::Macro7,         "Macro 7",               Percent),
     flt (Param::Macro8,         "Macro 8",               Percent),
+    flt (Param::TapeAzimuth,    "Tape Azimuth",          Plain(" us")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1312,11 +1314,12 @@ mod tests {
         const SR: f32 = 48000.0;
         const PULSE: usize = 24;
         type Turn = fn(&mut crate::tape::Tape, f32);
-        let knobs: [(Param, Turn); 4] = [
+        let knobs: [(Param, Turn); 5] = [
             (Param::TapeWow, |t, v| t.set_wow(v)),
             (Param::TapeFlutter, |t, v| t.set_flutter(v)),
             (Param::TapeDrive, |t, v| t.set_drive(v)),
             (Param::TapeAge, |t, v| t.set_age(v)),
+            (Param::TapeAzimuth, |t, v| t.set_azimuth(v)),
         ];
         assert_eq!(latency_seconds(|_| 0.0), 0.0);
         for (knob, turn) in knobs {
@@ -1860,6 +1863,7 @@ mod tests {
             Param::TapeFlutter,
             Param::TapeDrive,
             Param::TapeAge,
+            Param::TapeAzimuth,
             Param::CompIn,
             Param::Saturation,
             Param::Osc2Level,
