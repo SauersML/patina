@@ -9,3 +9,4 @@ song songs/rosin-air-sixteen.song
 song songs/strings.song
 exam cello
 exam violin
+song songs/rosin-long-violin.song
