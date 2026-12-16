@@ -8464,7 +8464,9 @@ mod tests {
         // A drum with a name but no sound yet says so, rather than resting
         for voice in crate::drums::DrumVoice::ALL.into_iter().filter(|v| !v.has_sound()) {
             let name = format!("{voice:?}");
-            let err = parse_song(&format!("track beat kit=909\n{name}\n")).unwrap_err();
+            let err = parse_song(&format!("track beat kit=909\n{name}\n"))
+                .err()
+                .expect("a drum without a sound plays");
             assert!(err.contains("has no") && err.contains(&name), "{err}");
         }
         // Another kit name is refused, not ignored
