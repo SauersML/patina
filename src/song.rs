@@ -4341,19 +4341,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
-    // Shapers ride the beat and glitch lengths follow the tempo: give the
-    // engine the song's clock, once at the downbeat and again at every
-    // grid step where the tempo moves
-    let glitched = events.iter().any(|(_, _, k)| {
-        matches!(
-            k,
-            EventKind::Param {
-                param: Param::Stutter | Param::Reverse | Param::TapeStop,
-                ..
-            }
-        )
-    });
-    if !mix.shapers.is_empty() || glitched {
+    // Shapers ride the beat, and glitch lengths and an LFO in beats follow
+    // the tempo: give the engine the song's clock, once at the downbeat and
+    // again at every grid step where the tempo moves
+    if !mix.shapers.is_empty() || counts_in_beats(&events, &channels) {
         let grid = bpm_grid(bpm, &tempo_lane, max_beat);
         let mut last = f64::NAN;
         for i in 0..grid.len() - 1 {
@@ -4766,6 +4757,15 @@ fn tempo_map(base_bpm: f64, lane: &[(f64, AutoToken)], max_beat: f64) -> impl Fn
         let frac = x - i as f64;
         time[i] + (time[i + 1] - time[i]) * frac
     }
+}
+
+/// Whether a song needs its tempo in the engine: one of its events turns a
+/// control that counts in beats, or a track's patch has one turned up.
+fn counts_in_beats(events: &[RawEvent], patches: &[ParamValues]) -> bool {
+    events
+        .iter()
+        .any(|(_, _, k)| matches!(k, EventKind::Param { param, .. } if param.needs_tempo()))
+        || patches.iter().any(|p| p.lfo_per_beat > 0.0)
 }
 
 /// The tempo lane sampled at automation resolution: bpm at every 1/32

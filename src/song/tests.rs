@@ -3235,6 +3235,32 @@ fn shapers_bring_the_song_clock_and_others_do_not() {
     assert!(parse_song("track a shape_beats=2\nC4\n").is_err());
 }
 
+/// One swing a beat at 140 BPM: the filter is open in the middle of the
+/// fourth beat and shut at its end. An engine that never heard the song's
+/// tempo counts at 120 and has it the other way round.
+#[test]
+fn an_lfo_in_beats_keeps_the_tempo_of_the_song() {
+    let text = "bpm 140\nautomate reverb_wet\n0\nautomate echo\n0\ntrack a\nC4:8\n\
+                set a.sustain=1 a.cutoff=300 a.lfo_filter=4 a.lfo_per_beat=1\n";
+    let song = parse_song(text).unwrap();
+    let frames: Vec<(f32, f32)> = render_offline(&song, 48000.0).collect();
+    let around = |beat: f64| {
+        let at = beat * 60.0 / 140.0;
+        frames_rms(&frames, at - 0.02, at + 0.02, 48000.0)
+    };
+    let (open, shut) = (around(3.5), around(4.0));
+    assert!(20.0 * (open / shut).log10() > 10.0, "open {open}, shut {shut}");
+}
+
+/// The knob may come from a track's patch instead of the song.
+#[test]
+fn a_patch_with_an_lfo_in_beats_needs_the_clock() {
+    let in_hertz = ParamValues { lfo_rate: 6.0, lfo_filter: 1.0, ..Default::default() };
+    let in_beats = ParamValues { lfo_per_beat: 3.0, ..in_hertz };
+    assert!(!counts_in_beats(&[], &[in_hertz]));
+    assert!(counts_in_beats(&[], &[in_hertz, in_beats]));
+}
+
 /// A trance gate opens and shuts on the beat grid.
 #[test]
 fn a_trance_gate_follows_the_beat() {
