@@ -1476,6 +1476,10 @@ mod tests {
         assert!(granted.now.abs() < 0.5, "{}", granted.now);
         assert!((granted.either[0].2 - 1.0).abs() < 0.06 && (granted.either[1].2 - 0.5).abs() < 0.03);
         assert!(heard.report(false, &[granted]).contains("lead gain="));
+        // a fader ends at 4, so only the other one can do this
+        let far = heard.grant(&findings::Wish::read("lead over pads by 20").unwrap()).unwrap();
+        assert!(far.either.len() == 1 && far.either[0].0 == "pads", "{}", far.text);
+        assert!(far.text.contains("pads gain=") && !far.text.contains("lead gain="), "{}", far.text);
         assert!(heard.grant(&findings::Wish::read("lead over bass by 6").unwrap()).is_err());
     }
 
