@@ -319,6 +319,8 @@ struct Plate {
     whole: f64,
     /// for how many samples more a blow may bend the plate further
     watch: usize,
+    /// how far it must be bent (as energy) before looking whether it stretches
+    look: f64,
     p: Vec<Lane>,
     y: Vec<Lane>,
     grad: Vec<Lane>,
@@ -386,6 +388,7 @@ impl Plate {
             given: 0.0,
             whole: 0.0,
             watch: 0,
+            look: 0.0,
             p: vec![Lane([0.0; 16]); nl / 16],
             y: vec![Lane([0.0; 16]); nl / 16],
             grad: vec![Lane([0.0; 16]); nl / 16],
@@ -724,6 +727,7 @@ impl PlateInstrument {
         // (it is bent the furthest a quarter of a swing after a short blow)
         let bends = len + (self.sr / (4.0 * self.plates[i].hz)) as usize;
         self.plates[i].watch = self.plates[i].watch.max(bends);
+        self.plates[i].look = 0.0;
         self.plates[i].blows.push(Blow {
             shape,
             n: 0,
@@ -957,17 +961,25 @@ impl PlateInstrument {
         if n % 64 != 0 && !watched {
             return;
         }
-        let modes = self.modes.clone();
-        let q = &mut self.plates[i];
         let w1 = 2.0 * PI * q.hz;
         // the bending energy, over the fundamental's omega^2
         let bending: f64 = 0.5 * self.ratios.iter().zip(&q.q).map(|(r, q)| (r * q).powi(2)).sum::<f64>();
+        if n % 64 != 0 && bending < q.look {
+            return;
+        }
+        let modes = self.modes.clone();
+        let q = &mut self.plates[i];
         if !q.stretching && bloom > 0.0 && bending > 1e-9 {
             // (stretching at a thousandth of the bending is worth some two
             // cents of pitch)
             let c = 6.0 * (1.0 - NU * NU) * (w1 * THIN * bloom / first).powi(2);
             let v = q.stretch(&modes, c);
-            if v > 2e-3 * bending * w1 * w1 {
+            let enough = 2e-3 * bending * w1 * w1;
+            // (looking costs as much as stretching. v grows with the square of
+            // the bending: bent alike, the plate is there at enough / v times
+            // as much. As it bends otherwise by then, look on the way there.)
+            q.look = bending * (enough / v).sqrt();
+            if v > enough {
                 q.stretching = true;
                 q.psi = (2.0 * v).sqrt();
                 q.last = 0.0; // (none yet)
@@ -1008,7 +1020,7 @@ impl PlateInstrument {
         // free motion
         swing(&mut q.next[..m], &q.b[..m], &q.q[..m], &q.a[..m], &q.q1[..m]);
         let k2 = k * k;
-        if q.stretching && !q.blows.is_empty() {
+        if q.stretching && !q.blows.is_empty() && q.n % 8 == 0 {
             // (the energy is just coming in: see `given`)
             q.whole = q.kept(k2);
         }
