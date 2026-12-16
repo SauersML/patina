@@ -237,8 +237,11 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
     let rate = an.rate as f64;
     let hop = an.track.hop;
     let mono_in = super::mono_of(left_in, right_in);
-    let mono_out = super::mono_of(&cor.left, &cor.right);
-    let out_track = pyin::track(&mono_out, an.rate as f32);
+    let whole = super::mono_of(&cor.left, &cor.right);
+    // on the take's clock, as the plans and the map are
+    let lead = cor.lead.min(whole.len());
+    let mono_out = &whole[lead..];
+    let out_track = pyin::track(mono_out, an.rate as f32);
     let out_runs = notes::voiced_runs(&out_track);
     let mut out_curves = notes::curves(&out_track, &out_runs);
     let nf_out = out_track.len();
@@ -271,7 +274,8 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         let look = (0.1 / hop) as usize;
         let onset = (a.saturating_sub(look)..(a + look).min(nf_out))
             .find(|&j| !out_curves.pitch[j].is_nan())
-            .map(|j| j as f64 * hop);
+            .map(|j| j as f64 * hop)
+            .filter(|_| p.out_start >= 0.0);
         checks.push(NoteCheck {
             before: n.clone(),
             out_start: p.out_start,
@@ -331,7 +335,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             let period = rate / f_in.max(f_out);
             let (Some(ei), Some(eo)) = (
                 envelope_db(&mono_in, t_in, period, nfft),
-                envelope_db(&mono_out, t_out, period, nfft),
+                envelope_db(mono_out, t_out, period, nfft),
             ) else {
                 continue;
             };
@@ -390,7 +394,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         .map(|&(a, b)| (a as f64 * hop * rate, b as f64 * hop * rate))
         .collect();
     let marks_in = resynth::marks(&mono_in, an.rate as f32, &f0_in, &runs_in);
-    let marks_out = resynth::marks(&mono_out, an.rate as f32, &f0_out, &runs_out);
+    let marks_out = resynth::marks(mono_out, an.rate as f32, &f0_out, &runs_out);
     let cores_in: Vec<(f64, f64)> = an
         .notes
         .iter()
@@ -404,7 +408,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         .map(|&(a, b)| (cor.map.to_out(a), cor.map.to_out(b)))
         .collect();
     let (ji, si) = jitter_shimmer(&mono_in, &marks_in, &cores_in);
-    let (jo, so) = jitter_shimmer(&mono_out, &marks_out, &cores_out);
+    let (jo, so) = jitter_shimmer(mono_out, &marks_out, &cores_out);
     let frames_in: Vec<usize> = an
         .notes
         .iter()
@@ -442,14 +446,14 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         if ((ob - oa) - (sb - sa)).abs() > 0.001 * rate {
             continue;
         }
-        let off = (oa - sa).round() as isize;
+        let off = (oa - sa).round() as isize + lead as isize;
         let (mut xy, mut xx, mut yy) = (0.0f64, 0.0f64, 0.0f64);
         for i in sa as usize..(sb as usize).min(mono_in.len()) {
             let o = i as isize + off;
-            if o < 0 || o as usize >= mono_out.len() {
+            if o < 0 || o as usize >= whole.len() {
                 continue;
             }
-            let (x, y) = (mono_in[i] as f64, mono_out[o as usize] as f64);
+            let (x, y) = (mono_in[i] as f64, whole[o as usize] as f64);
             xy += x * y;
             xx += x * x;
             yy += y * y;

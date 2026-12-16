@@ -402,6 +402,10 @@ pub fn analyze(mono: &[f32], rate: u32) -> Analysis {
 pub struct Corrected {
     pub left: Vec<f32>,
     pub right: Vec<f32>,
+    /// How many samples before the take's first one these start: as many as
+    /// a first onset was moved back, so that what is sung before it (an "s")
+    /// is kept. Plans and map stay on the take's clock.
+    pub lead: usize,
     pub plans: Vec<Plan>,
     pub map: TimeMap,
     /// Per take frame: the target pitch, cents (NaN where unvoiced).
@@ -841,7 +845,11 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
     let mono = mono_of(left, right);
     let marks: Vec<Mark> = resynth::marks(&mono, an.rate as f32, &f0_at, &runs_s);
     let map = time_map(&an.notes, plans, rate);
-    let out_len = map.to_out(left.len() as f64).round().max(0.0) as usize;
+    let lead = (-map.to_out(0.0)).round().max(0.0);
+    let out_len = (lead + map.to_out(left.len() as f64)).round().max(0.0) as usize;
+    let from_lead = TimeMap {
+        knots: map.knots.iter().map(|&(o, t)| (o + lead, t)).collect(),
+    };
     let ratio = |pos: f64| 2f64.powf(frame_val(&filled, pos) / 1200.0);
     let fmt = |pos: f64| 2f64.powf(frame_val(&formant, pos) / 12.0);
     let gn = |pos: f64| 10f64.powf(frame_val(&gain, pos) / 20.0);
@@ -850,12 +858,13 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
         formant: &fmt,
         gain: &gn,
     };
-    let mut outs = resynth::render(&[left, right], &marks, &map, out_len, &ctl);
+    let mut outs = resynth::render(&[left, right], &marks, &from_lead, out_len, &ctl);
     let right_out = outs.pop().unwrap_or_default();
     let left_out = outs.pop().unwrap_or_default();
     Corrected {
         left: left_out,
         right: right_out,
+        lead: lead as usize,
         plans: plans.to_vec(),
         map,
         target,
@@ -981,19 +990,32 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         let (plans, warnings) = plan(&analysis, &v.request, &spb);
         let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
         corrected.warnings = warnings;
+        // what a first onset moved back pushes before the take's beat is
+        // played before it, but not before the song
+        let rate = take.rate.max(1) as f64;
+        let early = at_s - corrected.lead as f64 / rate;
+        let start = early.max(0.0);
+        let cut = (((start - early) * rate).round() as usize).min(corrected.left.len());
+        let lost = corrected.left[..cut].iter().chain(&corrected.right[..cut]);
+        if lost.fold(0.0f32, |m, x| m.max(x.abs())) > 0.001 {
+            corrected.warnings.push(format!(
+                "tune: the first {:.0} ms fall before the song starts and are cut off; a later at= keeps them",
+                1000.0 * cut as f64 / rate
+            ));
+        }
         for w in &corrected.warnings {
             song.warnings.push(format!("vocal {}: {}", v.track, w));
         }
         let reel = crate::sampler::SampleData {
-            left: corrected.left.clone(),
-            right: corrected.right.clone(),
+            left: corrected.left[cut..].to_vec(),
+            right: corrected.right[cut..].to_vec(),
             rate: take.rate,
         };
         let secs = reel.frames() as f64 / reel.rate.max(1) as f64;
         song.samplers[v.slot].data = std::sync::Arc::new(reel);
         let root = song.samplers[v.slot].cfg.root;
         let on = SongEvent {
-            time: v.at_s,
+            time: start,
             kind: EventKind::NoteOn {
                 note: root,
                 velocity: 1.0,
@@ -1001,7 +1023,7 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
             },
         };
         let off = SongEvent {
-            time: v.at_s + secs + 0.01,
+            time: start + secs + 0.01,
             kind: EventKind::NoteOff {
                 note: root,
                 channel: ch,
@@ -1298,6 +1320,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_first_note_pulled_ahead_keeps_its_consonant() {
+        // a take trimmed to its first sound: 150 ms of "s", then the vowel
+        let rate = 24000.0;
+        let mut seed = 1u32;
+        let mut x: Vec<f32> = (0..3600)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                0.05 * (seed as f32 / u32::MAX as f32 - 0.5)
+            })
+            .collect();
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let path = std::env::temp_dir().join("patina-tune-consonant.wav");
+        let p = path.to_str().unwrap();
+        cli::write_wav(p, &x, &x, rate as u32).unwrap();
+        // the note 0.1 s earlier: where the take starts, and its samples
+        let played = |at: f64| {
+            let text = format!("bpm 120\ntrack lead vocal={} at={}\ntune lead 1 shift=-0.2\n", p, at);
+            let song = crate::song::parse_song_text(&text).unwrap();
+            let v = &song.vocals[0];
+            let on = song.events.iter().find_map(|e| match e.kind {
+                crate::song::EventKind::NoteOn { channel, .. } if channel == v.channel => Some(e.time),
+                _ => None,
+            });
+            let r = v.result.as_ref().unwrap();
+            let c = check::run(&r.analysis, &r.corrected, &r.take.left, &r.take.right);
+            let said: Vec<String> =
+                song.warnings.iter().filter(|w| w.starts_with("vocal")).cloned().collect();
+            (on.unwrap(), song.samplers[v.slot].data.left.clone(), said, c)
+        };
+        let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let (on, reel, warnings, c) = played(4.0);
+        assert!((on - 1.9).abs() < 1e-4, "starts at {} s", on);
+        assert!(far(&reel[..1920], &x[..1920]) < 1e-3);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        // the check measures on the take's clock, the consonant included
+        let note = &c.notes[0];
+        assert!((note.onset.unwrap() - note.out_start).abs() < 0.02, "{}", check::report(&c, None));
+        assert!(c.unvoiced.unwrap().2 > 0.99, "{}", check::report(&c, None));
+        // nothing plays before the song: what doesn't fit is cut, and said
+        let (on, short, warnings, _) = played(0.0);
+        assert_eq!(on, 0.0);
+        assert_eq!(reel.len() - short.len(), 2400);
+        assert!(far(&short, &reel[2400..]) == 0.0);
+        assert!(warnings.len() == 1 && warnings[0].contains("100 ms"), "{:?}", warnings);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
