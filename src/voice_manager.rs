@@ -1081,13 +1081,26 @@ fn strip(
     }
 }
 
-/// A routed strip a stem bounce leaves unheard still runs, so the tracks
-/// it drives hear it; its output and sends go nowhere.
-fn strip_unheard(mixes: &mut ChannelMap<ChannelMix>, ch: u16, l: f32, r: f32) {
-    if let Some(m) = mixes.get_mut(&ch) {
-        if m.xmod.is_some() {
-            strip_one(m, l, r, &mut SendBus::default());
-        }
+/// A strip a stem bounce leaves unheard still runs if something listens to it:
+/// a track it drives, or whatever hears the bus it is on (a duck's key, an
+/// exciter). Its output reaches that bus's tap and nothing else.
+fn strip_unheard(
+    mix: Option<&mut ChannelMix>,
+    buses: &Option<Box<Buses>>,
+    taps: &mut [Tap],
+    ch: u16,
+    (l, r): (f32, f32),
+) {
+    let bus = bus_of(buses, ch).filter(|bus| taps.iter().any(|t| t.channel == *bus));
+    if bus.is_none() && !mix.as_ref().is_some_and(|m| m.xmod.is_some()) {
+        return;
+    }
+    let (l, r) = match mix {
+        Some(m) => strip_one(m, l, r, &mut SendBus::default()),
+        None => (l, r),
+    };
+    if let Some(bus) = bus {
+        tap_add(taps, bus, l, r);
     }
 }
 
@@ -1616,6 +1629,12 @@ struct Buses {
     of: ChannelMap<usize>,
     chans: Vec<u16>,
     acc: Vec<(f32, f32)>,
+}
+
+/// The bus `ch` is mixed on, if any.
+fn bus_of(buses: &Option<Box<Buses>>, ch: u16) -> Option<u16> {
+    let b = buses.as_ref()?;
+    b.of.get(&ch).map(|&i| b.chans[i])
 }
 
 /// Add one strip's output to the dry mix, or to its bus's input. With no
@@ -4141,11 +4160,8 @@ impl VoiceManager {
             }
             if ch == VOX_CHANNEL {
                 carrier += l + r;
-            } else if self.solo.as_ref().map_or(true, |s| s.contains(&ch))
-                || self.channel_mix.get(&ch).map_or(false, |m| m.xmod.is_some())
-            {
-                // (a routed strip sums its cards even when a stem bounce
-                // leaves it unheard: the tracks it drives still hear it)
+            } else {
+                let heard = self.solo.as_ref().map_or(true, |s| s.contains(&ch));
                 match self.channel_mix.get_mut(&ch) {
                     // a strip with memory takes the channel's sum, below
                     Some(m) if m.stateful() => {
@@ -4153,6 +4169,7 @@ impl VoiceManager {
                         m.voice_sum.1 += r;
                         m.voice_fed = true;
                     }
+                    mix if !heard => strip_unheard(mix, &self.buses, &mut self.taps, ch, (l, r)),
                     _ => onto_desk(
                         &mut self.channel_mix,
                         &mut self.buses,
@@ -4171,7 +4188,7 @@ impl VoiceManager {
         // compressor releases in real time)
         for (&ch, m) in self.channel_mix.iter_mut() {
             let heard = self.solo.as_ref().map_or(true, |s| s.contains(&ch));
-            if m.voice_fed && m.stateful() && (heard || m.xmod.is_some()) {
+            if m.voice_fed && m.stateful() {
                 let (l, r) = std::mem::take(&mut m.voice_sum);
                 if heard {
                     let mut own = SendBus::default();
@@ -4184,7 +4201,7 @@ impl VoiceManager {
                     }
                     mix_out(&mut self.buses, ch, l, r, &mut left, &mut right);
                 } else {
-                    strip_one(m, l, r, &mut SendBus::default());
+                    strip_unheard(Some(m), &self.buses, &mut self.taps, ch, (l, r));
                 }
             }
         }
@@ -4210,7 +4227,8 @@ impl VoiceManager {
                     &mut right,
                 );
             } else {
-                strip_unheard(&mut self.channel_mix, VOX_CHANNEL, vox_out, vox_out);
+                let mix = self.channel_mix.get_mut(&VOX_CHANNEL);
+                strip_unheard(mix, &self.buses, &mut self.taps, VOX_CHANNEL, (vox_out, vox_out));
             }
         }
 
@@ -4235,7 +4253,8 @@ impl VoiceManager {
                 &mut right,
             );
         } else {
-            strip_unheard(&mut self.channel_mix, DRUM_CHANNEL, dl, dr);
+            let mix = self.channel_mix.get_mut(&DRUM_CHANNEL);
+            strip_unheard(mix, &self.buses, &mut self.taps, DRUM_CHANNEL, (dl, dr));
         }
         // Every further kit track's board, each through its own strip
         for (ch, board) in self.kits.iter_mut() {
@@ -4255,7 +4274,8 @@ impl VoiceManager {
                     &mut right,
                 );
             } else {
-                strip_unheard(&mut self.channel_mix, *ch, dl, dr);
+                let mix = self.channel_mix.get_mut(ch);
+                strip_unheard(mix, &self.buses, &mut self.taps, *ch, (dl, dr));
             }
         }
 
@@ -4300,7 +4320,8 @@ impl VoiceManager {
                     &mut right,
                 );
             } else {
-                strip_unheard(&mut self.channel_mix, ch, sl, sr);
+                let mix = self.channel_mix.get_mut(&ch);
+                strip_unheard(mix, &self.buses, &mut self.taps, ch, (sl, sr));
             }
         }
 
@@ -4364,7 +4385,8 @@ impl VoiceManager {
                     left += l;
                     right += r;
                 } else {
-                    strip_unheard(&mut self.channel_mix, ch, l, r);
+                    // (a bus is on no bus)
+                    strip_unheard(self.channel_mix.get_mut(&ch), &None, &mut self.taps, ch, (l, r));
                 }
             }
         }
@@ -4420,7 +4442,8 @@ impl VoiceManager {
                 right,
             );
         } else {
-            strip_unheard(&mut self.channel_mix, ch, il, ir);
+            let mix = self.channel_mix.get_mut(&ch);
+            strip_unheard(mix, &self.buses, &mut self.taps, ch, (il, ir));
         }
     }
 
