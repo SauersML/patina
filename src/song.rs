@@ -130,8 +130,8 @@
 //                                # beat.hh_tune`), strip and stem are its
 //                                # alone. kit=break is such a board with a
 //                                # small acoustic kit in a room (BD SD CH
-//                                # OH RD CR), whose quiet hits are ghost
-//                                # notes.
+//                                # OH PH RD CR), whose quiet hits are
+//                                # ghost notes.
 //                                # kit=<track> plays an earlier kit
 //                                # track's board instead: one machine, one
 //                                # strip, one stem, and a closed hat on one

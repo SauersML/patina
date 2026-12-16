@@ -87,7 +87,7 @@ automate beat.hh_level
 - Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 14 dB softer to the ear than a kick, at 4 about as loud.
 
 `kit=break` is another kit: small, acoustic, dry and close, for breaks. It has `BD`
-`SD` `CH` `OH` `RD` `CR`. A quiet hit is a ghost note, with more wires and less stick,
+`SD` `CH` `OH` `PH` `RD` `CR`. A quiet hit is a ghost note, with more wires and less stick,
 and no two hits are alike. `br_room` is the air its drums share, `br_dust` the dirt of
 an old tape and sampler, and `dr_kit` 0 or 1 switches a kit between the 909 and this
 one while it plays.
