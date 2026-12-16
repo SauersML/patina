@@ -868,6 +868,30 @@ mod tests {
         }
     }
 
+    /// A range that starts inside a long note hears how loud that note is, and
+    /// a solo keeps the track it is ducked by, unheard.
+    #[test]
+    fn a_range_inside_a_held_note_keeps_the_others_down() {
+        const HELD: &str = "bpm 120\ngate 1\ntail 0\nautomate reverb_wet\n0\nautomate echo\n0\n\
+            track vox gain=0\nR:2 C4:12 R:2\n\
+            track bass duck=0.5 duck_from=vox.level duck_level=-60\nE3:16\n";
+        let flat = HELD.replace("duck=0.5", "duck=0");
+        let whole = |text: &str| -> Vec<(f32, f32)> {
+            render_offline(&parse_song_text(text).unwrap(), RATE).collect()
+        };
+        let part = |text: &str| {
+            cut(text, Audition { range: Some("8..12".into()), preroll: 1.0, solo: vec!["bass".into()], ..Audition::default() })
+        };
+        let dip = |ducked: &[(f32, f32)], plain: &[(f32, f32)], from: f64| {
+            let i = |s: f64| ((from + s) * RATE as f64) as usize;
+            let span = i(0.05)..i(1.9);
+            db(rms(&ducked[span.clone()]), rms(&plain[span]))
+        };
+        let in_song = dip(&whole(HELD), &whole(&flat), 4.0);
+        let in_range = dip(&part(HELD), &part(&flat), 0.0);
+        assert!((in_song + 6.02).abs() < 0.3 && (in_range + 6.02).abs() < 0.3, "{in_song:.2} in the song, {in_range:.2} in the range");
+    }
+
     /// A member of one bus, soloed in a song with two, does not bring its
     /// bus mates (each further bus used to widen the solo again).
     #[test]

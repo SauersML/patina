@@ -3948,6 +3948,65 @@ fn an_onset_key_ducks_on_the_audio_hits() {
     assert!(e.contains("duck_from=drums.onset"), "{e}");
 }
 
+/// `duck_from=TRACK.level` keeps the others down for as long as a note
+/// sounds, where `.onset` lets go after its start; and the deeper of two keys
+/// counts, as ever.
+#[test]
+fn a_level_key_ducks_for_as_long_as_it_sounds() {
+    // (a guide nobody hears holds a note from 1 s to 5 s)
+    let render = |duck: &str| -> Vec<(f32, f32)> {
+        let song = parse_song(&format!(
+            "bpm 60\ngate 1\ntail 0\nautomate reverb_wet\n0\nautomate echo\n0\n\
+             track guide gain=0\nR:1 C4:4 R:4\nautomate guide.release\n0.05\ntrack kick kit=909 gain=0\nR:3 BD R:5\n\
+             track pad {duck} duck_release=0.1 duck_level=-60\n[C3 E3 G3]:9\n"
+        ))
+        .unwrap();
+        assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+        render_offline(&song, 48000.0).collect()
+    };
+    let open = render("duck=0");
+    let dip = |x: &[(f32, f32)], from: f64, to: f64| {
+        20.0 * (frames_rms(x, from, to, 48000.0) / frames_rms(&open, from, to, 48000.0)).log10()
+    };
+    let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.3, "{what}: {a:.2} dB, not {b:.2}");
+    let level = render("duck=0.5 duck_from=guide.level");
+    near(dip(&level, 0.2, 0.9), 0.0, "before the note");
+    near(dip(&level, 1.3, 2.0), -6.02, "early in the note");
+    near(dip(&level, 4.0, 4.9), -6.02, "late in the note");
+    near(dip(&level, 7.5, 8.5), 0.0, "long after it");
+    let onset = render("duck=0.5 duck_from=guide.onset");
+    near(dip(&onset, 4.0, 4.9), 0.0, "an onset key, late in the note");
+    let both = render("duck=0.5 duck_from=kick.BD,guide.level@0.6 duck_hold=0.05");
+    near(dip(&both, 2.0, 2.9), -3.1, "0.6 of the depth");
+    near(dip(&both, 3.005, 3.045), -6.02, "the kick is deeper");
+    near(dip(&both, 4.0, 4.9), -3.1, "0.6 again");
+    for own in ["pad.level", "pad.onset"] {
+        assert!(parse_song(&format!("track pad duck=0.5 duck_from={own}\nC4\n")).is_err(), "{own}");
+    }
+}
+
+/// A level key on tones of a known level: all of the dip from `duck_level=`
+/// up, half of it halfway down in dB, none at the bottom or in silence.
+#[test]
+fn a_level_key_reads_decibels() {
+    use crate::inserts::LevelKey;
+    let depth = |dbfs: f32| {
+        let mut key = LevelKey::new(48000.0);
+        let peak = 2f32.sqrt() * 10f32.powf(dbfs / 20.0);
+        for i in 0..14400 {
+            let x = peak * (i as f32 * 220.0 / 48000.0 * std::f32::consts::TAU).sin();
+            key.step(x, x, -30.0);
+        }
+        key.depth
+    };
+    assert_eq!((depth(-20.0), depth(-29.0), depth(-60.0), depth(-200.0)), (1.0, 1.0, 0.0, 0.0));
+    let half = depth(-30.0 - LevelKey::SPAN_DB / 2.0);
+    assert!((half - 0.5).abs() < 0.02, "{half}");
+    let mut key = LevelKey::new(48000.0);
+    (0..64).for_each(|_| key.step(f32::NAN, 0.0, -30.0));
+    assert_eq!(key.depth, 0.0);
+}
+
 /// The onset detector fires once per transient: on a drum hit, once
 /// for a held tone's start, and never on silence or a steady level.
 #[test]
