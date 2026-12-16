@@ -7,6 +7,23 @@ fn render(dm: &mut DrumMachine, n: usize) -> Vec<f32> {
     (0..n).map(|_| dm.render_next().0).collect()
 }
 
+/// Energy in the octave around `hz`, in dB (a two-pole band-pass).
+pub(super) fn octave(x: &[f32], hz: f32) -> f32 {
+    let g = (std::f32::consts::PI * hz / SR).tan();
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let a = 1.0 / (1.0 + g * (g + k));
+    let (mut band, mut low, mut sum) = (0.0f32, 0.0f32, 0.0f32);
+    for &v in x {
+        let high = (v - low - (g + k) * band) * a;
+        let b = band + g * high;
+        let l = low + g * b;
+        sum += (b * k).powi(2);
+        band = b + g * high;
+        low = l + g * b;
+    }
+    10.0 * sum.log10()
+}
+
 /// Energy of a hit as heard: ITU-R BS.1770 K-weighting (the LUFS
 /// filter: a +4 dB shelf above 1.5 kHz and a 38 Hz high-pass, the
 /// published 48 kHz coefficients), summed over the first 100 ms, in dB.
@@ -337,6 +354,21 @@ fn rim_is_a_fast_bright_knock() {
         .iter()
         .fold(0.0f32, |a, &s| a.max(s.abs()));
     assert!(tail < peak * 0.02, "rim must be all transient, tail={tail}");
+}
+
+/// A recorded 909 rim has a click 13 dB under its knock (4 kHz against
+/// 250 Hz). Without it the drum is a tonk.
+#[test]
+fn rim_clicks_as_well_as_knocks() {
+    let click = |vel: f32| {
+        let mut dm = DrumMachine::new(SR);
+        dm.trigger(DrumVoice::Rim, vel);
+        let x = render(&mut dm, 9600);
+        octave(&x, 4000.0) - octave(&x, 250.0)
+    };
+    let (hard, soft) = (click(1.0), click(0.3));
+    assert!((-19.0..-7.0).contains(&hard), "click {hard:.1} dB against the knock");
+    assert!(soft < hard - 1.5, "a soft tap is rounder: {soft:.1} dB against {hard:.1}");
 }
 
 #[test]

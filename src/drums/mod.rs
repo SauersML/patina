@@ -14,8 +14,8 @@
 //               0.0068µF, a deliberate non-harmonic pair) plus noise in
 //               two bands under a longer envelope: the wires. TUNE moves
 //               both shells, TONE darkens the wires, SNAPPY is their level.
-//   RIM SHOT    A stack of bridged-T resonators rung hard for milliseconds
-//               and clipped — all attack, no body.
+//   RIM SHOT    A pulse strikes three band-passes and diodes clip their
+//               sum: a click near 2 kHz over a knock at 219 Hz.
 //   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
 //               retrigger envelope (the "flam" of many palms) into a longer
 //               reverb-tail envelope.
@@ -518,7 +518,7 @@ impl DrumMachine {
         match voice {
             DrumVoice::Kick => (self.kick.amp + self.kick.click).min(1.0),
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
-            DrumVoice::Rim => self.rim.amps[0],
+            DrumVoice::Rim => self.rim.env,
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
             DrumVoice::ClosedHat => self.hats.ch_env,
             DrumVoice::OpenHat => self.hats.oh_env,
@@ -540,7 +540,7 @@ impl DrumMachine {
             || self.kick.click > 1e-4
             || self.snare.amp > 1e-4
             || self.snare.noise_env > 1e-4
-            || self.rim.amps[0] > 1e-4
+            || self.rim.env > 1e-4
             || self.clap.burst > 1e-4
             || self.clap.tail > 1e-4
             || self.hats.ch_env > 1e-4
@@ -637,7 +637,7 @@ impl DrumMachine {
         self.rim.level = level_knob(self.rim.level, v);
     }
     pub fn set_rs_tune(&mut self, v: f32) {
-        self.rim.tune = knob(self.rim.tune, v);
+        self.rim.set_tune(v);
     }
     pub fn set_cp_level(&mut self, v: f32) {
         self.clap.level = level_knob(self.clap.level, v);

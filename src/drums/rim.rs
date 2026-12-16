@@ -1,73 +1,86 @@
 // Rim shot
 
-use super::{accent_of, performance_gain, rc_coef};
+use super::{accent_of, fade, knob, performance_gain, rc_coef, Ring};
 use crate::adaa::AdaaTanh;
 
-/// Three bridged-T resonators rung for milliseconds and clipped hard.
+/// The 909 rim: one short pulse strikes three band-passes and diodes clip
+/// their sum. The highest band rings loudest and shortest, so the drum
+/// opens with a click near 2 kHz and leaves the 219 Hz knock behind.
 pub(super) struct Rim {
     sample_rate: f32,
-    phases: [f32; 3],
-    pub(super) amps: [f32; 3],
-    coefs: [f32; 3],
-    accent: f32,
+    bands: [Ring; 3],
+    pulse: f32,
+    pulse_coef: f32,
+    pub(super) env: f32, // the longest band's envelope
+    env_coef: f32,
+    drive: f32,
+    gain: f32,
     shaper: AdaaTanh,
     pub(super) level: f32,
-    pub(super) tune: f32,
+    tune: f32,
 }
 
-/// Rim modes: (frequency Hz, relative level, T60 s). On the board the rim
-/// is three multiple-feedback band-passes (IC48b/IC49a/IC49b), each rung by
-/// the trigger, diode-clipped (D91/D92), then high-passed. Centers derived
-/// from their timing caps via f0 = 1/(2π·C·√(Rin·Rfb)) (SCHEMATIC, voicing
-/// board PCB 2291084903):
-///   F2  C=0.027 µF, Rin=2.2 k, Rfb=330 k -> ~219 Hz
-///   F1  C=0.010 µF, Rin=2.2 k, Rfb=470 k -> ~496 Hz
-///   F3  C=0.0047 µF, Rin=2.2 k, Rfb=470 k -> ~1054 Hz
-/// Relative levels and the (short, all-transient) T60s are DERIVED.
-const RIM_MODES: [(f32, f32, f32); 3] = [
-    (220.0, 1.0, 0.040),
-    (500.0, 0.85, 0.032),
-    (1020.0, 0.5, 0.022),
-];
+/// The band-passes IC49a, IC48b, IC49b: (Hz, T60 s, strike). Centres and
+/// decays follow from the parts (SCHEMATIC): f = 1/(2π C √(Rin Rfb)) and
+/// T60 = 6.91 C Rfb, with 27, 10 and 4.7 nF, Rfb 330, 470 and 470 k, and
+/// 2.2 k in. The strikes are fitted to recordings of a 909
+/// (docs/tr909-circuit-reference.md, section 5).
+const BANDS: [(f32, f32, f32); 3] = [(219.0, 0.0615, 0.2), (495.0, 0.0325, 0.35), (1053.0, 0.0153, 1.0)];
+/// How far a full accent drives the diodes D91/D92 (fitted, as above).
+const DRIVE: f32 = 10.0;
 
 impl Rim {
     pub(super) fn new(sample_rate: f32) -> Self {
-        Self {
+        let mut rim = Self {
             sample_rate,
-            phases: [0.0; 3],
-            amps: [0.0; 3],
-            coefs: [0.0; 3],
-            accent: 0.0,
+            bands: [Ring::default(); 3],
+            pulse: 0.0,
+            pulse_coef: rc_coef(0.00006, sample_rate),
+            env: 0.0,
+            env_coef: rc_coef(BANDS[0].1 / 6.91, sample_rate),
+            drive: 0.0,
+            gain: 0.0,
             shaper: AdaaTanh::new(),
             level: 0.7,
-            tune: 0.5,
+            tune: 0.0,
+        };
+        rim.set_tune(0.5);
+        rim
+    }
+
+    /// TUNE moves the three bands together, 0.8 to 1.2 times. What rings
+    /// keeps ringing.
+    pub(super) fn set_tune(&mut self, v: f32) {
+        self.tune = knob(self.tune, v);
+        for (band, (hz, t60, strike)) in self.bands.iter_mut().zip(BANDS) {
+            let new = Ring::new(self.sample_rate, hz * (0.8 + 0.4 * self.tune), t60);
+            *band = Ring { g: new.g * strike, y: band.y, old: band.old, ..new };
         }
     }
 
     pub(super) fn trigger(&mut self, vel: f32) {
-        self.accent = accent_of(vel);
-        for (i, (_, lvl, t60)) in RIM_MODES.iter().enumerate() {
-            self.phases[i] = 0.0;
-            self.amps[i] = lvl * (0.6 + 0.4 * self.accent) * [0.68, 1.0, 0.82][i];
-            self.coefs[i] = rc_coef(t60 * [1.26, 1.3, 0.76][i] / 6.91, self.sample_rate);
-        }
+        let accent = accent_of(vel);
+        self.pulse = 1.0;
+        self.env = 1.0;
+        // A soft tap barely reaches the diodes: rounder, not only quieter.
+        self.drive = DRIVE * (0.25 + 0.75 * accent);
+        self.gain = 3.5 * performance_gain(accent);
     }
 
     #[inline]
     pub(super) fn render(&mut self) -> f32 {
-        if self.amps[0] < 1e-5 {
+        if self.env == 0.0 {
             return 0.0;
         }
-        let tune_mult = 0.8 + 0.4 * self.tune;
-        let mut sum = 0.0;
-        for (i, (f, _, _)) in RIM_MODES.iter().enumerate() {
-            self.phases[i] += f * tune_mult / self.sample_rate;
-            self.phases[i] -= self.phases[i].floor();
-            self.amps[i] *= self.coefs[i];
-            sum += (self.phases[i] * std::f32::consts::TAU).sin() * self.amps[i];
+        let strike = self.pulse * (1.0 - self.pulse_coef);
+        fade(&mut self.pulse, self.pulse_coef);
+        let sum: f32 = self.bands.iter_mut().map(|b| b.step(strike)).sum();
+        fade(&mut self.env, self.env_coef);
+        if self.env == 0.0 {
+            for band in &mut self.bands {
+                (band.y, band.old) = (0.0, 0.0);
+            }
         }
-        // Only dig into the diodes for accents; a tap has a hollow center.
-        let shaped = self.shaper.process(sum * (0.68 + 0.73 * self.accent));
-        shaped * 5.0 * self.level * performance_gain(self.accent)
+        self.shaper.process(sum * self.drive) * self.gain * self.level
     }
 }
