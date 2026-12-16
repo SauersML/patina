@@ -476,16 +476,18 @@ impl PlateModes {
             let worst = near.iter().map(|&j| edge[a].1[j].powi(2) + edge[b].1[j].powi(2)).fold(f64::MAX, f64::min);
             worst - 20.0 * (edge[a].1[m].powi(2) + edge[b].1[m].powi(2))
         };
-        let mut best = (f64::MIN, Vec::new());
+        let mut best = (f64::MIN, None);
         for (i, &a) in nodes.iter().enumerate() {
             for &b in &nodes[i..] {
                 let s = score(a, b);
                 if s > best.0 {
-                    best = (s, vec![self.node_between(m, edge[a].0, a), self.node_between(m, edge[b].0, b)]);
+                    best = (s, Some([a, b]));
                 }
             }
         }
-        (bow, best.1)
+        // (only now to the last digit: a node takes longer than the search)
+        let fingers = best.1.into_iter().flatten().map(|k| self.node_between(m, edge[k].0, k)).collect();
+        (bow, fingers)
     }
 
     /// The node of mode m within a step of an edge point, by bisection.
@@ -523,6 +525,10 @@ impl PlateModes {
 
     /// Every mode's shape at one point (u, v in 0..1).
     pub fn at(&self, u: f64, v: f64) -> Vec<f64> {
+        // (a bow lands on a point of the edge, where every mode is known)
+        if let Some(known) = self.edge.get().and_then(|edge| edge.iter().find(|point| point.0 == (u, v))) {
+            return known.1.clone();
+        }
         let (pu, _, _) = legendre(DEGREE, u);
         let (pv, _, _) = legendre(DEGREE, v);
         self.modes.iter().map(|m| m.value(&pu, &pv)).collect()
@@ -1056,6 +1062,24 @@ mod tests {
         let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: 24 };
         let p = PlateInstrument::new(&spec, 48000.0);
         assert!(p.modes.edge.get().is_some());
+    }
+
+    /// What the edge knows is what the plate would work out, to the bit, and
+    /// the fingers land where the bowed mode stands still.
+    #[test]
+    fn a_bow_looks_before_it_lands() {
+        let p = PlateModes::get(1.0, PLATE_MODES);
+        p.edge();
+        for m in (0..p.len()).step_by(23) {
+            let (bow, fingers) = p.bowing(m, 0.3, 0.1);
+            let (pu, pv) = (legendre(DEGREE, bow.0).0, legendre(DEGREE, bow.1).0);
+            let slowly: Vec<f64> = p.modes.iter().map(|mode| mode.value(&pu, &pv)).collect();
+            assert!(p.at(bow.0, bow.1) == slowly, "mode {m}, bowed at {bow:?}");
+            for (u, v) in fingers {
+                let moves = p.mode_at(m, u, v);
+                assert!(moves.abs() < 1e-6, "mode {m} moves by {moves} under the finger at {u}, {v}");
+            }
+        }
     }
 
     /// Weyl: a plate's modes number about lambda / 4 pi, plus an edge term.
