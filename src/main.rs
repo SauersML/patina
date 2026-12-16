@@ -111,7 +111,7 @@ impl Order {
             .unwrap_or_default();
         let relay = seen.map(|seen| {
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
-            patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
+            patina::watch::follow(path, Some(seen), self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
         let vocals = std::mem::take(&mut song.vocals);
         let player = song::Player::new(&mut engine, song);
@@ -1178,7 +1178,7 @@ mod tests {
         let on_the_page = |watch: bool| {
             let mut vm = VoiceManager::new(48_000.0, VOICES);
             let song = song::parse_song_text("bpm 120\ntrack a\nC4:4\n").unwrap();
-            let follow = || patina::watch::follow("", patina::watch::look(""), None, &song, &[], 48_000.0, VOICES);
+            let follow = || patina::watch::follow("", None, None, &song, &[], 48_000.0, VOICES);
             let relay = watch.then(follow);
             let mut deck = (song::Player::new(&mut vm, song), relay);
             let (vm, bell) = (Mutex::new(vm), Doorbell::default());
