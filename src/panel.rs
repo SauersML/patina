@@ -249,6 +249,18 @@ pub fn fmt_x(v: f32) -> String {
 // Widgets
 // ---------------------------------------------------------------------------
 
+/// How far the wheel turned this frame. With Shift held, egui and macOS both
+/// hand a vertical scroll over as a horizontal one.
+fn scroll_travel(ui: &egui::Ui) -> f32 {
+    ui.input(|i| {
+        if i.modifiers.shift {
+            i.raw_scroll_delta.x
+        } else {
+            i.raw_scroll_delta.y
+        }
+    })
+}
+
 /// Rotary control in the language of hardware panel legends: etched tick
 /// marks, a dome-shaded cap, a thin amber value arc (grown from 12 o'clock
 /// for bipolar ranges), and a quiet tabular readout. Drag vertically or
@@ -319,7 +331,7 @@ pub fn knob_sized(
         }
     }
     if response.hovered() {
-        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        let scroll = scroll_travel(ui);
         if scroll != 0.0 {
             let fine = ui.input(|i| i.modifiers.shift);
             let sensitivity = if fine { 0.0004 } else { 0.0015 };
@@ -741,7 +753,7 @@ pub fn rotary_switch(
         travel -= response.drag_delta().y / 16.0;
     }
     if response.hovered() {
-        travel += ui.input(|i| i.raw_scroll_delta.y) / 30.0;
+        travel += scroll_travel(ui) / 30.0;
     }
     let mut next = selected;
     while travel >= 1.0 && next + 1 < n {
@@ -1071,4 +1083,45 @@ pub fn card<R>(
 pub fn vseparator(ui: &mut egui::Ui, height: f32) {
     // A breath of space, not a line — the grouping reads from the gap
     let _ = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Event;
+
+    /// How far one 20-point scroll moves a 0..1 knob that sits at 0.5.
+    fn scrolled(modifiers: egui::Modifiers) -> f32 {
+        let ctx = egui::Context::default();
+        let mut value = 0.5;
+        let over = Event::PointerMoved(pos2(40.0, 40.0));
+        let wheel = Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 20.0),
+            modifiers,
+        };
+        // egui hit-tests against the frame before, so the wheel comes third
+        for events in [vec![over], vec![], vec![wheel]] {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0))),
+                modifiers,
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    knob(ui, "K", &mut value, 0.0, 1.0, 0.5, false, fmt_pct);
+                });
+            });
+        }
+        value - 0.5
+    }
+
+    #[test]
+    fn shift_makes_the_wheel_finer_instead_of_dead() {
+        let coarse = scrolled(egui::Modifiers::NONE);
+        let fine = scrolled(egui::Modifiers::SHIFT);
+        assert!(coarse > 0.0);
+        assert!(fine > 0.0 && fine < coarse * 0.5, "{fine} vs {coarse}");
+    }
 }
