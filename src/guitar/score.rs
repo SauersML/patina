@@ -30,7 +30,8 @@
 //! * `'NAME` last in a note, chain, `[..]` or chord, before any `@`, `~` or `!`:
 //!   all it plucks is plucked with that stroke (`6/0:1L'thumb@0.7`, `G:4=d.du'thumb`).
 //!   A line names it for every guitar track below: `stroke thumb finger=0.6 pos=0.25`,
-//!   with any of `finger= edge= pos= angle= push=`; the rest follows the track's `gtr_*`.
+//!   with any of `finger= edge= pos= angle= push=`; the rest follows the track's `gtr_*`
+//!   (so a thumb on a track with `gtr_edge=0` keeps the nail's edge unless it sets its own).
 //! * Pitches: `E4`, `C#3:1`, `E4/2` (on string 2), chains with pitch
 //!   targets (`A3/3:0.5hB3`). `[E2 B2 E3]` plays pitches together on
 //!   strings chosen near the hand (max stretch 4 frets).
