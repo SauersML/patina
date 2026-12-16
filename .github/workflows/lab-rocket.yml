@@ -90,6 +90,34 @@ jobs:
           unzip -p v.zip | tar xz
           find dl -name "Patina.clap"
           ./clap-validator validate "$(find dl -name Patina.clap | head -1)" -x '^state-reproducibility-(basic|binary|buffered)$' -x '^state-invalid-random$' 2>/dev/null | grep -A3 SKIPPED
+  licences:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-24.04, windows-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 0db8e29292b9cc83b6c4647fc5782bc75a3cce0b }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          mac="aarch64-apple-darwin x86_64-apple-darwin" failed=0
+          note() { echo "== $*"; time $py -I scripts/thank_you_notes.py "$@" || failed=1; }
+          note app out/app-here
+          note plugin out/plugins-here
+          if [ "$RUNNER_OS" = Linux ]; then
+            note app out/app-mac $mac
+            note plugin out/plugins-mac $mac
+            note au out/audio-unit $mac
+            note app out/app-windows x86_64-pc-windows-msvc
+            grep -h -E '^(nice-|vst3|clap-sys|baseview)' out/*/packages.txt | sort -u
+            echo "== all terms"; cat out/*/packages.txt | grep -oE '^[^ ]+ [0-9][^ ]*: [^,]+' | sed 's/^[^:]*: //' | sort | uniq -c | sort -rn
+          fi
+          wc -c out/*/*; exit $failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "licences-${{ matrix.os }}", path: out }
   # (the release job up to its upload)
   packing:
     runs-on: ubuntu-24.04
