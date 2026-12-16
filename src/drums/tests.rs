@@ -485,7 +485,7 @@ fn a_non_finite_velocity_cannot_latch_the_board() {
 fn velocity_outside_zero_to_one_is_bounded() {
     for vel in [-3.0f32, 0.0, 1.0, 9.0, f32::INFINITY, f32::NEG_INFINITY] {
         let mut dm = DrumMachine::new(SR);
-        for note in [36u8, 38, 37, 39, 42, 46] {
+        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50] {
             dm.trigger_note(note, vel);
         }
         let mut peak = 0.0f32;
@@ -538,7 +538,7 @@ fn voice_levels_reach_twelve_db_over_full() {
 #[test]
 fn a_non_finite_knob_cannot_poison_the_board() {
     type Knob = fn(&mut DrumMachine, f32);
-    let knobs: [(&str, Knob); 24] = [
+    let knobs: [(&str, Knob); 29] = [
         ("bd_level", DrumMachine::set_bd_level),
         ("bd_tune", DrumMachine::set_bd_tune),
         ("bd_attack", DrumMachine::set_bd_attack),
@@ -561,13 +561,18 @@ fn a_non_finite_knob_cannot_poison_the_board() {
         ("hh_metal", DrumMachine::set_hh_metal),
         ("ch_decay", DrumMachine::set_ch_decay),
         ("oh_decay", DrumMachine::set_oh_decay),
+        ("tm_level", DrumMachine::set_tom_level),
+        ("tm_decay", DrumMachine::set_tom_decay),
+        ("lt_tune", |dm, v| dm.set_tom_tune(0, v)),
+        ("mt_tune", |dm, v| dm.set_tom_tune(1, v)),
+        ("ht_tune", |dm, v| dm.set_tom_tune(2, v)),
         ("drive", DrumMachine::set_drive),
         ("tone", DrumMachine::set_tone),
     ];
     for (name, set) in knobs {
         let mut dm = DrumMachine::new(SR);
         set(&mut dm, f32::NAN);
-        for note in [36u8, 38, 37, 39, 42, 46] {
+        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50] {
             dm.trigger_note(note, 1.0);
         }
         let mut peak = 0.0f32;
@@ -599,7 +604,7 @@ fn every_voice_is_stable_across_the_supported_rate_band() {
         96000.0,
         192000.0,
     ] {
-        for note in [36u8, 38, 37, 39, 42, 46] {
+        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50] {
             let mut dm = DrumMachine::new(sr);
             dm.trigger_note(note, 1.0);
             let mut peak = 0.0f32;
