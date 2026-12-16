@@ -435,6 +435,7 @@ impl Plate {
 impl PlateInstrument {
     pub fn new(spec: &PlateSpec, sr: f32) -> Self {
         let modes = PlateModes::get(spec.aspect, spec.modes);
+        modes.edge();
         let first = modes.modes[0].lambda;
         PlateInstrument {
             sr: sr as f64,
