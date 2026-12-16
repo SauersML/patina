@@ -147,6 +147,38 @@ pub fn track(x: &[f32], rate: f32) -> PitchTrack {
     track_range(x, rate, FMIN, FMAX)
 }
 
+/// If the odd harmonics of a period are weaker than this, all of them
+/// against all even ones, it is two periods of a raspy voice.
+const ODD: f64 = 0.28;
+
+/// The odd harmonics of the period `lag` (samples) against the even ones, up
+/// to 4 kHz and four periods long around sample `c`: the subharmonic-to-
+/// harmonic ratio (Sun, ICASSP 2002). In a voice both are about as strong. If
+/// `lag` is two periods, the odd ones are only what differs from one pulse to
+/// the next.
+fn odd_harmonics(y: &[f32], c: isize, lag: f64, rate: f64) -> f64 {
+    let turn = std::f64::consts::TAU / lag;
+    let half = (2.0 * lag) as isize;
+    let cut: Vec<f64> = (-half..=half)
+        .map(|i| {
+            let x = usize::try_from(c + i).ok().and_then(|k| y.get(k)).map_or(0.0, |&x| x as f64);
+            x * (0.5 + 0.5 * (turn * i as f64 / 4.0).cos())
+        })
+        .collect();
+    let mut sums = [1e-9, 0.0]; // even, odd
+    for k in 1..=((4000.0 * lag / rate) as usize).max(4) {
+        let (sin, cos) = (turn * k as f64).sin_cos();
+        let (mut re, mut im, mut a, mut b) = (1.0, 0.0, 0.0, 0.0);
+        for x in &cut {
+            a += x * re;
+            b += x * im;
+            (re, im) = (re * cos - im * sin, re * sin + im * cos);
+        }
+        sums[k % 2] += f64::hypot(a, b);
+    }
+    sums[1] / sums[0]
+}
+
 pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
     let factor = ((rate as f64 / 20000.0).floor() as usize).max(1);
     let y = decimate(x, factor);
@@ -302,6 +334,20 @@ pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
                     probs[k] += bp * norm * (-BOLTZMANN * rank as f64).exp();
                     rank += 1;
                 }
+            }
+        }
+        // Two periods always fit about as well as one, and better when every
+        // second pulse is weaker: then the chance goes to the single period.
+        for (k, t) in troughs.iter().enumerate().rev() {
+            let halves = troughs[..k].iter().enumerate().filter(|(_, h)| {
+                (2.0 * h.lag / t.lag - 1.0).abs() < 0.04 && h.raw < 0.4 && h.raw >= t.raw
+            });
+            let best = halves.min_by(|a, b| a.1.raw.total_cmp(&b.1.raw));
+            if let (Some((half, _)), true) = (best, t.raw < 0.3) {
+                let odd = odd_harmonics(&y, c, t.lag, ar);
+                let moved = probs[k] / (1.0 + ((odd - ODD) / 0.03).exp());
+                probs[half] += moved;
+                probs[k] -= moved;
             }
         }
         let mut list = Vec::new();
@@ -563,6 +609,29 @@ mod tests {
                 .fold(0.0, f64::max);
             assert!(worst < 2.0, "{} Hz: worst {:.2} cents", f, worst);
         }
+    }
+
+    #[test]
+    fn a_raspy_voice_is_not_heard_an_octave_low() {
+        let rate = 44100.0;
+        let heard = |f: f64, line: &dyn Fn(usize) -> f64, top: usize| {
+            let x: Vec<f32> = (0..26460)
+                .map(|i| {
+                    let turn = std::f64::consts::TAU * f * i as f64 / rate as f64;
+                    let sum: f64 = (1..=top).map(|k| line(k) * (turn * k as f64 + 0.7 * k as f64).sin()).sum();
+                    0.2 * sum as f32
+                })
+                .collect();
+            track(&x, rate).f0[20..100].to_vec()
+        };
+        let near = |f0: Vec<f64>, f: f64| f0.iter().all(|g| (g / f - 1.0).abs() < 0.01);
+        // 220 Hz with every second pulse weaker: faint lines halfway between
+        // the harmonics
+        let raspy = |k: usize| if k % 2 == 0 { 2.0 / k as f64 } else { 0.44 / (k + 1) as f64 };
+        assert!(near(heard(110.0, &raspy, 40), 220.0));
+        // but a weak fundamental under a strong octave is still the pitch
+        let hollow = |k: usize| [0.25, 1.0, 0.2, 0.3, 0.1, 0.1][k - 1];
+        assert!(near(heard(440.0, &hollow, 6), 440.0));
     }
 
     #[test]

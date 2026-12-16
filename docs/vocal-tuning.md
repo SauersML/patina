@@ -56,6 +56,14 @@ estimate half a lag late, which lagged a 5.5 Hz vibrato by about 12 cents
 in our test. Tests hold a steady tone within 2 cents from 82 to 880 Hz,
 and a ±50-cent vibrato within 8 cents.
 
+A raspy voice has a weaker pulse every second time. Then two periods fit
+better than one, and pYIN hears it an octave too low. So wherever a dip has
+another one at half its lag, we compare the odd harmonics of the longer
+period with the even ones (the subharmonic-to-harmonic ratio, Sun 2002).
+Under 0.28 the odd ones are no harmonics, and the chance goes to the shorter
+period. 0.28 is our choice: made-up sopranos with a weak fundamental are
+heard an octave too high from about 0.3 on.
+
 ### Notes: the Melodyne decomposition
 
 Melodyne's manual defines three parts of a note's pitch:
@@ -311,6 +319,8 @@ with 14 notes each (`--voicing` in `examples/tune.rs` shows this).
   high-quality speech synthesis system", IEICE E99-D(7), 2016.
 - M. Morrison et al., "Controllable neural prosody synthesis",
   Interspeech 2020: copy-synthesis MOS for PSOLA and WORLD.
+- X. Sun, "Pitch determination and voice quality analysis using
+  subharmonic-to-harmonic ratio", ICASSP 2002.
 - Celemony, Melodyne 5 manual: pitch center, modulation, drift,
   Correct Pitch.
 - US patent 8,022,286.
