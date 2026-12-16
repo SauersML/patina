@@ -519,10 +519,26 @@ impl Voice {
     /// applied, its filters and output coupling start from that patch at
     /// rest instead of carrying the last track's charge into the attack.
     pub fn settle_for_new_patch(&mut self) {
+        let broken = !self.dc_y1.is_finite();
         self.filter.settle();
         self.hpf.settle();
         self.dc_x1 = 0.0;
         self.dc_y1 = 0.0;
+        if broken {
+            self.mend();
+        }
+    }
+
+    /// A NaN that got as far as the output coupling can sit in everything
+    /// before it that remembers, too: the cores and their FM, the decimators
+    /// and the node they start from, the drive stage.
+    fn mend(&mut self) {
+        self.oscs.iter_mut().for_each(|osc| osc.reset_phase(0.25));
+        (self.prev_osc2, self.fm_mean, self.prev_prefilter) = (0.0, 1.0, 0.0);
+        if let Some(os) = &mut self.fm_os {
+            os.prime(0.0);
+        }
+        self.shaper.bypassed();
     }
 
     pub fn set_pulse_width(&mut self, width: f32) {
@@ -750,6 +766,10 @@ impl Voice {
         // bend; key sync restarts the cores so every hit starts alike
         self.pitch_env_x = 0.0;
         self.bend_oct = 0.0;
+        // (a card that broke would keep its NaN for good)
+        if !self.dc_y1.is_finite() {
+            self.settle_for_new_patch();
+        }
         if self.key_sync {
             for osc in &mut self.oscs {
                 osc.reset_phase(0.25);
@@ -1244,6 +1264,64 @@ mod tests {
             }
         }
         sr / best.1 as f32
+    }
+
+    /// A card that broke plays its next note like one that didn't: broken in
+    /// the mixer or in the oscillators, just now or a while ago, under another
+    /// track's FM before or after, with its drive stage in, and handed to
+    /// another track.
+    #[test]
+    fn a_new_gate_mends_a_broken_card() {
+        let neutral = SubstrateState {
+            pitch_mult: 1.0,
+            cutoff_oct: 0.0,
+        };
+        let play = |v: &mut Voice, n: usize, pitch: f32| -> Vec<f32> {
+            (0..n).map(|_| v.render_next(0.0, pitch, 0.0, 0.0, neutral, 0.0).0).collect()
+        };
+        let second_note = |fm: [bool; 2], drive: f32, handed: bool, breaks: Option<(bool, usize)>| {
+            let mut v = Voice::new(48000.0, 0);
+            v.set_waveform(Waveform::Sawtooth);
+            v.set_osc_waveform(1, Waveform::Sawtooth);
+            v.set_fm_amount(0.2);
+            v.shaper.set_drive_db(drive);
+            v.set_fm_oversample(fm[0]);
+            v.trigger(57, 1.0, 0, None);
+            play(&mut v, 2400, 1.0);
+            if let Some((cores, wait)) = breaks {
+                let level = v.osc_level[0];
+                if !cores {
+                    v.set_osc_level(1, f32::NAN);
+                }
+                let mut out = play(&mut v, 1, if cores { f32::INFINITY } else { 1.0 });
+                v.set_osc_level(1, level);
+                out.extend(play(&mut v, wait, 1.0));
+                assert!(out.iter().all(|y| !y.is_finite()), "cores {cores}: it did not break");
+            }
+            if handed {
+                v.settle_for_new_patch();
+            }
+            v.trigger(60, 1.0, 1, None);
+            v.set_fm_oversample(fm[1]);
+            play(&mut v, 4800, 1.0)
+        };
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, y| m.max(y.abs()));
+        let ups = |x: &[f32]| x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count() as f32;
+        for n in 0..16 {
+            let fm = [n & 1 > 0, n & 2 > 0];
+            let (drive, handed) = (if n & 4 > 0 { 24.0 } else { 0.0 }, n & 8 > 0);
+            let whole = second_note(fm, drive, handed, None);
+            for breaks in [(false, 0), (false, 480), (true, 0), (true, 480)] {
+                let next = second_note(fm, drive, handed, Some(breaks));
+                let which = format!("fm {fm:?}, drive {drive}, handed {handed}, (cores, wait) {breaks:?}");
+                assert!(next.iter().all(|y| y.is_finite()), "still broken: {which}");
+                // (the cores start at another phase, so not to the bit)
+                let louder = peak(&next[2400..]) / peak(&whole[2400..]);
+                assert!((0.25..4.0).contains(&louder), "{louder} times as loud: {which}");
+                let higher = ups(&next[2400..]) / ups(&whole[2400..]);
+                assert!((0.2..5.0).contains(&higher), "{higher} times as high: {which}");
+            }
+        }
     }
 
     fn held_voice_f0(fm: f32, osc2_wave: Waveform, osc2_semis: f32, pw: f32) -> f32 {
