@@ -104,12 +104,14 @@ pub mod midi_handler;
 pub mod panel;
 #[cfg(any(feature = "app", feature = "editor"))]
 mod metal;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod pages;
 #[cfg(feature = "app")]
 pub mod settings;
 #[cfg(feature = "app")]
 pub mod ui;
 
-#[cfg(any(feature = "plugin", feature = "editor", feature = "au"))]
+#[cfg(any(feature = "app", feature = "plugin", feature = "editor"))]
 pub mod host_params;
 
 #[cfg(feature = "editor")]
