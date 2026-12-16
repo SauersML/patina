@@ -114,7 +114,20 @@ const ARP_FC_MAX: f32 = 10_500.0;
 const ARP_RAIL: f32 = 13.5;
 /// Newton-Raphson stopping tolerance on the residual, volts.
 const NEWTON_TOL: f32 = 1e-6;
+/// The same before the first step. The residual is then all that this half
+/// sample should change, and a quiet sound changes less than `NEWTON_TOL`:
+/// stopping there would leave the capacitors where they are and swallow it.
+/// Not zero, so a silent filter comes to rest and never gets to denormals.
+const NEWTON_REST: f32 = 1e-12;
 const NEWTON_MAX_ITERS: usize = 8;
+
+/// Whether a ladder's solver is done, at its `iter`th look at the residual.
+#[inline(always)]
+fn newton_done(worst: f32, iter: usize) -> bool {
+    let limit = if iter == 1 { NEWTON_REST } else { NEWTON_TOL };
+    worst < limit
+}
+
 /// Panel slew on cutoff, resonance, drive and output saturation: enough to de-zipper stepped
 /// automation, short enough to still feel immediate. A TIME, derived per
 /// rate — a hardcoded coefficient made a swept cutoff arrive twice as
@@ -301,7 +314,7 @@ impl LadderFilter {
             let f4 = v[3] - p[3] - c[3] * (t3 - t4);
 
             let worst = f1.abs().max(f2.abs()).max(f3.abs()).max(f4.abs());
-            if worst < NEWTON_TOL || iters > NEWTON_MAX_ITERS {
+            if newton_done(worst, iters) || iters > NEWTON_MAX_ITERS {
                 #[cfg(test)]
                 if iters > self.max_iters_seen {
                     self.max_iters_seen = iters;
@@ -387,7 +400,7 @@ impl LadderFilter {
             let f4 = v[3] - p[3] - c[3] * t4;
 
             let worst = f1.abs().max(f2.abs()).max(f3.abs()).max(f4.abs());
-            if worst < NEWTON_TOL || iters > NEWTON_MAX_ITERS {
+            if newton_done(worst, iters) || iters > NEWTON_MAX_ITERS {
                 #[cfg(test)]
                 if iters > self.max_iters_seen {
                     self.max_iters_seen = iters;
@@ -814,7 +827,7 @@ fn midpoint_batch<const MOOG: bool>(
             for r in &f[1..] {
                 worst = select(r.abs() > worst, r.abs(), worst);
             }
-            stop[i] = (worst < NEWTON_TOL) as u32;
+            stop[i] = newton_done(worst, iter) as u32;
 
             let u = [1.0 - t[0] * t[0], 1.0 - t[1] * t[1], 1.0 - t[2] * t[2], 1.0 - t[3] * t[3], 1.0 - t[4] * t[4]];
             let g = [g[0][i], g[1][i], g[2][i], g[3][i]];
@@ -872,7 +885,7 @@ fn tanh_lane(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     /// Batched filters are the same filters: states, noise walks and
-    /// outputs, both circuits, loud, self-oscillating and swept.
+    /// outputs, both circuits, silent, quiet, loud, self-oscillating and swept.
     #[test]
     fn a_batch_is_the_filters_one_by_one() {
         for model in [CircuitModel::Moog, CircuitModel::Arp] {
@@ -894,7 +907,8 @@ mod tests {
                     let mut io = [(0.0, 0.0); BATCH];
                     for i in 0..n {
                         let x = (TAU * 110.0 * (i + 1) as f32 * t as f32 / 48000.0).sin();
-                        io[i] = (x * i as f32 * 3.0, 3.0 * (t as f32 * 1e-3 + i as f32).sin());
+                        let level = [0.0, 0.003, 6.0, 0.05, 12.0, 15.0, 18.0, 21.0][i];
+                        io[i] = (x * level, 3.0 * (t as f32 * 1e-3 + i as f32).sin());
                     }
                     let want: Vec<f32> = one.iter_mut().zip(&io).map(|(f, x)| f.process(x.0, lanes::exp2([x.1])[0])).collect();
                     let mut batch = LadderBatch::new(model);
@@ -945,6 +959,52 @@ mod tests {
             }
         }
         peak / level
+    }
+
+    /// A quiet sound goes through the ladders like a loud one, down to 94 dB
+    /// under one oscillator (at -54 dB they once let nothing through).
+    #[test]
+    fn a_quiet_sound_gets_through() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp] {
+            for cutoff in [150.0, 600.0, 3000.0] {
+                let gain = |level: f32| {
+                    let set = |f: &mut LadderFilter| {
+                        f.set_model(model);
+                        f.set_cutoff(cutoff);
+                        f.set_resonance(0.0);
+                    };
+                    20.0 * gain_at(set, 110.0, level).log10()
+                };
+                let usual = gain(0.1);
+                for level in [0.05, 0.01, 0.001, 0.0001] {
+                    let off = gain(level) - usual;
+                    assert!(off.abs() < 0.1, "{model:?} at {cutoff} Hz: {level} V comes out {off} dB off");
+                }
+            }
+        }
+    }
+
+    /// After a note a ladder comes to rest: next to nothing is left in it,
+    /// no denormals, and it looks at the residual once and leaves it.
+    #[test]
+    fn a_silent_ladder_comes_to_rest() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp] {
+            let mut f = LadderFilter::new(48_000.0, 3);
+            f.set_model(model);
+            f.set_cutoff(600.0);
+            f.set_resonance(2.0);
+            for i in 0..48_000 {
+                f.process(5.0 * (TAU * 110.0 * i as f32 / 48_000.0).sin(), 1.0);
+            }
+            for _ in 0..5 * 48_000 {
+                f.process(0.0, 1.0);
+                assert!(f.v.iter().all(|v| *v == 0.0 || v.is_normal()), "{model:?}: {:?}", f.v);
+            }
+            f.take_max_iters();
+            let left = f.process(0.0, 1.0);
+            assert!(left.abs() < 1e-6, "{model:?}: {left} V left");
+            assert_eq!(f.take_max_iters(), 1, "{model:?} is still busy");
+        }
     }
 
     /// The digital ladder at the top of its knob is out of the path: the
