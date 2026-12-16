@@ -1,0 +1,2 @@
+tune imissyou scale=A:minor correct=0.7
+tune twinkle --edit "cut @5.5s" --edit "@5.5s..6.07s pitch=G3"
