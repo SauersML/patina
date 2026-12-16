@@ -431,7 +431,8 @@ impl Heard {
             None if tried.heard < 0.01 => String::new(),
             None => format!(": the most is {brings}, with {what}"),
         };
-        Advice::Tried(format!("No fader and no cut is enough{most}. That leaves another octave, moment or sound."))
+        let left = "What may help: play it an octave or two away, at other moments, or with another sound.";
+        Advice::Tried(format!("No fader and no cut is enough{most}. {left}"))
     }
 
     /// The tracks that others hide for two places or more.
@@ -576,10 +577,17 @@ impl Heard {
                 let heard = some.iter().filter(heard).count() as f32 / some.len() as f32;
                 (heard, heard >= MOST)
             });
+            // (told by `masking` that nothing is enough for its whole sound)
+            let name = &self.tracks[t].name;
+            let hidden_still = out.iter().filter(|f| f.kind == "hidden").any(|f| {
+                let under = &f.tracks[..f.tracks.len() - 1];
+                under.contains(name) && matches!(f.advice, Some(Advice::Tried(_)))
+            });
+            let after = if hidden_still { "; the sound after them stays hidden" } else { "" };
             let advice = tried.map(|tried| {
                 let brings = format!("{:.0} % of them", 100.0 * tried.heard);
                 match tried.enough {
-                    true => Advice::Try(format!("{} brings {brings} out", self.line(&tried.who, tried.what))),
+                    true => Advice::Try(format!("{} brings {brings} out{after}", self.line(&tried.who, tried.what))),
                     false => self.nothing_helps(&tried, &brings),
                 }
             });
