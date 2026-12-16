@@ -362,7 +362,9 @@
 // The echo (echo.rs; a clean stereo delay before the reverb, so repeats
 // sit in the same room as the notes they answer): echo (0..1 insert
 // level; per track use `echo_send=`), echo_time (seconds, 0.02..2.5 —
-// 60/bpm is a quarter note), echo_feedback (0..0.95), echo_tone (Hz,
+// 60/bpm is a quarter note), echo_beats (the same in beats, 0..4: 0.75 is
+// a dotted eighth, and it follows the tempo lane; 0 = echo_time counts; over
+// 2.5 s it is halved until it fits), echo_feedback (0..0.95), echo_tone (Hz,
 // the loop lowpass: each repeat a little darker), echo_pingpong (0..1,
 // repeats alternate sides). A fixed 120 Hz high-pass in the loop thins
 // each repeat so echoes never pile up under the music.
@@ -4071,19 +4073,19 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
-    // Shapers ride the beat and glitch lengths follow the tempo: give the
+    // Shapers ride the beat, glitches and echo_beats follow the tempo: give the
     // engine the song's clock, once at the downbeat and again at every
     // grid step where the tempo moves
-    let glitched = events.iter().any(|(_, _, k)| {
+    let in_tempo = events.iter().any(|(_, _, k)| {
         matches!(
             k,
             EventKind::Param {
-                param: Param::Stutter | Param::Reverse | Param::TapeStop,
+                param: Param::Stutter | Param::Reverse | Param::TapeStop | Param::EchoBeats,
                 ..
             }
         )
     });
-    if !mix.shapers.is_empty() || glitched {
+    if !mix.shapers.is_empty() || in_tempo {
         let grid = bpm_grid(bpm, &tempo_lane, max_beat);
         let mut last = f64::NAN;
         for i in 0..grid.len() - 1 {

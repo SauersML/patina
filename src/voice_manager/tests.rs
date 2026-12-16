@@ -1315,3 +1315,31 @@ fn the_tape_deck_running_out_of_heads_is_recorded() {
     assert_eq!(s.len(), 1);
     assert!(s[0].head && s[0].victim == ch && s[0].held == 1, "{s:?}");
 }
+
+/// An echo in beats is the echo in seconds that the tempo makes of it, and
+/// moves with the tempo. Back at 0 beats, the seconds count again.
+#[test]
+fn an_echo_in_beats_keeps_time() {
+    let mut beats = VoiceManager::new(48000.0, 1);
+    let mut seconds = VoiceManager::new(48000.0, 1);
+    for vm in [&mut beats, &mut seconds] {
+        vm.set_echo(0.5);
+        vm.set_echo_time(0.3);
+        vm.note_on(69, 0.8);
+    }
+    let same_for_a_second = |beats: &mut VoiceManager, seconds: &mut VoiceManager, what: &str| {
+        for i in 0..48000 {
+            assert_eq!(beats.render_next(), seconds.render_next(), "{what}, sample {i}");
+        }
+    };
+    beats.set_echo_beats(0.625);
+    beats.set_tempo(50.0);
+    seconds.set_echo_time(0.75);
+    same_for_a_second(&mut beats, &mut seconds, "at 50");
+    beats.set_tempo(100.0);
+    seconds.set_echo_time(0.375);
+    same_for_a_second(&mut beats, &mut seconds, "at 100");
+    beats.set_echo_beats(0.0);
+    seconds.set_echo_time(0.3);
+    same_for_a_second(&mut beats, &mut seconds, "back in seconds");
+}

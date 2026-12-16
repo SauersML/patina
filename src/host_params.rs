@@ -55,6 +55,8 @@ pub enum Display {
     Fraction,
     Seconds,
     Hertz,
+    /// A length in beats, 0 being off.
+    Beats,
     /// Linear, with a fixed unit suffix (" ct", " oct", ...).
     Plain(&'static str),
 }
@@ -71,6 +73,11 @@ impl Display {
             Display::Hertz if v < 10.0 => format!("{v:.2} Hz"),
             Display::Hertz if v < 1000.0 => format!("{v:.0} Hz"),
             Display::Hertz => format!("{:.1} kHz", v / 1e3),
+            Display::Beats => match (v * 1e3).round() / 1e3 {
+                0.0 => "Off".into(),
+                1.0 => "1 beat".into(),
+                v => format!("{v} beats"),
+            },
             Display::Plain(unit) => format!("{v:.1}{unit}"),
         }
     }
@@ -81,6 +88,9 @@ impl Display {
     /// is no number, or a unit that is not the knob's.
     pub fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
         let text = text.trim().replace(',', ".");
+        if self == Display::Beats {
+            return parse_beats(&text.to_ascii_lowercase());
+        }
         let digits = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.');
         let end = text.find(|c| !digits(c)).unwrap_or(text.len());
         let number: f32 = text[..end].parse().ok()?;
@@ -98,6 +108,27 @@ impl Display {
             _ => return None,
         })
     }
+}
+
+/// `0.75`, `0.75 beats`, `off`, or the note that is as long: `1/8`, `1/8.`
+/// (dotted) and `1/8t` (one of a triplet).
+fn parse_beats(text: &str) -> Option<f32> {
+    let text = text.trim_end_matches("beats").trim_end_matches("beat").trim_end();
+    if text == "off" {
+        return Some(0.0);
+    }
+    let beats = match text.split_once('/') {
+        None => text.parse().ok()?,
+        Some((n, d)) => {
+            let (d, longer) = match (d.strip_suffix('.'), d.strip_suffix('t')) {
+                (Some(d), _) => (d, 1.5),
+                (_, Some(d)) => (d, 2.0 / 3.0),
+                _ => (d, 1.0),
+            };
+            4.0 * n.trim().parse::<f32>().ok()? / d.trim().parse::<f32>().ok()? * longer
+        }
+    };
+    Some(beats).filter(|b: &f32| b.is_finite())
 }
 
 pub struct FloatDef {
@@ -317,10 +348,10 @@ impl HostClock {
 }
 
 /// Seconds until the sound is 60 dB down after the last key is up, as `value`
-/// has the knobs set: the note rings out, then its echoes, then the room after
-/// the last of those. A host that asks keeps the plugin running, or a bounce
-/// open, this long.
-pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
+/// has the knobs set and at the tempo `bpm`: the note rings out, then its
+/// echoes, then the room after the last of those. A host that asks keeps the
+/// plugin running, or a bounce open, this long.
+pub fn tail_seconds(value: impl Fn(Param) -> f32, bpm: f64) -> f32 {
     // (a drum or a cymbal rings on by itself, however short the release is)
     let mut tail = (1.75 * value(Param::Release)).max(4.0);
     if value(Param::SpringWet) > 0.0 {
@@ -328,7 +359,8 @@ pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
     }
     if value(Param::EchoWet) > 0.0 {
         let lost_each_time = -value(Param::EchoFeedback).max(1e-3).log10();
-        tail += value(Param::EchoTime) * (1.0 + 3.0 / lost_each_time);
+        let delay = crate::echo::delay_s(value(Param::EchoTime), value(Param::EchoBeats), bpm);
+        tail += delay * (1.0 + 3.0 / lost_each_time);
     }
     if value(Param::ReverbWet) > 0.0 {
         tail += value(Param::ReverbPre) + crate::reverb::Reverb::t60(value(Param::ReverbDecay));
@@ -392,7 +424,7 @@ const fn sel(param: Param, name: &'static str, variants: &'static [&'static str]
     }
 }
 
-use Display::{Fraction, Hertz, Percent, Plain, Seconds};
+use Display::{Beats, Fraction, Hertz, Percent, Plain, Seconds};
 
 /// THE host presentation table. Range/taper/setter for each row come from
 /// `Param`; only the human name and formatting live here. There is
@@ -531,6 +563,7 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
+    flt (Param::EchoBeats,      "Echo Time in Beats",    Beats),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -997,12 +1030,13 @@ mod tests {
     /// there cuts nothing off.
     #[test]
     fn the_tail_outlasts_the_sound() {
-        let settings: [&[(Param, f32)]; 5] = [
+        let settings: [&[(Param, f32)]; 6] = [
             &[],
             &[(Param::Release, 4.0)],
             &[(Param::EchoWet, 0.6), (Param::EchoTime, 0.5), (Param::EchoFeedback, 0.6)],
             &[(Param::ReverbWet, 0.8), (Param::ReverbDecay, 0.99), (Param::SpringWet, 0.8)],
             &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 2.5)],
+            &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 0.02), (Param::EchoBeats, 4.0)],
         ];
         const SR: f32 = 44100.0;
         for knobs in settings {
@@ -1013,7 +1047,7 @@ mod tests {
             for &(param, value) in knobs {
                 param.apply(&mut vm, value);
             }
-            let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+            let tail = tail_seconds(|p| p.read(&vm.params).unwrap(), vm.song_clock().1);
             let peak = |vm: &mut VoiceManager, seconds: f32| {
                 (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
                     let (l, r) = vm.render_next();
@@ -1201,6 +1235,8 @@ mod tests {
             ("attack", 0.0015, "1.5 ms"),
             ("osc2_pitch", -7.0, "-7.0 st"),
             ("waveform", 1.0, "Square"),
+            ("echo_beats", 0.0, "Off"),
+            ("echo_beats", 0.375, "0.375 beats"),
         ] {
             assert_eq!(by_id(id).text(value), text);
         }
@@ -1215,6 +1251,12 @@ mod tests {
         assert_eq!(by_id("cutoff").parse("2,5 kHz"), Some(2500.0));
         assert_eq!(by_id("lfo_rate").parse("0.05"), Some(0.1));
         assert_eq!(by_id("cutoff").parse("3 st"), None);
+        for (text, beats) in [("0,75", 0.75), ("1 beat", 1.0), ("1/8", 0.5), ("1/8.", 0.75), ("1/4T", 2.0 / 3.0), ("9", 4.0)] {
+            assert_eq!(by_id("echo_beats").parse(text), Some(beats), "{text}");
+        }
+        for text in ["1/0", "1/", "soon", "nan"] {
+            assert_eq!(by_id("echo_beats").parse(text), None, "{text}");
+        }
     }
 
     /// `Seconds` and `Hertz` mean "map this control logarithmically", and

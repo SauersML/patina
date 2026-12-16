@@ -100,10 +100,11 @@ pub struct ParamValues {
     pub reverb_pre: f32,
     /// The reverb's input low cut, Hz (`reverb::LOW_CUT_OFF` = out).
     pub reverb_lowcut: f32,
-    /// The echo (echo.rs): insert level, time (s), feedback, loop
-    /// lowpass (Hz), ping-pong crossfeed.
+    /// The echo (echo.rs): insert level, time (s, or beats if above 0),
+    /// feedback, loop lowpass (Hz), ping-pong crossfeed.
     pub echo: f32,
     pub echo_time: f32,
+    pub echo_beats: f32,
     pub echo_feedback: f32,
     pub echo_tone: f32,
     pub echo_pingpong: f32,
@@ -327,6 +328,7 @@ impl Default for ParamValues {
             reverb_lowcut: crate::reverb::LOW_CUT_OFF,
             echo: 0.0,
             echo_time: 0.5,
+            echo_beats: 0.0,
             echo_feedback: 0.35,
             echo_tone: 3000.0,
             echo_pingpong: 0.0,
@@ -2381,8 +2383,11 @@ impl VoiceManager {
 
     /// The tempo alone: the beat runs on from where it is.
     pub fn set_tempo(&mut self, bpm: f64) {
-        if bpm.is_finite() && bpm > 0.0 {
-            self.beat_step = bpm / 60.0 / self.sample_rate as f64;
+        let step = bpm / 60.0 / self.sample_rate as f64;
+        // (a host says so every block, and it is nearly always the same)
+        if bpm.is_finite() && bpm > 0.0 && step != self.beat_step {
+            self.beat_step = step;
+            self.time_echo();
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
                 if let Some(g) = m.glitch.as_mut() {
@@ -4232,7 +4237,19 @@ impl VoiceManager {
 
     pub fn set_echo_time(&mut self, seconds: f32) {
         self.params.echo_time = Param::EchoTime.clamp(seconds);
-        self.echo.set_time(self.params.echo_time);
+        self.time_echo();
+    }
+
+    /// The echo's time in beats of the song's or the host's tempo (0: the
+    /// time in seconds counts).
+    pub fn set_echo_beats(&mut self, beats: f32) {
+        self.params.echo_beats = Param::EchoBeats.clamp(beats);
+        self.time_echo();
+    }
+
+    fn time_echo(&mut self) {
+        let (_, bpm) = self.song_clock();
+        self.echo.set_time(crate::echo::delay_s(self.params.echo_time, self.params.echo_beats, bpm));
     }
 
     pub fn set_echo_feedback(&mut self, feedback: f32) {

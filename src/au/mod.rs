@@ -250,10 +250,14 @@ impl AuUnit {
     }
 
     fn tail_seconds(&self) -> f64 {
-        host_params::tail_seconds(|p| {
-            let at = self.defs.iter().position(|d| d.param() == p);
-            at.map_or(0.0, |i| self.value(i))
-        }) as f64
+        let bpm = self.state.lock().engine.as_ref().map_or(120.0, |e| e.vm.song_clock().1);
+        host_params::tail_seconds(
+            |p| {
+                let at = self.defs.iter().position(|d| d.param() == p);
+                at.map_or(0.0, |i| self.value(i))
+            },
+            bpm,
+        ) as f64
     }
 
     /// Send the engine the parameter values that moved (render thread, or
@@ -445,7 +449,7 @@ fn param_unit_and_flags(def: &ParamDef) -> (u32, u32) {
         ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, base),
         ParamDef::Float(fd) => match fd.display {
             // (the Percent unit runs to 100, and these knobs to 1)
-            Display::Percent | Display::Fraction => (kAudioUnitParameterUnit_Generic, base),
+            Display::Percent | Display::Fraction | Display::Beats => (kAudioUnitParameterUnit_Generic, base),
             Display::Seconds => (
                 kAudioUnitParameterUnit_Seconds,
                 base | kAudioUnitParameterFlag_DisplayLogarithmic,

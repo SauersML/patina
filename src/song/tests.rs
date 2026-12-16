@@ -3106,6 +3106,8 @@ fn shapers_bring_the_song_clock_and_others_do_not() {
         })
         .collect();
     assert_eq!(clocks, vec![(0.0, 100.0)], "a steady tempo needs one clock");
+    let echo = parse_song("bpm 100\nset echo_beats=0.75\ntrack a\nC4:4\n").unwrap();
+    assert!(echo.events.iter().any(|e| matches!(e.kind, EventKind::Clock { bpm, .. } if bpm == 100.0)));
     let ramp = parse_song("bpm 100\nautomate bpm\n100 R:1 140:1\ntrack a shape=pump\nC4:4\n")
         .unwrap();
     let n = ramp

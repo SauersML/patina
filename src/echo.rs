@@ -34,6 +34,19 @@ const LOOP_HP_HZ: f32 = 120.0;
 /// How long the read head takes to settle on a new TIME (1 - 1/e), s.
 const TIME_GLIDE_S: f32 = 0.12;
 
+/// The delay in seconds: `beats` at the tempo `bpm`, or `seconds` if `beats` is
+/// 0. One too long for the line is halved until it fits, so it stays on the beat.
+pub fn delay_s(seconds: f32, beats: f32, bpm: f64) -> f32 {
+    if beats <= 0.0 {
+        return seconds;
+    }
+    let mut t = beats as f64 * 60.0 / bpm.max(1.0);
+    while t > MAX_TIME_S as f64 {
+        t *= 0.5;
+    }
+    (t as f32).max(0.02)
+}
+
 /// Unity-slope soft limiter for the feedback path: x for small x, bounded
 /// at +-2 so the loop cannot grow without limit.
 #[inline]
@@ -277,6 +290,17 @@ mod tests {
                 want,
                 sr
             );
+        }
+    }
+
+    #[test]
+    fn beats_become_seconds() {
+        assert_eq!(delay_s(0.3, 0.0, 90.0), 0.3);
+        assert_eq!(delay_s(0.3, 0.75, 90.0), 0.5);
+        // four beats at 60 are 4 s: half of that is still on the beat
+        assert_eq!(delay_s(0.3, 4.0, 60.0), 2.0);
+        for bpm in [0.0, f64::MIN_POSITIVE, f64::NAN, 1e9] {
+            assert!((0.02..=MAX_TIME_S).contains(&delay_s(0.3, 4.0, bpm)), "{bpm}");
         }
     }
 

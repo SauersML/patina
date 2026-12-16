@@ -190,7 +190,8 @@ impl PatinaPlugin {
         if self.quiet as f32 >= AWAKE_S * self.sample_rate {
             return ProcessStatus::Normal;
         }
-        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
+        let (_, bpm) = self.vm.song_clock();
+        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0), bpm);
         ProcessStatus::Tail((tail * self.sample_rate) as u32)
     }
 
