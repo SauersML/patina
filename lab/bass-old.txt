@@ -1,0 +1,13 @@
+# against PR 69: every line of the first five must say bit-identical
+song songs/rosin-alone-contrabass.song
+song songs/rosin-ode-contrabass.song
+song songs/rosin-loud-low-bass.song
+song songs/rosin-scale-contrabass.song
+song songs/rosin-alone-contrabass4.song
+song songs/rosin-short-cello.song
+song songs/rosin-bounced-violin.song
+song songs/rosin-bounced-bass.song
+song songs/rosin-strokes-solo.song
+song songs/rosin-strokes-twelve.song
+song songs/rosin-ode-sections.song
+song songs/strings.song

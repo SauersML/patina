@@ -1,0 +1,7 @@
+# against 25695901, whose renders were judged: every line must say bit-identical
+song songs/rosin-alone-violin.song
+song songs/rosin-alone-viola.song
+song songs/rosin-alone-cello.song
+song songs/rosin-ode-cello.song
+song songs/rosin-loud-low-cello.song
+song songs/rosin-air-sixteen.song
