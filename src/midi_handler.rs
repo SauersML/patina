@@ -214,9 +214,17 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
         // Program change flips the whole instrument to a factory patch,
         // keyboard register included, as a click on the panel does.
         MidiMessage::ProgramChange { program } => {
-            let bank = crate::patch::FACTORY;
-            if let Some((name, text)) = bank.get(program.as_int() as usize) {
-                match crate::patch::load(&mut vm.lock(), text) {
+            let program = program.as_int() as usize;
+            if let Some((name, text)) = crate::patch::FACTORY.get(program) {
+                // One lock for both, so the panel never sees the new knobs
+                // without the name; and none while printing.
+                let mut engine = vm.lock();
+                let loaded = crate::patch::load(&mut engine, text);
+                if loaded.is_ok() {
+                    engine.program = Some((program, engine.params));
+                }
+                drop(engine);
+                match loaded {
                     Ok(()) => println!("Program change: {}", name),
                     Err(e) => eprintln!("Program change to '{}' failed: {}", name, e),
                 }
@@ -334,6 +342,24 @@ mod tests {
                 "'{name}' differs from a click on it"
             );
         }
+    }
+
+    /// The panel learns which patch it was and where its knobs were, also
+    /// when somebody has turned one before it looks.
+    #[test]
+    fn a_program_change_tells_the_panel_its_patch() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 1)));
+        let state = Arc::new(Mutex::new(PortState::default()));
+        assert!(vm.lock().program.is_none());
+        handle_message(&vm, &state, &[0xc0, 12]);
+        let loaded = vm.lock().params;
+        vm.lock().set_volume(loaded.volume * 0.5);
+        // Neither the drum channel nor a number past the bank loads anything
+        handle_message(&vm, &state, &[0xc9, 3]);
+        handle_message(&vm, &state, &[0xc0, 127]);
+        let told = vm.lock().program.take();
+        assert!(told.is_some_and(|(n, knobs)| n == 12 && knobs == loaded));
+        assert!(vm.lock().params != loaded);
     }
 
     #[test]
