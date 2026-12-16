@@ -15,8 +15,8 @@ labelled SCHEMATIC / DERIVED / CHOICE and reference the sections below (e.g. the
 snare shell ratio 1.47 = C69 0.01 µF / C71 0.0068 µF is section 3). Sequencer,
 display, CPU, and cassette sections are deliberately out of scope. Patina's
 rhythm section implements bass drum, snare, rim shot, hand clap, and a
-no-samples hi-hat; toms and the ROM cymbals are documented here for completeness
-but omitted from the code by design (see the per-section notes).
+no-samples hi-hat. Its toms are a modelled drum skin (`src/drums/tom.rs`), not
+this circuit; they and the ROM cymbals are documented here for completeness.
 
 Global note printed on the schematic: *unless otherwise noted, all NPN
 transistors are 2SC2603-F, all PNP transistors are 2SA1115-F, all diodes are
@@ -176,7 +176,7 @@ SNAPPY:
 
 ---
 
-## 4. Toms — Low / Mid / Hi (identical topology; omitted from Patina by design)
+## 4. Toms — Low / Mid / Hi (identical topology; Patina models a drum skin instead)
 
 Low Tom IC14–IC19, Q13–Q22 · Mid Tom IC20–IC25 · Hi Tom IC42–IC47, Q53–Q62.
 Each tom is a **cluster of three triangle-core VCOs** (VCO-1/2/3) tuned slightly
