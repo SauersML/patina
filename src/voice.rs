@@ -488,6 +488,11 @@ impl Voice {
         self.cv_override = cv;
     }
 
+    /// Be at the note's own pitch now.
+    pub fn end_glide(&mut self) {
+        self.glide_offset = 0.0;
+    }
+
     /// Diagnostic: remaining glide distance in octaves (0 = arrived).
     pub fn glide_remaining(&self) -> f32 {
         self.glide_offset

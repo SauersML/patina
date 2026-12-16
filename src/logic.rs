@@ -259,6 +259,9 @@ impl<'a> Score<'a> {
         for (_, source) in mix.spec_sources.iter().filter(|(c, _)| *c == channel) {
             out.push(format!("takes its spectrum from {}", self.called(*source)));
         }
+        if mix.glide_from_any.contains(&channel) {
+            out.push("glides from the last note of any track (glide_from=any)".into());
+        }
         out.extend(self.buses(channel).iter().map(|bus| format!("goes through the bus {bus}")));
         if mix.shapers.iter().any(|(c, _)| *c == channel) {
             out.push("its volume shaper (shape=)".into());
