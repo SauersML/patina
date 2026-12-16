@@ -631,6 +631,55 @@ impl Voice {
         self.bend_power = curve_power(p.bend_curve);
     }
 
+    /// Turn one of the knobs a macro can move (`macros::on_card`).
+    pub fn turn(&mut self, param: crate::song::Param, value: f32) {
+        use crate::song::Param as P;
+        match param {
+            P::Cutoff => self.filter.set_cutoff(value),
+            P::Resonance => self.filter.set_resonance(value),
+            P::Drive => self.filter.set_drive(value),
+            P::Saturation => self.filter.set_saturation(value),
+            P::HpfCutoff => self.hpf.set_cutoff(value),
+            P::PitchShift => self.set_pitch_shift_semitones(value),
+            P::Detune => self.set_detune(value),
+            P::Osc1Level => self.osc1_level = value,
+            P::Osc2Level => self.set_osc_level(1, value),
+            P::Osc3Level => self.set_osc_level(2, value),
+            P::Osc2Pitch => self.set_osc_pitch(1, value),
+            P::Osc3Pitch => self.set_osc_pitch(2, value),
+            P::SubLevel => self.set_sub_level(value),
+            P::PulseWidth => self.set_pulse_width(value),
+            P::OscFm => self.set_fm_amount(value),
+            P::RingAmount => self.set_ring(value),
+            P::KeyTrack => self.set_key_track(value),
+            P::Attack => self.envelope.set_attack(value),
+            P::Decay => self.envelope.set_decay(value),
+            P::Sustain => self.envelope.set_sustain(value),
+            P::Release => self.envelope.set_release(value),
+            P::FilterEnvAmount => self.set_filter_env_amount(value),
+            P::FilterAttack => self.filter_env.set_attack(value),
+            P::FilterDecay => self.filter_env.set_decay(value),
+            P::FilterSustain => self.filter_env.set_sustain(value),
+            P::FilterRelease => self.filter_env.set_release(value),
+            P::VelAmp => self.set_vel_amp(value),
+            P::VelFilter => self.set_vel_filter(value),
+            P::VelEnv => self.set_vel_env(value),
+            P::PitchEnv => self.pitch_env_oct = value / 12.0,
+            P::PitchEnvTime => {
+                self.pitch_env_secs = value;
+                self.pitch_env_inc = 1.0 / (value * self.sample_rate);
+            }
+            P::ShaperDrive => self.shaper.set_drive_db(value),
+            P::Supersaw => self.supersaw_amt = value,
+            P::SupersawDetune => self.supersaw_detune = value,
+            P::SupersawMix => self.supersaw_mix = value,
+            P::NoiseOsc => self.noise_osc.set_level(value),
+            P::NoiseCutoff => self.noise_osc.set_cutoff(value),
+            P::NoiseRes => self.noise_osc.set_res(value),
+            _ => {}
+        }
+    }
+
     /// The dive: start `semitones` from the note, land after `seconds`,
     /// shaped by `curve` (-1..1). Re-set mid-note it keeps its progress.
     pub fn set_pitch_env(&mut self, semitones: f32, seconds: f32, curve: f32) {

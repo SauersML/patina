@@ -279,12 +279,14 @@ fn one_track<'a>(
     if crate::sampler::slot_for_channel(channel).is_some() {
         return absent("recordings, audio only");
     }
-    // A fader that is down all along: a track that only keys a duck, say
+    // A fader that is down all along: a track that only keys a duck, say (and
+    // not one that a macro fades in)
     let mut fader = song_events.iter().take_while(|e| ticks.at(e.0) < end).filter_map(|e| match e.1.kind {
         EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.0, value)),
         _ => None,
     });
-    if fader.next() == Some((0.0, 0.0)) && fader.all(|f| f.1 == 0.0) {
+    let fades = crate::macros::of_channel(song, channel).has(Param::TrackGain);
+    if !fades && fader.next() == Some((0.0, 0.0)) && fader.all(|f| f.1 == 0.0) {
         return absent("silent, its gain is 0");
     }
     // The patch of a track the synth's own voices play: the pedal and the
