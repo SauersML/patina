@@ -833,7 +833,7 @@ impl SynthUI {
                         painter.text(
                             pos2(key_rect.center().x, key_rect.max.y - 28.0),
                             Align2::CENTER_CENTER,
-                            format!("C{}", self.current_octave + visual_octave as i32),
+                            format!("C{}", note as i32 / 12 - 1), // as in songs: C4 is 60
                             FontId::proportional(11.0),
                             if pressed { TOUCH_INK } else { KEY_HINT },
                         );
@@ -1401,6 +1401,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_key_has_the_name_that_songs_give_it() {
+        let song = crate::song::parse_song_text("track t\nC4:1\n").unwrap();
+        let c4 = song.events.iter().find_map(|e| match e.kind {
+            crate::song::EventKind::NoteOn { note, .. } => Some(note),
+            _ => None,
+        });
+
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(vm);
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| ui.update(ctx))
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let shapes = frame(vec![]).shapes;
+        let name = shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == "C4" => Some(s.shape.visual_bounding_rect()),
+            _ => None,
+        });
+        let pos = name.expect("a key called C4").center();
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(ui.active_mouse_note, c4);
     }
 
     /// Runs the window for `seconds` at 10 Hz, with the engine alongside, and
