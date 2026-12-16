@@ -204,8 +204,10 @@ struct Scene {
     /// so every meter has something to say.
     playing: bool,
     sky: bool,
-    /// Opened with `--keys growl,grand,lead`, on a computer without MIDI.
-    keys: bool,
+    /// Opened with this song. It plays, or waits if `--keys` offers its tracks.
+    song: &'static str,
+    /// Opened with `--keys`, on a computer without MIDI.
+    keys: &'static str,
     click: Option<egui::Pos2>,
 }
 
@@ -216,25 +218,32 @@ const OPENING: Scene = Scene {
     scale: 1.0,
     playing: false,
     sky: false,
-    keys: false,
+    song: "",
+    keys: "",
     click: None,
 };
 
 fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
     let playing = scene.playing;
     let mut engine = VoiceManager::new(RATE, 10);
-    if scene.keys {
-        let tracks = "track growl additive\n A2:1\ntrack grand piano\n A3:1\ntrack lead\n A4:1\n";
-        let mut song = patina::song::parse_song_text(tracks).expect("a song");
-        let sounds = patina::keys::twins(&mut song, "growl,grand,lead").expect("its tracks");
-        patina::song::Player::new(&mut engine, song);
-        patina::keys::open(sounds, &mut engine);
+    let mut player = None;
+    if !scene.song.is_empty() {
+        let mut song = patina::song::parse_song_text(scene.song).expect("a song");
+        if scene.keys.is_empty() {
+            let song = patina::song::Player::new(&mut engine, song);
+            song.cue().store(true, std::sync::atomic::Ordering::Relaxed);
+            player = Some(song);
+        } else {
+            let sounds = patina::keys::twins(&mut song, scene.keys).expect("its tracks");
+            patina::song::Player::new(&mut engine, song);
+            patina::keys::open(sounds, &mut engine);
+        }
     }
     let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
     ui.show_sky(scene.sky);
-    ui.set_midi_missing(scene.keys);
+    ui.set_midi_missing(!scene.keys.is_empty());
     ui.show_page(scene.page);
     if playing {
         let mut vm = vm.lock();
@@ -245,7 +254,7 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
             vm.note_on(note, 0.8);
         }
     }
-    let frames = if playing { 46 } else { 90 };
+    let frames = if playing || player.is_some() { 46 } else { 90 };
     let click = |frame| match (scene.click, frame) {
         (Some(pos), 40) => vec![egui::Event::PointerMoved(pos)],
         (Some(pos), 42 | 44) => vec![egui::Event::PointerButton {
@@ -272,6 +281,9 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
                     vm.note_on_channel(kick, 0.9, patina::drums::DRUM_CHANNEL);
                 }
                 for _ in 0..(RATE / FPS) as usize {
+                    if let Some(player) = &mut player {
+                        player.step(&mut vm);
+                    }
                     vm.render_next();
                 }
             }
@@ -443,7 +455,8 @@ fn main() {
         Scene {
             name: "app-small-keys",
             size: WINDOW_MIN,
-            keys: true,
+            song: "track growl additive\n A2:1\ntrack grand piano\n A3:1\ntrack lead\n A4:1\n",
+            keys: "growl,grand,lead",
             ..OPENING
         },
         Scene {
@@ -470,6 +483,14 @@ fn main() {
             name: "app-drums",
             page: 3,
             ..playing
+        },
+        Scene {
+            name: "app-drums-break",
+            page: 3,
+            song:
+                "bpm 156\ntrack kit kit=break\nBD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nRD=3...3...\n\
+                   track old wow=0.5 flutter=0.3 age=0.6 hiss=0.2\n [C4 E4 G4]:8\n",
+            ..OPENING
         },
         Scene {
             name: "app-mix",
