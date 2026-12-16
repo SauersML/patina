@@ -3972,20 +3972,32 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             if t != track {
                 continue;
             }
+            let moved = |beat: f64| (beat + phase_at(lane, beat)).max(0.0);
+            // A note whose end would land before its start (the lane jumps
+            // back inside it, or pulls it ahead of beat 0) keeps the length
+            // it was written with, or it would ring on
+            let end = |off: f64, (written, plays): (f64, f64)| {
+                if moved(off) > plays { moved(off) } else { plays + off - written }
+            };
+            let mut note = (0.0, 0.0);
             for e in &mut events[a..b] {
-                e.0 = (e.0 + phase_at(lane, e.0)).max(0.0);
-                if let EventKind::Bend { seconds: off, .. } = &mut e.2 {
-                    *off = (*off + phase_at(lane, *off)).max(0.0);
-                }
-                if let EventKind::Guitar { ev, .. } = &mut e.2 {
-                    if let Some(off) = ev.span_mut() {
-                        *off = (*off + phase_at(lane, *off)).max(0.0);
+                let start = (e.0, moved(e.0));
+                e.0 = start.1;
+                match &mut e.2 {
+                    EventKind::NoteOn { .. } | EventKind::SliceOn { .. } => note = start,
+                    EventKind::NoteOff { .. } => e.0 = end(start.0, note),
+                    EventKind::Bend { seconds: off, .. } => *off = end(*off, start),
+                    EventKind::Guitar { ev, .. } => {
+                        if let Some(off) = ev.span_mut() {
+                            *off = end(*off, start);
+                        }
                     }
-                }
-                if let EventKind::Violin { ev, .. } = &mut e.2 {
-                    if let Some(off) = ev.span_mut() {
-                        *off = (*off + phase_at(lane, *off)).max(0.0);
+                    EventKind::Violin { ev, .. } => {
+                        if let Some(off) = ev.span_mut() {
+                            *off = end(*off, start);
+                        }
                     }
+                    _ => {}
                 }
             }
         }
