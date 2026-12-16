@@ -199,6 +199,13 @@ fn glides(param: Param) -> bool {
     )
 }
 
+/// Oscillator 1 plays its wave switch while these four are 0, and the mixer
+/// alone as soon as one is not. No level glides across that: just above 0 the
+/// note would be all but silent.
+fn in_the_mixer(param: Param) -> bool {
+    matches!(param, Param::MixSaw | Param::MixPulse | Param::MixTri | Param::MixSine)
+}
+
 /// The shortest glide, in seconds.
 const GLIDE_S: f32 = 0.01;
 /// Samples between two steps of a glide.
@@ -219,6 +226,8 @@ pub struct Knobs {
     moving: Vec<(usize, u32)>,
     /// Samples since the last step.
     waited: u32,
+    /// The four levels of oscillator 1's mixer.
+    mixer: Vec<usize>,
 }
 
 impl Knobs {
@@ -229,6 +238,7 @@ impl Knobs {
             // (room for all of them: the audio thread must not allocate)
             moving: Vec::with_capacity(defs.len()),
             waited: 0,
+            mixer: (0..defs.len()).filter(|&i| in_the_mixer(defs[i].param())).collect(),
         }
     }
 
@@ -251,17 +261,24 @@ impl Knobs {
     ) {
         let shortest = (GLIDE_S * vm.sample_rate()) as u32;
         let steps = (shortest.max(frames as u32) / GLIDE_STRIDE).max(1);
+        // The mixer comes on, or goes off
+        let on = self.mixer.iter().any(|&i| self.now[i] > 0.0);
+        let switched = on != self.mixer.iter().any(|&i| value(i) > 0.0);
         let mut all_waves = false;
         for (i, def) in defs.iter().enumerate() {
             let v = value(i);
+            let at_once = switched && self.mixer.contains(&i);
             // The engine's `waveform` turns all three oscillators. A host has a
             // knob for each, so 2 and 3 are put back where theirs stand.
             let undone = all_waves && matches!(def.param(), Param::Osc2Wave | Param::Osc3Wave);
-            if v == self.to[i] && !undone {
+            if v == self.to[i] && !undone && !at_once {
                 continue;
             }
             self.to[i] = v;
-            if self.now[i].is_nan() || !glides(def.param()) {
+            if at_once {
+                self.moving.retain(|m| m.0 != i);
+            }
+            if self.now[i].is_nan() || at_once || !glides(def.param()) {
                 def.apply(vm, v);
                 self.now[i] = v;
                 all_waves |= def.param() == Param::WaveformSel;
@@ -968,6 +985,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A sine from the wave switch, then the same sine from the mixer, then from the switch again: nobody hears a
+    /// change. (The mixer's level used to glide up from 0, and the note was all but silent for a block.)
+    #[test]
+    fn the_mixer_takes_over_in_one_step() {
+        let defs = param_defs();
+        let at = |id: &str| defs.iter().position(|d| d.id() == id).unwrap();
+        let (wave, sine) = (at("waveform"), at("mix_sine"));
+        const BLOCK: usize = 512;
+        let play = |mixer: std::ops::Range<usize>| {
+            let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+            let mut heard = Vec::new();
+            for block in 0..60 {
+                let on = mixer.contains(&block);
+                knobs.turn(&defs, &mut vm, BLOCK, |i| match i {
+                    _ if i == wave => 0.0,
+                    _ if i == sine => f32::from(on),
+                    _ => defs[i].default_value(),
+                });
+                if block == 0 {
+                    note_on(&mut vm, 0, 69, 0.8);
+                }
+                for _ in 0..BLOCK {
+                    knobs.glide(&defs, &mut vm);
+                    heard.push(vm.render_next().0);
+                }
+            }
+            heard
+        };
+        let (switch, both) = (play(0..0), play(20..40));
+        let loud = |x: &[f32]| x.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        let peak = loud(&switch[20 * BLOCK..40 * BLOCK]);
+        assert!(peak > 0.01, "nothing plays: {peak}");
+        let off: Vec<f32> = switch.iter().zip(&both).map(|(a, b)| a - b).collect();
+        assert!(loud(&off) < peak * 0.01, "{} off at a peak of {peak}", loud(&off));
     }
 
     /// A knob the host moves in stairs reaches the engine as a ramp as long as
