@@ -39,7 +39,7 @@ const HARMONICS: usize = 512;
 const LONGEST: usize = 8 * HARMONICS;
 
 /// Where a band starts to fade into the next, as a share of its limit.
-const FADE_FROM: f32 = 0.93;
+const FADE_FROM: f32 = 0.97;
 /// How fast a voice follows `wt_pos`: two poles of this many seconds. A
 /// lane's steps leave no stairs, and a sweep in a sixteenth keeps its shape.
 const GLIDE_S: f32 = 0.003;
@@ -148,7 +148,7 @@ impl Table {
         // (above half the sample rate there is no band left, and no sound)
         let Some(b) = self.bands.get(*band) else { return 0.0 };
         let y = b.read(phase, pos);
-        let fade = (b.limit * step - FADE_FROM) / (1.0 - FADE_FROM);
+        let fade = (b.limit * step - FADE_FROM) * (1.0 / (1.0 - FADE_FROM));
         if fade <= 0.0 {
             return y;
         }
@@ -202,10 +202,11 @@ impl Band {
     #[inline]
     fn read(&self, phase: f64, pos: f32) -> f32 {
         let place = pos * (CYCLES - 1) as f32;
-        let cycle = (place as usize).min(CYCLES - 2);
+        // (by way of u32: plain x86-64 has no one instruction to usize)
+        let cycle = (place as u32 as usize).min(CYCLES - 2);
         let between = place - cycle as f32;
         let at = phase * self.len as f64;
-        let i = (at as usize).min(self.len - 1);
+        let i = (at as u32 as usize).min(self.len - 1);
         let x = (at - i as f64) as f32;
         // The cubic B-spline over four points
         let (x2, x3) = (x * x, x * x * x);
@@ -314,7 +315,7 @@ impl Reader {
     #[inline]
     pub fn next(&mut self, own: f32, phase: f64, hz: f32, rate: f32) -> f32 {
         let dt = 1.0 / rate;
-        let k = (dt / GLIDE_S).min(1.0);
+        let k = (dt * (1.0 / GLIDE_S)).min(1.0);
         // (arrived for good, or it would creep down among the denormals)
         let follow = |at: f32, to: f32| if (to - at).abs() < 1e-6 { to } else { at + (to - at) * k };
         self.mid = follow(self.mid, self.target);
@@ -331,7 +332,7 @@ impl Reader {
             return new;
         }
         let old = read(self.was);
-        self.fade += dt / SWAP_S;
+        self.fade += dt * (1.0 / SWAP_S);
         self.out = self.fade < 1.0;
         old + (new - old) * self.fade.min(1.0)
     }
