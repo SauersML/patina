@@ -299,9 +299,11 @@ impl Oscillator {
         if sub {
             let ts = self.sub_phase as f32;
             let dts = (dt * 0.5) as f32;
-            let naive = if ts < 0.5 { 1.0 } else { -1.0 };
+            // (level and distance from the falling edge from one comparison:
+            // a rounded `% 1.0` can land on the other side of the edge)
+            let (naive, from_fall) = if ts < 0.5 { (1.0, ts + 0.5) } else { (-1.0, ts - 0.5) };
             self.last_sub =
-                PROGRAM_V * (naive - self.polyblep(ts, dts) + self.polyblep((ts + 0.5) % 1.0, dts));
+                PROGRAM_V * (naive + self.polyblep(ts, dts) - self.polyblep(from_fall, dts));
         }
         if !wave {
             return 0.0;
@@ -330,7 +332,7 @@ impl Oscillator {
                     CircuitModel::Arp => (1.0f32, 0.0f32),
                     CircuitModel::Digital => (1.0f32, -1.0f32),
                 };
-                (hi - lo) * 0.5 * self.polyblep(t, dtf)
+                -(hi - lo) * 0.5 * self.polyblep(t, dtf)
             }
             _ => 0.0,
         };
@@ -445,6 +447,9 @@ impl Oscillator {
         self.model = model;
     }
 
+    /// What rounds off a jump of +2 at phase 0 (two-point polyBLEP,
+    /// Valimaki and Huovilainen 2007): add it where a wave jumps up,
+    /// subtract it where it jumps down.
     fn polyblep(&self, t: f32, dt: f32) -> f32 {
         if t < dt {
             let t = t / dt;
@@ -474,8 +479,13 @@ impl Oscillator {
         };
         let edge = (hi - lo) * 0.5;
         let dt = frequency / self.sample_rate;
-        let naive = if t < self.duty { hi } else { lo };
-        naive - edge * self.polyblep(t, dt) + edge * self.polyblep((t + 1.0 - self.duty) % 1.0, dt)
+        // As in the sub: one comparison for the level and the falling edge
+        let (naive, from_fall) = if t < self.duty {
+            (hi, t - self.duty + 1.0)
+        } else {
+            (lo, t - self.duty)
+        };
+        naive + edge * self.polyblep(t, dt) - edge * self.polyblep(from_fall, dt)
     }
 
     fn polyblep_saw(&self, t: f32, frequency: f32) -> f32 {
@@ -610,6 +620,114 @@ mod tests {
             sine < saw,
             "sine should be slightly quieter: {sine} vs {saw}"
         );
+    }
+
+    /// Cycles in a window of `FOLD_N` samples at 48 kHz: C5, C6, C7, C8.
+    const FOLD_CYCLES: [usize; 4] = [90, 178, 358, 714];
+    const FOLD_N: usize = 8192;
+
+    /// What folds back off the Nyquist frequency lands between the
+    /// harmonics and whistles, the more the higher the note. A digital core
+    /// holds its pitch exactly, so with `cycles` whole cycles in the window
+    /// the harmonics are its multiples and all the rest has folded: dB
+    /// against the harmonics.
+    fn folded_db(mut next: impl FnMut() -> f32, cycles: usize) -> f64 {
+        let n = FOLD_N;
+        let x: Vec<f64> = (0..2 * n).map(|_| next() as f64).skip(n).collect();
+        let mean = x.iter().sum::<f64>() / n as f64;
+        let all = x.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64;
+        let harmonics: f64 = (cycles..n / 2)
+            .step_by(cycles)
+            .map(|bin| {
+                let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                    let a = std::f64::consts::TAU * (i * bin % n) as f64 / n as f64;
+                    (re + v * a.cos(), im + v * a.sin())
+                });
+                2.0 * (re * re + im * im) / (n * n) as f64
+            })
+            .sum();
+        10.0 * ((all - harmonics).max(1e-12) / harmonics).log10()
+    }
+
+    fn digital(wave: Waveform, hz: f32) -> Oscillator {
+        let mut osc = Oscillator::new(48000.0, hz, 11);
+        osc.set_model(CircuitModel::Digital);
+        osc.set_waveform(wave);
+        osc
+    }
+
+    #[test]
+    fn high_notes_do_not_whistle() {
+        // the most that may fold, in dB under the harmonics, C5 to C8
+        let cases = [
+            ("saw", Waveform::Sawtooth, 0.5, [32.0, 30.0, 26.0, 21.0]),
+            ("pulse", Waveform::Square, 0.5, [34.0, 32.0, 29.0, 26.0]),
+            ("narrow pulse", Waveform::Square, 0.2, [31.0, 30.0, 24.0, 21.0]),
+            ("sub", Waveform::Sawtooth, 0.5, [37.0, 34.0, 30.0, 29.0]),
+        ];
+        for (name, wave, width, limits) in cases {
+            for (cycles, limit) in FOLD_CYCLES.into_iter().zip(limits) {
+                let mut osc = digital(wave, 48000.0 * cycles as f32 / FOLD_N as f32);
+                let sub = name == "sub";
+                let db = folded_db(
+                    || {
+                        let y = osc.next_sample(0.0, 1.0, width, None);
+                        if sub { osc.sub() } else { y }
+                    },
+                    if sub { cycles / 2 } else { cycles },
+                );
+                assert!(db < -limit, "{name}, {cycles} cycles: folded {db:.1} dB, limit -{limit}");
+            }
+        }
+    }
+
+    /// A last bit of the phase decides on which side of an edge a sample
+    /// lands. Rounded edges pass through the middle there, so it must not
+    /// matter; a jump here makes one flipped bit audible in a whole song.
+    #[test]
+    fn a_last_bit_does_not_tip_an_edge() {
+        for hz in [55.0f32, 2093.0] {
+            for width in [0.5f32, 0.37] {
+                for edge in [0.0, width, 0.5] {
+                    let around: Vec<[f32; 2]> = (-10..=10)
+                        .map(|k| {
+                            let mut osc = digital(Waveform::Square, hz);
+                            let (at, dt) = (edge as f64 + k as f64 * 1e-8, hz as f64 / 48000.0);
+                            osc.phase = (at - dt).rem_euclid(1.0);
+                            osc.sub_phase = (at - 0.5 * dt).rem_euclid(1.0);
+                            [osc.next_sample(0.0, 1.0, width, None), osc.sub()]
+                        })
+                        .collect();
+                    for (which, name) in ["pulse", "sub"].into_iter().enumerate() {
+                        let v = || around.iter().map(move |y| y[which]);
+                        let spread = v().fold(f32::MIN, f32::max) - v().fold(f32::MAX, f32::min);
+                        assert!(spread < 0.01, "{name}, {hz} Hz, width {width}, edge {edge}: {spread} V");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A reset while the pulse is up makes no edge, so none may be rounded
+    /// there. Hard sync still rounds only the sample after a reset, hence
+    /// the looser limits.
+    #[test]
+    fn a_synced_pulse_rounds_only_the_edges_it_has() {
+        for (ratio, limits) in [(1.498, [28.0, 24.0, 20.0, 17.0]), (2.747, [24.0, 21.0, 18.0, 13.0])] {
+            for (cycles, limit) in FOLD_CYCLES.into_iter().zip(limits) {
+                let hz = 48000.0 * cycles as f32 / FOLD_N as f32;
+                let mut master = digital(Waveform::Sawtooth, hz);
+                let mut slave = digital(Waveform::Square, hz * ratio);
+                let db = folded_db(
+                    || {
+                        master.next_sample(0.0, 1.0, 0.5, None);
+                        slave.next_sample(0.0, 1.0, 0.5, master.wrap_frac())
+                    },
+                    cycles,
+                );
+                assert!(db < -limit, "x{ratio}, {cycles} cycles: folded {db:.1} dB, limit -{limit}");
+            }
+        }
     }
 
     /// The derived sine is a rounded triangle, not sin(): it must carry a
