@@ -946,6 +946,32 @@ pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32, wiring: &Wiri
     knobs + &wiring.text(&wiring.starts())
 }
 
+/// Where every knob stands in a saved sound. One without a line is at its
+/// default. A line for no knob of ours, or without a number, says nothing.
+pub fn state_values(defs: &[ParamDef], text: &str) -> Vec<f32> {
+    let mut values: Vec<f32> = defs.iter().map(ParamDef::default_value).collect();
+    for (id, value) in text.lines().filter_map(|line| line.split_once(' ')) {
+        let knob = defs.iter().position(|def| def.id() == id);
+        if let (Some(i), Ok(value)) = (knob, value.trim().parse()) {
+            values[i] = value;
+        }
+    }
+    values
+}
+
+/// The lines of a saved sound that this Patina can't read, as they stand there: a
+/// newer one wrote them. The Audio Unit saves them again, so that a project loses
+/// nothing on its way through an older Patina.
+pub fn unread_lines(defs: &[ParamDef], text: &str) -> String {
+    let macros_read = Wiring::of_state(text).is_ok();
+    let unread = |line: &&str| match line.split_once(' ') {
+        Some(("macro", _)) => !macros_read,
+        Some((id, _)) => !id.is_empty() && defs.iter().all(|def| def.id() != id),
+        None => false,
+    };
+    text.lines().filter(unread).map(|line| format!("{line}\n")).collect()
+}
+
 /// What a host calls entry `i` of `defs`: a macro goes by the name its patch
 /// gives it. (One that is called like a knob says what it is, because people
 /// and `--export-logic` find a knob by its name.)
@@ -1159,6 +1185,33 @@ mod tests {
             shipped.len(),
             "a new parameter goes at the end of PRESENTATION and of host_params_shipped.txt"
         );
+    }
+
+    /// A sound may say little, or things nobody understands.
+    #[test]
+    fn a_short_sound_has_the_rest_at_its_default() {
+        let defs = param_defs();
+        let at = |id: &str| defs.iter().position(|d| d.id() == id).unwrap();
+        let values = state_values(&defs, "cutoff 02500.\n\nresonance much\nwarble 0.3\nalone\nwaveform 3\n");
+        for (i, def) in defs.iter().enumerate() {
+            let want = match i {
+                _ if i == at("cutoff") => 2500.0,
+                _ if i == at("waveform") => 3.0,
+                _ => def.default_value(),
+            };
+            assert_eq!(values[i], want, "`{}`", def.id());
+        }
+    }
+
+    /// A sound from a later Patina: the knob and the macro that this one doesn't
+    /// know are kept, and of our own lines none.
+    #[test]
+    fn the_lines_of_a_newer_patina_are_kept() {
+        let defs = param_defs();
+        let ours = "cutoff 900.0\nresonance much\nmacro growl=0.4 cutoff=200..6000\n\nalone\n";
+        assert_eq!(unread_lines(&defs, ours), "");
+        let newer = "cutoff 900.0\nwarble 0.3\nmacro growl=0.4 warble=0..1\n";
+        assert_eq!(unread_lines(&defs, newer), "warble 0.3\nmacro growl=0.4 warble=0..1\n");
     }
 
     /// The same for the way in between. In an Audio Unit a time or a frequency
