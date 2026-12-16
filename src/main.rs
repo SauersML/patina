@@ -416,7 +416,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let tray: Arc<Tray> = Arc::default();
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
     let tuner = order.song.as_deref().and_then(|path| {
-        roll::Page::open(path, vocals, booth).unwrap_or_else(|e| {
+        roll::Page::open(path, vocals, booth, order.watch).unwrap_or_else(|e| {
             eprintln!("the tuner stays closed: {e}");
             None
         })
