@@ -63,9 +63,10 @@ automate lead.cutoff
 ## Drums
 
 `track NAME kit=909` is a drum machine of its own: `BD` `SD` `RS` `CP` `CH` `OH`, the
-toms `LT` `MT` `HT`, the ride `RD` and its bell `RB`, the crash `CR`, and `CX`, a hand
-that grabs the crash. Write hits as notes (`BD SD:0.5`), or as a grid with a row for
-each drum and a character for each sixteenth:
+toms `LT` `MT` `HT`, the ride `RD` and its bell `RB`, the crash `CR`, `CX`, a hand
+that grabs the crash, and `PH`, the hats' pedal without a stick. Write hits as notes
+(`BD SD:0.5`), or as a grid with a row for each drum and a character for each
+sixteenth:
 
 ```song
 bpm 126
@@ -83,7 +84,7 @@ automate beat.hh_level
 - `|` starts the next bar. A shorter row repeats if it fits a whole number of times, so `BD=x...` is four on the floor. A group or phrase is a bar of its own each time.
 - `grid=0.5` on the track (or phrase) makes a step an eighth. `SD:4=x..x..x..x..` spreads a row over 4 beats, for triplets. `RS=5/16+2` is five hits as evenly as they go over 16 steps, two steps later.
 - A grid mixes with notes and swings with `swing=`. What would play wrong is an error: a row twice in a bar, 15 steps against 16, a drum hit twice at once.
-- Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 28 dB softer to the ear than a kick, at 4 about 13.
+- Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 14 dB softer to the ear than a kick, at 4 about as loud.
 
 `kit=break` is another kit: small, acoustic, dry and close, for breaks. It has `BD`
 `SD` `CH` `OH` `RD` `CR`. A quiet hit is a ghost note, with more wires and less stick,
