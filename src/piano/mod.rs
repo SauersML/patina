@@ -13,8 +13,9 @@
 //   instrument.rs  the 88 of them, pedals, noises, the song's knobs
 //
 // Order of one block of 64 samples:
-//   1. the blows due in it are solved (string.rs), their force queued
-//   2. every sounding key's bank gives its force on the bridge
+//   1. the hammers and noises due in it set out
+//   2. every sounding key gives its force on the bridge, a hammer still on
+//      its strings being solved as it goes (hammer.rs)
 //   3. every undamped string hears the others' force and answers
 //   4. all of it, with the action's knocks, goes through the soundboard
 //      and the room to the two microphones

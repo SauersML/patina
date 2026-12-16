@@ -52,6 +52,7 @@ pub mod gen;
 pub mod glitch;
 pub mod granular;
 pub mod guitar;
+pub mod hammer;
 pub mod hpf;
 pub mod inserts;
 mod lanes;
