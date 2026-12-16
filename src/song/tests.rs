@@ -1749,6 +1749,18 @@ fn a_break_kit_plays_its_own_drums() {
     assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
 }
 
+/// The bank's kits put the drums on the keys. A track with one as its patch
+/// would play the synth behind it, so the error names the kit to write.
+#[test]
+fn a_kit_from_the_bank_on_a_track_names_its_kit() {
+    for (file, kit) in
+        [("909-kit", "909"), ("hard-909-kit", "909"), ("break-kit", "break"), ("dusty-break-kit", "break")]
+    {
+        let said = parse_song(&format!("track a patch={file}\nC1\n")).err().expect(file);
+        assert!(said.ends_with(&format!("kit={kit}")), "{file}: {said}");
+    }
+}
+
 /// `kit=909` is a 909 even where the panel, or a patch, left the switch on
 /// BREAK: on the panel's own board and on one built for the song.
 #[test]
