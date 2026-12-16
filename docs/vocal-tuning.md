@@ -269,9 +269,38 @@ and keeps the old pitch: 9.8 dB from the ideal on a raspy voice, 2.0 as it is.
 Shifting there and back can't judge this: what is left alone scores best.
 Open: a high voice, 520 Hz, is 4.5 dB off there (0.7 is chance), in its vowel.
 
+### Reading a melody in order: tried and left out
+
+With a melody written on the track, a sung note goes to the written note it
+overlaps most. A singer who is 80 ms off the beat gets a wrong pitch
+that way in one note of nine. We tried reading the whole take in order, as
+one follows a score: the cheapest path through all notes, where being late, a
+wrong pitch, a note left out, sung in pieces or written nowhere, and two
+written notes heard as one each have a price (dynamic programming, as in
+R. Dannenberg, "An On-Line Algorithm for Real-Time Accompaniment", ICMC 1984).
+Notes that went to a wrong pitch, of about 3,000 in each row, before and after
+(20 vocadito takes, three melodies each, made from the marked notes):
+
+| the singer is | all marked notes | without those under 80 ms |
+|---|---|---|
+| in time | 24, 24 | 0, 15 |
+| about 40 ms off | 119, 57 | 61, 25 |
+| about 80 ms off | 350, 84 | 266, 43 |
+| about 40 ms off, and one note in five is written otherwise | 96, 48 | 50, 20 |
+
+It helps a singer who is off the beat and harms one who is in time: one take
+went from no wrong note to 6, and the limit set beforehand was 3. So the
+simple rule stays. The prices were chosen on these same takes; the other 20
+were not tried with them. To go on from here: `src/tune/follow.rs` at 5b6e8fd1
+(branch `tune/follow-the-singer-6`), the search at a6e6cb55
+(`lab/who-wrote-that-7`). It chose LATE_S 0.12, PROMPT_S 0.03, OFF_CENTS 45,
+WRONG_PITCH 4.5, UNWRITTEN 3, UNSUNG 2.25, TWO_IN_ONE 1.5, PIECE 1, APART 1.6
+and CLEAR 0.3, an unclear note always goes to the written note it is sung over,
+and a piece no longer pays for what it reaches into the next note.
+
 ## Not done yet
 
-- A note editor in the GUI.
+- An edit made in the window is heard in the song only when it is opened again.
 - Polyphonic material: PSOLA needs one voice.
 - Shifts beyond about an octave, and a better lowering than plain TD-PSOLA
   (HNR still drops about 1 to 2 dB at −4 to −7).
