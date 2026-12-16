@@ -594,6 +594,8 @@ pub struct ChannelMix {
     bin: Option<Box<crate::binaural::Binaural>>,
     /// The body the track sounds inside (`body=glass`), if any.
     body: Option<Box<crate::body::Body>>,
+    /// Turns an s down (`deess=`), behind the compressor.
+    deess: crate::deess::DeEss,
     /// The stereo image (`stereo=`), before the pan; out until set.
     image: Option<Box<crate::inserts::Imager>>,
     /// ...and no side below a frequency (`mono_below=`).
@@ -831,6 +833,7 @@ impl ChannelMix {
             body: None,
             image: None,
             mono_below: crate::inserts::MonoBelow::new(sample_rate),
+            deess: crate::deess::DeEss::new(sample_rate),
             held_open: false,
         }
     }
@@ -913,6 +916,7 @@ impl ChannelMix {
             || self.body.is_some()
             || self.image.is_some()
             || self.mono_below.is_active()
+            || self.deess.is_active()
     }
 
     /// The kick, or a listed hit: the strip's duck fires.
@@ -1188,6 +1192,11 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(c) = m.comp.as_mut() {
         let (cl, cr) = c.process(l * TO_BUS, r * TO_BUS);
         (l, r) = (cl / TO_BUS, cr / TO_BUS);
+    }
+    // (last of what shapes the tone, so it meets the s that the EQ, the
+    // drive and the compressor made, and the rooms hear it tamed)
+    if m.deess.is_active() {
+        (l, r) = m.deess.process(l, r);
     }
     // the image comes before the pan and the sends: a widened part fills
     // the rooms as wide as it sounds dry
@@ -2172,6 +2181,7 @@ impl VoiceManager {
             P::DistMode => dist(m, sr).set_mode(value),
             P::DistMix => dist(m, sr).set_mix(value),
             P::Ott => m.ott.set_amount(value, m.fresh),
+            P::DeEss => m.deess.set(value, m.fresh),
             P::FltMode => flt(m, sr).set_mode(value),
             P::FltCutoff => flt(m, sr).set_cutoff(value),
             P::FltQ => flt(m, sr).set_q(value),
