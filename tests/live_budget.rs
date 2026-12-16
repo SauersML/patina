@@ -318,7 +318,19 @@ track fiddle violin
   A4:1
 track grand piano tuning=just
   A3:1
+track one
+  A3:1
+track two
+  A3:1
+track three
+  A3:1
+track four
+  A3:1
+track five
+  A3:1
 ";
+    // (with those five it's fourteen tracks: as many as the engine's list of
+    // sounding tracks holds before it grows, which a key must not make it do)
     let mut guilty = Vec::new();
     // (Not covered: a piano whose pno_detune, pno_decay or pno_corda is off its
     // preset strings each key anew at its first note, in a song too, and that

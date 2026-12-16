@@ -472,6 +472,7 @@ track glass fm_from=hum fm=2
             for kind in &sound.unwrap().downbeat {
                 dispatch(&mut vm, kind);
             }
+            player.cue().store(true, std::sync::atomic::Ordering::Relaxed);
             let mut next = || {
                 player.step(&mut vm);
                 vm.render_next()
