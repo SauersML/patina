@@ -226,6 +226,11 @@ mod tests {
             ),
             ("phrase p len=0.5\nBD [SD CH]", "track a kit=909\n(p)x2", "track a kit=909 len=0.5\n(BD [SD CH])x2"),
             ("phrase p\nAm:4=d.du", "track a guitar\np", "track a guitar\nAm:4=d.du"),
+            (
+                "stroke thumb pos=0.3\nphrase p\n6/0:1'thumb C:1=d.'thumb",
+                "track a guitar\np",
+                "stroke thumb pos=0.3\ntrack a guitar\n6/0:1'thumb C:1=d.'thumb",
+            ),
             ("phrase A\nC4", "track a\nA A#3 Ab3", "track a\nC4 A#3 Ab3"),
         ] {
             assert_eq!(events(&format!("{phrase}\n{played}\n")), events(&format!("{written}\n")), "{played}");

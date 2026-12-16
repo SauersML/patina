@@ -27,6 +27,11 @@
 //!   `*N` artificial harmonic touched at fret N (`3/2*14`), `L` let ring,
 //!   `M` palm-muted (`M0.3` a lighter palm, 0..1), `u` upstroke. E.g. `3/5:0.5h7:0.5p5:1`, `2/8b2:1r:1`,
 //!   `4/7:2v`, `6/0:0.5M`, `2/8B1:1r:1`.
+//! * `'NAME` last in a note, chain, `[..]` or chord, before any `@`, `~` or `!`:
+//!   all it plucks is plucked with that stroke (`6/0:1L'thumb@0.7`, `G:4=d.du'thumb`).
+//!   A line names it for every guitar track below: `stroke thumb finger=0.6 pos=0.25`,
+//!   with any of `finger= edge= pos= angle= push=`; the rest follows the track's `gtr_*`
+//!   (so a thumb on a track with `gtr_edge=0` keeps the nail's edge unless it sets its own).
 //! * Pitches: `E4`, `C#3:1`, `E4/2` (on string 2), chains with pitch
 //!   targets (`A3/3:0.5hB3`). `[E2 B2 E3]` plays pitches together on
 //!   strings chosen near the hand (max stretch 4 frets).
@@ -43,8 +48,8 @@
 //!   pitches: all plucked at once). Strings that keep their fret into the
 //!   next chord ring on; the rest are damped at the change.
 
-use super::{DampHow, FretMove, GtrEvent, STRINGS};
-use std::collections::HashMap;
+use super::{DampHow, FretMove, GtrEvent, Stroke, STRINGS};
+use std::collections::{BTreeMap, HashMap};
 
 /// Highest fret a written `S/F` may name.
 pub const MAX_FRET: f32 = 24.0;
@@ -512,6 +517,9 @@ pub struct GuitarScore {
     events: Vec<(f64, u8, GtrEvent)>,
     /// strings a `damp=` passage holds muted (until played or changed)
     damped: [bool; STRINGS],
+    /// the song's strokes by name, and the one this token is played with
+    pub strokes: BTreeMap<String, Stroke>,
+    stroke: Stroke,
 }
 
 /// One token's timing context, from the track.
@@ -536,6 +544,8 @@ impl GuitarScore {
             shapes: HashMap::new(),
             events: Vec::new(),
             damped: [false; STRINGS],
+            strokes: BTreeMap::new(),
+            stroke: Stroke::default(),
         }
     }
 
@@ -727,6 +737,21 @@ impl GuitarScore {
             }
             return Ok(0.0);
         }
+        // `'thumb`: what this token plucks is plucked with that stroke
+        if let Some((note, rest)) = token.split_once('\'') {
+            let (name, tail) = rest.split_at(rest.find(['@', '~', '!']).unwrap_or(rest.len()));
+            if note.contains(['@', '~']) || !Stroke::is_name(name) {
+                return Err("a stroke goes last, before any @, ~ or !, e.g. 6/0:1'thumb@0.7".into());
+            }
+            let Some(&stroke) = self.strokes.get(name) else {
+                let known: Vec<&str> = self.strokes.keys().map(|n| n.as_str()).collect();
+                return Err(format!("no stroke called '{name}' above this track (strokes there: {})", known.join(" ")));
+            };
+            self.stroke = stroke;
+            let taken = self.token(&format!("{note}{tail}"), t, ctx);
+            self.stroke = Stroke::default();
+            return taken;
+        }
         // `!G,D` at a note's end: those strings are muted as it is played
         // (and stay so until they are played)
         let token: &str = match token.split_once('!') {
@@ -834,7 +859,7 @@ impl GuitarScore {
                 self.keep(s, t);
                 self.place(s, Some(f as f32), t.min(on));
                 self.push(on, O_PLUCK, GtrEvent::Pluck {
-                    s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0,
+                    s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0, stroke: self.stroke,
                 });
                 self.damp_at(s, t + d, false);
             }
@@ -1195,12 +1220,12 @@ impl GuitarScore {
                     };
                     let v = if *acc { accent } else if *up { vel * 0.85 } else { vel };
                     self.push(on, O_PLUCK, GtrEvent::Strum {
-                        frets: shape, vel: v, up: *up, top, chuck: false,
+                        frets: shape, vel: v, up: *up, top, chuck: false, stroke: self.stroke,
                     });
                 }
                 Step::Chuck => {
                     self.push(on, O_PLUCK, GtrEvent::Strum {
-                        frets: shape, vel, up: false, top: 6, chuck: true,
+                        frets: shape, vel, up: false, top: 6, chuck: true, stroke: self.stroke,
                     });
                 }
                 Step::Pluck(picks) => {
@@ -1211,7 +1236,7 @@ impl GuitarScore {
                             Pick::Alt => alt,
                         };
                         self.push(on, O_PLUCK, GtrEvent::Pluck {
-                            s: s as u8, vel, up: false, dead: shape[s].is_none(), harm: None, palm: 0.0,
+                            s: s as u8, vel, up: false, dead: shape[s].is_none(), harm: None, palm: 0.0, stroke: self.stroke,
                         });
                     }
                 }
@@ -1402,7 +1427,7 @@ impl GuitarScore {
             self.push(t.min(base), O_FRET, GtrEvent::Bend { s: s as u8, semis: prebend, secs: t.min(base) });
             self.bend[s] = prebend;
         }
-        self.push(base, O_PLUCK, GtrEvent::Pluck { s: s as u8, vel, up, dead, harm, palm });
+        self.push(base, O_PLUCK, GtrEvent::Pluck { s: s as u8, vel, up, dead, harm, palm, stroke: self.stroke });
         let mut at = 0.0;
         let mut frets_used = vec![fret.unwrap_or(0.0)];
         let bend_next = matches!(segs.get(1).map(|s| s.tech), Some(Tech::Bend(_)));
@@ -1594,6 +1619,7 @@ mod tests {
     fn single_line_techniques() {
         let ev = run("3/5:0.5h7:0.5p5:1 2/8b2:1r:1 4/7:2v 3/12* 3/2*14 5/x:0.5 6/0:0.5M");
         let has = |b: f64, want: &GtrEvent| ev.iter().any(|e| e.0 == b && &e.2 == want);
+        let stroke = Stroke::default();
         assert!(has(0.0, &GtrEvent::Fret { s: 2, fret: 5.0, how: FretMove::Place }));
         assert!(has(0.5, &GtrEvent::Fret { s: 2, fret: 7.0, how: FretMove::Hammer }));
         assert!(has(1.0, &GtrEvent::Fret { s: 2, fret: 5.0, how: FretMove::Pull }));
@@ -1603,13 +1629,13 @@ mod tests {
         assert!(has(3.0, &GtrEvent::Bend { s: 1, semis: 0.0, secs: 4.0 }));
         assert!(has(4.0, &GtrEvent::Vibrato { s: 3, depth: 0.25 }));
         assert!(has(6.0, &GtrEvent::Vibrato { s: 3, depth: 0.0 }));
-        assert!(has(6.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(12.0), palm: 0.0 }));
+        assert!(has(6.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(12.0), palm: 0.0, stroke }));
         assert!(has(6.0, &GtrEvent::Fret { s: 2, fret: 0.0, how: FretMove::Place }));
         assert!(has(7.0, &GtrEvent::Fret { s: 2, fret: 2.0, how: FretMove::Place }));
-        assert!(has(7.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(14.0), palm: 0.0 }));
+        assert!(has(7.0, &GtrEvent::Pluck { s: 2, vel: 0.8, up: false, dead: false, harm: Some(14.0), palm: 0.0, stroke }));
         assert!(has(8.0, &GtrEvent::Fret { s: 4, fret: -1.0, how: FretMove::Place }));
-        assert!(has(8.0, &GtrEvent::Pluck { s: 4, vel: 0.8, up: false, dead: true, harm: None, palm: 0.0 }));
-        assert!(has(8.5, &GtrEvent::Pluck { s: 5, vel: 0.8, up: false, dead: false, harm: None, palm: 0.6 }));
+        assert!(has(8.0, &GtrEvent::Pluck { s: 4, vel: 0.8, up: false, dead: true, harm: None, palm: 0.0, stroke }));
+        assert!(has(8.5, &GtrEvent::Pluck { s: 5, vel: 0.8, up: false, dead: false, harm: None, palm: 0.6, stroke }));
         assert!(has(9.0, &GtrEvent::Damp { s: 5, how: DampHow::Lift }));
         // a light lean, then lifted
         let ev = run("1/0:1L lean=1@0.005,G@0.01 R:1 lean=");
@@ -1627,6 +1653,39 @@ mod tests {
         // pre-bend at the pluck, released after
         let ev = run("2/8B1:1r:1");
         assert_eq!(ev[1], (0.0, O_FRET, GtrEvent::Bend { s: 1, semis: 1.0, secs: 0.0 }));
+    }
+
+    /// `'thumb` marks the plucks of its own token, chain, group or pattern.
+    /// Anywhere but last it is an error; so is a name nobody gave.
+    #[test]
+    fn a_stroke_belongs_to_its_token() {
+        let thumb = Stroke { finger: Some(0.6), ..Default::default() };
+        let mut g = GuitarScore::new(STANDARD, 0, 0.5);
+        g.strokes.insert("thumb".into(), thumb);
+        let tokens = ["6/0:0.5h2:0.5L'thumb@0.7~0.01", "1/0:1", "6/0:1'thumb!G@0.5", "[E2 B2]:1'thumb", "C:1=d.'thumb", "C:1=b."];
+        for (i, tok) in tokens.iter().enumerate() {
+            assert_eq!(g.token(tok, i as f64, ctx()).unwrap(), 1.0, "{tok}");
+        }
+        for (tok, want) in [
+            ("6/0'nail", "no stroke called 'nail' above this track (strokes there: thumb)"),
+            ("6/0'thumb:1", "goes last"),
+            ("6/0:1@0.7'thumb", "goes last"),
+            ("C:1'thumb=d.", "goes last"),
+            ("[E2'thumb B2]:1", "goes last"),
+            ("6/0:1'", "goes last"),
+        ] {
+            let e = g.token(tok, 6.0, ctx()).unwrap_err();
+            assert!(e.contains(want), "{tok}: {e}");
+        }
+        let played: Vec<(f64, bool)> = g
+            .finish()
+            .iter()
+            .filter_map(|e| match e.2 {
+                GtrEvent::Pluck { stroke, .. } | GtrEvent::Strum { stroke, .. } => Some((e.0, stroke == thumb)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(played, [(0.01, true), (1.0, false), (2.0, true), (3.0, true), (3.0, true), (4.0, true), (5.0, false)]);
     }
 
     #[test]

@@ -205,12 +205,12 @@ fn a_guitar_never_allocates_while_it_plays() {
         let fret = (beat % 9) as f32;
         guitar.set_param(Param::GtrPalm, (beat % 4) as f32 / 6.0);
         match beat % 5 {
-            0 => guitar.event(&GtrEvent::Strum { frets: [Some(fret), Some(1.0), Some(0.0), Some(2.0), Some(3.0), None], vel: 0.8, up: beat % 2 == 0, top: 6, chuck: beat % 15 == 0 }),
+            0 => guitar.event(&GtrEvent::Strum { frets: [Some(fret), Some(1.0), Some(0.0), Some(2.0), Some(3.0), None], vel: 0.8, up: beat % 2 == 0, top: 6, chuck: beat % 15 == 0, stroke: Default::default() }),
             1 => guitar.event(&GtrEvent::Fret { s, fret: fret + 2.0, how: FretMove::Hammer }),
             2 => guitar.event(&GtrEvent::Slide { s, fret: fret + 1.0, secs: 0.05 }),
             3 => {
                 guitar.event(&GtrEvent::Fret { s, fret: 0.0, how: FretMove::Place });
-                guitar.event(&GtrEvent::Pluck { s, vel: 0.7, up: false, dead: false, harm: Some(12.0), palm: 0.0 });
+                guitar.event(&GtrEvent::Pluck { s, vel: 0.7, up: false, dead: false, harm: Some(12.0), palm: 0.0, stroke: Default::default() });
             }
             _ => guitar.event(&GtrEvent::Bend { s, semis: 1.0, secs: 0.03 }),
         }
