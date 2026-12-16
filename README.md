@@ -621,6 +621,17 @@ automate music.stutter_halve
 0.25
 ```
 
+## 👂 Listen
+
+`patina listen <song.song>` plays a song once, offline, and says in words what a mixing engineer would notice, with the tracks, the beats and a line to try:
+
+- a track that is **hidden**: under 15 % of its loudness is left among the others (two equally loud tracks in the same range leave each other about 25 %), with who covers it and at which frequencies. This is the partial loudness of Moore, Glasberg and Baer (1997), simplified
+- two tracks that are equally strong in the same **low** band at the same time
+- a track that loses more than 6 dB on **one loudspeaker**, because its two sides cancel
+- a mix so hot that the **output stage** rounds more than 1 dB off its peaks
+
+Above that is a line for each track: its level in the mix, how much of it is heard, its mono loss, and where most of it is. Places are written as `--range` takes them, so you can go and hear one. Reverb and echo are not counted. These are measurements: nobody has listened, and a mix may break every rule on purpose.
+
 ## 🫨 Feel
 
 `patina feel <song.song | file.wav | file.mid>` plays a song (rendered in memory) or a bounce through a modelled festival rig and reports what a body in the ground right under the subwoofer would feel: the sub feed (mono, 90 Hz Linkwitz-Riley crossover, the cabinet's roll-off), its force on the floor at a calibrated level, the floor's vertical acceleration where you are, and that acceleration weighted the way a body feels it (ISO 2631-1 Wk), against the perception threshold (0.015 m/s²) and the standard's comfort bands.
