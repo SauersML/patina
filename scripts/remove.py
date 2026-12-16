@@ -42,13 +42,12 @@ if not paths:
 for p in paths:
     if p not in PLACES and not TEMPORARY.fullmatch(p):
         sys.exit(f"remove.py: {p} is not a place of the plugin's, nothing deleted")
+    if p not in PLACES and os.path.isdir(p) and not os.path.islink(p):
+        if any(f.is_dir(follow_symlinks=False) for f in os.scandir(p)):
+            sys.exit(f"remove.py: {p} has a folder in it and should only have files, nothing deleted")
 
 for p in paths:
     if os.path.islink(p) or os.path.isfile(p):  # (a link goes, what it points to stays; a CLAP on Linux is one file)
         os.unlink(p)
-    elif os.path.isdir(p) and p in PLACES:
+    elif os.path.isdir(p):
         shutil.rmtree(p)
-    elif os.path.isdir(p):  # only files belong in there: a folder inside stops it
-        for f in os.listdir(p):
-            os.unlink(os.path.join(p, f))
-        os.rmdir(p)
