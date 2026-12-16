@@ -4,7 +4,7 @@ url = "https://zenodo.org/api/records/1442513/files/VocalSet11.zip/content"
 def part(a, b):
     for k in range(8):
         try:
-            q = urllib.request.Request(url, headers={"Range": f"bytes={a}-{b}", "User-Agent": "patina-ci/1.0"})
+            q = urllib.request.Request(url, headers={"Range": f"bytes={a}-{b}", "User-Agent": "audio-study/1.0"})
             return urllib.request.urlopen(q, timeout=60).read()
         except Exception as e: err = e; time.sleep(3)
     raise SystemExit(f"gave up: {err}")
