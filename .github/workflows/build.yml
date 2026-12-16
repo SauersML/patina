@@ -218,13 +218,54 @@ jobs:
         if: matrix.name == 'windows' && github.event_name != 'pull_request'
         run: cargo test
 
+  # Before there is a draft: a fresh machine per system that has only the app and the README, no checkout, so nothing the
+  # app needs can lie there by accident. The README's first five minutes have to work word for word
+  first-minutes:
+    name: First five minutes (${{ matrix.app }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-linux, bundle]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: app-linux, system: ubuntu-24.04 }
+          - { app: app-windows, system: windows-latest }
+          - { app: app-macos-universal, system: macos-latest }
+    runs-on: ${{ matrix.system }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}
+          path: download
+      - name: The README, with only the app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in README.md scripts/first_minutes.py; do
+            gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$f?ref=$GITHUB_SHA" > "${f##*/}"
+          done
+          mkdir alone
+          python=python3
+          case "$RUNNER_OS" in
+            Linux)
+              # (what docs/install.md says for a Linux without a desktop)
+              sudo apt-get update -q && sudo apt-get install -y -q libasound2t64
+              tar -xzf download/Patina-app-linux.tar.gz -C alone ;;
+            macOS) ditto -x -k download/Patina-app-macos.zip alone ;;
+            Windows)
+              python=python
+              7z x -oalone download/Patina-app-windows.zip ;;
+          esac
+          PYTHONUTF8=1 $python -I first_minutes.py README.md alone
+
   # A draft: nobody sees it until somebody has read it, put the notes in and published it.
   # To make one: raise the version in Cargo.toml, let main's build turn green, tag that commit of main. Never an older
   # one: GitHub takes this file from the tagged commit, and before December 2026 it published at once.
   release:
     name: Draft a release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-linux, test, bundle]
+    needs: [test-linux, test, bundle, first-minutes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -261,7 +302,7 @@ jobs:
           body: |
             ## Which file?
 
-            - **No DAW:** `Patina-app-macos.zip` (Apple Silicon and Intel), `Patina-app-windows.zip` or `Patina-app-linux.tar.gz`. macOS refuses the first start; [here is what to do](https://github.com/SauersML/patina#the-app-from-a-release).
+            - **No DAW:** `Patina-app-macos.zip` (Apple Silicon and Intel), `Patina-app-windows.zip` or `Patina-app-linux.tar.gz`. macOS refuses the first start; [here is what to do](https://github.com/SauersML/patina/blob/main/docs/install.md).
             - **Logic, GarageBand:** `Patina-AudioUnit-macos.zip`.
             - **Any other DAW:** the CLAP and VST3 in `Patina-plugins-…`.
 
