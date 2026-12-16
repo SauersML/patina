@@ -14,8 +14,9 @@ use crate::song::{dispatch, EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
 use crate::vox::VOX_CHANNEL;
 
-/// A track's twin, waiting for the song to be set up on the engine.
-pub struct Twin {
+/// A track's sound for the keyboard, waiting for its song to be set up on the
+/// engine.
+pub struct Sound {
     channel: u16,
     /// What the song sets at its downbeat. A key may come sooner.
     downbeat: Vec<EventKind>,
@@ -23,27 +24,23 @@ pub struct Twin {
     pub caution: Option<&'static str>,
 }
 
-/// Give track `name` of `song` its twin. Before `Player::new`, which takes the
-/// song; `Twin::open` comes after it.
-pub fn twin(song: &mut Song, name: &str) -> Result<Twin, String> {
-    let Some(&(_, track)) = song.tracks.iter().find(|t| t.0 == name) else {
-        let names: Vec<&str> = song.tracks.iter().map(|t| t.0.as_str()).collect();
-        return Err(format!("--keys {name}: the song has no such track, only {}", names.join(", ")));
-    };
-    if let Some(why) = refusal(song, track) {
-        return Err(format!("--keys {name}: {why}"));
-    }
-    let full = |what: &str, max: usize| Err(format!("--keys {name}: the song has all {max} {what} there can be"));
-    let mut caution = None;
+/// The sound of track `name` itself, for a song that plays no notes on it (a
+/// lone `track` line, say): the hands have the track to themselves. Before
+/// `Player::new`, which takes the song; `Sound::open` comes after it.
+pub fn track(song: &Song, name: &str) -> Result<Sound, String> {
+    Ok(sound(song, find(song, name)?))
+}
+
+/// Give track `name` of `song` a twin, and take the twin's sound: for a song
+/// that plays the track as well. Before `Player::new`, like `track`.
+pub fn twin(song: &mut Song, name: &str) -> Result<Sound, String> {
+    let track = find(song, name)?;
+    let full = |what: &str, max: usize| Err(format!("{name}: the song has all {max} {what} there can be"));
     let channel = if let Some(i) = instrument_for_channel(track) {
         if song.instruments.len() >= MAX_INSTRUMENTS {
             return full("instrument tracks", MAX_INSTRUMENTS);
         }
-        let spec = song.instruments[i].clone();
-        if matches!(spec.kind, InstrumentKind::Piano(_)) {
-            caution = Some("a chord on the piano can take longer than the sound can wait: it may crackle");
-        }
-        song.instruments.push(spec);
+        song.instruments.push(song.instruments[i].clone());
         INSTRUMENT_CHANNEL_BASE + (song.instruments.len() - 1) as u16
     } else if let Some(i) = slot_for_channel(track) {
         if song.samplers.len() >= MAX_SLOTS {
@@ -92,6 +89,22 @@ pub fn twin(song: &mut Song, name: &str) -> Result<Twin, String> {
         members.push(channel);
     }
 
+    Ok(sound(song, channel))
+}
+
+/// The channel of track `name`, if the keyboard can play it.
+fn find(song: &Song, name: &str) -> Result<u16, String> {
+    let Some(&(_, track)) = song.tracks.iter().find(|t| t.0 == name) else {
+        let names: Vec<&str> = song.tracks.iter().map(|t| t.0.as_str()).collect();
+        return Err(format!("{name}: the song has no such track, only {}", names.join(", ")));
+    };
+    match refusal(song, track) {
+        Some(why) => Err(format!("{name}: {why}")),
+        None => Ok(track),
+    }
+}
+
+fn sound(song: &Song, channel: u16) -> Sound {
     let downbeat = song
         .events
         .iter()
@@ -106,12 +119,16 @@ pub fn twin(song: &mut Song, name: &str) -> Result<Twin, String> {
         })
         .map(|e| e.kind.clone())
         .collect();
-    Ok(Twin { channel, downbeat, caution })
+    let piano = instrument_for_channel(channel)
+        .is_some_and(|i| matches!(song.instruments[i].kind, InstrumentKind::Piano(_)));
+    let caution =
+        piano.then_some("a chord on the piano can take longer than the sound can wait: it may crackle");
+    Sound { channel, downbeat, caution }
 }
 
-impl Twin {
-    /// Put the keyboard on the twin, sounding as the song sets it at its
-    /// downbeat. After `Player::new`, before the audio starts.
+impl Sound {
+    /// Put the keyboard on it, sounding as the song sets it at its downbeat.
+    /// After `Player::new`, before the audio starts.
     pub fn open(self, vm: &mut VoiceManager) {
         for kind in &self.downbeat {
             dispatch(vm, kind);
@@ -420,6 +437,29 @@ automate lead.release
         hear(&mut vm, 1.0);
         assert!(peak(&hear(&mut vm, 0.2)) < 1e-4);
         assert!(!vm.held_note_states()[45]);
+    }
+
+    /// A `track` line without a note, and without a twin, is enough. (It has
+    /// to set something, or the parser finds the song empty.)
+    #[test]
+    fn a_lone_track_line_can_be_played() {
+        for (line, note) in [
+            ("additive release=0.05", 45),
+            ("modal=bell", 69),
+            ("kit=909", 36),
+            ("guitar=steel", 57),
+            ("piano=felt", 57),
+            ("cutoff=2000", 57),
+        ] {
+            let song = parse_song_text(&format!("track keys {line} gain=1\n")).unwrap();
+            let sound = track(&song, "keys").unwrap();
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            let _player = Player::new(&mut vm, song);
+            sound.open(&mut vm);
+            vm.note_on(note, 0.8);
+            let peak = peak(&hear(&mut vm, 0.3));
+            assert!(peak > 1e-3, "{line}: {peak}");
+        }
     }
 
     #[test]

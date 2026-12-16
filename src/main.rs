@@ -71,7 +71,9 @@ where
         Some(path) => {
             let mut song = song::load_song_with_patch(path, patch)?;
             println!("Song: playing {} events", song.events.len());
-            let twin = keys.map(|name| patina::keys::twin(&mut song, name)).transpose()?;
+            let twin = keys
+                .map(|name| patina::keys::twin(&mut song, name).map_err(|e| format!("--keys {e}")))
+                .transpose()?;
             let player = song::Player::new(&mut engine, song);
             if let (Some(name), Some(twin)) = (keys, twin) {
                 println!("Keys: playing {name}");
