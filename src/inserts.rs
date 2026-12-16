@@ -18,6 +18,8 @@
 //   Imager   the stereo image (`stereo=`): narrows a track toward mono,
 //            or widens it, a mono source too, without touching its mono
 //            sum
+//   MonoBelow  no side under a frequency (`mono_below=`), and the mono sum
+//            untouched too
 //
 // Levels here are BUS units: the strip runs in volts, and the caller
 // converts with the same factor the strip compressor uses, so "1.0" is
@@ -288,6 +290,26 @@ impl Biquad {
         z[0] = self.b[1] * x - self.a[0] * y + z[1];
         z[1] = self.b[2] * x - self.a[1] * y;
         y
+    }
+
+    /// A second-order Butterworth low-pass or high-pass.
+    fn butterworth(hz: f64, high: bool, sample_rate: f32) -> Self {
+        let (sin, cos) = (2.0 * PI * hz / sample_rate as f64).sin_cos();
+        let alpha = sin / 2f64.sqrt();
+        let mut f = Self::identity();
+        let (b0, b1) = match high {
+            true => (0.5 * (1.0 + cos), -1.0 - cos),
+            false => (0.5 * (1.0 - cos), 1.0 - cos),
+        };
+        f.set(b0, b1, b0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha);
+        f
+    }
+
+    /// Let a tail that nobody hears end, before its numbers turn denormal.
+    fn flush(&mut self) {
+        for z in self.z.iter_mut().flatten().filter(|z| z.abs() < 1e-30) {
+            *z = 0.0;
+        }
     }
 }
 
@@ -887,6 +909,104 @@ impl Imager {
     }
 }
 
+/// Everything under a frequency in the middle (`mono_below=`, Hz, 0 = out):
+/// the side, half of left minus right, goes through a high-pass of 12 dB an
+/// octave, and the sum of the two stays exactly what it was. A wide bass
+/// keeps its width where it has overtones, and its lowest octaves reach both
+/// speakers alike.
+///
+/// Turned under sound it makes no step: it fades in and out, and its corner
+/// glides.
+#[derive(Clone)]
+pub struct MonoBelow {
+    /// Where it is set; at 0 it is out, or fading out.
+    hz: f32,
+    /// The corner, on its way there.
+    corner: f32,
+    /// How much of the side goes through the filter, 0..1.
+    mix: f32,
+    side: Biquad,
+    /// Samples until the corner moves again.
+    left: usize,
+    fade: f32,
+    glide: f32,
+    sample_rate: f32,
+}
+
+impl MonoBelow {
+    /// In and out, start to end.
+    const FADE_S: f32 = 0.03;
+    /// The corner moves every 8 samples.
+    const EVERY: usize = 8;
+
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            hz: 0.0,
+            corner: 0.0,
+            mix: 0.0,
+            side: Biquad::identity(),
+            left: 0,
+            fade: 1.0 / (Self::FADE_S * sample_rate),
+            glide: crate::smoothing::approach(
+                crate::smoothing::KNOB_SMOOTH_S,
+                sample_rate / Self::EVERY as f32,
+            ),
+            sample_rate,
+        }
+    }
+
+    /// Turn it, gliding there, or `at_once` (before the first note).
+    pub fn set(&mut self, hz: f32, at_once: bool) {
+        if !hz.is_finite() {
+            return;
+        }
+        self.hz = hz.max(0.0);
+        let on = self.hz > 0.0;
+        if on && (at_once || self.mix == 0.0) {
+            // it was out: no old memory, and nothing to glide from
+            self.corner = self.hz;
+            self.side = Biquad::butterworth(self.corner as f64, true, self.sample_rate);
+        }
+        if at_once {
+            self.mix = if on { 1.0 } else { 0.0 };
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.hz > 0.0 || self.mix > 0.0
+    }
+
+    #[inline]
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        if self.left == 0 {
+            self.left = Self::EVERY;
+            self.move_the_corner();
+            self.side.flush();
+        }
+        self.left -= 1;
+        let (mid, dry) = (0.5 * (l + r), 0.5 * (l as f64 - r as f64));
+        let mut side = self.side.process(0, dry);
+        let step = if self.hz > 0.0 { self.fade } else { -self.fade };
+        self.mix = (self.mix + step).clamp(0.0, 1.0);
+        if self.mix < 1.0 {
+            side = dry + self.mix as f64 * (side - dry);
+        }
+        (mid + side as f32, mid - side as f32)
+    }
+
+    fn move_the_corner(&mut self) {
+        if self.hz == 0.0 || self.corner == self.hz {
+            return;
+        }
+        self.corner += (self.hz - self.corner) * self.glide;
+        if (self.corner - self.hz).abs() < 1e-3 * self.hz {
+            self.corner = self.hz;
+        }
+        let z = self.side.z;
+        self.side = Biquad { z, ..Biquad::butterworth(self.corner as f64, true, self.sample_rate) };
+    }
+}
+
 /// A tempo-synced volume shaper (`shape=` on a track line).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shaper {
@@ -1095,6 +1215,68 @@ mod tests {
         let y = run(4.0, 1.0);
         let changes = y[4800..].windows(2).filter(|w| w[0] != w[1]).count();
         assert!(changes < 4800 / 100, "held {changes} changes");
+    }
+
+    /// A tone on the left only: 60 Hz under a corner of 200 loses its side
+    /// (0.0896 of it is left, as a second-order Butterworth says), 2 kHz
+    /// keeps it, and the sum of left and right never changes.
+    #[test]
+    fn mono_below_takes_the_side_and_leaves_the_sum() {
+        for (hz, left) in [(60.0, 0.0896), (2000.0, 1.0)] {
+            let mut m = MonoBelow::new(SR);
+            assert!(!m.is_active());
+            m.set(200.0, true);
+            let x = sine(hz, 0.5, 48000);
+            let y: Vec<(f32, f32)> = x.iter().map(|&v| m.process(v, 0.0)).collect();
+            assert!(x.iter().zip(&y).all(|(x, y)| (y.0 + y.1 - x).abs() < 1e-6));
+            let side: Vec<f32> = y[24000..].iter().map(|y| y.0 - y.1).collect();
+            let got = rms(&side) / rms(&x[24000..]);
+            assert!((got - left).abs() < 0.003, "{hz} Hz keeps {got} of its side");
+            let last = (0..96000).map(|_| m.process(0.0, 0.0)).last();
+            assert_eq!(last, Some((0.0, 0.0)));
+        }
+    }
+
+    /// Turned in, out, in again and across its range under a wide 40 Hz tone,
+    /// it never makes a step larger than the tone's own.
+    #[test]
+    fn mono_below_moves_without_a_click() {
+        let x: Vec<f32> = sine(40.0, 0.5, 84000);
+        let own = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let mut m = MonoBelow::new(SR);
+        m.set(100.0, true);
+        let mut last = 0.0;
+        for (i, &v) in x.iter().enumerate() {
+            match i {
+                12300 | 60300 => m.set(0.0, false),
+                24500 | 48100 => m.set(100.0, false),
+                36700 => m.set(2000.0, false),
+                _ => {}
+            }
+            let y = if m.is_active() { m.process(v, -v).0 } else { v };
+            assert!((y - last).abs() < 1.05 * own, "a step of {} at sample {i}", y - last);
+            last = y;
+            assert!(i != 24000 || (!m.is_active() && y == v), "at 0 it leaves the path");
+        }
+        assert!(!m.is_active());
+    }
+
+    /// Turned to 0 while a bass sounds and in again later, it remembers
+    /// nothing of it: silence in, silence out.
+    #[test]
+    fn mono_below_comes_back_empty() {
+        let mut m = MonoBelow::new(SR);
+        m.set(200.0, true);
+        for v in sine(60.0, 0.5, 12300) {
+            m.process(v, -v);
+        }
+        m.set(0.0, false);
+        for v in sine(60.0, 0.5, 2000) {
+            m.process(v, -v);
+        }
+        assert!(!m.is_active());
+        m.set(200.0, false);
+        assert!((0..4800).all(|_| m.process(0.0, 0.0) == (0.0, 0.0)));
     }
 
     /// The lo-fi converters change the grain, not the level: rate

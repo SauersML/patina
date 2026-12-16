@@ -3523,6 +3523,20 @@ fn the_mix_bus_takes_the_glitch_lanes() {
     assert!(ra == rb);
 }
 
+/// `mono_below=` narrows a wide track's low end, and is out at 0.
+#[test]
+fn mono_below_reaches_the_strip() {
+    let render = |options: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack a gain=0.2 stereo=2 {options}\nC2:4\n");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let side = |x: &[(f32, f32)]| x[24000..].iter().map(|f| ((f.0 - f.1) as f64).powi(2)).sum::<f64>();
+    let wide = render("");
+    assert!(wide == render("mono_below=0"));
+    let less = 10.0 * (side(&render("mono_below=2000")) / side(&wide)).log10();
+    assert!(less < -10.0, "the side fell by {less:.1} dB");
+}
+
 /// What a bus line refuses, each with a reason.
 #[test]
 fn bus_lines_say_what_is_wrong() {
