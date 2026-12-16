@@ -312,10 +312,23 @@ impl Heard {
         (0..self.tracks.len()).filter(|t| !turned.0.contains(t)).find(|t| at.iter().any(|at| gone(*t, at)))
     }
 
+    /// One of these may sound because of `by`, an exciter or a route: nobody
+    /// knows what is left of it where `by` rests.
+    fn drives(&self, by: usize, them: &[usize]) -> bool {
+        self.tracks[by].feeds && them.iter().any(|t| self.tracks[*t].fed)
+    }
+
     /// The last word when turning `them` up is not enough: the most that it
     /// does, and what is heard of them where `by` rests, and whether that is
     /// enough. (What another octave does is not worked out.)
-    fn nothing_helps(&self, up: Option<&Raised>, brings: &str, them: &str, by: usize, rest: (bool, String)) -> Advice {
+    fn nothing_helps(
+        &self,
+        up: Option<&Raised>,
+        brings: &str,
+        them: &str,
+        by: usize,
+        rest: Option<(bool, String)>,
+    ) -> Advice {
         let up = match up {
             None => format!("There is no room to turn {them} up."),
             Some(Raised { db, hides: Some(t), .. }) => {
@@ -326,8 +339,9 @@ impl Heard {
         };
         let by = &self.tracks[by].name;
         Advice::Tried(match rest {
-            (true, heard) => format!("{up} Let {by} rest there (then {heard}), or try {them} in another octave."),
-            (false, heard) => format!("{up} Even without {by} only {heard}. Try {them} in another octave."),
+            Some((true, heard)) => format!("{up} Let {by} rest there (then {heard}), or try {them} in another octave."),
+            Some((false, heard)) => format!("{up} Even without {by} only {heard}. Try {them} in another octave."),
+            None => format!("{up} Try {them} in another octave."),
         })
     }
 
@@ -411,12 +425,14 @@ impl Heard {
             let lets = if tracks.len() > 1 { "let" } else { "lets" };
             return Advice::Try(format!("{} {lets} {brings} through", self.turn_all(&tracks, up.db)));
         }
-        let rest = shares((&[by], 0.0));
         let (them, gets) = match tracks.as_slice() {
             [one] => (self.tracks[*one].name.as_str(), "gets"),
             _ => ("them", "get"),
         };
-        let rest = (judge(&rest).1, format!("{} {gets} through", each(&rest)));
+        let rest = (!self.drives(by, &tracks)).then(|| {
+            let rest = shares((&[by], 0.0));
+            (judge(&rest).1, format!("{} {gets} through", each(&rest)))
+        });
         self.nothing_helps(up.as_ref(), &brings, them, by, rest)
     }
 
@@ -469,16 +485,21 @@ impl Heard {
             };
             let by = most(lost.iter().map(|a| a.1.by).collect());
             let at_hz = self.near.centre[most(lost.iter().filter(|a| a.1.by == by).map(|a| a.1.band).collect())];
-            // (sixty of them are enough to try a move on)
-            let some: Vec<f64> = lost.iter().step_by(lost.len().div_ceil(60)).map(|a| a.0).collect();
-            let try_it = |turned: Turned| {
+            let lost_at: Vec<f64> = lost.iter().map(|a| a.0).collect();
+            let try_on = |lost_at: &[f64], turned: Turned| {
+                // (sixty of them are enough)
+                let some: Vec<f64> = lost_at.iter().copied().step_by(lost_at.len().div_ceil(60).max(1)).collect();
                 let heard = |at: &&f64| attack::judge(&near, t, **at, turned, &self.near, &gain).is_some_and(|a| a.heard);
-                let heard = some.iter().filter(heard).count() as f32 / some.len() as f32;
+                let heard = some.iter().filter(heard).count() as f32 / some.len().max(1) as f32;
                 (heard, heard >= MOST)
             };
-            let up = self.way_up(left, &[t], std::slice::from_ref(&worst), try_it);
+            let up = self.way_up(left, &[t], std::slice::from_ref(&worst), |turned| try_on(&lost_at, turned));
             let name = &self.tracks[t].name;
             let weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
+            // (those that go under with their track or with a kick are not in it)
+            let all_lost = own.iter().filter(|a| !a.1.heard).count();
+            let lost_of = format!("{}{} of", lost.len(), if all_lost > lost.len() { " more" } else { "" });
+            let (all, at, cover) = (own.len(), self.say(&worst, runs.len()), &self.tracks[by].name);
             // Where nothing is enough for the track as a whole, that and what
             // helps its attacks are one piece of advice: two would seem to
             // disagree
@@ -491,7 +512,8 @@ impl Heard {
             {
                 let line = self.turn_all(&[t], up.db);
                 said.push_str(&format!(
-                    " {line} brings out {:.0} % of the lost attacks of {name}, but the rest of its notes stays covered.",
+                    " Besides, {lost_of} the {all} attacks of {name} are lost, most in {at} under {cover}: {line} brings \
+                     {:.0} % of them out.",
                     100.0 * up.heard
                 ));
                 *whole = whole.max(weight);
@@ -501,22 +523,22 @@ impl Heard {
             let advice = match &up {
                 Some(up) if up.enough => Advice::Try(format!("{} brings {brings} out", self.turn_all(&[t], up.db))),
                 up => {
-                    let (heard, enough) = try_it((&[by], 0.0));
-                    let heard = format!("{:.0} % of them are heard", 100.0 * heard);
-                    self.nothing_helps(up.as_ref(), &brings, name, by, (enough, heard))
+                    let rest = (!self.drives(by, &[t])).then(|| {
+                        let there: Vec<f64> =
+                            lost_at.iter().copied().filter(|at| worst.contains(&self.place(*at))).collect();
+                        let (heard, enough) = try_on(&there, (&[by], 0.0));
+                        (enough, format!("{:.0} % of the ones lost there are heard", 100.0 * heard))
+                    });
+                    self.nothing_helps(up.as_ref(), &brings, name, by, rest)
                 }
             };
-            let by = &self.tracks[by].name;
             out.push(Finding {
                 weight,
                 kind: "attacks",
-                tracks: vec![name.clone(), by.clone()],
+                tracks: vec![name.clone(), cover.clone()],
                 at: Some(worst.clone()),
                 text: format!(
-                    "{} of {} attacks of {name} are lost, most in {}: {by} covers them, around {}.",
-                    lost.len(),
-                    own.len(),
-                    self.say(&worst, runs.len()),
+                    "{lost_of} {all} attacks of {name} are lost, most in {at}: {cover} covers them, around {}.",
                     band(at_hz, 2.0),
                 ),
                 advice: Some(advice),
