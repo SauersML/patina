@@ -13,31 +13,33 @@ use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
 use patina::tune::booth::{self, Speaker};
-use patina::tune::roll;
+use patina::tune::{roll, Vocal};
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
 
 /// How often the MIDI ports are re-scanned for a keyboard plugged in or
-/// pulled out after launch.
-const MIDI_RESCAN_EVERY: Duration = Duration::from_secs(1);
+/// pulled out after launch, and a missing sound output is asked for.
+const RESCAN_EVERY: Duration = Duration::from_secs(1);
 
 impl eframe::App for SynthApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if self.midi_scanned_at.elapsed() >= MIDI_RESCAN_EVERY {
+        if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
-            self.midi_scanned_at = Instant::now();
+            self.sound.look();
+            self.ui.set_sound_missing(self.sound.stream.is_none());
+            self.scanned_at = Instant::now();
         }
         // Keep ticking even when the panel is idle so a hot-plugged keyboard
         // is noticed without waiting for a mouse move.
-        ctx.request_repaint_after(MIDI_RESCAN_EVERY);
+        ctx.request_repaint_after(RESCAN_EVERY);
         // A song starts with its window. The second frame is the first sign
         // that one has reached the screen; the window sleeps, so ask for it.
         // (egui may lay out one frame in several passes)
-        if let Some(cue) = &self.cue {
+        if !self.sound.drawn {
             let passes = ctx.output(|o| o.num_completed_passes) as u64;
             if ctx.cumulative_pass_nr() > passes {
-                cue.store(true, Ordering::Relaxed);
-                self.cue = None;
+                self.sound.drawn = true;
+                self.sound.start_song();
             } else {
                 ctx.request_repaint();
             }
@@ -52,91 +54,232 @@ impl eframe::App for SynthApp {
 
 struct SynthApp {
     ui: SynthUI,
-    /// Starts the song (`--play`) once the window has drawn.
-    cue: Option<Arc<AtomicBool>>,
-    _stream: cpal::Stream,
+    sound: Sound,
     /// Owns every open MIDI input; dropping the app closes the ports.
     midi: MidiHandler,
-    midi_scanned_at: Instant,
+    scanned_at: Instant,
 }
 
-fn run<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    song_path: Option<&str>,
-    patch: Option<&str>,
-    osc_address: Option<&str>,
-    keys: Option<&str>,
-) -> Result<(), Box<dyn std::error::Error>>
-where
-    T: Sample + SizedSample + FromSample<f32>,
-{
-    let sample_rate = config.sample_rate.0 as f32;
-    let channels = config.channels as usize;
+/// What the command line asks to be played.
+struct Order {
+    song: Option<String>,
+    patch: Option<String>,
+    keys: Option<String>,
+}
 
-    let mut engine = VoiceManager::new(sample_rate, 10); // 10 voices
-    let (booth, mut speaker) = booth::open(sample_rate);
-    let mut tuner = None;
-    let mut player = match song_path {
-        Some(path) => {
-            let mut song = song::load_song_with_patch(path, patch)?;
-            println!("Song: playing {} events", song.events.len());
-            let sounds = keys
-                .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
-                .transpose()?
-                .unwrap_or_default();
-            // the window edits the vocal's notes; the song plays them as they
-            // were when it was opened
-            let vocals = std::mem::take(&mut song.vocals);
-            match roll::Page::open(path, vocals, booth) {
-                Ok(page) => tuner = page,
-                Err(e) => eprintln!("the tuner stays closed: {e}"),
+impl Order {
+    /// An engine for `rate` with everything on it, and the song's vocals. The
+    /// window edits their notes; the song plays them as they are in its file
+    /// now.
+    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
+        let mut engine = VoiceManager::new(rate, 10); // 10 voices
+        let Some(path) = &self.song else {
+            return Ok((engine, None, Vec::new()));
+        };
+        let mut song = song::load_song_with_patch(path, self.patch.as_deref())?;
+        println!("Song: playing {} events", song.events.len());
+        let sounds = self
+            .keys
+            .as_ref()
+            .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
+            .transpose()?
+            .unwrap_or_default();
+        let vocals = std::mem::take(&mut song.vocals);
+        let player = song::Player::new(&mut engine, song);
+        for sound in &sounds {
+            println!("Keys: {}", sound.offer.name);
+            if let Some(caution) = sound.offer.caution {
+                println!("Keys: {caution}");
             }
-            let player = song::Player::new(&mut engine, song);
-            for sound in &sounds {
-                println!("Keys: {}", sound.offer.name);
-                if let Some(caution) = sound.offer.caution {
-                    println!("Keys: {caution}");
-                }
-            }
-            patina::keys::open(sounds, &mut engine);
-            Some(player)
         }
-        None => None,
-    };
-    let mut osc = match osc_address {
-        Some(address) => Some(osc::listen(address, &mut engine)?),
-        None => None,
-    };
+        patina::keys::open(sounds, &mut engine);
+        Ok((engine, Some(player), vocals))
+    }
+}
 
-    let cue = player.as_ref().map(song::Player::cue);
+/// A sound output and how it wants its samples.
+struct Output {
+    device: cpal::Device,
+    config: cpal::SupportedStreamConfig,
+}
+
+impl Output {
+    fn find() -> Result<Self, Box<dyn std::error::Error>> {
+        let device = cpal::default_host().default_output_device().ok_or("there is no output")?;
+        let config = output_config(&device).ok_or("there is no output that can be used")?;
+        Ok(Self { device, config })
+    }
+
+    fn rate(&self) -> f32 {
+        self.config.sample_rate().0 as f32
+    }
+}
+
+/// The sound output and all that plays on it. The window opens without one,
+/// and it is asked for again until it is there.
+struct Sound {
+    order: Order,
+    voice_manager: Arc<Mutex<VoiceManager>>,
+    osc: Option<Arc<Mutex<osc::Player>>>,
+    bell: Arc<Doorbell>,
+    stream: Option<cpal::Stream>,
+    /// Starts the song (`--play`), once the window has drawn.
+    cue: Option<Arc<AtomicBool>>,
+    drawn: bool,
+    /// Seconds without a sound output, and the reason last given.
+    missed: u32,
+    why: String,
+}
+
+impl Sound {
+    fn start_song(&mut self) {
+        if let Some(cue) = self.cue.take() {
+            cue.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Say why there is no sound, once for each reason.
+    fn explain(&mut self, e: Box<dyn std::error::Error>) {
+        let why = e.to_string();
+        if why != self.why {
+            eprintln!("No sound yet: {why}. Patina will ask again. (Into a file: --render, see --help)");
+            self.why = why;
+        }
+    }
+
+    /// Ask for a sound output if there is none: after 1, 2, 4 and 8 seconds,
+    /// then about every ten. (ALSA writes to the terminal each time.)
+    fn look(&mut self) {
+        if self.stream.is_some() {
+            return;
+        }
+        // What comes by OSC moves the panel all the same
+        if let Some(osc) = &self.osc {
+            let mut osc = osc.lock();
+            osc.start_block();
+            osc.step(&mut self.voice_manager.lock());
+        }
+        self.missed += 1;
+        if self.missed.is_power_of_two() || self.missed % 10 == 0 {
+            if let Err(e) = self.come_late() {
+                self.explain(e);
+            }
+        }
+    }
+
+    /// The engine so far was never heard. It may have the wrong sample rate
+    /// and is full of notes nobody waits for any more, so there is a new one.
+    fn come_late(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let output = Output::find()?;
+        let (mut engine, player, _) = self.order.set_up(output.rate())?;
+        let (_, speaker) = booth::open(output.rate());
+        {
+            let osc = self.osc.as_ref().map(|osc| osc.lock());
+            let mut vm = self.voice_manager.lock();
+            keep_the_panel(&vm, &mut engine)?;
+            if let Some(mut osc) = osc {
+                osc.move_to(&mut engine);
+            }
+            *vm = engine;
+        }
+        self.open(output, player, speaker)
+    }
+
+    /// Play `player`'s song, the engine and the note page's phrases on `output`.
+    fn open(
+        &mut self,
+        output: Output,
+        player: Option<song::Player>,
+        speaker: Speaker,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        self.cue = player.as_ref().map(song::Player::cue);
+        if self.drawn {
+            self.start_song();
+        }
+        let stream = match output.config.sample_format() {
+            SampleFormat::F32 => self.play_on::<f32>(&output, player, speaker),
+            SampleFormat::I32 => self.play_on::<i32>(&output, player, speaker),
+            SampleFormat::I16 => self.play_on::<i16>(&output, player, speaker),
+            SampleFormat::U16 => self.play_on::<u16>(&output, player, speaker),
+            SampleFormat::I8 => self.play_on::<i8>(&output, player, speaker),
+            SampleFormat::U8 => self.play_on::<u8>(&output, player, speaker),
+            format => return Err(format!("unsupported sample format {format:?}").into()),
+        }?;
+        stream.play()?;
+        println!("Output device: {}", output.device.name()?);
+        println!("Selected output config: {:?}", output.config);
+        self.stream = Some(stream);
+        Ok(())
+    }
+
+    fn play_on<T>(
+        &self,
+        output: &Output,
+        mut player: Option<song::Player>,
+        mut speaker: Speaker,
+    ) -> Result<cpal::Stream, cpal::BuildStreamError>
+    where
+        T: Sample + SizedSample + FromSample<f32>,
+    {
+        let config = output.config.config();
+        let channels = config.channels as usize;
+        let (vm, osc, bell) = (Arc::clone(&self.voice_manager), self.osc.clone(), Arc::clone(&self.bell));
+        let mut seen = None;
+        output.device.build_output_stream(
+            &config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                // (nobody else has it while a stream runs)
+                let mut osc = osc.as_ref().map(|osc| osc.lock());
+                write_data(data, channels, &vm, player.as_mut(), osc.as_deref_mut(), &mut speaker, &bell, &mut seen)
+            },
+            |err| eprintln!("an error occurred on stream: {}", err),
+            None,
+        )
+    }
+}
+
+/// Every control as the window has it, the sound the keys play, and where the
+/// player's wheels and pedal stand, from one engine to the next.
+fn keep_the_panel(from: &VoiceManager, to: &mut VoiceManager) -> Result<(), String> {
+    patina::patch::apply(to, &patina::patch::serialize(&from.params))?;
+    to.play_keys_on(from.keys_channel());
+    to.take_hands_of(from);
+    Ok(())
+}
+
+fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let output = Output::find();
+    let rate = output.as_ref().map_or(48_000.0, Output::rate);
+    let (mut engine, player, vocals) = order.set_up(rate)?;
+    let (booth, speaker) = booth::open(rate);
+    let tuner = order.song.as_deref().and_then(|path| {
+        roll::Page::open(path, vocals, booth).unwrap_or_else(|e| {
+            eprintln!("the tuner stays closed: {e}");
+            None
+        })
+    });
+    let osc = osc.map(|address| osc::listen(address, &mut engine)).transpose()?;
+
     let voice_manager = Arc::new(Mutex::new(engine));
     let midi = MidiHandler::new(Arc::clone(&voice_manager));
-    let vm_clone = Arc::clone(&voice_manager);
     let doorbell = Arc::new(Doorbell::default());
-    let (bell, mut seen) = (Arc::clone(&doorbell), None);
+    let mut sound = Sound {
+        order,
+        voice_manager: Arc::clone(&voice_manager),
+        osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
+        bell: Arc::clone(&doorbell),
+        stream: None,
+        cue: None,
+        drawn: false,
+        missed: 0,
+        why: String::new(),
+    };
+    if let Err(e) = output.and_then(|output| sound.open(output, player, speaker)) {
+        sound.explain(e);
+    }
 
-    let stream = device.build_output_stream(
-        config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            write_data(
-                data,
-                channels,
-                &vm_clone,
-                player.as_mut(),
-                osc.as_mut(),
-                &mut speaker,
-                &bell,
-                &mut seen,
-            )
-        },
-        |err| eprintln!("an error occurred on stream: {}", err),
-        None,
-    )?;
-
-    stream.play()?;
-
-    let mut ui = SynthUI::new(Arc::clone(&voice_manager));
+    let mut ui = SynthUI::new(voice_manager);
+    ui.set_sound_missing(sound.stream.is_none());
     if let Some(page) = tuner {
         ui.set_tuner(page, false);
     }
@@ -158,7 +301,6 @@ where
         options,
         Box::new(|cc| {
             // The WGSL sky/glass pipeline lives in egui's callback resources
-            let mut ui = ui;
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 let by = rs.adapter.get_info();
                 println!("Window: drawn by {} ({:?})", by.name, by.backend);
@@ -168,10 +310,9 @@ where
             doorbell.answer(cc.egui_ctx.clone());
             Ok(Box::new(SynthApp {
                 ui,
-                cue,
-                _stream: stream,
+                sound,
                 midi,
-                midi_scanned_at: Instant::now(),
+                scanned_at: Instant::now(),
             }))
         }),
     )
@@ -570,31 +711,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let host = cpal::default_host();
-    let no_device =
-        "no usable audio output device (offline: --render / --render-stems; see --help)";
-    let device = host.default_output_device().ok_or(no_device)?;
-
-    println!("Output device: {}", device.name()?);
-
-    let supported_config = output_config(&device).ok_or(no_device)?;
-    println!("Selected output config: {:?}", supported_config);
-
-    let config = supported_config.config();
-    match supported_config.sample_format() {
-        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch, osc, keys),
-        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch, osc, keys),
-        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch, osc, keys),
-        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch, osc, keys),
-        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc, keys),
-        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc, keys),
-        format => Err(format!("unsupported sample format {format:?}").into()),
-    }
+    let own = |text: Option<&str>| text.map(String::from);
+    run(Order { song: own(song_path), patch: own(patch), keys: own(keys) }, osc)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::written_to;
+    use super::{keep_the_panel, written_to};
+    use patina::ui::SynthUI;
+    use patina::voice_manager::VoiceManager;
+
+    /// The sound output came late, and at another rate than the engine had.
+    #[test]
+    fn a_late_sound_output_finds_the_panel_as_it_was_left() {
+        let silent = std::sync::Arc::new(parking_lot::Mutex::new(VoiceManager::new(48_000.0, 10)));
+        let _window = SynthUI::new(silent.clone());
+        let mut silent = silent.lock();
+        let turned = "cutoff 432\ndr_kit 1\necho_time 0.31\ncomp_in 1\npitch_shift 3\n";
+        patina::patch::apply(&mut silent, turned).unwrap();
+        silent.note_on(60, 0.8);
+        let mut heard = VoiceManager::new(44_100.0, 10);
+        assert!(heard.params != silent.params);
+        keep_the_panel(&silent, &mut heard).unwrap();
+        assert!(heard.params == silent.params, "a control has moved");
+        assert_eq!(heard.sample_rate(), 44_100.0);
+        assert!(!heard.held_note_states()[60], "a key pressed in silence sounds now");
+    }
 
     /// An old card's OpenGL doesn't say what kind of card it is, its Direct3D
     /// 12 does. Whoever has a window by OpenGL keeps it.
