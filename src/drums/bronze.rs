@@ -231,7 +231,11 @@ impl Bronze {
             let kept = (m.book - gone[g]).max(0.2 * m.book);
             // New energy arrives as noise, and noise is never exactly as
             // strong as it should be: steer what is there to the books
-            let steer = (kept / rings[g].max(1e-20)).clamp(0.16, 1.2);
+            let steer = if rings[g] > SILENCE {
+                (kept / rings[g]).clamp(0.16, 1.2)
+            } else {
+                1.0 // the stick has only just landed
+            };
             let r = (steer * m.fade * grip).powf(0.5 * per_sample);
             m.feed = (3.0 * given[g] * per_sample).sqrt();
             m.book = (kept + given[g]) * m.fade * grip;
