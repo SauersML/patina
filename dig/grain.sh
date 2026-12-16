@@ -14,6 +14,7 @@ cd "$REPO" || exit 1
 for t in the_look_at_the_leading the_look_at_every_note the_look_at_the_long_ring; do
   cargo test --no-default-features --lib -- "$t" --nocapture > "$W/$t.log" 2>&1
   say "=== $t: $(grep '^test result' "$W/$t.log" || echo 'DID NOT RUN')"
+  grep -q '^test result: ok\. [1-9]' "$W/$t.log" || say "NOT AS EXPECTED: $t did not run and pass"
   grep '^SUM' "$W/$t.log" | tee -a "$OUT"
   grep -A2 'panicked at' "$W/$t.log" | tee -a "$OUT"
   grep -A12 '^error' "$W/$t.log" | head -60 | tee -a "$OUT"
@@ -33,4 +34,5 @@ for song in films/grain/grain.song songs/singing-plate.song; do
   done
 done
 say "for bug-badger: result.txt"
-say "=== done"
+grep -q 'DID NOT RUN\|NOT AS EXPECTED\|did not build' "$OUT" && { say "=== done, exit 1"; exit 1; }
+say "=== done, exit 0"
