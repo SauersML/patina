@@ -2093,6 +2093,11 @@ impl VoiceManager {
         self.substrate.force_warm();
     }
 
+    /// The chassis is as warm as after so many seconds.
+    pub(crate) fn on_for(&mut self, seconds: f64) {
+        self.substrate.on_for(seconds);
+    }
+
     /// Sample rate the engine runs at, for UI time-axis labeling.
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
@@ -2124,7 +2129,7 @@ impl VoiceManager {
         if self.params.dr_keys > 0.5 && self.hands.channel() == 0 {
             return self.note_on_channel(note, velocity, DRUM_CHANNEL);
         }
-        let (channel, before) = self.hands.press(note);
+        let (channel, before) = self.hands.press(note, velocity, self.samples_rendered);
         if before != channel {
             self.note_off_channel(note, before);
         }
@@ -2151,6 +2156,12 @@ impl VoiceManager {
     /// The channel whose sound the next key plays.
     pub fn keys_channel(&self) -> u16 {
         self.hands.channel()
+    }
+
+    /// The keys a player holds, with a finger or with the pedal. None of the
+    /// song's notes. By note, and it asks for no memory.
+    pub fn keys_held(&self) -> impl Iterator<Item = crate::keys::HeldKey> + '_ {
+        (0..=u8::MAX).filter_map(|note| self.hands.held(note, self.samples_rendered))
     }
 
     /// The tracks' sounds within the keyboard's reach.
@@ -3475,7 +3486,7 @@ impl VoiceManager {
     /// note of a song playing along.
     pub fn note_off(&mut self, note: u8) {
         let (down, instruments) = (self.pedal_down, &self.instruments);
-        if let Some(channel) = self.hands.lift(note, |c| down && waits_for_pedal(instruments, c)) {
+        if let Some(channel) = self.hands.lift(note, down, |c| waits_for_pedal(instruments, c)) {
             self.note_off_channel(note, channel);
         }
     }
@@ -3488,6 +3499,7 @@ impl VoiceManager {
         for note in 0..128 {
             self.note_off(note);
         }
+        self.hands.let_go();
     }
 
     /// Silence: MIDI's all-sound-off, OSC's panic. Every key comes up, the
@@ -3654,6 +3666,17 @@ impl VoiceManager {
         if !down {
             self.lift_cards(false);
         }
+    }
+
+    /// Where the player's wheels and pedal stand.
+    pub fn wheels(&self) -> crate::keys::Wheels {
+        crate::keys::Wheels { bend: self.bend_target, modulation: self.mod_wheel, pedal: self.pedal_down }
+    }
+
+    pub fn set_wheels(&mut self, to: crate::keys::Wheels) {
+        self.bend_target = to.bend;
+        self.set_mod_wheel(to.modulation);
+        self.set_sustain_pedal(to.pedal);
     }
 
     /// Let go of the cards that only a pedal still holds: the player's, or
