@@ -1,0 +1,34 @@
+name: lab-plug-otter
+# plug-otter: "Patina Test" from the commit of v0.1.0, for a song in Logic; the Audio Unit's own tests first (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-3"]
+concurrency:
+  group: lab-plug-otter-3
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 6
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Patina Test, both halves, with Apple's validator
+        run: |
+          git log --oneline -6
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          PATINA_TEST=1 scripts/bundle-au.sh --ship
+      - name: Fingerprints
+        run: |
+          shasum -a 256 target/bundled/Patina-Test-AudioUnit-macos.zip
+          shasum -a 256 "$HOME/Library/Audio/Plug-Ins/Components/Patina Test.component/Contents/MacOS/Patina"
+          plutil -p "$HOME/Library/Audio/Plug-Ins/Components/Patina Test.component/Contents/Info.plist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-test
+          path: target/bundled/Patina-Test-AudioUnit-macos.zip
+      - name: The Audio Unit's own tests
+        run: |
+          cargo test --no-default-features --features au --lib -- au:: editor:: mac_view:: pages:: panel:: host_params:: logic:: aupreset::
