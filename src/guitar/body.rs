@@ -285,7 +285,8 @@ struct BodyData {
     /// top plate radiating area (m^2), perimeter (m), braced top mass (kg),
     /// coupled structural (back/ribs/neck) mass below `loc_hz` (kg),
     /// plate-localization crossover frequency (Hz), and along-grain acoustic
-    /// coincidence frequency f_{c,L} (Hz) at body_size = 1
+    /// coincidence frequency f_{c,L} (Hz) at body_size = 1: of the bare plate
+    /// between its braces, `c^2 sqrt(12 (1 - nu_LT nu_TL)) / (2 pi c_L h)`
     plate_area: f64,
     plate_perim: f64,
     plate_mass_top: f64,
@@ -361,7 +362,8 @@ const STEEL: BodyData = BodyData {
     plate_mass_top: 0.62,
     plate_mass_struct: 0.78,
     loc_hz: 1_500.0,
-    coinc_hz: 3_500.0,
+    // 2.8 mm of Sitka spruce, c_L 5150 m/s
+    coinc_hz: 4_450.0,
 };
 
 // Classical guitar, nylon strings.
@@ -422,7 +424,8 @@ const NYLON: BodyData = BodyData {
     plate_mass_top: 0.52,
     plate_mass_struct: 0.65,
     loc_hz: 1_600.0,
-    coinc_hz: 3_700.0,
+    // 2.4 mm of European spruce, c_L 5300 m/s
+    coinc_hz: 5_050.0,
 };
 
 /// The low model as solved: everything a caller may want to print.
