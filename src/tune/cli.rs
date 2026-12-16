@@ -25,6 +25,8 @@ USAGE:
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
     vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB
+    --edit "LINE"       a song's `tune` line without the track (repeatable):
+                        --edit "cut @1.42s" --edit "@1.6s pitch=E4"
     --bpm N --at BEAT   print note starts as beats of a song at N bpm
 
 OUTPUT:
@@ -117,6 +119,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 dry = Some(value(i)?);
                 i += 1;
             }
+            "--edit" => {
+                req.read_line(&value(i)?)?;
+                asked = true;
+                i += 1;
+            }
             "--curve" => curve = true,
             "--no-check" => checks = false,
             _ => {
@@ -135,7 +142,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     if input.ends_with(".wav") {
         let take = crate::sampler::load_wav_stereo(input)?;
         let mono = mono_of(&take.left, &take.right);
-        let an = analyze(&mono, take.rate);
+        let mut an = analyze(&mono, take.rate);
+        an.cut(&req.cuts);
         println!(
             "{}: {} Hz, {:.2} s, {} notes",
             input,

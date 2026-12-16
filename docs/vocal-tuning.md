@@ -248,7 +248,6 @@ with 14 notes each (`--voicing` in `examples/tune.rs` shows this).
   (HNR still drops about 1 to 2 dB at −4 to −7).
 - A true-envelope formant correction for very large shifts.
 - Tony's note HMM as an alternative segmenter.
-- Splitting and joining notes by hand.
 - A per-note `time=` warp inside a note.
 
 ## Sources

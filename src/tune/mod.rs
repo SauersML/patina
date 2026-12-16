@@ -8,6 +8,8 @@
 //   tune lead 3 pitch=E4 drift=0.3                   # one note, by number
 //   tune lead 5..7 vibrato=0.5 transition=80         # a run of them
 //   tune lead @1.42s pitch=E4                        # the note sounding 1.42 s into the take
+//   tune lead cut @1.42s                             # a border here: one note becomes two
+//   tune lead join @1.02s..2.1s                      # what is sung from here to there is one note
 //
 // Pipeline, all at song load (offline):
 //   pyin.rs     pitch track (pYIN: YIN candidates + HMM), 5 ms frames
@@ -36,7 +38,7 @@ pub mod notes;
 pub mod pyin;
 pub mod resynth;
 
-use notes::{Curves, Note};
+use notes::{Curves, Cuts, Note};
 use pyin::PitchTrack;
 use resynth::{Mark, TimeMap};
 
@@ -304,16 +306,17 @@ pub enum Pick {
     Time(f64, f64),
 }
 
+/// `1.42s`: a moment of the take.
+fn take_secs(v: &str) -> Option<f64> {
+    let t: f64 = v.strip_suffix('s')?.parse().ok()?;
+    (t.is_finite() && t >= 0.0).then_some(t)
+}
+
 impl Pick {
     fn parse(s: &str) -> Result<Pick, String> {
         let wrong = || format!("tune: '{}' names no notes (3, 3..5, @1.42s, @1.2s..3.4s, all)", s);
         if let Some(times) = s.strip_prefix('@') {
-            let secs = |v: &str| {
-                v.strip_suffix('s')
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .filter(|t| t.is_finite() && *t >= 0.0)
-                    .ok_or_else(wrong)
-            };
+            let secs = |v: &str| take_secs(v).ok_or_else(wrong);
             return match times.split_once("..") {
                 None => secs(times).map(|t| Pick::Time(t, t)),
                 Some((a, b)) => match (secs(a)?, secs(b)?) {
@@ -406,7 +409,48 @@ pub struct Request {
     pub defaults: NoteSettings,
     /// `tune` lines, in order (later ones win).
     pub edits: Vec<(Select, NoteSettings)>,
+    /// Where `tune` lines cut and join notes, before any note is named.
+    pub cuts: Cuts,
     pub melody: Vec<Written>,
+}
+
+impl Request {
+    /// A `tune` line after its track's name: `NOTES key=value...`,
+    /// `cut @1.42s,@1.9s` or `join @1.02s..2.1s`.
+    pub fn read_line(&mut self, line: &str) -> Result<(), String> {
+        let mut words = line.split_whitespace();
+        let notes = words.next().ok_or(
+            "tune needs the notes and what to do with them: tune TRACK 3 pitch=E4 \
+             (notes: 3, 3..5, 2,4, @1.42s, all), tune TRACK cut @1.42s, \
+             tune TRACK join @1.02s..2.1s",
+        )?;
+        if notes == "cut" || notes == "join" {
+            let wrong = || format!("tune: '{}': write cut @1.42s or join @1.02s..2.1s", line);
+            let Ok(Select::Some(picks)) = Select::parse(words.next().ok_or_else(wrong)?) else {
+                return Err(wrong());
+            };
+            for pick in picks {
+                match pick {
+                    Pick::Time(a, b) if notes == "cut" && a == b => self.cuts.cut.push(a),
+                    Pick::Time(a, b) if notes == "join" && a < b => self.cuts.join.push((a, b)),
+                    _ => return Err(wrong()),
+                }
+            }
+            return words.next().map_or(Ok(()), |_| Err(wrong()));
+        }
+        let select = Select::parse(notes)?;
+        let mut set = NoteSettings::default();
+        for word in words {
+            if !set.parse_option(word)? {
+                return Err(format!(
+                    "tune: unknown option '{}' (pitch= correct= drift= vibrato= transition= formant= note_gain= shift= len=)",
+                    word
+                ));
+            }
+        }
+        self.edits.push((select, set));
+        Ok(())
+    }
 }
 
 /// A note's plan.
@@ -436,6 +480,16 @@ pub struct Analysis {
     pub notes: Vec<Note>,
     pub curves: Curves,
     pub runs: Vec<(usize, usize)>,
+    /// Hand-set borders that could not be set.
+    pub warnings: Vec<String>,
+}
+
+impl Analysis {
+    /// Cut the take into notes again, with these borders set by hand (the
+    /// slow part, the pitch track, is kept).
+    pub fn cut(&mut self, cuts: &Cuts) {
+        (self.notes, self.curves, self.warnings) = notes::detect(&self.track, cuts);
+    }
 }
 
 pub fn mono_of(left: &[f32], right: &[f32]) -> Vec<f32> {
@@ -445,13 +499,14 @@ pub fn mono_of(left: &[f32], right: &[f32]) -> Vec<f32> {
 pub fn analyze(mono: &[f32], rate: u32) -> Analysis {
     let track = pyin::track(mono, rate as f32);
     let runs = notes::voiced_runs(&track);
-    let (notes, curves) = notes::detect(&track);
+    let (notes, curves, warnings) = notes::detect(&track, &Cuts::default());
     Analysis {
         rate,
         track,
         notes,
         curves,
         runs,
+        warnings,
     }
 }
 
@@ -480,7 +535,7 @@ pub fn plan(
     req: &Request,
     secs_per_beat: &dyn Fn(f64) -> f64,
 ) -> (Vec<Plan>, Vec<String>) {
-    let mut warnings = Vec::new();
+    let mut warnings = an.warnings.clone();
     let notes = &an.notes;
     for (sel, _) in &req.edits {
         warnings.extend(sel.missing(notes));
@@ -1027,7 +1082,8 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         v.request.melody = melody;
         let take = song.samplers[v.slot].data.clone();
         let mono = mono_of(&take.left, &take.right);
-        let analysis = analyze(&mono, take.rate);
+        let mut analysis = analyze(&mono, take.rate);
+        analysis.cut(&v.request.cuts);
         let at_s = v.at_s;
         let spb = |t: f64| v.secs_per_beat(at_s + t);
         let (plans, warnings) = plan(&analysis, &v.request, &spb);
@@ -1349,6 +1405,38 @@ mod tests {
                     p1
                 );
             }
+        }
+    }
+
+    #[test]
+    fn half_a_held_note_can_be_raised() {
+        let rate = 24000.0;
+        let mut x = sing(&|_| 6000.0, 1.0, rate);
+        x.extend(std::iter::repeat(0.0).take((0.2 * rate) as usize));
+        let mut req = Request::default();
+        req.read_line("cut @0.5s").unwrap();
+        req.read_line("@0.75s pitch=+2").unwrap();
+        let mut an = analyze(&x, rate as u32);
+        an.cut(&req.cuts);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        let cor = correct(&x, &x, &an, &plans);
+        let c = check::run(&an, &cor, &x, &x);
+        let sung: Vec<f64> = c.notes.iter().map(|n| n.after.as_ref().unwrap().center).collect();
+        assert!((sung[0] - 6000.0).abs() < 3.0, "{}", check::report(&c, None));
+        assert!((sung[1] - 6200.0).abs() < 6.0, "{}", check::report(&c, None));
+        for bad in [
+            "",
+            "cut",
+            "cut 3",
+            "cut @1s..2s",
+            "join @1s",
+            "join 3..4",
+            "cut @1s pitch=E4",
+            "3 louder=2",
+        ] {
+            assert!(Request::default().read_line(bad).is_err(), "{}", bad);
         }
     }
 
