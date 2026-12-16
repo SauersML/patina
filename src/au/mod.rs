@@ -23,8 +23,6 @@
 #[cfg(feature = "editor")]
 mod cocoa;
 mod ffi;
-#[cfg(feature = "editor")]
-mod raster;
 
 use ffi::*;
 use parking_lot::Mutex;
