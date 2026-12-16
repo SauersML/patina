@@ -1999,6 +1999,33 @@ fn a_bus_excites_a_body_that_is_not_on_it() {
     }
 }
 
+/// Two bodies, each excited by the bus the other one is on, and a kick to set
+/// them off: a loop. It howls while its notes hold both bodies open, stays
+/// under the ceiling every instrument has, and dies away once they are over.
+#[test]
+fn two_bodies_that_excite_each_other_stay_bounded() {
+    let song = parse_song(
+        "bpm 120\nautomate reverb_wet\n0\ntail 6\n\
+             track kick kit=909\nBD\n\
+             track a modal=plate excite=two\nC3:4\n\
+             track b string excite=one\nC3:4\n\
+             bus one tracks=a,kick\nbus two tracks=b\n",
+    )
+    .unwrap();
+    assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+    let x = stem_of(&song, "a");
+    assert!(x.iter().all(|s| s.0.is_finite() && s.1.is_finite()));
+    // (the ceiling, 16 times a note's level, is 5.6 at the default volume)
+    let peak = x.iter().fold(0.0f32, |p, s| p.max(s.0.abs()).max(s.1.abs()));
+    assert!(peak < 8.0, "it runs away: {peak}");
+    // two seconds of notes, six of tail
+    let n = x.len();
+    assert!(n > 7 * 48_000, "{n}");
+    let (held, over) = (energy_of(&x[..n / 4]), energy_of(&x[3 * n / 4..]));
+    assert!(held > 1e-3, "nothing goes around: {held}");
+    assert!(over < 1e-3 * held, "it goes on without its notes: {held}, then {over}");
+}
+
 fn tunes_of(song: &Song) -> Vec<(u8, f32)> {
     song.events
         .iter()
