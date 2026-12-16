@@ -4422,7 +4422,7 @@ impl VoiceManager {
 
     /// The panel pads' LEDs: each voice's VCA on whichever board rings
     /// loudest, so a song's second and third kits light the pads too.
-    pub fn drum_activity(&self) -> [f32; 6] {
+    pub fn drum_activity(&self) -> [f32; DrumVoice::COUNT] {
         let mut levels = self.drums.activity();
         for (_, board) in &self.kits {
             for (level, other) in levels.iter_mut().zip(board.activity()) {
