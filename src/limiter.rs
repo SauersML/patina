@@ -61,6 +61,41 @@ fn knee_big_f(u: f64) -> f64 {
     }
 }
 
+/// The smallest of the last `len` values, without going through them all.
+///
+/// Values come in blocks of `len`. The window is the block being filled and
+/// the end of the block before it: for the first a running minimum will do,
+/// and for the second a full block is turned, once, into the minimum from
+/// each of its places to its end.
+struct SlidingMin {
+    /// Up to `at` the block being filled, from there on those minima.
+    values: Vec<f32>,
+    at: usize,
+    /// The minimum of the block being filled.
+    filled: f32,
+}
+
+impl SlidingMin {
+    /// A window that has seen nothing but `value`.
+    fn new(len: usize, value: f32) -> Self {
+        Self { values: vec![value; len], at: 0, filled: value }
+    }
+
+    fn push(&mut self, value: f32) -> f32 {
+        self.values[self.at] = value;
+        self.filled = if self.at == 0 { value } else { self.filled.min(value) };
+        self.at += 1;
+        if let Some(&before) = self.values.get(self.at) {
+            return self.filled.min(before);
+        }
+        self.at = 0;
+        for i in (1..self.values.len()).rev() {
+            self.values[i - 1] = self.values[i - 1].min(self.values[i]);
+        }
+        self.filled
+    }
+}
+
 pub struct MasterPeak {
     sample_rate: f32,
     smooth_k: f32,
@@ -87,7 +122,7 @@ pub struct MasterPeak {
     /// The gain each input needs, and the release-limited gains, over the
     /// last D + 1 samples: the window must reach back to the sample
     /// leaving the line, D samples old.
-    need: Vec<f32>,
+    need: SlidingMin,
     held: Vec<f32>,
     held_sum: f64,
     wpos: usize,
@@ -118,7 +153,7 @@ impl MasterPeak {
             release_k: crate::smoothing::approach(0.08, sample_rate),
             delay: vec![(0.0, 0.0); d],
             dpos: 0,
-            need: vec![1.0; d + 1],
+            need: SlidingMin::new(d + 1, 1.0),
             held: vec![1.0; d + 1],
             held_sum: (d + 1) as f64,
             wpos: 0,
@@ -218,11 +253,10 @@ impl MasterPeak {
         if self.limit_on {
             self.in_gain += (db_to_gain(-self.threshold_db) - self.in_gain) * k;
             let (xl, xr) = (l * self.in_gain, r * self.in_gain);
-            let w = self.need.len();
+            let w = self.held.len();
             let peak = xl.abs().max(xr.abs());
             let need = if peak > c { c / peak } else { 1.0 };
-            self.need[self.wpos] = need;
-            let min_need = self.need.iter().fold(1.0f32, |m, &v| m.min(v));
+            let min_need = self.need.push(need);
             // release: recover toward unity, never above what is needed
             self.gain = min_need.min(self.gain + (1.0 - self.gain) * self.release_k);
             self.held_sum += self.gain as f64 - self.held[self.wpos] as f64;
@@ -258,6 +292,24 @@ mod tests {
             let h = 1e-5;
             let d = (knee_big_f(x + h) - knee_big_f(x - h)) / (2.0 * h);
             assert!((d - knee_f(x)).abs() < 1e-4, "at {x}");
+        }
+    }
+
+    /// Against a search through the whole window: values all over the place,
+    /// then a row of ones with a rare dip, as the limiter sees them.
+    #[test]
+    fn the_sliding_minimum_is_the_minimum() {
+        for len in [1, 2, 7, 73, 145] {
+            let mut window = SlidingMin::new(len, 1.0);
+            let mut last = vec![1.0f32; len];
+            let mut rng = crate::rng::Rng::new(5);
+            for i in 0..4_000 {
+                let dip = i < 2_000 || rng.unipolar() < 0.02;
+                let value = if dip { rng.unipolar() } else { 1.0 };
+                last[i % len] = value;
+                let least = last.iter().fold(1.0f32, |m, &v| m.min(v));
+                assert_eq!(window.push(value), least, "window of {len}, value {i}");
+            }
         }
     }
 
