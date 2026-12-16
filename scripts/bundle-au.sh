@@ -5,6 +5,9 @@
 #
 # --ship makes the zip a release carries, for Apple Silicon and Intel, and
 # installs and validates the plugin unpacked from that zip.
+#
+# PATINA_TEST=1 in front builds "Patina Test" instead, a plugin of its own that
+# leaves an installed Patina alone.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,13 +28,18 @@ fi
 AU_TYPE="aumu"
 AU_SUBTYPE="Ptna"
 AU_MANU="Saur"
+name="Patina" id="com.sauers.patina.component" view_factory="PatinaAUViewFactory"
+if [[ -n "${PATINA_TEST:-}" ]]; then
+    AU_SUBTYPE="Ptst"
+    name="Patina Test" id="com.sauers.patina-test.component" view_factory="PatinaTestAUViewFactory"
+fi
 
 # 0.1.0 -> 0x000100 -> 256, the integer AudioComponents version format
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 IFS=. read -r vmaj vmin vpat <<<"$version"
 version_int=$(( (vmaj << 16) | (vmin << 8) | vpat ))
 
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] building Audio Unit v$version ($version_int)"
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] building Audio Unit $name v$version ($version_int)"
 profile="${PROFILE:-release}" # CI validates a `dev` build
 out="${profile/#dev/debug}"
 build() { CARGO_INCREMENTAL=0 cargo build --profile "$profile" --no-default-features --features au "$@"; }
@@ -41,7 +49,7 @@ else
     build
 fi
 
-bundle="target/bundled/Patina.component"
+bundle="target/bundled/$name.component"
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS"
 if $ship; then
@@ -60,21 +68,21 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleDisplayName</key>
-	<string>Patina</string>
+	<string>$name</string>
 	<key>CFBundleExecutable</key>
 	<string>Patina</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.sauers.patina.component</string>
+	<string>$id</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Patina</string>
+	<string>$name</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<!-- The AU view bridge resolves our Cocoa view factory through the
 	     bundle; naming it here is how working AUv2 plugins expose it. -->
 	<key>NSPrincipalClass</key>
-	<string>PatinaAUViewFactory</string>
+	<string>$view_factory</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$version</string>
 	<key>CFBundleVersion</key>
@@ -89,7 +97,7 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 			<key>manufacturer</key>
 			<string>$AU_MANU</string>
 			<key>name</key>
-			<string>Sauers: Patina</string>
+			<string>Sauers: $name</string>
 			<key>sandboxSafe</key>
 			<true/>
 			<key>subtype</key>
@@ -112,18 +120,18 @@ codesign --force --sign - "$bundle"
 
 components_dir="$HOME/Library/Audio/Plug-Ins/Components"
 mkdir -p "$components_dir"
-rm -rf "$components_dir/Patina.component"
+rm -rf "$components_dir/$name.component"
 if $ship; then
-    zip="target/bundled/Patina-AudioUnit-macos.zip"
+    zip="target/bundled/${name// /-}-AudioUnit-macos.zip"
     # Extended attributes would become ._ files, and those break the signature
     # for whoever unpacks with unzip. So unzip it is here, too.
     ditto -c -k --norsrc --noextattr --keepParent "$bundle" "$zip"
     unzip -q "$zip" -d "$components_dir"
-    codesign --verify --strict "$components_dir/Patina.component"
+    codesign --verify --strict "$components_dir/$name.component"
 else
     cp -R "$bundle" "$components_dir/"
 fi
-echo "[$(date '+%Y-%m-%d %H:%M:%S')] installed Patina.component -> $components_dir"
+echo "[$(date '+%Y-%m-%d %H:%M:%S')] installed $name.component -> $components_dir"
 
 # Nudge the component registrar so hosts see the new build immediately
 killall -9 AudioComponentRegistrar 2>/dev/null || true
