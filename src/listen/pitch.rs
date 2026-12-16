@@ -103,6 +103,11 @@ impl Tuner {
                 }
                 let Some((bin, weight)) = line(at, reach, &power) else { continue };
                 let (weight, cents) = (weight as f64, 1200.0 * (bin * BIN / at).log2() as f64);
+                // (low down a semitone is less than the bins looked through:
+                // a guitar's open G rings beside its F#)
+                if cents.abs() > REACH_CENTS as f64 {
+                    continue;
+                }
                 let read = &mut self.read[i][k - first];
                 read.weight += weight;
                 read.cents += weight * cents;
@@ -214,5 +219,10 @@ mod tests {
         let sine = |f: f32, t: f32| (std::f32::consts::TAU * f * t).sin();
         let other = |t: f32| 0.3 * sine(hz(66.87), t) + 0.02 * (sine(hz(78.0), t) + sine(3.0 * hz(66.0), t));
         assert!(read(other, &[(0.0, 2.0, 66.0)]).is_empty());
+        // an open string a semitone over it, twice as strong: what can be read
+        // of the note is its own
+        let ringing = |t: f32| tone(66.0, 5.0, t) + 0.2 * sine(hz(67.0), t);
+        let got = read(ringing, &[(0.0, 2.0, 66.0)]);
+        assert!(got.len() == 1 && (got[0].1 - 5.0).abs() < 4.0, "{got:?}");
     }
 }
