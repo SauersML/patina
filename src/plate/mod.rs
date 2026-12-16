@@ -622,7 +622,7 @@ impl PlateInstrument {
             self.plates.push(Plate::new(self.modes.len(), c.slots.len(), self.plates.len()));
             self.plates.len() - 1
         } else {
-            let level = |p: &Plate| (0..64).map(|m| p.amplitude2(m) * self.ratios[m].powi(2)).sum::<f64>();
+            let level = |p: &Plate| (0..self.modes.len().min(64)).map(|m| p.amplitude2(m) * self.ratios[m].powi(2)).sum::<f64>();
             (0..self.plates.len())
                 .min_by(|&a, &b| {
                     let (a, b) = (&self.plates[a], &self.plates[b]);
@@ -1107,6 +1107,32 @@ mod tests {
         }
         let late = share(&p);
         assert!(late > 4.0 * early, "treble share {} then {}", early, late);
+    }
+
+    /// Eight plates, a semitone apart, struck softly and all still ringing.
+    fn eight_plates() -> PlateInstrument {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: 32 };
+        let mut p = PlateInstrument::new(&spec, 48000.0);
+        (p.p.hard, p.p.bloom) = (0.0, 0.0);
+        for key in 45..53 {
+            p.note_on(key, semitones_up(key), 0.8);
+            p.note_off(key);
+        }
+        run(&mut p, 0.1);
+        p
+    }
+
+    fn semitones_up(key: u8) -> f64 {
+        110.0 * ((key - 45) as f64 / 12.0).exp2()
+    }
+
+    /// A ninth pitch takes one of a track's eight plates, however few modes
+    /// `modes=` leaves them.
+    #[test]
+    fn a_ninth_pitch_takes_a_plate_of_few_modes() {
+        let mut p = eight_plates();
+        p.note_on(53, semitones_up(53), 0.8);
+        assert!(p.plates.len() == PLATES && p.plates.iter().any(|q| q.hz == semitones_up(53)));
     }
 
     /// The bow makes its mode sing, that one, from nothing, on the note.
