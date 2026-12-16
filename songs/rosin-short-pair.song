@@ -1,0 +1,9 @@
+# Fifteen seconds: the cello soft, then loud; the bass soft, then loud. Listen to how each low note begins.
+bpm 72
+tail 1.5
+automate reverb_wet
+0.12
+track vc cello
+R:0.5 C2:1.5@0.3 G2:0.5@0.3 C2:2@0.3 R:0.5 C2:1.5@0.9 G2:0.5@0.9 C2:2@0.9 R:9.5
+track cb contrabass
+R:9.5 E1:1.5@0.3 B1:0.5@0.3 E1:2@0.3 R:0.5 E1:1.5@0.9 B1:0.5@0.9 E1:2@0.9 R:0.5

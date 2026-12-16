@@ -13,3 +13,6 @@ song songs/rosin-long-violin.song
 song songs/rosin-low-notes.song
 song songs/rosin-slow-phrase-soft.song
 song songs/rosin-slow-phrase-loud.song
+song songs/rosin-loud-low-bass.song
+song songs/rosin-loud-low-cello.song
+song songs/rosin-short-pair.song
