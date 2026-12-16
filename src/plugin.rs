@@ -47,25 +47,10 @@ fn build_float_param(def: &FloatDef) -> FloatParam {
             max: def.max,
         },
     };
-    let param = FloatParam::new(def.name, def.default, range);
-    match def.display {
-        Display::Percent => param
-            .with_value_to_string(formatters::v2s_f32_percentage(0))
-            .with_string_to_value(formatters::s2v_f32_percentage())
-            .with_unit(" %"),
-        Display::Fraction => param
-            .with_value_to_string(formatters::v2s_f32_percentage(0))
-            .with_string_to_value(formatters::s2v_f32_percentage()),
-        Display::Seconds => param
-            .with_unit(" s")
-            .with_value_to_string(formatters::v2s_f32_rounded(3)),
-        Display::Hertz => param
-            .with_value_to_string(formatters::v2s_f32_hz_then_khz(1))
-            .with_string_to_value(formatters::s2v_f32_hz_then_khz()),
-        Display::Plain(unit) => param
-            .with_unit(unit)
-            .with_value_to_string(formatters::v2s_f32_rounded(2)),
-    }
+    let display = def.display;
+    FloatParam::new(def.name, def.default, range)
+        .with_value_to_string(Arc::new(move |v| display.text(v)))
+        .with_string_to_value(Arc::new(move |s| display.parse(s)))
 }
 
 /// One host-facing selector: the shared definition plus the nice-plug
