@@ -2586,10 +2586,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut channel = 0u16;
                 // A sampler track: `sample=` loads a reel and the other
                 // tape-deck options refine its transport, in any order
-                // A vocal track: a recorded take on a tape-deck slot of its
+                // A vocal (or chords=) track: a recorded take on a tape-deck slot of its
                 // own, tuned at load (src/tune); its notes are the melody
                 // the take should sing, not sounds
-                let vocal_line = line.split_whitespace().skip(2).any(|o| o.starts_with("vocal="));
+                let vocal_line = line.split_whitespace().skip(2).any(|o| o.starts_with("vocal=") || o.starts_with("chords="));
                 let mut vocal: Option<(String, f64, crate::tune::Request)> = None;
                 let mut smp: Option<crate::sampler::SlotConfig> =
                     if line.split_whitespace().any(|o| o.starts_with("sample=")) || vocal_line {
@@ -2672,10 +2672,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 for opt in line.split_whitespace().skip(2) {
                     if vocal_line {
                         let (path, at, req) = vocal.get_or_insert_with(|| (String::new(), 0.0, Default::default()));
-                        if let Some(v) = opt.strip_prefix("vocal=") {
-                            if line.split_whitespace().any(|o| o.starts_with("sample=")) {
-                                return Err(err("a vocal= track is its own tape track: no sample=".into()));
+                        if let Some((kind @ ("vocal" | "chords"), v)) = opt.split_once('=') {
+                            if !path.is_empty() || line.split_whitespace().any(|o| o.starts_with("sample=")) {
+                                return Err(err(format!("a {kind}= track is one take on its own tape track")));
                             }
+                            req.chords = kind == "chords";
                             smp_data = Some(std::sync::Arc::new(
                                 crate::sampler::load_wav_stereo(v).map_err(err)?,
                             ));
@@ -2709,7 +2710,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             .any(|o| opt.starts_with(o))
                         {
                             return Err(err(format!(
-                                "{} is a tape-deck option; a vocal= track plays its take once, tuned",
+                                "{} is a tape-deck option; a vocal= or chords= track plays its take once, tuned",
                                 opt
                             )));
                         }
@@ -4637,7 +4638,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     for (line_no, track, _) in &tune_lines {
         if !vocals.iter().any(|v| &v.track == track) {
             return Err(format!(
-                "line {}: tune {}: no `track {} vocal=take.wav` line",
+                "line {}: tune {}: no `track {} vocal=take.wav` (or chords=) line",
                 line_no + 1,
                 track,
                 track
