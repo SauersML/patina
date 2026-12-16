@@ -1550,6 +1550,8 @@ mod tests {
             hit.columns.iter().rposition(loud).unwrap()
         };
         assert!(long(0.9) > long(0.1) + 20, "{} {}", long(0.9), long(0.1));
+        let snare = |kit: f32| Hit::played("Snare", vec![(Param::DrumKit, kit)], 200).columns;
+        assert!(snare(0.0) != snare(1.0), "both kits draw the same snare");
     }
 
     struct Shelf(std::sync::Mutex<Vec<f32>>);
