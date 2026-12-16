@@ -1,0 +1,92 @@
+name: osc ears
+# One run for everything #49 needs: its tests, sung songs before and after, and
+# Patina played over a real socket by the README's own examples, into WAVs.
+# On a lab branch only, never merged.
+on:
+  push:
+    branches: ["lab/plug-otter-osc"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  ears:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The tests this change adds or touches
+        run: |
+          cargo test --no-default-features --lib -- osc:: vox::
+          cargo test --no-default-features --test live_budget -- --nocapture
+      - name: Sung songs, before and after
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out songs-out
+          base=$(git merge-base origin/main HEAD)
+          git worktree add -q "$RUNNER_TEMP/base" "$base"
+          cargo build --release --no-default-features --example osc_ears --example bounce
+          (cd "$RUNNER_TEMP/base" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-base" cargo build --release --no-default-features --example bounce)
+          echo "before $base, after $(git rev-parse HEAD)" | tee out/songs.txt
+          for s in machine-heart clear-signal hold-on; do
+            (cd "$RUNNER_TEMP/base" && "$RUNNER_TEMP/target-base/release/examples/bounce" "songs/$s.song" "$GITHUB_WORKSPACE/songs-out/$s-before.wav" --range 0..64 --no-normalize)
+            target/release/examples/bounce "songs/$s.song" "songs-out/$s-after.wav" --range 0..64 --no-normalize
+            ls -l songs-out/$s-*.wav
+            if cmp "songs-out/$s-before.wav" "songs-out/$s-after.wav"; then echo "$s: bit-identical"; else echo "$s: DIFFERENT"; fi | tee -a out/songs.txt
+          done
+          ! grep -q DIFFERENT out/songs.txt
+      - name: Python
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out
+          cat > hear.sh <<'SH'
+          # hear.sh NAME SECONDS COMMAND...
+          set -o pipefail
+          name=$1 seconds=$2; shift 2
+          target/release/examples/osc_ears "out/$name.wav" "$seconds" 2>&1 | tee "out/$name.txt" & ears=$!
+          sleep 0.5
+          "$@" || echo "$name: the sender failed ($?)" | tee -a "out/$name.txt"
+          wait $ears
+          SH
+          python3 lab/readme_block.py python > readme.py
+          bash hear.sh patina-sings 3 python3 lab/snippet.py
+          bash hear.sh readme-python 6 python3 readme.py
+          bash hear.sh steered-voices 17 python3 lab/voices.py
+          python3 -m venv py && py/bin/pip install -q numpy
+          py/bin/python lab/check.py | tee out/check.txt
+      - name: SuperCollider
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends supercollider-language libasound2-dev) > apt.log 2>&1 || tail -5 apt.log
+          python3 lab/readme_block.py supercollider > readme.scd
+          export QT_QPA_PLATFORM=offscreen
+          bash hear.sh readme-supercollider 25 bash -c 'timeout 20 sclang readme.scd > out/sclang.log 2>&1 < /dev/null; true'
+          tail -15 out/sclang.log
+      - name: TidalCycles
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          (cabal update && cabal install --lib tidal) > cabal.log 2>&1 || tail -20 cabal.log
+          python3 lab/readme_block.py haskell > readme.ghci
+          bash hear.sh readme-tidal 40 bash -c '(cat readme.ghci; sleep 25) | timeout 35 ghci > out/ghci.log 2>&1; true'
+          tail -15 out/ghci.log
+      - name: All the listening files
+        if: ${{ !cancelled() }}
+        run: py/bin/python lab/check.py | tee out/check.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: osc-ears
+          path: out/
+      - name: The whole suite, with the app
+        if: ${{ !cancelled() }}
+        run: cargo test --no-fail-fast
