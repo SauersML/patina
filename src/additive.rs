@@ -171,7 +171,6 @@ impl Default for AdditiveParams {
 
 /// What one note's partials do at a block edge: frequency and the
 /// left/right amplitudes (amp times the pan law), per partial.
-#[derive(Clone)]
 struct Edge {
     freq: Vec<f64>,
     left: Vec<f64>,
@@ -188,6 +187,15 @@ impl Edge {
             right: vec![0.0; n],
             live: 0,
         }
+    }
+
+    /// The same as `other`, in the lists that are here already: this runs in
+    /// the audio callback, where a `clone` would ask for new ones.
+    fn copy_from(&mut self, other: &Edge) {
+        self.freq.copy_from_slice(&other.freq);
+        self.left.copy_from_slice(&other.left);
+        self.right.copy_from_slice(&other.right);
+        self.live = other.live;
     }
 }
 
@@ -325,7 +333,7 @@ impl Voice {
         }
         // nothing moved: the block ends where it starts
         if self.shaped == Some((*p, self.hz)) {
-            self.to.clone_from(&self.from);
+            self.to.copy_from(&self.from);
         } else {
             sh.shape(p, self.hz, sr, &mut self.to);
             self.shaped = Some((*p, self.hz));
