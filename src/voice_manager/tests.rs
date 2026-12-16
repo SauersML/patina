@@ -926,14 +926,36 @@ fn sustain_pedal_holds_released_notes() {
     );
 }
 
+/// The channels of the cards that are held, card by card.
+fn held_channels(vm: &VoiceManager) -> Vec<u16> {
+    vm.voices.iter().filter(|v| v.is_held()).map(|v| v.channel()).collect()
+}
+
+/// The keyboard and a song's track on one pitch: a key going up ends the
+/// key's own note, pedal or not. All-notes-off ends the song's as well.
+#[test]
+fn a_key_up_leaves_the_songs_note_alone() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.note_on_channel(57, 0.8, 1);
+    for pedal in [false, true] {
+        vm.set_sustain_pedal(pedal);
+        vm.note_on(57, 0.8);
+        assert_eq!(held_channels(&vm), [1, 0]);
+        vm.note_off(57);
+        vm.set_sustain_pedal(false);
+        assert_eq!(held_channels(&vm), [1], "pedal {pedal}");
+    }
+    vm.note_on(57, 0.8);
+    vm.all_notes_off();
+    assert!(held_channels(&vm).is_empty());
+}
+
 /// Two tracks on the same key: the pedal holds the card whose key is up
 /// and no other. (It used to remember keys, not cards, so a second track's
 /// key press left the first one's note hanging for good.)
 #[test]
 fn the_pedal_holds_a_card_not_a_key() {
-    let held = |vm: &VoiceManager| {
-        vm.voices.iter().filter(|v| v.is_held()).map(|v| v.channel()).collect::<Vec<_>>()
-    };
+    let held = held_channels;
     let mut vm = VoiceManager::new(44100.0, 8);
     vm.set_sustain_pedal(true);
     vm.note_on_channel(60, 0.9, 1);
