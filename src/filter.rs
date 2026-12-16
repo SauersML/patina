@@ -437,7 +437,7 @@ impl LadderFilter {
         self.cutoff += (self.target_cutoff - self.cutoff) * self.param_slew_k;
         self.resonance += (self.target_resonance - self.resonance) * self.param_slew_k;
         if self.drive != self.target_drive {
-            self.drive = self.target_drive;
+            self.drive += (self.target_drive - self.drive) * self.param_slew_k;
             if (self.target_drive - self.drive).abs() < 1e-6 {
                 self.drive = self.target_drive;
             }
@@ -500,7 +500,7 @@ impl LadderFilter {
         // referenced to program level
         let was_heard = self.sat_fade > 0.0;
         self.sat_fade = if self.saturation > 0.02 {
-            (self.sat_fade + self.sat_fade_step).min(1.0)
+            1.0
         } else {
             (self.sat_fade - self.sat_fade_step).max(0.0)
         };
