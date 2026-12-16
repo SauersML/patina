@@ -1,0 +1,86 @@
+name: lab
+# rack-ranger: Echo Sync, the macros on the panel and the stricter knob test, in the Audio Unit (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/rack-ranger-three"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: uname -m; sw_vers
+      - name: The Audio Unit's tests, the panel's, the table's and the view's
+        run: "cargo test --locked --no-default-features --features au --lib -- au:: aupreset:: editor:: pages:: host_params:: mac_view::"
+      - name: The Audio Unit's window, with Growler chosen while it is open
+        if: "!cancelled()"
+        env:
+          PATINA_PICTURE: ${{ runner.temp }}/play.png
+        run: "cargo test --locked --no-default-features --features au --test au_window"
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: play
+          path: ${{ runner.temp }}/play.png
+      - name: The CLAP's window, whose test shares its AppKit part now
+        if: "!cancelled()"
+        run: "cargo test --locked --no-default-features --features plugin,editor --test window"
+      - name: Red without each piece
+        if: "!cancelled()"
+        run: |
+          cat > "$RUNNER_TEMP/without.py" <<'PY'
+          import subprocess, sys
+          test = ["cargo", "test", "--locked", "--no-default-features", "--features", "au", "--lib", "--"]
+          AU, PANEL, VIEW = "src/au/mod.rs", "src/au/cocoa.rs", "src/mac_view.rs"
+          evenly = "    matches!(def, ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz))\n"
+          no = "    let _ = def;\n    false\n"
+          unit = "        ParamDef::Float(_) => (kAudioUnitParameterUnit_Generic, flags),\n"
+          log = "        ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz) => (kAudioUnitParameterUnit_Hertz, flags | kAudioUnitParameterFlag_DisplayLogarithmic),\n"
+          cases = [
+              ("a knob as it was before row 41", "a_knob_put_back", AU, [(evenly, no), (unit, log + unit)]),
+              ("only without the flag", "a_knob_put_back", AU, [(evenly, no)]),
+              ("the panel never sees the macros", "the_panel_has_the_macros", PANEL, [("        std::mem::replace(&mut *self.wiring.lock(), now) != now\n", "        let _ = now;\n        false\n")]),
+              ("nobody asks for a redraw", "another_sounds_macros", VIEW, [("            moved |= host.look_again();\n", "")]),
+              ("the tail takes the switch's position for beats", "the_tail_covers_the_echoes", AU, [("|p| p.switch_value(self.value_of(p))", "|p| self.value_of(p)")]),
+          ]
+          bad = 0
+          # The window itself, when the panel never looks for another sound
+          text = open(PANEL).read()
+          old, new = cases[2][3][0]
+          assert text.count(old) == 1
+          open(PANEL, "w").write(text.replace(old, new))
+          out = subprocess.run(test[:-2] + ["--test", "au_window"], capture_output=True, text=True)
+          open(PANEL, "w").write(text)
+          red = out.returncode != 0 and "no page for them" in out.stdout + out.stderr
+          print("RED as it should be" if red else "NOT RED", "| the open window, without the look |", (out.stdout + out.stderr).splitlines()[-4:], flush=True)
+          bad += not red
+          for name, wanted, path, swaps in cases:
+              text = now = open(path).read()
+              for old, new in swaps:
+                  assert now.count(old) == 1, (name, old, now.count(old))
+                  now = now.replace(old, new)
+              open(path, "w").write(now)
+              out = subprocess.run(test + [wanted], capture_output=True, text=True)
+              open(path, "w").write(text)
+              said = (out.stdout + out.stderr).splitlines()
+              red = any(wanted in l and l.endswith("FAILED") for l in said)
+              why = [said[i + 1][:200] for i, l in enumerate(said[:-1]) if "panicked at" in l] or [l[:200] for l in said if l.startswith("error")]
+              print("RED as it should be" if red else "NOT RED", "|", name, "|", why[:3], flush=True)
+              bad += not red
+          sys.exit(bad)
+          PY
+          python3 "$RUNNER_TEMP/without.py"
+      - name: Apple's validator
+        if: "!cancelled()"
+        run: |
+          set -o pipefail
+          PROFILE=dev scripts/bundle-au.sh --validate | tee "$RUNNER_TEMP/auval.txt"
+          grep -A6 -E "Name: (Filter Cutoff|Macro 1|Echo Sync)" "$RUNNER_TEMP/auval.txt" || true
