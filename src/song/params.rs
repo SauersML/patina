@@ -130,7 +130,7 @@ param_table! {
     LfoFilter:       "lfo_filter",     Some(78),  (0.0, 4.0, Lin);
     LfoPwm:          "lfo_pwm",        None,      (0.0, 0.45, Lin);
     // The LFO by the song's clock: cycles a beat, begun anew by each note
-    // struck from silence (0 = lfo_rate)
+    // struck while no other is held (0 = lfo_rate)
     LfoPerBeat:      "lfo_per_beat",   None,      (0.0, 16.0, Lin);
     FilterEnvAmount: "filter_env",     Some(106), (-5.0, 5.0, Lin);
     FilterAttack:    "filter_attack",  Some(107), (0.001, 10.0, Log);
