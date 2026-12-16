@@ -2335,6 +2335,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         if let Param::Knob(_) = lane_param(channel, param.name(), &instruments).map_err(&err)? {
                             return Err(err(format!("macro {name}: {} is the synth block's own, and a macro can't move that yet", param.name())));
                         }
+                        if channel == 0 && param.is_strip() {
+                            warnings.push(err(format!(
+                                "macro {name}: every track has its own {0}, so without a track this reaches none of them: `macro TRACK.{name} {0}=...`",
+                                param.name()
+                            )));
+                        }
                     }
                     events.push((0.0, 1, param_event(param, value, channel)));
                 }
