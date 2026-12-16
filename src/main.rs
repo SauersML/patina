@@ -34,6 +34,7 @@ impl eframe::App for SynthApp {
         }
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
+            self.ui.set_midi_missing(self.midi.missing());
             if let Some(booth) = self.sound.look() {
                 self.ui.move_tuner_to(booth);
             }
