@@ -1,13 +1,15 @@
 // How far off its written pitch each note sounds.
 //
-// While a note is held, the lowest few of its partials that the spectra of
+// While a note is held, the lowest three of its partials that the spectra of
 // listen.rs can tell apart are looked up where they should be, and read where
 // they are: the top of the line, by a parabola through its three strongest
 // bins, good to a cent or two. A partial that another note of the same track
-// sits on is left alone, and so is one near a note let go a moment ago. A
-// vibrato averages out; a note that bends, or ends before a spectrum fits
-// inside it, is not read, nor one whose partials do not agree: a strong line
-// of something else may lie nearer to a partial's place than a semitone.
+// sits on is left alone, and so is one near a note let go a moment ago. Those
+// higher up don't stand in for it: a stiff string has them sharp, and other
+// strings ring there. A vibrato averages out; a note that bends, or ends
+// before a spectrum fits inside it, is not read, nor one whose partials do not
+// agree: a strong line of something else may lie nearer to a partial's place
+// than a semitone.
 
 use super::score::Note;
 use super::{HOP, N, RATE};
@@ -39,7 +41,7 @@ pub(super) struct Tuner {
     notes: Vec<(usize, Note)>,
     first: usize,
     /// Of each, its partials from LOWEST_HZ up.
-    read: Vec<[Reading; 2 * PARTIALS]>,
+    read: Vec<[Reading; PARTIALS]>,
 }
 
 /// Sums over what was read of a partial: the weights, the cents and their
@@ -89,11 +91,10 @@ impl Tuner {
             }
             let others: Vec<f32> =
                 near.iter().filter(|&&j| j != i).filter_map(|&j| self.notes[j].1.pitch).map(hz).collect();
-            let mut found = 0;
             let first = (LOWEST_HZ / own).ceil().max(1.0) as usize;
-            for k in first..first + 2 * PARTIALS {
+            for k in first..first + PARTIALS {
                 let at = own * k as f32;
-                if at > HIGHEST_HZ || found == PARTIALS {
+                if at > HIGHEST_HZ {
                     break;
                 }
                 let reach = (at * ((REACH_CENTS / 1200.0).exp2() - 1.0)).max(1.5 * BIN);
@@ -113,7 +114,6 @@ impl Tuner {
                 read.cents += weight * cents;
                 read.squares += weight * cents * cents;
                 read.looks += 1;
-                found += 1;
             }
         }
     }
@@ -121,7 +121,7 @@ impl Tuner {
     /// Each note that could be read: which of the song's, and how many cents
     /// off its pitch it sounds.
     pub fn readings(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
-        let good = |((i, _), all): (&(usize, Note), &[Reading; 2 * PARTIALS])| {
+        let good = |((i, _), all): (&(usize, Note), &[Reading; PARTIALS])| {
             let all: Vec<&Reading> = all.iter().filter(|r| r.looks >= LOOKS).collect();
             let sum = |of: fn(&Reading) -> f64| all.iter().map(|r| of(r)).sum::<f64>();
             let weight = sum(|r| r.weight).max(1e-30);
@@ -226,5 +226,23 @@ mod tests {
         let ringing = |t: f32| tone(66.0, 5.0, t) + 0.2 * sine(hz(67.0), t);
         let got = read(ringing, &[(0.0, 2.0, 66.0)]);
         assert!(got.len() == 1 && (got[0].1 - 5.0).abs() < 4.0, "{got:?}");
+    }
+
+    /// A guitar's low F# under F#, D and F#, which lie on its lowest partials:
+    /// its fifth is a little sharp, and near its seventh another string rings
+    /// at E. It is not read, not even as 27 cents sharp. Never run.
+    #[test]
+    fn a_covered_note_is_not_read_by_its_upper_partials() {
+        let sine = |f: f32, t: f32| (std::f32::consts::TAU * f * t).sin();
+        let upper = |t: f32| 0.02 * sine(5.0 * hz(42.1), t) + 0.04 * sine(hz(76.0), t);
+        let lower = |t: f32| (1..=4).map(|k| 0.1 * sine(k as f32 * hz(42.0), t)).sum::<f32>();
+        let over = [54.0, 62.0, 66.0];
+        let chord = |t: f32| lower(t) + upper(t) + over.iter().map(|p| 0.1 * sine(hz(*p), t)).sum::<f32>();
+        let notes: Vec<(f64, f64, f32)> = [42.0].iter().chain(&over).map(|p| (0.0, 2.0, *p)).collect();
+        let got = read(chord, &notes);
+        assert!(got.iter().all(|(note, _)| *note != 0), "{got:?}");
+        // the same string by itself is in tune
+        let got = read(|t| lower(t) + upper(t), &notes[..1]);
+        assert!(got.len() == 1 && got[0].1.abs() < 3.0, "{got:?}");
     }
 }
