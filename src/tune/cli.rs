@@ -10,7 +10,10 @@
 //                                              (numbered for `tune` lines),
 //                                              before/after and the checks
 
-use super::{analyze, check, correct, mono_of, note_table, plan, Corrected, NoteSettings, Request, Scale};
+use super::{
+    analyze, check, correct, mono_of, note_table, parse_grid, plan, Corrected, NoteSettings, Request,
+    Scale,
+};
 
 pub const USAGE: &str = "\
 patina tune: read back and check vocal pitch and timing correction
@@ -28,6 +31,7 @@ TAKE OPTIONS (the track line's, applied to every note):
     --edit \"LINE\"       a song's `tune` line without the track (repeatable):
                         --edit \"cut @1.42s\" --edit \"@1.6s pitch=E4\"
     --bpm N --at BEAT   print note starts as beats of a song at N bpm
+    grid=BEATS timing=0..1   move onsets to the grid (needs --bpm)
 
 OUTPUT:
     --out PATH     write the tuned take (a song: PATH-<track>.wav per track)
@@ -141,6 +145,12 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 if let Some(v) = a.strip_prefix("scale=") {
                     req.scale = Some(Scale::parse(v)?);
                     asked = true;
+                } else if let Some(v) = a.strip_prefix("grid=") {
+                    req.grid = Some(parse_grid(v)?);
+                    asked = true;
+                } else if let Some(v) = a.strip_prefix("timing=") {
+                    let t = v.parse::<f64>().ok().filter(|t| (0.0..=1.0).contains(t));
+                    req.timing = Some(t.ok_or("timing= is 0..1")?);
                 } else if NoteSettings::parse_option(&mut req.defaults, a)? {
                     asked = true;
                 } else {
@@ -169,6 +179,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         let spb = bpm.map_or(0.5, |b| 60.0 / b);
+        if req.grid.is_some() && !bpm.map_or(false, |b| b > 0.0) {
+            return Err("grid= needs the song's tempo: --bpm N (and --at BEAT)".into());
+        }
+        let secs = take.frames() as f64 / take.rate as f64;
+        req.set_grid(at, secs, &|beat| (beat - at) * spb);
         let (plans, warnings) = plan(&an, &req, &|_| spb);
         for w in warnings {
             eprintln!("warning: {}", w);
