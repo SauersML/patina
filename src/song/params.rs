@@ -240,6 +240,9 @@ param_table! {
     DrumKit:         "dr_kit",         None,      (0.0, 1.0, Step);
     BreakRoom:       "br_room",        None,      (0.0, 1.0, Lin);
     BreakDust:       "br_dust",        None,      (0.0, 1.0, Lin);
+    // What the player's keys play: 0 the panel's sound, 1 the drums, each
+    // on its General MIDI note (the kit patches)
+    DrumKeys:        "dr_keys",        None,      (0.0, 1.0, Step);
     // The voice box (vox.rs). vox_level reaches 2: the band vocoder's
     // per-band tanh caps its own output (see vocoder.rs's gain-staging
     // contract), so headroom above unity is the only push a song can
@@ -815,6 +818,7 @@ impl Param {
             Param::DrumKit => v.dr_kit,
             Param::BreakRoom => v.br_room,
             Param::BreakDust => v.br_dust,
+            Param::DrumKeys => v.dr_keys,
             Param::VoxLevel => v.vox_level,
             Param::VoxDry => v.vox_dry,
             Param::VoxBreath => v.vox_breath,
@@ -1070,6 +1074,7 @@ impl Param {
             | Param::DrumKit
             | Param::BreakRoom
             | Param::BreakDust => vm.set_drum_knob(self, value),
+            Param::DrumKeys => vm.set_drum_keys(value),
             Param::VoxLevel => vm.set_vox_level(value),
             Param::VoxDry => vm.set_vox_dry(value),
             Param::VoxBreath => vm.set_vox_breath(value),
