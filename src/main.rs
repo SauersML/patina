@@ -201,10 +201,15 @@ impl Sound {
             if self.pulse.is_gone() {
                 println!("The sound output is gone.");
             } else if !self.should_move() {
+                if self.pulse.still > 0 {
+                    self.voice_manager.lock().nobody_listens = self.pulse.was_heard();
+                }
                 return None;
             }
             self.stream = None;
         }
+        // (an engine that was never heard is replaced as a whole)
+        self.voice_manager.lock().nobody_listens = self.pulse.was_heard();
         // What comes by OSC moves the panel all the same
         if let Some(osc) = &self.osc {
             let mut osc = osc.lock();
@@ -480,6 +485,8 @@ fn write_data<T>(
 {
     // Lock once per callback, not once per frame
     let mut vm = voice_manager.lock();
+    // (before the song goes on: its drums are pads too)
+    vm.nobody_listens = false;
     if let Some(osc) = osc.as_mut() {
         osc.start_block();
     }
@@ -859,6 +866,59 @@ mod tests {
         pulse.blocks.fetch_add(1, Ordering::Relaxed);
         let looks: Vec<bool> = (0..4).map(|_| pulse.is_gone()).collect();
         assert_eq!(looks, [false, false, false, true]);
+    }
+
+    /// Somebody hammers on the keys to find out why it's silent.
+    #[test]
+    fn keys_pressed_without_an_output_do_not_strike_later() {
+        use patina::drums::DRUM_CHANNEL;
+        let mut vm = VoiceManager::new(48_000.0, 10);
+        vm.note_on(60, 0.8);
+        vm.nobody_listens = true;
+        vm.note_on(64, 0.8);
+        assert!(vm.held_note_states()[60] && !vm.held_note_states()[64]);
+        vm.note_off(60);
+        vm.note_off(64);
+        assert!(!vm.held_note_states().contains(&true), "a key let go in the gap hangs");
+        // The next output asks for its first block
+        let vm = parking_lot::Mutex::new(vm);
+        let (mut speaker, bell) = (super::booth::open(48_000.0).1, super::Doorbell::default());
+        super::write_data(&mut [0.0f32; 64], 2, &vm, None, None, None, &mut speaker, &bell, &mut None);
+        let mut vm = vm.into_inner();
+        vm.note_on(67, 0.8);
+        assert!(vm.held_note_states()[67]);
+
+        let snare = |gone: bool| {
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            vm.nobody_listens = gone;
+            vm.note_on_channel(38, 1.0, DRUM_CHANNEL);
+            vm.nobody_listens = false;
+            (0..4_800).map(|_| vm.render_next().0.abs()).fold(0.0, f32::max)
+        };
+        assert!(snare(true) < 1e-3 && snare(false) > 1e-2, "{} {}", snare(true), snare(false));
+    }
+
+    /// A song's drums are pads too, and it goes on in a new output's first
+    /// block. Here every block is the first after a silence.
+    #[test]
+    fn a_song_loses_no_drum_to_the_silence() {
+        use super::*;
+        let play = |silence: bool| {
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            let song = song::parse_song_text("bpm 120\ntrack beat kit=909\nBD SD BD SD\n").unwrap();
+            let mut player = song::Player::new(&mut vm, song);
+            player.cue().store(true, Ordering::Relaxed);
+            let (vm, mut speaker, bell) = (Mutex::new(vm), booth::open(48_000.0).1, Doorbell::default());
+            let (mut seen, mut heard) = (None, vec![0.0f32; 2 * 48_000 * 3]);
+            for block in heard.chunks_mut(2 * 480) {
+                vm.lock().nobody_listens = silence;
+                write_data(block, 2, &vm, Some(&mut player), None, None, &mut speaker, &bell, &mut seen);
+            }
+            heard
+        };
+        let heard = play(true);
+        assert!(heard.iter().any(|x| x.abs() > 1e-2), "no drum at all");
+        assert!(heard == play(false), "a hit is missing");
     }
 
     #[test]
