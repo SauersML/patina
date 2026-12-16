@@ -434,6 +434,32 @@ fn free_screen() -> Option<egui::Rect> {
     Some(egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom)))
 }
 
+/// Gives the window a dark background. It has none of its own and is white
+/// until its second picture (the first is drawn while it is hidden), which
+/// can take half a second without a graphics card.
+#[cfg(windows)]
+fn dark_until_drawn(cc: &eframe::CreationContext) {
+    use eframe::egui_wgpu::wgpu::rwh::{HasWindowHandle, RawWindowHandle};
+    const BACKGROUND: i32 = -10;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetClassLongPtrW(window: isize, what: i32, to: isize) -> usize;
+    }
+    #[link(name = "gdi32")]
+    extern "system" {
+        fn CreateSolidBrush(blue_green_red: u32) -> isize;
+    }
+    let [red, green, blue, _] = patina::panel::BG0.to_array();
+    if let Ok(RawWindowHandle::Win32(window)) = cc.window_handle().map(|w| w.as_raw()) {
+        // SAFETY: the window is there, and the brush stays for as long as the
+        // program runs.
+        unsafe {
+            let brush = CreateSolidBrush(u32::from_le_bytes([red, green, blue, 0]));
+            SetClassLongPtrW(window.hwnd.get(), BACKGROUND, brush);
+        }
+    }
+}
+
 #[cfg(windows)]
 fn show_in_a_box(text: &str) {
     #[link(name = "user32")]
@@ -523,6 +549,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         "Patina",
         options,
         Box::new(|cc| {
+            #[cfg(windows)]
+            dark_until_drawn(cc);
             let mut by_hand = false;
             // The WGSL sky pipeline lives in egui's callback resources
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
