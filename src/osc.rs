@@ -13,7 +13,7 @@
 //! move without touching the others. Sung voices share the voice box.
 
 use std::collections::VecDeque;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::net::UdpSocket;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -472,11 +472,13 @@ impl Reader {
         };
         if let Err(e) = read {
             self.complaints += 1;
+            // (not `eprintln!`, which panics when nobody reads stderr any more)
+            let mut stderr = std::io::stderr();
             if self.complaints <= COMPLAINTS {
-                eprintln!("OSC: {}", printable(&e));
+                let _ = writeln!(stderr, "OSC: {}", printable(&e));
             }
             if self.complaints == COMPLAINTS {
-                eprintln!("OSC: more refused messages will not be shown");
+                let _ = writeln!(stderr, "OSC: more refused messages will not be shown");
             }
         }
     }
@@ -511,76 +513,106 @@ impl Reader {
         self.play(path, Args(args), at).map_err(|e| format!("{address}: {e}"))
     }
 
+    /// Each message is read to its end before any of it is queued, so that it
+    /// gets in whole or not at all.
     fn play(&mut self, path: &str, mut args: Args, at: f64) -> Result<(), String> {
+        self.make_room(path, &args, at)?;
         match path {
             "play" => {
                 let pitch = args.pitch()?;
                 let (velocity, seconds) = (args.velocity()?, args.seconds()?);
+                let knobs = args.knobs()?;
                 let id = self.timed_note();
-                self.start(id, false, args, at)?;
-                self.send(at, Action::Strike { id, pitch, velocity, seconds })
+                self.start(id, false, knobs, at);
+                self.send(at, Action::Strike { id, pitch, velocity, seconds });
             }
             "on" => {
                 let (id, pitch, velocity) = (args.id()?, args.pitch()?, args.velocity()?);
                 // As in MIDI, and as Max and Pd send it
                 if velocity == 0.0 {
-                    return self.send(at, Action::Release { id });
+                    self.send(at, Action::Release { id });
+                    return Ok(());
                 }
-                self.start(id, false, args, at)?;
-                self.send(at, Action::Strike { id, pitch, velocity, seconds: f64::INFINITY })
+                let knobs = args.knobs()?;
+                self.start(id, false, knobs, at);
+                self.send(at, Action::Strike { id, pitch, velocity, seconds: f64::INFINITY });
             }
             "say" => {
                 let word = args.word()?;
                 let pitch = args.pitch()?;
                 let (velocity, seconds) = (args.velocity()?, args.seconds()?);
                 let id = self.timed_note();
-                self.sing(id, word, pitch, velocity, seconds, args, at)
+                self.sing(id, word, pitch, velocity, seconds, args, at)?;
             }
             "sing" => {
                 let (id, word) = (args.id()?, args.word()?);
                 let (pitch, velocity) = (args.pitch()?, args.velocity()?);
-                self.sing(id, word, pitch, velocity, f64::INFINITY, args, at)
+                self.sing(id, word, pitch, velocity, f64::INFINITY, args, at)?;
             }
             "set" => {
                 let id = args.id()?;
                 for (knob, value) in args.knobs()? {
-                    self.send(at, Action::Set { id, knob, value })?;
+                    self.send(at, Action::Set { id, knob, value });
                 }
-                Ok(())
             }
             "off" => {
                 let id = args.id()?;
-                self.send(at, Action::Release { id })
+                self.send(at, Action::Release { id });
             }
             "drum" => {
                 let (note, velocity) = (args.drum()?, args.velocity()?);
-                self.send(at, Action::Drum { note, velocity })
+                self.send(at, Action::Drum { note, velocity });
             }
             "param" => {
+                let mut actions = Vec::new();
                 while !args.0.is_empty() {
                     let name = args.text("a parameter's name")?;
-                    self.param(name, &mut args, at)?;
+                    actions.push(args.panel(name)?);
                 }
-                Ok(())
+                for action in actions {
+                    self.send(at, action);
+                }
             }
             "panic" => {
                 self.panic = at.max(self.arrived);
-                self.send(at, Action::Panic)
+                self.send(at, Action::Panic);
             }
             _ => match path.strip_prefix("param/") {
-                Some(name) => self.param(name, &mut args, at),
-                None => Err("no such address".into()),
+                Some(name) => {
+                    let action = args.panel(name)?;
+                    self.send(at, action);
+                }
+                None => return Err("no such address".into()),
             },
         }
+        Ok(())
     }
 
-    fn start(&mut self, id: i64, sung: bool, args: Args, at: f64) -> Result<(), String> {
-        let knobs = args.knobs()?;
-        self.send(at, Action::Claim { id, sung })?;
-        for (knob, value) in knobs {
-            self.send(at, Action::Set { id, knob, value })?;
+    /// Refuse a message due at `at` when too much is waiting. A long score
+    /// leaves room for what is due soon and for what ends its notes, and a
+    /// panic always fits: it takes the place of the action furthest away.
+    fn make_room(&mut self, path: &str, args: &Args, at: f64) -> Result<(), String> {
+        let ends = match path {
+            "off" | "panic" => true,
+            "on" => matches!(args.0.get(2), Some(Arg::Number(v)) if *v <= 0.0),
+            _ => false,
+        };
+        let soon = at <= self.arrived + SOON;
+        let room = if soon || ends { 2 * LATER } else { LATER };
+        if self.later.len() >= room {
+            if path != "panic" {
+                return Err("too much at once, so it was dropped".into());
+            }
+            self.later.pop_back();
         }
         Ok(())
+    }
+
+    fn start(&mut self, id: i64, sung: bool, knobs: Vec<(Knob, f32)>, at: f64) {
+        self.send(at, Action::Claim { id, sung });
+        for (knob, value) in knobs {
+            self.send(at, Action::Set { id, knob, value });
+        }
     }
 
     /// A sung note. Its consonants start early when the time tag leaves room,
@@ -596,22 +628,15 @@ impl Reader {
         args: Args,
         at: f64,
     ) -> Result<(), String> {
+        let knobs = args.knobs()?;
         if let Some((word, lead)) = word {
             // (not so early that a panic sent before it cuts it off)
             let after = if self.panic <= at { self.panic } else { f64::NEG_INFINITY };
-            self.send((at - lead).max(after), Action::Speak { word, pitch, velocity })?;
+            self.send((at - lead).max(after), Action::Speak { word, pitch, velocity });
         }
-        self.start(id, true, args, at)?;
-        self.send(at, Action::Strike { id, pitch, velocity, seconds })
-    }
-
-    fn param(&mut self, name: &str, args: &mut Args, at: f64) -> Result<(), String> {
-        let param = Param::from_name(name).ok_or_else(|| unknown(name))?;
-        if !is_panel_knob(param) {
-            return Err(format!("{name} belongs to a song's track, not to the live panel"));
-        }
-        let value = param.clamp(args.number(name)? as f32);
-        self.send(at, Action::Param { param, value })
+        self.start(id, true, knobs, at);
+        self.send(at, Action::Strike { id, pitch, velocity, seconds });
+        Ok(())
     }
 
     fn timed_note(&mut self) -> i64 {
@@ -619,17 +644,9 @@ impl Reader {
         self.timed_notes
     }
 
-    fn send(&mut self, at: f64, action: Action) -> Result<(), String> {
+    fn send(&mut self, at: f64, action: Action) {
         let at = at.max(self.arrived);
-        let room = if at > self.arrived + SOON { LATER } else { 2 * LATER };
-        if self.later.len() >= room {
-            if action != Action::Panic {
-                return Err("too much at once, so it was dropped".into());
-            }
-            self.later.clear();
-        }
         enqueue(&mut self.later, Event { at, action });
-        Ok(())
     }
 }
 
@@ -759,6 +776,16 @@ impl<'a> Args<'a> {
         let lead = crate::vox::onset_lead_ms(&syllable) as f64 / 1000.0;
         let boundary = syllable.boundary;
         Ok(Some((Word { phones, len, boundary }, lead)))
+    }
+
+    /// The value of `name`, a control of the panel.
+    fn panel(&mut self, name: &str) -> Result<Action, String> {
+        let param = Param::from_name(name).ok_or_else(|| unknown(name))?;
+        if !is_panel_knob(param) {
+            return Err(format!("{name} belongs to a song's track, not to the live panel"));
+        }
+        let value = param.clamp(self.number(name)? as f32);
+        Ok(Action::Param { param, value })
     }
 
     /// The rest: pairs of a name and a value, for one voice.
@@ -973,10 +1000,10 @@ mod tests {
         rig.block(480);
         let (at, id) = (rig.now + 0.05, 1);
         let pitch = Pitch::new(60.0).unwrap();
-        rig.reader.send(at, Action::Claim { id, sung: false }).unwrap();
+        rig.reader.send(at, Action::Claim { id, sung: false });
         rig.block(480);
         let strike = Action::Strike { id, pitch, velocity: 0.8, seconds: f64::INFINITY };
-        rig.reader.send(at, strike).unwrap();
+        rig.reader.send(at, strike);
         rig.now += 0.005; // the next callback comes 5 ms late
         for _ in 0..8 {
             rig.block(480);
@@ -1311,6 +1338,13 @@ mod tests {
         rig.send(&bundle(tag(1000.3), &[packet("/patina/say", &hiss)]));
         let left = left_after(&mut rig, 0.5);
         assert!(left < 1e-3, "a syllable began without its note: {left}");
+        // nor when only its last word makes no sense
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/param/vox_dry", &[F(0.9)]));
+        let typo = [S("S:9000-IY"), S("A2"), F(0.8), F(0.1), S("cutof"), F(900.0)];
+        rig.send(&packet("/patina/say", &typo));
+        let left = left_after(&mut rig, 0.5);
+        assert!(left < 1e-3, "a syllable began before its message was read: {left}");
     }
 
     /// A sender whose clock is a second behind, with only its offs tagged: both
