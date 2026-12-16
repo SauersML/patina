@@ -70,6 +70,10 @@ const BOW_SPEED: f64 = 1.8;
 /// How much a plate at plt_bloom=1 stretches: a full blow bends it several
 /// thicknesses, as a big thin tam-tam is bent.
 const THIN: f64 = 6.0;
+/// By what share of its energy leading psi back to sqrt(2 V) may make a plate
+/// gain (see `Plate::given`). A plate that rings as it should needs
+/// under a hundredth: the leading takes more than it gives.
+const LENT: f64 = 0.02;
 /// Below this output (relative to a full blow's order of 1) a plate is still.
 const STILL: f64 = 1e-6;
 
@@ -316,6 +320,10 @@ struct Plate {
     psi: f64,
     last: f64,
     most: f64,
+    /// the share of the energy that leading psi back has added, less what it
+    /// took, and the energy (`kept`) that is a share of
+    given: f64,
+    whole: f64,
     p: Vec<Lane>,
     y: Vec<Lane>,
     grad: Vec<Lane>,
@@ -380,6 +388,8 @@ impl Plate {
             psi: 0.0,
             last: 0.0,
             most: 0.0,
+            given: 0.0,
+            whole: 0.0,
             p: vec![Lane([0.0; 16]); nl / 16],
             y: vec![Lane([0.0; 16]); nl / 16],
             grad: vec![Lane([0.0; 16]); nl / 16],
@@ -443,6 +453,17 @@ impl Plate {
         }
         let (x, y) = (self.q[m], self.q1[m]);
         ((x * x + y * y - 2.0 * x * y * c) / s2).max(0.0)
+    }
+
+    /// What the stepping keeps, but for the losses: the swings as the samples
+    /// show them, and psi. (Times the step squared; `energy` weighs a swing
+    /// by its true speed instead.)
+    fn kept(&self, k2: f64) -> f64 {
+        let swings = (0..self.live).filter(|&m| self.a[m] > 0.0).map(|m| {
+            let (x, y) = (self.q[m], self.q1[m]);
+            x * x + y * y - x * y * self.b[m] / self.a[m].sqrt()
+        });
+        0.5 * (swings.sum::<f64>() + k2 * self.psi * self.psi)
     }
 }
 
@@ -952,12 +973,18 @@ impl PlateInstrument {
                 q.psi = (2.0 * v).sqrt();
                 q.last = 0.0; // (none yet)
                 q.most = 2.0 * v;
+                q.given = 0.0;
+                q.whole = q.kept(1.0 / (sr * sr));
             }
         } else if q.stretching {
             // the most it has stretched lately: it passes through nothing
             // twice a swing
             q.stretching = bloom > 0.0 && 0.5 * q.most > 1e-3 * bending * w1 * w1;
             q.most *= 0.98;
+            // (forgotten far slower than the plate rings out, or the gifts
+            // would hold it up)
+            q.given *= 0.9995;
+            q.whole = q.kept(1.0 / (sr * sr));
         }
         if n % 1024 == 0 && q.blows.is_empty() && q.bows.is_empty() {
             let moving = (0..self.ratios.len()).any(|m| q.amplitude2(m).sqrt() * self.ratios[m] > STILL);
@@ -1048,9 +1075,17 @@ impl PlateInstrument {
             let root = (2.0 * v).sqrt() + 1e-9 * w1;
             q.slope(modes, root);
             // psi lives between samples; rounding and curvature let it creep
-            // from sqrt(2 V), so it is led back gently
+            // from sqrt(2 V), so it is led back gently. But a small plate hit
+            // hard swings too fast for psi to follow: sqrt(2 V) stays above
+            // it, and led after it without end psi fed the plate until it
+            // burst. So the leading may take energy, and give only a little.
             if q.last > 0.0 {
-                q.psi += 0.02 * (0.5 * (root + q.last) - q.psi);
+                let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
+                let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
+                if gift <= 0.0 || q.given + gift < LENT {
+                    q.psi = led;
+                    q.given = (q.given + gift).max(0.0);
+                }
             }
             q.last = root;
             q.most = q.most.max(root * root);
@@ -1166,6 +1201,41 @@ mod tests {
         }
         let late = share(&p);
         assert!(late > 4.0 * early, "treble share {} then {}", early, late);
+    }
+
+    /// A small plate struck hard, whose stretching is faster than the
+    /// samples: it rings on and dies away, and never gains by itself.
+    #[test]
+    fn a_hard_blow_on_a_small_plate_does_not_feed_itself() {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        let blow = |sr: f32, key: u8, hard: f64, vel: f32, decay: f64| {
+            let mut p = PlateInstrument::new(&spec, sr);
+            p.p.hard = hard;
+            p.p.decay = decay;
+            p.note_on(key, semitones_up(key), vel);
+            p
+        };
+        let kept = |p: &PlateInstrument| p.plates[0].kept(1.0 / (p.sr * p.sr));
+        for (sr, key, hard, vel) in
+            [(48000.0, 60, 0.5, 0.8), (48000.0, 66, 0.35, 0.8), (48000.0, 86, 0.65, 0.8), (48000.0, 60, 0.5, 1.0), (44100.0, 67, 0.35, 0.8)]
+        {
+            let mut p = blow(sr, key, hard, vel, 1.0);
+            // (the blow is over, the stretching has begun)
+            run(&mut p, 0.005);
+            let mut least = kept(&p);
+            for ms in 6..150 {
+                run(&mut p, 0.001);
+                let now = kept(&p);
+                assert!(now > 0.0 && now < 1.05 * least, "{sr} Hz, key {key}, hard {hard}, {vel}, {ms} ms: {now:e} after {least:e}");
+                least = least.min(now);
+            }
+        }
+        // nor is one that rings for long held up by what it is given
+        let mut p = blow(48000.0, 64, 0.5, 0.8, 10.0);
+        run(&mut p, 0.2);
+        let early = kept(&p);
+        run(&mut p, 1.3);
+        assert!(kept(&p) < 0.8 * early, "{:e} after {early:e}", kept(&p));
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
