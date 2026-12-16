@@ -891,6 +891,40 @@ impl Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::piano::scale::key_scale;
+
+    /// A knob turned under a ringing key moves its modes about in the bank,
+    /// and every one of them goes on from where it was.
+    #[test]
+    fn a_ringing_key_keeps_its_partials_through_a_rebuild() {
+        let (sr, preset) = (48000.0, Preset::Grand);
+        let board = Board::new(preset, 18_000.0);
+        let (mut anvil, mut desk) = (Anvil::new(sr), Desk::default());
+        let was = Setup { hz: 130.8, detune: 1.0, decay: 1.0, corda: 0.0 };
+        for now in [Setup { decay: 1.4, ..was }, Setup { detune: 3.0, ..was }, Setup { hz: 131.5, ..was }] {
+            let mut k = Key::new(48, key_scale(48, preset), was, preset, &board, &anvil, &mut desk, sr);
+            k.strike(0, 3.0, 1.0, &mut anvil);
+            for _ in 0..200 {
+                k.render(0.0, &anvil);
+            }
+            let states = |k: &Key| {
+                let mut all: Vec<_> = k.back.iter().enumerate().map(|(i, b)| (b.0, i, (k.bank.z[i / G].0[i % G], k.bank.z[i / G].1[i % G]))).collect();
+                all.sort_by(|a, b| a.0.cmp(&b.0).then(a.2 .0.total_cmp(&b.2 .0)));
+                all
+            };
+            let before = states(&k);
+            k.build(now, &board, &anvil, &mut desk);
+            let after = states(&k);
+            let (mut moved, mut ringing) = (0, 0);
+            for (b, a) in before.iter().zip(&after) {
+                assert_eq!((b.0, b.2), (a.0, a.2), "{now:?}: partial {} goes on with another's state", b.0);
+                moved += (b.1 != a.1) as usize;
+                ringing += (b.2 != (0.0, 0.0)) as usize;
+            }
+            assert!(moved > 0 && ringing > 50, "{now:?} must move ringing modes: {moved} moved, {ringing} ring");
+        }
+    }
+
 
     /// The modes of a family reproduce the coupled equations they came from:
     /// a blow on three strings, integrated step by step, against the sum.
