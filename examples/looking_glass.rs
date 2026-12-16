@@ -447,6 +447,14 @@ fn main() {
             size: WINDOW_MIN,
             ..playing
         },
+        // (the longest name that Sync can show, in the narrowest room)
+        Scene {
+            name: "app-small-effects",
+            page: 2,
+            size: WINDOW_MIN,
+            patch: "echo 0.6\necho_beats 0.0833\necho_feedback 0.7\n",
+            ..OPENING
+        },
         Scene {
             name: "app-small-details",
             page: 1,

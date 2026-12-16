@@ -106,10 +106,11 @@ pub struct ParamValues {
     pub reverb_pre: f32,
     /// The reverb's input low cut, Hz (`reverb::LOW_CUT_OFF` = out).
     pub reverb_lowcut: f32,
-    /// The echo (echo.rs): insert level, time (s), feedback, loop
-    /// lowpass (Hz), ping-pong crossfeed.
+    /// The echo (echo.rs): insert level, time (s, or beats if above 0),
+    /// feedback, loop lowpass (Hz), ping-pong crossfeed.
     pub echo: f32,
     pub echo_time: f32,
+    pub echo_beats: f32,
     pub echo_feedback: f32,
     pub echo_tone: f32,
     pub echo_pingpong: f32,
@@ -368,6 +369,7 @@ impl Default for ParamValues {
             reverb_lowcut: crate::reverb::LOW_CUT_OFF,
             echo: 0.0,
             echo_time: 0.5,
+            echo_beats: 0.0,
             echo_feedback: 0.35,
             echo_tone: 3000.0,
             echo_pingpong: 0.0,
@@ -1950,6 +1952,9 @@ pub struct VoiceManager {
     noise_gain: f32, // smoothed
     spring: SpringReverb,
     echo: Echo,
+    /// The seconds the echo was last given: by the knob, or by a macro that has
+    /// it, and then `params` says where the knob stands instead.
+    echo_time: f32,
     lfo: Lfo,
     substrate: Substrate,
     prev_current: f32,
@@ -2129,6 +2134,7 @@ impl VoiceManager {
             noise_gain: 0.0,
             spring: SpringReverb::new(sample_rate),
             echo: Echo::new(sample_rate),
+            echo_time: params.echo_time,
             lfo: Lfo::new(sample_rate),
             substrate: Substrate::new(sample_rate),
             prev_current: 0.0,
@@ -3007,6 +3013,7 @@ impl VoiceManager {
                 return;
             }
             self.beat_step = step;
+            self.time_echo();
             for inst in self.instruments.iter_mut().flatten() {
                 inst.set_clock(self.song_beat, step);
             }
@@ -5410,8 +5417,21 @@ impl VoiceManager {
     }
 
     pub fn set_echo_time(&mut self, seconds: f32) {
-        self.params.echo_time = Param::EchoTime.clamp(seconds);
-        self.echo.set_time(self.params.echo_time);
+        self.echo_time = Param::EchoTime.clamp(seconds);
+        self.params.echo_time = self.echo_time;
+        self.time_echo();
+    }
+
+    /// The echo's time in beats of the song's or the host's tempo (0: the
+    /// time in seconds counts).
+    pub fn set_echo_beats(&mut self, beats: f32) {
+        self.params.echo_beats = Param::EchoBeats.clamp(beats);
+        self.time_echo();
+    }
+
+    fn time_echo(&mut self) {
+        let (_, bpm) = self.song_clock();
+        self.echo.set_time(crate::echo::delay_s(self.echo_time, self.params.echo_beats, bpm));
     }
 
     pub fn set_echo_feedback(&mut self, feedback: f32) {
