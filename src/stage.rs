@@ -5,8 +5,10 @@
 // a guitar is said once and sounds the same in both. The notes come from the
 // host (keys.rs).
 
-use crate::host_params::{ParamDef, NUM_VOICES};
-use crate::song::{parse_song_text, Player};
+use std::sync::OnceLock;
+
+use crate::host_params::{param_defs, ParamDef, NUM_VOICES};
+use crate::song::{parse_song_text, Param, Player};
 use crate::voice_manager::VoiceManager;
 
 /// Which knobs an instrument has besides the effects.
@@ -79,21 +81,57 @@ pub fn engine(act: usize, sample_rate: f32) -> VoiceManager {
     vm
 }
 
-/// Where the knobs stand when `act` is taken up; `vm` is its engine.
-pub fn start(act: usize, vm: &VoiceManager, defs: &[ParamDef]) -> Vec<f32> {
-    let value = |def: &ParamDef| match def.param() {
-        None => act as f32,
-        Some(_) if family(act) == Family::Synth => def.default_value(),
-        Some(_) => def.read(vm).unwrap_or(def.default_value()),
-    };
-    defs.iter().map(value).collect()
+/// Where `act`'s knobs stand as it comes, indexed like `param_defs()`. The
+/// first call for an instrument builds it, so make that one early, and not on
+/// the audio thread.
+pub fn start(act: usize) -> &'static [f32] {
+    #[allow(clippy::declare_interior_mutable_const)]
+    const UNKNOWN: OnceLock<Vec<f32>> = OnceLock::new();
+    static STARTS: [OnceLock<Vec<f32>>; ACTS.len()] = [UNKNOWN; ACTS.len()];
+    let act = act.min(ACTS.len() - 1);
+    STARTS[act].get_or_init(|| {
+        let vm = (family(act) != Family::Synth).then(|| engine(act, 44_100.0));
+        let value = |def: &ParamDef| match (def.param(), &vm) {
+            (None, _) => act as f32,
+            (Some(_), Some(vm)) => def.read(vm).unwrap_or(def.default_value()),
+            (Some(_), None) => def.default_value(),
+        };
+        param_defs().iter().map(value).collect()
+    })
+}
+
+/// What a knob of an instrument's own does, in a sentence. Empty for the
+/// synth's and the effects'.
+#[rustfmt::skip]
+pub fn help(param: Param) -> &'static str {
+    match param {
+        Param::PnoTone => "How hard the hammers' felt is: soft and dark to hard and bright.",
+        Param::PnoCorda => "The left pedal: the hammers miss one string of each note, so it is softer and hollower. MIDI's CC67 moves it too.",
+        Param::PnoRes => "How strongly strings that are free to ring answer the ones you play. Most of it is heard with the pedal down.",
+        Param::PnoDecay => "How long every note rings.",
+        Param::PnoNoise => "The knock of the hammers and keys, and the dampers and pedal moving.",
+        Param::PnoLid => "The lid: closed and covered to open and bright.",
+        Param::PnoMic => "Where the microphones are: inside the lid to out in the room.",
+        Param::PnoWidth => "How wide the piano is between the speakers.",
+        Param::PnoDetune => "How far the strings of one note are out of tune with each other: still to swimming.",
+        Param::PnoStretch => "The tuner's stretch: low notes a little lower and high ones a little higher than the plain scale.",
+        Param::GtrPos => "Where the strings are plucked: near the bridge, thin and bright, to over the neck, round.",
+        Param::GtrFinger => "What plucks: a pick, quick and crisp, to a fingertip, slow and soft.",
+        Param::GtrEdge => "What the string slips off: a hard nail to soft flesh.",
+        Param::GtrPalm => "The side of the hand on the strings at the bridge: open to short and thumping.",
+        Param::GtrAction => "How high the strings lie over the frets. Low ones buzz when you play hard.",
+        Param::GtrSlide => "The longest a slide takes. Slides need the portamento switch, MIDI's CC65.",
+        Param::GtrVibRate => "How fast the vibrato swings. The modulation wheel says how wide.",
+        Param::GtrHuman => "How much one stroke differs from the next: a machine to a loose player.",
+        _ => "",
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::host_params::{self, Knobs};
-    use crate::song::{dispatch, EventKind, Param};
+    use crate::song::{dispatch, EventKind};
 
     const SR: f32 = 48_000.0;
 
@@ -118,6 +156,50 @@ mod tests {
         }
     }
 
+    /// Every knob of an instrument's own says what it does.
+    #[test]
+    fn every_knob_explains_itself() {
+        for def in param_defs() {
+            for act in (1..NAMES.len()).filter(|&a| def.is_own(a) && family(a) != Family::Drums) {
+                assert!(!help(def.param().unwrap()).is_empty(), "{}: `{}`", NAMES[act], def.id());
+            }
+        }
+    }
+
+    /// The wheels and switches reach the guitar: bent up two semitones, a
+    /// string sounds the note two frets higher, and one hammered on is not
+    /// plucked again.
+    #[test]
+    fn a_guitar_bends_and_hammers_on() {
+        const STEEL: usize = 3;
+        // Hz, by where the sound repeats best
+        let pitch = |vm: &mut VoiceManager| {
+            let x: Vec<f32> = (0..9_600).map(|_| vm.render_next().0).collect();
+            let alike = |lag: usize| -> f64 { (0..4_800).map(|i| (x[i] as f64 - x[i + lag] as f64).powi(2)).sum() };
+            let best = (90..260).min_by(|&a, &b| alike(a).total_cmp(&alike(b))).unwrap();
+            SR / best as f32
+        };
+        let near = |hz: f32, note: f32| {
+            let want = 440.0 * ((note - 69.0) / 12.0).exp2();
+            assert!((12.0 * (hz / want).log2()).abs() < 0.4, "{hz} Hz is not note {note} ({want} Hz)");
+        };
+        let mut vm = engine(STEEL, SR);
+        host_params::note_on(&mut vm, 0, 60, 0.7);
+        peak(&mut vm, 0.2);
+        near(pitch(&mut vm), 60.0);
+        vm.set_pitch_bend(2.0);
+        peak(&mut vm, 0.1);
+        near(pitch(&mut vm), 62.0);
+        vm.set_pitch_bend(0.0);
+        host_params::control_change(&mut vm, 68, 1.0);
+        host_params::note_on(&mut vm, 0, 63, 0.7);
+        peak(&mut vm, 0.1);
+        near(pitch(&mut vm), 63.0);
+        host_params::note_off(&mut vm, 0, 63);
+        peak(&mut vm, 0.1);
+        near(pitch(&mut vm), 60.0);
+    }
+
     /// Sending every knob where `start` has it changes nothing: what the host
     /// shows is what plays.
     #[test]
@@ -127,8 +209,7 @@ mod tests {
             let play = |turned: bool| {
                 let mut vm = engine(act, SR);
                 if turned {
-                    let start = start(act, &vm, &defs);
-                    Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| start[i]);
+                    Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| start(act)[i]);
                 }
                 host_params::note_on(&mut vm, 0, 45, 0.7);
                 (0..9_600).map(|_| vm.render_next()).collect::<Vec<_>>()

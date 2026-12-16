@@ -1,3 +1,4 @@
+use crate::guitar::hands::Gesture;
 use crate::buscomp::BusComp;
 use crate::chorus::{Chorus, ChorusMode};
 use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, DRUM_CHANNEL};
@@ -1820,6 +1821,14 @@ impl VoiceManager {
         self.hands.channel()
     }
 
+    /// The player's wheels and switches go to the instrument on the keys.
+    pub fn gesture(&mut self, gesture: Gesture) {
+        let i = crate::physical::instrument_for_channel(self.hands.channel());
+        if let Some(inst) = i.and_then(|i| self.instruments.get_mut(i)?.as_mut()) {
+            inst.gesture(gesture);
+        }
+    }
+
     /// Where a knob of the instrument on the keys stands, if it has it.
     pub fn keys_knob(&self, param: Param) -> Option<f32> {
         let i = crate::physical::instrument_for_channel(self.hands.channel())?;
@@ -3113,7 +3122,9 @@ impl VoiceManager {
     /// Pitch bend in semitones (a wheel typically spans +/-2). Slewed in
     /// render_next so stepped MIDI bend values never zipper.
     pub fn set_pitch_bend(&mut self, semitones: f32) {
-        self.bend_target = (semitones.clamp(-24.0, 24.0) / 12.0).exp2();
+        let semitones = semitones.clamp(-24.0, 24.0);
+        self.bend_target = (semitones / 12.0).exp2();
+        self.gesture(Gesture::Bend(semitones));
     }
 
     pub fn set_pitch_shift(&mut self, semitones: f32) {
@@ -3125,6 +3136,7 @@ impl VoiceManager {
     /// knob — full wheel adds 75 cents of swing.
     pub fn set_mod_wheel(&mut self, value: f32) {
         self.mod_wheel = Param::ModWheel.clamp(value);
+        self.gesture(Gesture::Vibrato(self.mod_wheel));
     }
 
     /// The player's sustain pedal (CC64). On lift, every note released under

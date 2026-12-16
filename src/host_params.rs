@@ -33,6 +33,7 @@
 // `host_params_shipped.txt` lists them, and a test compares.
 
 use crate::oscillator::Waveform;
+use crate::guitar::hands::Gesture;
 use crate::song::Param;
 use crate::stage::{self, Family};
 use crate::voice_manager::VoiceManager;
@@ -940,7 +941,8 @@ pub fn note_off(vm: &mut VoiceManager, channel: u8, note: u8) {
 /// Route one MIDI controller: the wheel, the pedals, and the two panic
 /// messages (all sound off, all notes off) a host sends on stop. `value` is
 /// 0..1. A piano's pedal has every position between up and down, and only a
-/// piano has the soft one.
+/// piano has the soft one. A guitar slides with the portamento switch and
+/// hammers on with the legato one.
 pub fn control_change(vm: &mut VoiceManager, cc: u8, value: f32) {
     match cc {
         1 => vm.set_mod_wheel(value),
@@ -948,7 +950,9 @@ pub fn control_change(vm: &mut VoiceManager, cc: u8, value: f32) {
             vm.set_sustain_pedal(value >= 0.5);
             Param::PnoPedal.apply(vm, value);
         }
+        65 => vm.gesture(Gesture::Slide(value >= 0.5)),
         67 => Param::PnoCorda.apply(vm, value),
+        68 => vm.gesture(Gesture::Legato(value >= 0.5)),
         120 | 123 => vm.all_notes_off(),
         _ => (),
     }
@@ -1064,8 +1068,7 @@ mod tests {
     fn an_instruments_knob_reaches_both_ends() {
         let defs = param_defs();
         for act in 1..stage::NAMES.len() {
-            let start = stage::start(act, &stage::engine(act, 48000.0), &defs);
-            for (def, start) in defs.iter().zip(start).filter(|(d, _)| d.is_own(act)) {
+            for (def, &start) in defs.iter().zip(stage::start(act)).filter(|(d, _)| d.is_own(act)) {
                 let ParamDef::Float(f) = def else { panic!("{}", def.id()) };
                 assert!(
                     start == f.default || (f.min < f.default && f.default < f.max),

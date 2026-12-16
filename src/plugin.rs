@@ -131,7 +131,7 @@ pub struct PatinaPlugin {
     vm: VoiceManager,
     /// Which instrument `vm` is, and where its knobs stand as it comes.
     act: usize,
-    starts: Vec<f32>,
+    starts: &'static [f32],
     /// The instrument the background task was last asked for.
     asked: usize,
     sample_rate: f32,
@@ -163,17 +163,16 @@ const AWAKE_S: f32 = 3.0;
 struct Spare {
     vm: VoiceManager,
     act: usize,
-    starts: Vec<f32>,
     sample_rate: f32,
     fresh: bool,
 }
 
 impl Spare {
-    fn new(act: usize, sample_rate: f32, defs: &[ParamDef]) -> Self {
-        let vm = stage::engine(act, sample_rate);
+    fn new(act: usize, sample_rate: f32) -> Self {
+        // (so that the audio thread finds it ready)
+        stage::start(act);
         Self {
-            starts: stage::start(act, &vm, defs),
-            vm,
+            vm: stage::engine(act, sample_rate),
             act,
             sample_rate,
             fresh: true,
@@ -184,15 +183,15 @@ impl Spare {
 impl Default for PatinaPlugin {
     fn default() -> Self {
         let params = Arc::new(PatinaParams::default());
-        let Spare { vm, act, starts, sample_rate, .. } = Spare::new(0, 44100.0, &params.defs);
+        let Spare { vm, act, sample_rate, .. } = Spare::new(0, 44100.0);
         Self {
             knobs: Knobs::new(&params.defs),
             clock: HostClock::default(),
-            spare: Arc::new(Mutex::new(Spare::new(act, sample_rate, &params.defs))),
+            spare: Arc::new(Mutex::new(Spare::new(act, sample_rate))),
             params,
             vm,
             act,
-            starts,
+            starts: stage::start(act),
             asked: act,
             sample_rate,
             played: false,
@@ -258,7 +257,7 @@ impl PatinaPlugin {
     /// for all instruments: a knob of this one's own that stands there is
     /// where this one comes with it.
     fn apply_params(&mut self, frames: usize) {
-        let (params, act, starts) = (&self.params, self.act, &self.starts);
+        let (params, act, starts) = (&self.params, self.act, self.starts);
         self.knobs.turn(&params.defs, &mut self.vm, frames, |i| {
             let (def, value) = (&params.defs[i], params.value(i));
             // (it comes back from the host's 0..1 a hair off)
@@ -277,7 +276,7 @@ impl PatinaPlugin {
         }
         std::mem::swap(&mut self.vm, &mut spare.vm);
         std::mem::swap(&mut self.act, &mut spare.act);
-        std::mem::swap(&mut self.starts, &mut spare.starts);
+        self.starts = stage::start(self.act);
         spare.fresh = false;
         self.refill = true;
         true
@@ -286,8 +285,8 @@ impl PatinaPlugin {
     /// Build the engine here and now, with a spare.
     fn rebuild(&mut self) {
         let act = self.params.act();
-        let new = Spare::new(act, self.sample_rate, &self.params.defs);
-        (self.vm, self.act, self.starts) = (new.vm, new.act, new.starts);
+        self.vm = stage::engine(act, self.sample_rate);
+        (self.act, self.starts) = (act, stage::start(act));
         self.asked = act;
     }
 }
@@ -317,10 +316,10 @@ impl Plugin for PatinaPlugin {
     type BackgroundTask = (usize, f32);
 
     fn task_executor(&mut self) -> TaskExecutor<Self> {
-        let (spare, params) = (Arc::clone(&self.spare), Arc::clone(&self.params));
+        let spare = Arc::clone(&self.spare);
         Box::new(move |(act, sample_rate)| {
             // Built and freed outside the lock: a reset meanwhile must not wait
-            let mut next = Spare::new(act, sample_rate, &params.defs);
+            let mut next = Spare::new(act, sample_rate);
             let mut spare = spare.lock();
             // (an `initialize` at another rate since then has its own spare)
             if spare.sample_rate == sample_rate {
@@ -346,7 +345,7 @@ impl Plugin for PatinaPlugin {
         if self.sample_rate != buffer_config.sample_rate || self.act != self.params.act() {
             self.sample_rate = buffer_config.sample_rate;
             self.rebuild();
-            *self.spare.lock() = Spare::new(self.act, self.sample_rate, &self.params.defs);
+            *self.spare.lock() = Spare::new(self.act, self.sample_rate);
             self.engine_changed();
         }
         context.set_latency_samples(self.latency_samples());

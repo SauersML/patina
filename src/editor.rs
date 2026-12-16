@@ -93,7 +93,9 @@ impl EditorState {
     /// rhythm card strips voice prefixes); `compact` selects pad density.
     fn pknob(&mut self, ui: &mut egui::Ui, id: &str, label: Option<&str>, compact: bool) {
         let (idx, fd) = self.float(id);
-        let (name, min, max, default, display) = (fd.name, fd.min, fd.max, fd.default, fd.display);
+        // (its place as this instrument comes, for a double click)
+        let default = stage::start(self.act())[idx];
+        let (name, min, max, display) = (fd.name, fd.min, fd.max, fd.display);
         let label = label.unwrap_or(name);
         let logarithmic = matches!(display, Display::Seconds | Display::Hertz);
         let mut value = self.host.get(idx);

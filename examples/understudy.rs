@@ -34,7 +34,7 @@ fn play(events: &[(f64, MidiMessage)], sound: &str) -> Result<Vec<f32>, Error> {
 
     let defs = host_params::param_defs();
     let mut vm = stage::engine(act, SR);
-    let mut values = stage::start(act, &vm, &defs);
+    let mut values = stage::start(act).to_vec();
     for knob in knobs {
         let (id, value) = knob.split_once('=').unwrap();
         let i = defs.iter().position(|d| d.id() == id && d.shown(act)).ok_or(format!("{name} has no `{id}`"))?;

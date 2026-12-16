@@ -7,6 +7,7 @@
 // fretting hand moves, bends and damps strings.
 
 use super::body::GuitarBody;
+use super::hands::{Gesture, Hands, How};
 use super::string::{GString, PluckSpec, Touch};
 use super::{DampHow, FretMove, GtrEvent, GtrParams, GuitarSpec, STRINGS};
 use crate::rng::Rng;
@@ -161,8 +162,8 @@ pub struct GuitarInstrument {
     pos_set: bool,
     /// the song set `gtr_edge` (else the edge follows the hand)
     edge_set: bool,
-    /// which string a MIDI-style key is sounding on
-    keys: [Option<u8>; STRINGS],
+    /// who plays it from a keyboard
+    hands: Hands,
     /// the hands' moves, by the sample they happen on
     queue: Vec<(u64, Action)>,
     /// events heard ahead of time (a song's), by the sample they are due
@@ -221,7 +222,7 @@ impl GuitarInstrument {
             harm_pin: [None; STRINGS],
             pos_set: false,
             edge_set: false,
-            keys: [None; STRINGS],
+            hands: Hands::default(),
             queue: Vec::with_capacity(64),
             pending: Vec::with_capacity(64),
             released: [0; STRINGS],
@@ -707,45 +708,73 @@ impl GuitarInstrument {
 
     // --- keys (MIDI and plain notes) --------------------------------------
 
-    /// A key without a string: the string where it lies lowest on the neck
-    /// (a free one first).
+    /// A key without a string: the hands choose one (hands.rs).
     pub fn note_on(&mut self, key: u8, _hz: f64, vel: f32) {
-        let mut best: Option<(i32, usize)> = None;
-        for s in 0..STRINGS {
-            // (a string tuned some cents off still frets the same notes)
-            let open = (self.spec.tuning[s] + self.spec.capo as f32).round();
-            let fret = key as f32 - open;
-            if !(0.0..=19.0).contains(&fret) {
-                continue;
-            }
-            let busy = self.keys[s].is_some() as i32 * 100;
-            let score = busy + fret as i32;
-            if best.map_or(true, |b| score < b.0) {
-                best = Some((score, s));
-            }
+        let Some((s, fret, how)) = self.hands.press(key, &self.open_keys()) else { return };
+        self.finger(s, fret, how);
+        if how == How::Pluck {
+            self.event(&GtrEvent::Pluck { s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0 });
         }
-        let Some((_, s)) = best else { return };
-        self.keys[s] = Some(key);
-        let fret = key as f32 - (self.spec.tuning[s] + self.spec.capo as f32).round();
-        self.event(&GtrEvent::Fret { s: s as u8, fret, how: FretMove::Place });
-        self.event(&GtrEvent::Pluck { s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0 });
     }
 
     pub fn note_off(&mut self, key: u8) {
-        for s in 0..STRINGS {
-            if self.keys[s] == Some(key) {
-                self.keys[s] = None;
-                self.damp(s, DampHow::Lift);
-            }
+        match self.hands.lift(key, &self.open_keys()) {
+            Some((s, Some((fret, how)))) => self.finger(s, fret, how),
+            Some((s, None)) => self.damp(s, DampHow::Lift),
+            None => {}
         }
     }
 
     pub fn bend_key(&mut self, key: u8, semitones: f32, seconds: f32) {
         for s in 0..STRINGS {
-            if self.keys[s] == Some(key) {
+            if self.hands.on(Some(key)).any(|on| on == s) {
                 self.event(&GtrEvent::Bend { s: s as u8, semis: semitones, secs: seconds as f64 });
             }
         }
+    }
+
+    /// The player's wheels and switches.
+    pub fn gesture(&mut self, gesture: Gesture) {
+        self.hands.set(gesture);
+        // (what the keys said comes first)
+        while let Some(i) = self.pending.iter().position(|e| e.0 <= self.clock) {
+            let (_, ev) = self.pending.remove(i);
+            self.apply(&ev);
+        }
+        for s in 0..STRINGS {
+            if self.hands.on(None).any(|on| on == s) {
+                for ev in self.sway(s) {
+                    self.apply(&ev);
+                }
+            }
+        }
+    }
+
+    /// The key each string plays at fret 0. (A string tuned some cents off
+    /// still frets the same notes.)
+    fn open_keys(&self) -> [f32; STRINGS] {
+        std::array::from_fn(|s| (self.spec.tuning[s] + self.spec.capo as f32).round())
+    }
+
+    /// The fretting hand takes string `s` to `fret`.
+    fn finger(&mut self, s: usize, fret: f32, how: How) {
+        let at = s as u8;
+        match how {
+            How::Pluck => self.event(&GtrEvent::Fret { s: at, fret, how: FretMove::Place }),
+            How::Hammer => self.event(&GtrEvent::Fret { s: at, fret, how: FretMove::Hammer }),
+            How::Pull => self.event(&GtrEvent::Fret { s: at, fret, how: FretMove::Pull }),
+            How::Slide => self.event(&GtrEvent::Slide { s: at, fret, secs: self.p.slide as f64 }),
+        }
+        // (a new fret lets go of a bend)
+        for ev in self.sway(s) {
+            self.event(&ev);
+        }
+    }
+
+    /// Takes string `s` where the wheels are.
+    fn sway(&self, s: usize) -> [GtrEvent; 2] {
+        let (s, (semis, depth)) = (s as u8, self.hands.sway());
+        [GtrEvent::Bend { s, semis, secs: 0.01 }, GtrEvent::Vibrato { s, depth }]
     }
 
     /// The strings' summed vertical force on the bridge in the sample just

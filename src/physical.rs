@@ -1954,6 +1954,14 @@ impl Instrument {
         }
     }
 
+    /// The player's wheels and switches, where a player of this body has a
+    /// use for them.
+    pub fn gesture(&mut self, gesture: crate::guitar::hands::Gesture) {
+        if let Body::Guitar(g) = &mut self.body {
+            g.gesture(gesture);
+        }
+    }
+
     /// Where one of this body's knobs stands, for a panel. None: it has no
     /// such knob, or doesn't tell.
     pub fn knob(&self, param: Param) -> Option<f32> {

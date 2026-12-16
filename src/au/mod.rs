@@ -183,6 +183,9 @@ struct AuUnit {
     state: Mutex<UnitState>,
     listeners: Mutex<Vec<Listener>>,
     notifies: Mutex<Vec<RenderNotify>>,
+    /// The knobs of each instrument as it was left for another one (empty: it
+    /// wasn't), so that trying a guitar doesn't cost anybody their synth.
+    left: Mutex<Vec<Vec<f32>>>,
 }
 
 unsafe impl Send for AuUnit {}
@@ -223,6 +226,7 @@ impl AuUnit {
             }),
             listeners: Mutex::new(Vec::new()),
             notifies: Mutex::new(Vec::new()),
+            left: Mutex::new(Vec::new()),
         }
     }
 
@@ -274,19 +278,22 @@ impl AuUnit {
         drop(retired);
     }
 
-    /// Take up the instrument the choice stands on, as a preset would: every
-    /// knob goes where this instrument has it. Builds an engine, so never from
+    /// Take up the instrument the choice stands on: its knobs go where they
+    /// were when it was `left` for another one, or else where it comes with
+    /// them. The knobs it doesn't have stay, and so do the synth's own (a
+    /// project saved as a piano has them too). Builds an engine, so never from
     /// the render thread.
-    fn take_up_instrument(&self) {
+    fn take_up_instrument(&self, left: &[f32]) {
         let act = self.act();
-        let sample_rate = self.state.lock().sample_rate as f32;
-        let vm = stage::engine(act, sample_rate);
-        for (i, value) in stage::start(act, &vm, &self.defs).into_iter().enumerate() {
-            if i != host_params::INSTRUMENT {
-                self.set_value(i, value);
+        let values = if left.is_empty() { stage::start(act) } else { left };
+        for (i, value) in values.iter().enumerate() {
+            let def = &self.defs[i];
+            let stays = left.is_empty() && act == 0 && def.is_own(act);
+            if i != host_params::INSTRUMENT && def.shown(act) && !stays {
+                self.set_value(i, *value);
             }
         }
-        self.swap_engine(act, vm);
+        self.follow_instrument();
     }
 
     /// The knobs have all moved, the choice of instrument maybe among them (a
@@ -324,8 +331,14 @@ impl AuUnit {
     fn host_sets(&self, id: usize, value: f32) {
         let before = self.act();
         self.set_value(id, value);
-        if self.act() != before {
-            self.take_up_instrument();
+        let act = self.act();
+        if act != before {
+            let mut left = self.left.lock();
+            left.resize(stage::NAMES.len(), Vec::new());
+            left[before] = (0..self.defs.len()).map(|i| self.value(i)).collect();
+            let back = left[act].clone();
+            drop(left);
+            self.take_up_instrument(&back);
             self.tell_instrument();
             self.tell_latency();
         }
@@ -477,11 +490,6 @@ impl AuUnit {
                 return kAudioUnitErr_InvalidPropertyValue;
             }
 
-            // A preset always describes the complete surface: reset to
-            // defaults, then lay the saved values on top.
-            for (i, def) in self.defs.iter().enumerate() {
-                self.set_value(i, def.default_value());
-            }
             let data = get("data");
             // CFDataGetBytePtr can be null (empty CFData), and from_raw_parts
             // with a null pointer is UB even for a zero length.
@@ -490,22 +498,34 @@ impl AuUnit {
             } else {
                 std::ptr::null()
             };
+            let mut saved = "";
             if !ptr.is_null() {
                 let len = CFDataGetLength(data).max(0) as usize;
                 let bytes = std::slice::from_raw_parts(ptr, len);
                 if let Ok(text) = std::str::from_utf8(bytes) {
-                    for line in text.lines() {
-                        let mut parts = line.splitn(2, ' ');
-                        let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
-                            continue;
-                        };
-                        let Ok(v) = raw.trim().parse::<f32>() else {
-                            continue;
-                        };
-                        if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
-                            self.set_value(idx, v);
-                        }
-                    }
+                    saved = text;
+                }
+            }
+            // A preset always describes the complete surface: reset to where
+            // its instrument comes with every knob, then lay the saved values
+            // on top. (From before there were instruments: the synth.)
+            let instrument = self.defs[host_params::INSTRUMENT].id();
+            let act = saved.lines().find_map(|line| line.strip_prefix(instrument)?.trim().parse::<f32>().ok());
+            self.set_value(host_params::INSTRUMENT, act.unwrap_or(0.0));
+            for (i, value) in stage::start(self.act()).iter().enumerate() {
+                self.set_value(i, *value);
+            }
+            self.left.lock().clear();
+            for line in saved.lines() {
+                let mut parts = line.splitn(2, ' ');
+                let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
+                    continue;
+                };
+                let Ok(v) = raw.trim().parse::<f32>() else {
+                    continue;
+                };
+                if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
+                    self.set_value(idx, v);
                 }
             }
 
@@ -590,12 +610,9 @@ fn param_range(def: &ParamDef) -> (f32, f32) {
     }
 }
 
-fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
+fn fill_parameter_info(def: &ParamDef, default: f32, info: &mut AudioUnitParameterInfo) {
     let (min, max) = param_range(def);
-    let (name, default) = match def {
-        ParamDef::Float(fd) => (fd.name, fd.default),
-        ParamDef::Choice(cd) => (cd.name, cd.default as f32),
-    };
+    let name = def.name();
     let bytes = name.as_bytes();
     let n = bytes.len().min(51);
     for (i, b) in bytes[..n].iter().enumerate() {
@@ -891,7 +908,8 @@ unsafe extern "C" fn au_get_property(
         kAudioUnitProperty_ParameterInfo => {
             gate!(AudioUnitParameterInfo);
             let mut info: AudioUnitParameterInfo = std::mem::zeroed();
-            fill_parameter_info(&unit.defs[elem as usize], &mut info);
+            let default = stage::start(unit.act())[elem as usize];
+            fill_parameter_info(&unit.defs[elem as usize], default, &mut info);
             write_out(info, out_data, io_size)
         }
         kAudioUnitProperty_ParameterValueStrings => {
@@ -1173,7 +1191,7 @@ unsafe extern "C" fn au_set_property(
                     return kAudioUnitErr_InvalidPropertyValue;
                 };
                 unit.set_value(host_params::INSTRUMENT, act as f32);
-                unit.take_up_instrument();
+                unit.take_up_instrument(&[]);
                 Some(name.to_string())
             } else {
                 let Some((name, patch)) = crate::patch::FACTORY.get(preset.presetNumber as usize)
@@ -2383,6 +2401,7 @@ mod tests {
         let unit = u.unit();
         let id = |name: &str| unit.defs.iter().position(|d| d.id() == name).unwrap();
         assert!(list(&u).contains(&"cutoff") && !list(&u).contains(&"pno_mic"));
+        unit.set_value(id("cutoff"), 700.0);
         let synth = unsafe { unit.save_state() };
 
         choose(&u, PIANO);
@@ -2394,7 +2413,12 @@ mod tests {
         }
         assert_eq!(unit.value(id("reverb_wet")), 0.3);
 
+        // Trying it costs nobody their synth, nor going back the piano
         unit.set_value(id("pno_mic"), 0.7);
+        choose(&u, 0);
+        assert_eq!((unit.value(id("cutoff")), unit.value(id("reverb_wet"))), (700.0, 0.0));
+        choose(&u, PIANO);
+        assert_eq!((unit.value(id("pno_mic")), unit.value(id("reverb_wet"))), (0.7, 0.3));
         let piano = unsafe { unit.save_state() };
         let restored = TestUnit::initialized();
         unsafe {
@@ -2408,6 +2432,8 @@ mod tests {
             load(piano);
             assert_eq!(playing(&restored), PIANO);
             assert_eq!(restored.unit().value(id("pno_mic")), 0.7);
+            choose(&restored, 0);
+            assert_eq!(restored.unit().value(id("cutoff")), 700.0);
             load(synth);
             assert_eq!(playing(&restored), 0);
             CFRelease(piano);
