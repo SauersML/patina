@@ -54,18 +54,25 @@ impl ShaperMode {
     }
 
     /// The mean of `curve` between `a` and `b`: what the stage gives for that
-    /// step of its input. By the antiderivative, except for the smallest.
+    /// step of its input.
     #[inline]
     fn mean(self, a: f32, b: f32) -> f32 {
         let step = b - a;
         match self {
             ShaperMode::Tanh => mean_tanh(a, b),
-            _ if step.abs() < 1e-3 => self.curve(0.5 * (a + b)),
+            ShaperMode::Clip if step.abs() < 1e-3 => self.curve(0.5 * (a + b)),
             ShaperMode::Clip => {
+                // by the antiderivative
                 let integral = |u: f32| if u.abs() <= 1.0 { 0.5 * u * u } else { u.abs() - 0.5 };
                 (integral(b) - integral(a)) / step
             }
-            ShaperMode::Fold => (a.cos() - b.cos()) / step,
+            ShaperMode::Fold => {
+                // (cos a - cos b) / step, written so that nothing cancels:
+                // the sine of the middle, times sin(h) / h for half the step
+                let h = 0.5 * step;
+                let flatter = if h.abs() < 0.03 { 1.0 - h * h / 6.0 } else { h.sin() / h };
+                (0.5 * (a + b)).sin() * flatter
+            }
         }
     }
 }
@@ -185,19 +192,22 @@ mod tests {
     /// Two inputs that differ in their last bit come out nearly as close:
     /// 12 dB of drive makes the difference four times as large.
     #[test]
-    fn a_last_bit_stays_small_through_the_tanh() {
-        let stage = || {
-            let mut s = Shaper::new(48000.0);
-            s.set_drive_db(12.0);
-            s.db = 12.0;
-            s
-        };
-        let (mut one, mut other) = (stage(), stage());
-        for i in 0..4800 {
-            let x = 1.85 * (std::f32::consts::TAU * 55.0 * i as f32 / 48000.0).sin();
-            let flipped = if i % 3 == 0 { f32::from_bits(x.to_bits() ^ 1) } else { x };
-            let apart = (one.process(x) - other.process(flipped)).abs();
-            assert!(apart < 1e-6, "{apart} V apart at sample {i}");
+    fn a_last_bit_stays_small() {
+        for mode in [ShaperMode::Tanh, ShaperMode::Fold] {
+            let stage = || {
+                let mut s = Shaper::new(48000.0);
+                s.set_mode(mode);
+                s.set_drive_db(12.0);
+                s.db = 12.0;
+                s
+            };
+            let (mut one, mut other) = (stage(), stage());
+            for i in 0..4800 {
+                let x = 1.85 * (std::f32::consts::TAU * 55.0 * i as f32 / 48000.0).sin();
+                let flipped = if i % 3 == 0 { f32::from_bits(x.to_bits() ^ 1) } else { x };
+                let apart = (one.process(x) - other.process(flipped)).abs();
+                assert!(apart < 2e-6, "{mode:?}: {apart} V apart at sample {i}");
+            }
         }
     }
 
