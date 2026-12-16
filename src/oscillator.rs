@@ -127,16 +127,18 @@ pub struct Oscillator {
     held: Held,
 }
 
-/// One sample's saw and pulse, before gain and mixing. Under hard sync an
-/// edge is known only once the master has wrapped, too late to round the
-/// sample before it; so that sample waits here for one step.
+/// One sample before its last edge. Under hard sync an edge is known only
+/// once the master has wrapped, too late to round the sample before it; so
+/// that sample waits here for one step.
 #[derive(Clone, Copy, Default)]
 struct Held {
     t: f32,
     hz: f32,
     duty: f32,
-    saw: f32,
-    pulse: f32,
+    /// The pulse is up.
+    high: bool,
+    /// What its edges add to it so far.
+    round: f32,
 }
 
 impl Held {
@@ -291,7 +293,30 @@ impl Oscillator {
         }
 
         let (t, hz) = (self.phase as f32, self.last_hz);
-        self.convert(t, hz, |o| o.polyblep_saw(t, hz), |o| o.polyblep_pulse(t, hz))
+        let dt = hz / self.sample_rate;
+        // As in the sub: one comparison for the level and the falling edge
+        let (high, from_fall) = if t < self.duty {
+            (true, t - self.duty + 1.0)
+        } else {
+            (false, t - self.duty)
+        };
+        let mut y = self.convert(t, hz, high);
+        let (wrap, fall) = (self.polyblep(t, dt), self.polyblep(from_fall, dt));
+        if wrap != 0.0 {
+            y += 0.5 * wrap * self.jump(hz, (1.0, false), (0.0, true));
+        }
+        if fall != 0.0 {
+            y += 0.5 * fall * self.jump(hz, (self.duty, true), (self.duty, false));
+        }
+        y
+    }
+
+    /// How far the output jumps, in volts, where the ramp and the pulse go
+    /// from one state to another. Taken behind the output stage: an edge
+    /// rounded in front of it would be bent out of shape there, and whistle.
+    #[inline(never)]
+    fn jump(&self, hz: f32, from: (f32, bool), to: (f32, bool)) -> f32 {
+        self.convert(to.0, hz, to.1) - self.convert(from.0, hz, from.1)
     }
 
     /// This step's pitch and comparator threshold: drift, tolerances and
@@ -329,9 +354,7 @@ impl Oscillator {
     /// Hard sync comes on: the next `step_synced` hands out what stands now.
     pub fn hold(&mut self) {
         let t = self.phase as f32;
-        let (hi, lo) = self.rails();
-        let pulse = if t < self.duty { hi } else { lo };
-        self.held = Held { t, hz: self.last_hz, duty: self.duty, saw: 2.0 * t - 1.0, pulse };
+        self.held = Held { t, hz: self.last_hz, duty: self.duty, high: t < self.duty, round: 0.0 };
     }
 
     /// `step` for a core that another one resets (the 2600's VCO1->VCO2
@@ -339,7 +362,7 @@ impl Oscillator {
     /// BEFORE this one, whose edges are all known by now, so every edge is
     /// rounded on both sides, at its own height, and none that a reset
     /// prevented. The first call follows `hold`.
-    /// (Triangle and sine ride the plain reset: mild, and rarely synced.)
+    /// (A triangle's corners don't know about the reset: mild, rarely synced.)
     pub fn step_synced(
         &mut self,
         common_drift: f32,
@@ -350,9 +373,9 @@ impl Oscillator {
     ) -> f32 {
         // (over a cycle a sample there is nothing left to round)
         let dt = self.tune(common_drift, pitch_mult, pulse_width).min(0.999);
-        let (hi, lo) = self.rails();
+        let hz = self.last_hz;
         let mut last = self.held;
-        let (mut saw, mut pulse) = (0.0f32, 0.0f32);
+        let mut round = 0.0f32;
         // Walk from the last sample to this one. A leg ends where the ramp
         // wraps or is reset; `left` is how many samples are still to go.
         let mut left = 1.0f64;
@@ -366,43 +389,36 @@ impl Oscillator {
             let phase = self.phase + (left - end) * dt;
             // The comparator flips where ramp and threshold cross
             let (a, b) = (past_duty(self.phase, left), past_duty(phase, end));
-            if (a < 0.0) != (b < 0.0) {
-                let height = if b < 0.0 { hi - lo } else { lo - hi };
+            let (was, high) = (a < 0.0, b < 0.0);
+            if was != high {
                 let x = end + (left - end) * b / (b - a);
-                Held::edge(height, x as f32, &mut last.pulse, &mut pulse);
+                let t = (self.phase + (left - x) * dt) as f32;
+                Held::edge(self.jump(hz, (t, was), (t, high)), x as f32, &mut last.round, &mut round);
             }
             if wrap < stop && reset.take().is_none() {
                 self.phase = phase;
-                break b < 0.0;
+                break high;
             }
             // Down to 0 from wherever the ramp stood; the pulse goes up,
             // unless it was
-            Held::edge(-2.0 * phase as f32, end as f32, &mut last.saw, &mut saw);
-            if b >= 0.0 {
-                Held::edge(hi - lo, end as f32, &mut last.pulse, &mut pulse);
-            }
+            let height = self.jump(hz, (phase as f32, high), (0.0, true));
+            Held::edge(height, end as f32, &mut last.round, &mut round);
             self.phase = 0.0;
             left = end;
         };
         self.last_wrap_frac = (left < 1.0).then_some(left as f32);
-        let t = self.phase as f32;
-        self.held = Held {
-            t,
-            hz: self.last_hz,
-            duty: self.duty,
-            saw: 2.0 * t - 1.0 + saw,
-            pulse: if high { hi } else { lo } + pulse,
-        };
+        self.held = Held { t: self.phase as f32, hz, duty: self.duty, high, round };
         if !wave {
             return 0.0;
         }
-        self.convert(last.t, last.hz, |_| last.saw, |_| last.pulse)
+        self.convert(last.t, last.hz, last.high) + last.round
     }
 
-    /// The converters and the mixer behind the ramp at `t`, running at `hz`,
-    /// its saw and pulse already rounded.
+    /// The converters, the mixer and the output stage behind the ramp at `t`,
+    /// running at `hz`, with the pulse up or down. Corners are rounded in
+    /// here, edges are not: that is left to whoever knows where they lie.
     #[inline]
-    fn convert(&self, t: f32, hz: f32, saw: impl Fn(&Self) -> f32, pulse: impl Fn(&Self) -> f32) -> f32 {
+    fn convert(&self, t: f32, hz: f32, high: bool) -> f32 {
         // Output levels are a circuit fact per maker. Moog 901B alignment
         // targets are deliberately UNEQUAL (saw 0.50 Vac, sine 0.50, tri
         // 0.65, pulse 1.2 — peak ratios below), so switching waveforms
@@ -421,13 +437,16 @@ impl Oscillator {
         // phase-locked — one core, parallel converter boards, exactly the
         // hardware topology.
         let saw_out = |o: &Self| {
-            let s = saw(o);
+            let s = 2.0 * t - 1.0;
             // Integrator sag is a 901-era discrete-core trait; the
             // 4027-1 generation rides a cleaner, more linear ramp —
             // scaled by the same trim culture as skew and duty
             amp_saw * (s + o.curvature * o.trim() * (s * s - 1.0 / 3.0))
         };
-        let pulse_out = |o: &Self| amp_pulse * pulse(o);
+        let pulse_out = |o: &Self| {
+            let (hi, lo) = o.rails();
+            amp_pulse * if high { hi } else { lo }
+        };
         let tri_out =
             |o: &Self| amp_tri * o.fold_triangle(o.polyblep_triangle(t, hz));
         let sine_out = |o: &Self| {
@@ -529,16 +548,6 @@ impl Oscillator {
     }
 
     /// Where the pulse stands, up and down, against the saw's 1.
-    #[inline]
-    fn rails(&self) -> (f32, f32) {
-        match self.model {
-            CircuitModel::Moog => (1.0, -0.92),
-            CircuitModel::Arp => (1.0, 0.0),
-            CircuitModel::Digital => (1.0, -1.0),
-        }
-    }
-
-    /// Pulse converter, per circuit model.
     /// MOOG (901-B/901-C): the comparator swings between the +11.5 V and
     /// -6 V rails (drawing 1101), so top and bottom are asymmetric mirror
     /// images — a little real DC moves with PWM.
@@ -547,23 +556,13 @@ impl Oscillator {
     /// operating point substantially and even harmonics track the width.
     /// Both models' DC is eliminated after the filter, in the voice
     /// (ARP R162; the 2.5 uF output coupling on Moog dwg #1149).
-    fn polyblep_pulse(&self, t: f32, frequency: f32) -> f32 {
-        let (hi, lo) = self.rails();
-        let edge = (hi - lo) * 0.5;
-        let dt = frequency / self.sample_rate;
-        // As in the sub: one comparison for the level and the falling edge
-        let (naive, from_fall) = if t < self.duty {
-            (hi, t - self.duty + 1.0)
-        } else {
-            (lo, t - self.duty)
-        };
-        naive + edge * self.polyblep(t, dt) - edge * self.polyblep(from_fall, dt)
-    }
-
-    fn polyblep_saw(&self, t: f32, frequency: f32) -> f32 {
-        let dt = frequency / self.sample_rate;
-        let naive = 2.0 * t - 1.0;
-        naive - self.polyblep(t, dt)
+    #[inline]
+    fn rails(&self) -> (f32, f32) {
+        match self.model {
+            CircuitModel::Moog => (1.0, -0.92),
+            CircuitModel::Arp => (1.0, 0.0),
+            CircuitModel::Digital => (1.0, -1.0),
+        }
     }
 
     fn polyblep_triangle(&self, t: f32, frequency: f32) -> f32 {
@@ -781,6 +780,27 @@ mod tests {
         }
     }
 
+    /// A sample right on an edge stands halfway between the two sides of it,
+    /// whatever the output stage has made of them.
+    #[test]
+    fn a_sample_on_an_edge_stands_halfway() {
+        let dt = 55.0 / 48000.0;
+        for circuit in [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital] {
+            for (wave, edge) in [(Waveform::Sawtooth, 0.0), (Waveform::Square, 0.0), (Waveform::Square, 0.5)] {
+                let at = |phase: f64| {
+                    let mut osc = digital(wave, 55.0);
+                    osc.set_model(circuit);
+                    // one unit without drift, so that it lands where it is sent
+                    (osc.hz_offset, osc.drift_walk_scale, osc.duty_error) = (0.0, 0.0, 0.0);
+                    osc.phase = (phase - dt).rem_euclid(1.0);
+                    osc.next_sample(0.0, 1.0, 0.5)
+                };
+                let (on, middle) = (at(edge), 0.5 * (at(edge - 2.0 * dt) + at(edge + 2.0 * dt)));
+                assert!((on - middle).abs() < 0.02, "{circuit:?} {wave:?} at {edge}: {on} V, not {middle}");
+            }
+        }
+    }
+
     /// Under hard sync every edge is rounded on both its sides and at its
     /// own height, and an edge that a reset prevented isn't rounded at all.
     /// Next to a whole ratio the two meet: there the ramp is reset just
@@ -817,7 +837,7 @@ mod tests {
     /// in it jumps, even while pitch and pulse width sweep.
     #[test]
     fn a_synced_edge_does_not_care_which_side_of_a_sample_it_is_on() {
-        for wave in [Waveform::Sawtooth, Waveform::Square] {
+        for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle, Waveform::Sine] {
             let run = |shift: f64| -> Vec<f32> {
                 let mut master = digital(Waveform::Sawtooth, 523.25);
                 let mut slave = digital(wave, 523.25);
