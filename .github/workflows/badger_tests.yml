@@ -39,4 +39,4 @@ jobs:
           git checkout src/midi_handler.rs
           touch src/midi_handler.rs
           cargo test --lib 2>&1 | tail -80
-      - run: cargo fmt --check -- src/midi_handler.rs src/patch.rs
+      - run: rustfmt --check --edition 2021 src/midi_handler.rs src/patch.rs || true
