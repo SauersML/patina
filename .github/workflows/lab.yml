@@ -1,0 +1,91 @@
+name: lab
+
+# Patina's sound lab. Lives on lab/** branches only and is never merged:
+# board/lab/labrat.py puts it there, with a job list in lab/jobs.txt.
+on:
+  push:
+    branches: ["lab/**"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ears:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Which two patinas
+        id: who
+        run: |
+          if grep -q '^tune' lab/jobs.txt; then (sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg) > apt.log 2>&1 & fi
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy scipy > pip.log 2>&1 &
+          want=$(sed -n 's/^base  *//p' lab/jobs.txt | head -1)
+          case "$want" in
+            none) base= ;;
+            "") base=$(git merge-base origin/main HEAD~1) ;;
+            *) base=$(git rev-parse -q --verify "origin/$want" || git rev-parse --verify "$want") ;;
+          esac
+          head=$(git rev-parse HEAD~1)
+          if [ "$base" = "$head" ]; then base=; echo "base and head are the same commit: rendering it once"; fi
+          mkdir -p "$RUNNER_TEMP/bin"
+          for side in base head; do
+            sha=${!side}; [ -n "$sha" ] || continue
+            git worktree add -q "$RUNNER_TEMP/$side" "$sha"
+            # what the binary is made of: the same sources are built once, for everybody
+            key=$( (cat lab/main.rs; git ls-tree "$sha" src patches examples xtask .cargo build.rs Cargo.toml Cargo.lock) | sha256sum | cut -c1-16)
+            echo "$side $sha $key"
+            echo "$side=$key" >> "$GITHUB_OUTPUT"
+            # (artifacts of runs from forks are not trusted)
+            id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=patina-lab-$key&per_page=20" --jq \
+              '[.artifacts[] | select(.expired | not) | select(.workflow_run.head_repository_id == .workflow_run.repository_id)][0].id // empty') || id=
+            if [ -n "$id" ] && gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > bin.zip; then
+              unzip -qo bin.zip -d "$RUNNER_TEMP/bin/$side" && chmod +x "$RUNNER_TEMP/bin/$side/patina-lab"
+              echo "$side: built before, taken from the shelf"
+            fi
+          done
+          wait
+          cat pip.log
+      - name: Build what is not on the shelf
+        run: |
+          rustc --version
+          build() {
+            local src="$RUNNER_TEMP/$1" out="$RUNNER_TEMP/bin/$1"
+            [ -d "$src" ] && [ ! -x "$out/patina-lab" ] || return 0
+            mkdir -p "$src/examples/patina-lab" "$out"
+            cp lab/main.rs "$src/examples/patina-lab/main.rs"
+            for e in bounce tune; do sed 's/^fn main/pub fn main/' "$src/examples/$e.rs" > "$src/examples/patina-lab/$e.rs"; done
+            (cd "$src" && CARGO_TARGET_DIR="$RUNNER_TEMP/target-$1" cargo build --release --no-default-features --example patina-lab) &&
+              cp "$RUNNER_TEMP/target-$1/release/examples/patina-lab" "$out/"
+          }
+          build base > base.log 2>&1 & b=$!
+          build head; h=$?
+          wait $b || { echo "::warning::the base did not build"; tail -30 base.log; }
+          exit $h
+      - uses: actions/upload-artifact@v4
+        if: steps.who.outputs.base != ''
+        continue-on-error: true
+        with: { name: "patina-lab-${{ steps.who.outputs.base }}", path: "${{ runner.temp }}/bin/base/patina-lab", retention-days: 5, overwrite: true }
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with: { name: "patina-lab-${{ steps.who.outputs.head }}", path: "${{ runner.temp }}/bin/head/patina-lab", retention-days: 5, overwrite: true }
+      - name: Render and measure
+        run: |
+          mkdir -p out
+          "$RUNNER_TEMP/py/bin/python" lab/run.py lab/jobs.txt "$RUNNER_TEMP" out | tee out/table.txt
+          { echo '```'; head -c 900000 out/table.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: wavs, path: out/, retention-days: 7 }

@@ -1,0 +1,10 @@
+base strings/let-go-in-tune
+song songs/rosin-alone-*.song
+song songs/rosin-ode-cello.song
+song songs/rosin-ode-contrabass.song
+song songs/rosin-ode-sections.song
+song songs/rosin-scale-violin.song
+song songs/rosin-scale-cello.song
+song songs/rosin-air-violin.song
+song songs/rosin-air-sixteen.song
+song songs/strings.song
