@@ -71,8 +71,11 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
             clicked = Some(channel);
         }
         let mut hint = match channel {
-            0 => "the next keys play the sound on the panel".to_string(),
-            _ => format!("the next keys play the song's {name}"),
+            0 => "the next keys play the panel's own sound".to_string(),
+            _ => format!(
+                "the next keys play the song's {name}, with the song's settings: \
+                 the oscillator, filter and envelope knobs here set the panel's sound"
+            ),
         };
         if let Some(caution) = caution {
             hint = format!("{hint} · {caution}");
