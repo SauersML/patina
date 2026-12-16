@@ -1,0 +1,7 @@
+# One cello, one slow phrase, soft: every note after a rest shows how it starts.
+bpm 60
+tail 2
+automate reverb_wet
+0.12
+track vc cello vln_vib_rate=5 vln_port=0.15
+R:1 D3:2@0.3>0.4v0.12 F3:1L@0.4 R:1 | A3:2@0.3v0.14 G3:1L R:1 | D3:3@0.3v0.14 R:1 | C3:1@0.3 D3:1L E3:1L R:1 | A2:2@0.3v0.1 C2:2@0.3>0.4v0.1 R:1 | D3:4@0.3>0.0v0.14 R:2
