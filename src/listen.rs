@@ -138,7 +138,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let wishes = wishes.iter().map(|w| heard.grant(w)).collect::<Result<Vec<_>, _>>()?;
     match json {
         true => print!("{}", heard.json(path, &wishes)),
-        false => print!("{}", heard.report(all, &wishes)),
+        false => print!("{}\nWhat the columns mean: patina listen --help\n", heard.report(all, &wishes)),
     }
     Ok(())
 }
