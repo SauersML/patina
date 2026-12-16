@@ -130,7 +130,7 @@ track lead vocal=take.wav at=8 scale=A:minor reverb_send=0.12
 - Cmd-Z and Shift-Cmd-Z undo and redo (Ctrl on Linux and Windows). The wheel moves along the take, pinching or Cmd with the wheel zooms, Escape lets go of a note without moving it.
 - Every edit is a word on a `tune` line, so the text can do all the window does. The file is written when you save (Cmd-S), and only this track's `tune` lines change in it. If somebody else has changed the file, the window asks. Edits you had not saved when you closed the window wait in `song.song.unsaved` and are there again the next time; if the song has been changed since, the window asks first. Once they are saved or taken back, that file is gone.
 - Two things wait until the song is opened again: what a `bounce` has of the vocal, and a vocal whose throat is automated (`smp_formant`). The window says so when you save. It also says so when somebody else has moved the take or changed the tempo in the file: the song that is playing then stays as it was.
-- With `--watch` the song has an edit once you save it, and then nothing waits, those two neither. Until then a note you let go plays its phrase alone.
+- With `--watch` the song has an edit once you save it, and then nothing waits, those two neither. Until then a note you let go plays its phrase alone. When somebody else saves the file, the window goes on with it as the song does. It asks only if you have edits that are not saved, and says so when keeping them would drop the file's own edits of that vocal.
 
 ## Chord tuning
 
