@@ -350,7 +350,10 @@ impl Heard {
         let by = &self.tracks[by].name;
         Advice::Tried(match rest {
             Some((true, heard)) => format!("{up} Let {by} rest there (then {heard}), or try {them} in another octave."),
-            Some((false, heard)) => format!("{up} Even without {by} only {heard}. Try {them} in another octave."),
+            Some((false, heard)) => {
+                let only = if heard.starts_with("none") { "" } else { "only " };
+                format!("{up} Even without {by} {only}{heard}. Try {them} in another octave.")
+            }
             None => format!("{up} Try {them} in another octave."),
         })
     }
@@ -533,7 +536,8 @@ impl Heard {
                         let there: Vec<f64> =
                             lost_at.iter().copied().filter(|at| worst.contains(&self.place(*at))).collect();
                         let (heard, enough) = try_on(&there, (&[by], 0.0));
-                        (enough, format!("{:.0} % of the ones lost there are heard", 100.0 * heard))
+                        let share = if heard > 0.0 { format!("{:.0} %", 100.0 * heard) } else { "none".into() };
+                        (enough, format!("{share} of the ones lost there are heard"))
                     });
                     self.nothing_helps(up.as_ref(), &brings, name, by, rest)
                 }

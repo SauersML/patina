@@ -1370,6 +1370,14 @@ mod tests {
         (three.tracks[0].fed, three.tracks[1].feeds) = (true, true);
         let report = three.report(true, &[]);
         assert!(report.contains("no room to turn harp up. Try harp in another octave."), "{report}");
+        // Where another organ covers them as well, the first one's rest brings
+        // none of them back
+        let other = |t: f32| both(if t < 8.0 { 0.12 } else { 0.0 } * sine(640.0, t));
+        let mut two = song_with(&[("harp", 1, &harp), ("organ", 2, &organ), ("other", 3, &other)], notes.clone());
+        two.tracks[0].top = 4.0;
+        let report = two.report(true, &[]);
+        let none = "no room to turn harp up. Even without organ none of the ones lost there are heard. Try harp in";
+        assert!(report.contains(none), "{report}");
         // The organ hides all of the harp and no fader helps; the attacks that
         // the reed covers are told with that, with their number and place
         let pipes = |t: f32| both(if t < 8.0 { 0.6 } else { 0.0 } * sine(640.0, t));
