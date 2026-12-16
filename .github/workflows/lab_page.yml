@@ -1,0 +1,62 @@
+# Lab only, not for main. The whole suite for one commit of the note page.
+name: lab the note page
+on:
+  push:
+    branches: ["lab/the-page-in-the-lab*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  SPACE: 745443a0d9bd7f4472166443cffe168d5df71bc0
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SPACE }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: It compiles
+        run: cargo test --features editor --no-run
+      - name: The whole suite
+        run: cargo test --features editor --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/all.txt"
+      - name: The tests that have never run before
+        if: ${{ !cancelled() }}
+        run: |
+          grep -E "the_page_goes_on_with_a_file|a_file_saved_elsewhere|a_song_changed_outside|the_vocals_come_with|a_sound_from_the_window|the_pitch_shift_of_a_text|an_edit_arrives_after_a_jump|a_chord_track_has_no_page|^test watch::" "$RUNNER_TEMP/all.txt"
+          grep "^test result" "$RUNNER_TEMP/all.txt"
+      - name: watch, three times more
+        if: ${{ !cancelled() }}
+        run: for i in 1 2 3; do cargo test -q --features editor --lib -- watch::; done
+      - name: Without the app, and its warnings
+        if: ${{ !cancelled() }}
+        run: |
+          cargo check --no-default-features --lib --bins --tests 2>&1 | tee "$RUNNER_TEMP/bare.txt"
+          echo "warnings: $(grep -c "warning" "$RUNNER_TEMP/bare.txt" || true)"
+      - name: Without the repair (1 of its tests red, and no other)
+        if: ${{ !cancelled() }}
+        run: |
+          git checkout -q --detach 4d2a5d82773c54044080708bded493192a60f294
+          cargo test --features editor --lib --no-run
+          if cargo test --features editor --lib -- tune::roll:: tune::desk:: > "$RUNNER_TEMP/broken.txt" 2>&1; then
+            echo "::error::green without the repair: the tests see nothing"
+            exit 1
+          fi
+          tail -60 "$RUNNER_TEMP/broken.txt"
+          red=$(sed -n '/^failures:/,$p' "$RUNNER_TEMP/broken.txt" | grep -o '^    tune::[a-z_:]*' | tr -d ' ' | sort -u | tr '\n' ' ')
+          echo "red: $red"
+          [ "$red" = "tune::roll::tests::a_page_that_could_not_read_the_song_has_it_from_the_one_that_plays " ]
