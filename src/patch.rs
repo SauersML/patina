@@ -34,6 +34,29 @@ pub const FACTORY: &[(&str, &str)] = &[
     ("Dusty Break Kit", include_str!("../patches/dusty-break-kit.patch")),
 ];
 
+macro_rules! built_in {
+    ($($name:literal)*) => { &[$(($name, include_str!(concat!("../patches/", $name, ".patch")))),*] };
+}
+
+/// Every patch in patches/, by the name a song calls it (`patch=sunbass`), so
+/// that a song plays wherever Patina is started. The list in the window and in
+/// a host is FACTORY, not this.
+pub const BUILT_IN: &[(&str, &str)] = built_in![
+    "909-kit" "acidline" "aerial-bass" "aerial-pad" "arpeggio" "arpwash" "aurora" "beacon" "bocuma"
+    "break-kit" "cassette-choir" "claude-drive" "clavier" "cloud" "commonrail" "deepsine"
+    "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit" "ember" "farvoice" "fathom"
+    "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh" "glasslead" "glasswing"
+    "glintbell" "gritlow" "hard-909-kit" "hardkick" "heartbass" "heliograph" "hollowpad" "init"
+    "kaini" "kaini-b" "kick808" "lantern" "livewire" "loopvoice" "lowglow" "mallet" "moths"
+    "musicbox" "mutter" "nc-bass" "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck"
+    "nostalgia-lead" "peppermint" "pingkit" "pulsechord" "quartz" "rawbass" "rawkick" "ringbell"
+    "riser" "rust-engine" "sea-of-dials" "skynote" "slapbass" "slowkit" "softpad" "storylead"
+    "sunbass" "sunbell" "sunlead" "sunpads" "superwall" "syncscream" "tears" "tessera-bass"
+    "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ" "tessera-reed" "thunder-organ"
+    "tidal" "tidewater" "tungsten" "vellum" "velvet-fracture-voice" "warehouse" "warmcore"
+    "warmvoice" "whistle" "wurly"
+];
+
 /// A `#` starts a comment at line start or after whitespace (same rule as
 /// the song DSL, so F#4-style tokens would survive if ever used here).
 fn strip_comment(raw: &str) -> &str {
@@ -132,6 +155,24 @@ fn dir_from(mac: bool, here: &Path, home: Option<PathBuf>) -> PathBuf {
     }
 }
 
+/// The text of the patch or synth a song calls `name`: in `patches` next to the
+/// song (`beside` is the song's folder), right next to it, in `dir()`, or else
+/// the one built in.
+pub(crate) fn find(name: &str, beside: Option<&Path>) -> Result<String, String> {
+    find_from(name, beside, &dir())
+}
+
+fn find_from(name: &str, beside: Option<&Path>, dir: &Path) -> Result<String, String> {
+    let beside = beside.into_iter().flat_map(|song| [song.join(DIR), song.to_path_buf()]);
+    let file = format!("{name}.patch");
+    if let Some(path) = beside.chain([dir.to_path_buf()]).map(|d| d.join(&file)).find(|p| p.exists()) {
+        return std::fs::read_to_string(&path).map_err(|e| format!("patch '{}': {e}", path.display()));
+    }
+    BUILT_IN.iter().find(|(n, _)| *n == name).map(|(_, text)| text.to_string()).ok_or_else(|| {
+        format!("patch '{name}': there is no {file} next to the song or in {}, and none built in", dir.display())
+    })
+}
+
 /// Save the current sound to `dir`/user-N.patch, N = first free slot.
 /// Returns its name, user-N.
 pub fn save_user_patch(dir: &Path, p: &ParamValues) -> std::io::Result<String> {
@@ -181,6 +222,38 @@ mod tests {
         assert_eq!(dir_from(true, Path::new("/Users/me/patina"), home()), Path::new(DIR));
         assert_eq!(dir_from(false, root, home()), Path::new(DIR));
         assert_eq!(dir_from(true, root, None), Path::new(DIR));
+    }
+
+    #[test]
+    fn every_patch_of_the_repo_is_built_in() {
+        assert!(BUILT_IN.windows(2).all(|w| w[0].0 < w[1].0), "in order, none twice");
+        for entry in std::fs::read_dir(DIR).unwrap() {
+            let file = entry.unwrap().file_name().into_string().unwrap();
+            let Some(name) = file.strip_suffix(".patch").filter(|n| !n.starts_with("user-")) else { continue };
+            assert!(BUILT_IN.iter().any(|(n, _)| *n == name), "{file} is missing in BUILT_IN (src/patch.rs)");
+        }
+    }
+
+    #[test]
+    fn a_song_finds_its_own_patch_then_yours_then_the_one_built_in() {
+        let root = std::env::temp_dir().join(format!("patina-find-patch-{}", std::process::id()));
+        let (song, start) = (root.join("song"), root.join("start"));
+        std::fs::create_dir_all(song.join(DIR)).unwrap();
+        std::fs::create_dir_all(&start).unwrap();
+        let sunbass = || find_from("sunbass", Some(&song), &start).unwrap();
+        let built_in = BUILT_IN.iter().find(|(n, _)| *n == "sunbass").unwrap().1;
+        assert_eq!(sunbass(), built_in, "a folder without patches");
+        for (dir, text) in [(start.clone(), "cutoff 1\n"), (song.clone(), "cutoff 2\n"), (song.join(DIR), "cutoff 3\n")] {
+            std::fs::write(dir.join("sunbass.patch"), text).unwrap();
+            assert_eq!(sunbass(), text);
+        }
+        assert_eq!(find_from("sunbass", None, &start).unwrap(), "cutoff 1\n", "a song without a file");
+        let e = find_from("sunbas", Some(&song), &start).unwrap_err();
+        assert!(e.contains("sunbas.patch"), "{e}");
+        // One that is there and can't be read is said, not passed over
+        std::fs::write(song.join(DIR).join("aurora.patch"), [0xff, 0xfe]).unwrap();
+        assert!(find_from("aurora", Some(&song), &start).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Every factory patch must apply with zero unknown parameters, and
