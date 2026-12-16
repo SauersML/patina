@@ -453,7 +453,7 @@ mod tests {
         track vln violin=strad\nD4:1d A4:1u\n\
         track pno piano vel=0.5\n[C4 E4]:1 G4:1\n\
         track body modal=plate excite=beat\nR:1\n\
-        track pad gran_send=0.4 comp=-20\n[C3 E3 G3]:2 [D3 F3 A3]:2\n\
+        track pad gran_send=0.4 comp=-20 ott=0.4\n[C3 E3 G3]:2 [D3 F3 A3]:2\n\
         track lead chorus_send=0.4 duck=0.6 mono_below=600\n(C5:0.5 G4:0.5)x4\n\
         track beat kit=909\n(BD CH SD CH)x1\n\
         track hats kit=909\n(CH:0.5 CH:0.5)x4\n\
