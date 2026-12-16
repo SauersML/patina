@@ -231,7 +231,7 @@ impl GuitarInstrument {
             log: Vec::new(),
             rng: Rng::new(crate::rng::seed(0x6017)),
             human: spec.human,
-            seen: Vec::with_capacity(16),
+            seen: Vec::with_capacity(256),
             #[cfg(test)]
             human_log: Vec::new(),
             #[cfg(test)]
@@ -648,29 +648,17 @@ impl GuitarInstrument {
     /// A strum: the pick crosses the strings in turn.
     #[allow(clippy::too_many_arguments)]
     fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, due: u64, onset: i64) {
-        // strings in the order the pick meets them (index 0 = string 1)
-        let mut order: Vec<usize> = if up {
-            (0..(top as usize).clamp(1, STRINGS)).collect()
-        } else {
-            // a down strum starts at the shape's lowest sounding string
-            let low = (0..STRINGS).rev().find(|&i| frets[i].is_some()).unwrap_or(STRINGS - 1);
-            let first = low.min(STRINGS - 1);
-            let reach = (top as usize).clamp(1, STRINGS);
-            (0..=first).rev().take(reach).collect()
-        };
-        if order.is_empty() {
-            return;
-        }
-        if up {
-            order.sort_unstable();
-        }
+        // the strings the pick meets, in turn (index 0 = string 1): a down
+        // strum starts at the shape's lowest sounding one
+        let low = (0..STRINGS).rev().find(|&i| frets[i].is_some()).unwrap_or(STRINGS - 1);
+        let reach = (top as usize).clamp(1, STRINGS);
+        let n = if up { reach } else { reach.min(low + 1) };
         // the strum: its time, direction, reach and shape
         let mut key = mix(mix(STRUM_TAG, onset as u64), (up as u64) | ((chuck as u64) << 1) | ((top as u64) << 8));
         for f in frets {
             key = mix(key, f.map_or(u64::MAX, |f| f.to_bits() as u64));
         }
         self.seed_note(key, onset);
-        let n = order.len();
         // the sweep: `gtr_strum` across six strings, a harder strum faster
         let sweep = self.p.strum as f64 * (n as f64 - 1.0) / 5.0
             * (1.15 - 0.3 * vel as f64)
@@ -678,7 +666,8 @@ impl GuitarInstrument {
         #[cfg(test)]
         let mut gaps = Vec::new();
         let mut t = 0.0;
-        for (k, &s) in order.iter().enumerate() {
+        for k in 0..n {
+            let s = if up { k } else { low - k };
             let dead = chuck || frets[s].is_none();
             // the pick loses a little to each string it crosses
             let v = vel * (1.0 - 0.15 * k as f32 / (n.max(2) - 1) as f32);
