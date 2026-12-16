@@ -21,6 +21,15 @@ text, a knob and its value on each line, with the names that songs use. In a son
 Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
 or move in a lane (`automate bass.cutoff`).
 
+## The high-pass
+
+`hpf` (16–8000 Hz) takes the lows out of every note, after the ladder filter. It is
+steep, 24 dB an octave: it takes 12 dB at its own number, 4 dB an octave above that
+and still 3 dB at 2.3 times it. So a number from another synth's recipe can leave a
+chord thin. For a gentle cut set it to a third of the lowest note's frequency, which
+takes 2 dB from that note, or use the track's [`eq_low`](mixer.md). 16 is the lowest,
+and on the digital circuit (`circuit 2`) it is off there.
+
 ## Accents
 
 `vel_env` (0–4, 0 is out) lets velocity shape the filter envelope, as the accent of
