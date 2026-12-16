@@ -425,6 +425,24 @@ track low piano=felt pno_tone=0.4 pno_noise=1.5
 - What is measured and what is not: levels, decays, spectra and knock were fitted against the grand in the University of Iowa's Musical Instrument Samples (`examples/piano_notes.rs` writes single notes for such comparisons); lengths, tensions and felt constants are plausible values, not one maker's drawing. `src/piano/scale.rs` and `board.rs` say which is which.
 - Demo: `songs/first-rain.song`.
 
+## 🔨 Mallets, bells and tines
+
+`track NAME marimba` (or `vibraphone`, `xylophone`, `glockenspiel`, `celesta`, `chimes`, `kalimba`, `musicbox`, `epiano`, `epiano=reed`) plays tuned metal and wood from its physics (`src/mallets/`), no samples. Plain note tokens:
+
+```
+track wood marimba mal_hard=0.4 reverb_send=0.2
+D2:1.5@0.5 [A3 F4]:0.5@0.3 E4:2@0.4
+track v vibraphone mal_motor=4.5 mal_depth=0.4
+[F4 A4 C5 E5]:4@0.3
+automate v.mal_pedal
+(0 R:0.1 1 R:3.9)x2
+```
+
+- **How it works**: each key is a bar, tine or tube with its own overtones and losses. The mallet is a mass on a spring that stiffens as it is squeezed, solved against the moving bar, so a harder stroke is shorter and brighter and a second stroke lands on a bar that is still ringing. A marimba's, vibraphone's or xylophone's fundamental fills a resonator tube, which is why low notes bloom. All ten are one engine and a table each (`makes.rs`).
+- **Knobs** (track options and lanes; default in brackets): `mal_hard` what strikes, soft to hard [0.5], `mal_pos` where, end to middle [0.5: as usual], `mal_decay` every ringing time [1], `mal_pedal` sustain [0; chimes 1], `mal_damp` how firmly a released key is stopped [0 or 1, as the instrument is built], `mal_tube` resonator level [1], `mal_motor` fan speed in Hz, or the electric pianos' panning, and `mal_depth` how deep, `mal_pickup` electric pianos: 0 hollow, an octave up, to 1 round, `mal_noise` contact and frame noise [1], `mal_width` [1]. `mal_hard` and `mal_pos` act on the next stroke.
+- What is measured and what is not: the marimba, vibraphone, xylophone and glockenspiel follow the University of Iowa's Musical Instrument Samples in their overtones, ringing times, tubes and overtone levels (numbers only, no audio). The other six are textbook overtones and plausible sizes, set by hand.
+- Demo: `songs/moth-at-the-window.song`.
+
 ## 〰️ Additive voice
 
 `track NAME additive` plays each note as up to 512 sine partials (`src/additive.rs`, a port of Hypha's reference `tests/data/spec/additive.py`, matched sample for sample by the tests). Nine knobs shape the spectrum, and every one is a track option and a click-free lane:

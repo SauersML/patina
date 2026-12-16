@@ -3714,6 +3714,24 @@ fn piano_track_parses_and_sounds() {
     }
 }
 
+/// Every mallet instrument takes plain notes and its own knobs, sounds, and
+/// refuses the others'.
+#[test]
+fn mallet_tracks_parse_and_sound() {
+    for make in crate::mallets::makes::MAKES {
+        let text = format!(
+            "bpm 120\ntail 0.1\ntrack m {} mal_hard=0.6 tuning=just\n[C5 E5]:0.5@0.6 G5+3c:0.5\nautomate m.mal_pedal\n0 1:0.5\n",
+            make.names[0]
+        );
+        let x = stem_of(&parse_song(&text).unwrap(), "m");
+        assert!(x.iter().any(|v| v.0.abs() > 1e-3), "{} is silent", make.names[0]);
+        assert!(x.iter().all(|v| v.0.is_finite() && v.1.is_finite()), "{}", make.names[0]);
+    }
+    for bad in ["track m marimba pno_tone=1\nC4\n", "track m marimba piano\nC4\n", "track m piano mal_hard=1\nC4\n"] {
+        assert!(parse_song(bad).is_err(), "{bad}");
+    }
+}
+
 #[test]
 fn violin_track_parses_slurs_lanes_and_refuses_guitar_opts() {
     let song = parse_song(concat!(

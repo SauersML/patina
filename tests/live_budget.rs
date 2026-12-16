@@ -4,6 +4,7 @@
 use patina::{
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
+    mallets::{makes::MAKES, MalletInstrument},
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
     song::Param,
@@ -150,4 +151,32 @@ fn a_piano_never_allocates_while_it_plays() {
     }
     assert!(peak > 0.001, "workload must produce audio");
     assert_eq!(ALLOCATIONS.get() - before, 0, "the piano allocated while it played");
+}
+
+#[test]
+fn no_mallet_allocates_while_it_plays() {
+    for make in MAKES {
+        let mut bars = MalletInstrument::new(make, 48_000.0);
+        let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+        for block in 0..176usize {
+            let turn = |n: usize| (block % n) as f32 / (n - 1) as f32;
+            bars.set_param(Param::MalDecay, 0.2 + 2.0 * turn(7));
+            bars.set_param(Param::MalHard, turn(5));
+            bars.set_param(Param::MalPedal, turn(2));
+            // up the keyboard, every key twice in a row while it is still touched
+            let key = 21 + (block / 2 % 88) as u8;
+            bars.note_on(key, 440.0 * ((key as f64 - 69.0 + turn(3) as f64) / 12.0).exp2(), 0.8);
+            bars.bend(key, turn(4), 0.01);
+            for _ in 0..64 {
+                let (l, r) = black_box(bars.render());
+                assert!(l.is_finite() && r.is_finite());
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+            if block % 22 == 21 {
+                (0..128).for_each(|key| bars.note_off(key));
+            }
+        }
+        assert!(peak > 0.001, "workload must produce audio");
+        assert_eq!(ALLOCATIONS.get() - before, 0, "{} allocated while it played", make.names[0]);
+    }
 }

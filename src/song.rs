@@ -568,6 +568,19 @@
 //   automate pno.pno_pedal
 //   (0 R:0.2 1 R:3.8)x2
 //
+// Mallets (mallets/): `track NAME marimba`, vibraphone, xylophone,
+// glockenspiel, celesta, chimes, kalimba, musicbox, epiano (tines) or
+// epiano=reed plays ordinary notes and chords. Knobs, as options and lanes:
+// mal_hard and mal_pos (what strikes, and where: 0.5 as usual), mal_decay,
+// mal_pedal, mal_damp (a released key: 0 rings on .. 1 stops), mal_tube,
+// mal_motor and mal_depth (the vibraphone's fan, the electric pianos'
+// panning), mal_pickup (epiano: 0 hollow .. 1 round), mal_noise, mal_width:
+//
+//   track v vibraphone mal_motor=5 reverb_send=0.3
+//   [F4 A4 C5 E5]:4@0.4 G5:1@0.6
+//   automate v.mal_pedal
+//   (0 R:0.1 1 R:3.9)x2
+//
 // Additive voice (additive.rs, Hypha's reference specs/additive.py, matched
 // sample for sample): `track NAME additive` plays up to 512 sine partials
 // a note, the harmonic series unless `additive=NAME` names a table:
@@ -2307,6 +2320,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o.starts_with("violin=")
                         || o == "piano"
                         || o.starts_with("piano=")
+                        || crate::mallets::Make::named(o).is_some()
                         || crate::strings::family::Family::from_name(o).is_some()
                 });
                 for opt in line.split_whitespace().skip(2) {
@@ -2486,6 +2500,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         inst_kind = Some(crate::physical::InstrumentKind::Piano(
                             crate::piano::PianoSpec { preset, temper: None },
                         ));
+                    } else if let Some(make) = crate::mallets::Make::named(opt) {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
+                            return Err(err("a track plays one instrument".into()));
+                        }
+                        inst_kind = Some(crate::physical::InstrumentKind::Mallet(make.names[0]));
                     } else if let Some(f) = crate::strings::family::Family::from_name(opt) {
                         if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
                             return Err(err("a track plays one instrument".into()));
@@ -2845,7 +2864,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
                         return Err(err(
-                            "an instrument track (string, modal=, additive, piano) cannot also be a \
+                            "an instrument track (string, modal=, additive, piano, mallets) cannot also be a \
                              sample=, kit=, vox or patch= track"
                                 .into(),
                         ));

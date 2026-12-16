@@ -434,6 +434,24 @@ param_table! {
     PnoMic:          "pno_mic",        None,      (0.0, 1.0, Lin);
     PnoDecay:        "pno_decay",      None,      (0.1, 4.0, Log);
     PnoStretch:      "pno_stretch",    None,      (0.0, 2.0, Lin);
+    // Mallets, chimes, kalimba and electric pianos (mallets/, `track NAME
+    // vibraphone`): what strikes, soft to hard, and where, end to middle
+    // (0.5: as usual); every ringing time scaled; sustain pedal; how firmly
+    // a released key is damped; the resonator tubes' level; the vibraphone's
+    // fan or the electric piano's panning, Hz, and how deep; the pickup, on
+    // the tine (an octave up) to far off it (round); contact and frame
+    // noise; stereo width
+    MalHard:         "mal_hard",       None,      (0.0, 1.0, Lin);
+    MalPos:          "mal_pos",        None,      (0.0, 1.0, Lin);
+    MalDecay:        "mal_decay",      None,      (0.05, 4.0, Log);
+    MalPedal:        "mal_pedal",      None,      (0.0, 1.0, Lin);
+    MalDamp:         "mal_damp",       None,      (0.0, 1.0, Lin);
+    MalTube:         "mal_tube",       None,      (0.0, 3.0, Lin);
+    MalMotor:        "mal_motor",      None,      (0.0, 12.0, Lin);
+    MalDepth:        "mal_depth",      None,      (0.0, 1.0, Lin);
+    MalPickup:       "mal_pickup",     None,      (0.0, 1.0, Lin);
+    MalNoise:        "mal_noise",      None,      (0.0, 4.0, Lin);
+    MalWidth:        "mal_width",      None,      (0.0, 2.0, Lin);
     // how loud the bow arm plays, whisper to full voice: speed, force and
     // contact point move together (0.75 leaves every note as written)
     VlnDyn:          "vln_dyn",        None,      (0.0, 1.0, Lin);
@@ -1075,6 +1093,17 @@ impl Param {
             | Param::PnoMic
             | Param::PnoDecay
             | Param::PnoStretch
+            | Param::MalHard
+            | Param::MalPos
+            | Param::MalDecay
+            | Param::MalPedal
+            | Param::MalDamp
+            | Param::MalTube
+            | Param::MalMotor
+            | Param::MalDepth
+            | Param::MalPickup
+            | Param::MalNoise
+            | Param::MalWidth
             | Param::VlnDyn
             | Param::VlnPort => vm.set_instrument_all(self, value),
         }

@@ -399,7 +399,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
             }
             match e.kind {
                 EventKind::Param { param, value, channel } => {
-                    if param == Param::PnoPedal {
+                    if matches!(param, Param::PnoPedal | Param::MalPedal) {
                         if value > 0.5 {
                             pedal.insert(channel);
                         } else if pedal.remove(&channel) {
