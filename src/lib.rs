@@ -130,6 +130,8 @@ pub mod ui;
 pub mod host_params;
 #[cfg(feature = "app")]
 pub mod logic;
+#[cfg(feature = "app")]
+pub mod sounds;
 
 #[cfg(feature = "editor")]
 pub mod editor;

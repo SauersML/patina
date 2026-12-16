@@ -61,6 +61,17 @@ pub enum Display {
 }
 
 impl Display {
+    /// The unit `text` writes, the same for a small value and a large one.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Display::Percent => "%",
+            Display::Hertz => "Hz",
+            Display::Seconds => "s",
+            Display::Plain(unit) => unit.trim(),
+            Display::Fraction => "",
+        }
+    }
+
     /// `v` as every host and the plugin panel read it out.
     pub fn text(self, v: f32) -> String {
         // The next unit starts where the value rounds up to it: a typed 1 kHz can come back as 999.99 Hz

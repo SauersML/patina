@@ -18,6 +18,10 @@ with every effect out; without a song it is also where a double-click takes a kn
 The Audio Unit gives its host the same list, as presets. The CLAP and VST3 have no list
 of sounds yet.
 
+`patina --sounds DIR` writes every sound as a preset of the Audio Unit into a new or an
+empty folder, and `patina.json` with all sounds and knobs, for a program that sets them
+without the window ([`src/sounds.rs`](../src/sounds.rs) says how to read it).
+
 `Save` writes every knob to `patches/user-N.patch` (a Mac app opened from the
 Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plain
 text, a knob and its value on each line, with the names that songs use. In a song,
