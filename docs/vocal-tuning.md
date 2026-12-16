@@ -38,6 +38,18 @@ follow the reference implementation:
 Frames are 5 ms apart, so vibrato is followed. The chosen bin is sharpened
 to its parabolic YIN dip.
 
+That path calls almost anything with a trace of pitch voiced, and then
+breaths and consonants turn into notes. So a frame is compared with the
+loudest one within half a second. If it is perfectly periodic, it counts as
+sung down to 40 dB under that: soft endings are. The rougher it is, the
+louder it has to be: 10 dB under at an aperiodicity of 0.6 (the median of
+seven frames), and nothing rougher than that is sung. The limits are loose
+on purpose: a breath that became a note can be ignored, but a note that
+isn't shown can't be edited. A clean end on the
+same pitch (under 0.15, less than half a semitone a frame) stays with its
+note however faint it gets: passed through at the old pitch, it would sound
+beside a note that was moved. The rest is passed through as it was.
+
 One change from textbook YIN: the difference function is taken
 symmetrically about the frame's centre. A one-sided window dates each
 estimate half a lag late, which lagged a 5.5 Hz vibrato by about 12 cents
