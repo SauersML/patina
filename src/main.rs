@@ -494,7 +494,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         options,
         Box::new(|cc| {
             let mut by_hand = false;
-            // The WGSL sky/glass pipeline lives in egui's callback resources
+            // The WGSL sky pipeline lives in egui's callback resources
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 let by = rs.adapter.get_info();
                 println!("Window: drawn by {} ({:?})", by.name, by.backend);

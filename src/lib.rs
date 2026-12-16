@@ -113,7 +113,7 @@ pub mod midi_write;
 #[cfg(any(feature = "app", feature = "editor"))]
 pub mod panel;
 #[cfg(any(feature = "app", feature = "editor"))]
-pub mod panel_render;
+mod metal;
 #[cfg(feature = "app")]
 pub mod ui;
 
