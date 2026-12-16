@@ -142,6 +142,11 @@ const ENGAGE_S: f32 = 0.01;
 /// low field the makeup gain (up to x60) turned that into a -19 dBFS thump
 /// at the moment tape_age or tape_drive left zero.
 const PREROLL_S: f32 = 0.03;
+/// Frames of that silence recorded per sample once the deck is in use. All
+/// of it in one sample was a late buffer, so the recorded path now comes in
+/// 7.5 ms after the knob leaves zero. A deck switched on before its first
+/// sample still does it at once.
+const PREROLL_STEP: usize = 4;
 /// Wow and flutter depths glide over this long. Their depth IS the read
 /// point's excursion, so a jump moved the read point up to 3.5 ms in one
 /// sample; a glide this slow bends the pitch by a few percent at most.
@@ -231,8 +236,10 @@ pub struct Tape {
     transport_mix: f32,
     /// 0 = the transport's unrecorded read, 1 = the recorded path.
     record_mix: f32,
-    /// Whether the oxide has been pre-rolled since it last went quiet.
-    oxide_primed: bool,
+    /// Silence still to record before the oxide is heard, and how much of it
+    /// each sample takes on, in frames.
+    preroll_left: usize,
+    preroll_step: usize,
     /// A drive move glides the record field and its calibrated makeup
     /// together over ENGAGE_S, from these values to the new calibration:
     /// the oxide's magnetization carries over, so jumping the makeup under
@@ -350,7 +357,8 @@ impl Tape {
             engage_step: 1.0 / (ENGAGE_S * sample_rate).max(1.0),
             transport_mix: 0.0,
             record_mix: 0.0,
-            oxide_primed: false,
+            preroll_left: (PREROLL_S * sample_rate) as usize,
+            preroll_step: usize::MAX,
             drive_glide: 1.0,
             glide_from: (0.0, 1.0),
             glide_to: (0.0, 1.0),
@@ -504,7 +512,7 @@ impl Tape {
         };
         if self.transport_mix == 0.0 {
             self.record_mix = 0.0;
-            self.oxide_primed = false;
+            self.rewind_preroll();
             if self.age_heard != self.age {
                 self.hear_age(self.age);
             }
@@ -553,14 +561,15 @@ impl Tape {
         } else {
             (self.record_mix - self.engage_step).max(0.0)
         };
+        let t = self.transport_mix;
+        let unrecorded = (
+            input_left + (left - input_left) * t,
+            input_right + (right - input_right) * t,
+        );
         if self.record_mix == 0.0 {
-            self.oxide_primed = false;
+            self.rewind_preroll();
             self.prev_out = (left, right);
-            let t = self.transport_mix;
-            return (
-                input_left + (left - input_left) * t,
-                input_right + (right - input_right) * t,
-            );
+            return unrecorded;
         }
 
         // --- Dropouts: the tape lifts across its full width ---
@@ -600,8 +609,13 @@ impl Tape {
             self.wallace_stale = lift > 1e-4;
         }
 
-        if !self.oxide_primed {
+        if self.preroll_left > 0 {
             self.preroll_oxide();
+            if self.preroll_left > 0 {
+                self.record_mix = 0.0;
+                self.prev_out = (left, right);
+                return unrecorded;
+            }
         }
         if self.drive_glide < 1.0 {
             self.drive_glide = (self.drive_glide + self.engage_step).min(1.0);
@@ -629,7 +643,7 @@ impl Tape {
         out[1] += bleed_into_r;
 
         self.prev_out = (out[0], out[1]);
-        let (r, t) = (self.record_mix, self.transport_mix);
+        let r = self.record_mix;
         let tape_left = left + (out[0] - left) * r;
         let tape_right = right + (out[1] - right) * r;
         (
@@ -638,15 +652,22 @@ impl Tape {
         )
     }
 
-    /// Record PREROLL_S of silence so the oxide, the resamplers and the
-    /// playback filters reach their biased steady state before the
-    /// recorded path is heard (see PREROLL_S).
+    /// The oxide is not heard: it starts over with a pre-roll next time.
+    fn rewind_preroll(&mut self) {
+        self.preroll_left = (PREROLL_S * self.sample_rate) as usize;
+        self.preroll_step = PREROLL_STEP;
+    }
+
+    /// Record some of PREROLL_S of silence so the oxide, the resamplers and
+    /// the playback filters reach their biased steady state before the
+    /// recorded path is heard.
     fn preroll_oxide(&mut self) {
         let bias_sub = self.bias_table;
-        for _ in 0..(PREROLL_S * self.sample_rate) as usize {
+        let frames = self.preroll_left.min(self.preroll_step);
+        for _ in 0..frames {
             self.record_and_play([0.0; 2], &bias_sub);
         }
-        self.oxide_primed = true;
+        self.preroll_left -= frames;
     }
 
     /// One sample of both channels onto the tape and off it again.
@@ -1679,6 +1700,27 @@ mod tests {
                 "drive {drive} age {age} wow {wow}: switching step {switched} vs sine step {steady}"
             );
         }
+    }
+
+    /// Switched on while playing, the deck pre-rolls a little each sample; set
+    /// before the first sample, it is ready at once.
+    #[test]
+    fn the_preroll_is_spread_once_the_deck_is_in_use() {
+        let total = (PREROLL_S * FS) as usize;
+        let mut tape = Tape::new(FS);
+        tape.set_drive(0.5);
+        tape.process(0.0, 0.0);
+        assert_eq!(tape.preroll_left, 0);
+
+        let mut tape = Tape::new(FS);
+        tape.process(0.0, 0.0);
+        tape.set_drive(0.5);
+        for n in 1..=total.div_ceil(PREROLL_STEP) {
+            assert_eq!(tape.record_mix, 0.0);
+            tape.process(0.0, 0.0);
+            assert_eq!(tape.preroll_left, total.saturating_sub(n * PREROLL_STEP));
+        }
+        assert!(tape.record_mix > 0.0);
     }
 
     /// The vector oxide is the scalar one, every bit: field, hysteresis,
