@@ -81,6 +81,7 @@ release 0.2
 volume 0.751
 vel_amp 0.7
 vel_filter 0.8
+vel_env 0
 mono 0
 octave 4
 

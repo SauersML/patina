@@ -117,3 +117,4 @@ osc_pm 0 to 12
 osc3_pm 0 to 12
 lfo_per_beat 0 to 16
 lfo_pm 0 to 1
+vel_env 0 to 4

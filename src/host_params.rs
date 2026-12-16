@@ -467,6 +467,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::Osc3Pm,         "Oscillator 3 to Phase", Plain(" rad")),
     flt (Param::LfoPerBeat,     "LFO Cycles per Beat",   Plain("")),
     flt (Param::LfoPm,          "LFO to Phase Modulation", Percent),
+    flt (Param::VelEnv,         "Velocity to Filter Envelope", Plain(" oct")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
