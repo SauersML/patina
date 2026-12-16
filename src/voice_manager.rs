@@ -2246,6 +2246,9 @@ impl VoiceManager {
             .as_mut()
             .unwrap()
             .enable(route.dest, sr);
+        if route.dest == crate::xmod::Dest::Fm {
+            self.voices.iter_mut().for_each(Voice::ready_for_fm);
+        }
         let t = self.routes.get_or_insert_with(Default::default);
         for ch in [route.src, route.dst] {
             if !t.chans.contains(&ch) {
