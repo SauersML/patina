@@ -1,0 +1,3 @@
+# the faintest thing: a rubbed glass, only once the tune is home. A pure tone and its slow double.
+track halo additive add_partials=2 add_tilt=3 add_spread=5 attack=6 release=8 vel=0.4 gain=0.05 reverb_send=0.6
+>$CO [E5 B5]:16
