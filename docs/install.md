@@ -6,9 +6,9 @@ Without Rust and without a DAW: download the app for your system from the
 [releases](https://github.com/SauersML/patina/releases), unpack it and open it.
 It is silent until you play, on the keys in its window or on a MIDI keyboard.
 
-**There is no release yet.** Until there is, the newest green
-[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess)
-has the same files under "Artifacts", for anybody signed in to GitHub.
+What is newer than the last release, and less tried, is in the newest green
+[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess):
+the same files under "Artifacts", for anybody signed in to GitHub.
 
 - **macOS** (11 or newer, Apple Silicon and Intel), `Patina-app-macos.zip`. **The first start
   is refused:** "Apple could not verify “Patina” is free of malware that may
@@ -29,6 +29,22 @@ has the same files under "Artifacts", for anybody signed in to GitHub.
 
 The folder `licenses` in every download has the terms of everything built into
 it (in the Mac app: Show Package Contents, then Contents/Resources).
+
+### A song with the app
+
+Songs are started from a terminal. The songs and most of their sounds are not in
+the app, so download "Source code" from the same release too, and start Patina in
+its folder: `patch=sunbass` in a song is the file `patches/sunbass.patch` there.
+With the app in Applications on a Mac:
+
+```
+cd ~/Downloads/patina-0.1.0
+/Applications/Patina.app/Contents/MacOS/Patina --play songs/generative.song
+```
+
+Where the manual says `patina` or `cargo run --release --`, write that path, or the
+one to `patina.exe` (Windows) or `patina` (Linux) in the folder you unpacked. Some
+songs need a recording that isn't in the source; Patina says which file it misses.
 
 ## Plug-ins, built here
 
@@ -74,5 +90,20 @@ to allow it is:
 Apple describes that button for apps, and people report that it does not always
 appear for plug-ins. We have not tried it. The way without a warning is to build
 the plugin on your own Mac with `scripts/bundle-au.sh`: macOS makes these checks
-on downloads. The CLAP and VST3 from a release are not signed by a known
-developer either.
+on downloads.
+
+## The CLAP and VST3 from a release
+
+Download `Patina-plugins-macos-universal.zip`, `-windows.zip` or `-linux.zip`, unzip
+it, move `Patina.clap` or `Patina.vst3` to its folder, and let your host look for new
+plug-ins:
+
+| | CLAP | VST3 |
+|---|---|---|
+| macOS | `~/Library/Audio/Plug-Ins/CLAP` | `~/Library/Audio/Plug-Ins/VST3` |
+| Windows | `C:\Program Files\Common Files\CLAP` | `C:\Program Files\Common Files\VST3` |
+| Linux | `~/.clap` | `~/.vst3` |
+
+They have no list of sounds yet. They are not signed by a known developer either, so
+a Mac may refuse them like the Audio Unit. On Linux they need Ubuntu 24.04 or as new,
+like the app.

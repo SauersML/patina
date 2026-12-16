@@ -80,8 +80,7 @@ are x86-64 assembly.
 
 ## Without Rust: the app from a release
 
-**There is no release yet.** Until there is, the newest green
-[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess)
-has the app for macOS, Windows and Linux under "Artifacts", for anybody signed in to
-GitHub. On a Mac the first start is refused; [Installing](docs/install.md) says what
-to click, and how to put the plug-in into Logic.
+The [releases](https://github.com/SauersML/patina/releases) have the app for macOS,
+Windows and Linux, and the plug-ins for Logic and other hosts. On a Mac the first start
+is refused; [Installing](docs/install.md) says what to click, how to play a song with
+the app, and where a plug-in goes.
