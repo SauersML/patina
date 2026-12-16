@@ -93,6 +93,11 @@ name = "window"
 harness = false
 required-features = ["plugin", "editor"]
 
+[[test]]
+name = "au_window"
+harness = false
+required-features = ["au"]
+
 [[example]]
 name = "looking_glass"
 required-features = ["app", "editor"]
