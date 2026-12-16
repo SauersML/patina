@@ -1,7 +1,7 @@
 //! Stands in for the host: plays a MIDI file through the code the plug-ins
 //! run, one instrument per track, and writes a WAV per track.
 //! cargo run --release --features editor --example understudy -- \
-//!     SONG.mid OUTDIR "Felt piano:Felt Piano pno_noise=1.2" "Steel guitar:Steel Guitar"
+//!     SONG.mid OUTDIR "Felt piano:Felt Piano pno_noise=1.2" "Steel guitar:Steel-String Guitar"
 //! (track name, colon, a preset of one of the plug-ins, then knobs by their
 //! ids; tracks not named are left out)
 use std::io::Write;

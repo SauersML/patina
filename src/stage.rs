@@ -93,9 +93,9 @@ pub const GUITAR: &Plug = &Plug {
     about: "Steel-string and nylon-string guitar, from the pick to the room",
     choice: ("guitar", "Guitar", &["Steel", "Nylon"]),
     sounds: &[
-        Sound { preset: "Steel Guitar", track: "guitar=steel gain=1", knobs: &[] },
+        Sound { preset: "Steel-String Guitar", track: "guitar=steel gain=1", knobs: &[] },
         Sound {
-            preset: "Nylon Guitar",
+            preset: "Nylon-String Guitar",
             track: "guitar=nylon gain=1",
             knobs: &[(Param::GtrPos, 0.27), (Param::GtrFinger, 1.0), (Param::GtrEdge, 1.0)],
         },
@@ -138,12 +138,12 @@ const GUITAR_KNOBS: &[Knob] = &[
     knob(Param::Volume,     "Volume",         Percent, 0.75, "How loud the guitar is."),
     knob(Param::GtrPos,     "Pluck Position", Percent, 0.22, "Where the strings are plucked: near the bridge, thin and bright, to over the neck, round."),
     knob(Param::GtrFinger,  "Pick to Finger", Percent, 0.6,  "What plucks: a pick, quick and crisp, to a fingertip, slow and soft."),
-    knob(Param::GtrEdge,    "Nail to Flesh",  Percent, 0.35, "What the string slips off: a hard nail to soft flesh."),
+    knob(Param::GtrEdge,    "Nail to Skin",   Percent, 0.35, "What the string slips off: a hard nail to soft skin."),
     knob(Param::GtrPalm,    "Palm Mute",      Percent, 0.0,  "The side of the hand on the strings at the bridge: open to short and thumping."),
     knob(Param::GtrAction,  "String Height",  Percent, 1.0,  "How high the strings lie over the frets. Low ones buzz when you play hard."),
     knob(Param::GtrSlide,   "Slide Time",     Seconds, 0.12, "How long a slide takes. MIDI's portamento switch (CC65) turns slides on."),
     knob(Param::GtrVibRate, "Vibrato Rate",   Hertz,   5.5,  "How fast the vibrato swings. The modulation wheel says how wide."),
-    knob(Param::GtrHuman,   "Human",          Percent, 1.0,  "How much one stroke differs from the next: a machine to a loose player."),
+    knob(Param::GtrHuman,   "Loose Hands",    Percent, 1.0,  "How much one stroke differs from the next: a machine to a loose player."),
     knob(Param::Width,      "Width",          Percent, 1.0,  "How wide the guitar is between the speakers."),
 ];
 
@@ -151,13 +151,13 @@ const GUITAR_KNOBS: &[Knob] = &[
 // anew at its next note, which asks for memory on the audio thread.)
 #[rustfmt::skip]
 const PIANO_KNOBS: &[Knob] = &[
-    knob(Param::Volume,     "Volume",         Percent, 0.75, "How loud the piano is."),
-    knob(Param::PnoTone,    "Hammers",        Percent, 0.5,  "How hard the hammers' felt is: soft and dark to hard and bright."),
-    knob(Param::PnoNoise,   "Key Noise",      Percent, 1.0,  "The knock of the hammers and keys, and the dampers and the pedal moving."),
-    knob(Param::PnoLid,     "Lid",            Percent, 0.5,  "The lid: closed and covered to open and bright."),
-    knob(Param::PnoMic,     "Mic Distance",   Percent, 0.12, "Where the microphones are: inside the lid to out in the room."),
-    knob(Param::PnoRes,     "Resonance",      Percent, 1.0,  "How strongly the strings that are free to ring answer the ones you play."),
-    knob(Param::PnoWidth,   "Width",          Percent, 0.85, "How wide the piano is between the speakers."),
+    knob(Param::Volume,     "Volume",           Percent, 0.75, "How loud the piano is."),
+    knob(Param::PnoTone,    "Hard Hammers",     Percent, 0.5,  "How hard the hammers' felt is: soft and dark to hard and bright."),
+    knob(Param::PnoNoise,   "Key Noise",        Percent, 1.0,  "The knock of the hammers and keys, and the dampers and the pedal moving."),
+    knob(Param::PnoLid,     "Open Lid",         Percent, 0.5,  "The lid: closed and covered to open and bright."),
+    knob(Param::PnoMic,     "Mic Distance",     Percent, 0.12, "Where the microphones are: inside the lid to out in the room."),
+    knob(Param::PnoRes,     "String Resonance", Percent, 1.0,  "How strongly the strings that are free to ring answer the ones you play."),
+    knob(Param::PnoWidth,   "Width",            Percent, 0.85, "How wide the piano is between the speakers."),
 ];
 
 #[rustfmt::skip]
@@ -170,10 +170,10 @@ const EFFECTS: &[Knob] = &[
     effect(Param::EchoWet,      "Echo",                Percent, "How much of the echo is heard."),
     effect(Param::EchoTime,     "Time of Echo",        Seconds, "How long until the echo."),
     effect(Param::EchoFeedback, "Feedback of Echo",    Percent, "How many echoes follow the first."),
-    effect(Param::EchoTone,     "Highs of Echo",       Hertz, "Above this each echo is darker than the last."),
+    effect(Param::EchoTone,     "High Cut of Echo",    Hertz, "Above this each echo is darker than the last."),
     effect(Param::EchoPingPong, "Ping-Pong Echo",      Percent, "How far the echoes jump from side to side."),
-    effect(Param::TapeWow,      "Wow",                 Percent, "The tape's slow drift in pitch."),
-    effect(Param::TapeFlutter,  "Flutter",             Percent, "The tape's fast tremble in pitch."),
+    effect(Param::TapeWow,      "Wow of Tape",         Percent, "The tape's slow drift in pitch."),
+    effect(Param::TapeFlutter,  "Flutter of Tape",     Percent, "The tape's fast tremble in pitch."),
     effect(Param::TapeDrive,    "Drive of Tape",       Percent, "How hard the tape is driven: clean to thick."),
     effect(Param::TapeAge,      "Age of Tape",         Percent, "How worn the tape is: hiss, and the highs going."),
 ];
