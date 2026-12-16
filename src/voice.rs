@@ -194,6 +194,10 @@ pub struct Voice {
     fm_os: Option<Box<FmOversample>>,
     /// Hard sync, 2600-style: VCO1 masters VCO2's ramp reset.
     sync_on: bool,
+    /// Under sync oscillator 2 comes one step late (`step_synced`), so
+    /// oscillators 1 and 3 and the sub (at its level) wait here for it.
+    /// None: sync starts over, from where the cores stand.
+    late: Option<[f32; 3]>,
     /// Ring modulator: (o1 * o2) / PROGRAM_V, the ARP manual's literal
     /// transfer ("the product of the two input voltages divided by 5"),
     /// crossfaded into the filter input. Carrier leakage is this unit's
@@ -371,6 +375,7 @@ impl Voice {
             env_height: 1.0,
             fm_os: None,
             sync_on: false,
+            late: None,
             ring_amount: 0.0,
             ring_leak,
             dc_x1: 0.0,
@@ -541,14 +546,17 @@ impl Voice {
     /// Whether a NaN is still in the card. A filter that is quite at rest
     /// swallows one, and the output stays a clean zero while the decimators
     /// before it keep theirs for good: hence the look at the node between.
+    /// (Under hard sync one can also still wait to be heard.)
     fn is_broken(&self) -> bool {
-        !(self.dc_y1 + self.prev_prefilter).is_finite()
+        let waiting: f32 = self.late.iter().flatten().sum();
+        !(self.dc_y1 + self.prev_prefilter + waiting).is_finite()
     }
 
     /// Clear a NaN from what remembers between the oscillators and the filter:
-    /// the decimators, the node they start from, the drive stage. (The cores
-    /// run on ahead of all that.)
+    /// what waits under hard sync, the decimators, the node they start from,
+    /// the drive stage. (The cores run on ahead of all that.)
     fn mend(&mut self) {
+        self.late = None;
         self.prev_prefilter = 0.0;
         if let Some(os) = &mut self.fm_os {
             os.prime(0.0);
@@ -765,6 +773,9 @@ impl Voice {
     }
 
     pub fn set_sync(&mut self, on: bool) {
+        if on && !self.sync_on {
+            self.late = None;
+        }
         self.sync_on = on;
     }
 
@@ -839,6 +850,7 @@ impl Voice {
                 osc.reset_phase(0.25);
             }
             self.supersaw.sync();
+            self.late = None;
         }
         if reassign {
             self.envelope.note_on_stolen();
@@ -1165,7 +1177,8 @@ impl Voice {
         // Osc 1 steps first (its wrap this sample masters osc 2's sync);
         // the FM coupling into osc 1 therefore uses osc 2's previous
         // sample — the one-sample transport of the sync/FM pair, chosen so
-        // the sync reset lands at its exact sub-sample position.
+        // the sync reset lands at its exact sub-sample position. (Under
+        // sync osc 2 comes a step late itself, so there it is two.)
         let fm_mult = if self.fm_amount > 1e-4 {
             let raw = (self.fm_amount * self.prev_osc2 * 2.0).exp2();
             // Exponential FM is not pitch-neutral: any DC in the modulator
@@ -1190,15 +1203,9 @@ impl Voice {
             self.common_drift,
             pitch_mult * fm_mult,
             pulse_width,
-            None,
             true,
             if self.sub_level > 0.0 { Sub::Heard } else { Sub::Muted },
         );
-        let sync = if self.sync_on {
-            self.oscs[0].wrap_frac()
-        } else {
-            None
-        };
         // The supersaw bank rides oscillator 1's exact frequency and
         // crossfades in over its wave
         let o1 = if self.supersaw_amt > 0.0 {
@@ -1219,9 +1226,22 @@ impl Voice {
         };
         let o2_heard =
             self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4;
-        let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, Sub::Unused);
+        let wrap = self.oscs[0].wrap_frac();
+        let o2 = if self.sync_on {
+            if self.late.is_none() {
+                self.oscs[1].hold(pulse_width);
+            }
+            self.oscs[1].step_synced(self.common_drift, pitch_mult, pulse_width, wrap, o2_heard)
+        } else {
+            self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, o2_heard, Sub::Unused)
+        };
         let o3_heard = self.osc_level[1] > 0.0;
-        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, Sub::Unused);
+        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, o3_heard, Sub::Unused);
+        let mut now = [o1, o3, self.oscs[0].sub() * self.sub_level];
+        if self.sync_on {
+            now = self.late.replace(now).unwrap_or(now);
+        }
+        let [o1, o3, sub] = now;
         self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
 
         // Ring modulator (ARP: "the product of the two input voltages
@@ -1235,7 +1255,7 @@ impl Voice {
 
         // Volts everywhere: the mixer sums program-level signals into the
         // VCF's summing junction
-        osc_mix * MIXER_GAIN + self.oscs[0].sub() * self.sub_level * 0.9
+        osc_mix * MIXER_GAIN + sub * 0.9
     }
 
     /// `osc_core` four times a sample, the pitch moving in a straight line
@@ -1703,7 +1723,7 @@ mod tests {
             v.release();
             v.trigger(36, 1.0, 1, None);
             // the core's own output, sample by sample from the gate
-            (0..64).map(|_| v.oscs[0].next_sample(0.0, 1.0, 0.5, None)).collect()
+            (0..64).map(|_| v.oscs[0].next_sample(0.0, 1.0, 0.5)).collect()
         };
         let diff = |a: &[f32], b: &[f32]| {
             a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
@@ -1713,6 +1733,141 @@ mod tests {
         assert!(a[0].abs() < 0.05, "a synced sine starts at its zero crossing: {}", a[0]);
         let (c, d) = (first_cycle(false, 1000), first_cycle(false, 1400));
         assert!(diff(&c, &d) > 0.5, "free-running hits should start apart");
+    }
+
+    /// Hard sync hands oscillator 2 over one step late, and the others wait
+    /// for it: at the same pitch all three draw the same saw.
+    #[test]
+    fn hard_sync_keeps_the_oscillators_together() {
+        let sr = 48_000.0;
+        let run = |levels: [f32; 3]| -> Vec<f32> {
+            let mut v = Voice::new(sr, 1);
+            v.set_circuit(CircuitModel::Digital);
+            v.set_waveform(Waveform::Sawtooth);
+            v.set_osc_waveform(1, Waveform::Sawtooth);
+            v.set_osc_waveform(2, Waveform::Sawtooth);
+            v.set_detune(0.0);
+            v.set_sync(true);
+            v.osc1_level = levels[0];
+            v.set_osc_level(1, levels[1]);
+            v.set_osc_level(2, levels[2]);
+            for osc in &mut v.oscs {
+                osc.reset_phase(0.25);
+                osc.set_frequency(1_000.7);
+            }
+            (0..4_800).map(|_| v.osc_core(1.0, 0.5, v.fm_mean_k, sr)).collect()
+        };
+        let first = run([1.0, 0.0, 0.0]);
+        for (levels, name) in [([0.0, 1.0, 0.0], "2"), ([0.0, 0.0, 1.0], "3")] {
+            let off = first.iter().zip(run(levels)).skip(100).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 0.01, "oscillator {name} is off oscillator 1 by {off} V");
+        }
+    }
+
+    /// Sync comes on together with an oscillator 2 that was silent while the
+    /// pulse width moved: it sounds as if it had been heard all along.
+    #[test]
+    fn hard_sync_after_a_silence_has_the_pulse_width_of_now() {
+        let sr = 48_000.0;
+        let run = |level_before: f32| -> Vec<f32> {
+            let mut v = Voice::new(sr, 1);
+            v.set_circuit(CircuitModel::Digital);
+            v.set_osc_waveform(1, Waveform::Square);
+            v.osc1_level = 0.0;
+            v.set_osc_level(1, 1.0);
+            for osc in &mut v.oscs {
+                osc.reset_phase(0.25);
+                osc.set_frequency(100.0);
+            }
+            let k = v.fm_mean_k;
+            v.osc_core(1.0, 0.9, k, sr);
+            v.set_osc_level(1, level_before);
+            for _ in 0..1_000 {
+                v.osc_core(1.0, 0.1, k, sr);
+            }
+            v.set_osc_level(1, 1.0);
+            v.set_sync(true);
+            (0..1_000).map(|_| v.osc_core(1.0, 0.1, k, sr)).collect()
+        };
+        assert_eq!(run(0.0), run(1.0));
+    }
+
+    /// A sub turned up under sync starts from nothing, not with the last
+    /// thing it played before it was turned down.
+    #[test]
+    fn a_sub_turned_up_under_sync_forgets_what_it_played() {
+        let sr = 48_000.0;
+        let run = |level_before: f32| -> Vec<f32> {
+            let mut v = Voice::new(sr, 1);
+            v.set_circuit(CircuitModel::Digital);
+            v.set_sync(true);
+            let k = v.fm_mean_k;
+            for level in [level_before, 0.0] {
+                v.set_sub_level(level);
+                for _ in 0..1_000 {
+                    v.osc_core(1.0, 0.5, k, sr);
+                }
+            }
+            v.set_sub_level(1.0);
+            (0..1_000).map(|_| v.osc_core(1.0, 0.5, k, sr)).collect()
+        };
+        assert_eq!(run(1.0), run(0.0));
+    }
+
+    /// A NaN that waits under hard sync goes with the next gate, like any
+    /// other in the card: whether it has been heard yet or not.
+    #[test]
+    fn a_new_gate_mends_what_waits_under_hard_sync() {
+        let play = |v: &mut Voice, n: usize| -> Vec<f32> {
+            (0..n).map(|_| v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0).0).collect()
+        };
+        for samples in [1, 480] {
+            let mut v = Voice::new(48_000.0, 0);
+            v.set_sync(true);
+            v.trigger(57, 1.0, 0, None);
+            play(&mut v, 2_400);
+            v.set_sub_level(f32::NAN);
+            play(&mut v, samples);
+            v.set_sub_level(0.0);
+            assert!(v.late.is_some_and(|l| l[2].is_nan()), "nothing broke");
+            v.trigger(60, 1.0, 1, None);
+            let next = play(&mut v, 14_400);
+            assert!(next.iter().all(|y| y.is_finite()), "still broken after {samples} samples of NaN");
+            assert!(rms(&next) > 0.01, "the next note is silent");
+        }
+    }
+
+    /// Sync switched on in the middle of a note picks up the wave where it
+    /// stands, however long ago it was last on.
+    #[test]
+    fn hard_sync_comes_on_without_a_jump() {
+        let sr = 48_000.0;
+        let mut v = Voice::new(sr, 1);
+        v.set_circuit(CircuitModel::Digital);
+        v.set_waveform(Waveform::Sine);
+        v.set_osc_waveform(1, Waveform::Sine);
+        v.set_detune(0.0);
+        v.set_osc_level(1, 1.0);
+        v.set_osc_level(2, 0.0);
+        v.set_sub_level(0.0);
+        for osc in &mut v.oscs {
+            osc.reset_phase(0.25);
+            osc.set_frequency(100.0);
+        }
+        let mut last: Option<f32> = None;
+        for n in 0..9_600 {
+            if n % 1_234 == 600 {
+                v.set_sync(!v.sync_on);
+            }
+            let k = v.fm_mean_k;
+            let y = v.osc_core(1.0, 0.5, k, sr);
+            if let Some(last) = last.replace(y) {
+                // Two sines of 5 V at 100 Hz rise by 0.06 V a sample at most
+                // behind the mixer, and a switch skips or repeats one sample
+                let step = (y - last).abs();
+                assert!(step < 0.15, "sample {n}: a jump of {step} V");
+            }
+        }
     }
 
     /// One card's output, `seconds` into a held note.
