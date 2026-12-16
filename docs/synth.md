@@ -56,7 +56,7 @@ automate bass.growl
 - **The knobs stay yours**: turn the cutoff while `growl` is up, and `growl` moves it on from there. With a lane on the same knob, the lane says where it stands: at 1000, with the macro an octave up from its start, you hear 2000.
 - **The mod wheel**: with the word `wheel` behind the name (`macro growl=0.3 wheel ...`) it takes the macro from where it is turned to its end, in place of the vibrato. In a song `automate mod_wheel` does that on every track whose macro asks for it.
 - **How many**: eight macros in a patch, on 24 knobs together, and each knob on one macro only. They move what turns smoothly: the voice, gain, pan, the reverb, echo, spring and chorus sends, and the effects all sounds share, except the compressor.
-- **In a song** a line of its own makes one for any track, and that one can move the track's strip too: `macro bass.growl cutoff=200..3000 dist=0..0.4`. Without a track's name it moves what all tracks share: `macro room reverb_wet=0..0.5`.
+- **In a song** a line of its own makes one for any track, and that one can move the track's strip too: `macro bass.growl cutoff=200..3000 dist=0..0.4`. Without a track's name it moves what all tracks share (`macro room reverb_wet=0..0.5`), and the voice of every synth track that has no `patch=` and no line of its own for that knob.
 
 ## Accents
 
