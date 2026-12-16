@@ -697,12 +697,13 @@ mod tests {
         near(7.96875, -0.484);
         near(8.0, 0.5);
         near(9.5, 0.5);
-        // where there is a gap, the wheel is there before the next note
+        // where there is a gap, the wheel is there before the next note (a gap
+        // is at most 80 ms long, whatever the gate: the note ends at 1766)
         let gaps = midi_of("gate 0.5\ntrack lead\nC4:2>D4 E4:2 F4:2\n");
         let file = read(&gaps.bytes);
         let (range, turns) = wheel(&file[1].1);
         assert_eq!((range, turns[0], *turns.last().unwrap()), (2, (0, 0.0), (1920 - 24, 0.0)));
-        assert!(turns[turns.len() - 2].0 == 960 && turns[turns.len() - 2].1 > 1.999, "{turns:?}");
+        assert!(turns[turns.len() - 2].0 == 1766 && turns[turns.len() - 2].1 > 1.999, "{turns:?}");
         // a pitch that stands still belongs to the knob, not to the wheel
         let still = midi_of("track lead\nC4:4\nset lead.pitch_shift=0.3\n");
         assert_eq!(still.tracks[0].wheel, None);
