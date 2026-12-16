@@ -704,6 +704,15 @@ impl<'a> Args<'a> {
         }
     }
 
+    /// What a control is set to: a number, or a wavetable's name, which
+    /// builds the table here and not in the audio.
+    fn value(&mut self, param: Param) -> Result<f32, String> {
+        match param {
+            Param::Wt => param.parse_value(self.text("wt and a table's name")?),
+            _ => Ok(param.clamp(self.number(param.name())? as f32)),
+        }
+    }
+
     fn text(&mut self, what: &str) -> Result<&'a str, String> {
         match self.next() {
             Some(Arg::Text(s)) => Ok(s),
@@ -784,7 +793,7 @@ impl<'a> Args<'a> {
         if !is_panel_knob(param) {
             return Err(format!("{name} belongs to a song's track, not to the live panel"));
         }
-        let value = param.clamp(self.number(name)? as f32);
+        let value = self.value(param)?;
         Ok(Action::Param { param, value })
     }
 
@@ -804,7 +813,7 @@ impl<'a> Args<'a> {
                     if !is_voice_knob(param) {
                         return Err(format!("{name} is not one voice's own: try /patina/param"));
                     }
-                    (Knob::Param(param), param.clamp(self.number(name)? as f32))
+                    (Knob::Param(param), self.value(param)?)
                 }
             });
         }
@@ -1137,11 +1146,13 @@ mod tests {
         let mut rig = Rig::new();
         rig.send(&packet("/patina/drum", &[S("kick"), F(1.0)]));
         rig.send(&packet("/patina/param/cutoff", &[F(1234.0)]));
+        rig.send(&packet("/patina/param/wt", &[S("yawn")]));
         rig.send(&packet("/patina/param", &[S("resonance"), F(9.0), S("mod_wheel"), F(0.5)]));
         rig.send(&packet("/patina/on", &[I(1), I(60)]));
         rig.block(64);
         assert!(rig.vm.drums.activity().iter().any(|&a| a > 0.0));
         assert_eq!(rig.vm.params.cutoff, 1234.0);
+        assert_eq!(crate::wavetable::name(rig.vm.params.wt), "yawn");
         // Out of range is clamped, as everywhere
         assert_eq!(rig.vm.params.resonance, Param::Resonance.clamp(9.0));
         assert_eq!(rig.reader.complaints, 0);
@@ -1180,6 +1191,7 @@ mod tests {
             packet("/patina/say", &[S("QQ"), I(60), F(0.8), F(1.0)]),
             packet("/patina/say", &[S("S:100000000-AA1"), I(60), F(0.8), F(1.0)]),
             packet("/patina/param/gran_mix", &[F(1.0)]),
+            packet("/patina/param/wt", &[F(1.0)]), // a table goes by its name
             bundle(tag(1000.0 + 86_400.0), &[good.clone()]),
             b"#bundle\0".to_vec(),
             [&b"#bundle\0\0\0\0\0\0\0\0\x01"[..], &[0xff; 4][..], &good[..]].concat(),

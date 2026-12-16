@@ -33,6 +33,8 @@ const CASES: &[(&str, &str)] = &[
     ("digital-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.circuit\n2"),
     ("hot-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.resonance\n3.6\nautomate t.drive\n5"),
     ("supersaw", "track t patch=superwall\n[C3 G3 C4 E4]:4"),
+    // init-8 with a table for a saw, its place moving
+    ("table-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nset t.wt=yawn\nautomate t.wt_pos\n0 1:4"),
     ("vocoder", "track t vox\n[A2 E3 A3 C4]:4=AA"),
     ("violin", "track t violin\nA4:4"),
     ("section", "track t violin players=10\nA4:4"),

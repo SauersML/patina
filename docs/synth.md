@@ -53,6 +53,26 @@ automate wub.lfo_per_beat
 - So with `lfo_pitch` such a note starts that many cents flat, and with the mod wheel up, whose vibrato rides on the same LFO, up to 75 more.
 - The tempo is the song's or the host's; with neither, 120.
 
+## A wavetable
+
+`wt yawn` puts a row of 33 single cycles in the place of oscillator 1's own wave,
+and `wt_pos` (0–1) is the place in that row, which a lane moves without steps.
+Detune, glide, sync, FM and the sub work on it as on a saw.
+
+```song
+bpm 112
+track bass
+E1:1.5 E1:0.5 G1:0.5 E1:0.5 B1:1 | C2:1.5 C2:0.5 B1:0.5 G1:0.5 A1:1
+set bass.wt=yawn bass.mono=1 bass.cutoff=6000
+automate bass.wt_pos
+0.05 (0.85:0.5@smooth 0.05:1@smooth 0.6:0.25 0.05:0.25 0.9:1@smooth 0.05:0.5@smooth)x2
+```
+
+- `yawn`, the only table so far, is hollow and shut at 0 and wide open at 1. It is made from a formula, in `src/wavetable.rs`.
+- A table goes by its name: in a patch, with `set`, or over OSC (`/patina/param/wt yawn`). `wt none` takes it out.
+- High notes don't alias: no harmonic above half the sample rate is ever read. An open place loses much of its sound there, so above C5 it is quieter than a shut one.
+- A table takes 4.2 MB once for the whole program, not for each note or track.
+
 ## Kick-bass, walls and risers
 
 ```

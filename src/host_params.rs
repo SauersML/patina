@@ -663,6 +663,10 @@ const EXCLUDED: &[Param] = &[
     Param::MonoBelow,
     // a song part's first slot on the voice cards' fan
     Param::SpreadCard,
+    // The wavetable: a host's list of tables can't grow once it has shipped,
+    // so it waits until there are more than one
+    Param::Wt,
+    Param::WtPos,
     Param::ReverbSend,
     Param::SpringSend,
     Param::ChorusSend,
