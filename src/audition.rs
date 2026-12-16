@@ -31,7 +31,7 @@
 // duck, excites a body or modulates a heard track stays in, unheard.
 
 use crate::drums::kit_for_channel;
-use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
+use crate::physical::{instrument_for_channel, InstrumentKind, INSTRUMENT_CHANNEL_BASE};
 use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
 use crate::vox::VOX_CHANNEL;
@@ -388,8 +388,14 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         // notes down at p: (channel, note) -> their note-on and its
         // tuning and bend
         let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
-        // pianos with the pedal down, whose lifted keys ring on
+        // pianos with the pedal down, whose lifted keys ring on; a lane
+        // without a track's name (channel 0) is every piano's
         let mut pedal: HashSet<u16> = HashSet::new();
+        let pianos: Vec<u16> = (INSTRUMENT_CHANNEL_BASE..)
+            .zip(&song.instruments)
+            .filter(|(_, i)| matches!(i.kind, InstrumentKind::Piano(_)))
+            .map(|(ch, _)| ch)
+            .collect();
         // the synth's own pedal, one for every keyboard track: a key lifted
         // over it is still held
         let mut foot = false;
@@ -424,11 +430,13 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
             match e.kind {
                 EventKind::Param { param, value, channel } => {
                     if param == Param::PnoPedal {
-                        if value > 0.5 {
-                            pedal.insert(channel);
-                        } else if pedal.remove(&channel) {
-                            // the dampers come down on the lifted keys
-                            held.retain(|h| h.0 .0 != channel || h.1.last().is_some_and(|e| !is_off(e)));
+                        for &piano in pianos.iter().filter(|&&c| channel == 0 || channel == c) {
+                            if value > 0.5 {
+                                pedal.insert(piano);
+                            } else if pedal.remove(&piano) {
+                                // the dampers come down on the lifted keys
+                                held.retain(|h| h.0 .0 != piano || h.1.last().is_some_and(|e| !is_off(e)));
+                            }
                         }
                     }
                     if param == Param::SustainPedal {
@@ -738,6 +746,30 @@ mod tests {
         // lifted at beat 4, long before the range
         let (part, full) = both("1 1:4 0:0.1");
         assert!(part < 1e-3 && full < 1e-3, "{part} in the range, {full} in the song");
+    }
+
+    /// A piano pedal's lane without a track's name holds the lifted keys of
+    /// every piano; a lane with one lifts that piano's alone.
+    #[test]
+    fn one_pedal_lane_holds_every_piano() {
+        let held = |lanes: &str| -> Vec<&'static str> {
+            let text = format!(
+                "bpm 120\ntail 8\ntrack one piano=felt\nC4:0.5\ntrack two piano=grand\nE4:0.5\n\
+                 track syn\nG4:0.5\n{lanes}\n"
+            );
+            let mut song = parse_song_text(&text).unwrap();
+            range("8..12").cut(&mut song).unwrap();
+            let struck = |name: &&str| {
+                let ch = song.tracks.iter().find(|t| t.0 == *name).unwrap().1;
+                song.events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == ch))
+            };
+            ["one", "two", "syn"].into_iter().filter(struck).collect()
+        };
+        assert_eq!(held("automate pno_pedal\n1"), ["one", "two"]);
+        assert_eq!(held("automate one.pno_pedal\n1"), ["one"]);
+        // lifted at beat 2, before the range and its pre-roll
+        assert!(held("automate pno_pedal\n1 1:2 0:0.1").is_empty());
+        assert_eq!(held("automate pno_pedal\n1\nautomate one.pno_pedal\n1 1:2 0:0.1"), ["two"]);
     }
 
     /// The pedal is the synth's: a recording that ended is not started again
