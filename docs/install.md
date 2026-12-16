@@ -40,8 +40,9 @@ The same engine, with the same knobs (`src/host_params.rs`), in a host:
 - **Audio Unit (Logic Pro, GarageBand)** — `scripts/bundle-au.sh --validate` builds `Patina.component`, installs it to
   `~/Library/Audio/Plug-Ins/Components`, and runs Apple's `auval` suite
   against it. In Logic, it appears as an instrument under
-  **Sauers → Patina**; keyboard voices on any MIDI channel, the 909 board on
-  channel 10, and every knob automatable with Logic's parameter curves. It
+  **Sauers → Patina**; keyboard voices on any MIDI channel, the drums on the
+  presets called Kit ([more](playing.md#drums-on-the-keys)), and every knob
+  automatable with Logic's parameter curves. It
   has the panel of the app. To try a change next to an
   installed Patina, put `PATINA_TEST=1` in front of the script: that builds
   **Patina Test**, which Logic treats as a plug-in of its own.

@@ -178,11 +178,19 @@ pub struct ParamValues {
     pub lt_tune: f32,
     pub mt_tune: f32,
     pub ht_tune: f32,
+    pub cr_level: f32,
+    pub cr_tune: f32,
+    pub cr_decay: f32,
+    pub rd_level: f32,
+    pub rd_tune: f32,
+    pub rd_decay: f32,
     pub dr_drive: f32,
     pub dr_tone: f32,
     pub dr_kit: f32,
     pub br_room: f32,
     pub br_dust: f32,
+    /// The player's keys: 0 play the panel's sound, 1 the drums.
+    pub dr_keys: f32,
     // The voice box's panel (bus-level, like the effects)
     pub vox_level: f32,
     pub vox_dry: f32,
@@ -279,6 +287,12 @@ impl ParamValues {
             Param::LowTomTune => &mut self.lt_tune,
             Param::MidTomTune => &mut self.mt_tune,
             Param::HighTomTune => &mut self.ht_tune,
+            Param::CrashLevel => &mut self.cr_level,
+            Param::CrashTune => &mut self.cr_tune,
+            Param::CrashDecay => &mut self.cr_decay,
+            Param::RideLevel => &mut self.rd_level,
+            Param::RideTune => &mut self.rd_tune,
+            Param::RideDecay => &mut self.rd_decay,
             Param::DrumDrive => &mut self.dr_drive,
             Param::DrumTone => &mut self.dr_tone,
             Param::DrumKit => &mut self.dr_kit,
@@ -406,11 +420,18 @@ impl Default for ParamValues {
             lt_tune: 0.0,
             mt_tune: 0.0,
             ht_tune: 0.0,
+            cr_level: 0.8,
+            cr_tune: 0.0,
+            cr_decay: 0.5,
+            rd_level: 0.8,
+            rd_tune: 0.0,
+            rd_decay: 0.5,
             dr_drive: 0.0,
             dr_tone: 1.0,
             dr_kit: 0.0,
             br_room: crate::drums::BR_ROOM,
             br_dust: crate::drums::BR_DUST,
+            dr_keys: 0.0,
             vox_level: 0.8,
             vox_dry: 0.0,
             vox_breath: 0.12,
@@ -2093,11 +2114,15 @@ impl VoiceManager {
         states
     }
 
-    /// A key of the keyboard goes down: the panel's sound, or the track's
-    /// that `play_keys_on` chose.
+    /// A key of the keyboard goes down: the panel's sound (with `dr_keys` its
+    /// drums), or the track's that `play_keys_on` chose.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
         if self.nobody_listens {
             return;
+        }
+        // (a drum is hit, not held: its key has nothing to let go of)
+        if self.params.dr_keys > 0.5 && self.hands.channel() == 0 {
+            return self.note_on_channel(note, velocity, DRUM_CHANNEL);
         }
         let (channel, before) = self.hands.press(note);
         if before != channel {
@@ -5083,6 +5108,12 @@ impl VoiceManager {
 
     // --- The rhythm section's panel ---------------------------------------
 
+    /// What the player's next keys play: the panel's sound, or from 0.5 up
+    /// the drums.
+    pub fn set_drum_keys(&mut self, v: f32) {
+        self.params.dr_keys = Param::DrumKeys.clamp(v).round();
+    }
+
     /// A 909 knob, unaddressed: the live panel, a patch line, a MIDI CC,
     /// or unscoped song automation (`automate bd_tune`). It turns the
     /// panel and every kit's board, as un-addressed sampler automation
@@ -5195,6 +5226,12 @@ pub(crate) fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
         Param::LowTomTune => board.set_tom_tune(0, v),
         Param::MidTomTune => board.set_tom_tune(1, v),
         Param::HighTomTune => board.set_tom_tune(2, v),
+        Param::CrashLevel => board.set_crash_level(v),
+        Param::CrashTune => board.set_crash_tune(v),
+        Param::CrashDecay => board.set_crash_decay(v),
+        Param::RideLevel => board.set_ride_level(v),
+        Param::RideTune => board.set_ride_tune(v),
+        Param::RideDecay => board.set_ride_decay(v),
         Param::DrumDrive => board.set_drive(v),
         Param::DrumTone => board.set_tone(v),
         Param::DrumKit => board.set_kit(v),

@@ -476,8 +476,8 @@
 // comp_mix (0..1 parallel blend, 1 = compressor alone), comp_sc_hpf
 // (sidechain high-pass Hz, 20..400; 20 = the card's own coupling).
 //
-// Rhythm section (the 909 board; 0..1 panel knobs, except the six voice
-// levels bd_ sd_ rs_ cp_ tm_level, linear gains to 4 = +12 dB over the
+// Rhythm section (the 909 board; 0..1 panel knobs, except the eight
+// voice levels bd_ sd_ rs_ cp_ tm_ cr_ rd_level, linear gains to 4 = +12 dB over the
 // panel's full 1, and hh_level to 16 = +24 dB, so a closed hat can be
 // as loud as the kick to the ear, not just at peak): bd_level, bd_tune,
 // bd_attack, bd_decay, bd_sweep, bd_sweep_time (seconds; 0 = stock 909),
@@ -485,7 +485,9 @@
 // sd_snappy, sd_decay, rs_level, rs_tune, cp_level, cp_decay, hh_level,
 // hh_tune, hh_metal, ch_decay, oh_decay, tm_level, tm_decay, lt_tune,
 // mt_tune, ht_tune (the toms, in semitones from E2, A2 and D3: ht_tune 2
-// makes the high one an E3), dr_drive, dr_tone (bus lowpass:
+// makes the high one an E3), cr_level, cr_tune, cr_decay, rd_level,
+// rd_tune, rd_decay (crash and ride of either kit, the tuning in
+// semitones from their own), dr_drive, dr_tone (bus lowpass:
 // 1 = wire, 0 = felt blanket — the dusty-kit knob), dr_kit (0 = 909,
 // 1 = break, as kit= sets it; from the next hit on), br_room and
 // br_dust (the break kit's air and dirt). Per kit track via
@@ -3066,7 +3068,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         if crate::synth::is_block(&text) {
                             return Err(err(format!("patches/{v}.patch is a synth block: a track plays it with synth={v}")));
                         }
-                        for (param, value) in patch_lines(&text).map_err(err)? {
+                        let lines = patch_lines(&text).map_err(err)?;
+                        // (a kit for the keys: on a track only the synth behind it would play)
+                        let set = |p: Param| lines.iter().any(|&(param, value)| param == p && value >= 0.5);
+                        if set(Param::DrumKeys) {
+                            let kit = if set(Param::DrumKit) { "break" } else { "909" };
+                            return Err(err(format!("patch '{v}' puts the drums on the keys: a track plays them with kit={kit}")));
+                        }
+                        for (param, value) in lines {
                             warnings.extend(
                                 clamp_warning(param, value)
                                     .map(|w| err(format!("patch '{}': {}", v, w))),
