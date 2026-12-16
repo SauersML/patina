@@ -6,18 +6,15 @@ plug-in in Logic or another host, or write a song in a text file and render it.
 
 ## 🚀 Start
 
-You need [Rust](https://rustup.rs). (Without it: [the app](#without-rust-the-app-from-a-release).)
-
-```
-git clone https://github.com/SauersML/patina.git
-cd patina
-cargo run --release                                      # the synth: click a sound at the top, play on Z to M and Q to ]
-cargo run --release -- --play songs/generative.song      # a song, with the window open
-```
+[Download](https://github.com/SauersML/patina/releases/latest) `Patina-app-macos.zip`,
+`Patina-app-windows.zip` or `Patina-app-linux.tar.gz`, unpack it and open Patina. Click a
+sound at the top and play on Z to M and Q to ]. A Mac refuses the first start:
+[what to click](docs/install.md). For Logic or another DAW there are
+[plug-ins](docs/install.md#the-audio-unit-from-a-release).
 
 ## 📜 A song is a text file
 
-Save this as `first.song`:
+Save this next to the app as `first.song` (plain text, without `.txt` at the end):
 
 ```song
 bpm 122
@@ -44,17 +41,28 @@ end moved to the pad's new chords, and dips under every kick (`duck=`). The numb
 after a chord is its length in beats. The last two lines open the bass's filter over
 16 beats.
 
+To hear it, open a terminal in that folder and type the line for your system:
+
+| | |
+|---|---|
+| Mac | `Patina.app/Contents/MacOS/Patina first.song` |
+| Windows | `.\patina first.song` |
+| Linux | `./patina first.song` |
+
+There is more. Here and in the manual, `patina` stands for what comes before
+`first.song` in your line:
+
 ```
-cargo run --release -- --play first.song                       # hear it
-cargo run --release -- --play first.song --keys bass           # ... and play along on its bass
-cargo run --release -- --play first.song --watch               # ... and hear every change you save
-cargo run --release -- --play first.song --render first.wav    # into a file
-cargo run --release -- listen first.song                       # what a mixing engineer would notice
-cargo run --release -- --params                                # every knob a song can turn
-cargo run --release -- --help                                  # every command
+patina first.song --keys bass           # play along on its bass
+patina first.song --watch               # hear every change you save
+patina first.song --render first.wav    # into a file
+patina listen first.song                # what a mixing engineer would notice
+patina --params                         # every knob a song can turn
+patina --help                           # every command
 ```
 
-More songs are in [`songs/`](songs), each with notes at the top.
+More songs are in [`songs/`](songs), each with notes at the top. Their sounds are in the
+app; some need a recording that isn't here, and Patina says which.
 
 ## 📚 The manual
 
@@ -77,10 +85,14 @@ the [guitar's model](docs/guitar-model.md), the [vocal tuner](docs/vocal-tuning.
 And [None of Them Knows](films): five films whose music is patina and whose pictures
 are x86-64 assembly.
 
-## Without Rust: the app from a release
+## With Rust
 
-**There is no release yet.** Until there is, the newest green
-[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess)
-has the app for macOS, Windows and Linux under "Artifacts", for anybody signed in to
-GitHub. On a Mac the first start is refused; [Installing](docs/install.md) says what
-to click, and how to put the plug-in into Logic.
+The newest Patina, built on your own computer with [Rust](https://rustup.rs). It gets no
+warning on a Mac:
+
+```
+git clone https://github.com/SauersML/patina.git
+cd patina
+cargo run --release                             # the synth
+cargo run --release -- songs/generative.song    # a song: `cargo run --release --` stands for `patina`
+```
