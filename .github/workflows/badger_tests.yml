@@ -1,0 +1,62 @@
+name: badger tests
+
+# A test on the old line and on the new one, then every library test. On this lab branch only, never on main.
+on:
+  push:
+    branches: ["lab/bug-badger-tests-2"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: badger-tests-2
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      - name: without the drum channel's line its test must fail
+        shell: bash
+        run: |
+          sed -i '/MidiMessage::ProgramChange { \.\. } if drums => {}/d' src/midi_handler.rs
+          git diff --stat; [ "$(git diff --numstat src/midi_handler.rs | cut -f1,2 | tr '\t' ' ')" = "0 1" ]
+          cargo test --features editor --lib -- midi_handler:: 2>&1 | tee old.txt || true
+          grep -q '^test midi_handler::tests::a_program_change_on_the_drum_channel_leaves_the_keyboard_alone ... FAILED' old.txt
+          grep -q '^test result: FAILED. [0-9]* passed; 1 failed' old.txt
+      - name: train 12, 59fe9f1 as committed, everything must pass
+        shell: bash
+        run: |
+          git checkout src/midi_handler.rs
+          touch src/midi_handler.rs
+          git diff --stat 59fe9f1e1924008b738cc89ae7517c544212b2f5 HEAD
+          cargo test --features editor --lib 2>&1 | tail -80
+      - name: with 71, the panel's field without its line, its test must fail
+        shell: bash
+        run: |
+          git fetch -q origin badger/the-waiter-names-the-dish-3
+          git checkout 8580698d480d6ca829db9cc4d2ae1f2a1062a39e -- src README.md
+          sed -i '/engine\.program = Some((program, engine\.params));/d' src/midi_handler.rs
+          touch src/midi_handler.rs src/voice_manager.rs
+          [ "$(git diff --numstat src/midi_handler.rs | cut -f1,2 | tr '\t' ' ')" = "0 1" ]
+          cargo test --features editor --lib -- midi_handler:: 2>&1 | tee field.txt || true
+          grep -q '^test midi_handler::tests::a_program_change_tells_the_panel_its_patch ... FAILED' field.txt
+          grep -q '^test result: FAILED. [0-9]* passed; 1 failed' field.txt
+      - name: with 71, 8580698 as committed, the MIDI and engine tests must pass
+        shell: bash
+        run: |
+          git checkout src/midi_handler.rs
+          touch src/midi_handler.rs
+          git diff --cached --stat
+          cargo test --features editor --lib -- midi_handler:: voice_manager:: patch:: 2>&1 | tail -60
+      - run: rustfmt --check --edition 2021 src/midi_handler.rs src/patch.rs || true
