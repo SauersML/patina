@@ -262,6 +262,11 @@ fn a_saved_song_takes_over_without_allocating() {
     let mut player = Player::new(&mut vm, song);
     keys::open(sounds, &mut vm);
     player.cue().store(true, Ordering::Relaxed);
+    // (somebody picks another sound with macros in every block, so the last one
+    // comes to the new engine in the callback)
+    let sound = |start: usize| format!("macro far=0.{start:02} wheel gain=1..0.4 cutoff=4000..300\n");
+    let picked: Vec<Wiring> = (0..100).map(|start| Wiring::of_patch(&sound(start)).unwrap()).collect();
+    vm.set_macros(0, picked[0]);
     // at half the tempo the same beat is at twice the time
     std::fs::write(&path, TEXT.replace("120", "60")).unwrap();
     let (began, before) = (Instant::now(), ALLOCATIONS.get());
@@ -272,13 +277,17 @@ fn a_saved_song_takes_over_without_allocating() {
     let mut blocks_left = usize::MAX;
     while blocks_left > 0 {
         let place = player.frame();
-        // (somebody is turning a knob, at the moment of the change too)
-        vm.set_volume(0.3 + 0.001 * (place / 480 % 100) as f32);
+        // (and turns two knobs, at the moment of the change too)
+        let turn = (place / 480 % 100) as usize;
+        vm.set_macros(0, picked[turn]);
+        vm.set_volume(0.3 + 0.001 * turn as f32);
+        vm.set_channel_param(0, Param::Macro1, 0.001 * turn as f32);
         for _ in 0..480 {
             player.step(&mut vm);
             let out = vm.render_next();
             black_box(relay.cross(&mut player, &mut vm, out));
         }
+        assert!(vm.params.wiring == picked[turn], "the macros are gone");
         blocks_left -= 1;
         if player.frame() > place + 480 {
             // (long enough for the old engine to go back)
