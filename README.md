@@ -162,8 +162,8 @@ computer or over MIDI, on the sound of the song's track `growl`: its patch or
 instrument, strip, bus, duck and lanes, while the song plays and after it has
 ended. The keys play a copy of the track, so a note of the song never ends a
 held key, nor a key a note of the song. With `--keys growl,piano` they start on
-`growl`, and the row at the top of the window chooses between the two and the
-panel's own sound. A key that is down keeps the sound it began with.
+`growl`, and the row above the piano chooses between the two and the panel's own
+sound. A key that is down keeps the sound it began with.
 
 - **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin` and `piano`. A `string`, a string section, a `plate`, the voice box, slices and buses can't be played yet; patina says why.
 - **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's piano has its own `pno_pedal` lane (one without a track's name moves every piano, the keys' too). The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.

@@ -1,11 +1,12 @@
-// The sounds within the keyboard's reach (`--keys growl,piano`), in a row on
-// the top rail beside the octave: the panel's own and the tracks'. The lit one
-// is what the next key plays. Without `--keys` there is no row.
+// The sounds within the keyboard's reach (`--keys growl,piano`), in a row
+// above the piano: the panel's own and the tracks'. The lit one is what the
+// next key plays. Without `--keys` there is no row.
 
 use super::*;
 use crate::keys::Offer;
+use crate::panel::{brass_key, WELL_TXT_HOVER};
 
-const HEIGHT: f32 = 24.0;
+pub(super) const HEIGHT: f32 = 24.0;
 /// The word in front of the names.
 const LEGEND: f32 = 78.0;
 /// A longer name is cut short; the hover text has all of it.
@@ -25,13 +26,7 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
     let size = vec2(LEGEND + wanted * scale + 4.0, HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(bar, CornerRadius::same(6), INSET);
-    painter.rect_stroke(
-        bar,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, WELL_LINE),
-        egui::StrokeKind::Inside,
-    );
+    well(&painter, bar);
     painter.text(
         pos2(bar.left() + 10.0, bar.center().y),
         Align2::LEFT_CENTER,
@@ -121,7 +116,7 @@ mod tests {
         let [growl, grand] = [0, 1].map(|i| vm.keys_offers()[i].channel);
         let vm = Arc::new(Mutex::new(vm));
         let mut ui = SynthUI::new(Arc::clone(&vm));
-        for width in [WINDOW[0], 1350.0] {
+        for width in [WINDOW[0], WINDOW_MIN[0]] {
             let ctx = egui::Context::default();
             window(&ctx, &mut ui, width, vec![]);
             for (word, channel) in [("grand", grand), ("panel", 0), ("growl", growl)] {
