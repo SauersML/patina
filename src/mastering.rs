@@ -103,17 +103,17 @@ const TAPS: usize = 24;
 /// The highest point of the waveform the samples stand for, at four times
 /// their rate: a windowed sinc (Kaiser, beta 6) a quarter, a half and three
 /// quarters of the way from each sample to the next.
-struct TruePeak {
+pub(crate) struct TruePeak {
     between: [[f32; TAPS]; 3],
     /// The last TAPS samples of each side, twice over, so that they can
     /// always be read in one piece.
     past: [[f32; 2 * TAPS]; 2],
     at: usize,
-    peak: f32,
+    pub(crate) peak: f32,
 }
 
 impl TruePeak {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut between = [[0.0; TAPS]; 3];
         for (q, taps) in between.iter_mut().enumerate() {
             let centre = (TAPS / 2 - 1) as f32 + (q + 1) as f32 / 4.0;
@@ -129,7 +129,7 @@ impl TruePeak {
         Self { between, past: [[0.0; 2 * TAPS]; 2], at: 0, peak: 0.0 }
     }
 
-    fn push(&mut self, (l, r): (f32, f32)) {
+    pub(crate) fn push(&mut self, (l, r): (f32, f32)) {
         for (past, x) in self.past.iter_mut().zip([l, r]) {
             past[self.at] = x;
             past[self.at + TAPS] = x;

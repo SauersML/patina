@@ -64,18 +64,43 @@ automate bpm
 
 ## Listen
 
-`patina listen x.song` plays a song once, silently, and says what a mixing engineer
-would notice, with the tracks, the beats and a line to try:
+`patina listen x.song` plays a song once, silently, and says on one screen what you
+would otherwise need ears for (or an agent that has none):
 
-- a track that is **hidden**: under 15 % of its loudness is left among the others, with who covers it and at which frequencies (partial loudness after Moore, Glasberg and Baer 1997, simplified). Two equally loud tracks in the same range leave each other about 25 %
-- two tracks about equally strong (within 6 dB) in the same **low** band, for a quarter of the time or more
-- a track that loses more than 6 dB on **one loudspeaker**, because its two sides cancel
-- a mix so hot that the **output stage** rounds more than 1 dB off its peaks
+```
+patina listen songs/first-rain.song
+patina listen x.song --range CHORUS                      # only that part, and only its time
+patina listen x.song --balance "lead over pads by 4"     # the gain= that gets you there
+patina listen x.song --json                              # the same for a program
+```
 
-Above that is a line for each track: its level, how much of it is heard, its mono
-loss, and where most of it is. Not counted: reverb and echo, panning, and what is
-done to the whole mix. These are measurements: nobody has listened, and a mix may
-break every rule on purpose.
+- the whole: length, loudness and its range, true peak
+- **every track**: its loudness while it plays, how much of it is **heard** among the others, how many of its **attacks** get through, what it loses in mono (if it does), where most of it is, and how far its held notes sound from their written pitch
+- **every track in every section**, in LUFS
+- **the three things most worth changing**, each with its place and something to paste, then the rest in a line each (`--all`: all of them, with advice)
+
+It finds a track hidden behind another (under 15 % of its loudness gets through),
+attacks that drown, a bass that mostly starts under the kick, two tracks about equally
+strong in the same low band, sides that cancel in mono, a mix too hot for the output
+stage, a limiter that works hard, notes or tracks that make no sound, a track that
+sounds on after its last note, a song that stops while it still sounds, tracks out of
+tune with their score or with each other, and held notes lost to the voice cap.
+
+For a hidden track or lost attacks it tries three moves on paper: that track up (at
+most 10 dB), a cut in the one that covers it where they meet, and that one down (at
+most 6 dB each; an EQ the song has there is turned, not written twice). It names the
+one that moves the least loudness of those that let at least 30 % of the track (or two
+thirds of the lost attacks) through and hide nobody else, and says so when none does.
+
+The second time is quicker: a guitar, piano, bowed string or plate whose notes and
+patch have not changed is read from disk, bit for bit the same (at most 1 GB, in the
+system's cache folder or in `PATINA_CACHE`; `off` keeps nothing). Synth voices and drums
+hear each other through their power supply, so they always play; `--range` helps there.
+
+"Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two
+equally loud tracks in the same range leave each other about 25 %. Not counted: reverb
+and echo, panning, and what is done to the whole mix. These are measurements: nobody
+has listened, and a mix may break every rule on purpose.
 
 ## Feel
 
