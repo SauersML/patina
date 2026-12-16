@@ -2122,6 +2122,34 @@ mod tests {
         assert_eq!(crate::vox::load_wav_mono(&path).unwrap().0, [0.25, -0.25]);
     }
 
+    /// A recording that broke off plays what is there and says how much that
+    /// is. Lengths that only mean "unknown" promise nothing, and a few samples
+    /// too few are none.
+    #[test]
+    fn a_take_that_breaks_off_says_how_much_is_there() {
+        let audio = [0u8; 44_100]; // (a quarter of a second)
+        let says = |data: u32| {
+            let head = data.saturating_add(36);
+            let path = wav_file("patina-breaks-off-test.wav", (1, 16), false, [head, data], &audio);
+            crate::wav::Wav::read(&path).unwrap().breaks_off()
+        };
+        assert_eq!(says(176_400).as_deref(), Some("breaks off: 0.25 s are there, its header says 1.00 s"));
+        for whole in [44_100, 44_102, 45_700, 0, 0x7FFF_F000, u32::MAX] {
+            assert_eq!(says(whole), None, "{whole} bytes");
+        }
+    }
+
+    /// What Logic can record as well as WAV: the error says what to do.
+    #[test]
+    fn an_aiff_or_a_caf_hears_to_come_as_wav() {
+        for head in [b"FORM\0\0\0\x2eAIFFCOMM", b"caff\0\x01\0\0desc\0\0\0\0"] {
+            let path = std::env::temp_dir().join("patina-other-kind-test.aif");
+            std::fs::write(&path, head).unwrap();
+            let said = load_wav_stereo(path.to_str().unwrap()).err().unwrap();
+            assert!(said.contains("patina-other-kind-test.aif") && said.contains("export it as WAV"), "{said}");
+        }
+    }
+
     /// Nothing recorded, and a chunk of text behind it: no sound, not noise.
     #[test]
     fn an_empty_wav_with_text_behind_it_is_refused() {
