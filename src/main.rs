@@ -332,6 +332,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     }
 
     let mut ui = SynthUI::new(voice_manager);
+    ui.remember_in(patina::settings::file());
     ui.set_sound_missing(sound.stream.is_none());
     if let Some(page) = tuner {
         ui.set_tuner(page, false);
