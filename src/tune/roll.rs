@@ -1105,6 +1105,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_page_says_whether_it_saved() {
+        const SAVED: &str = "Saved. The song plays it when it is opened again.";
+        for by_key in [true, false] {
+            let song = Song::new(if by_key { "said-key" } else { "said-button" });
+            let mut player = Player::new(song.page());
+            // which of these are on the page: "Not saved", the button, "Saved."
+            let says = |player: &mut Player| {
+                let texts = player.texts();
+                ["Not saved", "Save", SAVED].map(|word| texts.iter().any(|t| t.0 == word))
+            };
+            let up_a_row = |player: &mut Player| {
+                player.wait();
+                let (from, row) = (player.note(2), player.view().row);
+                player.drag(from, from - vec2(0.0, row), |_| {});
+                player.wait();
+            };
+            let save = |player: &mut Player| {
+                if by_key {
+                    player.press(Modifiers::COMMAND, Key::S);
+                } else {
+                    player.click_on("Save");
+                }
+            };
+            assert_eq!(says(&mut player), [false, false, false]);
+            up_a_row(&mut player);
+            assert_eq!(says(&mut player), [true, true, false]);
+            save(&mut player);
+            assert_eq!(song.text(), player.page.desk.text());
+            assert_eq!(says(&mut player), [false, false, true], "{:?}", player.texts());
+
+            // the next edit is not saved yet, and a folder stands where the
+            // new file is written before it takes the song's place
+            up_a_row(&mut player);
+            assert_eq!(says(&mut player), [true, true, false]);
+            let before = song.text();
+            let in_the_way = song.0.join(format!(".a.song.{}.tmp", std::process::id()));
+            std::fs::create_dir(&in_the_way).unwrap();
+            save(&mut player);
+            std::fs::remove_dir(&in_the_way).unwrap();
+            assert_eq!(song.text(), before);
+            assert_eq!(says(&mut player), [true, true, false]);
+            let why = player.texts().iter().any(|t| t.0.contains("a.song: "));
+            assert!(why, "{:?}", player.texts());
+
+            player.wait();
+            save(&mut player);
+            assert_eq!(song.text(), player.page.desk.text());
+            assert_eq!(says(&mut player), [false, false, true], "{:?}", player.texts());
+        }
+    }
+
+    #[test]
     fn a_page_where_nothing_moves_asks_for_no_frames() {
         let song = Song::new("rest");
         let mut player = Player::new(song.page());

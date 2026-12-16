@@ -278,8 +278,9 @@ fn sung_take(rate: f32) -> Vec<f32> {
     out
 }
 
-/// The window with the tuner open and the pointer on a note.
-fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32) {
+/// The window with the tuner open and the pointer on a note; `saved`: the hand
+/// has moved it up and pressed Cmd-S.
+fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, saved: bool) {
     let dir = std::env::temp_dir().join("patina-looking-glass");
     std::fs::create_dir_all(&dir).expect("create the take's folder");
     let (take, song) = (dir.join("take.wav"), dir.join("sung.song"));
@@ -289,7 +290,7 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
         "bpm 100\ntrack lead vocal={} at=4 scale=A:minor\ntune lead @2.2s pitch=D4\n",
         take.display()
     );
-    std::fs::write(&song, text).expect("write the song");
+    std::fs::write(&song, &text).expect("write the song");
     let song = song.to_string_lossy();
     let vocals = patina::song::load_song(&song).expect("a song that loads").vocals;
     let page = roll::Page::open(&song, vocals, booth::open(RATE).0).expect("a song on disk");
@@ -298,17 +299,38 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
     ui.set_gpu_available(gpu);
     ui.set_tuner(page.expect("a vocal"), true);
     // Down through the third note's time until the pointer is on it
-    let (y, found) = (Cell::new(60.0), Cell::new(false));
-    let reach = |_| {
-        if !found.get() {
-            y.set(y.get() + 7.0);
+    let (y, found, since) = (Cell::new(60.0), Cell::new(false), Cell::new(None));
+    let hand = |n: usize| {
+        use egui::{Event, Key, Modifiers, PointerButton::Primary};
+        if saved && found.get() && since.get().is_none() {
+            since.set(Some(n));
         }
-        vec![egui::Event::PointerMoved(pos2(0.24 * size[0], y.get()))]
+        let at = |up: usize| pos2(0.24 * size[0], y.get() - up as f32);
+        let button = |pos, pressed| Event::PointerButton { pos, button: Primary, pressed, modifiers: Modifiers::NONE };
+        let modifiers = Modifiers::COMMAND;
+        let key = |pressed| Event::Key { key: Key::S, physical_key: None, pressed, repeat: false, modifiers };
+        match since.get().map(|since| n - since) {
+            None => {
+                if !found.get() {
+                    y.set(y.get() + 7.0);
+                }
+                vec![Event::PointerMoved(at(0))]
+            }
+            Some(0) => vec![button(at(0), true)],
+            Some(k @ 1..=10) => vec![Event::PointerMoved(at(6 * k))],
+            Some(11) => vec![button(at(60), false)],
+            Some(30) => vec![key(true)],
+            Some(31) => vec![key(false)],
+            Some(_) => vec![],
+        }
     };
-    photograph(out, camera, size, scale, 100, reach, |ctx| {
+    let frames = if saved { 180 } else { 100 };
+    photograph(out, camera, size, scale, frames, hand, |ctx| {
         ui.update(ctx);
         found.set(ctx.output(|o| o.cursor_icon) == egui::CursorIcon::ResizeVertical);
     });
+    let written = std::fs::read_to_string(&*song).expect("the song is there");
+    assert_eq!(written != text, saved, "{written}");
 }
 
 /// A plugin host that remembers what the panel sets.
@@ -357,8 +379,9 @@ fn main() {
         let out = dir.join(format!("{name}.png"));
         app(&out, camera.as_mut(), live, size, scale, playing);
     }
-    tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0);
-    tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0);
+    tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
+    tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
+    tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
     plugin(&dir.join("plugin.png"), 1.0, None);
     plugin(
         &dir.join("plugin-hover@2x.png"),
