@@ -11,8 +11,8 @@ import numpy as np
 from highpass_bands import CUT, RATE, compare, load, look, loudness, write
 
 cpus, work, exe = int(sys.argv[1]), os.path.abspath(sys.argv[2]), os.path.abspath(sys.argv[3])
-# PLATE_LAB: the leading's limit, how much it may give back on top, 1 for the late start
-WAYS = {"today": "1e300,0,1", "mallet": "1e300,0,0", "burst": "0.02,0,1", "burst-back": "0.02,0.05,1", "both": "0.02,0,0", "both-back": "0.02,0.05,0"}
+# PLATE_LAB: the leading's limit, how much it may give back on top, 1 for the late start, 1 if what it took isn't forgotten
+WAYS = {"today": "1e300,0,1,0", "mallet": "1e300,0,0,0", "burst": "0.02,0,1,0", "burst-back": "0.02,0.05,1,1", "both": "0.02,0,0,0", "both-back": "0.02,0.05,0,1"}
 PAIRS = [("mallet", "both"), ("today", "mallet"), ("today", "burst"), ("today", "burst-back"), ("burst", "burst-back"), ("today", "both"), ("today", "both-back"), ("both", "both-back")]
 os.makedirs(f"{work}/songs", exist_ok=True)
 os.makedirs(f"{work}/pairs", exist_ok=True)

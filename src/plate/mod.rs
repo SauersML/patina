@@ -74,12 +74,13 @@ const THIN: f64 = 6.0;
 /// gain (see `Plate::given`). A plate that rings as it should needs
 /// under a hundredth: the leading takes more than it gives.
 const LENT: f64 = 0.02;
-/// (lab only) PLATE_LAB=lent,back,late: the leading's limit; how much of what it took it may give back on top; 1 for the
-/// stretching that starts late. `free`: no leading. `slow`: the housekeeping comes that many times later.
+/// (lab only) PLATE_LAB=lent,back,late,keep: the leading's limit; how much of what it took it may give back on top; 1 for
+/// the stretching that starts late; 1 if what it took isn't forgotten. `free`: no leading. `slow`: the housekeeping comes that many times later.
 #[derive(Clone, Copy)]
 pub struct Lab {
     pub lent: f64,
     pub back: f64,
+    pub keep: bool,
     pub late: bool,
     pub free: bool,
     pub slow: usize,
@@ -87,12 +88,12 @@ pub struct Lab {
 }
 impl Default for Lab {
     fn default() -> Self {
-        static ENV: std::sync::OnceLock<(f64, f64, bool)> = std::sync::OnceLock::new();
-        let (lent, back, late) = *ENV.get_or_init(|| {
-            let v: Vec<f64> = std::env::var("PLATE_LAB").map_or(vec![LENT, 0.0, 0.0], |v| v.split(',').map(|x| x.parse().unwrap()).collect());
-            (v[0], v[1], v[2] > 0.0)
+        static ENV: std::sync::OnceLock<(f64, f64, bool, bool)> = std::sync::OnceLock::new();
+        let (lent, back, late, keep) = *ENV.get_or_init(|| {
+            let v: Vec<f64> = std::env::var("PLATE_LAB").map_or(vec![LENT, 0.0, 0.0, 0.0], |v| v.split(',').map(|x| x.parse().unwrap()).collect());
+            (v[0], v[1], v[2] > 0.0, v[3] > 0.0)
         });
-        Lab { lent, back, late, free: false, slow: 1, refused: 0 }
+        Lab { lent, back, keep, late, free: false, slow: 1, refused: 0 }
     }
 }
 /// Below this output (relative to a full blow's order of 1) a plate is still.
@@ -994,7 +995,9 @@ impl PlateInstrument {
             q.most *= 0.98;
             // (forgotten far slower than the plate rings out, or the gifts
             // would hold it up)
-            q.given *= 0.9995;
+            if q.given > 0.0 || !self.lab.keep {
+                q.given *= 0.9995;
+            }
             q.whole = q.kept(1.0 / (sr * sr));
         }
         if n % 1024 == 0 && q.blows.is_empty() && q.bows.is_empty() {
@@ -1284,9 +1287,10 @@ mod tests {
     /// times the rate, where psi can follow; and whether any note then grows by itself.
     #[test]
     fn the_look_at_what_is_owed() {
-        const WAYS: [(&str, f64, f64, bool); 7] = [
-            ("no leading", LENT, 0.0, true), ("0.02, as in 6829f952", LENT, 0.0, false), ("0.05", 0.05, 0.0, false),
-            ("0.02, back 0.02", LENT, 0.02, false), ("0.02, back 0.05", LENT, 0.05, false), ("0.02, back 0.1", LENT, 0.1, false), ("0.02, back 1", LENT, 1.0, false),
+        // name, limit, back, no leading, what it took is not forgotten
+        const WAYS: [(&str, f64, f64, bool, bool); 7] = [
+            ("no leading", LENT, 0.0, true, false), ("0.02, as in 6829f952", LENT, 0.0, false, false), ("0.05", 0.05, 0.0, false, false),
+            ("back 0.02", LENT, 0.02, false, true), ("back 0.05", LENT, 0.05, false, true), ("back 0.1", LENT, 0.1, false, true), ("back 0.05, forgotten", LENT, 0.05, false, false),
         ];
         let pitch = |key: u8| 440.0 * ((key as f64 - 69.0) / 12.0).exp2();
         let strike = |key: u8, hard: f64, decay: f64, vel: f32, modes: usize, sr: f32, lab: Lab| {
@@ -1329,8 +1333,8 @@ mod tests {
                             let r = if way == 0 {
                                 ring(key, hard, decay, vel, modes, 4 * rate, Lab { late, slow: 4, lent: f64::INFINITY, ..Lab::default() })
                             } else {
-                                let (_, lent, back, free) = WAYS[way - 1];
-                                ring(key, hard, decay, vel, modes, rate, Lab { late, lent, back, free, ..Lab::default() })
+                                let (_, lent, back, free, keep) = WAYS[way - 1];
+                                ring(key, hard, decay, vel, modes, rate, Lab { late, lent, back, free, keep, ..Lab::default() })
                             };
                             got.lock().unwrap()[j] = r;
                         });
@@ -1354,9 +1358,16 @@ mod tests {
                 }
             }
             // does any note grow by itself?
-            for (name, lent, back, free) in WAYS {
-                let blows = [0.2, 0.35, 0.5, 0.65, 0.8, 1.0].into_iter().flat_map(|h| [0.5f32, 0.8, 1.0].map(|v| (h, v)));
-                let notes: Vec<(u8, f64, f32)> = blows.flat_map(|(h, v)| [33u8, 45, 54].into_iter().chain((60..=108).step_by(2)).map(move |k| (k, h, v))).collect();
+            // (every way for 0.2 s; the ways to choose from for 1.5 s as well, since a debt builds up slowly)
+            let short = WAYS.map(|w| (w, false)).into_iter();
+            let long = WAYS.map(|w| (w, true)).into_iter().filter(|((_, _, back, free, keep), _)| !free && (*keep || *back == 0.0));
+            for ((name, lent, back, free, keep), long) in short.chain(long) {
+                let blows: Vec<(f64, f32)> = if long {
+                    [0.35, 0.5, 0.65, 1.0].into_iter().flat_map(|h| [0.8f32, 1.0].map(|v| (h, v))).collect()
+                } else {
+                    [0.2, 0.35, 0.5, 0.65, 0.8, 1.0].into_iter().flat_map(|h| [0.5f32, 0.8, 1.0].map(|v| (h, v))).collect()
+                };
+                let notes: Vec<(u8, f64, f32)> = blows.into_iter().flat_map(|(h, v)| [33u8, 45, 54].into_iter().chain((60..=108).step_by(2)).map(move |k| (k, h, v))).collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let grew = std::sync::Mutex::new(vec![]);
                 std::thread::scope(|s| {
@@ -1364,13 +1375,13 @@ mod tests {
                         s.spawn(|| loop {
                             let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some(&(key, hard, vel)) = notes.get(j) else { break };
-                            let mut p = strike(key, hard, 1.0, vel, ritz::PLATE_MODES, rate as f32, Lab { late, lent, back, free, ..Lab::default() });
+                            let mut p = strike(key, hard, if long { 10.0 } else { 1.0 }, vel, ritz::PLATE_MODES, rate as f32, Lab { late, lent, back, free, keep, ..Lab::default() });
                             while p.plates[0].active && !p.plates[0].blows.is_empty() {
                                 p.render(0.0);
                             }
                             (0..240).for_each(|_| { p.render(0.0); });
                             let (mut least, mut most) = (kept(&p), 1.0f64);
-                            for _ in 0..150 {
+                            for _ in 0..if long { 1125 } else { 150 } {
                                 (0..64).for_each(|_| { p.render(0.0); });
                                 let now = kept(&p);
                                 most = if now.is_nan() { f64::INFINITY } else { most.max(now / least) };
@@ -1383,7 +1394,7 @@ mod tests {
                 let mut grew = grew.into_inner().unwrap();
                 grew.sort_by(|a, b| b.0.total_cmp(&a.0));
                 println!(
-                    "OWED GROW {name}: of {} notes {} broke, {} grew by over 5 %; the most: {}", grew.len(), grew.iter().filter(|g| g.0.is_infinite()).count(),
+                    "OWED GROW over {} s, {name}: of {} notes {} broke, {} grew by over 5 %; the most: {}", if long { 1.5 } else { 0.2 }, grew.len(), grew.iter().filter(|g| g.0.is_infinite()).count(),
                     grew.iter().filter(|g| g.0 > 1.05).count(), grew.iter().take(3).map(|g| format!("key {} at {}, velocity {}, x{:.3}", g.1, g.2, g.3, g.0)).collect::<Vec<_>>().join(", ")
                 );
             }
