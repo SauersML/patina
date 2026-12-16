@@ -1,0 +1,53 @@
+name: lab
+on:
+  push:
+    branches: ["lab/rack-ranger-strict"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: uname -m; sw_vers
+      - name: The Audio Unit's tests
+        run: "cargo test --locked --no-default-features --features au --lib -- au::"
+      - name: Red without the repair
+        if: "!cancelled()"
+        run: |
+          cat > "$RUNNER_TEMP/without.py" <<'PY'
+          import subprocess, sys
+          test = ["cargo", "test", "--locked", "--no-default-features", "--features", "au", "--lib", "--", "a_knob_put_back"]
+          AU, VIEW = "src/au/mod.rs", "src/au/cocoa.rs"
+          evenly = "    matches!(def, ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz))\n"
+          no = "    let _ = def;\n    false\n"
+          unit = "        ParamDef::Float(_) => (kAudioUnitParameterUnit_Generic, flags),\n"
+          log = "        ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz) => (kAudioUnitParameterUnit_Hertz, flags | kAudioUnitParameterFlag_DisplayLogarithmic),\n"
+          cases = [
+              ("as it was", "a_knob_put_back", AU, [(evenly, no), (unit, log + unit)]),
+              ("only without the flag", "a_knob_put_back", AU, [(evenly, no)]),
+          ]
+          bad = 0
+          for name, wanted, path, swaps in cases:
+              text = now = open(path).read()
+              for old, new in swaps:
+                  assert now.count(old) == 1, (name, old, now.count(old))
+                  now = now.replace(old, new)
+              open(path, "w").write(now)
+              out = subprocess.run(test, capture_output=True, text=True)
+              open(path, "w").write(text)
+              said = (out.stdout + out.stderr).splitlines()
+              red = any(wanted in l and l.endswith("FAILED") for l in said)
+              why = [said[i + 1][:200] for i, l in enumerate(said[:-1]) if "panicked at" in l] or [l[:200] for l in said if l.startswith("error")]
+              print("RED as it should be" if red else "NOT RED", "|", name, "|", why[:3], flush=True)
+              bad += not red
+          sys.exit(bad)
+          PY
+          python3 "$RUNNER_TEMP/without.py"
