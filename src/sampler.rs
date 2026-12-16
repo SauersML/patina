@@ -781,6 +781,9 @@ pub fn crunch(data: &SampleData, bits: Option<u32>, rate: Option<u32>) -> Sample
 pub struct SamplerBank {
     sample_rate: f32,
     slots: Vec<Option<SamplerSlot>>,
+    /// The slots up to the last one with a reel, or with a strip on the desk.
+    /// The others are silent, and the desk does not ask after them.
+    in_use: usize,
     heads: Vec<Head>,
     /// Pitch-synchronous analysis per slot (psola mode), computed once
     /// at registration: (source frame, source period frames, voiced).
@@ -799,6 +802,7 @@ impl SamplerBank {
         Self {
             sample_rate,
             slots: (0..MAX_SLOTS).map(|_| None).collect(),
+            in_use: 0,
             heads: (0..NUM_HEADS).map(|_| Head::idle()).collect(),
             epochs: (0..MAX_SLOTS).map(|_| None).collect(),
             filt: (0..MAX_SLOTS).map(|_| FiltCoeffs::stale()).collect(),
@@ -829,6 +833,17 @@ impl SamplerBank {
             None
         };
         self.slots[index] = Some(slot);
+        self.use_slot(index);
+    }
+
+    /// Something is set up for a slot (below MAX_SLOTS): the desk asks after
+    /// it from now on.
+    pub fn use_slot(&mut self, index: usize) {
+        self.in_use = self.in_use.max(index + 1);
+    }
+
+    pub fn in_use(&self) -> usize {
+        self.in_use
     }
 
     /// Live per-slot automation. Returns false for non-sampler params so
