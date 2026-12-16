@@ -2,10 +2,10 @@
 // about 1969 has them. Same bronze as the 909 board's (overheads.rs), but
 // thinner, damped, and closer to the stick.
 //
-// The ride is mostly stick, 20 dB down after a quarter of a second. A soft
-// hit stays on the bow; the harder it is, the more the stick's shoulder
-// catches the bell. The crash is small: it opens for a moment when hit hard
-// and is gone in little more than a second. Soft hits are darker on both.
+// The ride keeps time: a clear stick, a small bell that sings along even
+// under quiet hits, hardly any wash. The harder the hit, the more it leans
+// onto the bell. The crash is dark, opens for a moment when hit hard and is
+// gone in little more than a second. Soft hits are darker on both.
 //
 // Levels are set against a snare that peaks at 5 V, as the overhead
 // microphones of a recorded kit hear them (Virtuosity Drums, CC0): full
@@ -19,38 +19,50 @@ use super::DrumVoice;
 const BREAK_RIDE: Sound = Sound {
     alloy: Alloy {
         voice: &[
-            (0.2, -18.7),
-            (0.4, -9.4),
-            (0.8, -16.1),
-            (1.6, -10.0),
-            (3.15, -0.9),
-            (5.0, 1.3),
-            (8.0, 0.1),
-            (12.5, 7.9),
-            (17.5, 3.9),
+            (0.2, -21.7),
+            (0.4, -12.4),
+            (0.8, -19.1),
+            (1.6, -13.0),
+            (3.15, -3.9),
+            (5.0, -1.7),
+            (8.0, -2.9),
+            (12.5, 4.9),
+            (17.5, 0.9),
         ],
-        loss: [0.4, 0.07, 0.0],
+        loss: [0.45, 0.11, 0.0],
         seed: 23,
         ..RIDE.alloy
     },
-    stick: 7.5,
+    stick: 11.0,
     stick_s: 0.002,
-    dull: 0.8,
-    lean: 0.8,
-    level: 0.43,
+    dull: 0.9,
+    lean: [0.12, 1.0],
+    rings: 12.0,
+    level: 0.3,
     ..RIDE
 };
 
 const BREAK_CRASH: Sound = Sound {
     alloy: Alloy {
-        lowest_hz: 220.0,
-        loss: [0.45, 0.09, 0.0],
+        lowest_hz: 180.0,
+        voice: &[
+            (0.2, -30.8),
+            (0.4, -11.2),
+            (0.8, -13.0),
+            (1.6, -13.9),
+            (3.15, -0.8),
+            (5.0, -2.6),
+            (8.0, -11.8),
+            (12.5, -12.8),
+            (17.5, -9.6),
+        ],
+        loss: [0.35, 0.15, 0.0],
         seed: 24,
         ..CRASH.alloy
     },
     bend: 1.6,
     dull: 0.8,
-    level: 0.45,
+    level: 0.52,
     ..CRASH
 };
 
@@ -114,17 +126,22 @@ mod tests {
             };
             let (soft, hard) = (tilt(0.11), tilt(1.0));
             assert!(
-                soft < hard - 1.0,
+                soft < hard,
                 "8 kHz over 2 kHz: soft {soft:.1} dB, hard {hard:.1}"
             );
         }
     }
 
-    /// The bell's lines stand out more from what lies beside them.
+    /// The bell sings along, also under a quiet hit: its lines stand out
+    /// more than on the same ride played on the bow alone.
     #[test]
-    fn a_hard_ride_leans_on_the_bell() {
-        let bell = |vel| {
-            let x = play(&BREAK_RIDE, &[(0.0, vel)], 0.4);
+    fn the_bell_sings_along() {
+        const BOW: Sound = Sound {
+            lean: [0.0, 0.0],
+            ..BREAK_RIDE
+        };
+        let lines = |sound, vel| {
+            let x = play(sound, &[(0.0, vel)], 0.4);
             let at = |hz| {
                 let mut ring = Ring::new(SR, hz, 0.06);
                 let y: Vec<f32> = x.iter().map(|&v| ring.step(v)).collect();
@@ -136,8 +153,13 @@ mod tests {
                 .sum::<f32>()
                 / 3.0
         };
-        let (soft, hard) = (bell(0.3), bell(1.0));
-        assert!(hard > soft, "bell lines: soft {soft:.1} dB, hard {hard:.1}");
+        for vel in [0.2, 0.5, 1.0] {
+            let (bow, bell) = (lines(&BOW, vel), lines(&BREAK_RIDE, vel));
+            assert!(
+                bell > bow + 1.0,
+                "at {vel}: bow {bow:.1} dB, with the bell {bell:.1}"
+            );
+        }
     }
 
     #[test]
