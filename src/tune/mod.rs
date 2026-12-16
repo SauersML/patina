@@ -33,6 +33,7 @@
 // the hard step of the auto-tune effect, available but never a default).
 
 pub mod check;
+pub mod chords;
 pub mod cli;
 pub mod notes;
 pub mod pyin;
