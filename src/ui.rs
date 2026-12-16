@@ -31,7 +31,7 @@ static TIME_BITS: AtomicU64 = AtomicU64::new(0);
 
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 980.0];
-pub const WINDOW_MIN: [f32; 2] = [1350.0, 640.0];
+pub const WINDOW_MIN: [f32; 2] = [1000.0, 640.0];
 
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -781,7 +781,7 @@ impl SynthUI {
             }))
             .show(ctx, |ui| {
                 let room = ui.available_height();
-                let page = egui::ScrollArea::vertical().drag_to_scroll(false);
+                let page = egui::ScrollArea::both().drag_to_scroll(false);
                 page.show(ui, |ui| {
                     let bottom = ui.cursor().top() + room;
                     ui.spacing_mut().item_spacing = vec2(11.0, 7.0);
@@ -1677,7 +1677,7 @@ impl SynthUI {
     /// Output oscilloscope. The one place the interface goes cyan: the
     /// signal itself, trigger-stabilized on a rising zero crossing.
     fn draw_scope(&self, ui: &mut egui::Ui, bottom: f32) {
-        let width = ui.available_width();
+        let width = ui.available_width().max(160.0);
         let height = (bottom - ui.cursor().top()).clamp(90.0, 170.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let painter = ui.painter();
@@ -2477,11 +2477,12 @@ impl SynthUI {
 mod tests {
     use super::*;
 
-    /// At the size the window opens with, and at its smallest: nothing past
-    /// the right edge, and nothing below that the page cannot scroll to.
+    /// At the size the window opens with, everything is in it. A low window
+    /// scrolls down to the rest, and only one under 1350 points wide has to
+    /// scroll sideways.
     #[test]
     fn everything_fits_in_the_window() {
-        for size in [WINDOW, WINDOW_MIN] {
+        for size in [WINDOW, [1350.0, WINDOW_MIN[1]]] {
             let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
             let mut ui = SynthUI::new(vm);
             let screen = Rect::from_min_size(pos2(0.0, 0.0), size.into());
