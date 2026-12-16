@@ -314,21 +314,17 @@ impl Talker {
             return;
         }
         let c = c.clamp(0.0, 1.0);
-        // Automation calls this every block: rebuild the voicing and the
-        // output filters ONLY when the value moves, or the filters' state
-        // resets continuously and the cascade never rings up (measured:
-        // the voice fell to 0.2% energy above 3 kHz)
+        // Automation calls this every block: work only when the value moves
         if (c - self.voicing.open).abs() < 1e-4 {
             return;
         }
         self.voicing = Voicing::at(c);
         // Open the OUTPUT reconstruction band with clarity. Analysis
         // stays band-limited — that part is what makes LPC track
-        // formants instead of harmonics.
-        self.out = [
-            Lowpass::tuned(self.voicing.out_fc, 0.6, self.sr),
-            Lowpass::tuned(self.voicing.out_fc, 1.0, self.sr),
-        ];
+        // formants instead of harmonics. Retuned, not rebuilt: a turning
+        // knob comes by many times a second, and an empty filter clicks.
+        self.out[0].retune(self.voicing.out_fc, 0.6, self.sr);
+        self.out[1].retune(self.voicing.out_fc, 1.0, self.sr);
     }
 
     /// Frame analysis at the decimated rate: windowed autocorrelation,
@@ -586,6 +582,36 @@ mod tests {
         t.set_clarity(0.6);
         assert_eq!(t.out[0].b0, before);
         assert_eq!(t.voicing, Voicing::at(0.6));
+    }
+
+    /// A slow turn of the knob arrives as many small steps. Each one may
+    /// change the filters, never empty them.
+    #[test]
+    fn a_trembling_clarity_knob_is_silent() {
+        let sr = 48000.0;
+        let (mut still, mut trembling) = (Talker::new(sr), Talker::new(sr));
+        still.set_clarity(0.5);
+        trembling.set_clarity(0.5);
+        let saw = |n: usize, hz: f32| (n as f32 * hz / sr) % 1.0 * 2.0 - 1.0;
+        let (mut peak, mut worst) = (0.0f32, 0.0f32);
+        for n in 0..72_000 {
+            // 64 steps a second, as a song's ramp at 120 bpm has them,
+            // once the voice has settled
+            if n >= 24_000 && n % 750 == 0 {
+                trembling.set_clarity(if n % 1500 == 0 { 0.5002 } else { 0.5 });
+            }
+            let (m, c) = (0.3 * saw(n, 220.0), 5.0 * saw(n, 110.0));
+            let (a, b) = (still.process(m, c), trembling.process(m, c));
+            if n >= 24_000 {
+                peak = peak.max(a.abs());
+                worst = worst.max((a - b).abs());
+            }
+        }
+        assert!(peak > 0.1, "the talker is silent: {peak}");
+        assert!(
+            worst < 0.01 * peak,
+            "the knob is heard: {worst} against a peak of {peak}"
+        );
     }
 
     /// The defining behavior: the modulator's resonance must appear ON
