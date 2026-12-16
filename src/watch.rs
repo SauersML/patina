@@ -206,17 +206,30 @@ struct Handover {
     grip: Mutex<Grip>,
     to_callback: Mutex<Option<Box<Take>>>,
     to_thread: Mutex<Option<Box<Take>>>,
-    /// Of the text that took over last, until somebody fetches them.
-    vocals: Mutex<Option<Vec<Vocal>>>,
+    /// The text that took over last and its vocals, until somebody fetches them.
+    vocals: Mutex<Option<(String, Vec<Vocal>)>>,
 }
 
 /// The window's side.
 pub struct Line(Arc<Handover>);
 
 impl Line {
-    /// The vocals of the text that plays now, once after each change.
-    pub fn vocals(&self) -> Option<Vec<Vocal>> {
+    /// The text that plays now and its vocals, once after each change. (The
+    /// file may have another text by then.)
+    pub fn vocals(&self) -> Option<(String, Vec<Vocal>)> {
         self.0.vocals.lock().take()
+    }
+}
+
+#[cfg(all(test, feature = "app"))]
+impl Line {
+    /// One that nobody follows a file on.
+    pub(crate) fn idle() -> Line {
+        Line(Arc::default())
+    }
+    /// As if this text had just taken over.
+    pub(crate) fn say(&self, text: &str, vocals: Vec<Vocal>) {
+        *self.0.vocals.lock() = Some((text.to_string(), vocals));
     }
 }
 
@@ -436,6 +449,9 @@ impl Watcher {
     /// Put the file's song in the place of the one that plays. Says on which
     /// beat, and what is new.
     fn change(&mut self) -> Result<(f64, String), String> {
+        // (saved again in between, the song is newer than this, and the next
+        // look finds both. A MIDI file is no text, and has no vocals)
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
         let song = load_song_with_patch(&self.path, self.patch.as_deref())?;
         if self.is_over() {
             return Err("the song is over; the new text is heard when it is played again".into());
@@ -462,7 +478,7 @@ impl Watcher {
             };
             if !back.late {
                 (self.plays, self.keys) = (new, std::mem::take(&mut back.keys));
-                *handover.vocals.lock() = Some(std::mem::take(&mut back.vocals));
+                *handover.vocals.lock() = Some((text, std::mem::take(&mut back.vocals)));
                 return Ok((beat, what));
             }
             (take, ahead) = (back, 2.0 * ahead);
@@ -1000,7 +1016,8 @@ mod tests {
             relay.cross(&mut player, &mut vm, x);
         }
         assert_eq!(thread.join().unwrap().unwrap(), "a changed from beat 0 on");
-        assert!(line.vocals().is_some_and(|all| all.is_empty()) && line.vocals().is_none());
+        let (text, vocals) = line.vocals().expect("the new text plays");
+        assert!(text == SONG.replace("A3", "F#3") && vocals.is_empty() && line.vocals().is_none());
         std::fs::remove_file(&path).unwrap();
     }
 
