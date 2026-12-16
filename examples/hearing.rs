@@ -753,6 +753,8 @@ struct Case<'a> {
     marked: Vec<Option<usize>>,
     /// Main: right, wrong or as sung.
     main: Vec<Option<bool>>,
+    /// Where main puts every onset with `timing=1`.
+    onsets: Vec<f64>,
 }
 
 /// Main's rule: the written note it overlaps most, else the nearest start
@@ -923,7 +925,8 @@ fn cases<'a>(takes: &[&'a Take], heard: &[&'a tune::Analysis], gone: &[&[(f64, f
                     })
                     .collect();
                 let req = tune::Request { timing: Some(1.0), melody: melody.written.clone(), ..Default::default() };
-                all.push(Case { way: w, take, an, melody, req, marked, main });
+                let onsets = tune::mains_plan(an, &req, &|_| 0.5).0.iter().map(|p| p.out_start).collect();
+                all.push(Case { way: w, take, an, melody, req, marked, main, onsets });
             }
         }
     }
@@ -946,6 +949,7 @@ struct Sum {
     far: [usize; 4],
     away: usize,
     worst: [(f64, String); 4],
+    moved: [Moved; 4],
     /// Per take and kind of singer: wrong on main and now.
     takes: std::collections::BTreeMap<(usize, String), (usize, usize)>,
 }
@@ -953,10 +957,12 @@ struct Sum {
 impl Sum {
     /// What the search makes small. Decided before the first run: a wrong
     /// pitch counts 1, a right one that is left alone now a half, a vowel
-    /// moved more than 50 ms away from its beat a quarter.
+    /// moved more than 50 ms away from its beat a quarter; and so does a note
+    /// left alone that main moves to the right place (timing-5/price.txt).
     fn cost(&self) -> f64 {
         let sum = |of: &[usize; 4]| of.iter().sum::<usize>() as f64;
-        sum(&self.after) + 0.5 * sum(&self.left) + self.nobody_wrong as f64 + 0.25 * self.away as f64
+        let missed: usize = self.moved.iter().map(|m| m.missed).sum();
+        sum(&self.after) + 0.5 * sum(&self.left) + self.nobody_wrong as f64 + 0.25 * (self.away + missed) as f64
     }
 
     fn worse(&self) -> Vec<String> {
@@ -970,6 +976,7 @@ fn weigh(cases: &[Case]) -> Sum {
     for c in cases {
         let (plans, _) = tune::plan(c.an, &c.req, &|_| 0.5);
         let w = c.way;
+        count_moved(c, &plans.iter().map(|p| p.out_start).collect::<Vec<_>>(), &mut s.moved[w]);
         let per_take = s.takes.entry((w, c.take.name.clone())).or_default();
         for (k, plan) in plans.iter().enumerate() {
             let Some(m) = c.marked[k] else {
@@ -1082,6 +1089,9 @@ fn show(name: &str, s: &Sum) {
         );
     }
     println!("  nobody wrote: {} notes, {} to a wrong pitch; vowels moved away: {}", s.nobody, s.nobody_wrong, s.away);
+    let left_alone: Vec<usize> = s.moved.iter().map(|m| m.alone.iter().flatten().sum()).collect();
+    let missed: Vec<usize> = s.moved.iter().map(|m| m.missed).collect();
+    println!("  timing=1 leaves alone {left_alone:?} notes, of these main moves {missed:?} to the right place");
     let worse = s.worse();
     println!("  takes with more wrong notes than on main: {}  {}", worse.len(), worse.join("; "));
     // maestro's bar: in time not more than main, else at most half; a take at
@@ -1124,6 +1134,36 @@ fn last_look(takes: &[Take]) {
     println!("\n=== the other table: without the marks under 80 ms");
     show_without_brief("all takes", &all.0, &all.1);
     show_without_brief("takes 2, 4, 6 ...", &even.0, &even.1);
+    println!("\n=== THE NEW LINES OF THE BAR (timing-5/bar.txt), all takes");
+    let say = |ok: bool| if ok { "yes" } else { "NO" };
+    println!("\nold melodies");
+    show_moved("main with the waiting fix, 81a40ced", &moved(&every, true));
+    let now = moved(&every, false);
+    show_moved("the final version", &now);
+    let of_100: Vec<f64> = now.iter().map(|m| percent(m.alone.iter().flatten().sum(), m.all)).collect();
+    let few = of_100.iter().zip([6.0, 8.0, 12.0, 8.0]).all(|(n, most)| *n <= most);
+    println!("  B: left alone, of 100: {of_100:.2?}, at most 6, 8, 12, 8: {}", say(few));
+    let brief: Vec<(Take, Vec<(f64, f64)>, usize)> = all.0.iter().map(|t| without_brief(t)).collect();
+    let short: Vec<&Take> = brief.iter().map(|t| &t.0).collect();
+    let gone: Vec<&[(f64, f64)]> = brief.iter().map(|t| &t.1[..]).collect();
+    let short = cases(&short, &all.1, &gone);
+    println!("\nwithout the marks under 80 ms: the 5 ms table, shown, decides nothing");
+    let (main, now) = (moved(&short, true), moved(&short, false));
+    show_moved("main with the waiting fix, 81a40ced", &main);
+    show_moved("the final version", &now);
+    println!("\nwithout the marks under 80 ms: all first heard notes of a written one that end up more than 50 ms off");
+    let mut near = true;
+    for ((way, m), n) in WAYS.iter().zip(&main).zip(&now) {
+        assert_eq!(m.firsts, n.firsts);
+        let more = percent(n.over, n.firsts) - percent(m.over, m.firsts);
+        near &= more <= 0.5;
+        println!(
+            "  {:<72} {:>6} | main {:>5} {:>6.2} | now {:>5} {:>6.2} | {:>+6.2} of 100",
+            way.0, m.firsts, m.over, percent(m.over, m.firsts), n.over, percent(n.over, n.firsts), more
+        );
+    }
+    println!("  C: for no kind of singer more than 0.5 of 100 above main: {}", say(near));
+    println!("  D, its second half: the twelve early notes are clear: {}", say(early_ones_are_clear()));
     println!("\n=== shown, not scored: all takes, the melodies of the bar");
     show_pairs_twice(&every);
 }
@@ -1134,7 +1174,11 @@ const CHOSEN: [f64; 11] = [0.1, 0.03, 35.0, 6.0, 4.25, 1.0, 0.9, 1.6, 1.4, 2.0, 
 /// What becomes of the notes that `timing=1` has to move.
 #[derive(Clone, Copy, Default)]
 struct Moved {
-    /// First heard notes of a written one, more than 5 ms from its start.
+    /// First heard notes of a written one, and those that end up more than
+    /// 50 ms from its start.
+    firsts: usize,
+    over: usize,
+    /// Of the first ones, those sung more than 5 ms from it.
     all: usize,
     right: usize,
     elsewhere: usize,
@@ -1149,38 +1193,44 @@ struct Moved {
     missed_far: usize,
 }
 
+/// `onsets`: where the notes of this case end up.
+fn count_moved(c: &Case, onsets: &[f64], s: &mut Moved) {
+    for (k, n) in c.an.notes.iter().enumerate() {
+        let first = c.marked[k].filter(|_| !c.marked[..k].contains(&c.marked[k]));
+        let Some(i) = first.and_then(|m| c.melody.of[m]) else {
+            continue;
+        };
+        let to = c.melody.written[i].start;
+        s.firsts += 1;
+        s.over += ((onsets[k] - to).abs() > 0.05) as usize;
+        let there = |t: f64| (t - to).abs() <= 0.005;
+        if there(n.start) {
+            continue;
+        }
+        s.all += 1;
+        if there(onsets[k]) {
+            s.right += 1;
+        } else if (onsets[k] - n.start).abs() > 1e-6 {
+            s.elsewhere += 1;
+        } else {
+            let (early, far) = (n.start < to, (n.start - to).abs() > 0.05);
+            s.alone[!n.joined as usize][!early as usize] += 1;
+            s.far += far as usize;
+            if there(c.onsets[k]) {
+                s.missed += 1;
+                s.missed_early += (n.joined && early) as usize;
+                s.missed_far += far as usize;
+            }
+        }
+    }
+}
+
 fn moved(cases: &[Case], mains: bool) -> [Moved; 4] {
     let mut sum = [Moved::default(); 4];
     for c in cases {
-        let (main, _) = tune::mains_plan(c.an, &c.req, &|_| 0.5);
-        let plans = if mains { main.clone() } else { tune::plan(c.an, &c.req, &|_| 0.5).0 };
-        let s = &mut sum[c.way];
-        for (k, n) in c.an.notes.iter().enumerate() {
-            let first = c.marked[k].filter(|_| !c.marked[..k].contains(&c.marked[k]));
-            let Some(i) = first.and_then(|m| c.melody.of[m]) else {
-                continue;
-            };
-            let to = c.melody.written[i].start;
-            let there = |t: f64| (t - to).abs() <= 0.005;
-            if there(n.start) {
-                continue;
-            }
-            s.all += 1;
-            if there(plans[k].out_start) {
-                s.right += 1;
-            } else if (plans[k].out_start - n.start).abs() > 1e-6 {
-                s.elsewhere += 1;
-            } else {
-                let (early, far) = (n.start < to, (n.start - to).abs() > 0.05);
-                s.alone[!n.joined as usize][!early as usize] += 1;
-                s.far += far as usize;
-                if there(main[k].out_start) {
-                    s.missed += 1;
-                    s.missed_early += (n.joined && early) as usize;
-                    s.missed_far += far as usize;
-                }
-            }
-        }
+        let now = || tune::plan(c.an, &c.req, &|_| 0.5).0.iter().map(|p| p.out_start).collect();
+        let onsets = if mains { c.onsets.clone() } else { now() };
+        count_moved(c, &onsets, &mut sum[c.way]);
     }
     sum
 }
@@ -1204,79 +1254,172 @@ fn show_moved(name: &str, sum: &[Moved; 4]) {
     }
 }
 
-/// Twelve made-up notes, all early or all late by as much: how many have a
+/// Twelve made-up slurred notes, all sung this much too late: how many have a
 /// clear place.
-fn twelve(name: &str) {
+fn clear_of_twelve(off: f64) -> usize {
     const STEPS: [i32; 12] = [0, 2, 4, 5, 7, 5, 4, 2, 0, 4, 2, 0];
-    for gap in [0.0, 0.04] {
-        let line = |k: usize| (0.5 * k as f64, 0.5 * k as f64 + 0.5 - gap, 6000.0 + 100.0 * STEPS[k] as f64);
-        let melody: Vec<tune::Written> =
-            (0..12).map(line).map(|(start, end, cents)| tune::Written { start, end, cents }).collect();
-        let mut said = String::new();
-        for by in [-80, -40, -10, 0, 10, 40, 80] {
-            let off = by as f64 / 1000.0;
-            let notes: Vec<tune::notes::Note> = (0..12)
-                .map(|k| {
-                    let (start, end, center) = line(k);
-                    tune::notes::Note {
-                        a: (200.0 * start) as usize,
-                        b: (200.0 * end) as usize,
-                        start: start + off,
-                        end: end + off,
-                        center,
-                        drift: 0.0,
-                        vibrato: None,
-                        level_db: -20.0,
-                        joined: k > 0 && gap == 0.0,
-                    }
-                })
-                .collect();
-            let found = tune::follow::follow(&notes, &melody);
-            let clear = |k: &usize| found[*k].place && found[*k].part == tune::follow::Part::Begins(*k);
-            said += &format!(" {:>+4} ms {:>2}", by, (0..12).filter(clear).count());
+    let line = |k: usize| (0.5 * k as f64, 0.5 * k as f64 + 0.5, 6000.0 + 100.0 * STEPS[k] as f64);
+    let melody: Vec<tune::Written> =
+        (0..12).map(line).map(|(start, end, cents)| tune::Written { start, end, cents }).collect();
+    let note = |k: usize| {
+        let (start, end, center) = line(k);
+        tune::notes::Note {
+            a: (200.0 * start) as usize,
+            b: (200.0 * end) as usize,
+            start: start + off,
+            end: end + off,
+            center,
+            drift: 0.0,
+            vibrato: None,
+            level_db: -20.0,
+            joined: k > 0,
         }
-        println!("  {name}, {}: clear in time, of 12:{said}", if gap == 0.0 { "slurred" } else { "40 ms rests" });
-    }
+    };
+    let found = tune::follow::follow(&(0..12).map(note).collect::<Vec<_>>(), &melody);
+    let clear = |k: &usize| found[*k].place && found[*k].part == tune::follow::Part::Begins(*k);
+    (0..12).filter(clear).count()
 }
 
-/// How many notes `timing=1` leaves alone: main, 5b6e8fd1 and e489b578.
-/// Takes 1, 3, 5 ... only; the others are not analysed.
-fn alone(takes: &[Take]) {
-    let odd: Vec<&Take> = takes.iter().step_by(2).collect();
-    let heard: Vec<tune::Analysis> = odd.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
-    let heard: Vec<&tune::Analysis> = heard.iter().collect();
-    let old = cases(&odd, &heard, &[]);
-    let all: Vec<(Take, Vec<(f64, f64)>, usize)> = odd.iter().map(|t| without_brief(t)).collect();
-    let short: Vec<&Take> = all.iter().map(|t| &t.0).collect();
-    let gone: Vec<&[(f64, f64)]> = all.iter().map(|t| &t.1[..]).collect();
-    let short = cases(&short, &heard, &gone);
-    println!("takes 1, 3, 5 ... only, three melodies each, timing=1");
-    println!("notes: first heard notes of a written one, sung more than 5 ms from its start;");
-    println!("right: now within 5 ms of it; else: moved, but not there; alone: left where it was sung;");
-    println!("then the ones left alone, slurred to the note before or after a rest, early or late;");
-    println!("then the ones left alone that main (with the waiting fix) moves to the right place");
-    for (melodies, cases) in [("the old melodies", &old), ("without the marks under 80 ms", &short)] {
-        println!("\n=== {melodies}");
-        show_moved("main with the waiting fix, 81a40ced", &moved(cases, true));
-        put(&in_the_code(2.0), &[true; 5]);
-        show_moved("5b6e8fd1", &moved(cases, false));
-        put(&CHOSEN, &[true, false, true, true, true]);
-        show_moved("e489b578", &moved(cases, false));
-    }
-    println!("\n=== twelve made-up notes");
-    put(&in_the_code(2.0), &[true; 5]);
-    twelve("5b6e8fd1");
-    put(&CHOSEN, &[true, false, true, true, true]);
-    twelve("e489b578");
-    println!("\n=== check: this has to be the chosen one of search.txt, cost 313");
-    show("e489b578", &weigh(&old));
+fn early_ones_are_clear() -> bool {
+    [-0.08, -0.04, -0.01].iter().all(|&off| clear_of_twelve(off) == 12)
+}
+
+type Test = (&'static str, fn());
+
+use tune::follow::tests as reading;
+use tune::tests as tuner;
+
+const OF_D: &str = "two_written_notes_heard_as_one_keep_their_place_and_pitch";
+
+/// The tests that a written melody goes through, the likeliest to be red first.
+const QUICK: [Test; 17] = [
+    ("a_note_in_two_pieces_is_one_and_a_ghost_is_none", reading::a_note_in_two_pieces_is_one_and_a_ghost_is_none),
+    ("a_run_that_nobody_wrote_stays_a_run", tuner::a_run_that_nobody_wrote_stays_a_run),
+    (OF_D, reading::two_written_notes_heard_as_one_keep_their_place_and_pitch),
+    ("a_singer_who_is_flat_as_a_whole_is_understood", reading::a_singer_who_is_flat_as_a_whole_is_understood),
+    ("a_late_run_is_read_note_for_note", reading::a_late_run_is_read_note_for_note),
+    (
+        "pieces_of_a_note_move_along_between_the_notes_around_them",
+        tuner::pieces_of_a_note_move_along_between_the_notes_around_them,
+    ),
+    ("a_slide_up_to_a_note_belongs_to_it", reading::a_slide_up_to_a_note_belongs_to_it),
+    ("a_note_sung_twice_shifts_nobody", tuner::a_note_sung_twice_shifts_nobody),
+    ("a_note_that_could_be_either_stays_and_is_named", tuner::a_note_that_could_be_either_stays_and_is_named),
+    ("a_written_chord_squashes_no_note", tuner::a_written_chord_squashes_no_note),
+    ("a_missing_note_shifts_nobody", reading::a_missing_note_shifts_nobody),
+    ("a_note_between_two_is_not_clear", reading::a_note_between_two_is_not_clear),
+    ("a_late_singer_goes_to_their_own_notes", tuner::a_late_singer_goes_to_their_own_notes),
+    ("an_unclear_note_gets_the_pitch_that_is_written_there", tuner::an_unclear_note_gets_the_pitch_that_is_written_there),
+    ("what_is_left_out_shifts_nobody", tuner::what_is_left_out_shifts_nobody),
+    ("a_note_moved_on_to_the_next_makes_room_for_it", tuner::a_note_moved_on_to_the_next_makes_room_for_it),
+    ("a_shift_moves_only_the_note_it_names", tuner::a_shift_moves_only_the_note_it_names),
+];
+const SLOW: [Test; 3] = [
+    ("no_reading_is_better_than_the_one_found", reading::no_reading_is_better_than_the_one_found),
+    ("onsets_go_to_the_grid_and_keep_their_order", tuner::onsets_go_to_the_grid_and_keep_their_order),
+    ("a_vocal_track_plays_its_tuned_take_from_its_beat", tuner::a_vocal_track_plays_its_tuned_take_from_its_beat),
+];
+
+static QUIET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Which of these tests are red with the prices that are set (`all`), or only
+/// the first. `d`: ask the test that was written for idea d too.
+fn red(tests: &[Test], d: bool, all: bool) -> Vec<&'static str> {
+    QUIET.store(true, std::sync::atomic::Ordering::Relaxed);
+    let asked = tests.iter().filter(|t| d || t.0 != OF_D);
+    let fails = asked.filter(|t| std::panic::catch_unwind(t.1).is_err()).map(|t| t.0);
+    let red = fails.take(if all { usize::MAX } else { 1 }).collect();
+    QUIET.store(false, std::sync::atomic::Ordering::Relaxed);
+    red
+}
+
+/// May the search try the prices that are set?
+fn holds(d: bool) -> bool {
+    red(&QUICK, d, false).is_empty() && early_ones_are_clear()
 }
 
 /// A difference in cost of up to this share is none.
 const SAME: f64 = 1.02;
 
+/// 800 sets of prices anywhere, then 800 near one of the best ten; only such
+/// that keep the tests green and the early notes clear. The cheapest first;
+/// none if there are too few.
+fn tries(cost: &dyn Fn(&[f64; 11], &[bool; 5]) -> f64, on: &[bool; 5], d: bool) -> Vec<(f64, [f64; 11])> {
+    let mut dice = Rng::new(3);
+    let mut tried: Vec<(f64, [f64; 11])> = Vec::new();
+    let steps = |k: usize| ((RANGES[k].1 - RANGES[k].0) / RANGES[k].2).round();
+    let price = |k: usize, at: f64| RANGES[k].0 + RANGES[k].2 * at.clamp(0.0, steps(k));
+    let mut draws = 0usize;
+    while tried.len() < 800 && draws < 2_000_000 {
+        draws += 1;
+        let p: [f64; 11] = std::array::from_fn(|k| price(k, (steps(k) * dice.unipolar() as f64).round()));
+        put(&p, on);
+        if holds(d) {
+            tried.push((cost(&p, on), p));
+        }
+    }
+    println!("  anywhere: {} sets keep every test green and the early notes clear, in {} draws", tried.len(), draws);
+    if tried.len() < 100 {
+        return Vec::new();
+    }
+    tried.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut draws, mut none) = (0usize, 0);
+    for round in 0..800 {
+        let parent = tried[round % 10].1;
+        let next = (0..20_000).find_map(|_| {
+            draws += 1;
+            let p: [f64; 11] = std::array::from_fn(|k| {
+                let at = ((parent[k] - RANGES[k].0) / RANGES[k].2).round();
+                let by = if dice.unipolar() < 0.7 { 0.0 } else { (3.0 * dice.bipolar() as f64).round() };
+                price(k, at + by)
+            });
+            put(&p, on);
+            holds(d).then_some(p)
+        });
+        match next {
+            Some(p) => tried.push((cost(&p, on), p)),
+            None => none += 1,
+        }
+        tried.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    println!("  near the best: {} more, in {} draws; {} times none was found", 800 - none, draws, none);
+    println!("  {:>6} {}", "cost", PRICES.map(|n| format!("{n:>12}")).join(""));
+    let mut last = f64::NAN;
+    for (cost, p) in tried.iter().filter(|t| std::mem::replace(&mut last, t.0) != t.0).take(25) {
+        println!("  {:>6.0} {}", cost, p.map(|v| format!("{v:>12.2}")).join(""));
+    }
+    tried
+}
+
+/// The cheapest set; a2 is meant, a1 only if it is clearly better. The slow
+/// tests are asked here.
+fn pick(tried: &[(f64, [f64; 11])], on: &[bool; 5], d: bool) -> Option<[f64; 11]> {
+    let good = |t: &&(f64, [f64; 11])| {
+        put(&t.1, on);
+        let red = red(&SLOW, d, true);
+        if !red.is_empty() {
+            println!("  cost {:.0} is out, red: {}", t.0, red.join(", "));
+        }
+        red.is_empty()
+    };
+    let best = tried.iter().find(good)?;
+    if !on[0] || best.1[9] == 2.0 {
+        return Some(best.1);
+    }
+    let a2 = tried.iter().filter(|t| t.1[9] == 2.0 && t.0 <= SAME * best.0).find(good);
+    println!("  the best a1 {:.0}, a2 within 2 %: {}", best.0, a2.map_or("none".into(), |t| format!("{:.0}", t.0)));
+    Some(a2.unwrap_or(best).1)
+}
+
 /// Prices and ideas, chosen on takes 1, 3, 5 ... The others are not analysed.
+/// The rules: timing-5/bar.txt.
 fn search(takes: &[Take]) {
+    let loud = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if !QUIET.load(std::sync::atomic::Ordering::Relaxed) {
+            loud(info)
+        }
+    }));
     let odd: Vec<&Take> = takes.iter().step_by(2).collect();
     let heard: Vec<tune::Analysis> = odd.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
     let heard: Vec<&tune::Analysis> = heard.iter().collect();
@@ -1288,89 +1431,67 @@ fn search(takes: &[Take]) {
     println!("takes 1, 3, 5 ... only");
     println!("main: wrong pitch on main; wrong: now; gone: of main's, not wrong any more;");
     println!("left: right on main and as sung now; kept: all as sung; vowels: with timing=1");
-    println!("\n=== the prices in the code, and each idea by itself");
-    const T: bool = true;
-    const F: bool = false;
-    for (name, rule, on) in [
-        ("none of them (087c6eb1)", 2.0, [F, F, F, F, F]),
-        ("a1: unclear goes to what is written there, always", 1.0, [T, F, F, F, F]),
-        ("a2: the same, but not what is best read as unwritten", 2.0, [T, F, F, F, F]),
-        ("b: a piece costs what it reaches into the next note", 2.0, [F, T, F, F, F]),
-        ("c1: the take read twice, for the singer's lateness", 2.0, [F, F, T, F, F]),
-        ("c2: the take read twice, for the singer's tuning", 2.0, [F, F, F, T, F]),
-        ("c: both", 2.0, [F, F, T, T, F]),
-        ("d: a sung note may be two written ones", 2.0, [F, F, F, F, T]),
-        ("a1, b and c", 1.0, [T, T, T, T, F]),
-        ("a2, b and c", 2.0, [T, T, T, T, F]),
-        ("a1, b, c and d", 1.0, [T, T, T, T, T]),
-        ("a2, b, c and d", 2.0, [T, T, T, T, T]),
-    ] {
-        put(&in_the_code(rule), &on);
-        show(name, &weigh(&cases));
-    }
-    println!("\n=== first rule: what brings nothing by itself goes out");
-    let none = cost(&in_the_code(2.0), &[F; 5]);
-    let mut on = [T; 5];
+    println!("\n=== do the tests in here say what they should?");
+    let every = |d: bool| [red(&QUICK, d, true), red(&SLOW, d, true)].concat();
+    put(&in_the_code(2.0), &[true; 5]);
+    let (tests, early) = (every(true), early_ones_are_clear());
+    println!("  5b6e8fd1: red {tests:?}, early notes clear: {early}");
+    assert!(tests.is_empty() && early, "5b6e8fd1 has to be green");
+    println!("\n5b6e8fd1 without one idea at a time:");
+    let needed: [bool; 5] = std::array::from_fn(|k| {
+        let mut less = [true; 5];
+        less[k] = false;
+        put(&in_the_code(2.0), &less);
+        let tests = every(true);
+        println!("  {:<52} red {tests:?}, early notes clear: {}", IDEAS[k], early_ones_are_clear());
+        !tests.is_empty() || !early_ones_are_clear()
+    });
+    put(&CHOSEN, &[true, false, true, true, true]);
+    println!("  e489b578: red {:?}, early notes clear: {}", every(true), early_ones_are_clear());
+
+    println!("\n=== first rule: what brings nothing by itself goes out, unless a test needs it");
+    let none = cost(&in_the_code(2.0), &[false; 5]);
+    let mut on = [true; 5];
     for k in 0..5 {
-        let mut only = [F; 5];
-        only[k] = T;
-        let by_itself = if k == 0 {
-            cost(&in_the_code(1.0), &only).min(cost(&in_the_code(2.0), &only))
+        let mut only = [false; 5];
+        only[k] = true;
+        let with = |rule: f64| cost(&in_the_code(rule), &only);
+        let by_itself = if k == 0 { with(1.0).min(with(2.0)) } else { with(2.0) };
+        on[k] = needed[k] || by_itself < none;
+        let why = if !on[k] {
+            "OUT"
+        } else if by_itself < none {
+            "stays"
         } else {
-            cost(&in_the_code(2.0), &only)
+            "stays, a test needs it"
         };
-        on[k] = by_itself < none;
-        println!("  {:<52} {:>6.0} against {:.0}: {}", IDEAS[k], by_itself, none, if on[k] { "stays" } else { "OUT" });
+        println!("  {:<52} {:>6.0} against {:.0}: {}", IDEAS[k], by_itself, none, why);
     }
-    let mut dice = Rng::new(3);
-    let mut tried: Vec<(f64, [f64; 11])> = Vec::new();
-    for round in 0..1600 {
-        let mut p = [0.0; 11];
-        for (k, (from, to, step)) in RANGES.iter().enumerate() {
-            let steps = ((to - from) / step).round();
-            // first anywhere; then near one of the best ten
-            let near = (round >= 800).then(|| tried[round % 10].1[k]);
-            let at = match near {
-                Some(v) if dice.unipolar() < 0.7 => ((v - from) / step).round(),
-                Some(v) => ((v - from) / step).round() + (3.0 * dice.bipolar() as f64).round(),
-                None => (steps * dice.unipolar() as f64).round(),
-            };
-            p[k] = from + step * at.clamp(0.0, steps);
-        }
-        tried.push((cost(&p, &on), p));
-        if round >= 799 {
-            tried.sort_by(|a, b| a.0.total_cmp(&b.0));
-        }
-    }
-    println!("\n=== the best of 1600 tries, cost and prices");
-    println!("  {:>6} {}", "cost", PRICES.map(|n| format!("{n:>12}")).join(""));
-    let mut last = f64::NAN;
-    for (cost, p) in tried.iter().filter(|t| std::mem::replace(&mut last, t.0) != t.0).take(25) {
-        println!("  {:>6.0} {}", cost, p.map(|v| format!("{v:>12.2}")).join(""));
-    }
-    // a2 is meant; a1 only if it is clearly better
-    let (least, mut best) = tried[0];
-    if on[0] && best[9] == 1.0 {
-        let a2 = tried.iter().find(|t| t.1[9] == 2.0);
-        println!("  the best a1 {:.0}, the best a2 {:.0}", least, a2.map_or(f64::NAN, |t| t.0));
-        best = a2.filter(|t| t.0 <= SAME * least).map_or(best, |t| t.1);
-    }
+
+    println!("\n=== 1600 tries");
+    let Some(best) = pick(&tries(&cost, &on, true), &on, true) else {
+        println!("TOO FEW: matching rests");
+        return;
+    };
     let with_all = cost(&best, &on);
-    put(&best, &on);
-    show("the best one, with every idea that is left", &weigh(&cases));
     println!("\n=== second rule: the idea that is missed least goes out, while the whole");
-    println!("    costs at most 2 % more than with all of them ({:.0})", with_all);
+    println!("    costs at most 2 % more than with all of them ({:.0}), unless a test needs it", with_all);
     loop {
         let mut without: Vec<(f64, usize)> = Vec::new();
         for k in (0..5).filter(|&k| on[k]) {
             let mut less = on;
-            less[k] = F;
-            without.push((cost(&best, &less), k));
-            println!("  without {:<52} {:>6.0}", IDEAS[k], without[without.len() - 1].0);
+            less[k] = false;
+            let c = cost(&best, &less);
+            let tests = every(true);
+            let free = tests.is_empty() && early_ones_are_clear();
+            println!("  without {:<52} {:>6.0}{}", IDEAS[k], c, if free { "" } else { "  (a test needs it)" });
+            if free {
+                without.push((c, k));
+            }
         }
         match without.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
             Some(&(c, k)) if c <= SAME * with_all => {
-                on[k] = F;
+                on[k] = false;
                 println!("  OUT: {}", IDEAS[k]);
             }
             _ => break,
@@ -1382,13 +1503,15 @@ fn search(takes: &[Take]) {
     }
     PRICES.iter().zip(&best).for_each(|(name, v)| println!("  {name:<12} {v:.2}"));
     put(&best, &on);
+    println!("  red {:?}, early notes clear: {}", every(true), early_ones_are_clear());
     show("the chosen one", &weigh(&cases));
     println!("\n=== the other table, for the chosen one: without the marks under 80 ms");
     show_without_brief("the chosen one", &odd, &heard);
+
     println!("\n=== from the chosen one, one price at a time");
     for (k, name) in PRICES.iter().enumerate() {
         let (from, to, step) = RANGES[k];
-        for by in [-4.0, -2.0, -1.0, 1.0, 2.0, 4.0] {
+        for by in [-2.0, -1.0, 1.0, 2.0] {
             let v = best[k] + by * step;
             if v < from - 1e-9 || v > to + 1e-9 {
                 continue;
@@ -1397,14 +1520,27 @@ fn search(takes: &[Take]) {
             p[k] = v;
             put(&p, &on);
             let s = weigh(&cases);
+            let missed: Vec<usize> = s.moved.iter().map(|m| m.missed).collect();
             println!(
-                "  {name:<12} {v:>7.2} cost {:>5.0}  wrong {:?} of {:?}  left {:?}  far {:?}",
+                "  {name:<12} {v:>7.2} cost {:>5.0}  wrong {:?} of {:?}  left {:?}  alone {:?}  {}",
                 s.cost(),
                 s.after,
                 s.before,
                 s.left,
-                s.far
+                missed,
+                red(&QUICK, true, true).join(", ")
             );
+        }
+    }
+
+    println!("\n=== what is d worth? Decides nothing: 1600 tries without it, its own test left out");
+    let mut less = on;
+    less[4] = false;
+    match pick(&tries(&cost, &less, false), &less, false) {
+        None => println!("  too few sets without d"),
+        Some(p) => {
+            put(&p, &less);
+            show("the best set without d", &weigh(&cases));
         }
     }
 }
@@ -1611,7 +1747,6 @@ fn main() {
         Some("--sweep") => return sweep(&takes),
         Some("--notes") => return notes(&takes),
         Some("--search") => return search(&takes),
-        Some("--alone") => return alone(&takes),
         Some("--final") => return last_look(&takes),
         Some("--unseen") => return unseen(&takes),
         Some("--unheard") => return unheard(&takes),

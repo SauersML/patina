@@ -361,8 +361,8 @@ fn judge(readings: &[(Reading, f64)], melody: &[Written], over: Option<usize>) -
     }
 }
 
-#[cfg(test)]
-mod tests {
+// (Lab only: open, so that the search can ask the tests.)
+pub mod tests {
     use super::*;
     use crate::rng::Rng;
     use Part::*;
@@ -395,8 +395,8 @@ mod tests {
         found.iter().map(|f| f.part).collect()
     }
 
-    #[test]
-    fn a_late_run_is_read_note_for_note() {
+    #[cfg_attr(test, test)]
+    pub fn a_late_run_is_read_note_for_note() {
         // each of them overlaps the written note after its own the most
         let melody = [(0.0, 0.2, 6000.0), (0.2, 0.4, 6200.0), (0.4, 0.6, 6400.0), (0.6, 0.8, 6500.0)];
         let late = melody.map(|(a, b, c)| (a + 0.13, b + 0.13, c - 20.0));
@@ -411,8 +411,8 @@ mod tests {
         assert_eq!(parts(&follow(&sung(&late), &written(&flat))), all);
     }
 
-    #[test]
-    fn a_note_in_two_pieces_is_one_and_a_ghost_is_none() {
+    #[cfg_attr(test, test)]
+    pub fn a_note_in_two_pieces_is_one_and_a_ghost_is_none() {
         let melody = written(&[(0.0, 1.0, 6000.0), (1.0, 2.0, 6300.0)]);
         // the first is heard as two, and between them and the second squeaks
         // something short
@@ -432,8 +432,8 @@ mod tests {
         (0..12).map(note).collect()
     }
 
-    #[test]
-    fn a_slide_up_to_a_note_belongs_to_it() {
+    #[cfg_attr(test, test)]
+    pub fn a_slide_up_to_a_note_belongs_to_it() {
         // the singer is in time; two notes begin a semitone and a half too
         // low, in a piece of its own that is nearer to the note before
         let melody = scale_run();
@@ -452,8 +452,8 @@ mod tests {
         assert!(found.iter().all(|f| f.pitch), "{:?}", found);
     }
 
-    #[test]
-    fn two_written_notes_heard_as_one_keep_their_place_and_pitch() {
+    #[cfg_attr(test, test)]
+    pub fn two_written_notes_heard_as_one_keep_their_place_and_pitch() {
         // a short note leads into a long one a semitone up, and another short
         // one ends a long one; the tuner heard neither by itself
         let mut melody = scale_run();
@@ -470,8 +470,8 @@ mod tests {
         assert_eq!((found[5], found[9]), (clear(Begins(6), 6), clear(Begins(10), 10)));
     }
 
-    #[test]
-    fn a_singer_who_is_flat_as_a_whole_is_understood() {
+    #[cfg_attr(test, test)]
+    pub fn a_singer_who_is_flat_as_a_whole_is_understood() {
         // the last note is as far from one written note as from the other,
         // and 45 cents flat like all the rest: then it is the higher one
         let (mut melody, mut notes) = (scale_run(), scale_run());
@@ -485,8 +485,8 @@ mod tests {
         assert!(!alone[0].pitch, "{:?}", alone);
     }
 
-    #[test]
-    fn a_missing_note_shifts_nobody() {
+    #[cfg_attr(test, test)]
+    pub fn a_missing_note_shifts_nobody() {
         let melody = [(0.0, 0.25, 6000.0), (0.25, 0.5, 6000.0), (0.5, 0.75, 6200.0), (0.75, 1.0, 6000.0)];
         // the tuner heard the first two as one
         let notes = sung(&[(0.04, 0.55, 6000.0), (0.55, 0.8, 6190.0), (0.8, 1.05, 6005.0)]);
@@ -498,8 +498,8 @@ mod tests {
         assert_eq!(parts(&follow(&notes, &written(&later))), vec![Unwritten; 3]);
     }
 
-    #[test]
-    fn a_note_between_two_is_not_clear() {
+    #[cfg_attr(test, test)]
+    pub fn a_note_between_two_is_not_clear() {
         let melody = written(&[(0.0, 0.2, 6000.0), (0.4, 0.6, 6000.0)]);
         let one = |start: f64| follow(&sung(&[(start, start + 0.2, 6000.0)]), &melody)[0];
         // (both have the same pitch)
@@ -521,11 +521,11 @@ mod tests {
     ) {
         let i = so_far.len();
         if i == score.notes.len() {
-            all.push((so_far.clone(), price + UNSUNG * (score.melody.len() - state.0) as f64));
+            all.push((so_far.clone(), price + knob(5, UNSUNG) * (score.melody.len() - state.0) as f64));
             return;
         }
         for j in state.0..=score.melody.len() {
-            let missed = UNSUNG * (j - state.0) as f64;
+            let missed = knob(5, UNSUNG) * (j - state.0) as f64;
             let state = if j == state.0 { state } else { (j, Held::Over) };
             for (reading, more, next) in score.choices(i, state) {
                 so_far.push(reading);
@@ -535,8 +535,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn no_reading_is_better_than_the_one_found() {
+    #[cfg_attr(test, test)]
+    pub fn no_reading_is_better_than_the_one_found() {
         let mut rng = Rng::new(5);
         let mut unclear = 0;
         for _ in 0..200 {
@@ -553,7 +553,7 @@ mod tests {
                     .collect()
             };
             let (notes, melody) = (sung(&some(4.0)), written(&some(4.0)));
-            let score = Score { notes: &notes, melody: &melody, late: LATE_S, tuned: 0.0 };
+            let score = Score { notes: &notes, melody: &melody, late: knob(0, LATE_S), tuned: 0.0 };
             let mut all = Vec::new();
             try_all(&score, (0, Held::Over), 0.0, &mut Vec::new(), &mut all);
             for (i, found) in read(&score).iter().enumerate() {

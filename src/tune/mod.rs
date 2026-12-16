@@ -1625,8 +1625,8 @@ pub fn note_table(an: &Analysis, beat_of: Option<&dyn Fn(f64) -> f64>) -> String
     s
 }
 
-#[cfg(test)]
-mod tests {
+// (Lab only: open, so that the search can ask the tests.)
+pub mod tests {
     use super::*;
 
     /// A sung-like take: glottal pulses through three formants, along a
@@ -2052,10 +2052,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    #[test]
-    fn onsets_go_to_the_grid_and_keep_their_order() {
+    #[cfg_attr(test, test)]
+    pub fn onsets_go_to_the_grid_and_keep_their_order() {
         // notes at these onsets, 100 ms long, against lines every 0.5 s
-        let an = analyze(&close_pair(24000.0), 24000);
+        let an = pair();
         let sung = |onsets: &[f64]| -> Analysis {
             let mut an = an.clone();
             let mut note = an.notes[0].clone();
@@ -2119,9 +2119,15 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// (Lab only: heard once, not in every test.)
+    fn pair() -> Analysis {
+        static PAIR: std::sync::OnceLock<Analysis> = std::sync::OnceLock::new();
+        PAIR.get_or_init(|| analyze(&close_pair(24000.0), 24000)).clone()
+    }
+
     /// Notes sung from, to, at so many cents; slurred if they touch.
     fn sung(notes: &[(f64, f64, f64)]) -> Analysis {
-        let mut an = analyze(&close_pair(24000.0), 24000);
+        let mut an = pair();
         let one = an.notes[0].clone();
         let note = |k: usize| {
             let (start, end, center) = notes[k];
@@ -2136,8 +2142,8 @@ mod tests {
         Request { melody, timing, ..Default::default() }
     }
 
-    #[test]
-    fn a_late_singer_goes_to_their_own_notes() {
+    #[cfg_attr(test, test)]
+    pub fn a_late_singer_goes_to_their_own_notes() {
         // 130 ms late, so that each note is sung over the next one's place
         let melody = [(0.0, 0.2, 6000.0), (0.2, 0.4, 6200.0), (0.4, 0.6, 6400.0), (0.6, 0.8, 6500.0)];
         let an = sung(&melody.map(|(from, to, cents)| (from + 0.13, to + 0.13, cents + 20.0)));
@@ -2152,8 +2158,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_note_that_could_be_either_stays_and_is_named() {
+    #[cfg_attr(test, test)]
+    pub fn a_note_that_could_be_either_stays_and_is_named() {
         // the first is as far from one written note as from the other
         let melody = [(0.0, 0.2, 6000.0), (0.4, 0.6, 6000.0), (1.1, 1.3, 6200.0)];
         let an = sung(&[(0.2, 0.4, 6000.0), (1.0, 1.2, 6200.0)]);
@@ -2181,8 +2187,8 @@ mod tests {
         assert!(plans[0].to == 6200.0 && warnings.len() == 1, "{:?} {:?}", plans, warnings);
     }
 
-    #[test]
-    fn an_unclear_note_gets_the_pitch_that_is_written_there() {
+    #[cfg_attr(test, test)]
+    pub fn an_unclear_note_gets_the_pitch_that_is_written_there() {
         // a semitone up in the middle of a written note: meant or missed?
         let an = sung(&[(0.05, 0.4, 6000.0), (0.4, 0.9, 6100.0)]);
         let (plans, warnings) = plan(&an, &with_melody(&[(0.0, 1.0, 6000.0)], None), &|_| 0.5);
@@ -2201,8 +2207,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_run_that_nobody_wrote_stays_a_run() {
+    #[cfg_attr(test, test)]
+    pub fn a_run_that_nobody_wrote_stays_a_run() {
         // from the second note down to the third, slurred
         let an = sung(&[
             (0.06, 0.56, 5980.0),
@@ -2223,8 +2229,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_note_sung_twice_shifts_nobody() {
+    #[cfg_attr(test, test)]
+    pub fn a_note_sung_twice_shifts_nobody() {
         // two syllables on the third written note
         let an = sung(&[
             (0.06, 0.56, 5980.0),
@@ -2239,8 +2245,8 @@ mod tests {
         assert!(warnings.is_empty(), "{:?}", warnings);
     }
 
-    #[test]
-    fn what_is_left_out_shifts_nobody() {
+    #[cfg_attr(test, test)]
+    pub fn what_is_left_out_shifts_nobody() {
         // the second note, and then a whole line two seconds later
         let line = |at: f64| PHRASE.map(|(from, to, cents)| (from + at, to + at, cents));
         let melody = [PHRASE, line(2.0), line(4.0)].concat();
@@ -2259,8 +2265,8 @@ mod tests {
         assert!(warnings.is_empty(), "{:?}", warnings);
     }
 
-    #[test]
-    fn pieces_of_a_note_move_along_between_the_notes_around_them() {
+    #[cfg_attr(test, test)]
+    pub fn pieces_of_a_note_move_along_between_the_notes_around_them() {
         let melody = [(0.1, 0.5, 6000.0), (0.6, 1.0, 6300.0)];
         let an = sung(&[(0.0, 0.4, 6000.0), (0.4, 0.48, 6050.0), (0.48, 0.9, 6300.0)]);
         let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
@@ -2279,8 +2285,8 @@ mod tests {
         assert_eq!(warnings, [time, pitch]);
     }
 
-    #[test]
-    fn a_written_chord_squashes_no_note() {
+    #[cfg_attr(test, test)]
+    pub fn a_written_chord_squashes_no_note() {
         let melody = [(0.0, 0.5, 6000.0), (0.0, 0.5, 6400.0), (1.0, 1.5, 6000.0)];
         let an = sung(&[(0.02, 0.4, 6000.0), (0.4, 0.8, 6400.0), (1.0, 1.4, 6000.0)]);
         let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
@@ -2290,10 +2296,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_note_moved_on_to_the_next_makes_room_for_it() {
+    #[cfg_attr(test, test)]
+    pub fn a_note_moved_on_to_the_next_makes_room_for_it() {
         // two notes with a 60 ms consonant between them, written closer
-        let mut an = analyze(&close_pair(24000.0), 24000);
+        let mut an = pair();
         let one = Note { joined: false, ..an.notes[0].clone() };
         an.notes = vec![
             Note { start: 0.0, end: 0.5, ..one.clone() },
@@ -2329,11 +2335,11 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
     }
 
-    #[test]
-    fn a_shift_moves_only_the_note_it_names() {
+    #[cfg_attr(test, test)]
+    pub fn a_shift_moves_only_the_note_it_names() {
         // one written note, sung in two pieces: the second follows the
         // first to the beat, but not where a hand puts the first
-        let mut an = analyze(&close_pair(24000.0), 24000);
+        let mut an = pair();
         let one = Note { joined: false, ..an.notes[0].clone() };
         an.notes = vec![
             Note { start: 0.0, end: 0.5, ..one.clone() },
@@ -2351,8 +2357,8 @@ mod tests {
         assert!((plans[1].out_start - 0.66).abs() < 1e-9, "{:?}", plans);
     }
 
-    #[test]
-    fn a_vocal_track_plays_its_tuned_take_from_its_beat() {
+    #[cfg_attr(test, test)]
+    pub fn a_vocal_track_plays_its_tuned_take_from_its_beat() {
         let rate = 44100.0;
         let x = sing(&|_| 5680.0, 1.0, rate);
         let path = std::env::temp_dir().join("patina-tune-take.wav");
@@ -2432,7 +2438,7 @@ mod tests {
     #[test]
     fn a_note_of_a_chord_is_named_by_its_pitch() {
         // an E chord strummed at 1 s, its G# 30 cents flat, then E3 alone
-        let one = analyze(&close_pair(24000.0), 24000).notes[0].clone();
+        let one = pair().notes[0].clone();
         let heard: Vec<Note> = [
             (1.0, 2.0, 4000.0),
             (1.01, 2.0, 5200.0),
