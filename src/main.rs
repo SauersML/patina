@@ -28,8 +28,13 @@ impl eframe::App for SynthApp {
         // click to its picture, and a crash when the window closes.
         if self.by_hand {
             if let Some(pen) = frame.wgpu_render_state() {
+                let before = Instant::now();
                 let _ = pen.device.poll(wgpu::Maintain::Wait);
+                lab::WAITED.store(before.elapsed().as_millis() as u64, Ordering::Relaxed);
             }
+        }
+        if let Some(rs) = frame.wgpu_render_state() {
+            lab::picture(&rs.queue);
         }
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
@@ -59,6 +64,80 @@ impl eframe::App for SynthApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.ui.leave();
+    }
+}
+
+mod lab {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, AtomicU64};
+    pub static WAITED: AtomicU64 = AtomicU64::new(0);
+    pub static LOCK: AtomicU64 = AtomicU64::new(0);
+    /// The sound's thread, as cpal leaves it and as it is then (0 is normal, 15 the highest).
+    pub static PRIORITY: [AtomicI32; 2] = [AtomicI32::new(-99), AtomicI32::new(-99)];
+    static PICTURES: AtomicU64 = AtomicU64::new(0);
+    static BLOCKS: AtomicU64 = AtomicU64::new(0);
+    static LARGEST: AtomicU64 = AtomicU64::new(0);
+    static EMPTY: AtomicU64 = AtomicU64::new(0);
+    static LATE: AtomicU64 = AtomicU64::new(0);
+    static MISSING: AtomicU64 = AtomicU64::new(0);
+    static SLOWEST: AtomicU64 = AtomicU64::new(0);
+
+    pub fn priority() -> i32 {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetCurrentThread() -> *mut std::ffi::c_void;
+                fn GetThreadPriority(thread: *mut std::ffi::c_void) -> i32;
+            }
+            // SAFETY: as in `the_sound_goes_first`
+            return unsafe { GetThreadPriority(GetCurrentThread()) };
+        }
+        #[cfg(not(windows))]
+        -99
+    }
+
+    pub fn picture(queue: &wgpu::Queue) {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(Instant::now);
+        let n = PICTURES.fetch_add(1, Ordering::Relaxed);
+        let get = |x: &AtomicU64| x.load(Ordering::Relaxed);
+        let ms = start.elapsed().as_millis();
+        eprintln!("LAB {ms} frame {n} waited {}", get(&WAITED));
+        eprintln!(
+            "LAB {ms} sound {} blocks, largest {}, empty {}, late {}, missing {} us, slowest {} us, lock {} us, priority {} then {}",
+            get(&BLOCKS), get(&LARGEST), get(&EMPTY), get(&LATE), get(&MISSING),
+            SLOWEST.swap(0, Ordering::Relaxed), LOCK.swap(0, Ordering::Relaxed),
+            PRIORITY[0].load(Ordering::Relaxed), PRIORITY[1].load(Ordering::Relaxed)
+        );
+        let asked = Instant::now();
+        queue.on_submitted_work_done(move || {
+            eprintln!("LAB {} done {n} after {}", start.elapsed().as_millis(), asked.elapsed().as_millis())
+        });
+    }
+
+    /// Windows asks for as many frames as are free. All of them: it had run dry. Otherwise the rest is
+    /// how long the block may take before it does.
+    pub struct Block(Instant, u64);
+    impl Block {
+        pub fn begin(frames: usize) -> Self {
+            BLOCKS.fetch_add(1, Ordering::Relaxed);
+            let largest = LARGEST.fetch_max(frames as u64, Ordering::Relaxed);
+            if frames as u64 >= largest {
+                EMPTY.fetch_add(1, Ordering::Relaxed);
+            }
+            Block(Instant::now(), largest.saturating_sub(frames as u64) * 1_000_000 / 48_000)
+        }
+    }
+    impl Drop for Block {
+        fn drop(&mut self) {
+            let took = self.0.elapsed().as_micros() as u64;
+            SLOWEST.fetch_max(took, Ordering::Relaxed);
+            if self.1 > 0 && took > self.1 {
+                LATE.fetch_add(1, Ordering::Relaxed);
+                MISSING.fetch_add(took - self.1, Ordering::Relaxed);
+            }
+        }
     }
 }
 
@@ -327,7 +406,11 @@ impl Sound {
             &config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
                 if !std::mem::replace(&mut begun, true) {
-                    the_sound_goes_first();
+                    lab::PRIORITY[0].store(lab::priority(), Ordering::Relaxed);
+                    if std::env::var_os("LAB_EQUAL").is_none() {
+                        the_sound_goes_first();
+                    }
+                    lab::PRIORITY[1].store(lab::priority(), Ordering::Relaxed);
                 }
                 // (nobody else has these two while a stream runs)
                 let mut song = song.as_ref().map(|song| song.lock());
@@ -488,7 +571,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 let by = rs.adapter.get_info();
                 println!("Window: drawn by {} ({:?})", by.name, by.backend);
-                by_hand = by.device_type == wgpu::DeviceType::Cpu;
+                println!("It is a {:?}", by.device_type);
+                by_hand = by.device_type == wgpu::DeviceType::Cpu && std::env::var_os("LAB_ASBEFORE").is_none();
                 if by_hand {
                     // (it would keep the whole processor busy)
                     println!("Window: no graphics card, so the sky stands still");
@@ -583,8 +667,11 @@ fn write_data<T>(
 ) where
     T: Sample + FromSample<f32>,
 {
+    let _lab = lab::Block::begin(output.len() / channels);
     // Lock once per callback, not once per frame
+    let lab_asked = Instant::now();
     let mut vm = voice_manager.lock();
+    lab::LOCK.fetch_max(lab_asked.elapsed().as_micros() as u64, Ordering::Relaxed);
     if let Some(osc) = osc.as_mut() {
         // (what was due before a new output's first block is over)
         if seen.is_none() || vm.nobody_listens {

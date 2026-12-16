@@ -1,0 +1,77 @@
+name: lab rocket
+on:
+  push:
+    branches: [lab/render-rocket-sound]
+concurrency:
+  group: lab-render-rocket-sound
+  cancel-in-progress: true
+permissions: { contents: read }
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: 1
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: the app
+        run: |
+          mkdir out > $null
+          cargo build --locked --profile fast --bin patina 2>&1 | Select-Object -Last 12
+          if ($LASTEXITCODE) { exit 1 }
+          python -m pip install --quiet pillow psutil
+          exit $LASTEXITCODE
+      - name: the lens, with the same repairs
+        run: |
+          git fetch -q --depth 1 origin 30a07e93c43c110b68a7d5eadc230cea2311cc2d
+          git worktree add -q ../lens FETCH_HEAD
+          cd ../lens
+          cargo build --locked --profile fast --bin patina 2>&1 | Select-Object -Last 12
+          exit $LASTEXITCODE
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1
+        if: always()
+      - name: the lens on a screen of 1024 x 768
+        if: always()
+        timeout-minutes: 3
+        run: |
+          python lab/small.py ../lens/target/fast/patina.exe
+          exit $LASTEXITCODE
+      - name: a busy song, the sound's thread first, equal, equal, first
+        if: always()
+        timeout-minutes: 7
+        run: |
+          (Get-CimInstance Win32_Processor).Name
+          $bad = 0
+          $song = 'PLAIN=songs/already-there.song'
+          python lab/lag.py target/fast/patina.exe first $song SECS=30; $bad = $bad -bor $LASTEXITCODE
+          python lab/lag.py target/fast/patina.exe equal $song SECS=30 LAB_EQUAL=1; $bad = $bad -bor $LASTEXITCODE
+          python lab/lag.py target/fast/patina.exe equal-again $song SECS=30 LAB_EQUAL=1; $bad = $bad -bor $LASTEXITCODE
+          python lab/lag.py target/fast/patina.exe first-again $song SECS=30 CONTROL=1; $bad = $bad -bor $LASTEXITCODE
+          exit $bad
+      - name: the page, with the sound's thread first
+        if: always()
+        timeout-minutes: 3
+        run: |
+          python lab/lag.py target/fast/patina.exe page SECS=30
+          exit $LASTEXITCODE
+      - name: the lens with a busy song, first and equal
+        if: always()
+        timeout-minutes: 4
+        run: |
+          $bad = 0
+          python lab/lag.py ../lens/target/fast/patina.exe lens-first PLAIN=songs/already-there.song SECS=30; $bad = $bad -bor $LASTEXITCODE
+          python lab/lag.py ../lens/target/fast/patina.exe lens-equal PLAIN=songs/already-there.song SECS=30 LAB_EQUAL=1; $bad = $bad -bor $LASTEXITCODE
+          exit $bad
+      - name: as before the repair of the window (only to compare, ends badly), first and equal
+        if: always()
+        timeout-minutes: 5
+        run: |
+          python lab/lag.py target/fast/patina.exe sky-first PLAIN=songs/already-there.song SECS=30 LAB_ASBEFORE=1
+          python lab/lag.py target/fast/patina.exe sky-equal PLAIN=songs/already-there.song SECS=30 LAB_ASBEFORE=1 LAB_EQUAL=1
+          exit 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows, path: out }
