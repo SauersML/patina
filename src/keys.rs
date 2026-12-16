@@ -110,6 +110,10 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         matches!(param, Param::PnoPedal | Param::SpecMorph)
             || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
     };
+    // (nor by a macro)
+    if let Some(p) = song.channels.get_mut((channel as usize).wrapping_sub(1)) {
+        p.wiring = p.wiring.only(|knob| !left_out(knob));
+    }
     let mut events = Vec::with_capacity(song.events.len());
     for event in std::mem::take(&mut song.events) {
         let twins = match event.kind {
@@ -127,6 +131,10 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     let mix = &mut song.mix;
     also(&mut mix.duck_keys, track, channel, |k| &mut k.0);
     also(&mut mix.duck_lists, track, channel, |c| c);
+    also(&mut mix.macros, track, channel, |m| &mut m.0);
+    for (_, wiring) in mix.macros.iter_mut().filter(|m| m.0 == channel) {
+        *wiring = wiring.only(|knob| !left_out(knob));
+    }
     also(&mut mix.shapers, track, channel, |s| &mut s.0);
     also(&mut mix.routes, track, channel, |r| &mut r.dst);
     also(&mut mix.gran_pitches, track, channel, |g| &mut g.0);

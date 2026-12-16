@@ -41,9 +41,11 @@ fn build_float_param(def: &FloatDef) -> FloatParam {
         },
     };
     let (display, min, max) = (def.display, def.min, def.max);
-    FloatParam::new(def.name, def.default, range)
+    let param = FloatParam::new(def.name, def.default, range)
         .with_value_to_string(Arc::new(move |v| display.text(v)))
-        .with_string_to_value(Arc::new(move |s| display.parse(s, min, max)))
+        .with_string_to_value(Arc::new(move |s| display.parse(s, min, max)));
+    // (a macro moves nothing without a preset, and this front end has none)
+    if def.param.macro_slot().is_some() { param.hide() } else { param }
 }
 
 fn build_choice_param(def: &ChoiceDef) -> IntParam {
