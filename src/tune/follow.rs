@@ -54,6 +54,11 @@ pub struct Found {
     pub clear: bool,
 }
 
+/// (Lab only: a price from outside.)
+fn knob(name: &str, price: f64) -> f64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(price)
+}
+
 /// Half the square up to 1, then straight on: far off is not absurd.
 fn rising(x: f64) -> f64 {
     let x = x.abs();
@@ -67,7 +72,7 @@ fn rising(x: f64) -> f64 {
 /// (Sung in another octave a melody is still the same.)
 fn off_pitch(cents: f64) -> f64 {
     let cents = (cents + 600.0).rem_euclid(1200.0) - 600.0;
-    rising(cents / OFF_CENTS).min(WRONG_PITCH)
+    rising(cents / knob("OFF_CENTS", OFF_CENTS)).min(knob("WRONG_PITCH", WRONG_PITCH))
 }
 
 struct Score<'a> {
@@ -83,19 +88,19 @@ impl Score<'_> {
 
     fn begins(&self, i: usize, j: usize) -> f64 {
         let (n, w) = (&self.notes[i], &self.melody[j]);
-        rising((n.start - w.start) / LATE_S) + self.shows(i) * off_pitch(n.center - w.cents)
+        rising((n.start - w.start) / knob("LATE_S", LATE_S)) + self.shows(i) * off_pitch(n.center - w.cents)
     }
 
     /// (Pieces of one note have the same pitch, right or wrong.)
     fn goes(&self, i: usize, j: usize) -> f64 {
         let (n, w) = (&self.notes[i], &self.melody[j]);
         let pitch = off_pitch(n.center - w.cents).min(off_pitch(n.center - self.notes[i - 1].center));
-        let over = rising((n.start - w.end).max(0.0) / LATE_S);
-        PIECE + if n.joined { 0.0 } else { APART } + over + self.shows(i) * pitch
+        let over = rising((n.start - w.end).max(0.0) / knob("LATE_S", LATE_S));
+        knob("PIECE", PIECE) + if n.joined { 0.0 } else { knob("APART", APART) } + over + self.shows(i) * pitch
     }
 
     fn unwritten(&self, i: usize) -> f64 {
-        0.5 * UNWRITTEN * (1.0 + self.shows(i))
+        0.5 * knob("UNWRITTEN", UNWRITTEN) * (1.0 + self.shows(i))
     }
 
     /// What sung note `i` can be when `j` written ones are over: its price,
@@ -157,7 +162,7 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
     for i in 0..=n {
         let row = &mut come[i];
         for state in row.states() {
-            let price = row.at(state) + UNSUNG;
+            let price = row.at(state) + knob("UNSUNG", UNSUNG);
             row.offer((state.0 + 1, false), price);
         }
         if i < n {
@@ -179,7 +184,7 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
             } else if state.0 == melody.len() {
                 rest[i].offer(state, 0.0);
             }
-            let price = UNSUNG + rest[i].at((state.0 + 1, false));
+            let price = knob("UNSUNG", UNSUNG) + rest[i].at((state.0 + 1, false));
             rest[i].offer(state, price);
         }
     }
@@ -210,7 +215,7 @@ fn judge(readings: &[(Part, f64)]) -> Found {
     let clear = readings
         .iter()
         .filter(|r| r.0 != part && (begins(part) || begins(r.0)))
-        .all(|r| r.1 >= price + CLEAR);
+        .all(|r| r.1 >= price + knob("CLEAR", CLEAR));
     Found { part, clear }
 }
 
@@ -305,11 +310,11 @@ mod tests {
     ) {
         let i = so_far.len();
         if i == score.notes.len() {
-            all.push((so_far.clone(), price + UNSUNG * (score.melody.len() - state.0) as f64));
+            all.push((so_far.clone(), price + knob("UNSUNG", UNSUNG) * (score.melody.len() - state.0) as f64));
             return;
         }
         for j in state.0..=score.melody.len() {
-            let missed = UNSUNG * (j - state.0) as f64;
+            let missed = knob("UNSUNG", UNSUNG) * (j - state.0) as f64;
             let state = if j == state.0 { state } else { (j, false) };
             for (part, more, next) in score.choices(i, state) {
                 so_far.push(part);
