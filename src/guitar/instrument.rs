@@ -132,6 +132,9 @@ enum Action {
     /// The fretting hand leaves string `s` for fret `fret` ahead of its pick
     /// (LH_LEAD_S): the finger on the old note eases off.
     Prepare { s: usize, fret: f32 },
+    /// The key of string `s` went up before its pluck had let go: now the note
+    /// ends.
+    Lift { s: usize },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -775,7 +778,8 @@ impl GuitarInstrument {
     /// The next finger of a rolled chord.
     fn roll(&mut self) {
         let next = (0..STRINGS).rev().find_map(|s| Some((s, self.fingers[s].take()?)));
-        self.finger_at = next.map(|_| self.clock + (ROLL_S * self.sr).round() as u64);
+        // (never two in one buffer of 64, whatever the sample rate)
+        self.finger_at = next.map(|_| self.clock + (ROLL_S * self.sr).round().max(64.0) as u64);
         if let Some((s, to)) = next {
             self.make(s, to);
         }
@@ -783,17 +787,31 @@ impl GuitarInstrument {
 
     /// One finger does what it has to.
     fn make(&mut self, s: usize, to: Move) {
+        // (a note that was still to end doesn't take the new one's finger away)
+        self.queue.retain(|q| !matches!(q.1, Action::Lift { s: waiting } if waiting == s));
+        if to == Move::Lift {
+            // A pluck still under way would take the damping finger off the
+            // string again and leave it ringing.
+            match self.released[s] {
+                at if at > self.clock => self.queue.push((at, Action::Lift { s })),
+                _ => self.damp(s, DampHow::Lift),
+            }
+            return;
+        }
+        // The string has the wheels' bend before the finger comes: no note
+        // glides there, and it is worked out once.
+        let (semis, depth) = self.hands.sway(s);
+        self.strings[s].set_bend(semis as f64);
+        self.bends[s].sent = semis as f64;
         let i = s as u8;
         match to {
             Move::Pluck { fret, .. } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Place }),
             Move::Hammer { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::HammerForce(force(vel)) }),
             Move::Pull { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::PullForce(force(vel)) }),
             Move::Slide { fret } => self.apply(&GtrEvent::Slide { s: i, fret, secs: self.p.slide as f64 }),
-            Move::Lift => return self.damp(s, DampHow::Lift),
+            Move::Lift => {}
         }
-        // (a new fret lets go of a bend; the wheels hold on to it, and no note
-        // glides to where the string is by then)
-        let (semis, depth) = self.hands.sway(s);
+        // (a new fret lets go of a bend; the wheels hold on to it)
         let bend = &mut self.bends[s];
         (bend.now, bend.inc) = (semis as f64, 0.0);
         self.apply(&GtrEvent::Vibrato { s: i, depth });
@@ -841,6 +859,7 @@ impl GuitarInstrument {
                             self.pluck_now(s, vel, up, dead, harm, palm, stroke, stick, onset)
                         }
                         Action::Untouch { s, who } => self.strings[s].untouch(who),
+                        Action::Lift { s } => self.damp(s, DampHow::Lift),
                         Action::Mute { s } => {
                             let x = 0.5 * self.strings[s].scale();
                             self.strings[s].touch(Touch::Mute, x, 0.06, R_DEAD);
@@ -1190,7 +1209,7 @@ mod tests {
     /// Six keys at one moment: every string is plucked, the lowest at once,
     /// each next one in a later buffer of 64, also if a key goes up meanwhile.
     /// A key alone never waits, and one let go before its finger came still
-    /// had its note.
+    /// had its note, which ends.
     #[test]
     fn a_chord_under_the_keys_is_rolled() {
         let spec = GuitarSpec {
@@ -1228,5 +1247,25 @@ mod tests {
         guitar.note_off(67);
         guitar.render();
         assert_eq!(guitar.log.len(), 3, "a short note was lost");
+
+        // a pick is quick, a fingertip pushes for longer
+        for finger in [0.0, 1.0] {
+            let mut guitar = GuitarInstrument::new(&spec, SR as f32);
+            guitar.set_param(Param::GtrFinger, finger);
+            guitar.note_on(43, 0.0, 0.8);
+            guitar.note_on(67, 0.0, 0.8);
+            guitar.render();
+            guitar.note_off(67);
+            let mut loudest = |seconds: f64| {
+                (0..(seconds * SR) as usize).fold(0.0f64, |top, _| {
+                    guitar.render();
+                    top.max(guitar.strings[0].energy())
+                })
+            };
+            let struck = loudest(0.1);
+            loudest(0.5);
+            let left = loudest(0.01);
+            assert!(struck > 0.0 && left < 0.01 * struck, "finger {finger}: {left} J of {struck} J ring on without a key");
+        }
     }
 }
