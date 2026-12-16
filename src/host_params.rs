@@ -565,6 +565,11 @@ const PRESENTATION: &[Row] = &[
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
     flt (Param::VelEnv,         "Velocity to Filter Envelope", Plain(" oct")),
     flt (Param::LfoPerBeat,     "LFO Cycles per Beat",   Plain("")),
+    flt (Param::TomLevel,       "Tom Level",             Percent),
+    flt (Param::TomDecay,       "Tom Decay",             Fraction),
+    flt (Param::LowTomTune,     "Low Tom Tune",          Plain(" st")),
+    flt (Param::MidTomTune,     "Mid Tom Tune",          Plain(" st")),
+    flt (Param::HighTomTune,    "High Tom Tune",         Plain(" st")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1377,7 +1382,7 @@ mod tests {
             if let ParamDef::Float(f) = def {
                 if matches!(
                     f.param,
-                    Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel
+                    Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel
                 ) {
                     assert_eq!((f.min, f.max), (0.0, 1.0), "{}", f.id);
                 }

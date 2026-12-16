@@ -26,8 +26,10 @@
 //               post-processing — steep high-pass, VCA, and the shared
 //               choke between closed and open — with a METAL knob to blend
 //               the clangy bank against pure filtered noise.
-//   (Toms and the sequencer are deliberately omitted; songs and MIDI are
-//   the sequencer.)
+//   TOMS        On the hardware three oscillators apiece. Not here: a
+//               modelled drum skin (tom.rs).
+//   (The sequencer is deliberately omitted; songs and MIDI are the
+//   sequencer.)
 //
 // Modern extensions, added AFTER the stock circuit at each point where a
 // techno engineer actually mods or gains-stages the machine:
@@ -59,12 +61,14 @@ mod rim;
 mod snare;
 #[cfg(test)]
 mod tests;
+mod tom;
 
 use clap::Clap;
 use hats::Hats;
 use kick::Kick;
 use rim::Rim;
 use snare::Snare;
+use tom::Tom;
 
 use crate::adaa::AdaaTanh;
 
@@ -169,7 +173,7 @@ impl DrumVoice {
     /// a MIDI note stays silent.
     pub fn has_sound(self) -> bool {
         use DrumVoice::*;
-        !matches!(self, LowTom | MidTom | HighTom | Crash | Ride)
+        !matches!(self, Crash | Ride)
     }
 
     /// Which voice a note strikes, by either route. `None` = not ours.
@@ -405,6 +409,8 @@ pub struct DrumMachine {
     rim: Rim,
     clap: Clap,
     hats: Hats,
+    /// Low, mid, high.
+    toms: [Tom; 3],
     /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
     /// registers cascaded (IC32+IC33), clocked by 4070 XORs (IC31) —
     /// flat, bright pseudo-random noise, one source shared by snare and
@@ -439,6 +445,7 @@ impl DrumMachine {
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
             hats: Hats::new(sample_rate),
+            toms: tom::set(sample_rate, 0),
             noise_rng: 0x6D2B_79F5,
             drive: 0.0,
             drive_target: 0.0,
@@ -462,6 +469,7 @@ impl DrumMachine {
             let n = index as u32;
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
             board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
+            board.toms = tom::set(board.sample_rate, n);
         }
         board
     }
@@ -487,8 +495,11 @@ impl DrumMachine {
             DrumVoice::Clap => self.clap.trigger(velocity),
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),
+            DrumVoice::LowTom => self.toms[0].trigger(velocity),
+            DrumVoice::MidTom => self.toms[1].trigger(velocity),
+            DrumVoice::HighTom => self.toms[2].trigger(velocity),
             // no sound yet (`has_sound`)
-            _ => {}
+            DrumVoice::Crash | DrumVoice::Ride => {}
         }
     }
 
@@ -501,7 +512,10 @@ impl DrumMachine {
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
             DrumVoice::ClosedHat => self.hats.ch_env,
             DrumVoice::OpenHat => self.hats.oh_env,
-            _ => 0.0,
+            DrumVoice::LowTom => self.toms[0].level_now(),
+            DrumVoice::MidTom => self.toms[1].level_now(),
+            DrumVoice::HighTom => self.toms[2].level_now(),
+            DrumVoice::Crash | DrumVoice::Ride => 0.0,
         }
     }
 
@@ -525,6 +539,7 @@ impl DrumMachine {
             || self.clap.tail > 1e-4
             || self.hats.ch_env > 1e-4
             || self.hats.oh_env > 1e-4
+            || self.toms.iter().any(Tom::is_awake)
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -539,10 +554,11 @@ impl DrumMachine {
         let rs = self.rim.render();
         let cp = self.clap.render(noise);
         let hh = self.hats.render();
+        let toms: f32 = self.toms.iter_mut().map(Tom::render).sum();
 
         // Equal-power-ish constant pans (CHOICE, desk layout)
-        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46;
-        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54;
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46 + toms;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54 + toms;
 
         // Bus drive: the mixer channel into the red. Unity when off.
         self.drive += (self.drive_target - self.drive) * self.bus_smooth_k;
@@ -639,6 +655,20 @@ impl DrumMachine {
     }
     pub fn set_oh_decay(&mut self, v: f32) {
         self.hats.oh_decay = knob(self.hats.oh_decay, v);
+    }
+    pub fn set_tom_level(&mut self, v: f32) {
+        for tom in &mut self.toms {
+            tom.level = level_knob(tom.level, v);
+        }
+    }
+    pub fn set_tom_decay(&mut self, v: f32) {
+        for tom in &mut self.toms {
+            tom.set_decay(v);
+        }
+    }
+    /// Semitones from the drum's own note: E2, A2 and D3 for 0, 1 and 2.
+    pub fn set_tom_tune(&mut self, tom: usize, v: f32) {
+        self.toms[tom].set_tune(v);
     }
     pub fn set_drive(&mut self, v: f32) {
         self.drive_target = knob(self.drive_target, v);

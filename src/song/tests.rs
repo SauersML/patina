@@ -2909,7 +2909,7 @@ fn out_of_range_values_are_clamped_with_a_warning() {
 /// full is hh_level 1.
 #[test]
 fn drum_levels_reach_four_in_a_song_but_a_knob_turns_the_panel() {
-    for p in [Param::BdLevel, Param::SdLevel, Param::RsLevel, Param::CpLevel, Param::HhLevel] {
+    for p in [Param::BdLevel, Param::SdLevel, Param::RsLevel, Param::CpLevel, Param::HhLevel, Param::TomLevel] {
         let top = if p == Param::HhLevel { crate::drums::HH_LEVEL_MAX } else { crate::drums::LEVEL_MAX };
         assert_eq!(p.range().1, top, "{}", p.name());
         assert_eq!(p.midi_value(1.0), 1.0, "{}", p.name());
