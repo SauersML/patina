@@ -50,7 +50,7 @@ jobs:
                 build.rs | Cargo.toml | Cargo.lock | .cargo/* | bundler.toml | xtask/* | .github/workflows/build.yml) elsewhere=true ;;
                 src/au/* | src/mac_view.rs | src/editor.rs | src/raster.rs | src/plugin.rs | src/plugin/* | src/host_params.rs) elsewhere=true ;;
                 src/song/params.rs | tests/window.rs | scripts/bundle-au.sh | scripts/remove.py | scripts/thank_you_notes.py) elsewhere=true ;;
-                src/lanes.rs | src/plate/kernel.rs) elsewhere=true ;;
+                src/lanes.rs | src/plate/kernel.rs | src/sounds.rs | scripts/knobs_and_sounds.py) elsewhere=true ;;
               esac
             done <<< "$files"
           fi

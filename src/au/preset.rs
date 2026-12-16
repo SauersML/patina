@@ -5,6 +5,15 @@
 
 use std::fmt::Write;
 
+/// The Audio Unit that plays the voices: its subtype and its name. With
+/// PATINA_TEST set it is the test build's, as in build.rs.
+pub fn plug_in() -> (&'static str, &'static str) {
+    match std::env::var("PATINA_TEST").is_ok_and(|v| !v.is_empty()) {
+        true => ("Ptst", "Patina Test"),
+        false => ("Ptna", "Patina"),
+    }
+}
+
 /// An .aupreset: the property list `kAudioUnitProperty_ClassInfo` carries
 /// (`save_state` in mod.rs), with every knob in `data`.
 pub fn preset(subtype: &str, name: &str, knobs: &str) -> String {

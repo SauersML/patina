@@ -30,12 +30,13 @@
 // What Patina does and Logic will not do by itself is in `leftOut`, in words:
 // a track's with the track, and what lies over the whole mix with the song.
 
+use crate::aupreset::plug_in;
 use crate::host_params::{self, Display, ParamDef};
+use crate::json::{list, text};
 use crate::macros::{in_a_patch, of_channel, Wiring, MACROS};
 use crate::midi_write::{self, Ticks};
 use crate::song::{EventKind, Param, Song, PARAM_DEFS};
 use crate::voice_manager::{bus_for_channel, ParamValues, VoiceManager, MIX_CHANNEL};
-use std::fmt::Write;
 
 /// The most points one lane has, and how far it may be from the song's in
 /// between, as a share of the knob's way.
@@ -610,35 +611,6 @@ fn not_recorded(score: &Score, channel: u16) -> Vec<String> {
         format!("went through the bus {bus} by itself: a compressor there hears all its tracks together in the song")
     }));
     out
-}
-
-/// The Audio Unit that plays the voices: its subtype and its name. With
-/// PATINA_TEST set it is the test build's, as in build.rs.
-pub(crate) fn plug_in() -> (&'static str, &'static str) {
-    match std::env::var("PATINA_TEST").is_ok_and(|v| !v.is_empty()) {
-        true => ("Ptst", "Patina Test"),
-        false => ("Ptna", "Patina"),
-    }
-}
-
-// --- JSON ---------------------------------------------------------------------
-
-pub(crate) fn text(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            c if c < ' ' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out + "\""
-}
-
-pub(crate) fn list(items: impl IntoIterator<Item = String>) -> String {
-    format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 fn round2(v: f32) -> f32 {
