@@ -37,6 +37,156 @@ const BLOCK: u32 = 16;
 /// Share of Kirchhoff-Carrier tension modulation rocking the bridge vertically.
 const ROCK: f64 = 0.05;
 
+/// `N` values, each worked out by itself.
+macro_rules! each {
+    ($l:ident => $e:expr) => {{
+        let mut r = [0.0f64; N];
+        for $l in 0..N {
+            r[$l] = $e;
+        }
+        r
+    }};
+}
+
+/// A string's modes in groups of `N`, as one step reads and writes them.
+/// Everything a group needs is read before any of it is written, so whether the
+/// arrays overlap doesn't matter and four modes go through the processor at
+/// once. Written mode by mode over a dozen arrays, that is left to the
+/// compiler to prove.
+struct Modes<'a, const N: usize> {
+    a1: &'a [[f64; N]],
+    a2: &'a [[f64; N]],
+    b0: &'a [[f64; N]],
+    b1: &'a [[f64; N]],
+    da1: &'a [[f64; N]],
+    lim: &'a [[f64; N]],
+    end: &'a [[f64; N]],
+    kap: &'a [[f64; N]],
+    kap2: &'a [[f64; N]],
+    kap3: &'a [[f64; N]],
+    /// The bow's weight on each mode and what makes a velocity of it; empty without a bow.
+    w: &'a [[f64; N]],
+    c1: &'a [[f64; N]],
+    c2: &'a [[f64; N]],
+    dv: &'a [[f64; N]],
+    /// The push on each mode, where it is more than the bridge's.
+    uz: &'a [[f64; N]],
+    uy: &'a [[f64; N]],
+    qz: &'a mut [[f64; N]],
+    qz1: &'a mut [[f64; N]],
+    uz1: &'a mut [[f64; N]],
+    qy: &'a mut [[f64; N]],
+    qy1: &'a mut [[f64; N]],
+    uy1: &'a mut [[f64; N]],
+}
+
+/// The first `k` values in groups of `LANES`, and one by one what is left over.
+#[inline(always)]
+fn cut(v: &[f64], k: usize) -> (&[[f64; LANES]], &[[f64; 1]]) {
+    let (groups, rest) = v[..k].as_chunks();
+    (groups, rest.as_chunks().0)
+}
+
+#[inline(always)]
+fn cut_mut(v: &mut [f64], k: usize) -> (&mut [[f64; LANES]], &mut [[f64; 1]]) {
+    let (groups, rest) = v[..k].as_chunks_mut();
+    (groups, rest.as_chunks_mut().0)
+}
+
+/// Add a group to the state's sums: the stretch, then slope and third
+/// derivative at the bridge in both planes.
+#[inline(always)]
+fn add_state<const N: usize>(sums: &mut [[f64; N]; 5], kap: [&[f64; N]; 3], z: &[f64; N], y: &[f64; N]) {
+    let [k1, k2, k3] = kap;
+    for l in 0..N {
+        sums[0][l] += k2[l] * (z[l] * z[l] + y[l] * y[l]);
+        sums[1][l] += k1[l] * z[l];
+        sums[2][l] += k3[l] * z[l];
+        sums[3][l] += k1[l] * y[l];
+        sums[4][l] += k3[l] * y[l];
+    }
+}
+
+impl<const N: usize> Modes<'_, N> {
+    /// Every mode one exact step: `new = a1 q - a2 q1 + b0 u + b1 u1`, with `a1`
+    /// moved by the stretch `dtm`. `u` is the bridge's push, or with `PUSHED` what
+    /// `uz` and `uy` hold. With `BOW` the string's velocity under a level bow,
+    /// before friction, is added to `v`; with `SUMS` the new state to `sums`.
+    #[inline(always)]
+    fn turn<const PUSHED: bool, const BOW: bool, const SUMS: bool>(
+        &mut self,
+        dtm: f64,
+        (az, ay): (f64, f64),
+        v: &mut [f64; N],
+        sums: &mut [[f64; N]; 5],
+    ) {
+        for i in 0..self.qz.len() {
+            let (a1, da1, lim, end) = (&self.a1[i], &self.da1[i], &self.lim[i], &self.end[i]);
+            let (a2, b0, b1) = (self.a2[i], self.b0[i], self.b1[i]);
+            let a1 = each!(l => clamp_sym(a1[l] + dtm * da1[l], lim[l]));
+            let (ez, ey) = if PUSHED {
+                (self.uz[i], self.uy[i])
+            } else {
+                (each!(l => -az * end[l]), each!(l => -ay * end[l]))
+            };
+            let (z, z1, uz1) = (self.qz[i], self.qz1[i], self.uz1[i]);
+            let (y, y1, uy1) = (self.qy[i], self.qy1[i], self.uy1[i]);
+            let zn = each!(l => a1[l] * z[l] - a2[l] * z1[l] + b0[l] * ez[l] + b1[l] * uz1[l]);
+            let yn = each!(l => a1[l] * y[l] - a2[l] * y1[l] + b0[l] * ey[l] + b1[l] * uy1[l]);
+            (self.qz1[i], self.qz[i], self.uz1[i]) = (z, zn, ez);
+            (self.qy1[i], self.qy[i], self.uy1[i]) = (y, yn, ey);
+            if BOW {
+                let (w, c1, c2, dv) = (&self.w[i], &self.c1[i], &self.c2[i], &self.dv[i]);
+                for l in 0..N {
+                    v[l] += w[l] * (c1[l] * yn[l] + c2[l] * y[l] + dv[l] * ey[l]);
+                }
+            }
+            if SUMS {
+                add_state(sums, [&self.kap[i], &self.kap2[i], &self.kap3[i]], &zn, &yn);
+            }
+        }
+    }
+
+    /// The level bow's push `u` on every mode, and the new state into `sums`.
+    #[inline(always)]
+    fn rub(&mut self, u: f64, sums: &mut [[f64; N]; 5]) {
+        for i in 0..self.qy.len() {
+            let (w, b0, z) = (self.w[i], self.b0[i], self.qz[i]);
+            let (y, uy1) = (self.qy[i], self.uy1[i]);
+            let y = each!(l => y[l] + b0[l] * w[l] * u);
+            self.uy1[i] = each!(l => uy1[l] + w[l] * u);
+            self.qy[i] = y;
+            add_state(sums, [&self.kap[i], &self.kap2[i], &self.kap3[i]], &z, &y);
+        }
+    }
+}
+
+/// The groups and the rest of string `$s`'s modes, bow weights `$w`.
+macro_rules! modes {
+    ($s:ident, $k:ident, $w:expr) => {{
+        let [a1, a2, b0, b1, da1, lim, end] =
+            [&$s.a1, &$s.a2, &$s.b0, &$s.b1, &$s.da1, &$s.lim, &$s.end].map(|v| cut(v, $k));
+        let [kap, kap2, kap3, c1, c2, dv, uz, uy] =
+            [&$s.kap, &$s.kap2, &$s.kap3, &$s.c1, &$s.c2, &$s.dv, &$s.uz, &$s.uy].map(|v| cut(v, $k));
+        let w: &[f64] = $w;
+        let w = cut(w, w.len().min($k));
+        let [qz, qz1, uz1, qy, qy1, uy1] =
+            [&mut $s.qz, &mut $s.qz1, &mut $s.uz1, &mut $s.qy, &mut $s.qy1, &mut $s.uy1].map(|v| cut_mut(v, $k));
+        macro_rules! half {
+            ($n:tt) => {
+                Modes {
+                    a1: a1.$n, a2: a2.$n, b0: b0.$n, b1: b1.$n, da1: da1.$n, lim: lim.$n, end: end.$n,
+                    kap: kap.$n, kap2: kap2.$n, kap3: kap3.$n,
+                    w: w.$n, c1: c1.$n, c2: c2.$n, dv: dv.$n,
+                    uz: uz.$n, uy: uy.$n,
+                    qz: qz.$n, qz1: qz1.$n, uz1: uz1.$n, qy: qy.$n, qy1: qy1.$n, uy1: uy1.$n,
+                }
+            };
+        }
+        (half!(0), half!(1))
+    }};
+}
+
 /// Unified dual-polarization exact-ZOH modal string.
 pub struct ModalString {
     p: StringPhys,
@@ -793,90 +943,72 @@ impl ModalString {
             p.t += dt;
         }
 
-        // 2. Exact 2-step ZOH SIMD modal update
-        let dtm = self.dtm;
-        {
-            let (a1v, a2, b0, b1, da1, lim) = (
-                &self.a1[..k],
-                &self.a2[..k],
-                &self.b0[..k],
-                &self.b1[..k],
-                &self.da1[..k],
-                &self.lim[..k],
-            );
-            let end = &self.end[..k];
-            let (qz, qz1, uz, uz1) = (
-                &mut self.qz[..k],
-                &mut self.qz1[..k],
-                &self.uz[..k],
-                &mut self.uz1[..k],
-            );
-            let (qy, qy1, uy, uy1) = (
-                &mut self.qy[..k],
-                &mut self.qy1[..k],
-                &self.uy[..k],
-                &mut self.uy1[..k],
-            );
-            macro_rules! modes {
-                ($forced:expr) => {
-                    for i in 0..k {
-                        let (ezi, eyi) = if $forced {
-                            (uz[i], uy[i])
-                        } else {
-                            (-az * end[i], -ay * end[i])
-                        };
-                        let a1 = clamp_sym(a1v[i] + dtm * da1[i], lim[i]);
-                        let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * ezi + b1[i] * uz1[i];
-                        let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * eyi + b1[i] * uy1[i];
-                        qz1[i] = qz[i];
-                        qz[i] = z;
-                        uz1[i] = ezi;
-                        qy1[i] = qy[i];
-                        qy[i] = y;
-                        uy1[i] = eyi;
-                    }
-                };
-            }
-            if forced {
-                modes!(true);
-            } else {
-                modes!(false);
-            }
-        }
-
-        // 3. Optional implicit bowed Helmholtz stick-slip (single predicted branch:
-        //    zero overhead when unbowed)
-        let mut modified_after_modes = false;
+        // How hard the bow presses in this step, and its weights if it moved
+        let mut fb_eff = 0.0;
+        let (mut sin_a, mut cos_a) = (0.0f64, 1.0f64);
         if let Some(bow) = &mut self.bow {
-            let fb_eff = if let Some(sp) = &mut bow.spiccato {
-                let f = sp.force();
+            if let Some(sp) = &mut bow.spiccato {
+                fb_eff = sp.force();
                 sp.t += dt;
                 if sp.done() {
                     bow.spiccato = None;
                     bow.active = false;
                     bow.force = 0.0;
                 }
-                f
             } else if bow.active {
-                bow.force
-            } else {
-                0.0
-            };
-
+                fb_eff = bow.force;
+            }
             if fb_eff > 0.0 {
                 if bow.weights_dirty(self.len, k) {
                     bow.recompute_weights(&self.kap[..k], &self.bv[..k], g, self.len);
                 }
-                let (sin_a, cos_a) = bow.params.angle.sin_cos();
+                (sin_a, cos_a) = bow.params.angle.sin_cos();
+            }
+        }
+        let level = fb_eff > 0.0 && sin_a.abs() < 1e-12;
+
+        // 2. Exact 2-step ZOH modal update. What a later pass over the modes would
+        //    read again rides along: the velocity under the bow, or, where nothing
+        //    else pushes the string any more, the new state's sums.
+        let free = fb_eff <= 0.0 && self.hammers.is_empty();
+        let mut v_bow = 0.0;
+        let mut sums = None;
+        {
+            let (mut groups, mut rest) = modes!(self, k, self.bow.as_ref().map_or(&[], |b| b.w.as_slice()));
+            let (mut v, mut acc) = ([0.0; LANES], [[0.0; LANES]; 5]);
+            let (dtm, a) = (self.dtm, (az, ay));
+            if forced {
+                groups.turn::<true, false, false>(dtm, a, &mut v, &mut acc);
+                rest.turn::<true, false, false>(dtm, a, &mut [0.0], &mut [[0.0]; 5]);
+            } else if level {
+                groups.turn::<false, true, false>(dtm, a, &mut v, &mut acc);
+                // (the rest goes on from the groups' sum: the order decides the last bit)
+                let mut v = [pairwise4(&v)];
+                rest.turn::<false, true, false>(dtm, a, &mut v, &mut [[0.0]; 5]);
+                v_bow = v[0];
+            } else if free {
+                groups.turn::<false, false, true>(dtm, a, &mut v, &mut acc);
+                let mut r = pairwise(&acc).map(|x| [x]);
+                rest.turn::<false, false, true>(dtm, a, &mut [0.0], &mut r);
+                sums = Some(r.map(|x| x[0]));
+            } else {
+                groups.turn::<false, false, false>(dtm, a, &mut v, &mut acc);
+                rest.turn::<false, false, false>(dtm, a, &mut [0.0], &mut [[0.0]; 5]);
+            }
+        }
+
+        // 3. Optional implicit bowed Helmholtz stick-slip (single predicted branch:
+        //    zero overhead when unbowed)
+        if let Some(bow) = &mut self.bow {
+            if fb_eff > 0.0 {
                 let (c1, c2, dv) = (&self.c1[..k], &self.c2[..k], &self.dv[..k]);
                 let (qy, qy1, uy1) = (&mut self.qy[..k], &self.qy1[..k], &mut self.uy1[..k]);
-                let (qz, qz1, uz1) = (&mut self.qz[..k], &self.qz1[..k], &mut self.uz1[..k]);
 
                 // Exact analytical ZOH trial end-of-step velocity at bow contact (4-lane SIMD)
                 let whole = k - k % LANES;
                 let mut acc = [0.0f64; LANES];
-                if sin_a.abs() < 1e-12 {
-                    let mut vs = {
+                if level {
+                    let mut vs = if forced {
                         let w = &bow.w[..k];
                         for c in (0..whole).step_by(LANES) {
                             for l in 0..LANES {
@@ -889,6 +1021,8 @@ impl ModalString {
                             v += w[i] * (c1[i] * qy[i] + c2[i] * qy1[i] + dv[i] * uy1[i]);
                         }
                         v
+                    } else {
+                        v_bow
                     };
                     vs = cos_a * (vs + v_bridge_y * (1.0 - bow.beta));
 
@@ -904,16 +1038,16 @@ impl ModalString {
                     let z0 = (self.tension * self.mu).sqrt();
                     let (f_fric, _) = bow.solve_stick_slip(v_mid_star, fb_eff, z0, dt);
 
-                    let uy_bow = g * f_fric * cos_a;
-                    let b0 = &self.b0[..k];
-                    let w = &bow.w[..k];
-                    for i in 0..k {
-                        let wi = w[i];
-                        qy[i] += b0[i] * wi * uy_bow;
-                        uy1[i] += wi * uy_bow;
-                    }
+                    // (a hammer moves the string once more: its sums come after)
+                    let (mut groups, mut rest) = modes!(self, k, &bow.w);
+                    let (u, mut acc) = (g * f_fric * cos_a, [[0.0; LANES]; 5]);
+                    groups.rub(u, &mut acc);
+                    let mut r = pairwise(&acc).map(|x| [x]);
+                    rest.rub(u, &mut r);
+                    sums = Some(r.map(|x| x[0]));
                     bow.v_prev = vs + bow.c_bow * f_fric;
                 } else {
+                    let (qz, qz1, uz1) = (&mut self.qz[..k], &self.qz1[..k], &mut self.uz1[..k]);
                     let mut vs = {
                         let w = &bow.w[..k];
                         for c in (0..whole).step_by(LANES) {
@@ -958,7 +1092,6 @@ impl ModalString {
                     }
                     bow.v_prev = vs + bow.c_bow * f_fric;
                 }
-                modified_after_modes = true;
             } else {
                 self.bow_was_engaged = false;
                 bow.last_stick = false;
@@ -968,7 +1101,6 @@ impl ModalString {
 
         // 4. Optional nonlinear Hunt-Crossley / Stulov hammer strikes
         if !self.hammers.is_empty() {
-            let mut any_hammer_force = false;
             for h in self.hammers.iter_mut() {
                 let (sin_a, cos_a) = h.spec.angle.sin_cos();
                 let (zn, zo, yn, yo) = {
@@ -992,19 +1124,16 @@ impl ModalString {
                         self.qy[i] += self.b0[i] * fy * wi;
                         self.uy1[i] += fy * wi;
                     }
-                    any_hammer_force = true;
                 }
             }
-            if any_hammer_force {
-                modified_after_modes = true;
-            }
+            sums = None;
             self.hammers.retain(|h| !h.done());
         }
 
-        let _ = modified_after_modes;
-        let (l1, s2, z1, z3, y1, y3) = self.state_sums();
-        self.dtm = 0.25 * self.ea * s2;
-        (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
+        let sums = sums.unwrap_or_else(|| self.state_sums());
+        self.take(sums);
+        // (how far the string reaches at most: only frets ask)
+        let l1 = if let StopModel::Fretted(_) = &self.stop { abs_sum(&self.qz[..k]) } else { 0.0 };
 
         // 5. Harmonic fingertip rank-1 implicit dashpot (works under pluck & bow alike)
         let r_tip = self.touches[Touch::Harmonic as usize].r;
@@ -1508,52 +1637,44 @@ impl ModalString {
     }
 
     fn sums(&mut self) {
-        let (_, s2, z1, z3, y1, y3) = self.state_sums();
-        self.dtm = 0.25 * self.ea * s2;
-        self.sz1 = z1;
-        self.sz3 = z3;
-        self.sy1 = y1;
-        self.sy3 = y3;
+        self.take(self.state_sums());
     }
 
+    /// Stretch and bridge-end slopes from the state's sums.
     #[inline(always)]
-    fn state_sums(&self) -> (f64, f64, f64, f64, f64, f64) {
-        let k = self.k;
-        let (kap, kap2, kap3, qz, qy) = (
-            &self.kap[..k],
-            &self.kap2[..k],
-            &self.kap3[..k],
-            &self.qz[..k],
-            &self.qy[..k],
-        );
-        let mut acc = [[0.0f64; LANES]; 6];
-        let whole = k - k % LANES;
-        for c in (0..whole).step_by(LANES) {
-            let g = c..c + LANES;
-            let (z4, y4) = (&qz[g.clone()], &qy[g.clone()]);
-            let (k1, k2, k3) = (&kap[g.clone()], &kap2[g.clone()], &kap3[g]);
-            for l in 0..LANES {
-                let (z, y) = (z4[l], y4[l]);
-                acc[0][l] += z.abs();
-                acc[1][l] += k2[l] * (z * z + y * y);
-                acc[2][l] += k1[l] * z;
-                acc[3][l] += k3[l] * z;
-                acc[4][l] += k1[l] * y;
-                acc[5][l] += k3[l] * y;
-            }
-        }
-        let mut r = pairwise(&acc);
-        for i in whole..k {
-            let (z, y) = (qz[i], qy[i]);
-            r[0] += z.abs();
-            r[1] += kap2[i] * (z * z + y * y);
-            r[2] += kap[i] * z;
-            r[3] += kap3[i] * z;
-            r[4] += kap[i] * y;
-            r[5] += kap3[i] * y;
-        }
-        (r[0], r[1], r[2], r[3], r[4], r[5])
+    fn take(&mut self, [s2, z1, z3, y1, y3]: [f64; 5]) {
+        self.dtm = 0.25 * self.ea * s2;
+        (self.sz1, self.sz3, self.sy1, self.sy3) = (z1, z3, y1, y3);
     }
+
+    /// The state's sums in `LANES` interleaved parts, added pairwise, then the
+    /// rest: the same bits as those that ride along in `Modes`.
+    #[inline(always)]
+    fn state_sums(&self) -> [f64; 5] {
+        let k = self.k;
+        let [kap, kap2, kap3, qz, qy] = [&self.kap, &self.kap2, &self.kap3, &self.qz, &self.qy].map(|v| cut(v, k));
+        let mut acc = [[0.0; LANES]; 5];
+        for i in 0..qz.0.len() {
+            add_state(&mut acc, [&kap.0[i], &kap2.0[i], &kap3.0[i]], &qz.0[i], &qy.0[i]);
+        }
+        let mut r = pairwise(&acc).map(|x| [x]);
+        for i in 0..qz.1.len() {
+            add_state(&mut r, [&kap.1[i], &kap2.1[i], &kap3.1[i]], &qz.1[i], &qy.1[i]);
+        }
+        r.map(|x| x[0])
+    }
+}
+
+/// `sum |a|`, in the order of `state_sums`.
+fn abs_sum(a: &[f64]) -> f64 {
+    let (groups, rest) = cut(a, a.len());
+    let mut acc = [0.0; LANES];
+    for g in groups {
+        for l in 0..LANES {
+            acc[l] += g[l].abs();
+        }
+    }
+    rest.iter().fold(pairwise4(&acc), |r, x| r + x[0].abs())
 }
 
 /// Project `sum_i a[i] sin((i+1) pi x / l_old)` onto the sine modes of `l_new`.
