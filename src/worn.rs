@@ -520,7 +520,7 @@ fn bus_late(mix: &SongMix, channel: u16) -> f64 {
 }
 
 /// How much earlier than written `even_out` sends such an event.
-fn early(mix: &SongMix, kind: &EventKind) -> f64 {
+pub(crate) fn early(mix: &SongMix, kind: &EventKind) -> f64 {
     match *kind {
         EventKind::Param { param, channel, .. } if is_behind(param) => bus_late(mix, channel),
         EventKind::Param { channel, .. } => late(mix, channel) + bus_late(mix, channel),
