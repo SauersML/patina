@@ -18,8 +18,6 @@ const LEVEL: f32 = 0.05 * PROGRAM_V;
 /// Share of the bridge's motion that reaches a string standing elsewhere on
 /// it (a transfer mobility is smaller than a driving-point one).
 const ACROSS: f32 = 0.6;
-/// Samples the noises are laid out ahead.
-const AHEAD: usize = 16384;
 /// Below this force, N, the bridge is still.
 const STILL: f32 = 2e-5;
 
@@ -29,7 +27,7 @@ enum Do {
     Off { key: usize },
 }
 
-/// A noise still to be written: a burst shaped and filtered.
+/// Noise shaped and filtered.
 #[derive(Clone, Copy)]
 struct Burst {
     /// seconds of rise and fall
@@ -39,6 +37,51 @@ struct Burst {
     low: f64,
     high: f64,
     gain: f64,
+}
+
+/// A noise under way.
+struct Noise {
+    /// where in the coming block it goes on, samples
+    at: usize,
+    /// its next sample, and how many it has
+    i: usize,
+    n: usize,
+    zone: (usize, f64),
+    made: Made,
+}
+
+enum Made {
+    /// a blunt push: a raised cosine this high
+    Thump(f64),
+    /// a burst with its level, its two filters and their state
+    Burst { b: Burst, norm: f64, a: f64, h: f64, r: Rng, l1: f64, l2: f64, dc: f64 },
+}
+
+impl Noise {
+    /// Add the part that falls into this block. Is there more to come?
+    fn lay(&mut self, sr: f64, out: &mut [[f32; BLOCK]; ZONES]) -> bool {
+        let (z, t) = self.zone;
+        for k in self.at..BLOCK.min(self.at + self.n - self.i) {
+            let v = match &mut self.made {
+                Made::Thump(gain) => {
+                    (*gain * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * self.i as f64 / self.n as f64).cos())) as f32
+                }
+                Made::Burst { b, norm, a, h, r, l1, l2, dc } => {
+                    let ts = self.i as f64 / sr;
+                    *l1 += *a * (r.bipolar() as f64 - *l1);
+                    *l2 += *a * (*l1 - *l2);
+                    *dc += *h * (*l2 - *dc);
+                    let env = (1.0 - (-ts / b.rise).exp()) * (-ts / b.fall).exp();
+                    (*norm * env * (*l2 - *dc)) as f32
+                }
+            };
+            out[z][k] += v * (1.0 - t) as f32;
+            out[z + 1][k] += v * t as f32;
+            self.i += 1;
+        }
+        self.at = self.at.saturating_sub(BLOCK);
+        self.i < self.n
+    }
 }
 
 pub struct PianoInstrument {
@@ -58,11 +101,8 @@ pub struct PianoInstrument {
     room: Convolver,
     /// force on each driving point this block
     bus: Vec<[f32; BLOCK]>,
-    /// the noises to come, per driving point, a ring
-    knocks: Vec<Vec<f32>>,
-    knock_at: usize,
-    /// blocks until the last noise laid out is through
-    knock_left: usize,
+    /// the action's noises under way, in the order they began
+    noises: Vec<Noise>,
     /// where the foot is, following `p.pedal` at a foot's speed
     foot: f32,
     /// blocks of quiet still owed to the responses' tails
@@ -98,9 +138,8 @@ impl PianoInstrument {
             room: Convolver::new(&room(sr, spec.preset)),
             board,
             bus: vec![[0.0; BLOCK]; ZONES],
-            knocks: vec![vec![0.0; AHEAD]; ZONES],
-            knock_at: 0,
-            knock_left: 0,
+            // (room for every key at once)
+            noises: Vec::with_capacity(512),
             foot: 0.0,
             tail: 0,
             shelf: [0.0; 2],
@@ -186,41 +225,21 @@ impl PianoInstrument {
         }
     }
 
-    /// Lay a noise out from `at` samples ahead at bridge position `x`.
+    /// A burst from `at` samples ahead at bridge position `x`.
     fn burst(&mut self, at: usize, x: f64, b: Burst, seed: u32) {
-        let n = (((b.rise + 6.0 * b.fall) * self.sr) as usize).min(AHEAD - at - 2 * BLOCK);
-        let (z, t) = zone_of(x);
-        let mut r = Rng::new(rng::seed(seed));
-        let a = 1.0 - (-2.0 * std::f64::consts::PI * b.low / self.sr).exp();
-        let h = 1.0 - (-2.0 * std::f64::consts::PI * b.high / self.sr).exp();
-        let (mut l1, mut l2, mut dc) = (0.0f64, 0.0f64, 0.0f64);
+        let pole = |hz: f64| 1.0 - (-2.0 * std::f64::consts::PI * hz / self.sr).exp();
         // (so a burst is as strong whatever band it is given)
         let norm = b.gain / (b.low / self.sr * 1.6).sqrt().min(1.0);
-        for i in 0..n {
-            let ts = i as f64 / self.sr;
-            l1 += a * (r.bipolar() as f64 - l1);
-            l2 += a * (l1 - l2);
-            dc += h * (l2 - dc);
-            let env = (1.0 - (-ts / b.rise).exp()) * (-ts / b.fall).exp();
-            let v = (norm * env * (l2 - dc)) as f32;
-            let j = (self.knock_at + at + i) % AHEAD;
-            self.knocks[z][j] += v * (1.0 - t) as f32;
-            self.knocks[z + 1][j] += v * t as f32;
-        }
-        self.knock_left = self.knock_left.max((at + n) / BLOCK + 2);
+        let r = Rng::new(rng::seed(seed));
+        let made = Made::Burst { b, norm, a: pole(b.low), h: pole(b.high), r, l1: 0.0, l2: 0.0, dc: 0.0 };
+        let n = ((b.rise + 6.0 * b.fall) * self.sr) as usize;
+        self.noises.push(Noise { at, i: 0, n, zone: zone_of(x), made });
     }
 
-    /// A blunt push on the frame: a raised cosine `width` seconds long.
+    /// A blunt push on the frame, `width` seconds long.
     fn thump(&mut self, at: usize, x: f64, width: f64, gain: f64) {
         let n = ((width * self.sr) as usize).max(2);
-        let (z, t) = zone_of(x);
-        for i in 0..n {
-            let v = (gain * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos())) as f32;
-            let j = (self.knock_at + at + i) % AHEAD;
-            self.knocks[z][j] += v * (1.0 - t) as f32;
-            self.knocks[z + 1][j] += v * t as f32;
-        }
-        self.knock_left = self.knock_left.max((at + n) / BLOCK + 2);
+        self.noises.push(Noise { at, i: 0, n, zone: zone_of(x), made: Made::Thump(gain) });
     }
 
     fn strike(&mut self, at: usize, key: usize, cents: f32, vel: f32) {
@@ -340,19 +359,17 @@ impl PianoInstrument {
                 }
             }
         }
-        if self.knock_left > 0 {
+        if !self.noises.is_empty() {
             busy = true;
-            self.knock_left -= 1;
-            for (b, ring) in self.bus.iter_mut().zip(&mut self.knocks) {
+            let mut knock = [[0.0f32; BLOCK]; ZONES];
+            self.noises.retain_mut(|n| n.lay(self.sr, &mut knock));
+            for (b, knock) in self.bus.iter_mut().zip(&knock) {
                 for i in 0..BLOCK {
-                    let j = (self.knock_at + i) % AHEAD;
-                    let v = std::mem::take(&mut ring[j]);
-                    b[i] += v;
-                    total[i] += v;
+                    b[i] += knock[i];
+                    total[i] += knock[i];
                 }
             }
         }
-        self.knock_at = (self.knock_at + BLOCK) % AHEAD;
 
         // the strings nobody struck
         let push = self.p.res * ACROSS;
