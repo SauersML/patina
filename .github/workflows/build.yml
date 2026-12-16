@@ -61,6 +61,7 @@ jobs:
         with:
           key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: python3 scripts/test_remove.py
       - run: cargo test --features editor
       # The default build leaves the plugin, its parameter table and its window out, and a check alone let a panic on
       # load through
