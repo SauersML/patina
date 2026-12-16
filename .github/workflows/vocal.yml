@@ -83,6 +83,9 @@ jobs:
       - name: Note tables of the marked takes
         run: |
           for i in $(seq 40); do for v in main split ghosts octaves all; do echo "== $v: notes of marked $i"; bin/$v/tune marked/$i.wav; done; done
+      - name: Hard steps in the marked takes, snapped to semitones
+        run: |
+          for v in main split ghosts octaves all; do for i in $(seq 40); do echo "== $v: steps of marked $i"; bin/$v/tune marked/$i.wav scale=chromatic | grep '^transitions' || true; done; done
       - name: Twinkle, note by note
         run: |
           for v in main ghosts; do echo "== $v: twinkle in full"; bin/$v/tune vox/twinkle.wav scale=chromatic; done
