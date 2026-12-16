@@ -396,6 +396,7 @@ const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
 const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
 const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
 const DRUM_KIT_NAMES: &[&str] = &["909", "Break"];
+const KEYS_PLAY_NAMES: &[&str] = &["Synth", "Drums"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
@@ -574,6 +575,7 @@ const PRESENTATION: &[Row] = &[
     sel (Param::DrumKit,        "Drum Kit",              DRUM_KIT_NAMES),
     flt (Param::BreakRoom,      "Break Kit Room",        Fraction),
     flt (Param::BreakDust,      "Break Kit Dust",        Fraction),
+    sel (Param::DrumKeys,       "Keys Play",             KEYS_PLAY_NAMES),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -874,7 +876,8 @@ pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32) -> String {
 /// instruments (Logic) give the user no way to choose a MIDI channel — so
 /// the board also always answers the reserved sliver at the bottom of the
 /// range, on every channel. Those notes are below anything playable, so the
-/// keyboard voices lose nothing.
+/// keyboard voices lose nothing. With "Keys Play" on Drums every note is the
+/// board's, on every channel (`VoiceManager::note_on`).
 pub fn note_on(vm: &mut VoiceManager, channel: u8, note: u8, velocity: f32) {
     if channel == 9 || crate::drums::is_low_drum_note(note) {
         vm.note_on_channel(note, velocity, crate::drums::DRUM_CHANNEL);
@@ -980,6 +983,37 @@ mod tests {
             crate::drums::LOW_DRUM_LAST < 21,
             "sliver must stay below A0"
         );
+    }
+
+    /// The kit patches: the usual drum notes on a track that is not on channel
+    /// 10, as none is in Logic. A key that was down before still comes up, and
+    /// the next patch gives the keyboard back.
+    #[test]
+    fn the_keys_play_the_drums_when_asked() {
+        use crate::drums::DrumVoice;
+        let held = |vm: &VoiceManager| vm.voices.iter().filter(|v| v.is_held()).count();
+        let hit = |vm: &VoiceManager| vm.drum_activity().iter().any(|&level| level > 0.0);
+        let mut vm = VoiceManager::new(48_000.0, 2);
+        note_on(&mut vm, 0, 36, 1.0);
+        assert!(held(&vm) > 0 && !hit(&vm), "a kick nobody asked for");
+        Param::DrumKeys.apply(&mut vm, 1.0);
+        note_off(&mut vm, 0, 36);
+        assert_eq!(held(&vm), 0, "the key from before hangs");
+        note_on(&mut vm, 0, 60, 1.0);
+        assert!(held(&vm) == 0 && !hit(&vm), "no drum has this note");
+        // (the last one is a hand on the crash, which makes no sound)
+        for voice in &DrumVoice::ALL[..DrumVoice::COUNT - 1] {
+            let mut vm = VoiceManager::new(48_000.0, 2);
+            Param::DrumKeys.apply(&mut vm, 1.0);
+            note_on(&mut vm, 0, voice.gm_note(), 1.0);
+            for _ in 0..64 {
+                vm.render_next();
+            }
+            assert!(vm.drum_activity()[voice.pad_index()] > 0.0 && held(&vm) == 0, "{voice:?}");
+        }
+        crate::patch::load(&mut vm, crate::patch::FACTORY[1].1).unwrap();
+        note_on(&mut vm, 0, 36, 1.0);
+        assert!(held(&vm) > 0 && !hit(&vm), "the next patch still plays drums");
     }
 
     /// Saved projects hold on to all of this. Settings are stored by id (a
