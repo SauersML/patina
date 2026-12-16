@@ -48,7 +48,9 @@ and a ±50-cent vibrato within 8 cents.
 
 Melodyne's manual defines three parts of a note's pitch:
 
-- the **pitch center**, the note's "center of gravity";
+- the **pitch center**, the note's "center of gravity". We take the pitch
+  that half of the note's sound lies above and half below, so a slide into
+  the note doesn't pull on it (a vibrato is averaged over a cycle first);
 - **pitch drift**, slow and usually unintended;
 - **pitch modulation**, fast: vibrato and trills.
 
