@@ -102,7 +102,11 @@ Notes come from an optimal piecewise-constant fit of the slow line:
 - A split must save as much as a 60-cent step held 100 ms either side.
 - Short pieces with no plateau, lying between their neighbours, are glides
   and are dissolved into them.
-- A 6 dB level dip splits a re-sung note.
+- A note sung again on the same pitch splits where the level dips by 5 dB
+  and comes back. Strong vibrato makes the level dip once a cycle too, so
+  under 10 dB a dip has to be twice as deep as its neighbours 90 to 300 ms
+  away. The border is halfway up from the bottom, where vocadito's
+  annotators put it.
 
 Tony's note HMM (Mauch et al. 2015) was the alternative. The DP is simpler,
 deterministic, and splits sung steps but not drift or vibrato in the tests.
@@ -235,8 +239,8 @@ vocadito: 40 solo takes marked by hand (Bittner et al. 2021, CC BY 4.0).
 
 | takes | frames within 50 cents | octave errors | note starts, F1 at 50 ms | with pitch |
 |---|---|---|---|---|
-| vocadito | 98.8% | 0.1% | 78.9 | 68.8 |
-| made-up singers and the voice box | 94.2% | 0.5% | 93.4 | 91.6 |
+| vocadito | 98.8% | 0.1% | 79.8 | 70.2 |
+| made-up singers and the voice box | 94.2% | 0.5% | 93.2 | 91.4 |
 
 vocadito's two annotators agree with each other to 80.5 and 72.8. That is
 the ceiling there, not 100. Its pitch and its notes were first estimated by
@@ -246,7 +250,13 @@ may be a little kind to us. The weak spots:
 - **Fry bass:** 40% of its frames go unheard. It sings below the 60 Hz floor.
 - **A raspy voice above 196 Hz:** can still be heard an octave low.
 - **Top soprano:** 5% octave errors, on notes above the 1100 Hz ceiling.
-- **A room or headphone bleed:** heard as voice between the notes.
+- **A room or headphone bleed:** heard as voice between the notes. 127 of the
+  2,236 notes listed in vocadito have no voice in them (113 of 2,207 before
+  second syllables were heard).
+- **Long held notes:** still cut. 40 recordings of them (VocalSet, Wilkins et
+  al. 2018, CC BY 4.0), about three notes in each, are listed as 282 notes.
+  Before the rule for vibrato above it was 358; 14 recordings are in fewer
+  pieces now and three in one more.
 
 ### Lowering: residual grains tried and dropped
 
