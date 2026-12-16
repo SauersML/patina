@@ -194,8 +194,8 @@ fn glides(param: Param) -> bool {
             | PulseWidth | RingAmount | OscFm | Detune | Osc2Pitch | Osc3Pitch
             | Supersaw | SupersawDetune | SupersawMix | NoiseOsc | NoiseCutoff | NoiseRes
             | KeyTrack | FilterEnvAmount | VelAmp | LfoPitch | LfoFilter | LfoPwm
-            | EchoWet | EchoFeedback | EchoPingPong | ReverbWet
-            | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
+            | EchoWet | EchoFeedback | EchoPingPong | EchoTone | ReverbWet | ReverbDecay | ReverbTone
+            | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
     )
 }
 
@@ -1037,6 +1037,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A preset that takes the drive off a ringing kick: no sample is far from the one before. How far depends on where
+    /// the kick is in its swing just then, so it is struck at ten moments, over the length of one swing.
+    #[test]
+    fn a_ringing_kick_loses_its_drive_without_a_click() {
+        let defs = param_defs();
+        let at = |id: &str| defs.iter().position(|d| d.id() == id).unwrap();
+        let (drive, level, decay) = (at("bd_drive"), at("bd_level"), at("bd_decay"));
+        const BLOCK: usize = 512;
+        const SWITCH: usize = 12 * BLOCK;
+        let (mut peak, mut step) = (0.0f32, 0.0f32);
+        for strike in (0..10).map(|n| SWITCH - 4800 + 100 * n) {
+            let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+            let mut last = 0.0f32;
+            for i in 0..2 * SWITCH {
+                if i % BLOCK == 0 {
+                    knobs.turn(&defs, &mut vm, BLOCK, |k| match k {
+                        _ if k == drive => f32::from(i < SWITCH),
+                        _ if k == level || k == decay => 1.0,
+                        _ => defs[k].default_value(),
+                    });
+                }
+                if i == strike {
+                    note_on(&mut vm, 9, 36, 0.8);
+                }
+                knobs.glide(&defs, &mut vm);
+                let heard = vm.render_next().0;
+                if i >= SWITCH {
+                    (peak, step) = (peak.max(heard.abs()), step.max((heard - last).abs()));
+                }
+                last = heard;
+            }
+        }
+        assert!(peak > 0.05, "the kick doesn't ring any more: {peak}");
+        assert!(step < 0.05, "a step of {step} at a peak of {peak}");
     }
 
     /// A sine from the wave switch, then the same sine from the mixer, then from the switch again: nobody hears a
