@@ -338,6 +338,10 @@ param_table! {
     // Oscillator 1's level into the mixer (osc 2 and 3 have theirs);
     // 0 leaves a card to its noise oscillator, sub or other oscillators
     Osc1Level:       "osc1_level",     None,      (0.0, 1.0, Lin);
+    // Oscillators 2 and 3 into oscillator 1's phase, in radians: it then
+    // plays a pure sine they bend, tuned at any index (0 = out)
+    OscPm:           "osc_pm",         None,      (0.0, 12.0, Lin);
+    Osc3Pm:          "osc3_pm",        None,      (0.0, 12.0, Lin);
     SupersawDetune:  "supersaw_detune", None,     (0.0, 1.0, Lin);
     SupersawMix:     "supersaw_mix",   None,      (0.0, 1.0, Lin);
     NoiseOsc:        "noise_osc",      None,      (0.0, 1.0, Lin);
@@ -783,6 +787,8 @@ impl Param {
             Param::ShaperModeSel => v.shaper_mode,
             Param::Supersaw => v.supersaw,
             Param::Osc1Level => v.osc1_level,
+            Param::OscPm => v.osc_pm,
+            Param::Osc3Pm => v.osc3_pm,
             Param::SupersawDetune => v.supersaw_detune,
             Param::SupersawMix => v.supersaw_mix,
             Param::NoiseOsc => v.noise_osc,
@@ -1034,6 +1040,8 @@ impl Param {
             | Param::ShaperModeSel
             | Param::Supersaw
             | Param::Osc1Level
+            | Param::OscPm
+            | Param::Osc3Pm
             | Param::SupersawDetune
             | Param::SupersawMix
             | Param::NoiseOsc
@@ -1438,6 +1446,8 @@ impl Param {
             Param::ShaperModeSel => p.shaper_mode = self.clamp(value).round(),
             Param::Supersaw => p.supersaw = self.clamp(value),
             Param::Osc1Level => p.osc1_level = self.clamp(value),
+            Param::OscPm => p.osc_pm = self.clamp(value),
+            Param::Osc3Pm => p.osc3_pm = self.clamp(value),
             Param::SupersawDetune => p.supersaw_detune = self.clamp(value),
             Param::SupersawMix => p.supersaw_mix = self.clamp(value),
             Param::NoiseOsc => p.noise_osc = self.clamp(value),

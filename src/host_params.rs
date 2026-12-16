@@ -463,6 +463,8 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
+    flt (Param::OscPm,          "Oscillator 2 to Phase", Plain(" rad")),
+    flt (Param::Osc3Pm,         "Oscillator 3 to Phase", Plain(" rad")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept

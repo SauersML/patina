@@ -199,6 +199,9 @@ pub struct ParamValues {
     pub supersaw: f32,
     /// Oscillator 1's mixer level (1 = as every patch was voiced).
     pub osc1_level: f32,
+    /// Oscillators 2 and 3 into oscillator 1's phase, radians (0 = out).
+    pub osc_pm: f32,
+    pub osc3_pm: f32,
     pub supersaw_detune: f32,
     pub supersaw_mix: f32,
     pub noise_osc: f32,
@@ -395,6 +398,8 @@ impl Default for ParamValues {
             shaper_mode: 0.0,
             supersaw: 0.0,
             osc1_level: 1.0,
+            osc_pm: 0.0,
+            osc3_pm: 0.0,
             supersaw_detune: 0.4,
             supersaw_mix: 0.6,
             noise_osc: 0.0,
@@ -1092,7 +1097,8 @@ struct CardIn {
     cutoff_mod: f32,
     pwm_mod: f32,
     bleed: f32,
-    /// Another track FMs this card's track: its oscillators oversample.
+    /// Another track FMs this card's track: its oscillators oversample
+    /// (as they do on a card that modulates its own phase).
     fm_os: bool,
 }
 
@@ -1114,7 +1120,7 @@ fn run_card(voice: &mut Voice, input: CardIn, shared: &CardShared) -> Option<(f3
     if voice.skip_if_idle() {
         return None;
     }
-    voice.set_fm_oversample(input.fm_os);
+    voice.set_fm_oversample(input.fm_os || voice.phase_modulated());
     Some(voice.render_next(
         shared.noise,
         input.pitch_mult,
@@ -1171,7 +1177,7 @@ fn run_cards(
             continue;
         }
         let input = inputs[i];
-        voice.set_fm_oversample(input.fm_os);
+        voice.set_fm_oversample(input.fm_os || voice.phase_modulated());
         let to = voice.to_filter(
             shared.noise,
             input.pitch_mult,

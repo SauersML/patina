@@ -68,6 +68,59 @@ pub(crate) fn smoothing_coef(tau_seconds: f32, sample_rate: f32) -> f32 {
 /// How many oscillator steps a sample a card under cross-track FM takes.
 const FM_OS: usize = 4;
 
+/// How fast a card's phase-modulation index follows its knob and the LFO:
+/// a lane's 128 steps a beat leave no stairs, a wobble keeps its edge.
+const PM_TAU_S: f32 = 0.002;
+
+/// Oscillator 1 as a sine whose phase oscillators 2 and 3 push about
+/// (`osc_pm`, `osc3_pm`).
+#[derive(Clone, Copy)]
+struct PhaseMod {
+    /// The knobs, radians for a modulator at program level.
+    index: [f32; 2],
+    /// Where they are now.
+    now: [f32; 2],
+    /// How much of the index the LFO leaves in this sample, 0..1.
+    scale: f32,
+    /// The next sample lands on the knobs instead of moving to them.
+    snap: bool,
+    on: bool,
+    k: f32,
+}
+
+impl PhaseMod {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            index: [0.0; 2],
+            now: [0.0; 2],
+            scale: 1.0,
+            snap: true,
+            on: false,
+            k: smoothing_coef(PM_TAU_S, sample_rate),
+        }
+    }
+
+    fn set_index(&mut self, index: [f32; 2]) {
+        self.index = index;
+        if !self.on && index.iter().any(|&i| i > 0.0) {
+            self.on = true;
+            self.snap = true;
+        }
+    }
+
+    /// One sample on; out again once both knobs are at 0 and arrived.
+    fn advance(&mut self) {
+        let k = if std::mem::take(&mut self.snap) { 1.0 } else { self.k };
+        for (now, index) in self.now.iter_mut().zip(self.index) {
+            *now += (index * self.scale - *now) * k;
+        }
+        if self.index == [0.0; 2] && self.now.iter().all(|&n| n < 1e-3) {
+            self.now = [0.0; 2];
+            self.on = false;
+        }
+    }
+}
+
 /// The oversampled oscillator block's state (`Voice::set_fm_oversample`).
 #[derive(Clone)]
 struct FmOversample {
@@ -185,6 +238,7 @@ pub struct Voice {
     /// Its tracking coefficient for `FM_MEAN_TAU_S` at this rate.
     fm_mean_k: f32,
     prev_osc2: f32,
+    pm: PhaseMod,
     /// Cross-track FM (xmod.rs) runs the oscillators and mixer 4x
     /// oversampled; None until a card plays a track another track FMs.
     fm_os: Option<Box<FmOversample>>,
@@ -357,6 +411,7 @@ impl Voice {
             fm_mean: 1.0,
             fm_mean_k: smoothing_coef(FM_MEAN_TAU_S, sample_rate),
             prev_osc2: 0.0,
+            pm: PhaseMod::new(sample_rate),
             fm_os: None,
             sync_on: false,
             ring_amount: 0.0,
@@ -580,6 +635,7 @@ impl Voice {
         self.shaper.set_mode(ShaperMode::from_value(p.shaper_mode));
         self.supersaw_amt = p.supersaw.clamp(0.0, 1.0);
         self.osc1_level = p.osc1_level.clamp(0.0, 1.0);
+        self.pm.set_index([p.osc_pm, p.osc3_pm]);
         self.supersaw_detune = p.supersaw_detune.clamp(0.0, 1.0);
         self.supersaw_mix = p.supersaw_mix.clamp(0.0, 1.0);
         self.noise_osc.set_level(p.noise_osc);
@@ -746,6 +802,7 @@ impl Voice {
             self.supersaw.sync();
         }
         if reassign {
+            self.pm.snap = true;
             self.envelope.note_on_stolen();
             self.filter_env.note_on_stolen();
         } else {
@@ -959,6 +1016,9 @@ impl Voice {
             pitch_mult
         };
 
+        if self.pm.on {
+            self.pm.advance();
+        }
         // Cross-track FM sweeps the cores across the spectrum at audio rate,
         // so their sidebands would fold back off the Nyquist frequency:
         // such a card runs this block 4x oversampled and decimates
@@ -1106,11 +1166,22 @@ impl Voice {
             o1
         };
         let o2_heard =
-            self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4;
+            self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4 || self.pm.on;
         let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, false);
-        let o3_heard = self.osc_level[1] > 0.0;
+        let o3_heard = self.osc_level[1] > 0.0 || self.pm.on;
         let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, false);
         self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
+        // Phase modulation: oscillator 1's ramp read as a sine, its phase
+        // moved by this step's modulators. The ramp itself runs on
+        // untouched, so the tuning holds at any index and while it moves
+        // (`osc_fm` bends the pitch, and its mean lags a fast wobble).
+        let o1 = if self.pm.on {
+            let push = (self.pm.now[0] * o2 + self.pm.now[1] * o3) / PROGRAM_V;
+            let turn = std::f32::consts::TAU * self.oscs[0].phase() as f32;
+            -(turn + push).cos() * PROGRAM_V * self.osc1_level
+        } else {
+            o1
+        };
 
         // Ring modulator (ARP: "the product of the two input voltages
         // divided by 5" — PROGRAM_V, since we carry volts), with this
@@ -1148,8 +1219,18 @@ impl Voice {
         os.down2.down(a, b)
     }
 
-    /// Whether this card plays a track another track FMs (xmod.rs): its
-    /// oscillators then run oversampled. The decimators start settled on
+    /// How much of the phase-modulation index is left this sample, 0..1.
+    pub(crate) fn set_pm_scale(&mut self, scale: f32) {
+        self.pm.scale = scale;
+    }
+
+    /// Whether oscillators 2 and 3 push oscillator 1's phase about.
+    pub(crate) fn phase_modulated(&self) -> bool {
+        self.pm.on
+    }
+
+    /// Whether this card plays a track another track FMs (xmod.rs), or
+    /// modulates its own phase: its oscillators then run oversampled. The decimators start settled on
     /// the card's last output, so turning it on does not click.
     pub fn set_fm_oversample(&mut self, on: bool) {
         let last = self.prev_prefilter;
@@ -1676,6 +1757,116 @@ mod tests {
         let (os, raw) = (db(core_alias_power(true)), db(core_alias_power(false)));
         assert!(os < -60.0, "oversampled FM aliases at {os:.1} dB");
         assert!(raw > os + 20.0, "the base rate should be far worse: {raw:.1} vs {os:.1} dB");
+    }
+
+    /// A digital card, one sine pushing another's phase, filter open.
+    fn phase_modulated_card(sr: f32, note: u8, index: [f32; 2]) -> Voice {
+        let p = crate::voice_manager::ParamValues {
+            circuit: CircuitModel::Digital,
+            waveform: Waveform::Sine,
+            osc2_wave: Waveform::Sine,
+            osc3_wave: Waveform::Sine,
+            osc2_pitch: 7.0,
+            osc3_pitch: 12.0,
+            osc2_level: 0.0,
+            osc3_level: 0.0,
+            detune: 0.0,
+            sub: 0.0,
+            cutoff: 20_000.0,
+            resonance: 0.0,
+            filter_env_amount: 0.0,
+            vel_filter: 0.0,
+            key_track: 0.0,
+            attack: 0.001,
+            sustain: 1.0,
+            osc_pm: index[0],
+            osc3_pm: index[1],
+            ..Default::default()
+        };
+        let mut v = Voice::new(sr, 0);
+        v.apply_params(&p);
+        v.set_fm_oversample(v.phase_modulated());
+        v.trigger(note, 1.0, 0, None);
+        v
+    }
+
+    fn line(x: &[f32], sr: f32, f: f64) -> f64 {
+        let w = std::f64::consts::TAU * f / sr as f64;
+        let (mut c, mut s) = (0.0, 0.0);
+        for (i, &v) in x.iter().enumerate() {
+            let hann = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / x.len() as f64).cos();
+            c += v as f64 * hann * (w * i as f64).cos();
+            s += v as f64 * hann * (w * i as f64).sin();
+        }
+        c.hypot(s)
+    }
+
+    /// Phase modulation at index 1.2 puts its sidebands at the carrier
+    /// plus and minus k times the modulator, as tall as Bessel's functions
+    /// say: the knob is in radians.
+    #[test]
+    fn osc_pm_is_phase_modulation_in_radians() {
+        let sr = 48_000.0;
+        let mut v = phase_modulated_card(sr, 69, [1.2, 0.0]);
+        for _ in 0..12_000 {
+            v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+        }
+        let x: Vec<f32> = (0..48_000).map(|_| v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0).0).collect();
+        let (fc, fm) = (440.0, 440.0 * (7.0f64 / 12.0).exp2());
+        let at = |f: f64| line(&x, sr, f) / line(&x, sr, fc);
+        // J1/J0 and J2/J0 at 1.2
+        for (f, want) in [(fc + fm, 0.7425), (fm - fc, 0.7425), (fc + 2.0 * fm, 0.2374), (2.0 * fm - fc, 0.2374)] {
+            let got = at(f);
+            assert!((got / want - 1.0).abs() < 0.08, "{f:.0} Hz: {got:.3} of the carrier, Bessel says {want}");
+        }
+    }
+
+    /// The index swinging eight times a second moves the brightness and not
+    /// the note: over whole swings the carrier's phase comes back to where
+    /// a plain sine's is.
+    #[test]
+    fn a_moving_pm_index_leaves_the_pitch_alone() {
+        let sr = 48_000.0;
+        let render = |wobble: bool| -> Vec<f32> {
+            let mut v = phase_modulated_card(sr, 57, [if wobble { 2.0 } else { 1e-3 }, 0.0]);
+            (0..96_000)
+                .map(|i| {
+                    let w = 0.5 - 0.5 * (std::f32::consts::TAU * 8.0 * i as f32 / sr).cos();
+                    v.set_pm_scale(if wobble { w } else { 1.0 });
+                    v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0).0
+                })
+                .collect()
+        };
+        let phase = |x: &[f32]| -> f64 {
+            let w = std::f64::consts::TAU * 220.0 / sr as f64;
+            let (c, s) = x.iter().enumerate().fold((0.0, 0.0), |(c, s), (i, &v)| {
+                (c + v as f64 * (w * i as f64).cos(), s + v as f64 * (w * i as f64).sin())
+            });
+            s.atan2(c)
+        };
+        let (a, b) = (render(true), render(false));
+        for from in [48_000, 72_000] {
+            // (four whole swings are 24000 samples)
+            let d = phase(&a[from..from + 24_000]) - phase(&b[from..from + 24_000]);
+            let d = (d + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+            assert!(d.abs() < 0.1, "the carrier drifted by {d:.3} rad");
+        }
+    }
+
+    /// A card without it stays on the plain path, and one that turns it
+    /// off comes back to it.
+    #[test]
+    fn phase_modulation_is_out_until_asked_for() {
+        let mut v = phase_modulated_card(48_000.0, 69, [0.0, 0.0]);
+        assert!(!v.phase_modulated() && !v.fm_oversampled());
+        v.pm.set_index([4.0, 0.0]);
+        assert!(v.phase_modulated());
+        v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+        v.pm.set_index([0.0, 0.0]);
+        for _ in 0..2_400 {
+            v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+        }
+        assert!(!v.phase_modulated());
     }
 
     /// Turning the oversampler on mid-note neither clicks nor moves the

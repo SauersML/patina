@@ -32,6 +32,8 @@ unison_detune 12
 spread 0
 spread_mode 0
 osc1_level 1
+osc_pm 0
+osc3_pm 0
 supersaw 0
 supersaw_detune 0.4
 supersaw_mix 0.6

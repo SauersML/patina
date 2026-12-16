@@ -464,7 +464,10 @@
 // tanh, 1 hard clip, 2 sine wavefolder). supersaw (0..1, crossfades
 // oscillator 1 into seven detuned saws), supersaw_detune (0..1 spread),
 // supersaw_mix (0..1, the six side saws against the centre one),
-// osc1_level (0..1, oscillator 1 into the mixer). noise_osc (0..1, the
+// osc1_level (0..1, oscillator 1 into the mixer). osc_pm and osc3_pm
+// (radians, 0..12, 0 = out: oscillators 2 and 3 into oscillator 1's
+// phase; it plays a sine they bend, in tune at any index, 4x
+// oversampled; `circuit 2` gives pure modulators). noise_osc (0..1, the
 // card's own white noise ahead of the drive and ladder), noise_cutoff
 // (Hz, 20..20000, its own resonant filter), noise_res (0..1), noise_mode
 // (0 lowpass, 1 bandpass, 2 highpass). Switches take plain sets.
