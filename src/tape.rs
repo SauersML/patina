@@ -2177,3 +2177,5 @@ mod tests {
         }
     }
 }
+
+// throwaway: proves the file rule of #89
