@@ -107,3 +107,36 @@ fn the_pitch_comes_back() {
         assert!((got - semitones).abs() < 0.08, "{got} semitones at beat {beat}, not {semitones}");
     }
 }
+
+/// The instruments of a file have a wheel each. Written and read once more, the
+/// one that bends does it as before, and the other one stays straight.
+#[test]
+fn a_bend_stays_on_its_own_track() {
+    let song = parse_song_text(
+        "gate 1\ntrack a\nC4:4>+7 A3:4\nautomate a.pitch_shift\n0 >4 -3.5\ntrack b\nE4:4 G4:4\n",
+    )
+    .unwrap();
+    let first = read_back(&write(&song, "there", None).unwrap());
+    let again = read_back(&write(&first, "again", None).unwrap());
+    let turns = |song: &Song, n: usize| -> Vec<(u32, f32)> {
+        let ticks = Ticks::of(song);
+        let turn = |e: &patina::song::SongEvent| match e.kind {
+            EventKind::Param { param: Param::PitchBendSemis, value, channel } if channel == song.tracks[n].1 => {
+                Some((ticks.at(e.time), value))
+            }
+            _ => None,
+        };
+        song.events.iter().filter_map(turn).collect()
+    };
+    for (song, which) in [(&first, "first"), (&again, "again")] {
+        assert_eq!(song.tracks.len(), 2, "{which}");
+        assert!(turns(song, 0).len() > 8, "{which}: the first one doesn't bend");
+        assert!(turns(song, 1).is_empty(), "{which}: the other one bends: {:?}", turns(song, 1));
+    }
+    let at = |turns: &[(u32, f32)], tick: u32| turns.iter().rfind(|t| t.0 <= tick).map_or(0.0, |t| t.1);
+    let (was, is) = (turns(&first, 0), turns(&again, 0));
+    for eighth in 0..16 {
+        let tick = eighth * 480 + 240;
+        assert!((at(&was, tick) - at(&is, tick)).abs() < 0.08, "at tick {tick}: {was:?} came back as {is:?}");
+    }
+}
