@@ -207,26 +207,24 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
                 need.insert(*bus);
             }
         }
-        for r in song.mix.routes.iter().filter(|r| need.contains(&r.dst)).collect::<Vec<_>>() {
-            need.insert(r.src);
+        // What these listen to, and all of it if that is a bus
+        let mix = &song.mix;
+        let routed = mix.routes.iter().map(|r| (r.dst, r.src));
+        let ducked = mix.duck_keys.iter().map(|(dst, key)| (*dst, key.channel));
+        let excited = song.instruments.iter().enumerate().filter_map(|(i, spec)| {
+            Some((INSTRUMENT_CHANNEL_BASE + i as u16, spec.excite?))
+        });
+        let mut sources: Vec<u16> = routed
+            .chain(mix.spec_sources.iter().copied())
+            .chain(ducked)
+            .chain(excited)
+            .filter(|(dst, _)| need.contains(dst))
+            .map(|(_, src)| src)
+            .collect();
+        for (_, members) in mix.buses.iter().filter(|(bus, _)| sources.contains(bus)).collect::<Vec<_>>() {
+            sources.extend(members);
         }
-        for (dst, src) in &song.mix.spec_sources {
-            if need.contains(dst) {
-                need.insert(*src);
-            }
-        }
-        for (dst, key) in &song.mix.duck_keys {
-            if need.contains(dst) {
-                need.insert(key.channel);
-            }
-        }
-        for (i, spec) in song.instruments.iter().enumerate() {
-            if let Some(src) = spec.excite {
-                if need.contains(&(INSTRUMENT_CHANNEL_BASE + i as u16)) {
-                    need.insert(src);
-                }
-            }
-        }
+        need.extend(sources);
         // The plain duck (`duck=`, no key) answers every kit's kick
         let ducks = song.events.iter().any(|e| {
             matches!(e.kind, EventKind::Param { param: Param::DuckAmount, value, channel }
@@ -239,12 +237,6 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
                     .map(|t| t.1)
                     .filter(|&c| kit_for_channel(c).is_some()),
             );
-        }
-        // An exciter that is a bus is its members
-        for (bus, members) in &song.mix.buses {
-            if need.contains(bus) && !members.iter().any(|m| heard.contains(m)) {
-                need.extend(members);
-            }
         }
         if need.len() == before {
             break;
@@ -865,6 +857,44 @@ mod tests {
                 (in_song - asked).abs() < 1.0 && (in_range - asked).abs() < 1.0,
                 "{what}: {asked:.1} dB asked, {in_song:.1} in the song, {in_range:.1} in the range"
             );
+        }
+    }
+
+    /// A track that is ducked by a bus dips in a solo and in its stem as it
+    /// does in the song, whatever on that bus is heard: a drum, a plain synth
+    /// track, one whose strip has an EQ.
+    #[test]
+    fn a_solo_hears_the_whole_bus_that_ducks_it() {
+        const HITS: &str = "bpm 120\ngate 1\ntail 0\nautomate reverb_wet\n0\nautomate echo\n0\n\
+            track kick kit=909\nR:2 BD R:5\n\
+            track stab\nR:4 C5:0.5 R:3.5\n\
+            track bell eq_low=3\nR:6 C5:0.5 R:1.5\n\
+            track pad duck=0.5 duck_from=hits.onset duck_hold=0.3 duck_release=0.05\n[C3 E3 G3]:8\n\
+            bus hits tracks=kick,stab,bell\n";
+        let flat = HITS.replace("duck=0.5", "duck=0");
+        let stem = |text: &str| -> Vec<(f32, f32)> {
+            let song = parse_song_text(text).unwrap();
+            let pad = song.tracks.iter().find(|t| t.0 == "pad").unwrap().1;
+            render_offline_solo(&song, RATE, Some(pad)).collect()
+        };
+        let solo = |text: &str, names: &[&str]| {
+            cut(text, Audition { solo: names.iter().map(|n| n.to_string()).collect(), ..Audition::default() })
+        };
+        // (seconds in which nothing that is heard plays but the pad)
+        for (what, ducked, plain, hits) in [
+            ("the stem", stem(HITS), stem(&flat), &[1.0, 2.0, 3.0][..]),
+            ("the pad alone", solo(HITS, &["pad"]), solo(&flat, &["pad"]), &[1.0, 2.0, 3.0][..]),
+            ("the pad and the stab", solo(HITS, &["pad", "stab"]), solo(&flat, &["pad", "stab"]), &[1.0][..]),
+        ] {
+            let dip = |from: f64, to: f64| {
+                let span = (from * RATE as f64) as usize..(to * RATE as f64) as usize;
+                db(rms(&ducked[span.clone()]), rms(&plain[span]))
+            };
+            assert!(dip(0.3, 0.9).abs() < 0.3, "{what}, before any hit: {:.2} dB", dip(0.3, 0.9));
+            for &at in hits {
+                let got = dip(at + 0.05, at + 0.25);
+                assert!((got + 6.02).abs() < 0.3, "{what}, the hit at {at} s: {got:.2} dB, not -6");
+            }
         }
     }
 
