@@ -56,6 +56,12 @@ impl Hats {
         self.strike(vel, 1.0, 1.0, 4.0);
     }
 
+    /// The foot alone: the pair claps shut, no stick.
+    pub(super) fn trigger_pedal(&mut self, vel: f32) {
+        self.pedal = 0.0;
+        self.strike(vel, 0.4, 0.7, 0.3);
+    }
+
     pub(super) fn trigger_open(&mut self, vel: f32) {
         self.pedal = 1.0;
         self.strike(vel, 0.46, 0.88, 2.9);
