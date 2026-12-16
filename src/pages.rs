@@ -47,6 +47,12 @@ pub trait ParamHost: Send + Sync {
     fn wiring(&self) -> Wiring {
         Wiring::default()
     }
+    /// Look whether another sound plays, for a host that isn't told: true if
+    /// its macros are others now. A window on the screen asks a few times a
+    /// second.
+    fn look_again(&self) -> bool {
+        false
+    }
 }
 
 /// What the engine is doing, for a panel that can hear it.
