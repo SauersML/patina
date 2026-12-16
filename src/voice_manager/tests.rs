@@ -1292,6 +1292,20 @@ fn the_pedal_holds_a_card_not_a_key() {
     assert_eq!(held(&vm), [1], "1's key is still down");
 }
 
+/// Let go, the wheel comes to rest at exactly 1, not a hair beside it.
+#[test]
+fn the_pitch_wheel_comes_home() {
+    let mut vm = VoiceManager::new(48_000.0, 4);
+    for semitones in [2.0, 0.0, -2.0, 0.0] {
+        vm.set_pitch_bend(semitones);
+        (0..9_600).for_each(|_| {
+            vm.render_next();
+        });
+        assert_eq!(vm.bend_ratio, vm.bend_target);
+    }
+    assert_eq!(vm.bend_ratio, 1.0);
+}
+
 #[test]
 fn pitch_bend_shifts_frequency() {
     let sr = 44100.0;
