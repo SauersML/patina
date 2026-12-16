@@ -654,8 +654,18 @@ impl Desk {
         Ok(())
     }
 
+    /// Somebody else has saved this text, and no edit was in the way. What was
+    /// undone here can still be redone in it.
+    pub fn go_on(&mut self, text: String) {
+        // (one that the new text has already would be a key that does nothing)
+        let again = |mine: &String| merge(mine, &self.saved, &text).ok().filter(|new| *new != text);
+        let redo = self.redo.iter().filter_map(again).collect();
+        self.start_from(text);
+        self.redo = redo;
+    }
+
     /// The song is this text now, and nothing in it was edited here.
-    pub fn start_from(&mut self, text: String) {
+    fn start_from(&mut self, text: String) {
         self.saved = text.clone();
         self.text = text;
         self.undo.clear();

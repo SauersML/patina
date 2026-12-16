@@ -551,7 +551,7 @@ impl Page {
             self.ask();
         } else {
             self.ask = None;
-            self.desk.start_from(text);
+            self.desk.go_on(text);
             self.said = "The song file was changed. This is how it is now.".to_string();
             self.take_up(vocals);
         }
@@ -1611,6 +1611,12 @@ pub(crate) mod tests {
         let first = song.text();
         let mut player = Player::new(song.page_of(device(), true));
         let theirs = first.replace("at=4", "at=8") + "tune lead 3 pitch=E3\n";
+        // An edit is undone, to compare, and just then somebody else saves
+        let (from, row) = (player.note(0), player.view().row);
+        player.drag(from, from - vec2(0.0, 2.0 * row), |_| {});
+        let undone = player.edits();
+        player.press(Modifiers::COMMAND, Key::Z);
+        assert!(undone.len() == 1 && player.page.desk.text() == first);
         saved_elsewhere(&song, &player.page, &theirs);
         player.frame(vec![]);
         let page = &player.page;
@@ -1619,6 +1625,13 @@ pub(crate) mod tests {
         assert_eq!((page.takes[0].vocal.at_beat, page.takes[0].plans[2].to), (8.0, 5200.0));
         assert!(page.takes[0].own[2]);
         assert!(player.texts().iter().any(|t| t.0.starts_with("The song file was changed.")));
+
+        // It can be redone in the new text, and undone there
+        player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+        let both = theirs.replace("tune lead 3 pitch=E3", &undone[0]);
+        assert!(player.page.desk.text() == both && player.page.unsaved() && song.text() == theirs);
+        player.press(Modifiers::COMMAND, Key::Z);
+        assert!(player.page.desk.text() == theirs && !player.page.unsaved());
 
         // News of a text the file no longer has: the page is further already
         let old = load_song(&song.path()).unwrap().vocals;
@@ -1661,6 +1674,7 @@ pub(crate) mod tests {
 
             player.wait();
             player.click_on(answer);
+            let both = theirs.replace("tune lead 3 pitch=E3", &mine[0]);
             match answer {
                 "Take the file as it is" => {
                     assert!(player.page.reading.is_none(), "the song that plays has read it");
@@ -1668,7 +1682,6 @@ pub(crate) mod tests {
                 }
                 "Keep my edits" => {
                     player.read();
-                    let both = theirs.replace("tune lead 3 pitch=E3", &mine[0]);
                     assert!(player.page.desk.text() == both && song.text() == both);
                     assert!(player.page.takes[0].own[0] && !player.page.takes[0].own[2]);
                 }
@@ -1680,6 +1693,10 @@ pub(crate) mod tests {
                     player.press(Modifiers::COMMAND, Key::Z);
                     player.frame(vec![]);
                     assert_eq!(player.page.desk.text(), theirs);
+                    // (and even that undo can be taken back)
+                    player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+                    assert!(player.page.desk.text() == both && song.text() == theirs);
+                    player.press(Modifiers::COMMAND, Key::Z);
                 }
             }
             assert!(!player.page.unsaved() && !asked(&mut player));
