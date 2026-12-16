@@ -539,6 +539,8 @@ pub struct ChannelMix {
     cur_sends: [f32; 5],
     pub duck: f32,
     duck_times: DuckTimes,
+    /// The level, dBFS, from which a `.level` key dips all the way.
+    duck_level: f32,
     cur_gain: f32,
     cur_pan: f32,
     /// Fired by the kick, the listed hits, and every key at full depth.
@@ -679,6 +681,21 @@ impl DuckEnv {
             }
         }
     }
+
+    /// One sample behind a level instead of a trigger: down with it as fast
+    /// as the attack lets it, and up again after the hold, at the release.
+    #[inline]
+    fn follow(&mut self, to: f32, times: DuckTimes) {
+        if to >= self.level {
+            let step = if times.attack_step > 0.0 { times.attack_step } else { 1.0 };
+            self.level = (self.level + step).min(to);
+            self.hold_left = times.hold;
+        } else if self.hold_left > 0 {
+            self.hold_left -= 1;
+        } else {
+            self.level = crate::smoothing::flush(self.level * times.decay).max(to);
+        }
+    }
 }
 
 /// One of a strip's sidechain keys at work.
@@ -686,11 +703,20 @@ impl DuckEnv {
 struct KeyedDuck {
     key: DuckKey,
     /// Its own envelope, unless it dips all the way: then it fires the
-    /// strip's.
+    /// strip's. A level always has its own, to follow.
     env: Option<DuckEnv>,
-    /// `duck_from=TRACK.onset`: the transient detector on that channel's
-    /// raw output (read from its tap, one sample late).
-    onset: Option<Box<crate::inserts::OnsetDetector>>,
+    ear: Ear,
+}
+
+/// What a key listens to: note-ons, or its channel's raw output (read from
+/// the channel's tap, one sample late).
+#[derive(Clone)]
+enum Ear {
+    Notes,
+    /// `duck_from=TRACK.onset`
+    Onset(Box<crate::inserts::OnsetDetector>),
+    /// `duck_from=TRACK.level`
+    Level(crate::inserts::LevelKey),
 }
 
 /// A track that lost sound to the voice cap: a new note found every voice
@@ -731,6 +757,8 @@ pub enum KeyFilter {
     /// The channel's audio, not its notes: an onset detector on its raw
     /// output (`duck_from=TRACK.onset`).
     Onset,
+    /// How loud that audio is (`duck_from=TRACK.level`).
+    Level,
 }
 
 impl DuckKey {
@@ -740,7 +768,7 @@ impl DuckKey {
                 KeyFilter::Any => true,
                 KeyFilter::Note(n) => n == note,
                 KeyFilter::Drum(v) => DrumVoice::for_note(note) == Some(v),
-                KeyFilter::Onset => false,
+                KeyFilter::Onset | KeyFilter::Level => false,
             }
     }
 }
@@ -803,6 +831,7 @@ impl ChannelMix {
                 hold: 0,
                 decay: duck_decay_for(0.18, sample_rate),
             },
+            duck_level: crate::inserts::LevelKey::FULL_DB,
             cur_gain: 1.0,
             cur_pan: 0.0,
             duck_env: DuckEnv::new(),
@@ -934,8 +963,12 @@ impl ChannelMix {
     #[inline]
     fn advance_duck(&mut self) {
         self.duck_env.advance(self.duck_times);
-        for env in self.duck_keys.iter_mut().filter_map(|k| k.env.as_mut()) {
-            env.advance(self.duck_times);
+        for k in &mut self.duck_keys {
+            match (&mut k.env, &k.ear) {
+                (Some(env), Ear::Level(source)) => env.follow(source.depth, self.duck_times),
+                (Some(env), _) => env.advance(self.duck_times),
+                (None, _) => {}
+            }
         }
         self.dip = self.duck * self.duck_dip();
     }
@@ -2160,6 +2193,7 @@ impl VoiceManager {
                 }
             }
             P::DuckHold => m.duck_times.hold = (value * sr).round() as u32,
+            P::DuckLevel => m.duck_level = value,
             P::TrackComp | P::CompThreshold => m.set_comp(value, sr),
             P::CompRatio => {
                 m.comp_knobs.ratio = Some(value);
@@ -2549,17 +2583,20 @@ impl VoiceManager {
     /// Key a strip's duck off another channel's note-ons (`duck_from=`),
     /// next to the keys it has, instead of every kit's kick.
     pub fn add_duck_key(&mut self, channel: u16, key: DuckKey) {
-        let onset = (key.filter == KeyFilter::Onset)
-            .then(|| Box::new(crate::inserts::OnsetDetector::new(self.sample_rate)));
-        if onset.is_some() && !self.taps.iter().any(|t| t.channel == key.channel) {
+        let ear = match key.filter {
+            KeyFilter::Onset => Ear::Onset(Box::new(crate::inserts::OnsetDetector::new(self.sample_rate))),
+            KeyFilter::Level => Ear::Level(crate::inserts::LevelKey::new(self.sample_rate)),
+            _ => Ear::Notes,
+        };
+        if !matches!(ear, Ear::Notes) && !self.taps.iter().any(|t| t.channel == key.channel) {
             self.taps.push(Tap {
                 channel: key.channel,
                 cur: (0.0, 0.0),
                 prev: (0.0, 0.0),
             });
         }
-        let env = (key.depth < 1.0).then(DuckEnv::new);
-        self.strip_mut(channel).duck_keys.push(KeyedDuck { key, env, onset });
+        let env = (key.depth < 1.0 || key.filter == KeyFilter::Level).then(DuckEnv::new);
+        self.strip_mut(channel).duck_keys.push(KeyedDuck { key, env, ear });
     }
 
     /// The strip's duck fires on the song's listed hits (`duck_at=`), not
@@ -4027,18 +4064,26 @@ impl VoiceManager {
             for (cur, to) in m.cur_sends.iter_mut().zip(m.sends) {
                 *cur = crate::smoothing::flush(*cur + (to - *cur) * knob_k);
             }
-            // an onset key hears its source's last whole sample
+            // an onset or a level key hears its source's last whole sample
             let taps = &self.taps;
+            let full = m.duck_level;
             m.key_duck(|k| {
                 const TO_BUS: f32 = 0.7 / PROGRAM_V;
-                let Some(d) = k.onset.as_mut() else {
+                if matches!(k.ear, Ear::Notes) {
                     return false;
-                };
+                }
                 let (l, r) = taps
                     .iter()
                     .find(|t| t.channel == k.key.channel)
                     .map_or((0.0, 0.0), |t| t.prev);
-                d.step(0.5 * (l + r) * TO_BUS)
+                match &mut k.ear {
+                    Ear::Notes => false,
+                    Ear::Onset(d) => d.step(0.5 * (l + r) * TO_BUS),
+                    Ear::Level(d) => {
+                        d.step(l * TO_BUS, r * TO_BUS, full);
+                        false
+                    }
+                }
             });
             m.advance_duck();
             m.advance_shaper(beat);

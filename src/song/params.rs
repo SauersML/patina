@@ -275,6 +275,9 @@ param_table! {
     // hold (seconds at full depth before the release)
     DuckAttack:      "duck_attack",    None,      (0.0, 1.0, Lin);
     DuckHold:        "duck_hold",      None,      (0.0, 2.0, Lin);
+    // How loud (dBFS, rms) a track has to be to dip this strip all the way
+    // (`duck_from=TRACK.level`, inserts::LevelKey)
+    DuckLevel:       "duck_level",     None,      (-80.0, 0.0, Lin);
     // A compressor on the track's own strip: threshold in dBFS, 0 = out.
     // The bus compressor glues the mix; this one shapes one part (a
     // drum loop) before it reaches the bus, the way a console channel does.
@@ -850,6 +853,7 @@ impl Param {
             | Param::DuckRelease
             | Param::DuckAttack
             | Param::DuckHold
+            | Param::DuckLevel
             | Param::TrackComp
             | Param::ShapeDepth
             | Param::ShapeSmooth
@@ -1189,6 +1193,7 @@ impl Param {
                         | P::DuckRelease
                         | P::DuckAttack
                         | P::DuckHold
+                        | P::DuckLevel
                         | P::ShapeDepth
                         | P::ShapeSmooth
                 );
@@ -1278,6 +1283,7 @@ impl Param {
                 | P::DuckRelease
                 | P::DuckAttack
                 | P::DuckHold
+                | P::DuckLevel
                 | P::TrackComp
                 | P::ShapeDepth
                 | P::ShapeSmooth
