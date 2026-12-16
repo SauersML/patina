@@ -1,7 +1,9 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, SizedSample};
 use dasp_sample::FromSample;
-use eframe::egui;
+#[cfg(any(windows, test))]
+use eframe::egui_wgpu::wgpu;
+use eframe::{egui, egui_wgpu};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -458,6 +460,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: who_draws(),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(patina::ui::WINDOW)
             .with_min_inner_size(patina::ui::WINDOW_MIN)
@@ -473,6 +476,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         Box::new(|cc| {
             // The WGSL sky/glass pipeline lives in egui's callback resources
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                let by = rs.adapter.get_info();
+                println!("Window: drawn by {} ({:?})", by.name, by.backend);
                 patina::aurora_gpu::init(rs);
                 ui.set_gpu_available(true);
             }
@@ -485,9 +490,67 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             }))
         }),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| no_window(&e))?;
 
     Ok(())
+}
+
+/// Why there is no window, for whoever wanted one.
+fn no_window(why: &eframe::Error) -> String {
+    use egui_wgpu::WgpuError;
+    let why = match why {
+        eframe::Error::Wgpu(WgpuError::NoSuitableAdapterFound(_) | WgpuError::CreateSurfaceError(_)) => {
+            "no graphics driver on this computer can draw it".to_string()
+        }
+        other => other.to_string(),
+    };
+    format!("Patina can't open its window: {why}. It can still play a song into a file, see patina --help")
+}
+
+/// The window's way to the graphics card. On Windows Patina chooses it.
+fn who_draws() -> egui_wgpu::WgpuConfiguration {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut options = egui_wgpu::WgpuConfiguration::default();
+    #[cfg(windows)]
+    if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        let asks_for = Arc::clone(&setup.device_descriptor);
+        setup.native_adapter_selector =
+            Some(Arc::new(move |all: &[wgpu::Adapter], window: Option<&wgpu::Surface<'_>>| {
+                pick_who_draws(all, window, |a| asks_for(a).required_limits)
+            }));
+    }
+    options
+}
+
+/// The first that can draw this window and has all that eframe will ask of it,
+/// with Direct3D 12 behind everything else. Left to itself wgpu puts it before
+/// the OpenGL of an old graphics card, and the weakest of them have less in
+/// Direct3D 12 than eframe asks for: no window.
+#[cfg(windows)]
+fn pick_who_draws(
+    all: &[wgpu::Adapter],
+    window: Option<&wgpu::Surface<'_>>,
+    asks_for: impl Fn(&wgpu::Adapter) -> wgpu::Limits,
+) -> Result<wgpu::Adapter, String> {
+    let can = |a: &&wgpu::Adapter| {
+        window.iter().all(|window| a.is_surface_supported(window)) && asks_for(*a).check_limits(&a.limits())
+    };
+    let turn = |a: &&wgpu::Adapter| turn_to_draw(a.get_info().backend, a.get_info().device_type);
+    let first = all.iter().filter(can).min_by_key(turn);
+    first.cloned().ok_or_else(|| format!("none of {} can", all.len()))
+}
+
+/// The smallest is asked first (the kinds of graphics card in wgpu's order).
+#[cfg(any(windows, test))]
+fn turn_to_draw(by: wgpu::Backend, card: wgpu::DeviceType) -> (bool, u8) {
+    let card = match card {
+        wgpu::DeviceType::DiscreteGpu => 0,
+        wgpu::DeviceType::IntegratedGpu => 1,
+        wgpu::DeviceType::Other => 2,
+        wgpu::DeviceType::VirtualGpu => 3,
+        wgpu::DeviceType::Cpu => 4,
+    };
+    (by == wgpu::Backend::Dx12, card)
 }
 
 fn write_data<T>(
@@ -946,6 +1009,32 @@ mod tests {
         let heard = play(true);
         assert!(heard.iter().any(|x| x.abs() > 1e-2), "no drum at all");
         assert!(heard == play(false), "a hit is missing");
+    }
+
+    /// An old card's OpenGL doesn't say what kind of card it is, its Direct3D
+    /// 12 does. Whoever has a window by OpenGL keeps it.
+    #[test]
+    fn direct3d_draws_only_what_nothing_else_can() {
+        use super::{turn_to_draw as turn, wgpu::Backend::*, wgpu::DeviceType::*};
+        assert!(turn(Gl, Other) < turn(Dx12, DiscreteGpu));
+        assert!(turn(Vulkan, Cpu) < turn(Dx12, IntegratedGpu));
+        assert!(turn(Vulkan, DiscreteGpu) < turn(Vulkan, IntegratedGpu));
+        assert!(turn(Dx12, DiscreteGpu) < turn(Dx12, Cpu));
+        // The lowest level of Direct3D 12 as wgpu counts it, and what eframe
+        // asks of everything but OpenGL
+        let weakest = super::wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 2,
+            max_storage_textures_per_shader_stage: 2,
+            ..Default::default()
+        };
+        assert!(!super::wgpu::Limits::default().check_limits(&weakest));
+    }
+
+    #[test]
+    fn no_window_is_one_sentence() {
+        use eframe::egui_wgpu::WgpuError::NoSuitableAdapterFound;
+        let said = super::no_window(&eframe::Error::Wgpu(NoSuitableAdapterFound("none of 0 can".into())));
+        assert!(said.starts_with("Patina can't open its window: no graphics driver"), "{said}");
     }
 
     #[test]

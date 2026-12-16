@@ -30,6 +30,7 @@ app = [
     "dep:dasp_sample",
     "dep:midir",
     "dep:midly",
+    "dep:wgpu",
 ]
 # The CLAP/VST3 plugin (host provides audio, MIDI, and parameter UI):
 #   cargo xtask bundle patina --release --no-default-features --features plugin
@@ -70,6 +71,15 @@ nice-plug = { version = "0.4.2", optional = true, default-features = false, feat
 # GPU crate, because a GPU context can't remote out of Logic's hosting
 # service (see src/au/cocoa.rs).
 egui = { version = "0.31", optional = true }
+
+# On Windows eframe's renderer comes with Vulkan and OpenGL, and without a driver
+# for one of them no window opened (a virtual machine). Every Windows has
+# Direct3D 12, and draws it by itself when there is no graphics card at all.
+# It's asked last, see `pick_who_draws` in src/main.rs
+# (In Cargo.lock gpu-allocator must have the `windows` package that wgpu-hal
+# has. Cargo gave it cpal's older one, and wgpu-hal did not compile.)
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "24", optional = true, default-features = false, features = ["dx12"] }
 
 # examples/looking_glass.rs, which photographs the panels headlessly; eframe
 # already builds both

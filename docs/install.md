@@ -19,9 +19,10 @@ has the same files under "Artifacts", for anybody signed in to GitHub.
   Security, scroll down to Security and click **Open Anyway**. macOS asks once
   more, and from then on Patina opens like any other app (Apple's
   [explanation](https://support.apple.com/en-us/102445)).
-- **Windows**, `Patina-app-windows.zip`. Windows may warn that it doesn't know
-  the app: **More info**, then **Run anyway**. It is built and plays into a file
-  on a Windows machine, but nobody has opened its window there yet.
+- **Windows** (10 or newer), `Patina-app-windows.zip`. Windows may warn that it
+  doesn't know the app: **More info**, then **Run anyway**. Its window opens on a
+  test machine without a graphics card; nobody has told us yet how it does on a
+  computer of their own.
 - **Linux**, `Patina-app-linux.tar.gz`: Ubuntu 24.04 or as new (glibc 2.39).
   Without a desktop, install ALSA's library first, even for rendering into a
   file: `sudo apt install libasound2t64`.
