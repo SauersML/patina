@@ -1,28 +1,49 @@
 # Installing
 
-The same engine ships as a plugin for every major host, all three front ends
-driven by one shared parameter table (`src/host_params.rs`):
+## The app from a release
+
+Without Rust and without a DAW: download the app for your system from the
+[releases](https://github.com/SauersML/patina/releases), unpack it and open it.
+It is silent until you play, on the keys in its window or on a MIDI keyboard.
+
+**There is no release yet.** Until there is, the newest green
+[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess)
+has the same files under "Artifacts", for anybody signed in to GitHub.
+
+- **macOS** (11 or newer, Apple Silicon and Intel), `Patina-app-macos.zip`. **The first start
+  is refused:** "Apple could not verify “Patina” is free of malware that may
+  harm your Mac or compromise your privacy." macOS says this about every
+  download that Apple has not checked, and Patina has no Apple developer
+  account to have it checked with. If you trust this repository, click
+  **Done**, not "Move to Trash", then open System Settings > Privacy &
+  Security, scroll down to Security and click **Open Anyway**. macOS asks once
+  more, and from then on Patina opens like any other app (Apple's
+  [explanation](https://support.apple.com/en-us/102445)).
+- **Windows**, `Patina-app-windows.zip`. Windows may warn that it doesn't know
+  the app: **More info**, then **Run anyway**. It is built and plays into a file
+  on a Windows machine, but nobody has opened its window there yet.
+- **Linux**, `Patina-app-linux.tar.gz`: Ubuntu 24.04 or as new (glibc 2.39).
+  Without a desktop, install ALSA's library first, even for rendering into a
+  file: `sudo apt install libasound2t64`.
+
+## Plug-ins, built here
+
+The same engine, with the same knobs (`src/host_params.rs`), in a host:
 
 - **CLAP / VST3** — `cargo xtask bundle patina --release --no-default-features --features plugin`
-- **Audio Unit (Logic Pro, GarageBand)** — a native AUv2 MusicDevice written
-  directly against the AudioComponent ABI, no wrapper frameworks:
-  `scripts/bundle-au.sh --validate` builds `Patina.component`, installs it to
+- **Audio Unit (Logic Pro, GarageBand)** — `scripts/bundle-au.sh --validate` builds `Patina.component`, installs it to
   `~/Library/Audio/Plug-Ins/Components`, and runs Apple's `auval` suite
   against it. In Logic, it appears as an instrument under
   **Sauers → Patina**; keyboard voices on any MIDI channel, the 909 board on
   channel 10, and every knob automatable with Logic's parameter curves. It
-  carries the **same panel as the standalone app** — the exact knobs, glass,
-  and glyphs — software-rendered (`src/editor.rs`, `src/raster.rs`) and
-  vended as a CocoaUI view (`src/au/cocoa.rs`) that survives Logic's
-  out-of-process view host by drawing through AppKit's `drawRect:` cycle.
-  Build with `--no-default-features --features au`. To try a change next to an
+  has the panel of the app. To try a change next to an
   installed Patina, put `PATINA_TEST=1` in front of the script: that builds
   **Patina Test**, which Logic treats as a plug-in of its own.
 
 On macOS the git hooks install all three automatically after every commit
 (`scripts/install-plugins.sh`).
 
-## Installing the Audio Unit from a release
+## The Audio Unit from a release
 
 1. Download `Patina-AudioUnit-macos.zip` and unzip it.
 2. In the Finder, choose Go > Go to Folder, enter
