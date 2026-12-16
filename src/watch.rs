@@ -31,6 +31,7 @@ use crate::keys::{self, HeldKey, Offer, Wheels};
 use crate::physical::{instrument_for_channel, InstrumentKind};
 use crate::sampler::slot_for_channel;
 use crate::song::{end_seconds, load_song_with_patch, EventKind, Param, Player, Song, SongClock, PARAM_DEFS};
+use crate::tune::Vocal;
 use crate::voice_manager::{ParamValues, VoiceManager};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashSet};
@@ -115,6 +116,8 @@ struct Take {
     /// It arrived after that sample and has not been heard.
     late: bool,
     keys: Named,
+    /// Its song's, for the note page.
+    vocals: Vec<Vocal>,
     reach: Vec<Reach>,
     /// The knobs that neither text sets: they are the player's.
     free: Vec<Param>,
@@ -196,6 +199,18 @@ struct Handover {
     grip: Mutex<Grip>,
     to_callback: Mutex<Option<Box<Take>>>,
     to_thread: Mutex<Option<Box<Take>>>,
+    /// Of the text that took over last, until somebody fetches them.
+    vocals: Mutex<Option<Vec<Vocal>>>,
+}
+
+/// The window's side.
+pub struct Line(Arc<Handover>);
+
+impl Line {
+    /// The vocals of the text that plays now, once after each change.
+    pub fn vocals(&self) -> Option<Vec<Vocal>> {
+        self.0.vocals.lock().take()
+    }
 }
 
 /// The callback's side.
@@ -263,6 +278,11 @@ impl Drop for Relay {
 impl Relay {
     fn new(handover: Arc<Handover>) -> Self {
         Self { handover, coming: None, done: None, now: 0, grip: Grip::default() }
+    }
+
+    /// For the window, before the audio callback has the relay.
+    pub fn line(&self) -> Line {
+        Line(Arc::clone(&self.handover))
     }
 
     /// What to play instead of `out`, the sample `player` and `vm` have just
@@ -435,6 +455,7 @@ impl Watcher {
             };
             if !back.late {
                 (self.plays, self.keys) = (new, std::mem::take(&mut back.keys));
+                *handover.vocals.lock() = Some(std::mem::take(&mut back.vocals));
                 return Ok((beat, what));
             }
             (take, ahead) = (back, 2.0 * ahead);
@@ -466,6 +487,8 @@ impl Watcher {
             named.push((name.clone(), new));
             sounds.extend(sound);
         }
+        // (last: a cut and the keyboard ask which tracks are vocals)
+        let vocals = std::mem::take(&mut song.vocals);
         let mut vm = VoiceManager::new(self.sample_rate, self.voices);
         vm.on_for(self.since.elapsed().as_secs_f64());
         let player = Player::cut_in(&mut vm, song, from - cut.preroll_s);
@@ -478,6 +501,7 @@ impl Watcher {
             fade: Vec::new(),
             late: false,
             keys: named,
+            vocals,
             reach,
             free,
             told: Grip::default(),
@@ -864,8 +888,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
-    /// However long its key has been down, a sound that may hold goes on. Never
-    /// run.
+    /// However long its key has been down, a sound that may hold goes on.
     #[test]
     fn a_sound_that_may_hold_is_never_too_old() {
         let late = |track: &str| {
@@ -926,6 +949,36 @@ mod tests {
         relay.trade(&vm, 48000);
         relay.trade(&vm, 48064);
         assert!(watcher.handover.to_thread.lock().as_ref().is_some_and(|t| t.late));
+    }
+
+    /// The note page gets the vocals when the new text plays, and not while it
+    /// waits. (This one has none, and that is news too.) Never run.
+    #[test]
+    fn the_vocals_come_with_the_change() {
+        let path = std::env::temp_dir().join(format!("patina-watch-vocals-{}.song", std::process::id()));
+        std::fs::write(&path, SONG.replace("A3", "F#3")).unwrap();
+        let mut watcher = watcher(SONG);
+        watcher.path = path.to_str().unwrap().into();
+        let handover = Arc::clone(&watcher.handover);
+        let mut relay = Relay::new(Arc::clone(&handover));
+        let line = relay.line();
+        let mut vm = VoiceManager::new(RATE, 10);
+        let mut player = Player::cut_in(&mut vm, song(SONG), 0.0);
+        let thread = std::thread::spawn(move || watcher.change().map(|(_, what)| what));
+        let began = Instant::now();
+        while handover.to_callback.lock().is_none() {
+            assert!(began.elapsed() < GIVE_UP, "nothing came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(line.vocals().is_none(), "nobody has heard the new text yet");
+        for _ in 0..RATE as usize / 2 {
+            player.step(&mut vm);
+            let x = vm.render_next();
+            relay.cross(&mut player, &mut vm, x);
+        }
+        assert_eq!(thread.join().unwrap().unwrap(), "a changed from beat 0 on");
+        assert!(line.vocals().is_some_and(|all| all.is_empty()) && line.vocals().is_none());
+        std::fs::remove_file(&path).unwrap();
     }
 
     /// The window closes while a take waits: the thread ends too.
