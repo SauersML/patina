@@ -532,7 +532,7 @@ fn check_chain(preset: Preset) -> String {
         for _ in 0..crate::spectral::FFT_MAX {
             let (l, _) = g.render();
             f.push(g.bridge_force());
-            p.push(l as f64 / super::instrument::VOLTS_PER_PA);
+            p.push(l as f64 / super::instrument::volts_per_pa(preset));
         }
         let fd: Vec<f64> = BANDS.iter().map(|&b| band_db(&f, b)).collect();
         let pd: Vec<f64> = BANDS.iter().map(|&b| band_db(&p, b)).collect();
