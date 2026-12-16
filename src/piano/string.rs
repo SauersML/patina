@@ -461,11 +461,32 @@ pub struct Setup {
     pub corda: f64,
 }
 
+/// Una corda: how squarely the hammer meets each string, the first of them
+/// missed, and how many it meets in all.
+fn una_corda(corda: f64, strings: usize) -> ([f64; FAM], f64) {
+    let mut each = [0.0f64; FAM];
+    let mut all = 0.0;
+    for (j, s) in each.iter_mut().enumerate().take(strings) {
+        *s = if j == 0 && strings > 1 { 1.0 - corda } else { 1.0 };
+        all += *s;
+    }
+    (each, all)
+}
+
+/// Mass of a mode of one string with its first partial at `hz`, kg: from the
+/// ideal string's fundamental and the wire's density.
+fn mode_mass(sc: &KeyScale, hz: f64) -> f64 {
+    let f0 = hz / (1.0 + sc.b).sqrt();
+    let mu = sc.tension / (2.0 * sc.len * f0).powi(2);
+    0.5 * mu * sc.len
+}
+
 /// Room to work a key out in, so that a key retuned while it plays needs no
 /// memory of its own.
 pub struct Desk {
-    /// member, partial, mode, and what `Key::back` keeps of it
-    modes: Vec<(usize, usize, ModeSpec, C)>,
+    /// where it goes in the bank (its group, partial and member), the mode,
+    /// and what `Key::back` keeps of it
+    modes: Vec<([usize; 3], ModeSpec, C)>,
     symp: Vec<ModeSpec>,
     /// the partials as the hammer meets them
     met: Vec<hammer::Mode>,
@@ -492,7 +513,12 @@ pub struct Key {
     /// per mode of `bank`: its partial, and the string displacement at rest
     /// in the hammer's way per unit of bridge force
     back: Vec<(usize, C)>,
-    partials: usize,
+    /// each partial it sounds: its frequency, and how the board gives there
+    give: Vec<(f64, C)>,
+    /// partial 1 when `give` was worked out, and that and una corda when the
+    /// hammer was last aimed (see `build`)
+    leant: f64,
+    aimed: (f64, f64),
     pub blow: Blow,
     /// what an earlier blow still had to give when this one began, N
     owed: Vec<f32>,
@@ -522,7 +548,9 @@ impl Key {
             bank: Bank::default(),
             symp: Bank::default(),
             back: Vec::new(),
-            partials: 0,
+            give: Vec::with_capacity(PARTIALS),
+            leant: f64::NAN,
+            aimed: (f64::NAN, f64::NAN),
             blow: Blow::with_room(MET),
             owed: vec![0.0; (BLOW_S * sr) as usize + 4 * BLOCK],
             owed_at: 0,
@@ -543,16 +571,61 @@ impl Key {
         self.midi <= LAST_DAMPER
     }
 
+    /// Ask the board how it gives under each partial, partial 1 being `hz`.
+    fn lean(&mut self, hz: f64, board: &Board) {
+        let (sc, top) = (self.scale, (0.45 * self.sr).min(16_000.0));
+        let partials = (1..=PARTIALS).map(|n| hz * ratio(n as f64, sc.b)).take_while(|f| *f <= top);
+        self.give.clear();
+        self.give.extend(partials.map(|f| {
+            let (re, im) = board.admittance(sc.bridge, f);
+            (f, C(re, im))
+        }));
+    }
+
+    /// Aim the hammer at the strings as it sees them: those it hits as one,
+    /// partials far past hearing, and what lies beyond as plain give.
+    fn aim(&mut self, hz: f64, corda: f64, anvil: &Anvil, met: &mut Vec<hammer::Mode>) {
+        let sc = self.scale;
+        let mass = una_corda(corda, sc.strings).1 * mode_mass(&sc, hz);
+        let mut rest = 0.0;
+        met.clear();
+        for n in 1..=1500usize {
+            let nf = n as f64;
+            let f = hz * ratio(nf, sc.b);
+            let w = 2.0 * PI * f;
+            let half = 0.5 * nf * PI * sc.width / sc.len;
+            let shape = (nf * PI * sc.strike).sin() * if half > 1e-3 { half.sin() / half } else { 1.0 };
+            if met.len() < MET && f < 0.4 * anvil.rate() {
+                let khz = f / 1000.0;
+                let loss = sc.loss[0] + sc.loss[1] * khz + sc.loss[2] * khz * khz;
+                met.push(hammer::Mode { w, shape, loss: loss.min(4000.0), mass });
+            } else {
+                rest += shape * shape / (mass * w * w);
+            }
+        }
+        self.blow.aim(anvil, met, rest);
+    }
+
     pub fn build(&mut self, setup: Setup, board: &Board, anvil: &Anvil, desk: &mut Desk) {
         self.part(anvil);
         self.setup = setup;
+        // What outlives a rebuild: the board's answers, a long sum for every
+        // partial, and the hammer's aim. A knob on the unison or the ringing time
+        // moves neither. This is the one place that says what does, and
+        // `lean` and `aim` are handed only that: if one of them comes to need
+        // more of the setup, it belongs in the comparison too.
+        if self.leant != setup.hz {
+            self.leant = setup.hz;
+            self.lean(setup.hz, board);
+        }
+        if self.aimed != (setup.hz, setup.corda) {
+            self.aimed = (setup.hz, setup.corda);
+            self.aim(setup.hz, setup.corda, anvil, &mut desk.met);
+        }
         let (sc, sr) = (self.scale, self.sr);
         let dt = 1.0 / sr;
         let n_str = sc.strings;
-        // the ideal string's fundamental, the wire's density, one string
-        let f0 = setup.hz / (1.0 + sc.b).sqrt();
-        let mu = sc.tension / (2.0 * sc.len * f0).powi(2);
-        let m_mode = 0.5 * mu * sc.len;
+        let m_mode = mode_mass(&sc, setup.hz);
         // this key's own unison: fixed offsets, as the tuner left them. The
         // three never quite agree, by a third of a cent or so.
         let mut r = Rng::new(rng::seed(40_000 + self.midi as u32));
@@ -574,37 +647,21 @@ impl Key {
         let grip = 0.23 + 0.06 * r.bipolar() as f64;
         let slant = 0.17 + 0.05 * r.bipolar() as f64;
         let fam = n_str + 1;
-        // una corda: the first of the strings is missed
-        let mut struck = [0.0f64; FAM];
-        let mut hit = 0.0;
-        for j in 0..n_str {
-            struck[j] = if j == 0 && n_str > 1 { 1.0 - setup.corda } else { 1.0 };
-            hit += struck[j];
-        }
-        let top = (0.45 * sr).min(16_000.0);
-        let Desk { modes, symp, met } = desk;
+        let (struck, hit) = una_corda(setup.corda, n_str);
+        let Desk { modes, symp, .. } = desk;
         modes.clear();
         symp.clear();
-        met.clear();
         let groups = match self.midi {
             0..=40 => 3,
             41..=52 => 2,
             _ => 1,
         };
         let symp_n = groups * SYMP_PER_GROUP;
-        let mut n = 0;
-        while n < PARTIALS {
-            n += 1;
+        for (n, &(f, y)) in (1usize..).zip(&self.give) {
             let nf = n as f64;
-            let f = setup.hz * ratio(nf, sc.b);
-            if f > top {
-                n -= 1;
-                break;
-            }
             let w = 2.0 * PI * f;
             let khz = f / 1000.0;
-            let (yr, yi) = board.admittance(sc.bridge, f);
-            let s = C(yr, yi).scale(sc.tension / sc.len / setup.decay);
+            let s = y.scale(sc.tension / sc.len / setup.decay);
             let loss = (sc.loss[0] + sc.loss[1] * khz + sc.loss[2] * khz * khz) / setup.decay;
             let mut d = [C(0.0, 0.0); FAM];
             let mut b = [1.0f64; FAM];
@@ -650,9 +707,11 @@ impl Key {
                 let pole = (C(0.0, w) + l[k]).scale(dt).exp();
                 // impulse J on the strings: bridge force Re(-i a shape J e^..)
                 let g = (vb * vh / vv) * C(0.0, -a * shape * turned * dt);
+                // members of a kind together: the fast ones leave as a group
+                let sigma = -pole.abs().ln() * sr;
+                let group = ((n - 1) / (G / 2)) * 100 + (sigma.log2() * 2.0).clamp(-40.0, 40.0) as usize;
                 modes.push((
-                    k,
-                    n,
+                    [group, n, k],
                     ModeSpec { w: pole, g, damp, turn: w * dt, hush },
                     (vu / vb).scale(turned / pull),
                 ));
@@ -672,38 +731,14 @@ impl Key {
                 symp.truncate(at + 2);
             }
         }
-        self.partials = n;
-        // members of a kind together: the fast ones leave as a group
-        modes.sort_unstable_by_key(|m| {
-            let sigma = -m.2.w.0.hypot(m.2.w.1).ln() * sr;
-            (((m.1 - 1) / (G / 2)) * 100 + (sigma.log2() * 2.0).clamp(-40.0, 40.0) as usize, m.1, m.0)
-        });
+        modes.sort_unstable_by_key(|m| m.0);
         self.back.clear();
         fit(&mut self.back, modes.len(), PARTIALS * fam, (0, C(0.0, 0.0)));
         for (b, m) in self.back.iter_mut().zip(modes.iter()) {
-            *b = (m.1, m.3);
+            *b = (m.0[1], m.2);
         }
-        self.bank.build(modes.iter().map(|m| &m.2), PARTIALS * fam);
+        self.bank.build(modes.iter().map(|m| &m.1), PARTIALS * fam);
         self.symp.build(symp.iter(), 2 * symp_n);
-        // the hammer's view: the struck strings as one, partials far past
-        // hearing, and what lies beyond as plain give
-        let mass = hit * m_mode;
-        let mut rest = 0.0;
-        for n in 1..=1500usize {
-            let nf = n as f64;
-            let f = setup.hz * ratio(nf, sc.b);
-            let w = 2.0 * PI * f;
-            let half = 0.5 * nf * PI * sc.width / sc.len;
-            let shape = (nf * PI * sc.strike).sin() * if half > 1e-3 { half.sin() / half } else { 1.0 };
-            if met.len() < MET && f < 0.4 * anvil.rate() {
-                let khz = f / 1000.0;
-                let loss = sc.loss[0] + sc.loss[1] * khz + sc.loss[2] * khz * khz;
-                met.push(hammer::Mode { w, shape, loss: loss.min(4000.0), mass });
-            } else {
-                rest += shape * shape / (mass * w * w);
-            }
-        }
-        self.blow.aim(anvil, met, rest);
         // the wire's own sound waves: slow in a wound string (the copper
         // rides along), five thousand metres a second in plain steel
         self.long_on = self.midi <= 64;
@@ -829,6 +864,27 @@ impl Key {
 
     pub fn modes_live(&self) -> usize {
         self.bank.modes_live() + self.symp.modes_live()
+    }
+
+    /// Every number a build leaves behind, as bits.
+    #[cfg(test)]
+    pub fn built(&self) -> Vec<u64> {
+        let mut all = self.blow.aimed();
+        for bank in [&self.bank, &self.symp] {
+            all.push(bank.w.len() as u64);
+            for (i, (w, g)) in bank.w.iter().zip(&bank.g).enumerate() {
+                for v in [&w.0, &w.1, &g.0, &g.1, &bank.damp[i], &bank.turn[i], &bank.keep[i]] {
+                    all.extend(v.iter().map(|x| x.to_bits() as u64));
+                }
+            }
+        }
+        for (p, c) in &self.back {
+            all.extend([*p as u64, c.0.to_bits(), c.1.to_bits()]);
+        }
+        for q in &self.long {
+            all.extend([q[0], q[1], q[4]].map(|x| x.to_bits() as u64));
+        }
+        all
     }
 }
 
