@@ -314,18 +314,6 @@ impl AuUnit {
 
     // --- ClassInfo (preset/state) serialization -----------------------------
 
-    /// One line per table entry: `<id> <value>`. `{:?}` on f32 round-trips
-    /// exactly through str::parse.
-    fn serialize_params(&self) -> String {
-        let mut out = String::new();
-        for (i, def) in self.defs.iter().enumerate() {
-            out.push_str(def.id());
-            out.push(' ');
-            out.push_str(&format!("{:?}\n", self.value(i)));
-        }
-        out
-    }
-
     fn save_state(&self) -> CFMutableDictionaryRef {
         let (number, name) = {
             let st = self.state.lock();
@@ -357,7 +345,7 @@ impl AuUnit {
             CFRelease(k);
             CFRelease(v);
 
-            let blob = self.serialize_params();
+            let blob = crate::host_params::state_text(&self.defs, |i| self.value(i));
             let k = cfstring("data");
             let d = CFDataCreate(kCFAllocatorDefault, blob.as_ptr(), blob.len() as CFIndex);
             CFDictionarySetValue(dict, k, d);
@@ -2251,6 +2239,50 @@ mod tests {
                 kAudioUnitErr_InvalidPropertyValue
             );
         }
+    }
+
+    /// A preset as `patina --export-logic` writes it (preset.rs) sets every knob, and is what the Audio Unit saves itself.
+    #[test]
+    fn a_preset_from_an_export_loads() {
+        extern "C" {
+            fn CFPropertyListCreateWithData(
+                allocator: *const c_void,
+                data: *const c_void,
+                options: u64,
+                format: *mut isize,
+                error: *mut *const c_void,
+            ) -> *const c_void;
+            fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
+        }
+        let u = TestUnit::open();
+        let unit = u.unit();
+        let wanted: Vec<f32> = unit
+            .defs
+            .iter()
+            .map(|def| match def {
+                ParamDef::Float(f) => f.min + 0.3719 * (f.max - f.min),
+                ParamDef::Choice(c) => ((c.default + 1) % c.variants.len()) as f32,
+            })
+            .collect();
+        let subtype = String::from_utf8(AU_SUBTYPE.to_be_bytes().into()).unwrap();
+        let knobs = crate::host_params::state_text(&unit.defs, |i| wanted[i]);
+        let preset = crate::aupreset::preset(&subtype, "pad & <co>", &knobs);
+        unsafe {
+            let data = CFDataCreate(kCFAllocatorDefault, preset.as_ptr(), preset.len() as CFIndex);
+            let (mut format, mut error) = (0, ptr::null());
+            let plist = CFPropertyListCreateWithData(kCFAllocatorDefault, data as _, 0, &mut format, &mut error);
+            assert!(!plist.is_null(), "no property list");
+            assert_eq!(unit.restore_state(plist as _), noErr);
+            let saved = unit.save_state();
+            assert_eq!(CFEqual(saved as _, plist), 1, "the Audio Unit saves something else");
+            CFRelease(saved as _);
+            CFRelease(plist as _);
+            CFRelease(data as _);
+        }
+        for (i, want) in wanted.iter().enumerate() {
+            assert_eq!(unit.value(i), *want, "`{}`", unit.defs[i].id());
+        }
+        assert_eq!(unit.state.lock().preset_name, "pad & <co>");
     }
 
     /// A corrupted or hand-edited .aupreset restores without ever storing an
