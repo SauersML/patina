@@ -15,7 +15,6 @@ const LOW_END: f32 = 0.5;
 const ATTACKS: f32 = 0.4;
 const MONO: f32 = 0.4;
 const TUNING: f32 = 0.3;
-const SEMITONE: f32 = 0.05;
 
 /// Less than this in mono, more than this off a peak.
 const MONO_LOSS_DB: f32 = -6.0;
@@ -988,7 +987,8 @@ impl Heard {
     }
 
     /// Two tracks a semitone apart (or a ninth of that kind) for a second or
-    /// more: often meant, sometimes a wrong note.
+    /// more: often meant, sometimes a wrong note. A question, so it weighs
+    /// nothing and comes after what is worth changing.
     fn rubs(&self, out: &mut Vec<Finding>) {
         let mut found: Vec<(f64, &Note, &Note)> = Vec::new();
         for (i, a) in self.notes.iter().enumerate() {
@@ -1011,9 +1011,8 @@ impl Heard {
             n => format!(" ({} more like it)", n - 1),
         };
         let at = self.place(b.start);
-        let seconds = self.mix.samples as f64 / RATE as f64;
         out.push(Finding {
-            weight: SEMITONE * (found.iter().map(|f| f.0).sum::<f64>() / seconds.max(1.0)).min(1.0) as f32,
+            weight: 0.0,
             kind: "semitone",
             tracks: vec![x.name.clone(), y.name.clone()],
             at: Some(at..at + 1),
