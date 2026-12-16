@@ -9,8 +9,9 @@
 //
 // Levels are set against a snare that peaks at 5 V, as the overhead
 // microphones of a recorded kit hear them (Virtuosity Drums, CC0): full
-// hits of the ride 15 LU under the snare's, of the crash 3.5.
-// How dry they are is a CHOICE, not measured on a record.
+// hits of the crash 3.5 LU under the snare's, of the ride 15. The ride is
+// 6 dB louder than that here, so that quiet hits carry a song: a CHOICE,
+// like how dry both are.
 
 use super::bronze::Alloy;
 use super::overheads::{Overhead, Sound, CRASH, RIDE};
@@ -38,7 +39,7 @@ const BREAK_RIDE: Sound = Sound {
     dull: 0.9,
     lean: [0.12, 1.0],
     rings: 12.0,
-    level: 0.3,
+    level: 0.6,
     ..RIDE
 };
 
@@ -188,11 +189,11 @@ mod tests {
         };
         let (ride, crash) = (hit(DrumVoice::Ride), hit(DrumVoice::Crash));
         for (peak, _) in [ride, crash] {
-            assert!((0.7..2.5).contains(&peak), "peak {peak:.2} V");
+            assert!((0.7..3.5).contains(&peak), "peak {peak:.2} V");
         }
         let over = crash.1 - ride.1;
         assert!(
-            (8.0..15.0).contains(&over),
+            (3.0..9.0).contains(&over),
             "crash {over:.1} dB over the ride"
         );
     }
