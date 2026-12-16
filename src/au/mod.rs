@@ -32,7 +32,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::host_params::{self, ChoiceDef, Display, Knobs, ParamDef, PITCH_BEND_SEMITONES};
+use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, PITCH_BEND_SEMITONES};
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
 
@@ -64,6 +64,7 @@ unsafe impl Send for RenderNotify {}
 struct Engine {
     vm: VoiceManager,
     knobs: Knobs,
+    clock: HostClock,
     /// Backing storage handed to hosts that pass null mData pointers.
     out_l: Vec<f32>,
     out_r: Vec<f32>,
@@ -119,6 +120,20 @@ impl Engine {
     }
 }
 
+/// The host's callbacks that tell where its song is, and their user data.
+#[derive(Clone, Copy)]
+struct SongCalls {
+    data: *mut c_void,
+    beat: Option<HostBeatProc>,
+    transport: Option<HostTransportProc>,
+}
+
+impl Default for SongCalls {
+    fn default() -> Self {
+        Self { data: std::ptr::null_mut(), beat: None, transport: None }
+    }
+}
+
 struct UnitState {
     sample_rate: f64,
     max_frames: u32,
@@ -135,6 +150,8 @@ struct UnitState {
     host_callbacks: Vec<u8>,
     /// Seconds (see `tell_latency`).
     told_latency: f64,
+    /// Whom to ask for the song, from `host_callbacks`.
+    song_calls: SongCalls,
 }
 
 struct AuUnit {
@@ -186,6 +203,7 @@ impl AuUnit {
                 should_allocate: 1,
                 host_callbacks: Vec::new(),
                 told_latency: 0.0,
+                song_calls: SongCalls::default(),
             }),
             listeners: Mutex::new(Vec::new()),
             notifies: Mutex::new(Vec::new()),
@@ -214,6 +232,25 @@ impl AuUnit {
             v.clamp(min, max)
         };
         self.values[id].store(clean.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Whether the host plays, its song position in beats and its tempo, as far
+    /// as it tells. Asks the host, so never call it with a lock held.
+    fn song(&self) -> (bool, Option<f64>, Option<f64>) {
+        let calls = self.state.lock().song_calls;
+        let (mut playing, mut beat, mut bpm) = (0u8, 0.0f64, 0.0f64);
+        // (null would do for the rest, but a careless host may write there)
+        let (mut moved, mut sample, mut cycles, mut from, mut to) = (0u8, 0.0f64, 0u8, 0.0f64, 0.0f64);
+        let told = calls.transport.is_some_and(|ask| unsafe {
+            ask(calls.data, &mut playing, &mut moved, &mut sample, &mut cycles, &mut from, &mut to) == noErr
+        });
+        let playing = told && playing != 0;
+        match calls.beat {
+            Some(ask) if unsafe { ask(calls.data, &mut beat, &mut bpm) } == noErr => {
+                (playing, Some(beat), Some(bpm))
+            }
+            _ => (playing, None, None),
+        }
     }
 
     fn tail_seconds(&self) -> f64 {
@@ -658,6 +695,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     let mut engine = Engine {
         vm: host_params::engine(st.sample_rate as f32),
         knobs: Knobs::new(&unit.defs),
+        clock: HostClock::default(),
         out_l: vec![0.0; max_frames],
         out_r: vec![0.0; max_frames],
         silence: vec![0.0; max_frames],
@@ -920,6 +958,13 @@ unsafe extern "C" fn au_set_property(
         return kAudioUnitErr_PropertyNotWritable;
     }
     if in_data.is_null() {
+        // A host that goes away takes its callbacks back this way
+        if prop == kAudioUnitProperty_HostCallbacks {
+            let mut st = unit.state.lock();
+            st.host_callbacks.clear();
+            st.song_calls = SongCalls::default();
+            return noErr;
+        }
         return kAudio_ParamError;
     }
     match prop {
@@ -1038,7 +1083,17 @@ unsafe extern "C" fn au_set_property(
         }
         kAudioUnitProperty_HostCallbacks => {
             let bytes = std::slice::from_raw_parts(in_data as *const u8, in_size as usize);
-            unit.state.lock().host_callbacks = bytes.to_vec();
+            let mut st = unit.state.lock();
+            st.host_callbacks = bytes.to_vec();
+            st.song_calls = SongCalls::default();
+            // (user data, beat, bar, transport; older hosts may send fewer)
+            if bytes.len() >= 2 * size_of::<usize>() {
+                st.song_calls.data = *(in_data as *const *mut c_void);
+                st.song_calls.beat = *(in_data as *const Option<HostBeatProc>).add(1);
+            }
+            if bytes.len() >= 4 * size_of::<usize>() {
+                st.song_calls.transport = *(in_data as *const Option<HostTransportProc>).add(3);
+            }
             noErr
         }
         kAudioUnitProperty_OfflineRender => {
@@ -1216,6 +1271,7 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
             retired = Some(std::mem::replace(&mut engine.vm, fresh));
             engine.pending.clear();
             engine.knobs.engine_changed();
+            engine.clock = HostClock::default();
             unit.apply_params(engine, 0);
         }
     }
@@ -1258,6 +1314,7 @@ unsafe extern "C" fn au_render(
         proc_(data, &mut f, in_time_stamp, in_bus, in_frames, io_data);
     });
 
+    let (playing, beat, bpm) = unit.song();
     let status = {
         let mut st = unit.state.lock();
         let max_frames = st.max_frames;
@@ -1266,6 +1323,7 @@ unsafe extern "C" fn au_render(
             Some(_) if in_frames > max_frames => Err(kAudioUnitErr_TooManyFramesToProcess),
             Some(engine) => {
                 unit.apply_params(engine, in_frames as usize);
+                engine.clock.follow(&mut engine.vm, playing, beat, bpm);
 
                 let frames = in_frames as usize;
                 let mut sent = 0;
@@ -2050,6 +2108,62 @@ mod tests {
                 assert_eq!(*host.heard.borrow(), [ask(u.0)]);
             }
         }
+    }
+
+    /// Logic hands its callbacks over once and expects them to be asked. A
+    /// reset while it stands still must not lose the place it plays from.
+    #[test]
+    fn the_hosts_beat_reaches_the_engine() {
+        /// A host that stands or plays at one beat.
+        struct Song {
+            at: f64,
+            playing: u8,
+        }
+        unsafe extern "C" fn beat(data: *mut c_void, beat: *mut f64, bpm: *mut f64) -> OSStatus {
+            *beat = (*(data as *const Song)).at;
+            *bpm = 90.0;
+            noErr
+        }
+        unsafe extern "C" fn transport(
+            data: *mut c_void,
+            playing: *mut u8,
+            _: *mut u8,
+            _: *mut f64,
+            _: *mut u8,
+            _: *mut f64,
+            _: *mut f64,
+        ) -> OSStatus {
+            *playing = (*(data as *const Song)).playing;
+            noErr
+        }
+        let song = Box::into_raw(Box::new(Song { at: 16.0, playing: 0 }));
+        let callbacks = [song as usize, beat as *const () as usize, 0, transport as *const () as usize];
+        let u = TestUnit::initialized();
+        let set = |data: *const c_void, size: usize| unsafe {
+            let (prop, scope) = (kAudioUnitProperty_HostCallbacks, kAudioUnitScope_Global);
+            assert_eq!(au_set_property(u.0, prop, scope, 0, data, size as u32), noErr);
+        };
+        let after_a_block = || {
+            render_left(&u, 441); // 0.015 beats
+            let st = u.unit().state.lock();
+            let (beat, bpm) = st.engine.as_ref().unwrap().vm.song_clock();
+            assert!((bpm - 90.0).abs() < 1e-6, "{bpm}");
+            beat
+        };
+        let near = |beat: f64, want: f64| assert!((beat - want).abs() < 1e-6, "{beat}, not {want}");
+
+        set(callbacks.as_ptr() as *const c_void, size_of::<[usize; 4]>());
+        near(after_a_block(), 16.015);
+        near(after_a_block(), 16.03);
+        unsafe { (*song).playing = 1 };
+        near(after_a_block(), 16.015);
+        unsafe { (*song).playing = 0 };
+        assert_eq!(unsafe { au_reset(u.0, kAudioUnitScope_Global, 0) }, noErr);
+        near(after_a_block(), 16.015);
+
+        set(ptr::null(), 0);
+        assert_eq!(u.unit().song(), (false, None, None), "asked a host that is gone");
+        drop(unsafe { Box::from_raw(song) });
     }
 
     /// A long echo is still going after the 4 s this always used to say.
