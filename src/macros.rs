@@ -293,6 +293,7 @@ fn fixed(param: Param) -> Option<&'static str> {
         P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve => {
             "starts something that lasts for beats: give it a lane"
         }
+        P::EchoBeats => "jumps from one note length to the next: give it a lane",
         _ if param.range().2 == Curve::Step => "is a switch, and a macro turns only what turns smoothly",
         _ => return None,
     })
