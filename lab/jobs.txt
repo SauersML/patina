@@ -1,0 +1,5 @@
+patch aurora notes=C4,C6,C7
+patch ember notes=C4,C6,C7
+patch superwall notes=C4,C6,C7
+song films/thread/thread.song --range 244..276 --solo tune
+song films/thread/thread.song --range 244..276
