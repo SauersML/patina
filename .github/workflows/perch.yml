@@ -1,0 +1,98 @@
+name: perch
+# key-kestrel: Patina Guitar and Patina Piano in a host. Linux; the Mac has a run of its own.
+# (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/key-kestrel"]
+permissions:
+  contents: read
+concurrency:
+  group: perch-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: With pluck-pixie's bd5176ed, for everything below
+        run: |
+          pixie=bd5176ed8220b786e45dcb23954dee43c34b9c30
+          git fetch -q --depth 2 origin $pixie
+          git show --format= $pixie | git apply
+          git diff --stat
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev xvfb
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      - name: The code compiles, plugin and window
+        run: cargo test --no-default-features --features plugin,editor --lib --no-run
+      - name: Plugin, table, instruments, hands
+        run: "cargo test --no-default-features --features plugin,editor --lib --no-fail-fast -- plugin:: host_params:: stage:: editor:: guitar:: keys:: physical:: voice_manager:: piano::"
+      - name: Nothing allocates on the audio thread
+        if: ${{ !cancelled() }}
+        run: cargo test --test live_budget --no-fail-fast -- --nocapture
+      - name: The app, and the player example
+        if: ${{ !cancelled() }}
+        run: cargo check --features editor --bins --examples
+      - name: The pedal's test is red without each half of its fix
+        if: ${{ !cancelled() }}
+        run: python3 lab/without.py
+      - name: Bundle
+        if: ${{ !cancelled() }}
+        run: cargo xtask bundle patina --release --no-default-features --features plugin
+      - name: Validate (clap-validator, pluginval)
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo clap-validator.zip https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
+          curl -fsSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          sha256sum -c <<'EOF'
+          49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90  clap-validator.zip
+          c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352  pluginval.zip
+          EOF
+          unzip -p clap-validator.zip | tar xz && unzip -q pluginval.zip
+          bundled="$GITHUB_WORKSPACE/target/bundled" failed=0
+          ./clap-validator validate "$bundled/Patina.clap" || failed=1
+          xvfb-run -a ./pluginval --random-seed 909 --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" > vst3.txt 2>&1 || failed=1
+          grep -n -i "started validating\|testing plugin\|patina\|fail\|error\|warn\|success\|all tests" vst3.txt | head -80
+          exit $failed
+      - name: Time to open, memory, slowest block
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --release --no-default-features --features plugin --example curtain --example leap
+          lscpu | grep "Model name"
+          for i in 0 1 2; do target/release/examples/curtain $i; done
+      - name: Knobs that click under a ringing chord
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          for i in 1 2; do timeout 420 target/release/examples/leap $i; done
+      - name: The guitar without the roll
+        if: ${{ !cancelled() }}
+        run: |
+          grep -q "^const ROLL_S: f64 = 0.0014;" src/guitar/instrument.rs
+          sed -i "s/^const ROLL_S: f64 = 0.0014;/const ROLL_S: f64 = 0.0;/" src/guitar/instrument.rs
+          cargo build -q --release --no-default-features --features plugin --example curtain
+          target/release/examples/curtain 1
+          git checkout -q -- src/guitar/instrument.rs
+          git diff --stat
+      - name: Songs are the same, sample for sample, as without my commits and pluck-pixie's
+        if: ${{ !cancelled() }}
+        run: |
+          base=3f62d04d04e66e63045901c9e188d3f26f10e6d8
+          git fetch -q --depth 1 origin $base
+          git diff --stat
+          cargo build --release --no-default-features --example bounce
+          for song in guitar first-rain; do target/release/examples/bounce songs/$song.song "$RUNNER_TEMP/$song-new.wav"; done
+          git checkout -q --force $base
+          cargo build --release --no-default-features --example bounce
+          failed=0
+          for song in guitar first-rain; do
+            target/release/examples/bounce songs/$song.song "$RUNNER_TEMP/$song-base.wav"
+            ls -l "$RUNNER_TEMP/$song-base.wav"
+            cmp "$RUNNER_TEMP/$song-new.wav" "$RUNNER_TEMP/$song-base.wav" && echo "$song: the same" || failed=1
+          done
+          exit $failed
