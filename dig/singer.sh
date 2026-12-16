@@ -61,12 +61,27 @@ for song in $(cd "$W/new" && git grep -l 'duck_from=' -- '*.song'); do
   fi
 done
 
-say "=== how loud a loop of two bodies gets, against one body rung by the same kick"
-printf 'bpm 120\nautomate reverb_wet\n0\ntrack kick kit=909\nBD R:15\ntrack a modal=plate excite=two\nC3:4 R:12\ntrack b string excite=one\nC3:4 R:12\nbus one tracks=a,kick\nbus two tracks=b\n' > "$W/loop.song"
-printf 'bpm 120\nautomate reverb_wet\n0\ntrack kick kit=909\nBD R:15\ntrack b string excite=kick\nC3:4 R:12\n' > "$W/one.song"
-for n in loop one; do
-  "$W/bounce-new" "$W/$n.song" "$W/songs/$n.wav" --no-normalize --threads 1 > "$W/$n.log" 2>&1 || bad "$n did not render"
-  say "$n: $(grep -h 'LUFS\|dBFS\|arning' "$W/$n.log" | tr '\n' ' ' | cut -c1-300)"
+say "=== how loud a loop of two bodies gets, against each body alone: the same note, the same kick over the same bus, no room"
+level() { sed -n 's/.*rms \(-*[0-9.]*\) dBFS.*/\1/p' "$W/$1.log" | tail -1; }
+for beats in 4 16; do
+  head="bpm 120\nautomate reverb_wet\n0\ntail 0.2\ntrack kick kit=909\nBD\n"
+  a="track a modal=plate excite=two\nC3:$beats\n"
+  b="track b string excite=one\nC3:$beats\n"
+  printf "$head$a${b}bus one tracks=a,kick\nbus two tracks=b\n" > "$W/loop-$beats.song"
+  printf "$head${a}bus two tracks=kick\n" > "$W/alone-a-$beats.song"
+  printf "$head${b}bus one tracks=kick\n" > "$W/alone-b-$beats.song"
+  for t in a b; do
+    for n in "loop-$beats" "alone-$t-$beats"; do
+      "$W/bounce-new" "$W/$n.song" "$W/songs/$n-$t.wav" --solo $t --no-normalize --threads 1 > "$W/$n-$t.log" 2>&1 || bad "$n did not render"
+      say "$n, $t by itself: $(grep -h 'Levels\|arning' "$W/$n-$t.log" | tr '\n' ' ' | cut -c1-300)"
+    done
+    in=$(level "loop-$beats-$t"); out=$(level "alone-$t-$beats-$t")
+    if [ -n "$in" ] && [ -n "$out" ]; then
+      say "    $t, a note of $((beats / 2)) s: $(awk -v i="$in" -v o="$out" 'BEGIN { d = i - o; printf "%+.1f dB in the loop, %s", d, d > 12 ? "MORE than 12" : "not more than 12" }')"
+    else
+      bad "no level for $t, $beats beats"
+    fi
+  done
 done
 
 clock() { # three runs of time-NAME.song on one thread
