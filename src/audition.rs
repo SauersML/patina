@@ -79,6 +79,8 @@ pub struct Cut {
     pub preroll_s: f64,
     /// Length of the range (None = to the song's end).
     pub length_s: Option<f64>,
+    /// Where in the whole song the range starts, seconds.
+    pub from_s: f64,
 }
 
 impl Cut {
@@ -141,6 +143,7 @@ impl Audition {
             let (from, to) = span(song, spec)?;
             cut.preroll_s = from.min(self.preroll);
             cut.length_s = to.map(|t| t - from);
+            cut.from_s = from;
             seek(song, from - cut.preroll_s, to);
         }
         Ok(cut)
