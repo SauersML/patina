@@ -90,6 +90,9 @@ has the same files under "Artifacts", for anybody signed in to GitHub.
   Without a desktop, install ALSA's library first, even for rendering into a
   file: `sudo apt install libasound2t64`.
 
+The folder `licenses` in every download has the terms of everything built into
+it (in the Mac app: Show Package Contents, then Contents/Resources).
+
 ## 🔌 Plugins
 
 The same engine ships as a plugin for every major host, all three front ends
