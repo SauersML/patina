@@ -1,0 +1,110 @@
+name: lab render-rocket
+on:
+  push:
+    branches: [lab/render-rocket]
+concurrency:
+  group: lab-render-rocket
+  cancel-in-progress: true
+env:
+  # the full run of build.yml on lab/dress-rehearsal, whose files are used here
+  RUN: 49749828880
+permissions: { contents: read, actions: read }
+defaults:
+  run:
+    shell: bash
+jobs:
+  windows-download:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dl, name: app-windows, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}" }
+      - run: |
+          7z x -y -odl dl/Patina-app-windows.zip > /dev/null
+          time dl/patina.exe listen songs/first-rain.song
+      - name: without a sound device
+        shell: pwsh
+        run: |
+          $p = Start-Process dl/patina.exe -PassThru -RedirectStandardOutput none-out.txt -RedirectStandardError none-err.txt
+          Start-Sleep 10
+          "ended by itself: $($p.HasExited), exit code $($p.ExitCode)"; Get-Content none-out.txt, none-err.txt
+          if (-not $p.HasExited) { Stop-Process -Id $p.Id }
+      # a silent sound device, or the window never opens here
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1
+        continue-on-error: true
+      - name: the window
+        shell: pwsh
+        run: |
+          $p = Start-Process dl/patina.exe -PassThru -RedirectStandardOutput out.txt -RedirectStandardError err.txt
+          Start-Sleep 25; $p.Refresh()
+          "running: $(-not $p.HasExited), window: '$($p.MainWindowTitle)' $($p.MainWindowHandle)"; Get-Content out.txt, err.txt
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          $i.Save("$PWD/window-windows.png")
+          if ($p.HasExited) { exit 1 }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-windows, path: window-windows.png }
+  linux-window:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dl, name: app-linux, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}" }
+      - run: |
+          tar -xzf dl/Patina-app-linux.tar.gz -C dl
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libasound2t64 xvfb mesa-vulkan-drivers libgl1-mesa-dri libxkbcommon-x11-0 imagemagick x11-utils > /dev/null
+          echo "== without a sound device"
+          xvfb-run -a timeout 10 dl/patina && echo "exit 0" || echo "exit $?"
+          echo "== with a silent one"
+          printf 'pcm.!default { type null }\nctl.!default { type null }\n' > ~/.asoundrc
+          cat > look.sh <<'S'
+          dl/patina > out.txt 2>&1 & p=$!
+          sleep 25
+          kill -0 $p && echo "running after 25 s" || echo "it has ended"
+          xwininfo -root -tree | grep -i patina || echo "no window of that name"
+          import -window root window-linux.png
+          kill $p
+          S
+          xvfb-run -a -s "-screen 0 1920x1200x24" bash look.sh; cat out.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: window-linux, path: window-linux.png }
+  # What clap-validator doesn't test in Patina, and why
+  skipped:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dl, name: patina-linux, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}" }
+      - run: |
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q libasound2t64 > /dev/null
+          curl -fsSLo v.zip https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
+          echo "49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90  v.zip" | sha256sum -c
+          unzip -p v.zip | tar xz
+          find dl -name "Patina.clap"
+          ./clap-validator validate "$(find dl -name Patina.clap | head -1)" -x '^state-reproducibility-(basic|binary|buffered)$' -x '^state-invalid-random$' 2>/dev/null | grep -A3 SKIPPED
+  # (the release job up to its upload)
+  packing:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: repo }
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}" }
+      - run: |
+          sudo apt-get install -y -q python3-yaml > /dev/null
+          python3 - <<'P'
+          import yaml
+          s = yaml.safe_load(open("repo/.github/workflows/build.yml"))["jobs"]["release"]["steps"]
+          open("zip.sh", "w").write(next(x["run"] for x in s if x.get("name") == "Zip per platform"))
+          open("globs.txt", "w").write(next(x["with"]["files"] for x in s if "with" in x and "files" in x["with"]))
+          P
+          bash -e zip.sh > /dev/null
+          while read -r glob; do echo "== $glob"; ls -l $glob; done < globs.txt
