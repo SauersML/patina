@@ -931,22 +931,63 @@ fn held_channels(vm: &VoiceManager) -> Vec<u16> {
     vm.voices.iter().filter(|v| v.is_held()).map(|v| v.channel()).collect()
 }
 
-/// The keyboard and a song's track on one pitch: a key going up ends the
-/// key's own note, pedal or not. All-notes-off ends the song's as well.
+/// The keyboard, a song's track and a voice played by id on one pitch: a key
+/// going up ends the key's own note, pedal or not, and whether the track is
+/// mono or not. All-notes-off ends the song's as well, but not the voice.
 #[test]
 fn a_key_up_leaves_the_songs_note_alone() {
-    let mut vm = VoiceManager::new(48000.0, 8);
-    vm.note_on_channel(57, 0.8, 1);
-    for pedal in [false, true] {
-        vm.set_sustain_pedal(pedal);
+    for mono in [false, true] {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.open_osc_channels();
+        vm.set_channel_params(1, ParamValues { mono, ..Default::default() });
+        vm.note_on_channel(57, 0.8, 1);
+        vm.note_on_channel(57, 0.8, OSC_CHANNEL_BASE);
+        for pedal in [false, true] {
+            vm.set_sustain_pedal(pedal);
+            vm.note_on(57, 0.8);
+            assert_eq!(held_channels(&vm), [1, OSC_CHANNEL_BASE, 0]);
+            vm.note_off(57);
+            vm.set_sustain_pedal(false);
+            assert_eq!(held_channels(&vm), [1, OSC_CHANNEL_BASE], "mono {mono}, pedal {pedal}");
+        }
         vm.note_on(57, 0.8);
-        assert_eq!(held_channels(&vm), [1, 0]);
-        vm.note_off(57);
-        vm.set_sustain_pedal(false);
-        assert_eq!(held_channels(&vm), [1], "pedal {pedal}");
+        vm.all_notes_off();
+        assert_eq!(held_channels(&vm), [OSC_CHANNEL_BASE], "mono {mono}");
     }
-    vm.note_on(57, 0.8);
+}
+
+/// The player's foot and the song's `automate pedal` are two pedals: each
+/// holds its own notes, and neither lifts the other's.
+#[test]
+fn the_song_and_the_player_have_a_pedal_each() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let both = |vm: &mut VoiceManager| {
+        vm.note_on_channel(57, 0.8, 1);
+        vm.note_on(57, 0.8);
+        vm.note_off_channel(57, 1);
+        vm.note_off(57);
+    };
+    vm.set_sustain_pedal(true);
+    both(&mut vm);
+    assert_eq!(held_channels(&vm), [0], "the player's foot is down");
+    vm.set_song_pedal(false);
+    assert_eq!(held_channels(&vm), [0], "the song lifts its own");
+    vm.set_sustain_pedal(false);
+    assert!(held_channels(&vm).is_empty());
+
+    crate::song::dispatch(
+        &mut vm,
+        &crate::song::EventKind::Param { param: Param::SustainPedal, value: 1.0, channel: 0 },
+    );
+    both(&mut vm);
+    assert_eq!(held_channels(&vm), [1], "the song's is down");
+    vm.set_sustain_pedal(true);
+    vm.set_sustain_pedal(false);
+    assert_eq!(held_channels(&vm), [1], "the player lifts their own");
+    // MIDI's all-notes-off lifts both
     vm.all_notes_off();
+    assert!(held_channels(&vm).is_empty());
+    both(&mut vm);
     assert!(held_channels(&vm).is_empty());
 }
 
@@ -957,22 +998,22 @@ fn a_key_up_leaves_the_songs_note_alone() {
 fn the_pedal_holds_a_card_not_a_key() {
     let held = held_channels;
     let mut vm = VoiceManager::new(44100.0, 8);
-    vm.set_sustain_pedal(true);
+    vm.set_song_pedal(true);
     vm.note_on_channel(60, 0.9, 1);
     vm.note_off_channel(60, 1);
     vm.note_on_channel(60, 0.9, 2);
     assert_eq!(held(&vm), [1, 2]);
-    vm.set_sustain_pedal(false);
+    vm.set_song_pedal(false);
     assert_eq!(held(&vm), [2], "1's key is up, 2's is down");
     vm.note_off_channel(60, 2);
     assert!(held(&vm).is_empty());
 
     // The other way round: 2's key going up does not end 1's
-    vm.set_sustain_pedal(true);
+    vm.set_song_pedal(true);
     vm.note_on_channel(60, 0.9, 1);
     vm.note_on_channel(60, 0.9, 2);
     vm.note_off_channel(60, 2);
-    vm.set_sustain_pedal(false);
+    vm.set_song_pedal(false);
     assert_eq!(held(&vm), [1], "1's key is still down");
 }
 

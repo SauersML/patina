@@ -1203,6 +1203,8 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             channel,
         } => vm.note_on_channel(note, velocity, channel),
         &EventKind::NoteOff { note, channel } => vm.note_off_channel(note, channel),
+        // (the player's foot is on another pedal)
+        &EventKind::Param { param: Param::SustainPedal, value, .. } => vm.set_song_pedal(value >= 0.5),
         &EventKind::Param {
             param,
             value,

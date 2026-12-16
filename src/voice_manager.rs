@@ -984,6 +984,12 @@ fn strip_unheard(mixes: &mut ChannelMap<ChannelMix>, ch: u16, l: f32, r: f32) {
     }
 }
 
+/// Whether a player's hands play `channel` (the keyboard, or a voice played by
+/// id over OSC), and not the song.
+fn by_hand(hands: &crate::keys::Hands, channel: u16) -> bool {
+    hands.own(channel) || is_osc_channel(channel)
+}
+
 fn is_piano(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
     crate::physical::instrument_for_channel(channel)
         .and_then(|i| instruments.get(i)?.as_ref())
@@ -1583,6 +1589,8 @@ pub struct VoiceManager {
     bend_smooth_k: f32,
     mod_wheel: f32,
     pedal_down: bool,
+    /// The song's own sustain pedal (`automate pedal`).
+    song_pedal: bool,
     /// What the keyboard plays, and which of its keys are down.
     hands: crate::keys::Hands,
     /// Every key down on each channel, oldest first. On a mono channel
@@ -1729,6 +1737,7 @@ impl VoiceManager {
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
             pedal_down: false,
+            song_pedal: false,
             hands: crate::keys::Hands::default(),
             held_keys,
             note_counter: 0,
@@ -3045,10 +3054,11 @@ impl VoiceManager {
         }
     }
 
-    /// Lift the pedal and every key, a playing song's too: MIDI's
+    /// Lift both pedals and every key, a playing song's too: MIDI's
     /// all-notes-off.
     pub fn all_notes_off(&mut self) {
         self.set_sustain_pedal(false);
+        self.set_song_pedal(false);
         for note in 0..128 {
             if self.hands.holds(note) {
                 self.note_off(note);
@@ -3061,7 +3071,7 @@ impl VoiceManager {
     }
 
     /// Let go of every gated card sounding `note` on the channels `on`
-    /// selects. While the sustain pedal is down, released keys keep
+    /// selects. While their sustain pedal is down, released keys keep
     /// ringing: the release is deferred until the pedal lifts.
     fn release_note(&mut self, note: u8, on: impl Fn(u16) -> bool) {
         let cards = self
@@ -3069,7 +3079,8 @@ impl VoiceManager {
             .iter_mut()
             .filter(|v| v.is_held() && v.note == Some(note) && on(v.channel()));
         for voice in cards {
-            if self.pedal_down {
+            let pedal = if by_hand(&self.hands, voice.channel()) { self.pedal_down } else { self.song_pedal };
+            if pedal {
                 voice.leave_to_pedal();
             } else {
                 voice.release();
@@ -3138,8 +3149,8 @@ impl VoiceManager {
         self.mod_wheel = Param::ModWheel.clamp(value);
     }
 
-    /// Sustain pedal (CC64). On lift, every note released under the pedal
-    /// is let go at once.
+    /// The player's sustain pedal (CC64). On lift, every note released under
+    /// the pedal is let go at once. The song has a pedal of its own.
     pub fn set_sustain_pedal(&mut self, down: bool) {
         self.pedal_down = down;
         // (a piano on the keys has the pedal itself, and its dampers)
@@ -3147,14 +3158,30 @@ impl VoiceManager {
             self.set_channel_param(self.hands.channel(), Param::PnoPedal, down as u8 as f32);
         }
         if !down {
-            for voice in self.voices.iter_mut() {
-                voice.lift_pedal();
-            }
+            self.lift_cards(true);
             for note in 0..=u8::MAX {
                 if let Some(channel) = self.hands.off_pedal(note) {
                     self.note_off_channel(note, channel);
                 }
             }
+        }
+    }
+
+    /// The song's sustain pedal (`automate pedal`): it holds the notes of the
+    /// song's synth tracks, and none of the player's.
+    pub fn set_song_pedal(&mut self, down: bool) {
+        self.song_pedal = down;
+        if !down {
+            self.lift_cards(false);
+        }
+    }
+
+    /// Let go of the cards that only a pedal still holds: the player's, or
+    /// the song's.
+    fn lift_cards(&mut self, by_hands: bool) {
+        let hands = &self.hands;
+        for voice in self.voices.iter_mut().filter(|v| by_hand(hands, v.channel()) == by_hands) {
+            voice.lift_pedal();
         }
     }
 

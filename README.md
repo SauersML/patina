@@ -176,7 +176,8 @@ its on-screen knob (log where the knob is log). One chart, defined once in
 
 Pitch bend is ±2 semitones; in a host it follows the range your controller sends (RPN 0). **Program change** switches factory patches.
 Songs speak the same language — `automate bend`, `automate mod_wheel`, and
-`automate pedal` work like any other parameter.
+`automate pedal` work like any other parameter. The song's pedal is not the
+player's: each holds its own notes.
 
 ### A track's sound on the keys
 
@@ -188,7 +189,7 @@ held key, nor a key a note of the song.
 
 - **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin` and `piano`. A `string`, a string section, a `plate`, the voice box, slices and buses can't be played yet; patina says why.
 - **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's `pno_pedal` lane stays with the song's own piano. The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
-- What they do share: the ten voice cards of the live synth (on a synth track, a busy song can take a held key's card, or a key the song's) and the pedal, which also holds the song's synth notes.
+- What they do share: the ten voice cards of the live synth. On a synth track, a busy song can take a held key's card, or a key the song's.
 - The keys are tuned to equal temperament, whatever the track's `tuning=`. The knobs on the panel turn the panel's own sound, not the track's.
 
 ## 📡 OSC
