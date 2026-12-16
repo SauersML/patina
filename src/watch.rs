@@ -765,7 +765,7 @@ mod tests {
     }
 
     /// A knob that no text sets is the player's, whenever it was turned; one that
-    /// a text sets goes where the new text has it. Never run.
+    /// a text sets goes where the new text has it.
     #[test]
     fn a_knob_that_no_text_sets_stays() {
         use crate::oscillator::Waveform::{Sawtooth, Sine, Square};
@@ -791,7 +791,7 @@ mod tests {
     }
 
     /// A drum kit's knobs show in the window too, and are still the text's: nobody
-    /// turned them. Never run.
+    /// turned them.
     #[test]
     fn a_drum_knob_of_the_text_is_not_the_players() {
         const DRUMS: &str = "bpm 120\ntail 1\ntrack beat kit=break\n(BD:4)x4\nautomate beat.bd_tune\n0.2\n";
@@ -804,7 +804,7 @@ mod tests {
     }
 
     /// A song that has ended, and a text that is over before the place where the
-    /// music is. Never run.
+    /// music is.
     #[test]
     fn it_says_when_there_is_nothing_left_to_play() {
         let path = std::env::temp_dir().join(format!("patina-watch-over-{}.song", std::process::id()));

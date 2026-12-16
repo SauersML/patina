@@ -1095,7 +1095,7 @@ mod tests {
         assert!(said.starts_with("Patina can't open its window: no graphics driver"), "{said}");
     }
 
-    /// The note page then plays an edited phrase alone. Never run.
+    /// The note page then plays an edited phrase alone.
     #[test]
     fn a_song_that_is_followed_takes_nothing_from_the_note_page() {
         use super::*;
