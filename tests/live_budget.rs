@@ -9,10 +9,12 @@ use patina::{
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
-    keys, osc,
+    keys,
+    macros::Wiring,
+    osc,
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
-    song::{parse_song_text, Param, Player, PARAM_DEFS},
+    song::{params_from_patch, parse_song_text, Param, Player, PARAM_DEFS},
     voice_manager::VoiceManager,
 };
 use std::{
@@ -289,6 +291,93 @@ fn an_additive_note_held_still_never_allocates() {
     assert_eq!(ALLOCATIONS.get() - before, 0, "a held note allocated");
 }
 
+/// A macro turned under a held note, by hand and by the wheel, on the panel
+/// and on a track, whatever knob it moves. The panel's macros come and go
+/// while notes sound. A track has its own before the song plays, and its strip
+/// what they need.
+#[test]
+fn a_macro_turned_under_a_held_note_never_allocates() {
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    // (as many as the engine's list of macros has room for from the start)
+    for channel in 1..=4 {
+        let patch = "sustain 1\nmacro open wheel cutoff=300..4000 resonance=0..1\n";
+        vm.set_channel_params(channel, params_from_patch(patch).unwrap());
+    }
+    // (a track's first note asks for its list of keys, whatever moves)
+    vm.note_on_channel(57, 0.7, 1);
+    vm.note_off_channel(57, 1);
+    let (mut guilty, mut knobs, mut peak) = (Vec::new(), [0, 0], 0.0f32);
+    for def in PARAM_DEFS {
+        let (lo, hi) = def.param.accepts();
+        // (from the middle, where a strip may still do without what the ends need)
+        let line = format!("macro m=0.5 wheel {}={lo}..{hi}", def.name);
+        let (panel, mut track) = (Wiring::of_patch(&line), Wiring::default());
+        if track.add(&line).is_err() {
+            continue; // (a knob that no macro can move)
+        }
+        knobs[0] += panel.is_ok() as usize;
+        knobs[1] += 1;
+        vm.set_macros(1, track);
+        let panel = panel.unwrap_or_default();
+        let before = ALLOCATIONS.get();
+        vm.note_on(50, 0.7);
+        vm.note_on_channel(57, 0.7, 1);
+        vm.set_macros(0, panel);
+        for at in [0.0, 1.0, 0.4] {
+            vm.set_channel_param(0, Param::Macro1, at);
+            vm.set_channel_param(1, Param::Macro1, at);
+            vm.set_mod_wheel(0.5 * at);
+            vm.set_song_mod_wheel(0.5 * at);
+            // (all the way to 1, where a compressor is out)
+            let samples = if at == 1.0 { 2_400 } else { 400 };
+            for _ in 0..samples {
+                let (l, r) = black_box(vm.render_next());
+                assert!(l.is_finite() && r.is_finite(), "{}", def.name);
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+        }
+        vm.set_macros(0, Wiring::default());
+        // (so that the next one starts in the middle)
+        vm.set_mod_wheel(0.0);
+        vm.set_song_mod_wheel(0.0);
+        vm.note_off(50);
+        vm.note_off_channel(57, 1);
+        let allocations = ALLOCATIONS.get() - before;
+        if allocations > 0 {
+            guilty.push(format!("{}: {allocations}", def.name));
+        }
+    }
+    println!("knobs on a macro, in a patch and in a song: {knobs:?}");
+    assert!(knobs[0] > 50 && knobs[1] > knobs[0] + 20, "only {knobs:?} knobs on a macro");
+    assert!(peak > 0.001, "workload must produce audio");
+    assert!(guilty.is_empty(), "allocated: {guilty:?}");
+}
+
+/// A plug-in is handed a preset on its audio thread, macros and all, and the
+/// first of them may be the first to touch the panel's strip.
+#[test]
+fn the_first_macros_on_the_panel_never_allocate() {
+    let patch = "macro far wheel gain=1..0.4 pan=0..0.5 reverb_send=0..1 cutoff=4000..300\n";
+    let wiring = Wiring::of_patch(patch).unwrap();
+    let mut vm = VoiceManager::new(48_000.0, 8);
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    for wiring in [wiring, Wiring::default(), wiring] {
+        vm.set_macros(0, wiring);
+        vm.note_on(50, 0.7);
+        for at in [1.0, 0.3] {
+            vm.set_channel_param(0, Param::Macro1, at);
+            for _ in 0..2_000 {
+                let (l, r) = black_box(vm.render_next());
+                assert!(l.is_finite() && r.is_finite());
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+        }
+        vm.note_off(50);
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "a preset's macros allocated");
+}
+
 /// `--keys`: a track of every kind the keyboard can play, from its first key
 /// on, with the pedal, the wheel, more keys than voices and a panic.
 #[test]
@@ -306,6 +395,7 @@ track lead
   A2:1
 automate lead.unison
   3
+macro lead.open wheel cutoff=400..4000 gain=1..0.7
 track bass
   A2:1
 automate bass.mono
@@ -356,6 +446,7 @@ track five fm_from=four fm=2
             let note = 36 + (i * 7 % 48) as u8;
             vm.set_sustain_pedal(i % 16 > 8);
             vm.set_pitch_bend((i % 5) as f32 - 2.0);
+            vm.set_mod_wheel((i % 5) as f32 / 4.0);
             let next = vm.keys_offers()[i as usize % vm.keys_offers().len()].channel;
             vm.play_keys_on(next);
             vm.note_on(note, 0.2 + (i % 8) as f32 * 0.1);

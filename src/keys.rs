@@ -111,6 +111,10 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         matches!(param, Param::PnoPedal | Param::SpecMorph | Param::TrackWow | Param::TrackFlutter)
             || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
     };
+    // (nor by a macro)
+    if let Some(p) = song.channels.get_mut((channel as usize).wrapping_sub(1)) {
+        p.wiring = p.wiring.only(|knob| !left_out(knob));
+    }
     let mut events = Vec::with_capacity(song.events.len());
     for event in std::mem::take(&mut song.events) {
         let twins = match event.kind {
@@ -128,6 +132,10 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     let mix = &mut song.mix;
     also(&mut mix.duck_keys, track, channel, |k| &mut k.0);
     also(&mut mix.duck_lists, track, channel, |c| c);
+    also(&mut mix.macros, track, channel, |m| &mut m.0);
+    for (_, wiring) in mix.macros.iter_mut().filter(|m| m.0 == channel) {
+        *wiring = wiring.only(|knob| !left_out(knob));
+    }
     also(&mut mix.shapers, track, channel, |s| &mut s.0);
     also(&mut mix.routes, track, channel, |r| &mut r.dst);
     also(&mut mix.gran_pitches, track, channel, |g| &mut g.0);
@@ -438,6 +446,20 @@ automate lead.release
 
     fn peak(x: &[(f32, f32)]) -> f32 {
         x.iter().fold(0.0, |p, s| p.max(s.0.abs()).max(s.1.abs()))
+    }
+
+    /// `automate mod_wheel` at the downbeat comes before the copy is on offer.
+    #[test]
+    fn the_songs_wheel_leaves_a_copys_macro_alone() {
+        let listen = |lane: &str| {
+            let song = format!("bpm 120\ntrack lead\n  A3:1\nmacro lead.open wheel cutoff=300..4800\n{lane}");
+            let (mut vm, ..) = stage(&song, "lead");
+            vm.note_on(57, 0.8);
+            hear(&mut vm, 0.2)
+        };
+        let still = listen("");
+        assert!(peak(&still) > 1e-3, "silent");
+        assert!(listen("automate mod_wheel\n  1\n") == still);
     }
 
     #[test]
