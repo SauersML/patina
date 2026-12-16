@@ -34,7 +34,7 @@ format for programmatic playback and parameter automation.
 - 🎧 Binaural placement on any track, for headphones: azimuth, elevation and distance around a modelled head (a spherical head with pinna and shoulder echoes, generated, no measured dataset), motion paths, and the Doppler bend of a moving source (`azimuth`, `distance`, `orbit`, `pos_x`, `doppler`, ...)
 - 🔔 Bodies: any track or the whole mix bus heard inside a wine glass, a steel box, a wooden crate, a tube, a room, a hall or a cathedral, by convolution with impulse responses generated from each body's physics, and morphs from one body into another (`body=glass..cathedral`, `body_morph`)
 - 🖥️ Studio-hardware GUI: knobs, ADSR graph, live oscilloscope, keys that light from the engine's real voice state
-- ⌨️ QWERTY keyboard input · 🖱️ click-and-drag keys · 🎹 MIDI input
+- ⌨️ QWERTY keyboard input · 🖱️ click-and-drag keys · 🎹 MIDI input · 📡 OSC input
 - 📜 Text-based song files with per-track sequencing and full parameter automation
 
 ## 🚀 Getting Started
@@ -136,9 +136,9 @@ Songs speak the same language — `automate bend`, `automate mod_wheel`, and
 | `/patina/say` | syllable note velocity seconds | the same, with a length |
 | `/patina/drum` | drum velocity | `BD` `SD` `RS` `CP` `CH` `OH`, or a GM note number |
 | `/patina/param` | name value ... | any control of the panel; also `/patina/param/cutoff 800` |
-| `/patina/panic` | | let everything go |
+| `/patina/panic` | | every note off, the pedal up |
 
-- A **note** is a MIDI number with any fraction (`60.5`) or text as songs write it (`"A4"`, `"A4+13.7c"`, `"220hz"`). Velocity runs 0 to 1, and is 0.8 when nothing follows it.
+- A **note** is a MIDI number with any fraction (`60.5`) or text as songs write it (`"A4"`, `"A4+13.7c"`, `"220hz"`). Velocity runs 0 to 1, or to 127 as in MIDI, and is 0.8 when left out.
 - **`/patina/set`** takes `note` or `hz` (a slide, up to two octaves from where the voice started), `gain`, `pan`, the sends (`reverb_send`, `echo_send`, `chorus_send`, `spring_send`), and every oscillator, filter, envelope and LFO parameter in `patina --params`. The same pairs can follow the arguments of `on`, `play`, `sing` and `say`.
 - **Syllables** are the voice box's own (`"HH-AH-L-OW1."`, up to 16 phonemes); `""` adds a note to the chord under the current one. There is one mouth: sung voices share it, and slide together.
 - **Timing**: a bundle's time tag is kept to the sample. Send a little ahead (SuperCollider's `s.latency`, Tidal's `oLatency`); a sung syllable then starts early enough for its vowel to land on the beat. Without a tag, a message plays at the next audio block.
