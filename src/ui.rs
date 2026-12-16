@@ -319,12 +319,17 @@ fn param_knob(
     fmt: impl Fn(f32) -> String,
 ) {
     let (lo, hi, curve) = param.knob_range();
-    // Double-click returns a knob to where Init has it: the panel's reset
-    // position is the power-on patch, not a second list of defaults.
-    let default = crate::patch::init_value(param).unwrap_or(lo);
-    if knob(ui, label, value, lo, hi, default, curve == Curve::Log, fmt) {
+    if knob(ui, label, value, lo, hi, || home(vm, param), curve == Curve::Log, fmt) {
         param.apply(&mut vm.lock(), *value);
     }
+}
+
+/// Where a double-click puts a knob: where the song starts with it, or without a
+/// song where Init has it. The panel's reset position is the power-on patch, not
+/// a second list of defaults.
+fn home(vm: &Mutex<VoiceManager>, param: Param) -> f32 {
+    let song = vm.lock().song_start(param);
+    song.or_else(|| crate::patch::init_value(param)).unwrap_or(param.knob_range().0)
 }
 
 /// Compact knob bound to a `Param` — the rhythm card's 21 controls fit a
@@ -337,14 +342,13 @@ fn param_knob_sm(
     value: &mut f32,
 ) {
     let (lo, hi, curve) = param.knob_range();
-    let default = crate::patch::init_value(param).unwrap_or(lo);
     if knob_sized(
         ui,
         label,
         value,
         lo,
         hi,
-        default,
+        || home(vm, param),
         curve == Curve::Log,
         fmt_pct,
         true,
@@ -3084,6 +3088,65 @@ mod tests {
         assert!(vm.lock().params == before, "the window turned a knob");
         assert!(ui.display.params == before, "the window shows something else");
         assert!(ui.patch.is_none(), "a patch is lit that nobody chose");
+    }
+
+    /// Over a song a double-click goes back to where the song starts, for every
+    /// knob there is; without one it goes to Init. Never run.
+    #[test]
+    fn a_double_click_goes_back_to_where_the_song_starts() {
+        use crate::song::{parse_song_text, Player, PARAM_DEFS};
+        let text = "bpm 120\nset volume=0.3\nautomate cutoff\n900 3000:8\n\
+                    track beat kit=909 comp_threshold=-30\nBD:4 BD:4\ntrack hats kit=909\nCH:4\n\
+                    set beat.bd_tune=0.8 hats.hh_tune=0.9\n";
+        let mut vm = VoiceManager::new(48000.0, 10);
+        let mut player = Player::new(&mut vm, parse_song_text(text).unwrap());
+        player.cue().store(true, AtomicOrdering::Relaxed);
+        let begun = (0..48_000).any(|_| {
+            player.step(&mut vm);
+            vm.params.volume == 0.3
+        });
+        assert!(begun, "the song never began");
+        let start = vm.params;
+        assert!((start.volume, start.bd_tune) == (0.3, 0.8));
+        let vm = Arc::new(Mutex::new(vm));
+        for def in PARAM_DEFS {
+            if let Some(there) = def.param.read(&start) {
+                assert_eq!(home(&vm, def.param), there, "{}", def.name);
+            }
+        }
+
+        let clicked = |vm: &Arc<Mutex<VoiceManager>>| {
+            Param::Volume.apply(&mut vm.lock(), 0.6);
+            let (ctx, pos) = (egui::Context::default(), pos2(40.0, 40.0));
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let over = vec![egui::Event::PointerMoved(pos)];
+            let click = || [vec![button(true)], vec![button(false)]];
+            let mut value = 0.6;
+            for (n, events) in [over, vec![]].into_iter().chain(click()).chain(click()).enumerate() {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 200.0))),
+                    time: Some(0.05 * n as f64),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        param_knob(ui, vm, "Level", Param::Volume, &mut value, fmt_pct);
+                    });
+                });
+            }
+            let volume = vm.lock().params.volume;
+            assert_eq!(value, volume);
+            volume
+        };
+        assert_eq!(clicked(&vm), 0.3);
+        let alone = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        assert_eq!(Some(clicked(&alone)), crate::patch::init_value(Param::Volume));
     }
 
     #[test]

@@ -1943,6 +1943,9 @@ pub struct VoiceManager {
     card_in: Vec<CardIn>,
     card_out: Vec<Option<(f32, f32)>>,
     pub params: ParamValues,
+    /// What the song on this engine sets on the panel as it begins; None: there
+    /// is no song.
+    pub(crate) song_sets: Option<Vec<(Param, f32)>>,
     pub scope: VecDeque<f32>,
     gain: f32, // smoothed master gain
     output_gain: f32,
@@ -2051,6 +2054,7 @@ impl VoiceManager {
             card_in: vec![CardIn::default(); num_voices],
             card_out: vec![None; num_voices],
             params,
+            song_sets: None,
             scope: VecDeque::with_capacity(SCOPE_LEN),
             gain: params.volume,
             output_gain: params.output,
@@ -5093,6 +5097,12 @@ impl VoiceManager {
         for (_, board) in self.kits.iter_mut() {
             turn_knob(board, param, v);
         }
+    }
+
+    /// Where the song on this engine has `param` as it begins, if there is one.
+    pub fn song_start(&self, param: Param) -> Option<f32> {
+        let set = self.song_sets.as_ref()?.iter().rev().find(|s| s.0 == param);
+        set.map(|s| s.1).or_else(|| param.read(&ParamValues::default()))
     }
 
     /// A 909 knob addressed to one kit track (`automate beat.bd_tune`):
