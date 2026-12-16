@@ -151,6 +151,9 @@ const PREROLL_STEP: usize = 4;
 /// point's excursion, so a jump moved the read point up to 3.5 ms in one
 /// sample; a glide this slow bends the pitch by a few percent at most.
 const DEPTH_GLIDE_S: f32 = 0.1;
+/// The head's angle, as how much later the right channel is read: at most
+/// this, s. A turn takes DEPTH_GLIDE_S for all of it.
+const AZIMUTH_MAX_S: f32 = 1e-4;
 
 pub struct Tape {
     sample_rate: f32,
@@ -169,7 +172,10 @@ pub struct Tape {
     drift: SmoothedNoise,
     jitter: SmoothedNoise,
     scrape: ScrapeOscillator,
-    azimuth_skew: f32, // right-channel read offset, samples
+    azimuth_skew: f32, // right-channel read offset that comes with age, samples
+    /// The same, set by hand, gliding toward its knob.
+    azimuth: f32,
+    azimuth_heard: f32,
 
     // Record side
     record_eq: [Shelf; 2],
@@ -315,6 +321,8 @@ impl Tape {
             jitter: SmoothedNoise::new(sample_rate, 12.0),
             scrape: ScrapeOscillator::new(sample_rate),
             azimuth_skew: 0.0,
+            azimuth: 0.0,
+            azimuth_heard: 0.0,
             record_eq: [record_shelf; 2],
             trim_low: [OnePoleHighPass::new(sample_rate, TRIM_LOW_HZ); 2],
             trim_high: [OnePoleHighPass::new(sample_rate, TRIM_HIGH_HZ); 2],
@@ -401,6 +409,12 @@ impl Tape {
         self.update_age();
     }
 
+    /// How late the right channel is read, in microseconds (negative: early): a
+    /// head that stands askew. It is the transport's doing, nothing is recorded.
+    pub fn set_azimuth(&mut self, us: f32) {
+        self.azimuth = (us * 1e-6).clamp(-AZIMUTH_MAX_S, AZIMUTH_MAX_S) * self.sample_rate;
+    }
+
     fn update_drive(&mut self) {
         let field_scale = 0.05 + 0.5 * self.drive;
 
@@ -483,7 +497,7 @@ impl Tape {
         -u.ln() * self.sample_rate / rate_per_second
     }
 
-    /// How far behind its input the deck plays with its four knobs adding up to
+    /// How far behind its input the deck plays with the sizes of its knobs adding up to
     /// `knobs`: an idle one is a wire. (The record path's filters add another
     /// 0.07 ms.)
     pub fn delay_s(knobs: f32) -> f32 {
@@ -515,7 +529,7 @@ impl Tape {
         self.buffer_right[self.write] = input_right;
         self.write = (self.write + 1) % self.size;
 
-        let transport_on = Self::delay_s(self.wow + self.flutter + self.drive + self.age) > 0.0;
+        let transport_on = Self::delay_s(self.wow + self.flutter + self.drive + self.age + self.azimuth.abs()) > 0.0;
         self.transport_mix = if transport_on {
             (self.transport_mix + self.engage_step).min(1.0)
         } else {
@@ -529,6 +543,7 @@ impl Tape {
             }
             self.wow_heard = self.wow;
             self.flutter_heard = self.flutter;
+            self.azimuth_heard = self.azimuth;
             return (input_left, input_right);
         }
         let glide = |heard: f32, knob: f32, step: f32| {
@@ -540,6 +555,8 @@ impl Tape {
         };
         self.wow_heard = glide(self.wow_heard, self.wow, self.depth_step);
         self.flutter_heard = glide(self.flutter_heard, self.flutter, self.depth_step);
+        let azimuth_step = self.depth_step * AZIMUTH_MAX_S * self.sample_rate;
+        self.azimuth_heard = glide(self.azimuth_heard, self.azimuth, azimuth_step);
         if self.age_heard != self.age {
             self.hear_age(glide(self.age_heard, self.age, self.engage_step));
         }
@@ -559,7 +576,7 @@ impl Tape {
             + scrape_amp * SCRAPE_DEPTH_S * self.scrape.next();
         let max_delay = self.size as f32 - 4.0;
         let delay = (delay_seconds * self.sample_rate).clamp(2.0, max_delay);
-        let delay_right = (delay + self.azimuth_skew).clamp(2.0, max_delay);
+        let delay_right = (delay + self.azimuth_skew + self.azimuth_heard).clamp(2.0, max_delay);
 
         let left = read_fractional(&self.buffer_left, self.write, delay, self.size);
         let right = read_fractional(&self.buffer_right, self.write, delay_right, self.size);
@@ -1653,6 +1670,37 @@ mod tests {
             let (l, r) = tape.process(x, x);
             assert_eq!(l, x);
             assert_eq!(r, x);
+        }
+    }
+
+    /// The head askew, and nothing else: the left channel comes out as it went
+    /// in, the right one as loud and that much later, at every pitch.
+    #[test]
+    fn an_askew_head_makes_the_right_channel_late() {
+        for us in [30.0f32, -100.0] {
+            let mut tape = Tape::new(FS);
+            tape.set_azimuth(us);
+            for freq in [500.0f32, 5000.0, 14000.0] {
+                let input: Vec<f32> = sine(9600, freq).collect();
+                let out: Vec<(f32, f32)> = input.iter().map(|&x| tape.process(x, x)).collect();
+                let centre = (CENTER_DELAY_S * FS).round() as usize;
+                let (mut left_off, mut cos, mut sin) = (0.0f32, 0.0f64, 0.0f64);
+                for n in 4800..9600 {
+                    left_off = left_off.max((out[n].0 - input[n - centre]).abs());
+                    // (the right channel against a sine that starts with the left)
+                    let phase = 2.0 * std::f64::consts::PI * freq as f64 * (n - centre) as f64 / FS as f64;
+                    sin += out[n].1 as f64 * phase.sin();
+                    cos += out[n].1 as f64 * phase.cos();
+                }
+                // (in periods of the tone, and whole periods don't show)
+                let late = -cos.atan2(sin) / (2.0 * std::f64::consts::PI);
+                let off = late - us as f64 * 1e-6 * freq as f64;
+                let off_us = (off - off.round()) / freq as f64 * 1e6;
+                let level = 20.0 * (sin.hypot(cos) / 2400.0 / rms(&input[4800..]) as f64 / 2f64.sqrt()).log10();
+                assert!(left_off < 1e-3, "{us} us, {freq} Hz: the left channel is off by {left_off}");
+                assert!(off_us.abs() < 3.0, "{us} us, {freq} Hz: late by {off_us} us too much");
+                assert!(level.abs() < 1.0, "{us} us, {freq} Hz: the right channel is {level} dB off");
+            }
         }
     }
 
