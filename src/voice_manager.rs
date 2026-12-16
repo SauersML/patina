@@ -2511,7 +2511,8 @@ impl VoiceManager {
         a: crate::body::BodyKind,
         b: Option<crate::body::BodyKind>,
     ) {
-        let body = Box::new(crate::body::Body::new(self.sample_rate, a, b));
+        let mut body = Box::new(crate::body::Body::new(self.sample_rate, a, b));
+        body.sit(usize::from(channel));
         if channel == 0 {
             self.bus_body = Some(body);
         } else {
