@@ -122,7 +122,7 @@ track lead vocal=take.wav at=8 scale=A:minor reverb_send=0.12
 
 ### By hand
 
-`patina --play song.song` shows a **Tuner** button at the top right when the song has a vocal. It opens the take's notes: each a body on the row of its semitone, as thick as it is loud, brass where a `tune` line names it. The bright line is the pitch you hear, the faint one what was sung.
+`patina --play song.song` shows a **Tuner** tab at the top when the song has a vocal. It opens the take's notes: each a body on the row of its semitone, as thick as it is loud, brass where a `tune` line names it. The bright line is the pitch you hear, the faint one what was sung.
 
 - Drag a note to another semitone; with Shift, by cents. When you let go, its phrase, from rest to rest, is sung again and played alone and dry. A click plays it as it is.
 - Double-click a note to put it back. `tune TRACK all` lines stay.
