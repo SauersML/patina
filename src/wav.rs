@@ -11,22 +11,28 @@ pub struct Wav {
     channels: usize,
     file: Vec<u8>,
     audio: std::ops::Range<usize>,
+    /// The frames its header promises; 0 if it names no length
+    promised: usize,
 }
 
 impl Wav {
     pub fn read(path: &str) -> Result<Self, String> {
         let file = std::fs::read(path).map_err(|e| format!("wav '{path}': {e}"))?;
-        Self::parse(file).map_err(|e| format!("wav '{path}': {e}"))
+        let wav = Self::parse(file).map_err(|e| format!("wav '{path}': {e}"))?;
+        if let Some(how) = wav.breaks_off() {
+            eprintln!("warning: wav '{path}' {how}");
+        }
+        Ok(wav)
     }
 
     fn parse(file: Vec<u8>) -> Result<Self, String> {
         if file.len() < 12 || &file[..4] != b"RIFF" || &file[8..12] != b"WAVE" {
-            return Err("not a RIFF/WAVE file".into());
+            return Err("not a RIFF/WAVE file (AIFF, CAF, MP3 and the like: export it as WAV)".into());
         }
         let short = |i: usize| u16::from_le_bytes([file[i], file[i + 1]]);
         let long = |i: usize| u32::from_le_bytes([file[i], file[i + 1], file[i + 2], file[i + 3]]);
         let (mut fmt, mut pos) = (None, 12);
-        let audio = loop {
+        let (audio, size) = loop {
             let body = pos + 8;
             if body > file.len() {
                 return Err("no data chunk".into());
@@ -51,7 +57,7 @@ impl Wav {
                     // lengths: no sound, and a RIFF that ends right here (or
                     // is 0). An empty file with more chunks behind it says so
                     let crashed = size == 0 && long(4) as usize <= pos;
-                    break body..if crashed { file.len() } else { end };
+                    break (body..if crashed { file.len() } else { end }, size);
                 }
                 _ => {}
             }
@@ -71,7 +77,10 @@ impl Wav {
         if rate == 0 {
             return Err("sample rate is 0".into());
         }
-        let wav = Self { rate, float, bits: bits as usize, channels: channels.max(1) as usize, file, audio };
+        let (bits, channels) = (bits as usize, channels.max(1) as usize);
+        // (whoever writes into a pipe leaves some number from 2 GB up)
+        let promised = if size < 0x7FFF_0000 { size / (channels * bits / 8) } else { 0 };
+        let wav = Self { rate, float, bits, channels, file, audio, promised };
         if wav.length() == 0 {
             return Err("empty data chunk".into());
         }
@@ -81,6 +90,14 @@ impl Wav {
     /// In frames.
     pub fn length(&self) -> usize {
         self.audio.len() / (self.channels * self.bits / 8)
+    }
+
+    /// What to say about a recording that is shorter than its header says.
+    pub fn breaks_off(&self) -> Option<String> {
+        let seconds = |frames: usize| frames as f64 / self.rate as f64;
+        (self.promised > self.length()).then(|| {
+            format!("breaks off: {:.2} s are there, its header says {:.2} s", seconds(self.length()), seconds(self.promised))
+        })
     }
 
     /// Every frame in turn, one value a channel.
