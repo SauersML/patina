@@ -4523,7 +4523,10 @@ impl VoiceManager {
         let mut out = [(0.0f32, 0.0f32); crate::sampler::MAX_SLOTS];
         let bend = self.song_bend_ratio;
         self.sampler.render_next_slots(|_| bend, &mut out);
-        self.vox.process(0.0);
+        // (asleep, nobody will hear it: a song that speaks has woken it)
+        if self.vox_awake {
+            self.vox.process(0.0);
+        }
     }
 
     /// Run the voice box from now on. Until its first note or syllable it is
