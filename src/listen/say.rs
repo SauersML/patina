@@ -11,8 +11,6 @@ const ALSO: usize = 6;
 const COLUMNS: usize = 10;
 /// A track this far under the mix does not play.
 const PLAYS_DB: f32 = -50.0;
-/// Two unrelated sides lose 3 dB on one loudspeaker, and nobody misses them.
-const MONO_TOLD_DB: f32 = -4.0;
 
 /// One row of numbers: a track in every section, LUFS (None: it is silent).
 type Row = Vec<Option<f32>>;
@@ -85,8 +83,12 @@ impl Heard {
         if let Some(range) = self.range() {
             let _ = write!(s, ", range {range:.0} LU");
         }
-        // (the output stage and the low end in mono are findings, or fine)
-        let _ = writeln!(s, ", true peak {:.1} dBTP", tidy(2.0 * db(self.mix.peak.peak), 0.1));
+        let _ = write!(s, ", true peak {:.1} dBTP", tidy(2.0 * db(self.mix.peak.peak), 0.1));
+        // (what the output's own tanh takes is a finding, or fine)
+        if self.mix.stage == Stage::Limiter {
+            let _ = write!(s, ", the limiter takes up to {:.1} dB off", self.mix.most_taken());
+        }
+        s.push('\n');
 
         let wide = self.tracks.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).max(5);
         self.tracks_table(&mut s, wide, &account);
@@ -106,14 +108,9 @@ impl Heard {
             let heard = all.iter().filter(|a| a.1.heard).count();
             (!all.is_empty()).then(|| format!("{heard} of {}", all.len()))
         };
-        let mono = |t: usize| {
-            let ear = &self.tracks[t].ear;
-            Some(self.mono_loss(ear, ear.whole())).filter(|l| *l < MONO_TOLD_DB).map(|l| format!("{l:.0} dB"))
-        };
-        let columns: [(&str, Cell); 5] = [
+        let columns: [(&str, Cell); 4] = [
             ("heard", &|t| Some(format!("{:.0} %", 100.0 * share(&account.left[t])))),
             ("attacks heard", &attacks),
-            ("in mono", &mono),
             ("most at", &|t| Some(band(self.most_at(&self.tracks[t]), 1.0))),
             ("in tune", &|t| account.cents[t].map(|c| format!("{:+.0} c", tidy(c, 1.0)))),
         ];
@@ -199,7 +196,7 @@ impl Heard {
             false => format!("[\n    {}\n  ]", items.join(",\n    ")),
         };
         let (_, _, lufs) = self.mix.meter.levels(1.0);
-        let most = self.mix.taken.iter().fold(0.0f32, |m, t| m.max(*t));
+        let most = self.mix.most_taken();
         let mut s = format!(
             "{{\n  \"song\": {},\n  \"seconds\": {:.2},\n  \"notes\": {},\n  \"lufs\": {lufs:.2},\n  \"range\": {},\n  \
              \"true_peak\": {:.2},\n  \"stage\": \"{}\",\n  \"taken_db\": {most:.2},\n  \"low_end_mono_db\": {:.2},\n",
