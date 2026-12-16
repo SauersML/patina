@@ -95,11 +95,15 @@ pub struct Blow {
     /// where each mode is now
     state: Vec<[[f64; Q]; 2]>,
     head: Head,
-    /// the head's place and speed, the felt's compression and its last power
+    /// the head's place and speed, the felt's compression, that of the step
+    /// before, and its last power
     y: f64,
     v: f64,
     u: f64,
+    u_was: f64,
     felt_was: f64,
+    /// force of the last step, not yet in `state`
+    owed: f64,
     recent: [f64; RECENT],
     /// steps solved, the first of them that touched, and how many since one did
     t: usize,
@@ -127,7 +131,9 @@ impl Default for Blow {
             y: 0.0,
             v: 0.0,
             u: 0.0,
+            u_was: 0.0,
             felt_was: 0.0,
+            owed: 0.0,
             recent: [0.0; RECENT],
             t: 0,
             first: None,
@@ -193,7 +199,8 @@ impl Blow {
         }
         self.head = head;
         self.v = speed;
-        (self.u, self.felt_was, self.peak, self.contact) = (0.0, 0.0, 0.0, 0.0);
+        (self.u, self.u_was, self.felt_was, self.owed) = (0.0, 0.0, 0.0, 0.0);
+        (self.peak, self.contact) = (0.0, 0.0);
         (self.t, self.first, self.apart, self.given) = (0, None, 0, 0);
         self.wait = wait;
         (self.over, self.on) = (false, true);
@@ -242,50 +249,50 @@ impl Blow {
         let lag = head.relax / dt;
         let soft = self.give + 0.5 * dt * dt / head.mass;
         let mut free = [0.0f64; Q];
+        let f = self.owed;
         for (z, s) in self.state.iter_mut().zip(&self.step) {
             // (copied out: eight lanes for the compiler, not seven pointers
-            // that might meet)
-            let ([r, i], [wr, wi, sh, _, _]) = (*z, *s);
+            // that might meet; and the last step's force goes in on the way,
+            // so all of it is fetched and put back once a step)
+            let ([r, i], [wr, wi, sh, gr, gi]) = (*z, *s);
             for q in 0..Q {
-                z[0][q] = r[q] * wr[q] - i[q] * wi[q];
-                z[1][q] = r[q] * wi[q] + i[q] * wr[q];
-                free[q] += (r[q] * wr[q] - i[q] * wi[q]) * sh[q];
+                let (r, i) = (r[q] + f * gr[q], i[q] + f * gi[q]);
+                z[0][q] = r * wr[q] - i * wi[q];
+                z[1][q] = r * wi[q] + i * wr[q];
+                free[q] += (r * wr[q] - i * wi[q]) * sh[q];
             }
         }
         let ys: f64 = free.iter().sum();
         let u0 = self.y + self.v * dt - ys;
         let mut f = 0.0;
         if u0 > 0.0 {
-            // u + soft K((1 + lag) u^p - lag was) = u0, by Newton from
-            // the last compression
-            let mut u = if self.u > 0.0 { self.u.min(u0) } else { 0.5 * u0 };
+            // u + soft K((1 + lag) u^p - lag was) = u0, by Newton from where
+            // the last two compressions point. A power is most of the work:
+            // once a step is short, force and power go the rest of the way
+            // along their slopes
+            let ahead = if self.u_was > 0.0 { 2.0 * self.u - self.u_was } else { self.u };
+            let mut u = if self.u > 0.0 { ahead.max(0.05 * self.u).min(u0) } else { 0.5 * u0 };
+            let mut felt = 0.0;
             for _ in 0..12 {
                 let up1 = u.powf(head.p - 1.0);
                 let raw = head.k * ((1.0 + lag) * up1 * u - lag * self.felt_was);
                 let (fr, df) = if raw > 0.0 { (raw, head.k * (1.0 + lag) * head.p * up1) } else { (0.0, 0.0) };
                 let e = u + soft * fr - u0;
                 let nu = (u - e / (1.0 + soft * df)).clamp(0.05 * u, u0);
-                let done = (nu - u).abs() < 1e-9 * u0 + 1e-14;
+                let (go, r) = (nu - u, (nu - u) / u);
+                f = (fr + df * go).max(0.0);
+                felt = up1 * u * (1.0 + head.p * r * (1.0 + 0.5 * (head.p - 1.0) * r));
                 u = nu;
-                f = fr;
-                if done {
+                if go.abs() < 1e-5 * u0 + 1e-14 {
                     break;
                 }
             }
-            self.u = u;
-            self.felt_was = u.powf(head.p);
+            (self.u_was, self.u, self.felt_was) = (self.u, u, felt);
         } else {
-            self.u = 0.0;
-            self.felt_was = 0.0;
+            (self.u_was, self.u, self.felt_was) = (0.0, 0.0, 0.0);
         }
+        self.owed = f;
         if f > 0.0 {
-            for (z, s) in self.state.iter_mut().zip(&self.step) {
-                let ([r, i], [_, _, _, gr, gi]) = (*z, *s);
-                for q in 0..Q {
-                    z[0][q] = r[q] + f * gr[q];
-                    z[1][q] = i[q] + f * gi[q];
-                }
-            }
             self.peak = self.peak.max(f);
             let first = *self.first.get_or_insert(self.t);
             self.contact = (self.t - first + 1) as f64 * dt;
@@ -306,6 +313,38 @@ impl Blow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At every step force and compression agree with the felt's law, though
+    /// the last bit of the way to them is a straight line.
+    #[test]
+    fn the_felt_keeps_its_law() {
+        let anvil = Anvil::new(48000.0);
+        let modes: Vec<Mode> = (1..=60)
+            .map(|n| Mode { w: 2.0 * PI * 200.0 * n as f64, shape: (0.4 * n as f64).sin(), loss: 1.0 + 0.2 * n as f64, mass: 0.004 })
+            .collect();
+        for (k, p, speed) in [(4e9, 2.4, 0.3), (4e9, 2.4, 5.0), (1e8, 1.7, 2.0), (8e7, 2.05, 4.0)] {
+            let head = Head { mass: 0.009, k, p, relax: 1.5e-4 };
+            let mut b = Blow::with_room(modes.len());
+            b.aim(&anvil, &modes, 1e-9);
+            b.land(&anvil, head, speed, 0);
+            let lag = head.relax * anvil.rate();
+            let (mut touched, mut off, mut most) = (0, 0.0f64, 0.0f64);
+            while !b.over {
+                let was = b.felt_was;
+                b.solve(&anvil);
+                if b.u > 0.0 {
+                    let up = b.u.powf(p);
+                    let law = (k * ((1.0 + lag) * up - lag * was)).max(0.0);
+                    off = off.max((b.owed - law).abs());
+                    most = most.max(law);
+                    touched += 1;
+                    assert!((b.felt_was - up).abs() <= 1e-6 * up, "{:e} for {up:e}", b.felt_was);
+                }
+            }
+            assert!(touched > 50, "only {touched} steps in touch");
+            assert!(off < 1e-6 * most, "k {k:e} at {speed} m/s: {off:e} N off, of {most:e}");
+        }
+    }
 
     /// A blow is the same blow in any helpings, and it ends.
     #[test]
