@@ -90,13 +90,14 @@ channel, in the app and in a host such as Logic:
 | Dusty Break Kit | the same kit off an old tape: more room, less treble, a little unsteady |
 
 The keys are General MIDI's, in Logic's names (C1 is note 36): C1 kick, C#1 rim, D1
-snare, D#1 clap, F#1 closed hat, A#1 open hat, G1 B1 D2 toms, C#2 crash, D#2 ride, F2
-the ride's bell, A#0 a hand on the crash. The break kits have no toms, bell or hand.
-Soft keys are ghost notes.
+snare, D#1 clap, F#1 closed hat, G#1 the hats' pedal, A#1 open hat, G1 B1 D2 toms, C#2
+crash, D#2 ride, F2 the ride's bell, A#0 a hand on the crash. The break kits have no
+toms, bell or hand. The pedal closes an open hat with the foot, without a stick. Soft
+keys are ghost notes.
 
-With every other sound the drums are on channel 10, and on the thirteen lowest notes
+With every other sound the drums are on channel 10, and on the fourteen lowest notes
 of any channel: from C-2 (note 0) up kick, rim, snare, clap, closed hat, open hat,
-three toms, crash, ride, bell, hand. The switch Keys in the drum section (in a host
+three toms, crash, ride, bell, hand, pedal. The switch Keys in the drum section (in a host
 "Keys Play", in a patch `dr_keys 1`) gives them the whole keyboard.
 
 All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
