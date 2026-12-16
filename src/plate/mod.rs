@@ -1059,7 +1059,7 @@ impl PlateInstrument {
             if q.last > 0.0 {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
-                if gift <= 0.0 || q.given + gift < LENT {
+                if gift <= 0.0 || q.given + gift < 1e9 * LENT {
                     q.psi = led;
                     q.given = (q.given + gift).max(0.0);
                 }
