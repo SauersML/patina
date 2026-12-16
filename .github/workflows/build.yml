@@ -61,7 +61,7 @@ jobs:
         with:
           key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test
+      - run: cargo test --features editor
       # The default build leaves the plugin, its parameter table and its window out, and a check alone let a panic on
       # load through
       - run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
