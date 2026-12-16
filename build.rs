@@ -8,6 +8,7 @@
 fn main() {
     println!("cargo:rerun-if-changed=src/au/factory.m");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=PATINA_TEST");
 
     let macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let editor = std::env::var("CARGO_FEATURE_EDITOR").is_ok();
@@ -15,10 +16,14 @@ fn main() {
         return;
     }
 
-    cc::Build::new()
-        .file("src/au/factory.m")
-        .flag("-fno-objc-arc")
-        .compile("patina_au_factory");
+    let mut factory = cc::Build::new();
+    factory.file("src/au/factory.m").flag("-fno-objc-arc");
+    // Class names are shared by the whole process: a test build needs its own
+    // next to an installed Patina (src/au/mod.rs, TEST_BUILD)
+    if std::env::var("PATINA_TEST").is_ok_and(|v| !v.is_empty()) {
+        factory.define("PatinaAUViewFactory", "PatinaTestAUViewFactory");
+    }
+    factory.compile("patina_au_factory");
 
     println!("cargo:rustc-link-lib=framework=AppKit");
     println!("cargo:rustc-link-lib=framework=Foundation");

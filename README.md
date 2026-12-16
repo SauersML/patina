@@ -81,7 +81,9 @@ driven by one shared parameter table (`src/host_params.rs`):
   and glyphs — software-rendered (`src/editor.rs`, `src/au/raster.rs`) and
   vended as a CocoaUI view (`src/au/cocoa.rs`) that survives Logic's
   out-of-process view host by drawing through AppKit's `drawRect:` cycle.
-  Build with `--no-default-features --features au`.
+  Build with `--no-default-features --features au`. To try a change next to an
+  installed Patina, put `PATINA_TEST=1` in front of the script: that builds
+  **Patina Test**, which Logic treats as a plug-in of its own.
 
 On macOS the git hooks install all three automatically after every commit
 (`scripts/install-plugins.sh`).
