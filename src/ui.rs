@@ -1941,6 +1941,27 @@ mod tests {
     }
 
     #[test]
+    fn the_tuner_takes_space_and_leaves_the_letters_to_the_keyboard() {
+        let song = roll::tests::Song::new("letters");
+        let mut hand = Hand::new();
+        hand.ui.set_tuner(song.page(), true);
+        hand.frame(vec![]);
+        let down = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        hand.frame(vec![down(egui::Key::Space)]);
+        assert!(hand.ui.pressed_keys.is_empty(), "Space plays a note");
+        // (a page without a line to the song says why it stays as it is)
+        assert!(hand.find("Space can't play the song together with --osc.").is_some());
+        hand.frame(vec![down(egui::Key::Q)]);
+        assert!(hand.ui.pressed_keys.contains_key(&egui::Key::Q), "Q plays none");
+    }
+
+    #[test]
     fn the_doorbell_rings_once_for_each_change() {
         let mut vm = VoiceManager::new(48000.0, 10);
         let (bell, mut seen) = (Doorbell::default(), None);

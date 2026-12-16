@@ -1769,6 +1769,39 @@ pub fn render_offline_set(
     render_offline_threads(song, sample_rate, solo, 1)
 }
 
+impl Song {
+    /// A copy to play (`watch::Line::play`). It knows which tracks are tuned takes;
+    /// what came of the tuning, which only the note page needs, stays here.
+    pub fn copy_to_play(&mut self) -> Song {
+        let results: Vec<_> = self.vocals.iter_mut().map(|v| v.result.take()).collect();
+        let copy = self.clone();
+        self.vocals.iter_mut().zip(results).for_each(|(v, result)| v.result = result);
+        copy
+    }
+
+    /// Put an edited take in, where the song would have it if the edit had been in
+    /// its text.
+    pub fn change_reel(&mut self, reel: &crate::sampler::Reel) {
+        let Some(on) = self.samplers.get_mut(reel.slot).filter(|on| on.cfg.placed.is_some()) else { return };
+        (on.data, on.cfg.placed) = (Arc::clone(&reel.data), Some(reel.placed));
+        let secs = reel.data.frames() as f64 / reel.data.rate.max(1) as f64;
+        let its = crate::sampler::SAMPLER_CHANNEL_BASE + reel.slot as u16;
+        let (notes, others): (Vec<SongEvent>, Vec<SongEvent>) =
+            std::mem::take(&mut self.events).into_iter().partition(|e| match e.kind {
+                EventKind::NoteOn { channel, .. } | EventKind::NoteOff { channel, .. } => channel == its,
+                _ => false,
+            });
+        self.events = others;
+        for mut e in notes {
+            let starts = matches!(e.kind, EventKind::NoteOn { .. });
+            let at = if starts { reel.placed.start } else { reel.placed.start + secs + 0.01 };
+            e.time = (at - crate::worn::early(&self.mix, &e.kind)).max(0.0);
+            let i = self.events.partition_point(|x| x.time <= e.time);
+            self.events.insert(i, e);
+        }
+    }
+}
+
 /// When `song` is over, tail included.
 pub(crate) fn end_seconds(song: &Song) -> f64 {
     song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds

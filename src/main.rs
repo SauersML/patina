@@ -13,8 +13,8 @@ use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
 use patina::tune::booth::{self, Booth, Speaker};
+use patina::tune::roll;
 use patina::tune::splice::Tray;
-use patina::tune::{roll, Vocal};
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
 
@@ -74,7 +74,9 @@ struct SynthApp {
     scanned_at: Instant,
 }
 
-/// The song that plays, and what follows its file (`--watch`).
+/// The song that plays, and what puts another one in its place: when its file is
+/// saved (`--watch`), or when the note page asks for it. (Not with `--osc`, whose
+/// player belongs to one engine.)
 type Deck = (song::Player, Option<patina::watch::Relay>);
 
 /// Voices a live engine has.
@@ -90,18 +92,24 @@ struct Order {
 }
 
 impl Order {
-    /// An engine for `rate` with everything on it, and the song's vocals. The
-    /// window edits their notes; the song plays them as they are in its file
-    /// now, until an edit comes through the tray.
-    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<Deck>, Vec<Vocal>), Box<dyn std::error::Error>> {
+    /// An engine for `rate` with everything on it, and the song as it was read, for
+    /// the note page. The song that plays is a copy, until an edit comes through the
+    /// tray. `osc`: another program plays on the engine too.
+    fn set_up(
+        &self,
+        rate: f32,
+        osc: bool,
+    ) -> Result<(VoiceManager, Option<Deck>, Option<song::Song>), Box<dyn std::error::Error>> {
         let mut engine = VoiceManager::new(rate, VOICES);
         // (until the first block)
         engine.nobody_listens = true;
         let Some(path) = &self.song else {
-            return Ok((engine, None, Vec::new()));
+            return Ok((engine, None, None));
         };
         let seen = self.watch.then(|| patina::watch::look(path));
-        let mut song = song::load_song_with_patch(path, self.patch.as_deref())?;
+        let mut read = song::load_song_with_patch(path, self.patch.as_deref())?;
+        // (before the keyboard's sounds are added: a new engine adds its own)
+        let mut song = read.copy_to_play();
         println!("Song: playing {} events", song.events.len());
         let sounds = self
             .keys
@@ -109,11 +117,10 @@ impl Order {
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
-        let relay = seen.map(|seen| {
+        let relay = (!osc).then(|| {
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
-            patina::watch::follow(path, Some(seen), self.patch.as_deref(), &song, &offers, rate, VOICES)
+            patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
-        let vocals = std::mem::take(&mut song.vocals);
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
             println!("Keys: {}", sound.offer.name);
@@ -122,7 +129,7 @@ impl Order {
             }
         }
         patina::keys::open(sounds, &mut engine);
-        Ok((engine, Some((player, relay)), vocals))
+        Ok((engine, Some((player, relay)), Some(read)))
     }
 }
 
@@ -486,14 +493,14 @@ fn window(vm: Arc<Mutex<VoiceManager>>, song: bool) -> SynthUI {
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
-    let (mut engine, deck, vocals) = order.set_up(rate)?;
+    let (mut engine, deck, read) = order.set_up(rate, osc.is_some())?;
     // (without an output the speaker goes, and the note page is silent)
     let tray: Arc<Tray> = Arc::default();
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
     // (before the audio callback has the relay)
     let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
-    let tuner = order.song.as_deref().and_then(|path| {
-        roll::Page::open(path, vocals, booth, line).unwrap_or_else(|e| {
+    let tuner = order.song.as_deref().zip(read).and_then(|(path, read)| {
+        roll::Page::open(path, read, booth, line).unwrap_or_else(|e| {
             eprintln!("the tuner stays closed: {e}");
             None
         })
@@ -665,9 +672,7 @@ fn write_data<T>(
     // (before the song goes on: its drums are pads too)
     vm.nobody_listens = false;
     speaker.start_block();
-    // (With `--watch` an edit on the note page is heard once it is saved: the
-    // next engine reads it in the file, and may have the take in another slot.)
-    if let Some((player, None)) = deck.as_mut() {
+    if let Some((player, _)) = deck.as_mut() {
         speaker.meet(&mut vm, player);
     }
     let mut peak = 0.0f32;
@@ -1027,7 +1032,7 @@ mod tests {
     #[test]
     fn keys_pressed_before_the_first_block_do_not_strike_in_it() {
         let order = super::Order { song: None, patch: None, keys: None, watch: false };
-        let (mut engine, ..) = order.set_up(48_000.0).unwrap();
+        let (mut engine, ..) = order.set_up(48_000.0, false).unwrap();
         engine.note_on(60, 0.8);
         assert!(!engine.held_note_states().contains(&true));
     }
@@ -1172,22 +1177,22 @@ mod tests {
         assert!(said.starts_with("Patina can't open its window: no graphics driver"), "{said}");
     }
 
-    /// The note page then plays an edited phrase alone.
+    /// With `--osc` nothing else can take its place, and the page knows it all the same.
     #[test]
-    fn a_song_that_is_followed_takes_nothing_from_the_note_page() {
+    fn the_note_page_knows_where_the_song_is() {
         use super::*;
-        let on_the_page = |watch: bool| {
+        let on_the_page = |alone: bool| {
             let mut vm = VoiceManager::new(48_000.0, VOICES);
             let song = song::parse_song_text("bpm 120\ntrack a\nC4:4\n").unwrap();
             let follow = || patina::watch::follow("", None, None, &song, &[], 48_000.0, VOICES);
-            let relay = watch.then(follow);
+            let relay = (!alone).then(follow);
             let mut deck = (song::Player::new(&mut vm, song), relay);
             let (vm, bell) = (Mutex::new(vm), Doorbell::default());
             let (booth, mut speaker) = booth::open(48_000.0, Arc::default());
             write_data(&mut [0.0f32; 64], 2, &vm, Some(&mut deck), None, None, &mut speaker, &bell, &mut None);
             booth.song().is_some()
         };
-        assert_eq!([false, true].map(on_the_page), [true, false]);
+        assert_eq!([false, true].map(on_the_page), [true, true]);
     }
 
     #[test]

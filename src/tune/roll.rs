@@ -12,10 +12,13 @@
 // sung again and played alone. All of it is `tune` lines (desk.rs), and the
 // song file is written by Cmd-S only.
 //
+// Space plays the whole song from the bar before that phrase, with every edit, and
+// stops it again: a new engine begins there (`Line::play`, watch.rs).
+//
 // Seconds here are those of the tuned take, where a note may start earlier
 // or later than it was sung (`Take::map` leads from one to the other).
 
-use super::booth::{Booth, Part};
+use super::booth::{phrase, Booth, Part};
 use super::desk::{self, Change, Desk, Saved};
 use super::notes::{self, Note};
 use super::resynth::TimeMap;
@@ -24,6 +27,7 @@ use super::{plan, target_curve, time_map, Analysis, NoteSettings, Pick, PitchSet
 use super::{Request, Select, Vocal};
 use crate::panel::{self, INSET, PHOSPHOR, TOUCH, TOUCH_DEEP, WELL_LINE, WELL_TXT, WELL_TXT_HOVER};
 use crate::sampler::SampleData;
+use crate::song::{end_seconds, Song};
 use crate::watch::Line;
 use eframe::egui::epaint::Mesh;
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -80,14 +84,17 @@ const STILL: f32 = 3.0;
 /// time at least, and in one and a half times what the last edit took.
 const SOON_S: f64 = 3.0;
 const READY_S: f64 = 0.5;
+/// Space plays from this much before a bar, seconds: the song fades in there, and
+/// what comes on the bar keeps its attack.
+const BEFORE_BAR_S: f64 = 0.05;
 /// The lowest and the highest pitch a note can be dragged to: C0 and C9.
 const LOWEST: f64 = 1200.0;
 const HIGHEST: f64 = 12000.0;
 
 const HINT: &str = if cfg!(target_os = "macos") {
-    "Drag a note, with Shift in cents. Double-click puts it back. Option-click cuts."
+    "Drag a note, with Shift in cents. Double-click puts it back. Option-click cuts. Space plays the song."
 } else {
-    "Drag a note, with Shift in cents. Double-click puts it back. Alt-click cuts."
+    "Drag a note, with Shift in cents. Double-click puts it back. Alt-click cuts. Space plays the song."
 };
 
 /// `A3 -22c`.
@@ -309,6 +316,16 @@ struct Drag {
     target: Vec<f64>,
 }
 
+/// What Space has made of the song.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Course {
+    /// It plays as it was opened.
+    Own,
+    /// From this beat, which is at this second, until it is over.
+    From { beat: f64, secs: f64, ends: f64 },
+    Silent,
+}
+
 /// The note editor's page.
 pub struct Page {
     path: String,
@@ -317,13 +334,19 @@ pub struct Page {
     shown: usize,
     booth: Arc<Booth>,
     splicer: Splicer,
-    /// The song that plays goes on with its file whenever that is saved
-    /// (`--watch`), and says so here. It has the edits from there, and takes
-    /// none from the page.
+    /// To the song that plays, unless `--osc` plays on its engine too. If it goes
+    /// on with its file whenever that is saved (`--watch`), it says so here, has
+    /// its edits from there, and takes none from the page.
     line: Option<Line>,
-    /// The text it went on with, and its vocals, while edits made here that
-    /// are not saved stand in the way.
-    news: Option<(String, Vec<Vocal>)>,
+    /// The text it went on with, and its song, while edits made here that are not
+    /// saved stand in the way.
+    news: Option<(String, Song)>,
+    course: Course,
+    /// What Space has asked for, until it is heard, and whether the thread knows.
+    coming: Option<Course>,
+    told: bool,
+    /// The second of the take where a note was last clicked or moved.
+    touched: Option<f64>,
     /// The second at the left edge, how many are in view, the cents at the
     /// top, and the rows there are.
     from: f64,
@@ -345,18 +368,17 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page for the song at `path`, if it has a vocal; with a line, if the
-    /// song that plays follows its file.
+    /// The page for the song read from `path`, if it has a vocal, with a line to
+    /// the song that plays.
     pub fn open(
         path: &str,
-        vocals: Vec<Vocal>,
+        mut song: Song,
         booth: Arc<Booth>,
         line: Option<Line>,
     ) -> Result<Option<Page>, String> {
-        let mut takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
-        if line.is_some() {
-            takes.iter_mut().for_each(|take| take.deck = None);
-        }
+        let to_play = song.copy_to_play();
+        let takes: Vec<Take> = song.vocals.into_iter().filter_map(Take::new).collect();
+        let tray = (!line.as_ref().is_some_and(Line::follows)).then(|| Arc::clone(booth.tray()));
         if takes.is_empty() {
             return Ok(None);
         }
@@ -365,10 +387,14 @@ impl Page {
             desk: Desk::open(Path::new(path))?,
             takes,
             shown: 0,
-            splicer: Splicer::new(Arc::clone(booth.tray())),
+            splicer: Splicer::new(to_play, tray),
             booth,
             line,
             news: None,
+            course: Course::Own,
+            coming: None,
+            told: false,
+            touched: None,
             from: 0.0,
             secs: OPEN_S,
             top: f64::MAX,
@@ -426,7 +452,12 @@ impl Page {
         self.top = f64::MAX;
         self.secs = OPEN_S.min(to - from).max(MIN_S);
         self.from = take.plans.first().map_or(from, |p| p.out_start - 0.3);
-        (self.drag, self.clicked) = (None, None);
+        (self.drag, self.clicked, self.touched) = (None, None, None);
+    }
+
+    /// Does the song that plays go on with its file?
+    fn follows(&self) -> bool {
+        self.line.as_ref().is_some_and(Line::follows)
     }
 
     /// Bring every take up to the text. The first one that changed.
@@ -491,8 +522,10 @@ impl Page {
     /// may be through with it by now.
     fn hear(&self, secs: f64, took: f64) {
         let take = &self.takes[self.shown];
+        let there = take.deck.is_some() && !self.follows();
+        let plays = self.coming.is_none() && self.course != Course::Silent;
         let soon = |k: usize| {
-            let song = self.booth.song().filter(|_| take.deck.is_some())?;
+            let song = self.booth.song().filter(|_| there && plays)?;
             let (now, p) = (song - take.vocal.at_s, &take.plans[k]);
             let ready = READY_S.max(1.5 * took);
             Some(p.out_start - now <= SOON_S && p.out_end - now >= ready)
@@ -507,7 +540,7 @@ impl Page {
     fn save(&mut self) {
         match self.desk.save() {
             Ok(Saved::Yes) => {
-                let said = if self.line.is_some() {
+                let said = if self.follows() {
                     "Saved."
                 } else if self.takes.iter().any(|t| t.deck.is_none()) {
                     "Saved. The song plays it when it is opened again."
@@ -537,14 +570,14 @@ impl Page {
         if self.drag.is_some() || self.reading.is_some() {
             return; // (the news waits)
         }
-        let fresh = self.line.as_ref().and_then(Line::vocals);
+        let fresh = self.line.as_ref().and_then(Line::song);
         let asks = fresh.is_some();
         self.news = fresh.or(self.news.take());
         // (once "Not now" was the answer, it waits for the edits to be undone)
         if self.unsaved() && !asks {
             return;
         }
-        let Some((text, vocals)) = self.news.take() else { return };
+        let Some((text, song)) = self.news.take() else { return };
         let current = self.desk.is_current();
         if current {
             self.ask = None; // saved here, or read since
@@ -553,19 +586,26 @@ impl Page {
             // (if the file has changed again since, that comes next)
             if self.behind {
                 self.said.clear();
-                self.take_up(vocals);
             }
+            self.take_over(song);
         } else if current {
             // an older text: the page is further already
         } else if self.unsaved() {
-            self.news = Some((text, vocals));
+            self.news = Some((text, song));
             self.ask();
         } else {
             self.ask = None;
             self.desk.go_on(text);
             self.said = "The song file was changed. This is how it is now.".to_string();
-            self.take_up(vocals);
+            self.take_over(song);
         }
+    }
+
+    /// The song that plays is this one now, and Space plays it too.
+    fn take_over(&mut self, mut song: Song) {
+        // (an edit that is still being sung goes into the old one)
+        self.splicer = Splicer::new(song.copy_to_play(), None);
+        self.take_up(song.vocals);
     }
 
     /// The file is theirs, with or without the edits made here. Whatever
@@ -578,8 +618,8 @@ impl Page {
             return;
         }
         // (unless the song that plays has just read that very text)
-        if let Some((_, vocals)) = self.news.take().filter(|news| self.desk.has_read(&news.0)) {
-            self.take_up(vocals);
+        if let Some((_, song)) = self.news.take().filter(|news| self.desk.has_read(&news.0)) {
+            self.take_over(song);
             return;
         }
         let path = self.path.clone();
@@ -617,11 +657,14 @@ impl Page {
         self.behind = false;
         let track = self.takes[self.shown].vocal.track.clone();
         let mut takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
-        takes.iter_mut().for_each(|take| take.plays_among(&self.takes));
+        if !self.follows() {
+            takes.iter_mut().for_each(|take| take.plays_among(&self.takes));
+        }
         if takes.is_empty() {
             self.said = "The song has no vocal any more.".to_string();
+            self.takes.iter_mut().for_each(|take| take.deck = None);
         } else {
-            if self.line.is_none() && takes.iter().any(|t| t.deck.is_none()) {
+            if !self.follows() && takes.iter().any(|t| t.deck.is_none()) {
                 self.said = "The song plays on as it was. Open it again to hear the file.".to_string();
             }
             self.takes = takes;
@@ -645,9 +688,85 @@ impl Page {
         }
     }
 
+    /// Space: the song from the bar before the phrase in hand, or silence again.
+    fn space(&mut self, ui: &egui::Ui) {
+        let struck = |e: &egui::Event| {
+            let egui::Event::Key { key, pressed, repeat, modifiers, .. } = e else { return false };
+            *key == Key::Space && *pressed && !*repeat && modifiers.is_none()
+        };
+        // (whoever types, or has gone to a button with Tab, means that)
+        let ours = self.drag.is_none() && !ui.ctx().wants_keyboard_input();
+        if !ours || !ui.input(|i| i.events.iter().any(struck)) {
+            return;
+        }
+        if self.line.is_none() {
+            self.said = "Space can't play the song together with --osc.".to_string();
+            return;
+        }
+        self.booth.stop();
+        self.told = false;
+        let heard = self.coming.is_some() || self.booth.song().is_some();
+        if heard && matches!(self.coming.unwrap_or(self.course), Course::From { .. }) {
+            self.coming = Some(Course::Silent);
+            self.said.clear();
+            return;
+        }
+        let song = self.splicer.song();
+        let take = &self.takes[self.shown];
+        // The note last touched, or the first one in view
+        let in_view = || take.plans.iter().position(|p| p.out_end > self.from);
+        let note = self.touched.and_then(|t| self.near(t)).or_else(in_view);
+        let sung = note.map_or(self.from, |k| take.plans[phrase(&take.an.notes, k).0].out_start);
+        let beat = song.clock.bars.bar_before(take.vocal.beat_of(take.vocal.at_s + sung));
+        self.coming = Some(Course::From { beat, secs: take.vocal.secs_of(beat), ends: end_seconds(&song) });
+        // (seen at once: in a busy song it takes a moment until it is heard)
+        self.said = format!("Going to beat {beat}.");
+    }
+
+    /// Tell the thread what Space wants, and hear what became of it.
+    fn send(&mut self) {
+        let over = |now: f64| matches!(self.course, Course::From { ends, .. } if now >= ends);
+        if self.coming.is_none() && self.booth.song().is_some_and(over) {
+            self.course = Course::Own;
+            self.said.clear();
+        }
+        let (Some(line), Some(coming)) = (&self.line, self.coming) else { return };
+        if !self.told {
+            // (with `--watch` an edit that is sung later doesn't reach the song)
+            if line.follows() && self.splicer.busy() {
+                return;
+            }
+            let from = match coming {
+                Course::From { secs, .. } => Some((secs - BEFORE_BAR_S).max(0.0)),
+                _ => None,
+            };
+            line.play(self.splicer.song(), from);
+            self.told = true;
+        }
+        let Some(answer) = line.answer() else { return };
+        self.coming = None;
+        if let Err(e) = answer {
+            self.said = format!("Space: {e}.");
+            return;
+        }
+        self.splicer.catch_up();
+        self.course = coming;
+        if let Course::From { beat, .. } = coming {
+            self.said = format!("Plays from beat {beat}. Space stops it.");
+        }
+    }
+
+    /// The song's second, while it plays from where Space has sent it.
+    fn sent(&self) -> Option<f64> {
+        let on = self.coming.is_none() && matches!(self.course, Course::From { .. });
+        self.booth.song().filter(|_| on)
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.finish_reading(ui.ctx());
         self.keep_up();
+        self.space(ui);
+        self.send();
         if self.splicer.failed() {
             self.said = "This take could not be sung. The song goes on as it was.".to_string();
         }
@@ -668,7 +787,7 @@ impl Page {
         let pointer = response.hover_pos().filter(|_| ready);
         self.draw(ui, &self.view(field), pointer);
         self.strip(ui, Rect::from_min_max(pos2(well.left(), well.bottom() - STRIP_H), well.max));
-        if self.booth.busy() {
+        if self.booth.busy() || self.coming.is_some() || self.sent().is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         } else if self.splicer.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -775,6 +894,7 @@ impl Page {
         let take = &self.takes[self.shown];
         let (n, now) = (&take.an.notes[drag.note], take.plans[drag.note].to);
         let middle = 0.5 * (n.start + n.end);
+        self.touched = Some(middle);
         if let Some(to) = drag.to.filter(|to| (to - now).abs() >= 0.5) {
             let pitch = format!("pitch={}", notes::name_of(to));
             let took = self.splicer.took();
@@ -792,6 +912,7 @@ impl Page {
         let take = &self.takes[self.shown];
         if alt {
             if let Some(t) = self.cut_here(view, at) {
+                self.touched = Some(t);
                 self.change(&Change::Cut(t));
             }
             return;
@@ -805,6 +926,7 @@ impl Page {
             return;
         };
         let middle = 0.5 * (take.an.notes[k].start + take.an.notes[k].end);
+        self.touched = Some(middle);
         let took = self.splicer.took();
         let edited = double && before == Some(k) && self.change(&Change::PutBack(k));
         self.clicked = Some(k);
@@ -859,7 +981,8 @@ impl Page {
             let font = FontId::proportional(13.0);
             painter.text(view.field.center(), Align2::CENTER_CENTER, text, font, WELL_TXT);
         }
-        if let Some(now) = self.booth.now() {
+        let song = self.sent().map(|now| now - take.vocal.at_s);
+        if let Some(now) = self.booth.now().or(song) {
             let x = view.x(now);
             let ends = [pos2(x, view.field.top()), pos2(x, view.field.bottom())];
             painter.line_segment(ends, Stroke::new(1.0_f32, PHOSPHOR.gamma_multiply(0.6)));
@@ -1203,11 +1326,11 @@ pub(crate) mod tests {
             self.page_on(device())
         }
         fn page_on(&self, booth: Arc<Booth>) -> Page {
-            self.page_of(booth, false)
+            self.page_of(booth, None)
         }
-        fn page_of(&self, booth: Arc<Booth>, follows: bool) -> Page {
-            let vocals = load_song(&self.path()).unwrap().vocals;
-            let page = Page::open(&self.path(), vocals, booth, follows.then(Line::idle)).unwrap().unwrap();
+        fn page_of(&self, booth: Arc<Booth>, line: Option<Line>) -> Page {
+            let song = load_song(&self.path()).unwrap();
+            let page = Page::open(&self.path(), song, booth, line).unwrap().unwrap();
             assert_eq!(page.takes[0].plans.len(), 3, "{:?}", page.takes[0].an.notes);
             page
         }
@@ -1233,9 +1356,9 @@ pub(crate) mod tests {
     #[test]
     fn a_chord_track_has_no_page() {
         let song = Song::new("chords");
-        let mut vocals = crate::song::load_song(&song.path()).unwrap().vocals;
-        vocals[0].request.chords = true;
-        assert!(Page::open(&song.path(), vocals, device(), None)
+        let mut read = load_song(&song.path()).unwrap();
+        read.vocals[0].request.chords = true;
+        assert!(Page::open(&song.path(), read, device(), None)
             .unwrap()
             .is_none());
     }
@@ -1583,7 +1706,7 @@ pub(crate) mod tests {
         std::fs::write(song.path(), song.text() + "bounce b from 0..4 tracks=lead\n").unwrap();
         let as_read = Stage::new(&song.path()).play(5.0);
         let tray: Arc<Tray> = Arc::default();
-        let open = || Player::new(song.page_of(device_for(Arc::clone(&tray)), true));
+        let open = || Player::new(song.page_of(device_for(Arc::clone(&tray)), Some(Line::idle(true))));
         let mut player = open();
         // (without `--watch` the song would have this edit in two seconds)
         player.page.booth.song_is_at(1.5);
@@ -1608,21 +1731,21 @@ pub(crate) mod tests {
         player.click_on("Take the file as it is");
         player.read();
         let take = &player.page.takes[0];
-        assert!(take.vocal.at_beat == 8.0 && take.deck.is_none());
+        assert_eq!(take.vocal.at_beat, 8.0);
         assert_eq!(player.page.said, "");
     }
 
     /// Another hand saves this text, and the song that plays goes on with it.
     fn saved_elsewhere(song: &Song, page: &Page, text: &str) {
         std::fs::write(song.path(), text).unwrap();
-        page.line.as_ref().unwrap().say(text, load_song(&song.path()).unwrap().vocals);
+        page.line.as_ref().unwrap().say(text, load_song(&song.path()).unwrap());
     }
 
     #[test]
     fn the_page_goes_on_with_a_file_that_is_saved_elsewhere() {
         let song = Song::new("goes-on");
         let first = song.text();
-        let mut player = Player::new(song.page_of(device(), true));
+        let mut player = Player::new(song.page_of(device(), Some(Line::idle(true))));
         let theirs = first.replace("at=4", "at=8") + "tune lead 3 pitch=E3\n";
         // An edit is undone, to compare, and just then somebody else saves
         let (from, row) = (player.note(0), player.view().row);
@@ -1647,7 +1770,7 @@ pub(crate) mod tests {
         assert!(player.page.desk.text() == theirs && !player.page.unsaved());
 
         // News of a text the file no longer has: the page is further already
-        let old = load_song(&song.path()).unwrap().vocals;
+        let old = load_song(&song.path()).unwrap();
         player.page.line.as_ref().unwrap().say(&first, old);
         player.frame(vec![]);
         assert!(player.page.desk.text() == theirs && player.page.ask.is_none());
@@ -1670,7 +1793,7 @@ pub(crate) mod tests {
         for answer in ["Take the file as it is", "Keep my edits", "Not now"] {
             let song = Song::new(&format!("unasked-{}", answer.len()));
             let first = song.text();
-            let mut player = Player::new(song.page_of(device(), true));
+            let mut player = Player::new(song.page_of(device(), Some(Line::idle(true))));
             let theirs = first.replace("at=4", "at=8") + "tune lead 3 pitch=E3\n";
             // it comes while a note is in the hand: first that is let go
             let (from, row) = (player.note(0), player.view().row);
@@ -1720,7 +1843,7 @@ pub(crate) mod tests {
     #[test]
     fn a_page_that_could_not_read_the_song_has_it_from_the_one_that_plays() {
         let song = Song::new("behind");
-        let mut player = Player::new(song.page_of(device(), true));
+        let mut player = Player::new(song.page_of(device(), Some(Line::idle(true))));
         let theirs = song.text().replace("at=4", "at=8");
         std::fs::write(song.path(), &theirs).unwrap();
         player.press(Modifiers::COMMAND, Key::S);
@@ -1739,6 +1862,179 @@ pub(crate) mod tests {
         player.frame(vec![]);
         assert_eq!(player.page.takes[0].vocal.at_beat, 8.0);
         assert_eq!(player.page.said, "");
+    }
+
+    /// What Space has asked of the song that plays: from which second.
+    fn wished(player: &Player) -> Option<Option<f64>> {
+        player.page.line.as_ref().unwrap().wished().map(|(_, from)| from)
+    }
+
+    fn became(player: &mut Player, answer: Result<(), String>) {
+        player.page.line.as_ref().unwrap().say_became(answer);
+        player.frame(vec![]);
+    }
+
+    #[test]
+    fn space_plays_from_the_bar_before_the_phrase_and_stops() {
+        let song = Song::new("space");
+        // The first phrase begins on beat 14, G3 on 17.4: bars of four beats, and
+        // two beats are a second
+        song.write("", 14.0, "");
+        let mut player = Player::new(song.page_of(device(), Some(Line::idle(false))));
+        let from = |beat: f64| Some(Some(0.5 * beat - BEFORE_BAR_S));
+        let near = |a: Option<Option<f64>>, b: Option<Option<f64>>| match (a, b) {
+            (Some(Some(a)), Some(Some(b))) => (a - b).abs() < 1e-6,
+            _ => a == b,
+        };
+        let space = |player: &mut Player| {
+            player.press(Modifiers::NONE, Key::Space);
+            wished(player)
+        };
+        // Nothing was touched yet: the first note in view. The page says so at once
+        let first = space(&mut player);
+        assert!(near(first, from(8.0)), "{first:?}");
+        assert_eq!(player.page.said, "Going to beat 8.");
+        became(&mut player, Ok(()));
+        player.page.booth.song_is_at(4.0);
+        assert_eq!(player.page.said, "Plays from beat 8. Space stops it.");
+        assert_eq!(space(&mut player), Some(None), "it doesn't stop");
+        became(&mut player, Ok(()));
+        // The same place again, and another one once G3 was touched
+        assert!(near(space(&mut player), from(8.0)));
+        became(&mut player, Ok(()));
+        let at = player.note(2);
+        player.click(at);
+        assert_eq!(space(&mut player), Some(None));
+        became(&mut player, Ok(()));
+        assert!(near(space(&mut player), from(12.0)));
+        // Pressed again before it is heard, it doesn't come at all
+        assert_eq!(space(&mut player), Some(None));
+        became(&mut player, Ok(()));
+        // Over by itself, it has nothing left to stop
+        assert!(near(space(&mut player), from(12.0)));
+        became(&mut player, Ok(()));
+        player.page.booth.song_is_at(1000.0);
+        player.frame(vec![]);
+        assert_eq!(player.page.said, "");
+        assert!(near(space(&mut player), from(12.0)));
+        became(&mut player, Err("there is no sound output".into()));
+        assert_eq!(player.page.said, "Space: there is no sound output.");
+    }
+
+    #[test]
+    fn space_is_left_to_whoever_types_and_doesnt_repeat() {
+        let song = Song::new("typing");
+        let mut player = Player::new(song.page_of(device(), Some(Line::idle(false))));
+        player.ctx.memory_mut(|m| m.request_focus(egui::Id::new("a text field")));
+        player.press(Modifiers::NONE, Key::Space);
+        assert_eq!(wished(&player), None, "a space that was typed plays the song");
+        player.press(Modifiers::COMMAND, Key::Space);
+        assert_eq!(wished(&player), None, "Cmd-Space is the system's");
+        let down = |repeat| Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat,
+            modifiers: Modifiers::NONE,
+        };
+        player.frame(vec![down(false)]);
+        assert!(matches!(wished(&player), Some(Some(_))));
+        player.frame(vec![down(true)]);
+        assert_eq!(wished(&player), None, "a key that is held stops the song");
+        // With `--osc` there is no line
+        let mut player = Player::new(song.page());
+        player.press(Modifiers::NONE, Key::Space);
+        assert!(player.page.said.contains("--osc"), "{}", player.page.said);
+    }
+
+    /// The reel of the vocal in this song.
+    fn reel(song: &crate::song::Song) -> Vec<f32> {
+        song.samplers[song.vocals[0].slot].data.left.clone()
+    }
+
+    /// What Space has sent, and the song as it would be if the page were saved.
+    fn sent_and_saved(song: &Song, page: &Page) -> [crate::song::Song; 2] {
+        let (sent, _) = page.line.as_ref().unwrap().wished().unwrap();
+        let edited = song.0.join("edited.song");
+        std::fs::write(&edited, page.desk.text()).unwrap();
+        let saved = load_song(edited.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&edited).unwrap();
+        [sent, saved]
+    }
+
+    #[test]
+    fn space_plays_the_edits_that_are_not_saved() {
+        let song = Song::new("unsaved-space");
+        let as_read = reel(&load_song(&song.path()).unwrap());
+        for follows in [false, true] {
+            let mut stage = Stage::new(&song.path());
+            let line = Some(Line::idle(follows));
+            let mut player = Player::new(song.page_of(device_for(Arc::clone(&stage.tray)), line));
+            let (from, row) = (player.note(2), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            sung(&player.page);
+            player.press(Modifiers::NONE, Key::Space);
+            let [sent, saved] = sent_and_saved(&song, &player.page).map(|song| reel(&song));
+            assert!(sent == saved && sent != as_read, "follows: {follows}");
+            // An edit that is sung on the way: the engine before has fetched it
+            let (from, row) = (player.note(0), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            sung(&player.page);
+            stage.play(0.1);
+            assert_eq!(stage.waiting(), 0);
+            became(&mut player, Ok(()));
+            // (with `--watch` the song that plays has its edits from its file)
+            assert_eq!(stage.waiting(), if follows { 0 } else { 1 });
+        }
+    }
+
+    #[test]
+    fn with_watch_space_plays_the_song_that_was_saved_last() {
+        let song = Song::new("watch-space");
+        let mut player = Player::new(song.page_of(device(), Some(Line::idle(true))));
+        let theirs = song.text().replace("at=4", "at=8") + "tune lead 3 pitch=E3\n";
+        saved_elsewhere(&song, &player.page, &theirs);
+        player.frame(vec![]);
+        player.press(Modifiers::NONE, Key::Space);
+        let (sent, from) = player.page.line.as_ref().unwrap().wished().unwrap();
+        assert!(sent.vocals[0].at_beat == 8.0 && reel(&sent) == reel(&load_song(&song.path()).unwrap()));
+        assert!((from.unwrap() - (2.0 - BEFORE_BAR_S)).abs() < 1e-6, "{from:?}");
+        // Saved here, and edited once more before the saved song is heard
+        for (k, save) in [(2, true), (0, false)] {
+            let (from, row) = (player.note(k), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            if save {
+                player.press(Modifiers::COMMAND, Key::S);
+            }
+        }
+        let on_disk = song.text();
+        saved_elsewhere(&song, &player.page, &on_disk);
+        player.frame(vec![]);
+        assert!(player.page.unsaved() && player.page.ask.is_none());
+        sung(&player.page);
+        became(&mut player, Ok(()));
+        player.press(Modifiers::NONE, Key::Space);
+        let [sent, saved] = sent_and_saved(&song, &player.page).map(|song| reel(&song));
+        assert!(sent == saved && sent != reel(&load_song(&song.path()).unwrap()));
+    }
+
+    #[test]
+    fn an_edit_in_a_song_that_space_has_stopped_is_sung_alone() {
+        let song = Song::new("stopped");
+        for stopped in [false, true] {
+            let mut player = Player::new(song.page_of(device(), Some(Line::idle(false))));
+            if stopped {
+                player.press(Modifiers::NONE, Key::Space);
+                player.press(Modifiers::NONE, Key::Space);
+                became(&mut player, Ok(()));
+            }
+            // (G3 is due in two seconds)
+            player.page.booth.song_is_at(1.7);
+            let (from, row) = (player.note(2), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            assert_eq!(player.page.booth.has_clip(), stopped);
+            player.press(Modifiers::COMMAND, Key::Z);
+        }
     }
 
     #[test]

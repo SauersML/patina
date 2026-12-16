@@ -35,7 +35,6 @@ use crate::keys::{self, HeldKey, Offer, Wheels};
 use crate::physical::{instrument_for_channel, InstrumentKind};
 use crate::sampler::slot_for_channel;
 use crate::song::{end_seconds, load_song_with_patch, EventKind, Param, Player, Song, SongClock, PARAM_DEFS};
-use crate::tune::Vocal;
 use crate::voice_manager::{ParamValues, VoiceManager};
 use parking_lot::{Condvar, Mutex};
 use std::collections::{BTreeMap, HashSet};
@@ -46,6 +45,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// How often the file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
+/// And how often, without a file, whether anybody still plays.
+const REST: Duration = Duration::from_secs(1);
 /// How far in front of the music a new engine is when it is handed over: more
 /// than a buffer of the sound card and the time FADE_S takes to render.
 const AHEAD_S: f64 = 0.12;
@@ -127,8 +128,6 @@ struct Take {
     /// It arrived after that sample and has not been heard.
     late: bool,
     keys: Named,
-    /// Its song's, for the note page.
-    vocals: Vec<Vocal>,
     reach: Vec<Reach>,
     /// The knobs that neither text sets: they are the player's.
     free: Vec<Param>,
@@ -217,8 +216,10 @@ struct Handover {
     grip: Mutex<Grip>,
     to_callback: Mutex<Option<Box<Take>>>,
     to_thread: Mutex<Option<Box<Take>>>,
-    /// The text that took over last and its vocals, until somebody fetches them.
-    vocals: Mutex<Option<(String, Vec<Vocal>)>>,
+    /// A file is followed.
+    follows: bool,
+    /// The text that took over last and its song, until somebody fetches them.
+    song: Mutex<Option<(String, Song)>>,
     /// Between the window and the thread; the bell rings for a new wish.
     asked: Mutex<Asked>,
     bell: Condvar,
@@ -233,16 +234,21 @@ struct Asked {
 
 /// A song and the second to play it from. None: nothing but its sounds, for the
 /// keyboard.
-type Wish = (Song, Option<f64>);
+pub(crate) type Wish = (Song, Option<f64>);
 
 /// The window's side.
 pub struct Line(Arc<Handover>);
 
 impl Line {
-    /// The text that plays now and its vocals, once after each change. (The
-    /// file may have another text by then.)
-    pub fn vocals(&self) -> Option<(String, Vec<Vocal>)> {
-        self.0.vocals.lock().take()
+    /// Does the song that plays go on with its file (`--watch`)?
+    pub fn follows(&self) -> bool {
+        self.0.follows
+    }
+
+    /// The text that plays now and its song, once after each change. (The file may
+    /// have another text by then.)
+    pub fn song(&self) -> Option<(String, Song)> {
+        self.0.song.lock().take()
     }
 
     /// Play `song` from this second on in the place of what plays now. Without
@@ -262,13 +268,20 @@ impl Line {
 
 #[cfg(all(test, feature = "app"))]
 impl Line {
-    /// One that nobody follows a file on.
-    pub(crate) fn idle() -> Line {
-        Line(Arc::default())
+    /// One with nobody at the other end.
+    pub(crate) fn idle(follows: bool) -> Line {
+        Line(Arc::new(Handover { follows, ..Default::default() }))
     }
     /// As if this text had just taken over.
-    pub(crate) fn say(&self, text: &str, vocals: Vec<Vocal>) {
-        *self.0.vocals.lock() = Some((text.to_string(), vocals));
+    pub(crate) fn say(&self, text: &str, song: Song) {
+        *self.0.song.lock() = Some((text.to_string(), song));
+    }
+    /// What was asked for, once, and what became of it.
+    pub(crate) fn wished(&self) -> Option<Wish> {
+        self.0.asked.lock().wish.take()
+    }
+    pub(crate) fn say_became(&self, answer: Result<(), String>) {
+        self.0.asked.lock().answer = Some(answer);
     }
 }
 
@@ -315,7 +328,7 @@ pub fn follow(
     sample_rate: f32,
     voices: usize,
 ) -> Relay {
-    let handover = Arc::new(Handover::default());
+    let handover = Arc::new(Handover { follows: seen.is_some(), ..Default::default() });
     let watcher = Watcher {
         path: path.to_string(),
         patch: patch.map(str::to_string),
@@ -452,7 +465,7 @@ impl Watcher {
         // (missed: the text came when there was no place for it)
         let (mut settled, mut missed) = (true, false);
         while !self.over() {
-            if let Some((song, from)) = self.wish() {
+            if let Some((song, from)) = self.wish(if file.is_some() { LOOK_EVERY } else { REST }) {
                 let answer = self.play(song, from);
                 let mut asked = self.handover.asked.lock();
                 if asked.wish.is_none() {
@@ -496,11 +509,11 @@ impl Watcher {
         }
     }
 
-    /// What the window asks for, if it does so before the next look at the file.
-    fn wish(&self) -> Option<Wish> {
+    /// What the window asks for, if it does so within this time.
+    fn wish(&self, within: Duration) -> Option<Wish> {
         let mut asked = self.handover.asked.lock();
         if asked.wish.is_none() {
-            self.handover.bell.wait_for(&mut asked, LOOK_EVERY);
+            self.handover.bell.wait_for(&mut asked, within);
         }
         asked.wish.take()
     }
@@ -525,7 +538,7 @@ impl Watcher {
         // (saved again in between, the song is newer than this, and the next
         // look finds both. A MIDI file is no text, and has no vocals)
         let text = std::fs::read_to_string(&self.path).unwrap_or_default();
-        let song = load_song_with_patch(&self.path, self.patch.as_deref())?;
+        let mut song = load_song_with_patch(&self.path, self.patch.as_deref())?;
         if self.is_over() {
             return Err("the song is over; the new text is heard when it is played again".into());
         }
@@ -535,7 +548,7 @@ impl Watcher {
         let handover = Arc::clone(&self.handover);
         let now = || handover.played.load(Ordering::Relaxed) as f64 / rate;
         let from = same_place(&self.plays.clock, &new.clock, now());
-        let mut take = self.start(song, Some(from), PREROLL_S)?;
+        let mut take = self.start(song.copy_to_play(), Some(from), PREROLL_S)?;
         let mut ahead = AHEAD_S;
         loop {
             self.catch_up(&mut take, &new.clock, || now() + ahead)?;
@@ -543,7 +556,7 @@ impl Watcher {
             let mut back = self.hand_over(take).ok_or("nobody has heard the new text")?;
             if !back.late {
                 (self.plays, self.keys) = (new, std::mem::take(&mut back.keys));
-                *handover.vocals.lock() = Some((text, std::mem::take(&mut back.vocals)));
+                *handover.song.lock() = Some((text, song));
                 return Ok((beat, what));
             }
             (take, ahead) = (back, 2.0 * ahead);
@@ -616,8 +629,6 @@ impl Watcher {
             named.push((name.clone(), new));
             sounds.extend(sound);
         }
-        // (last: a cut and the keyboard ask which tracks are vocals)
-        let vocals = std::mem::take(&mut song.vocals);
         let mut vm = VoiceManager::new(self.sample_rate, self.voices);
         vm.on_for(self.since.elapsed().as_secs_f64());
         let player = Player::cut_in(&mut vm, song, start);
@@ -630,7 +641,6 @@ impl Watcher {
             fade: Vec::new(),
             late: false,
             keys: named,
-            vocals,
             reach,
             free,
             told: Grip::default(),
@@ -1119,11 +1129,11 @@ mod tests {
         assert!(watcher.handover.to_thread.lock().as_ref().is_some_and(|t| t.late));
     }
 
-    /// The note page gets the vocals when the new text plays, and not while it
+    /// The note page gets the song when the new text plays, and not while it
     /// waits. (This one has none, and that is news too.)
     #[test]
-    fn the_vocals_come_with_the_change() {
-        let path = std::env::temp_dir().join(format!("patina-watch-vocals-{}.song", std::process::id()));
+    fn the_song_comes_with_the_change() {
+        let path = std::env::temp_dir().join(format!("patina-watch-page-{}.song", std::process::id()));
         std::fs::write(&path, SONG.replace("A3", "F#3")).unwrap();
         let mut watcher = watcher(SONG);
         watcher.path = path.to_str().unwrap().into();
@@ -1138,15 +1148,15 @@ mod tests {
             assert!(began.elapsed() < GIVE_UP, "nothing came");
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(line.vocals().is_none(), "nobody has heard the new text yet");
+        assert!(line.song().is_none(), "nobody has heard the new text yet");
         for _ in 0..RATE as usize / 2 {
             player.step(&mut vm);
             let x = vm.render_next();
             relay.cross(&mut player, &mut vm, x);
         }
         assert_eq!(thread.join().unwrap().unwrap(), "a changed from beat 0 on");
-        let (text, vocals) = line.vocals().expect("the new text plays");
-        assert!(text == SONG.replace("A3", "F#3") && vocals.is_empty() && line.vocals().is_none());
+        let (text, new) = line.song().expect("the new text plays");
+        assert!(text == SONG.replace("A3", "F#3") && new.vocals.is_empty() && line.song().is_none());
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -1280,10 +1290,10 @@ mod tests {
             live.hear(0.01);
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(live.line.vocals().is_none() && level(&live.hear(0.5)) < -80.0, "saving has started it");
+        assert!(live.line.song().is_none() && level(&live.hear(0.5)) < -80.0, "saving has started it");
         live.line.play(song(LOUD), Some(4.0));
         assert_eq!(live.hear_until(Line::answer), Ok(()));
-        let (text, _) = live.hear_until(Line::vocals);
+        let (text, _) = live.hear_until(Line::song);
         assert_eq!(text, LOUD.replace("A3", "F#3"));
         assert!((4.0..30.0).contains(&live.player.place()) && level(&live.hear(0.5)) > -60.0);
         std::fs::remove_file(&path).unwrap();

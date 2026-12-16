@@ -12,10 +12,14 @@
 //
 // A tray belongs to one engine. It stays when the sound output goes, so a reel
 // that nobody has fetched yet is played on the next output.
+//
+// The page can send the song to another place (`Line::play`, watch.rs), and there
+// a new engine begins. So the splicer keeps the song as well, and every reel goes
+// in there first.
 
 use super::{correct, reel_of, Analysis, Plan};
 use crate::sampler::{Reel, SampleData, MAX_SLOTS};
-use crate::song::Player;
+use crate::song::{Player, Song};
 use crate::voice_manager::VoiceManager;
 use parking_lot::{Mutex, MutexGuard};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -130,9 +134,13 @@ struct Progress {
     failed: AtomicBool,
 }
 
-/// Sings edited takes for the tray.
+/// Sings edited takes for the song: the one that plays, and the one to play next.
 pub struct Splicer {
-    tray: Arc<Tray>,
+    /// None: the song that plays has its edits from its file (`--watch`).
+    tray: Option<Arc<Tray>>,
+    song: Arc<Mutex<Song>>,
+    /// The reels that the last copy of the song has.
+    copied: Vec<Arc<SampleData>>,
     /// The thread is there from the first edit on.
     edits: Option<Sender<(u64, Edit)>>,
     asked: u64,
@@ -140,8 +148,28 @@ pub struct Splicer {
 }
 
 impl Splicer {
-    pub fn new(tray: Arc<Tray>) -> Splicer {
-        Splicer { tray, edits: None, asked: 0, progress: Arc::default() }
+    pub fn new(song: Song, tray: Option<Arc<Tray>>) -> Splicer {
+        let song = Arc::new(Mutex::new(song));
+        Splicer { tray, song, copied: Vec::new(), edits: None, asked: 0, progress: Arc::default() }
+    }
+
+    /// The song with every edit that is sung by now, for a new engine.
+    pub fn song(&mut self) -> Song {
+        let song = self.song.lock().clone();
+        self.copied = song.samplers.iter().map(|on| Arc::clone(&on.data)).collect();
+        song
+    }
+
+    /// That song is heard now. What was sung since it was copied may have gone to
+    /// the engine before, so it is sent once more.
+    pub fn catch_up(&self) {
+        let Some(tray) = &self.tray else { return };
+        let song = self.song.lock();
+        for (slot, (on, copied)) in song.samplers.iter().zip(&self.copied).enumerate() {
+            if let Some(placed) = on.cfg.placed.filter(|_| !Arc::ptr_eq(&on.data, copied)) {
+                tray.put(Reel { slot, data: Arc::clone(&on.data), placed });
+            }
+        }
     }
 
     /// Sing this take when the one before it is done. If still another edit of
@@ -150,8 +178,9 @@ impl Splicer {
         self.asked += 1;
         let edits = self.edits.get_or_insert_with(|| {
             let (send, receive) = channel();
-            let (tray, progress) = (Arc::clone(&self.tray), Arc::clone(&self.progress));
-            std::thread::spawn(move || work(&receive, &tray, &progress));
+            let (tray, song) = (self.tray.clone(), Arc::clone(&self.song));
+            let progress = Arc::clone(&self.progress);
+            std::thread::spawn(move || work(&receive, tray.as_deref(), &song, &progress));
             send
         });
         // (the thread ends when this goes, and not before)
@@ -179,10 +208,10 @@ impl Splicer {
     }
 }
 
-fn work(edits: &Receiver<(u64, Edit)>, tray: &Tray, progress: &Progress) {
+fn work(edits: &Receiver<(u64, Edit)>, tray: Option<&Tray>, song: &Mutex<Song>, progress: &Progress) {
     let mut waiting: Vec<(u64, Edit)> = Vec::new();
     loop {
-        let more = tray.tidy();
+        let more = tray.is_some_and(Tray::tidy);
         if waiting.is_empty() {
             let next = if more {
                 edits.recv_timeout(TIDY)
@@ -204,7 +233,10 @@ fn work(edits: &Receiver<(u64, Edit)>, tray: &Tray, progress: &Progress) {
         // One that can't be sung leaves the song as it was
         match catch_unwind(AssertUnwindSafe(|| edit.sing())) {
             Ok(reel) => {
-                tray.put(reel);
+                song.lock().change_reel(&reel);
+                if let Some(tray) = tray {
+                    tray.put(reel);
+                }
                 progress.took.store(begun.elapsed().as_millis() as u32, Ordering::Relaxed);
             }
             Err(_) => progress.failed.store(true, Ordering::Relaxed),
@@ -270,7 +302,7 @@ pub(crate) mod tests {
             out
         }
 
-        fn waiting(&self) -> usize {
+        pub(crate) fn waiting(&self) -> usize {
             wait_for(&self.tray.reels).new.len()
         }
     }
@@ -323,6 +355,33 @@ pub(crate) mod tests {
             let heard = stage.play(5.0);
             assert!(heard == Stage::new(&song.path()).play(5.0), "{case}: not the saved song");
             assert!(heard != old && largest(&heard) > 0.01, "{case}: nothing is changed");
+        }
+    }
+
+    #[test]
+    fn the_song_to_play_has_an_edit_where_the_saved_song_has_it() {
+        let song = Song::new("kept");
+        for (options, at, before, after) in [
+            ("", 4.0, "", UP),
+            ("", 4.0, "", EARLY),
+            ("", 4.0, EARLY, UP),
+            ("", 4.0, "", LONG),
+            ("", 0.0, "", EARLY),
+            ("", 0.0, EARLY, ""),
+            ("wow=0.5", 4.0, "", EARLY),
+        ] {
+            let case = format!("{options} at={at}: {before:?} to {after:?}");
+            song.write(options, at, before);
+            let mut kept = load_song(&song.path()).unwrap();
+            song.write(options, at, after);
+            let mut saved = load_song(&song.path()).unwrap();
+            let reel = read(&song.path());
+            kept.change_reel(&reel);
+            let events = |song: &crate::song::Song| format!("{:?}", song.events);
+            assert_eq!(events(&kept), events(&saved), "{case}");
+            assert_eq!(kept.samplers[reel.slot].cfg.placed, saved.samplers[reel.slot].cfg.placed, "{case}");
+            // (what comes of the tuning is large, and doesn't go along)
+            assert!(saved.copy_to_play().vocals[0].result.is_none() && saved.vocals[0].result.is_some());
         }
     }
 
@@ -443,12 +502,17 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!splicer.busy(), "the splicer is stuck");
-        std::mem::take(&mut wait_for(&splicer.tray.reels).new)
+        std::mem::take(&mut wait_for(&splicer.tray.as_ref().unwrap().reels).new)
+    }
+
+    /// A song without a take, for edits that only go to the tray.
+    fn no_take() -> crate::song::Song {
+        crate::song::parse_song_text("track a\nC4\n").unwrap()
     }
 
     #[test]
     fn the_last_of_quick_edits_is_the_one_that_plays() {
-        let mut splicer = Splicer::new(Arc::default());
+        let mut splicer = Splicer::new(no_take(), Some(Arc::default()));
         assert!(!splicer.busy() && splicer.edits.is_none(), "a thread for nobody");
         splicer.ask(edit(100.0));
         let first = fetched(&splicer);
@@ -477,7 +541,7 @@ pub(crate) mod tests {
         send.send((4, broken)).unwrap();
         send.send((5, edit(400.0))).unwrap();
         drop(send); // so that it ends with the last one
-        work(&receive, &tray, &progress);
+        work(&receive, Some(&tray), &Mutex::new(no_take()), &progress);
         let reels = wait_for(&tray.reels);
         let slots: Vec<usize> = reels.new.iter().map(|r| r.slot).collect();
         assert_eq!(slots, [1, 0]);
@@ -488,7 +552,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_edit_that_cannot_be_sung_leaves_the_song_alone() {
-        let mut splicer = Splicer::new(Arc::default());
+        let mut splicer = Splicer::new(no_take(), Some(Arc::default()));
         let mut broken = edit(100.0);
         broken.an.curves.pitch.clear();
         splicer.ask(broken);
