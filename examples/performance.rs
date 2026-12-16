@@ -27,9 +27,10 @@ const CASES: &[(&str, &str)] = &[
         "track t\n[C2 C#2 D2 D#2 E2 F2 F#2 G2 G#2 A2 A#2 B2 C3 C#3 D3 D#3 E3 F3 F#3 G3 G#3 A3 A#3 B3 \
          C4 C#4 D4 D#4 E4 F4 F#4 G4]:4",
     ),
-    ("arp-8", "automate circuit\n1\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
-    ("digital-8", "automate circuit\n2\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
-    ("hot-8", "automate resonance\n3.6\nautomate drive\n5\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    // (a track plays on its own knobs, so these lanes are the track's)
+    ("arp-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.circuit\n1"),
+    ("digital-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.circuit\n2"),
+    ("hot-8", "track t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4\nautomate t.resonance\n3.6\nautomate t.drive\n5"),
     ("supersaw", "track t patch=superwall\n[C3 G3 C4 E4]:4"),
     ("vocoder", "track t vox\n[A2 E3 A3 C4]:4=AA"),
     ("violin", "track t violin\nA4:4"),

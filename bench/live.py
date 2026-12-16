@@ -19,56 +19,49 @@ def times(exe, case):
     return None if done.returncode else [float(v) for v in done.stdout.split()[-3:]]
 
 
-def count(exe, case, frames=4800):
-    """Instructions a frame, by source file. Library code counts for the file that uses it."""
+FRAMES = 4800
+
+
+def spent(exe, case, frames):
+    """Instructions of a whole run by source file, a library's by its name. None if it crashes."""
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "out")
-        done = subprocess.run(["valgrind", "-q", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=performance::play*",
-                        f"--callgrind-out-file={out}", exe, "--runs", "1", "--frames", str(frames), case],
-                       stdout=subprocess.DEVNULL)
+        done = subprocess.run(["valgrind", "-q", "--tool=callgrind", f"--callgrind-out-file={out}",
+                               exe, "--runs", "1", "--frames", str(frames), case], stdout=subprocess.DEVNULL)
         if done.returncode:
             return None
-        lines = open(out).read().splitlines()
-    names, spent = {}, collections.Counter()
-    obj = called = where = ""
-    program, inclusive = None, False
-
-    def name(kind, text):
-        number, _, full = text.partition(" ")
-        if full:
-            names[kind, number] = full
-        return names.get((kind, number), text)
-
+        with open(out) as f:
+            lines = f.read().splitlines()
+    names, files = {}, collections.Counter()
+    library = where = ""
+    callee = False
     for line in lines:
-        key, eq, value = line.partition("=")
-        if key == "ob" and eq:
-            obj = name("ob", value)
-            program = program or obj
-        elif key == "cob" and eq:
-            called = name("ob", value)
-        elif key in ("fl", "fi", "fe") and eq:
-            file = name("fl", value)
-            # (a line inlined from the standard library belongs to its user)
-            ours = None if "/library/" in file else re.search(r"\bsrc/(.*)\.rs$", file)
-            where = ours.group(1) if ours else "other" if key == "fl" else where
-        elif key in ("cfl", "cfi") and eq:
-            name("fl", value)
-        elif key in ("fn", "cfn") and eq:
-            name("fn", value)
-            called = called if key == "cfn" else ""
-        elif key == "calls" and eq:
-            inclusive = True
-        elif re.match(r"[-+*\d]", line) and obj == program:
-            cost = int(line.split()[1])
-            if not inclusive:
-                spent[where] += cost
-            elif called and called != program:
-                spent[where] += cost
-            if inclusive:
-                inclusive, called = False, ""
+        key, _, value = line.partition("=")
+        if key in ("ob", "cob", "fl", "fi", "fe", "cfl", "cfi"):
+            # "(7) name" the first time, "(7)" from then on
+            number, _, full = value.partition(" ")
+            full = names.setdefault((key.endswith("ob"), number), full)
+            if key == "ob":
+                file = os.path.basename(full)
+                library = "" if file == os.path.basename(exe) else file.split(".")[0]
+            elif key in ("fl", "fi", "fe"):
+                # (what is inlined from other people's crates belongs to its user)
+                ours = not re.search("/library/|/deps/|/.cargo/", full) and re.search(r"\bsrc/(.*)\.rs$", full)
+                where = ours.group(1) if ours else "other" if key == "fl" else where
+        elif key == "calls":
+            callee = True
         elif re.match(r"[-+*\d]", line):
-            inclusive = False
-    return {k: v / frames for k, v in spent.items()}
+            # (the line after `calls` is what the callee took: counted there)
+            if not callee:
+                files[library or where] += int(line.split()[1])
+            callee = False
+    return files
+
+
+def count(exe, case):
+    """Instructions a frame by source file: a run of FRAMES frames, less one of none."""
+    whole, start = spent(exe, case, FRAMES), spent(exe, case, 0)
+    return whole and start and {k: (v - start[k]) / FRAMES for k, v in whole.items()}
 
 
 def cell(values):
