@@ -1368,6 +1368,7 @@ mod tests {
                     [0.2, 0.35, 0.5, 0.65, 0.8, 1.0].into_iter().flat_map(|h| [0.5f32, 0.8, 1.0].map(|v| (h, v))).collect()
                 };
                 let notes: Vec<(u8, f64, f32)> = blows.into_iter().flat_map(|(h, v)| [33u8, 45, 54].into_iter().chain((60..=108).step_by(2)).map(move |k| (k, h, v))).collect();
+                let blocks = if long { 1125 } else { 150 };
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let grew = std::sync::Mutex::new(vec![]);
                 std::thread::scope(|s| {
@@ -1381,7 +1382,7 @@ mod tests {
                             }
                             (0..240).for_each(|_| { p.render(0.0); });
                             let (mut least, mut most) = (kept(&p), 1.0f64);
-                            for _ in 0..if long { 1125 } else { 150 } {
+                            for _ in 0..blocks {
                                 (0..64).for_each(|_| { p.render(0.0); });
                                 let now = kept(&p);
                                 most = if now.is_nan() { f64::INFINITY } else { most.max(now / least) };
