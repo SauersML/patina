@@ -212,9 +212,7 @@ impl Sound {
         self.voice_manager.lock().nobody_listens = self.pulse.was_heard();
         // What comes by OSC moves the panel all the same
         if let Some(osc) = &self.osc {
-            let mut osc = osc.lock();
-            osc.start_block();
-            osc.step(&mut self.voice_manager.lock());
+            osc.lock().pass(&mut self.voice_manager.lock());
         }
         self.missed += 1;
         if self.missed.is_power_of_two() || self.missed % 10 == 0 {
@@ -485,11 +483,15 @@ fn write_data<T>(
 {
     // Lock once per callback, not once per frame
     let mut vm = voice_manager.lock();
-    // (before the song goes on: its drums are pads too)
-    vm.nobody_listens = false;
     if let Some(osc) = osc.as_mut() {
+        // (what was due before a new output's first block is over)
+        if seen.is_none() || vm.nobody_listens {
+            osc.pass(&mut vm);
+        }
         osc.start_block();
     }
+    // (before the song goes on: its drums are pads too)
+    vm.nobody_listens = false;
     speaker.start_block();
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
