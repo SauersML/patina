@@ -31,7 +31,21 @@ mod sounds;
 
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 900.0];
-pub const WINDOW_MIN: [f32; 2] = [1000.0, 700.0];
+pub const WINDOW_MIN: [f32; 2] = [1000.0, 624.0];
+
+/// Where to open, and how large, on a screen of this size: room is left for a
+/// title bar and the taskbar, or for the menu bar and the Dock.
+fn opening(screen: Vec2) -> Rect {
+    let (top, bars) = if cfg!(target_os = "macos") {
+        (40.0, 120.0)
+    } else {
+        (8.0, 96.0)
+    };
+    let room = screen - vec2(16.0, bars);
+    let size = room.min(WINDOW.into()).max(WINDOW_MIN.into());
+    let spare = ((room - size) / 2.0).max(Vec2::ZERO);
+    Rect::from_min_size(pos2(8.0, top) + spare, size)
+}
 
 /// What a new window has behind its controls: the plate, or the sky.
 const SKY_BY_DEFAULT: bool = false;
@@ -39,8 +53,12 @@ const SKY_BY_DEFAULT: bool = false;
 /// The computer keys' letters, on ivory.
 const KEY_HINT: Color32 = Color32::from_rgb(0x4f, 0x47, 0x37);
 
-/// How long the white keys are.
-const KEY_HEIGHT: f32 = 94.0;
+/// How long the white keys are. In a window lower than 700 points they get
+/// shorter first, so that the page above them keeps its size.
+fn key_height(window: f32) -> f32 {
+    (94.0 - (700.0 - window).max(0.0)).max(62.0)
+}
+
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
 const BLACK_KEY_INDICES: [usize; 5] = [1, 3, 6, 8, 10];
@@ -508,6 +526,15 @@ impl SynthUI {
             // terminal otherwise leave key events with the terminal
             // until the window is clicked — "the keys don't work"
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // Windows opens it anywhere, also half under the taskbar. The
+            // others find a good place for one that isn't too large
+            if let Some(screen) = ctx.input(|i| i.viewport().monitor_size) {
+                let place = opening(screen);
+                if cfg!(windows) || place.size() != Vec2::from(WINDOW) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(place.size()));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(place.min));
+                }
+            }
             self.theme_applied = true;
         }
         // A minimized window needs no textures, shader passes or panel layout.
@@ -611,8 +638,9 @@ impl SynthUI {
         } else {
             sounds::HEIGHT + 8.0
         };
+        let long = key_height(ctx.screen_rect().height());
         egui::TopBottomPanel::bottom("keyboard")
-            .exact_height(keys + KEY_HEIGHT + 19.0) // with the margins below
+            .exact_height(keys + long + 19.0) // with the margins below
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 20,
                 right: 20,
@@ -858,7 +886,7 @@ impl SynthUI {
 
     fn draw_keyboard(&mut self, ui: &mut egui::Ui) {
         let available_width = ui.available_width();
-        let white_key_height = KEY_HEIGHT;
+        let white_key_height = key_height(ui.ctx().screen_rect().height());
         // The shelf is split: piano on the left, the 909 pad grid under
         // the right hand — exactly the way the QWERTY layer is arranged
         let pads_width = 300.0f32.min(available_width * 0.26);
@@ -1105,10 +1133,18 @@ impl SynthUI {
                 Stroke::new(1.0_f32, if lit > 0.3 { PHOSPHOR } else { EBONY_EDGE }),
                 egui::StrokeKind::Inside,
             );
-            let glyph_rect = Rect::from_center_size(
-                pos2(r.center().x, r.top() + r.height() * 0.42),
-                vec2(24.0, r.height() * 0.55),
-            );
+            // On a low pad the letter stands beside the picture, not under it
+            let (glyph_at, letter_at) = if r.height() < 36.0 {
+                (r.center() - vec2(9.0, 0.0), r.center() + vec2(14.0, 0.0))
+            } else {
+                let x = r.center().x;
+                (
+                    pos2(x, r.top() + r.height() * 0.42),
+                    pos2(x, r.bottom() - 8.0),
+                )
+            };
+            let glyph_rect =
+                Rect::from_center_size(glyph_at, vec2(24.0, (r.height() * 0.55).max(18.0)));
             drum_glyph(
                 painter,
                 glyph_rect,
@@ -1117,7 +1153,7 @@ impl SynthUI {
                 ghost,
             );
             painter.text(
-                pos2(r.center().x, r.bottom() - 8.0),
+                letter_at,
                 Align2::CENTER_CENTER,
                 hint,
                 FontId::proportional(11.0),
@@ -1496,8 +1532,34 @@ impl SynthUI {
 mod tests {
     use super::*;
 
-    /// Every word of every page is inside the window, also of the smallest.
-    /// (The last page is the tuner's.)
+    /// Nothing of a new window lies under the bars of the system: a laptop's
+    /// screen can be 720 points high, a MacBook's 800.
+    #[test]
+    fn a_new_window_is_in_view_as_a_whole() {
+        // the menu bar; the Dock, or the taskbar and the window's title bar
+        let (above, below, lowest) = if cfg!(target_os = "macos") {
+            (37.0, 80.0, 800.0)
+        } else {
+            (0.0, 48.0 + 31.0, 720.0)
+        };
+        let screens = [
+            [1024.0, 768.0],
+            [1280.0, 720.0],
+            [1280.0, 800.0],
+            [1366.0, 768.0],
+            [1440.0, 900.0],
+            [1920.0, 1080.0],
+        ];
+        for screen in screens.into_iter().filter(|screen| screen[1] >= lowest) {
+            let room = Rect::from_min_max(pos2(0.0, above), pos2(screen[0], screen[1] - below));
+            let place = opening(screen.into());
+            assert!(room.contains_rect(place), "{screen:?}: {place:?}");
+        }
+        assert_eq!(opening(vec2(1920.0, 1080.0)).size(), Vec2::from(WINDOW));
+    }
+
+    /// Every word of every page is inside the window, also of the smallest,
+    /// where no word lies on another. (The last page is the tuner's.)
     #[test]
     fn everything_fits_in_the_window() {
         let song = roll::tests::Song::new("fits");
@@ -1520,6 +1582,7 @@ mod tests {
                 frame();
                 frame();
                 let output = frame();
+                let mut words: Vec<(&str, Rect)> = Vec::new();
                 for clipped in &output.shapes {
                     let Shape::Text(text) = &clipped.shape else {
                         continue;
@@ -1530,6 +1593,13 @@ mod tests {
                         "page {page}, {size:?}: `{}` is at {at:?}",
                         text.galley.text()
                     );
+                    if size == WINDOW_MIN {
+                        words.push((text.galley.text(), at.shrink(1.0)));
+                    }
+                }
+                for (i, (word, at)) in words.iter().enumerate() {
+                    let on = words[..i].iter().find(|other| other.1.intersects(*at));
+                    assert!(on.is_none(), "page {page}: `{word}` lies on {on:?}");
                 }
             }
         }
