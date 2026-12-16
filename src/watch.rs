@@ -138,8 +138,15 @@ impl Take {
             told.keys.retain(|t| !up(t));
         }
         if told.knobs != hands.knobs {
+            // (a saved patch has no pitch shift, so `read` below doesn't know it, and
+            // new macros put it to their start)
+            let own = free.contains(&Param::PitchShift);
+            let shift = if own { hands.knobs.pitch_shift } else { vm.params.pitch_shift };
             if vm.params.wiring != hands.knobs.wiring && free.contains(&Param::Macro1) {
                 vm.set_macros(0, hands.knobs.wiring);
+            }
+            if vm.params.pitch_shift != shift {
+                Param::PitchShift.apply(vm, shift);
             }
             // (`waveform` turns osc2_wave and osc3_wave too, and comes before them)
             for knob in free.iter() {
@@ -795,29 +802,41 @@ mod tests {
         assert!((own.waveform, own.osc2_wave, own.osc3_wave) == (Sine, Sine, Sine));
     }
 
-    /// The macros of the window's sound, where the first is turned, and where they
-    /// have the filter.
-    fn macros_of(vm: &VoiceManager) -> (crate::macros::Wiring, f32, Option<f32>) {
-        (vm.params.wiring, vm.params.macros[0], vm.macros_have(Param::Cutoff))
+    /// The macros of the window's sound, where the first is turned, where they
+    /// have the filter, and the pitch shift under them.
+    fn macros_of(vm: &VoiceManager) -> (crate::macros::Wiring, f32, Option<f32>, f32) {
+        (vm.params.wiring, vm.params.macros[0], vm.macros_have(Param::Cutoff), vm.params.pitch_shift)
     }
 
-    /// A sound picked in the window keeps its macros and what they move: picked
-    /// long before the change, just before it, and while the two cross over.
-    /// Never run.
+    /// A sound picked in the window keeps its macros, what they move and its own
+    /// pitch shift: picked long before the change, just before it, and while the
+    /// two cross over. Never run.
     #[test]
     fn a_sound_from_the_window_keeps_its_macros() {
-        const SOUND: &str = "macro growl=0.2 cutoff=200..6000\ncutoff 300\n";
+        const SOUND: &str = "macro growl=0.2 cutoff=200..6000 pitch_shift=0..12\ncutoff 300\npitch_shift 5\n";
         for picked in [1.0, 5.05, 5.14] {
             let turned: [(f64, fn(&mut VoiceManager)); 2] = [
                 (picked, |vm| crate::patch::load(vm, SOUND).unwrap()),
                 (5.145, |vm| vm.set_channel_param(0, Param::Macro1, 0.7)),
             ];
             let plain = macros_of(&perform(SONG, "", None, 5.5, &turned).vm);
-            assert!(plain.1 == 0.7 && plain.2.is_some_and(|hz| hz > 600.0), "{plain:?}");
+            assert!(plain.1 == 0.7 && plain.2.is_some_and(|hz| hz > 600.0) && plain.3 == 5.0, "{plain:?}");
             let p = perform(SONG, "", Some(SONG), 5.5, &turned);
             assert!(p.relay.handover.to_thread.lock().is_some(), "it never changed over");
             assert_eq!(macros_of(&p.vm), plain, "picked at {picked} s");
         }
+    }
+
+    /// A pitch shift that a lane of the text moves is the text's, whatever macros
+    /// the window's sound has. Never run.
+    #[test]
+    fn the_pitch_shift_of_a_text_is_its_own() {
+        let text = format!("{SONG}automate pitch_shift\n3\n");
+        let turned: [(f64, fn(&mut VoiceManager)); 1] =
+            [(1.0, |vm| crate::patch::load(vm, "macro up=0.5 pitch_shift=0..12\npitch_shift 7\n").unwrap())];
+        let p = perform(&text, "", Some(&text), 5.5, &turned);
+        assert!(p.relay.handover.to_thread.lock().is_some(), "it never changed over");
+        assert!(!p.vm.params.wiring.is_empty() && p.vm.params.pitch_shift == 3.0, "{}", p.vm.params.pitch_shift);
     }
 
     /// The macros a text has for all tracks are the text's, and beside them the

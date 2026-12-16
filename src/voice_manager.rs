@@ -2242,7 +2242,9 @@ impl VoiceManager {
     }
 
     /// Room for a strip of the panel's own, however many the song has: the macros
-    /// of a sound picked while it plays may be the first to turn it.
+    /// of a sound picked while it plays may be the first to turn it. (Not for every
+    /// song: in a list that has grown the strips are summed in another order, which
+    /// would change the last bits of a render.)
     pub(crate) fn make_room_for_the_panel(&mut self) {
         self.channel_mix.reserve(1);
     }
