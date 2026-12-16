@@ -4,11 +4,11 @@
 //
 // What the 909's analog voices actually are (service notes, sheets 2-4):
 //
-//   BASS DRUM   A bridged-T resonator (the "shell") kicked by the trigger
-//               pulse, with a transistor pulling the bridge to sweep the
-//               pitch down over the first tens of milliseconds, a separate
-//               ATTACK click path, and a diode/transistor waveshaper that
-//               clips the hottest early cycles into the "knock".
+//   BASS DRUM   An oscillator reset by the trigger, its pitch falling with
+//               a cap over the first tens of milliseconds, through diodes
+//               that clip the first cycles hardest (the "knock") and a VCA
+//               that holds and then lets go. ATTACK adds the trigger pulse
+//               and a burst of low-passed noise.
 //   SNARE       TWO triangle-core oscillators tuned a fixed ~1.47 apart
 //               (~180 Hz and ~265 Hz — the cap ratio C69 0.01µF : C71
 //               0.0068µF, a deliberate non-harmonic pair) plus a noise path
@@ -387,7 +387,7 @@ fn knob_in(current: f32, v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// Maximum duration of the kick's continuous pitch glide, in seconds.
-/// Zero selects the stock 909 dual-RC discharge (4 ms / 45 ms).
+/// Zero selects the 909's own fall (time constant 13 ms).
 pub const SWEEP_TIME_MAX: f32 = 2.0;
 
 /// A voice LEVEL knob: a linear gain from silence to LEVEL_MAX. The panel
@@ -419,6 +419,13 @@ fn level_knob_to(current: f32, v: f32, max: f32) -> f32 {
 #[inline]
 fn rc_coef(tau: f32, sample_rate: f32) -> f32 {
     (-1.0 / (tau.max(1e-4) * sample_rate)).exp()
+}
+
+/// One sample of that discharge, landing on zero at -120 dB: left alone, a
+/// millisecond envelope is denormal (and slow) long before the drum stops.
+#[inline]
+fn fade(v: &mut f32, coef: f32) {
+    *v = if v.abs() > 1e-6 { *v * coef } else { 0.0 };
 }
 
 /// Short damped modes excited by a strike (or the changing wire contact).
@@ -701,7 +708,7 @@ impl DrumMachine {
         self.kick.level = level_knob(self.kick.level, v);
     }
     pub fn set_bd_tune(&mut self, v: f32) {
-        self.kick.tune = knob(self.kick.tune, v);
+        self.kick.set_tune(v);
     }
     pub fn set_bd_attack(&mut self, v: f32) {
         self.kick.attack = knob(self.kick.attack, v);
@@ -720,7 +727,7 @@ impl DrumMachine {
         self.kick.sweep_power = crate::voice::curve_power(self.kick.sweep_curve);
     }
     pub fn set_bd_drive(&mut self, v: f32) {
-        self.kick.drive = knob(self.kick.drive, v);
+        self.kick.set_drive(v);
     }
     pub fn set_sd_level(&mut self, v: f32) {
         self.snare.level = level_knob(self.snare.level, v);
