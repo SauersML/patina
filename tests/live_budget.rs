@@ -6,6 +6,7 @@ mod osc_wire;
 use osc_wire::{message, Value};
 use patina::{
     additive::{AdditiveInstrument, PartialSet},
+    body::{Body, BodyKind},
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
@@ -265,6 +266,28 @@ fn a_guitar_never_allocates_while_it_plays() {
     }
     assert!(peak > 0.001, "workload must produce audio");
     assert_eq!(ALLOCATIONS.get() - before, 0, "the guitar allocated while it played");
+}
+
+/// A track is carried from a room into a cathedral, slowly, then back and in
+/// again at a leap: no body it comes to asks for memory.
+#[test]
+fn a_morph_into_a_cathedral_never_allocates() {
+    let mut body = Body::new(48_000.0, BodyKind::Room, Some(BodyKind::Cathedral));
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    for i in 0..4 * 48_000 {
+        let seconds = i as f32 / 48_000.0;
+        body.set_morph(match seconds {
+            s if s < 2.0 => s / 2.0,
+            s if s < 3.0 => 0.0,
+            _ => 1.0,
+        });
+        let x = ((i * 7919) % 1013) as f32 / 506.0 - 1.0;
+        let (l, r) = black_box(body.process(x, x));
+        assert!(l.is_finite() && r.is_finite());
+        peak = peak.max(l.abs()).max(r.abs());
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "a morph allocated while it played");
 }
 
 /// Additive notes held still, bent and let go in the callback. Held still is

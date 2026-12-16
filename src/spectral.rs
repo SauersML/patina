@@ -67,6 +67,7 @@ pub(crate) fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && n <= FFT_MAX, "fft size {n}");
     let im = &mut im[..n];
+    work::add(n + n / 2 * n.ilog2() as usize);
     // Bit-reversal permutation
     for i in 1..n {
         let j = i.reverse_bits() >> (usize::BITS - n.ilog2());
@@ -93,6 +94,28 @@ pub(crate) fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
     }
 }
 
+/// How much the transforms and the bodies' products have done on this
+/// thread, for the tests that hold a block to its share: a butterfly, a
+/// product or a number moved counts one. Nothing outside the tests.
+pub(crate) mod work {
+    #[cfg(test)]
+    thread_local! {
+        static DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[inline(always)]
+    pub(crate) fn add(_n: usize) {
+        #[cfg(test)]
+        DONE.set(DONE.get() + _n);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn done() -> usize {
+        DONE.get()
+    }
+}
+
+/// `join`, compiled for a length of its own where that is a constant.
 /// Join every two neighbouring transforms of length `half` into one.
 #[inline(always)]
 fn stage(re: &mut [f32], im: &mut [f32], half: usize, inverse: bool) {

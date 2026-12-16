@@ -56,7 +56,7 @@
 use std::sync::Arc;
 
 use crate::rng;
-use crate::spectral::fft;
+use crate::spectral::{fft, work};
 
 /// Taps convolved directly, sample by sample.
 const DIRECT: usize = 64;
@@ -657,6 +657,7 @@ impl Tier {
             // equal-length slices, so the loop runs without bounds checks
             // and vectorises
             let (xr, xi, hr, hi) = (&xr[..n], &xi[..n], &hr[..n], &hi[..n]);
+            work::add(n);
             for k in 0..n {
                 yr[k] += xr[k] * hr[k] - xi[k] * hi[k];
                 yi[k] += xr[k] * hi[k] + xi[k] * hr[k];
@@ -886,15 +887,15 @@ mod tests {
     }
 
     /// A delta impulse response convolves to identity, and a delta
-    /// anywhere in the response (the direct taps, either block tier, their
-    /// seams) delays by exactly its position; a random response matches
-    /// the textbook sum sample for sample; and a response started midway
-    /// rings with what was played before it started.
+    /// anywhere in the response (the direct taps, each block tier, the far
+    /// blocks, their seams) delays by exactly its position; a random
+    /// response matches the textbook sum sample for sample; and a response
+    /// started midway rings with what was played before it started.
     #[test]
     fn a_delta_convolves_to_identity_and_any_response_matches_direct() {
-        let x: Vec<f32> = (0..40000).map(|n| ((n * 7919) % 1013) as f32 / 506.0 - 1.0).collect();
-        for at in [0usize, 63, 64, 2047, 2048, 16383, 16384, 30000] {
-            let mut h = vec![0.0f32; 32000];
+        let x: Vec<f32> = (0..90000).map(|n| ((n * 7919) % 1013) as f32 / 506.0 - 1.0).collect();
+        for at in [0usize, 63, 64, 2047, 2048, 16383, 16384, 30000, 32767, 32768, 49151, 49152, 69999] {
+            let mut h = vec![0.0f32; 70000];
             h[at] = 1.0;
             let mut c = Convolver::new(vec![Ir::new(&h, &h)]);
             c.play(&[0]);
@@ -908,11 +909,11 @@ mod tests {
             }
         }
         let mut s = 99u32;
-        let hl: Vec<f32> = (0..20000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
-        let hr: Vec<f32> = (0..20000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
+        let hl: Vec<f32> = (0..60000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
+        let hr: Vec<f32> = (0..60000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
         let direct = |n: usize| {
             let (mut l, mut r) = (0.0f64, 0.0f64);
-            for k in 0..=n.min(19999) {
+            for k in 0..=n.min(59999) {
                 l += hl[k] as f64 * x[n - k] as f64;
                 r += hr[k] as f64 * x[n - k] as f64;
             }
@@ -925,21 +926,83 @@ mod tests {
         c.play(&[1]);
         let mut late = c.clone();
         late.play(&[0]);
-        let mut worst = 0.0f32;
-        for n in 0..26000 {
+        let (mut worst, mut loudest) = (0.0f32, 0.0f32);
+        for n in 0..90000 {
             if n == 19001 {
                 late.play(&[1]);
             }
             let (y, z) = (run(&mut c, x[n]), run(&mut late, x[n]));
             if n % 97 == 0 || (19001..19100).contains(&n) {
                 let (l, r) = direct(n);
+                loudest = loudest.max(l.abs()).max(r.abs());
                 worst = worst.max((y.0 - l).abs()).max((y.1 - r).abs());
                 if n >= 19001 {
                     worst = worst.max((z.0 - l).abs()).max((z.1 - r).abs());
                 }
             }
         }
+        let db = 20.0 * (worst / loudest).log10();
+        println!("partitioned against direct: {worst:.2e} at worst, {db:.1} dB under the peak");
         assert!(worst < 1e-4, "partitioned against direct: {worst}");
+    }
+
+    /// The longest body there is, struck by a click as loud as a track can
+    /// be, answers with its own response; and full-scale noise in it is the
+    /// textbook sum. Both to 120 dB under the loudest sample.
+    #[test]
+    fn a_click_in_the_cathedral_is_the_cathedral() {
+        let spec = BodyKind::Cathedral.spec();
+        let (h, _) = spec.impulse_response(SR, rng::seed(0xb0d1));
+        let mut s = 21u32;
+        let long = h.len() + 2 * SR as usize;
+        let click = (0..long).map(|n| if n == 777 { 1.0 } else { 0.0 }).collect::<Vec<f32>>();
+        let noise = (0..long).map(|_| rng::bipolar(&mut s)).collect::<Vec<f32>>();
+        for (name, x, every) in [("click", click, 1), ("noise", noise, 4001)] {
+            let mut body = Body::from_specs(SR, spec.clone(), None);
+            let y: Vec<f32> = x.iter().map(|&x| body.process(x, x).0).collect();
+            let hits: Vec<(usize, f64)> = (0..long).filter(|&n| x[n] != 0.0).map(|n| (n, x[n] as f64)).collect();
+            let (mut worst, mut squares, mut count) = (0.0f64, 0.0f64, 0);
+            for n in (0..long).step_by(every) {
+                let near = hits.partition_point(|hit| hit.0 + h.len() <= n)..hits.partition_point(|hit| hit.0 <= n);
+                let want: f64 = hits[near].iter().map(|&(at, v)| v * h[n - at] as f64).sum();
+                let off = y[n] as f64 - want;
+                (worst, squares, count) = (worst.max(off.abs()), squares + off * off, count + 1);
+            }
+            let loudest = y.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+            let db = |v: f64| 20.0 * v.log10();
+            let (peak, rms, under) = (db(worst), db((squares / count as f64).sqrt()), db(worst / loudest));
+            println!("most off, {name}: {peak:.1} dB full scale (rms {rms:.1}), {under:.1} dB from the loudest sample");
+            assert!(under < -120.0, "{name}: {under:.1} dB");
+        }
+    }
+
+    /// No 64 samples carry the cathedral alone: a track morphing into it, as
+    /// fast as songs/bodies.song does, never has more to work out in them
+    /// than the 2048-sample blocks, a body arriving and the slices of the
+    /// far blocks come to together. (With the far blocks in one piece it was
+    /// 2.7 million, all in one sample.)
+    #[test]
+    fn many_hands_carry_the_cathedral() {
+        let mut body = Body::new(SR, BodyKind::Room, Some(BodyKind::Cathedral));
+        let (mut s, mut most, mut sum, mut loud) = (3u32, (0, 0.0), 0, 0.0f32);
+        let blocks = 5 * 48_000 / 64;
+        for block in 0..blocks {
+            let seconds = block as f32 * 64.0 / SR;
+            body.set_morph((seconds - 0.5) / 2.2);
+            let before = work::done();
+            for _ in 0..64 {
+                let x = rng::bipolar(&mut s);
+                loud = loud.max(body.process(x, x).0.abs());
+            }
+            let did = work::done() - before;
+            sum += did;
+            if did > most.0 {
+                most = (did, seconds);
+            }
+        }
+        println!("most {} at {:.3} s, {} on average", most.0, most.1, sum / blocks);
+        assert!(loud > 0.1, "a silent cathedral");
+        assert!(most.0 < 460_000, "{} in the 64 samples at {:.3} s", most.0, most.1);
     }
 
     /// The decay of a response: Schroeder's backward integral, the slope
