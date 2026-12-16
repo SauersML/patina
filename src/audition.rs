@@ -817,6 +817,57 @@ mod tests {
         assert_eq!(solo, cut(PADS, m));
     }
 
+    /// Every key of a duck stays in a solo, and a range dips on them all as
+    /// the whole song does there.
+    #[test]
+    fn a_part_of_a_song_keeps_every_duck_key() {
+        const TWO: &str = "bpm 120\ntail 1\nautomate reverb_wet\n0\nautomate echo\n0\n\
+            track pad\n[C3 E3 G3]:16\n\
+            track kick kit=909 gain=0\n(BD R)x8\n\
+            track stab gain=0\n(R C5)x8\n\
+            track bass duck=1 duck_from=kick@0.95,stab@0.6 duck_hold=0.2 duck_release=0.05\n\
+            E3:16\n";
+        let song = parse_song_text(TWO).unwrap();
+        let at = |name: &str| song.tracks.iter().find(|t| t.0 == name).unwrap().1;
+        let solo = |range: Option<&str>| Audition {
+            range: range.map(Into::into),
+            preroll: 1.0,
+            solo: vec!["bass".into()],
+            ..Audition::default()
+        };
+        let mut part = parse_song_text(TWO).unwrap();
+        solo(None).cut(&mut part).unwrap();
+        let on = |c: u16| part.events.iter().any(|e| {
+            matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == c)
+        });
+        assert!(on(at("kick")) && on(at("stab")) && !on(at("pad")));
+
+        // Beats 8 and 9: a kick, then a stab. How far each dips the bass,
+        // next to the same moment of the same bass undipped: its detuned
+        // oscillators beat, so its level moves by several dB on its own
+        let flat = TWO.replace("duck=1", "duck=0");
+        let whole = |song: &Song| -> Vec<(f32, f32)> {
+            render_offline_solo(song, RATE, Some(at("bass"))).collect()
+        };
+        let (full, full_flat) = (whole(&song), whole(&parse_song_text(&flat).unwrap()));
+        let part = cut(TWO, solo(Some("8..12")));
+        let part_flat = cut(&flat, solo(Some("8..12")));
+        let dip = |ducked: &[(f32, f32)], plain: &[(f32, f32)], beat: f64| {
+            let i = |s: f64| ((beat * 0.5 + s) * RATE as f64) as usize;
+            let held = i(0.005)..i(0.195);
+            db(rms(&ducked[held.clone()]), rms(&plain[held]))
+        };
+        for (beat, what, share) in [(0.0, "kick", 0.95), (1.0, "stab", 0.6)] {
+            let asked = db(1.0 - share, 1.0);
+            let in_song = dip(&full, &full_flat, 8.0 + beat);
+            let in_range = dip(&part, &part_flat, beat);
+            assert!(
+                (in_song - asked).abs() < 1.0 && (in_range - asked).abs() < 1.0,
+                "{what}: {asked:.1} dB asked, {in_song:.1} in the song, {in_range:.1} in the range"
+            );
+        }
+    }
+
     /// A member of one bus, soloed in a song with two, does not bring its
     /// bus mates (each further bus used to widen the solo again).
     #[test]
