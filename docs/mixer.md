@@ -13,6 +13,7 @@ unless it says otherwise. This is also the order the sound passes through them.
 | **Filter** | `flt_cutoff=` (Hz) puts it in |
 | **Fader** | `gain=` (0–4: 1 is as it is, 2 is +6 dB, 4 is +12), times `duck=` and `shape=` |
 | **Compressor** | `comp=` (threshold, dBFS) |
+| **De-esser** | `deess=` (0–9 dB) |
 | **Stereo** | `stereo=` (0–2, 1 is as it is), `stereo_from=` (Hz), `mono_below=` (Hz) |
 | **Pan** | `pan=` (−1 to 1) |
 | **Sends** | `reverb_send=` `spring_send=` `chorus_send=` `echo_send=` (0–1) |
@@ -80,6 +81,22 @@ two switches that take a position, not a time: `comp_attack=` 0 to 5 is 0.1, 0.3
 without a track's name they turn the compressor of the whole mix. Before dd3d1c8
 `comp_ratio` was a switch: in older songs and patches write 2 for 0, 4 for 1 and
 10 for 2 or more.
+
+## De-esser
+
+`deess=` turns an s down by about that many dB and leaves the vowels as they are.
+What counts is where a sound has its power, not how loud it is: an s has most of it
+over 3.5 kHz, a vowel next to nothing. So one setting does for a whole take, soft or
+loud.
+
+```song
+bpm 96
+track voice vox deess=5 echo_send=0.2
+A3:2=S-IY1 C4:2=S-OW1 D4:4=S-AA1
+```
+
+Other sharp sounds come down too: a t, a k, a ch, a loud breath. The echo and the
+reverb get the voice as it leaves here.
 
 ## Stereo
 

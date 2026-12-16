@@ -44,6 +44,7 @@ pub mod body;
 pub mod buscomp;
 pub mod chorus;
 mod compose;
+pub mod deess;
 pub mod drums;
 pub mod echo;
 pub mod envelope;

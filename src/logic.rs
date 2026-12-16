@@ -76,7 +76,7 @@ fn at_rest(p: Param) -> Option<f32> {
     match p {
         P::TrackGain | P::TrackStereo | P::DistMix | P::FltMix | P::ShapeDepth => Some(1.0),
         P::TrackPan | P::StereoFrom | P::MonoBelow | P::DuckAmount | P::TrackComp | P::Dist | P::Ott => Some(0.0),
-        P::EqLow | P::EqMid | P::EqHigh => Some(0.0),
+        P::DeEss | P::EqLow | P::EqMid | P::EqHigh => Some(0.0),
         P::TrackWow | P::TrackFlutter | P::TrackAge | P::TrackHiss => Some(0.0),
         P::XFm | P::XFilterFm | P::XRing | P::Feed => Some(0.0),
         p if is_send(p) => Some(0.0),
