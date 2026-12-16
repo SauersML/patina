@@ -151,7 +151,8 @@ pub struct SynthUI {
     fenv_sustain: f32,
     fenv_release: f32,
     active_mouse_note: Option<u8>,
-    active_patch: Option<usize>,
+    /// The factory patch last chosen, and the controls as it left them.
+    patch: Option<(usize, ParamValues)>,
     voice_manager: Arc<Mutex<VoiceManager>>,
     chorus_rate: f32,
     chorus_depth: f32,
@@ -324,7 +325,7 @@ impl SynthUI {
             fenv_sustain: 0.0,
             fenv_release: 0.3,
             active_mouse_note: None,
-            active_patch: None,
+            patch: None,
             chorus_rate: 0.5,
             chorus_depth: 0.3,
             chorus_mode: ChorusMode::Off,
@@ -385,10 +386,28 @@ impl SynthUI {
         // Hardware powers on IN a state — the Polymoog test sheet notes
         // "Preset 8 always comes on first". Patina comes on in Init.
         let mut ui = ui;
-        if crate::patch::apply(&mut ui.voice_manager.lock(), crate::patch::FACTORY[0].1).is_ok() {
-            ui.active_patch = Some(0);
-        }
+        ui.select_patch(0);
         ui
+    }
+
+    fn select_patch(&mut self, index: usize) {
+        let mut vm = self.voice_manager.lock();
+        if crate::patch::load(&mut vm, crate::patch::FACTORY[index].1).is_ok() {
+            self.patch = Some((index, vm.params));
+            self.display.params = vm.params;
+        }
+    }
+
+    /// Is every control still where patch `index` put it? A knob, a song or a
+    /// MIDI controller may have moved one since. The octave is where the hands
+    /// are, not part of the sound.
+    fn patch_untouched(&self, index: usize) -> bool {
+        let level = |p: ParamValues| ParamValues {
+            ui_octave: 0.0,
+            ..p
+        };
+        self.patch
+            .is_some_and(|(i, set)| i == index && level(set) == level(self.display.params))
     }
 
     fn apply_all_settings(&self) {
@@ -830,24 +849,32 @@ impl SynthUI {
         );
 
         let mut x = bar.left() + 72.0;
-        for (i, (name, text)) in crate::patch::FACTORY.iter().enumerate() {
+        for (i, (name, _)) in crate::patch::FACTORY.iter().enumerate() {
             let w = 22.0 + name.len() as f32 * 7.2;
             let cell = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(w, height - 8.0));
             let response = ui.interact(cell, ui.id().with(("preset", i)), Sense::click());
-            let selected = self.active_patch == Some(i);
+            // Lit: what you hear is this patch. Outlined: it began as this
+            // patch and something moved since; a click brings it back.
+            let selected = self.patch_untouched(i);
+            let changed = !selected && self.patch.is_some_and(|(chosen, _)| chosen == i);
             if response.clicked() && !selected {
-                if crate::patch::load(&mut self.voice_manager.lock(), text).is_ok() {
-                    self.active_patch = Some(i);
-                }
+                self.select_patch(i);
             }
             if selected {
                 gloss_fill(&painter, cell, 6.0);
+            } else if changed {
+                painter.rect_stroke(
+                    cell,
+                    CornerRadius::same(6),
+                    Stroke::new(1.0_f32, TOUCH),
+                    egui::StrokeKind::Inside,
+                );
             }
             // The strip is a dark inset: its names use the well palette,
             // like every other selector on the panel
             let color = if selected {
                 TOUCH_INK
-            } else if response.hovered() {
+            } else if changed || response.hovered() {
                 WELL_TXT_HOVER
             } else {
                 WELL_TXT
@@ -859,6 +886,9 @@ impl SynthUI {
                 FontId::proportional(10.5),
                 color,
             );
+            if changed {
+                response.on_hover_text("changed since you chose it · click to go back");
+            }
             x += w + 5.0;
         }
 
@@ -2504,6 +2534,26 @@ mod tests {
                 assert!(fits, "{size:?}: `{}` is at {at:?}", text.galley.text());
             }
         }
+    }
+
+    #[test]
+    fn the_strip_lights_a_patch_only_while_it_is_what_you_hear() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(Arc::clone(&vm));
+        assert!(ui.patch_untouched(0), "the synth powers on in Init");
+        ui.select_patch(1);
+        assert!(ui.patch_untouched(1) && !ui.patch_untouched(0));
+
+        ui.shift_octave(1);
+        ui.display.capture(&vm.lock());
+        assert!(ui.patch_untouched(1), "another octave is the same sound");
+
+        Param::Cutoff.apply(&mut vm.lock(), 432.0); // as a song would
+        ui.display.capture(&vm.lock());
+        assert!(!ui.patch_untouched(1), "it is not that patch any more");
+
+        ui.select_patch(1);
+        assert!(ui.patch_untouched(1), "choosing it again brings it back");
     }
 
     #[test]
