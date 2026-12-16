@@ -359,7 +359,8 @@ fn parse_modifiers(mut s: &str) -> Result<Modifiers, String> {
 pub struct ViolinScore {
     tuning: [f32; VIOLIN_STRINGS],
     hand_pos: f32,
-    pending_lift: Option<(usize, f64)>,
+    /// The lift at the end of the last bowed note: its place in `events`, the note's start, its own beat.
+    pending_lift: Option<(usize, f64, f64)>,
     events: Vec<(f64, u8, VlnEvent)>,
     /// Players on a section track (1: a soloist of the section's model).
     players: Option<usize>,
@@ -406,13 +407,15 @@ impl ViolinScore {
         Ok(v)
     }
 
-    fn cancel_lift_if_at(&mut self, beat: f64) {
-        if let Some((idx, lift_beat)) = self.pending_lift {
-            if (beat - lift_beat).abs() <= 1e-4 {
+    /// What begins at `beat` takes the bow over from the note it begins in, or right
+    /// after: the lift at that note's end is off. (Left in behind a note that begins a
+    /// little early, it would take the bow off that one.) A line may also jump back in
+    /// time, and then the note written before keeps its lift. Scores with four decimals
+    /// miss each other by 0.0001 beats.
+    fn cancel_lift(&mut self, beat: f64) {
+        if let Some((idx, start, lift)) = self.pending_lift.take() {
+            if start <= beat && beat <= lift + 2e-4 {
                 self.events[idx].2 = VlnEvent::Nop;
-                self.pending_lift = None;
-            } else if beat > lift_beat + 1e-4 {
-                self.pending_lift = None;
             }
         }
     }
@@ -538,9 +541,8 @@ impl ViolinScore {
                 return Ok(0.0);
             }
             let at = (beat + m.shift).max(0.0);
-            self.cancel_lift_if_at(at);
+            self.cancel_lift(at);
             self.events.push((at, O_LIFT, VlnEvent::BowLift));
-            self.pending_lift = None;
             return Ok(dur);
         }
 
@@ -549,9 +551,8 @@ impl ViolinScore {
             let m = parse_modifiers(damp_tail)?;
             let dur = m.dur.unwrap_or(ctx.len);
             let at = (beat + m.shift).max(0.0);
-            self.cancel_lift_if_at(at);
+            self.cancel_lift(at);
             self.events.push((at, O_DAMP, VlnEvent::Damp { s: 255 }));
-            self.pending_lift = None;
             return Ok(dur.max(0.0));
         }
 
@@ -631,8 +632,7 @@ impl ViolinScore {
                     })
                     .collect()
             });
-            self.cancel_lift_if_at(at);
-            self.pending_lift = None;
+            self.cancel_lift(at);
             self.events.push((
                 at,
                 O_BOW,
@@ -654,14 +654,13 @@ impl ViolinScore {
             if !m.pizz && !m.spiccato {
                 let idx = self.events.len();
                 self.events.push((end, O_LIFT, VlnEvent::BowLift));
-                self.pending_lift = Some((idx, end));
+                self.pending_lift = Some((idx, at, end));
             }
             return Ok(dur);
         }
 
         if m.pizz {
-            self.cancel_lift_if_at(at);
-            self.pending_lift = None;
+            // (a pluck doesn't take the bow over: that leaves when its own note ends)
             for &(s, semi, _) in &assigned {
                 self.events.push((
                     at,
@@ -686,7 +685,7 @@ impl ViolinScore {
             return Ok(dur);
         }
 
-        self.cancel_lift_if_at(at);
+        self.cancel_lift(at);
         let mut strings = [false; VIOLIN_STRINGS];
         for &(s, semi, g_semi) in &assigned {
             strings[s] = true;
@@ -736,9 +735,7 @@ impl ViolinScore {
         if !m.spiccato {
             let idx = self.events.len();
             self.events.push((end, O_LIFT, VlnEvent::BowLift));
-            self.pending_lift = Some((idx, end));
-        } else {
-            self.pending_lift = None;
+            self.pending_lift = Some((idx, at, end));
         }
 
         Ok(dur)
@@ -756,6 +753,55 @@ impl ViolinScore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The beats at which these tokens lift the bow, on a coupled violin (0) or with so many players.
+    fn lifts(tokens: &[&str], players: usize) -> Vec<f64> {
+        let mut score = if players == 0 { ViolinScore::new(STANDARD_TUNING) } else { ViolinScore::section(STANDARD_TUNING, players) };
+        let mut beat = 0.0;
+        for t in tokens {
+            beat += score.token(t, beat, Ctx { vel: 0.75, len: 1.0, swing: 0.5 }).unwrap();
+        }
+        score.finish().iter().filter(|e| matches!(e.2, VlnEvent::BowLift)).map(|e| e.0).collect()
+    }
+
+    #[test]
+    fn a_note_that_begins_early_keeps_the_bow_and_a_real_lift_stays() {
+        let cases: &[(&[&str], &[f64])] = &[
+            // one lift, where the last note ends
+            (&["A4:1", "B4:1"], &[2.0]),
+            (&["A4:1", "B4:1~-0.0001"], &[1.9999]),
+            (&["A4:1", "B4:1~0.0001"], &[2.0001]),
+            (&["A4:1", "B4:1~-0.02"], &[1.98]),
+            (&["A4:1", "B4:1L~-0.02"], &[1.98]),
+            (&["A4:1", "B4:0.5~-0.6", "D5:1"], &[0.9, 2.5]),
+            // a rest and a gap lift it
+            (&["A4:1", "R:1", "B4:1"], &[1.0, 3.0]),
+            (&["A4:1", "R:1~-0.02", "B4:1"], &[0.98, 3.0]),
+            (&["A4:1", "B4:1~0.02"], &[1.0, 2.02]),
+            (&["A4:1", "X:1", "B4:1"], &[3.0]),
+        ];
+        for players in [0, 1, 8] {
+            for &(tokens, want) in cases {
+                let got = lifts(tokens, players);
+                assert!(
+                    got.len() == want.len() && got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-6),
+                    "{tokens:?}, players {players}: lifts at {got:?}, not {want:?}"
+                );
+            }
+        }
+        // a line that jumps back (`>8 C5:4`, below it `>0 A4:4`): each note has its own lift
+        for players in [0, 1, 8] {
+            let mut score = if players == 0 { ViolinScore::new(STANDARD_TUNING) } else { ViolinScore::section(STANDARD_TUNING, players) };
+            for (t, beat) in [("C5:4", 8.0), ("A4:4", 0.0)] {
+                score.token(t, beat, Ctx { vel: 0.75, len: 1.0, swing: 0.5 }).unwrap();
+            }
+            let up: Vec<f64> = score.finish().iter().filter(|e| matches!(e.2, VlnEvent::BowLift)).map(|e| e.0).collect();
+            assert_eq!(up, [12.0, 4.0], "players {players}");
+        }
+        // on a coupled violin a pluck leaves the bow to its own note, during it and after it
+        assert_eq!(lifts(&["G3:2", "E5:1p~-1"], 0), [2.0]);
+        assert_eq!(lifts(&["G3:2", "E5:1p"], 0), [2.0]);
+    }
 
     #[test]
     fn violin_score_parses_slurs_gliss_doublestops_and_pizz() {
