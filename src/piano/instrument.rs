@@ -376,6 +376,9 @@ impl PianoInstrument {
         for b in &mut self.bus {
             *b = [0.0; BLOCK];
         }
+        // what the keys sound like, taken for their push on the bridge: an
+        // aftersound drives the open strings somewhat harder than it really
+        // would, though by then it is some 25 dB under the blow
         let mut total = [0.0f32; BLOCK];
         let mut busy = woken;
         for (k, &voiced) in self.keys.iter_mut().zip(&self.voiced) {
@@ -585,6 +588,20 @@ mod tests {
         let late = rates[3].1;
         println!("dB/s, early {early:.1} late {late:.1}: {rates:.1?}");
         assert!(early > 2.0 * late && late > 0.5, "early {early} late {late}");
+    }
+
+    /// A held note of the grand sings on: after four seconds its middle keys
+    /// are still there, as a real grand's are, 23 to 38 dB down.
+    #[test]
+    fn a_held_note_sings_on() {
+        for key in [53u8, 60, 65, 72] {
+            let mut p = piano(Preset::Grand);
+            p.set_param(Param::PnoNoise, 0.0);
+            let x = play(&mut p, &[(key, 0.7, 0.0, 9.0)], 4.3);
+            let at = |t: f64| db(&x[(t * SR as f64) as usize..((t + 0.4) * SR as f64) as usize]);
+            let down = at(0.0) - at(3.8);
+            assert!((15.0..42.0).contains(&down), "key {key}: {down} dB down after four seconds");
+        }
     }
 
     /// The pedal keeps a released note, half of it lets it down slowly,

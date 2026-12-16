@@ -39,6 +39,10 @@ struct Make {
     air_seed: u32,
     /// mean mobility of the long bridge at the bottom, s/kg
     give: f64,
+    /// its share of that at the bass bridge, and what it gains or loses on
+    /// the way to the long bridge and to the treble: how much, over what part
+    /// of the length
+    foot: (f64, (f64, f64), (f64, f64)),
     /// how far Re Y may stray from its mean, as factors
     hold: (f64, f64),
     /// whether the rim soaks up the lowest modes
@@ -51,13 +55,16 @@ struct Make {
     voiced: bool,
 }
 
-/// The grand as films/water was mixed on it: change a number here and that
+/// The grand. films/water is mixed on it: change a number here and that
 /// film's piano changes under its EQ.
 const GRAND: Make = Make {
     seed: 8801,
     air_seed: 7701,
     give: 1.05e-3,
-    hold: (0.25, 2.2),
+    // fitted to how fast 17 keys of the Iowa grand fall in their first
+    // second (docs/piano-model.md)
+    foot: (0.77, (0.37, 0.22), (0.46, 0.26)),
+    hold: (0.4, 1.8),
     rim: false,
     lean: 0.35,
     low: (6.0, 1150.0, 0.9),
@@ -69,6 +76,7 @@ const FELT: Make = Make {
     seed: 9902,
     air_seed: 9902 ^ 0x5a5a,
     give: 0.88e-3,
+    foot: (0.5, (0.5, 0.2), (-0.45, 0.25)),
     hold: (0.35, 1.6),
     rim: true,
     lean: 0.22,
@@ -101,13 +109,6 @@ pub struct Board {
 /// Mean driving-point mobility of the long bridge, s/kg, `give` at the bottom.
 fn mean_y(f: f64, give: f64) -> f64 {
     give / (1.0 + (f / 700.0).powi(2)).powf(0.42)
-}
-
-/// The bass bridge and the short, thick end of the treble are the stiffer
-/// places to stand: their share of the above (fitted to the prompt decays of
-/// the recordings).
-fn footing(x: f64) -> f64 {
-    0.5 + 0.5 * ((x - 0.2) / 0.2).clamp(0.0, 1.0) - 0.45 * ((x - 0.6) / 0.25).clamp(0.0, 1.0)
 }
 
 /// The radiated level against frequency, dB: `(Hz, dB)` anchors.
@@ -176,10 +177,21 @@ impl Board {
         Board { modes, ymodal, make }
     }
 
+    /// What the bridge gives on average at `x` (0..1) and `f`, s/kg.
+    pub fn mean(&self, x: f64, f: f64) -> f64 {
+        mean_y(f, self.make.give) * self.footing(x)
+    }
+
+    /// How the bridge gives at `x`, as a share of the long bridge's mean.
+    fn footing(&self, x: f64) -> f64 {
+        let (bass, (mid, over), (top, wide)) = self.make.foot;
+        bass + mid * ((x - 0.2) / over).clamp(0.0, 1.0) + top * ((x - 0.6) / wide).clamp(0.0, 1.0)
+    }
+
     /// Admittance at bridge position `x` (0..1) and frequency `f`: (re, im).
     /// The real part is held to within a factor or two of its local mean:
     /// a real bridge has two feet and a rim to share the load, so no single
-    /// mode swallows a string whole.
+    /// mode swallows a string whole and none leaves it hanging.
     pub fn admittance(&self, x: f64, f: f64) -> (f64, f64) {
         let (z, t) = zone_of(x);
         let w = 2.0 * PI * f;
@@ -193,8 +205,7 @@ impl Board {
             re += y * phi * phi * w * b / d;
             im += y * phi * phi * w * a / d;
         }
-        let foot = footing(x);
-        let mean = mean_y(f, self.make.give) * foot;
+        let (foot, mean) = (self.footing(x), self.mean(x, f));
         let (least, most) = self.make.hold;
         let (re, im) = (re * foot, im * foot);
         (re.clamp(least * mean, most * mean), im.clamp(-1.5 * mean, 1.5 * mean))

@@ -102,6 +102,22 @@ pub struct KeyScale {
     pub damp_t60: f64,
     /// where along the bridge it stands, 0 bass end .. 1 treble end
     pub bridge: f64,
+    pub sway: Sway,
+}
+
+/// A string's motion along the board, beside its motion up and down: what
+/// makes the aftersound.
+#[derive(Clone, Copy, Debug)]
+pub struct Sway {
+    /// how much of it pushes the bridge
+    pub grip: f64,
+    /// its share of a blow
+    pub slant: f64,
+    /// what rocking the bridge costs it, against pushing
+    pub rock: f64,
+    /// how loudly the board speaks for it: the level of the aftersound.
+    /// None: it is heard only as far as it pushes
+    pub lean: Option<f64>,
 }
 
 pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
@@ -166,6 +182,12 @@ pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
         ],
         damp_t60: at_log(&[(21.0, 0.75), (36.0, 0.50), (60.0, 0.24), (89.0, 0.13)], k),
         bridge: ((k - 21.0) / 87.0).clamp(0.0, 1.0),
+        sway: if felt {
+            Sway { grip: 0.23, slant: 0.17, rock: 0.0, lean: None }
+        } else {
+            let lean = at(&[(36.0, 0.73), (60.0, 0.36), (84.0, 0.70)], k.clamp(36.0, 84.0));
+            Sway { grip: 0.08, slant: 0.25, rock: 0.1, lean: Some(lean) }
+        },
     }
 }
 
