@@ -51,7 +51,7 @@ struct Take {
 
 /// What the thread and the audio callback hand each other.
 #[derive(Default)]
-struct Hands {
+struct Handover {
     /// How many samples of the song have been played.
     played: AtomicU64,
     /// Nobody plays any more.
@@ -62,7 +62,7 @@ struct Hands {
 
 /// The callback's side.
 pub struct Relay {
-    hands: Arc<Hands>,
+    handover: Arc<Handover>,
     coming: Option<Box<Take>>,
     done: Option<Box<Take>>,
 }
@@ -88,7 +88,7 @@ fn stamp(path: &str) -> Option<(SystemTime, u64)> {
 /// Follow the song at `path`, which was `seen`, then read as `song`, and is
 /// about to be played on an engine with `voices` voices.
 pub fn follow(path: &str, seen: Seen, patch: Option<&str>, song: &Song, sample_rate: f32, voices: usize) -> Relay {
-    let hands = Arc::new(Hands::default());
+    let handover = Arc::new(Handover::default());
     let watcher = Watcher {
         path: path.to_string(),
         patch: patch.map(str::to_string),
@@ -96,22 +96,22 @@ pub fn follow(path: &str, seen: Seen, patch: Option<&str>, song: &Song, sample_r
         score: score(song),
         sample_rate,
         voices,
-        hands: Arc::clone(&hands),
+        handover: Arc::clone(&handover),
         since: Instant::now(),
     };
     std::thread::spawn(move || watcher.run(seen));
-    Relay::new(hands)
+    Relay::new(handover)
 }
 
 impl Drop for Relay {
     fn drop(&mut self) {
-        self.hands.over.store(true, Ordering::Relaxed);
+        self.handover.over.store(true, Ordering::Relaxed);
     }
 }
 
 impl Relay {
-    fn new(hands: Arc<Hands>) -> Self {
-        Self { hands, coming: None, done: None }
+    fn new(handover: Arc<Handover>) -> Self {
+        Self { handover, coming: None, done: None }
     }
 
     /// What to play instead of `out`, the sample `player` and `vm` have just
@@ -119,7 +119,7 @@ impl Relay {
     #[inline]
     pub fn cross(&mut self, player: &mut Player, vm: &mut VoiceManager, out: (f32, f32)) -> (f32, f32) {
         let played = player.frame();
-        self.hands.played.store(played, Ordering::Relaxed);
+        self.handover.played.store(played, Ordering::Relaxed);
         if self.coming.is_none() {
             if played % 64 == 0 {
                 self.trade(played);
@@ -143,12 +143,12 @@ impl Relay {
     /// Give back what is done with, and see whether something has come.
     fn trade(&mut self, played: u64) {
         if self.done.is_some() {
-            if let Some(mut to) = self.hands.to_thread.try_lock().filter(|to| to.is_none()) {
+            if let Some(mut to) = self.handover.to_thread.try_lock().filter(|to| to.is_none()) {
                 *to = self.done.take();
             }
             return;
         }
-        let Some(mut take) = self.hands.to_callback.try_lock().and_then(|mut from| from.take()) else { return };
+        let Some(mut take) = self.handover.to_callback.try_lock().and_then(|mut from| from.take()) else { return };
         take.late = take.at < played;
         let place = if take.late { &mut self.done } else { &mut self.coming };
         *place = Some(take);
@@ -163,7 +163,7 @@ struct Watcher {
     score: Score,
     sample_rate: f32,
     voices: usize,
-    hands: Arc<Hands>,
+    handover: Arc<Handover>,
     /// When the instrument was switched on.
     since: Instant,
 }
@@ -200,7 +200,7 @@ impl Watcher {
     }
 
     fn over(&self) -> bool {
-        self.hands.over.load(Ordering::Relaxed)
+        self.handover.over.load(Ordering::Relaxed)
     }
 
     /// Put the file's song in the place of the one that plays. Says on which
@@ -210,20 +210,20 @@ impl Watcher {
         let (clock, new) = (song.clock.clone(), score(&song));
         let what = differences(&self.score, &new, &clock);
         let rate = self.sample_rate as f64;
-        let hands = Arc::clone(&self.hands);
-        let now = || hands.played.load(Ordering::Relaxed) as f64 / rate;
+        let handover = Arc::clone(&self.handover);
+        let now = || handover.played.load(Ordering::Relaxed) as f64 / rate;
         let mut take = self.start(song, now())?;
         let mut ahead = AHEAD_S;
         loop {
             self.catch_up(&mut take, &clock, || now() + ahead)?;
             let beat = beat_at(&clock, take.player.frame() as f64 / rate);
-            *hands.to_callback.lock() = Some(take);
+            *handover.to_callback.lock() = Some(take);
             let back = loop {
                 if self.over() {
                     return Ok((beat, what));
                 }
                 std::thread::sleep(Duration::from_millis(5));
-                if let Some(back) = hands.to_thread.lock().take() {
+                if let Some(back) = handover.to_thread.lock().take() {
                     break back;
                 }
             };
@@ -362,7 +362,7 @@ mod tests {
             score: score(&song(text)),
             sample_rate: RATE,
             voices: 10,
-            hands: Arc::default(),
+            handover: Arc::default(),
             since: Instant::now(),
         }
     }
@@ -370,7 +370,7 @@ mod tests {
     /// `SONG` for `seconds`, with `new` handed over while second 5 plays.
     fn play(new: Option<&str>, seconds: f64) -> (Vec<f32>, u64, Relay, Player) {
         let watcher = watcher(SONG);
-        let mut relay = Relay::new(Arc::clone(&watcher.hands));
+        let mut relay = Relay::new(Arc::clone(&watcher.handover));
         let mut at = 0;
         if let Some(new) = new {
             let new = song(new);
@@ -378,7 +378,7 @@ mod tests {
             let mut take = watcher.start(new, 5.0).unwrap();
             watcher.catch_up(&mut take, &clock, || 5.0 + AHEAD_S).unwrap();
             at = take.at;
-            *watcher.hands.to_callback.lock() = Some(take);
+            *watcher.handover.to_callback.lock() = Some(take);
         }
         let mut vm = VoiceManager::new(RATE, 10);
         let mut player = Player::cut_in(&mut vm, song(SONG), 0.0);
@@ -417,7 +417,7 @@ mod tests {
         let around = &crossed[at - 100..at + 2000];
         assert!(steepest(around) < 1.3 * steepest(&plain), "{} {}", steepest(around), steepest(&plain));
         // and the old engine went back to be freed
-        assert!(relay.done.is_none() && relay.hands.to_thread.lock().as_ref().is_some_and(|t| !t.late));
+        assert!(relay.done.is_none() && relay.handover.to_thread.lock().as_ref().is_some_and(|t| !t.late));
     }
 
     /// A new tempo takes over on the same beat, and new notes are heard.
@@ -438,11 +438,11 @@ mod tests {
         let clock = watcher.clock.clone();
         let mut take = watcher.start(song(SONG), 0.0).unwrap();
         watcher.catch_up(&mut take, &clock, || 0.01).unwrap();
-        let mut relay = Relay::new(Arc::clone(&watcher.hands));
-        *watcher.hands.to_callback.lock() = Some(take);
+        let mut relay = Relay::new(Arc::clone(&watcher.handover));
+        *watcher.handover.to_callback.lock() = Some(take);
         relay.trade(48000);
         relay.trade(48064);
-        assert!(watcher.hands.to_thread.lock().as_ref().is_some_and(|t| t.late));
+        assert!(watcher.handover.to_thread.lock().as_ref().is_some_and(|t| t.late));
     }
 
     /// The window closes while a take waits: the thread ends too.
@@ -452,14 +452,14 @@ mod tests {
         std::fs::write(&path, SONG).unwrap();
         let mut watcher = watcher(SONG);
         watcher.path = path.to_str().unwrap().into();
-        let relay = Relay::new(Arc::clone(&watcher.hands));
+        let relay = Relay::new(Arc::clone(&watcher.handover));
         let seen = look(&watcher.path);
         std::fs::write(&path, SONG.replace("A3", "F#3")).unwrap();
-        let hands = Arc::clone(&watcher.hands);
+        let handover = Arc::clone(&watcher.handover);
         let thread = std::thread::spawn(move || watcher.run(seen));
         // what was saved after the first look has come
         let began = Instant::now();
-        while hands.to_callback.lock().is_none() {
+        while handover.to_callback.lock().is_none() {
             assert!(began.elapsed() < GIVE_UP, "nothing came");
             std::thread::sleep(Duration::from_millis(5));
         }
