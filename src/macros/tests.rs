@@ -349,6 +349,33 @@ fn a_song_turns_a_macro_by_its_name() {
     assert!(err("macro room wheel reverb_wet=0..1").contains("`automate room`"));
 }
 
+/// Without a track's name a macro plays the tracks that have no patch, as a
+/// lane does: as if each had it. A knob that the track has a line for is the
+/// track's own.
+#[test]
+fn a_macro_for_all_plays_the_tracks_without_a_patch() {
+    let read = |text: &str| crate::song::parse_song_text(text).unwrap();
+    let sound = |text: &str| crate::song::render_offline(&read(text), 48000.0).take(96_000).collect::<Vec<_>>();
+    let notes = "bpm 120\ntrack a\nC3:4\n";
+    let all = sound(&format!("{notes}macro open=0.2 cutoff=200..3200 shaper=0..9\nautomate open\n0.2 1:4\n"));
+    let own = sound(&format!("{notes}macro a.open=0.2 cutoff=200..3200 shaper=0..9\nautomate a.open\n0.2 1:4\n"));
+    let far = |a: &[(f32, f32)], b: &[(f32, f32)]| a.iter().zip(b).map(|(a, b)| (a.0 - b.0).abs()).fold(0.0, f32::max);
+    let still = sound(&format!("{notes}macro open=0.2 cutoff=200..3200 shaper=0..9\n"));
+    assert!(far(&own, &still) > 0.01, "the macro does nothing");
+    assert!(far(&all, &own) < 1e-4, "{} off", far(&all, &own));
+
+    let song = read(
+        "track a\nC3:4\ntrack b\nC3:4\nset b.cutoff=900\nmacro b.mine drive=1..2\ntrack c patch=init\nC3:4\n\
+         macro open cutoff=200..3200 resonance=0..1 reverb_wet=0..0.5\n",
+    );
+    let moves = |track: usize, name: &str| -> Vec<&str> {
+        let wiring = &song.channels[song.tracks[track].1 as usize - 1].wiring;
+        wiring.find(name).map_or(vec![], |param| wiring.moves(param).map(|w| w.param.name()).collect())
+    };
+    assert_eq!((moves(0, "open"), moves(1, "open"), moves(2, "open")), (vec!["cutoff", "resonance"], vec!["resonance"], vec![]));
+    assert_eq!(moves(1, "mine"), ["drive"]);
+}
+
 /// A patch made for the keys may move the reverb. In a song that is every
 /// track's: the macro leaves it alone there, and a song that turns it is told.
 #[test]
@@ -365,10 +392,6 @@ fn a_tracks_macro_leaves_alone_what_all_share() {
     assert_eq!(warned(""), 0);
     assert_eq!(warned("automate bass.growl\n0 1:4\n"), 0);
     assert_eq!(warned("automate bass.room\n0 1:4\n"), 1);
-    // (and one for all tracks says that it moves no track's voice)
-    let said = |line: &str| crate::song::parse_song_text(&format!("track a\nC3:4\n{line}\n")).unwrap().warnings.join("\n");
-    assert!(said("macro open reverb_wet=0..1 cutoff=300..900").contains("`macro bass.open cutoff=...`"));
-    assert_eq!(said("macro room reverb_wet=0..1"), "");
 }
 
 /// A lane on a macro and one on a knob it moves: neither wins. The knob's lane

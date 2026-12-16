@@ -4397,6 +4397,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     if events.is_empty() && vocal_specs.is_empty() {
         return Err("song contains no events".into());
     }
+    share_panel_macros(&mut events, &mut macros, &bare)?;
     share_panel_lanes(&mut events, &bare);
 
     // wav_at: the vox recording (and its pitch curve) starts playing at
@@ -4863,11 +4864,6 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 ));
             }
         }
-        let voice = |p: &Param| channel == 0 && p.apply_to_params(&mut ParamValues::neutral(), p.range().0);
-        for (m, name, _) in wiring.macros() {
-            let knob = wiring.moves(m).map(|w| w.param).find(voice).map(Param::name);
-            warnings.extend(knob.map(|k| format!("macro {0} moves {k} on the keyboard and on no track: `macro bass.{0} {k}=...` is track bass's own", name.as_str())));
-        }
         match channels.get_mut((channel as usize).wrapping_sub(1)) {
             Some(p) => (p.wiring, p.macros) = (wiring, wiring.starts()),
             None => mix.macros.push((channel, wiring)),
@@ -5085,7 +5081,7 @@ fn share_panel_lanes(events: &mut Vec<RawEvent>, bare: &[u16]) {
     let mut shared: Vec<RawEvent> = Vec::new();
     for (beat, rank, kind) in events.iter() {
         if let &EventKind::Param { param, value, channel: 0 } = kind {
-            if param.is_voice() {
+            if param.is_voice() && param.macro_slot().is_none() {
                 let takes = bare.iter().filter(|&&c| !own.contains(&(c, param)));
                 shared.extend(takes.map(|&c| (*beat, *rank, param_event(param, value, c))));
             }
@@ -5094,6 +5090,38 @@ fn share_panel_lanes(events: &mut Vec<RawEvent>, bare: &[u16]) {
     // First, so that a track's own `osc2_wave` still comes after a
     // `waveform` for everybody, which sets all three oscillators
     events.splice(0..0, shared);
+}
+
+/// And so with a macro that has no track name: each of the `bare` tracks gets
+/// it, with the voice's knobs that it moves and the track has no lane for.
+fn share_panel_macros(events: &mut Vec<RawEvent>, macros: &mut Vec<(u16, Wiring)>, bare: &[u16]) -> Result<(), String> {
+    let Some(panel) = macros.iter().find(|m| m.0 == 0).map(|m| m.1) else {
+        return Ok(());
+    };
+    let mut shared: Vec<RawEvent> = Vec::new();
+    for &c in bare {
+        let on = |e: &RawEvent, on: (Param, u16)| matches!(e.2, EventKind::Param { param, channel, .. } if (param, channel) == on);
+        let at = macros.iter().position(|m| m.0 == c);
+        let mut wiring = at.map_or(Wiring::default(), |at| macros[at].1);
+        for (param, name, _) in panel.macros() {
+            let takes = |p: Param| p.is_voice() && !events.iter().any(|e| on(e, (p, c)));
+            let own = wiring.adopt(&panel, param, takes);
+            let own = own.map_err(|e| format!("macro {}, which plays every track without a patch: {e}", name.as_str()))?;
+            let Some(own) = own else { continue };
+            for (beat, rank, kind) in events.iter().filter(|&e| on(e, (param, 0))) {
+                if let &EventKind::Param { value, .. } = kind {
+                    shared.push((*beat, *rank, param_event(own, value, c)));
+                }
+            }
+        }
+        match at {
+            Some(at) => macros[at].1 = wiring,
+            None if !wiring.is_empty() => macros.push((c, wiring)),
+            None => {}
+        }
+    }
+    events.splice(0..0, shared);
+    Ok(())
 }
 
 /// One key cannot be held twice: striking it again ends the earlier press.
