@@ -378,6 +378,32 @@ fn phase_lane_warps_only_its_track() {
     assert_eq!(hits, [0.0, 0.25, 1.0, 1.25, 2.0, 2.25, 3.0, 3.25]);
 }
 
+/// A note ends after it starts, also when the lane pulls it ahead of the
+/// song's first beat or jumps back inside it: its end used to come first,
+/// and the note rang on.
+#[test]
+fn phase_lane_leaves_no_note_ringing() {
+    let held = |notes: &str, lane: &str| -> Vec<(f64, f64)> {
+        let text = format!("bpm 60\ngate 1\ntrack a\n{notes}\nautomate a.phase\n{lane}\n");
+        let song = parse_song(&text).unwrap();
+        let ends = |key: u8| {
+            song.events.iter().find(|e| matches!(e.kind, EventKind::NoteOff { note, .. } if note == key))
+        };
+        let on = |e: &SongEvent| match e.kind {
+            EventKind::NoteOn { note, .. } => Some((e.time, ends(note).unwrap().time)),
+            _ => None,
+        };
+        song.events.iter().filter_map(on).collect()
+    };
+    let near = |got: Vec<(f64, f64)>, want: &[(f64, f64)]| {
+        let close = |(g, w): (&(f64, f64), &(f64, f64))| (g.0 - w.0).abs() + (g.1 - w.1).abs() < 1e-6;
+        assert!(got.len() == want.len() && got.iter().zip(want).all(close), "{got:?}, not {want:?}");
+    };
+    near(held("C4:0.25 E4:1", "-0.5"), &[(0.0, 0.25), (0.0, 0.75)]);
+    let jump = held("C4:1 D4:0.5 E4:0.5 F4:1", "1 R:2 0");
+    near(jump, &[(1.0, 2.0), (2.0, 2.5), (2.0, 3.0), (2.5, 3.0)]);
+}
+
 /// A bend rides its warped note: it starts with the note-on and
 /// glides over the note's warped length.
 #[test]
@@ -467,6 +493,22 @@ fn set_is_a_lane_with_one_value() {
         let e = parse_song(bad).err().expect(bad);
         assert!(e.ends_with(instead), "{e}");
     }
+}
+
+/// `automate eq_high` without a track turns the panel's strip, which no
+/// track plays through, so it says so, once.
+#[test]
+fn a_strip_knob_without_a_track_says_it_turns_nothing() {
+    let warnings = |lane: &str| {
+        let text = format!("bpm 120\ntrack lead\nA3:4\nautomate {lane}\n-6\n>4 0:4@lin\n");
+        parse_song(&text).unwrap().warnings
+    };
+    let lost = warnings("eq_high");
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].contains("line 4: ") && lost[0].contains("automate TRACK.eq_high"), "{lost:?}");
+    // a track's own knob, and one that belongs to the whole mix
+    assert!(warnings("lead.eq_high").is_empty());
+    assert!(warnings("comp_threshold").is_empty());
 }
 
 #[test]
@@ -1526,6 +1568,34 @@ fn velocity_and_mono_are_patch_lines() {
     }
 }
 
+/// What a song asks for and does not get is said, with its line and what
+/// to write instead. It plays all the same, as it always has.
+#[test]
+fn typos_do_not_vanish() {
+    for (text, line, hint) in [
+        ("track a\nC4\nautomate cutoff 500 7000:16\n", 3, "next one"),
+        ("track a\nC4\nautomate a.cutoff: 500\n", 3, "next one"),
+        ("track a\nC4\nautomate bpm 90\n", 3, "next one"),
+        ("track a\nC4\nautomate cutoff {500 + 100 * sine(4)}\n", 3, "next one"),
+        ("track kit=909\nC4\n", 1, "track NAME kit=909"),
+        ("track a\nC4\nautomate cutoff\n500 600@smooth\n", 4, "600:4@smooth"),
+        ("track a\nC4\nautomate bpm\n90 100@exp\n", 4, "100:4@exp"),
+        ("section A 0..4 B 4..8\ntrack a\nC4\n", 1, "'B'"),
+        ("bpm 90\ntrack a\nC4\nbpm 140\n", 4, "line 1"),
+        ("section 1 4..8\ntrack a\nC4\n", 1, "beat 1"),
+        ("track a\nC4\ntrack a\nE4\n", 3, "'a' already"),
+    ] {
+        let song = parse_song(text).unwrap_or_else(|e| panic!("{text:?} no longer plays: {e}"));
+        let w = song.warnings.join("\n");
+        assert!(w.contains(&format!("line {line}:")) && w.contains(hint), "{text:?}: {w}");
+    }
+    let quiet = "\u{feff}bpm 90\ntrack a\nC4\nautomate cutoff\n500 600@step 700:4@smooth\n";
+    assert_eq!(parse_song(quiet).unwrap().warnings, Vec::<String>::new());
+    // (this one never played)
+    let e = parse_song("track a\nC4 :2\n").err().unwrap();
+    assert!(e.starts_with("line 2:") && e.contains("no note here"), "{e}");
+}
+
 #[test]
 fn parse_errors() {
     assert!(parse_song("track a\nnot_a_note\n").is_err());
@@ -2415,6 +2485,38 @@ fn sections_name_the_arithmetic() {
     assert!(parse_song("bpm 120\ntrack t\n>NOPE C4\n").is_err());
     assert!(parse_song("bpm 120\ntrack t\nC4\nautomate cutoff: 1 during NOPE\n").is_err());
     assert!(parse_song("bpm 120\ntrack t\nC4\nautomate bpm: 1 during A\n").is_err());
+}
+
+/// `base` is a knob's value outside its sections, whichever line it is on.
+/// A second line used to put its base at beat 0 over a first section that
+/// starts there, and a section's end could do it to the next one's start.
+#[test]
+fn a_base_stays_out_of_the_other_sections() {
+    let sung = |lines: &str| {
+        let song = parse_song(&format!(
+            "bpm 60\nsection VERSE 0..8\nsection CHORUS 8..16\nsection FILL 4..6\n\
+             section LATE 12..20\ntrack t\nC4:24\n{lines}"
+        ))
+        .unwrap();
+        let events = lane(&song, Param::VoxModeSel, 0);
+        // (a beat is a second)
+        [1.0, 5.0, 7.0, 9.0, 13.0, 17.0, 21.0]
+            .map(|at| events.iter().filter(|e| e.0 <= at).last().map_or(-1.0, |e| e.1))
+    };
+    let line = |value: &str, name: &str| format!("automate vox_mode: {value} during {name} base 0\n");
+    let (verse, chorus) = (line("1", "VERSE"), line("2", "CHORUS"));
+    let song = [1.0, 1.0, 1.0, 2.0, 2.0, 0.0, 0.0];
+    assert_eq!(sung(&(verse.clone() + &chorus)), song);
+    assert_eq!(sung(&(chorus.clone() + &verse)), song);
+    assert_eq!(sung(&(chorus.clone() + &line("{1}", "VERSE"))), song);
+    // one line, its sections out of order
+    assert_eq!(sung(&line("3", "CHORUS,VERSE")), [3.0, 3.0, 3.0, 3.0, 3.0, 0.0, 0.0]);
+    // a section inside another, and one that outlasts it
+    let filled = [1.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    assert_eq!(sung(&(verse + &line("3", "FILL"))), filled);
+    // (an expression that holds its value sends it once)
+    assert_eq!(sung(&(line("{1}", "VERSE") + &line("3", "FILL"))), filled);
+    assert_eq!(sung(&(line("3", "LATE") + &chorus)), [0.0, 0.0, 0.0, 2.0, 3.0, 3.0, 0.0]);
 }
 
 /// The "no silently clamped params" sweep: every parameter in THE
