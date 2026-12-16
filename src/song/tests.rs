@@ -245,21 +245,21 @@ fn note_bends_ride_their_notes() {
 
 #[test]
 fn note_tokens() {
-    let (notes, dur, vel, _, _) = parse_note_token("C4:2@0.7", 0.8, 1.0, false).unwrap();
+    let (notes, dur, vel, _, _) = parse_note_token("C4:2@0.7", 0.8, 1.0, None).unwrap();
     assert_eq!(notes, vec![60]);
     assert_eq!(dur, 2.0);
     assert_eq!(vel, 0.7);
 
-    let (notes, dur, _, _, _) = parse_note_token("[C4 E4 G4]:0.5", 0.8, 1.0, false).unwrap();
+    let (notes, dur, _, _, _) = parse_note_token("[C4 E4 G4]:0.5", 0.8, 1.0, None).unwrap();
     assert_eq!(notes, vec![60, 64, 67]);
     assert_eq!(dur, 0.5);
 
-    let (notes, dur, _, _, _) = parse_note_token("R:4", 0.8, 1.0, false).unwrap();
+    let (notes, dur, _, _, _) = parse_note_token("R:4", 0.8, 1.0, None).unwrap();
     assert!(notes.is_empty());
     assert_eq!(dur, 4.0);
 
     // default duration comes from the track's len option
-    let (_, dur, _, _, _) = parse_note_token("C4", 0.8, 0.5, false).unwrap();
+    let (_, dur, _, _, _) = parse_note_token("C4", 0.8, 0.5, None).unwrap();
     assert_eq!(dur, 0.5);
 }
 
@@ -1722,6 +1722,28 @@ fn drum_params_automate_globally() {
         "bd_drive automation should land on the shared panel, got {}",
         vm.params.bd_drive
     );
+}
+
+/// `kit=break` plays its six drums from a grid, with 1 to 9 as strengths and
+/// CC as the crash's other name, beside a 909 that keeps every bit. It has no
+/// toms, and a song that wants one is told so.
+#[test]
+fn a_break_kit_plays_its_own_drums() {
+    let song = |tracks: &str| parse_song(&format!("bpm 156\ntail 0.5\n{tracks}")).unwrap();
+    let grid = "BD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nOH=......5.\nRD=3...3...\nCC=9.......\n";
+    let stem = |s: &Song, track: &str| stem_bits(s, channel_of(s, track));
+    let alone = song("track a kit=909\nBD SD CH\n");
+    let both = song(&format!("track a kit=909\nBD SD CH\ntrack b kit=break\n{grid}"));
+    let (a, b) = (stem(&alone, "a"), stem(&both, "a"));
+    let n = a.len().min(b.len());
+    assert!(a[..n] == b[..n], "the 909 beside a break kit changed");
+    assert!(energy_of(&stem_of(&both, "b")) > 1.0, "the break kit is silent");
+    for (kit, fine) in [("909", true), ("break", false)] {
+        assert_eq!(parse_song(&format!("track a kit={kit}\nLT\n")).is_ok(), fine, "{kit}");
+        let duck = format!("track a kit={kit}\nBD\ntrack b duck=0.5 duck_from=a.LT\nC4\n");
+        assert_eq!(parse_song(&duck).is_ok(), fine, "{kit}");
+    }
+    assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
 }
 
 /// Kick glide controls (`bd_sweep_time`, `bd_sweep_curve`) automate both
