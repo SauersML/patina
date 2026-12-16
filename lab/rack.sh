@@ -10,8 +10,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 export CARGO_BUILD_JOBS=${JOBS:-8} CARGO_TERM_COLOR=never
 git -C "$here" fetch -q origin
 mkdir -p "$out/work"
-one=1827fa2 # 61
-top=0a77e2e # 61, 65, 66, 70 and 59
+one=9c64ee0 # 61
+top=6426769 # 61, 65, 66, 70 and 59
 tree() { [ -d "$out/work/$1" ] || git -C "$here" worktree add -q --detach "$out/work/$1" "$2"; cd "$out/work/$1" || exit 1; }
 say() { # name, log, exit code
     echo "== $1: exit $3"; grep -E "^error|^test result|FAILED|panicked|^warning: unused" "$2" | sort | uniq -c | head -20
@@ -42,7 +42,7 @@ if [[ $what == *" tests "* ]]; then
 fi
 
 if [[ $what == *" evidence "* ]]; then
-    for at in "base 1827fa2 @head" "head 041600e @base"; do
+    for at in "base 9c64ee0 @head" "head 71e6bf9 @base"; do
         set -- $at
         tree "$1" "$2"
         grep -v "//$3" "$here/stairs.rs" > examples/stairs.rs
