@@ -42,7 +42,7 @@ Every knob answers to a controller, scaled like the knob on the screen. The char
 
 | CC | Parameter | CC | Parameter |
 |----|-----------|----|-----------|
-| 1 | mod wheel (vibrato) | 85/86 | osc 2 level / pitch |
+| 1 | mod wheel (vibrato, or a macro) | 85/86 | osc 2 level / pitch |
 | 5 | glide time | 87/88 | osc 3 level / pitch |
 | 7 | volume | 89/90 | FM / ring |
 | 64 | sustain pedal | 91/93/95 | reverb / chorus / spring |
@@ -50,7 +50,7 @@ Every knob answers to a controller, scaled like the knob on the screen. The char
 | 72/73/75/79 | release / attack / decay / sustain | 102–111 | hpf, drive, saturation, key track, filter env (A/D/S/R), chorus rate |
 | 76/77/78 | LFO rate / pitch / filter | 112–119 | chorus mode, waveforms, circuit, sync, tape drive/age |
 | 8/9/10 | sampler gain / varispeed / pan | 17/18/19 | sampler start / attack / release |
-| 3/4 | sampler cutoff / resonance | | |
+| 3/4 | sampler cutoff / resonance | 44–51 | the patch's [macros](synth.md#macros) |
 
 The pitch bend is ±2 semitones, or as far as your controller says (RPN 0), ±24 at most.
 A program change picks a factory sound, except on channel 10, which plays the drums. A
