@@ -84,6 +84,7 @@ pub const kAudioUnitProperty_LastRenderError: u32 = 22;
 pub const kAudioUnitProperty_SetRenderCallback: u32 = 23;
 pub const kAudioUnitProperty_FactoryPresets: u32 = 24;
 pub const kAudioUnitProperty_HostCallbacks: u32 = 27;
+pub const kAudioUnitProperty_FactoryPresets: u32 = 24;
 pub const kAudioUnitProperty_CurrentPreset: u32 = 28; // legacy alias of PresentPreset
 pub const kAudioUnitProperty_InPlaceProcessing: u32 = 29;
 pub const kAudioUnitProperty_ElementName: u32 = 30;
@@ -415,6 +416,8 @@ extern "C" {
         num_values: CFIndex,
         callbacks: *const c_void,
     ) -> CFArrayRef;
+    pub fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
+    pub fn CFArrayGetValueAtIndex(array: CFArrayRef, index: CFIndex) -> CFTypeRef;
 }
 
 /// Owned CFString built from a Rust str.
