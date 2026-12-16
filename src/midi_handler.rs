@@ -23,7 +23,8 @@ use crate::midi_file::Wheel;
 use crate::voice_manager::VoiceManager;
 
 /// What each keyboard's pitch wheel asks of the sound, semitones, the last one
-/// to move at the end. The player has one bend, and it is that one's.
+/// to move at the end. The player has one bend, and it is that one's. (Only the
+/// keyboards': a bend sent over OSC sets the same one and is not in here.)
 type Bends = Arc<Mutex<Vec<(usize, f32)>>>;
 
 struct PortState {
@@ -233,7 +234,8 @@ fn release_port(vm: &mut VoiceManager, state: &mut PortState) {
             vm.note_off(note as u8);
         }
     }
-    *state = PortState::default();
+    state.keys = [false; 128];
+    state.pedal_down = false;
 }
 
 /// One raw MIDI message from any port, applied to the synth.
