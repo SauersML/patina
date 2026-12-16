@@ -469,6 +469,22 @@ fn set_is_a_lane_with_one_value() {
     }
 }
 
+/// `automate eq_high` without a track turns the panel's strip, which no
+/// track plays through, so it says so, once.
+#[test]
+fn a_strip_knob_without_a_track_says_it_turns_nothing() {
+    let warnings = |lane: &str| {
+        let text = format!("bpm 120\ntrack lead\nA3:4\nautomate {lane}\n-6\n>4 0:4@lin\n");
+        parse_song(&text).unwrap().warnings
+    };
+    let lost = warnings("eq_high");
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].contains("line 4: ") && lost[0].contains("automate TRACK.eq_high"), "{lost:?}");
+    // a track's own knob, and one that belongs to the whole mix
+    assert!(warnings("lead.eq_high").is_empty());
+    assert!(warnings("comp_threshold").is_empty());
+}
+
 #[test]
 fn automation_errors() {
     // ramp before a starting value
