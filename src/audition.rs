@@ -60,10 +60,11 @@ impl Default for Audition {
 }
 
 pub const USAGE: &str = "\
-    --range <A..B>   render only this span: beats (16..32), section names
-                     (VERSE..CHORUS, B exclusive; VERSE alone; CHORUS..; a
-                     name's end is NAME.end) or seconds (12.5s..20s). What came
-                     before is approximated by a pre-roll
+    --range <A..B>   render only this span: beats (16..32), bars (m5..m9),
+                     section names (VERSE..CHORUS, B exclusive; VERSE alone;
+                     CHORUS..; a name's end is NAME.end) or seconds
+                     (12.5s..20s). What came before is approximated by a
+                     pre-roll
     --preroll <S>    seconds played and thrown away before the range (default 3)
     --solo <a,b>     only these tracks (or buses), and only their cost
     --mute <a,b>     everything but these tracks (or buses)";
@@ -278,13 +279,12 @@ fn span(song: &Song, spec: &str) -> Result<(f64, Option<f64>), String> {
         if let Ok(b) = p.parse::<f64>() {
             return seconds(b);
         }
-        let (name, end) = match p.strip_suffix(".end") {
-            Some(n) => (n, true),
-            None => (p, false),
-        };
-        match sections.get(name) {
-            Some(&(a, b)) => seconds(if end { b } else { a }),
-            None => Err(format!("--range {spec}: '{p}' is not a beat or a section ({})", known())),
+        match crate::song::resolve_seek(p, sections, &song.clock.bars) {
+            Ok(beat) => seconds(beat),
+            Err(_) => Err(format!(
+                "--range {spec}: '{p}' is not a beat or a section, nor a bar like m17 ({})",
+                known()
+            )),
         }
     };
     let (from, to) = match spec.split_once("..") {
@@ -686,6 +686,14 @@ mod tests {
         let a = s.tracks.iter().find(|t| t.0 == "a").unwrap().1;
         let out: Vec<_> = render_offline_solo(&s, RATE, Some(a)).collect();
         assert!(rms(&out) < 1e-3, "{}", rms(&out));
+    }
+
+    #[test]
+    fn a_range_counts_in_bars_too() {
+        let song = parse_song_text(PADS).unwrap();
+        for (bars, beats) in [("m2..m4", "4..12"), ("m3+1..", "9.."), ("A+2..B-1", "2..7")] {
+            assert_eq!(span(&song, bars).unwrap(), span(&song, beats).unwrap(), "{bars}");
+        }
     }
 
     #[test]
