@@ -60,24 +60,34 @@ struct SynthApp {
     scanned_at: Instant,
 }
 
+/// The song that plays, and what follows its file (`--watch`).
+type Deck = (song::Player, Option<patina::watch::Relay>);
+
+/// Voices a live engine has.
+const VOICES: usize = 10;
+
 /// What the command line asks to be played.
 struct Order {
     song: Option<String>,
     patch: Option<String>,
     keys: Option<String>,
+    /// Go on with the song's new text whenever its file is saved.
+    watch: bool,
 }
 
 impl Order {
     /// An engine for `rate` with everything on it, and the song's vocals. The
     /// window edits their notes; the song plays them as they are in its file
     /// now.
-    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
-        let mut engine = VoiceManager::new(rate, 10); // 10 voices
+    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<Deck>, Vec<Vocal>), Box<dyn std::error::Error>> {
+        let mut engine = VoiceManager::new(rate, VOICES);
         let Some(path) = &self.song else {
             return Ok((engine, None, Vec::new()));
         };
+        let seen = self.watch.then(|| patina::watch::look(path));
         let mut song = song::load_song_with_patch(path, self.patch.as_deref())?;
         println!("Song: playing {} events", song.events.len());
+        let relay = seen.map(|seen| patina::watch::follow(path, seen, self.patch.as_deref(), &song, rate, VOICES));
         let sounds = self
             .keys
             .as_ref()
@@ -93,7 +103,7 @@ impl Order {
             }
         }
         patina::keys::open(sounds, &mut engine);
-        Ok((engine, Some(player), vocals))
+        Ok((engine, Some((player, relay)), vocals))
     }
 }
 
@@ -174,7 +184,7 @@ impl Sound {
     /// and is full of notes nobody waits for any more, so there is a new one.
     fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
-        let (mut engine, player, _) = self.order.set_up(output.rate())?;
+        let (mut engine, deck, _) = self.order.set_up(output.rate())?;
         let (booth, speaker) = booth::open(output.rate());
         {
             let osc = self.osc.as_ref().map(|osc| osc.lock());
@@ -185,28 +195,23 @@ impl Sound {
             }
             *vm = engine;
         }
-        self.open(output, player, speaker)?;
+        self.open(output, deck, speaker)?;
         Ok(booth)
     }
 
-    /// Play `player`'s song, the engine and the note page's phrases on `output`.
-    fn open(
-        &mut self,
-        output: Output,
-        player: Option<song::Player>,
-        speaker: Speaker,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        self.cue = player.as_ref().map(song::Player::cue);
+    /// Play `deck`'s song, the engine and the note page's phrases on `output`.
+    fn open(&mut self, output: Output, deck: Option<Deck>, speaker: Speaker) -> Result<(), Box<dyn std::error::Error>> {
+        self.cue = deck.as_ref().map(|(player, _)| player.cue());
         if self.drawn {
             self.start_song();
         }
         let stream = match output.config.sample_format() {
-            SampleFormat::F32 => self.play_on::<f32>(&output, player, speaker),
-            SampleFormat::I32 => self.play_on::<i32>(&output, player, speaker),
-            SampleFormat::I16 => self.play_on::<i16>(&output, player, speaker),
-            SampleFormat::U16 => self.play_on::<u16>(&output, player, speaker),
-            SampleFormat::I8 => self.play_on::<i8>(&output, player, speaker),
-            SampleFormat::U8 => self.play_on::<u8>(&output, player, speaker),
+            SampleFormat::F32 => self.play_on::<f32>(&output, deck, speaker),
+            SampleFormat::I32 => self.play_on::<i32>(&output, deck, speaker),
+            SampleFormat::I16 => self.play_on::<i16>(&output, deck, speaker),
+            SampleFormat::U16 => self.play_on::<u16>(&output, deck, speaker),
+            SampleFormat::I8 => self.play_on::<i8>(&output, deck, speaker),
+            SampleFormat::U8 => self.play_on::<u8>(&output, deck, speaker),
             format => return Err(format!("unsupported sample format {format:?}").into()),
         }?;
         stream.play()?;
@@ -219,7 +224,7 @@ impl Sound {
     fn play_on<T>(
         &self,
         output: &Output,
-        mut player: Option<song::Player>,
+        mut deck: Option<Deck>,
         mut speaker: Speaker,
     ) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
@@ -234,7 +239,7 @@ impl Sound {
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
                 // (nobody else has it while a stream runs)
                 let mut osc = osc.as_ref().map(|osc| osc.lock());
-                write_data(data, channels, &vm, player.as_mut(), osc.as_deref_mut(), &mut speaker, &bell, &mut seen)
+                write_data(data, channels, &vm, deck.as_mut(), osc.as_deref_mut(), &mut speaker, &bell, &mut seen)
             },
             |err| eprintln!("an error occurred on stream: {}", err),
             None,
@@ -302,7 +307,7 @@ fn show_in_a_box(text: &str) {
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
-    let (mut engine, player, vocals) = order.set_up(rate)?;
+    let (mut engine, deck, vocals) = order.set_up(rate)?;
     // (without an output the speaker goes, and the note page is silent)
     let (booth, speaker) = booth::open(rate);
     let tuner = order.song.as_deref().and_then(|path| {
@@ -327,7 +332,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         missed: 0,
         why: String::new(),
     };
-    if let Err(e) = output.and_then(|output| sound.open(output, player, speaker)) {
+    if let Err(e) = output.and_then(|output| sound.open(output, deck, speaker)) {
         sound.explain(e);
     }
 
@@ -375,7 +380,7 @@ fn write_data<T>(
     output: &mut [T],
     channels: usize,
     voice_manager: &Mutex<VoiceManager>,
-    mut player: Option<&mut song::Player>,
+    mut deck: Option<&mut Deck>,
     mut osc: Option<&mut osc::Player>,
     speaker: &mut Speaker,
     bell: &Doorbell,
@@ -391,13 +396,17 @@ fn write_data<T>(
     speaker.start_block();
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
-        if let Some(player) = player.as_mut() {
+        if let Some((player, _)) = deck.as_mut() {
             player.step(&mut vm);
         }
         if let Some(osc) = osc.as_mut() {
             osc.step(&mut vm);
         }
-        let (left, right) = speaker.mix(vm.render_next());
+        let mut out = vm.render_next();
+        if let Some((player, Some(relay))) = deck.as_mut() {
+            out = relay.cross(player, &mut vm, out);
+        }
+        let (left, right) = speaker.mix(out);
         peak = peak.max(left.abs()).max(right.abs());
         // A mono device hears both sides
         if let [mono] = frame {
@@ -489,6 +498,10 @@ Patina: analog synth simulator
 USAGE:
     patina                                   open the synth (silent until played)
     patina --play <song>                     open the synth and play a song file
+    patina --play <song> --watch             ... and go on with the new text, at the
+                                             same beat, whenever the file is saved
+                                             (the song's own file, not its patches
+                                             and recordings)
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
@@ -659,6 +672,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if keys.is_some() && song_path.is_none() {
         return Err("--keys plays the sound of a song's track: --play <song> --keys TRACK".into());
     }
+    let watch = args.iter().any(|a| a == "--watch");
+    if watch && (song_path.is_none() || osc.is_some() || keys.is_some()) {
+        return Err("--watch follows a song that plays, without --osc or --keys: --play <song> --watch".into());
+    }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
     }
@@ -707,7 +724,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let own = |text: Option<&str>| text.map(String::from);
     #[cfg(windows)]
     let unread = close_our_own_terminal();
-    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys) }, osc);
+    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys), watch }, osc);
     #[cfg(windows)]
     if let (true, Err(e)) = (unread, &ended) {
         show_in_a_box(&e.to_string());
