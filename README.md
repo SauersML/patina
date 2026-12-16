@@ -85,6 +85,33 @@ driven by one shared parameter table (`src/host_params.rs`):
 On macOS the git hooks install all three automatically after every commit
 (`scripts/install-plugins.sh`).
 
+### Installing the Audio Unit from a release
+
+1. Download `Patina-AudioUnit-macos.zip` and unzip it.
+2. In the Finder, choose Go > Go to Folder, enter
+   `~/Library/Audio/Plug-Ins/Components`, and move `Patina.component` there.
+3. Open Logic. Patina is under **Sauers → Patina** in the list of instruments.
+
+**macOS will probably refuse it at first.** Patina is not signed with an Apple
+developer certificate and Apple has not checked it (notarization), and macOS
+expects both of a downloaded plug-in. If you trust this repository, Apple's way
+to allow it is:
+
+1. Let Logic try to load it, and close the warning without moving Patina to the
+   Trash.
+2. Within about an hour, open System Settings > Privacy & Security, scroll down
+   to Security and click **Open Anyway** (Apple's
+   [instructions](https://support.apple.com/guide/mac-help/mh40616/mac) and
+   [what the warnings mean](https://support.apple.com/en-us/102445)).
+3. In Logic, open Settings > Plug-in Manager, select Patina and click **Reset &
+   Rescan Selection**.
+
+Apple describes that button for apps, and people report that it does not always
+appear for plug-ins. We have not tried it. The way without a warning is to build
+the plugin on your own Mac with `scripts/bundle-au.sh`: macOS makes these checks
+on downloads. The CLAP and VST3 from a release are not signed by a known
+developer either.
+
 ## 🎚️ Patches
 
 The strip at the top of the panel holds the factory bank (US 3,981,218 style — one click retunes every block at once, live, even under held notes, and every patch lands over Init so nothing leaks from the last one): **Init · Ember · Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern · Tears · Fathom · Warehouse** — sustained, dimensional voices, level-matched to −20 LUFS, each with its own keyboard register. Init is one dry sawtooth with every effect out, and it is also every control's reset position and every plugin parameter's default. `SAVE` snapshots every control to `patches/user-N.patch` — plain text, same parameter names as song automation, edit at will.

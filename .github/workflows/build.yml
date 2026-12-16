@@ -110,7 +110,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: bundle
+          # (a cache is saved once per key: the Mac's has the Audio Unit's dependencies too)
+          key: ${{ matrix.name == 'macos-universal' && 'bundle-au' || 'bundle' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
         if: matrix.name == 'macos-universal'
@@ -127,6 +128,16 @@ jobs:
           path: |
             target/bundled/Patina.clap
             target/bundled/Patina.vst3
+      # Logic and GarageBand load nothing else. auval checks the plugin unpacked from this very zip; if it fails, no
+      # release gets any file
+      - name: Audio Unit (universal, zipped, then validated)
+        if: matrix.name == 'macos-universal'
+        run: scripts/bundle-au.sh --ship
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'macos-universal'
+        with:
+          name: audio-unit
+          path: target/bundled/Patina-AudioUnit-macos.zip
       # Load the bundles the way a DAW does: our own tests never go through a plugin's front door
       - name: Validate (clap-validator, pluginval)
         if: matrix.name == 'linux'
@@ -163,5 +174,8 @@ jobs:
           done
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.zip
+          files: |
+            artifacts/*.zip
+            artifacts/audio-unit/*.zip
+          fail_on_unmatched_files: true
           generate_release_notes: true
