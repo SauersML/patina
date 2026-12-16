@@ -1,0 +1,61 @@
+name: lab
+# rack-ranger: #65's automation before and after, #70's tape hiss, #72's finished script (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/rack-ranger"]
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  stairs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy
+          git worktree add -q ../base HEAD~2
+          git worktree add -q ../head HEAD~1
+          git log --oneline -3
+          grep -v '//@head' lab/stairs.rs > ../base/examples/stairs.rs
+          grep -v '//@base' lab/stairs.rs > ../head/examples/stairs.rs
+          build="cargo build --release --no-default-features --features plugin --example stairs"
+          (cd ../base && $build) & b=$!
+          (cd ../head && $build); h=$?
+          wait $b && exit $h
+      - name: Clicks
+        shell: bash
+        run: |
+          ../base/target/release/examples/stairs "$RUNNER_TEMP/base" & b=$!
+          ../head/target/release/examples/stairs "$RUNNER_TEMP/head"
+          wait $b
+          "$RUNNER_TEMP/py/bin/python" lab/stairs.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head" out
+      - name: What a frame costs (ns; block, knobs, six rounds in both orders)
+        shell: bash
+        run: |
+          for side in base head head base base head head base base head head base; do
+            ../$side/target/release/examples/stairs time | sed "s/^/$side /"
+          done | sort | awk '{k=$1" "$2" "$3; v[k]=v[k]" "$4} END {for (k in v) print k":"v[k]}' | sort -k2,2n -k3,3 -k1,1
+      - name: How quiet it gets after a note (for #70)
+        run: ../head/target/release/examples/stairs hiss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: listen
+          path: out/
+  boxed:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ranger/in-the-box
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: The release step, as it stands in build.yml
+        run: git log --oneline -1 && scripts/bundle-au.sh --ship
+      - name: No ._ files in the box
+        run: unzip -l target/bundled/Patina-AudioUnit-macos.zip && ! unzip -l target/bundled/Patina-AudioUnit-macos.zip | grep '\._'
