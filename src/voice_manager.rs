@@ -1115,6 +1115,25 @@ fn onto_desk(
     mix_out(buses, ch, l, r, left, right);
 }
 
+/// A source's sample as the desk takes it, in volts. One that isn't a number,
+/// or lies 100 dB over anything a source plays, is silence: the filters behind
+/// it would keep it to the end of the song, and over the bleed it would break
+/// one voice card after the other.
+#[inline(always)]
+fn sound((l, r): (f32, f32)) -> (f32, f32) {
+    match l.abs() + r.abs() < 1e6 {
+        true => (l, r),
+        false => silence(),
+    }
+}
+
+/// (Kept out of the way: a sample that is a number never gets here.)
+#[cold]
+#[inline(never)]
+fn silence() -> (f32, f32) {
+    (0.0, 0.0)
+}
+
 /// Pass one channel's contribution through its mixer strip: ducked gain,
 /// constant-center balance pan, and taps into the send buses.
 fn strip(
@@ -4159,6 +4178,10 @@ impl VoiceManager {
         for (i, voice) in self.voices.iter().enumerate().take(16) {
             deltas[i] = voice.prefilter_delta();
         }
+        // (one look at all of them together: as a rule they are all numbers)
+        if !deltas.iter().fold(true, |all, d| all & (d.abs() < 1e6)) {
+            deltas = deltas.map(|d| sound((d, 0.0)).0);
+        }
 
         // Listening strips get their sources' sound from the last sample
         // (whatever order the channels render in)
@@ -4269,7 +4292,7 @@ impl VoiceManager {
         // did: the strips (their compressors, the sends) and the bus see
         // exactly the same sequence of additions.
         for i in 0..count {
-            let Some((l, r)) = self.card_out[i] else {
+            let Some((l, r)) = self.card_out[i].map(sound) else {
                 continue;
             };
             let ch = self.voices[i].channel();
@@ -4331,7 +4354,7 @@ impl VoiceManager {
         // center — one mouth (with its own strip on the desk).
         // (left out until something speaks: it would add zeros)
         if self.vox_awake {
-            let vox_out = self.vox.process(carrier);
+            let (vox_out, _) = sound((self.vox.process(carrier), 0.0));
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, VOX_CHANNEL, vox_out, vox_out);
             }
@@ -4357,7 +4380,7 @@ impl VoiceManager {
         // reverbs, chorus, tape — and its current draw loads the same
         // rail, so a hard kick microscopically sags every oscillator:
         // the drum machine is IN the instrument, not beside it.
-        let (dl, dr) = self.drums.render_next();
+        let (dl, dr) = sound(self.drums.render_next());
         if !self.taps.is_empty() {
             tap_add(&mut self.taps, DRUM_CHANNEL, dl, dr);
         }
@@ -4378,7 +4401,7 @@ impl VoiceManager {
         }
         // Every further kit track's board, each through its own strip
         for (ch, board) in self.kits.iter_mut() {
-            let (dl, dr) = board.render_next();
+            let (dl, dr) = sound(board.render_next());
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, *ch, dl, dr);
             }
@@ -4411,7 +4434,9 @@ impl VoiceManager {
             |slot| pitch_mults[by_hand(hands, SAMPLER_CHANNEL_BASE + slot as u16) as usize],
             &mut slot_out,
         );
-        for (i, &(sl, sr)) in slot_out.iter().enumerate().take(self.sampler.in_use()) {
+        for (i, &out) in slot_out.iter().enumerate().take(self.sampler.in_use()) {
+            // (most slots are silent, and that is a number)
+            let (sl, sr) = if out == (0.0, 0.0) { out } else { sound(out) };
             let ch = crate::sampler::SAMPLER_CHANNEL_BASE + i as u16;
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, ch, sl, sr);
@@ -4552,6 +4577,7 @@ impl VoiceManager {
         left: &mut f32,
         right: &mut f32,
     ) {
+        let (il, ir) = sound((il, ir));
         if !self.taps.is_empty() {
             tap_add(&mut self.taps, ch, il, ir);
         }
