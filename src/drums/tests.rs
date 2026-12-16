@@ -27,9 +27,9 @@ fn hit_db(x: &[f32]) -> f64 {
     10.0 * k.iter().map(|v| v * v).sum::<f64>().log10()
 }
 
-/// The hats' level reaches a default kick to the ear (K-weighted
-/// energy of the hit), where the other voices' +12 dB left a closed
-/// hat 13 dB under it; and the level is a plain gain all the way up.
+/// A default closed hat sits where a drummer's does, clearly under the
+/// kick but heard (K-weighted energy of the hit); at LEVEL_MAX it reaches
+/// the kick; and the level is a plain gain all the way up.
 #[test]
 fn hats_level_reaches_the_kick() {
     let hit = |voice: DrumVoice, hh: Option<f32>| {
@@ -41,13 +41,14 @@ fn hats_level_reaches_the_kick() {
         render(&mut dm, 4800)
     };
     let kick = hit_db(&hit(DrumVoice::Kick, None));
+    let closed = hit_db(&hit(DrumVoice::ClosedHat, None)) - kick;
+    assert!((-18.0..-11.0).contains(&closed), "default closed hat sits {closed:.1} dB from the kick");
     let ch_max = hit(DrumVoice::ClosedHat, Some(HH_LEVEL_MAX));
     let ch_four = hit(DrumVoice::ClosedHat, Some(LEVEL_MAX));
-    let (top, four) = (hit_db(&ch_max) - kick, hit_db(&ch_four) - kick);
-    assert!(top.abs() < 2.0, "closed hat at {HH_LEVEL_MAX} sits {top:.1} dB from the kick");
-    assert!(four < -9.0, "closed hat at {LEVEL_MAX} sits {four:.1} dB from the kick");
-    let open = hit_db(&hit(DrumVoice::OpenHat, Some(HH_LEVEL_MAX))) - kick;
-    assert!(open > top, "open hat at the top {open:.1} dB, closed {top:.1} dB");
+    let four = hit_db(&ch_four) - kick;
+    assert!(four.abs() < 3.5, "closed hat at {LEVEL_MAX} sits {four:.1} dB from the kick");
+    let open = hit_db(&hit(DrumVoice::OpenHat, None)) - kick;
+    assert!(open > closed + 3.0, "open hat {open:.1} dB, closed {closed:.1} dB");
     // a gain, not a drive: 16 is the 4 hit times four, sample for sample
     for (a, b) in ch_max.iter().zip(&ch_four) {
         assert_eq!(*a, b * 4.0);
@@ -267,18 +268,8 @@ fn clap_flams_then_tails() {
 }
 
 #[test]
-fn hats_live_above_five_kilohertz_and_choke() {
-    let mut dm = DrumMachine::new(SR);
-    dm.trigger_note(46, 1.0); // open
-    let out = render(&mut dm, (0.3 * SR) as usize);
-    let high = goertzel(&out, 8000.0);
-    let low = goertzel(&out, 800.0);
-    assert!(
-        high > 6.0 * low,
-        "hat energy should sit high: 8k={high:.2} 800={low:.2}"
-    );
-
-    // Choke: open hat, then closed 100 ms later — the ring must die
+fn a_closed_hat_chokes_the_open_one() {
+    // Open hat, then closed 100 ms later: the ring must die
     let ring_with = |choke: bool| -> f32 {
         let mut dm = DrumMachine::new(SR);
         dm.set_oh_decay(1.0);
@@ -379,27 +370,8 @@ fn zero_velocity_neither_sounds_nor_chokes() {
     assert!(!dm.is_active());
     assert!(render(&mut dm, 4800).iter().all(|&x| x == 0.0));
     dm.trigger(DrumVoice::OpenHat, 1.0);
-    let decay = dm.hats.oh_coef;
     dm.trigger(DrumVoice::ClosedHat, 0.0);
-    assert_eq!(dm.hats.oh_coef, decay);
-}
-
-#[test]
-fn spent_open_hat_does_not_brighten_closed_stick() {
-    let mut a = DrumMachine::new(SR);
-    a.trigger(DrumVoice::OpenHat, 1.0);
-    render(&mut a, (2.0 * SR) as usize);
-    // Same oscillator/noise state, different remembered velocity.
-    a.hats.oh_env = 0.0;
-    let mut b = DrumMachine::new(SR);
-    b.trigger(DrumVoice::OpenHat, 1.0);
-    render(&mut b, (2.0 * SR) as usize);
-    b.hats.oh_env = 0.0;
-    b.hats.accent_oh = 0.0;
-    for kit in [&mut a, &mut b] {
-        kit.trigger(DrumVoice::ClosedHat, 0.22);
-    }
-    assert_eq!(render(&mut a, 4800), render(&mut b, 4800));
+    assert_eq!(dm.hats.pedal, 1.0);
 }
 
 #[test]
@@ -583,8 +555,8 @@ fn a_non_finite_knob_cannot_poison_the_board() {
     }
 }
 
-/// The board is modeled at fixed frequencies in Hz (the hat bank's
-/// 5.2 kHz high-pass, the clap's 1.1 kHz band-pass). Across the whole
+/// The board is modeled at fixed frequencies in Hz (the hats' modes up
+/// to 18 kHz, the clap's 1.1 kHz band-pass). Across the whole
 /// supported rate band every one of them must stay in band and stay
 /// bounded — a resonator above Nyquist diverges rather than detuning.
 #[test]
