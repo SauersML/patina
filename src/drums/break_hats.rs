@@ -3,10 +3,11 @@
 // The plate and the stick are cymbal.rs, as for any hat here. What makes
 // these their own is how they answer a soft hit, since a break is mostly
 // soft hits: less plate, more stick, and much darker, over a range of about
-// 28 dB from the quietest digit to the loudest. The strength curve, the
+// 32 dB from the quietest digit to the loudest. The strength curve, the
 // darkening and the balance against the snare follow the overhead
 // recordings of a played jazz kit (Virtuosity Drums, CC0, used for measuring
-// only); the top is held back below theirs, for the record's sake (CHOICE).
+// only), digit by digit as that kit's own map lays its four strengths out.
+// The top octaves are held back below theirs, for the record's sake (CHOICE).
 
 use super::cymbal::{Curve, Cymbal, Stick};
 use super::{white, DrumVoice};
@@ -80,19 +81,23 @@ impl BreakHats {
         // is the caller's to vary. A dark hit would also change its level
         // with its colour, so that is taken out again
         let place = (0.25 * white(&mut self.rng)).exp2();
-        let hit = strength.powf(1.1);
+        let hit = strength.powf(if open { 0.95 } else { 1.1 });
         let even = place.powf(hit - 1.0);
+        // Against the snare the middle digits hold back and a full hit lets
+        // go, the open pair most of all
+        let (low, high) = if open { (0.58, 0.75) } else { (0.62, 0.38) };
+        let loud = even * (low + high * strength.powi(4));
         // Softer is darker. (A floor, or the faintest hit would freeze the
         // filters on what they hold)
-        let bright = hit.max(0.01);
+        let bright = strength.powf(1.1).max(0.01);
         self.plate.reach(12_000.0 * bright.powf(0.8) * place);
         let corner = 6500.0 * bright.powf(0.4) * place;
         self.stick.reach(corner);
         self.tip_k = one_pole(corner, self.sample_rate);
         let (ring, bloom) = if open { (0.66, 0.8) } else { (1.0, 0.8) };
         self.plate
-            .strike(ring * hit * even, bloom * hit.powf(1.3) * even);
-        self.stick.hit(30.0 * hit.powf(0.8) * even);
+            .strike(ring * hit * loud, bloom * hit.powf(1.3) * loud);
+        self.stick.hit(30.0 * hit.powf(0.8) * loud);
     }
 
     /// How far this voice's sound is up, 0..1.
@@ -165,7 +170,7 @@ mod tests {
         10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 + 1e-20).log10()
     }
 
-    /// A 1 is about 28 dB under a 9, and darker, not only quieter.
+    /// A 1 is about 32 dB under a 9, and darker, not only quieter.
     #[test]
     fn a_soft_hit_is_quieter_and_darker() {
         let (mut range, mut darker) = (0.0, 0.0);
@@ -187,8 +192,25 @@ mod tests {
             range += (nine.0 - one.0) / 4.0;
             darker += (nine.1 - one.1) / 4.0;
         }
-        assert!((22.0..34.0).contains(&range), "1 to 9 spans {range:.1} dB");
+        assert!((26.0..38.0).contains(&range), "1 to 9 spans {range:.1} dB");
         assert!(darker > 2.5, "a 1 is only {darker:.1} dB darker");
+    }
+
+    /// From 5 to 9 the recorded pair climbs by about 14 dB shut and 17 open.
+    #[test]
+    fn a_full_hit_lets_go() {
+        for (voice, least) in [(DrumVoice::ClosedHat, 9.0), (DrumVoice::OpenHat, 11.0)] {
+            let climb = (0..4)
+                .map(|board| {
+                    let hit = |strength| db(&play(board, &[(0.0, voice, strength)], 0.1));
+                    (hit(1.0) - hit(5.0 / 9.0)) / 4.0
+                })
+                .sum::<f32>();
+            assert!(
+                (least..least + 6.0).contains(&climb),
+                "{voice:?} climbs {climb:.1} dB from 5 to 9"
+            );
+        }
     }
 
     /// Equal digits are not equal hits, but a second bounce is the first.
