@@ -39,6 +39,8 @@ noise_osc 0
 noise_cutoff 20000
 noise_res 0
 noise_mode 0
+wt none
+wt_pos 0
 key_sync 0
 
 # Pitch envelope and drive stage (the kick-bass voice) — both out

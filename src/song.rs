@@ -467,7 +467,10 @@
 // tanh, 1 hard clip, 2 sine wavefolder). supersaw (0..1, crossfades
 // oscillator 1 into seven detuned saws), supersaw_detune (0..1 spread),
 // supersaw_mix (0..1, the six side saws against the centre one),
-// osc1_level (0..1, oscillator 1 into the mixer). noise_osc (0..1, the
+// osc1_level (0..1, oscillator 1 into the mixer). wt (a table's name, see
+// wavetable.rs: `set bass.wt=yawn` or `wt yawn` in a patch; none = out)
+// makes oscillator 1 play that wavetable, wt_pos (0..1) is the place in
+// it, for a lane to move. noise_osc (0..1, the
 // card's own white noise ahead of the drive and ladder), noise_cutoff
 // (Hz, 20..20000, its own resonant filter), noise_res (0..1), noise_mode
 // (0 lowpass, 1 bandpass, 2 highpass). Switches take plain sets.
@@ -2042,9 +2045,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             _ => format!("set {opt}: unknown parameter '{pname}'"),
                         })
                     })?;
-                    let value: f32 = v
-                        .parse_finite()
-                        .map_err(|_| err(format!("set {opt}: invalid value '{v}'")))?;
+                    let value = param.parse_value(v).map_err(|e| err(format!("set {opt}: {e}")))?;
                     warnings.extend(clamp_warning(param, value).map(&err));
                     events.push((0.0, 1, param_event(param, value, channel)));
                 }
@@ -4614,6 +4615,9 @@ fn lane_target<'a>(
         }
         None => (0u16, name),
     };
+    if pname == "wt" && what != "set" {
+        return Err(format!("{what} '{name}': a table is chosen once, set {name}=yawn; what moves is {name}_pos"));
+    }
     if channel == 0 {
         if let Some(dest) = Param::from_name(pname).and_then(crate::xmod::Dest::of_param) {
             return Err(format!(

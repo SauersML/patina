@@ -350,6 +350,10 @@ param_table! {
     NoiseCutoff:     "noise_cutoff",   None,      (20.0, 20000.0, Log);
     NoiseRes:        "noise_res",      None,      (0.0, 1.0, Lin);
     NoiseModeSel:    "noise_mode",     None,      (0.0, 2.0, Step);
+    // The table oscillator 1 plays (wavetable.rs), written by its name
+    // (`wt yawn`; `none` = its own wave), and the place in it
+    Wt:              "wt",             None,      (0.0, 63.0, Step);
+    WtPos:           "wt_pos",         None,      (0.0, 1.0, Lin);
     // The shape of a note bend (`C4:2>G3`): 0 straight, + early, - late
     BendCurve:       "bend_curve",     None,      (-1.0, 1.0, Lin);
     // The throat (sampler.rs, vox.rs): formants moved without moving the
@@ -797,6 +801,8 @@ impl Param {
             Param::NoiseCutoff => v.noise_cutoff,
             Param::NoiseRes => v.noise_res,
             Param::NoiseModeSel => v.noise_mode,
+            Param::Wt => v.wt,
+            Param::WtPos => v.wt_pos,
             Param::BendCurve => v.bend_curve,
             _ => return None,
         })
@@ -805,6 +811,25 @@ impl Param {
     /// Look a parameter up by its song-file name (the table is PARAM_DEFS).
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         PARAM_DEFS.iter().find(|d| d.name == name).map(|d| d.param)
+    }
+
+    /// A value as a patch or a `set` line writes it: a finite number, or
+    /// for `wt` a table's name (which builds the table, so this is not for
+    /// the audio thread).
+    pub(crate) fn parse_value(self, text: &str) -> Result<f32, String> {
+        match self {
+            Param::Wt => crate::wavetable::find(text)
+                .ok_or_else(|| format!("no table '{text}' (tables: {})", crate::wavetable::names())),
+            _ => text.parse_finite().map_err(|_| format!("bad value for '{}'", self.name())),
+        }
+    }
+
+    /// The same value back as text.
+    pub(crate) fn show_value(self, value: f32) -> String {
+        match self {
+            Param::Wt => crate::wavetable::name(value).to_string(),
+            _ => value.to_string(),
+        }
     }
 
     /// The song-file name of this parameter, from the same table.
@@ -1050,6 +1075,8 @@ impl Param {
             | Param::NoiseCutoff
             | Param::NoiseRes
             | Param::NoiseModeSel
+            | Param::Wt
+            | Param::WtPos
             | Param::BendCurve => vm.set_source_param(self, value),
             // Un-addressed, an instrument knob turns every instrument
             // that has it (a track prefix routes by channel first)
@@ -1456,6 +1483,8 @@ impl Param {
             Param::NoiseCutoff => p.noise_cutoff = self.clamp(value),
             Param::NoiseRes => p.noise_res = self.clamp(value),
             Param::NoiseModeSel => p.noise_mode = self.clamp(value).round(),
+            Param::Wt => p.wt = self.clamp(value).round(),
+            Param::WtPos => p.wt_pos = self.clamp(value),
             Param::BendCurve => p.bend_curve = self.clamp(value),
             _ => return false,
         }
@@ -1504,13 +1533,10 @@ pub(crate) fn patch_lines(text: &str) -> Result<Vec<(Param, f32)>, String> {
         }
         let mut it = line.split_whitespace();
         let name = it.next().unwrap();
-        let value: f32 = it
-            .next()
-            .ok_or_else(|| format!("patch line {}: '{}' has no value", no + 1, name))?
-            .parse_finite()
-            .map_err(|_| format!("patch line {}: bad value for '{}'", no + 1, name))?;
+        let value = it.next().ok_or_else(|| format!("patch line {}: '{}' has no value", no + 1, name))?;
         let param = Param::from_name(name)
             .ok_or_else(|| format!("patch line {}: unknown parameter '{}'", no + 1, name))?;
+        let value = param.parse_value(value).map_err(|e| format!("patch line {}: {e}", no + 1))?;
         lines.push((param, value));
     }
     Ok(lines)

@@ -457,6 +457,9 @@ impl SynthUI {
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
+        // Read once on the side: a table it names is built here, not while
+        // the audio waits for the lock
+        let _ = crate::song::params_from_patch(text);
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
             self.patch = Some(Chosen {

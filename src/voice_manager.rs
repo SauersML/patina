@@ -210,6 +210,10 @@ pub struct ParamValues {
     pub noise_cutoff: f32,
     pub noise_res: f32,
     pub noise_mode: f32,
+    /// The table oscillator 1 plays (`wavetable::find`; 0 = its own wave)
+    /// and the place in it, 0..1.
+    pub wt: f32,
+    pub wt_pos: f32,
     /// The shape of a note bend (`C4:2>G3`), -1..1: 0 a straight line in
     /// pitch, + moves early, - holds and falls late.
     pub bend_curve: f32,
@@ -408,6 +412,8 @@ impl Default for ParamValues {
             noise_cutoff: 20000.0,
             noise_res: 0.0,
             noise_mode: 0.0,
+            wt: 0.0,
+            wt_pos: 0.0,
             bend_curve: 0.0,
         }
     }
