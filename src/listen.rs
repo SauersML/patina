@@ -61,6 +61,10 @@ const PLACE_S: usize = 2;
 const TOO_LATE_S: f64 = 0.1;
 /// A track, or an attack, is lost when less of it than this is heard.
 const HEARD_LEAST: f32 = 0.15;
+/// A whole song below this, LUFS, may be bare notes that are mixed somewhere
+/// else. Of the 65 public songs that sound, half lie above -22, and all but
+/// one above -31.2 (dub-generation, at -34.6).
+const VERY_QUIET: f32 = -32.0;
 /// Samples handed from the engine to the ears at a time, and how many such
 /// blocks may wait.
 const BLOCK: usize = 8192;
@@ -468,6 +472,8 @@ struct Heard {
     sections: Vec<(String, Range<f64>)>,
     /// The song's own end was heard.
     ends: bool,
+    /// Every track was, from start to end.
+    whole: bool,
     warnings: Vec<String>,
     /// See `excited`.
     excited: std::cell::OnceCell<Vec<Vec<Spectrum>>>,
@@ -633,6 +639,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         bars,
         sections,
         ends: cut.length_s.is_none(),
+        whole: *cut == Cut::default(),
         warnings: crate::song::steal_warnings(&steals, &song.tracks, crate::song::OFFLINE_CARDS),
         excited: Default::default(),
     };
@@ -1038,6 +1045,7 @@ mod tests {
             bars: false,
             sections: Vec::new(),
             ends: false,
+            whole: false,
             warnings: Vec::new(),
             excited: Default::default(),
         };
@@ -1392,6 +1400,25 @@ mod tests {
         assert_eq!(gone.findings.iter().filter(of_the_harp).count(), 1, "{:?}", gone.findings);
     }
 
+    /// Never run.
+    #[test]
+    fn another_octave_is_for_one_or_two_tunes() {
+        const TONES: [f32; 3] = [300.0, 800.0, 2000.0];
+        let organ = |t: f32| both(TONES.iter().map(|hz| 0.2 * sine(*hz, t)).sum());
+        let soft = TONES.map(|hz| move |t: f32| both(0.003 * sine(hz, t)));
+        let told = |channels: &[u16]| {
+            let mut sounds: Vec<Sound> = vec![("organ", 1, &organ)];
+            for (k, channel) in channels.iter().enumerate() {
+                sounds.push((["one", "two", "three"][k], *channel, &soft[k]));
+            }
+            let report = song(&sounds).report(true, &[]);
+            assert!(report.contains("not enough") && report.contains("Let organ rest there"), "{report}");
+            report.contains("in another octave")
+        };
+        assert_eq!([told(&[2]), told(&[2, 3]), told(&[2, 3, 4])], [true, true, false]);
+        assert!(!told(&[crate::drums::DRUM_CHANNEL]));
+    }
+
     /// A bass note that starts with the kick is covered by it: no lost attack,
     /// and a question when it is so for most of them.
     #[test]
@@ -1549,6 +1576,22 @@ mod tests {
         assert_eq!((heard.notes.len(), heard.onsets.len()), (3, 1));
         let report = heard.report(true, &[]);
         assert!(!report.contains("no sound"), "{report}");
+    }
+
+    /// Never run.
+    #[test]
+    fn a_very_quiet_song_may_be_mixed_elsewhere() {
+        let says = |gain: &str, range: Option<&str>| {
+            let text = format!("bpm 120\ntail 0\ntrack a gain={gain}\n(A2:1 E3:1)x8\n");
+            let mut song = crate::song::parse_song_text(&text).unwrap();
+            let audition = Audition { range: range.map(String::from), ..Audition::default() };
+            let cut = audition.cut(&mut song).unwrap();
+            let heard = hear(&song, &cut, None);
+            let quiet = heard.mix.meter.levels(1.0).2 < VERY_QUIET;
+            (quiet, heard.report(false, &[]).contains("This is very quiet."))
+        };
+        assert_eq!([says("4", None), says("0.02", None)], [(false, false), (true, true)]);
+        assert_eq!(says("0.02", Some("0..8")), (true, false));
     }
 
     #[test]

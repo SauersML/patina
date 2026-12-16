@@ -434,6 +434,16 @@ fn show_in_a_box(text: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), AN_ERROR_IN_FRONT) };
 }
 
+/// A song starts from the settings its render starts from, so the window leaves
+/// them alone. Without one, Patina comes on in Init.
+fn window(vm: Arc<Mutex<VoiceManager>>, song: bool) -> SynthUI {
+    if song {
+        SynthUI::over_a_song(vm)
+    } else {
+        SynthUI::new(vm)
+    }
+}
+
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
@@ -471,7 +481,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         sound.explain(e);
     }
 
-    let mut ui = SynthUI::new(voice_manager);
+    let mut ui = window(voice_manager, sound.song.is_some());
     ui.remember_in(patina::settings::file());
     ui.set_sound_missing(sound.stream.is_none());
     if let Some(page) = tuner {
@@ -1041,6 +1051,40 @@ mod tests {
         let heard = play(true);
         assert!(heard.iter().any(|x| x.abs() > 1e-2), "no drum at all");
         assert!(heard == play(false), "a hit is missing");
+    }
+
+    /// What `--play` sends to the sound output is what `--render` writes, sample
+    /// for sample, whether the song names its volume and its room or not. (On a
+    /// struck bar: a synth voice also hears how warm the instrument is.)
+    #[test]
+    fn a_song_sounds_in_the_window_as_in_its_render() {
+        use super::*;
+        for named in [false, true] {
+            // (between two samples, where rounding can't move a note)
+            let song = |beat: &str| {
+                let knobs = format!("automate volume\n>{beat} 0.3\nautomate reverb_wet\n>{beat} 0.2\n");
+                let knobs = if named { knobs } else { String::new() };
+                let text = format!("bpm 150\ntail 1\n{knobs}track a modal=bar\n>{beat} A3:2 E4:2\n");
+                song::parse_song_text(&text).unwrap()
+            };
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            let mut player = song::Player::new(&mut vm, song("0.333"));
+            player.cue().store(true, Ordering::Relaxed);
+            let vm = Arc::new(Mutex::new(vm));
+            let _ui = window(Arc::clone(&vm), true);
+            let (mut speaker, bell) = (booth::open(48_000.0, Arc::default()).1, Doorbell::default());
+            let (mut seen, mut heard) = (None, vec![0.0f32; 2 * 48_000 * 2]);
+            for block in heard.chunks_mut(2 * 480) {
+                write_data(block, 2, &vm, Some(&mut player), None, None, &mut speaker, &bell, &mut seen);
+            }
+            // It starts after 0.4 s of silence, at this tempo a beat
+            let later = song("1.333");
+            let file: Vec<f32> = song::render_offline(&later, 48_000.0).flat_map(|(l, r)| [l, r]).take(heard.len()).collect();
+            let peak = file.iter().fold(0.0f32, |most, x| most.max(x.abs()));
+            let apart = heard.iter().zip(&file).fold(0.0f32, |most, (a, b)| most.max((a - b).abs()));
+            assert!(peak > 1e-2, "nothing is heard");
+            assert!(heard == file, "its knobs named: {named}; {apart} apart, of {peak}");
+        }
     }
 
     /// An old card's OpenGL doesn't say what kind of card it is, its Direct3D

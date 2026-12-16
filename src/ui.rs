@@ -368,15 +368,33 @@ fn tuner_tab(ui: &egui::Ui, corner: Pos2, width: f32, notes: &roll::Page, open: 
 }
 
 impl SynthUI {
+    /// The window of a synth without a song. Hardware powers on IN a state —
+    /// the Polymoog test sheet notes "Preset 8 always comes on first". Patina
+    /// comes on in Init.
     pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
-        let offers = voice_manager.lock().keys_offers().to_vec();
+        let mut ui = Self::over_a_song(voice_manager);
+        let (name, text) = crate::patch::FACTORY[0];
+        ui.select_patch(name, text);
+        ui
+    }
+
+    /// The window over an engine that has a song. It moves nothing, because the
+    /// song starts from the settings its render starts from: the controls show
+    /// what the engine has, and no patch is lit.
+    pub fn over_a_song(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        let mut display = DisplaySnapshot::new();
+        let offers = {
+            let vm = voice_manager.lock();
+            display.capture(&vm);
+            vm.keys_offers().to_vec()
+        };
         let defs = param_defs();
         let engine = Arc::new(Engine {
             vm: Arc::clone(&voice_manager),
-            shown: Mutex::new(voice_manager.lock().params),
+            shown: Mutex::new(display.params),
             params: defs.iter().map(|def| def.param()).collect(),
         });
-        let mut ui = Self {
+        Self {
             voice_manager,
             offers,
             tuner: None,
@@ -398,7 +416,7 @@ impl SynthUI {
             mouse_pad_down: None,
             ghost_flash: 0.0,
             theme_applied: false,
-            display: DisplaySnapshot::new(),
+            display,
             plate: None,
             sky: SKY_BY_DEFAULT,
             can_draw_sky: false,
@@ -409,12 +427,7 @@ impl SynthUI {
             sky_time: 0.0,
             pending_size: [0, 0],
             size_stable_frames: 0,
-        };
-        // Hardware powers on IN a state — the Polymoog test sheet notes
-        // "Preset 8 always comes on first". Patina comes on in Init.
-        let (name, text) = crate::patch::FACTORY[0];
-        ui.select_patch(name, text);
-        ui
+        }
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
@@ -2030,6 +2043,18 @@ mod tests {
         let mine = format!("{text}\ncutoff 432\n");
         ui.select_patch(name, &mine);
         assert!(lit(&ui, name, &mine) && !lit(&ui, name, text));
+    }
+
+    #[test]
+    fn a_window_over_a_song_moves_nothing_and_shows_what_is_there() {
+        let mut vm = VoiceManager::new(48000.0, 10);
+        Param::Cutoff.apply(&mut vm, 432.0); // as `--keys` would
+        let before = vm.params;
+        let vm = Arc::new(Mutex::new(vm));
+        let ui = SynthUI::over_a_song(Arc::clone(&vm));
+        assert!(vm.lock().params == before, "the window turned a knob");
+        assert!(ui.display.params == before, "the window shows something else");
+        assert!(ui.patch.is_none(), "a patch is lit that nobody chose");
     }
 
     #[test]

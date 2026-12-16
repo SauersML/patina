@@ -45,25 +45,40 @@
 // generated in parallel before the first sample, and crossfades between
 // the two nearest. Every body shares one input history, so a body the
 // morph arrives at already rings with everything played into the track
-// before.
+// before; the ones on either side of the two are kept worked out as well,
+// so that arriving costs little.
 //
 // The convolution is partitioned in tiers, so it adds no latency: the
-// first 64 taps direct, taps 64-2047 in 64-sample blocks, 2048-16383 in
-// 2048-sample blocks, the rest in 16384-sample blocks (FFT 32768), each
-// block computed the moment its input is complete, one block before it
-// sounds.
+// first 64 taps direct, taps 64-2047 in 64-sample blocks, 2048-32767 in
+// 2048-sample blocks, each computed the moment its input is complete; the
+// rest in 16384-sample blocks (FFT 32768). Those start two blocks in, not
+// one, so each has a whole block's time to be worked out, and that is what
+// it takes: a few pieces of it every 64 samples, never all at once.
 
 use std::sync::Arc;
 
 use crate::rng;
-use crate::spectral::fft;
+use crate::spectral::{fft, fft_piece, fft_pieces, work, CHUNK};
 
 /// Taps convolved directly, sample by sample.
 const DIRECT: usize = 64;
-/// The block tiers: (block length, the tap where the tier ends). A tier
-/// of block B starts at tap B (the previous tier's end), so each block is
-/// complete one block before it sounds.
-const TIERS: [(usize, usize); 3] = [(64, 2048), (2048, 16384), (16384, usize::MAX)];
+/// The tiers worked out a block at a time: (block length, the tap where
+/// the tier ends). A tier of block B starts at tap B (the previous tier's
+/// end), so a block is wanted the moment its input is complete.
+const TIERS: [(usize, usize); 2] = [(64, 2048), (2048, 2 * FAR)];
+/// The block length of everything after that.
+const FAR: usize = 16384;
+/// Samples from one slice of the far blocks' work to the next.
+const SLICE: usize = 64;
+/// Pieces (of CHUNK numbers) in a slice for a body the morph has just come
+/// near: the longest there is takes 16 slices at 48 kHz, 21 ms, or twice that
+/// if a block ends meanwhile. A morph from end to end in less than 0.7 s can
+/// be there sooner; what is missing then is done at once, as all of it was
+/// before there were slices, and that block is late.
+const CATCH_UP: usize = 13;
+/// Bodies kept at hand in a morph: the two it is between, and the next on
+/// either side.
+const AT_HAND: usize = 4;
 /// The longest impulse response, seconds.
 const MAX_IR_S: f32 = 12.0;
 /// Bodies a morph passes through, end to end.
@@ -569,38 +584,57 @@ fn diffuse_tail(t60: [f32; 3], len: usize, sr: f32, seed: &mut u32) -> Vec<f32> 
     out
 }
 
-/// One impulse response: its direct taps, and each tier's partitions.
-/// Each partition is the transform of left + i·right, so one inverse
-/// transform gives both channels.
+/// A transform's real and imaginary parts.
+type Spectrum = (Vec<f32>, Vec<f32>);
+
+/// One impulse response: its direct taps, each tier's partitions and the
+/// far ones. Each partition is the transform of left + i·right, so one
+/// inverse transform gives both channels.
 struct Ir {
     direct: Vec<(f32, f32)>,
-    tiers: Vec<Vec<(Vec<f32>, Vec<f32>)>>,
+    tiers: Vec<Vec<Spectrum>>,
+    far: Vec<Spectrum>,
 }
 
 impl Ir {
     fn new(l: &[f32], r: &[f32]) -> Self {
         let len = l.len().max(r.len());
         let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
-        let direct = (0..DIRECT).map(|i| (at(l, i), at(r, i))).collect();
-        let tiers = TIERS
-            .iter()
-            .map(|&(b, end)| {
-                let parts = end.min(len).saturating_sub(b).div_ceil(b);
-                (0..parts)
-                    .map(|p| {
-                        let (mut re, mut im) = (vec![0.0f32; 2 * b], vec![0.0f32; 2 * b]);
-                        for k in 0..b {
-                            re[k] = at(l, b + p * b + k);
-                            im[k] = at(r, b + p * b + k);
-                        }
-                        fft(&mut re, &mut im, false);
-                        (re, im)
-                    })
-                    .collect()
-            })
-            .collect();
-        Self { direct, tiers }
+        let partitions = |b: usize, from: usize, end: usize| -> Vec<Spectrum> {
+            (from..end.min(len))
+                .step_by(b)
+                .map(|start| {
+                    let (mut re, mut im) = (vec![0.0f32; 2 * b], vec![0.0f32; 2 * b]);
+                    for k in 0..b {
+                        re[k] = at(l, start + k);
+                        im[k] = at(r, start + k);
+                    }
+                    fft(&mut re, &mut im, false);
+                    (re, im)
+                })
+                .collect()
+        };
+        Self {
+            direct: (0..DIRECT).map(|i| (at(l, i), at(r, i))).collect(),
+            tiers: TIERS.iter().map(|&(b, end)| partitions(b, b, end)).collect(),
+            far: partitions(FAR, 2 * FAR, usize::MAX),
+        }
     }
+}
+
+/// y += x h, bin by bin. Never inlined: the compiler knows that slices do
+/// not overlap only where they are a function's arguments.
+#[inline(never)]
+fn add_product(yr: &mut [f32], yi: &mut [f32], (xr, xi): (&[f32], &[f32]), (hr, hi): (&[f32], &[f32])) {
+    // equal-length slices, so the loop runs without bounds checks and
+    // vectorises
+    let n = yr.len();
+    let (yi, xr, xi, hr, hi) = (&mut yi[..n], &xr[..n], &xi[..n], &hr[..n], &hi[..n]);
+    for k in 0..n {
+        yr[k] += xr[k] * hr[k] - xi[k] * hi[k];
+        yi[k] += xr[k] * hi[k] + xi[k] * hr[k];
+    }
+    work::add(n);
 }
 
 /// One tier's shared input: the last two blocks, and the transforms of
@@ -610,7 +644,7 @@ struct Tier {
     b: usize,
     fill: usize,
     inb: Vec<f32>,
-    fdl: Vec<(Vec<f32>, Vec<f32>)>,
+    fdl: Vec<Spectrum>,
     head: usize,
     yr: Vec<f32>,
     yi: Vec<f32>,
@@ -641,87 +675,342 @@ impl Tier {
 
     /// The coming block's output for one response's partitions: partition
     /// p (taps (p+1)b..(p+2)b) against the window that ended p blocks ago.
-    fn block(&mut self, parts: &[(Vec<f32>, Vec<f32>)], out: &mut [(f32, f32)]) {
-        let n = 2 * self.b;
+    fn block(&mut self, parts: &[Spectrum], out: &mut [(f32, f32)]) {
         let depth = parts.len().min(self.fdl.len());
         if depth == 0 {
             out.iter_mut().for_each(|v| *v = (0.0, 0.0));
             return;
         }
-        let (yr, yi) = (&mut self.yr[..n], &mut self.yi[..n]);
-        yr.fill(0.0);
-        yi.fill(0.0);
+        self.yr.fill(0.0);
+        self.yi.fill(0.0);
         let len = self.fdl.len();
         for (p, (hr, hi)) in parts.iter().enumerate().take(depth) {
             let (xr, xi) = &self.fdl[(self.head + len - p) % len];
-            // equal-length slices, so the loop runs without bounds checks
-            // and vectorises
-            let (xr, xi, hr, hi) = (&xr[..n], &xi[..n], &hr[..n], &hi[..n]);
-            for k in 0..n {
-                yr[k] += xr[k] * hr[k] - xi[k] * hi[k];
-                yi[k] += xr[k] * hi[k] + xi[k] * hr[k];
-            }
+            add_product(&mut self.yr, &mut self.yi, (xr, xi), (hr, hi));
         }
-        fft(yr, yi, true);
+        fft(&mut self.yr, &mut self.yi, true);
         for (i, o) in out.iter_mut().enumerate() {
-            *o = (yr[self.b + i], yi[self.b + i]);
+            *o = (self.yr[self.b + i], self.yi[self.b + i]);
         }
     }
 }
 
-/// A response the convolver is playing, with each tier's output block.
+/// Pieces it takes to go through a far window once, and through a block.
+const PER_WINDOW: usize = 2 * FAR / CHUNK;
+const PER_BLOCK: usize = FAR / CHUNK;
+
+/// The far blocks' shared input, and the work on them. Partition p (taps
+/// (p+2)B..(p+3)B) against the window that ended p blocks before the block
+/// now coming in gives what is heard in the block after it. All of that is
+/// cut into pieces of CHUNK numbers, and every SLICE samples does its share.
+///
+/// Held still or morphing slowly, a slice is at most one piece of the
+/// window, CATCH_UP for a body just come near, and for each of the others an
+/// even share of its block: 1 piece at 48 kHz, 5 for the longest response at
+/// 384 kHz. A block that sounds is never unfinished: `turn` and `play` see to
+/// that.
+#[derive(Clone)]
+struct Far {
+    fill: usize,
+    /// Three blocks: the one coming in, and the window of the two before it
+    input: Vec<f32>,
+    coming: usize,
+    /// The transforms of the windows, newest at head. One more than the
+    /// longest response has partitions: a response taken up in mid-block
+    /// still finds what the block before had. Empty if none is this long.
+    windows: Vec<Spectrum>,
+    head: usize,
+    /// Windows that have come in, at most all of them; the rest is silence
+    seen: usize,
+    /// Pieces done of the newest one's transform
+    done: usize,
+}
+
+/// One response's output from the far blocks.
+#[derive(Clone)]
+struct Tail {
+    /// The block sounding, and the next
+    now: Vec<(f32, f32)>,
+    next: Vec<(f32, f32)>,
+    /// `now` is finished
+    ready: bool,
+    /// Which of them is being worked out, and the pieces of it done
+    ahead: bool,
+    done: usize,
+    yr: Vec<f32>,
+    yi: Vec<f32>,
+}
+
+impl Far {
+    fn new(parts: usize) -> Self {
+        let on = usize::from(parts > 0);
+        Self {
+            fill: 0,
+            input: vec![0.0; on * 3 * FAR],
+            coming: 0,
+            windows: vec![(vec![0.0; 2 * FAR], vec![0.0; 2 * FAR]); on * (parts + 1)],
+            head: 0,
+            seen: 0,
+            done: PER_WINDOW + fft_pieces(2 * FAR),
+        }
+    }
+
+    /// Whether any response reaches this far.
+    fn on(&self) -> bool {
+        !self.windows.is_empty()
+    }
+
+    fn tail(&self) -> Tail {
+        let on = usize::from(self.on());
+        Tail {
+            now: vec![(0.0, 0.0); on * FAR],
+            next: vec![(0.0, 0.0); on * FAR],
+            ready: false,
+            ahead: false,
+            done: 0,
+            yr: vec![0.0; on * 2 * FAR],
+            yi: vec![0.0; on * 2 * FAR],
+        }
+    }
+
+    /// The newest window is transformed.
+    fn heard(&self) -> bool {
+        self.done == PER_WINDOW + fft_pieces(2 * FAR)
+    }
+
+    /// How many of a response's partitions have anything to say in the next
+    /// block (`ahead`) or in this one.
+    fn depth(&self, parts: &[Spectrum], ahead: bool) -> usize {
+        parts.len().min(self.seen.saturating_sub(usize::from(!ahead)))
+    }
+
+    /// The pieces that block comes in.
+    fn pieces(&self, parts: &[Spectrum], ahead: bool) -> usize {
+        match self.depth(parts, ahead) {
+            0 => PER_BLOCK,
+            depth => depth * PER_WINDOW + fft_pieces(2 * FAR) + PER_BLOCK,
+        }
+    }
+
+    /// One more piece of the newest window's transform.
+    fn hear(&mut self) {
+        let (re, im) = &mut self.windows[self.head];
+        if self.done < PER_WINDOW {
+            let at = self.done * CHUNK;
+            let from = (self.coming + 1 + at / FAR) % 3 * FAR + at % FAR;
+            re[at..][..CHUNK].copy_from_slice(&self.input[from..][..CHUNK]);
+            im[at..][..CHUNK].fill(0.0);
+            work::add(CHUNK);
+        } else {
+            fft_piece(re, im, false, self.done - PER_WINDOW);
+        }
+        self.done += 1;
+    }
+
+    /// One more piece of a response's output. False if there is none to do,
+    /// or it has to wait for the newest window.
+    fn answer(&self, parts: &[Spectrum], t: &mut Tail) -> bool {
+        let (depth, all) = (self.depth(parts, t.ahead), self.pieces(parts, t.ahead));
+        let sums = depth * PER_WINDOW;
+        if t.done == all {
+            return false;
+        } else if t.done < sums {
+            // from the oldest window, so that the newest has time
+            let p = depth - 1 - t.done / PER_WINDOW;
+            if t.ahead && p == 0 && !self.heard() {
+                return false;
+            }
+            let len = self.windows.len();
+            let (xr, xi) = &self.windows[(self.head + len - p - usize::from(!t.ahead)) % len];
+            let (hr, hi) = &parts[p];
+            let k = t.done % PER_WINDOW * CHUNK..(t.done % PER_WINDOW + 1) * CHUNK;
+            let (yr, yi) = (&mut t.yr[k.clone()], &mut t.yi[k.clone()]);
+            if p == depth - 1 {
+                yr.fill(0.0);
+                yi.fill(0.0);
+            }
+            add_product(yr, yi, (&xr[k.clone()], &xi[k.clone()]), (&hr[k.clone()], &hi[k]));
+        } else if t.done < all - PER_BLOCK {
+            fft_piece(&mut t.yr, &mut t.yi, true, t.done - sums);
+        } else {
+            let at = (t.done + PER_BLOCK - all) * CHUNK;
+            let out = if t.ahead { &mut t.next } else { &mut t.now };
+            // (the inverse transform's 1/N; no partition, no sound)
+            let scale = if depth == 0 { 0.0 } else { 1.0 / (2 * FAR) as f32 };
+            let y = t.yr[FAR + at..].iter().zip(&t.yi[FAR + at..]);
+            for (o, (re, im)) in out[at..][..CHUNK].iter_mut().zip(y) {
+                *o = (re * scale, im * scale);
+            }
+            work::add(CHUNK);
+        }
+        t.done += 1;
+        if t.done == all && !t.ahead {
+            (t.ready, t.ahead, t.done) = (true, true, 0);
+        }
+        true
+    }
+
+    /// Take a response up: from this block, or from the next if this one is
+    /// over before it could be ready.
+    fn begin(&self, parts: &[Spectrum], t: &mut Tail) {
+        let left = (FAR - self.fill) / SLICE;
+        let late = left * CATCH_UP < self.pieces(parts, false);
+        (t.ready, t.ahead, t.done) = (!self.on(), late, 0);
+    }
+
+    /// This block's output is wanted now, finished or not.
+    fn finish(&self, parts: &[Spectrum], t: &mut Tail) {
+        if t.ahead && !t.ready {
+            (t.ahead, t.done) = (false, 0);
+        }
+        while !t.ready {
+            self.answer(parts, t);
+        }
+    }
+
+    /// One sample in, and the work that falls due with it.
+    fn process(&mut self, x: f32, irs: &[Ir], voices: &mut [Voice]) {
+        self.input[self.coming * FAR + self.fill] = x;
+        self.fill += 1;
+        if self.fill == FAR {
+            self.turn(irs, voices);
+        }
+        if self.fill % SLICE == 0 {
+            self.slice(irs, voices);
+        }
+    }
+
+    /// A block has ended: what was next sounds now, and the block that came
+    /// in completes a window.
+    fn turn(&mut self, irs: &[Ir], voices: &mut [Voice]) {
+        debug_assert!(self.heard(), "a far window is lost: {} pieces of it done", self.done);
+        for v in voices.iter_mut() {
+            let (Some(i), t) = (v.index, &mut v.tail) else { continue };
+            std::mem::swap(&mut t.now, &mut t.next);
+            let finished = t.ahead && t.done == self.pieces(&irs[i].far, true);
+            if finished || !t.ahead {
+                t.done = 0;
+            }
+            // Begun but not finished, it goes on as this block's
+            (t.ready, t.ahead) = (finished, finished);
+        }
+        self.fill = 0;
+        self.coming = (self.coming + 1) % 3;
+        self.head = (self.head + 1) % self.windows.len();
+        self.seen = (self.seen + 1).min(self.windows.len());
+        self.done = 0;
+        for v in voices.iter_mut().filter(|v| v.sounds) {
+            if let Some(i) = v.index {
+                self.finish(&irs[i].far, &mut v.tail);
+            }
+        }
+    }
+
+    /// This slice's share: a piece of the newest window, and of every
+    /// response so much that it is done in time. Those the morph has only
+    /// just come near share CATCH_UP pieces, and so much at most goes to
+    /// one that is not heard yet.
+    fn slice(&mut self, irs: &[Ir], voices: &mut [Voice]) {
+        if !self.heard() {
+            self.hear();
+        }
+        let left = (FAR - self.fill) / SLICE;
+        let mut spare = CATCH_UP;
+        for v in voices {
+            let Some(i) = v.index else { continue };
+            let (parts, t) = (&irs[i].far, &mut v.tail);
+            let late = !t.ready;
+            let due = (self.pieces(parts, true) - if late { 0 } else { t.done }).div_ceil(left);
+            let share = match (late, v.sounds) {
+                (true, _) => spare,
+                (false, true) => due,
+                (false, false) => due.min(CATCH_UP),
+            };
+            let did = (0..share).take_while(|_| self.answer(parts, t)).count();
+            if late {
+                spare -= did;
+            }
+        }
+    }
+}
+
+/// A response at hand, with each tier's output block (kept up only while it
+/// sounds) and its far output (kept up all along).
 #[derive(Clone)]
 struct Voice {
-    index: usize,
+    index: Option<usize>,
+    sounds: bool,
     outs: Vec<Vec<(f32, f32)>>,
+    tail: Tail,
 }
 
 /// A mono-in, stereo-out convolver with no latency, over one shared
-/// input history, playing any of its responses and able to start one at
-/// any sample.
+/// input history, playing one or two neighbours of its responses and able to
+/// start any at any sample.
 #[derive(Clone)]
 struct Convolver {
     hist: Vec<f32>,
     hpos: usize,
     tiers: Vec<Tier>,
+    far: Far,
     irs: Arc<Vec<Ir>>,
+    /// Response i is at hand in place i modulo their number
     voices: Vec<Voice>,
+    /// The first of the responses sounding, and how many they are
+    playing: (usize, usize),
 }
 
 impl Convolver {
     fn new(irs: Vec<Ir>) -> Self {
-        let tiers = TIERS
-            .iter()
-            .enumerate()
-            .map(|(t, &(b, _))| Tier::new(b, irs.iter().map(|ir| ir.tiers[t].len()).max().unwrap_or(0)))
-            .collect();
+        let longest = |parts: &dyn Fn(&Ir) -> usize| irs.iter().map(parts).max().unwrap_or(0);
+        let tiers = TIERS.iter().enumerate();
+        let tiers = tiers.map(|(t, &(b, _))| Tier::new(b, longest(&|ir| ir.tiers[t].len()))).collect();
+        let far = Far::new(longest(&|ir| ir.far.len()));
+        let voice = Voice {
+            index: None,
+            sounds: false,
+            outs: TIERS.iter().map(|&(b, _)| vec![(0.0, 0.0); b]).collect(),
+            tail: far.tail(),
+        };
         Self {
             hist: vec![0.0; DIRECT],
             hpos: 0,
             tiers,
+            far,
+            voices: vec![voice; irs.len().min(AT_HAND)],
             irs: Arc::new(irs),
-            voices: Vec::new(),
+            playing: (0, 0),
         }
     }
 
-    /// Play exactly these responses. One newly played gets this block's
-    /// output from the shared history, so it rings with everything
-    /// already played in, as if it had been playing all along.
-    fn play(&mut self, slots: &[usize]) {
-        self.voices.retain(|v| slots.contains(&v.index));
-        for &s in slots {
-            if self.voices.iter().any(|v| v.index == s) {
-                continue;
+    /// Play exactly these responses, `n` (one or two) from `first` on. One
+    /// newly played gets this block's output from the shared history, so it
+    /// rings with everything already played in, as if it had been playing
+    /// all along. Its neighbours come to hand, to be ready when they are
+    /// wanted.
+    fn play(&mut self, first: usize, n: usize) {
+        self.playing = (first, n);
+        let places = self.voices.len();
+        let at_hand = first.saturating_sub(1)..(first + n + 1).min(self.irs.len());
+        for v in &mut self.voices {
+            if v.index.is_some_and(|i| !at_hand.contains(&i)) {
+                (v.index, v.sounds) = (None, false);
             }
-            let ir = &self.irs[s];
-            let mut v = Voice {
-                index: s,
-                outs: TIERS.iter().map(|&(b, _)| vec![(0.0, 0.0); b]).collect(),
-            };
-            for (t, tier) in self.tiers.iter_mut().enumerate() {
-                tier.block(&ir.tiers[t], &mut v.outs[t]);
+        }
+        for i in at_hand {
+            let (ir, v) = (&self.irs[i], &mut self.voices[i % places]);
+            if v.index.is_none() {
+                v.index = Some(i);
+                self.far.begin(&ir.far, &mut v.tail);
             }
-            self.voices.push(v);
+            let sounds = (first..first + n).contains(&i);
+            if sounds && !v.sounds {
+                for ((tier, parts), out) in self.tiers.iter_mut().zip(&ir.tiers).zip(&mut v.outs) {
+                    tier.block(parts, out);
+                }
+                self.far.finish(&ir.far, &mut v.tail);
+            }
+            v.sounds = sounds;
         }
     }
 
@@ -731,8 +1020,9 @@ impl Convolver {
         for tier in self.tiers.iter_mut() {
             tier.inb[tier.b + tier.fill] = x;
         }
-        for v in &self.voices {
-            let ir = &self.irs[v.index];
+        let (first, n) = self.playing;
+        for i in first..first + n {
+            let (ir, v) = (&self.irs[i], &self.voices[i % self.voices.len()]);
             let (mut l, mut r) = (0.0f32, 0.0f32);
             for (k, &(hl, hr)) in ir.direct.iter().enumerate() {
                 let s = self.hist[(self.hpos + DIRECT - k) % DIRECT];
@@ -744,7 +1034,12 @@ impl Convolver {
                 l += a;
                 r += b;
             }
-            each(v.index, (l, r));
+            if self.far.on() {
+                let (a, b) = v.tail.now[self.far.fill];
+                l += a;
+                r += b;
+            }
+            each(i, (l, r));
         }
         self.hpos = (self.hpos + 1) % DIRECT;
         for (t, tier) in self.tiers.iter_mut().enumerate() {
@@ -752,10 +1047,15 @@ impl Convolver {
             if tier.fill == tier.b {
                 tier.fill = 0;
                 tier.push();
-                for v in self.voices.iter_mut() {
-                    tier.block(&self.irs[v.index].tiers[t], &mut v.outs[t]);
+                for v in self.voices.iter_mut().filter(|v| v.sounds) {
+                    if let Some(i) = v.index {
+                        tier.block(&self.irs[i].tiers[t], &mut v.outs[t]);
+                    }
                 }
             }
+        }
+        if self.far.on() {
+            self.far.process(x, &self.irs, &mut self.voices);
         }
     }
 }
@@ -801,7 +1101,7 @@ impl Body {
             jobs.into_iter().map(|j| j.join().expect("a body generates")).collect()
         });
         let mut conv = Convolver::new(irs);
-        conv.play(&[0]);
+        conv.play(0, 1);
         Self {
             conv,
             morphs: b.is_some(),
@@ -811,6 +1111,19 @@ impl Body {
             morph_now: 0.0,
             k: crate::smoothing::approach(0.05, sample_rate),
             fresh: true,
+        }
+    }
+
+    /// Bodies playing side by side would all work out their 2048-sample
+    /// blocks in the same 64 samples. Each of 32 places has its own, the
+    /// first few far apart. A body's clock starts with its track's first
+    /// note, so this parts tracks that begin together. For before the
+    /// first sample.
+    pub fn sit(&mut self, place: usize) {
+        if self.fresh {
+            let places = TIERS[1].0 / SLICE;
+            let turn = (place % places).reverse_bits() >> (usize::BITS - places.ilog2());
+            self.conv.tiers[1].fill = turn * SLICE;
         }
     }
 
@@ -843,15 +1156,15 @@ impl Body {
             (0, 0.0)
         };
         // the one or two bodies the morph stands between
-        let (want, n): ([usize; 2], usize) = if frac <= 0.0 {
-            ([lo, lo], 1)
+        let (first, n) = if frac <= 0.0 {
+            (lo, 1)
         } else if frac >= 1.0 {
-            ([lo + 1, lo + 1], 1)
+            (lo + 1, 1)
         } else {
-            ([lo, lo + 1], 2)
+            (lo, 2)
         };
-        if self.conv.voices.len() != n || self.conv.voices.iter().any(|v| !want[..n].contains(&v.index)) {
-            self.conv.play(&want[..n]);
+        if self.conv.playing != (first, n) {
+            self.conv.play(first, n);
         }
         let x = 0.5 * (l + r);
         let (mut wl, mut wr) = (0.0f32, 0.0f32);
@@ -886,18 +1199,18 @@ mod tests {
     }
 
     /// A delta impulse response convolves to identity, and a delta
-    /// anywhere in the response (the direct taps, either block tier, their
-    /// seams) delays by exactly its position; a random response matches
-    /// the textbook sum sample for sample; and a response started midway
-    /// rings with what was played before it started.
+    /// anywhere in the response (the direct taps, each block tier, the far
+    /// blocks, their seams) delays by exactly its position; a random
+    /// response matches the textbook sum sample for sample; and a response
+    /// started midway rings with what was played before it started.
     #[test]
     fn a_delta_convolves_to_identity_and_any_response_matches_direct() {
-        let x: Vec<f32> = (0..40000).map(|n| ((n * 7919) % 1013) as f32 / 506.0 - 1.0).collect();
-        for at in [0usize, 63, 64, 2047, 2048, 16383, 16384, 30000] {
-            let mut h = vec![0.0f32; 32000];
+        let x: Vec<f32> = (0..90000).map(|n| ((n * 7919) % 1013) as f32 / 506.0 - 1.0).collect();
+        for at in [0usize, 63, 64, 2047, 2048, 16383, 16384, 30000, 32767, 32768, 49151, 49152, 69999] {
+            let mut h = vec![0.0f32; 70000];
             h[at] = 1.0;
             let mut c = Convolver::new(vec![Ir::new(&h, &h)]);
-            c.play(&[0]);
+            c.play(0, 1);
             for (n, &v) in x.iter().enumerate() {
                 let y = run(&mut c, v);
                 let want = if n >= at { x[n - at] } else { 0.0 };
@@ -908,11 +1221,11 @@ mod tests {
             }
         }
         let mut s = 99u32;
-        let hl: Vec<f32> = (0..20000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
-        let hr: Vec<f32> = (0..20000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
+        let hl: Vec<f32> = (0..60000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
+        let hr: Vec<f32> = (0..60000).map(|_| rng::bipolar(&mut s) * 0.02).collect();
         let direct = |n: usize| {
             let (mut l, mut r) = (0.0f64, 0.0f64);
-            for k in 0..=n.min(19999) {
+            for k in 0..=n.min(59999) {
                 l += hl[k] as f64 * x[n - k] as f64;
                 r += hr[k] as f64 * x[n - k] as f64;
             }
@@ -922,24 +1235,206 @@ mod tests {
         // sample 19001, then response 1 takes over mid-block
         let silent = vec![0.0f32; 10];
         let mut c = Convolver::new(vec![Ir::new(&silent, &silent), Ir::new(&hl, &hr)]);
-        c.play(&[1]);
+        c.play(1, 1);
         let mut late = c.clone();
-        late.play(&[0]);
-        let mut worst = 0.0f32;
-        for n in 0..26000 {
+        late.play(0, 1);
+        let (mut worst, mut loudest) = (0.0f32, 0.0f32);
+        for n in 0..90000 {
             if n == 19001 {
-                late.play(&[1]);
+                late.play(1, 1);
             }
             let (y, z) = (run(&mut c, x[n]), run(&mut late, x[n]));
             if n % 97 == 0 || (19001..19100).contains(&n) {
                 let (l, r) = direct(n);
+                loudest = loudest.max(l.abs()).max(r.abs());
                 worst = worst.max((y.0 - l).abs()).max((y.1 - r).abs());
                 if n >= 19001 {
                     worst = worst.max((z.0 - l).abs()).max((z.1 - r).abs());
                 }
             }
         }
+        let db = 20.0 * (worst / loudest).log10();
+        println!("partitioned against direct: {worst:.2e} at worst, {db:.1} dB under the peak");
         assert!(worst < 1e-4, "partitioned against direct: {worst}");
+    }
+
+    /// The longest body there is, struck by a click as loud as a track can
+    /// be, answers with its own response; and full-scale noise in it is the
+    /// textbook sum. Both to 120 dB under the loudest sample.
+    #[test]
+    fn a_click_in_the_cathedral_is_the_cathedral() {
+        let spec = BodyKind::Cathedral.spec();
+        let (h, _) = spec.impulse_response(SR, rng::seed(0xb0d1));
+        let mut s = 21u32;
+        let long = h.len() + 2 * SR as usize;
+        let click = (0..long).map(|n| if n == 777 { 1.0 } else { 0.0 }).collect::<Vec<f32>>();
+        let noise = (0..long).map(|_| rng::bipolar(&mut s)).collect::<Vec<f32>>();
+        for (name, x, every) in [("click", click, 1), ("noise", noise, 4001)] {
+            let mut body = Body::from_specs(SR, spec.clone(), None);
+            let y: Vec<f32> = x.iter().map(|&x| body.process(x, x).0).collect();
+            let hits: Vec<(usize, f64)> = (0..long).filter(|&n| x[n] != 0.0).map(|n| (n, x[n] as f64)).collect();
+            let (mut worst, mut squares, mut count) = (0.0f64, 0.0f64, 0);
+            for n in (0..long).step_by(every) {
+                let near = hits.partition_point(|hit| hit.0 + h.len() <= n)..hits.partition_point(|hit| hit.0 <= n);
+                let want: f64 = hits[near].iter().map(|&(at, v)| v * h[n - at] as f64).sum();
+                let off = y[n] as f64 - want;
+                (worst, squares, count) = (worst.max(off.abs()), squares + off * off, count + 1);
+            }
+            let loudest = y.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
+            let db = |v: f64| 20.0 * v.log10();
+            let (peak, rms, under) = (db(worst), db((squares / count as f64).sqrt()), db(worst / loudest));
+            println!("most off, {name}: {peak:.1} dB full scale (rms {rms:.1}), {under:.1} dB from the loudest sample");
+            assert!(under < -120.0, "{name}: {under:.1} dB");
+        }
+    }
+
+    /// A response taken up at any moment, in passing or in a leap, sounds to
+    /// the bit as if it had been playing all along: whether it was ready at
+    /// hand, half worked out, or not begun.
+    #[test]
+    fn whoever_is_late_for_the_cathedral_hears_the_same_sermon() {
+        let mut s = 5u32;
+        let lengths = [70_000, 40_000, 90_000, 33_000, 20_000, 60_000, 52_000];
+        let irs = lengths.map(|len| {
+            let mut noise = || (0..len).map(|_| rng::bipolar(&mut s) * 0.02).collect::<Vec<f32>>();
+            Ir::new(&noise(), &noise())
+        });
+        let mut late = Convolver::new(irs.into());
+        let mut seated: Vec<Convolver> = vec![late.clone(); lengths.len()];
+        seated.iter_mut().enumerate().for_each(|(i, c)| c.play(i, 1));
+        late.play(0, 1);
+        let (mut change, mut found_ready, mut found_not) = (0, 0, 0);
+        let last = lengths.len() - 1;
+        for n in 0..240_000 {
+            if n == change {
+                let draw = rng::next_u32(&mut s) as usize;
+                let first = match draw % 4 {
+                    0 => draw / 7 % last,
+                    1 => late.playing.0.saturating_sub(1),
+                    _ => (late.playing.0 + 1).min(last - 1),
+                };
+                let count = 1 + draw / 64 % 2;
+                for i in first..first + count {
+                    let v = &late.voices[i % AT_HAND];
+                    match v.index == Some(i) && v.tail.ready {
+                        true if !v.sounds => found_ready += 1,
+                        true => {}
+                        false => found_not += 1,
+                    }
+                }
+                late.play(first, count);
+                change += [1, 65, 700, 2_500, 6_000, 17_000][draw / 256 % 6];
+            }
+            let x = rng::bipolar(&mut s);
+            let want: Vec<(f32, f32)> = seated.iter_mut().map(|c| run(c, x)).collect();
+            let mut heard = 0;
+            late.process(x, |i, y| {
+                heard += 1;
+                let same = y.0.to_bits() == want[i].0.to_bits() && y.1.to_bits() == want[i].1.to_bits();
+                assert!(same, "sample {n}, response {i}: {y:?}, all along {:?}", want[i]);
+            });
+            assert_eq!(heard, late.playing.1);
+        }
+        println!("{found_ready} taken up ready, {found_not} not");
+        assert!(found_ready > 5 && found_not > 5, "{found_ready} ready, {found_not} not: a dull walk");
+    }
+
+    /// The longest response at the highest rate a host has asked for: the
+    /// far blocks are finished before they are wanted, and evenly.
+    #[test]
+    fn the_longest_sermon_ends_in_time() {
+        let parts = ((MAX_IR_S * 384_000.0) as usize - 2 * FAR).div_ceil(FAR);
+        // (silence takes as long as anything)
+        let irs = (0..AT_HAND).map(|_| Ir {
+            direct: vec![(0.0, 0.0); DIRECT],
+            tiers: vec![Vec::new(); TIERS.len()],
+            far: (0..parts).map(|_| (vec![0.0; 2 * FAR], vec![0.0; 2 * FAR])).collect(),
+        });
+        let mut c = Convolver::new(irs.collect());
+        // as if it had been going for a long time
+        c.far.seen = c.far.windows.len();
+        c.play(1, 2);
+        let mut most = [0usize; 3];
+        for (block, most) in most.iter_mut().enumerate() {
+            for slice in 1..=FAR / SLICE {
+                let before = work::done();
+                for n in 1..=SLICE {
+                    if (slice, n) == (FAR / SLICE, SLICE) {
+                        // its last sample: the next block is there, only the
+                        // two that were late to come may need this one too
+                        for (i, v) in c.voices.iter().enumerate().filter(|v| v.1.sounds || block > 0) {
+                            let all = c.far.pieces(&c.irs[i].far, true);
+                            let done = v.tail.done;
+                            assert!(v.tail.ready && done == all, "block {block}, body {i}: {done} of {all}");
+                        }
+                    }
+                    run(&mut c, 0.0);
+                }
+                *most = (work::done() - before).max(*most);
+            }
+        }
+        println!("most {most:?} in three blocks of {parts} partitions");
+        // one piece of the window, five for each body, and the other tiers' own
+        assert!(most[2] < 21 * CHUNK + 40_000, "{most:?}");
+    }
+
+    /// No 64 samples carry the cathedral alone: a track morphing into it, as
+    /// fast as songs/bodies.song does, never has more to work out in them
+    /// than the 2048-sample blocks, a body arriving and the slices of the
+    /// far blocks come to together. (With the far blocks in one piece it was
+    /// 2.5 million, all in one sample.)
+    #[test]
+    fn many_hands_carry_the_cathedral() {
+        let mut body = Body::new(SR, BodyKind::Room, Some(BodyKind::Cathedral));
+        let (mut s, mut most, mut sum, mut loud) = (3u32, (0, 0.0), 0, 0.0f32);
+        let blocks = 5 * 48_000 / 64;
+        for block in 0..blocks {
+            let seconds = block as f32 * 64.0 / SR;
+            body.set_morph((seconds - 0.5) / 2.2);
+            let before = work::done();
+            for _ in 0..64 {
+                let x = rng::bipolar(&mut s);
+                loud = loud.max(body.process(x, x).0.abs());
+            }
+            let did = work::done() - before;
+            sum += did;
+            if did > most.0 {
+                most = (did, seconds);
+            }
+        }
+        println!("most {} at {:.3} s, {} on average", most.0, most.1, sum / blocks);
+        assert!(loud > 0.1, "a silent cathedral");
+        assert!(most.0 < 460_000, "{} in the 64 samples at {:.3} s", most.0, most.1);
+    }
+
+    /// Four bodies side by side take turns with their longer blocks: none
+    /// of them sounds different for it, and the most there is to do in 64
+    /// samples is under half of what it is when they all sit in one place.
+    #[test]
+    fn a_choir_breathes_in_turns() {
+        let choir = |places: [usize; 4]| {
+            let mut bodies = places.map(|place| {
+                let mut body = Body::new(SR, BodyKind::Metal, None);
+                body.sit(place);
+                body
+            });
+            let (mut s, mut most, mut sound) = (11u32, 0usize, Vec::new());
+            for _ in 0..600 {
+                let before = work::done();
+                for _ in 0..64 {
+                    let x = rng::bipolar(&mut s);
+                    sound.push(bodies.each_mut().map(|b| b.process(x, x).0));
+                }
+                most = most.max(work::done() - before);
+            }
+            (most, sound)
+        };
+        let ((together, one), (in_turns, other)) = (choir([0; 4]), choir([0, 1, 2, 3]));
+        println!("most {together} together, {in_turns} in turns");
+        assert!(in_turns * 2 < together, "{in_turns} in turns, {together} together");
+        let apart = one.iter().flatten().zip(other.iter().flatten());
+        let apart = apart.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(apart < 1e-5, "a place changes the sound by {apart}");
     }
 
     /// The decay of a response: Schroeder's backward integral, the slope

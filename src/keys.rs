@@ -572,7 +572,9 @@ track tape sample=@reel root=A3
             let _set_up = Player::new(&mut vm, song);
             twin.open(&mut vm);
             if by_player {
-                WHEELS.map(|param| param.apply(&mut vm, 1.0));
+                for param in WHEELS {
+                    param.apply(&mut vm, 1.0);
+                }
             }
             match on_keys {
                 true => vm.note_on(57, 0.8),
