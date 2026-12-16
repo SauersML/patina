@@ -1,7 +1,7 @@
 // src/tune/notes.rs
 //
 // Notes from a pitch track, the way Melodyne shows them as blobs: each
-// note has a pitch center (the center of gravity of its pitch), a slow
+// note has a pitch center (half of its sound lies above, half below), a slow
 // drift around it and a fast modulation (vibrato) on top.
 //
 // - Voiced runs: pYIN's voiced frames, gaps of up to 30 ms bridged (a
@@ -379,21 +379,15 @@ pub(crate) fn core(a: usize, b: usize, hop: f64) -> (usize, usize) {
 pub fn measure(track: &PitchTrack, cv: &Curves, a: usize, b: usize, joined: bool) -> Note {
     let hop = track.hop;
     let (ca, cb) = core(a, b, hop);
-    let mut wsum = 0.0;
-    let mut acc = 0.0;
     let (mut lo, mut hi) = (f64::MAX, f64::MIN);
     for j in ca..cb {
         let s = cv.slow[j];
         if s.is_nan() {
             continue;
         }
-        let w = 10f64.powf(track.level_db[j] / 20.0);
-        wsum += w;
-        acc += w * s;
         lo = lo.min(s);
         hi = hi.max(s);
     }
-    let center = if wsum > 0.0 { acc / wsum } else { cv.slow[a] };
     // vibrato: the fast part's zero crossings and amplitude over the core
     let fast: Vec<f64> = (ca..cb)
         .map(|j| cv.pitch[j] - cv.slow[j])
@@ -424,6 +418,26 @@ pub fn measure(track: &PitchTrack, cv: &Curves, a: usize, b: usize, joined: bool
     } else {
         None
     };
+    // The center: half of the sound lies above it, half below. A mean follows
+    // the slide into a note, and so does the slow line, which is smoothed over
+    // as long as a short note lasts. A vibrato is averaged over a cycle first.
+    let half = vibrato.map_or(0, |(rate, _)| (0.5 / (rate * hop)).round() as usize);
+    let mut heard: Vec<(f64, f64)> = (ca..cb)
+        .filter(|&j| !cv.pitch[j].is_nan())
+        .map(|j| {
+            let cycle = &cv.pitch[j.saturating_sub(half).max(a)..(j + half + 1).min(b)];
+            let voiced: Vec<f64> = cycle.iter().copied().filter(|v| !v.is_nan()).collect();
+            let pitch = voiced.iter().sum::<f64>() / voiced.len() as f64;
+            (pitch, 10f64.powf(track.level_db[j] / 20.0))
+        })
+        .collect();
+    heard.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut below = 0.5 * heard.iter().map(|h| h.1).sum::<f64>();
+    let middle = heard.iter().find(|h| {
+        below -= h.1;
+        below <= 0.0
+    });
+    let center = middle.map_or(cv.slow[a], |h| h.0);
     let level = {
         let e: f64 = (a..b)
             .map(|j| 10f64.powf(track.level_db[j] / 10.0))
@@ -483,6 +497,26 @@ mod tests {
             voiced_prob: vec![0.9; cents.len()],
             aperiodicity: vec![0.05; cents.len()],
             level_db: vec![-20.0; cents.len()],
+        }
+    }
+
+    #[test]
+    fn the_center_is_where_the_voice_settles_not_where_it_slides() {
+        for vibrato in [0.0, 45.0] {
+            let line: Vec<f64> = (0..160)
+                .map(|j| {
+                    let t = j as f64 * 0.005;
+                    let slide = (t / 0.12).min(1.0);
+                    let depth = vibrato * ((t - 0.1) / 0.1).clamp(0.0, 1.0);
+                    let wave = (std::f64::consts::TAU * 5.5 * t).sin();
+                    6000.0 - 200.0 * (1.0 - slide * slide * (3.0 - 2.0 * slide)) + depth * wave
+                })
+                .collect();
+            let track = track_of(&line);
+            let cv = curves(&track, &[(0, line.len())]);
+            let note = measure(&track, &cv, 0, line.len(), false);
+            assert_eq!(note.vibrato.is_some(), vibrato > 0.0);
+            assert!((note.center - 6000.0).abs() < 2.0, "center {}", note.center);
         }
     }
 
