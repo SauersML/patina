@@ -20,6 +20,8 @@ const LET_DOWN: f32 = 2.0;
 const STRETCH: f32 = 4.0;
 /// Semitones a finger hammers on or pulls off without the hand moving.
 const REACH: f32 = 5.0;
+/// Keys that can come at the same moment.
+const KEYS: usize = 16;
 /// Semitones of vibrato with the modulation wheel all the way up.
 const WHEEL_VIBRATO: f32 = 0.35;
 
@@ -67,7 +69,7 @@ struct Held {
 pub struct Hands {
     strings: [Held; STRINGS],
     /// The keys of this moment and their velocities.
-    new: [(u8, f32); STRINGS],
+    new: [(u8, f32); KEYS],
     count: usize,
     waiting: bool,
     /// Where the first finger is, a fret.
@@ -108,8 +110,7 @@ impl Hands {
     }
 
     pub fn press(&mut self, key: u8, vel: f32) {
-        // (six strings)
-        if self.count < STRINGS {
+        if self.count < KEYS {
             self.new[self.count] = (key, vel);
             self.count += 1;
             self.waiting = true;
@@ -163,11 +164,25 @@ impl Hands {
                 });
             }
         }
+        // Those a guitar has, and no more than its strings: the lowest five
+        // and the tune on top.
+        keys.sort_unstable_by_key(|k| k.0);
+        let mut count = 0;
+        for i in 0..keys.len() {
+            if (0..STRINGS).any(|s| above(keys[i].0, s, open).is_some()) {
+                keys[count] = keys[i];
+                count += 1;
+            }
+        }
+        if count > STRINGS {
+            keys[STRINGS - 1] = keys[count - 1];
+            count = STRINGS;
+        }
+        let keys = &keys[..count];
         if keys.is_empty() {
             return moves;
         }
 
-        keys.sort_unstable_by_key(|k| k.0);
         self.grips += 1;
         let mut taken = 0;
         // (what no hand can hold is still played: over any stretch, or else
@@ -223,12 +238,7 @@ impl Hands {
             let (mut cost, mut low, mut high) = (0.0, f32::MAX, 0.0f32);
             for (i, &(key, _)) in keys.iter().enumerate() {
                 let s = nth(grip, i);
-                let above = key as f32 - open[s];
-                let least = if s == LOWEST { -LET_DOWN } else { 0.0 };
-                if !(least..=LAST_FRET).contains(&above) {
-                    continue 'grips;
-                }
-                let fret = above.max(0.0);
+                let Some(fret) = above(key, s, open).map(|f| f.max(0.0)) else { continue 'grips };
                 if fret > 0.0 {
                     (low, high) = (low.min(fret), high.max(fret));
                 }
@@ -276,6 +286,13 @@ impl Hands {
 /// highest.)
 fn nth(grip: u8, i: usize) -> usize {
     (0..STRINGS).rev().filter(|s| grip >> s & 1 == 1).nth(i).unwrap_or(0)
+}
+
+/// How many frets `key` lies above the open string `s`, if it is played there.
+/// (Below 0: the lowest string is let down for it.)
+fn above(key: u8, s: usize, open: &[f32; STRINGS]) -> Option<f32> {
+    let least = if s == LOWEST { -LET_DOWN } else { 0.0 };
+    Some(key as f32 - open[s]).filter(|fret| (least..=LAST_FRET).contains(fret))
 }
 
 /// Up the neck a finger comes down, down the neck one leaves.
@@ -332,6 +349,14 @@ mod tests {
         assert_eq!(grip(&mut hands, &[37]), "x x x x x x");
         let far = grip(&mut hands, &[41, 58, 76, 83]);
         assert_eq!(far.split(' ').filter(|f| *f != "x").count(), 4, "{far}");
+
+        // Ten fingers: the bass, what lies over it, and the tune
+        let mut ten = [40, 47, 52, 55, 59, 64, 67, 71, 76, 79];
+        assert_eq!(grip(&mut Hands::default(), &ten), "0 2 2 0 0 15");
+        ten.reverse();
+        assert_eq!(grip(&mut Hands::default(), &ten), "0 2 2 0 0 15");
+        // A key no guitar has doesn't spoil the chord
+        assert_eq!(grip(&mut Hands::default(), &[30, 48, 52, 55, 60, 64]), "x 3 2 0 1 0");
     }
 
     /// D and D sharp lie below the low E. Its string is let down for them, stays
