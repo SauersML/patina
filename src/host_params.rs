@@ -33,7 +33,7 @@ use crate::voice_manager::VoiceManager;
 /// Voice count every plugin front end allocates.
 pub const NUM_VOICES: usize = 8;
 
-/// The engine every front end plays, warmed up as a bounce's is. A cold one
+/// The engine every plugin plays, warmed up as a bounce's is. A cold one
 /// starts 4 cents flat and its filters low, and hosts start a new one with
 /// every play, so it never got warm.
 pub fn engine(sample_rate: f32) -> VoiceManager {
