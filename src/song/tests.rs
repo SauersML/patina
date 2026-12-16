@@ -3914,6 +3914,23 @@ fn stereo_from_reaches_a_track_and_a_bus() {
     assert!((bus - top).abs() < 0.5, "a bus is {:.1} dB off", bus - top);
 }
 
+/// `deess=` turns a track down where it is sharp and leaves it where it is
+/// not, and is out at 0.
+#[test]
+fn deess_reaches_the_strip() {
+    let render = |track: &str, options: &str, notes: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack a {track} gain=0.2 {options}\n{notes}\n");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let level = |x: &[(f32, f32)]| 20.0 * frames_rms(x, 0.0, 1.9, 48000.0).log10();
+    let hats = render("kit=909", "", "OH:2 OH:2");
+    assert!(hats == render("kit=909", "deess=0", "OH:2 OH:2"));
+    let less = level(&render("kit=909", "deess=6", "OH:2 OH:2")) - level(&hats);
+    assert!((-8.0..-4.0).contains(&less), "open hats: {less:.1} dB");
+    let bass = level(&render("", "deess=9", "C2:4")) - level(&render("", "", "C2:4"));
+    assert!(bass.abs() < 0.05, "a bass: {bass:.2} dB");
+}
+
 /// `mono_below=` narrows a wide track's low end, and is out at 0.
 #[test]
 fn mono_below_reaches_the_strip() {
