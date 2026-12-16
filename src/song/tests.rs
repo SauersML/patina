@@ -2971,6 +2971,82 @@ fn duck_from_dips_by_the_set_depth() {
     assert!(db(1.6, 1.9).abs() < 0.05, "released: {:.2} dB", db(1.6, 1.9));
 }
 
+/// Two keys, each with its share of the strip's depth, in the bounce: a
+/// kick at 0.95 leaves 0.05 of the pad (-26 dB), a snare at 0.6 leaves 0.4
+/// (-8 dB), and a snare under a kick leaves what the kick leaves. On a
+/// track's strip and on the whole mix.
+#[test]
+fn a_duck_has_a_depth_for_each_key() {
+    for bus_mix in [false, true] {
+        each_key_has_its_depth(bus_mix);
+    }
+}
+
+fn each_key_has_its_depth(bus_mix: bool) {
+    let take = |depth: &str| {
+        let duck = format!(
+            "duck={depth} duck_from=kick.BD@0.95,snare@.6 duck_hold=0.2 duck_release=0.05"
+        );
+        let (pad, mix) = match bus_mix {
+            false => (duck, String::new()),
+            true => (String::new(), format!("bus mix {duck}\n")),
+        };
+        let text = format!(
+            "automate reverb_wet\n0\nautomate echo\n0\n\
+             track pad {pad}\nC4:8\n\
+             track kick kit=909 gain=0\nR:2 BD CH R BD\n\
+             track snare kit=909 gain=0\nR:4 SD SD\n{mix}"
+        );
+        render_offline(&parse_song(&text).unwrap(), 48000.0).collect::<Vec<(f32, f32)>>()
+    };
+    let (dry, whole, half) = (take("0"), take("1"), take("0.5"));
+    let db = |x: &[(f32, f32)], t: f64| {
+        let rms = |x: &[(f32, f32)]| frames_rms(x, t + 0.001, t + 0.199, 48000.0);
+        20.0 * (rms(x) / rms(&dry)).log10()
+    };
+    for (t, what, dip) in [
+        (0.5, "nothing", 0.0f32),
+        (1.0, "the kick", 0.95),
+        (1.5, "a hat that keys nothing", 0.0),
+        (2.0, "the snare", 0.6),
+        (2.5, "both", 0.95),
+    ] {
+        for (x, duck) in [(&whole, 1.0), (&half, 0.5)] {
+            let (got, want) = (db(x, t), 20.0 * (1.0 - duck * dip).log10());
+            assert!(
+                (got - want).abs() < 0.3,
+                "{what}, duck={duck}, bus mix {bus_mix}: {got:.2} dB, not {want:.2}"
+            );
+        }
+    }
+}
+
+/// What several keys may not say, each with its reason, and what they still
+/// may: a later `duck_from=` stands in for the one before it.
+#[test]
+fn a_duck_key_says_what_is_wrong_with_it() {
+    let base = "track kick kit=909\nBD\ntrack snare kit=909\nSD\n";
+    let song = |opts: &str| parse_song(&format!("{base}track pad {opts}\nC4\n"));
+    for (opts, want) in [
+        ("duck=1 duck_from=kick@1.5", "'kick@1.5': '@1.5' is no share"),
+        ("duck=1 duck_from=snare,kick.BD@0", "'kick.BD@0': '@0' is no share"),
+        ("duck=1 duck_from=kick@", "'@' is no share"),
+        ("duck=1 duck_from=kick@nan", "'@nan' is no share"),
+        ("duck=1 duck_from=kick.BD,kick.BD@0.5", "'kick.BD@0.5' is there twice"),
+        ("duck=1 duck_from=kick,snar@0.5", "no track named 'snar'"),
+        ("duck=1 duck_from=kick,", "no track named ''"),
+    ] {
+        let e = song(opts).err().expect(opts);
+        assert!(e.contains(want), "{opts}: {e}");
+    }
+    let flat = song("duck_from=kick@0.9,snare@0.6").unwrap();
+    assert_eq!(flat.warnings.len(), 1, "{:?}", flat.warnings);
+    assert!(flat.warnings[0].contains("never sets duck="), "{:?}", flat.warnings);
+    let twice = song("duck=1 duck_from=kick duck_from=snare").unwrap();
+    let keys: Vec<u16> = twice.mix.duck_keys.iter().map(|(_, k)| k.channel).collect();
+    assert_eq!(keys, [channel_of(&twice, "snare")]);
+}
+
 /// (seconds, value) of every `param` event on `channel`.
 fn lane(song: &Song, param: Param, channel: u16) -> Vec<(f64, f32)> {
     song.events
