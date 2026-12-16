@@ -35,7 +35,8 @@ use crate::spectral::fft;
 pub struct NoteCheck {
     pub before: Note,
     /// Planned output start and end (seconds on the take's clock), and
-    /// the onset measured on the output (first voiced frame near it).
+    /// where the voice was measured to start on the output. None for a note
+    /// sung legato, and where no voice starts within 100 ms of the plan.
     pub out_start: f64,
     pub out_end: f64,
     pub onset: Option<f64>,
@@ -81,6 +82,18 @@ fn smooth_pitch(c: &Curves, w: usize) -> Vec<f64> {
             v.iter().sum::<f64>() / v.len() as f64
         })
         .collect()
+}
+
+/// How far from the plan a note's onset is looked for, seconds.
+const LOOK_S: f64 = 0.1;
+
+/// Where a voice starts within `look` frames of `a`: the first frame that is
+/// voiced after one that isn't. The note before is planned on `before`; its
+/// tail is no start, and its own start lies before its middle.
+fn onset(pitch: &[f64], a: usize, before: Option<(usize, usize)>, look: usize) -> Option<usize> {
+    let from = a.saturating_sub(look).max(before.map_or(0, |(start, end)| (start + end) / 2));
+    let to = (a + look).min(pitch.len());
+    (from..to).find(|&j| !pitch[j].is_nan() && (j == 0 || pitch[j - 1].is_nan()))
 }
 
 /// 20-80% time (ms) of the step at frame `b` between centers ca and cb.
@@ -275,12 +288,11 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             }
             m
         });
-        let _ = k;
-        let look = (0.1 / hop) as usize;
-        let onset = (a.saturating_sub(look)..(a + look).min(nf_out))
-            .find(|&j| !off && !out_curves.pitch[j].is_nan())
-            .map(|j| j as f64 * hop)
-            .filter(|_| p.out_start >= 0.0);
+        let before = k.checked_sub(1).map(|i| out_spans[i]);
+        let onset = (!off && !n.joined && p.out_start >= 0.0)
+            .then(|| onset(&out_curves.pitch, a, before, (LOOK_S / hop) as usize))
+            .flatten()
+            .map(|j| j as f64 * hop);
         checks.push(NoteCheck {
             before: n.clone(),
             out_start: p.out_start,
@@ -594,12 +606,15 @@ pub fn report(c: &Checks, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
             format!(", {:+.3} beat", f(n.out_start) - f(b.start))
         });
         let onset = match n.onset {
-            Some(o) if !b.joined => format!(
+            Some(o) => format!(
                 "; measured onset {:.3} s ({:+.0} ms from the plan)",
                 o,
                 1000.0 * (o - n.out_start)
             ),
-            _ => String::new(),
+            None if !b.joined && !n.off && n.out_start >= 0.0 => {
+                format!("; no voice starts within {:.0} ms of the plan", 1000.0 * LOOK_S)
+            }
+            None => String::new(),
         };
         s.push_str(&format!(
             "timing: note {} start {:.3}{} -> {:.3}{} s ({:+.3} s{}), length {:.3} -> {:.3} s{}\n",
@@ -711,4 +726,45 @@ pub fn curve(an: &Analysis, cor: &Corrected, c: &Checks, step: usize) -> String 
         }
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::sing;
+    use super::super::{analyze, correct, note_table, plan, Request};
+    use super::*;
+
+    #[test]
+    fn the_tail_of_the_note_before_is_no_onset() {
+        // A3, 80 ms of silence, C4: as sung, and C4 a little later or earlier
+        let rate = 24000.0;
+        let mut x = sing(&|_| 5700.0, 0.5, rate);
+        x.extend(vec![0.0; (0.08 * rate) as usize]);
+        x.extend(sing(&|_| 6000.0, 0.5, rate));
+        x.extend(vec![0.0; (0.2 * rate) as usize]);
+        let an = analyze(&x, rate as u32);
+        assert!(an.notes.len() == 2 && !an.notes[1].joined, "{}", note_table(&an, None));
+        for shift in ["0", "0.06", "-0.04"] {
+            let mut req = Request::default();
+            req.read_line(&format!("2 shift={}", shift)).unwrap();
+            let cor = correct(&x, &x, &an, &plan(&an, &req, &|_| 0.5).0);
+            let c = run(&an, &cor, &x, &x);
+            let note = &c.notes[1];
+            let off = 1000.0 * (note.onset.expect("no onset") - note.out_start);
+            assert!(off.abs() < 20.0, "shift={}: {:+.0} ms from the plan", shift, off);
+        }
+    }
+
+    #[test]
+    fn an_onset_is_a_voice_after_none() {
+        let (v, no) = (6000.0, f64::NAN);
+        let line = [v, v, v, v, no, v, v, v, v, v];
+        // right where the note before ends
+        assert_eq!(onset(&line, 5, Some((0, 5)), 4), Some(5));
+        // late, and at the start of the take
+        assert_eq!(onset(&line, 4, Some((0, 4)), 4), Some(5));
+        assert_eq!(onset(&line, 0, None, 4), Some(0));
+        // one voice all through starts nowhere
+        assert_eq!(onset(&[v; 10], 5, Some((0, 5)), 4), None);
+    }
 }
