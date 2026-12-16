@@ -2095,7 +2095,7 @@ impl VoiceManager {
         if self.nobody_listens {
             return;
         }
-        let (channel, before) = self.hands.press(note);
+        let (channel, before) = self.hands.press(note, velocity, self.samples_rendered);
         if before != channel {
             self.note_off_channel(note, before);
         }
@@ -2122,6 +2122,12 @@ impl VoiceManager {
     /// The channel whose sound the next key plays.
     pub fn keys_channel(&self) -> u16 {
         self.hands.channel()
+    }
+
+    /// The keys a player holds, with a finger or with the pedal. None of the
+    /// song's notes. By note, and it asks for no memory.
+    pub fn keys_held(&self) -> impl Iterator<Item = crate::keys::HeldKey> + '_ {
+        (0..=u8::MAX).filter_map(|note| self.hands.held(note, self.samples_rendered))
     }
 
     /// The tracks' sounds within the keyboard's reach.
@@ -3445,7 +3451,7 @@ impl VoiceManager {
     /// note of a song playing along.
     pub fn note_off(&mut self, note: u8) {
         let (down, instruments) = (self.pedal_down, &self.instruments);
-        if let Some(channel) = self.hands.lift(note, |c| down && waits_for_pedal(instruments, c)) {
+        if let Some(channel) = self.hands.lift(note, down, |c| waits_for_pedal(instruments, c)) {
             self.note_off_channel(note, channel);
         }
     }
@@ -3458,6 +3464,7 @@ impl VoiceManager {
         for note in 0..128 {
             self.note_off(note);
         }
+        self.hands.let_go();
     }
 
     /// Silence: MIDI's all-sound-off, OSC's panic. Every key comes up, the
