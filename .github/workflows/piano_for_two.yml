@@ -1,0 +1,48 @@
+name: piano for two hands
+on:
+  push:
+    branches: ["speed-hare/piano-for-two-hands"]
+jobs:
+  piano:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the base, my commit alone, both commits
+        run: |
+          git worktree add -q ../before 9ff7079
+          git worktree add -q ../mine 9ff7079
+          git worktree add -q ../both 309778c
+          mkdir -p bin
+          for t in before mine both; do
+            [ $t = before ] || git -C ../$t checkout -q 6cb6721 -- src/piano/board.rs
+            cp examples/performance.rs ../$t/examples/
+            (cd ../$t && cargo build --release --no-default-features --example performance --example bounce)
+            for x in performance bounce; do cp ../$t/target/release/examples/$x bin/$x-$t; done
+          done
+          sha256sum bin/*
+          test $(sha256sum bin/* | cut -d' ' -f1 | sort -u | wc -l) = 6
+      - name: Times
+        run: |
+          python3 bench/live.py bin/performance-both bin/performance-before | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 bench/live.py bin/performance-mine bin/performance-before | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: How far the sound moves
+        if: ${{ !cancelled() }}
+        run: |
+          pip install -q --break-system-packages numpy
+          git show 1e509bb:films/water/water.song > water.song
+          cp ../both/songs/first-rain.song .
+          for s in water first-rain; do
+            for t in before mine both; do bin/bounce-$t $s.song $s-$t.wav > /dev/null; done
+          done
+          python3 bench/moved.py water first-rain | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The piano's tests with both
+        if: ${{ !cancelled() }}
+        run: |
+          cd ../both && cargo test --release --no-default-features --lib -- piano:: 2>&1 | tail -40
