@@ -370,6 +370,13 @@ pub struct Plan {
     pub out_end: f64,
 }
 
+impl Plan {
+    /// The pitch stays as it was sung.
+    fn still(&self) -> bool {
+        self.to == self.from && self.drift == 1.0 && self.vibrato == 1.0
+    }
+}
+
 /// The take's analysis.
 #[derive(Clone, Debug)]
 pub struct Analysis {
@@ -626,7 +633,12 @@ pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
             if pitch[j].is_nan() {
                 continue;
             }
-            q[j] = p.to + p.drift * (slow[j] - note.center) + p.vibrato * (pitch[j] - slow[j]);
+            // a note nobody moved is the sung line itself, not a rounding error off it
+            q[j] = if p.still() {
+                pitch[j]
+            } else {
+                p.to + p.drift * (slow[j] - note.center) + p.vibrato * (pitch[j] - slow[j])
+            };
         }
     }
     // transitions between legato notes, found on the pitch lightly
@@ -677,13 +689,12 @@ pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
             };
             (t as usize).saturating_sub(ramp as usize)
         };
-        let still = |p: &Plan| (p.to - p.from).abs() < 1e-9 && p.drift == 1.0 && p.vibrato == 1.0;
-        let side_a = if still(pa) && pb.transition.is_none() {
+        let side_a = if pa.still() && pb.transition.is_none() {
             0
         } else {
             edge(na, 0.4)
         };
-        let side_b = if still(pb) && pb.transition.is_none() {
+        let side_b = if pb.still() && pb.transition.is_none() {
             0
         } else {
             edge(nb, 0.4)
@@ -1269,6 +1280,10 @@ mod tests {
         };
         let (plans, _) = plan(&an, &req, &|_| 0.5);
         let cor = correct(&x, &x, &an, &plans);
+        for j in an.notes[1].a..an.notes[1].b {
+            let sung = an.curves.pitch[j];
+            assert!(sung.is_nan() || cor.target[j] == sung, "frame {}", j);
+        }
         let c = check::run(&an, &cor, &x, &x);
         let still = &c.notes[1];
         let a = still.after.as_ref().unwrap();
