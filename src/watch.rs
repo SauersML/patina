@@ -352,9 +352,10 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 48000.0;
-    /// Struck bars: a strike sounds the same in every engine. (Two takes of an
-    /// oscillator do not: its cards drift, and 5 dB between them is nothing.)
-    const SONG: &str = "bpm 120\ntail 1\ntrack a modal=bar\n(A3:1.5 R:0.5)x8\ntrack b modal=bar gain=0.5\n(E4:4)x4\n";
+    /// Struck bars without reverb: a strike sounds the same in every engine.
+    /// (An oscillator's cards drift, and the reverb moves: equal notes in it
+    /// differ by 3 dB, depending on how long the engine has been running.)
+    const SONG: &str = "bpm 120\ntail 1\ntrack a modal=bar\n(A3:1.5 R:0.5)x8\ntrack b modal=bar gain=0.5\n(E4:4)x4\nautomate reverb_wet\n0\n";
 
     fn song(text: &str) -> Song {
         crate::song::parse_song_text(text).unwrap()
