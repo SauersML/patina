@@ -24,8 +24,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: The tests this change adds or touches
         run: |
-          cargo test --no-default-features --lib -- osc:: vox::
-          cargo test --no-default-features --test live_budget -- --nocapture
+          failed=0
+          cargo test --no-default-features --lib -- osc:: vox:: spectral:: || failed=1
+          cargo test --no-default-features --test live_budget -- --nocapture || failed=1
+          exit $failed
       - name: Sung songs, before and after
         if: ${{ !cancelled() }}
         run: |
@@ -90,3 +92,12 @@ jobs:
       - name: The whole suite, with the app
         if: ${{ !cancelled() }}
         run: cargo test --no-fail-fast
+      # Three bit-exactness tests failed in 49709161583, in files #49 leaves
+      # alone. Do they fail here on main as it is, too?
+      - name: Three tests on main, without this change
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          grep -m1 "model name" /proc/cpuinfo; ldd --version | head -1; rustc --version
+          cd "$RUNNER_TEMP/base" && git log --oneline -1
+          CARGO_TARGET_DIR="$RUNNER_TEMP/target-base" cargo test --no-default-features --lib -- a_batch_is_the_filters_one_by_one exp2_and_tan_are_the_library_s parallel_cards_are_bit_identical
