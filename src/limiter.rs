@@ -17,14 +17,18 @@
 //
 // The gain computer is the standard min-hold + box-average construction:
 // the per-sample gain each input needs to sit under the ceiling is
-// min-held over the look-ahead window D, release-limited, then averaged
-// over D. Every gain inside that average is at most the need of the sample
-// leaving the delay line, so the output can never pass the ceiling, and
-// the average makes the attack a D-sample ramp rather than a step.
+// min-held over the look-ahead window, release-limited, then averaged over
+// the same window. Every gain inside that average is at most the need of
+// the sample leaving the delay line, so the output can never pass the
+// ceiling, and the average makes the attack a ramp rather than a step.
 //
-// Engaged, this stage replaces the engine's tanh soft limit: the DC
-// blocker runs before it and only a safety clamp at 0 dBFS after it
-// (voice_manager), so the ceiling is the bounce's true peak.
+// What a sample needs is read off the waveform, not off the sample: a
+// converter draws the curve through the samples, and between two of them it
+// can stand higher than both (`PeakReader`). So the limiter's ceiling is the
+// bounce's true peak. With only the clipper in, the samples are held and not
+// the curve; so they are in a song that asks for it (`hold_samples`).
+// Engaged, this stage replaces the engine's tanh soft limit: the DC blocker
+// runs before it and only a safety clamp at 0 dBFS after it (voice_manager).
 
 use std::f64::consts::LN_2;
 
@@ -96,6 +100,68 @@ impl SlidingMin {
     }
 }
 
+/// Samples each point between two samples is worked out from.
+const TAPS: usize = 24;
+/// How many of them come after that point: the true peak is known this late.
+pub(crate) const LATE: usize = TAPS / 2;
+
+/// The highest point of the waveform the samples stand for, read at four
+/// times their rate, as BS.1770 Annex 2 asks: a windowed sinc (Kaiser, beta
+/// 6) a quarter, a half and three quarters of the way from each sample to
+/// the next. A steady tone can still top out between those points, 0.11 dB
+/// higher at 10 kHz and 0.25 dB at 15 kHz.
+pub(crate) struct PeakReader {
+    between: [[f32; TAPS]; 3],
+    /// The last TAPS samples of each side, twice over, so that they can
+    /// always be read in one piece.
+    past: [[f32; 2 * TAPS]; 2],
+    at: usize,
+}
+
+impl PeakReader {
+    pub(crate) fn new() -> Self {
+        let mut between = [[0.0; TAPS]; 3];
+        for (q, taps) in between.iter_mut().enumerate() {
+            let centre = (LATE - 1) as f32 + (q + 1) as f32 / 4.0;
+            for (k, tap) in taps.iter_mut().enumerate() {
+                let x = k as f32 - centre;
+                let u = x / LATE as f32;
+                let window = crate::sampler::bessel_i0(6.0 * (1.0 - u * u).max(0.0).sqrt());
+                *tap = (std::f32::consts::PI * x).sin() / x * window;
+            }
+            let sum: f32 = taps.iter().sum();
+            taps.iter_mut().for_each(|t| *t /= sum);
+        }
+        PeakReader { between, past: [[0.0; 2 * TAPS]; 2], at: 0 }
+    }
+
+    /// Take in a sample. Returns the peak LATE samples ago: the higher
+    /// side's, from that sample up to the one after it.
+    #[inline]
+    pub(crate) fn read(&mut self, l: f32, r: f32) -> f32 {
+        let mut peak = 0.0f32;
+        for (past, x) in self.past.iter_mut().zip([l, r]) {
+            past[self.at] = x;
+            past[self.at + TAPS] = x;
+            let recent = &past[self.at + 1..=self.at + TAPS];
+            peak = peak.max(recent[LATE - 1].abs());
+            for taps in &self.between {
+                // (four sums side by side, which the compiler can keep in
+                // one register)
+                let mut y = [0.0f32; 4];
+                for (x, t) in recent.chunks_exact(4).zip(taps.chunks_exact(4)) {
+                    for i in 0..4 {
+                        y[i] += x[i] * t[i];
+                    }
+                }
+                peak = peak.max((y[0] + y[1] + y[2] + y[3]).abs());
+            }
+        }
+        self.at = (self.at + 1) % TAPS;
+        peak
+    }
+}
+
 pub struct MasterPeak {
     sample_rate: f32,
     smooth_k: f32,
@@ -116,12 +182,15 @@ pub struct MasterPeak {
     /// jump the whole mix by 1.5 ms.
     limit_on: bool,
     release_k: f32,
-    /// The look-ahead line, D samples.
+    /// None: what a sample needs is read off the sample alone.
+    true_peak: Option<PeakReader>,
+    /// The look-ahead line: the window's D samples, and the LATE more it
+    /// takes to know what a sample needs.
     delay: Vec<(f32, f32)>,
     dpos: usize,
     /// The gain each input needs, and the release-limited gains, over the
-    /// last D + 1 samples: the window must reach back to the sample
-    /// leaving the line, D samples old.
+    /// last D + 1 samples: the window must reach back to the need of the
+    /// sample leaving the line, D samples old.
     need: SlidingMin,
     held: Vec<f32>,
     held_sum: f64,
@@ -151,7 +220,8 @@ impl MasterPeak {
             in_gain: 1.0,
             limit_on: false,
             release_k: crate::smoothing::approach(0.08, sample_rate),
-            delay: vec![(0.0, 0.0); d],
+            true_peak: Some(PeakReader::new()),
+            delay: vec![(0.0, 0.0); d + LATE],
             dpos: 0,
             need: SlidingMin::new(d + 1, 1.0),
             held: vec![1.0; d + 1],
@@ -181,6 +251,14 @@ impl MasterPeak {
     /// the look-ahead line's 1.5 ms of silence into the mix.
     pub fn arm(&mut self) {
         self.limit_on = true;
+    }
+
+    /// Hold the samples and not the curve between them, and hand the mix on
+    /// LATE samples sooner: this limiter before it read the curve, for songs
+    /// finished with it. Ask before the first sample.
+    pub fn hold_samples(&mut self) {
+        self.true_peak = None;
+        self.delay.truncate(self.held.len() - 1);
     }
 
     /// Limiter threshold, dBFS (0 = out until first set below 0).
@@ -260,7 +338,10 @@ impl MasterPeak {
             self.in_gain += (db_to_gain(-self.threshold_db) - self.in_gain) * k;
             let (xl, xr) = (l * self.in_gain, r * self.in_gain);
             let w = self.held.len();
-            let peak = xl.abs().max(xr.abs());
+            let peak = match &mut self.true_peak {
+                Some(reader) => reader.read(xl, xr),
+                None => xl.abs().max(xr.abs()),
+            };
             let need = if peak > c { c / peak } else { 1.0 };
             let min_need = self.need.push(need);
             // release: recover toward unity, never above what is needed
@@ -273,7 +354,7 @@ impl MasterPeak {
                 // re-sum once per window so the running sum cannot drift
                 self.held_sum = self.held.iter().map(|&v| v as f64).sum();
             }
-            // the sample leaving the look-ahead line is D samples old
+            // the need of the sample leaving the look-ahead line is D samples old
             let (dl, dr) = std::mem::replace(&mut self.delay[self.dpos], (xl, xr));
             self.dpos = (self.dpos + 1) % self.delay.len();
             // the construction guarantees the ceiling; the clamp only
@@ -358,6 +439,54 @@ mod tests {
         let crest_in = 20.0 * (p_in as f64 / (e_in / n).sqrt()).log10();
         let crest_out = 20.0 * (peak as f64 / (e_out / n).sqrt()).log10();
         assert!(crest_out < crest_in - 6.0, "crest {crest_in:.1} -> {crest_out:.1}");
+    }
+
+    /// A sine at a quarter of the rate, sampled 45 degrees off its tops:
+    /// every sample is 3 dB under the waveform's peak. The reader finds
+    /// the peak, and the limiter holds it.
+    #[test]
+    fn the_peak_between_the_samples_is_held_too() {
+        let ceiling = db_to_gain(-1.0);
+        let mut m = MasterPeak::new(SR);
+        m.arm();
+        let (mut before, mut after) = (PeakReader::new(), PeakReader::new());
+        let (mut was, mut is) = (0.0f32, 0.0f32);
+        for i in 0..9600 {
+            // (a fade in, since a sine that starts at once does overshoot)
+            let x = (std::f32::consts::FRAC_PI_2 * (i as f32 + 0.5)).sin() * (i as f32 / 4800.0).min(1.0);
+            assert!(x.abs() < ceiling, "no sample is over the ceiling");
+            was = was.max(before.read(0.0, x));
+            let (l, r) = m.process(0.0, x);
+            is = is.max(after.read(l, r));
+        }
+        assert!((20.0 * was.log10()).abs() < 0.05, "{was}");
+        assert!((20.0 * (is / ceiling).log10()).abs() < 0.05, "{is} for {ceiling}");
+    }
+
+    /// Holding the samples only, it stays the limiter it was, worked out here
+    /// from its definition: finished songs keep their sound by it.
+    #[test]
+    fn holding_the_samples_is_the_limiter_as_it_was() {
+        let mut m = MasterPeak::new(SR);
+        m.set_threshold(-9.0);
+        m.hold_samples();
+        let (up, ceiling, late) = (db_to_gain(9.0), db_to_gain(-1.0), 72);
+        let release = crate::smoothing::approach(0.08, SR);
+        assert_eq!(m.latency(), late);
+        let mut rng = crate::rng::Rng::new(3);
+        let mix: Vec<f32> =
+            (0..4000).map(|i| (2.0 * rng.unipolar() - 1.0) * if i / 500 % 2 == 0 { 1.0 } else { 0.1 }).collect();
+        let (mut gain, mut held) = (1.0f32, vec![1.0f32; late]);
+        for i in 0..mix.len() {
+            let ahead = &mix[i.saturating_sub(late)..=i];
+            let need = ahead.iter().fold(1.0f32, |g, x| g.min(ceiling / (x * up).abs()));
+            gain = need.min(gain + (1.0 - gain) * release);
+            held.push(gain);
+            let mean = held[i..].iter().map(|&g| g as f64).sum::<f64>() / (late + 1) as f64;
+            let was = if i < late { 0.0 } else { mix[i - late] * up * mean as f32 };
+            let is = m.process(mix[i], 0.5 * mix[i]).0;
+            assert!((is - was).abs() < 1e-6, "sample {i}: {is}, was {was}");
+        }
     }
 
     #[test]

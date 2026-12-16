@@ -3746,8 +3746,9 @@ fn strip_filter_cuts_drum_highs_and_bypasses_cleanly_at_mix_zero() {
     assert!(db < -15.0, "LP24 at 1.5 kHz only cut OH by {db:.1} dB");
 }
 
-/// The master limiter's ceiling is the bounce's true peak (the DC
-/// blocker runs before it and no tanh after), it lowers a dense loop's
+/// The master limiter's ceiling is the bounce's true peak (it hears what
+/// lies between the samples, the DC blocker runs before it and no tanh
+/// after), it lowers a dense loop's
 /// crest, and a threshold first set mid-song lands without a dropout:
 /// the song is armed at its downbeat.
 #[test]
@@ -3768,7 +3769,10 @@ fn the_master_limiter_holds_its_ceiling_in_a_bounce() {
     let limited = take("automate limit\n-16\nautomate limit_ceiling\n-2\n");
     let ceiling = 10f32.powf(-2.0 / 20.0);
     assert!(peak(&limited) <= ceiling, "peak {} over {ceiling}", peak(&limited));
-    assert!(peak(&limited) > ceiling * 0.99, "the ceiling is reached: {}", peak(&limited));
+    let mut reader = crate::limiter::PeakReader::new();
+    let true_peak = limited.iter().fold(0f32, |m, &(l, r)| m.max(reader.read(l, r)));
+    let over = 20.0 * (true_peak / ceiling).log10();
+    assert!(over.abs() < 0.05, "true peak {over:+.2} dB from the ceiling");
     assert!(
         crest(&limited) < crest(&plain) - 4.0,
         "crest {:.1} -> {:.1}",
@@ -3782,6 +3786,25 @@ fn the_master_limiter_holds_its_ceiling_in_a_bounce() {
         .windows(24)
         .any(|w| w.iter().all(|&(l, r)| l == 0.0 && r == 0.0));
     assert!(!quiet, "engaging the limiter dropped a run of silence into the mix");
+}
+
+/// `limit_holds samples` reaches the limiter, which then comes that much
+/// sooner, and is refused where nothing limits.
+#[test]
+fn a_song_can_have_its_samples_held_only() {
+    let song = |lines: &str| parse_song(&format!("bpm 120\ntail 0\n{lines}\ntrack k kit=909\nBD:1\n"));
+    let starts = |lines: &str| {
+        let song = song(lines).unwrap();
+        let at = render_offline(&song, 48000.0).position(|(l, _)| l != 0.0);
+        at.unwrap()
+    };
+    let limit = "automate limit\n-6";
+    assert_eq!(starts(&format!("limit_holds samples\n{limit}")) + crate::limiter::LATE, starts(limit));
+    // (a limiter that only an expression turns up is one)
+    assert!(song("limit_holds samples\nautomate limit\n0 {-6}:1").is_ok());
+    let refused = |lines: &str| song(lines).err().unwrap_or_default();
+    assert!(refused("limit_holds samples").contains("nothing limits this song"));
+    assert!(refused(&format!("limit_holds peaks\n{limit}")).contains("takes `samples`"));
 }
 
 /// A note that finds all 64 cards sounding cuts one, and the bounce

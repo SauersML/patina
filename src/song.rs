@@ -468,9 +468,12 @@
 // out: the mix comes up by -limit and is held under the ceiling),
 // limit_ceiling (dBFS, -12..0, default -1), limit_release (seconds, default
 // 0.08). Engaged, it replaces the engine's tanh soft limit (the ceiling is
-// the bounce's true peak), and a song that sets limit < 0 or clip > 0
-// anywhere runs it from the downbeat. The threshold is absolute: the
-// loudest peak loses about (raw mix peak - limit - ceiling) dB.
+// the bounce's true peak, the wave between the samples included), and a
+// song that sets limit < 0 or clip > 0 anywhere runs it from the downbeat.
+// The threshold is absolute: the loudest peak loses about (raw mix peak -
+// limit - ceiling) dB. `limit_holds samples` on a line of its own holds the
+// samples only and comes 12 of them sooner, as before 16 December 2026: for
+// songs finished with that limiter.
 //
 // Out-of-range values are clamped to the parameter's range (`patina
 // --params`) and the loader warns, one line each: "line 12: gain 3.8
@@ -1193,6 +1196,8 @@ pub struct SongMix {
     /// The macros of channels without a patch: instruments, kits, tapes,
     /// buses, and the panel's (0).
     pub macros: Vec<(u16, Wiring)>,
+    /// `limit_holds samples`: the limiter reads no curve between them.
+    pub limit_holds_samples: bool,
 }
 
 /// `0,7,12`: a granular pitch set, semitones (-24..24, at most 16).
@@ -1350,6 +1355,15 @@ pub(crate) enum Part<'a> {
     Master,
 }
 
+/// Does this put the master peak control in the song's path?
+fn limits(e: &SongEvent) -> bool {
+    match e.kind {
+        EventKind::Param { param: Param::Limit, value, .. } => value < 0.0,
+        EventKind::Param { param: Param::Clip, value, .. } => value > 0.0,
+        _ => false,
+    }
+}
+
 fn register_channels(vm: &mut VoiceManager, song: &Song) {
     register_part(vm, song, Part::Whole)
 }
@@ -1469,11 +1483,11 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     }
     // A song that limits or clips anywhere runs the master peak control
     // from its downbeat (see VoiceManager::arm_master_peak)
-    if song.events.iter().any(|e| {
-        matches!(e.kind, EventKind::Param { param: Param::Limit, value, .. } if value < 0.0)
-            || matches!(e.kind, EventKind::Param { param: Param::Clip, value, .. } if value > 0.0)
-    }) {
+    if song.events.iter().any(limits) {
         vm.arm_master_peak();
+        if song.mix.limit_holds_samples {
+            vm.limit_holds_samples();
+        }
     }
     if matches!(part, Part::Master) {
         return;
@@ -2031,9 +2045,9 @@ enum TrackMode {
 
 /// The words that start a line of the format, which no phrase can be named.
 pub(crate) const DIRECTIVES: &[&str] = &[
-    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "macro", "meter",
-    "modes", "partials", "phrase", "recording_chain", "section", "set", "stroke", "synth", "tail",
-    "track", "tune", "tuning",
+    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "limit_holds",
+    "macro", "meter", "modes", "partials", "phrase", "recording_chain", "section", "set", "stroke",
+    "synth", "tail", "track", "tune", "tuning",
 ];
 
 // (beats, order-rank, kind); rank makes offs < params < ons at equal times
@@ -2064,6 +2078,9 @@ pub(crate) fn moves_throat(song: &Song, channel: u16) -> bool {
 fn parse_song(text: &str) -> Result<Song, String> {
     // (some editors start a file with a byte order mark)
     let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'))?;
+    if song.mix.limit_holds_samples && !song.events.iter().any(limits) {
+        return Err("limit_holds: nothing limits this song (e.g. automate limit, then -6 on the next line)".into());
+    }
     crate::tune::resolve(&mut song)?;
     crate::worn::even_out(&mut song);
     resolve_bounces(&mut song)?;
@@ -2239,6 +2256,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // src/recchain.rs
                 recording_chain =
                     Some(crate::recchain::RecordingChain::parse(&line["recording_chain".len()..]).map_err(&err)?);
+            }
+            "limit_holds" => {
+                if line["limit_holds".len()..].trim() != "samples" {
+                    return Err(err("limit_holds takes `samples`; without this line the limiter holds the true peak".into()));
+                }
+                mix.limit_holds_samples = true;
             }
             "body" => {
                 // the mix bus inside a body: `body cathedral`, `body room..hall`
