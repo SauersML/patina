@@ -201,7 +201,7 @@ struct Scene {
     /// so every meter has something to say.
     playing: bool,
     sky: bool,
-    /// Opened with `--keys growl,grand,lead`.
+    /// Opened with `--keys growl,grand,lead`, on a computer without MIDI.
     keys: bool,
     click: Option<egui::Pos2>,
 }
@@ -231,6 +231,7 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
     ui.show_sky(scene.sky);
+    ui.set_midi_missing(scene.keys);
     ui.show_page(scene.page);
     if playing {
         let mut vm = vm.lock();
