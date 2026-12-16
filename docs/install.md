@@ -32,19 +32,18 @@ it (in the Mac app: Show Package Contents, then Contents/Resources).
 
 ### A song with the app
 
-Songs are started from a terminal. The songs and most of their sounds are not in
-the app, so download "Source code" from the same release too, and start Patina in
-its folder: `patch=sunbass` in a song is the file `patches/sunbass.patch` there.
-With the app in Applications on a Mac:
+A song is started from a terminal, in any folder. The sounds that come with Patina
+are in the app, and a song looks for its recordings next to itself first. With the
+app in Applications on a Mac:
 
 ```
-cd ~/Downloads/patina-0.1.0
-/Applications/Patina.app/Contents/MacOS/Patina --play songs/generative.song
+/Applications/Patina.app/Contents/MacOS/Patina first.song
 ```
 
 Where the manual says `patina` or `cargo run --release --`, write that path, or the
-one to `patina.exe` (Windows) or `patina` (Linux) in the folder you unpacked. Some
-songs need a recording that isn't in the source; Patina says which file it misses.
+one to `patina.exe` (Windows) or `patina` (Linux) in the folder you unpacked. The
+songs of this repository are in "Source code" next to the app on the releases page.
+Some need a recording that isn't there; Patina says which file it misses.
 
 ## Plug-ins, built here
 
