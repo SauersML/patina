@@ -999,6 +999,48 @@ impl OnsetDetector {
     }
 }
 
+/// How far a track pulls others down by sounding, the key of
+/// `duck_from=TRACK.level`: its level over some 20 ms on a dB scale, 1 from
+/// `full` (dBFS, rms) up, 0 from `SPAN_DB` below that, a straight line between.
+/// It remembers nothing older: a part of a song has to dip as the whole does.
+#[derive(Clone, Debug)]
+pub struct LevelKey {
+    /// The mean square.
+    square: f32,
+    k: f32,
+    n: u32,
+    /// 0 to 1.
+    pub depth: f32,
+}
+
+impl LevelKey {
+    /// From none to all of the dip. Wide enough that a soft note still pulls
+    /// and that the depth doesn't flutter with every syllable, narrow enough
+    /// that breath and room, some 30 dB under a sung note, pull nothing.
+    pub const SPAN_DB: f32 = 24.0;
+    /// `duck_level=` when nobody says.
+    pub const FULL_DB: f32 = -24.0;
+
+    pub fn new(sample_rate: f32) -> Self {
+        Self { square: 0.0, k: crate::smoothing::approach(0.02, sample_rate), n: 0, depth: 0.0 }
+    }
+
+    /// One sample of the source, at bus scale.
+    #[inline]
+    pub fn step(&mut self, l: f32, r: f32, full: f32) {
+        let x = 0.5 * (l * l + r * r);
+        if x.is_finite() {
+            self.square = crate::smoothing::flush(self.square + (x - self.square) * self.k);
+        }
+        // (the level moves far slower than that)
+        if self.n % 16 == 0 {
+            let db = 10.0 * self.square.max(1e-12).log10();
+            self.depth = (1.0 + (db - full) / Self::SPAN_DB).clamp(0.0, 1.0);
+        }
+        self.n = self.n.wrapping_add(1);
+    }
+}
+
 /// One Schroeder all-pass section: flat magnitude, a phase that turns
 /// fast across frequency.
 #[derive(Clone)]
