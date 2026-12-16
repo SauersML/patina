@@ -665,7 +665,7 @@ impl GString {
         self.slide = Some(Slide { from: self.fret_pos, to: fret.max(0.0) as f64, t: 0.0, secs });
     }
 
-    /// Tension raised so the pitch is `semis` sharp (bends, vibrato); called at block rate.
+    /// Tension set so the pitch is `semis` sharp, or flat below 0 (bends, vibrato); called at block rate.
     pub fn set_bend(&mut self, semis: f64) {
         let t = self.t0 * 2f64.powf(semis / 6.0);
         if (t - self.tension).abs() > 1e-12 * self.t0 {
