@@ -22,9 +22,9 @@
 // cannot silently go missing from Logic.
 //
 // ORDER is the Audio Unit parameter-ID order (the AU uses each entry's index
-// as its AudioUnitParameterID) and the CLAP/VST3 display order. There is no
-// released-project compatibility to preserve, so the order is chosen for
-// readability; the front ends and their drift-pin tests all derive from it.
+// as its AudioUnitParameterID) and the CLAP/VST3 display order. Saved projects
+// depend on it, and on the ids, ranges and switch positions:
+// `host_params_shipped.txt` lists them, and a test compares.
 
 use crate::oscillator::Waveform;
 use crate::song::Param;
@@ -384,8 +384,8 @@ const PRESENTATION: &[Row] = &[
     // ORDER IS AN ABI. A parameter's position here IS its
     // AudioUnitParameterID, and hosts record automation against that number,
     // so reordering silently re-points every automation curve in every saved
-    // project. The first 56 rows are frozen in their original shipped order;
-    // anything new goes on the END, never in the middle.
+    // project. Anything new goes on the END, never in the middle, and gets a
+    // line in host_params_shipped.txt.
 
     sel (Param::WaveformSel, "Waveform",   WAVE_NAMES),
     flt (Param::Volume,     "Volume",      Percent),
@@ -444,7 +444,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::OhDecay,   "Open Hat Decay",  Fraction),
     flt (Param::DrumDrive, "Drum Bus Drive",  Percent),
 
-    // --- Appended after the frozen block (new controls) ------------------
+    // --- Appended later --------------------------------------------------
     sel (Param::CircuitSel, "Circuit",     CIRCUIT_NAMES),
     flt (Param::SubLevel,   "Sub Oscillator", Percent),
     flt (Param::Glide,      "Glide",       Plain(" s")),
@@ -845,79 +845,29 @@ mod tests {
         );
     }
 
-    /// A parameter's position in PRESENTATION IS its AudioUnitParameterID,
-    /// and hosts record automation curves against that number. Reordering the
-    /// shipped block silently re-points every curve in every saved project —
-    /// this pins the original 56 so new parameters can only be appended.
+    /// Saved projects hold on to all of this. Settings are stored by id (a
+    /// switch by its position), automation by the position in the table (Audio
+    /// Unit) or as a fraction of the range (CLAP, VST3). Change a line that
+    /// has shipped, and old projects play something else.
     #[test]
-    fn shipped_parameter_ids_never_move() {
-        const FROZEN: [Param; 56] = [
-            Param::WaveformSel,
-            Param::Volume,
-            Param::Detune,
-            Param::PulseWidth,
-            Param::NoiseLevel,
-            Param::LfoRate,
-            Param::LfoShape,
-            Param::LfoPitch,
-            Param::LfoFilter,
-            Param::LfoPwm,
-            Param::Attack,
-            Param::Decay,
-            Param::Sustain,
-            Param::Release,
-            Param::Cutoff,
-            Param::Resonance,
-            Param::Drive,
-            Param::Saturation,
-            Param::HpfCutoff,
-            Param::FilterEnvAmount,
-            Param::FilterAttack,
-            Param::FilterDecay,
-            Param::FilterSustain,
-            Param::FilterRelease,
-            Param::FuzzAmount,
-            Param::SpringWet,
-            Param::ReverbDecay,
-            Param::ReverbWet,
-            Param::ChorusModeSel,
-            Param::ChorusRate,
-            Param::ChorusDepth,
-            Param::TapeWow,
-            Param::TapeFlutter,
-            Param::TapeDrive,
-            Param::TapeAge,
-            Param::BdLevel,
-            Param::BdTune,
-            Param::BdAttack,
-            Param::BdDecay,
-            Param::BdSweep,
-            Param::BdDrive,
-            Param::SdLevel,
-            Param::SdTune,
-            Param::SdTone,
-            Param::SdSnappy,
-            Param::SdDecay,
-            Param::RsLevel,
-            Param::RsTune,
-            Param::CpLevel,
-            Param::CpDecay,
-            Param::HhLevel,
-            Param::HhTune,
-            Param::HhMetal,
-            Param::ChDecay,
-            Param::OhDecay,
-            Param::DrumDrive,
-        ];
-        let defs = param_defs();
-        assert!(defs.len() >= FROZEN.len());
-        for (id, expected) in FROZEN.iter().enumerate() {
-            assert_eq!(
-                defs[id].param(),
-                *expected,
-                "parameter id {id} moved: hosts would re-point automation"
-            );
+    fn saved_projects_find_their_knobs() {
+        let line = |def: &ParamDef| match def {
+            ParamDef::Float(f) => {
+                let log = matches!(f.display, Display::Seconds | Display::Hertz);
+                format!("{} {} to {}{}", f.id, f.min, f.max, if log { " log" } else { "" })
+            }
+            ParamDef::Choice(c) => format!("{}: {}", c.id, c.variants.join(", ")),
+        };
+        let table: Vec<String> = param_defs().iter().map(line).collect();
+        let shipped: Vec<&str> = include_str!("host_params_shipped.txt").lines().collect();
+        for (i, (now, then)) in table.iter().zip(&shipped).enumerate() {
+            assert_eq!(now, then, "parameter {i} changed: saved projects would play something else");
         }
+        assert_eq!(
+            table.len(),
+            shipped.len(),
+            "a new parameter goes at the end of PRESENTATION and of host_params_shipped.txt"
+        );
     }
 
     use super::*;
