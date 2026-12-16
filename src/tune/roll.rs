@@ -605,7 +605,7 @@ impl Page {
         match read {
             Ok(vocals) => self.take_up(vocals),
             Err(e) => {
-                self.behind = true;
+                self.behind = false;
                 self.said = e;
                 self.follow();
             }
