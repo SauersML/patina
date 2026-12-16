@@ -3264,18 +3264,6 @@ impl VoiceManager {
     /// strings, gongs. A song that plays goes on with its next notes.
     pub fn panic(&mut self) {
         self.all_notes_off();
-        for voice in &mut self.voices {
-            voice.stop();
-        }
-        for keys in self.held_keys.values_mut() {
-            keys.clear();
-        }
-        self.held_tune.clear();
-        self.vox.hush();
-        self.sampler.stop();
-        for instrument in self.instruments.iter_mut().flatten() {
-            instrument.stop();
-        }
     }
 
     /// Let go of every gated card sounding `note` on the channels `on`
