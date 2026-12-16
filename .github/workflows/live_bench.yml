@@ -1,0 +1,72 @@
+name: live bench
+
+# What the live engine costs before and after a change (examples/performance.rs):
+# the time of every 64-frame buffer, and exact instructions, so small steps show.
+# On Linux for a pull request; on Apple Silicon by hand (`runner`), time only.
+# How long whole songs take to render is the render bench's.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "commit to compare against"
+        default: "main"
+      runner:
+        description: "machine"
+        type: choice
+        options: [ubuntu-24.04-arm, macos-latest]
+  pull_request:
+    # everything that sounds: not the song language, the windows or the plugin
+    paths:
+      - "src/**"
+      - "!src/song.rs"
+      - "!src/song/**"
+      - "!src/render.rs"
+      - "!src/tune/**"
+      - "!src/au/**"
+      - "!src/plugin.rs"
+      - "!src/main.rs"
+      - "!src/ui.rs"
+      - "!src/panel*.rs"
+      - "!src/editor.rs"
+      - "!src/aurora_gpu.rs"
+      - "examples/performance.rs"
+      - "bench/live.py"
+      - ".github/workflows/live_bench.yml"
+
+concurrency:
+  group: live-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+    # (this shell fails a step when anything in its pipe fails)
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build head and base, both with head's cases
+        run: |
+          BASE=$(git merge-base HEAD "$(git rev-parse --verify -q "origin/$BASE" || echo "$BASE")")
+          git worktree add -q ../base "$BASE"
+          cp examples/performance.rs ../base/examples/
+          cargo build --release --no-default-features --example performance
+          (cd ../base && cargo build --release --no-default-features --example performance)
+      - name: Time
+        run: |
+          python3 bench/live.py target/release/examples/performance \
+            ../base/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Count instructions
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q valgrind
+          python3 bench/live.py --count target/release/examples/performance \
+            ../base/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"

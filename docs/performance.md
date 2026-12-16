@@ -162,9 +162,13 @@ cargo build --release --no-default-features -j 1 --example render_memory
 /usr/bin/time -l target/release/examples/render_memory 30 /tmp/patina-bounce.wav
 ```
 
-On Linux use `/usr/bin/time -v` for memory statistics. The CPU benchmark
-reports process CPU time as well as wall time; use CPU time when other work
-is competing for the machine. Remove the generated WAV after measuring.
+On Linux use `/usr/bin/time -v` for memory statistics. Remove the generated
+WAV after measuring. The benchmark plays every case several times and keeps
+each 64-frame buffer's fastest time, so other work on the machine mostly
+drops out; `bench/live.py` compares two builds with it, and with `--count`
+(Linux, needs valgrind) counts instructions, which do not vary at all. Pull
+requests that touch the engine get both from the live bench workflow. The
+measurements below are from the benchmark's earlier, four-workload version.
 
 The streaming tests compare sample values across normalization chunk
 boundaries and compare loudness against a separate full-buffer BS.1770
