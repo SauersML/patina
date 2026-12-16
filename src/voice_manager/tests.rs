@@ -130,6 +130,95 @@ fn a_bare_strip_is_not_asked_and_an_insert_always_is() {
     assert!(vm.channel_mix[&1].rings_on());
 }
 
+/// A voice card that breaks falls silent, and the one beside it plays on and
+/// is heard.
+#[test]
+fn a_broken_card_leaves_its_neighbour_alone() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    // (dry: the room rings on for a while when both have fallen silent)
+    vm.set_reverb_wet(0.0);
+    vm.set_sustain(1.0);
+    vm.note_on(45, 1.0);
+    vm.note_on(57, 1.0);
+    run(&mut vm, 0.2);
+    let level = vm.params.osc2_level;
+    vm.voices[0].set_osc_level(1, f32::NAN);
+    vm.render_next();
+    vm.voices[0].set_osc_level(1, level);
+    // (the summing amp holds its last value where a NaN comes in, and the
+    // output's DC blocker takes half a second to forget it)
+    run(&mut vm, 0.5);
+    let mut heard = 0.0f32;
+    for _ in 0..4800 {
+        let (l, r) = vm.render_next();
+        let [Some(broken), Some(beside)] = [vm.card_out[0], vm.card_out[1]] else {
+            panic!("a card went to sleep");
+        };
+        assert!(!broken.0.is_finite(), "the card did not break");
+        assert!(beside.0.is_finite() && beside.1.is_finite(), "it broke the one beside it");
+        assert!(l.is_finite() && r.is_finite(), "it got out");
+        heard = heard.max(l.abs());
+    }
+    assert!(heard > 0.01, "the one beside it isn't heard: {heard}");
+}
+
+/// A recording with one broken value in it plays on behind it, through its
+/// strip's filter: as loud as without.
+#[test]
+fn a_broken_recording_plays_on() {
+    use crate::song::Param;
+    const TAPE: u16 = crate::sampler::SAMPLER_CHANNEL_BASE;
+    let peak = |broken: bool| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.set_reverb_wet(0.0);
+        let right: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin()).collect();
+        let mut left = right.clone();
+        if broken {
+            left[4800] = f32::NAN;
+        }
+        let data = std::sync::Arc::new(crate::sampler::SampleData { left, right, rate: 48000 });
+        vm.set_sampler_slot(0, crate::sampler::SamplerSlot { data, cfg: Default::default() });
+        vm.set_track_mix(TAPE, Param::EqLow, 6.0);
+        vm.note_on_channel(60, 1.0, TAPE);
+        run(&mut vm, 0.6);
+        let after: Vec<_> = (0..4800).map(|_| vm.render_next()).collect();
+        assert!(after.iter().all(|s| s.0.is_finite() && s.1.is_finite()), "it got out");
+        after.iter().fold(0.0f32, |m, s| m.max(s.0.abs()))
+    };
+    let (whole, broken) = (peak(false), peak(true));
+    assert!(whole > 0.01 && (broken / whole - 1.0).abs() < 0.1, "{broken}, and without it {whole}");
+}
+
+/// One sample that isn't a number is silence for that sample. The song goes on
+/// to the same bits, through the strip's filter, the room and the master.
+#[test]
+fn a_broken_sample_stops_at_the_desk() {
+    use crate::song::Param;
+    const BODY: u16 = crate::physical::INSTRUMENT_CHANNEL_BASE;
+    let take = |broken: (f32, f32)| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.set_ahead(0);
+        vm.set_track_mix(BODY, Param::EqLow, 6.0);
+        vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
+        vm.note_on(57, 1.0);
+        let play = |i| {
+            vm.feed_ahead(0, Some(if i == 4800 { broken } else { (0.5, -0.4) }));
+            vm.render_next()
+        };
+        (0..9600).map(play).collect::<Vec<_>>()
+    };
+    let silent = take((0.0, 0.0));
+    assert!(silent[4801..].iter().any(|s| s.0.abs() > 0.01));
+    for broken in [(f32::NAN, 0.1), (0.1, f32::INFINITY), (f32::INFINITY, f32::NEG_INFINITY), (-1e38, 0.0)] {
+        assert!(take(broken) == silent, "{broken:?} gets through");
+    }
+    // everything else passes as it is, to the bit
+    for x in [0.0f32, -0.0, 1e-42, -30.0, 9e5] {
+        let (l, r) = sound((x, -0.5));
+        assert_eq!((l.to_bits(), r), (x.to_bits(), -0.5));
+    }
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
