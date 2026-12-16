@@ -1,0 +1,20 @@
+name: magpie-idle
+# A warning, tried once. (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/magpie-idle"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  idle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What a build needs
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Test
+        run: bash lab/magpie_idle.sh
