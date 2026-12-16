@@ -908,7 +908,7 @@ pub fn plan(
 }
 
 /// The time map a plan asks for (seconds on both sides), as sample knots.
-fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
+pub fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
     let moved = notes
         .iter()
         .zip(plans)
