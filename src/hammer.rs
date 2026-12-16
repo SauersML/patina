@@ -199,6 +199,13 @@ impl Blow {
         (self.over, self.on) = (false, true);
     }
 
+    /// Every number `aim` leaves behind, as bits.
+    #[cfg(test)]
+    pub fn aimed(&self) -> Vec<u64> {
+        let all = self.step.iter().flatten().flatten().chain([&self.give]);
+        all.map(|x| x.to_bits()).chain([self.modes as u64]).collect()
+    }
+
     /// Whether there is force still to come.
     pub fn on(&self) -> bool {
         self.on
