@@ -1,0 +1,1317 @@
+use super::*;
+
+/// The output bus's DC blocker takes DC and leaves the lowest notes:
+/// a 35 Hz sine (Db1) comes through within half a dB, and a constant
+/// offset is gone a fifth of a second later.
+#[test]
+fn output_dc_blocker_keeps_the_bass_and_takes_the_dc() {
+    let sr = 48000.0;
+    let mut dc = DcBlocker::new(sr);
+    let (mut peak, n) = (0.0f32, (sr * 2.0) as usize);
+    for i in 0..n {
+        let x = (std::f32::consts::TAU * 35.0 * i as f32 / sr).sin();
+        let y = dc.process(x);
+        if i > n / 2 {
+            peak = peak.max(y.abs());
+        }
+    }
+    assert!(20.0 * peak.log10() > -0.5, "35 Hz through at {peak}");
+    let mut dc = DcBlocker::new(sr);
+    let mut y = 1.0;
+    for _ in 0..(sr * 0.2) as usize {
+        y = dc.process(1.0);
+    }
+    assert!(y.abs() < 0.01, "DC left: {y}");
+}
+
+/// A strip's own compressor (`comp=`): out is bit-identical to no
+/// compressor at all, and in, it makes the part denser (lower crest).
+/// The wheel takes as long to arrive at every sample rate.
+#[test]
+fn the_pitch_wheel_slews_in_time_not_samples() {
+    let after_10_ms = |rate: f32| {
+        let mut vm = VoiceManager::new(rate, 1);
+        vm.set_pitch_bend(2.0);
+        run(&mut vm, 0.01);
+        vm.bend_ratio
+    };
+    assert_eq!(BEND_SLEW / 48000.0, 0.002);
+    let (at_48k, at_96k) = (after_10_ms(48000.0), after_10_ms(96000.0));
+    assert!(at_48k > 1.05, "the wheel never moved: {at_48k}");
+    assert!((at_48k - at_96k).abs() < 2e-4, "{at_48k} against {at_96k}");
+}
+
+/// The output DC blocker's tail must end in zeros: unflushed, rounding
+/// held it at a denormal for good, slowing this engine and everything
+/// after it in a host's chain on x86.
+#[test]
+fn a_finished_note_leaves_silence_not_denormals() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_reverb_wet(0.0);
+    vm.note_on(45, 1.0);
+    run(&mut vm, 0.2);
+    vm.note_off(45);
+    for i in 0..4 * 48000 {
+        let (l, r) = vm.render_next();
+        assert!(!l.is_subnormal() && !r.is_subnormal(), "sample {i}: {l:e} {r:e}");
+    }
+}
+
+#[test]
+fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
+    let take = |comp: Option<f32>| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.warm_up();
+        if let Some(t) = comp {
+            vm.set_track_mix(DRUM_CHANNEL, crate::song::Param::TrackComp, t);
+        }
+        let mut out = Vec::new();
+        for i in 0..96000 {
+            if i % 12000 == 0 {
+                vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
+                vm.note_on_channel(42, 0.5, DRUM_CHANNEL);
+            }
+            out.push(vm.render_next().0);
+        }
+        out
+    };
+    let crest = |x: &[f32]| {
+        let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
+        let rms = (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
+        20.0 * (peak / rms).log10()
+    };
+    let (dry, off, on) = (take(None), take(Some(0.0)), take(Some(-30.0)));
+    assert_eq!(dry, off, "comp 0 must leave the strip untouched");
+    // judged in steady state: the detector starts from rest, so the very
+    // first hit is always let through at full level
+    let (dry, on) = (&dry[24000..], &on[24000..]);
+    let rms = |x: &[f32]| 20.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt().log10();
+    // The compressed loop sits near 10.1 dB of crest. The dry loop with
+    // its full bass (the output keeps everything over 10 Hz) is about
+    // 10.9 dB, so the margin is half a dB, not the 1 dB that held while
+    // the output shaved the kick's body under 35 Hz.
+    assert!(
+        crest(on) < crest(dry) - 0.5,
+        "compressed crest {:.1} dB (rms {:.1}) vs dry {:.1} dB (rms {:.1})",
+        crest(on), rms(on), crest(dry), rms(dry)
+    );
+}
+
+/// Width scales only the side signal of the finished mix: 0 folds it to
+/// mono, and a narrower image keeps the mid untouched.
+#[test]
+fn width_scales_the_side_and_keeps_the_mid() {
+    let take = |width: f32| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.warm_up();
+        crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
+        vm.set_spread(0.8);
+        vm.set_chorus_depth(0.6);
+        vm.set_width(width);
+        for n in [48, 55, 60, 64, 67, 71] {
+            vm.note_on(n, 0.8);
+        }
+        let (mut m2, mut s2) = (0.0f64, 0.0f64);
+        for i in 0..48000 {
+            let (l, r) = vm.render_next();
+            if i > 4800 {
+                m2 += ((l + r) * (l + r)) as f64;
+                s2 += ((l - r) * (l - r)) as f64;
+            }
+        }
+        (m2, s2)
+    };
+    let (m_full, s_full) = take(1.0);
+    let (m_half, s_half) = take(0.5);
+    let (_, s_mono) = take(0.0);
+    assert!(s_full > 1e-3 * m_full, "the reference take must be stereo");
+    assert!(
+        s_mono < 1e-9 * m_full,
+        "width 0 must be mono: side {s_mono}"
+    );
+    let ratio = s_half / s_full;
+    assert!(
+        (ratio - 0.25).abs() < 0.03,
+        "width 0.5 must quarter the side power: {ratio}"
+    );
+    assert!(
+        (m_half / m_full - 1.0).abs() < 0.01,
+        "width must leave the mid alone"
+    );
+}
+
+/// Spread 0 keeps every note dead center (exactly mono); spread up fans
+/// a chord across both speakers, balanced about the middle.
+#[test]
+fn spread_fans_a_chord_across_the_field() {
+    let chord = |spread: f32| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.warm_up();
+        crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
+        vm.set_spread(spread);
+        for n in [48, 55, 60, 64, 67, 71] {
+            vm.note_on(n, 0.8);
+        }
+        let (mut l2, mut r2, mut s2) = (0.0f64, 0.0f64, 0.0f64);
+        for i in 0..48000 {
+            let (l, r) = vm.render_next();
+            if i > 4800 {
+                l2 += (l * l) as f64;
+                r2 += (r * r) as f64;
+                s2 += ((l - r) * (l - r)) as f64;
+            }
+        }
+        (l2, r2, s2 / (l2 + r2))
+    };
+    let (_, _, side) = chord(0.0);
+    assert!(side < 1e-9, "spread 0 must be mono, side ratio {side}");
+    let (l2, r2, side) = chord(0.7);
+    assert!(side > 0.05, "spread 0.7 barely widened the chord: {side}");
+    let balance = 10.0 * (l2 / r2).log10();
+    assert!(
+        balance.abs() < 1.5,
+        "chord leans {balance:.2} dB to one side"
+    );
+}
+
+/// The fan: slot 0 in the middle, then right and left a quarter of the
+/// way out per pair, the edges from slot 7 on; a fan track's note takes
+/// the lowest slot its held notes leave free, and a stack shares it.
+#[test]
+fn a_fan_track_takes_the_lowest_free_slot() {
+    let fan: Vec<f32> = (0..11).map(fan_position).collect();
+    assert_eq!(fan, [0.0, 0.25, -0.25, 0.5, -0.5, 0.75, -0.75, 1.0, -1.0, 1.0, -1.0]);
+    let mut vm = VoiceManager::new(48000.0, 16);
+    let mut p = ParamValues::neutral();
+    p.spread = 0.8;
+    p.spread_mode = 1.0;
+    vm.set_channel_params(1, p);
+    let slot_of = |vm: &VoiceManager, note: u8| {
+        let slots: Vec<u8> = vm
+            .voices
+            .iter()
+            .filter(|v| v.is_held() && v.note == Some(note))
+            .map(|v| v.fan_slot())
+            .collect();
+        assert_eq!(slots.len(), 1, "note {note} on {} cards", slots.len());
+        slots[0]
+    };
+    for n in [36, 43, 52, 55, 60] {
+        vm.note_on_channel(n, 0.8, 1);
+    }
+    let slots: Vec<u8> = [36, 43, 52, 55, 60].iter().map(|&n| slot_of(&vm, n)).collect();
+    assert_eq!(slots, [0, 1, 2, 3, 4]);
+    // a note let go frees its slot; the next note takes it
+    vm.note_off_channel(43, 1);
+    vm.note_on_channel(47, 0.8, 1);
+    assert_eq!(slot_of(&vm, 47), 1);
+    // another track's notes keep their own slots
+    let mut q = ParamValues::neutral();
+    q.spread_mode = 1.0;
+    vm.set_channel_params(2, q);
+    vm.note_on_channel(72, 0.8, 2);
+    assert_eq!(slot_of(&vm, 72), 0);
+}
+
+/// Successive notes land spread across the field and balance about the
+/// center: the rotating-assigner model behind `spread`.
+#[test]
+fn stereo_positions_balance_over_any_few_notes() {
+    for start in 1..200u64 {
+        let p: Vec<f32> = (start..start + 4).map(stereo_position).collect();
+        let mean = p.iter().sum::<f32>() / 4.0;
+        let (lo, hi) = p
+            .iter()
+            .fold((1f32, -1f32), |(a, b), &x| (a.min(x), b.max(x)));
+        // the golden-ratio sequence's worst four-note mean is 0.382
+        assert!(mean.abs() < 0.39, "notes {start}..+4 lean {mean}");
+        assert!(hi - lo > 1.0, "notes {start}..+4 bunch up: {p:?}");
+    }
+}
+
+/// A unison patch must claim COUNT cards for one note, each a distinct
+/// circuit — the mechanism behind analog thickness. A count of 3 with
+/// spread must light three voices whose pitches straddle the target.
+#[test]
+fn unison_stacks_detuned_cards() {
+    let sr = 48000.0;
+    let mut vm = VoiceManager::new(sr, 16);
+    let mut p = ParamValues::neutral();
+    p.unison = 3.0;
+    p.unison_detune = 20.0;
+    vm.set_channel_params(1, p);
+    vm.note_on_channel(69, 0.9, 1); // A4 on channel 1
+    let mut offsets: Vec<_> = vm
+        .voices
+        .iter()
+        .filter(|v| v.is_held())
+        .map(|v| v.unison_cents_for_test())
+        .collect();
+    offsets.sort_by(f32::total_cmp);
+    assert_eq!(offsets.len(), 3, "unison 3 should claim three cards");
+    assert_eq!(offsets, [-10.0, 0.0, 10.0]);
+    // A plain note claims exactly one.
+    let mut vm2 = VoiceManager::new(sr, 16);
+    vm2.note_on(69, 0.9);
+    assert_eq!(vm2.voices.iter().filter(|v| v.is_held()).count(), 1);
+}
+
+#[test]
+fn pitch_shift_is_independent_and_lands_on_exact_semitones() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_channel_params(1, ParamValues::neutral());
+    vm.set_channel_params(2, ParamValues::neutral());
+    vm.note_on_channel(60, 0.8, 1);
+    vm.note_on_channel(64, 0.8, 2);
+    vm.set_channel_param(1, Param::PitchShift, -12.0);
+    vm.set_channel_param(2, Param::PitchShift, 7.0);
+
+    let low = vm
+        .voices
+        .iter()
+        .find(|v| v.is_held() && v.channel() == 1)
+        .unwrap()
+        .pitch_shift_target_for_test();
+    let high = vm
+        .voices
+        .iter()
+        .find(|v| v.is_held() && v.channel() == 2)
+        .unwrap()
+        .pitch_shift_target_for_test();
+    assert!(
+        (low - 0.5).abs() < 1e-6,
+        "-12 semitones must land one octave down"
+    );
+    assert!((high - (7.0f32 / 12.0).exp2()).abs() < 1e-6);
+}
+
+#[test]
+fn output_trim_closes_voice_and_effect_returns() {
+    let sr = 48000.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_reverb_wet(0.8);
+    vm.set_reverb_decay(0.98);
+    vm.note_on(57, 0.9);
+    for _ in 0..(sr as usize / 2) {
+        vm.render_next();
+    }
+    vm.set_output(0.0);
+    let mut final_peak = 0.0f32;
+    for i in 0..(sr as usize / 20) {
+        let (l, r) = vm.render_next();
+        if i > sr as usize / 25 {
+            final_peak = final_peak.max(l.abs()).max(r.abs());
+        }
+    }
+    assert!(
+        final_peak < 1e-3,
+        "post-effects output must close a held voice and its hall, peak={final_peak}"
+    );
+}
+
+/// The bus compressor is OUT by default and OUT means a wire: an engine
+/// whose compressor knobs have all been moved (but not switched in)
+/// renders bit-for-bit what an untouched engine renders.
+#[test]
+fn an_out_bus_compressor_leaves_the_mix_bit_identical() {
+    let sr = 48000.0;
+    let render = |touch: bool| {
+        let mut vm = VoiceManager::new(sr, 8);
+        if touch {
+            for (p, v) in [
+                (Param::CompThreshold, -48.0),
+                (Param::CompRatio, 10.0),
+                (Param::CompAttack, 0.0),
+                (Param::CompRelease, 0.0),
+                (Param::CompMakeup, 15.0),
+                (Param::CompMix, 0.4),
+                (Param::CompScHpf, 250.0),
+            ] {
+                p.apply(&mut vm, v);
+            }
+        }
+        vm.set_reverb_wet(0.5);
+        vm.note_on(57, 0.9);
+        vm.note_on_channel(36, 0.9, crate::drums::DRUM_CHANNEL);
+        (0..sr as usize)
+            .map(|_| {
+                let (l, r) = vm.render_next();
+                (l.to_bits(), r.to_bits())
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        render(false) == render(true),
+        "an OUT compressor touched the mix"
+    );
+    // ...and switched IN it does compress the same program
+    let mut vm = VoiceManager::new(sr, 8);
+    Param::CompIn.apply(&mut vm, 1.0);
+    Param::CompThreshold.apply(&mut vm, -40.0);
+    vm.note_on(57, 0.9);
+    for _ in 0..(sr as usize / 2) {
+        vm.render_next();
+    }
+    assert!(
+        vm.comp_gain_reduction_db() > 3.0,
+        "the meter should show the compressor working: {}",
+        vm.comp_gain_reduction_db()
+    );
+}
+
+/// `duck_from=`: the strip's envelope rises over the attack, sits at
+/// full for the hold, and releases, keyed by its source channel's
+/// notes alone — a keyed strip no longer hears every kick.
+#[test]
+fn a_keyed_duck_attacks_holds_and_releases() {
+    let sr = 48000.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_channel_param(1, Param::DuckAmount, 1.0);
+    vm.set_channel_param(1, Param::DuckAttack, 0.01);
+    vm.set_channel_param(1, Param::DuckHold, 0.05);
+    vm.set_channel_param(1, Param::DuckRelease, 0.02);
+    vm.set_duck_key(
+        1,
+        DuckKey {
+            channel: 2,
+            filter: KeyFilter::Any,
+        },
+    );
+    let env = |vm: &VoiceManager| vm.channel_mix[&1].duck_env;
+    vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
+    vm.render_next();
+    assert_eq!(env(&vm), 0.0, "a keyed strip must ignore the kick");
+    vm.note_on_channel(60, 1.0, 2);
+    let mut seen = Vec::new();
+    for _ in 0..(sr * 0.2) as usize {
+        vm.render_next();
+        seen.push(env(&vm));
+    }
+    assert!((seen[239] - 0.5).abs() < 0.01, "5 ms into a 10 ms attack: {}", seen[239]);
+    assert!(seen[480..2880].iter().all(|&e| e == 1.0), "the hold must sit at full");
+    assert!(seen[2900] < 1.0, "the release must start after the hold");
+    assert!(seen[7680] < 0.01, "five time constants on: {}", seen[7680]);
+    // a filtered key: only that drum voice
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_channel_param(1, Param::DuckAmount, 1.0);
+    vm.set_duck_key(
+        1,
+        DuckKey {
+            channel: DRUM_CHANNEL,
+            filter: KeyFilter::Drum(DrumVoice::Snare),
+        },
+    );
+    vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
+    assert_eq!(env(&vm), 0.0);
+    vm.note_on_channel(38, 1.0, DRUM_CHANNEL);
+    assert_eq!(env(&vm), 1.0);
+}
+
+/// With no attack and no hold the envelope is the original kick duck,
+/// sample for sample: snap to 1, then `env *= decay` from the very
+/// next render.
+#[test]
+fn the_plain_kick_duck_is_unchanged() {
+    let sr = 48000.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_channel_param(1, Param::DuckAmount, 0.8);
+    vm.set_channel_param(1, Param::DuckRelease, 0.3);
+    vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
+    let decay = duck_decay_for(0.3, sr);
+    let mut want = 1.0f32;
+    for _ in 0..4800 {
+        vm.render_next();
+        want *= decay;
+        assert_eq!(vm.channel_mix[&1].duck_env, want);
+    }
+}
+
+/// The strip compressor answers the bus compressor's knobs: 10:1
+/// takes more off the same loop than the default 4:1, and a knob set
+/// before `comp=` puts it in is remembered.
+#[test]
+fn the_strip_compressor_takes_the_bus_knobs() {
+    let take = |ratio: Option<f32>| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.warm_up();
+        if let Some(r) = ratio {
+            vm.set_channel_param(DRUM_CHANNEL, Param::CompRatio, r);
+        }
+        vm.set_channel_param(DRUM_CHANNEL, Param::TrackComp, -30.0);
+        let mut e = 0.0f64;
+        for i in 0..96000 {
+            if i % 12000 == 0 {
+                vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
+            }
+            let (l, _) = vm.render_next();
+            if i > 24000 {
+                e += (l * l) as f64;
+            }
+        }
+        e
+    };
+    let (four, ten) = (take(None), take(Some(10.0)));
+    assert!(ten < four * 0.8, "10:1 {ten} vs 4:1 {four}");
+    // the ratio is continuous: 6:1 lands between the two, and asking
+    // for 4 is exactly the default 4:1 position
+    let six = take(Some(6.0));
+    assert!(ten < six && six < four, "6:1 {six} between 10:1 {ten} and 4:1 {four}");
+    assert_eq!(take(Some(4.0)), four);
+    // unscoped, the same knob is the bus compressor's, not a strip's
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_channel_param(0, Param::CompRatio, 10.0);
+    assert!(vm.channel_mix.get(&0).is_none());
+    assert_eq!(vm.params.comp_ratio, 10.0);
+    // past the old switch's top: 20:1 is a ratio, not a clamp to 2
+    vm.set_channel_param(0, Param::CompRatio, 20.0);
+    assert_eq!(vm.params.comp_ratio, 20.0);
+}
+
+/// The sidechain must hear the kick by EITHER route. The reserved low
+/// sliver (note 0) exists because Logic gives software-instrument
+/// tracks no MIDI channel control, so in that host it is the only
+/// kick a user can play — and the duck used to test raw GM note
+/// numbers, so `duck=` silently did nothing there.
+#[test]
+fn the_duck_fires_from_either_kick_route() {
+    let sr = 48000.0;
+    let fired = |note: u8| -> bool {
+        let mut vm = VoiceManager::new(sr, 8);
+        vm.set_channel_param(1, Param::DuckAmount, 0.8);
+        vm.note_on_channel(note, 0.9, crate::drums::DRUM_CHANNEL);
+        vm.channel_mix.get(&1).map_or(false, |m| m.duck_env > 0.5)
+    };
+    assert!(fired(36), "GM kick must duck");
+    assert!(fired(35), "the GM kick's alias must duck");
+    assert!(fired(0), "the reserved low-sliver kick must duck too");
+    // and only the kick
+    for note in [1u8, 2, 3, 4, 5, 37, 38, 39, 42, 46] {
+        assert!(
+            !fired(note),
+            "note {note} is not the kick and must not duck"
+        );
+    }
+}
+
+/// The host picks the sample rate and hosts do probe them. Every
+/// circuit whose corner frequency is written in Hz has to be pinned
+/// under Nyquist, or it does not detune — it OSCILLATES, and the
+/// host gets a diverging buffer from a plugin it already suspects.
+/// This drives the whole engine, effects included, at every rate in
+/// the supported band.
+#[test]
+fn the_whole_engine_is_stable_across_the_supported_rate_band() {
+    for sr in [
+        crate::MIN_SAMPLE_RATE as f32,
+        11025.0,
+        12000.0,
+        16000.0,
+        22050.0,
+        44100.0,
+        96000.0,
+        192000.0,
+    ] {
+        let mut vm = VoiceManager::new(sr, 8);
+        // every effect on, so nothing hides behind a dry default
+        vm.set_chorus_mix(0.6);
+        for (p, v) in [
+            (Param::ReverbWet, 0.6),
+            (Param::SpringWet, 0.6),
+            (Param::FuzzAmount, 0.7),
+            (Param::TapeDrive, 0.7),
+            (Param::TapeAge, 0.6),
+            (Param::TapeWow, 0.5),
+            (Param::TapeFlutter, 0.5),
+            (Param::CompIn, 1.0),
+            (Param::CompThreshold, -40.0),
+            (Param::CompRatio, 10.0),
+            (Param::CompAttack, 0.0),
+            (Param::CompMakeup, 15.0),
+        ] {
+            p.apply(&mut vm, v);
+        }
+        vm.note_on(57, 0.9);
+        vm.note_on(64, 0.8);
+        for note in [36u8, 38, 37, 39, 42, 46] {
+            vm.note_on_channel(note, 0.9, crate::drums::DRUM_CHANNEL);
+        }
+        let mut peak = 0.0f32;
+        for k in 0..(2 * sr as usize) {
+            let (l, r) = vm.render_next();
+            assert!(l.is_finite() && r.is_finite(), "sr {sr} non-finite at {k}");
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(peak < 1e3, "sr {sr} blew up, peak {peak}");
+    }
+}
+
+/// A note bend (`C4:2>G3`) read off oscillator 1's running frequency
+/// against the same card unbent: halfway along a straight bend the
+/// note sits half the interval away, it lands on the target when the
+/// held length runs out, and it holds there through the release.
+#[test]
+fn a_note_bend_lands_on_its_target_and_holds() {
+    let sr = 48000.0;
+    let (semis, secs) = (-5.0f32, 0.25f32);
+    let run = |bend: bool| -> Vec<f32> {
+        let mut vm = VoiceManager::new(sr, 4);
+        vm.set_channel_params(1, ParamValues::default());
+        vm.note_on_channel(60, 1.0, 1);
+        if bend {
+            vm.bend_note(1, 60, semis, secs);
+        }
+        let mut hz = Vec::new();
+        for n in 0..(0.45 * sr) as usize {
+            if n == (secs * sr) as usize {
+                vm.note_off_channel(60, 1);
+            }
+            vm.render_next();
+            let v = vm.voices.iter().find(|v| v.note == Some(60)).unwrap();
+            hz.push(v.oscs[0].last_hz());
+        }
+        hz
+    };
+    let (bent, flat) = (run(true), run(false));
+    let ratio = |n: usize| bent[n] / flat[n];
+    let want = |frac: f32| (semis * frac / 12.0).exp2();
+    let half = (0.5 * secs * sr) as usize;
+    assert!((ratio(half) / want(0.5) - 1.0).abs() < 2e-3, "halfway: {}", ratio(half));
+    let end = (secs * sr) as usize + 10;
+    assert!((ratio(end) / want(1.0) - 1.0).abs() < 2e-3, "landed: {}", ratio(end));
+    let late = (0.44 * sr) as usize;
+    assert!((ratio(late) / want(1.0) - 1.0).abs() < 2e-3, "held: {}", ratio(late));
+    // a bend on a note nobody holds, or on a kit, does nothing
+    let mut vm = VoiceManager::new(sr, 4);
+    vm.bend_note(1, 61, 3.0, 0.1);
+    vm.bend_note(DRUM_CHANNEL, 36, 3.0, 0.1);
+    vm.render_next();
+}
+
+#[test]
+fn renders_sound_and_decays() {
+    let sr = 44100;
+    let mut vm = VoiceManager::new(sr as f32, 8);
+    vm.set_filter_env_amount(2.0);
+    vm.note_on(57, 0.9);
+    vm.note_on(64, 0.8);
+
+    let mut peak: f32 = 0.0;
+    for _ in 0..sr {
+        let (l, r) = vm.render_next();
+        assert!(l.is_finite() && r.is_finite(), "non-finite sample");
+        assert!(l.abs() <= 1.0 && r.abs() <= 1.0, "sample out of range");
+        peak = peak.max(l.abs()).max(r.abs());
+    }
+    assert!(peak > 0.05, "held notes should be audible, peak={}", peak);
+
+    vm.note_off(57);
+    vm.note_off(64);
+    // Render 4 s of tail; the last quarter second should be near-silent
+    let mut tail: f32 = 0.0;
+    for i in 0..(4 * sr) {
+        let (l, r) = vm.render_next();
+        if i >= 4 * sr - sr / 4 {
+            tail = tail.max(l.abs()).max(r.abs());
+        }
+    }
+    assert!(
+        tail < 0.02,
+        "output should decay after release, tail={}",
+        tail
+    );
+}
+
+/// US 3,991,645: glide lags the CV before the expo converter, so a new
+/// note starts at the previous note's pitch and settles exponentially.
+#[test]
+fn glide_swoops_from_previous_note() {
+    let sr = 44100.0;
+    // Schmitt-trigger crossing counter: hysteresis at 20% of the window
+    // peak, so harmonic ripple near zero can't double-count cycles
+    let count_crossings = |samples: &[f32]| -> usize {
+        let peak = samples.iter().fold(0.0f32, |a, &s| a.max(s.abs()));
+        let th = peak * 0.2;
+        let mut low = true;
+        let mut count = 0;
+        for &s in samples {
+            if low && s > th {
+                count += 1;
+                low = false;
+            } else if !low && s < -th {
+                low = true;
+            }
+        }
+        count
+    };
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_glide(0.3);
+    // Sine, zero detune, no reverb: exactly one rising crossing per cycle
+    vm.set_waveform(Waveform::Sine);
+    vm.set_detune(0.0);
+    vm.set_attack(0.003);
+    vm.set_sustain(1.0);
+    vm.set_release(0.01);
+    vm.set_reverb_wet(0.0);
+
+    // Establish the "previous note", then let it fully die away so the
+    // measurement hears only the gliding voice
+    vm.note_on(57, 0.9);
+    for _ in 0..22050 {
+        vm.render_next();
+    }
+    vm.note_off(57);
+    for _ in 0..8820 {
+        vm.render_next();
+    }
+    vm.note_on(69, 0.9);
+
+    let mut early = Vec::with_capacity(4410);
+    let mut late = Vec::with_capacity(4410);
+    for i in 0..(sr as usize) {
+        let (l, _) = vm.render_next();
+        if i < 4410 {
+            early.push(l);
+        } else if i >= 39690 {
+            late.push(l);
+        }
+    }
+    let early_f = count_crossings(&early);
+    let late_f = count_crossings(&late);
+    assert!(
+        (early_f as f32) < late_f as f32 * 0.85,
+        "glide should start near the old pitch: early={early_f}, late={late_f} crossings"
+    );
+}
+
+/// Glide is a linear constant-rate slew now: it must ARRIVE exactly
+/// (no RC tail), a small interval must travel faster than a leap,
+/// and chord members struck together must NOT glide in formation.
+#[test]
+fn glide_slews_linearly_and_chords_stay_in_tune() {
+    let sr = 44100.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.warm_up();
+    vm.set_glide(0.2); // 0.2 s per octave
+    vm.note_on(45, 0.8);
+    for _ in 0..(0.1 * sr) as usize {
+        vm.render_next();
+    }
+    // Legato leap of one octave: should be mid-glide at 0.1 s and
+    // ARRIVED (exactly zero) shortly after 0.2 s
+    vm.note_on(57, 0.8);
+    for _ in 0..(0.1 * sr) as usize {
+        vm.render_next();
+    }
+    let v57 = vm.voices.iter().find(|v| v.note == Some(57)).unwrap();
+    let mid = v57.glide_remaining().abs();
+    assert!(
+        mid > 0.3 && mid < 0.7,
+        "octave glide at halfway should have ~half remaining, got {mid}"
+    );
+    for _ in 0..(0.15 * sr) as usize {
+        vm.render_next();
+    }
+    let v57 = vm.voices.iter().find(|v| v.note == Some(57)).unwrap();
+    assert_eq!(
+        v57.glide_remaining(),
+        0.0,
+        "linear glide must arrive EXACTLY, no asymptotic tail"
+    );
+    // A chord struck together must not swoop from the last note
+    for _ in 0..(0.2 * sr) as usize {
+        vm.render_next();
+    }
+    vm.note_on(60, 0.8);
+    vm.note_on(64, 0.8);
+    vm.note_on(67, 0.8);
+    for &n in &[64u8, 67u8] {
+        let v = vm.voices.iter().find(|v| v.note == Some(n)).unwrap();
+        assert_eq!(
+            v.glide_remaining(),
+            0.0,
+            "chord member {n} must start in tune, not glide in formation"
+        );
+    }
+    // ...but the chord's FIRST note may glide from the previous line
+    let v60 = vm.voices.iter().find(|v| v.note == Some(60)).unwrap();
+    assert!(v60.glide_remaining().abs() > 0.0);
+}
+
+/// Channel isolation: a dark channel patch and the bright panel must
+/// coexist — the channel's voice keeps its own filter while panel
+/// voices follow the global params.
+#[test]
+fn channel_patches_isolate_voices() {
+    let sr = 44100.0;
+    let brightness_of = |use_channel: bool| -> f32 {
+        let mut vm = VoiceManager::new(sr, 8);
+        vm.warm_up();
+        vm.set_waveform(Waveform::Sawtooth);
+        vm.set_filter_cutoff(12000.0);
+        vm.set_reverb_wet(0.0);
+        vm.set_attack(0.005);
+        vm.set_sustain(1.0);
+        let mut dark = vm.params;
+        dark.cutoff = 300.0;
+        vm.set_channel_params(1, dark);
+        if use_channel {
+            vm.note_on_channel(69, 0.9, 1);
+        } else {
+            vm.note_on_channel(69, 0.9, 0);
+        }
+        let n = sr as usize / 2;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            out.push(vm.render_next().0);
+        }
+        let goertzel = |freq: f32| -> f32 {
+            let (mut re, mut im) = (0.0f32, 0.0f32);
+            for (i, &s) in out[n / 2..].iter().enumerate() {
+                let a = std::f32::consts::TAU * freq * i as f32 / sr;
+                re += s * a.cos();
+                im += s * a.sin();
+            }
+            (re * re + im * im).sqrt()
+        };
+        // 7th harmonic of A440: passes a 12 kHz filter, dies at 300 Hz
+        goertzel(7.0 * 440.0) / goertzel(440.0).max(1e-9)
+    };
+    let panel = brightness_of(false);
+    let channel = brightness_of(true);
+    assert!(
+        channel < 0.25 * panel,
+        "channel-1 voice should be far darker than the panel voice: channel {channel:.4}, panel {panel:.4}"
+    );
+}
+
+/// The ring modulator multiplies the two oscillators: sine carriers at
+/// f1 and f2 must yield sum and difference tones with the carriers
+/// suppressed (ARP: nulls trimmed below 10 mV of a 5 V program level).
+#[test]
+fn ring_produces_sidebands_and_suppresses_carriers() {
+    let sr = 44100.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.warm_up();
+    vm.set_waveform(Waveform::Sine);
+    vm.set_detune(0.0);
+    vm.set_ring(1.0);
+    vm.set_osc_pitch(1, 7.02); // ~perfect fifth: f2 = 1.5 f1
+    vm.set_attack(0.005);
+    vm.set_sustain(1.0);
+    vm.set_reverb_wet(0.0);
+    vm.note_on(69, 0.9); // f1 = 440, f2 ~= 660
+    let n = sr as usize;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(vm.render_next().0);
+    }
+    let goertzel = |freq: f32| -> f32 {
+        let (mut re, mut im) = (0.0f32, 0.0f32);
+        for (i, &s) in out[n / 2..].iter().enumerate() {
+            let a = std::f32::consts::TAU * freq * i as f32 / sr;
+            re += s * a.cos();
+            im += s * a.sin();
+        }
+        (re * re + im * im).sqrt()
+    };
+    let sum_tone = goertzel(440.0 + 660.5);
+    let diff_tone = goertzel(660.5 - 440.0);
+    let carrier1 = goertzel(440.0);
+    let sidebands = sum_tone.max(diff_tone);
+    assert!(
+        sidebands > 3.0 * carrier1,
+        "ring should make sidebands dominate the carrier: sum={sum_tone:.1}, \
+             diff={diff_tone:.1}, carrier={carrier1:.1}"
+    );
+}
+
+#[test]
+fn cutoff_modulation_brightens() {
+    // With a big positive filter-env amount the note's spectrum should
+    // open up: compare short-window energy of high-passed signal right at
+    // the attack (envelope peak) vs later (envelope decayed).
+    let sr = 44100.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_attack(0.003);
+    vm.set_sustain(1.0);
+    vm.set_filter_cutoff(200.0);
+    vm.set_filter_env_amount(4.0);
+    vm.set_filter_decay(0.1);
+    vm.set_filter_sustain(0.0);
+    vm.note_on(45, 1.0);
+
+    // crude one-pole highpass probe; compare HF share of total energy so
+    // overall amplitude differences cancel out
+    let mut hp_state = 0.0f32;
+    let mut probe = |x: f32| {
+        hp_state += 0.3 * (x - hp_state);
+        (x - hp_state).abs()
+    };
+
+    let (mut early_hf, mut early_total) = (0.0f32, 1e-9f32);
+    let (mut late_hf, mut late_total) = (0.0f32, 1e-9f32);
+    for i in 0..(sr as usize) {
+        let (l, _) = vm.render_next();
+        let hf = probe(l);
+        if i > 200 && i < 2200 {
+            early_hf += hf;
+            early_total += l.abs();
+        } else if i > 30000 && i < 32000 {
+            late_hf += hf;
+            late_total += l.abs();
+        }
+    }
+    let early_ratio = early_hf / early_total;
+    let late_ratio = late_hf / late_total;
+    assert!(
+        early_ratio > late_ratio * 1.3,
+        "attack should be brighter than decayed sustain: early={early_ratio}, late={late_ratio}"
+    );
+}
+
+#[test]
+fn sustain_pedal_holds_released_notes() {
+    let sr = 44100;
+    let mut vm = VoiceManager::new(sr as f32, 8);
+    vm.set_sustain_pedal(true);
+    vm.note_on(60, 0.9);
+    vm.note_off(60); // released under the pedal — must keep ringing
+    for _ in 0..(sr / 2) {
+        vm.render_next();
+    }
+    assert!(
+        vm.voices.iter().any(|v| v.is_held()),
+        "pedal down: released note should still be held"
+    );
+
+    vm.set_sustain_pedal(false);
+    assert!(
+        vm.voices.iter().all(|v| !v.is_held()),
+        "pedal lift should release the sustained note"
+    );
+
+    // A key still physically down must survive the pedal lift
+    vm.set_sustain_pedal(true);
+    vm.note_on(64, 0.9);
+    vm.set_sustain_pedal(false);
+    assert!(
+        vm.voices.iter().any(|v| v.is_held() && v.note == Some(64)),
+        "pedal lift must not cut a key that is still down"
+    );
+}
+
+#[test]
+fn pitch_bend_shifts_frequency() {
+    let sr = 44100.0;
+    // Fundamental period by autocorrelation, FX bypassed. Zero
+    // crossings cannot probe this voice: three free-running saws with
+    // random start phases sum to a wave that crosses zero several
+    // times a cycle, and how often depends on where the phases fell.
+    // The shortest lag that correlates nearly as well as the best one
+    // is the fundamental rather than one of its multiples.
+    let period_with_bend = |semitones: f32| {
+        let mut vm = VoiceManager::new(sr, 8);
+        vm.set_reverb_wet(0.0);
+        vm.set_detune(0.0);
+        vm.set_pitch_bend(semitones);
+        vm.note_on(69, 1.0);
+        // Skip the bend slew and attack before measuring
+        let x: Vec<f32> = (0..sr as usize).map(|_| vm.render_next().0).collect();
+        let x = &x[20000..28000];
+        let n = x.len() / 2;
+        let r: Vec<f32> = (0..400)
+            .map(|lag| (0..n).map(|i| x[i] * x[i + lag]).sum())
+            .collect();
+        let best = r[40..].iter().cloned().fold(f32::MIN, f32::max);
+        (40..400).find(|&lag| r[lag] >= 0.9 * best).unwrap() as f32
+    };
+    let base = period_with_bend(0.0);
+    let bent = period_with_bend(2.0);
+    let ratio = base / bent;
+    // +2 semitones = x1.1225
+    assert!(
+        (1.10..1.145).contains(&ratio),
+        "bend +2 st should raise pitch ~12%: base period {base}, bent {bent}, ratio {ratio}"
+    );
+}
+
+// --- Velocity response and mono voice mode ---------------------------
+
+/// The new controls at their defaults are the engine as it was: a
+/// render with `vel_amp 0.7`, `vel_filter 0.8` and `mono 0` written
+/// out must match one where they are absent, sample for sample, on
+/// the panel and on a song channel alike.
+#[test]
+fn default_velocity_and_mono_render_bit_identically() {
+    let render = |extra: &str| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.warm_up();
+        crate::patch::load(&mut vm, crate::patch::FACTORY[1].1).unwrap();
+        crate::patch::apply(&mut vm, extra).unwrap();
+        let track = format!("cutoff 2500\nfilter_env 2\nglide 0.05\n{extra}");
+        vm.set_channel_params(1, crate::song::params_from_patch(&track).unwrap());
+        let mut out = Vec::new();
+        // Overlaps, a detached re-press, and a range of velocities
+        let score: [(u8, f32, u16, bool); 10] = [
+            (48, 0.3, 0, true),
+            (60, 0.9, 1, true),
+            (55, 0.6, 0, true),
+            (64, 1.0, 1, true),
+            (48, 0.0, 0, false),
+            (60, 0.0, 1, false),
+            (60, 0.45, 1, true),
+            (55, 0.0, 0, false),
+            (64, 0.0, 1, false),
+            (60, 0.0, 1, false),
+        ];
+        for (note, vel, ch, on) in score {
+            if on {
+                vm.note_on_channel(note, vel, ch);
+            } else {
+                vm.note_off_channel(note, ch);
+            }
+            for _ in 0..3000 {
+                let (l, r) = vm.render_next();
+                out.push((l.to_bits(), r.to_bits()));
+            }
+        }
+        out
+    };
+    let absent = render("");
+    assert!(
+        absent.iter().any(|&(l, _)| f32::from_bits(l).abs() > 1e-3),
+        "the reference render is silent"
+    );
+    assert!(
+        absent == render("vel_amp 0.7\nvel_filter 0.8\nmono 0\n"),
+        "the defaults written out changed the render"
+    );
+}
+
+/// A panel voice with a contour slow enough to watch every stage,
+/// switched to mono.
+fn mono_panel() -> VoiceManager {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.warm_up();
+    crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
+    vm.set_attack(0.02);
+    vm.set_decay(0.1);
+    vm.set_sustain(0.6);
+    vm.set_release(0.6);
+    vm.set_mono(true);
+    vm
+}
+
+fn run(vm: &mut VoiceManager, seconds: f32) {
+    for _ in 0..(seconds * vm.sample_rate()) as usize {
+        vm.render_next();
+    }
+}
+
+/// The cards sounding (gated or ringing out), by index.
+fn sounding(vm: &VoiceManager) -> Vec<usize> {
+    (0..vm.voices.len())
+        .filter(|&i| vm.voices[i].is_active())
+        .collect()
+}
+
+/// The one card a mono channel may have sounding.
+fn mono_card(vm: &VoiceManager) -> usize {
+    let cards = sounding(vm);
+    assert_eq!(
+        cards.len(),
+        1,
+        "a mono channel must own one card: {cards:?}"
+    );
+    cards[0]
+}
+
+/// Mono legato: a note struck while another key is down moves the
+/// pitch and nothing else. Neither envelope re-strikes, so the level
+/// holds through the slur.
+#[test]
+fn mono_legato_moves_the_pitch_without_retriggering() {
+    use crate::envelope::EnvelopeStage;
+    let mut vm = mono_panel();
+    vm.note_on(60, 0.8);
+    run(&mut vm, 0.5);
+    let i = mono_card(&vm);
+    let before = vm.voices[i].envelope.level_for_test();
+    assert!(vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Sustain);
+
+    vm.note_on(64, 0.8); // 60 still down
+    assert_eq!(mono_card(&vm), i, "legato must stay on the same card");
+    assert_eq!(vm.voices[i].note, Some(64));
+    assert!(
+        vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Sustain,
+        "legato re-struck the amp envelope"
+    );
+    assert!(
+        !matches!(
+            vm.voices[i].filter_env.stage_for_test(),
+            EnvelopeStage::Attack | EnvelopeStage::Steal
+        ),
+        "legato re-struck the filter envelope"
+    );
+    for _ in 0..2400 {
+        vm.render_next();
+        let level = vm.voices[i].envelope.level_for_test();
+        assert!(
+            (level - before).abs() < 1e-3,
+            "the level moved through a slur: {before} -> {level}"
+        );
+    }
+}
+
+/// Mono, detached: the next note re-strikes the SAME card, and its
+/// attack charges on from the release's level. No steal discharge, so
+/// no dip — and never a second card.
+#[test]
+fn mono_restrike_charges_on_from_the_release() {
+    use crate::envelope::EnvelopeStage;
+    let mut vm = mono_panel();
+    vm.note_on(60, 0.8);
+    run(&mut vm, 0.4);
+    vm.note_off(60);
+    run(&mut vm, 0.1);
+    let i = mono_card(&vm);
+    assert!(vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Release);
+    let before = vm.voices[i].envelope.level_for_test();
+    assert!(before > 0.1, "expected a ringing release, got {before}");
+
+    vm.note_on(62, 0.8);
+    assert_eq!(
+        mono_card(&vm),
+        i,
+        "a detached note must re-strike the same card"
+    );
+    assert_eq!(vm.voices[i].note, Some(62));
+    assert!(
+        vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Attack,
+        "a detached note must re-strike the envelope"
+    );
+    // Through the whole attack (it then turns into the decay)
+    let mut prev = before;
+    while vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Attack {
+        vm.render_next();
+        assert_eq!(mono_card(&vm), i);
+        let level = vm.voices[i].envelope.level_for_test();
+        assert!(level >= prev, "the re-strike dipped: {prev} -> {level}");
+        prev = level;
+    }
+    assert!(prev >= 1.0, "the attack never completed: {prev}");
+}
+
+/// Last-note priority: lifting the sounding key falls back, legato, to
+/// the newest key still down; lifting a key that is not sounding only
+/// takes it off the stack; the last key up releases the voice.
+#[test]
+fn mono_note_stack_returns_to_the_held_key() {
+    use crate::envelope::EnvelopeStage;
+    let mut vm = mono_panel();
+    for n in [60, 64, 67] {
+        vm.note_on(n, 0.8);
+        run(&mut vm, 0.05);
+    }
+    run(&mut vm, 0.3);
+    let i = mono_card(&vm);
+    assert_eq!(vm.voices[i].note, Some(67));
+
+    vm.note_off(67);
+    assert_eq!(mono_card(&vm), i);
+    assert_eq!(
+        vm.voices[i].note,
+        Some(64),
+        "must fall back to the newest held key"
+    );
+    assert!(vm.voices[i].is_held());
+    assert!(
+        vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Sustain,
+        "the fall-back must be legato"
+    );
+
+    vm.note_off(60); // held, not sounding
+    assert_eq!(vm.voices[i].note, Some(64));
+    assert!(vm.voices[i].is_held(), "lifting a silent key cut the voice");
+
+    vm.note_off(64);
+    assert_eq!(mono_card(&vm), i);
+    assert!(
+        !vm.voices[i].is_held(),
+        "the last key up must release the voice"
+    );
+    assert!(vm.voices[i].envelope.stage_for_test() == EnvelopeStage::Release);
+}
+
+/// The sustain pedal holds the mono gate open exactly where it would
+/// hold a poly key: the keys still decide the pitch, and the pedal's
+/// lift lets the voice go.
+#[test]
+fn mono_keeps_the_sustain_pedal() {
+    let mut vm = mono_panel();
+    vm.set_sustain_pedal(true);
+    vm.note_on(60, 0.8);
+    run(&mut vm, 0.2);
+    vm.note_off(60);
+    run(&mut vm, 0.1);
+    let i = mono_card(&vm);
+    assert!(vm.voices[i].is_held(), "the pedal must hold the lifted key");
+
+    // No key down: a new gate, re-struck on the same card
+    let before = vm.voices[i].envelope.level_for_test();
+    vm.note_on(64, 0.8);
+    vm.render_next();
+    assert_eq!(mono_card(&vm), i);
+    assert!(vm.voices[i].envelope.level_for_test() >= before);
+
+    vm.note_on(67, 0.8); // 64 down: legato
+    vm.note_off(67);
+    assert_eq!(
+        vm.voices[i].note,
+        Some(64),
+        "the stack still steers the pitch"
+    );
+    vm.note_off(64);
+    assert!(
+        vm.voices[i].is_held(),
+        "the pedal must hold the last key too"
+    );
+
+    vm.set_sustain_pedal(false);
+    assert!(sounding(&vm).iter().all(|&c| !vm.voices[c].is_held()));
+}
+
+/// Mono off is the polysynth, untouched: overlapping notes take their
+/// own cards, lifting one leaves the other alone, and a detached note
+/// goes to a fresh card.
+#[test]
+fn poly_allocation_is_unchanged() {
+    let mut vm = mono_panel();
+    vm.set_mono(false);
+    vm.note_on(60, 0.8);
+    run(&mut vm, 0.1);
+    vm.note_on(64, 0.8);
+    run(&mut vm, 0.1);
+    assert_eq!(sounding(&vm).len(), 2);
+    vm.note_off(64);
+    let held: Vec<_> = vm.voices.iter().filter(|v| v.is_held()).collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        held[0].note,
+        Some(60),
+        "poly has no note stack to fall back on"
+    );
+    vm.note_off(60);
+    run(&mut vm, 0.05);
+    vm.note_on(62, 0.8);
+    assert_eq!(
+        sounding(&vm).len(),
+        3,
+        "a detached poly note takes a fresh card"
+    );
+}
+
+/// Mono switched on or off in the middle of held notes (per-track
+/// automation) must leave nothing stuck: every key-up still finds
+/// the card it owes a release.
+#[test]
+fn switching_mono_mid_phrase_leaves_no_stuck_notes() {
+    let held = |vm: &VoiceManager| vm.voices.iter().filter(|v| v.is_held()).count();
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_channel_params(1, crate::song::params_from_patch("sustain 0.8\n").unwrap());
+
+    // Poly chord, then mono arrives under it
+    vm.note_on_channel(60, 0.8, 1);
+    vm.note_on_channel(64, 0.8, 1);
+    run(&mut vm, 0.1);
+    assert_eq!(held(&vm), 2);
+    vm.set_channel_param(1, Param::MonoSel, 1.0);
+    vm.note_on_channel(67, 0.8, 1);
+    assert_eq!(held(&vm), 1, "mono owns one card");
+    vm.note_off_channel(67, 1);
+    assert_eq!(held(&vm), 1, "67 up falls back to 64, still down");
+    for n in [60, 64] {
+        vm.note_off_channel(n, 1);
+    }
+    assert_eq!(held(&vm), 0, "a key-up was lost switching mono on");
+
+    // Mono phrase, then poly returns before the keys lift
+    vm.note_on_channel(60, 0.8, 1);
+    vm.note_on_channel(64, 0.8, 1);
+    assert_eq!(held(&vm), 1);
+    vm.set_channel_param(1, Param::MonoSel, 0.0);
+    for n in [60, 64] {
+        vm.note_off_channel(n, 1);
+    }
+    assert_eq!(held(&vm), 0, "a key-up was lost switching mono off");
+}
+
+/// The voice cap is never silent: a note that finds every card
+/// sounding records whose sound it cut, a held note or a release
+/// tail, once per track with the first time and a count. Notes with a
+/// card free record nothing.
+#[test]
+fn a_stolen_note_is_recorded_once_per_track() {
+    let sr = 48000.0;
+    let mut vm = VoiceManager::new(sr, 8);
+    vm.set_channel_params(1, ParamValues::default());
+    vm.set_channel_params(2, ParamValues::default());
+    for n in 0..8u8 {
+        vm.note_on_channel(40 + n, 0.8, 1);
+    }
+    assert!(vm.voice_steals().is_empty(), "eight notes fit eight cards");
+    for _ in 0..4800 {
+        vm.render_next();
+    }
+    // the ninth note, 0.1 s in, takes the oldest held card from track 1
+    vm.note_on_channel(70, 0.8, 2);
+    vm.note_on_channel(71, 0.8, 2);
+    let s = vm.voice_steals();
+    assert_eq!(s.len(), 1, "one record per track that lost sound");
+    assert_eq!(s[0].victim, 1);
+    assert!(!s[0].head);
+    assert_eq!(s[0].held, 2);
+    assert_eq!(s[0].tails, 0);
+    let (t, by) = s[0].first_held.unwrap();
+    assert!((t - 0.1).abs() < 1e-9 && by == 2, "first at {t} s by {by}");
+    // release everything; a new note on a full bank of release tails
+    // cuts a tail, which is recorded apart from the held notes
+    for n in 0..8u8 {
+        vm.note_off_channel(40 + n, 1);
+    }
+    vm.note_off_channel(70, 2);
+    vm.note_off_channel(71, 2);
+    vm.render_next();
+    vm.note_on_channel(80, 0.8, 2);
+    let s = vm.voice_steals();
+    let tails: u32 = s.iter().map(|s| s.tails).sum();
+    assert_eq!(tails, 1, "{s:?}");
+}
+
+/// The tape deck's shared heads run out too, and say so.
+#[test]
+fn the_tape_deck_running_out_of_heads_is_recorded() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let n = 48000;
+    let data = std::sync::Arc::new(crate::sampler::SampleData {
+        left: (0..n).map(|i| (i as f32 * 0.01).sin()).collect(),
+        right: (0..n).map(|i| (i as f32 * 0.01).sin()).collect(),
+        rate: 48000,
+    });
+    vm.set_sampler_slot(
+        0,
+        crate::sampler::SamplerSlot {
+            data,
+            cfg: Default::default(),
+        },
+    );
+    let ch = crate::sampler::SAMPLER_CHANNEL_BASE;
+    for k in 0..crate::sampler::NUM_HEADS as u8 {
+        vm.note_on_channel(40 + k, 0.8, ch);
+    }
+    assert!(vm.voice_steals().is_empty());
+    vm.note_on_channel(90, 0.8, ch);
+    let s = vm.voice_steals();
+    assert_eq!(s.len(), 1);
+    assert!(s[0].head && s[0].victim == ch && s[0].held == 1, "{s:?}");
+}
