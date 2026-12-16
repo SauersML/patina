@@ -158,6 +158,11 @@ track pad patch=aurora reverb_send=0.4   # only for the pad
 [D3 A3 F4]:8
 ```
 
+A lane can throw one note into an effect (`automate lead.spring_send`, then
+`0 >8 0.8 >9 0`). A send that opens on the beat of a note takes in all of that
+note, on a bus too. One that opens under a held note glides in, most of the way
+within 60 ms, so that it doesn't click; only on a guitar or a violin does it jump.
+
 ## Buses
 
 `bus NAME tracks=a,b,c` mixes tracks, after their faders and pans, into a strip of
