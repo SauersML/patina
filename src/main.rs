@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
+use patina::tune::booth::{self, Speaker};
+use patina::tune::{roll, Vocal};
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
 
@@ -42,6 +44,10 @@ impl eframe::App for SynthApp {
         }
         self.ui.update(ctx);
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui.leave();
+    }
 }
 
 struct SynthApp {
@@ -60,11 +66,13 @@ struct Order {
 }
 
 impl Order {
-    /// An engine for `rate` with everything on it.
-    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>), Box<dyn std::error::Error>> {
+    /// An engine for `rate` with everything on it, and the song's vocals. The
+    /// window edits their notes; the song plays them as they are in its file
+    /// now.
+    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
         let mut engine = VoiceManager::new(rate, 10); // 10 voices
         let Some(path) = &self.song else {
-            return Ok((engine, None));
+            return Ok((engine, None, Vec::new()));
         };
         let mut song = song::load_song_with_patch(path, self.patch.as_deref())?;
         println!("Song: playing {} events", song.events.len());
@@ -74,6 +82,7 @@ impl Order {
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
+        let vocals = std::mem::take(&mut song.vocals);
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
             println!("Keys: {}", sound.offer.name);
@@ -82,7 +91,7 @@ impl Order {
             }
         }
         patina::keys::open(sounds, &mut engine);
-        Ok((engine, Some(player)))
+        Ok((engine, Some(player), vocals))
     }
 }
 
@@ -160,7 +169,8 @@ impl Sound {
     /// and is full of notes nobody waits for any more, so there is a new one.
     fn come_late(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let output = Output::find()?;
-        let (mut engine, player) = self.order.set_up(output.rate())?;
+        let (mut engine, player, _) = self.order.set_up(output.rate())?;
+        let (_, speaker) = booth::open(output.rate());
         {
             let osc = self.osc.as_ref().map(|osc| osc.lock());
             let mut vm = self.voice_manager.lock();
@@ -170,22 +180,27 @@ impl Sound {
             }
             *vm = engine;
         }
-        self.open(output, player)
+        self.open(output, player, speaker)
     }
 
-    /// Play `player`'s song and the engine on `output`.
-    fn open(&mut self, output: Output, player: Option<song::Player>) -> Result<(), Box<dyn std::error::Error>> {
+    /// Play `player`'s song, the engine and the note page's phrases on `output`.
+    fn open(
+        &mut self,
+        output: Output,
+        player: Option<song::Player>,
+        speaker: Speaker,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         self.cue = player.as_ref().map(song::Player::cue);
         if self.drawn {
             self.start_song();
         }
         let stream = match output.config.sample_format() {
-            SampleFormat::F32 => self.play_on::<f32>(&output, player),
-            SampleFormat::I32 => self.play_on::<i32>(&output, player),
-            SampleFormat::I16 => self.play_on::<i16>(&output, player),
-            SampleFormat::U16 => self.play_on::<u16>(&output, player),
-            SampleFormat::I8 => self.play_on::<i8>(&output, player),
-            SampleFormat::U8 => self.play_on::<u8>(&output, player),
+            SampleFormat::F32 => self.play_on::<f32>(&output, player, speaker),
+            SampleFormat::I32 => self.play_on::<i32>(&output, player, speaker),
+            SampleFormat::I16 => self.play_on::<i16>(&output, player, speaker),
+            SampleFormat::U16 => self.play_on::<u16>(&output, player, speaker),
+            SampleFormat::I8 => self.play_on::<i8>(&output, player, speaker),
+            SampleFormat::U8 => self.play_on::<u8>(&output, player, speaker),
             format => return Err(format!("unsupported sample format {format:?}").into()),
         }?;
         stream.play()?;
@@ -195,7 +210,12 @@ impl Sound {
         Ok(())
     }
 
-    fn play_on<T>(&self, output: &Output, mut player: Option<song::Player>) -> Result<cpal::Stream, cpal::BuildStreamError>
+    fn play_on<T>(
+        &self,
+        output: &Output,
+        mut player: Option<song::Player>,
+        mut speaker: Speaker,
+    ) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + FromSample<f32>,
     {
@@ -208,7 +228,7 @@ impl Sound {
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
                 // (nobody else has it while a stream runs)
                 let mut osc = osc.as_ref().map(|osc| osc.lock());
-                write_data(data, channels, &vm, player.as_mut(), osc.as_deref_mut(), &bell, &mut seen)
+                write_data(data, channels, &vm, player.as_mut(), osc.as_deref_mut(), &mut speaker, &bell, &mut seen)
             },
             |err| eprintln!("an error occurred on stream: {}", err),
             None,
@@ -228,7 +248,14 @@ fn keep_the_panel(from: &VoiceManager, to: &mut VoiceManager) -> Result<(), Stri
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
-    let (mut engine, player) = order.set_up(rate)?;
+    let (mut engine, player, vocals) = order.set_up(rate)?;
+    let (booth, speaker) = booth::open(rate);
+    let tuner = order.song.as_deref().and_then(|path| {
+        roll::Page::open(path, vocals, booth).unwrap_or_else(|e| {
+            eprintln!("the tuner stays closed: {e}");
+            None
+        })
+    });
     let osc = osc.map(|address| osc::listen(address, &mut engine)).transpose()?;
 
     let voice_manager = Arc::new(Mutex::new(engine));
@@ -245,12 +272,15 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         missed: 0,
         why: String::new(),
     };
-    if let Err(e) = output.and_then(|output| sound.open(output, player)) {
+    if let Err(e) = output.and_then(|output| sound.open(output, player, speaker)) {
         sound.explain(e);
     }
 
     let mut ui = SynthUI::new(voice_manager);
     ui.set_sound_missing(sound.stream.is_none());
+    if let Some(page) = tuner {
+        ui.set_tuner(page, false);
+    }
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -294,6 +324,7 @@ fn write_data<T>(
     voice_manager: &Mutex<VoiceManager>,
     mut player: Option<&mut song::Player>,
     mut osc: Option<&mut osc::Player>,
+    speaker: &mut Speaker,
     bell: &Doorbell,
     seen: &mut Seen,
 ) where
@@ -304,6 +335,7 @@ fn write_data<T>(
     if let Some(osc) = osc.as_mut() {
         osc.start_block();
     }
+    speaker.start_block();
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
         if let Some(player) = player.as_mut() {
@@ -312,7 +344,7 @@ fn write_data<T>(
         if let Some(osc) = osc.as_mut() {
             osc.step(&mut vm);
         }
-        let (left, right) = vm.render_next();
+        let (left, right) = speaker.mix(vm.render_next());
         peak = peak.max(left.abs()).max(right.abs());
         // A mono device hears both sides
         if let [mono] = frame {
