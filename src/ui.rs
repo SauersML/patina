@@ -3095,7 +3095,7 @@ mod tests {
     #[test]
     fn a_double_click_goes_back_to_where_the_song_starts() {
         use crate::song::{parse_song_text, Player, PARAM_DEFS};
-        let text = "bpm 120\nset volume=0.3\nautomate cutoff\n900 3000:8\n\
+        let text = "bpm 120\nset volume=0.3 waveform=1\nautomate cutoff\n900 3000:8\n\
                     track beat kit=909 comp_threshold=-30\nBD:4 BD:4\ntrack hats kit=909\nCH:4\n\
                     set beat.bd_tune=0.8 hats.hh_tune=0.9\n";
         let mut vm = VoiceManager::new(48000.0, 10);
