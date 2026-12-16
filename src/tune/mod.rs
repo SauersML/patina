@@ -23,6 +23,8 @@
 //               time map, the throat kept
 //   check.rs    the result re-tracked and measured against the plan
 //   desk.rs     edits by hand, written into the song's text
+//   roll.rs     the page in the window where the hand makes them
+//   booth.rs    one phrase sung again and played alone, after an edit
 //
 // The new pitch of a note is its old pitch line moved and reshaped, never
 // a flat line drawn from scratch: target(t) = C + drift x (slow(t) - c)
@@ -33,12 +35,16 @@
 // `transition=MS` replaces it with a smooth glide of that length (0 is
 // the hard step of the auto-tune effect, available but never a default).
 
+#[cfg(feature = "app")]
+pub mod booth;
 pub mod check;
 pub mod cli;
 pub mod desk;
 pub mod notes;
 pub mod pyin;
 pub mod resynth;
+#[cfg(feature = "app")]
+pub mod roll;
 
 use notes::{Curves, Cuts, Note};
 use pyin::PitchTrack;
