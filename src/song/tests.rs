@@ -2696,6 +2696,18 @@ fn a_lane_without_a_track_plays_the_tracks_without_a_patch() {
     assert!(heard != samples(notes), "the lanes do nothing");
 }
 
+/// Every other track goes on as if the lane were not there: one with a
+/// patch or a lane of its own for the knob, a kit, an instrument. A note
+/// that was sounding used to be bent until the track's next one.
+#[test]
+fn a_lane_without_a_track_leaves_the_other_tracks_alone() {
+    let song = "bpm 120\ntail 0.2\ntrack pad patch=tidewater\n[C3 E3]:4\n\
+                track lead\nC4:4\nautomate lead.cutoff\n500 1500:3@exp\nautomate lead.drive\n1\n\
+                track beat kit=909\nBD SD BD SD\ntrack bell modal=bell\nG4:4\n";
+    let lanes = "automate cutoff\n3000 200:3@exp\nautomate drive\n0.5 3:3\n";
+    assert!(samples(song) == samples(&format!("{song}{lanes}")));
+}
+
 #[test]
 fn sampler_tracks_have_independent_strips() {
     // Two sample tracks; the second at gain=0 must be silent while
