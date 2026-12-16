@@ -1205,6 +1205,8 @@ impl Player {
                     self.bowing = false;
                     self.dynamic = *vel;
                     self.bounce = Some((0.0, 0.055 + 0.035 * (1.0 - *vel)));
+                    // (whatever the note before had come to)
+                    b.force_gain[l] = self.even;
                     return;
                 }
                 self.bounce = None;
@@ -1540,6 +1542,23 @@ mod tests {
                     assert!(best.abs() <= 8.0, "{fam:?} {midi} vel {vel}: {best} cents");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_line_may_open_with_a_bounced_note() {
+        for (fam, midi) in [(Family::Violin, 70.0), (Family::Cello, 52.0), (Family::Bass, 40.0)] {
+            let loudest = |bounced: bool| {
+                let mut s = section(fam, 1);
+                let mut e = note(&[midi], 0.7);
+                if let VlnEvent::Desks { spiccato, .. } = &mut e {
+                    *spiccato = bounced;
+                }
+                s.event_song(&e, 0.0, 0.0);
+                (0..SR as usize).map(|_| s.render().0.abs()).fold(0.0f32, f32::max)
+            };
+            let (bounced, drawn) = (loudest(true), loudest(false));
+            assert!(bounced > 0.1 * drawn, "{fam:?}: {bounced:.5} beside {drawn:.5}");
         }
     }
 
