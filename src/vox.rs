@@ -1430,6 +1430,11 @@ impl VoxBox {
         self.source.set_pitch_shift(semitones);
     }
 
+    #[cfg(test)]
+    pub(crate) fn pitch_target_for_test(&self) -> f32 {
+        self.source.f0_target
+    }
+
     pub fn note_on(&mut self, note: u8, velocity: f32) {
         // The recording starts at a phrase start and then FLOWS: the brief
         // all-keys-up gap between legato chords must not rewind it. It

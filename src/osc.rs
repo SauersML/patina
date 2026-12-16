@@ -6,7 +6,7 @@
 //! looks names up and refuses what makes no sense. The `Player` runs in the
 //! audio callback and never allocates or locks: it takes finished actions
 //! from a bounded queue and plays each on its own sample. A bundle's time tag
-//! says which sample; anything else plays at the start of the next block.
+//! says which sample; anything else is due when it arrives.
 //!
 //! Every voice has a channel of its own, so its pitch, cutoff, level and pan
 //! move without touching the others. Sung voices share the voice box.
@@ -76,7 +76,7 @@ pub fn link(vm: &mut VoiceManager) -> (Player, Reader) {
         claims: 0,
         epoch,
         rate: vm.sample_rate() as f64,
-        offset: None,
+        offset: f64::NAN,
         frame: 0,
         wake: u64::MAX,
     };
@@ -135,13 +135,14 @@ enum Action {
     /// Sound it for `seconds`, or until its `Release` when infinite.
     Strike { id: i64, pitch: Pitch, velocity: f32, seconds: f64 },
     Release { id: i64 },
-    Speak { word: Word, key: u8, velocity: f32 },
+    Speak { word: Word, pitch: Pitch, velocity: f32 },
     Drum { note: u8, velocity: f32 },
     Param { param: Param, value: f32 },
     Panic,
 }
 
 /// An action and when it is due, in seconds since the link was made.
+#[derive(Clone, Copy)]
 struct Event {
     at: f64,
     action: Action,
@@ -158,6 +159,8 @@ struct Slot {
     sung: bool,
     held: bool,
     pitch: Pitch,
+    /// Semitones it has slid from there.
+    slide: f32,
     /// The frame its own length ends on.
     ends: u64,
     /// Its place in the order voices were taken.
@@ -166,15 +169,16 @@ struct Slot {
 
 pub struct Player {
     inbox: Receiver<Event>,
-    /// Waiting actions by frame, in the order they came.
-    queue: VecDeque<(u64, Action)>,
+    /// What waits, by time and then in the order it came. (Not by frame: the
+    /// offset moves between blocks, and would part a note from its own off.)
+    queue: VecDeque<Event>,
     slots: [Slot; OSC_VOICES],
     claims: u64,
     epoch: Instant,
     rate: f64,
     /// Frames the wall clock is ahead of `frame`, smoothed: callbacks come
-    /// in bursts, and the two clocks drift.
-    offset: Option<f64>,
+    /// in bursts, and the two clocks drift. NaN before the first block.
+    offset: f64,
     frame: u64,
     /// The next frame with anything to do.
     wake: u64,
@@ -188,20 +192,25 @@ impl Player {
 
     fn start_block_at(&mut self, now: f64) {
         let seen = now * self.rate - self.frame as f64;
-        let offset = match self.offset {
-            Some(old) if (seen - old).abs() < 0.1 * self.rate => old + (seen - old) * 0.01,
-            _ => seen,
+        let off_by = seen - self.offset;
+        self.offset = if off_by.abs() < 0.1 * self.rate {
+            self.offset + off_by * 0.01
+        } else {
+            seen
         };
-        self.offset = Some(offset);
         while self.queue.len() < QUEUE {
-            let Ok(Event { at, action }) = self.inbox.try_recv() else {
+            let Ok(event) = self.inbox.try_recv() else {
                 break;
             };
-            let frame = ((at * self.rate - offset).round() as u64).max(self.frame);
-            let i = self.queue.partition_point(|&(f, _)| f <= frame);
-            self.queue.insert(i, (frame, action));
+            let i = self.queue.partition_point(|e| e.at <= event.at);
+            self.queue.insert(i, event);
         }
         self.set_wake();
+    }
+
+    /// The frame that plays at `at`; the past is frame 0.
+    fn frame_of(&self, at: f64) -> u64 {
+        (at * self.rate - self.offset).round() as u64
     }
 
     /// Play what is due before `vm`'s next sample.
@@ -219,17 +228,19 @@ impl Player {
                 self.release(vm, i);
             }
         }
-        while self.queue.front().is_some_and(|&(frame, _)| frame <= self.frame) {
-            if let Some((_, action)) = self.queue.pop_front() {
-                self.play(vm, action);
+        while let Some(&Event { at, action }) = self.queue.front() {
+            if self.frame_of(at) > self.frame {
+                break;
             }
+            self.queue.pop_front();
+            self.play(vm, action);
         }
         self.set_wake();
     }
 
     fn set_wake(&mut self) {
         let ends = self.slots.iter().filter(|s| s.held).map(|s| s.ends);
-        let next = self.queue.front().map(|&(frame, _)| frame);
+        let next = self.queue.front().map(|e| self.frame_of(e.at));
         self.wake = ends.chain(next).min().unwrap_or(u64::MAX);
     }
 
@@ -247,6 +258,7 @@ impl Player {
                             vm.vox.set_pitch_shift(value - slot.pitch.key as f32);
                             vm.set_channel_param(VOX_CHANNEL, Param::PitchShift, slide);
                         } else {
+                            self.slots[i].slide = slide;
                             let shift = vm.params.pitch_shift + slide;
                             vm.set_channel_param(self.channel(i), Param::PitchShift, shift);
                         }
@@ -257,9 +269,8 @@ impl Player {
             Action::Strike { id, pitch, velocity, seconds } => {
                 let Some(i) = self.find(id) else { return };
                 let channel = self.channel(i);
-                if self.slots[i].sung && !self.slots.iter().any(|s| s.sung && s.held) {
-                    vm.vox.set_pitch_shift(pitch.cents / 100.0);
-                    vm.set_channel_param(VOX_CHANNEL, Param::PitchShift, 0.0);
+                if self.slots[i].sung {
+                    self.end_slide(vm, pitch);
                 }
                 if pitch.cents != 0.0 {
                     vm.set_note_tune(channel, pitch.key, pitch.cents);
@@ -276,8 +287,9 @@ impl Player {
                     self.release(vm, i);
                 }
             }
-            Action::Speak { word, key, velocity } => {
-                vm.vox_speak(&word.phones[..word.len], word.boundary, key, velocity)
+            Action::Speak { word, pitch, velocity } => {
+                self.end_slide(vm, pitch);
+                vm.vox_speak(&word.phones[..word.len], word.boundary, pitch.key, velocity)
             }
             Action::Drum { note, velocity } => vm.note_on_channel(note, velocity, DRUM_CHANNEL),
             Action::Param { param, value } => {
@@ -286,8 +298,10 @@ impl Player {
                 let mut panel = vm.params;
                 if param.apply_to_params(&mut panel, value) {
                     for i in 0..OSC_VOICES {
-                        if self.slots[i].held && !self.slots[i].sung {
-                            vm.set_channel_param(self.channel(i), param, value);
+                        let slot = self.slots[i];
+                        if slot.held && !slot.sung {
+                            let own = if param == Param::PitchShift { slot.slide } else { 0.0 };
+                            vm.set_channel_param(self.channel(i), param, value + own);
                         }
                     }
                 }
@@ -299,6 +313,15 @@ impl Player {
                     self.release(vm, i);
                 }
             }
+        }
+    }
+
+    /// With nobody singing, the last slide is over: the mouth returns to
+    /// `pitch`. (A slide under a held note is everybody's.)
+    fn end_slide(&self, vm: &mut VoiceManager, pitch: Pitch) {
+        if !self.slots.iter().any(|s| s.sung && s.held) {
+            vm.vox.set_pitch_shift(pitch.cents / 100.0);
+            vm.set_channel_param(VOX_CHANNEL, Param::PitchShift, 0.0);
         }
     }
 
@@ -517,8 +540,7 @@ impl Reader {
         at: f64,
     ) -> Result<(), String> {
         if let Some((word, lead)) = word {
-            let key = pitch.key;
-            self.send(at - lead, Action::Speak { word, key, velocity })?;
+            self.send(at - lead, Action::Speak { word, pitch, velocity })?;
         }
         self.start(id, true, args, at)?;
         self.send(at, Action::Strike { id, pitch, velocity, seconds })
@@ -863,6 +885,40 @@ mod tests {
         assert_eq!(off - on, 480);
     }
 
+    /// The clock's offset moves at every block, so the parts of a note that
+    /// arrive on both sides of one must not be timed apart. (page-turner's)
+    #[test]
+    fn a_block_between_the_halves_of_a_note_does_not_lose_it() {
+        let mut rig = Rig::new();
+        rig.block(480);
+        let (at, id) = (rig.now + 0.05, 1);
+        let pitch = Pitch::new(60.0).unwrap();
+        rig.reader.send(at, Action::Claim { id, sung: false }).unwrap();
+        rig.block(480);
+        let strike = Action::Strike { id, pitch, velocity: 0.8, seconds: f64::INFINITY };
+        rig.reader.send(at, strike).unwrap();
+        rig.now += 0.005; // the next callback comes 5 ms late
+        for _ in 0..8 {
+            rig.block(480);
+        }
+        assert_eq!(rig.held().len(), 1);
+    }
+
+    #[test]
+    fn a_note_ends_after_it_begins_across_a_stall() {
+        let mut rig = Rig::new();
+        rig.block(480);
+        rig.send(&bundle(tag(1000.05), &[packet("/patina/on", &[I(1), I(60)])]));
+        rig.block(480);
+        rig.now += 0.3; // the device drops out, and the clocks are matched anew
+        let ago = -0.3 + 0.05 + 0.02;
+        rig.send(&bundle(tag(1000.0 + ago), &[packet("/patina/off", &[I(1)])]));
+        for _ in 0..20 {
+            rig.block(480);
+        }
+        assert!(rig.held().is_empty(), "the off overtook its on");
+    }
+
     #[test]
     fn late_and_untagged_messages_keep_their_order() {
         let mut rig = Rig::new();
@@ -907,6 +963,34 @@ mod tests {
         assert_eq!(rig.held(), [(VOX_CHANNEL, 48)]);
         rig.block(12_000);
         assert!(rig.held().is_empty());
+    }
+
+    #[test]
+    fn a_syllable_begins_on_its_own_pitch_after_a_slide() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/sing", &[I(1), S("AA1"), S("A2")]));
+        rig.block(480);
+        rig.send(&packet("/patina/set", &[I(1), S("note"), S("A3")]));
+        rig.send(&packet("/patina/off", &[I(1)]));
+        rig.block(480);
+        assert!((rig.vm.vox.pitch_target_for_test() - 220.0).abs() < 1.0);
+        // The M starts ahead of the beat, where no note is held yet
+        let next = packet("/patina/sing", &[I(2), S("M-AA1"), S("A2")]);
+        rig.send(&bundle(tag(1000.2), &[next]));
+        rig.block(9360);
+        assert!(rig.held().is_empty(), "the beat is still 5 ms away");
+        assert!((rig.vm.vox.pitch_target_for_test() - 110.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn the_panels_transpose_keeps_a_voices_slide() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/on", &[I(1), I(60)]));
+        rig.send(&packet("/patina/set", &[I(1), S("note"), I(64)]));
+        rig.send(&packet("/patina/param/pitch_shift", &[F(-12.0)]));
+        rig.block(64);
+        let voice = rig.vm.voices.iter().find(|v| v.is_held()).unwrap();
+        assert!((voice.pitch_shift_target_for_test() - (-8.0f32 / 12.0).exp2()).abs() < 1e-5);
     }
 
     #[test]
