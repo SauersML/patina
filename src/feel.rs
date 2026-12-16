@@ -1376,11 +1376,12 @@ fn analyze(felt: &mut Felt, notes: Option<&SongNotes>) {
             })
             .collect()
     };
-    // A pick's onset looks at every signal that rises within 20 ms of it:
-    // a kick's falling pitch reaches the bands one after another
+    // A pick's onset looks at every signal that rises on the way to its
+    // crest: a kick's falling pitch reaches the bands one after another, and
+    // a ripple in the room just before the beat can open the pick early
     let onset_near = |k: usize, kc: usize, from: isize| {
         let mut all: Vec<(usize, f64, usize)> = Vec::new();
-        for j in k..=(k + 4).min(env_on.len() - 1) {
+        for j in k..=kc.max(k + 4).min(env_on.len() - 1) {
             for r in rising(j, from) {
                 if !all.iter().any(|a| a.0 == r.0) {
                     all.push(r);
