@@ -15,7 +15,8 @@
 // does not parse is reported, and the song plays on as it was. What `--range`
 // approximates is approximate here too: a note held for longer than the
 // pre-roll is struck afresh, free-running oscillators start elsewhere. A knob
-// that neither text sets stays where the window has it.
+// that neither text sets stays where the window has it, and a sound picked
+// there keeps its macros, unless a text has macros for all tracks.
 //
 // What a player holds goes on. The callback leaves word of the keys, the pedal
 // and the wheels; the thread presses each key on the new engine at the moment
@@ -137,6 +138,9 @@ impl Take {
             told.keys.retain(|t| !up(t));
         }
         if told.knobs != hands.knobs {
+            if vm.params.wiring != hands.knobs.wiring && free.contains(&Param::Macro1) {
+                vm.set_macros(0, hands.knobs.wiring);
+            }
             // (`waveform` turns osc2_wave and osc3_wave too, and comes before them)
             for knob in free.iter() {
                 let to = knob.read(&hands.knobs);
@@ -466,6 +470,7 @@ impl Watcher {
         vm.on_for(self.since.elapsed().as_secs_f64());
         let player = Player::cut_in(&mut vm, song, from - cut.preroll_s);
         keys::open(sounds, &mut vm);
+        vm.make_room_for_the_panel();
         Ok(Box::new(Take {
             vm,
             player,
@@ -788,6 +793,44 @@ mod tests {
         let own = after(&SONG.replace("tail 1\n", "tail 1\nset volume=0.2 waveform=0\n"));
         assert_eq!((own.volume, own.width), (0.2, 0.6));
         assert!((own.waveform, own.osc2_wave, own.osc3_wave) == (Sine, Sine, Sine));
+    }
+
+    /// The macros of the window's sound, where the first is turned, and where they
+    /// have the filter.
+    fn macros_of(vm: &VoiceManager) -> (crate::macros::Wiring, f32, Option<f32>) {
+        (vm.params.wiring, vm.params.macros[0], vm.macros_have(Param::Cutoff))
+    }
+
+    /// A sound picked in the window keeps its macros and what they move: picked
+    /// long before the change, just before it, and while the two cross over.
+    /// Never run.
+    #[test]
+    fn a_sound_from_the_window_keeps_its_macros() {
+        const SOUND: &str = "macro growl=0.2 cutoff=200..6000\ncutoff 300\n";
+        for picked in [1.0, 5.05, 5.14] {
+            let turned: [(f64, fn(&mut VoiceManager)); 2] = [
+                (picked, |vm| crate::patch::load(vm, SOUND).unwrap()),
+                (5.145, |vm| vm.set_channel_param(0, Param::Macro1, 0.7)),
+            ];
+            let plain = macros_of(&perform(SONG, "", None, 5.5, &turned).vm);
+            assert!(plain.1 == 0.7 && plain.2.is_some_and(|hz| hz > 600.0), "{plain:?}");
+            let p = perform(SONG, "", Some(SONG), 5.5, &turned);
+            assert!(p.relay.handover.to_thread.lock().is_some(), "it never changed over");
+            assert_eq!(macros_of(&p.vm), plain, "picked at {picked} s");
+        }
+    }
+
+    /// The macros a text has for all tracks are the text's, and beside them the
+    /// volume is still the player's. Never run.
+    #[test]
+    fn the_macros_of_a_text_are_its_own() {
+        let text = format!("{SONG}macro air=0.5 cutoff=400..800\nautomate air\n0.3\n");
+        let new = text.replace("\n0.3\n", "\n0.6\n");
+        let turned: [(f64, fn(&mut VoiceManager)); 1] = [(1.0, |vm| vm.set_volume(0.3))];
+        let p = perform(&text, "", Some(&new), 5.5, &turned);
+        let is = macros_of(&p.vm);
+        assert!((is.0, is.1) == (song(&new).mix.macros[0].1, 0.6) && is.2.is_some(), "{is:?}");
+        assert_eq!(p.vm.params.volume, 0.3);
     }
 
     /// A drum kit's knobs show in the window too, and are still the text's: nobody

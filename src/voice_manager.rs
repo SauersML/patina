@@ -2241,6 +2241,12 @@ impl VoiceManager {
         self.wheel_to_macros(true);
     }
 
+    /// Room for a strip of the panel's own, however many the song has: the macros
+    /// of a sound picked while it plays may be the first to turn it.
+    pub(crate) fn make_room_for_the_panel(&mut self) {
+        self.channel_mix.reserve(1);
+    }
+
     /// The keyboard plays `channel`'s sound from its next key on: 0, the
     /// panel's, or one of `keys_offers`.
     pub fn play_keys_on(&mut self, channel: u16) {
