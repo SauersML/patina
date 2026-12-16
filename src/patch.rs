@@ -68,8 +68,9 @@ pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     apply(vm, text)
 }
 
-/// Lay `text`'s lines over the current state (song automation, MIDI and
-/// incremental edits); selecting a whole patch goes through [`load`].
+/// Lay `text`'s lines over the current state (song automation and
+/// incremental edits); selecting a whole patch, from the panel or by a MIDI
+/// program change, goes through [`load`].
 pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
     for (no, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
