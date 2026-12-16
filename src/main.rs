@@ -284,6 +284,12 @@ USAGE:
                                              full engine, with a level table
     patina --play <song> --export-events <out.json>
                                              the parsed score as timed events
+    patina --play <song> --export-midi <out.mid>
+                                             its notes, tempos and sections for a
+                                             sequencer (--range ..64 ends it there,
+                                             --solo and --mute choose tracks)
+    patina --play <song> --export-logic <dir>
+                                             the same as song.mid, for Logic
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
                                              speak a phrase through the voice box
     patina --params                          print every automatable parameter
@@ -452,6 +458,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let song = song_path.ok_or("--export-events requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::export_events(&song, out)?;
+        return Ok(());
+    }
+
+    // The notes as MIDI: `--play x.song --export-midi out.mid`, or as song.mid
+    // in a folder for Logic: `--export-logic <dir>`
+    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
+    let midi_path = match value("--export-logic") {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            Some(format!("{dir}/song.mid"))
+        }
+        None => value("--export-midi").cloned(),
+    };
+    if let Some(out) = midi_path {
+        let song = song_path.ok_or("--export-midi and --export-logic require --play <song.song>")?;
+        patina::midi_write::export(song::load_song_with_patch(song, patch)?, song, &options.audition, &out)?;
         return Ok(());
     }
 

@@ -27,11 +27,13 @@ struct Meter {
     beat: f64,
     /// Beats in a bar.
     length: f64,
+    /// 7/8 as (7, 8).
+    signature: (u32, u32),
 }
 
 impl Default for Bars {
     fn default() -> Self {
-        Self { meters: vec![Meter { bar: 1, beat: 0.0, length: 4.0 }], written: false }
+        Self { meters: vec![Meter { bar: 1, beat: 0.0, length: 4.0, signature: (4, 4) }], written: false }
     }
 }
 
@@ -43,18 +45,18 @@ impl Bars {
             [meter, "from", place] => (*meter, Some(*place)),
             _ => return Err("a meter is written meter 7/8, a later one meter 4/4 from m9".into()),
         };
-        let length = meter
+        let signature = meter
             .split_once('/')
             .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
             .filter(|(n, d)| (1..=64).contains(n) && [1, 2, 4, 8, 16, 32].contains(d))
-            .map(|(n, d)| n as f64 * 4.0 / d as f64)
             .ok_or_else(|| format!("'{meter}' is not a meter, e.g. 4/4, 3/4 or 7/8"))?;
+        let length = signature.0 as f64 * 4.0 / signature.1 as f64;
         let last = self.meters[self.meters.len() - 1];
         match from {
             None if self.written => {
                 return Err(format!("the song has a meter already; say where it changes: meter {meter} from m9"));
             }
-            None => self.meters[0].length = length,
+            None => self.meters[0] = Meter { length, signature, ..self.meters[0] },
             Some(place) => {
                 let beat = self
                     .beat(place)
@@ -67,7 +69,7 @@ impl Bars {
                         last.bar
                     ));
                 }
-                self.meters.push(Meter { bar: last.bar + bars.round() as u32, beat, length });
+                self.meters.push(Meter { bar: last.bar + bars.round() as u32, beat, length, signature });
             }
         }
         self.written = true;
@@ -79,6 +81,18 @@ impl Bars {
         let bar: u32 = place.strip_prefix('m')?.parse().ok()?;
         let m = self.meters.iter().rfind(|m| m.bar <= bar)?;
         Some(m.beat + (bar - m.bar) as f64 * m.length)
+    }
+
+    /// The meters, each with the beat it starts on: 7/8 is (7, 8).
+    pub fn signatures(&self) -> impl Iterator<Item = (f64, (u32, u32))> + '_ {
+        self.meters.iter().map(|m| (m.beat, m.signature))
+    }
+
+    /// The first bar line at or after `beat`: the bar it opens, and its beat.
+    pub fn line_after(&self, beat: f64) -> (u32, f64) {
+        let m = self.meters.iter().rfind(|m| m.beat <= beat + NEAR).unwrap_or(&self.meters[0]);
+        let bars = ((beat - NEAR - m.beat) / m.length).ceil().max(0.0);
+        (m.bar + bars as u32, m.beat + bars * m.length)
     }
 
     /// What is wrong with a `|` on this beat, if the song has a meter line.
