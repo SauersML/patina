@@ -48,6 +48,8 @@
 //                                # works only above it)
 //                                # mono_below= (Hz, 0 = out: no difference
 //                                # between the speakers under it)
+//                                # deess= (dB, 0 = out: an s comes down
+//                                # by that much, vowels stay)
 //                                # reverb_send= spring_send= chorus_send=
 //                                # echo_send= (0..1, into the shared tanks at unity)
 //                                # duck= (sidechain depth 0..1: 0.5 = -6 dB,

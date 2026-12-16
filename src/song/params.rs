@@ -321,6 +321,9 @@ param_table! {
     // Three bands behind the drive, each pulled towards the same level
     // (inserts::Ott): how far, 0 = out
     Ott:             "ott",            None,      (0.0, 1.0, Lin);
+    // The strip's de-esser, behind the compressor (deess.rs): how far an s
+    // comes down, dB, 0 = out
+    DeEss:           "deess",          None,      (0.0, crate::deess::DeEss::MOST_DB, Lin);
     // The strip's three-band EQ, before the drive: gains in dB (0 = the
     // band is out), corners in Hz, the mid band's Q
     EqLow:           "eq_low",         None,      (-24.0, 24.0, Lin);
@@ -957,6 +960,7 @@ impl Param {
             | Param::DistMode
             | Param::DistMix
             | Param::Ott
+            | Param::DeEss
             | Param::EqLow
             | Param::EqLowFreq
             | Param::EqMid
@@ -1427,6 +1431,7 @@ impl Param {
                 | P::DistMode
                 | P::DistMix
                 | P::Ott
+                | P::DeEss
                 | P::EqLow
                 | P::EqLowFreq
                 | P::EqMid
