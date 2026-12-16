@@ -1629,9 +1629,9 @@ mod tests {
     fn everything_fits_in_the_window() {
         let song = roll::tests::Song::new("fits");
         let mut wrong = Vec::new();
-        let sounds = ["growl", "piano"].map(|name| crate::keys::Offer {
+        let sounds = [("growl", 1), ("piano", 2)].map(|(name, channel)| crate::keys::Offer {
             name: name.to_string(),
-            channel: 1,
+            channel,
             caution: None,
         });
         let (with, without) = (&sounds[..], &sounds[..0]);
