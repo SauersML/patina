@@ -551,53 +551,10 @@ pub fn standard() -> [f32; STRINGS] {
     [64.0, 59.0, 55.0, 50.0, 45.0, 40.0]
 }
 
-/// Read a WAV (16/24-bit PCM or 32-bit float), mixed to mono: (samples, rate).
+/// Read a WAV, mixed to mono: (samples, rate).
 pub fn read_wav(path: &str) -> Result<(Vec<f32>, f64), String> {
-    let b = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    if b.len() < 12 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        return Err(format!("{path}: not a WAV file"));
-    }
-    let (mut fmt, mut ch, mut rate, mut bits) = (0u16, 0u16, 0u32, 0u16);
-    let mut i = 12;
-    while i + 8 <= b.len() {
-        let id = &b[i..i + 4];
-        let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
-        let body = &b[i + 8..(i + 8 + len).min(b.len())];
-        if id == b"fmt " {
-            fmt = u16::from_le_bytes([body[0], body[1]]);
-            ch = u16::from_le_bytes([body[2], body[3]]);
-            rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
-            bits = u16::from_le_bytes([body[14], body[15]]);
-            if fmt == 0xFFFE && body.len() >= 26 {
-                fmt = u16::from_le_bytes([body[24], body[25]]);
-            }
-        } else if id == b"data" {
-            let ch = ch.max(1) as usize;
-            let bps = (bits / 8) as usize;
-            let frames = body.len() / (bps * ch);
-            let mut x = Vec::with_capacity(frames);
-            for f in 0..frames {
-                let mut acc = 0.0f32;
-                for c in 0..ch {
-                    let o = (f * ch + c) * bps;
-                    let v = match (fmt, bits) {
-                        (3, 32) => f32::from_le_bytes([body[o], body[o + 1], body[o + 2], body[o + 3]]),
-                        (1, 16) => i16::from_le_bytes([body[o], body[o + 1]]) as f32 / 32768.0,
-                        (1, 24) => {
-                            (i32::from_le_bytes([0, body[o], body[o + 1], body[o + 2]]) >> 8) as f32
-                                / 8388608.0
-                        }
-                        _ => return Err(format!("{path}: unsupported WAV format {fmt}/{bits} bit")),
-                    };
-                    acc += v;
-                }
-                x.push(acc / ch as f32);
-            }
-            return Ok((x, rate as f64));
-        }
-        i += 8 + len + (len & 1);
-    }
-    Err(format!("{path}: no data chunk"))
+    let wav = crate::wav::Wav::read(path)?;
+    Ok((wav.mono(), wav.rate as f64))
 }
 
 fn parse_preset(a: Option<&String>) -> Result<Preset, String> {
