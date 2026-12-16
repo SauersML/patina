@@ -10,10 +10,9 @@
 //
 // Levels are set against a snare that peaks at 5 V, as the overhead
 // microphones of a recorded kit hear them (Virtuosity Drums, CC0): full
-// hits of the crash 3.5 LU under the snare's, of the ride 15. Here the
-// crash sits there too, but the ride about 9 under, and its quiet hits are
-// louder still, because they have to carry a song: a CHOICE, like how dry
-// both are.
+// hits of the crash 3.5 LU under the snare's, of the ride 15. Both sit
+// there here too. The softer hits of the ride are held up, because they have
+// to carry a song: a CHOICE, like how dry both are.
 
 use super::bronze::Alloy;
 use super::overheads::{Overhead, Sound, CRASH, RIDE};
@@ -32,18 +31,18 @@ const BREAK_RIDE: Sound = Sound {
             (12.5, 4.9),
             (17.5, 0.9),
         ],
-        loss: [0.5, 0.125],
+        loss: [0.42, 0.105],
         seed: 23,
         ..RIDE.alloy
     },
-    stick: 10.5,
+    stick: 11.2,
     stick_s: 0.002,
     tip: 5.5,
-    touch: 0.8,
-    dull: 0.7,
+    touch: 0.58,
+    dull: 0.99,
     lean: [0.25, 1.0],
     rings: 12.0,
-    level: 0.6,
+    level: 0.289,
     ..RIDE
 };
 
@@ -175,7 +174,7 @@ mod tests {
             power(&x, at, at + 0.1) - power(&x, 0.0, 0.1)
         };
         let (ride, crash) = (left(&BREAK_RIDE, 0.3), left(&BREAK_CRASH, 1.0));
-        assert!(ride < -10.0, "ride after 0.3 s: {ride:.1} dB");
+        assert!(ride < -8.0, "ride after 0.3 s: {ride:.1} dB");
         assert!(crash < -14.0, "crash after 1 s: {crash:.1} dB");
     }
 
@@ -194,11 +193,11 @@ mod tests {
         };
         let (ride, crash) = (hit(DrumVoice::Ride), hit(DrumVoice::Crash));
         for (peak, _) in [ride, crash] {
-            assert!((0.7..3.5).contains(&peak), "peak {peak:.2} V");
+            assert!((0.3..3.5).contains(&peak), "peak {peak:.2} V");
         }
         let over = crash.1 - ride.1;
         assert!(
-            (3.0..9.0).contains(&over),
+            (7.0..15.0).contains(&over),
             "crash {over:.1} dB over the ride"
         );
     }
