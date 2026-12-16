@@ -382,6 +382,12 @@ impl ViolinScore {
         ViolinScore { players: Some(players), ..Self::new(tuning) }
     }
 
+    /// Whether one hand looks for its strings from note to note. (In a section
+    /// each note finds its own.)
+    pub fn fingers(&self) -> bool {
+        self.players.map_or(true, |n| n == 1)
+    }
+
     /// The notes of one token as a section takes them.
     fn desk_notes(&self, specs: &[NoteSpec]) -> Result<Vec<DeskNote>, String> {
         let low = self.tuning.iter().cloned().fold(f32::INFINITY, f32::min);

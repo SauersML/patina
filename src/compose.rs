@@ -9,6 +9,7 @@
 //   riff riff+5 riff@0.6 riff*2
 
 use crate::grid::{self, Bar};
+use crate::song::places::Place;
 use std::collections::HashMap;
 
 /// A phrase may play others, so its length can grow by powers.
@@ -30,6 +31,8 @@ pub(crate) struct Played {
     pub line: usize,
     /// Beats to go back first: the next row of a grid (grid.rs).
     pub back: f64,
+    /// Where it stands in the song's text, if anybody asked.
+    pub place: Place,
 }
 
 impl Played {
@@ -41,6 +44,7 @@ impl Played {
         default_len: None,
         line: 0,
         back: 0.0,
+        place: Place { from: 0, to: 0 },
     };
 
     /// Whether the notes themselves are moved, scaled or stretched.
@@ -129,15 +133,15 @@ impl Phrases {
     }
 
     /// Add line number `line`, these tokens, to phrase `name`.
-    pub fn write(&mut self, name: &str, tokens: Vec<String>, line: usize) -> Result<(), String> {
-        if let Some(seek) = tokens.iter().find(|t| t.starts_with('>')) {
+    pub fn write(&mut self, name: &str, tokens: Vec<(String, Place)>, line: usize) -> Result<(), String> {
+        if let Some((seek, _)) = tokens.iter().find(|t| t.0.starts_with('>')) {
             return Err(format!(
                 "phrase {name}: '{seek}' is a place in the song, and a phrase plays wherever it is \
                  written; put the seek on the track"
             ));
         }
         // (a part whose `track` line was forgotten)
-        if tokens.iter().any(|t| word(t) == name) {
+        if tokens.iter().any(|t| word(&t.0) == name) {
             return Err(format!(
                 "phrase {name}: a phrase cannot play itself; the part that plays it starts with a track line"
             ));
@@ -161,14 +165,14 @@ impl Phrases {
 
     /// `tokens` with every phrase and every grid row spelled out; `bar` holds
     /// the rows of the lines before.
-    pub fn steps(&mut self, tokens: Vec<String>, bar: &mut Bar) -> Result<Vec<Step>, String> {
+    pub fn steps(&mut self, tokens: Vec<(String, Place)>, bar: &mut Bar) -> Result<Vec<Step>, String> {
         let mut out = Vec::with_capacity(tokens.len());
-        for token in tokens {
+        for (token, place) in tokens {
             if out.len() > MAX_STEPS {
                 return Err(format!("over {MAX_STEPS} tokens on one line"));
             }
             if grid::is_row(&token) {
-                out.extend(bar.row(&token)?);
+                out.extend(bar.row(&token, place)?);
                 continue;
             }
             bar.close();
@@ -177,7 +181,7 @@ impl Phrases {
             }
             let name = word(&token);
             match self.0.get_mut(name) {
-                None => out.push((token, Played::AS_WRITTEN)),
+                None => out.push((token, Played { place, ..Played::AS_WRITTEN })),
                 Some(phrase) => {
                     phrase.played = true;
                     let outer = Played::parse(&token[name.len()..])
