@@ -498,9 +498,9 @@ impl Hasher for ChannelHasher {
 /// A map keyed by channel id.
 pub type ChannelMap<V> = HashMap<u16, V, BuildHasherDefault<ChannelHasher>>;
 
-/// One track's mixer strip, in signal order: the inserts (EQ, then the
-/// drive stage), the fader (`gain`, times the duck and the volume
-/// shaper), the strip compressor, `pan`, and the sends into the spring,
+/// One track's mixer strip, in signal order: the inserts (EQ, the drive
+/// stage, the three bands of `ott=`, the filter), the fader (`gain`, times
+/// the duck and the volume shaper), the strip compressor, `pan`, and the sends into the spring,
 /// echo, reverb and chorus. `duck` is the sidechain: a key trigger (every
 /// kick, or the notes of the track named by `duck_from=`) runs the
 /// envelope through attack, hold and release, and the strip's gain dips
@@ -543,6 +543,7 @@ pub struct ChannelMix {
     comp_knobs: StripCompKnobs,
     eq: Option<Box<crate::inserts::Eq3>>,
     dist: Option<Box<crate::inserts::Dist>>,
+    ott: crate::inserts::Ott,
     filter: Option<Box<crate::inserts::StripFilter>>,
     /// The tempo-synced volume shaper (`shape=`) and its smoothed gain.
     shaper: Option<Box<(crate::inserts::Shaper, f32)>>,
@@ -789,6 +790,7 @@ impl ChannelMix {
             comp_knobs: StripCompKnobs::default(),
             eq: None,
             dist: None,
+            ott: crate::inserts::Ott::new(sample_rate),
             filter: None,
             shaper: None,
             shape_depth: 1.0,
@@ -876,6 +878,7 @@ impl ChannelMix {
         self.held_open
             || self.eq.is_some()
             || self.dist.is_some()
+            || self.ott.is_active()
             || self.filter.is_some()
             || self.glitch.is_some()
             || self.xmod.is_some()
@@ -1110,6 +1113,11 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
             let (dl, dr) = d.process(l * TO_BUS, r * TO_BUS);
             (l, r) = (dl / TO_BUS, dr / TO_BUS);
         }
+    }
+    // (ahead of the fader and the duck, which it would undo)
+    if m.ott.is_active() {
+        let (ol, or) = m.ott.process(l * TO_BUS, r * TO_BUS);
+        (l, r) = (ol / TO_BUS, or / TO_BUS);
     }
     if let Some(flt) = m.filter.as_mut() {
         if flt.is_active() {
@@ -2065,6 +2073,7 @@ impl VoiceManager {
             P::Dist => dist(m, sr).set_amount(value),
             P::DistMode => dist(m, sr).set_mode(value),
             P::DistMix => dist(m, sr).set_mix(value),
+            P::Ott => m.ott.set_amount(value, m.fresh),
             P::FltMode => flt(m, sr).set_mode(value),
             P::FltCutoff => flt(m, sr).set_cutoff(value),
             P::FltQ => flt(m, sr).set_q(value),
