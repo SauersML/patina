@@ -690,6 +690,11 @@ const EXCLUDED: &[Param] = &[
     Param::FltQ,
     Param::FltDrive,
     Param::FltMix,
+    // (a track's own worn tape; the plug-in's is the TAPE section's)
+    Param::TrackWow,
+    Param::TrackFlutter,
+    Param::TrackAge,
+    Param::TrackHiss,
     // Cross-track routes need a second track to listen to
     Param::XFm,
     Param::XFilterFm,
