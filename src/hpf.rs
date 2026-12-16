@@ -93,10 +93,40 @@ impl HighPassLadder {
     }
 }
 
+/// How strongly a tone of `freq` hertz comes through with the knob at
+/// `cutoff`, and out of the path at the knob's floor: the curve to draw.
+pub fn response(cutoff: f32, freq: f32) -> f32 {
+    let w = ((cutoff / 16.0).log2() * 4.0).clamp(0.0, 1.0);
+    // (i r / (1 + i r))^4, from one section's (r^2 + i r) / (1 + r^2)
+    let r = freq / cutoff;
+    let square = |(re, im): (f32, f32)| (re * re - im * im, 2.0 * re * im);
+    let one = (r * r / (1.0 + r * r), r / (1.0 + r * r));
+    let (re, im) = square(square(one));
+    (1.0 + (re - 1.0) * w).hypot(im * w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::f32::consts::TAU;
+
+    #[test]
+    fn the_drawn_curve_is_the_played_filter() {
+        let sr = 48_000.0;
+        for (cutoff, freq) in [(16.0, 40.0), (500.0, 250.0), (500.0, 500.0), (500.0, 2000.0)] {
+            let mut hpf = HighPassLadder::new(sr);
+            hpf.set_cutoff(cutoff);
+            let mut peak = 0.0f32;
+            for n in 0..sr as usize {
+                let y = hpf.process_open_at_floor((TAU * freq * n as f32 / sr).sin());
+                if n > sr as usize / 2 {
+                    peak = peak.max(y.abs());
+                }
+            }
+            let drawn = response(cutoff, freq);
+            assert!((peak - drawn).abs() < 0.02, "{freq} Hz: {peak} {drawn}");
+        }
+    }
 
     #[test]
     fn cached_coefficient_preserves_samples_through_sweeps_and_settling() {
