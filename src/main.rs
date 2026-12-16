@@ -383,6 +383,44 @@ fn close_our_own_terminal() -> bool {
     ways[1].1
 }
 
+/// The part of the main screen that the taskbar leaves free, in points. To be
+/// asked once winit runs: until then Windows may give other numbers.
+#[cfg(windows)]
+fn free_screen() -> Option<egui::Rect> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Point(i32, i32);
+    const WORK_AREA: u32 = 0x30;
+    const MAIN_SCREEN: u32 = 1;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(what: u32, number: u32, into: *mut c_void, keep: u32) -> i32;
+        fn MonitorFromPoint(at: Point, otherwise: u32) -> *mut c_void;
+    }
+    #[link(name = "shcore")]
+    extern "system" {
+        fn GetDpiForMonitor(screen: *mut c_void, kind: i32, across: *mut u32, down: *mut u32) -> i32;
+    }
+    let mut free = [0i32; 4]; // left, top, right, bottom
+    let (mut dots, mut down) = (0, 0);
+    // SAFETY: Windows writes four such numbers there and one in each of the
+    // other two, and only now.
+    let (told, refused) = unsafe {
+        let screen = MonitorFromPoint(Point(0, 0), MAIN_SCREEN);
+        (
+            SystemParametersInfoW(WORK_AREA, 0, free.as_mut_ptr().cast(), 0),
+            GetDpiForMonitor(screen, 0, &mut dots, &mut down),
+        )
+    };
+    if told == 0 || refused != 0 || dots == 0 {
+        return None;
+    }
+    // (egui multiplies with this screen's number; the system's own can be the
+    // one from signing in)
+    let [left, top, right, bottom] = free.map(|x| x as f32 * 96.0 / dots as f32);
+    Some(egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom)))
+}
+
 #[cfg(windows)]
 fn show_in_a_box(text: &str) {
     #[link(name = "user32")]
@@ -449,6 +487,12 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             .with_titlebar_shown(false)
             .with_title_shown(false)
             .with_fullsize_content_view(true),
+        // In view as a whole from the start
+        #[cfg(windows)]
+        window_builder: Some(Box::new(|window| match free_screen().map(patina::ui::opening) {
+            Some(place) => window.with_inner_size(place.size()).with_position(place.min),
+            None => window,
+        })),
         ..Default::default()
     };
 
