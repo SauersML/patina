@@ -64,7 +64,7 @@ automate bd_sweep
 automate bd_drive
 0.8
 automate sd_level
-0.74
+0.601
 automate sd_tune
 0.36
 automate sd_tone
