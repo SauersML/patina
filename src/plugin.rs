@@ -7,15 +7,15 @@
 // default, formatting, and (via `song::Param`) the VoiceManager setter it
 // drives. The host parameter list, default values, state save/restore, and
 // per-block application are all derived from that table, and the Audio Unit
-// front end (src/au/) derives from the very same table. The selector params
-// (circuit, waveform, oscillator 2/3 waveform, sync, chorus mode) stay typed
-// enums here so CLAP/VST3 hosts render them as dropdowns; a test pins each
-// one's names and default to the table.
+// front end (src/au/) derives from the very same table. A selector is a
+// stepped integer whose positions read as the table's variant names, so a new
+// one needs nothing here.
 //
 // Bundle with:
 //   cargo xtask bundle patina --release --no-default-features --features plugin
 
 use nice_plug::prelude::*;
+use parking_lot::Mutex;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -68,193 +68,25 @@ fn build_float_param(def: &FloatDef) -> FloatParam {
     }
 }
 
-// The distinct selector shapes. Each variant list mirrors the matching
-// ChoiceDef in the shared table (pinned by `selector_enums_mirror_the_table`),
-// in the engine's own value order so the host index applies as itself.
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum WaveformParam {
-    Sine,
-    Square,
-    Sawtooth,
-    Triangle,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum CircuitParam {
-    Moog,
-    #[name = "ARP"]
-    Arp,
-    Digital,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum SyncParam {
-    Off,
-    On,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum MonoParam {
-    Poly,
-    Mono,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum ChorusModeParam {
-    Off,
-    I,
-    II,
-    III,
-    IV,
-}
-
-// The bus compressor's IN switch and stepped switches (buscomp.rs).
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum CompInParam {
-    Out,
-    In,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum CompRatioParam {
-    #[name = "2:1"]
-    Two,
-    #[name = "4:1"]
-    Four,
-    #[name = "10:1"]
-    Ten,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum CompAttackParam {
-    #[name = "0.1 ms"]
-    Ms0_1,
-    #[name = "0.3 ms"]
-    Ms0_3,
-    #[name = "1 ms"]
-    Ms1,
-    #[name = "3 ms"]
-    Ms3,
-    #[name = "10 ms"]
-    Ms10,
-    #[name = "30 ms"]
-    Ms30,
-}
-
-#[derive(Enum, PartialEq, Clone, Copy)]
-enum CompReleaseParam {
-    #[name = "0.1 s"]
-    S0_1,
-    #[name = "0.3 s"]
-    S0_3,
-    #[name = "0.6 s"]
-    S0_6,
-    #[name = "1.2 s"]
-    S1_2,
-    Auto,
-}
-
-/// A host selector backed by one of the typed EnumParams above. The wrapped
-/// param renders as a named dropdown; `index()` reads back the chosen
-/// position so it can drive the engine through `ChoiceDef::param`.
-enum ChoiceKind {
-    Wave(EnumParam<WaveformParam>),
-    Circuit(EnumParam<CircuitParam>),
-    Sync(EnumParam<SyncParam>),
-    Mono(EnumParam<MonoParam>),
-    Chorus(EnumParam<ChorusModeParam>),
-    CompIn(EnumParam<CompInParam>),
-    CompRatio(EnumParam<CompRatioParam>),
-    CompAttack(EnumParam<CompAttackParam>),
-    CompRelease(EnumParam<CompReleaseParam>),
-}
-
-impl ChoiceKind {
-    /// Build the right typed EnumParam for a table selector, defaulting to
-    /// the table's default index.
-    fn from_def(def: &ChoiceDef) -> Self {
-        let name = def.name;
-        match def.id {
-            "waveform" | "osc2_wave" | "osc3_wave" => {
-                ChoiceKind::Wave(EnumParam::new(name, WaveformParam::from_index(def.default)))
-            }
-            "circuit" => {
-                ChoiceKind::Circuit(EnumParam::new(name, CircuitParam::from_index(def.default)))
-            }
-            "sync" => ChoiceKind::Sync(EnumParam::new(name, SyncParam::from_index(def.default))),
-            "mono" => ChoiceKind::Mono(EnumParam::new(name, MonoParam::from_index(def.default))),
-            "chorus_mode" => ChoiceKind::Chorus(EnumParam::new(
-                name,
-                ChorusModeParam::from_index(def.default),
-            )),
-            "comp_in" => {
-                ChoiceKind::CompIn(EnumParam::new(name, CompInParam::from_index(def.default)))
-            }
-            "comp_ratio" => ChoiceKind::CompRatio(EnumParam::new(
-                name,
-                CompRatioParam::from_index(def.default),
-            )),
-            "comp_attack" => ChoiceKind::CompAttack(EnumParam::new(
-                name,
-                CompAttackParam::from_index(def.default),
-            )),
-            "comp_release" => ChoiceKind::CompRelease(EnumParam::new(
-                name,
-                CompReleaseParam::from_index(def.default),
-            )),
-            other => panic!("no typed EnumParam for selector `{other}`"),
-        }
-    }
-
-    fn as_ptr(&self) -> ParamPtr {
-        match self {
-            ChoiceKind::Wave(p) => p.as_ptr(),
-            ChoiceKind::Circuit(p) => p.as_ptr(),
-            ChoiceKind::Sync(p) => p.as_ptr(),
-            ChoiceKind::Mono(p) => p.as_ptr(),
-            ChoiceKind::Chorus(p) => p.as_ptr(),
-            ChoiceKind::CompIn(p) => p.as_ptr(),
-            ChoiceKind::CompRatio(p) => p.as_ptr(),
-            ChoiceKind::CompAttack(p) => p.as_ptr(),
-            ChoiceKind::CompRelease(p) => p.as_ptr(),
-        }
-    }
-
-    /// The chosen variant index — the value `Param::apply` maps to an enum.
-    fn index(&self) -> usize {
-        match self {
-            ChoiceKind::Wave(p) => p.value().to_index(),
-            ChoiceKind::Circuit(p) => p.value().to_index(),
-            ChoiceKind::Sync(p) => p.value().to_index(),
-            ChoiceKind::Mono(p) => p.value().to_index(),
-            ChoiceKind::Chorus(p) => p.value().to_index(),
-            ChoiceKind::CompIn(p) => p.value().to_index(),
-            ChoiceKind::CompRatio(p) => p.value().to_index(),
-            ChoiceKind::CompAttack(p) => p.value().to_index(),
-            ChoiceKind::CompRelease(p) => p.value().to_index(),
-        }
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn variants(&self) -> &'static [&'static str] {
-        match self {
-            ChoiceKind::Wave(_) => WaveformParam::variants(),
-            ChoiceKind::Circuit(_) => CircuitParam::variants(),
-            ChoiceKind::Sync(_) => SyncParam::variants(),
-            ChoiceKind::Mono(_) => MonoParam::variants(),
-            ChoiceKind::Chorus(_) => ChorusModeParam::variants(),
-            ChoiceKind::CompIn(_) => CompInParam::variants(),
-            ChoiceKind::CompRatio(_) => CompRatioParam::variants(),
-            ChoiceKind::CompAttack(_) => CompAttackParam::variants(),
-            ChoiceKind::CompRelease(_) => CompReleaseParam::variants(),
-        }
-    }
-}
-
-/// One host-facing selector: the shared definition plus its typed control.
+/// One host-facing selector: the shared definition plus the nice-plug
+/// control built from it, whose value is the position the engine takes
+/// through `Param::switch_value`.
 struct ChoiceSlot {
     def: ChoiceDef,
-    kind: ChoiceKind,
+    param: IntParam,
+}
+
+fn build_choice_param(def: &ChoiceDef) -> IntParam {
+    let variants = def.variants;
+    let range = IntRange::Linear {
+        min: 0,
+        max: variants.len() as i32 - 1,
+    };
+    IntParam::new(def.name, def.default as i32, range)
+        .with_value_to_string(Arc::new(move |i| variants[i as usize].to_string()))
+        .with_string_to_value(Arc::new(move |s| {
+            variants.iter().position(|v| *v == s).map(|i| i as i32)
+        }))
 }
 
 struct PatinaParams {
@@ -274,10 +106,10 @@ impl Default for PatinaParams {
                     param: build_float_param(&fd),
                     def: fd,
                 }),
-                ParamDef::Choice(cd) => {
-                    let kind = ChoiceKind::from_def(&cd);
-                    choices.push(ChoiceSlot { def: cd, kind });
-                }
+                ParamDef::Choice(cd) => choices.push(ChoiceSlot {
+                    param: build_choice_param(&cd),
+                    def: cd,
+                }),
             }
         }
         Self { floats, choices }
@@ -299,7 +131,7 @@ unsafe impl Params for PatinaParams {
                     ParamDef::Choice(_) => choices
                         .next()
                         .expect("one ChoiceSlot per choice def")
-                        .kind
+                        .param
                         .as_ptr(),
                     ParamDef::Float(_) => floats
                         .next()
@@ -326,6 +158,33 @@ pub struct PatinaPlugin {
     applied_floats: Vec<f32>,
     /// Last index applied for each selector (indexed like `params.choices`).
     applied_choices: Vec<Option<usize>>,
+    /// The engine the next `reset` swaps in.
+    spare: Arc<Mutex<Spare>>,
+    /// `vm` has rendered since it was built, so a reset has something to clear.
+    played: bool,
+    /// A reset used the spare up; the next `process` asks for another.
+    refill: bool,
+}
+
+/// A silent engine built ahead of time. Hosts reset a plugin from the audio
+/// thread on every start of the transport, and building (or freeing) an
+/// engine there is a long run of allocations inside one callback: a reset
+/// swaps this one in instead, leaves the used one here, and the background
+/// task replaces it.
+struct Spare {
+    vm: VoiceManager,
+    sample_rate: f32,
+    fresh: bool,
+}
+
+impl Spare {
+    fn new(sample_rate: f32) -> Self {
+        Self {
+            vm: VoiceManager::new(sample_rate, NUM_VOICES),
+            sample_rate,
+            fresh: true,
+        }
+    }
 }
 
 impl Default for PatinaPlugin {
@@ -339,16 +198,20 @@ impl Default for PatinaPlugin {
             sample_rate: 44100.0,
             applied_floats,
             applied_choices,
+            spare: Arc::new(Mutex::new(Spare::new(44100.0))),
+            played: false,
+            refill: false,
         }
     }
 }
 
 impl PatinaPlugin {
-    fn rebuild_engine(&mut self) {
-        self.vm = VoiceManager::new(self.sample_rate, NUM_VOICES);
+    /// Point the parameter caches at the engine just put in `vm`.
+    fn engine_changed(&mut self) {
         self.applied_floats.fill(f32::NAN);
-        self.applied_choices.iter_mut().for_each(|c| *c = None);
+        self.applied_choices.fill(None);
         self.apply_params();
+        self.played = false;
     }
 
     /// Push host parameter values into the engine, straight from the table.
@@ -367,7 +230,7 @@ impl PatinaPlugin {
         // change-only. The index feeds Param::apply, which maps it to the
         // engine enum position.
         for (slot, last) in params.choices.iter().zip(self.applied_choices.iter_mut()) {
-            let index = slot.kind.index();
+            let index = slot.param.value() as usize;
             if *last != Some(index) {
                 slot.def.param.apply(&mut self.vm, slot.def.param.switch_value(index as f32));
                 *last = Some(index);
@@ -397,7 +260,23 @@ impl Plugin for PatinaPlugin {
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type SysExMessage = ();
-    type BackgroundTask = ();
+    /// Rebuild the spare engine at this sample rate.
+    type BackgroundTask = f32;
+
+    fn task_executor(&mut self) -> TaskExecutor<Self> {
+        let spare = Arc::clone(&self.spare);
+        Box::new(move |sample_rate| {
+            // Built and freed outside the lock: a reset meanwhile must not wait
+            let mut next = Spare::new(sample_rate);
+            let mut spare = spare.lock();
+            // (an `initialize` at another rate since then has its own spare)
+            if spare.sample_rate == sample_rate {
+                std::mem::swap(&mut *spare, &mut next);
+            }
+            drop(spare);
+            drop(next);
+        })
+    }
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
@@ -409,13 +288,32 @@ impl Plugin for PatinaPlugin {
         buffer_config: &BufferConfig,
         _context: &mut impl InitContext<Self>,
     ) -> bool {
-        self.sample_rate = buffer_config.sample_rate;
-        self.rebuild_engine();
+        // Hosts may call this several times in a row at one rate while they
+        // restore a project
+        if self.sample_rate != buffer_config.sample_rate {
+            self.sample_rate = buffer_config.sample_rate;
+            self.vm = VoiceManager::new(self.sample_rate, NUM_VOICES);
+            *self.spare.lock() = Spare::new(self.sample_rate);
+            self.engine_changed();
+        }
         true
     }
 
     fn reset(&mut self) {
-        self.rebuild_engine();
+        // The wrapper also resets right after `initialize`
+        if !self.played {
+            return;
+        }
+        match self.spare.try_lock() {
+            Some(mut spare) if spare.fresh => {
+                std::mem::swap(&mut self.vm, &mut spare.vm);
+                spare.fresh = false;
+                self.refill = true;
+            }
+            // Reset again before the background task got to it
+            _ => self.vm = VoiceManager::new(self.sample_rate, NUM_VOICES),
+        }
+        self.engine_changed();
     }
 
     fn process(
@@ -425,6 +323,10 @@ impl Plugin for PatinaPlugin {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         self.apply_params();
+        self.played = true;
+        if std::mem::take(&mut self.refill) {
+            context.execute_background(self.sample_rate);
+        }
 
         let mut next_event = context.next_event();
         for (sample_id, channel_samples) in buffer.iter_samples().enumerate() {
@@ -450,11 +352,9 @@ impl Plugin for PatinaPlugin {
                         self.vm
                             .set_pitch_bend((value - 0.5) * 2.0 * PITCH_BEND_SEMITONES);
                     }
-                    NoteEvent::MidiCC { cc, value, .. } => match cc {
-                        control_change::MODULATION_MSB => self.vm.set_mod_wheel(value),
-                        control_change::DAMPER_PEDAL => self.vm.set_sustain_pedal(value >= 0.5),
-                        _ => (),
-                    },
+                    NoteEvent::MidiCC { cc, value, .. } => {
+                        host_params::control_change(&mut self.vm, cc, value);
+                    }
                     _ => (),
                 }
                 next_event = context.next_event();
@@ -497,39 +397,50 @@ impl Vst3Plugin for PatinaPlugin {
 nice_export_clap!(PatinaPlugin);
 nice_export_vst3!(PatinaPlugin);
 
-// ---------------------------------------------------------------------------
-// Drift pins: the typed enums above must mirror the shared table
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// Building the plugin is the first thing a host does, and a panic there
+    /// means it never loads. The selectors used to be matched by id against a
+    /// hand-kept list of enums, and a table row missing from that list was
+    /// exactly such a panic.
     #[test]
-    fn selector_enums_mirror_the_table() {
-        let params = PatinaParams::default();
-        // Every table selector got a typed EnumParam whose variant names and
-        // default index match the shared definition exactly.
-        for slot in &params.choices {
-            assert_eq!(
-                slot.kind.variants(),
-                slot.def.variants,
-                "variants for `{}`",
-                slot.def.id
-            );
-            assert_eq!(
-                slot.kind.index(),
-                slot.def.default,
-                "default for `{}`",
-                slot.def.id
-            );
+    fn the_plugin_builds_plays_and_resets() {
+        fn peak(plugin: &mut PatinaPlugin) -> f32 {
+            (0..4800).fold(0.0, |peak: f32, _| {
+                let (l, r) = plugin.vm.render_next();
+                peak.max(l.abs()).max(r.abs())
+            })
         }
-        // And the plugin backs every selector the table declares.
-        let table_choices = host_params::param_defs()
-            .into_iter()
-            .filter(|d| matches!(d, ParamDef::Choice(_)))
-            .count();
-        assert_eq!(params.choices.len(), table_choices);
+        let mut plugin = PatinaPlugin::default();
+        let renew = plugin.task_executor();
+        plugin.apply_params();
+        // Twice from the spare (renewed in between), then with it used up
+        for round in 0..3 {
+            plugin.vm.note_on(60, 1.0);
+            plugin.played = true;
+            assert!(peak(&mut plugin) > 0.01, "round {round} is silent");
+            plugin.reset();
+            assert!(peak(&mut plugin) < 1e-3, "round {round} rings on past a reset");
+            if round == 0 {
+                renew(plugin.sample_rate);
+                assert!(plugin.spare.lock().fresh);
+            }
+        }
+        assert!(!plugin.spare.lock().fresh);
+    }
+
+    #[test]
+    fn selector_positions_read_as_the_tables_names() {
+        for slot in &PatinaParams::default().choices {
+            assert_eq!(slot.param.value() as usize, slot.def.default, "{}", slot.def.id);
+            for (i, name) in slot.def.variants.iter().enumerate() {
+                let position = slot.param.preview_normalized(i as i32);
+                assert_eq!(slot.param.normalized_value_to_string(position, true), *name);
+                assert_eq!(slot.param.string_to_normalized_value(name), Some(position));
+            }
+        }
     }
 
     #[test]
