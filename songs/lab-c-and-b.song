@@ -1,0 +1,8 @@
+# One slow phrase for the ear: middle C and the B above it, first alone and
+# then over chords, every note held to its end.
+bpm 66
+tail 4
+
+track pno piano pno_mic=0.4 vel=0.5
+C4:6@0.5 B4:6@0.5 A4:6@0.55 E4:6@0.5 C4:6@0.45 B4:8@0.5
+>12 [A2 E3]:12@0.35 [F2 C3]:6@0.35 [E2 B2]:8@0.35
