@@ -71,6 +71,11 @@ impl Hats {
 
     fn strike(&mut self, vel: f32, ring: f32, bloom: f32, stick: f32) {
         let hit = performance_gain(accent_of(vel));
+        // Softer is darker, the plate more so than the stick, as in the
+        // recorded layers of a closed hat (Virtuosity Drums, CC0) but not
+        // quite as far
+        self.plate.reach(20_000.0 * hit);
+        self.stick.reach(13_000.0 * hit.sqrt());
         self.plate.strike(ring * hit, bloom * hit * hit);
         self.stick.hit(stick * hit);
     }
@@ -157,6 +162,31 @@ mod tests {
         };
         let (soft, hard) = (late(0.2), late(1.0));
         assert!(hard > soft + 3.0, "late against early: soft {soft:.1} dB, hard {hard:.1} dB");
+    }
+
+    /// The old hats had one colour at every strength.
+    #[test]
+    fn a_soft_hit_is_darker_not_only_quieter() {
+        // Energy above and below a gentle split at 6 kHz, after the stick
+        let treble = |vel| {
+            let (mut low, mut high) = (0.0f32, 0.0f32);
+            for board in 0..4 {
+                let mut h = Hats::new(SR, board);
+                h.trigger_open(vel);
+                let (k, mut state) = (crate::smoothing::one_pole(6000.0, SR), 0.0f32);
+                for i in 0..1920 {
+                    let (l, r) = h.render();
+                    state += k * (l + r - state);
+                    if i >= 480 {
+                        low += state * state;
+                        high += (l + r - state) * (l + r - state);
+                    }
+                }
+            }
+            10.0 * (high / low).log10()
+        };
+        let (soft, hard) = (treble(0.2), treble(1.0));
+        assert!(hard > soft + 1.0, "treble: soft {soft:.1} dB, hard {hard:.1} dB");
     }
 
     #[test]
