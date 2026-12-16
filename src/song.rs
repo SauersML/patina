@@ -6839,7 +6839,7 @@ fn expand_groups(line: &str) -> Result<String, String> {
         // (a drum grid's bar ends with its group, each time)
         let rows = content.split_whitespace().any(crate::grid::is_row);
         let gap = if rows { format!(" {} ", crate::grid::BREAK) } else { " ".into() };
-        let expanded = vec![content; n].join(&gap);
+        let expanded = vec![content; n].join(gap.as_str());
         s = format!("{}{gap}{}{gap}{}", &s[..open], expanded, &s[rest_start..]);
     }
     Ok(s)
