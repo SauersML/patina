@@ -212,6 +212,17 @@ pub struct Player {
 }
 
 impl Player {
+    /// Play on `vm` from now on, another engine than before. The voices so far
+    /// stay behind; what is not due yet comes along.
+    pub fn move_to(&mut self, vm: &mut VoiceManager) {
+        vm.open_osc_channels();
+        self.slots = [Slot::default(); OSC_VOICES];
+        self.rate = vm.sample_rate() as f64;
+        self.offset = f64::NAN;
+        self.frame = 0;
+        self.wake = u64::MAX;
+    }
+
     /// Take in what has arrived. Call once at the start of every callback.
     pub fn start_block(&mut self) {
         self.start_block_at(self.epoch.elapsed().as_secs_f64());
@@ -966,6 +977,39 @@ mod tests {
         rig.send(&packet("/patina/set", &[I(2), S("hz"), F(440.0)]));
         rig.block(64);
         assert!((target(&rig, 2) - (9.0f32 / 12.0).exp2()).abs() < 1e-4);
+    }
+
+    /// The app opens without a sound output, and one with another sample rate
+    /// turns up later.
+    #[test]
+    fn a_new_engine_takes_over_at_its_own_rate() {
+        let mut rig = Rig::new();
+        let cutoff = |hz| packet("/patina/param", &[S("cutoff"), F(hz)]);
+        rig.send(&packet("/patina/on", &[I(7), F(60.0), F(0.9)]));
+        rig.send(&cutoff(500.0));
+        // one step a second: nothing is heard, the panel moves
+        rig.reader.forward(rig.now);
+        rig.player.start_block_at(rig.now);
+        rig.player.step(&mut rig.vm);
+        assert_eq!(rig.vm.params.cutoff, 500.0);
+
+        const NEW_RATE: f32 = 44_100.0;
+        rig.now += 1.0;
+        rig.vm = VoiceManager::new(NEW_RATE, 10);
+        rig.player.move_to(&mut rig.vm);
+        rig.send(&packet("/patina/play", &[I(64), F(0.8), F(0.01)]));
+        rig.reader.forward(rig.now);
+        rig.player.start_block_at(rig.now);
+        let heard: Vec<bool> = (0..900)
+            .map(|_| {
+                rig.player.step(&mut rig.vm);
+                rig.vm.render_next();
+                assert!(!rig.held().iter().any(|h| h.1 == 60), "a note from the silence");
+                !rig.held().is_empty()
+            })
+            .collect();
+        let long = heard.iter().filter(|h| **h).count();
+        assert_eq!(long, 441, "10 ms at the new rate");
     }
 
     #[test]

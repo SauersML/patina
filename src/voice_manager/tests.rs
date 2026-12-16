@@ -1584,3 +1584,21 @@ fn an_lfo_in_hertz_runs_free() {
     let after = vm.channel_lfos.get(&3).unwrap().modulation.1;
     assert!((after - before).abs() < 0.001, "{before} to {after}");
 }
+
+/// A sound output that turns up late gets an engine of its own.
+#[test]
+fn the_wheels_and_the_pedal_stay_where_they_were_left() {
+    let mut before = VoiceManager::new(48_000.0, 4);
+    for (param, value) in [
+        (Param::PitchBendSemis, -1.5),
+        (Param::ModWheel, 0.6),
+        (Param::SustainPedal, 1.0),
+        (Param::PitchShift, 3.0),
+    ] {
+        param.apply(&mut before, value);
+    }
+    let mut after = VoiceManager::new(44_100.0, 4);
+    after.take_hands_of(&before);
+    assert_eq!(after.bend_target, bend_ratio(-1.5));
+    assert_eq!((after.mod_wheel, after.pedal_down, after.params.pitch_shift), (0.6, true, 3.0));
+}
