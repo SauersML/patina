@@ -101,6 +101,9 @@ enum Move {
     Cut { low: bool, hz: f32, q: f32, was: Option<f32>, to: f32 },
 }
 
+/// As good as silent.
+const RESTS: Move = Move::Turn(-100.0);
+
 impl Move {
     /// What it does to the power at each of these frequencies.
     fn power<const B: usize>(self, centre: &[f32; B]) -> [f32; B] {
@@ -416,8 +419,10 @@ impl Heard {
         frames.map(|tracks| who.iter().map(|t| moved(&tracks[*t])).sum::<f32>()).sum()
     }
 
-    /// The last word when no move is enough.
-    fn nothing_helps(&self, tried: &Tried, brings: &str) -> Advice {
+    /// The last word when no move is enough: the most that one does, and what
+    /// is heard of `them` where `by` rests, and whether that is enough. (What
+    /// another octave does is not worked out.)
+    fn nothing_helps(&self, tried: &Tried, brings: &str, them: &str, by: usize, rest: (bool, String)) -> Advice {
         let who = match tried.who.as_slice() {
             [one] => self.tracks[*one].name.as_str(),
             _ => "all of them",
@@ -431,7 +436,12 @@ impl Heard {
             None if tried.heard < 0.01 => String::new(),
             None => format!(": the most is {brings}, with {what}"),
         };
-        Advice::Tried(format!("No fader and no cut is enough{most}. That leaves another octave, moment or sound."))
+        let by = &self.tracks[by].name;
+        let instead = match rest {
+            (true, heard) => format!("Let {by} rest there (then {heard}), or try {them} in another octave."),
+            (false, heard) => format!("Even without {by} only {heard}. Try {them} in another octave."),
+        };
+        Advice::Tried(format!("No fader and no cut is enough{most}. {instead}"))
     }
 
     /// The tracks that others hide for two places or more.
@@ -500,20 +510,32 @@ impl Heard {
             let turned = self.turned(who, what);
             under.iter().map(|h| self.share_if(h.track, &h.worst, &turned)).collect()
         };
-        let tried = self.way_out(left, (&tracks, by, under[0].at_hz), &at, |who, what| {
-            let shares = shares(who, what);
+        let judge = |shares: &[f32]| {
             let least = shares.iter().copied().fold(1.0, f32::min);
             let well = shares.iter().filter(|s| **s >= HEARD_WELL).count();
             (least, least >= HEARD_LEAST && 2 * well >= shares.len())
-        })?;
-        let each = under.iter().zip(shares(&tried.who, tried.what));
-        let each = and(each.map(|(h, s)| format!("{:.0} % of {}", 100.0 * s, self.tracks[h.track].name)));
+        };
+        let tried =
+            self.way_out(left, (&tracks, by, under[0].at_hz), &at, |who, what| judge(&shares(who, what)))?;
+        let each = |shares: &[f32]| {
+            let one = |(h, s): (&&Hidden, &f32)| format!("{:.0} % of {}", 100.0 * s, self.tracks[h.track].name);
+            and(under.iter().zip(shares).map(one))
+        };
+        let brings = each(&shares(&tried.who, tried.what));
         Some(match tried.enough {
             true => {
                 let lets = if tried.who.len() > 1 { "let" } else { "lets" };
-                Advice::Try(format!("{} {lets} {each} through", self.line(&tried.who, tried.what)))
+                Advice::Try(format!("{} {lets} {brings} through", self.line(&tried.who, tried.what)))
             }
-            false => self.nothing_helps(&tried, &each),
+            false => {
+                let rest = shares(&[by], RESTS);
+                let (them, gets) = match tracks.as_slice() {
+                    [one] => (self.tracks[*one].name.as_str(), "gets"),
+                    _ => ("them", "get"),
+                };
+                let rest = (judge(&rest).1, format!("{} {gets} through", each(&rest)));
+                self.nothing_helps(&tried, &brings, them, by, rest)
+            }
         })
     }
 
@@ -568,23 +590,47 @@ impl Heard {
             let at_hz = self.near.centre[most(lost.iter().filter(|a| a.1.by == by).map(|a| a.1.band).collect())];
             // (sixty of them are enough to try a move on)
             let some: Vec<f64> = lost.iter().step_by(lost.len().div_ceil(60)).map(|a| a.0).collect();
-            let tried = self.way_out(left, (&[t], by, at_hz), std::slice::from_ref(&worst), |who, what| {
+            let try_it = |who: &[usize], what: Move| {
                 let power = what.power(&self.near.centre);
                 let heard = |at: &&f64| {
                     attack::judge(&near, t, **at, (who, &power), &self.near, &gain).is_some_and(|a| a.heard)
                 };
                 let heard = some.iter().filter(heard).count() as f32 / some.len() as f32;
                 (heard, heard >= MOST)
+            };
+            let tried = self.way_out(left, (&[t], by, at_hz), std::slice::from_ref(&worst), try_it);
+            let name = &self.tracks[t].name;
+            let weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
+            // Where nothing is enough for the track as a whole, that and what
+            // helps its attacks are one piece of advice: two would seem to
+            // disagree
+            let whole = out.iter_mut().filter(|f| f.kind == "hidden").find(|f| {
+                let under = &f.tracks[..f.tracks.len() - 1];
+                under.contains(name)
             });
+            if let (Some(tried), Some(Finding { advice: Some(Advice::Tried(said)), weight: whole, .. })) =
+                (tried.as_ref().filter(|t| t.enough), whole)
+            {
+                let line = self.line(&tried.who, tried.what);
+                said.push_str(&format!(
+                    " {line} brings out {:.0} % of the lost attacks of {name}, but the rest of its notes stays covered.",
+                    100.0 * tried.heard
+                ));
+                *whole = whole.max(weight);
+                continue;
+            }
             let advice = tried.map(|tried| {
                 let brings = format!("{:.0} % of them", 100.0 * tried.heard);
                 match tried.enough {
                     true => Advice::Try(format!("{} brings {brings} out", self.line(&tried.who, tried.what))),
-                    false => self.nothing_helps(&tried, &brings),
+                    false => {
+                        let (heard, enough) = try_it(&[by], RESTS);
+                        let heard = format!("{:.0} % of them are heard", 100.0 * heard);
+                        self.nothing_helps(&tried, &brings, name, by, (enough, heard))
+                    }
                 }
             });
-            let (name, by) = (&self.tracks[t].name, &self.tracks[by].name);
-            let weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
+            let by = &self.tracks[by].name;
             out.push(Finding {
                 weight,
                 kind: "attacks",
