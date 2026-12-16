@@ -379,6 +379,25 @@ impl Bank {
         (z.0[i % G], z.1[i % G])
     }
 
+    /// Where group `a` will be in its turn `n` samples from now, left alone:
+    /// each mode times the n-th power of its step, by squaring. (An angle, a
+    /// cosine and a sine for each made a chord on ringing keys dear.)
+    fn later(&self, a: usize, mut n: usize) -> ([f64; G], [f64; G]) {
+        let wide = |p: &Pair| (p.0.map(f64::from), p.1.map(f64::from));
+        let (mut z, mut w) = (wide(&self.z[a]), wide(&self.w[a]));
+        while n > 0 {
+            for q in 0..G {
+                let (wr, wi) = (w.0[q], w.1[q]);
+                if n & 1 == 1 {
+                    (z.0[q], z.1[q]) = (z.0[q] * wr - z.1[q] * wi, z.0[q] * wi + z.1[q] * wr);
+                }
+                (w.0[q], w.1[q]) = (wr * wr - wi * wi, 2.0 * wr * wi);
+            }
+            n /= 2;
+        }
+        z
+    }
+
     /// Stand every mode where `at` says, and wake the groups that ring.
     fn stand(&mut self, at: impl Iterator<Item = (f32, f32)>) {
         self.z.fill(([0.0; G], [0.0; G]));
@@ -811,18 +830,15 @@ impl Key {
         ci.fill(0.0);
         // where the strings are when it lands: they may still be ringing
         if self.bank.any_live() {
-            for (i, &(who, b)) in self.back.iter().enumerate() {
-                let (a, q, p) = (i / G, i % G, who / FAM);
-                if !self.bank.live[a] || p >= n {
-                    continue;
+            for (a, back) in self.back.chunks(G).enumerate().filter(|(a, _)| self.bank.live[*a]) {
+                let (zr, zi) = self.bank.later(a, offset);
+                for (q, &(who, b)) in back.iter().enumerate() {
+                    let (p, z) = (who / FAM, C(zr[q], zi[q]) * b);
+                    if p < n {
+                        cr[p] += z.0;
+                        ci[p] += z.1;
+                    }
                 }
-                let mut z = C(self.bank.z[a].0[q] as f64, self.bank.z[a].1[q] as f64);
-                let w = C(self.bank.w[a].0[q] as f64, self.bank.w[a].1[q] as f64);
-                let ang = w.1.atan2(w.0) * offset as f64;
-                let e = w.abs().powi(offset as i32);
-                z = z * C(e * ang.cos(), e * ang.sin()) * b;
-                cr[p] += z.0;
-                ci[p] += z.1;
             }
         }
         let head = hammer::Head { mass: sc.mass, k: sc.k * hard, p: sc.p, relax: sc.relax };
@@ -929,6 +945,36 @@ impl Key {
 mod tests {
     use super::*;
     use crate::piano::scale::key_scale;
+
+    /// A key struck while it rings knows where each of its modes will be when
+    /// the hammer lands, wherever in the block that is.
+    #[test]
+    fn a_ringing_mode_is_met_where_it_will_be() {
+        let (sr, preset) = (48000.0, Preset::Grand);
+        let board = Board::new(preset, 18_000.0);
+        let (mut anvil, mut desk) = (Anvil::new(sr), Desk::default());
+        let setup = Setup { hz: 130.8, detune: 1.0, decay: 1.0, corda: 0.0 };
+        let mut k = Key::new(48, key_scale(48, preset), setup, preset, &board, &anvil, &mut desk, sr);
+        k.strike(0, 3.0, 1.0, &mut anvil);
+        for _ in 0..20 {
+            k.render(0.0, &anvil);
+        }
+        let mut met = 0;
+        for n in 0..BLOCK {
+            for a in (0..k.bank.z.len()).filter(|a| k.bank.live[*a]) {
+                let (zr, zi) = k.bank.later(a, n);
+                for q in 0..G {
+                    let (z, w) = (&k.bank.z[a], &k.bank.w[a]);
+                    let (z, w) = (C(z.0[q] as f64, z.1[q] as f64), C(w.0[q] as f64, w.1[q] as f64));
+                    let (ang, e) = (w.1.atan2(w.0) * n as f64, w.abs().powi(n as i32));
+                    let off = (C(zr[q], zi[q]) - z * C(e * ang.cos(), e * ang.sin())).abs();
+                    assert!(off <= 1e-12 * z.abs(), "group {a} mode {q}, {n} samples on: {off:e} of {:e}", z.abs());
+                    met += (z.abs() > 0.0) as usize;
+                }
+            }
+        }
+        assert!(met > 100 * BLOCK, "only {met} modes rang");
+    }
 
     /// A knob turned under a ringing key moves its modes about in the bank,
     /// and every one of them goes on from where it was.
