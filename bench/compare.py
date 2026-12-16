@@ -54,6 +54,11 @@ def middle(exe, song, tmp):
     return f"{start:.3f}s..{start + SECONDS:.3f}s"
 
 
+def loudness(render):
+    # (-70 is the meter's floor: no moment was loud enough to count)
+    return "silent" if render[2] <= -70 else f"{render[2]:.1f}"
+
+
 def null(b, h):
     """(what the null test says, whether HEAD broke the song)."""
     if isinstance(h, str):
@@ -82,8 +87,8 @@ def main():
             if isinstance(b, str):
                 return name, None, f"{name} ({b if isinstance(h, str) else 'renders now'})", False
             verdict, bad = null(b, h)
-            seconds, lufs = ("-", "-") if isinstance(h, str) else (f"{h[3]:.2f}", f"{h[2]:.1f}")
-            row = f"| {name} | {b[3]:.2f} | {seconds} | {verdict} | {b[2]:.1f} | {lufs} |"
+            seconds, lufs = ("-", "-") if isinstance(h, str) else (f"{h[3]:.2f}", loudness(h))
+            row = f"| {name} | {b[3]:.2f} | {seconds} | {verdict} | {loudness(b)} | {lufs} |"
             return name, verdict, row, bad
 
         os.makedirs("renders", exist_ok=True)
