@@ -383,7 +383,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         // over it is still held
         let mut foot = false;
         let keyboard = |ch: u16| {
-            !deck(ch) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
+            instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
         };
         let mut tuned: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
