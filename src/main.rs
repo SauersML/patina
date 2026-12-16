@@ -14,7 +14,7 @@ use patina::song;
 use patina::tune::booth::{self, Booth, Speaker};
 use patina::tune::{roll, Vocal};
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
-use patina::voice_manager::VoiceManager;
+use patina::voice_manager::{VoiceManager, LIVE_CARDS};
 
 /// How often the MIDI ports are re-scanned for a keyboard plugged in or
 /// pulled out after launch, and a missing sound output is asked for.
@@ -73,7 +73,7 @@ impl Order {
     /// window edits their notes; the song plays them as they are in its file
     /// now.
     fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
-        let mut engine = VoiceManager::new(rate, 10); // 10 voices
+        let mut engine = VoiceManager::new(rate, LIVE_CARDS);
         let Some(path) = &self.song else {
             return Ok((engine, None, Vec::new()));
         };

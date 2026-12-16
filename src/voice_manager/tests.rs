@@ -1511,6 +1511,26 @@ fn a_stolen_note_is_recorded_once_per_track() {
     assert_eq!(tails, 1, "{s:?}");
 }
 
+/// A key you hold lives through a song that sounds more notes at once than
+/// the ten cards the live engine used to have, and so do the song's own.
+#[test]
+fn a_held_key_outlives_a_busy_song() {
+    let mut vm = VoiceManager::new(48000.0, LIVE_CARDS);
+    vm.set_channel_params(1, ParamValues::default());
+    vm.note_on(36, 0.8);
+    for n in 0..20u8 {
+        vm.note_on_channel(48 + n, 0.8, 1);
+        for _ in 0..480 {
+            vm.render_next();
+        }
+    }
+    let held = |vm: &VoiceManager, channel: u16| {
+        vm.voices.iter().filter(|v| v.is_held() && v.channel() == channel).count()
+    };
+    assert_eq!((held(&vm, 0), held(&vm, 1)), (1, 20), "{:?}", vm.voice_steals());
+    assert!(vm.voice_steals().is_empty());
+}
+
 /// The tape deck's shared heads run out too, and say so.
 #[test]
 fn the_tape_deck_running_out_of_heads_is_recorded() {

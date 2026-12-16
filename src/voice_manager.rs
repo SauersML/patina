@@ -1651,9 +1651,15 @@ pub const BUS_CHANNEL_BASE: u16 =
 /// whose duck and shaper (and fader) ride the finished two-track.
 pub const MIX_CHANNEL: u16 = BUS_CHANNEL_BASE + MAX_BUSES as u16;
 
+/// Voice cards of the live app, shared by a song and the hands playing over
+/// it. With ten, as a polysynth has, a busy song cut notes that were still
+/// held; more than 32 would leave the audio callback too little to spare.
+pub const LIVE_CARDS: usize = 32;
+
 /// Voices played by id (osc.rs): each has a channel, so a patch, a strip and
-/// a pitch of its own. A reserved block below the buses'.
-pub const OSC_VOICES: usize = 16;
+/// a pitch of its own. A reserved block below the buses'. More of them than
+/// cards, so one that has rung out is always free.
+pub const OSC_VOICES: usize = LIVE_CARDS + 8;
 pub const OSC_CHANNEL_BASE: u16 = BUS_CHANNEL_BASE - OSC_VOICES as u16;
 
 fn is_osc_channel(channel: u16) -> bool {
