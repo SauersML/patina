@@ -613,7 +613,7 @@ impl Key {
         // moves neither. This is the one place that says what does, and
         // `lean` and `aim` are handed only that: if one of them comes to need
         // more of the setup, it belongs in the comparison too.
-        if self.leant != setup.hz {
+        if self.leant.is_nan() {
             self.leant = setup.hz;
             self.lean(setup.hz, board);
         }
