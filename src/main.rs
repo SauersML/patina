@@ -11,7 +11,7 @@ use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
-use patina::voice_manager::VoiceManager;
+use patina::voice_manager::{VoiceManager, LIVE_CARDS};
 
 /// How often the MIDI ports are re-scanned for a keyboard plugged in or
 /// pulled out after launch.
@@ -66,7 +66,7 @@ where
     let sample_rate = config.sample_rate.0 as f32;
     let channels = config.channels as usize;
 
-    let mut engine = VoiceManager::new(sample_rate, 10); // 10 voices
+    let mut engine = VoiceManager::new(sample_rate, LIVE_CARDS);
     let mut player = match song_path {
         Some(path) => {
             let mut song = song::load_song_with_patch(path, patch)?;

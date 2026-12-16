@@ -13,7 +13,7 @@ use patina::{
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
     song::{parse_song_text, Param, Player, PARAM_DEFS},
-    voice_manager::VoiceManager,
+    voice_manager::{VoiceManager, LIVE_CARDS},
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -136,7 +136,7 @@ fn live_playback_never_allocates() {
 #[test]
 fn playing_over_osc_never_allocates() {
     use Value::{F, I, S};
-    let mut vm = VoiceManager::new(48_000.0, 10);
+    let mut vm = VoiceManager::new(48_000.0, LIVE_CARDS);
     let (mut player, mut reader) = osc::link(&mut vm);
     let mut play = |packet: &[u8], blocks: usize| {
         reader.packet(packet);
@@ -339,7 +339,7 @@ track five
         let mut song = parse_song_text(SONG).unwrap();
         let tracks: Vec<u16> = song.tracks.iter().map(|t| t.1).collect();
         let twins = keys::twins(&mut song, name).unwrap();
-        let mut vm = VoiceManager::new(48_000.0, 10);
+        let mut vm = VoiceManager::new(48_000.0, LIVE_CARDS);
         let _song = Player::new(&mut vm, song);
         keys::open(twins, &mut vm);
         // Every track of the song has sounded before the first key goes down

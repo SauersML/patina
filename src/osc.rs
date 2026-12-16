@@ -869,6 +869,7 @@ mod wire;
 mod tests {
     use super::wire::{bundle, message as packet, Value::*};
     use super::*;
+    use crate::voice_manager::LIVE_CARDS;
 
     const RATE: f32 = 48_000.0;
 
@@ -882,7 +883,7 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
-            let mut vm = VoiceManager::new(RATE, 10);
+            let mut vm = VoiceManager::new(RATE, LIVE_CARDS);
             let (player, reader) = link(&mut vm);
             Rig { vm, player, reader, now: 0.0 }
         }
@@ -1039,13 +1040,14 @@ mod tests {
     #[test]
     fn more_voices_than_cards_still_answer_to_their_ids() {
         let mut rig = Rig::new();
-        for id in 0..40 {
+        let (cards, ids) = (LIVE_CARDS as i32, 2 * LIVE_CARDS as i32);
+        for id in 0..ids {
             rig.send(&packet("/patina/on", &[I(id), I(40 + id)]));
             rig.block(64);
         }
-        assert_eq!(rig.held().len(), 10);
-        // The newest ten sound; each stops at its own off
-        for id in 30..40 {
+        assert_eq!(rig.held().len(), LIVE_CARDS);
+        // The newest sound, one a card; each stops at its own off
+        for id in ids - cards..ids {
             rig.send(&packet("/patina/off", &[I(id)]));
         }
         rig.block(64);
