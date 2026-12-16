@@ -17,7 +17,9 @@
 // With this one rule and nothing but the strength of the hit changed, one
 // crash follows recordings of a played one (Virtuosity Drums, CC0) at
 // three strengths from the first millisecond to two seconds, within 3 dB
-// rms from 400 Hz to 17 kHz; without it, 3.8 dB.
+// rms from 400 Hz to 17 kHz. (Their paper has the flow go with the square
+// of the energy, as in flat plates; for this crash its first power fits
+// better, and curved plates have reason to differ.)
 
 use super::{rc_coef, white};
 use std::f32::consts::TAU;
@@ -28,9 +30,10 @@ const GROUPS: usize = 30;
 /// Energy, decay and wander move at this pace; the modes run every sample.
 const TURNS_PER_S: f32 = 1500.0;
 /// How readily bronze passes energy up.
-const CLIMB: f32 = 315.0;
-/// The stick stays on for 0.4 ms: its push falls 6 dB an octave from here.
-const PUSH_HZ: f32 = 400.0;
+const CLIMB: f32 = 131.0;
+/// The stick stays on for a third of a millisecond: its push falls 6 dB an
+/// octave from here.
+const PUSH_HZ: f32 = 450.0;
 /// A group with less energy than this is silent (a full crash is 1).
 const SILENCE: f32 = 1e-12;
 
@@ -64,9 +67,8 @@ struct Modes {
     s: [f32; LANES],
     re: [f32; LANES],
     im: [f32; LANES],
-    /// What the stick pushes, and the noise that climbs in from below.
+    /// How hard the stick pushes each.
     push: [f32; LANES],
-    feed: f32,
     left: [f32; LANES],
     right: [f32; LANES],
     /// This cymbal's own pattern of a hit, and how much of it returns.
@@ -114,7 +116,7 @@ impl Bronze {
                 let khz = hz / 1000.0;
                 m.khz[i] = khz;
                 (m.sin[i], m.cos[i]) = (TAU * hz / sample_rate).sin_cos();
-                m.blur[i] = ((gap - 20.0) / 80.0).sqrt();
+                m.blur[i] = (gap - 20.0) / 80.0;
                 m.habit[i] = white(&mut rng);
                 // Scattered between the speakers; left + right stays whole
                 let heard = if hz < 0.45 * sample_rate {
@@ -224,25 +226,27 @@ impl Bronze {
             given[to] += flow.abs() / modes[to].band;
         }
         let grip = (-13.8 * self.hand * self.turn_s).exp();
-        let blur = (self.blur + 0.3 * (4.0 * self.level).min(1.0)).sqrt();
+        let blur = self.blur + 0.3 * (4.0 * self.level).min(1.0);
         let per_sample = 1.0 / self.turn_len as f32;
         let mut energy = 0.0;
         for (g, m) in modes.iter_mut().enumerate() {
-            let kept = (m.book - gone[g]).max(0.2 * m.book);
-            // New energy arrives as noise, and noise is never exactly as
-            // strong as it should be: steer what is there to the books
-            let steer = if rings[g] > SILENCE {
-                (kept / rings[g]).clamp(0.16, 1.2)
-            } else {
-                1.0 // the stick has only just landed
-            };
-            let r = (steer * m.fade * grip).powf(0.5 * per_sample);
-            m.feed = (3.0 * given[g] * per_sample).sqrt();
-            m.book = (kept + given[g]) * m.fade * grip;
+            let full = (m.book - gone[g]).max(0.2 * m.book) + given[g];
+            m.book = full * m.fade * grip;
             energy += m.book;
+            // The group swells or dies to what the books say. Where the
+            // stick has only just landed, nothing rings that could
+            let steer = if rings[g] > SILENCE {
+                (m.book / rings[g]).clamp(0.1, 4.0)
+            } else {
+                1.0
+            };
+            let r = steer.powf(0.5 * per_sample);
+            // Fresh energy brings a fresh phase, so a loud plate is a wash
+            // and its lines come out as it dies
+            let fresh = 1.5 * given[g] / full.max(SILENCE);
             for i in 0..LANES {
                 // A little further round or less far, kept on the circle
-                let a = blur * m.blur[i] * per_sample * white(&mut self.rng);
+                let a = (blur * m.blur[i] + fresh).sqrt() * per_sample * white(&mut self.rng);
                 let r = r * (1.0 - 0.5 * a * a);
                 m.c[i] = r * (m.cos[i] - a * m.sin[i]);
                 m.s[i] = r * (m.sin[i] + a * m.cos[i]);
@@ -256,7 +260,7 @@ impl Bronze {
                 self.live -= 1;
                 let m = &mut self.modes[self.live];
                 (m.re, m.im, m.push) = ([0.0; LANES], [0.0; LANES], [0.0; LANES]);
-                (m.book, m.feed) = (0.0, 0.0);
+                m.book = 0.0;
             }
         }
     }
@@ -267,15 +271,13 @@ impl Bronze {
             self.turn();
         }
         self.until_turn -= 1;
-        let noise = white(&mut self.rng);
         let push = self.push;
         self.push *= self.push_k;
         let (mut left, mut right) = ([0.0f32; LANES], [0.0f32; LANES]);
         for m in &mut self.modes[..self.live] {
-            let feed = noise * m.feed;
             for i in 0..LANES {
                 let (re, im) = (m.re[i], m.im[i]);
-                m.re[i] = re * m.c[i] - im * m.s[i] + push * m.push[i] + feed;
+                m.re[i] = re * m.c[i] - im * m.s[i] + push * m.push[i];
                 m.im[i] = re * m.s[i] + im * m.c[i];
                 left[i] += m.re[i] * m.left[i];
                 right[i] += m.re[i] * m.right[i];

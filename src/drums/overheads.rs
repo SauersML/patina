@@ -2,7 +2,7 @@
 //
 // Both are fitted to recordings of a played jazz kit (Virtuosity Drums,
 // CC0), each at three strengths with only the hit changed. The ride stays
-// within 2.1 to 2.7 dB rms of them, the crash within 2.4 to 3.2, over 0 to
+// within about 2.5 dB rms of them, the crash within 2.6 to 3.4, over 0 to
 // 2 s and 400 Hz to 17 kHz.
 
 use super::bronze::{at, Alloy, Bronze, Spot};
@@ -27,22 +27,22 @@ pub(super) const RIDE: Sound = Sound {
     alloy: Alloy {
         lowest_hz: 200.0,
         voice: &[
-            (0.2, -31.4),
-            (0.4, -24.1),
-            (0.8, -10.8),
-            (1.6, -6.7),
-            (3.15, 4.5),
-            (5.0, 6.7),
-            (8.0, 6.8),
-            (12.5, 14.6),
-            (17.5, 12.6),
+            (0.2, -26.2),
+            (0.4, -16.9),
+            (0.8, -15.6),
+            (1.6, -11.5),
+            (3.15, -0.3),
+            (5.0, 1.9),
+            (8.0, 2.0),
+            (12.5, 9.8),
+            (17.5, 7.8),
         ],
-        loss: [0.085, 0.048, 0.001],
+        loss: [0.09, 0.047, 0.001],
         blur: 0.15,
         steady: 3.0,
         seed: 21,
     },
-    bend: 0.093,
+    bend: 0.145,
     stick: 5.4,
     spot: |_| 1.0,
     level: 0.4,
@@ -70,25 +70,25 @@ pub(super) const CRASH: Sound = Sound {
     alloy: Alloy {
         lowest_hz: 170.0,
         voice: &[
-            (0.2, -25.9),
-            (0.4, -7.7),
-            (0.8, -10.0),
-            (1.6, -14.0),
-            (3.15, 3.7),
-            (5.0, 6.0),
-            (8.0, 3.8),
-            (12.5, 6.8),
+            (0.2, -30.6),
+            (0.4, -11.0),
+            (0.8, -13.9),
+            (1.6, -17.2),
+            (3.15, -1.1),
+            (5.0, 1.9),
+            (8.0, 0.4),
+            (12.5, 4.9),
             (17.5, 6.8),
         ],
-        loss: [0.09, 0.036, 0.0012],
-        blur: 0.06,
+        loss: [0.08, 0.047, 0.0],
+        blur: 0.08,
         steady: 1.0,
         seed: 22,
     },
     bend: 1.0,
     stick: 0.5,
     // The thin edge gives way under the stick: a rounder push
-    spot: |khz| (1.0 + (khz / 0.3) * (khz / 0.3)).powf(-0.25),
+    spot: |khz| (1.0 + (khz / 0.45) * (khz / 0.45)).powf(-0.25),
     level: 0.24,
     pan: -0.3,
 };
