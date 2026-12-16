@@ -9,9 +9,9 @@
 // The notes come from the song's events, so they stand where Patina plays them
 // and last as long: swing, `gate`, velocities and phase lanes are in them. A
 // track's pitch lane and its note bends turn the pitch wheel, over the usual 2
-// semitones or as far as the file says, and the pedal is controller 64. Faders and pans stay out: a mixer
-// has its own. What a single channel can't say is listed, never dropped in
-// silence.
+// semitones or as far as the file says, and the pedal is controller 64. Faders
+// and pans stay out: a mixer has its own. What a single channel can't say is
+// listed, never dropped in silence.
 
 use midly::num::{u14, u15, u24, u28, u4, u7};
 use midly::{
