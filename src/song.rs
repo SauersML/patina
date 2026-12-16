@@ -2192,7 +2192,7 @@ impl Shape {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum EventKind {
     NoteOn {
         note: u8,
@@ -2268,6 +2268,7 @@ pub enum EventKind {
     },
 }
 
+#[derive(Clone, Debug)]
 pub struct SongEvent {
     pub time: f64, // seconds from song start, when it is sent
     pub kind: EventKind,
@@ -2323,6 +2324,22 @@ pub struct Song {
     /// (microphones, placement, EQ) on the finished mix, offline renders
     /// only. Not part of any instrument (src/recchain.rs).
     pub recording_chain: Option<crate::recchain::RecordingChain>,
+    /// Beats and section names to seconds, for `--range` (audition.rs).
+    pub clock: SongClock,
+    /// What the tape deck and the voice box play, alone, for `lead_s`
+    /// seconds before the first sample: a song cut to start in its middle
+    /// (audition.rs) has its long recordings under way. Empty otherwise.
+    pub lead: Vec<SongEvent>,
+    pub lead_s: f64,
+}
+
+/// A song's time map as a renderer needs it after parsing.
+#[derive(Clone, Default)]
+pub struct SongClock {
+    /// `section` lines: name -> (first beat, end beat).
+    pub sections: std::collections::HashMap<String, (f64, f64)>,
+    /// Beats to seconds through the tempo lane (None for a MIDI file).
+    pub time_of: Option<Arc<dyn Fn(f64) -> f64 + Send + Sync>>,
 }
 
 /// A `bounce NAME from A..B tracks=x,y` line: the song's own render of
@@ -2629,6 +2646,23 @@ fn register_channels(vm: &mut VoiceManager, song: &Song) {
     }
 }
 
+/// Run the recordings (tape deck, voice box) alone through a cut song's
+/// lead (`Song::lead`), so each is where it would be when the song starts.
+fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64) {
+    let mut next = 0;
+    for frame in 0..(song.lead_s * sample_rate).round() as usize {
+        let t = frame as f64 / sample_rate;
+        while next < song.lead.len() && song.lead[next].time <= t {
+            dispatch(vm, &song.lead[next].kind);
+            next += 1;
+        }
+        vm.run_recordings();
+    }
+    for e in &song.lead[next..] {
+        dispatch(vm, &e.kind);
+    }
+}
+
 /// A sample-accurate offline bounce. Audio is generated on demand; keeping
 /// a long song in memory is the caller's explicit choice via `collect()`.
 pub struct OfflineRender<'a> {
@@ -2806,6 +2840,7 @@ pub fn render_offline_set(
     }
     vm.warm_up();
     register_channels(&mut vm, song);
+    lead_in(&mut vm, song, sample_rate as f64);
     let end = song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds;
     OfflineRender {
         vm,
@@ -5401,6 +5436,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         bounces,
         vocals,
         recording_chain,
+        clock: SongClock { sections, time_of: Some(Arc::new(time_of)) },
+        lead: Vec::new(),
+        lead_s: 0.0,
     })
 }
 

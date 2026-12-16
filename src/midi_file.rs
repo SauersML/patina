@@ -149,6 +149,9 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
         bounces: Vec::new(),
         vocals: Vec::new(),
         recording_chain: None,
+        clock: Default::default(),
+        lead: Vec::new(),
+        lead_s: 0.0,
     })
 }
 

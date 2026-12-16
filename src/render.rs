@@ -108,6 +108,21 @@ pub enum SampleFormat {
 /// exact gain the mix hears, and each is reported as a level-table row
 /// (peak / RMS / LUFS) so measured mixing needs no hand math.
 pub fn render_stems(song: &crate::song::Song, dir: &str, format: SampleFormat) -> Result<()> {
+    render_stems_cut(song, dir, format, &Default::default())
+}
+
+/// The same for part of a song (`--range`, `--solo`, `--mute`).
+pub fn render_stems_with(mut song: crate::song::Song, dir: &str, options: &RenderOptions) -> Result<()> {
+    let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
+    render_stems_cut(&song, dir, options.format, &cut)
+}
+
+fn render_stems_cut(
+    song: &crate::song::Song,
+    dir: &str,
+    format: SampleFormat,
+    cut: &crate::audition::Cut,
+) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     // One job per strip: every track is its own strip, sample tracks and
     // kit tracks included (each tape slot and each 909 board mixes on its
@@ -121,6 +136,7 @@ pub fn render_stems(song: &crate::song::Song, dir: &str, format: SampleFormat) -
         // its tracks through it)
         if jobs.iter().any(|(_, k)| k == channel)
             || *channel == crate::voice_manager::MIX_CHANNEL
+            || cut.heard.as_ref().is_some_and(|h| !h.contains(channel))
         {
             continue;
         }
@@ -147,8 +163,9 @@ pub fn render_stems(song: &crate::song::Song, dir: &str, format: SampleFormat) -
                         break;
                     };
                     let path = format!("{}/{}.wav", dir.trim_end_matches('/'), name);
-                    let mut frames = crate::song::render_offline_solo(song, 48000.0, Some(*key));
-                    let out = write_wav(&path, &mut frames, false, format)
+                    let one = crate::audition::Cut { heard: Some(vec![*key]), ..cut.clone() };
+                    let (mut frames, n) = frames_of(song, &one);
+                    let out = write_wav(&path, frames.by_ref().take(n), false, format)
                         .map(|(peak, rms, lufs)| (peak, rms, lufs, frames.peak_voices()));
                     // every stem plays every note, so every stem loses the
                     // same voices: the first stem says so for the song
@@ -273,27 +290,121 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// How a song is bounced: what `patina --render` and the `bounce` example
+/// read off their command lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderOptions {
+    pub normalize: bool,
+    pub format: SampleFormat,
+    /// Which part of the song and which tracks (audition.rs).
+    pub audition: crate::audition::Audition,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self { normalize: true, format: SampleFormat::Float32, audition: Default::default() }
+    }
+}
+
+impl RenderOptions {
+    pub const USAGE: &'static str = "\
+    --no-normalize   keep the engine's exact gain (--render; stems never normalize)
+    --bits <16|32>   sample format of --render, --render-stems and --say:
+                     32 = float (default, analysis-grade), 16 = PCM with
+                     TPDF dither (half the size, plays anywhere)";
+
+    /// Take the render flags out of `args`, leaving the rest.
+    pub fn from_args(args: &mut Vec<String>) -> std::result::Result<Self, String> {
+        let mut o = Self { audition: crate::audition::Audition::from_args(args)?, ..Self::default() };
+        if let Some(i) = args.iter().position(|a| a == "--no-normalize") {
+            args.remove(i);
+            o.normalize = false;
+        }
+        if let Some(i) = args.iter().position(|a| a == "--bits") {
+            args.remove(i);
+            o.format = match (i < args.len()).then(|| args.remove(i)).as_deref() {
+                Some("32") => SampleFormat::Float32,
+                Some("16") => SampleFormat::Pcm16,
+                other => {
+                    return Err(format!("--bits takes 16 or 32, got {}", other.unwrap_or("nothing")))
+                }
+            };
+        }
+        Ok(o)
+    }
+}
+
+/// CPU seconds this process has used, on every thread.
+fn cpu_seconds() -> Option<f64> {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn clock() -> std::os::raw::c_long;
+        }
+        // SAFETY: plain libc call; POSIX fixes CLOCKS_PER_SEC at a million
+        let ticks = unsafe { clock() };
+        (ticks >= 0).then_some(ticks as f64 / 1e6)
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+/// `song`, or the part of it `cut` keeps, from its first written sample.
+fn frames_of<'a>(
+    song: &'a crate::song::Song,
+    cut: &crate::audition::Cut,
+) -> (crate::song::OfflineRender<'a>, usize) {
+    let mut frames = crate::song::render_offline_set(song, 48000.0, cut.heard.clone());
+    for _ in 0..(cut.preroll_s * 48000.0).round() as usize {
+        frames.next();
+    }
+    let want = cut.length_s.map_or(usize::MAX, |s| (s * 48000.0).round() as usize);
+    let n = frames.len().min(want);
+    (frames, n)
+}
+
 pub fn render_to_wav(
     song: &crate::song::Song,
     path: &str,
     normalize: bool,
     format: SampleFormat,
 ) -> Result<()> {
+    render_cut(song, path, normalize, format, &Default::default())
+}
+
+/// Bounce `song` as `options` ask: the whole of it, or a range, or some of
+/// its tracks.
+pub fn render_with(mut song: crate::song::Song, path: &str, options: &RenderOptions) -> Result<()> {
+    let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
+    render_cut(&song, path, options.normalize, options.format, &cut)
+}
+
+fn render_cut(
+    song: &crate::song::Song,
+    path: &str,
+    normalize: bool,
+    format: SampleFormat,
+    cut: &crate::audition::Cut,
+) -> Result<()> {
     crate::voice_manager::prefer_performance_cores();
     println!("Rendering {} events...", song.events.len());
     let start = std::time::Instant::now();
-    let mut frames =
-        crate::song::render_offline(song, 48000.0).with_card_lanes(crate::song::card_lanes());
-    let seconds = frames.len() as f64 / 48000.0;
-    let (peak, rms, lufs) = write_wav(path, &mut frames, normalize, format)?;
+    let cpu = cpu_seconds();
+    let (frames, n) = frames_of(song, cut);
+    let mut frames = frames.with_card_lanes(crate::song::card_lanes());
+    let seconds = n as f64 / 48000.0;
+    let (peak, rms, lufs) = write_wav(path, frames.by_ref().take(n), normalize, format)?;
     for w in frames.steal_warnings() {
         eprintln!("warning: {}", w);
     }
     println!("peak concurrent voices: {}/64", frames.peak_voices());
     println!("Levels: peak {peak:.1} dBFS, rms {rms:.1} dBFS, {lufs:.1} LUFS");
     let elapsed = start.elapsed().as_secs_f64();
+    // (on a shared machine the wall clock measures the neighbours: the CPU
+    // time is this render's own)
+    let cpu = cpu_seconds().zip(cpu).map_or(String::new(), |(b, a)| format!(", {:.2}s of CPU", b - a));
     println!(
-        "Rendered {seconds:.1}s of audio in {elapsed:.2}s ({:.1}x realtime)",
+        "Rendered {seconds:.1}s of audio in {elapsed:.2}s ({:.1}x realtime{cpu})",
         seconds / elapsed.max(1e-6)
     );
     println!("Wrote {}", path);

@@ -1436,6 +1436,8 @@ pub struct VoiceManager {
     /// tracks it names): every other channel still renders — oscillators
     /// free-run — but never reaches the bus.
     solo: Option<Vec<u16>>,
+    /// The channels the solo named, before their buses joined them.
+    solo_asked: Vec<u16>,
     /// Every track that lost a sounding voice card or tape head to a new
     /// note because all of them were busy (see `voice_steals`).
     steals: Vec<VoiceSteal>,
@@ -1531,6 +1533,7 @@ impl VoiceManager {
             spec_links: Vec::new(),
             master_peak: crate::limiter::MasterPeak::new(sample_rate),
             solo: None,
+            solo_asked: Vec::new(),
             steals: Vec::new(),
             card_pool: None,
             card_in: Vec::new(),
@@ -1591,12 +1594,14 @@ impl VoiceManager {
     /// and noise fall through to the global path; LFO routing is local.
     /// Solo one channel for a stem bounce (None restores the full mix).
     pub fn set_solo(&mut self, channel: Option<u16>) {
+        self.solo_asked = channel.into_iter().collect();
         self.solo = channel.map(|c| vec![c]);
         self.widen_solo();
     }
 
     /// Solo several channels at once (a song's `bounce` of some tracks).
     pub fn set_solo_set(&mut self, channels: Vec<u16>) {
+        self.solo_asked = channels.clone();
         self.solo = Some(channels);
         self.widen_solo();
     }
@@ -1608,7 +1613,9 @@ impl VoiceManager {
         let (Some(solo), Some(b)) = (self.solo.as_mut(), self.buses.as_ref()) else {
             return;
         };
-        let asked = solo.clone();
+        // (from the channels asked for: every further `set_bus` widens again,
+        // and a bus opened for one member must not bring in the others)
+        let asked = &self.solo_asked;
         for (&member, &i) in b.of.iter() {
             let bus = b.chans[i];
             let add = if asked.contains(&bus) {
@@ -3303,6 +3310,15 @@ impl VoiceManager {
     pub fn set_vox_intonation(&mut self, v: f32) {
         self.params.vox_intonation = Param::VoxIntonation.clamp(v);
         self.vox.source.set_intonation(self.params.vox_intonation);
+    }
+
+    /// One sample of the recordings alone, unheard: the tape deck's heads
+    /// and the voice box's modulator move on, nothing else does. A song cut
+    /// to start in its middle (audition.rs) runs them up to the cut.
+    pub(crate) fn run_recordings(&mut self) {
+        let mut out = [(0.0f32, 0.0f32); crate::sampler::MAX_SLOTS];
+        self.sampler.render_next_slots(self.bend_ratio, &mut out);
+        self.vox.process(0.0);
     }
 
     pub fn render_next(&mut self) -> (f32, f32) {

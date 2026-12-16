@@ -1,0 +1,665 @@
+// Auditioning: hear part of a song without rendering all of it.
+//
+// A composer changes eight bars and wants to hear those eight bars. The
+// engine is one long recursion (tanks, tape, drifting oscillators), so the
+// exact sound at bar 40 exists only by playing bars 1-39 first. What the ear
+// needs is far less: the parameters standing where the automation left them,
+// the notes that are being held, and the rooms filled. So a range render
+//
+//   1. picks a pre-roll point PREROLL_S before the range,
+//   2. puts there, at one instant, everything that happened earlier and still
+//      matters (`chase`, the word sequencers use for it): every parameter
+//      change in order, the song clock, every note still down, the strings
+//      still ringing,
+//   3. plays from there and throws the pre-roll away.
+//
+// It is done by rewriting the parsed `Song`, not by a second engine: the
+// result is an ordinary, shorter song, and every renderer (threads, stems,
+// 16-bit) takes it unchanged.
+//
+// What is approximate, on purpose: free-running phases (oscillators, LFOs,
+// tape wow) and the noise start elsewhere, a note already long held is
+// struck afresh at the pre-roll point, echoes and tails older than the
+// pre-roll are missing. What is not: tape-deck tracks (`sample=`, `vocal=`)
+// and a recorded voice (`wav=`) sound minutes after the note that started
+// them, so the deck alone is run up to the pre-roll point (it is cheap), and
+// a take is at the same word it would be in the full render.
+//
+// `solo` and `mute` differ from a stem (`--render-stems`), which plays every
+// voice and hears one: here the notes of tracks nobody hears are dropped, so
+// a solo costs what the soloed track costs. A dropped track that keys a
+// duck, excites a body or modulates a heard track stays in, unheard.
+
+use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
+use crate::song::{EventKind, Param, Song, SongEvent};
+use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
+use crate::vox::VOX_CHANNEL;
+use std::collections::{HashMap, HashSet};
+
+/// Pre-roll, seconds, unless `--preroll` says otherwise. docs/performance.md
+/// has the measurements it was chosen by.
+pub const PREROLL_S: f64 = 3.0;
+/// A pluck older than this is not struck again for the pre-roll.
+const RING_S: f64 = 6.0;
+
+/// What part of a song to render, and how: the flags `patina --render` and
+/// the `bounce` example share.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Audition {
+    /// `A..B`, `A..`, `..B` or one section's name.
+    pub range: Option<String>,
+    pub preroll: f64,
+    pub solo: Vec<String>,
+    pub mute: Vec<String>,
+}
+
+impl Default for Audition {
+    fn default() -> Self {
+        Self { range: None, preroll: PREROLL_S, solo: Vec::new(), mute: Vec::new() }
+    }
+}
+
+pub const USAGE: &str = "\
+    --range <A..B>   render only this span: beats (16..32), section names
+                     (VERSE..CHORUS, B exclusive; VERSE alone; CHORUS..; a
+                     name's end is NAME.end) or seconds (12.5s..20s). What came
+                     before is approximated by a pre-roll
+    --preroll <S>    seconds played and thrown away before the range (default 3)
+    --solo <a,b>     only these tracks (or buses), and only their cost
+    --mute <a,b>     everything but these tracks (or buses)";
+
+/// The tracks a render hears (None = all of them) and the seconds of
+/// pre-roll to throw away before the first one it writes.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cut {
+    pub heard: Option<Vec<u16>>,
+    pub preroll_s: f64,
+    /// Length of the range (None = to the song's end).
+    pub length_s: Option<f64>,
+}
+
+impl Audition {
+    /// Take this struct's flags out of `args`, leaving the rest.
+    pub fn from_args(args: &mut Vec<String>) -> Result<Self, String> {
+        let mut take = |flag: &str| -> Result<Option<String>, String> {
+            let Some(i) = args.iter().position(|a| a == flag) else {
+                return Ok(None);
+            };
+            if i + 1 >= args.len() || args[i + 1].starts_with("--") {
+                return Err(format!("{flag} needs a value"));
+            }
+            args.remove(i);
+            Ok(Some(args.remove(i)))
+        };
+        let list = |v: Option<String>| -> Vec<String> {
+            v.map_or(Vec::new(), |v| {
+                v.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect()
+            })
+        };
+        let range = take("--range")?;
+        let preroll = match take("--preroll")? {
+            None => PREROLL_S,
+            Some(v) => v
+                .trim_end_matches('s')
+                .parse::<f64>()
+                .ok()
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .ok_or_else(|| format!("--preroll takes seconds, got '{v}'"))?,
+        };
+        let (solo, mute) = (list(take("--solo")?), list(take("--mute")?));
+        Ok(Self { range, preroll, solo, mute })
+    }
+
+    /// Rewrite `song` into the part asked for.
+    pub fn cut(&self, song: &mut Song) -> Result<Cut, String> {
+        let mut cut = Cut { heard: self.heard(song)?, ..Cut::default() };
+        if let Some(heard) = &cut.heard {
+            drop_unheard(song, heard);
+        }
+        if let Some(spec) = &self.range {
+            let (from, to) = span(song, spec)?;
+            cut.preroll_s = from.min(self.preroll);
+            cut.length_s = to.map(|t| t - from);
+            seek(song, from - cut.preroll_s, to);
+        }
+        Ok(cut)
+    }
+
+    fn heard(&self, song: &Song) -> Result<Option<Vec<u16>>, String> {
+        if self.solo.is_empty() && self.mute.is_empty() {
+            return Ok(None);
+        }
+        let solo = channels(song, &self.solo)?;
+        let mute = channels(song, &self.mute)?;
+        let mut heard: Vec<u16> = Vec::new();
+        for &(_, ch) in &song.tracks {
+            let wanted = self.solo.is_empty() || solo.contains(&ch);
+            if wanted && !mute.contains(&ch) && ch != MIX_CHANNEL && !heard.contains(&ch) {
+                heard.push(ch);
+            }
+        }
+        // A bus is heard through its members (the engine opens the bus of a
+        // heard member, and every member of a heard bus)
+        heard.retain(|&ch| bus_for_channel(ch).is_none());
+        if heard.is_empty() {
+            return Err("no track is left to hear".into());
+        }
+        Ok(Some(heard))
+    }
+}
+
+/// The channels `names` stand for; a bus stands for its members.
+fn channels(song: &Song, names: &[String]) -> Result<Vec<u16>, String> {
+    let mut out = Vec::new();
+    for n in names {
+        let ch = song.tracks.iter().find(|(t, _)| t == n).map(|(_, c)| *c).ok_or_else(|| {
+            let mut known: Vec<&str> = song.tracks.iter().map(|(t, _)| t.as_str()).collect();
+            known.dedup();
+            format!("no track named '{n}' (tracks: {})", known.join(" "))
+        })?;
+        out.push(ch);
+        for (_, members) in song.mix.buses.iter().filter(|(b, _)| *b == ch) {
+            out.extend(members);
+        }
+    }
+    Ok(out)
+}
+
+/// The channel an event plays on (0: the panel, the whole instrument).
+fn channel_of(kind: &EventKind) -> u16 {
+    match *kind {
+        EventKind::NoteOn { channel, .. }
+        | EventKind::NoteOff { channel, .. }
+        | EventKind::Param { channel, .. }
+        | EventKind::Bend { channel, .. }
+        | EventKind::Tune { channel, .. }
+        | EventKind::DuckHit { channel }
+        | EventKind::SliceOn { channel, .. }
+        | EventKind::Guitar { channel, .. }
+        | EventKind::Violin { channel, .. } => channel,
+        EventKind::VoxLead { .. } => VOX_CHANNEL,
+        EventKind::Clock { .. } => 0,
+    }
+}
+
+/// Drop the events of every track that is neither heard nor needed by one
+/// that is.
+fn drop_unheard(song: &mut Song, heard: &[u16]) {
+    let mut need: HashSet<u16> = heard.iter().copied().collect();
+    need.insert(0);
+    need.insert(MIX_CHANNEL);
+    loop {
+        let before = need.len();
+        for (bus, members) in &song.mix.buses {
+            if members.iter().any(|m| need.contains(m)) {
+                need.insert(*bus);
+            }
+        }
+        for r in song.mix.routes.iter().filter(|r| need.contains(&r.dst)).collect::<Vec<_>>() {
+            need.insert(r.src);
+        }
+        for (dst, src) in &song.mix.spec_sources {
+            if need.contains(dst) {
+                need.insert(*src);
+            }
+        }
+        for (dst, key) in &song.mix.duck_keys {
+            if need.contains(dst) {
+                need.insert(key.channel);
+            }
+        }
+        for (i, spec) in song.instruments.iter().enumerate() {
+            if let Some(src) = spec.excite {
+                if need.contains(&(INSTRUMENT_CHANNEL_BASE + i as u16)) {
+                    need.insert(src);
+                }
+            }
+        }
+        // The plain duck (`duck=`, no key) answers every kit's kick
+        let ducks = song.events.iter().any(|e| {
+            matches!(e.kind, EventKind::Param { param: Param::DuckAmount, value, channel }
+                if value > 0.0 && need.contains(&channel))
+        });
+        if ducks {
+            need.extend(
+                song.tracks
+                    .iter()
+                    .map(|t| t.1)
+                    .filter(|&c| crate::drums::kit_for_channel(c).is_some()),
+            );
+        }
+        // An exciter that is a bus is its members
+        for (bus, members) in &song.mix.buses {
+            if need.contains(bus) && !members.iter().any(|m| heard.contains(m)) {
+                need.extend(members);
+            }
+        }
+        if need.len() == before {
+            break;
+        }
+    }
+    song.events.retain(|e| need.contains(&channel_of(&e.kind)));
+}
+
+/// `--range`'s span in seconds; the end is None when it runs to the end.
+fn span(song: &Song, spec: &str) -> Result<(f64, Option<f64>), String> {
+    let sections = &song.clock.sections;
+    let known = || {
+        let mut s: Vec<(&String, &(f64, f64))> = sections.iter().collect();
+        s.sort_by(|a, b| a.1 .0.total_cmp(&b.1 .0));
+        match s.is_empty() {
+            true => "the song names no sections".to_string(),
+            false => format!(
+                "sections: {}",
+                s.iter().map(|(n, r)| format!("{n} {}..{}", r.0, r.1)).collect::<Vec<_>>().join(", ")
+            ),
+        }
+    };
+    let seconds = |beat: f64| -> Result<f64, String> {
+        match &song.clock.time_of {
+            Some(f) => Ok(f(beat)),
+            None => Err("a MIDI file's range is in seconds: --range 12s..20s".into()),
+        }
+    };
+    let point = |p: &str| -> Result<f64, String> {
+        if let Some(s) = p.strip_suffix('s').and_then(|s| s.parse::<f64>().ok()) {
+            return Ok(s);
+        }
+        if let Ok(b) = p.parse::<f64>() {
+            return seconds(b);
+        }
+        let (name, end) = match p.strip_suffix(".end") {
+            Some(n) => (n, true),
+            None => (p, false),
+        };
+        match sections.get(name) {
+            Some(&(a, b)) => seconds(if end { b } else { a }),
+            None => Err(format!("--range {spec}: '{p}' is not a beat or a section ({})", known())),
+        }
+    };
+    let (from, to) = match spec.split_once("..") {
+        Some((a, b)) => (
+            if a.is_empty() { 0.0 } else { point(a)? },
+            if b.is_empty() { None } else { Some(point(b)?) },
+        ),
+        None => match sections.get(spec) {
+            Some(&(a, b)) => (seconds(a)?, Some(seconds(b)?)),
+            None => return Err(format!("--range {spec}: write A..B, or one section ({})", known())),
+        },
+    };
+    if !(from.is_finite() && from >= 0.0) {
+        return Err(format!("--range {spec}: starts before the song"));
+    }
+    if to.is_some_and(|t| !t.is_finite() || t <= from) {
+        return Err(format!("--range {spec}: ends before it starts"));
+    }
+    let end = song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds;
+    if from >= end {
+        return Err(format!("--range {spec}: the song ends at {end:.1} s"));
+    }
+    Ok((from, to))
+}
+
+/// Seconds a head started by this note could still be sounding, for a reel
+/// that needs no note-off (None: it stops soon after its note-off).
+fn reel_seconds(song: &Song, channel: u16) -> Option<f64> {
+    let slot = crate::sampler::slot_for_channel(channel)?;
+    let s = song.samplers.get(slot)?;
+    let vocal = song.vocals.iter().any(|v| v.channel == channel);
+    if s.cfg.mode != crate::sampler::PlayMode::OneShot && !vocal {
+        return None;
+    }
+    if s.cfg.loop_pts.is_some() {
+        return Some(f64::INFINITY);
+    }
+    // four times the reel covers two octaves down, or as much slowdown
+    let secs = s.data.frames() as f64 / s.data.rate.max(1) as f64;
+    Some(4.0 * secs / (s.cfg.speed as f64).clamp(0.03, 1.0))
+}
+
+/// Start `song` at `p` seconds and stop it at `to`: earlier events collapse
+/// onto the new start (see the header), later ones move with it.
+fn seek(song: &mut Song, p: f64, to: Option<f64>) {
+    let total = to.unwrap_or_else(|| {
+        song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds
+    }) - p;
+    let events = std::mem::take(&mut song.events);
+    if p <= 0.0 {
+        song.events = events;
+    } else {
+        // Tracks whose sound is a recording under way: the deck itself is
+        // run to `p` from the first head that could still be playing there
+        let deck = |ch: u16| {
+            crate::sampler::slot_for_channel(ch).is_some()
+                || (ch == VOX_CHANNEL && song.vox_wav.is_some())
+        };
+        let mut lead_from = p;
+        let mut down: HashMap<(u16, u8), f64> = HashMap::new();
+        for e in events.iter().take_while(|e| e.time < p) {
+            match e.kind {
+                EventKind::NoteOn { note, channel, .. } if deck(channel) => {
+                    down.insert((channel, note), e.time);
+                }
+                EventKind::SliceOn { channel, hit } => {
+                    down.insert((channel, hit.note), e.time);
+                }
+                EventKind::NoteOff { note, channel } if deck(channel) => {
+                    // (one second is any release the deck has)
+                    if let Some(on) = down.get(&(channel, note)).copied() {
+                        if e.time + 1.0 < p {
+                            down.remove(&(channel, note));
+                        }
+                        if channel == VOX_CHANNEL || reel_seconds(song, channel).is_some_and(|s| on + s > p) {
+                            lead_from = lead_from.min(on);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        lead_from = down.values().copied().fold(lead_from, f64::min);
+        let lead = lead_from < p;
+
+        let mut now: Vec<EventKind> = Vec::new();
+        let mut later: Vec<SongEvent> = Vec::new();
+        let mut deck_events: Vec<SongEvent> = Vec::new();
+        // notes down at p: (channel, note) -> their note-on and its
+        // tuning and bend
+        let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
+        let mut tuned: Option<SongEvent> = None;
+        // physical strings: (channel, string) -> what its hands last did
+        let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
+        let mut clock: Option<(f64, f64, f64)> = None;
+        for mut e in events {
+            if e.time >= p {
+                if to.is_some_and(|t| e.at() >= t) {
+                    continue;
+                }
+                e.time -= p;
+                later.push(e);
+                continue;
+            }
+            let ch = channel_of(&e.kind);
+            if lead && ch != 0 && deck(ch) {
+                e.time = (e.time - lead_from).max(0.0);
+                deck_events.push(e);
+                continue;
+            }
+            match e.kind {
+                EventKind::Param { .. } => now.push(e.kind),
+                EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
+                EventKind::Tune { .. } => tuned = Some(e),
+                EventKind::NoteOn { note, channel, .. } => {
+                    held.retain(|h| h.0 != (channel, note));
+                    let mut v: Vec<SongEvent> = tuned.take().into_iter().collect();
+                    v.push(e);
+                    held.push(((channel, note), v));
+                }
+                EventKind::Bend { note, channel, .. } => {
+                    if let Some(h) = held.iter_mut().find(|h| h.0 == (channel, note)) {
+                        h.1.push(e);
+                    }
+                }
+                EventKind::NoteOff { note, channel } => held.retain(|h| h.0 != (channel, note)),
+                EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut hands, e, p),
+                // hits, syllables and picks that have been and gone
+                EventKind::DuckHit { .. } | EventKind::VoxLead { .. } | EventKind::SliceOn { .. } => {}
+            }
+        }
+        if let Some((t, beat, bpm)) = clock {
+            now.insert(0, EventKind::Clock { beat: beat + (p - t) * bpm / 60.0, bpm });
+        }
+        for (_, evs) in held {
+            for mut e in evs {
+                // a glide that would be over by now is
+                if let EventKind::Bend { seconds, .. } = &mut e.kind {
+                    *seconds = (*seconds - (p - e.time)).max(1e-3);
+                }
+                now.push(e.kind);
+            }
+        }
+        // (left hands before right ones: fret, then pluck)
+        hands.sort_by_key(|h| h.0 .2 == Hand::Sound);
+        now.extend(hands.into_iter().map(|h| h.1.kind));
+        song.lead_s = if lead { p - lead_from } else { 0.0 };
+        song.lead = deck_events;
+        song.events = now.into_iter().map(|kind| SongEvent { time: 0.0, kind }).chain(later).collect();
+    }
+    if to.is_some() {
+        song.events.retain(|e| e.at() < total);
+    }
+    let last = song.events.iter().map(SongEvent::at).fold(0.0, f64::max);
+    song.tail_seconds = (total - last).max(0.0);
+}
+
+/// What a hand last did to a string; one of each kind survives a seek.
+#[derive(Clone, Copy, PartialEq)]
+enum Hand {
+    Fret,
+    Bend,
+    Vibrato,
+    Sound,
+}
+
+/// Every string at once (a strum, a bow stroke, `255`).
+const ALL: u8 = 255;
+
+/// Keep, per string, where the left hand stands and what is still ringing.
+fn hand(hands: &mut Vec<((u16, u8, Hand), SongEvent)>, mut e: SongEvent, p: f64) {
+    use crate::guitar::GtrEvent as G;
+    use crate::strings::violin::VlnEvent as V;
+    let ch = channel_of(&e.kind);
+    debug_assert!(instrument_for_channel(ch).is_some());
+    let (due, fresh) = (e.at(), p - e.at() < RING_S);
+    let left = |span: &mut f64| *span = (*span - (p - due)).max(0.0);
+    let (s, what) = match &mut e.kind {
+        EventKind::Guitar { ev, ahead, .. } => {
+            *ahead = 0.0;
+            match ev {
+                G::Nop => return,
+                G::Fret { s, .. } => {
+                    hands.retain(|h| h.0 != (ch, *s, Hand::Bend));
+                    (*s, Hand::Fret)
+                }
+                G::Slide { s, secs, .. } => {
+                    left(secs);
+                    (*s, Hand::Fret)
+                }
+                G::Bend { s, secs, .. } => {
+                    left(secs);
+                    (*s, Hand::Bend)
+                }
+                G::Vibrato { s, .. } => (*s, Hand::Vibrato),
+                G::Damp { s, .. } => {
+                    let s = *s;
+                    hands.retain(|h| {
+                        !(h.0 .0 == ch && h.0 .2 == Hand::Sound && (s == ALL || h.0 .1 == s))
+                    });
+                    return;
+                }
+                G::Pluck { s, .. } => (*s, Hand::Sound),
+                G::Strum { .. } => {
+                    hands.retain(|h| !(h.0 .0 == ch && h.0 .2 == Hand::Sound));
+                    (ALL, Hand::Sound)
+                }
+            }
+        }
+        EventKind::Violin { ev, ahead, .. } => {
+            *ahead = 0.0;
+            match ev {
+                V::Nop => return,
+                V::Finger { s, glide_secs, .. } => {
+                    left(glide_secs);
+                    (*s, Hand::Fret)
+                }
+                V::Vib { s, .. } => (*s, Hand::Vibrato),
+                V::BowLift | V::Damp { .. } => {
+                    hands.retain(|h| !(h.0 .0 == ch && h.0 .2 == Hand::Sound));
+                    return;
+                }
+                V::Bow { .. } => {
+                    hands.retain(|h| !(h.0 .0 == ch && h.0 .2 == Hand::Sound));
+                    (ALL, Hand::Sound)
+                }
+                V::Pizz { s, .. } => (*s, Hand::Sound),
+            }
+        }
+        _ => return,
+    };
+    // A bow stroke lasts until it is lifted; a pluck dies on its own
+    let bowed = matches!(e.kind, EventKind::Violin { ev: V::Bow { .. }, .. });
+    hands.retain(|h| h.0 != (ch, s, what));
+    if what != Hand::Sound || fresh || bowed {
+        hands.push(((ch, s, what), e));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::{parse_song_text, render_offline_set, render_offline_solo};
+
+    const RATE: f32 = 48000.0;
+
+    fn rms(x: &[(f32, f32)]) -> f32 {
+        (x.iter().map(|(l, r)| l * l + r * r).sum::<f32>() / x.len().max(1) as f32).sqrt()
+    }
+
+    fn db(a: f32, b: f32) -> f32 {
+        20.0 * (a / b).log10()
+    }
+
+    fn cut(text: &str, a: Audition) -> Vec<(f32, f32)> {
+        let mut song = parse_song_text(text).unwrap();
+        let cut = a.cut(&mut song).unwrap();
+        let pre = (cut.preroll_s * RATE as f64).round() as usize;
+        let n = cut.length_s.map_or(usize::MAX, |s| (s * RATE as f64).round() as usize);
+        render_offline_set(&song, RATE, cut.heard).skip(pre).take(n).collect()
+    }
+
+    fn range(r: &str) -> Audition {
+        Audition { range: Some(r.into()), preroll: 1.0, ..Audition::default() }
+    }
+
+    const PADS: &str = "bpm 120\ntail 1\nsection A 0..8\nsection B 8..16\n\
+        automate bpm\n120 90:8\n\
+        track pad\n[C3 E3 G3]:16\n\
+        track bass duck=0.8\n(E2:0.5 R:0.5)x16\n\
+        track kick kit=909\n(BD R)x8\n";
+
+    /// A range is as long as its beats are through the tempo lane, and as
+    /// loud as the same span of the whole song, a chord held since before
+    /// it included.
+    #[test]
+    fn a_range_sounds_like_its_span_of_the_song() {
+        let song = parse_song_text(PADS).unwrap();
+        let f = song.clock.time_of.clone().unwrap();
+        let (a, b) = ((f(8.0) * 48000.0).round() as usize, (f(16.0) * 48000.0).round() as usize);
+        let full: Vec<_> = render_offline_solo(&song, RATE, None).skip(a).take(b - a).collect();
+        for spec in ["B", "8..16", "A.end..B.end"] {
+            let part = cut(PADS, range(spec));
+            assert!(part.len().abs_diff(b - a) <= 1, "{spec}: {} vs {}", part.len(), b - a);
+            let d = db(rms(&part), rms(&full));
+            assert!(d.abs() < 1.0, "{spec}: {d:.2} dB off");
+        }
+        // an open range runs through the tail
+        let open = cut(PADS, range("B.."));
+        assert!(open.len() > b - a + 40000, "{}", open.len());
+        // from the top nothing is approximate
+        let head = cut(PADS, range("..4"));
+        let whole: Vec<_> = render_offline_solo(&song, RATE, None).take(head.len()).collect();
+        assert_eq!(head, whole);
+    }
+
+    /// A recording started long before the range is at the place it would
+    /// have reached.
+    #[test]
+    fn a_reel_under_way_is_at_its_place() {
+        let text = "bpm 120\ntail 4\ntrack a\nC4:1 E4:1 G4:1 C5:1 D3:1 F5:1 A3:1 B4:1\n\
+            bounce tune from 0..8 tracks=a\n\
+            track mem sample=@tune mode=oneshot root=C3\n>8 C3:0.5 R:7.5\n";
+        let full: Vec<_> = render_offline_solo(&parse_song_text(text).unwrap(), RATE, None).collect();
+        let part = cut(text, range("13..14"));
+        let at = (6.5 * 48000.0) as usize;
+        // The best fit within 3 ms either way: the tape's wander, whose
+        // phase starts elsewhere, moves both a little
+        let fit = |lag: usize| {
+            let (mut dot, mut aa, mut bb) = (0.0f64, 0.0f64, 0.0f64);
+            for (x, y) in full[at - 144 + lag..].iter().zip(&part) {
+                dot += (x.0 * y.0) as f64;
+                aa += (x.0 * x.0) as f64;
+                bb += (y.0 * y.0) as f64;
+            }
+            assert!(aa > 1e-3, "the reel sounds");
+            dot / (aa * bb).sqrt()
+        };
+        let r = (0..288).map(fit).fold(-1.0, f64::max);
+        // (0.84 here; what is left is the room and the tape, modulated from
+        // other phases. Half a beat off is another note, near 0.)
+        assert!(r > 0.8, "correlation {r:.3}");
+    }
+
+    /// A solo keeps what keys and drives it, and drops the rest; its level
+    /// is its stem's.
+    #[test]
+    fn a_solo_keeps_its_sources_and_drops_the_rest() {
+        let a = Audition { solo: vec!["bass".into()], ..Audition::default() };
+        let mut song = parse_song_text(PADS).unwrap();
+        let bass = song.tracks.iter().find(|t| t.0 == "bass").unwrap().1;
+        let pad = song.tracks.iter().find(|t| t.0 == "pad").unwrap().1;
+        let stem: Vec<_> = render_offline_solo(&song, RATE, Some(bass)).collect();
+        a.cut(&mut song).unwrap();
+        let on = |c: u16| song.events.iter().any(|e| {
+            matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == c)
+        });
+        assert!(on(bass) && !on(pad), "the pad is gone, the bass is not");
+        assert!(on(crate::drums::DRUM_CHANNEL), "the kick still ducks it");
+        let solo = cut(PADS, a);
+        assert!(db(rms(&solo), rms(&stem)).abs() < 0.5);
+        // muting the others is the same thing
+        let m = Audition { mute: vec!["pad".into(), "kick".into()], ..Audition::default() };
+        assert_eq!(solo, cut(PADS, m));
+    }
+
+    /// A member of one bus, soloed in a song with two, does not bring its
+    /// bus mates (each further bus used to widen the solo again).
+    #[test]
+    fn a_solo_through_the_first_of_two_buses_is_alone() {
+        let song = |loud: bool| {
+            format!(
+                "bpm 120\ntail 0\ntrack a\nR:4\ntrack b\n{}\ntrack c\nC3:4\ntrack d\nC4:4\n\
+                 bus one tracks=a,b\nbus two tracks=c,d\n",
+                if loud { "C4:4" } else { "R:4" }
+            )
+        };
+        let s = parse_song_text(&song(true)).unwrap();
+        let a = s.tracks.iter().find(|t| t.0 == "a").unwrap().1;
+        let out: Vec<_> = render_offline_solo(&s, RATE, Some(a)).collect();
+        assert!(rms(&out) < 1e-3, "{}", rms(&out));
+    }
+
+    #[test]
+    fn a_bad_range_says_why() {
+        let bad = |r: &str| {
+            let mut song = parse_song_text(PADS).unwrap();
+            range(r).cut(&mut song).unwrap_err()
+        };
+        assert!(bad("NOPE").contains("A 0..8, B 8..16"));
+        assert!(bad("8..NOPE").contains("not a beat or a section"));
+        assert!(bad("8..4").contains("ends before"));
+        assert!(bad("400..500").contains("the song ends at"));
+        let mut song = parse_song_text(PADS).unwrap();
+        let e = Audition { solo: vec!["celesta".into()], ..Audition::default() }.cut(&mut song);
+        assert!(e.unwrap_err().contains("pad bass kick"));
+    }
+
+    #[test]
+    fn flags_leave_the_other_arguments() {
+        let mut args: Vec<String> =
+            "a.song --solo x,y --range A..B out.wav --preroll 2s".split(' ').map(Into::into).collect();
+        let a = Audition::from_args(&mut args).unwrap();
+        assert_eq!(args, ["a.song", "out.wav"]);
+        assert_eq!((a.preroll, a.solo.len(), a.range.as_deref()), (2.0, 2, Some("A..B")));
+        assert!(Audition::from_args(&mut vec!["--range".to_string()]).is_err());
+    }
+}

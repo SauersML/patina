@@ -1,19 +1,25 @@
 //! Fast offline guitar / song iteration without the desktop app dependencies.
 //! cargo run --no-default-features --example bounce -- IN.song OUT.wav
-//! Uses the same loader, sample rate and float WAV writer as --play --render.
-use patina::{render, song};
+//! Uses the same loader, sample rate and float WAV writer as --play --render,
+//! and takes the same render flags (--range, --solo, --mute, --threads ...).
+//! docs/performance.md has the build line that renders fastest.
+use patina::{audition, render, song};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("usage: bounce IN.song OUT.wav [options]\n\n{}\n{}", render::RenderOptions::USAGE, audition::USAGE);
+        return Ok(());
+    }
+    let options = render::RenderOptions::from_args(&mut args)?;
     let (input, output) = match args.as_slice() {
         [input, output] => (input, output),
         [play, input, write, output] if play == "--play" && write == "--render" => (input, output),
-        _ => return Err("usage: bounce IN.song OUT.wav".into()),
+        _ => return Err("usage: bounce IN.song OUT.wav [--range A..B] [--solo a,b] [--mute a,b] (--help for all)".into()),
     };
     if !output.to_ascii_lowercase().ends_with(".wav") {
         return Err("output must be a .wav file".into());
     }
-    let score = song::load_song(input)?;
-    render::render_to_wav(&score, output, true, render::SampleFormat::Float32)?;
+    render::render_with(song::load_song(input)?, output, &options)?;
     Ok(())
 }
