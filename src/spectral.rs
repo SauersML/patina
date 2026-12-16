@@ -67,22 +67,10 @@ pub(crate) fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && n <= FFT_MAX, "fft size {n}");
     let im = &mut im[..n];
-    // Bit-reversal permutation
-    for i in 1..n {
-        let j = i.reverse_bits() >> (usize::BITS - n.ilog2());
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
+    reverse(re, im, 1..n);
     let mut half = 1;
     while half < n {
-        match half {
-            // (by name, so that these two are compiled for their length)
-            1 => stage(re, im, 1, inverse),
-            2 => stage(re, im, 2, inverse),
-            _ => stage(re, im, half, inverse),
-        }
+        join(re, im, half, inverse);
         half *= 2;
     }
     if inverse {
@@ -93,7 +81,96 @@ pub(crate) fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
     }
 }
 
+/// The numbers a piece of a long transform goes through: half as many
+/// butterflies.
+pub(crate) const CHUNK: usize = 8192;
+
+/// How many pieces a transform of `n` (CHUNK or more) comes in.
+pub(crate) fn fft_pieces(n: usize) -> usize {
+    n / CHUNK * (1 + n.ilog2() as usize)
+}
+
+/// Piece `i` of `fft(re, im, inverse)`, for a caller that spreads a long
+/// transform over many blocks. All of them in order are the same butterflies
+/// on the same numbers, so the same bits; only the inverse's 1/N is left to
+/// the caller.
+pub(crate) fn fft_piece(re: &mut [f32], im: &mut [f32], inverse: bool, i: usize) {
+    let n = re.len();
+    debug_assert!(n.is_power_of_two() && (CHUNK..=FFT_MAX).contains(&n), "fft size {n}");
+    let im = &mut im[..n];
+    let (chunks, within) = (n / CHUNK, CHUNK.ilog2() as usize);
+    if i < chunks {
+        reverse(re, im, i * CHUNK..(i + 1) * CHUNK);
+    } else if i < chunks * (1 + within) {
+        // The stages that stay within a chunk, one chunk after another
+        let (chunk, bits) = ((i - chunks) / within, (i - chunks) % within);
+        let part = chunk * CHUNK..(chunk + 1) * CHUNK;
+        join(&mut re[part.clone()], &mut im[part], 1 << bits, inverse);
+    } else {
+        // The wider ones, a stretch of a row at a time
+        const ROW: usize = CHUNK / 2;
+        let i = i - chunks * (1 + within);
+        let (half, at) = (CHUNK << (i / chunks), i % chunks * ROW);
+        let (group, k) = (at / half * 2 * half, at % half);
+        let (cos, sin) = twiddles();
+        let (wr, wi) = (&cos[half - 1 + k..][..ROW], &sin[half - 1 + k..][..ROW]);
+        let (ar, br) = re[group..][..2 * half].split_at_mut(half);
+        let (ai, bi) = im[group..][..2 * half].split_at_mut(half);
+        let conj = if inverse { -1.0f32 } else { 1.0 };
+        butterflies(&mut ar[k..][..ROW], &mut ai[k..][..ROW], &mut br[k..][..ROW], &mut bi[k..][..ROW], wr, wi, conj);
+        work::add(ROW);
+    }
+}
+
+/// Swap each number of `range` with the one at its place read backwards in
+/// binary, where that lies further on.
+#[inline(always)]
+fn reverse(re: &mut [f32], im: &mut [f32], range: std::ops::Range<usize>) {
+    let n = re.len();
+    work::add(range.len());
+    for i in range {
+        let j = i.reverse_bits() >> (usize::BITS - n.ilog2());
+        if i < j {
+            re.swap(i, j);
+            im.swap(i, j);
+        }
+    }
+}
+
 /// Join every two neighbouring transforms of length `half` into one.
+#[inline(always)]
+fn join(re: &mut [f32], im: &mut [f32], half: usize, inverse: bool) {
+    work::add(re.len() / 2);
+    match half {
+        // (by name, so that these two are compiled for their length)
+        1 => stage(re, im, 1, inverse),
+        2 => stage(re, im, 2, inverse),
+        _ => stage(re, im, half, inverse),
+    }
+}
+
+/// How much the transforms and the bodies' products have done on this
+/// thread, for the tests that hold a block to its share: a butterfly, a
+/// product or a number moved counts one. Nothing outside the tests.
+pub(crate) mod work {
+    #[cfg(test)]
+    thread_local! {
+        static DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[inline(always)]
+    pub(crate) fn add(_n: usize) {
+        #[cfg(test)]
+        DONE.set(DONE.get() + _n);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn done() -> usize {
+        DONE.get()
+    }
+}
+
+/// `join`, compiled for a length of its own where that is a constant.
 #[inline(always)]
 fn stage(re: &mut [f32], im: &mut [f32], half: usize, inverse: bool) {
     let (cos, sin) = twiddles();
@@ -482,6 +559,34 @@ mod tests {
             fft(&mut r, &mut i_, true);
             for k in 0..n {
                 assert!((r[k] - want[k]).abs() < 1e-4, "size {n} round trip at {k}");
+            }
+        }
+    }
+
+    /// A long transform eaten a slice at a time is the same cake, to the bit,
+    /// both ways, at every size that comes in pieces.
+    #[test]
+    fn a_cake_in_slices_is_the_same_cake() {
+        let mut seed = 7u32;
+        for n in [CHUNK, 2 * CHUNK, FFT_MAX] {
+            let mut noise = || (0..n).map(|_| crate::rng::bipolar(&mut seed)).collect::<Vec<f32>>();
+            let (re, im) = (noise(), noise());
+            for inverse in [false, true] {
+                let (mut wr, mut wi) = (re.clone(), im.clone());
+                fft(&mut wr, &mut wi, inverse);
+                let (mut pr, mut pi) = (re.clone(), im.clone());
+                for i in 0..fft_pieces(n) {
+                    let before = work::done();
+                    fft_piece(&mut pr, &mut pi, inverse, i);
+                    let did = work::done() - before;
+                    assert!((1..=CHUNK).contains(&did), "size {n}, piece {i} did {did}");
+                }
+                let scale = if inverse { 1.0 / n as f32 } else { 1.0 };
+                for k in 0..n {
+                    let (a, b) = ((wr[k], wi[k]), (pr[k] * scale, pi[k] * scale));
+                    let same = a.0.to_bits() == b.0.to_bits() && a.1.to_bits() == b.1.to_bits();
+                    assert!(same, "size {n}, inverse {inverse}, bin {k}: {a:?} whole, {b:?} in pieces");
+                }
             }
         }
     }
