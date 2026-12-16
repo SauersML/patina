@@ -1,6 +1,6 @@
 // The plugin editor: Patina's front panel inside a host-provided window.
 // Pure egui over the shared design system (crate::panel) — the same knobs,
-// glass, and glyphs as the standalone app, laid out for the 56 host
+// glass, and glyphs as the standalone app, laid out for the host
 // parameters in src/host_params.rs. Everything a host format needs to show
 // this panel is the `ParamHost` trait; the AU front end (src/au/cocoa.rs)
 // implements it over its parameter atomics + AUEventListener notifications,

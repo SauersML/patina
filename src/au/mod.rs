@@ -75,6 +75,51 @@ struct Engine {
     /// It MUST NOT be out_l/out_r: interleaving into out_l while reading
     /// out_l overwrites samples the loop has not consumed yet.
     interleaved: Vec<f32>,
+    /// MIDI for the next block, by the sample it lands on.
+    pending: Vec<(u32, MidiEvent)>,
+}
+
+/// How many MIDI messages can wait for one block.
+const PENDING_EVENTS: usize = 256;
+
+#[derive(Clone, Copy)]
+enum MidiEvent {
+    On { channel: u8, note: u8, velocity: f32 },
+    Off { channel: u8, note: u8 },
+    Control { cc: u8, value: f32 },
+    /// Semitones.
+    Bend(f32),
+}
+
+impl MidiEvent {
+    fn send(self, vm: &mut VoiceManager) {
+        match self {
+            MidiEvent::On {
+                channel,
+                note,
+                velocity,
+            } => host_params::note_on(vm, channel, note, velocity),
+            MidiEvent::Off { channel, note } => host_params::note_off(vm, channel, note),
+            MidiEvent::Control { cc, value } => host_params::control_change(vm, cc, value),
+            MidiEvent::Bend(semitones) => vm.set_pitch_bend(semitones),
+        }
+    }
+}
+
+impl Engine {
+    /// Hold `event` until sample `frame` of the next block, behind any
+    /// already waiting for that sample.
+    fn queue(&mut self, frame: u32, event: MidiEvent) {
+        if self.pending.len() == PENDING_EVENTS {
+            // More than a block's worth: send it early, as the render thread
+            // may be the caller and must not grow the queue
+            for (_, event) in self.pending.drain(..) {
+                event.send(&mut self.vm);
+            }
+        }
+        let at = self.pending.partition_point(|&(f, _)| f <= frame);
+        self.pending.insert(at, (frame, event));
+    }
 }
 
 struct UnitState {
@@ -594,6 +639,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
         out_r: vec![0.0; max_frames],
         silence: vec![0.0; max_frames],
         interleaved: vec![0.0; max_frames * 2],
+        pending: Vec::with_capacity(PENDING_EVENTS),
     };
     AuUnit::apply_params(&unit.defs, &unit.values, &mut engine);
     st.engine = Some(engine);
@@ -1115,6 +1161,7 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
         let mut st = unit.state.lock();
         if let Some(engine) = st.engine.as_mut() {
             retired = Some(std::mem::replace(&mut engine.vm, fresh));
+            engine.pending.clear();
             engine.applied.fill(f32::NAN);
             AuUnit::apply_params(&unit.defs, &unit.values, engine);
         }
@@ -1164,11 +1211,25 @@ unsafe extern "C" fn au_render(
                 AuUnit::apply_params(&unit.defs, &unit.values, engine);
 
                 let frames = in_frames as usize;
+                let mut sent = 0;
                 for i in 0..frames {
+                    while let Some(&(frame, event)) = engine.pending.get(sent) {
+                        if frame as usize > i {
+                            break;
+                        }
+                        event.send(&mut engine.vm);
+                        sent += 1;
+                    }
                     let (l, r) = engine.vm.render_next();
                     engine.out_l[i] = l;
                     engine.out_r[i] = r;
                 }
+                // (an offset past the block's end still counts: dropping a
+                // note-off would leave the note hanging)
+                for &(_, event) in &engine.pending[sent..] {
+                    event.send(&mut engine.vm);
+                }
+                engine.pending.clear();
 
                 let buffers = (*io_data).buffers_mut();
                 for (bi, buf) in buffers.iter_mut().enumerate() {
@@ -1293,7 +1354,7 @@ unsafe extern "C" fn au_midi_event(
     status: u32,
     data1: u32,
     data2: u32,
-    _offset_sample_frame: u32,
+    offset_sample_frame: u32,
 ) -> OSStatus {
     let unit = match unit(this) {
         Ok(u) => u,
@@ -1303,34 +1364,30 @@ unsafe extern "C" fn au_midi_event(
     let Some(engine) = st.engine.as_mut() else {
         return noErr;
     };
-    let vm = &mut engine.vm;
 
     let channel = (status & 0x0F) as u8;
-    let note = (data1 & 0x7F) as u8;
-    match status & 0xF0 {
-        0x90 if data2 > 0 => host_params::note_on(vm, channel, note, (data2 & 0x7F) as f32 / 127.0),
-        0x80 | 0x90 => host_params::note_off(vm, channel, note),
-        0xB0 => match data1 {
-            // Mod wheel
-            1 => vm.set_mod_wheel((data2 & 0x7F) as f32 / 127.0),
-            // Sustain pedal
-            64 => vm.set_sustain_pedal(data2 >= 64),
-            // All sound off / all notes off
-            120 | 123 => {
-                vm.set_sustain_pedal(false);
-                for n in 0..128u8 {
-                    vm.note_off(n);
-                }
-            }
-            _ => (),
+    let data1 = (data1 & 0x7F) as u8;
+    let data2 = (data2 & 0x7F) as u8;
+    let value = data2 as f32 / 127.0;
+    let event = match status & 0xF0 {
+        0x90 if data2 > 0 => MidiEvent::On {
+            channel,
+            note: data1,
+            velocity: value,
         },
+        0x80 | 0x90 => MidiEvent::Off {
+            channel,
+            note: data1,
+        },
+        0xB0 => MidiEvent::Control { cc: data1, value },
         0xE0 => {
             // 14-bit wheel; 0.5 is center, spanning +/-2 semitones
-            let raw = ((data2 & 0x7F) << 7 | (data1 & 0x7F)) as f32 / 16383.0;
-            vm.set_pitch_bend((raw - 0.5) * 2.0 * PITCH_BEND_SEMITONES);
+            let raw = ((data2 as u32) << 7 | data1 as u32) as f32 / 16383.0;
+            MidiEvent::Bend((raw - 0.5) * 2.0 * PITCH_BEND_SEMITONES)
         }
-        _ => (),
-    }
+        _ => return noErr,
+    };
+    engine.queue(offset_sample_frame, event);
     noErr
 }
 
@@ -1357,7 +1414,7 @@ unsafe extern "C" fn au_start_note(
     _instrument: MusicDeviceInstrumentID,
     group: MusicDeviceGroupID,
     out_note_instance: *mut NoteInstanceID,
-    _offset_sample_frame: u32,
+    offset_sample_frame: u32,
     params: *const MusicDeviceNoteParams,
 ) -> OSStatus {
     let unit = match unit(this) {
@@ -1373,7 +1430,15 @@ unsafe extern "C" fn au_start_note(
     {
         let mut st = unit.state.lock();
         if let Some(engine) = st.engine.as_mut() {
-            host_params::note_on(&mut engine.vm, (group & 0x0F) as u8, note, velocity);
+            let channel = (group & 0x0F) as u8;
+            engine.queue(
+                offset_sample_frame,
+                MidiEvent::On {
+                    channel,
+                    note,
+                    velocity,
+                },
+            );
         }
     }
     if !out_note_instance.is_null() {
@@ -1386,7 +1451,7 @@ unsafe extern "C" fn au_stop_note(
     this: *mut c_void,
     group: MusicDeviceGroupID,
     note_instance: NoteInstanceID,
-    _offset_sample_frame: u32,
+    offset_sample_frame: u32,
 ) -> OSStatus {
     let unit = match unit(this) {
         Ok(u) => u,
@@ -1394,10 +1459,12 @@ unsafe extern "C" fn au_stop_note(
     };
     let mut st = unit.state.lock();
     if let Some(engine) = st.engine.as_mut() {
-        host_params::note_off(
-            &mut engine.vm,
-            (group & 0x0F) as u8,
-            (note_instance & 0x7F) as u8,
+        engine.queue(
+            offset_sample_frame,
+            MidiEvent::Off {
+                channel: (group & 0x0F) as u8,
+                note: (note_instance & 0x7F) as u8,
+            },
         );
     }
     noErr
@@ -1505,6 +1572,49 @@ mod tests {
 
     fn zero_timestamp() -> AudioTimeStamp {
         unsafe { std::mem::zeroed() }
+    }
+
+    /// Render one block into the unit's own buffers and return the left side.
+    fn render_left(u: &TestUnit, frames: u32) -> Vec<f32> {
+        let ts = zero_timestamp();
+        let mut abl = AudioBufferList {
+            mNumberBuffers: 1,
+            mBuffers: [AudioBuffer {
+                mNumberChannels: 1,
+                mDataByteSize: 0,
+                mData: ptr::null_mut(),
+            }],
+        };
+        unsafe {
+            assert_eq!(
+                au_render(u.0, ptr::null_mut(), &ts, 0, frames, &mut abl),
+                noErr
+            );
+        }
+        let st = u.unit().state.lock();
+        st.engine.as_ref().unwrap().out_l[..frames as usize].to_vec()
+    }
+
+    /// The host says which sample of the block each message lands on. That
+    /// offset used to be dropped, and every note moved to its block's start:
+    /// up to 23 ms of jitter at a 1024-sample buffer.
+    #[test]
+    fn midi_lands_on_its_own_sample() {
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        let u = TestUnit::initialized();
+        // Sent out of order; the note-off is late, and must not be lost
+        unsafe {
+            assert_eq!(au_midi_event(u.0, 0x80, 60, 0, 5000), noErr);
+            assert_eq!(au_midi_event(u.0, 0x90, 60, 127, 512), noErr);
+        }
+        let block = render_left(&u, 1024);
+        let (before, after) = (peak(&block[..512]), peak(&block[512..]));
+        assert!(after > 0.0, "the note never sounded");
+        assert!(before < 0.01 * after, "{before} before the note, {after} after");
+        let st = u.unit().state.lock();
+        let engine = st.engine.as_ref().unwrap();
+        assert!(engine.pending.is_empty());
+        assert!(!engine.vm.voices.iter().any(|v| v.is_held()), "a hung note");
     }
 
     /// One interleaved-stereo buffer whose storage the unit has to supply.
@@ -2137,6 +2247,7 @@ mod tests {
                     }
                 }
             }
+            render_left(&u, 64);
             assert_eq!(au_sysex(u.0, ptr::null(), 0), noErr);
 
             let params = MusicDeviceNoteParams {
