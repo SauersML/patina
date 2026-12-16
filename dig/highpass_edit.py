@@ -1,5 +1,6 @@
-"""highpass_edit.py TREE before|log: two changed copies of the engine, for dig/highpass-songs.sh only.
+"""highpass_edit.py TREE before|log|nudge: three changed copies of the engine, for dig/highpass-songs.sh only.
 before: the high-pass isn't put on the new patch's cutoff at a hand-over, it glides there, as until 12 December.
+nudge: every high-pass 0.01 % higher, which nobody hears: what chance does to a song.
 log: says for every note which cutoff the card's high-pass really has and which one it should have. Changes no sound."""
 import os, sys
 tree, what = sys.argv[1:3]
@@ -34,6 +35,10 @@ elif what == "log":
          "    for (name, channel) in &song.tracks {\n"
          "        eprintln!(\"HPFTRACK {channel} {name}\");\n"
          "    }\n")
+elif what == "nudge":
+    swap("src/hpf.rs", "        self.target_cutoff = cutoff.clamp(16.0, ceiling);\n",
+         "        let cutoff = if cutoff > 16.0 { cutoff * 1.0001 } else { cutoff };\n"
+         "        self.target_cutoff = cutoff.clamp(16.0, ceiling);\n")
 else:
-    sys.exit("before or log")
+    sys.exit("before, log or nudge")
 print(f"{tree}: {what}")
