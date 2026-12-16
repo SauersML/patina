@@ -242,8 +242,11 @@ pub struct Cuts {
     pub join: Vec<(f64, f64)>,
 }
 
-/// A cut this close to a legato border moves the border.
-const NUDGE_S: f64 = 0.030;
+/// A cut this close to a legato border the tuner heard moves that border: a
+/// hand puts it at the bottom of a dip, the tuner where the voice is back.
+const NUDGE_S: f64 = 0.100;
+/// A note cut shorter than this is a slip of the hand.
+const SCRAP_S: f64 = 0.030;
 /// A cut between two notes closer than this is there already.
 const CONSONANT_S: f64 = 0.100;
 
@@ -272,8 +275,9 @@ fn recut(
         }
     }
     let nudge = (NUDGE_S / hop).round() as usize;
-    for &t in &cuts.cut {
-        let at = (t / hop).round() as usize;
+    let scrap = (SCRAP_S / hop).round() as usize;
+    let by_hand: Vec<usize> = cuts.cut.iter().map(|t| (t / hop).round() as usize).collect();
+    for (t, &at) in cuts.cut.iter().zip(&by_hand) {
         if spans.iter().any(|s| s.0 == at) {
             continue; // there is a border already
         }
@@ -288,13 +292,19 @@ fn recut(
         };
         let (a, b, legato) = spans[k];
         let next_legato = spans.get(k + 1).map_or(false, |s| s.2);
-        if at - a < nudge && legato {
+        // the nearer border moves here, but never one that was set by hand:
+        // cut at both its ends, a note can be shorter than NUDGE_S
+        let moves = |border: usize, legato: bool| {
+            legato && border.abs_diff(at) <= nudge && !by_hand.contains(&border)
+        };
+        let (left, right) = (moves(a, legato), moves(b, next_legato));
+        if left && (!right || at - a <= b - at) {
             spans[k - 1].1 = at;
             spans[k].0 = at;
-        } else if b - at < nudge && next_legato {
+        } else if right {
             spans[k].1 = at;
             spans[k + 1].0 = at;
-        } else if at - a < nudge || b - at < nudge {
+        } else if at - a < scrap || b - at < scrap {
             warnings.push(format!("tune: cut @{}s is too close to the note's end", t));
         } else {
             spans[k].1 = at;
@@ -641,11 +651,22 @@ mod tests {
         // a cut in a held note makes two, the second legato
         let halves = vec![(0, 50, false), (50, border, true), d4, g4];
         assert_eq!(spans(&[0.25], &[]), (halves, 0));
-        // beside a legato border it moves the border and leaves no crumb
+        // up to 100 ms beside a legato border it moves the border and leaves
+        // no crumb
         let moved = |at: usize| vec![(0, at, false), (at, d4.1, true), g4];
-        for at in [border - 4, border + 4] {
-            assert_eq!(spans(&[at as f64 * 0.005], &[]), (moved(at), 0));
+        let secs = |at: usize| at as f64 * 0.005;
+        for at in [border - 20, border - 12, border - 4, border + 4, border + 20] {
+            assert_eq!(spans(&[secs(at)], &[]), (moved(at), 0));
         }
+        // a shorter note is cut at both its ends, in any order, wherever the
+        // tuner hears the border
+        for (a, b) in [(border - 14, border), (border - 10, border + 4), (border + 3, border + 15)] {
+            let short = vec![(0, a, false), (a, b, true), (b, d4.1, true), g4];
+            assert_eq!(spans(&[secs(a), secs(b)], &[]), (short.clone(), 0));
+            assert_eq!(spans(&[secs(b), secs(a)], &[]), (short, 0));
+        }
+        // two cuts 10 ms apart are one
+        assert_eq!(spans(&[secs(50), secs(52)], &[]).1, 1);
         // a join takes everything between the two notes, a rest too
         assert_eq!(spans(&[], &[(0.0, 1.0)]), (vec![(0, d4.1, false), g4], 0));
         assert_eq!(spans(&[], &[(0.0, 1.65)]), (vec![(0, g4.1, false)], 0));
