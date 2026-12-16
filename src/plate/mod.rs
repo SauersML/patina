@@ -873,7 +873,10 @@ impl PlateInstrument {
             let q = &mut self.plates[i];
             if let Some((from, oct, x, step, power)) = q.bend {
                 let x = (x + 32.0 * step).min(1.0);
-                q.hz = from * (oct * x.powf(power)).exp2();
+                let hz = from * (oct * x.powf(power)).exp2();
+                // (the player hears the bend coming, and does not undo it)
+                q.bows.iter_mut().for_each(|b| b.want *= hz / q.hz);
+                q.hz = hz;
                 q.bend = (x < 1.0).then_some((from, oct, x, step, power));
                 q.dirty = true;
             }
@@ -1137,15 +1140,35 @@ mod tests {
         p.note_on(50, 146.83, 0.7);
         run(&mut p, 2.2);
         assert!(p.plates[0].stretching && p.plates[0].file[12] < 0.95);
+        let off = cents_from(&mut p, 1.0, 146.83);
+        assert!(off.abs() < 10.0, "{off} cents");
+    }
+
+    /// How far from `hz` the next `seconds` sound.
+    fn cents_from(p: &mut PlateInstrument, seconds: f64, hz: f64) -> f64 {
         let (mut was, mut times) = (0.0, Vec::new());
-        for n in 0..48000 {
+        for n in 0..(seconds * 48000.0) as usize {
             let (l, _) = p.render(0.0);
             if was < 0.0 && l >= 0.0 {
                 times.push(n as f64 - (l / (l - was)) as f64);
             }
             was = l;
         }
-        let hz = (times.len() - 1) as f64 * 48000.0 / (times[times.len() - 1] - times[0]);
-        assert!((1200.0 * (hz / 146.83).log2()).abs() < 10.0, "{} Hz", hz);
+        let heard = (times.len() - 1) as f64 * 48000.0 / (times[times.len() - 1] - times[0]);
+        1200.0 * (heard / hz).log2()
+    }
+
+    /// `D3>D#3`, loud: the ear that keeps the note in tune follows the bend.
+    #[test]
+    fn a_loud_bowed_note_keeps_its_bend() {
+        let mut p = plate(17.0);
+        p.p.excite = 1;
+        p.note_on(50, 146.83, 0.7);
+        run(&mut p, 1.0);
+        p.bend(50, 1.0, 0.5, 1.0);
+        run(&mut p, 2.5);
+        assert!(p.plates[0].stretching);
+        let off = cents_from(&mut p, 1.0, 155.56);
+        assert!(off.abs() < 10.0, "{off} cents");
     }
 }
