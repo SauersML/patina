@@ -1369,3 +1369,56 @@ fn the_tape_deck_running_out_of_heads_is_recorded() {
     assert_eq!(s.len(), 1);
     assert!(s[0].head && s[0].victim == ch && s[0].held == 1, "{s:?}");
 }
+
+/// `lfo_per_beat 3` turns three times a beat at any tempo, begins at its low
+/// end with a note struck from silence, and runs on through a slurred one.
+#[test]
+fn an_lfo_in_beats_follows_the_tempo_and_starts_with_the_note() {
+    let sr = 48_000.0;
+    for bpm in [90.0, 140.0] {
+        let mut vm = VoiceManager::new(sr, 4);
+        let p = ParamValues { lfo_per_beat: 3.0, lfo_filter: 1.0, mono: true, ..Default::default() };
+        vm.set_tempo(bpm);
+        vm.set_channel_params(3, p);
+        let beat = (sr as f64 * 60.0 / bpm) as usize;
+        for _ in 0..beat / 7 {
+            vm.render_next();
+        }
+        // the LFO's reach into the filter, 0 at its low end and 1 at its top
+        let scale = |vm: &VoiceManager| 0.5 + 0.5 * vm.channel_lfos.get(&3).unwrap().modulation.1;
+        vm.note_on_channel(41, 0.8, 3);
+        vm.render_next();
+        assert!(scale(&vm) < 0.01, "a note from silence starts closed: {}", scale(&vm));
+        // the tops of the next two beats, a slurred note between them
+        let (mut tops, mut before, mut rising) = (0, scale(&vm), true);
+        for i in 0..2 * beat {
+            if i == beat / 2 {
+                vm.note_on_channel(44, 0.8, 3);
+            }
+            vm.render_next();
+            let now = scale(&vm);
+            assert!((now - before).abs() < 0.01, "the slur made the LFO jump");
+            if rising && now < before {
+                tops += 1;
+            }
+            rising = now >= before;
+            before = now;
+        }
+        assert_eq!(tops, 6, "at {bpm} BPM");
+    }
+}
+
+/// With the rate in Hz a note leaves the LFO where it is, as ever.
+#[test]
+fn an_lfo_in_hertz_runs_free() {
+    let mut vm = VoiceManager::new(48_000.0, 4);
+    vm.set_channel_params(3, ParamValues { lfo_rate: 2.0, lfo_filter: 1.0, ..Default::default() });
+    for _ in 0..9_600 {
+        vm.render_next();
+    }
+    let before = vm.channel_lfos.get(&3).unwrap().modulation.1;
+    vm.note_on_channel(41, 0.8, 3);
+    vm.render_next();
+    let after = vm.channel_lfos.get(&3).unwrap().modulation.1;
+    assert!((after - before).abs() < 0.001, "{before} to {after}");
+}

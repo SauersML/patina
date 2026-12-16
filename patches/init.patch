@@ -55,6 +55,7 @@ lfo_shape 0.5
 lfo_pitch 0
 lfo_filter 0
 lfo_pwm 0
+lfo_per_beat 0
 
 # Filter
 cutoff 9000

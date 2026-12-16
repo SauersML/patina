@@ -470,6 +470,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
     flt (Param::VelEnv,         "Velocity to Filter Envelope", Plain(" oct")),
+    flt (Param::LfoPerBeat,     "LFO Cycles per Beat",   Plain("")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1101,6 +1102,7 @@ mod tests {
             Param::LfoPitch,
             Param::LfoFilter,
             Param::LfoPwm,
+            Param::LfoPerBeat,
         ] {
             assert_eq!(init_value(p), 0.0, "Init sets `{}` on", p.name());
         }

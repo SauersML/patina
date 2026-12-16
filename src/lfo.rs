@@ -37,7 +37,19 @@ impl Lfo {
     /// Bipolar output, -1..+1.
     #[inline]
     pub fn next(&mut self) -> f32 {
-        self.phase += self.rate / self.sample_rate;
+        self.step(self.rate / self.sample_rate)
+    }
+
+    /// Back to the bottom of the cycle, where the rise begins.
+    pub fn restart(&mut self) {
+        self.phase = 0.0;
+    }
+
+    /// One sample, `cycles` further on: a rate that is kept elsewhere (in
+    /// beats, by the song's clock).
+    #[inline]
+    pub fn step(&mut self, cycles: f32) -> f32 {
+        self.phase += cycles;
         if self.phase >= 1.0 {
             self.phase -= 1.0;
         }
