@@ -362,7 +362,7 @@ track five
                 vm.note_off(36 + (i.saturating_sub(2) * 7 % 48) as u8);
             }
             if i == 60 {
-                vm.all_notes_off();
+                vm.panic();
             }
             for _ in 0..1_000 {
                 let (l, r) = black_box(vm.render_next());
@@ -374,6 +374,55 @@ track five
         assert!(peak > 0.001, "{name} is silent");
         if allocations > 0 {
             guilty.push(format!("{name}: {allocations}"));
+        }
+    }
+    assert!(guilty.is_empty(), "allocated: {guilty:?}");
+}
+
+/// A host may send all-sound-off on each of the sixteen channels when it
+/// stops: as many panics between two samples, on every kind of track.
+#[test]
+fn sixteen_panics_at_once_never_allocate() {
+    let mut guilty = Vec::new();
+    for (kind, notes) in [
+        ("", "[A2 E3 A3]:8"),
+        ("vox", "A3:8=AA1"),
+        ("sample=@boom root=A3 loop", "[A3 E4]:8"),
+        ("additive", "[A2 E3 A3]:8"),
+        ("string=pluck str_mute=0", "[A2 E3 A3]:8"),
+        ("modal=gong modal_mute=0", "[A2 E3 A3]:8"),
+        ("guitar=steel", "[A2 E3 A3]:8"),
+        ("violin=strad", "A4:8"),
+        ("cello players=3", "A2:8"),
+        ("piano", "[A2 E3 A3 C4 E4]:8"),
+        ("plate plt_mute=0", "A2:8"),
+    ] {
+        let song = format!(
+            "bpm 120\nautomate reverb_wet\n  0\ntrack beat kit=909\n  BD:1\n\
+             bounce boom from 0..1 tracks=beat\ntrack x {kind}\n  {notes}\n"
+        );
+        let mut vm = VoiceManager::new(48_000.0, 10);
+        let song = parse_song_text(&song).unwrap_or_else(|e| panic!("`{kind}`: {e}"));
+        let beat = song.tracks[0].1;
+        let mut player = Player::new(&mut vm, song);
+        player.cue().store(true, std::sync::atomic::Ordering::Relaxed);
+        // (only the tape needs the drum: it's the track that is heard below)
+        vm.set_channel_param(beat, Param::TrackGain, 0.0);
+        let mut peak = 0.0f32;
+        for _ in 0..48_000 {
+            player.step(&mut vm);
+            let (l, r) = black_box(vm.render_next());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        assert!(peak > 1e-4, "`{kind}` is silent");
+        let before = ALLOCATIONS.get();
+        (0..16).for_each(|_| vm.panic());
+        for _ in 0..4_800 {
+            black_box(vm.render_next());
+        }
+        let allocations = ALLOCATIONS.get() - before;
+        if allocations > 0 {
+            guilty.push(format!("`{kind}`: {allocations}"));
         }
     }
     assert!(guilty.is_empty(), "allocated: {guilty:?}");

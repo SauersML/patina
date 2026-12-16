@@ -1189,6 +1189,15 @@ impl StringInstrument {
         }
     }
 
+    /// Every key up, and a hand on what rings, whatever `str_mute` says.
+    pub fn stop(&mut self) {
+        let mut ctx = self.ctx();
+        ctx.p.mute = 1.0;
+        for v in self.voices.iter_mut().filter(|v| v.active) {
+            v.release(&ctx);
+        }
+    }
+
     pub fn bend(&mut self, key: u8, semitones: f32, seconds: f32, power: f32) {
         let sr = self.sr;
         for v in self.voices.iter_mut().filter(|v| v.held && v.key == key) {
@@ -1676,6 +1685,17 @@ impl ModalInstrument {
         }
     }
 
+    /// Every key up, and a hand on what rings, whatever `modal_mute` says.
+    pub fn stop(&mut self) {
+        let (sr, p) = (self.sr, self.knobs());
+        // (once: every mode is worked out again for it)
+        for v in self.voices.iter_mut().filter(|v| v.active && v.damper != 0.01) {
+            v.held = false;
+            v.damper = 0.01;
+            v.configure(&self.modes, &p, sr);
+        }
+    }
+
     pub fn bend(&mut self, key: u8, semitones: f32, seconds: f32, power: f32) {
         let sr = self.sr;
         for v in self.voices.iter_mut().filter(|v| v.held && v.key == key) {
@@ -1858,6 +1878,20 @@ impl Instrument {
             Body::Piano(p) => p.note_off(key),
             Body::Section(v) => v.note_off(key),
             Body::Plate(p) => p.note_off(key),
+        }
+    }
+
+    /// A panic: every key up, and nothing rings on.
+    pub fn stop(&mut self) {
+        match &mut self.body {
+            Body::String(s) => s.stop(),
+            Body::Modal(m) => m.stop(),
+            Body::Additive(a) => a.stop(),
+            Body::Guitar(g) => g.stop(),
+            Body::Violin(v) => v.stop(),
+            Body::Piano(p) => p.stop(),
+            Body::Section(v) => v.stop(),
+            Body::Plate(p) => p.stop(),
         }
     }
 

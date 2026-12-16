@@ -333,7 +333,7 @@ impl Player {
                 }
             }
             Action::Panic => {
-                vm.all_notes_off();
+                vm.panic();
                 for i in 0..OSC_VOICES {
                     self.release(vm, i);
                 }
