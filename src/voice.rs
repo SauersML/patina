@@ -1394,11 +1394,14 @@ mod tests {
 
     const CIRCUITS: [CircuitModel; 3] = [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital];
 
-    /// A card on `circuit` holding a low sine, a fifth of a second in.
+    /// A card on `circuit` holding a low sine, a fifth of a second in. One
+    /// oscillator: three beat, and a level would depend on the moment.
     fn sine_card(circuit: CircuitModel, resonance: f32) -> Voice {
         let mut v = Voice::new(48000.0, 0);
         v.set_circuit(circuit);
         v.set_waveform(Waveform::Sine);
+        v.set_osc_level(1, 0.0);
+        v.set_osc_level(2, 0.0);
         v.set_filter_cutoff(4000.0);
         v.set_filter_resonance(resonance);
         v.set_filter_env_amount(0.0);
