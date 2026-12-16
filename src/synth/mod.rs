@@ -181,25 +181,26 @@ impl Blocks {
         self.synths.iter().find(|s| s.name == name)
     }
 
-    /// The synth a track asks for: this song's, or `patches/NAME.patch`.
-    pub fn find(&self, name: &str) -> Result<Arc<Synth>, String> {
+    /// The synth a track asks for: this song's, or `NAME.patch` (patch::find;
+    /// `folder` is the song's).
+    pub fn find(&self, name: &str, folder: Option<&std::path::Path>) -> Result<Arc<Synth>, String> {
         if let Some(s) = self.get(name) {
             return Ok(s.clone());
         }
-        let Ok(text) = crate::song::read_patch_file(name) else {
+        let Ok(text) = crate::patch::find(name, folder) else {
             let here: Vec<&str> = self.synths.iter().map(|s| s.name.as_str()).collect();
             return Err(match here.len() {
-                0 => format!("synth={name}: this song has no `synth {name}` block, and there is no patches/{name}.patch"),
+                0 => format!("synth={name}: this song has no `synth {name}` block, and there is no {name}.patch"),
                 _ => format!(
-                    "synth={name}: this song's synths are {}, and there is no patches/{name}.patch",
+                    "synth={name}: this song's synths are {}, and there is no {name}.patch",
                     here.join(" ")
                 ),
             });
         };
-        let file = Blocks::read(&text, &[]).map_err(|m| format!("patches/{name}.patch, {m}"))?;
+        let file = Blocks::read(&text, &[]).map_err(|m| format!("{name}.patch, {m}"))?;
         match file.synths.first() {
             Some(s) => Ok(s.clone()),
-            None => Err(format!("patches/{name}.patch is a patch of the panel's synth, not a synth block: patch={name}")),
+            None => Err(format!("{name}.patch is a patch of the panel's synth, not a synth block: patch={name}")),
         }
     }
 }
