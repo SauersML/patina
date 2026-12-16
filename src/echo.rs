@@ -114,7 +114,9 @@ pub struct Echo {
     feedback: f32,
     pingpong: f32,
     time_target: f32,
-    time_samples: f32,
+    /// (f64: in f32 the last steps of a glide round to nothing, and it
+    /// stops up to 22 samples short)
+    time_samples: f64,
     /// Whether any sound has gone into the lines yet
     fed: bool,
     k_time: f32,
@@ -133,7 +135,7 @@ impl Echo {
             feedback: 0.35,
             pingpong: 0.0,
             time_target: 0.5 * sample_rate,
-            time_samples: 0.5 * sample_rate,
+            time_samples: 0.5 * sample_rate as f64,
             fed: false,
             k_time: approach(TIME_GLIDE_S, sample_rate),
             k_lp: 0.0,
@@ -154,7 +156,7 @@ impl Echo {
     pub fn set_time(&mut self, seconds: f32) {
         self.time_target = seconds.clamp(0.0, MAX_TIME_S) * self.sample_rate;
         if !self.fed {
-            self.time_samples = self.time_target;
+            self.time_samples = self.time_target as f64;
         }
     }
 
@@ -189,14 +191,14 @@ impl Echo {
         let (input_left, input_right) = (fin(input_left), fin(input_right));
         let (send_left, send_right) = (fin(send_left), fin(send_right));
 
-        self.time_samples += self.k_time * (self.time_target - self.time_samples);
+        self.time_samples += self.k_time as f64 * (self.time_target as f64 - self.time_samples);
         let idle = self.wet == 0.0 && send_left == 0.0 && send_right == 0.0;
         let feed_l = input_left * self.wet + send_left;
         let feed_r = input_right * self.wet + send_right;
         self.fed |= feed_l != 0.0 || feed_r != 0.0;
 
-        let tap_l = self.lines[0].read(self.time_samples);
-        let tap_r = self.lines[1].read(self.time_samples);
+        let tap_l = self.lines[0].read(self.time_samples as f32);
+        let tap_r = self.lines[1].read(self.time_samples as f32);
         let y_l = self.filters[0].process(tap_l, self.k_lp, self.k_hp);
         let y_r = self.filters[1].process(tap_r, self.k_lp, self.k_hp);
 
@@ -308,8 +310,12 @@ mod tests {
         assert!((half_way + b - a).abs_diff(gap) <= 1, "{a} and {}", half_way + b);
         echo.set_time(0.5);
         echo.process(0.0, 0.0);
-        let moved = echo.time_samples - 0.125 * SR;
+        let moved = echo.time_samples - 6_000.0;
         assert!(moved > 0.0 && moved < 10.0, "{moved} samples in one step");
+        for _ in 0..3 * 48_000 {
+            echo.process(0.0, 0.0);
+        }
+        assert_eq!(echo.time_samples as f32, 0.5 * SR, "it arrives");
     }
 
     /// In a song: the first hit's echo comes when the song says.
