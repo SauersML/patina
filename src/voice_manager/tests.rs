@@ -1125,7 +1125,7 @@ fn glide_slews_linearly_and_chords_stay_in_tune() {
     vm.note_on(60, 0.8);
     vm.note_on(64, 0.8);
     vm.note_on(67, 0.8);
-    for &n in &[64u8, 67u8] {
+    for n in [60u8, 64, 67] {
         let v = vm.voices.iter().find(|v| v.note == Some(n)).unwrap();
         assert_eq!(
             v.glide_remaining(),
@@ -1133,9 +1133,122 @@ fn glide_slews_linearly_and_chords_stay_in_tune() {
             "chord member {n} must start in tune, not glide in formation"
         );
     }
-    // ...but the chord's FIRST note may glide from the previous line
-    let v60 = vm.voices.iter().find(|v| v.note == Some(60)).unwrap();
-    assert!(v60.glide_remaining().abs() > 0.0);
+}
+
+/// The first note of a chord slides until the second one shows that it is a
+/// chord. Then it is in tune, and nobody else's slide is cut short.
+#[test]
+fn a_chords_first_note_lands_with_the_second() {
+    let (lead, stabs) = (1, 2);
+    let mut vm = VoiceManager::new(44100.0, 8);
+    let patch = ParamValues { glide: 0.2, unison: 2.0, ..ParamValues::neutral() };
+    vm.set_channel_params(lead, patch);
+    vm.set_channel_params(stabs, patch);
+    let wait = |vm: &mut VoiceManager, seconds: f32| {
+        for _ in 0..(44100.0 * seconds) as usize {
+            vm.render_next();
+        }
+    };
+    let slides = |vm: &VoiceManager, note: u8| -> Vec<bool> {
+        let cards = vm.voices.iter().filter(|v| v.note == Some(note));
+        cards.map(|v| v.glide_remaining() != 0.0).collect()
+    };
+    vm.note_on_channel(45, 0.8, lead);
+    vm.note_on_channel(48, 0.8, stabs);
+    wait(&mut vm, 0.1);
+    vm.note_on_channel(69, 0.8, lead);
+    vm.note_on_channel(60, 0.8, stabs);
+    wait(&mut vm, 0.01);
+    assert_eq!(slides(&vm, 60), [true, true], "alone, it slides from the last note");
+    vm.note_on_channel(64, 0.8, stabs);
+    assert_eq!(slides(&vm, 60), [false, false], "a chord's first note is in tune with the others");
+    assert_eq!(slides(&vm, 64), [false, false]);
+    assert_eq!(slides(&vm, 69), [true, true], "another track's note slides on");
+    wait(&mut vm, 0.05);
+    vm.note_on_channel(71, 0.8, lead);
+    assert_eq!(slides(&vm, 69), [true, true], "a line's note slides on under the next one");
+}
+
+/// A track glides from its own last note, whatever another track struck since,
+/// and also when another track strikes on the same beat.
+#[test]
+fn a_track_glides_from_its_own_last_note() {
+    let (bass, pad) = (1, 2);
+    let mut vm = VoiceManager::new(44100.0, 8);
+    let mut patch = ParamValues::neutral();
+    vm.set_channel_params(pad, patch);
+    patch.glide = 0.2;
+    vm.set_channel_params(bass, patch);
+    let wait = |vm: &mut VoiceManager| {
+        for _ in 0..4410 {
+            vm.render_next();
+        }
+    };
+    let slide = |vm: &VoiceManager, note: u8, channel: u16| {
+        let voice = vm.voices.iter().find(|v| v.channel() == channel && v.note == Some(note)).unwrap();
+        voice.glide_remaining()
+    };
+
+    vm.note_on_channel(33, 0.8, bass);
+    assert_eq!(slide(&vm, 33, bass), 0.0, "the first note has nothing to glide from");
+    wait(&mut vm);
+    vm.note_on_channel(81, 0.8, pad);
+    wait(&mut vm);
+    vm.note_on_channel(45, 0.8, bass);
+    assert_eq!(slide(&vm, 45, bass), -1.0, "an octave up, from the bass's own note and not from the pad's");
+    wait(&mut vm);
+    vm.note_on_channel(76, 0.8, pad);
+    vm.note_on_channel(57, 0.8, bass);
+    assert_eq!(slide(&vm, 57, bass), -1.0, "the pad's note on the same beat is no chord with the bass's");
+
+    let (first, second) = (OSC_CHANNEL_BASE, OSC_CHANNEL_BASE + 1);
+    vm.set_channel_params(first, patch);
+    vm.set_channel_params(second, patch);
+    vm.note_on_channel(45, 0.8, first);
+    wait(&mut vm);
+    vm.note_on_channel(57, 0.8, second);
+    assert_eq!(slide(&vm, 57, second), -1.0, "the voices played by id are one player");
+}
+
+/// Three tracks have the panel's sound. Two glide each from its own last note,
+/// the third, by `glide_from=any`, from whatever was struck last.
+#[test]
+fn tracks_on_the_panels_sound_glide_each_from_its_own_note() {
+    use crate::song::{dispatch, parse_song_text, register_part, EventKind, Part};
+    let song = parse_song_text(
+        "bpm 60\n\
+         track a\nA1 A2\nautomate a.glide\n0.5\n\
+         track b\n>0.1 A4 A5\nautomate b.glide\n0.5\n\
+         track c glide_from=any\n>0.2 [E3 B3] [E2 B2]\nautomate c.glide\n0.5\n",
+    )
+    .unwrap();
+    let mut vm = VoiceManager::new(48000.0, 12);
+    register_part(&mut vm, &song, Part::Whole);
+    let mut events = song.events.iter().peekable();
+    let mut slides = Vec::new();
+    for i in 0..60_000 {
+        let mut struck = Vec::new();
+        while let Some(e) = events.next_if(|e| e.time <= i as f64 / 48000.0) {
+            dispatch(&mut vm, &e.kind);
+            if let EventKind::NoteOn { note, channel, .. } = e.kind {
+                struck.push((note, channel));
+            }
+        }
+        for (note, channel) in struck {
+            let card = vm.voices.iter().find(|v| v.note == Some(note) && v.channel() == channel).unwrap();
+            slides.push((note, (card.glide_remaining() * 12.0).round()));
+        }
+        vm.render_next();
+    }
+    let first = [(33, 0.0), (69, 0.0), (52, 17.0), (59, 0.0)];
+    assert_eq!(slides[..4], first, "nothing of its own to glide from yet, and E3 comes from b's A4");
+    let second = [(45, -12.0), (81, -12.0), (40, 41.0), (47, 0.0)];
+    assert_eq!(slides[4..], second, "A2 and A5 an octave from their own, E2 from b's A5");
+
+    for bad in ["track a glide_from=b\nA1\n", "track a kit=909 glide_from=any\nBD\n"] {
+        let said = parse_song_text(bad).err().unwrap_or_default();
+        assert!(said.contains("glide_from="), "{bad:?}: {said:?}");
+    }
 }
 
 /// Channel isolation: a dark channel patch and the bright panel must
