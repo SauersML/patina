@@ -67,6 +67,20 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
     let kind = |ch: u16| instrument_for_channel(ch).and_then(|i| song.instruments.get(i)).map(|i| &i.kind);
     let (mut stop, mut cents) = (Hands::new(), Hands::new());
     let flying = flying(song);
+    // Strings, bells and plates that are bowed sound for as long as the note
+    let bowed = |ch: u16| {
+        song.events.iter().any(|e| match e.kind {
+            EventKind::Param { param: Param::StrExcite | Param::ModalExcite, value, channel } => {
+                channel == ch && value == 2.0
+            }
+            EventKind::Param { param: Param::PltExcite, value, channel } => channel == ch && value == 1.0,
+            _ => false,
+        })
+    };
+    let bowed: Vec<u16> = (0..song.instruments.len())
+        .map(|i| crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16)
+        .filter(|ch| bowed(*ch))
+        .collect();
     for e in &song.events {
         let t = e.at() - zero;
         match &e.kind {
@@ -78,7 +92,8 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
                 let off = cents.remove(&key).unwrap_or(0.0);
                 let bell = matches!(kind(channel), Some(InstrumentKind::Modal(_) | InstrumentKind::Plate(_)));
                 let drum = kit_for_channel(channel).is_some() || slot_for_channel(channel).is_some();
-                let struck = drum || matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_)));
+                let rings = matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_)));
+                let struck = drum || rings && !bowed.contains(&channel);
                 s.begin(key, t, (!drum && !bell).then(|| note as f32 + off / 100.0), !struck);
             }
             &EventKind::NoteOff { note, channel } => s.end((channel, note), t),
@@ -235,6 +250,10 @@ mod tests {
         let guitar = read("bpm 60\ntail 1\ntrack g guitar=steel capo=2 grid=0.5\nxx0232:2=[4]3..\n");
         let names: Vec<_> = guitar.iter().map(|n| n.0.as_str()).collect();
         assert_eq!(names[..2], ["E3", "B3"], "{guitar:?}");
+
+        // the same string plucked rings by itself, bowed it is held
+        let string = |how: &str| read(&format!("bpm 60\ntail 1\ntrack s string={how}\nD3:2\n"))[0].3;
+        assert!(!string("pluck") && string("bow"));
 
         let cello = read("bpm 60\ntail 1\ntrack vc cello\nD3:2 A2:2\n");
         assert_eq!(cello.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["D3", "A2"], "{cello:?}");

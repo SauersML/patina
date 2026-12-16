@@ -338,6 +338,8 @@ struct Track {
     eq: bool,
     /// Another track is keyed, excited or bent by it: it may be silent.
     feeds: bool,
+    /// It sounds because of another: an exciter, a route.
+    fed: bool,
     ear: Ear,
     near: attack::Near,
     tuner: pitch::Tuner,
@@ -509,6 +511,9 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     feeds.extend(mix.routes.iter().map(|r| r.src));
     feeds.extend(mix.spec_sources.iter().map(|s| s.1));
     feeds.extend(song.instruments.iter().filter_map(|i| i.excite));
+    let driven = song.instruments.iter().enumerate().filter(|(_, i)| i.excite.is_some());
+    let driven = driven.map(|(k, _)| crate::physical::INSTRUMENT_CHANNEL_BASE + k as u16);
+    let fed: Vec<u16> = mix.routes.iter().map(|r| r.dst).chain(driven).collect();
     let mut tracks: Vec<Track> = channels
         .iter()
         .map(|(name, channel)| Track {
@@ -527,6 +532,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
             stereo: knob(Param::TrackStereo, *channel).0,
             eq: sets(|p, _| matches!(p, Param::EqLow | Param::EqMid), Some(*channel)),
             feeds: feeds.contains(channel),
+            fed: fed.contains(channel),
             ear: Ear::new(),
             near: attack::Near::new(Arc::clone(&moments)),
             tuner: pitch::Tuner::new(&notes, *channel),
@@ -937,6 +943,7 @@ mod tests {
             stereo: 1.0,
             eq: false,
             feeds: false,
+            fed: false,
             ear: Ear::new(),
             near: attack::Near::new(moments.clone()),
             tuner: pitch::Tuner::new(&notes, t.1),
@@ -1079,7 +1086,7 @@ mod tests {
         assert!(one.contains("Try: pad gain=0.") && one.contains(" % of pad itself"), "{one}");
         // so near each other that no fader helps
         let near = report([960.0, 1040.0], 0.05);
-        assert!(near.contains("Try: another octave for one of them") && !near.contains("gain="), "{near}");
+        assert!(near.contains("Try: another octave for ") && near.contains("no fader frees them all"), "{near}");
     }
 
     /// A track with notes and no sound comes first, unless another listens to it.
@@ -1105,6 +1112,11 @@ mod tests {
         assert!((0.2..0.45).contains(&a) && (0.2..0.45).contains(&b), "{a} {b}");
         let report = heard.report(false, &[]);
         assert!(!report.contains("is hidden") && report.contains("a and b are about equally"), "{report}");
+        // three of them are told once
+        let bass = |hz: f32| move |t: f32| both(0.2 * sine(hz, t));
+        let three = song(&[("a", 1, &bass(60.0)), ("b", 2, &bass(61.2)), ("c", 3, &bass(62.4))]);
+        let lows = three.account().findings.into_iter().filter(|f| f.kind == "low end").collect::<Vec<_>>();
+        assert!(lows.len() <= 1 && lows.iter().all(|f| f.tracks.len() > 1), "{lows:?}");
     }
 
     #[test]
@@ -1175,17 +1187,17 @@ mod tests {
         assert!(report.contains("harp gain="), "{report}");
     }
 
-    /// Two tracks on one key, one of them 20 cents flat; a key that makes no
+    /// Two tracks on one key, one of them 30 cents flat; a key that makes no
     /// sound; and a tone that goes on long after its key was let go.
     #[test]
     fn tuning_missing_and_stuck_notes_are_found() {
-        let flat = |t: f32| both(0.1 * sine(440.0 * (-20f32 / 1200.0).exp2(), t));
+        let flat = |t: f32| both(0.1 * sine(440.0 * (-30f32 / 1200.0).exp2(), t));
         let true_a = |t: f32| both(if t < 4.0 { 0.1 } else { 0.0 } * sine(440.0, t));
         let notes = vec![note(1, 0.0, 3.0, 69.0), note(2, 0.0, 3.5, 69.0), note(2, 8.0, 9.0, 69.0)];
         let heard = song_with(&[("flat", 1, &flat), ("true", 2, &true_a)], notes);
         let account = heard.account();
         let cents = |t: usize| account.cents[t].unwrap();
-        assert!((cents(0) + 20.0).abs() < 2.0 && cents(1).abs() < 2.0, "{:?}", account.cents);
+        assert!((cents(0) + 30.0).abs() < 2.0 && cents(1).abs() < 2.0, "{:?}", account.cents);
         let kinds: Vec<&str> = account.findings.iter().map(|f| f.kind).collect();
         for kind in ["tuning", "silent notes", "stuck note"] {
             assert_eq!(kinds.iter().filter(|k| **k == kind).count(), 1, "{kind} in {kinds:?}");

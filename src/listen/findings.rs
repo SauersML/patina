@@ -4,6 +4,7 @@ use super::attack::{self, Attack};
 use super::score::name;
 use super::*;
 use crate::inserts::{Eq3, EqKnob};
+use crate::physical::instrument_for_channel;
 
 /// What is told first: how bad a kind of finding is, times the share of the
 /// song it holds in (0 to 1). What is broken, whatever the taste, comes before
@@ -19,7 +20,7 @@ const SEMITONE: f32 = 0.05;
 
 /// Less than this in mono, more than this off a peak.
 const MONO_LOSS_DB: f32 = -6.0;
-const LOW_MONO_LOSS_DB: f32 = -2.0;
+const LOW_MONO_LOSS_DB: f32 = -3.0;
 const SHAVED_DB: f32 = 1.0;
 /// That much is told when it is so for this share of the places and in this
 /// many, or when one peak loses SHAVED_ONCE_DB. The limits come from the numbers
@@ -39,14 +40,17 @@ const STEPS_DB: [f32; 7] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0];
 const FADER_TOP: f32 = 4.0;
 /// A narrower `stereo=` than this is no cure: the two sides are opposite.
 const NARROWEST: f32 = 0.195;
-/// A note this far under its track's level makes no sound.
-const SILENT_DB: f32 = -45.0;
-/// Two notes an octave or nothing apart that differ by this much beat; a
-/// track this far off its written pitch is out of tune.
+/// A note this far under its track's level makes no sound. (A ghost note on a
+/// hat is easily 50 dB under a drum track with its kick.)
+const SILENT_DB: f32 = -70.0;
+/// Two notes an octave or nothing apart that differ by this much beat, on two
+/// instruments and with a synth, whose own oscillators are often 14 cents
+/// apart; a track this far off its written pitch is out of tune.
 const CLASH_CENTS: f32 = 12.0;
-const OFF_CENTS: f32 = 10.0;
+const SYNTH_CLASH_CENTS: f32 = 20.0;
+const OFF_CENTS: f32 = 15.0;
 /// A song that stops while it is this near its own loudness is cut off.
-const CUT_OFF_DB: f32 = -40.0;
+const CUT_OFF_DB: f32 = -30.0;
 
 #[derive(Debug)]
 pub(super) struct Finding {
@@ -179,7 +183,7 @@ impl Heard {
         let hidden = self.hidden_tracks(&left);
         self.masking(&hidden, &mut found);
         self.drowned_attacks(&attacks, &hidden, &mut found);
-        self.low_end(&mut found);
+        self.low_end(&hidden, &mut found);
         self.mono(&left, &mut found);
         self.output_stage(&mut found);
         self.missing_notes(&silent, &mut found);
@@ -349,13 +353,15 @@ impl Heard {
                 best = (db, then);
             }
         }
-        if good(&best.1) < HEARD_LEAST {
-            return format!(
-                "another octave for one of them: they share the place around {}, and no fader frees them all",
-                hz(under[0].at_hz)
-            );
-        }
+        let sorry = good(&best.1) < HEARD_LEAST;
         let (db, (left, own)) = best;
+        if sorry {
+            let lost = under.iter().zip(&left).filter(|(_, l)| **l < HEARD_LEAST);
+            let lost: Vec<String> = lost.map(|(h, _)| self.tracks[h.track].name.clone()).collect();
+            // (none of them: then it is the loud one that would go under)
+            let who = if lost.is_empty() { self.tracks[by].name.clone() } else { and(lost.into_iter()) };
+            return format!("another octave for {who}: no fader frees them all");
+        }
         let left = under.iter().zip(left).map(|(h, l)| format!("{} {:.0} %", self.tracks[h.track].name, 100.0 * l));
         let by = &self.tracks[by];
         format!("{} leaves {}, and {:.0} % of {} itself", self.turn(by, -db), and(left), 100.0 * own, by.name)
@@ -438,19 +444,29 @@ impl Heard {
         }
     }
 
-    /// Two tracks that are both strong in the same low band at the same time.
-    fn low_end(&self, out: &mut Vec<Finding>) {
+    /// Tracks that are strong in the same low band at the same time. Where one
+    /// of them hides the other, that is told already.
+    fn low_end(&self, hidden: &[Hidden], out: &mut Vec<Finding>) {
         let low = |t: &Track, f: usize| -> [f32; LOW_BANDS] { std::array::from_fn(|b| t.ear.power[f][b]) };
         // The strongest low band of any track at each moment
         let top: Vec<f32> = (0..self.dry.power.len())
             .map(|f| self.tracks.iter().flat_map(|t| low(t, f)).fold(0.0, f32::max))
             .collect();
         let floor = 1e-3 * top.iter().fold(0.0f32, |m, p| m.max(*p));
+        // Who, where, and in which band
+        let mut pairs: Vec<(Vec<usize>, Vec<Range<usize>>, usize)> = Vec::new();
         for (i, a) in self.tracks.iter().enumerate() {
-            for b in &self.tracks[i + 1..] {
+            for (j, b) in self.tracks.iter().enumerate().skip(i + 1) {
+                let told = |place: usize| {
+                    let both = |h: &&Hidden| (h.track, h.by) == (i, j) || (h.track, h.by) == (j, i);
+                    hidden.iter().filter(both).any(|h| h.runs.iter().any(|r| r.contains(&place)))
+                };
                 let mut at = [0usize; LOW_BANDS];
                 let flags: Vec<bool> = (0..self.places.len())
                     .map(|place| {
+                        if told(place) {
+                            return false;
+                        }
                         let frames = self.frames(place..place + 1);
                         let mut both = 0;
                         for f in frames.clone() {
@@ -466,38 +482,54 @@ impl Heard {
                     })
                     .collect();
                 let runs = runs(&flags);
-                let Some(longest) = runs.iter().max_by_key(|r| r.len()) else {
-                    continue;
-                };
-                let band = (0..LOW_BANDS).max_by_key(|&k| at[k]).unwrap_or(0);
-                let give_way = |to: &Track, t: &Track| match t.ducks {
-                    true => format!("a deeper duck= on {}", t.name),
-                    false => format!("{} with duck=0.5 duck_from={}.BD", t.name, to.name),
-                };
-                let advice = match (a.kick, b.kick) {
-                    (true, false) => give_way(a, b),
-                    (false, true) => give_way(b, a),
-                    _ => {
-                        let sum = |t: &Track| t.ear.power.iter().map(|p| p[band]).sum::<f32>();
-                        let less = if sum(a) < sum(b) { a } else { b };
-                        format!("{} with eq_low=-6 eq_low_freq=150", less.name)
-                    }
-                };
-                out.push(Finding {
-                    weight: LOW_END * runs.iter().map(|r| r.len()).sum::<usize>() as f32 / flags.len() as f32,
-                    kind: "low end",
-                    tracks: vec![a.name.clone(), b.name.clone()],
-                    at: Some(longest.clone()),
-                    text: format!(
-                        "{} and {} are about equally strong around {} at the same time in {}.",
-                        a.name,
-                        b.name,
-                        hz(self.bank.centre[band]),
-                        self.say(longest, runs.len()),
-                    ),
-                    advice: Some(advice),
-                });
+                if !runs.is_empty() {
+                    pairs.push((vec![i, j], runs, (0..LOW_BANDS).max_by_key(|&k| at[k]).unwrap_or(0)));
+                }
             }
+        }
+        // Three that fight are three pairs, and one finding: the longest pair's
+        let places = |runs: &[Range<usize>]| runs.iter().map(|r| r.len()).sum::<usize>();
+        pairs.sort_by_key(|p| std::cmp::Reverse(places(&p.1)));
+        let mut fights: Vec<(Vec<usize>, Vec<Range<usize>>, usize)> = Vec::new();
+        for pair in pairs {
+            match fights.iter_mut().find(|f| pair.0.iter().any(|t| f.0.contains(t))) {
+                Some(f) => pair.0.iter().for_each(|t| {
+                    if !f.0.contains(t) {
+                        f.0.push(*t);
+                    }
+                }),
+                None => fights.push(pair),
+            }
+        }
+        for (who, runs, band) in fights {
+            let Some(longest) = runs.iter().max_by_key(|r| r.len()) else { continue };
+            let names = |of: &[usize]| and(of.iter().map(|t| self.tracks[*t].name.clone()));
+            let kicks: Vec<usize> = who.iter().copied().filter(|t| self.tracks[*t].kick).collect();
+            let advice = match kicks.as_slice() {
+                [kick] => and(who.iter().filter(|t| *t != kick).map(|t| match &self.tracks[*t] {
+                    t if t.ducks => format!("a deeper duck= on {}", t.name),
+                    t => format!("{} with duck=0.5 duck_from={}.BD", t.name, self.tracks[*kick].name),
+                })),
+                _ => {
+                    let sum = |t: usize| self.tracks[t].ear.power.iter().map(|p| p[band]).sum::<f32>();
+                    let most = who.iter().copied().max_by(|a, b| sum(*a).total_cmp(&sum(*b)));
+                    let less: Vec<usize> = who.iter().copied().filter(|t| Some(*t) != most).collect();
+                    format!("{} with eq_low=-6 eq_low_freq=150", names(&less))
+                }
+            };
+            out.push(Finding {
+                weight: LOW_END * places(&runs) as f32 / self.places.len() as f32,
+                kind: "low end",
+                tracks: who.iter().map(|t| self.tracks[*t].name.clone()).collect(),
+                at: Some(longest.clone()),
+                text: format!(
+                    "{} are about equally strong around {} at the same time in {}.",
+                    names(&who),
+                    hz(self.bank.centre[band]),
+                    self.say(longest, runs.len()),
+                ),
+                advice: Some(advice),
+            });
         }
     }
 
@@ -666,8 +698,10 @@ impl Heard {
     fn stuck_notes(&self, out: &mut Vec<Finding>) {
         let end = self.dry.power.len() as f64 * HOP as f64 / RATE as f64;
         for t in &self.tracks {
-            // (a recording plays on by itself, a voice box breathes)
-            if crate::sampler::slot_for_channel(t.channel).is_some() || t.channel == crate::vox::VOX_CHANNEL {
+            // (a recording plays on by itself, a voice box breathes, and a body
+            // that another track drives sounds for as long as that does)
+            let by_itself = crate::sampler::slot_for_channel(t.channel).is_some() || t.channel == crate::vox::VOX_CHANNEL;
+            if by_itself || t.fed || self.lufs(t, t.ear.whole()).is_none() {
                 continue;
             }
             let level = db(t.ear.level(&self.bank, t.ear.whole()));
@@ -773,7 +807,9 @@ impl Heard {
                 let (x, y) = (index(a), index(b));
                 let p = pairs.entry((x.min(y), x.max(y))).or_insert((0.0, 0.0, 0.0, i, j));
                 p.0 += together;
-                if apart > CLASH_CENTS {
+                let real = |n: &Note| instrument_for_channel(n.channel).is_some();
+                let limit = if real(a) && real(b) { CLASH_CENTS } else { SYNTH_CLASH_CENTS };
+                if apart > limit {
                     p.1 += together;
                     if apart > p.2 {
                         (p.2, p.3, p.4) = (apart, i, j);
