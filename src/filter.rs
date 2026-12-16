@@ -129,6 +129,7 @@ const DIGITAL_OPEN_HZ: f32 = 20_000.0;
 /// self-oscillation (4) where a linear loop would grow without bound.
 const DIGITAL_K_MAX: f32 = 3.98;
 
+#[derive(Clone)]
 pub struct LadderFilter {
     model: CircuitModel,
     sample_rate: f32,
@@ -212,8 +213,32 @@ impl LadderFilter {
         self.target_cutoff = cutoff.clamp(16.0, self.sample_rate * 0.45);
     }
 
+    /// Change the circuit, at the level it stands at: each keeps its charge
+    /// on a scale of its own, and the Moog's upside down.
     pub fn set_model(&mut self, model: CircuitModel) {
+        if model == self.model {
+            return;
+        }
+        let had = self.level_per_charge();
         self.model = model;
+        let scale = had / self.level_per_charge();
+        for v in &mut self.v {
+            *v *= scale;
+        }
+        self.vin_prev = 0.0;
+        self.fb_dc = 0.0;
+    }
+
+    /// Program volts at the output for one volt on the last stage.
+    fn level_per_charge(&self) -> f32 {
+        let r = self.resonance;
+        match self.model {
+            CircuitModel::Moog => -(1.0 + 0.3 * r) / (INPUT_ATTEN * self.drive_makeup),
+            CircuitModel::Arp => {
+                (1.0 + 0.65 * r * self.res_cal * 1.02) / (ARP_ATTEN * self.drive_makeup)
+            }
+            CircuitModel::Digital => 1.0 + 0.5 * r.clamp(0.0, DIGITAL_K_MAX),
+        }
     }
 
     pub fn set_resonance(&mut self, resonance: f32) {
