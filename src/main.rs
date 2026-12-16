@@ -71,17 +71,18 @@ where
         Some(path) => {
             let mut song = song::load_song_with_patch(path, patch)?;
             println!("Song: playing {} events", song.events.len());
-            let twin = keys
-                .map(|name| patina::keys::twin(&mut song, name).map_err(|e| format!("--keys {e}")))
-                .transpose()?;
+            let sounds = keys
+                .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
+                .transpose()?
+                .unwrap_or_default();
             let player = song::Player::new(&mut engine, song);
-            if let (Some(name), Some(twin)) = (keys, twin) {
-                println!("Keys: playing {name}");
-                if let Some(caution) = twin.caution {
+            for sound in &sounds {
+                println!("Keys: {}", sound.offer.name);
+                if let Some(caution) = sound.offer.caution {
                     println!("Keys: {caution}");
                 }
-                twin.open(&mut engine);
             }
+            patina::keys::open(sounds, &mut engine);
             Some(player)
         }
         None => None,
@@ -274,6 +275,7 @@ USAGE:
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
+                                             (growl,piano: choose in the window)
     patina --osc <port | address:port>       ... and let other programs play it over
                                              Open Sound Control (also with --play)
     patina --play <song> --render <out.wav>  bounce a song offline, no audio device
@@ -405,9 +407,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(i) => Some(args.get(i + 1).ok_or("--osc takes a port or address:port")?.as_str()),
         None => None,
     };
-    // `--play x.song --keys growl`: the keyboard plays that track's sound
+    // `--play x.song --keys growl`: the keyboard plays that track's sound;
+    // `--keys growl,piano`: the first, and the others at a click
     let keys = match args.iter().position(|a| a == "--keys") {
-        Some(i) => Some(args.get(i + 1).ok_or("--keys takes the name of a track")?.as_str()),
+        Some(i) => Some(args.get(i + 1).ok_or("--keys takes the name of a track, or several: growl,piano")?.as_str()),
         None => None,
     };
     if keys.is_some() && song_path.is_none() {

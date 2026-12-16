@@ -262,18 +262,30 @@ track grand piano
   A3:1
 ";
     let mut guilty = Vec::new();
-    for name in ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand"] {
+    let kinds = ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand"];
+    // (the last: from one sound to the next while keys are down)
+    for name in kinds.into_iter().chain(["growl,lead,tape,steel"]) {
         let mut song = parse_song_text(SONG).unwrap();
-        let twin = keys::twin(&mut song, name).unwrap();
+        let tracks: Vec<u16> = song.tracks.iter().map(|t| t.1).collect();
+        let twins = keys::twins(&mut song, name).unwrap();
         let mut vm = VoiceManager::new(48_000.0, 10);
         let _song = Player::new(&mut vm, song);
-        twin.open(&mut vm);
+        keys::open(twins, &mut vm);
+        // Every track of the song has sounded before the first key goes down
+        // (at gain 0, so that it's the keys that are heard below)
+        for track in tracks {
+            vm.set_channel_param(track, Param::TrackGain, 0.0);
+            vm.note_on_channel(57, 0.1, track);
+            vm.note_off_channel(57, track);
+        }
         let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
         for i in 0..80u32 {
             // (the lowest are drums, the middle ones lie on every instrument)
             let note = 36 + (i * 7 % 48) as u8;
             vm.set_sustain_pedal(i % 16 > 8);
             vm.set_pitch_bend((i % 5) as f32 - 2.0);
+            let next = vm.keys_offers()[i as usize % vm.keys_offers().len()].channel;
+            vm.play_keys_on(next);
             vm.note_on(note, 0.2 + (i % 8) as f32 * 0.1);
             if i % 4 != 0 {
                 vm.note_off(36 + (i.saturating_sub(2) * 7 % 48) as u8);
