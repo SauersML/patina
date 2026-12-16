@@ -1,0 +1,6 @@
+bpm 100
+tail 2
+automate reverb_wet
+0
+track 0 contrabass
+R:1 E1:1p@0.7 G1:1p@0.7 A1:1p@0.7 B1:1p@0.7 D2:1p@0.7 F#2:1p@0.7 A2:1p@0.7 F#2:1p@0.7 G2:1p@0.7 D2:1p@0.7 B1:1p@0.7 G1:1p@0.7 A1:1p@0.7 C#2:1p@0.7 D2:2p@0.7 E1:4p@0.8 F1:4p@0.8
