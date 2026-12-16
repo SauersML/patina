@@ -1108,7 +1108,7 @@ impl SamplerBank {
     /// shared bend/vibrato bus ratio — tape speed follows the wheel.
     pub fn render_next(&mut self, pitch_mult: f32) -> (f32, f32) {
         let mut slots = [(0.0f32, 0.0f32); MAX_SLOTS];
-        self.render_next_slots(pitch_mult, &mut slots);
+        self.render_next_slots(|_| pitch_mult, &mut slots);
         slots.iter().fold((0.0, 0.0), |a, s| (a.0 + s.0, a.1 + s.1))
     }
 
@@ -1116,7 +1116,12 @@ impl SamplerBank {
     /// mixer can give every sample track a REAL strip. (The old single
     /// summed output meant one strip governed the whole deck — per-track
     /// gain/pan/sends/duck on all but the first slot were silently dead.)
-    pub fn render_next_slots(&mut self, pitch_mult: f32, out: &mut [(f32, f32); MAX_SLOTS]) {
+    /// Each slot has its own `pitch_mult`: the player's wheel or the song's.
+    pub fn render_next_slots(
+        &mut self,
+        pitch_mult: impl Fn(usize) -> f32,
+        out: &mut [(f32, f32); MAX_SLOTS],
+    ) {
         let out_rate = self.sample_rate as f64;
 
         for h in self.heads.iter_mut() {
@@ -1133,7 +1138,7 @@ impl SamplerBank {
             // Cross-track FM rides the bend bus, filter FM the cutoff
             // (both exactly 1 unless a route drives this slot)
             let (x_ratio, x_cut) = self.xmod[h.slot];
-            let pitch_mult = pitch_mult * x_ratio;
+            let pitch_mult = pitch_mult(h.slot) * x_ratio;
             let cutoff = cfg.cutoff * x_cut;
 
             // Varispeed: keytrack interval * live pitch knob * tempo-fit
