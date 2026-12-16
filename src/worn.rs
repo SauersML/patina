@@ -29,10 +29,11 @@
 // so everything stays on the beat. Only a note in the song's first instant
 // cannot be sent earlier, and comes up to 27 ms late.
 //
-// Two things still go by the notes as they are sent, not as they are heard: a
-// strip ducked by the notes of a taped track dips that much early, and a track
-// on a taped bus has its own duck and shape that much late. A duck or a shape
-// on the bus itself, or on the taped track, is on time.
+// What listens to the track ahead of its tape hears it that much early: a strip
+// ducked by its notes, a string excited by it. What reaches it ahead of the
+// tape from outside comes that much late: another track's FM, ring or feed, and
+// on a taped bus a track's own duck and shape. Behind the tape all is on time:
+// the taped strip's duck and shape, and what it lends as a route's source.
 
 use crate::rng::{seed, Rng};
 use crate::smoothing::{approach, flush, one_pole};
@@ -483,9 +484,26 @@ fn is_behind(param: Param) -> bool {
     (desk || glitch) && crate::xmod::Dest::of_param(param).is_none()
 }
 
+/// The channel an event plays on, if it is a note or part of one.
+fn plays(kind: &EventKind) -> Option<u16> {
+    match *kind {
+        EventKind::NoteOn { channel, .. }
+        | EventKind::NoteOff { channel, .. }
+        | EventKind::Bend { channel, .. }
+        | EventKind::Tune { channel, .. }
+        | EventKind::SliceOn { channel, .. }
+        | EventKind::Guitar { channel, .. }
+        | EventKind::Violin { channel, .. } => Some(channel),
+        EventKind::VoxLead { .. } => Some(crate::vox::VOX_CHANNEL),
+        EventKind::Param { .. } | EventKind::DuckHit { .. } | EventKind::Clock { .. } => None,
+    }
+}
+
 /// Find the song's machines, and send what plays on each earlier by as much as
 /// it plays late: the track's notes and its instrument's knobs, and for a bus
-/// everything its tracks do. The strip behind the tape stays where it is.
+/// everything its tracks do. The strip behind the tape stays where it is, but
+/// for the knobs set by the time of its first note: those stay ahead of the
+/// note, so that they land at once and don't glide under it (`ChannelMix::fresh`).
 pub(crate) fn even_out(song: &mut Song) {
     let mut most: BTreeMap<u16, [f32; 2]> = BTreeMap::new();
     for e in &song.events {
@@ -509,20 +527,26 @@ pub(crate) fn even_out(song: &mut Song) {
     if song.mix.worn.iter().all(|w| w.1 == 0) {
         return;
     }
+    // When each strip first hears something, as written
+    let mut first: BTreeMap<u16, f64> = BTreeMap::new();
+    for e in &song.events {
+        let Some(channel) = plays(&e.kind) else { continue };
+        let buses = song.mix.buses.iter().filter(|(_, tracks)| tracks.contains(&channel));
+        for strip in buses.map(|b| b.0).chain([channel]) {
+            let at = first.entry(strip).or_insert(e.time);
+            *at = at.min(e.time);
+        }
+    }
     for e in &mut song.events {
         let earlier = match e.kind {
-            EventKind::NoteOn { channel, .. }
-            | EventKind::NoteOff { channel, .. }
-            | EventKind::Bend { channel, .. }
-            | EventKind::Tune { channel, .. }
-            | EventKind::SliceOn { channel, .. }
-            | EventKind::Guitar { channel, .. }
-            | EventKind::Violin { channel, .. } => late(channel) + bus(channel),
-            EventKind::VoxLead { .. } => late(crate::vox::VOX_CHANNEL) + bus(crate::vox::VOX_CHANNEL),
-            EventKind::Param { param, channel, .. } if is_behind(param) => bus(channel),
+            EventKind::Param { param, channel, .. } if is_behind(param) => {
+                let before = first.get(&channel).map_or(true, |first| e.time <= *first);
+                bus(channel) + if before { late(channel) } else { 0.0 }
+            }
             EventKind::Param { channel, .. } => late(channel) + bus(channel),
             EventKind::DuckHit { channel } => bus(channel),
             EventKind::Clock { .. } => 0.0,
+            _ => plays(&e.kind).map_or(0.0, |channel| late(channel) + bus(channel)),
         };
         e.time = (e.time - earlier).max(0.0);
     }
@@ -733,6 +757,30 @@ mod tests {
         assert_eq!(times(&SONG.replace("gain=0.5", "gain=0.5 wow=0 age=0")).len(), plain.len() + 2);
         let song = parse_song_text(&SONG.replace("gain=0.5", "gain=0.5 wow=0 age=0")).unwrap();
         assert!(song.mix.worn.is_empty(), "a knob at 0 brings no machine");
+    }
+
+    /// The first note finds its fader where the song has put it on that beat:
+    /// not 14 dB up and gliding down.
+    #[test]
+    fn a_first_note_comes_in_at_its_level() {
+        for on_bus in [false, true] {
+            let render = |tape: &str| -> Vec<f32> {
+                let (track, bus) = if on_bus { ("", tape) } else { (tape, "") };
+                let strip = if on_bus { "old" } else { "pad" };
+                let text = format!(
+                    "bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack pad {track}\nset pad.attack=0.001\nR:4 C3:2\n\
+                     bus old tracks=pad {bus}\nautomate {strip}.gain\n1 R:4 0.2\n"
+                );
+                render_offline(&parse_song_text(&text).unwrap(), SR).map(|s| s.0).collect()
+            };
+            // (from where the note is heard, 30 ms)
+            let level = |x: &[f32]| {
+                let start = x.iter().position(|x| x.abs() > 1e-4).unwrap();
+                20.0 * rms(&x[start..start + 1440].iter().map(|x| *x as f64).collect::<Vec<_>>()).log10()
+            };
+            let (plain, taped) = (level(&render("")), level(&render("wow=0.02")));
+            assert!((plain - taped).abs() < 1.0, "bus {on_bus}: {plain:.1} dB, and off the tape {taped:.1} dB");
+        }
     }
 
     /// A drum on a taped bus still falls on its beat.

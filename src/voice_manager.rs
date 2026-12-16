@@ -557,7 +557,7 @@ pub struct ChannelMix {
     /// The worn cassette the part comes off (worn.rs), ahead of every insert.
     worn: Option<Box<crate::worn::Worn>>,
     /// The glitch insert (glitch.rs: beat repeat, reverse, tape stop),
-    /// first on the strip; None until a song touches it.
+    /// first of the inserts; None until a song touches it.
     glitch: Option<Box<crate::glitch::Glitch>>,
     /// Cross-track routing (xmod.rs): the tap this strip lends, and the
     /// FM, filter FM, ring and feed its own routes bring it. None unless
@@ -1087,7 +1087,7 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(w) = m.worn.as_mut() {
         (l, r) = w.process(l, r);
     }
-    // The glitch insert comes first, so everything on the strip (EQ,
+    // The glitch insert comes next, so everything else on the strip (EQ,
     // drive, fader, compressor, sends) hears the repeat, the reversal or
     // the stop, as a beat-repeat pedal patched into the channel would be
     if let Some(g) = m.glitch.as_mut() {
