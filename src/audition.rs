@@ -30,6 +30,7 @@
 // a solo costs what the soloed track costs. A dropped track that keys a
 // duck, excites a body or modulates a heard track stays in, unheard.
 
+use crate::drums::kit_for_channel;
 use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
 use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
@@ -235,7 +236,7 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
                 song.tracks
                     .iter()
                     .map(|t| t.1)
-                    .filter(|&c| crate::drums::kit_for_channel(c).is_some()),
+                    .filter(|&c| kit_for_channel(c).is_some()),
             );
         }
         // An exciter that is a bus is its members
@@ -378,6 +379,12 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
         // pianos with the pedal down, whose lifted keys ring on
         let mut pedal: HashSet<u16> = HashSet::new();
+        // the synth's own pedal, one for every keyboard track: a key lifted
+        // over it is still held
+        let mut foot = false;
+        let keyboard = |ch: u16| {
+            !deck(ch) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
+        };
         let mut tuned: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
@@ -409,6 +416,12 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                             held.retain(|h| h.0 .0 != channel || h.1.last().is_some_and(|e| !is_off(e)));
                         }
                     }
+                    if param == Param::SustainPedal {
+                        foot = value >= 0.5;
+                        if !foot {
+                            held.retain(|h| !keyboard(h.0 .0) || h.1.last().is_some_and(|e| !is_off(e)));
+                        }
+                    }
                     now.push(e.kind)
                 }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
@@ -429,9 +442,10 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 EventKind::NoteOff { note, channel } => {
                     let rings = pedal.contains(&channel);
+                    let stays = foot && keyboard(channel);
                     held.retain_mut(|h| {
                         let this = h.0 == (channel, note);
-                        if this && rings && p - h.1[0].time < RING_S {
+                        if this && (stays || rings && p - h.1[0].time < RING_S) {
                             h.1.push(e.clone());
                             return true;
                         }
@@ -439,7 +453,10 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                     });
                     // the last key up closes the syllable, unless it is the
                     // next note's, begun early
-                    if channel == VOX_CHANNEL && !held.iter().any(|h| h.0 .0 == channel) {
+                    let down = |h: &((u16, u8), Vec<SongEvent>)| {
+                        h.0 .0 == channel && !h.1.last().is_some_and(is_off)
+                    };
+                    if channel == VOX_CHANNEL && !held.iter().any(down) {
                         sung = sung.filter(|s| !s.1);
                     }
                 }
@@ -685,6 +702,44 @@ mod tests {
         // a syllable that is over stays over
         let (part, full) = both(&song("[A2 E3 A3]:2=AA R:10"), 6, 8);
         assert!(part < full * 1.5 + 1e-4, "{part} in the range, {full} in the song");
+    }
+
+    /// A chord let go over the synth's sustain pedal sounds until the pedal
+    /// lifts, in a range as in the song.
+    #[test]
+    fn a_range_keeps_what_the_pedal_holds() {
+        let both = |lane: &str| {
+            let text = format!("bpm 120\ntail 14\ntrack pad\n[C3 G3]:0.5\nautomate pedal\n{lane}\n");
+            let song = parse_song_text(&text).unwrap();
+            let full: Vec<_> =
+                render_offline_solo(&song, RATE, None).skip(8 * 48000).take(4 * 48000).collect();
+            (rms(&cut(&text, range("16..24"))), rms(&full))
+        };
+        let (part, full) = both("1");
+        assert!(full > 1e-2, "the song holds the chord ({full})");
+        assert!(db(part, full).abs() < 1.5, "{part} in the range, {full} in the song");
+        // lifted at beat 4, long before the range
+        let (part, full) = both("1 1:4 0:0.1");
+        assert!(part < 1e-3 && full < 1e-3, "{part} in the range, {full} in the song");
+    }
+
+    /// The pedal is the synth's: a recording that ended is not started again
+    /// because the pedal is still down.
+    #[test]
+    fn the_pedal_does_not_hold_the_tape() {
+        let text = "bpm 120\ntail 24\ntrack a\nC4:1 E4:1\n\
+            bounce tune from 0..2 tracks=a\n\
+            track mem sample=@tune mode=oneshot root=C3\n>2 C3:0.5\n\
+            automate pedal\n1\n";
+        let mut song = parse_song_text(text).unwrap();
+        let mem = song.tracks.iter().find(|t| t.0 == "mem").unwrap().1;
+        let starts = |song: &Song| {
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == mem);
+            song.lead.iter().chain(&song.events).filter(on).count()
+        };
+        assert_eq!(starts(&song), 1);
+        range("40..44").cut(&mut song).unwrap();
+        assert_eq!(starts(&song), 0, "the tape is struck again at the range's start");
     }
 
     /// A solo keeps what keys and drives it, and drops the rest; its level
