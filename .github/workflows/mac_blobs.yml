@@ -1,0 +1,48 @@
+# `patina tune` for the Mac, one program per version of the note cutter
+# (.github/blobs.txt), so that versions can be compared side by side.
+name: a mac for every blob
+on:
+  push:
+    branches: ["lab/a-mac-for-every-blob*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-26-intel # free sooner than the ARM ones; builds for ARM all the same
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: One program per version
+        run: |
+          set -eu
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out"
+          cp .github/blobs.txt "$RUNNER_TEMP/blobs.txt"
+          while read -r name from picks; do
+            case "$name" in ''|'#'*) continue ;; esac
+            git reset -q --hard
+            git checkout -q --detach "$from"
+            for c in $picks; do
+              r=; [ "${c#-}" = "$c" ] || r=-R # a minus takes the commit out again
+              c=${c#-}
+              git fetch -q origin "$c"
+              git diff "$c^" "$c" -- src | git apply $r --index --3way
+            done
+            cargo build --profile fast --no-default-features --example tune --target aarch64-apple-darwin </dev/null
+            cp target/aarch64-apple-darwin/fast/examples/tune "$out/tune-$name"
+            echo "$name | $from | $picks | src/tune $(git write-tree --prefix=src/tune/)" | tee -a "$out/versions.txt"
+          done < "$RUNNER_TEMP/blobs.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tune-macs
+          path: ${{ runner.temp }}/out
+          retention-days: 7
