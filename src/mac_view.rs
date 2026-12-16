@@ -20,7 +20,7 @@ use std::mem::transmute;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
 
@@ -30,6 +30,10 @@ use crate::raster::Raster;
 /// Editor refresh rate. 30 Hz keeps arcs and hover smooth without burning
 /// CPU on a mostly static panel.
 const FRAME_INTERVAL: f64 = 1.0 / 30.0;
+
+/// How often the view looks for another sound. Less often than for the knobs,
+/// as the whole state has to come over.
+const LOOK_INTERVAL: Duration = Duration::from_millis(300);
 
 // ---------------------------------------------------------------------------
 // Objective-C + Core Graphics runtime
@@ -166,14 +170,41 @@ struct Slot {
     state: RefCell<ViewState>,
 }
 
+/// What the timer compares, to draw only when the host has changed something.
+struct Watch {
+    values: Vec<f32>,
+    looked: Instant,
+}
+
+impl Watch {
+    fn new(host: &dyn ParamHost, knobs: usize, now: Instant) -> Self {
+        Self { values: (0..knobs).map(|i| host.get(i)).collect(), looked: now }
+    }
+
+    /// Whether the host has moved a knob (automation, or another editor) or put
+    /// in a sound with other macros since the last call.
+    fn moved(&mut self, host: &dyn ParamHost, now: Instant) -> bool {
+        let mut moved = false;
+        for (i, seen) in self.values.iter_mut().enumerate() {
+            let value = host.get(i);
+            moved |= value != *seen;
+            *seen = value;
+        }
+        if now.duration_since(self.looked) >= LOOK_INTERVAL {
+            self.looked = now;
+            moved |= host.look_again();
+        }
+        moved
+    }
+}
+
 struct ViewState {
     view: Id, // unretained; the ivar owner
     size: CGSize,
     /// The same host the panel drives, kept so the timer can poll for
     /// parameter movement cheaply without rendering anything.
     host: Arc<dyn ParamHost>,
-    /// Last parameter values seen, to detect host-side automation.
-    last_params: Vec<f32>,
+    watch: Watch,
     ctx: egui::Context,
     face: Box<dyn Face>,
     raster: Raster,
@@ -548,10 +579,9 @@ unsafe extern "C" fn draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
 /// The timer does NOT repaint on its own. A repaint rasterises the whole
 /// panel in software (millions of pixels), so doing it unconditionally at
 /// frame rate burns a core forever and the AU host kills us for it. Instead
-/// we poll the parameters — cheap — and only mark the view dirty when the
-/// host has actually moved one (automation, or another editor) or a frame
-/// that egui asked for is due. Local interaction marks it dirty from the
-/// mouse handlers.
+/// we poll the host — cheap — and only mark the view dirty when something has
+/// actually changed there (`Watch`) or a frame that egui asked for is due.
+/// Local interaction marks it dirty from the mouse handlers.
 unsafe extern "C" fn draw_tick(this: Id, _cmd: Sel, _timer: Id) {
     guard((), || {
         // It was taken off screen from inside one of its own callbacks, when
@@ -560,15 +590,9 @@ unsafe extern "C" fn draw_tick(this: Id, _cmd: Sel, _timer: Id) {
             return ViewState::rest(this);
         }
         ViewState::with(this, |state| {
-            let mut changed = state.redraw_at.is_some_and(|at| at <= Instant::now());
-            for i in 0..state.last_params.len() {
-                let v = state.host.get(i);
-                if v != state.last_params[i] {
-                    state.last_params[i] = v;
-                    changed = true;
-                }
-            }
-            if changed {
+            let now = Instant::now();
+            let due = state.redraw_at.is_some_and(|at| at <= now);
+            if state.watch.moved(&*state.host, now) || due {
                 state.redraw_at = None;
                 state.set_needs_display();
             }
@@ -715,7 +739,7 @@ impl View {
         let state = ViewState {
             view,
             size,
-            last_params: (0..knobs).map(|i| host.get(i)).collect(),
+            watch: Watch::new(&*host, knobs, Instant::now()),
             face: (window.open)(host.clone()),
             host,
             ctx: egui::Context::default(),
@@ -779,5 +803,29 @@ mod tests {
         assert_eq!(modifiers(0x20102), Modifiers::SHIFT);
         assert_eq!(modifiers(0x100108), Modifiers::MAC_CMD | Modifiers::COMMAND);
         assert_eq!(modifiers(0x100), Modifiers::NONE);
+    }
+
+    /// The panel is drawn again for a sound whose knobs all stand where the
+    /// last one's did, and only its macros are others.
+    #[test]
+    fn another_sounds_macros_are_drawn() {
+        struct Host(AtomicUsize);
+        impl ParamHost for Host {
+            fn get(&self, _: usize) -> f32 {
+                0.5
+            }
+            fn set(&self, _: usize, _: f32) {}
+            fn begin_gesture(&self, _: usize) {}
+            fn end_gesture(&self, _: usize) {}
+            fn look_again(&self) -> bool {
+                self.0.swap(0, Ordering::Relaxed) == 1
+            }
+        }
+        let (host, start) = (Host(AtomicUsize::new(0)), Instant::now());
+        let mut watch = Watch::new(&host, 3, start);
+        assert!(!watch.moved(&host, start + LOOK_INTERVAL));
+        host.0.store(1, Ordering::Relaxed);
+        assert!(watch.moved(&host, start + 2 * LOOK_INTERVAL));
+        assert!(!watch.moved(&host, start + 3 * LOOK_INTERVAL));
     }
 }

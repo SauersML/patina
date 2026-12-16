@@ -17,15 +17,17 @@
 
 #![allow(non_snake_case)]
 
+use parking_lot::Mutex;
 use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
-use super::ffi::{cfstring, CFStringRef, OSStatus};
-use super::{from_host, to_host};
+use super::ffi::{cfstring, kAudioUnitProperty_ClassInfo, noErr, CFPropertyListRef, CFRelease, CFStringRef, OSStatus};
+use super::{from_host, saved_text, to_host};
 use crate::editor::{ParamHost, PANEL};
 use crate::host_params::{param_defs, ParamDef};
 use crate::mac_view::{class, guard, View};
+use crate::macros::Wiring;
 
 /// Private property carrying the [pointer, pid] handshake to the in-process
 /// view. Apple reserves IDs below 64000; this sits in the third-party range.
@@ -47,6 +49,14 @@ extern "C" {
         elem: u32,
         value: f32,
         buffer_offset: u32,
+    ) -> OSStatus;
+    fn AudioUnitGetProperty(
+        unit: *mut c_void,
+        property: u32,
+        scope: u32,
+        elem: u32,
+        out_data: *mut c_void,
+        io_size: *mut u32,
     ) -> OSStatus;
     fn AUEventListenerNotify(
         listener: *mut c_void,
@@ -123,15 +133,24 @@ fn bundle_path() -> Option<String> {
 /// cross-process proxy: out of process, the view lives in the host's UI
 /// process while the engine runs in AUHostingService, and Get/SetParameter
 /// bridge between them. So the view never touches the engine directly, and
-/// sees the knobs as every host does (`to_host`).
+/// sees the knobs as every host does (`to_host`). The macros it reads from the
+/// state that a host saves: no parameter says which knobs one moves.
 struct AuParamHost {
     au: *mut c_void,
     defs: Vec<ParamDef>,
+    /// As `look_again` last found them.
+    wiring: Mutex<Wiring>,
 }
 unsafe impl Send for AuParamHost {}
 unsafe impl Sync for AuParamHost {}
 
 impl AuParamHost {
+    fn new(au: *mut c_void) -> Self {
+        let host = Self { au, defs: param_defs(), wiring: Mutex::default() };
+        host.look_again();
+        host
+    }
+
     fn notify(&self, event_type: u32, index: usize) {
         let event = AudioUnitEvent {
             mEventType: event_type,
@@ -163,6 +182,26 @@ impl ParamHost for AuParamHost {
     }
     fn end_gesture(&self, index: usize) {
         self.notify(2, index); // End
+    }
+    fn wiring(&self) -> Wiring {
+        *self.wiring.lock()
+    }
+    fn look_again(&self) -> bool {
+        let mut state: CFPropertyListRef = null();
+        let mut size = size_of::<CFPropertyListRef>() as u32;
+        let text = unsafe {
+            let out = &mut state as *mut CFPropertyListRef as *mut c_void;
+            let status = AudioUnitGetProperty(self.au, kAudioUnitProperty_ClassInfo, 0, 0, out, &mut size);
+            if status != noErr || state.is_null() {
+                return false;
+            }
+            let text = saved_text(state);
+            CFRelease(state);
+            text
+        };
+        let Some(text) = text else { return false };
+        let now = Wiring::of_state(&text).unwrap_or_default();
+        std::mem::replace(&mut *self.wiring.lock(), now) != now
     }
 }
 
@@ -200,7 +239,7 @@ pub unsafe extern "C" fn patina_au_create_view(audio_unit: *mut c_void) -> *mut 
         if audio_unit.is_null() {
             return null_mut();
         }
-        let host = Arc::new(AuParamHost { au: audio_unit, defs: param_defs() });
+        let host = Arc::new(AuParamHost::new(audio_unit));
         let knobs = host.defs.len();
         View::new(&PANEL, host, knobs).map_or(null_mut(), |view| view.autoreleased())
     })
@@ -218,7 +257,7 @@ pub fn cocoa_view_info() -> Option<(*const c_void, CFStringRef)> {
     unsafe {
         let cf_path = cfstring(&path);
         let url = CFURLCreateWithFileSystemPath(null(), cf_path, 0, 1);
-        super::ffi::CFRelease(cf_path);
+        CFRelease(cf_path);
         if url.is_null() {
             return None;
         }
@@ -231,6 +270,7 @@ mod tests {
     use super::*;
     use crate::au::ffi::*;
     use crate::au::{PatinaAUFactory, AU_MANUFACTURER, AU_TYPE};
+    use crate::host_params::state_text;
 
     #[link(name = "AudioToolbox", kind = "framework")]
     extern "C" {
@@ -242,15 +282,26 @@ mod tests {
         ) -> *mut c_void;
         fn AudioComponentInstanceNew(component: *mut c_void, instance: *mut *mut c_void) -> OSStatus;
         fn AudioComponentInstanceDispose(instance: *mut c_void) -> OSStatus;
+        fn AudioUnitSetProperty(
+            unit: *mut c_void,
+            property: u32,
+            scope: u32,
+            elem: u32,
+            data: *const c_void,
+            size: u32,
+        ) -> OSStatus;
+        fn CFDictionaryCreateMutableCopy(
+            alloc: *const c_void,
+            capacity: CFIndex,
+            dict: CFDictionaryRef,
+        ) -> CFMutableDictionaryRef;
     }
 
-    /// The panel shows and turns every knob in its own unit, whatever the host
-    /// has of it (`to_host`). Through the system's own calls, as in Logic.
-    #[test]
-    fn the_panel_has_its_knobs_in_their_own_units() {
+    /// A unit as a host gets it from the system.
+    fn on_trial(subtype: &[u8; 4]) -> *mut c_void {
         let kind = AudioComponentDescription {
             componentType: AU_TYPE,
-            componentSubType: fourcc(b"Ptry"),
+            componentSubType: fourcc(subtype),
             componentManufacturer: AU_MANUFACTURER,
             componentFlags: 0,
             componentFlagsMask: 0,
@@ -261,7 +312,62 @@ mod tests {
             assert!(!component.is_null());
             assert_eq!(AudioComponentInstanceNew(component, &mut au), noErr);
         }
-        let host = AuParamHost { au, defs: param_defs() };
+        au
+    }
+
+    /// Open a project in `au` that has `text` for its sound.
+    unsafe fn load(au: *mut c_void, text: &str) {
+        let (mut saved, mut size): (CFPropertyListRef, _) = (null(), size_of::<CFPropertyListRef>() as u32);
+        let out = &mut saved as *mut CFPropertyListRef as *mut c_void;
+        assert_eq!(AudioUnitGetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, out, &mut size), noErr);
+        let project = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, saved);
+        let (key, data) = (cfstring("data"), CFDataCreate(kCFAllocatorDefault, text.as_ptr(), text.len() as CFIndex));
+        CFDictionarySetValue(project, key, data);
+        let given = &project as *const CFMutableDictionaryRef as *const c_void;
+        assert_eq!(AudioUnitSetProperty(au, kAudioUnitProperty_ClassInfo, 0, 0, given, size), noErr);
+        for done in [saved, project as CFTypeRef, key, data] {
+            CFRelease(done);
+        }
+    }
+
+    /// The panel has the macros of the sound that plays, also when the next one
+    /// has every knob where the last one had it. Through the system's own calls.
+    #[test]
+    fn the_panel_has_the_macros_of_the_sound() {
+        let au = on_trial(b"Pmac");
+        let host = AuParamHost::new(au);
+        let knobs = || (0..host.defs.len()).map(|i| host.get(i)).collect::<Vec<_>>();
+        let stood = knobs();
+        assert!(host.wiring().is_empty());
+        let load = |patch: &str| {
+            let wiring = Wiring::of_patch(patch).unwrap();
+            unsafe { load(au, &state_text(&host.defs, |i| host.defs[i].default_value(), &wiring)) };
+            wiring
+        };
+        for patch in [
+            "macro growl cutoff=200..6000",
+            "macro growl cutoff=200..9000",
+            "macro shine resonance=0..1\nmacro growl cutoff=200..9000",
+            "",
+        ] {
+            let wiring = load(patch);
+            assert!(host.look_again(), "`{patch}` went unseen");
+            assert_eq!(host.wiring(), wiring);
+            assert_eq!(knobs(), stood);
+            assert!(!host.look_again(), "`{patch}` was new twice");
+        }
+        load("macro growl cutoff=200..6000");
+        let late = AuParamHost::new(au);
+        assert_eq!(late.wiring().macros().count(), 1, "a window that opens later");
+        assert_eq!(unsafe { AudioComponentInstanceDispose(au) }, noErr);
+    }
+
+    /// The panel shows and turns every knob in its own unit, whatever the host
+    /// has of it (`to_host`). Through the system's own calls, as in Logic.
+    #[test]
+    fn the_panel_has_its_knobs_in_their_own_units() {
+        let au = on_trial(b"Ptry");
+        let host = AuParamHost::new(au);
         for (index, def) in host.defs.iter().enumerate() {
             let reads = |want: f32, when: &str| {
                 let got = host.get(index);

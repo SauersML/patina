@@ -184,6 +184,28 @@ struct AuUnit {
 unsafe impl Send for AuUnit {}
 unsafe impl Sync for AuUnit {}
 
+/// The knobs and macros in a ClassInfo, as `AuUnit::save_state` wrote them
+/// (`host_params::state_text`).
+unsafe fn saved_text(state: CFPropertyListRef) -> Option<String> {
+    if state.is_null() || CFGetTypeID(state) != CFDictionaryGetTypeID() {
+        return None;
+    }
+    let key = cfstring("data");
+    let data = CFDictionaryGetValue(state, key);
+    CFRelease(key);
+    if data.is_null() || CFGetTypeID(data) != CFDataGetTypeID() {
+        return None;
+    }
+    // CFDataGetBytePtr can be null (empty CFData), and from_raw_parts with a
+    // null pointer is UB even for a zero length.
+    let bytes = CFDataGetBytePtr(data);
+    if bytes.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(bytes, CFDataGetLength(data).max(0) as usize);
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
 impl AuUnit {
     fn new(comp_instance: AudioComponentInstance) -> Self {
         let defs = host_params::param_defs();
@@ -434,30 +456,18 @@ impl AuUnit {
             // defaults, then lay the saved values on top.
             let mut values: Vec<f32> = self.defs.iter().map(ParamDef::default_value).collect();
             let mut wiring = Wiring::default();
-            let data = get("data");
-            // CFDataGetBytePtr can be null (empty CFData), and from_raw_parts
-            // with a null pointer is UB even for a zero length.
-            let ptr = if !data.is_null() && CFGetTypeID(data) == CFDataGetTypeID() {
-                CFDataGetBytePtr(data)
-            } else {
-                std::ptr::null()
-            };
-            if !ptr.is_null() {
-                let len = CFDataGetLength(data).max(0) as usize;
-                let bytes = std::slice::from_raw_parts(ptr, len);
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    wiring = Wiring::of_state(text).unwrap_or_default();
-                    for line in text.lines() {
-                        let mut parts = line.splitn(2, ' ');
-                        let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
-                            continue;
-                        };
-                        let Ok(v) = raw.trim().parse::<f32>() else {
-                            continue;
-                        };
-                        if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
-                            values[idx] = v;
-                        }
+            if let Some(text) = saved_text(plist) {
+                wiring = Wiring::of_state(&text).unwrap_or_default();
+                for line in text.lines() {
+                    let mut parts = line.splitn(2, ' ');
+                    let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
+                        continue;
+                    };
+                    let Ok(v) = raw.trim().parse::<f32>() else {
+                        continue;
+                    };
+                    if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
+                        values[idx] = v;
                     }
                 }
             }
