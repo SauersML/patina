@@ -87,6 +87,17 @@ pub struct Chorus {
     rng: Rng,
     feedback: f32,
     voices: Vec<Voice>,
+    /// The voices of the mode before, while they fade out under the new ones.
+    /// Both read the same line, so after the fade nothing is left of it.
+    leaving: Vec<Voice>,
+    /// 1 when the fade starts, 0 when it is over
+    leaving_share: f32,
+    leaving_step: f32,
+    /// A mode asked for during that fade; the last one asked for wins
+    waiting: Vec<Voice>,
+    /// Whether `voices` have played a sample. Until then they can be changed
+    /// in place.
+    voices_heard: bool,
     /// Panel overrides of the mode presets. `None` = the knob has never
     /// been touched, so the selected mode's own preset stands; `Some` = a
     /// knob position that must survive a switch throw (see `set_mode`).
@@ -176,6 +187,11 @@ impl Chorus {
                 sample_rate,
             ),
             voices,
+            leaving: Vec::with_capacity(4),
+            leaving_share: 0.0,
+            leaving_step: 1.0 / (crate::smoothing::KNOB_SMOOTH_S * sample_rate),
+            waiting: Vec::with_capacity(4),
+            voices_heard: false,
             wet_dry_mix: 0.5,
             mix_heard: 0.0,
         }
@@ -212,7 +228,7 @@ impl Chorus {
     fn apply_rate(&mut self) {
         let Some(rate) = self.rate else { return };
         let rng = &mut self.rng;
-        for voice in &mut self.voices {
+        for voice in newest(&mut self.voices, &mut self.waiting) {
             voice.rate_left = rate * rng.range(0.9, 1.1);
             voice.rate_right = rate * rng.range(0.9, 1.1);
         }
@@ -221,7 +237,7 @@ impl Chorus {
     fn apply_depth(&mut self) {
         let Some(depth) = self.depth else { return };
         let rng = &mut self.rng;
-        for voice in &mut self.voices {
+        for voice in newest(&mut self.voices, &mut self.waiting) {
             // Knob is 0..1; voice depth is the LFO delay swing in seconds.
             // Full depth = 10 ms, matching the scale of the mode presets.
             voice.depth = depth * 0.010 * rng.range(0.9, 1.1);
@@ -257,10 +273,15 @@ impl Chorus {
                 0.6,
             ),
         };
+        // Voices swapped under a held note jump to another delay: a pop. So
+        // the old ones fade out while the new ones fade in, one fade at a time.
+        if self.voices_heard && self.leaving.is_empty() {
+            self.let_voices_leave();
+        }
+        let arriving = if self.voices_heard { &mut self.waiting } else { &mut self.voices };
         let rng = &mut self.rng;
-        self.voices.clear();
-        self.voices
-            .extend(voices.iter().map(|&(l, r, depth)| Voice::new(l, r, depth, rng)));
+        arriving.clear();
+        arriving.extend(voices.iter().map(|&(l, r, depth)| Voice::new(l, r, depth, rng)));
         self.wet_dry_mix = mix;
         // A switch throw rebuilds the BBD voices from the mode's own
         // preset, which used to silently DISCARD the rate and depth knobs:
@@ -272,6 +293,14 @@ impl Chorus {
         // overrides here so the knobs survive the switch.
         self.apply_rate();
         self.apply_depth();
+    }
+
+    /// Start the fade: `voices` is free for the next mode's (nothing is
+    /// allocated, the three lists only trade places)
+    fn let_voices_leave(&mut self) {
+        std::mem::swap(&mut self.voices, &mut self.leaving);
+        self.leaving_share = 1.0;
+        self.voices_heard = false;
     }
 
     /// Override the insert mix set by the mode switch: `0` keeps the bus
@@ -313,6 +342,9 @@ impl Chorus {
                     self.high_pass_right.prev_input = 0.0;
                     self.high_pass_right.prev_output = 0.0;
                 }
+                self.voices_heard = false;
+                self.leaving.clear();
+                self.waiting.clear();
                 return (input_left, input_right);
             }
         } else {
@@ -390,9 +422,12 @@ impl Chorus {
     fn calculate_delay_samples(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
         let mut left_output = 0.0;
         let mut right_output = 0.0;
+        let (mut left_before, mut right_before) = (0.0, 0.0);
         let depth_smooth_k = self.depth_smooth_k;
 
-        for voice in &mut self.voices {
+        self.voices_heard = true;
+        let count = self.voices.len();
+        for (n, voice) in self.voices.iter_mut().chain(&mut self.leaving).enumerate() {
             voice.lfo_left.advance(voice.rate_left / self.sample_rate);
             voice.lfo_right.advance(voice.rate_right / self.sample_rate);
 
@@ -440,13 +475,34 @@ impl Chorus {
                 frac_right,
             );
 
-            left_output += sample_left;
-            right_output += sample_right;
+            if n < count {
+                left_output += sample_left;
+                right_output += sample_right;
+            } else {
+                left_before += sample_left;
+                right_before += sample_right;
+            }
         }
 
-        if !self.voices.is_empty() {
-            left_output = left_output / self.voices.len() as f32 + input_left * 0.5;
-            right_output = right_output / self.voices.len() as f32 + input_right * 0.5;
+        if count > 0 {
+            left_output /= count as f32;
+            right_output /= count as f32;
+            if !self.leaving.is_empty() {
+                let (s, before) = (self.leaving_share, self.leaving.len() as f32);
+                let share = s * s * (3.0 - 2.0 * s);
+                left_output += (left_before / before - left_output) * share;
+                right_output += (right_before / before - right_output) * share;
+                self.leaving_share -= self.leaving_step;
+                if self.leaving_share <= 0.0 {
+                    self.leaving.clear();
+                    if !self.waiting.is_empty() {
+                        self.let_voices_leave();
+                        std::mem::swap(&mut self.voices, &mut self.waiting);
+                    }
+                }
+            }
+            left_output += input_left * 0.5;
+            right_output += input_right * 0.5;
         } else {
             left_output = input_left;
             right_output = input_right;
@@ -454,6 +510,11 @@ impl Chorus {
 
         (left_output, right_output)
     }
+}
+
+/// The voices of the mode asked for last: the ones a knob turns
+fn newest<'a>(voices: &'a mut [Voice], waiting: &'a mut [Voice]) -> &'a mut [Voice] {
+    if waiting.is_empty() { voices } else { waiting }
 }
 
 fn cubic_interpolate(y: &[f32; 4], mu: f32) -> f32 {
@@ -806,6 +867,71 @@ mod tests {
             ghost < 0.01,
             "re-engaged chorus replayed old audio: {ghost}"
         );
+    }
+
+    /// A held sine through the chorus, on the bus or as a send, while the
+    /// modes in `turns` come in at their samples. The largest second
+    /// difference around the changes (from the second one on), and the
+    /// largest elsewhere.
+    fn held_note(turns: &[(usize, ChorusMode)], send: bool) -> (f32, f32, Chorus) {
+        let sr = 48000.0;
+        let mut chorus = Chorus::new(sr);
+        let (first, last) = (turns[1].0, turns[turns.len() - 1].0);
+        let (mut p1, mut p2) = (0.0f32, 0.0f32);
+        let (mut steady, mut changing) = (0.0f32, 0.0f32);
+        for n in 0..last + 48000 {
+            for &(_, mode) in turns.iter().filter(|t| t.0 == n) {
+                chorus.set_mode(mode);
+            }
+            let x = (std::f32::consts::TAU * 220.0 * n as f32 / sr).sin() * 0.5;
+            let (y, _) = if send {
+                chorus.process_with_send(0.0, 0.0, x, x)
+            } else {
+                chorus.process(x, x)
+            };
+            let d2 = (y - 2.0 * p1 + p2).abs();
+            (p2, p1) = (p1, y);
+            if (first..last + 4800).contains(&n) {
+                changing = changing.max(d2);
+            } else if n >= 9600 {
+                steady = steady.max(d2);
+            }
+        }
+        (changing, steady, chorus)
+    }
+
+    /// One mode after another under a held note glides from the old voices to
+    /// the new. They used to change places within one sample, and each reads
+    /// the line at a delay of its own: a pop. How loud depends on where the
+    /// sweep stands, hence ten places along it.
+    #[test]
+    fn a_new_mode_under_a_held_note_does_not_pop() {
+        use ChorusMode::*;
+        for (from, to) in [(II, I), (I, III)] {
+            for send in [false, true] {
+                for at in (0..10).map(|n| 24000 + n * 9001) {
+                    let (changing, steady, _) = held_note(&[(0, from), (at, to)], send);
+                    assert!(
+                        changing < 3.0 * steady,
+                        "{from:?} to {to:?} at {at}, send {send}: {changing} vs {steady}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Two more changes while the first still glides (a switch swept by a
+    /// hand or a lane) don't pop either, and the last mode asked for stays.
+    #[test]
+    fn the_last_mode_asked_for_stays() {
+        use ChorusMode::*;
+        for at in (0..10).map(|n| 24000 + n * 9001) {
+            let turns = [(0, II), (at, I), (at + 240, III), (at + 480, IV)];
+            let (changing, steady, chorus) = held_note(&turns, false);
+            assert!(changing < 3.0 * steady, "at {at}: {changing} vs {steady}");
+            assert_eq!(chorus.voices.len(), 4, "mode IV has four voices");
+            assert!(chorus.leaving.is_empty() && chorus.waiting.is_empty());
+        }
     }
 
     /// The hiss trim scales the BBD floor and nothing else: unit trim is the
