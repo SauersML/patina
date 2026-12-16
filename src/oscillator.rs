@@ -309,18 +309,18 @@ impl Oscillator {
         if !wave {
             return 0.0;
         }
-        let y = self.converters(dt, detuned_frequency, sync_p_d);
-        if self.leaving.is_none() {
-            return y;
+        if self.leaving.is_some() {
+            return self.both_circuits(dt, detuned_frequency, sync_p_d);
         }
-        self.fade_in(y, dt, detuned_frequency, sync_p_d)
+        self.converters(dt, detuned_frequency, sync_p_d)
     }
 
-    /// `y` is this circuit's output; the one being left still sounds with it.
-    /// (Out of line, so that `converters` stays inlined in `step`.)
+    /// While the circuit changes, the one being left still sounds with the
+    /// new one. (Out of line: it is rare, and `step` is not.)
     #[cold]
     #[inline(never)]
-    fn fade_in(&mut self, y: f32, dt: f64, detuned_frequency: f32, sync_p_d: Option<f32>) -> f32 {
+    fn both_circuits(&mut self, dt: f64, detuned_frequency: f32, sync_p_d: Option<f32>) -> f32 {
+        let y = self.converters(dt, detuned_frequency, sync_p_d);
         let Some((old, heard)) = self.leaving else {
             return y;
         };

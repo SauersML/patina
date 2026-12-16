@@ -968,11 +968,8 @@ impl Voice {
         substrate: SubstrateState,
         bleed: f32,
     ) -> ToFilter {
-        if let Some(l) = &mut self.leaving {
-            l.heard = l.left * l.left * (3.0 - 2.0 * l.left);
-            for osc in &mut self.oscs {
-                osc.set_leaving(Some((l.circuit, l.heard)));
-            }
+        if self.leaving.is_some() {
+            self.fade_oscillators();
         }
         let pulse_width = (self.pulse_width + pw_offset).clamp(0.05, 0.95);
         let amp_env = self.envelope.next_sample();
@@ -1090,10 +1087,51 @@ impl Voice {
             osc
         };
         let to = ToFilter { input: driven, octaves: mod_oct, amp_env };
+        if self.leaving.is_some() {
+            self.feed_old_filter(&to);
+        }
+        to
+    }
+
+    // While the circuit changes. These three stay out of line, so that a
+    // card whose circuit stays put only asks whether there is one to leave.
+
+    #[cold]
+    #[inline(never)]
+    fn fade_oscillators(&mut self) {
+        if let Some(l) = &mut self.leaving {
+            l.heard = l.left * l.left * (3.0 - 2.0 * l.left);
+            for osc in &mut self.oscs {
+                osc.set_leaving(Some((l.circuit, l.heard)));
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn feed_old_filter(&mut self, to: &ToFilter) {
         if let Some(l) = &mut self.leaving {
             l.out = l.filter.process(to.input, to.cutoff_mult());
         }
-        to
+    }
+
+    /// Both filters' outputs through the high-pass, which a digital card
+    /// has open at its floor.
+    #[cold]
+    #[inline(never)]
+    fn fade_filters(&mut self, new: f32) -> f32 {
+        let Some(l) = &mut self.leaving else {
+            return self.hpf.process(new);
+        };
+        let digital = |c: CircuitModel| if c == CircuitModel::Digital { 1.0 } else { 0.0 };
+        let share = digital(self.circuit) + (digital(l.circuit) - digital(self.circuit)) * l.heard;
+        let (hp, open) = self.hpf.process_partly_open(new + (l.out - new) * l.heard);
+        l.left -= self.leaving_step;
+        if l.left <= 0.0 {
+            self.stop_leaving();
+            self.change_circuit();
+        }
+        hp + (open - hp) * share
     }
 
     /// The second half: the filter's output through the high-pass, the
@@ -1101,23 +1139,12 @@ impl Voice {
     #[inline]
     pub(crate) fn from_filter(&mut self, filtered: f32, amp_env: f32) -> (f32, f32) {
         let digital = self.circuit == CircuitModel::Digital;
-        // (0 or 1, and on the way from one to the other while it changes)
-        let mut digital_share = if digital { 1.0 } else { 0.0 };
-        let mut filtered = filtered;
-        if let Some(l) = &mut self.leaving {
-            filtered += (l.out - filtered) * l.heard;
-            let was = if l.circuit == CircuitModel::Digital { 1.0 } else { 0.0 };
-            digital_share += (was - digital_share) * l.heard;
-            l.left -= self.leaving_step;
-            if l.left <= 0.0 {
-                self.stop_leaving();
-                self.change_circuit();
-            }
-        }
         // A digital high-pass at its 16 Hz floor is switched off rather
         // than left as four poles shaving the sub-bass
-        let filtered = if digital_share > 0.0 {
-            self.hpf.process_open_at_floor(filtered, digital_share)
+        let filtered = if self.leaving.is_some() {
+            self.fade_filters(filtered)
+        } else if digital {
+            self.hpf.process_open_at_floor(filtered)
         } else {
             self.hpf.process(filtered)
         };

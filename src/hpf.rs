@@ -62,19 +62,18 @@ impl HighPassLadder {
     /// first quarter octave above it the poles fade in, so a cutoff moving
     /// off the floor never steps. The poles always run, so the state is
     /// settled whenever they are heard.
-    ///
-    /// `share` is how far the card has become a digital one, while its
-    /// circuit changes; 1 otherwise.
     #[inline]
-    pub fn process_open_at_floor(&mut self, input: f32, share: f32) -> f32 {
+    pub fn process_open_at_floor(&mut self, input: f32) -> f32 {
+        self.process_partly_open(input).1
+    }
+
+    /// Both at once, for a card on its way from one circuit to another:
+    /// `process` and `process_open_at_floor`.
+    #[inline]
+    pub fn process_partly_open(&mut self, input: f32) -> (f32, f32) {
         let hp = self.process(input);
         let w = ((self.cutoff / 16.0).log2() * 4.0).clamp(0.0, 1.0);
-        let open = input + (hp - input) * w;
-        if share < 1.0 {
-            hp + (open - hp) * share
-        } else {
-            open
-        }
+        (hp, input + (hp - input) * w)
     }
 
     #[inline]
