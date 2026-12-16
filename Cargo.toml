@@ -81,6 +81,10 @@ pollster = "0.4"
 name = "looking_glass"
 required-features = ["app", "editor"]
 
+[[example]]
+name = "understudy"
+required-features = ["app", "editor"]
+
 # The tape engine runs 8x-oversampled hysteresis; keep debug builds realtime
 [profile.dev]
 opt-level = 2
