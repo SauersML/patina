@@ -277,6 +277,12 @@
 //                         # not fall one beat per beat or faster (the
 //                         # track would stop, then run backwards).
 //
+//   A knob that stands at one value all song needs no lane: `set` turns any
+//   number of them at the downbeat, a track's own by its name (`track` line
+//   first). It is the same as a lane with one value, so a lane written after
+//   it wins:
+//     set reverb_wet=0.2 tape_age=0.3 lead.cutoff=900
+//
 //   Per-track mixer lanes ride the same syntax: `automate lead.gain`,
 //   `automate pad.pan`, `automate snare.reverb_send` (dub throws that
 //   touch only the snare), `automate bass.duck`. `automate chorus_mix`
@@ -3451,6 +3457,24 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
                 tune_lines.push((line_no, track.to_string(), sel, set));
             }
+            "set" => {
+                // `set reverb_wet=0.2 lead.cutoff=900`: knobs that stand at
+                // one value from the downbeat
+                for opt in line.split_whitespace().skip(1) {
+                    let (name, v) = opt.split_once('=').ok_or_else(|| {
+                        err(format!("set takes knob=value, e.g. set reverb_wet=0.2, not '{opt}'"))
+                    })?;
+                    let (channel, pname) =
+                        lane_target("set", name, &track_channels, &instruments).map_err(&err)?;
+                    let param = Param::from_name(pname)
+                        .ok_or_else(|| err(format!("set {opt}: unknown parameter '{pname}'")))?;
+                    let value: f32 = v
+                        .parse_finite()
+                        .map_err(|_| err(format!("set {opt}: invalid value '{v}'")))?;
+                    warnings.extend(clamp_warning(param, value).map(&err));
+                    events.push((0.0, 1, param_event(param, value, channel)));
+                }
+            }
             "tail" => {
                 tail_seconds = line[4..]
                     .trim()
@@ -4638,95 +4662,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     };
                     continue;
                 }
-                // `automate lead.cutoff` targets the named track's channel
-                let (channel, pname) = match name.split_once('.') {
-                    // ...and `automate grains.gran_density` the granular send
-                    Some(("grains", pname)) => {
-                        if !Param::from_name(pname).map_or(false, |p| p.is_granular()) {
-                            return Err(err(format!(
-                                "automate '{name}': the granular send takes the granular \
-                                 knobs (gran, gran_size, gran_density, ...), not {pname}"
-                            )));
-                        }
-                        (crate::granular::GRAN_SEND_CHANNEL, pname)
-                    }
-                    Some((track, pname)) => {
-                        let ch = track_channels
-                            .iter()
-                            .find(|(t, _)| t == track)
-                            .map(|(_, c)| *c)
-                            .ok_or_else(|| {
-                                err(format!(
-                                    "automate '{}': no track named '{}' defined above",
-                                    name, track
-                                ))
-                            })?;
-                        if let Some(param) = Param::from_name(pname) {
-                            if let Some(i) = crate::physical::instrument_for_channel(ch) {
-                                let takes = instruments.get(i).map_or(true, |s| s.kind.takes(param));
-                                if crate::physical::is_instrument_param(param) && !takes {
-                                    return Err(err(format!(
-                                        "automate '{}': {} belongs to a {} track",
-                                        name,
-                                        pname,
-                                        crate::physical::param_owner(param)
-                                    )));
-                                }
-                            }
-                            let bus = crate::voice_manager::bus_for_channel(ch).is_some()
-                                || ch == crate::voice_manager::MIX_CHANNEL;
-                            if bus && !param.reaches_track(ch) {
-                                return Err(err(format!(
-                                    "automate '{}': {} {}",
-                                    name,
-                                    track,
-                                    if ch == crate::voice_manager::MIX_CHANNEL {
-                                        "is the whole mix: it takes gain, the duck, the shape \
-                                         and the glitch lanes (other mix knobs are unscoped)"
-                                    } else {
-                                        "is a bus: it takes its strip's controls and the \
-                                         glitch lanes, not an instrument's knobs"
-                                    }
-                                )));
-                            }
-                            if !param.reaches_track(ch) {
-                                return Err(err(format!(
-                                    "automate '{}': {} is shared by every track, so a \
-                                     track cannot own it; automate it unscoped \
-                                     (`automate {}`){}",
-                                    name,
-                                    pname,
-                                    pname,
-                                    match param {
-                                        Param::ReverbWet => ", or this track's reverb_send",
-                                        Param::SpringWet => ", or this track's spring_send",
-                                        Param::EchoWet => ", or this track's echo_send",
-                                        _ => "",
-                                    }
-                                )));
-                            }
-                        }
-                        (ch, pname)
-                    }
-                    None => (0u16, name),
-                };
-                if channel == 0 {
-                    if let Some(dest) = Param::from_name(pname).and_then(crate::xmod::Dest::of_param) {
-                        return Err(err(format!(
-                            "automate '{}': a cross-track route lives on the track it drives; \
-                             automate it there (`automate lead.{}`, with {}= on that track's line)",
-                            name,
-                            pname,
-                            dest.option()
-                        )));
-                    }
-                    if Param::from_name(pname).map_or(false, |p| p.is_binaural()) {
-                        return Err(err(format!(
-                            "automate '{pname}': a placement belongs to one track \
-                             (`automate <track>.{pname}`)"
-                        )));
-                    }
-                }
+                let (channel, pname) =
+                    lane_target("automate", name, &track_channels, &instruments).map_err(&err)?;
                 // One-line section automation:
                 //   automate vox_mode: 1 during CH1,CH2 [base 0]
                 // sets the value at each section's start; `base` is the
@@ -5880,6 +5817,106 @@ fn clamp_warning(param: Param, value: f32) -> Option<String> {
 fn clamp_warning_as(label: &str, param: Param, value: f32) -> Option<String> {
     let (lo, hi) = param.accepts();
     range_warning(label, value, lo, hi)
+}
+
+/// The channel and parameter a lane's name points at: `cutoff` turns the
+/// panel (channel 0), `lead.cutoff` track `lead`'s own, and
+/// `grains.gran_density` the granular send. `what` is the line's first word.
+fn lane_target<'a>(
+    what: &str,
+    name: &'a str,
+    track_channels: &[(String, u16)],
+    instruments: &[crate::physical::InstrumentSpec],
+) -> Result<(u16, &'a str), String> {
+    let (channel, pname) = match name.split_once('.') {
+        // ...and `automate grains.gran_density` the granular send
+        Some(("grains", pname)) => {
+            if !Param::from_name(pname).map_or(false, |p| p.is_granular()) {
+                return Err(format!(
+                    "{what} '{name}': the granular send takes the granular \
+                     knobs (gran, gran_size, gran_density, ...), not {pname}"
+                ));
+            }
+            (crate::granular::GRAN_SEND_CHANNEL, pname)
+        }
+        Some((track, pname)) => {
+            let ch = track_channels
+                .iter()
+                .find(|(t, _)| t == track)
+                .map(|(_, c)| *c)
+                .ok_or_else(|| {
+                    format!(
+                        "{what} '{}': no track named '{}' defined above",
+                        name, track
+                    )
+                })?;
+            if let Some(param) = Param::from_name(pname) {
+                if let Some(i) = crate::physical::instrument_for_channel(ch) {
+                    let takes = instruments.get(i).map_or(true, |s| s.kind.takes(param));
+                    if crate::physical::is_instrument_param(param) && !takes {
+                        return Err(format!(
+                            "{what} '{}': {} belongs to a {} track",
+                            name,
+                            pname,
+                            crate::physical::param_owner(param)
+                        ));
+                    }
+                }
+                let bus = crate::voice_manager::bus_for_channel(ch).is_some()
+                    || ch == crate::voice_manager::MIX_CHANNEL;
+                if bus && !param.reaches_track(ch) {
+                    return Err(format!(
+                        "{what} '{}': {} {}",
+                        name,
+                        track,
+                        if ch == crate::voice_manager::MIX_CHANNEL {
+                            "is the whole mix: it takes gain, the duck, the shape \
+                             and the glitch lanes (other mix knobs are unscoped)"
+                        } else {
+                            "is a bus: it takes its strip's controls and the \
+                             glitch lanes, not an instrument's knobs"
+                        }
+                    ));
+                }
+                if !param.reaches_track(ch) {
+                    return Err(format!(
+                        "{what} '{}': {} is shared by every track, so a \
+                         track cannot own it; automate it unscoped \
+                         (`automate {}`){}",
+                        name,
+                        pname,
+                        pname,
+                        match param {
+                            Param::ReverbWet => ", or this track's reverb_send",
+                            Param::SpringWet => ", or this track's spring_send",
+                            Param::EchoWet => ", or this track's echo_send",
+                            _ => "",
+                        }
+                    ));
+                }
+            }
+            (ch, pname)
+        }
+        None => (0u16, name),
+    };
+    if channel == 0 {
+        if let Some(dest) = Param::from_name(pname).and_then(crate::xmod::Dest::of_param) {
+            return Err(format!(
+                "{what} '{}': a cross-track route lives on the track it drives; \
+                 automate it there (`automate lead.{}`, with {}= on that track's line)",
+                name,
+                pname,
+                dest.option()
+            ));
+        }
+        if Param::from_name(pname).map_or(false, |p| p.is_binaural()) {
+            return Err(format!(
+                "{what} '{pname}': a placement belongs to one track \
+                 (`automate <track>.{pname}`)"
+            ));
+        }
+    }
+    Ok((channel, pname))
 }
 
 /// The warning for a value the song wrote outside `lo..=hi`, if it is.
@@ -7547,6 +7584,23 @@ mod tests {
         assert!(!spread.is_empty());
         assert!(spread.iter().all(|(channel, _)| *channel == 1));
         assert!((spread.last().unwrap().1 + 12.0).abs() < 1e-6);
+    }
+
+    /// `set` is a one-value lane on one line: the same events, clamped and
+    /// refused alike, and the track it is written under goes on.
+    #[test]
+    fn set_is_a_lane_with_one_value() {
+        let lanes = "track a\nC4 D4\nautomate reverb_wet\n0.2\nautomate a.cutoff\n900\n";
+        let set = "track a\nC4\nset reverb_wet=0.2 a.cutoff=900\nD4\n";
+        let events = |s: &str| format!("{:?}", parse_song(s).unwrap().events);
+        assert_eq!(events(set), events(lanes));
+
+        let song = parse_song("set cutoff=90000\ntrack a\nC4\n").unwrap();
+        assert_eq!(song.warnings, ["line 1: cutoff 90000 clamped to 20000"]);
+        for bad in ["set cutoff", "set cutoff=loud", "set wobble=1", "set a.cutoff=1", "set azimuth=9"] {
+            let e = parse_song(bad).err().expect(bad);
+            assert!(e.starts_with("line 1: set "), "{e}");
+        }
     }
 
     #[test]
