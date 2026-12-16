@@ -542,18 +542,17 @@ pub struct ChannelMix {
     pub gain: f32,
     pub pan: f32,
     /// The sends into the spring, the echo, the reverb, the chorus and the
-    /// granular send engine: where they are set, and where they stand on
-    /// their way there.
+    /// granular send engine. They land at once: a send thrown open on a hit
+    /// has all of the hit in it.
     sends: [f32; 5],
-    cur_sends: [f32; 5],
     pub duck: f32,
     duck_times: DuckTimes,
     cur_gain: f32,
     cur_pan: f32,
     /// Fired by the kick, the listed hits, and every key at full depth.
     duck_env: DuckEnv,
-    /// Nothing has sounded on this channel yet. While that holds, a fader,
-    /// pan or send move lands where it is set instead of gliding there from
+    /// Nothing has sounded on this channel yet. While that holds, a fader
+    /// or pan move lands where it is set instead of gliding there from
     /// unity: the de-zipper is for moves under sound, and gliding from 1
     /// let a kit track's first hit (`gain=0.2`, or `gain=0` meant to mute
     /// it) through at full level. A strip first set after its channel has
@@ -807,7 +806,6 @@ impl ChannelMix {
             gain: 1.0,
             pan: 0.0,
             sends: [0.0; 5],
-            cur_sends: [0.0; 5],
             duck: 0.0,
             duck_times: DuckTimes {
                 attack_step: 0.0,
@@ -844,14 +842,6 @@ impl ChannelMix {
             image: None,
             mono_below: crate::inserts::MonoBelow::new(sample_rate),
             held_open: false,
-        }
-    }
-
-    /// Set a send (in `sends`' order).
-    fn set_send(&mut self, i: usize, value: f32) {
-        self.sends[i] = value;
-        if self.fresh {
-            self.cur_sends[i] = value;
         }
     }
 
@@ -1246,7 +1236,7 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
         bus.0 += room.0 * amount;
         bus.1 += room.1 * amount;
     };
-    let [spring, echo, reverb, chorus, gran] = m.cur_sends;
+    let [spring, echo, reverb, chorus, gran] = m.sends;
     tap(&mut sends.spring, spring);
     tap(&mut sends.echo, echo);
     tap(&mut sends.reverb, reverb);
@@ -2162,11 +2152,11 @@ impl VoiceManager {
                 }
             }
             P::MonoBelow => m.mono_below.set(value, m.fresh),
-            P::SpringSend => m.set_send(0, value),
-            P::EchoSend => m.set_send(1, value),
-            P::ReverbSend => m.set_send(2, value),
-            P::ChorusSend => m.set_send(3, value),
-            P::GranSend => m.set_send(4, value),
+            P::SpringSend => m.sends[0] = value,
+            P::EchoSend => m.sends[1] = value,
+            P::ReverbSend => m.sends[2] = value,
+            P::ChorusSend => m.sends[3] = value,
+            P::GranSend => m.sends[4] = value,
             P::DuckAmount => m.duck = value,
             P::DuckRelease => m.duck_times.decay = duck_decay_for(value, sr),
             P::DuckAttack => {
@@ -4054,16 +4044,13 @@ impl VoiceManager {
             }
         }
 
-        // Advance every mixer strip once per sample: smoothed gain, pan and
-        // sends (no zipper under automation), duck envelopes breathing back
+        // Advance every mixer strip once per sample: smoothed gain and pan
+        // (no zipper under automation), duck envelopes breathing back
         let knob_k = self.knob_smooth_k;
         let beat = self.song_beat;
         for m in self.channel_mix.values_mut() {
             m.cur_gain += (m.gain - m.cur_gain) * knob_k;
             m.cur_pan += (m.pan - m.cur_pan) * knob_k;
-            for (cur, to) in m.cur_sends.iter_mut().zip(m.sends) {
-                *cur = crate::smoothing::flush(*cur + (to - *cur) * knob_k);
-            }
             // an onset key hears its source's last whole sample
             let taps = &self.taps;
             m.key_duck(|k| {
