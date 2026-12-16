@@ -1,0 +1,24 @@
+name: lab
+# quick-quokka's: does listen do its tests, does its advice help, every song through it, --watch.
+on:
+  push:
+    branches: ["lab/quick-quokka"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  ears:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: All of it, a failure never stops the rest
+        run: bash lab5.sh 6d94810f36861d2d267795addc4cda9f6d6cd938 0a3b5e06371d1f6be29bf9dd706eb2e053c61041
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: ears, path: out/, retention-days: 5 }
