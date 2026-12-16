@@ -185,6 +185,42 @@ fn a_song_turns_a_macro_by_its_name() {
     assert!(err("automate bass.growl").contains("growl"));
 }
 
+/// A lane on a macro and one on a knob it moves: neither wins. The knob's lane
+/// says where it stands, the macro goes on from there, whichever is written
+/// first. Saved and opened again, all of it is where it was.
+#[test]
+fn a_lane_on_a_macro_and_one_on_its_knob_share_it() {
+    let lanes = ["automate cutoff\n400 1000:0.5\n", "automate growl\n0.25 0.5:0.5\n"];
+    let play = |first: usize| {
+        let text = format!("bpm 120\ntrack a\nC4:1\nmacro growl 0.25: cutoff 200..3200\n{}{}", lanes[first], lanes[1 - first]);
+        let mut vm = engine("sustain 1\n");
+        let mut player = crate::song::Player::new(&mut vm, crate::song::parse_song_text(&text).unwrap());
+        vm.note_on(40, 0.8);
+        // (the lanes end 0.25 s after the player's 1.2 s of silence)
+        let sound: Vec<_> = (0..76_800)
+            .map(|_| {
+                player.step(&mut vm);
+                vm.render_next()
+            })
+            .collect();
+        (vm, sound)
+    };
+    let (vm, sound) = play(0);
+    assert!(sound.iter().any(|s| s.0.abs() > 1e-3));
+    assert!(sound == play(1).1);
+    let cutoff = |vm: &VoiceManager| heard(&vm.params, Param::Cutoff).unwrap();
+    near(vm.params.cutoff, 1000.0);
+    near(cutoff(&vm), 2000.0);
+
+    let mut again = engine(&crate::patch::serialize(&vm.params));
+    assert_eq!(cutoff(&again), cutoff(&vm));
+    assert_eq!(again.params.macros, vm.params.macros);
+    for at in [0.25, 1.0] {
+        Param::Macro1.apply(&mut again, at);
+        near(cutoff(&again), 1000.0 * 16f32.powf(at - 0.25));
+    }
+}
+
 /// Rendered on one thread or in stages on several, a song with macros on a
 /// card track, an instrument and the panel is the same.
 #[test]
