@@ -18,8 +18,8 @@ jobs:
       - name: Build both
         run: |
           python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy
-          git worktree add -q ../base HEAD~2
-          git worktree add -q ../head HEAD~1
+          git worktree add -q ../base 1827fa2
+          git worktree add -q ../head 041600e
           git log --oneline -3
           grep -v '//@head' lab/stairs.rs > ../base/examples/stairs.rs
           grep -v '//@base' lab/stairs.rs > ../head/examples/stairs.rs
