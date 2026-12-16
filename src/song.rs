@@ -5767,7 +5767,7 @@ fn expand_groups(line: &str) -> Result<String, String> {
 
 /// A `#` starts a comment only at line start or after whitespace, so sharp
 /// note names like F#4 survive.
-fn strip_comment(raw: &str) -> &str {
+pub(crate) fn strip_comment(raw: &str) -> &str {
     let bytes = raw.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
