@@ -164,8 +164,9 @@ automate bass.pan
 - **Chaos**: `lorenz(time[,axis,rho,sigma,beta])`, `rossler(time[,axis,a,b,c])`, `logistic(n, r[,x0])` (period doubling from r = 3, chaos past 3.57; step `r`, since a slow sweep lingers on the old cycle), `henon(n[,axis,a,b])`, `kuramoto(time, k[,which,n,spread])` (n coupled oscillators: their mean, how far they agree with `which=-1`, or one of them), `pendulum(time[,axis,damping])` (a double one).
 - `automate x: {formula} during CH1` runs it through each section. The tempo and phase lanes take formulas of `b` with a length, not `t`.
 
-Jumps glide through the knob's smoothing and don't click; only a send lands at once. Demo:
-`songs/generative.song`.
+Jumps glide through the knob's smoothing and don't click. A send that jumps together
+with a note is there at once, so that the effect hears the whole note
+([more](mixer.md#sends-and-the-room)). Demo: `songs/generative.song`.
 
 ### Phase
 
