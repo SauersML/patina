@@ -649,6 +649,25 @@ mod tests {
         assert!(r > 0.8, "correlation {r:.3}");
     }
 
+    /// Drums hit before the range are not hit again where it starts: not a
+    /// long note's, nor those of a MIDI file, whose drums have no note-off.
+    #[test]
+    fn a_range_does_not_hit_the_drums_again() {
+        let hits = |midi: bool| {
+            let mut song =
+                parse_song_text("bpm 120\ntail 1\ntrack k kit=909\nBD SD OH:14 BD\n").unwrap();
+            if midi {
+                song.events.retain(|e| !matches!(e.kind, EventKind::NoteOff { .. }));
+            }
+            range("8..18").cut(&mut song).unwrap();
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { .. });
+            song.events.iter().filter(on).map(|e| e.time).collect::<Vec<_>>()
+        };
+        // (beat 16, from the pre-roll's start at beat 6)
+        assert_eq!(hits(false), [5.0]);
+        assert_eq!(hits(true), [5.0]);
+    }
+
     /// A solo keeps what keys and drives it, and drops the rest; its level
     /// is its stem's.
     #[test]
