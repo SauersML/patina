@@ -7,7 +7,7 @@
 // recordings are above their own noise. The softer ride recordings mostly
 // are not, so soft rides are unchecked.
 
-use super::bronze::{at, Alloy, Bronze, Spot};
+use super::bronze::{at, Alloy, Bronze, Spot, REACH_KHZ};
 use super::cymbal::Stick;
 use super::{accent_of, performance_gain, white};
 
@@ -18,6 +18,9 @@ pub(super) struct Sound {
     bend: f32,
     /// Wood on bronze, before the plate has answered.
     stick: f32,
+    /// How much sooner soft hits fall away in the treble: a power of the
+    /// hit. None for a crash, which darkens by itself as less energy climbs.
+    dull: f32,
     /// How well the usual spot wakes a mode, by its kHz.
     spot: fn(f32) -> f32,
     level: f32,
@@ -46,6 +49,7 @@ pub(super) const RIDE: Sound = Sound {
     },
     bend: 0.145,
     stick: 5.4,
+    dull: 0.5,
     spot: |_| 1.0,
     level: 0.4,
     pan: 0.3,
@@ -89,6 +93,7 @@ pub(super) const CRASH: Sound = Sound {
     },
     bend: 1.0,
     stick: 0.5,
+    dull: 0.0,
     // The thin edge gives way under the stick: a rounder push
     spot: |khz| (1.0 + (khz / 0.45) * (khz / 0.45)).powf(-0.25),
     level: 0.24,
@@ -124,19 +129,26 @@ impl Overhead {
 
     pub(super) fn trigger(&mut self, vel: f32) {
         let hit = performance_gain(accent_of(vel));
-        self.plate.strike(self.sound.bend * hit, &self.spot);
-        self.tick(hit);
+        let reach = self.reach(hit);
+        self.plate.strike(self.sound.bend * hit, reach, &self.spot);
+        self.tick(1.0, hit, reach);
     }
 
     pub(super) fn trigger_bell(&mut self, vel: f32) {
         let hit = performance_gain(accent_of(vel));
-        self.plate.strike(self.sound.bend * hit, &self.bell);
-        self.tick(BELL_STICK * hit);
+        let reach = self.reach(hit);
+        self.plate.strike(self.sound.bend * hit, reach, &self.bell);
+        self.tick(BELL_STICK, hit, reach);
+    }
+
+    fn reach(&self, hit: f32) -> f32 {
+        hit.max(0.01).powf(self.sound.dull)
     }
 
     /// A soft tip stays on longer, so it ticks less than it hits.
-    fn tick(&mut self, hit: f32) {
-        self.stick.hit(self.sound.stick * hit.powf(1.25));
+    fn tick(&mut self, part: f32, hit: f32, reach: f32) {
+        self.stick.reach(1000.0 * REACH_KHZ * reach);
+        self.stick.hit(part * self.sound.stick * hit.powf(1.25));
     }
 
     /// Grab it: 30 dB in a tenth of a second.
@@ -216,6 +228,19 @@ mod tests {
             late(&crash) > -3.0,
             "crash: {:.1} dB after the hit",
             late(&crash)
+        );
+    }
+
+    #[test]
+    fn a_soft_ride_is_darker() {
+        let tilt = |vel| {
+            let x = play(&RIDE, &[(0.0, vel)], 0.3);
+            band(&x, 8000.0, 0.02, 0.2) - band(&x, 2000.0, 0.02, 0.2)
+        };
+        let (soft, hard) = (tilt(0.13), tilt(1.0));
+        assert!(
+            soft < hard - 2.0,
+            "8 kHz over 2 kHz: soft {soft:.1} dB, hard {hard:.1}"
         );
     }
 

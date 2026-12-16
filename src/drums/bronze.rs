@@ -34,6 +34,8 @@ const CLIMB: f32 = 90.0;
 /// The stick stays on for a third of a millisecond: its push falls 6 dB an
 /// octave from here.
 const PUSH_HZ: f32 = 450.0;
+/// Above this a full hit is as fitted; a duller one falls away sooner.
+pub(super) const REACH_KHZ: f32 = 13.0;
 /// A group with less energy than this is silent (a full crash is 1).
 const SILENCE: f32 = 1e-12;
 
@@ -170,16 +172,20 @@ impl Bronze {
             .unwrap_or_default()
     }
 
-    /// Hit it. Whatever still rings goes on ringing.
-    pub(super) fn strike(&mut self, hit: f32, spot: &Spot) {
+    /// Hit it. Whatever still rings goes on ringing. `reach` is how high the
+    /// hit gets, as a part of what a full one does: a soft tip stays on the
+    /// bronze longer, which takes the treble first.
+    pub(super) fn strike(&mut self, hit: f32, reach: f32, spot: &Spot) {
         for (m, spot) in self.modes.iter_mut().zip(spot) {
+            let above = middle(m) / REACH_KHZ;
+            let dull = (1.0 + above * above) / (1.0 + (above / reach) * (above / reach));
             // Chance decides which modes take the hit, never how much a
             // group takes: equal hits differ, and are equally strong
             let stray = (1.0 - m.same * m.same).sqrt();
             let hits: [f32; LANES] =
                 std::array::from_fn(|i| m.same * m.habit[i] + stray * white(&mut self.rng));
             let rms = (hits.iter().map(|h| h * h).sum::<f32>() / LANES as f32).sqrt();
-            let gain = hit * (1.0 - self.push_k) / rms.max(0.05);
+            let gain = hit * dull.sqrt() * (1.0 - self.push_k) / rms.max(0.05);
             for i in 0..LANES {
                 m.push[i] = m.push[i] * self.push + hits[i] * spot[i] * gain;
             }
