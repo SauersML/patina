@@ -402,8 +402,11 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
             }
             let ch = channel_of(&e.kind);
             if lead && ch != 0 && deck(ch) {
-                e.time = (e.time - lead_from).max(0.0);
-                deck_events.push(e);
+                // (a head from before that is done: only its knobs stand)
+                if e.time >= lead_from || matches!(e.kind, EventKind::Param { .. }) {
+                    e.time = (e.time - lead_from).max(0.0);
+                    deck_events.push(e);
+                }
                 continue;
             }
             match e.kind {
@@ -740,6 +743,21 @@ mod tests {
         assert_eq!(starts(&song), 1);
         range("40..44").cut(&mut song).unwrap();
         assert_eq!(starts(&song), 0, "the tape is struck again at the range's start");
+    }
+
+    /// A recording that ended long before the range stays ended, also when
+    /// the deck is run ahead for another one.
+    #[test]
+    fn a_reel_that_is_over_is_not_played_again() {
+        let text = "bpm 120\ntail 0\ntrack a\n(C4 E4 G4 C5)x2\n\
+            bounce tune from 0..8 tracks=a\n\
+            track old sample=@tune mode=oneshot root=C3\n>8 C3:0.5\n\
+            track held sample=@tune loop gain=0 root=C3\n>44 C3:16\n";
+        let full: Vec<_> = render_offline_solo(&parse_song_text(text).unwrap(), RATE, None).collect();
+        let part = rms(&cut(text, range("48..56")));
+        let (played, over) = (rms(&full[4 * 48000..8 * 48000]), rms(&full[24 * 48000..28 * 48000]));
+        assert!(played > 1e-2 && over < 1e-3, "the song: {played} at beat 8, {over} at beat 48");
+        assert!(part < 1e-3, "{part} in the range");
     }
 
     /// A solo keeps what keys and drives it, and drops the rest; its level
