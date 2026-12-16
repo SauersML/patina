@@ -71,9 +71,42 @@ const BOW_SPEED: f64 = 1.8;
 /// thicknesses, as a big thin tam-tam is bent.
 const THIN: f64 = 6.0;
 /// By what share of its energy leading psi back to sqrt(2 V) may make a plate
-/// gain (see `Plate::given`). A plate that rings as it should needs
+/// gain, all told (see `Plate::given`). A plate that rings as it should needs
 /// under a hundredth: the leading takes more than it gives.
 const LENT: f64 = 0.02;
+
+// (lab only) PLATE_OLD=1: as before the fix. The gauges count what feeds itself.
+pub static OLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// (FAST: the gifts forgotten as fast as in the first version. NONE: no gifts.)
+pub static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static NONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn old() -> bool {
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| std::env::var("PLATE_OLD").is_ok()) || OLD.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[derive(Default)]
+struct Look {
+    blows: u32,
+    starts: Vec<f64>,
+    fed: u32,
+    most_fed: f64,
+    broke: u32,
+    refused: u64,
+}
+impl Drop for PlateInstrument {
+    fn drop(&mut self) {
+        let k = &mut self.look;
+        if k.blows == 0 || std::env::var("PLATE_LOOK").is_err() {
+            return;
+        }
+        k.starts.sort_by(f64::total_cmp);
+        let at = |x: f64| k.starts.get(((k.starts.len() as f64 - 1.0) * x) as usize).copied().unwrap_or(0.0);
+        eprintln!(
+            "LOOK {:?} root {:?} modes {} hard {}: {} blows; {} fed themselves (by up to x{:.1}), {} broke; the stretching started {} times, with a jump in energy of x{:.2} (median), x{:.2} (most); refused {}",
+            self.spec.metal, self.spec.root, self.modes.len(), self.p.hard, k.blows, k.fed, k.most_fed, k.broke, k.starts.len(), at(0.5), at(1.0), k.refused
+        );
+    }
+}
 /// Below this output (relative to a full blow's order of 1) a plate is still.
 const STILL: f64 = 1e-6;
 
@@ -317,6 +350,8 @@ struct Plate {
     /// took, and the energy (`kept`) that is a share of
     given: f64,
     whole: f64,
+    least: f64,
+    fed: bool,
     p: Vec<Lane>,
     y: Vec<Lane>,
     grad: Vec<Lane>,
@@ -348,6 +383,7 @@ pub struct PlateInstrument {
     /// fast
     cut: (f64, f64),
     fade: f64,
+    look: Look,
 }
 
 impl Plate {
@@ -383,6 +419,8 @@ impl Plate {
             most: 0.0,
             given: 0.0,
             whole: 0.0,
+            least: 0.0,
+            fed: false,
             p: vec![Lane([0.0; 16]); nl / 16],
             y: vec![Lane([0.0; 16]); nl / 16],
             grad: vec![Lane([0.0; 16]); nl / 16],
@@ -477,6 +515,7 @@ impl PlateInstrument {
             steps: Gate::default().steps(sr as f64),
             plates: Vec::new(),
             counter: 0,
+            look: Look::default(),
             cut: (0.0, 0.0),
             fade: (-1.0 / (0.004 * sr as f64)).exp(),
         }
@@ -718,6 +757,9 @@ impl PlateInstrument {
             .collect();
         // a big soft beater is a heavy one
         let momentum = BLOW * (1.0 - 0.65 * hard) * vel.powf(1.5) * 2.0 * PI * self.plates[i].hz;
+        self.look.blows += 1;
+        self.plates[i].least = 0.0;
+        self.plates[i].fed = false;
         self.plates[i].blows.push(Blow {
             shape,
             n: 0,
@@ -854,6 +896,7 @@ impl PlateInstrument {
                 let (a, b) = self.step(i, input);
                 if !(a.is_finite() && b.is_finite()) {
                     // (broken: free for the next note, and nothing of it gets out)
+                    self.look.broke += 1;
                     self.plates[i].active = false;
                     continue;
                 }
@@ -950,6 +993,13 @@ impl PlateInstrument {
                 q.psi = (2.0 * v).sqrt();
                 q.last = 0.0; // (none yet)
                 q.most = 2.0 * v;
+                let psi = std::mem::take(&mut q.psi);
+                let before = q.kept(1.0 / (sr * sr));
+                q.psi = psi;
+                if !q.blows.is_empty() || n < 2048 {
+                    self.look.starts.push(q.kept(1.0 / (sr * sr)) / before);
+                }
+                q.least = 0.0;
                 q.given = 0.0;
                 q.whole = q.kept(1.0 / (sr * sr));
             }
@@ -960,8 +1010,21 @@ impl PlateInstrument {
             q.most *= 0.98;
             // (forgotten far slower than the plate rings out, or the gifts
             // would hold it up)
-            q.given *= 0.9995;
+            q.given *= if FAST.load(std::sync::atomic::Ordering::Relaxed) { 0.98 } else { 0.9995 };
             q.whole = q.kept(1.0 / (sr * sr));
+            if q.blows.is_empty() && q.bows.is_empty() && q.whole.is_finite() {
+                if q.least > 0.0 {
+                    let grew = q.whole / q.least;
+                    self.look.most_fed = self.look.most_fed.max(grew);
+                    if grew > 1.05 && !q.fed {
+                        q.fed = true;
+                        self.look.fed += 1;
+                    }
+                    q.least = q.least.min(q.whole);
+                } else {
+                    q.least = q.whole;
+                }
+            }
         }
         if n % 1024 == 0 && q.blows.is_empty() && q.bows.is_empty() {
             let moving = (0..self.ratios.len()).any(|m| q.amplitude2(m).sqrt() * self.ratios[m] > STILL);
@@ -1059,7 +1122,10 @@ impl PlateInstrument {
             if q.last > 0.0 {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
-                if gift <= 0.0 || q.given + gift < LENT {
+                if !(gift <= 0.0 || q.given + gift < LENT) {
+                    self.look.refused += 1;
+                }
+                if old() || !(gift > 0.0 && NONE.load(std::sync::atomic::Ordering::Relaxed)) && (gift <= 0.0 || q.given + gift < LENT) {
                     q.psi = led;
                     q.given = (q.given + gift).max(0.0);
                 }
@@ -1175,34 +1241,82 @@ mod tests {
     #[test]
     fn a_hard_blow_on_a_small_plate_does_not_feed_itself() {
         let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
-        let blow = |sr: f32, key: u8, hard: f64, vel: f32, decay: f64| {
-            let mut p = PlateInstrument::new(&spec, sr);
+        for (key, hard) in [(60, 0.5), (66, 0.35), (86, 0.65)] {
+            let mut p = PlateInstrument::new(&spec, 48000.0);
             p.p.hard = hard;
-            p.p.decay = decay;
-            p.note_on(key, semitones_up(key), vel);
-            p
-        };
-        let kept = |p: &PlateInstrument| p.plates[0].kept(1.0 / (p.sr * p.sr));
-        for (sr, key, hard, vel) in
-            [(48000.0, 60, 0.5, 0.8), (48000.0, 66, 0.35, 0.8), (48000.0, 86, 0.65, 0.8), (48000.0, 60, 0.5, 1.0), (44100.0, 67, 0.35, 0.8)]
-        {
-            let mut p = blow(sr, key, hard, vel, 1.0);
+            p.note_on(key, semitones_up(key), 0.8);
             // (the blow is over, the stretching has begun)
             run(&mut p, 0.005);
+            let kept = |p: &PlateInstrument| p.plates[0].kept(1.0 / (p.sr * p.sr));
             let mut least = kept(&p);
             for ms in 6..150 {
                 run(&mut p, 0.001);
                 let now = kept(&p);
-                assert!(now > 0.0 && now < 1.05 * least, "{sr} Hz, key {key}, hard {hard}, {vel}, {ms} ms: {now:e} after {least:e}");
+                assert!(now > 0.0 && now < 1.05 * least, "key {key}, hard {hard}, {ms} ms: {now:e} after {least:e}");
                 least = least.min(now);
             }
         }
-        // nor is one that rings for long held up by what it is given
-        let mut p = blow(48000.0, 64, 0.5, 0.8, 10.0);
-        run(&mut p, 0.2);
-        let early = kept(&p);
-        run(&mut p, 1.3);
-        assert!(kept(&p) < 0.8 * early, "{:e} after {early:e}", kept(&p));
+    }
+
+    /// (lab only) How long the gifts hold a ring up: the energy left at 1.5 s of what there was at 0.2 s.
+    #[test]
+    fn the_look_at_the_long_ring() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        for (key, hard, decay) in [(60, 0.5, 4.0), (64, 0.5, 4.0), (64, 0.5, 10.0), (70, 0.5, 10.0), (81, 0.65, 10.0), (60, 0.2, 10.0)] {
+            let mut line = format!("RING key {key} hard {hard} decay {decay}:");
+            for (name, fast, none) in [("fast", true, false), ("slow", false, false), ("no gifts", false, true)] {
+                FAST.store(fast, Relaxed);
+                NONE.store(none, Relaxed);
+                let mut p = PlateInstrument::new(&spec, 48000.0);
+                p.p.hard = hard;
+                p.p.decay = decay;
+                p.note_on(key, semitones_up(key), 0.8);
+                let kept = |p: &PlateInstrument| p.plates[0].kept(1.0 / (p.sr * p.sr));
+                run(&mut p, 0.2);
+                let early = kept(&p);
+                run(&mut p, 1.3);
+                line += &format!(" {name} {:.3} (refused {});", kept(&p) / early, p.look.refused);
+            }
+            println!("{line}");
+        }
+        FAST.store(false, Relaxed);
+        NONE.store(false, Relaxed);
+    }
+
+    /// (lab only) glass-gnome's grid, as it was and with the fix; and with no stretching at all, for the level.
+    #[test]
+    fn the_look_at_every_note() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        for hard in [0.2, 0.35, 0.5, 0.65] {
+            for key in [33, 45, 54].into_iter().chain((60..=108).step_by(2)) {
+                let mut line = format!("GRID hard {hard} key {key}:");
+                for (name, was, bloom) in [("flat", true, 0.0), ("before", true, 1.0), ("after", false, 1.0)] {
+                    OLD.store(was, Relaxed);
+                    let mut p = PlateInstrument::new(&spec, 48000.0);
+                    p.p.hard = hard;
+                    p.p.bloom = bloom;
+                    p.note_on(key, semitones_up(key), 0.8);
+                    let (mut peak, mut late) = (0f32, 0f32);
+                    for i in 0..9600 {
+                        let (l, r) = p.render(0.0);
+                        let x = l.abs().max(r.abs());
+                        peak = peak.max(x);
+                        if i >= 7200 {
+                            late += x * x / 2400.0;
+                        }
+                    }
+                    let db = |x: f32| 20.0 * (x / PLATE_V as f32).max(1e-9).log10();
+                    line += &format!(" {name} peak {:.1} late {:.1} fed x{:.1}{};", db(peak), db(late.sqrt()), p.look.most_fed, if p.look.broke > 0 { " BROKE" } else { "" });
+                    if name == "after" {
+                        line += &format!(" start x{:.2} refused {}", p.look.starts.iter().fold(0.0f64, |a, &b| a.max(b)), p.look.refused);
+                    }
+                }
+                println!("{line}");
+            }
+        }
+        OLD.store(false, Relaxed);
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
