@@ -200,6 +200,25 @@ fn a_string_struck_again_is_a_note_of_its_own() {
 }
 
 #[test]
+fn a_new_string_leaves_the_one_that_rings_alone() {
+    let len = (2.0 * RATE) as usize;
+    let notes = [voice(52.0, 0.2), voice(58.0, 1.0)];
+    let part = |k: usize| string(&notes[k], 0.1, k as u64 + 1, len);
+    let (old, new) = (part(0), part(1));
+    let x = [sum(&[old.clone(), new.clone()])];
+    let y = change(&x, RATE, &notes, &[MUTE, Change::NONE]);
+    let rings = left(&y[0], &new, &old, 0.9, 1.1);
+    let y = change(&x, RATE, &notes, &[Change::NONE, MUTE]);
+    let begins = left(&y[0], &old, &new, 1.0, 1.1);
+    let said = format!(
+        "{rings:.1} dB left of the old one while the new one begins, \
+         {begins:.1} dB of the new one's first 100 ms"
+    );
+    println!("{said}");
+    assert!(rings < -20.0 && begins < -20.0, "{said}");
+}
+
+#[test]
 fn a_note_that_has_ended_takes_nothing() {
     // the third partial of E2 and the second of B2 are one line
     let len = (2.5 * RATE) as usize;

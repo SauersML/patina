@@ -473,34 +473,29 @@ impl<'a> Fit<'a> {
         out
     }
 
-    /// Every line's envelope is critically damped noise of the size given.
+    /// Every line's envelope is critically damped noise of the size given. The
+    /// doubt weighs its steps. It must not weigh the envelope itself: where the
+    /// doubt jumps, at a strum, the envelope would be bent to make up for it.
     fn prior(&self, size: &[f64], noise: &[f64]) -> Prior {
         let r = (-1.0 / (KNOTS * MEMORY)).exp();
         let step = [1.0, -2.0 * r, r * r];
         let news = (1.0 - r * r).powi(3) / (1.0 + r * r);
         let near = 2.0 * r / (1.0 + r * r); // how alike two neighbours are
+        let s: Vec<f64> = size.iter().map(|s| (2.0 / s).sqrt()).collect();
         let mut p: Prior = std::array::from_fn(|_| vec![0.0; self.total]);
         for (&a, l) in self.at.iter().zip(&self.lines) {
+            let first = noise[a] / (1.0 - near * near);
             for k in [a, a + 1] {
-                p[0][k] += 1.0 / (1.0 - near * near);
+                p[0][k] += first * s[k] * s[k];
             }
-            p[1][a] -= near / (1.0 - near * near);
+            p[1][a] -= first * near * s[a] * s[a + 1];
             for k in a + 2..a + l.knots {
                 for u in 0..3 {
                     for v in 0..=u {
-                        p[u - v][k - u] += step[u] * step[v] / news;
+                        p[u - v][k - u] +=
+                            noise[k] * step[u] * step[v] * s[k - u] * s[k - v] / news;
                     }
                 }
-            }
-        }
-        let w: Vec<f64> = noise
-            .iter()
-            .zip(size)
-            .map(|(n, s)| (2.0 * n / s).sqrt())
-            .collect();
-        for (l, p) in p.iter_mut().enumerate() {
-            for (k, p) in p.iter_mut().enumerate().take(self.total.saturating_sub(l)) {
-                *p *= w[k] * w[k + l];
             }
         }
         p
