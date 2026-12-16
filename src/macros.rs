@@ -136,6 +136,9 @@ pub struct Wire {
 impl Wire {
     /// Where a macro at `at` has the knob.
     pub fn place(&self, at: f32) -> f32 {
+        if at >= 1.0 {
+            return self.to; // (to the last bit)
+        }
         let own = if is_log(self.param) { Shape::Exp } else { Shape::Lin };
         self.curve.unwrap_or(own).interpolate(self.from, self.to, at)
     }

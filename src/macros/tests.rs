@@ -144,7 +144,7 @@ fn a_macro_at_rest_is_the_plain_patch() {
 fn a_song_turns_a_macro_by_its_name() {
     let song = crate::song::parse_song_text(
         "bpm 120\ntrack bass vel=0.8\nC2:4 C2:4\nmacro bass.growl 0.2: cutoff 200..3200, gain 1..0.5\n\
-         macro room: reverb_wet 0..0.6\nautomate bass.growl\n0:0.2 4:1\nautomate room\n0:0 8:1\n",
+         macro room: reverb_wet 0..0.6\nautomate bass.growl\n0.2 1:4\nautomate room\n0 1:8\n",
     );
     let song = song.unwrap();
     let channel = song.tracks[0].1;
@@ -173,8 +173,8 @@ fn a_song_with_macros_is_the_same_on_every_number_of_threads() {
     let song = crate::song::parse_song_text(
         "bpm 140\ntrack bass\nC2:4 C2:4\nmacro bass.growl: cutoff 200..3200, gain 1..0.5\n\
          track pluck string\n(C4:0.5)x16\nmacro pluck.dull: str_damp 0.1..0.8, release 0.05..0.5, reverb_send 0..0.7\n\
-         macro room 0.3: reverb_wet 0..0.6\nautomate bass.growl\n0:0 6:1\nautomate pluck.dull\n0:0 7:1\n\
-         automate room\n0:0.3 8:1\n",
+         macro room 0.3: reverb_wet 0..0.6\nautomate bass.growl\n0 1:6\nautomate pluck.dull\n0 1:7\n\
+         automate room\n0.3 1:8\n",
     )
     .unwrap();
     let sound = |threads: usize| -> Vec<(f32, f32)> {

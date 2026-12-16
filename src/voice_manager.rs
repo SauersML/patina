@@ -3428,14 +3428,14 @@ impl VoiceManager {
     /// `param` is about to be turned on `channel`. True if that is done with
     /// it: it was a macro, or a knob whose place only a macro keeps.
     pub(crate) fn macros_take(&mut self, channel: u16, param: Param, value: f32) -> bool {
-        let gang = self.macros.iter_mut().find(|g| g.channel == channel);
-        let Some(slot) = param.macro_slot() else {
-            return gang.is_some_and(|g| g.notice(param, param.clamp(value)));
-        };
         if value.is_nan() {
-            return true;
+            return param.macro_slot().is_some();
         }
         let value = param.clamp(value);
+        let gang = self.macros.iter_mut().find(|g| g.channel == channel);
+        let Some(slot) = param.macro_slot() else {
+            return gang.is_some_and(|g| g.notice(param, value));
+        };
         if channel == 0 {
             self.params.macros[slot] = value;
         } else if let Some(p) = self.channel_params.get_mut(&channel) {
