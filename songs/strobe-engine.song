@@ -108,9 +108,9 @@ automate sd_snappy
 automate sd_decay
 0.42
 automate cp_level
-0.85
+0.95
 automate cp_decay
-0.5
+0.22
 automate rs_level
 0.6
 automate rs_tune
