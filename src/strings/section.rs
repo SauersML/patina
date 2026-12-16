@@ -71,10 +71,13 @@ const Z: V = [0.0; L];
 const MU_S: f32 = 1.15;
 const MU_D: f32 = 0.35;
 /// Bow force as a fraction of Schelleng's maximum at `vln_force`'s default.
-const PRESS: f32 = 0.3;
+const PRESS: f32 = 0.4;
 /// Torsional admittance of the string over its transverse one: how much the
-/// string rolls under the bow, which is where most corners get rounded.
-const Y_TOR: f32 = 0.22;
+/// string rolls under the bow. That rounds corners, and it is what lets a
+/// string settle into Helmholtz motion: at 0.22 low ones took a second. A
+/// steel cello D measures 1/2.07 (Loach & Woodhouse 1999), violin strings
+/// 1/1.4 to 1/3.44 (Schumacher, quoted in Mansour's 2016 thesis).
+const Y_TOR: f32 = 0.45;
 
 macro_rules! each {
     ($l:ident => $e:expr) => {{
@@ -223,6 +226,13 @@ fn build_body(modes: &mut [Mode], l: usize, fam: Family, size: f32, rng: &mut Rn
         let (a, b) = (gauss(rng), gauss(rng));
         mode.set(l, hz, q.max(4.0), g * (1.0 + lobes * a), g * (1.0 + lobes * b), sr);
     }
+}
+
+/// Seconds a bow takes from rest to full speed. A string counts periods, not
+/// milliseconds: started faster than its force can hold, it slips several times
+/// a period and takes dozens of them to agree on one (Guettler 2002).
+fn run_up(hz: f32, dynamic: f32) -> f32 {
+    (8.0 / hz).max(0.020 + 0.030 * (1.0 - dynamic))
 }
 
 /// A unit normal, limited to 2.5 sigma (nobody in a section is that far off).
@@ -861,10 +871,9 @@ impl Section {
                 } else if *slur || *spiccato {
                     0.012
                 } else {
-                    // low strings take periods, not milliseconds, to speak
+                    // half as loud as it will be, a little before the beat
                     let low = notes.iter().map(|n| n.midi).fold(f32::INFINITY, f32::min);
-                    let period = ((69.0 - low) / 12.0).exp2() / 440.0;
-                    0.025 + 0.030 * (1.0 - *vel) + (5.0 * period).min(0.085)
+                    0.012 + 0.45 * run_up(440.0 * ((low - 69.0) / 12.0).exp2(), *vel)
                 };
                 let spread = if *pizz || *spiccato { 0.8 } else { 1.0 + 0.8 * (1.0 - *vel) };
                 for i in 0..n {
@@ -1326,8 +1335,8 @@ impl Player {
         } else if self.bowing && c.bow_lane {
             self.vel += (1.0 - (-dt / 0.008).exp()) * (c.p.bow * breath - self.vel);
         } else if self.bowing {
-            let tau = 0.055 - 0.035 * d;
-            self.vel += (1.0 - (-dt / tau).exp()) * (self.dir * speed - self.vel);
+            let step = speed * dt / run_up(hz, d);
+            self.vel += (self.dir * speed - self.vel).clamp(-step, step);
         } else if self.bounce.is_none() {
             self.vel *= (-dt / 0.045).exp();
         }
@@ -1340,11 +1349,10 @@ impl Player {
             }
         }
         self.age += dt;
-        // More weight until the string has caught, for its first periods: without
-        // it a soft low note takes most of a second to speak
-        let bite = 1.0 + 2.4 * (1.0 - 0.7 * d) * (-self.age * hz / 8.0).exp();
+        // More weight until the bow is up to speed, then let down over a few periods
+        let bite = 1.0 + 0.5 * (-(self.age - run_up(hz, d)).max(0.0) * hz / 6.0).exp();
         let on = self.bowing as u8 as f32;
-        let tau = if self.bowing { 0.012 + 0.03 * (1.0 - d) } else if self.off { 0.008 } else { 0.030 };
+        let tau = if self.bowing || self.off { 0.008 } else { 0.030 };
         self.grip += (1.0 - (-dt / tau).exp()) * (on - self.grip);
         let mut vb = self.vel;
         if let (Some(r), true) = (self.trem, self.bowing) {
@@ -1377,13 +1385,14 @@ impl Player {
                 self.finger = None;
             }
         }
-        // Schelleng fraction (see the header). The floor keeps hair on the
-        // string through a slow start and a bow change
+        // Schelleng fraction (see the header). A start has its full weight from
+        // rest; through a bow change the floor keeps hair on the string.
         // Schelleng's floor rises faster toward the bridge than his ceiling, so
         // the comfortable middle is a bigger share of the maximum there
         let near = (0.12 / self.beta).max(1.0).powf(0.8);
-        let frac = PRESS * near * (c.p.force / 0.68) * (0.75 + 0.5 * d) * if c.solo { 1.0 } else { self.press };
-        let vf = vb.abs().max(0.25 * speed);
+        let frac = PRESS * near * (c.p.force / 0.68) * if c.solo { 1.0 } else { self.press };
+        let drawn = self.bowing && self.turn.is_none() && self.trem.is_none();
+        let vf = if drawn { speed } else { vb.abs().max(0.25 * speed) };
         // (a drawn lane holds its force whatever the speed: that is what it is for)
         let vf = if c.bow_lane { 0.25 * (vf / 0.25).clamp(0.4, 1.0 / PRESS) } else { vf };
         let fb = frac * vf / (self.beta * (MU_S - MU_D)) * grip * lighten * bite;
@@ -1424,7 +1433,7 @@ impl Player {
         b.slow[l] = 0.12 * w;
         b.roll_k[l] = (-1.0 / (0.05 * period)).exp();
         // rosin: one nominal slip warms it to about HOT
-        const HOT: f32 = 2.0;
+        const HOT: f32 = 3.5;
         let v0 = 0.45 * vmax;
         let f0 = 0.42 * v0 / (0.115 * (MU_S - MU_D));
         b.heat[l] = HOT / (0.5 * (fb * vf.max(0.02) * f0 * v0).max(1e-8).sqrt() * period);
@@ -1527,6 +1536,38 @@ mod tests {
                     let h = (1..=3).map(|h| h as f64).max_by(|a, b| at(0.0, *a).total_cmp(&at(0.0, *b))).unwrap();
                     let best = (-10..=10).map(|c| 4.0 * c as f64).max_by(|a, b| at(*a, h).total_cmp(&at(*b, h))).unwrap();
                     assert!(best.abs() <= 8.0, "{fam:?} {midi} vel {vel}: {best} cents");
+                }
+            }
+        }
+    }
+
+    /// Periods until ten in a row repeat, each like the one before.
+    fn speaks_after(fam: Family, midi: f32, vel: f32) -> usize {
+        let mut s = section(fam, 1);
+        let period = SR / (440.0 * ((midi - 69.0) / 12.0).exp2());
+        let x = hold(&mut s, midi, vel, 0.0, 60.0 * period / SR);
+        let at = |k: usize| (k as f32 * period) as usize;
+        // (the ear is still pulling the note in tune: let the periods differ in length a little)
+        let play = (period / 60.0) as usize + 1;
+        let alike = |k: usize| {
+            let a = &x[at(k)..at(k + 1)];
+            let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+            (0..=2 * play).any(|i| {
+                let b = &x[at(k - 1) + i - play..][..a.len()];
+                dot(a, b) > 0.9 * (dot(a, a) * dot(b, b)).sqrt()
+            })
+        };
+        (2..48).find(|&k| (k..k + 10).all(alike)).unwrap_or(99)
+    }
+
+    #[test]
+    fn low_strings_speak_within_eighteen_periods() {
+        // the longest start listeners accept (Guettler & Askenfelt 1997)
+        for (fam, notes) in [(Family::Cello, [36.0, 43.0, 50.0]), (Family::Bass, [28.0, 33.0, 38.0])] {
+            for midi in notes {
+                for vel in [0.3, 0.6, 0.9] {
+                    let n = speaks_after(fam, midi, vel);
+                    assert!(n <= 18, "{fam:?} {midi} vel {vel}: {n} periods");
                 }
             }
         }
