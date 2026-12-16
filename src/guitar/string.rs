@@ -351,8 +351,9 @@ struct BuzzFret {
     /// into the string, so the contact does no work)
     clear: f64,
     /// the point's displacement after one step per newton of force on it
-    /// (sum over modes of (2/(mu L)) b0 sin^2): the implicit contact solve
-    compliance: f64,
+    /// (sum over modes of (2/(mu L)) b0 sin^2): the implicit contact solve.
+    /// None until the string touches it (`fret_gives`)
+    compliance: Option<f64>,
 }
 
 /// A slide in flight, in fret positions.
@@ -437,10 +438,11 @@ pub struct GString {
     nbuzz: usize,
     buzz_sin: Vec<f64>,
     /// the harmonic finger's projection on each mode, and the string's
-    /// compliance there over one sample (sum of g b0 p^2)
+    /// compliance there over one sample (sum of g b0 p^2), None until it is
+    /// asked for (`tip_gives`)
     tip: Vec<f64>,
     tip_at: Option<(f64, f64)>,
-    tip_c: f64,
+    tip_c: Option<f64>,
     min_clear: f64,
     /// where the last pluck held the string, m from the saddle (0: none)
     pluck_x: f64,
@@ -537,7 +539,7 @@ impl GString {
             buzz_sin: vec![0.0; BUZZ_FRETS * MAX_MODES],
             tip: vec![0.0; MAX_MODES],
             tip_at: None,
-            tip_c: 0.0,
+            tip_c: None,
             min_clear: 0.0,
             pluck_x: 0.0,
             raised: false,
@@ -878,8 +880,10 @@ impl GString {
         // string will be with that force on it (implicit: stable at any R)
         let r_tip = self.touches[Touch::Harmonic as usize].r;
         if r_tip > 0.0 {
+            let give = self.tip_gives();
+            self.tip_c = Some(give);
             let tip = &self.tip[..k];
-            let gain = r_tip / dt / (1.0 + r_tip * self.tip_c / dt);
+            let gain = r_tip / dt / (1.0 + r_tip * give / dt);
             let dz = dot_diff(tip, &self.qz[..k], &self.qz1[..k]);
             let dy = dot_diff(tip, &self.qy[..k], &self.qy1[..k]);
             let (gz, gy) = (-g * gain * dz, -g * gain * dy);
@@ -929,8 +933,9 @@ impl GString {
                 }
                 // (where it was a sample ago: only a fret it touches asks)
                 let zo = wend + dot_rows([sv], &self.qz1[..k])[0];
-                let f = (self.kc * pen - self.rc * (zn - zo) / dt)
-                    / (1.0 + self.kc * b.compliance + self.rc * b.compliance / dt);
+                let give = self.fret_gives(j);
+                self.buzz[j].compliance = Some(give);
+                let f = (self.kc * pen - self.rc * (zn - zo) / dt) / (1.0 + self.kc * give + self.rc * give / dt);
                 if f <= 0.0 {
                     continue;
                 }
@@ -1262,12 +1267,7 @@ impl GString {
                 self.tip[i] = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
             }
         }
-        let g = 2.0 / (mu * l);
-        self.tip_c = 0.0;
-        for i in 0..k {
-            let p = self.tip[i];
-            self.tip_c += g * self.b0[i] * p * p;
-        }
+        self.tip_c = None;
         if geom {
             for pl in self.plucks.iter_mut() {
                 pl.spec.x = pl.spec.x.min(l - 0.0005);
@@ -1277,7 +1277,7 @@ impl GString {
         if geom | std::mem::take(&mut self.dirty_frets) {
             self.frets_under();
         } else {
-            self.frets_give();
+            self.buzz[..self.nbuzz].iter_mut().for_each(|b| b.compliance = None);
         }
     }
 
@@ -1400,7 +1400,7 @@ impl GString {
                 *s = (kap * x).sin();
             }
             let clear = target.max(now(x));
-            self.buzz[j] = BuzzFret { x, target, clear, compliance: 0.0 };
+            self.buzz[j] = BuzzFret { x, target, clear, compliance: None };
             self.min_clear = self.min_clear.min(target);
             self.raised |= clear > target;
         }
@@ -1409,18 +1409,24 @@ impl GString {
         let m_eff = self.mu * l / k as f64;
         self.kc = 0.5 * m_eff / (self.dt * self.dt);
         self.rc = 2.0 * 0.05 * (self.kc * m_eff).sqrt();
-        self.frets_give();
     }
 
-    /// How far the string gives at each of those frets in one step.
-    fn frets_give(&mut self) {
+    /// How far the string gives at fret `j` of those in one step. A pick on
+    /// the string changes it every sample, for all of them, and few are ever
+    /// touched meanwhile: so it is worked out for the one that is.
+    fn fret_gives(&self, j: usize) -> f64 {
+        self.buzz[j].compliance.unwrap_or_else(|| self.gives(&self.buzz_sin[j * MAX_MODES..]))
+    }
+
+    /// The same at the harmonic finger.
+    fn tip_gives(&self) -> f64 {
+        self.tip_c.unwrap_or_else(|| self.gives(&self.tip))
+    }
+
+    /// How far the string gives in one step where `shape` projects on it.
+    fn gives(&self, shape: &[f64]) -> f64 {
         let g = 2.0 / (self.mu * self.len);
-        for (b, sv) in self.buzz[..self.nbuzz].iter_mut().zip(self.buzz_sin.chunks_exact(MAX_MODES)) {
-            b.compliance = 0.0;
-            for (s, b0) in sv.iter().zip(&self.b0[..self.k]) {
-                b.compliance += g * b0 * s * s;
-            }
-        }
+        shape[..self.k].iter().zip(&self.b0).fold(0.0, |sum, (s, b0)| sum + g * b0 * s * s)
     }
 
     /// The state's sums: the stretch dT and the bridge-end slopes.
@@ -2142,12 +2148,12 @@ mod tests {
     fn what_is_kept_is_what_would_be_worked_out() {
         fn all(s: &GString) -> Vec<u64> {
             let per_mode = [&s.kap, &s.own, &s.sigma, &s.a1, &s.a2, &s.b0, &s.b1, &s.da1, &s.tip];
-            let mut v: Vec<f64> = vec![s.k as f64, s.tip_c, s.min_clear];
+            let mut v: Vec<f64> = vec![s.k as f64, s.tip_gives(), s.min_clear];
             for c in per_mode.into_iter().chain(s.plucks.iter().map(|p| &p.shape)) {
                 v.extend_from_slice(&c[..s.k]);
             }
-            for b in &s.buzz[..s.nbuzz] {
-                v.extend([b.x, b.clear, b.compliance]);
+            for (j, b) in s.buzz[..s.nbuzz].iter().enumerate() {
+                v.extend([b.x, b.clear, s.fret_gives(j)]);
             }
             v.iter().map(|x| x.to_bits()).collect()
         }
