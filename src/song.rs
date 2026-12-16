@@ -2027,6 +2027,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     })?;
                     let (channel, pname) =
                         lane_target("set", name, &track_channels, &instruments).map_err(&err)?;
+                    warnings.extend(idle_strip_knob("set", channel, pname).map(&err));
                     let param = Param::from_name(pname).ok_or_else(|| {
                         err(match pname {
                             "bpm" => format!("set {opt}: the tempo has a line of its own, bpm {v}"),
@@ -3276,6 +3277,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
                 let (channel, pname) =
                     lane_target("automate", name, &track_channels, &instruments).map_err(&err)?;
+                warnings.extend(idle_strip_knob("automate", channel, pname).map(&err));
                 // One-line section automation:
                 //   automate vox_mode: 1 during CH1,CH2 [base 0]
                 // sets the value at each section's start; `base` is the
@@ -4478,6 +4480,14 @@ fn clamp_warning(param: Param, value: f32) -> Option<String> {
 fn clamp_warning_as(label: &str, param: Param, value: f32) -> Option<String> {
     let (lo, hi) = param.accepts();
     range_warning(label, value, lo, hi)
+}
+
+/// A strip knob without a track turns the panel's strip, and no track of a
+/// song plays through that one.
+fn idle_strip_knob(what: &str, channel: u16, name: &str) -> Option<String> {
+    (channel == 0 && Param::from_name(name).is_some_and(Param::is_strip)).then(|| {
+        format!("{what} {name}: every track has a {name} of its own, so without a track this reaches none of them: {what} TRACK.{name}")
+    })
 }
 
 /// The channel and parameter a lane's name points at: `cutoff` turns the
