@@ -41,6 +41,8 @@ pub struct NoteCheck {
     pub onset: Option<f64>,
     pub target: f64,
     pub after: Option<Note>,
+    /// Silenced with `note_gain=off`.
+    pub off: bool,
     pub why: &'static str,
 }
 
@@ -279,6 +281,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             onset,
             target: p.to,
             after,
+            off: p.gain_db == f64::NEG_INFINITY,
             why: p.why,
         });
     }
@@ -517,7 +520,7 @@ pub fn report(c: &Checks, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
                 format!("{:+.1}", a.level_db - b.level_db),
             ),
             None => (
-                "(unvoiced)".into(),
+                if n.off { "(off)" } else { "(unvoiced)" }.into(),
                 "-".into(),
                 "-".into(),
                 "-".into(),
