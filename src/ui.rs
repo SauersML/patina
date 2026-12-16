@@ -210,6 +210,18 @@ struct Chosen {
     set: ParamValues,
 }
 
+impl Chosen {
+    /// Do the controls stand as the patch has them? The octave is where the
+    /// hands are, not part of the sound.
+    fn is_set(&self, knobs: ParamValues) -> bool {
+        let level = |p: ParamValues| ParamValues {
+            ui_octave: 0.0,
+            ..p
+        };
+        level(self.set) == level(knobs)
+    }
+}
+
 /// The engine as the panel's host: it shows what the last look at the engine
 /// found, and what the panel sets goes straight in.
 struct Engine {
@@ -412,7 +424,7 @@ impl SynthUI {
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
-        self.keep_changes();
+        self.keep_changes(self.display.params);
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
             vm.program = None; // a program change from before the click
@@ -427,9 +439,9 @@ impl SynthUI {
     }
 
     /// A MIDI program change has loaded the factory's patch at `place`, which
-    /// put the knobs as `set` says.
-    fn follow_program(&mut self, place: usize, set: ParamValues) {
-        self.keep_changes();
+    /// put the knobs as `set` says. They stood as in `before`.
+    fn follow_program(&mut self, place: usize, set: ParamValues, before: ParamValues) {
+        self.keep_changes(before);
         let (name, text) = crate::patch::FACTORY[place];
         self.patch = Some(Chosen {
             name: name.to_string(),
@@ -440,14 +452,15 @@ impl SynthUI {
 
     /// Before another patch takes its place: keep the one that played, if
     /// somebody had changed it. The engine may already have the next one, so
-    /// this is as the last look at it found the knobs.
-    fn keep_changes(&mut self) {
+    /// `knobs` is how the last look at it found them. Writing them all down
+    /// takes a while: not while the engine is locked.
+    fn keep_changes(&mut self, knobs: ParamValues) {
         let Some(patch) = &self.patch else { return };
-        if self.patch_untouched() {
+        if patch.is_set(knobs) {
             return;
         }
         let began = shelf::began(&patch.name).to_string();
-        let text = crate::patch::serialize(&self.display.params);
+        let text = crate::patch::serialize(&knobs);
         self.kept.retain(|(other, _)| *other != began);
         self.kept.push((began, text));
     }
@@ -461,16 +474,11 @@ impl SynthUI {
     }
 
     /// Is every control still where the chosen patch has it? A knob, a song
-    /// or a MIDI controller may have moved one since. The octave is where the
-    /// hands are, not part of the sound.
+    /// or a MIDI controller may have moved one since.
     fn patch_untouched(&self) -> bool {
-        let level = |p: ParamValues| ParamValues {
-            ui_octave: 0.0,
-            ..p
-        };
         self.patch
             .as_ref()
-            .is_some_and(|p| level(p.set) == level(self.display.params))
+            .is_some_and(|p| p.is_set(self.display.params))
     }
 
     fn apply_theme(ctx: &egui::Context) {
@@ -593,13 +601,15 @@ impl SynthUI {
         // A display refresh never waits for an audio buffer. Retain the
         // previous snapshot when audio owns the engine; controls and notes
         // still use their normal write path when the player interacts.
-        let engine = Arc::clone(&self.voice_manager);
-        if let Some(mut vm) = engine.try_lock() {
-            if let Some((place, set)) = vm.program.take() {
-                self.follow_program(place, set);
-            }
+        let mut program = None;
+        if let Some(mut vm) = self.voice_manager.try_lock() {
+            let before = self.display.params;
+            program = vm.program.take().map(|(place, set)| (place, set, before));
             self.display.capture(&vm);
             *self.engine.shown.lock() = vm.params;
+        }
+        if let Some((place, set, before)) = program {
+            self.follow_program(place, set, before);
         }
         if self.no_sound.now {
             self.display.hush();
