@@ -727,9 +727,9 @@ impl GuitarInstrument {
     /// The player's wheels and switches.
     pub fn gesture(&mut self, gesture: Gesture) {
         self.hands.set(gesture);
-        let (semis, depth) = self.hands.sway();
         for s in 0..STRINGS {
             if self.hands.key(s).is_some() {
+                let (semis, depth) = self.hands.sway(s);
                 self.apply(&GtrEvent::Bend { s: s as u8, semis, secs: WHEEL_S });
                 self.apply(&GtrEvent::Vibrato { s: s as u8, depth });
             }
@@ -777,9 +777,11 @@ impl GuitarInstrument {
             Move::Slide { fret } => self.apply(&GtrEvent::Slide { s: i, fret, secs: self.p.slide as f64 }),
             Move::Lift => return self.damp(s, DampHow::Lift),
         }
-        // (a new fret lets go of a bend; the wheels hold on to it)
-        let (semis, depth) = self.hands.sway();
-        self.apply(&GtrEvent::Bend { s: i, semis, secs: WHEEL_S });
+        // (a new fret lets go of a bend; the wheels hold on to it, and no note
+        // glides to where the string is by then)
+        let (semis, depth) = self.hands.sway(s);
+        let bend = &mut self.bends[s];
+        (bend.now, bend.inc) = (semis as f64, 0.0);
         self.apply(&GtrEvent::Vibrato { s: i, depth });
         if let Move::Pluck { vel, .. } = to {
             self.event(&GtrEvent::Pluck { s: i, vel, up: false, dead: false, harm: None, palm: 0.0 });

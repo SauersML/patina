@@ -470,27 +470,45 @@ mod tests {
         }
     }
 
+    /// By where the sound repeats best, up to three semitones off.
+    #[track_caller]
+    fn sounds(vm: &mut VoiceManager, note: f32) {
+        peak(vm, 0.15);
+        let x: Vec<f64> = (0..9_600).map(|_| vm.render_next().0 as f64).collect();
+        let differs = |lag: usize| -> f64 { (0..4_800).map(|i| (x[i] - x[i + lag]).powi(2)).sum() };
+        let want = 440.0 * ((note - 69.0) / 12.0).exp2();
+        let lags = (0.84 * SR / want) as usize..(1.19 * SR / want) as usize;
+        let hz = SR / lags.min_by(|&a, &b| differs(a).total_cmp(&differs(b))).unwrap() as f32;
+        assert!((12.0 * (hz / want).log2()).abs() < 0.4, "{hz} Hz, not {want} Hz");
+    }
+
+    /// The low string is let down for the two keys below it, also while it
+    /// still rings, and is up again for the next.
+    #[test]
+    fn a_guitar_reaches_down_to_d() {
+        for sound in 0..GUITAR.sounds.len() {
+            let mut vm = ready(GUITAR, sound);
+            Param::ReverbWet.apply(&mut vm, 0.0);
+            for key in [38, 40, 39, 43, 38] {
+                host_params::note_on(&mut vm, 0, key, 0.7);
+                sounds(&mut vm, key as f32);
+                host_params::note_off(&mut vm, 0, key);
+            }
+        }
+    }
+
     /// Bent up two semitones a string sounds the note two frets higher; one
     /// that is hammered on or pulled off sounds its new note.
     #[test]
     fn a_guitar_bends_and_hammers_on() {
-        // Hz, by where the sound repeats best
-        fn pitch(vm: &mut VoiceManager) -> f32 {
-            let x: Vec<f64> = (0..9_600).map(|_| vm.render_next().0 as f64).collect();
-            let differs = |lag: usize| -> f64 { (0..4_800).map(|i| (x[i] - x[i + lag]).powi(2)).sum() };
-            let lag = (120..260).min_by(|&a, &b| differs(a).total_cmp(&differs(b))).unwrap();
-            SR / lag as f32
-        }
-        #[track_caller]
-        fn sounds(vm: &mut VoiceManager, note: f32) {
-            peak(vm, 0.15);
-            let (hz, want) = (pitch(vm), 440.0 * ((note - 69.0) / 12.0).exp2());
-            assert!((12.0 * (hz / want).log2()).abs() < 0.4, "{hz} Hz, not {want} Hz");
-        }
         let (mut vm, mut wheels) = (ready(GUITAR, 0), Wheels::default());
         host_params::note_on(&mut vm, 0, 60, 0.7);
         sounds(&mut vm, 60.0);
         wheels.bend(&mut vm, 1.0);
+        sounds(&mut vm, 62.0);
+        // (and so does the next key while the wheel is up)
+        host_params::note_off(&mut vm, 0, 60);
+        host_params::note_on(&mut vm, 0, 60, 0.7);
         sounds(&mut vm, 62.0);
         wheels.bend(&mut vm, 0.0);
         wheels.control(&mut vm, 68, 1.0);
