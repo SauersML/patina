@@ -452,16 +452,9 @@ impl Unit {
     }
 }
 
-/// The unit that `Display::text` writes, the same one for a small value and a
-/// large one.
 fn unit(display: Display) -> Unit {
-    match display {
-        Display::Percent => Unit { name: "%", in_one: 100.0 },
-        Display::Hertz => Unit::named("Hz"),
-        Display::Seconds => Unit::named("s"),
-        Display::Plain(unit) => Unit::named(unit.trim()),
-        Display::Fraction => Unit::named(""),
-    }
+    let in_one = if display == Display::Percent { 100.0 } else { 1.0 };
+    Unit { name: display.unit(), in_one }
 }
 
 /// `wheel`: the MIDI file turns the pitch wheel for this track's pitch lane.
@@ -621,7 +614,7 @@ fn not_recorded(score: &Score, channel: u16) -> Vec<String> {
 
 /// The Audio Unit that plays the voices: its subtype and its name. With
 /// PATINA_TEST set it is the test build's, as in build.rs.
-fn plug_in() -> (&'static str, &'static str) {
+pub(crate) fn plug_in() -> (&'static str, &'static str) {
     match std::env::var("PATINA_TEST").is_ok_and(|v| !v.is_empty()) {
         true => ("Ptst", "Patina Test"),
         false => ("Ptna", "Patina"),
@@ -630,7 +623,7 @@ fn plug_in() -> (&'static str, &'static str) {
 
 // --- JSON ---------------------------------------------------------------------
 
-fn text(s: &str) -> String {
+pub(crate) fn text(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {
@@ -644,7 +637,7 @@ fn text(s: &str) -> String {
     out + "\""
 }
 
-fn list(items: impl IntoIterator<Item = String>) -> String {
+pub(crate) fn list(items: impl IntoIterator<Item = String>) -> String {
     format!("[{}]", items.into_iter().collect::<Vec<_>>().join(", "))
 }
 

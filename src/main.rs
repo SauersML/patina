@@ -823,6 +823,9 @@ USAGE:
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
                                              speak a phrase through the voice box
     patina --params                          print every automatable parameter
+    patina --sounds <dir>                    every sound of the bank as a preset of the
+                                             Audio Unit, and patina.json: sounds and
+                                             knobs for a program that sets them
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
     patina listen <song> [options]           a song in numbers and words: levels by
@@ -869,6 +872,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--say", "a phrase"),
     ("--out", "a file"),
     ("--params", ""),
+    ("--sounds", "a folder"),
 ];
 
 /// Every word of the command line has to mean something, or a slip would open
@@ -973,6 +977,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         return Ok(());
+    }
+
+    if let Some(dir) = behind(&args, "--sounds") {
+        return patina::sounds::write(dir).map_err(Into::into);
     }
 
     // `patina --say "HH-AH-L-OW W-ER-L-D" [--out say.wav]`: render the
