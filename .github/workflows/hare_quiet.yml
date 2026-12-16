@@ -1,0 +1,86 @@
+name: hare quiet
+# A throwaway: what silent and heard oscillators cost, how many are silent, and
+# what a silent one that only moves its phase saves; and which step of last
+# night made light songs heavier. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-quiet"]
+permissions: { contents: read }
+concurrency: { group: hare-quiet, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  BEFORE: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+  AFTER: 4fd304fbcf530db3456f2f4303270daeebf275bf
+  POP: dbbd918c045a4f7b5d431f57e3b41e533390d84d
+  AFTER_POP: 3f7230cc9033bbbe8ff9711d7e1bd553d193d35a
+jobs:
+  cores:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          lscpu | grep 'Model name'
+      - name: The oscillators' and the cards' tests
+        run: |
+          git worktree add -q --detach ../after $AFTER
+          cd ../after && cargo test --no-default-features --lib -- oscillator:: voice:: > ../tests.txt 2>&1 || { tail -60 ../tests.txt; exit 1; }
+          grep -E '^warning|a_silent_core|^test result' ../tests.txt
+      - name: Builds
+        run: |
+          git worktree add -q --detach ../before $BEFORE
+          git worktree add -q --detach ../count $BEFORE
+          for t in before after count; do cp lab/whole.rs ../$t/examples/; done
+          (cd ../count && python3 "$GITHUB_WORKSPACE/lab/heard.py" patch && git diff --stat | cat)
+          for t in before after count; do
+            (cd ../$t && cargo build --release --no-default-features --example whole --example bounce 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+      - name: One card's oscillators by themselves, in both orders
+        run: |
+          for t in before after; do git worktree add -q --detach ../lab-$t "$(git -C ../$t rev-parse HEAD)"; cat lab/cores.rs >> ../lab-$t/src/voice.rs; done
+          for t in before after after before; do
+            (cd ../lab-$t && cargo test --release --no-default-features --lib -- what_a_cards_oscillators_cost --nocapture > ../cores.txt 2>&1 || { tail -40 ../cores.txt; exit 1; })
+            grep '^cores' ../cores.txt | sed "s/^cores/$t/"
+          done
+      - name: How many oscillators are silent
+        run: cd ../count && python3 "$GITHUB_WORKSPACE/lab/heard.py" count target/release/examples/whole
+      - name: Songs that are mostly voice cards, before and after
+        env:
+          ONLY: "songs/buses.song songs/the-next-chapter.song songs/generative.song songs/ducks.song songs/clear-signal.song songs/first-light.song"
+        run: cd ../before && python3 "$GITHUB_WORKSPACE/lab/truth.py" "$PWD/target/release/examples/whole" "$PWD/../after/target/release/examples/whole" 4 3
+      - name: Twelve seconds of every song, the same samples?
+        run: |
+          cd ../after
+          python3 bench/compare.py ../before/target/release/examples/bounce target/release/examples/bounce > ../songs.md
+          grep -E '^###|differs|BROKEN|samples' ../songs.md
+
+  pop:
+    # the circuit pop's own tests, with and without the silent oscillators on it
+    strategy:
+      fail-fast: false
+      matrix: { on: [ubuntu-24.04-arm, ubuntu-24.04] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          lscpu | grep 'Model name'
+      - name: The oscillators' and the cards' tests in both
+        run: |
+          for t in pop:$POP after-pop:$AFTER_POP; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+            (cd "../${t%%:*}" && cargo test --no-default-features --lib -- oscillator:: voice:: > ../tests.txt 2>&1; echo "== ${t%%:*} exit $?"; grep -E '^test result|FAILED|plays at|a_silent_core|^error' ../tests.txt)
+          done
