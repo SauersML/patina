@@ -222,8 +222,10 @@ runs at 4x oversampling and the ring modulator at 2x. Demo: `songs/cross-mod.son
 
 `automate limit` sets the threshold of a look-ahead limiter (dBFS): the mix comes
 up by as much and is held under `limit_ceiling` (−1 dBFS), let go over
-`limit_release` seconds. `automate clip` (dB) drives a soft clipper into the same
-ceiling first. A song that uses either runs this stage from its first beat, in
+`limit_release` seconds. The ceiling holds for the wave between the samples too (the
+true peak, read at four times the rate; a finer reading can find a little more).
+`automate clip` (dB) drives a soft clipper into the same ceiling first; alone, it holds
+the samples only. A song that uses either runs this stage from its first beat, in
 place of the engine's soft limit. How much it takes off depends on how hot the raw
 mix is, about raw peak − threshold − ceiling (a render prints it:
 `Normalized: peak 0.447` is −7 dBFS). On a dense loop with that peak and a crest of
