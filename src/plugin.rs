@@ -178,7 +178,7 @@ impl PatinaPlugin {
     fn engine_changed(&mut self) {
         self.knobs.engine_changed();
         self.clock = HostClock::default();
-        self.apply_params();
+        self.apply_params(0);
         self.played = false;
         self.quiet = usize::MAX;
     }
@@ -204,9 +204,9 @@ impl PatinaPlugin {
     }
 
     /// Send the engine the host values that moved.
-    fn apply_params(&mut self) {
+    fn apply_params(&mut self, frames: usize) {
         let params = &self.params;
-        self.knobs.turn(&params.defs, &mut self.vm, |i| params.value(i));
+        self.knobs.turn(&params.defs, &mut self.vm, frames, |i| params.value(i));
     }
 }
 
@@ -296,7 +296,7 @@ impl Plugin for PatinaPlugin {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        self.apply_params();
+        self.apply_params(buffer.samples());
         let song = context.transport();
         self.clock.follow(&mut self.vm, song.playing, song.pos_beats(), song.tempo);
         self.played = true;
@@ -337,6 +337,7 @@ impl Plugin for PatinaPlugin {
                 next_event = context.next_event();
             }
 
+            self.knobs.glide(&self.params.defs, &mut self.vm);
             let (left, right) = self.vm.render_next();
             let sounds = left.abs().max(right.abs()) > 1e-5;
             self.quiet = if sounds { 0 } else { self.quiet.saturating_add(1) };
@@ -394,7 +395,7 @@ mod tests {
         }
         let mut plugin = PatinaPlugin::default();
         let renew = plugin.task_executor();
-        plugin.apply_params();
+        plugin.apply_params(0);
         // Twice from the spare (renewed in between), then with it used up
         for round in 0..3 {
             plugin.vm.note_on(60, 1.0);
@@ -422,7 +423,7 @@ mod tests {
         let mut bounce = VoiceManager::new(plugin.sample_rate, host_params::NUM_VOICES);
         bounce.warm_up();
         let params = Arc::clone(&plugin.params);
-        Knobs::new(&params.defs).turn(&params.defs, &mut bounce, |i| params.value(i));
+        Knobs::new(&params.defs).turn(&params.defs, &mut bounce, 0, |i| params.value(i));
         plugin.engine_changed();
         let bounce = play(&mut bounce);
         for start in ["the first start", "a reset", "a reset without a spare engine"] {

@@ -285,8 +285,8 @@ impl AuUnit {
 
     /// Send the engine the parameter values that moved (render thread, or
     /// Initialize while the state lock is held).
-    fn apply_params(&self, engine: &mut Engine) {
-        engine.knobs.turn(&self.defs, &mut engine.vm, |i| self.value(i));
+    fn apply_params(&self, engine: &mut Engine, frames: usize) {
+        engine.knobs.turn(&self.defs, &mut engine.vm, frames, |i| self.value(i));
     }
 
     /// Notify property listeners registered for `prop`. Never called with
@@ -709,7 +709,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
         interleaved: vec![0.0; max_frames * 2],
         pending: Vec::with_capacity(PENDING_EVENTS),
     };
-    unit.apply_params(&mut engine);
+    unit.apply_params(&mut engine, 0);
     st.engine = Some(engine);
     drop(st);
     unit.tell_latency();
@@ -1253,8 +1253,7 @@ unsafe extern "C" fn au_schedule_parameters(
         if event.scope != kAudioUnitScope_Global || (event.parameter as usize) >= unit.defs.len() {
             return kAudioUnitErr_InvalidParameter;
         }
-        // Ramps land on their end value; the engine's own smoothing covers
-        // the transition.
+        // A ramp lands on its end value: the knob glides there over the block
         unit.set_value(event.parameter as usize, event.target_value());
     }
     noErr
@@ -1280,7 +1279,7 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
             engine.pending.clear();
             engine.knobs.engine_changed();
             engine.clock = HostClock::default();
-            unit.apply_params(engine);
+            unit.apply_params(engine, 0);
         }
     }
     drop(retired);
@@ -1330,7 +1329,7 @@ unsafe extern "C" fn au_render(
             None => Err(kAudioUnitErr_Uninitialized),
             Some(_) if in_frames > max_frames => Err(kAudioUnitErr_TooManyFramesToProcess),
             Some(engine) => {
-                unit.apply_params(engine);
+                unit.apply_params(engine, in_frames as usize);
                 engine.clock.follow(&mut engine.vm, playing, beat, bpm);
 
                 let frames = in_frames as usize;
@@ -1343,6 +1342,7 @@ unsafe extern "C" fn au_render(
                         event.send(&mut engine.vm);
                         sent += 1;
                     }
+                    engine.knobs.glide(&unit.defs, &mut engine.vm);
                     let (l, r) = engine.vm.render_next();
                     engine.out_l[i] = l;
                     engine.out_r[i] = r;
