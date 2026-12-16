@@ -48,6 +48,21 @@ const MIXER_GAIN: f32 = 0.45;
 /// `DC_BLOCK_HZ`.
 const DIGITAL_DC_HZ: f32 = 5.0;
 
+/// How long a sounding card takes from one circuit to another.
+const CIRCUIT_FADE_S: f32 = 0.005;
+
+/// The circuit a sounding card is leaving: its filter runs on beside the new
+/// one until nothing of it is heard.
+struct Leaving {
+    circuit: CircuitModel,
+    filter: LadderFilter,
+    /// Its filter's last output.
+    out: f32,
+    /// 1 at the change, 0 when it is gone; `heard` is the same, rounded off.
+    left: f32,
+    heard: f32,
+}
+
 /// Exponential-converter calibration reference (~C4). V/oct scaling error
 /// accumulates in cents per octave away from this point.
 const CAL_REF_HZ: f32 = 261.63;
@@ -101,6 +116,13 @@ impl FmOversample {
 pub struct Voice {
     pub oscs: [Oscillator; 3],
     circuit: CircuitModel,
+    /// The circuit asked for last. A change waits until the one before it
+    /// has faded out.
+    next_circuit: CircuitModel,
+    /// From the wish to the end of the fade.
+    changing: bool,
+    leaving: Option<Leaving>,
+    leaving_step: f32,
     pub envelope: Envelope,
     pub filter_env: Envelope,
     pub filter: LadderFilter,
@@ -332,6 +354,10 @@ impl Voice {
                 Oscillator::new(sample_rate, 440.0, seed.wrapping_add(211)),
             ],
             circuit: CircuitModel::Moog,
+            next_circuit: CircuitModel::Moog,
+            changing: false,
+            leaving: None,
+            leaving_step: 1.0 / (CIRCUIT_FADE_S * sample_rate).max(1.0),
             channel: 0,
             fan_slot: 0,
             pulse_width: 0.5,
@@ -497,17 +523,58 @@ impl Voice {
         self.sub_level = level.clamp(0.0, 1.0);
     }
 
+    /// Change the circuit. A card that sounds fades from one to the other:
+    /// their levels differ, and so does the charge in their filters. The fade
+    /// begins with the card's next sample; a new note that takes the card
+    /// before that finds the new circuit in it, unfaded (see `strike`).
     pub fn set_circuit(&mut self, model: CircuitModel) {
-        self.circuit = model;
-        for osc in &mut self.oscs {
-            osc.set_model(model);
+        self.next_circuit = model;
+        if self.is_active() {
+            self.changing |= model != self.circuit;
+        } else {
+            self.change_at_once();
         }
-        // The circuit profile is the whole signal chain: converter
-        // circuits, the filter architecture (ladder vs 4072 gm-C), and
-        // the envelope circuit (911 vs 4020 attack targets)
-        self.filter.set_model(model);
-        self.envelope.set_circuit(model);
-        self.filter_env.set_circuit(model);
+    }
+
+    fn change_at_once(&mut self) {
+        self.stop_leaving();
+        self.changing = false;
+        for osc in &mut self.oscs {
+            osc.set_model(self.next_circuit);
+        }
+        self.filter.set_model(self.next_circuit);
+        self.arrive();
+    }
+
+    fn begin_to_leave(&mut self) {
+        self.leaving = Some(Leaving {
+            circuit: self.circuit,
+            filter: self.filter.clone(),
+            out: 0.0,
+            left: 1.0,
+            heard: 1.0,
+        });
+        for osc in &mut self.oscs {
+            osc.go_on_as(self.next_circuit);
+        }
+        self.filter.go_on_as(self.next_circuit);
+        self.arrive();
+    }
+
+    /// The circuit profile is the whole signal chain: converter circuits,
+    /// the filter architecture (ladder vs 4072 gm-C), and the envelope
+    /// circuit (911 vs 4020 attack targets).
+    fn arrive(&mut self) {
+        self.circuit = self.next_circuit;
+        self.envelope.set_circuit(self.circuit);
+        self.filter_env.set_circuit(self.circuit);
+    }
+
+    fn stop_leaving(&mut self) {
+        self.leaving = None;
+        for osc in &mut self.oscs {
+            osc.set_leaving(None);
+        }
     }
 
     pub fn channel(&self) -> u16 {
@@ -557,6 +624,9 @@ impl Voice {
     /// the drive stage. (The cores run on ahead of all that.)
     fn mend(&mut self) {
         self.late = None;
+        if self.changing {
+            self.change_at_once(); // (the old filter has it too)
+        }
         self.prev_prefilter = 0.0;
         if let Some(os) = &mut self.fm_os {
             os.prime(0.0);
@@ -836,6 +906,11 @@ impl Voice {
             self.pitch_shift_ratio = 1.0;
             self.pitch_shift_target = 1.0;
         }
+        // The new note plays in the circuit asked for last. Only a fade that
+        // is on its way there already goes on, if the card still sounds
+        if self.changing && !(self.is_active() && self.next_circuit == self.circuit) {
+            self.change_at_once();
+        }
         self.tune(note, glide_from_cv);
         // A new gate fires the pitch envelope from the top and clears any
         // bend; key sync restarts the cores so every hit starts alike
@@ -896,7 +971,8 @@ impl Voice {
         let frequency = Oscillator::note_to_frequency(note)
             * ((self.unison_cents + self.tune_cents) / 1200.0 * std::f32::consts::LN_2).exp();
         let octaves_from_ref = (frequency / CAL_REF_HZ).log2();
-        if self.circuit == CircuitModel::Digital {
+        // (a held note may be told before its circuit begins to change)
+        if self.next_circuit == CircuitModel::Digital {
             // Exact: no converter to mistrack, no ramp reset to flatten
             for osc in &self.oscs {
                 osc.set_frequency(frequency);
@@ -1010,6 +1086,9 @@ impl Voice {
         substrate: SubstrateState,
         bleed: f32,
     ) -> ToFilter {
+        if self.changing {
+            self.fade_oscillators();
+        }
         let pulse_width = (self.pulse_width + pw_offset).clamp(0.05, 0.95);
         let amp_env = self.envelope.next_sample();
         let filter_env = self.filter_env.next_sample();
@@ -1125,7 +1204,59 @@ impl Voice {
             self.shaper.bypassed();
             osc
         };
-        ToFilter { input: driven, octaves: mod_oct, amp_env }
+        let to = ToFilter { input: driven, octaves: mod_oct, amp_env };
+        if self.changing {
+            self.feed_old_filter(&to);
+        }
+        to
+    }
+
+    // While the circuit changes. These three stay out of line, so that a
+    // card whose circuit stays put only asks whether there is one to leave.
+
+    #[cold]
+    #[inline(never)]
+    fn fade_oscillators(&mut self) {
+        if self.leaving.is_none() {
+            if self.next_circuit == self.circuit {
+                self.changing = false; // (there and back between two samples)
+                return;
+            }
+            self.begin_to_leave();
+        }
+        if let Some(l) = &mut self.leaving {
+            l.heard = l.left * l.left * (3.0 - 2.0 * l.left);
+            for osc in &mut self.oscs {
+                osc.set_leaving(Some((l.circuit, l.heard)));
+            }
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn feed_old_filter(&mut self, to: &ToFilter) {
+        if let Some(l) = &mut self.leaving {
+            l.out = l.filter.process(to.input, to.cutoff_mult());
+        }
+    }
+
+    /// Both filters' outputs through the high-pass, which a digital card
+    /// has open at its floor.
+    #[cold]
+    #[inline(never)]
+    fn fade_filters(&mut self, new: f32) -> f32 {
+        let Some(l) = &mut self.leaving else {
+            return self.hpf.process(new);
+        };
+        let digital = |c: CircuitModel| if c == CircuitModel::Digital { 1.0 } else { 0.0 };
+        let share = digital(self.circuit) + (digital(l.circuit) - digital(self.circuit)) * l.heard;
+        let (hp, open) = self.hpf.process_partly_open(new + (l.out - new) * l.heard);
+        l.left -= self.leaving_step;
+        if l.left <= 0.0 {
+            self.stop_leaving();
+            self.changing = self.next_circuit != self.circuit;
+        }
+        hp + (open - hp) * share
     }
 
     /// The second half: the filter's output through the high-pass, the
@@ -1135,7 +1266,9 @@ impl Voice {
         let digital = self.circuit == CircuitModel::Digital;
         // A digital high-pass at its 16 Hz floor is switched off rather
         // than left as four poles shaving the sub-bass
-        let filtered = if digital {
+        let filtered = if self.changing {
+            self.fade_filters(filtered)
+        } else if digital {
             self.hpf.process_open_at_floor(filtered)
         } else {
             self.hpf.process(filtered)
@@ -1480,6 +1613,206 @@ mod tests {
         pitch_mult: 1.0,
         cutoff_oct: 0.0,
     };
+
+    const CIRCUITS: [CircuitModel; 3] = [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital];
+
+    /// A card on `circuit` holding a low sine, a fifth of a second in. One
+    /// oscillator: three beat, and a level would depend on the moment.
+    fn sine_card(circuit: CircuitModel, resonance: f32) -> Voice {
+        let mut v = Voice::new(48000.0, 0);
+        v.set_circuit(circuit);
+        v.set_waveform(Waveform::Sine);
+        v.set_osc_level(1, 0.0);
+        v.set_osc_level(2, 0.0);
+        v.set_filter_cutoff(4000.0);
+        v.set_filter_resonance(resonance);
+        v.set_filter_env_amount(0.0);
+        v.envelope.set_sustain(1.0);
+        v.trigger(45, 1.0, 0, None);
+        play(&mut v, 9600);
+        v
+    }
+
+    fn play(v: &mut Voice, n: usize) -> Vec<f32> {
+        (0..n).map(|_| v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0).0).collect()
+    }
+
+    /// The largest fourth difference against the peak: next to nothing for
+    /// a low sine, up to 3 for a step as high as the note.
+    fn click(y: &[f32]) -> f32 {
+        let bend = y.windows(5).map(|w| (w[0] - 4.0 * w[1] + 6.0 * w[2] - 4.0 * w[3] + w[4]).abs());
+        bend.fold(0.0, f32::max) / y.iter().fold(0.0, |m, x| x.abs().max(m))
+    }
+
+    /// Under a held note, any circuit gives way to any other without a pop.
+    #[test]
+    fn a_change_of_circuit_does_not_pop() {
+        let mut pops = Vec::new();
+        for resonance in [0.2, 2.5] {
+            for from in CIRCUITS {
+                for to in CIRCUITS {
+                    let at = |moment: usize| {
+                        let mut v = sine_card(from, resonance);
+                        let mut y = play(&mut v, 480 + moment);
+                        v.set_circuit(to);
+                        y.extend(play(&mut v, 960));
+                        click(&y)
+                    };
+                    let worst = [0, 110, 220, 330].map(at).into_iter().fold(0.0, f32::max);
+                    if worst > 0.025 {
+                        pops.push(format!("{from:?} to {to:?}, resonance {resonance}: {worst}"));
+                    }
+                }
+            }
+        }
+        assert!(pops.is_empty(), "{pops:#?}");
+    }
+
+    /// Nor does it thump, although the ARP's pulse runs from 0 to 10 V and
+    /// the others swing about 0: nothing rises a fifth over the notes' own peak.
+    #[test]
+    fn a_change_of_circuit_does_not_thump() {
+        let peak = |v: &mut Voice, n: usize| play(v, n).iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let mut thumps = Vec::new();
+        for width in [0.5, 0.2] {
+            let square = |circuit: CircuitModel| {
+                let mut v = sine_card(circuit, 0.2);
+                v.set_waveform(Waveform::Square);
+                v.set_pulse_width(width);
+                play(&mut v, 24_000);
+                v
+            };
+            for from in CIRCUITS {
+                for to in CIRCUITS {
+                    let steady = peak(&mut square(from), 4800).max(peak(&mut square(to), 4800));
+                    let mut v = square(from);
+                    v.set_circuit(to);
+                    let changed = peak(&mut v, 24_000);
+                    if changed > 1.2 * steady {
+                        thumps.push(format!("{from:?} to {to:?}, width {width}: {changed} against {steady}"));
+                    }
+                }
+            }
+        }
+        assert!(thumps.is_empty(), "{thumps:#?}");
+    }
+
+    /// What plays on is the new circuit at its own level.
+    #[test]
+    fn a_changed_card_sounds_like_one_that_always_was() {
+        // (a second in, when the note has settled)
+        let level = |mut v: Voice| {
+            play(&mut v, 48_000);
+            play(&mut v, 4800).iter().map(|x| x * x).sum::<f32>().sqrt()
+        };
+        for from in CIRCUITS {
+            for to in CIRCUITS {
+                let mut v = sine_card(from, 2.5);
+                v.set_circuit(to);
+                let (is, own) = (level(v), level(sine_card(to, 2.5)));
+                assert!((is / own - 1.0).abs() < 0.03, "{from:?} to {to:?} plays at {is}, not {own}");
+            }
+        }
+    }
+
+    /// A change before the last one has faded out waits its turn: on to the
+    /// third circuit, straight back, or a lane that flutters every
+    /// millisecond. The last one asked for is what stays.
+    #[test]
+    fn quick_changes_of_circuit_do_not_pop_either() {
+        use CircuitModel::{Arp, Digital, Moog};
+        for lane in [vec![Arp, Digital], vec![Arp, Moog], [Digital, Moog, Arp].repeat(10)] {
+            let mut v = sine_card(Moog, 0.2);
+            let mut y = play(&mut v, 480);
+            for &circuit in &lane {
+                v.set_circuit(circuit);
+                y.extend(play(&mut v, 48));
+            }
+            y.extend(play(&mut v, 960));
+            assert!(click(&y) < 0.025, "{lane:?}: {}", click(&y));
+            assert!(v.circuit == lane[lane.len() - 1] && !v.changing && v.leaving.is_none(), "{lane:?}");
+        }
+    }
+
+    /// A sounding card that a new note takes gets its circuit at once, as an
+    /// idle one does: held or ringing out, asked for just now or in the middle
+    /// of a fade to another one.
+    #[test]
+    fn a_taken_card_changes_its_circuit_without_a_fade() {
+        use CircuitModel::{Arp, Digital, Moog};
+        for (held, fading) in [(true, false), (false, false), (true, true)] {
+            let taken = |at_once: bool| {
+                let mut v = sine_card(Moog, 0.2);
+                if !held {
+                    v.release();
+                    play(&mut v, 48);
+                }
+                if fading {
+                    v.set_circuit(Arp);
+                    play(&mut v, 48);
+                    assert!(v.leaving.is_some());
+                }
+                v.set_circuit(Digital);
+                assert!(v.is_active() && v.changing && v.circuit != Digital);
+                if at_once {
+                    v.change_at_once();
+                }
+                v.trigger(57, 1.0, 1, None);
+                assert!(v.circuit == Digital && !v.changing && v.leaving.is_none());
+                play(&mut v, 4800)
+            };
+            assert_eq!(taken(false), taken(true), "held {held}, fading {fading}");
+        }
+    }
+
+    /// Under hard sync a pulse waits one sample for its last edge, between
+    /// the rails of its circuit. A change takes it along to the new rails.
+    #[test]
+    fn a_change_of_circuit_under_hard_sync_does_not_pop() {
+        let mut pops = Vec::new();
+        for from in CIRCUITS {
+            for to in CIRCUITS {
+                let click_of = |circuit: CircuitModel, to: CircuitModel| {
+                    let mut v = sine_card(circuit, 0.2);
+                    v.set_waveform(Waveform::Sine);
+                    v.set_osc_waveform(1, Waveform::Square);
+                    v.set_osc_level(1, 1.0);
+                    v.osc1_level = 0.0;
+                    v.set_sync(true);
+                    v.set_filter_cutoff(1000.0);
+                    play(&mut v, 9600);
+                    v.set_circuit(to);
+                    click(&play(&mut v, 960))
+                };
+                let steady = click_of(from, from).max(click_of(to, to));
+                let changed = click_of(from, to);
+                if changed > 1.25 * steady {
+                    pops.push(format!("{from:?} to {to:?}: {changed} against {steady}"));
+                }
+            }
+        }
+        assert!(pops.is_empty(), "{pops:#?}");
+    }
+
+    /// A card that plays no note has nothing to fade: it changes at once,
+    /// and its filter keeps what it holds, also when a sung line keeps it
+    /// awake. The next track's note would begin in the last one's circuit
+    /// otherwise.
+    #[test]
+    fn a_card_between_notes_changes_its_circuit_at_once() {
+        let mut sung = sine_card(CircuitModel::Moog, 0.2);
+        sung.set_cv_override(Some(0.0));
+        sung.release();
+        play(&mut sung, 48_000);
+        assert!(!sung.is_active() && !sung.is_sleeping());
+        assert!(sung.filter.charges() != [0.0; 4]);
+        for mut v in [Voice::new(48000.0, 0), sung] {
+            let held = v.filter.charges();
+            v.set_circuit(CircuitModel::Digital);
+            assert!(v.circuit == CircuitModel::Digital && !v.changing);
+            assert_eq!(v.filter.charges(), held);
+        }
+    }
 
     /// End-to-end: a card still sounding one note, handed a DIFFERENT
     /// note, must play the new one through its attack. This is the

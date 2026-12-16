@@ -129,6 +129,7 @@ const DIGITAL_OPEN_HZ: f32 = 20_000.0;
 /// self-oscillation (4) where a linear loop would grow without bound.
 const DIGITAL_K_MAX: f32 = 3.98;
 
+#[derive(Clone)]
 pub struct LadderFilter {
     model: CircuitModel,
     sample_rate: f32,
@@ -216,6 +217,43 @@ impl LadderFilter {
         self.model = model;
     }
 
+    /// Change the circuit under a note, at the level it stands at: each
+    /// keeps its charge on a scale of its own, and the Moog's upside down.
+    pub fn go_on_as(&mut self, model: CircuitModel) {
+        if model == self.model {
+            return;
+        }
+        let had = self.level_per_charge();
+        self.model = model;
+        let scale = had / self.level_per_charge();
+        for v in &mut self.v {
+            *v *= scale;
+        }
+        self.vin_prev = 0.0;
+        self.fb_dc = 0.0;
+        // (the output stage's shaper remembers its last input)
+        let out = self.v[3] * self.level_per_charge();
+        match model {
+            CircuitModel::Moog => {
+                self.sat_adaa.seed(out * self.saturation.max(0.02) / crate::oscillator::PROGRAM_V)
+            }
+            CircuitModel::Arp => self.sat_adaa.seed(out / ARP_RAIL),
+            CircuitModel::Digital => {}
+        }
+    }
+
+    /// Program volts at the output for one volt on the last stage.
+    fn level_per_charge(&self) -> f32 {
+        let r = self.resonance;
+        match self.model {
+            CircuitModel::Moog => -(1.0 + 0.3 * r) / (INPUT_ATTEN * self.drive_makeup),
+            CircuitModel::Arp => {
+                (1.0 + 0.65 * r * self.res_cal * 1.02) / (ARP_ATTEN * self.drive_makeup)
+            }
+            CircuitModel::Digital => 1.0 + 0.5 * r.clamp(0.0, DIGITAL_K_MAX),
+        }
+    }
+
     pub fn set_resonance(&mut self, resonance: f32) {
         self.target_resonance = resonance.clamp(0.0, 4.0);
     }
@@ -249,6 +287,11 @@ impl LadderFilter {
         self.v = [0.0; 4];
         self.vin_prev = 0.0;
         self.fb_dc = 0.0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn charges(&self) -> [f32; 4] {
+        self.v
     }
 
     /// Diagnostic for tests: worst Newton iteration count since last call.
@@ -947,6 +990,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Changed at the crest of a slow wave, every circuit goes on from
+    /// where any other stood. (Each holds its charge on its own scale, and
+    /// the Moog's is upside down.)
+    #[test]
+    fn a_circuit_goes_on_where_the_last_one_stood() {
+        const ALL: [CircuitModel; 3] = [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital];
+        let mut jumps = Vec::new();
+        for from in ALL {
+            for to in ALL {
+                let mut f = LadderFilter::new(48000.0, 3);
+                f.set_model(from);
+                f.set_cutoff(500.0);
+                f.set_resonance(0.2);
+                f.set_saturation(0.0);
+                let mut wave = (0..).map(|t| 2.0 * (TAU * 50.0 * t as f32 / 48000.0).sin());
+                let mut step = |f: &mut LadderFilter| f.process(wave.next().unwrap(), 1.0);
+                for _ in 0..48000 {
+                    step(&mut f);
+                }
+                let (mut last, mut now) = (step(&mut f), step(&mut f));
+                while now < 1.0 || now > last {
+                    (last, now) = (now, step(&mut f));
+                }
+                f.go_on_as(to);
+                let next = step(&mut f);
+                if (next - now).abs() > 0.05 * now {
+                    jumps.push(format!("{from:?} to {to:?}: from {now} V to {next} V"));
+                }
+            }
+        }
+        assert!(jumps.is_empty(), "{jumps:#?}");
     }
 
     #[test]
