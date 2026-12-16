@@ -1031,7 +1031,7 @@ fn held_channels(vm: &VoiceManager) -> Vec<u16> {
 
 /// The keyboard, a song's track and a voice played by id on one pitch: a key
 /// going up ends the key's own note, pedal or not, and whether the track is
-/// mono or not. All-notes-off ends the song's as well, but not the voice.
+/// mono or not. All-notes-off is all of the player's keys, and no more.
 #[test]
 fn a_key_up_leaves_the_songs_note_alone() {
     for mono in [false, true] {
@@ -1050,7 +1050,7 @@ fn a_key_up_leaves_the_songs_note_alone() {
         }
         vm.note_on(57, 0.8);
         vm.all_notes_off();
-        assert_eq!(held_channels(&vm), [OSC_CHANNEL_BASE], "mono {mono}");
+        assert_eq!(held_channels(&vm), [1, OSC_CHANNEL_BASE], "mono {mono}");
     }
 }
 
@@ -1083,10 +1083,14 @@ fn the_song_and_the_player_have_a_pedal_each() {
     vm.set_sustain_pedal(true);
     vm.set_sustain_pedal(false);
     assert_eq!(held_channels(&vm), [1], "the player lifts their own");
-    // MIDI's all-notes-off lifts both
+    // MIDI's all-notes-off lifts the player's, and a panic ends every note
+    vm.set_sustain_pedal(true);
+    vm.note_on(64, 0.8);
+    vm.note_off(64);
+    assert_eq!(held_channels(&vm).len(), 2);
     vm.all_notes_off();
-    assert!(held_channels(&vm).is_empty());
-    both(&mut vm);
+    assert_eq!(held_channels(&vm), [1]);
+    vm.panic();
     assert!(held_channels(&vm).is_empty());
 }
 
