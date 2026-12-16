@@ -712,6 +712,28 @@
 //   0 25:16
 //   track org additive=organ add_tilt=0
 //
+// The growl (growl.rs): `track NAME growl` is a throat. A pulse of air for
+// every period, a second pair of folds above it that swings at a rate of its
+// own and roughens it, and a mouth that walks by letters: a e i o u, r l w and
+// m, up to 16 in a word. `growl` alone says roar, `growl=roar,wow` gives the
+// track two paths, and a note may bring its own after everything else it has:
+//   E1:2@0.9=roar      once over the note
+//   G1:1=wow*2         twice a beat, there and back
+//   A1:2=mia*-5        five times a beat, from the first letter each time
+// (a new path joins the track's, up to 256; a note without letters does what
+// the one before it did, or what the lanes grl_path and grl_walk say).
+// grl_open (0 an m, 1 wide open, default 0.7), grl_rough (0 a steady buzz, 1
+// all growl, default 0.5), grl_fold (the upper folds' own rate, 5..200 Hz,
+// default 70: near a half or a third of the note they fall into step with it),
+// grl_size (the throat in cm, 10..60, default 17.5, a man's), grl_breath
+// (default 0.1). Knobs glide (~15 ms). attack= and release= are the note's
+// gate, velocity scales it and opens the lips. 8 voices, no two notes alike,
+// and every render the same. Notes bend and take tunings.
+//   track beast growl grl_open=0.4 grl_size=24 attack=0.01 release=0.05
+//   E1:2=roar E1:1>G1 B0:1=wow*2
+//   automate beast.grl_open
+//   0.4 1:4
+//
 // The granular engine (granular.rs), on one track's strip (after the
 // glitch insert; track-line options `gran=0.6 gran_size=120` or lanes
 // `automate pad.gran`) or unscoped across the whole mix bus (after the
@@ -953,8 +975,9 @@ pub enum EventKind {
         cents: f32,
     },
     /// How long the note-on that follows on `channel` is written, for a
-    /// `synth` block that shapes its sound over the note (synth/). Sorts
-    /// right before its note-on; only synth tracks carry these.
+    /// `synth` block that shapes its sound over the note (synth/) and a growl
+    /// whose mouth walks over it. Sorts right before its note-on; only their
+    /// tracks carry these.
     Length { channel: u16, seconds: f64 },
     /// The song's beat clock: at this event the song is at `beat`, moving
     /// at `bpm` until the next one. Every song carries these, and so does a
@@ -2693,6 +2716,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o.starts_with("modal=")
                         || o == "additive"
                         || o.starts_with("additive=")
+                        || o == "growl"
+                        || o.starts_with("growl=")
                         || o == "guitar"
                         || o.starts_with("guitar=")
                         || o == "violin"
@@ -2890,6 +2915,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             })?,
                         };
                         inst_kind = Some(crate::physical::InstrumentKind::Additive(set));
+                    } else if opt == "growl" || opt.starts_with("growl=") {
+                        if inst_kind.is_some() {
+                            return Err(err("a track plays one instrument".into()));
+                        }
+                        let words = opt.strip_prefix("growl=").unwrap_or(crate::growl::GrowlSpec::WORD);
+                        let spec = crate::growl::GrowlSpec::parse(words)
+                            .map_err(|m| err(format!("growl={words}: {m}")))?;
+                        inst_kind = Some(crate::physical::InstrumentKind::Growl(spec));
                     } else if opt == "guitar" || opt.starts_with("guitar=") {
                         if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
                             return Err(err("a track plays one instrument".into()));
@@ -3314,14 +3347,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
                         return Err(err(
-                            "an instrument track (string, modal=, additive, piano, synth=) cannot also be a \
+                            "an instrument track (string, modal=, additive, growl, piano, synth=) cannot also be a \
                              sample=, kit=, vox or patch= track"
                                 .into(),
                         ));
                     }
                     if inst_excite.is_some() && !kind.excitable() {
                         return Err(err(
-                            "excite= drives a string or modal= body; an additive voice or a synth has none"
+                            "excite= drives a string or modal= body; an additive voice, a growl or a synth has none"
                                 .into(),
                         ));
                     }
@@ -3855,6 +3888,30 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             .filter(|t| t.follow_bass)
                             .and_then(|t| notes.iter().min().map(|&bass| t.over(bass)));
                         let tuning = rebased.as_ref().or(tuning);
+                        // On a growl they are letters too, for its mouth to
+                        // walk by: `E1:2=roar*3` (growl.rs)
+                        let growl = crate::physical::instrument_for_channel(channel)
+                            .and_then(|i| instruments.get_mut(i))
+                            .and_then(|s| match &mut s.kind {
+                                crate::physical::InstrumentKind::Growl(growl) => Some(growl),
+                                _ => None,
+                            });
+                        let growls = growl.is_some();
+                        let lyric = match (lyric, growl) {
+                            (Some(word), Some(growl)) => {
+                                let (path, walk) = growl
+                                    .walk(word)
+                                    .map_err(|m| err(format!("token '{token}={word}': {m}")))?;
+                                if notes.is_empty() {
+                                    return Err(err(format!("token '{token}={word}': a rest has nothing to growl")));
+                                }
+                                for (param, value) in [(Param::GrlPath, path), (Param::GrlWalk, walk)] {
+                                    events.push((sound_beat, 1, param_event(param, value, channel)));
+                                }
+                                None
+                            }
+                            (lyric, _) => lyric,
+                        };
                         if let Some(lyric) = lyric {
                             if channel != crate::vox::VOX_CHANNEL {
                                 return Err(err(format!(
@@ -3968,7 +4025,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 ));
                             }
                             // (the off beat, seconds below, like a bend's)
-                            if synth_of(channel, &instruments).is_some() {
+                            if growls || synth_of(channel, &instruments).is_some() {
                                 events.push((sound_beat, 2, EventKind::Length { channel, seconds: off_beat }));
                             }
                             events.push((

@@ -811,6 +811,13 @@ const EXCLUDED: &[Param] = &[
     Param::AddCombFreq,
     Param::AddCombPhase,
     Param::AddWidth,
+    Param::GrlOpen,
+    Param::GrlRough,
+    Param::GrlFold,
+    Param::GrlSize,
+    Param::GrlBreath,
+    Param::GrlPath,
+    Param::GrlWalk,
 ];
 
 /// THE host parameter table, built from the presentation rows above with

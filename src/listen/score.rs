@@ -94,7 +94,7 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
                 let off = cents.remove(&key).unwrap_or(0.0);
                 let bell = matches!(kind(channel), Some(InstrumentKind::Modal(_) | InstrumentKind::Plate(_)));
                 let drum = kit_for_channel(channel).is_some() || slot_for_channel(channel).is_some();
-                let rings = matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_)));
+                let rings = matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_) | InstrumentKind::Growl(_)));
                 let struck = drum || rings && !bowed.contains(&channel);
                 s.begin(key, t, (!drum && !bell).then(|| note as f32 + off / 100.0), !struck);
                 if let (Some(n), Some(_)) = (s.notes.last_mut(), kit_for_channel(channel)) {

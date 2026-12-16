@@ -4324,8 +4324,9 @@ impl VoiceManager {
         let wheels = [(self.song_bend_ratio, self.song_mod_wheel), (self.bend_ratio, self.mod_wheel)];
         // (mostly both rest, and it doesn't matter whose turn it is)
         let alike = wheels[0] == wheels[1];
-        // (an additive track follows the player's, on the keys. The song's never
-        // reached it: where `automate bend` turns the synths, it stays. A voice
+        // (an additive track and a growl follow the player's, on the keys. The
+        // song's never reach them: where `automate bend` turns the synths, they
+        // stay, and a growl has lanes of its own. An additive voice
         // reads the wheel once in 64 samples, each from its own start on, so it
         // is told once in 16: what a voice finds is a third of a millisecond old
         // at most)
@@ -4334,7 +4335,7 @@ impl VoiceManager {
             for offer in self.hands.offers() {
                 if let Some(i) = crate::physical::instrument_for_channel(offer.channel) {
                     if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
-                        inst.set_wheel(self.bend_ratio as f64);
+                        inst.set_wheels(self.bend_ratio as f64, self.mod_wheel as f64);
                     }
                 }
             }

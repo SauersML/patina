@@ -9,6 +9,7 @@ use patina::{
     body::{Body, BodyKind},
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
+    growl::{GrowlInstrument, GrowlSpec},
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
     keys, osc,
     oscillator::CircuitModel,
@@ -585,6 +586,7 @@ fn sixteen_panics_at_once_never_allocate() {
         ("vox", "A3:8=AA1"),
         ("sample=@boom root=A3 loop", "[A3 E4]:8"),
         ("additive", "[A2 E3 A3]:8"),
+        ("growl", "[A1 E2 A2]:8=roar*2"),
         ("string=pluck str_mute=0", "[A2 E3 A3]:8"),
         ("modal=gong modal_mute=0", "[A2 E3 A3]:8"),
         ("guitar=steel", "[A2 E3 A3]:8"),
@@ -662,4 +664,46 @@ fn a_synth_block_never_allocates() {
     }
     assert!(peak > 0.1 && peak.is_finite());
     assert_eq!(ALLOCATIONS.get() - before, 0, "a synth block allocated");
+}
+
+/// Mouths walk, folds swing and notes bend in the callback; prints what a
+/// growl costs, one note and eight.
+#[test]
+fn a_growl_never_allocates_while_it_plays() {
+    let mut growl = GrowlInstrument::new(48_000.0, GrowlSpec::parse("roar,wow,mia").unwrap());
+    growl.set_clock(100.0 / 60.0 / 48_000.0);
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    let mut cost = [(1u8, 0.0), (8, 0.0)];
+    for (notes, percent) in &mut cost {
+        let notes = *notes;
+        let start = Instant::now();
+        // (twenty notes of half a second, so ten seconds are 100 %)
+        for beat in 0..20u8 {
+            growl.set_param(Param::GrlPath, (beat % 3 + 1) as f32);
+            growl.set_param(Param::GrlWalk, if beat % 4 < 2 { 3.0 } else { 0.0 });
+            growl.set_param(Param::GrlOpen, beat as f32 / 19.0);
+            for i in 0..notes {
+                growl.set_length(0.4);
+                growl.note_on(28 + i, 41.2 * (i as f64 / 12.0).exp2(), 0.9);
+                if beat % 2 == 1 {
+                    growl.bend(28 + i, -5.0, 0.4, 1.0);
+                }
+            }
+            for s in 0..24_000 {
+                if s == 20_000 {
+                    (0..notes).for_each(|i| growl.note_off(28 + i));
+                }
+                let (l, r) = black_box(growl.render());
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+        }
+        *percent = start.elapsed().as_secs_f64() * 10.0;
+    }
+    // (counted before anything is printed: that may ask for memory itself)
+    let allocations = ALLOCATIONS.get() - before;
+    for (notes, percent) in cost {
+        println!("{notes} growl(s): {percent:.2} % of a core");
+    }
+    assert!(peak > 0.001 && peak.is_finite());
+    assert_eq!(allocations, 0, "a growl allocated");
 }

@@ -1905,6 +1905,59 @@ fn additive_tracks_parse_and_sound() {
     }
 }
 
+/// A growl stands beside a synth, knows how long its notes are and what the
+/// tempo is, and its letters are grl_path and grl_walk at the note's beat, in
+/// phrases too; a word the track line doesn't have joins the others.
+#[test]
+fn growl_tracks_parse_and_sound() {
+    let song = parse_song(
+        "automate reverb_wet\n0\ntail 0.1\ntrack synth vel=1\nC2:4\n\
+         track beast growl vel=1 attack=0.01\nC2:4\n",
+    )
+    .unwrap();
+    let rms = |t: &str| {
+        let x = stem_of(&song, t);
+        10.0 * (energy_of(&x[24000..72000]) / 96000.0).log10()
+    };
+    let (synth, beast) = (rms("synth"), rms("beast"));
+    println!("a growl at {beast:.1} dB beside a synth at {synth:.1} dB");
+    assert!((beast - synth).abs() < 3.0, "growl {beast:.1} dB vs synth {synth:.1} dB");
+
+    let lanes = "bpm 90\ntrack beast growl=roar,wow,mia\nR:1 E1:2@0.5 G1:1 [E1 B1]:1>-12 E1\n\
+                 automate beast.grl_path\n>1 1 >3 2 >4 3 >5 2\nautomate beast.grl_walk\n>1 0 >3 3 >4 -2.5 >5 0\n";
+    let lanes = parse_song(lanes).unwrap();
+    let written = parse_song(
+        "bpm 90\nphrase p\nE1:2@0.5=roar G1:1=wow*3 [E1 B1]:1>-12=mia*-2.5 E1=wow\n\
+         track beast growl\nR:1 p\n",
+    )
+    .unwrap();
+    // (only the order within a beat differs)
+    let sorted = |song: &Song| {
+        let mut all: Vec<String> = song.events.iter().map(|e| format!("{e:?}")).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(sorted(&written), sorted(&lanes));
+    assert_eq!(written.instruments, lanes.instruments);
+    let lengths = written.events.iter().filter(|e| matches!(e.kind, EventKind::Length { .. })).count();
+    assert_eq!(lengths, 5);
+
+    for (song, said) in [
+        ("track a growl\nC2=rawr!", "line 2: token 'C2=rawr!': 'rawr!': a growl walks by"),
+        ("track a growl\nC2=roar*fast", "line 2: token 'C2=roar*fast': '*fast' is not"),
+        ("track a growl\nC2=roar*99", "line 2: token 'C2=roar*99': '*99' is not"),
+        ("track a growl\nR:2=roar", "line 2: token 'R:2=roar': a rest has nothing"),
+        ("track a growl=grr\nC2", "line 1: growl=grr: 'grr': a growl walks by"),
+        ("track a string grl_open=1\nC2", "line 1: grl_open= belongs to a growl track"),
+    ] {
+        let e = parse_song(song).err().unwrap_or_else(|| panic!("{song:?} was accepted"));
+        assert!(e.starts_with(said), "{song:?}: {e}");
+    }
+    for bad in ["track a growl additive\nC2\n", "track d kit=909\nBD\ntrack a growl excite=d\nC2\n"] {
+        assert!(parse_song(bad).is_err(), "accepted: {bad:?}");
+    }
+}
+
 /// String and modal tracks, a `modes` body of the song's own and an
 /// excited body: each plays on its own instrument channel and sounds
 /// in its own stem.
