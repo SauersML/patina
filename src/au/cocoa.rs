@@ -487,13 +487,18 @@ static FACTORY_CLASS: AtomicUsize = AtomicUsize::new(0);
 
 // Plain, stable class names. The host resolves the factory by name through
 // the bundle (Info.plist NSPrincipalClass names this same string), so it has
-// to match exactly and must not move with the crate version.
-fn versioned(name: &str) -> String {
-    name.to_string()
-}
+// to match exactly and must not move with the crate version. A test build has
+// its own: with one name, whichever plugin came second in a process would
+// draw its window with the other one's code.
+const VIEW_CLASS_NAME: &str = if super::TEST_BUILD {
+    "PatinaTestAUView"
+} else {
+    "PatinaAUView"
+};
 
 pub fn factory_class_name() -> String {
-    "PatinaAUViewFactory".to_string()
+    let test = if super::TEST_BUILD { "Test" } else { "" };
+    format!("Patina{test}AUViewFactory")
 }
 
 extern "C" {
@@ -533,7 +538,7 @@ unsafe fn existing_class(name: &CString) -> Class {
 }
 
 unsafe fn register_view_class() {
-    let name = CString::new(versioned("PatinaAUView")).unwrap();
+    let name = CString::new(VIEW_CLASS_NAME).unwrap();
     let already = existing_class(&name);
     if !already.is_null() {
         VIEW_CLASS.store(already as usize, Ordering::Release);

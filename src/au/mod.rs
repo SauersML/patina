@@ -35,8 +35,17 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use crate::host_params::{self, ChoiceDef, Display, Knobs, ParamDef, PITCH_BEND_SEMITONES};
 use crate::voice_manager::VoiceManager;
 
+/// Built with PATINA_TEST=1: "Patina Test", a plugin of its own that can sit
+/// next to an installed Patina without either being taken for the other.
+/// Hosts tell plugins apart by the subtype and remember a failed scan by it;
+/// scripts/bundle-au.sh gives the bundle the matching name and identifier.
+pub const TEST_BUILD: bool = match option_env!("PATINA_TEST") {
+    Some(value) => !value.is_empty(),
+    None => false,
+};
+
 pub const AU_TYPE: u32 = fourcc(b"aumu");
-pub const AU_SUBTYPE: u32 = fourcc(b"Ptna");
+pub const AU_SUBTYPE: u32 = fourcc(if TEST_BUILD { b"Ptst" } else { b"Ptna" });
 pub const AU_MANUFACTURER: u32 = fourcc(b"Saur");
 
 /// CoreAudio's kAUDefaultMaxFramesPerSlice.
@@ -1623,6 +1632,21 @@ mod tests {
         }
         let st = u.unit().state.lock();
         st.engine.as_ref().unwrap().out_l[..frames as usize].to_vec()
+    }
+
+    /// A host finds a plugin by what its bundle says, and a saved project says
+    /// what the code says. This holds for Patina and for a test build.
+    #[test]
+    fn the_bundle_and_the_code_have_the_same_name() {
+        let script = include_str!("../../scripts/bundle-au.sh");
+        let subtype = String::from_utf8(AU_SUBTYPE.to_be_bytes().into()).unwrap();
+        assert_eq!(subtype, if TEST_BUILD { "Ptst" } else { "Ptna" });
+        assert!(script.contains(&format!("AU_SUBTYPE=\"{subtype}\"")));
+        #[cfg(feature = "editor")]
+        {
+            let factory = cocoa::factory_class_name();
+            assert!(script.contains(&format!("view_factory=\"{factory}\"")));
+        }
     }
 
     /// The host says which sample of the block each message lands on. That
