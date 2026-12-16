@@ -1398,6 +1398,13 @@ impl VoxBox {
         Some((m - 69.0) / 12.0)
     }
 
+    /// The mixer knobs where they are set, not gliding there: nothing has
+    /// been heard yet.
+    pub fn settle(&mut self) {
+        self.level = self.level_t;
+        self.dry = self.dry_t;
+    }
+
     /// Speak-ahead entry (`VoxLead`): the syllable starts sounding now;
     /// the note-on it was aimed at arrives `onset_lead_ms` later.
     pub fn speak(&mut self, syl: &Syllable, note: u8, velocity: f32) {

@@ -1602,8 +1602,8 @@ pub struct VoiceManager {
     /// The master clipper and look-ahead limiter (limiter.rs), between
     /// the stereo width and the arrangement trim.
     master_peak: crate::limiter::MasterPeak,
-    /// Nothing will ever speak or play the voice box (`leave_out_vox`).
-    vox_absent: bool,
+    /// Something has spoken to or played the voice box (`wake_vox`).
+    vox_awake: bool,
     /// Instruments another thread renders ahead of this engine
     /// (pipeline.rs): slot i's sample, set before every `desk_next`.
     /// Outer None: rendered here. Inner None: silent, its strip skipped.
@@ -1715,7 +1715,7 @@ impl VoiceManager {
             bus_body: None,
             spec_links: Vec::new(),
             master_peak: crate::limiter::MasterPeak::new(sample_rate),
-            vox_absent: false,
+            vox_awake: false,
             ahead: Vec::new(),
             stems: None,
             solo: None,
@@ -2583,6 +2583,7 @@ impl VoiceManager {
         // and plays: it falls through to ordinary voice allocation, and
         // those voices become the vocoder's carrier
         if channel == VOX_CHANNEL {
+            self.wake_vox();
             self.vox.note_on(note, velocity);
         }
         self.note_counter += 1;
@@ -3367,6 +3368,7 @@ impl VoiceManager {
     /// the onset consonants start now; the vox note-on that follows
     /// pitches and holds the nucleus.
     pub fn vox_speak(&mut self, syl: &Syllable, note: u8, velocity: f32) {
+        self.wake_vox();
         self.vox.speak(syl, note, velocity);
     }
 
@@ -3520,11 +3522,16 @@ impl VoiceManager {
         self.vox.process(0.0);
     }
 
-    /// Leave the voice box out of a render that never sends it a note or a
-    /// syllable. At rest it computes a silent throat through every band of
-    /// the vocoder, twenty-odd filters a sample, to put out zero.
-    pub(crate) fn leave_out_vox(&mut self) {
-        self.vox_absent = true;
+    /// Run the voice box from now on. Until its first note or syllable it is
+    /// left out: at rest it computes a silent throat through every band of
+    /// the vocoder, twenty-odd filters a sample, to put out zero. (A song
+    /// that will speak wakes it at the downbeat, so its breath and vibrato
+    /// have run as long as they always had.)
+    pub(crate) fn wake_vox(&mut self) {
+        if !self.vox_awake {
+            self.vox_awake = true;
+            self.vox.settle();
+        }
     }
 
     /// Render instrument `index` elsewhere: `desk_next` takes its samples
@@ -3807,8 +3814,8 @@ impl VoiceManager {
         // The voice box: speech (formant voice or recorded wav) vocoding
         // the carrier, plus however much raw voice vox_dry lets out. Mono,
         // center — one mouth (with its own strip on the desk).
-        // (a song that never speaks leaves it out: it would add zeros)
-        if !self.vox_absent {
+        // (left out until something speaks: it would add zeros)
+        if self.vox_awake {
             let vox_out = self.vox.process(carrier);
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, VOX_CHANNEL, vox_out, vox_out);
@@ -4477,6 +4484,27 @@ fn soft_limit(x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The voice box is left out until something speaks, and no sample shows
+    /// it: at rest it only ever added zeros.
+    #[test]
+    fn an_unused_voice_box_is_left_out_without_a_trace() {
+        let render = |awake: bool| -> Vec<(u32, u32)> {
+            let mut vm = VoiceManager::new(48000.0, 4);
+            if awake {
+                vm.wake_vox();
+            }
+            vm.note_on(60, 0.8);
+            (0..4800).map(|_| vm.render_next()).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+        };
+        assert!(render(true) == render(false));
+
+        let mut vm = VoiceManager::new(48000.0, 4);
+        vm.note_on(60, 0.8);
+        assert!(!vm.vox_awake);
+        vm.note_on_channel(57, 0.8, VOX_CHANNEL);
+        assert!(vm.vox_awake);
+    }
 
     /// The output bus's DC blocker takes DC and leaves the lowest notes:
     /// a 35 Hz sine (Db1) comes through within half a dB, and a constant
