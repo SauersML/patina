@@ -52,6 +52,15 @@ const DIGITAL_DC_HZ: f32 = 5.0;
 /// accumulates in cents per octave away from this point.
 const CAL_REF_HZ: f32 = 261.63;
 
+/// A detune in cents beats twice as fast with every octave, and by C7 a
+/// pad's slow swell has become a rattle. From C5 up (523 Hz) the detune
+/// narrows by 2^-0.75 an octave, which is what a DX7 does: 7.2 cents at
+/// C5, 4.7 at C6, 2.5 at C7 (github.com/asb2m10/dexed/issues/88). At and
+/// below C5 it is what the knob says.
+fn detune_left(note: u8) -> f32 {
+    (-0.75 * (note as f32 - 72.0).max(0.0) / 12.0).exp2()
+}
+
 /// The mean-tracker that keeps exponential FM pitch-neutral, as a TIME
 /// constant rather than a per-sample coefficient (see render's FM block).
 const FM_MEAN_TAU_S: f32 = 0.09;
@@ -394,7 +403,8 @@ impl Voice {
     }
 
     /// Unison spread in cents: oscillator 0 stays centered, 1 and 2 detune
-    /// symmetrically up and down — on top of their interval offsets.
+    /// symmetrically up and down — on top of their interval offsets. High
+    /// notes get less of it (`detune_left`).
     pub fn set_detune(&mut self, cents: f32) {
         self.detune_cents = cents.clamp(0.0, 50.0);
         self.update_freq_mults();
@@ -422,7 +432,8 @@ impl Voice {
     }
 
     fn update_freq_mults(&mut self) {
-        let fine = (self.detune_cents / 1200.0 * std::f32::consts::LN_2).exp();
+        let cents = self.detune_cents * self.note.map_or(1.0, detune_left);
+        let fine = (cents / 1200.0 * std::f32::consts::LN_2).exp();
         self.oscs[0].set_freq_mult(1.0);
         self.oscs[1].set_freq_mult(fine * (self.osc_pitch_semi[0] / 12.0).exp2());
         self.oscs[2].set_freq_mult((self.osc_pitch_semi[1] / 12.0).exp2() / fine);
@@ -769,16 +780,18 @@ impl Voice {
         } else {
             self.glide_offset = 0.0;
         }
+        self.note = Some(note);
+        self.update_freq_mults();
 
+        let cents = self.unison_cents * detune_left(note) + self.tune_cents;
         let frequency = Oscillator::note_to_frequency(note)
-            * ((self.unison_cents + self.tune_cents) / 1200.0 * std::f32::consts::LN_2).exp();
+            * (cents / 1200.0 * std::f32::consts::LN_2).exp();
         let octaves_from_ref = (frequency / CAL_REF_HZ).log2();
         if self.circuit == CircuitModel::Digital {
             // Exact: no converter to mistrack, no ramp reset to flatten
             for osc in &self.oscs {
                 osc.set_frequency(frequency);
             }
-            self.note = Some(note);
             return;
         }
         for (osc, err_cents_per_oct) in self.oscs.iter().zip(self.voct_error) {
@@ -789,7 +802,6 @@ impl Voice {
             let f = frequency * scale;
             osc.set_frequency(f / (1.0 + f * RESET_TIME));
         }
-        self.note = Some(note);
     }
 
     pub fn release(&mut self) {
@@ -1241,6 +1253,28 @@ mod tests {
         pitch_mult: 1.0,
         cutoff_oct: 0.0,
     };
+
+    /// The knob's cents up to C5, fewer above: two octaves up, the pair
+    /// beats 1.4 times as fast, not four times.
+    #[test]
+    fn detune_narrows_above_c5() {
+        let spread = |note: u8, unison: f32| {
+            let mut v = Voice::new(48000.0, 0);
+            v.set_circuit(CircuitModel::Digital); // no drift, no tolerances
+            v.set_detune(7.0);
+            v.set_unison_cents(unison);
+            v.trigger(note, 1.0, 0, None);
+            v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+            let hz = |i: usize| v.oscs[i].last_hz();
+            let cents = |a: f32, b: f32| 1200.0 * (a / b).log2();
+            (cents(hz(1), hz(2)), cents(hz(0), Oscillator::note_to_frequency(note)))
+        };
+        for (note, left) in [(48, 1.0), (72, 1.0), (84, 0.5946), (96, 0.3536)] {
+            let (pair, stack) = spread(note, 10.0);
+            assert!((pair - 14.0 * left).abs() < 0.05, "note {note}: osc 2 to 3 is {pair} cents");
+            assert!((stack - 10.0 * left).abs() < 0.05, "note {note}: the card is {stack} cents off");
+        }
+    }
 
     /// End-to-end: a card still sounding one note, handed a DIFFERENT
     /// note, must play the new one through its attack. This is the
