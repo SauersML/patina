@@ -5101,7 +5101,9 @@ impl VoiceManager {
 
     /// Where the song on this engine has `param` as it begins, if there is one.
     pub fn song_start(&self, param: Param) -> Option<f32> {
-        let set = self.song_sets.as_ref()?.iter().rev().find(|s| s.0 == param);
+        // (`waveform` turns the other two oscillators as well)
+        let all = matches!(param, Param::Osc2Wave | Param::Osc3Wave).then_some(Param::WaveformSel);
+        let set = self.song_sets.as_ref()?.iter().rev().find(|s| s.0 == param || Some(s.0) == all);
         set.map(|s| s.1).or_else(|| param.read(&ParamValues::default()))
     }
 
