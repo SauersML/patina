@@ -219,9 +219,105 @@ fn a_broken_sample_stops_at_the_desk() {
     }
 }
 
+/// A send opened or shut under a sounding note glides like the fader (it
+/// used to jump, and the room rang with the click), and one set before the
+/// first note is there from its first sample.
+#[test]
+fn a_send_glides_under_a_note() {
+    use crate::song::Param;
+    const TRACK: u16 = 3;
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_sustain(1.0);
+    vm.set_track_mix(TRACK, Param::ReverbSend, 0.5);
+    vm.note_on_channel(57, 1.0, TRACK);
+    // where the echo send stands, read against the reverb's, which stays
+    let step = |vm: &mut VoiceManager| {
+        let f = vm.desk_next();
+        let (dry, room) = (f.left + f.right, f.sends.reverb.0 + f.sends.reverb.1);
+        (dry.abs() > 0.05).then(|| {
+            assert!((room / dry - 0.5).abs() < 0.01, "the reverb's: {}", room / dry);
+            0.5 * (f.sends.echo.0 + f.sends.echo.1) / room
+        })
+    };
+    let mut heard = 0;
+    let mut last = 0.0f32;
+    for (to, samples) in [(0.0, 4800), (1.0, 14400), (0.0, 48000)] {
+        vm.set_track_mix(TRACK, Param::EchoSend, to);
+        let mut since = 0;
+        for _ in 0..samples {
+            since += 1;
+            if let Some(echo) = step(&mut vm) {
+                // (0.001 of the way each sample)
+                assert!((echo - last).abs() < 0.0011 * since as f32, "{last} -> {echo}");
+                last = echo;
+                since = 0;
+                heard += 1;
+            }
+        }
+        assert!((last - to).abs() < 1e-3, "it gets there: {last} for {to}");
+    }
+    assert!(heard > 20000, "{heard}");
+}
+
+/// A send that moves together with a note has all of that note: on the
+/// track's own strip and on its bus's, set just ahead of the note or up to a
+/// tape's delay after it.
+#[test]
+fn a_send_thrown_on_a_note_lands_with_it() {
+    use crate::song::Param;
+    const TRACK: u16 = 3;
+    const OTHER: u16 = 4;
+    for on_a_bus in [false, true] {
+        for late in [0usize, 1300] {
+            let mut vm = VoiceManager::new(48000.0, 8);
+            vm.set_sustain(1.0);
+            let (strip, second) = match on_a_bus {
+                false => (TRACK, TRACK),
+                true => (BUS_CHANNEL_BASE, OTHER),
+            };
+            if on_a_bus {
+                vm.set_bus(BUS_CHANNEL_BASE, &[TRACK, OTHER]);
+            }
+            vm.set_track_mix(strip, Param::ReverbSend, 0.5);
+            // one note rings on, and the throw comes with the next
+            vm.note_on_channel(57, 1.0, TRACK);
+            run(&mut vm, 0.2);
+            for to in [1.0f32, 0.0, 0.7] {
+                if late == 0 {
+                    vm.set_track_mix(strip, Param::EchoSend, to);
+                }
+                vm.note_on_channel(64, 1.0, second);
+                for _ in 0..late {
+                    vm.desk_next();
+                }
+                if late > 0 {
+                    vm.set_track_mix(strip, Param::EchoSend, to);
+                }
+                let mut heard = 0;
+                for i in 0..2400 {
+                    let s = vm.desk_next().sends;
+                    // the reverb's send stays at a half, so the strip is twice that
+                    for (echo, room) in [(s.echo.0, s.reverb.0), (s.echo.1, s.reverb.1)] {
+                        let want = to * 2.0 * room;
+                        assert!(
+                            (echo - want).abs() < 1e-5,
+                            "bus {on_a_bus}, {late} late, sample {i}, send {to}: {echo} for {want}"
+                        );
+                        heard += (room.abs() > 0.025) as usize;
+                    }
+                }
+                assert!(heard > 1000, "{heard}");
+                vm.note_off_channel(64, second);
+                run(&mut vm, 0.2);
+            }
+        }
+    }
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
+/// A send goes along with the fader, but under strokes it jumps.
 #[test]
 fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
     use crate::song::{dispatch, parse_song_text, register_part, Part};
@@ -232,7 +328,7 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
     ] {
         let lane = "0.25 >2 0.5 >4 0.1";
         let song = parse_song_text(&format!(
-            "bpm 120\n{track}automate it.gain\n{lane}\n"
+            "bpm 120\n{track}automate it.gain\n{lane}\nautomate it.echo_send\n{lane}\n"
         ))
         .unwrap();
         let channel = song.tracks.iter().find(|t| t.0 == "it").unwrap().1;
@@ -246,6 +342,13 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
             }
             vm.desk_next();
             let strip = &vm.channel_mix[&channel];
+            let echo = match track.contains('=') {
+                true => strip.sends[1],
+                false => strip.cur_gain,
+            };
+            // (the send arrives in the end, the fader stays a hair away)
+            let off = (strip.cur_sends[1] - echo).abs();
+            assert!(off < 1e-4, "{track:?}, sample {i}: the send is off by {off}");
             if !strip.fresh && !heard {
                 heard = true;
                 // (a hand on the strings can be heard before the beat)
@@ -260,6 +363,8 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
             last = strip.cur_gain;
         }
         assert!(heard && (last - 0.1).abs() < 1e-3, "{track:?} ends at {last}");
+        let strip = &vm.channel_mix[&channel];
+        assert_eq!(strip.cur_sends, strip.sends, "{track:?}: the send has arrived");
     }
 }
 
