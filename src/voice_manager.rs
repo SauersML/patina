@@ -4340,12 +4340,17 @@ impl VoiceManager {
                 continue;
             };
             let input = match inst.excite {
-                Some(src) => self.taps.iter().find(|t| t.channel == src).map_or(0.0, |t| {
-                    let later = crate::physical::instrument_for_channel(src).map_or(false, |j| j >= i);
-                    let (l, r) = if later { t.prev } else { t.cur };
-                    0.5 * (l + r)
-                }),
-                None => 0.0,
+                // (a bus this body is on would ring it with its own sound)
+                Some(src) if bus_of(&self.buses, ch) != Some(src) => {
+                    self.taps.iter().find(|t| t.channel == src).map_or(0.0, |t| {
+                        // (the buses are summed after the instruments)
+                        let later = bus_for_channel(src).is_some()
+                            || crate::physical::instrument_for_channel(src).map_or(false, |j| j >= i);
+                        let (l, r) = if later { t.prev } else { t.cur };
+                        0.5 * (l + r)
+                    })
+                }
+                _ => 0.0,
             };
             // a silent body skips its strip, as a silent tape slot does
             // (an EQ, drive or glitch rings on; a routed strip runs always)
