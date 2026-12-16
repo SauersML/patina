@@ -36,6 +36,7 @@ use crate::drums::{kit_for_channel, DrumVoice};
 use crate::mastering::TruePeak;
 use crate::pipeline::Pipeline;
 use crate::render::Meter;
+use crate::shelf::Shelf;
 use crate::song::{EventKind, Param, Song};
 use crate::voice_manager::{bus_for_channel, BusFrame, MIX_CHANNEL};
 use score::Note;
@@ -122,7 +123,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     }
     let mut song = crate::song::load_song(path)?;
     let cut = audition.cut(&mut song)?;
-    let heard = hear(&song, &cut);
+    let shelf = Shelf::open();
+    let heard = hear(&song, &cut, shelf.as_ref());
+    if let Some(shelf) = shelf {
+        shelf.tidy_up();
+    }
     let wishes = wishes.iter().map(|w| heard.grant(w)).collect::<Result<Vec<_>, _>>()?;
     match json {
         true => print!("{}", heard.json(path, &wishes)),
@@ -432,7 +437,8 @@ struct Heard {
 }
 
 /// Play `song`, or what `cut` keeps of it, once and listen to it.
-fn hear(song: &Song, cut: &Cut) -> Heard {
+/// Instruments that have not changed come from the `shelf`.
+fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     let mut channels: Vec<(String, u16)> = Vec::new();
     let panel = song.events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { channel: 0, .. }));
     let named = song.tracks.iter().cloned().chain(panel.then(|| ("(no track)".to_string(), 0)));
@@ -527,7 +533,7 @@ fn hear(song: &Song, cut: &Cut) -> Heard {
         scope.spawn(move || {
             blocks.iter().for_each(|b| b.out.iter().for_each(|(s, held)| mix.push(*s, *held, &mut bank)))
         });
-        play(song, &channels, cut, |block| {
+        play(song, &channels, cut, shelf, |block| {
             let block = Arc::new(block);
             feeds.iter().for_each(|f| f.send(Arc::clone(&block)).expect("an ear stopped listening"));
         })
@@ -608,11 +614,13 @@ fn play(
     song: &Song,
     channels: &[u16],
     cut: &Cut,
+    shelf: Option<&Shelf>,
     mut each: impl FnMut(Block),
 ) -> Vec<crate::voice_manager::VoiceSteal> {
     let (skip, samples) = cut.frames(crate::song::offline_frames(song, RATE));
     let threads = crate::render::default_threads();
-    let mut render = Pipeline::listening(song, RATE, skip + samples, threads, cut.heard.clone(), channels);
+    let mut render =
+        Pipeline::listening(song, RATE, skip + samples, threads, cut.heard.clone(), channels, shelf);
     let mut chain =
         song.recording_chain.as_ref().map(|c| crate::recchain::ChainFilter::new(c, RATE as f64));
     let mut block = Block::new(channels.len());
@@ -1156,10 +1164,10 @@ mod tests {
         .unwrap();
         let channels: Vec<u16> = song.tracks.iter().map(|t| t.1).collect();
         let mut heard = Vec::new();
-        play(&song, &channels, &Cut::default(), |b| heard.extend(b.out.iter().map(|o| o.0)));
+        play(&song, &channels, &Cut::default(), None, |b| heard.extend(b.out.iter().map(|o| o.0)));
         assert_eq!(heard, crate::song::render_offline(&song, RATE).collect::<Vec<_>>());
 
-        let heard = hear(&song, &Cut::default());
+        let heard = hear(&song, &Cut::default(), None);
         let names: Vec<&str> = heard.tracks.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["beat", "low", "high"]);
         let level = |t: usize| db(heard.tracks[t].ear.level(&heard.bank, heard.tracks[t].ear.whole()));
@@ -1177,7 +1185,7 @@ mod tests {
         let mut song = crate::song::parse_song_text(text).unwrap();
         let audition = Audition { range: Some("B".into()), ..Audition::default() };
         let cut = audition.cut(&mut song).unwrap();
-        let heard = hear(&song, &cut);
+        let heard = hear(&song, &cut, None);
         assert_eq!(heard.mix.samples, 288_000);
         assert_eq!(heard.sections.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["B"]);
         assert_eq!((heard.span(&(4..6)), heard.moment(1.75)), ("m5..m7".into(), "m6+0.5".into()));
@@ -1191,7 +1199,7 @@ mod tests {
     fn it_knows_a_mix_fader_that_is_written() {
         let fader = |line: &str| {
             let text = format!("bpm 120\ntail 0\ntrack a\nC4:4\n{line}");
-            hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default()).mix_gain
+            hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default(), None).mix_gain
         };
         assert_eq!([fader(""), fader("bus mix duck=0.1\n")], [(1.0, false); 2]);
         assert_eq!(fader("bus mix gain=0.8\n"), (0.8, false));
@@ -1202,6 +1210,6 @@ mod tests {
     fn a_song_without_notes_is_called_silent() {
         // (a text with rests and nothing else is refused before it gets here)
         let song = crate::song::parse_song_text("bpm 120\ntail 2\nautomate waveform\n1\ntrack a\nR:4\n").unwrap();
-        assert!(hear(&song, &Cut::default()).report(false, &[]).contains("silent"));
+        assert!(hear(&song, &Cut::default(), None).report(false, &[]).contains("silent"));
     }
 }

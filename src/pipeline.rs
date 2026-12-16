@@ -36,6 +36,7 @@
 // need idle cores to pay; this needs none.)
 
 use crate::physical::INSTRUMENT_CHANNEL_BASE;
+use crate::shelf::{Kept, Shelf};
 use crate::song::{dispatch, lead_in, register_part, Part, Song, SongEvent};
 use crate::voice_manager::{BusFrame, MasterFrame, VoiceManager, VoiceSteal};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -84,6 +85,8 @@ struct Stage {
 struct Engine {
     vm: VoiceManager,
     next_event: usize,
+    /// What an instrument played before (shelf.rs).
+    kept: Kept,
 }
 
 #[derive(Default)]
@@ -176,7 +179,7 @@ impl Graph {
 
     fn render(&self, stage: &Stage, b: usize) {
         let mut engine = stage.engine.lock().unwrap();
-        let Engine { vm, next_event } = &mut *engine;
+        let Engine { vm, next_event, kept } = &mut *engine;
         let frames = b * BLOCK..((b + 1) * BLOCK).min(self.total);
         // the events due by a frame, those of this stage's
         let mut events = |vm: &mut VoiceManager, frame: usize| {
@@ -201,9 +204,12 @@ impl Graph {
             Kind::Ahead(i, ring) => {
                 let mut out = self.ahead[ring].at(b);
                 out.clear();
-                for n in frames {
-                    events(vm, n);
-                    out.push(vm.instrument_next(i));
+                if !kept.read(frames.len(), &mut out) {
+                    for n in frames {
+                        events(vm, n);
+                        out.push(vm.instrument_next(i));
+                    }
+                    kept.write(&out);
                 }
             }
             Kind::Desk => {
@@ -304,10 +310,11 @@ impl Pipeline {
         stems: Option<&[u16]>,
         card_lanes: usize,
     ) -> Self {
-        Self::graph(song, sample_rate, total, threads, solo, stems, None, card_lanes)
+        Self::graph(song, sample_rate, total, threads, solo, stems, None, None, card_lanes)
     }
 
     /// The whole mix, and these channels' strips beside it (`next_heard`).
+    /// Instruments that have not changed come from the `shelf`.
     pub(crate) fn listening(
         song: &Song,
         sample_rate: f32,
@@ -315,8 +322,9 @@ impl Pipeline {
         threads: usize,
         solo: Option<Vec<u16>>,
         strips: &[u16],
+        shelf: Option<&Shelf>,
     ) -> Self {
-        Self::graph(song, sample_rate, total, threads, solo, None, Some(strips), 1)
+        Self::graph(song, sample_rate, total, threads, solo, None, Some(strips), shelf, 1)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -328,6 +336,7 @@ impl Pipeline {
         solo: Option<Vec<u16>>,
         stems: Option<&[u16]>,
         strips: Option<&[u16]>,
+        shelf: Option<&Shelf>,
         card_lanes: usize,
     ) -> Self {
         let ahead: Vec<usize> =
@@ -336,7 +345,7 @@ impl Pipeline {
             let mut vm = VoiceManager::new(sample_rate, cards);
             vm.warm_up();
             register_part(&mut vm, song, part);
-            Mutex::new(Engine { vm, next_event: 0 })
+            Engine { vm, next_event: 0, kept: Kept::No }
         };
         let mut desk = VoiceManager::new(sample_rate, crate::song::OFFLINE_CARDS);
         match solo {
@@ -357,11 +366,17 @@ impl Pipeline {
             .enumerate()
             .map(|(ring, &i)| {
                 let open = desk.strip_rings(INSTRUMENT_CHANNEL_BASE + i as u16);
+                let kept = shelf.map_or(Kept::No, |s| s.find(song, i, open, sample_rate, total));
+                let engine = match kept {
+                    // (nothing to play: an engine without the instrument)
+                    Kept::Here(_) => Engine { vm: VoiceManager::new(sample_rate, 0), next_event: 0, kept },
+                    _ => Engine { kept, ..engine(0, Part::Ahead { index: i, open }) },
+                };
                 Stage {
                     kind: Kind::Ahead(i, ring),
                     inputs: Vec::new(),
                     readers: vec![n],
-                    engine: engine(0, Part::Ahead { index: i, open }),
+                    engine: Mutex::new(engine),
                 }
             })
             .collect();
@@ -373,7 +388,7 @@ impl Pipeline {
             kind: Kind::Desk,
             inputs: (0..n).collect(),
             readers: if stems.is_some() { (n + 1..n + 1 + after.len()).collect() } else { vec![n + 1] },
-            engine: Mutex::new(Engine { vm: desk, next_event: 0 }),
+            engine: Mutex::new(Engine { vm: desk, next_event: 0, kept: Kept::No }),
         });
         for kind in after {
             let last = kind != Kind::Effects;
@@ -381,7 +396,7 @@ impl Pipeline {
                 kind,
                 inputs: vec![if kind == Kind::Output { n + 1 } else { n }],
                 readers: if last { Vec::new() } else { vec![n + 2] },
-                engine: engine(0, Part::Master),
+                engine: Mutex::new(engine(0, Part::Master)),
             });
         }
         let outs = stems.map_or(1, |s| s.len());

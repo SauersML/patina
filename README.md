@@ -639,6 +639,8 @@ patina listen song.song --balance "lead over pads by 4"     # the gain= that get
 patina listen song.song --json                              # the same for a program
 ```
 
+The second time is quicker: a modelled instrument (guitar, piano, bowed string, plate) whose notes and patch have not changed is not played again but read from disk, bit for bit the same (at most 1 GB, in the system's folder for caches or in `PATINA_CACHE`; `PATINA_CACHE=off` keeps nothing). Synth voices and drums share a power supply and hear each other through it, so they always play; `--range` helps there.
+
 Places are written as `--range` takes them (bars where the song has a `meter` line), so you can go and hear one. "Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two equally loud tracks in the same range leave each other about 25 %, and in exactly the same range one 3 dB softer is already gone. An attack is judged the same way, by what it adds in its first 60 ms. Not counted: reverb and echo, panning (two tracks apart count as on top of each other), and what is done to the whole mix (compressor, tape, `bus mix`). These are measurements: nobody has listened, and a mix may break every rule on purpose.
 
 ## 🫨 Feel
