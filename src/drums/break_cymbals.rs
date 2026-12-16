@@ -5,14 +5,15 @@
 // The ride keeps time: a clear stick with little treble, a small bell that
 // sings along even under quiet hits, hardly any wash, and quiet hits that
 // still carry. The harder the hit, the more it leans onto the bell. The
-// crash is dark, opens for a moment when hit hard and is gone in little more
-// than a second. Soft hits are darker on both.
+// crash is dark, opens for a moment when hit hard and is 20 dB down after a
+// second. Soft hits are darker on both.
 //
 // Levels are set against a snare that peaks at 5 V, as the overhead
 // microphones of a recorded kit hear them (Virtuosity Drums, CC0): full
 // hits of the crash 3.5 LU under the snare's, of the ride 15. Here the
-// crash is about 2 under and the ride about 9, and its quiet hits are louder
-// still, because they have to carry a song: a CHOICE, like how dry both are.
+// crash sits there too, but the ride about 9 under, and its quiet hits are
+// louder still, because they have to carry a song: a CHOICE, like how dry
+// both are.
 
 use super::bronze::Alloy;
 use super::overheads::{Overhead, Sound, CRASH, RIDE};
@@ -54,19 +55,20 @@ const BREAK_CRASH: Sound = Sound {
             (0.4, -11.2),
             (0.8, -13.0),
             (1.6, -13.9),
-            (3.15, -0.8),
-            (5.0, -2.6),
-            (8.0, -11.8),
-            (12.5, -12.8),
-            (17.5, -9.6),
+            (3.15, -1.9),
+            (5.0, -5.1),
+            (8.0, -10.9),
+            (12.5, -8.3),
+            (17.5, -7.7),
         ],
-        loss: [0.35, 0.15],
+        loss: [0.19, 0.066],
+        blur: 0.2,
         seed: 24,
         ..CRASH.alloy
     },
     bend: 1.6,
     dull: 0.8,
-    level: 0.52,
+    level: 0.357,
     ..CRASH
 };
 
@@ -174,7 +176,7 @@ mod tests {
         };
         let (ride, crash) = (left(&BREAK_RIDE, 0.3), left(&BREAK_CRASH, 1.0));
         assert!(ride < -10.0, "ride after 0.3 s: {ride:.1} dB");
-        assert!(crash < -25.0, "crash after 1 s: {crash:.1} dB");
+        assert!(crash < -14.0, "crash after 1 s: {crash:.1} dB");
     }
 
     /// Full hits, in volts, next to a snare that peaks at 5.
