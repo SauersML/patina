@@ -118,7 +118,8 @@ where
 
     stream.play()?;
 
-    let ui = SynthUI::new(Arc::clone(&voice_manager));
+    let mut ui = SynthUI::new(Arc::clone(&voice_manager));
+    ui.remember_in(patina::settings::file());
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
