@@ -771,6 +771,37 @@ impl DrumMachine {
     pub fn set_tom_tune(&mut self, tom: usize, v: f32) {
         self.toms[tom].set_tune(v);
     }
+    // The crash's and the ride's knobs turn the cymbal of either kit
+    pub fn set_crash_level(&mut self, v: f32) {
+        for crash in [&mut self.crash, &mut self.breaks.cymbals.crash] {
+            crash.set_level(v);
+        }
+    }
+    pub fn set_crash_tune(&mut self, v: f32) {
+        for crash in [&mut self.crash, &mut self.breaks.cymbals.crash] {
+            crash.set_tune(v);
+        }
+    }
+    pub fn set_crash_decay(&mut self, v: f32) {
+        for crash in [&mut self.crash, &mut self.breaks.cymbals.crash] {
+            crash.set_decay(v);
+        }
+    }
+    pub fn set_ride_level(&mut self, v: f32) {
+        for ride in [&mut self.ride, &mut self.breaks.cymbals.ride] {
+            ride.set_level(v);
+        }
+    }
+    pub fn set_ride_tune(&mut self, v: f32) {
+        for ride in [&mut self.ride, &mut self.breaks.cymbals.ride] {
+            ride.set_tune(v);
+        }
+    }
+    pub fn set_ride_decay(&mut self, v: f32) {
+        for ride in [&mut self.ride, &mut self.breaks.cymbals.ride] {
+            ride.set_decay(v);
+        }
+    }
     pub fn set_drive(&mut self, v: f32) {
         self.drive_target = knob(self.drive_target, v);
     }

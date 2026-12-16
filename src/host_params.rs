@@ -195,7 +195,7 @@ fn glides(param: Param) -> bool {
             | Supersaw | SupersawDetune | SupersawMix | NoiseOsc | NoiseCutoff | NoiseRes
             | KeyTrack | FilterEnvAmount | VelAmp | LfoPitch | LfoFilter | LfoPwm
             | EchoWet | EchoFeedback | EchoPingPong | EchoTone | ReverbWet | ReverbDecay | ReverbTone
-            | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
+            | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel | TomLevel | CrashLevel | RideLevel
     )
 }
 
@@ -353,8 +353,10 @@ impl HostClock {
 pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
     // The envelope alone is 60 dB down after 1.73 release times, but a whole
     // voice was only 58 down after 1.75. (7 s: a drum or a cymbal rings on by
-    // itself, however short the release is, and a full crash for 6.)
-    let mut tail = (2.0 * value(Param::Release)).max(7.0);
+    // itself, however short the release is, and a full crash for 6, up to
+    // three times as long with its decay all the way up.)
+    let ring = 9.0f32.powf(value(Param::CrashDecay).max(value(Param::RideDecay)) - 0.5).max(1.0);
+    let mut tail = (2.0 * value(Param::Release)).max(7.0 * ring);
     if value(Param::SpringWet) > 0.0 {
         tail += 2.0;
     }
@@ -576,6 +578,12 @@ const PRESENTATION: &[Row] = &[
     flt (Param::BreakRoom,      "Break Kit Room",        Fraction),
     flt (Param::BreakDust,      "Break Kit Dust",        Fraction),
     sel (Param::DrumKeys,       "Keys Play",             KEYS_PLAY_NAMES),
+    flt (Param::CrashLevel,     "Crash Level",           Percent),
+    flt (Param::CrashTune,      "Crash Tune",            Plain(" st")),
+    flt (Param::CrashDecay,     "Crash Decay",           Fraction),
+    flt (Param::RideLevel,      "Ride Level",            Percent),
+    flt (Param::RideTune,       "Ride Tune",             Plain(" st")),
+    flt (Param::RideDecay,      "Ride Decay",            Fraction),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1480,6 +1488,7 @@ mod tests {
                 if matches!(
                     f.param,
                     Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel
+                        | Param::CrashLevel | Param::RideLevel
                 ) {
                     assert_eq!((f.min, f.max), (0.0, 1.0), "{}", f.id);
                 }
