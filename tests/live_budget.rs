@@ -5,6 +5,7 @@ mod osc_wire;
 
 use osc_wire::{message, Value};
 use patina::{
+    additive::{AdditiveInstrument, PartialSet},
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
@@ -229,4 +230,26 @@ fn a_guitar_never_allocates_while_it_plays() {
     }
     assert!(peak > 0.001, "workload must produce audio");
     assert_eq!(ALLOCATIONS.get() - before, 0, "the guitar allocated while it played");
+}
+
+/// Additive notes held still, bent and let go in the callback. Held still is
+/// the case that counts: a block then ends on the spectrum it began with.
+#[test]
+fn an_additive_note_held_still_never_allocates() {
+    let mut additive = AdditiveInstrument::new(48_000.0, PartialSet::harmonic());
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    for (key, hz) in [(45, 110.0), (52, 164.8)] {
+        additive.note_on(key, hz, 0.8);
+        for i in 0..48_000 {
+            if i == 40_000 {
+                additive.bend(key, 2.0, 0.1, 1.0);
+            }
+            let (l, r) = black_box(additive.render());
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        additive.note_off(key);
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "a held note allocated");
 }
