@@ -85,7 +85,7 @@ R:1 [B4 B5]:0.5 [G#4 G#5]:0.5 [E4 E5]:1 R:2 [E4 E5]:1@0.5 R:2
 R:1 [C5 C6]:0.5 [Ab4 Ab5]:0.5 [Eb4 Eb5]:1 R:2 [Eb4 Eb5]:1@0.5 R:2
 R:1 G#5:1@0.42 R:2 B5:1@0.36 R:1.5 E5:1.5@0.3
 
-track beat kit=909
+track beat kit=909-first
 R:16
 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 CH:0.5@0.35 BD:0.5@0.7 SD:0.5@0.6 CH:0.5@0.35 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 CH:0.5@0.35 BD:0.5@0.7 SD:0.5@0.6 CH:0.5@0.35
 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 CH:0.5@0.35 BD:0.5@0.7 SD:0.5@0.6 CH:0.5@0.35 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 R:0.5 BD:0.5@0.7 SD:0.5@0.6 OH:0.5@0.35
@@ -109,8 +109,6 @@ automate bd_attack
 0.35
 automate bd_drive
 0.35
-automate sd_level
-0.589
 automate sd_tune
 0.35
 automate sd_tone

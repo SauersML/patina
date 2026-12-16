@@ -113,9 +113,9 @@ automate rs_level
 automate rs_tune
   0.55
 automate cp_level
-  0.55
+  0.5
 automate cp_decay
-  0.16
+  0.4
 
 # ---- the keys loop: identical all eight passes, pointing UP ----------
 # ---- the lead: SLOW and BRIGHT (4bit-9d's law), vocal sync formant ---
@@ -164,7 +164,7 @@ track floor patch=floor gain=0.7
   E1:10@0.5
 
 # ---- kick/snare: every bar unique; polyrhythm; no even runs ----------
-track beat kit=909 len=0.25 vel=0.64 reverb_send=0.1
+track beat kit=909-first len=0.25 vel=0.64 reverb_send=0.1
   >P2
   BD:2@0.5 SD:2@0.52
   BD:1.75@0.52 BD:0.25@0.44 SD:1.5@0.54 BD:0.5@0.46
