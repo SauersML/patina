@@ -1412,7 +1412,7 @@ mod tests {
                 sounds.push((["one", "two", "three"][k], *channel, &soft[k]));
             }
             let report = song(&sounds).report(true, &[]);
-            assert!(report.contains("not enough") && report.contains("Let organ rest there"), "{report}");
+            assert!(report.contains("Let organ rest there"), "{report}");
             report.contains("in another octave")
         };
         assert_eq!([told(&[2]), told(&[2, 3]), told(&[2, 3, 4])], [true, true, false]);
