@@ -9,10 +9,10 @@ use patina::{
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
-    osc,
+    keys, osc,
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
-    song::{Param, PARAM_DEFS},
+    song::{parse_song_text, Param, Player, PARAM_DEFS},
     voice_manager::VoiceManager,
 };
 use std::{
@@ -287,4 +287,69 @@ fn an_additive_note_held_still_never_allocates() {
     }
     assert!(peak > 0.001, "workload must produce audio");
     assert_eq!(ALLOCATIONS.get() - before, 0, "a held note allocated");
+}
+
+/// `--keys`: a track of every kind the keyboard can play, from its first key
+/// on, with the pedal, the wheel, more keys than voices and a panic.
+#[test]
+fn keys_on_a_track_never_allocate() {
+    const SONG: &str = "\
+bpm 120
+track beat kit=909
+  BD:1
+bounce boom from 0..1 tracks=beat
+track growl additive dist=0.2 duck=0.6 duck_from=beat
+  A2:1
+track bells modal=bell
+  A2:1
+track lead
+  A2:1
+automate lead.unison
+  3
+track bass
+  A2:1
+automate bass.mono
+  1
+track tape sample=@boom root=A3
+  A2:1
+track steel guitar
+  E3:1
+track fiddle violin
+  A4:1
+track grand piano
+  A3:1
+";
+    let mut guilty = Vec::new();
+    for name in ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand"] {
+        let mut song = parse_song_text(SONG).unwrap();
+        let twin = keys::twin(&mut song, name).unwrap();
+        let mut vm = VoiceManager::new(48_000.0, 10);
+        let _song = Player::new(&mut vm, song);
+        twin.open(&mut vm);
+        let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+        for i in 0..80u32 {
+            // (the lowest are drums, the middle ones lie on every instrument)
+            let note = 36 + (i * 7 % 48) as u8;
+            vm.set_sustain_pedal(i % 16 > 8);
+            vm.set_pitch_bend((i % 5) as f32 - 2.0);
+            vm.note_on(note, 0.2 + (i % 8) as f32 * 0.1);
+            if i % 4 != 0 {
+                vm.note_off(36 + (i.saturating_sub(2) * 7 % 48) as u8);
+            }
+            if i == 60 {
+                vm.all_notes_off();
+            }
+            for _ in 0..1_000 {
+                let (l, r) = black_box(vm.render_next());
+                assert!(l.is_finite() && r.is_finite());
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+        }
+        let allocations = ALLOCATIONS.get() - before;
+        assert!(peak > 0.001, "{name} is silent");
+        if allocations > 0 {
+            guilty.push(format!("{name}: {allocations}"));
+        }
+    }
+    assert!(guilty.is_empty(), "allocated: {guilty:?}");
 }

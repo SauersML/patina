@@ -2455,10 +2455,10 @@ impl SynthUI {
         if !self.pressed_keys.is_empty() || self.active_mouse_note.is_some() {
             let mut vm = self.voice_manager.lock();
             for (_, note) in self.pressed_keys.drain() {
-                vm.note_off_channel(note, 0);
+                vm.note_off(note);
             }
             if let Some(note) = self.active_mouse_note.take() {
-                vm.note_off_channel(note, 0);
+                vm.note_off(note);
             }
         }
         self.pressed_drum_keys.clear();
