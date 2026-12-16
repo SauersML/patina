@@ -1141,109 +1141,24 @@ impl VoxSource {
 // WAV modulator input
 // ---------------------------------------------------------------------------
 
-/// Minimal RIFF/WAVE reader: PCM16, PCM24, or float32, mono-summed.
-/// Returns (samples, source sample rate).
+/// A recording mixed to mono, and its sample rate.
 pub fn load_wav_mono(path: &str) -> Result<(Vec<f32>, u32), String> {
-    load_wav_mono_fmt(path).map(|(s, r, _, _)| (s, r))
+    let wav = crate::wav::Wav::read(path)?;
+    Ok((wav.mono(), wav.rate))
 }
 
-/// Loader for pitch curves (`pitch=`): float32 ONLY. A PCM16 curve would
+/// Loader for pitch curves (`pitch=`): float ONLY. A PCM16 curve would
 /// decode normalized to ±1, silently transposing the whole melody to
 /// nonsense around MIDI 0 — better an error at parse time.
 pub fn load_wav_mono_float(path: &str) -> Result<(Vec<f32>, u32), String> {
-    let (samples, rate, format, bits) = load_wav_mono_fmt(path)?;
-    if format != 3 || bits != 32 {
+    let wav = crate::wav::Wav::read(path)?;
+    if !wav.float {
         return Err(format!(
-            "wav '{}': pitch curves must be float32 (got format {} / {} bits); \
-             PCM would arrive normalized and transpose the melody to nonsense",
-            path, format, bits
+            "wav '{path}': pitch curves must be float32; \
+             PCM would arrive normalized and transpose the melody to nonsense"
         ));
     }
-    Ok((samples, rate))
-}
-
-/// The reader itself, also reporting (format code, bits per sample).
-fn load_wav_mono_fmt(path: &str) -> Result<(Vec<f32>, u32, u16, u16), String> {
-    let data = std::fs::read(path).map_err(|e| format!("wav '{}': {}", path, e))?;
-    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
-        return Err(format!("wav '{}': not a RIFF/WAVE file", path));
-    }
-    let mut pos = 12;
-    let mut fmt: Option<(u16, u16, u32, u16)> = None; // format, channels, rate, bits
-    let mut samples: Option<Vec<f32>> = None;
-    while pos + 8 <= data.len() {
-        let id = &data[pos..pos + 4];
-        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        let body = pos + 8;
-        if body + size > data.len() {
-            break;
-        }
-        match id {
-            b"fmt " if size >= 16 => {
-                let format = u16::from_le_bytes(data[body..body + 2].try_into().unwrap());
-                let channels = u16::from_le_bytes(data[body + 2..body + 4].try_into().unwrap());
-                let rate = u32::from_le_bytes(data[body + 4..body + 8].try_into().unwrap());
-                let bits = u16::from_le_bytes(data[body + 14..body + 16].try_into().unwrap());
-                fmt = Some((format, channels, rate, bits));
-            }
-            b"data" => {
-                let (format, channels, _, bits) =
-                    fmt.ok_or_else(|| format!("wav '{}': data before fmt", path))?;
-                let ch = channels.max(1) as usize;
-                let raw = &data[body..body + size];
-                let mono: Vec<f32> = match (format, bits) {
-                    (1, 16) => raw
-                        .chunks_exact(2 * ch)
-                        .map(|fr| {
-                            fr.chunks_exact(2)
-                                .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
-                                .sum::<f32>()
-                                / ch as f32
-                        })
-                        .collect(),
-                    (1, 24) => raw
-                        .chunks_exact(3 * ch)
-                        .map(|fr| {
-                            fr.chunks_exact(3)
-                                .map(|b| {
-                                    i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 / 2147483648.0
-                                })
-                                .sum::<f32>()
-                                / ch as f32
-                        })
-                        .collect(),
-                    (3, 32) => raw
-                        .chunks_exact(4 * ch)
-                        .map(|fr| {
-                            fr.chunks_exact(4)
-                                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-                                .sum::<f32>()
-                                / ch as f32
-                        })
-                        .collect(),
-                    (f, b) => {
-                        return Err(format!(
-                        "wav '{}': unsupported format {} / {} bits (use PCM16, PCM24, or float32)",
-                        path, f, b
-                    ))
-                    }
-                };
-                samples = Some(mono);
-            }
-            _ => {}
-        }
-        pos = body + size + (size & 1); // chunks are word-aligned
-    }
-    let (format, _, rate, bits) = fmt.ok_or_else(|| format!("wav '{}': no fmt chunk", path))?;
-    let samples = samples.ok_or_else(|| format!("wav '{}': no data chunk", path))?;
-    if samples.is_empty() {
-        return Err(format!("wav '{}': empty", path));
-    }
-    // Everything downstream divides by this rate
-    if rate == 0 {
-        return Err(format!("wav '{}': sample rate is 0", path));
-    }
-    Ok((samples, rate, format, bits))
+    Ok((wav.mono(), wav.rate))
 }
 
 // ---------------------------------------------------------------------------
