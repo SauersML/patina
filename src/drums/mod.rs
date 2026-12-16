@@ -11,9 +11,9 @@
 //               and a burst of low-passed noise.
 //   SNARE       TWO triangle-core oscillators tuned a fixed ~1.47 apart
 //               (~180 Hz and ~265 Hz — the cap ratio C69 0.01µF : C71
-//               0.0068µF, a deliberate non-harmonic pair) plus a noise path
-//               with its own filter and envelope; TUNE moves both shells,
-//               SNAPPY is the noise VCA.
+//               0.0068µF, a deliberate non-harmonic pair) plus noise in
+//               two bands under a longer envelope: the wires. TUNE moves
+//               both shells, TONE darkens the wires, SNAPPY is their level.
 //   RIM SHOT    A stack of bridged-T resonators rung hard for milliseconds
 //               and clipped — all attack, no body.
 //   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
@@ -456,6 +456,69 @@ impl Ring {
     }
 }
 
+/// The board's VCA: a transistor in saturation. It is wide open while its
+/// control cap (0..1) is full, then closes fast as the cap nears the
+/// base-emitter drop, so a drum holds and then lets go.
+#[inline]
+fn vca(cap: f32) -> f32 {
+    let base = 4.5 * cap * cap / (cap + 0.08);
+    base / (1.0 + base * base).sqrt()
+}
+
+/// What a voice was still playing when a new hit reset it. It fades within
+/// a millisecond under the new hit instead of stepping to zero.
+struct Carry {
+    last: f32,
+    rest: f32,
+    coef: f32,
+}
+
+impl Carry {
+    fn new(sample_rate: f32) -> Self {
+        Self { last: 0.0, rest: 0.0, coef: rc_coef(0.0005, sample_rate) }
+    }
+
+    fn catch(&mut self) {
+        self.rest = self.last;
+    }
+
+    #[inline]
+    fn step(&mut self, x: f32) -> f32 {
+        fade(&mut self.rest, self.coef);
+        self.last = x + self.rest;
+        self.last
+    }
+}
+
+/// A two-pole filter with resonance, as an op-amp and two caps make it
+/// (trapezoidal state-variable form, stable at every rate).
+struct TwoPole {
+    g: f32,
+    k: f32,
+    a: f32,
+    band: f32,
+    low: f32,
+}
+
+impl TwoPole {
+    fn new(sample_rate: f32, hz: f32, q: f32) -> Self {
+        let g = (std::f32::consts::PI * (hz / sample_rate).min(0.45)).tan();
+        let k = 1.0 / q;
+        Self { g, k, a: 1.0 / (1.0 + g * (g + k)), band: 0.0, low: 0.0 }
+    }
+
+    /// The low-pass and the high-pass output.
+    #[inline]
+    fn process(&mut self, x: f32) -> (f32, f32) {
+        let high = (x - self.low - (self.g + self.k) * self.band) * self.a;
+        let band = self.band + self.g * high;
+        let low = self.low + self.g * band;
+        self.band = band + self.g * high;
+        self.low = low + self.g * band;
+        (low, high)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The board
 // ---------------------------------------------------------------------------
@@ -733,10 +796,10 @@ impl DrumMachine {
         self.snare.level = level_knob(self.snare.level, v);
     }
     pub fn set_sd_tune(&mut self, v: f32) {
-        self.snare.tune = knob(self.snare.tune, v);
+        self.snare.set_tune(v);
     }
     pub fn set_sd_tone(&mut self, v: f32) {
-        self.snare.tone = knob(self.snare.tone, v);
+        self.snare.set_tone(v);
     }
     pub fn set_sd_snappy(&mut self, v: f32) {
         self.snare.snappy = knob(self.snare.snappy, v);
