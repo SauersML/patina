@@ -52,8 +52,9 @@ impl<const N: usize> StringBank<N> {
     pub fn new(
         strings: [ModalString; N],
         bridge: BridgeCoupling<N>,
-        body: AcousticBody<N>,
+        mut body: AcousticBody<N>,
     ) -> Self {
+        bridge.fit(&mut body);
         StringBank {
             strings,
             bridge,
