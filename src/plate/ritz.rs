@@ -1031,6 +1031,17 @@ mod tests {
         }
     }
 
+    /// Played live, a note starts in the audio callback: too late to work out
+    /// the edge there.
+    #[test]
+    fn the_edge_is_ready_before_the_first_note() {
+        use crate::plate::{Metal, PlateInstrument, PlateSpec};
+        // (24 modes: no other test asks for those)
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: 24 };
+        let p = PlateInstrument::new(&spec, 48000.0);
+        assert!(p.modes.edge.get().is_some());
+    }
+
     /// Weyl: a plate's modes number about lambda / 4 pi, plus an edge term.
     /// A lost or doubled class would show here.
     #[test]

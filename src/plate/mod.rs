@@ -1109,6 +1109,62 @@ mod tests {
         assert!(late > 4.0 * early, "treble share {} then {}", early, late);
     }
 
+    /// Eight plates, a semitone apart, struck softly and all still ringing.
+    fn eight_plates() -> PlateInstrument {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: 32 };
+        let mut p = PlateInstrument::new(&spec, 48000.0);
+        (p.p.hard, p.p.bloom) = (0.0, 0.0);
+        for key in 45..53 {
+            p.note_on(key, semitones_up(key), 0.8);
+            p.note_off(key);
+        }
+        run(&mut p, 0.1);
+        p
+    }
+
+    fn semitones_up(key: u8) -> f64 {
+        110.0 * ((key - 45) as f64 / 12.0).exp2()
+    }
+
+    /// A ninth pitch takes one of a track's eight plates, however few modes
+    /// `modes=` leaves them.
+    #[test]
+    fn a_ninth_pitch_takes_a_plate_of_few_modes() {
+        let mut p = eight_plates();
+        p.note_on(53, semitones_up(53), 0.8);
+        assert!(p.plates.len() == PLATES && p.plates.iter().any(|q| q.hz == semitones_up(53)));
+    }
+
+    /// The plate it takes was ringing. That dies away in a few milliseconds:
+    /// stopped dead, it clicks.
+    #[test]
+    fn a_plate_taken_while_it_rings_does_not_click() {
+        // the largest step from one sample to the next
+        let step = |p: &mut PlateInstrument, was: &mut f32, frames: usize| {
+            (0..frames).fold(0.0f32, |most, _| {
+                let l = p.render(0.0).0;
+                let step = (l - *was).abs();
+                *was = l;
+                most.max(step)
+            })
+        };
+        // (taken at eight moments of its swing: some are near its middle)
+        for later in 0..8 {
+            let mut p = eight_plates();
+            let mut was = 0.0;
+            step(&mut p, &mut was, 1 + 30 * later);
+            let before = step(&mut p, &mut was, 960);
+            // (takes a plate, strikes nothing; and the same one again at once,
+            // the quietest now)
+            for key in [53, 54] {
+                p.note_on(key, semitones_up(key), 0.0);
+                p.note_off(key);
+            }
+            let after = step(&mut p, &mut was, 480);
+            assert!(after < 1.5 * before, "a step of {after} after {before}");
+        }
+    }
+
     /// The bow makes its mode sing, that one, from nothing, on the note.
     #[test]
     fn the_bow_locks_onto_the_mode_it_is_given() {
@@ -1137,15 +1193,52 @@ mod tests {
         p.note_on(50, 146.83, 0.7);
         run(&mut p, 2.2);
         assert!(p.plates[0].stretching && p.plates[0].file[12] < 0.95);
+        let off = cents_from(&mut p, 1.0, 146.83);
+        assert!(off.abs() < 10.0, "{off} cents");
+    }
+
+    /// How far from `hz` the next `seconds` sound.
+    fn cents_from(p: &mut PlateInstrument, seconds: f64, hz: f64) -> f64 {
         let (mut was, mut times) = (0.0, Vec::new());
-        for n in 0..48000 {
+        for n in 0..(seconds * 48000.0) as usize {
             let (l, _) = p.render(0.0);
             if was < 0.0 && l >= 0.0 {
                 times.push(n as f64 - (l / (l - was)) as f64);
             }
             was = l;
         }
-        let hz = (times.len() - 1) as f64 * 48000.0 / (times[times.len() - 1] - times[0]);
-        assert!((1200.0 * (hz / 146.83).log2()).abs() < 10.0, "{} Hz", hz);
+        let heard = (times.len() - 1) as f64 * 48000.0 / (times[times.len() - 1] - times[0]);
+        1200.0 * (heard / hz).log2()
+    }
+
+    /// `D3>D#3`, loud: the ear that keeps the note in tune follows the bend.
+    #[test]
+    fn a_loud_bowed_note_keeps_its_bend() {
+        let mut p = plate(17.0);
+        p.p.excite = 1;
+        p.note_on(50, 146.83, 0.7);
+        run(&mut p, 1.0);
+        p.bend(50, 1.0, 0.5, 1.0);
+        run(&mut p, 2.5);
+        assert!(p.plates[0].stretching);
+        let off = cents_from(&mut p, 1.0, 155.56);
+        assert!(off.abs() < 10.0, "{off} cents");
+    }
+
+    /// Two notes on one mode: the one let go does not pull the new one back,
+    /// however slowly its bow leaves the plate.
+    #[test]
+    fn a_note_let_go_does_not_pull_the_next_one() {
+        let mut p = plate(17.0);
+        (p.p.excite, p.p.mode) = (1, 13);
+        p.set_gate(Gate { attack: 0.05, release: 5.0 });
+        p.note_on(50, 146.83, 0.7);
+        run(&mut p, 2.0);
+        p.note_off(50);
+        p.note_on(51, 155.56, 0.7);
+        run(&mut p, 1.5);
+        assert!(p.plates[0].stretching && p.plates[0].bows.len() == 2);
+        let off = cents_from(&mut p, 1.0, 155.56);
+        assert!(off.abs() < 10.0, "{off} cents");
     }
 }
