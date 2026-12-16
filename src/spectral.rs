@@ -54,8 +54,6 @@ fn twiddles() -> &'static (Vec<f32>, Vec<f32>) {
     TABLE.get_or_init(|| {
         let lengths = (1..=FFT_MAX.ilog2()).map(|bits| 1usize << bits);
         let angles = lengths.flat_map(|len| (0..len / 2).map(move |k| -std::f32::consts::TAU * k as f32 / len as f32));
-        // Both of an angle together: a Mac works them out in one call, whose
-        // last bit is not always that of `cosf` and `sinf`
         angles.map(|a| (a.cos(), a.sin())).unzip()
     })
 }
