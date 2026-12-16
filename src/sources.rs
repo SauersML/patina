@@ -34,6 +34,25 @@ fn detune_taper(x: f32) -> f32 {
     0.2 * x + 0.8 * x * x * x
 }
 
+/// The levels of the centre saw and of each side saw for a mix, and the
+/// factor that keeps the bank as loud.
+#[inline]
+fn balance(mix: f32) -> (f32, f32, f32) {
+    let side = mix.clamp(0.0, 1.0);
+    let centre = 1.0 - 0.4 * side;
+    (centre, side, 1.0 / (centre * centre + 6.0 * side * side).sqrt())
+}
+
+/// Where the seven saws lie and how loud each is, for the panel to draw:
+/// the offset as a part of the note's frequency, and the level.
+pub fn saws(detune: f32, mix: f32) -> [(f32, f32); 7] {
+    let (centre, side, norm) = balance(mix);
+    std::array::from_fn(|k| {
+        let level = if k == 3 { centre } else { side };
+        (OFFSETS[k] * detune_taper(detune), level * norm)
+    })
+}
+
 /// The mixer gain of one oscillator, in volts at the ladder's summing
 /// junction (`voice::MIXER_GAIN` times program level).
 const SOURCE_V: f32 = 0.45 * PROGRAM_V;
@@ -79,10 +98,7 @@ impl SuperSaw {
     #[inline]
     pub fn render(&mut self, hz: f32, sample_rate: f32, detune: f32, mix: f32) -> f32 {
         let d = detune_taper(detune);
-        let mix = mix.clamp(0.0, 1.0);
-        let centre = 1.0 - 0.4 * mix;
-        let side = mix;
-        let norm = 1.0 / (centre * centre + 6.0 * side * side).sqrt();
+        let (centre, side, norm) = balance(mix);
         let mut out = 0.0f32;
         for (k, off) in OFFSETS.iter().enumerate() {
             let f = (hz * (1.0 + off * d)).max(0.0);
@@ -113,6 +129,23 @@ impl NoiseMode {
             _ => NoiseMode::Highpass,
         }
     }
+}
+
+/// How much the noise's filter is held back from ringing.
+#[inline]
+fn damping(res: f32) -> f32 {
+    2.0 * (1.0 - 0.97 * res)
+}
+
+/// How much of `freq` the noise's filter lets through, for the panel to draw.
+pub fn response(mode: NoiseMode, cutoff: f32, res: f32, freq: f32) -> f32 {
+    let (w, k) = (freq / cutoff, damping(res));
+    let through = match mode {
+        NoiseMode::Lowpass => 1.0,
+        NoiseMode::Bandpass => k * w,
+        NoiseMode::Highpass => w * w,
+    };
+    through / (1.0 - w * w).hypot(k * w)
 }
 
 pub struct NoiseOsc {
@@ -189,7 +222,7 @@ impl NoiseOsc {
         let fc = self.cutoff.min(0.49 * self.sample_rate);
         self.g = (std::f32::consts::PI * fc / self.sample_rate).tan();
         // res 0 = Q 0.5 (no peak); res 1 = Q ~16, a whistling band
-        self.k = 2.0 * (1.0 - 0.97 * self.res);
+        self.k = damping(self.res);
         self.a1 = 1.0 / (1.0 + self.g * (self.g + self.k));
         self.a2 = self.g * self.a1;
         self.a3 = self.g * self.a2;
@@ -302,5 +335,37 @@ mod tests {
         assert!(lo > 10.0 * hi, "lowpass at 500 Hz: low {lo} high {hi}");
         let (lo, hi) = band(NoiseMode::Highpass, 4000.0);
         assert!(hi > 10.0 * lo, "highpass at 4 kHz: low {lo} high {hi}");
+    }
+
+    /// The curve the panel draws is what the filter does: the same noise
+    /// with and without it, compared at a few places.
+    #[test]
+    fn the_drawn_noise_filter_is_the_played_one() {
+        let sr = 48000.0;
+        let freqs = [150.0, 500.0, 1000.0, 2000.0, 5000.0];
+        let play = |mode, cutoff, res| {
+            let mut n = NoiseOsc::new(sr, 1);
+            n.set_level(1.0);
+            n.set_cutoff(cutoff);
+            n.set_res(res);
+            n.set_mode(mode);
+            for _ in 0..48_000 {
+                n.render(); // until the cutoff has arrived
+            }
+            let x: Vec<f32> = (0..48_000).map(|_| n.render()).collect();
+            dft(&x, sr, &freqs)
+        };
+        // A highpass far below everything lets the noise through as it is
+        let open = play(NoiseMode::Highpass, 20.0, 0.0);
+        for mode in [NoiseMode::Lowpass, NoiseMode::Bandpass, NoiseMode::Highpass] {
+            for res in [0.0, 0.7] {
+                let heard = play(mode, 1000.0, res);
+                for (i, &freq) in freqs.iter().enumerate() {
+                    let drawn = response(mode, 1000.0, res, freq);
+                    let off = 20.0 * (heard[i] / open[i] / drawn).log10();
+                    assert!(off.abs() < 1.5, "{mode:?} {res} at {freq} Hz: {off} dB");
+                }
+            }
+        }
     }
 }

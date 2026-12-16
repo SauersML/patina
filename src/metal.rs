@@ -165,6 +165,79 @@ pub fn cap(radius: f32, scale: f32, worn: bool) -> ColorImage {
     }
 }
 
+/// A turned ring round a glass, seen from the front: knurled rim, spun face,
+/// bright lip round the hole. `outer` and `inner` are radii in points.
+pub fn ring(outer: f32, inner: f32, scale: f32, worn: bool) -> ColorImage {
+    let [shade, light, glare] = if worn { BRASS } else { BRONZE }.map(rgb);
+    let metal = |v: f32| {
+        if v < 0.5 {
+            mix(shade, light, v.max(0.0) * 2.0)
+        } else {
+            mix(light, glare, v.min(1.0) * 2.0 - 1.0)
+        }
+    };
+    let teeth = (outer * 0.7).round();
+    let side = (outer * 2.4 * scale).ceil() as usize;
+    let mut pixels = Vec::with_capacity(side * side);
+    for i in 0..side * side {
+        let [x, y] = [i % side, i / side].map(|p| (p as f32 + 0.5 - side as f32 / 2.0) / scale);
+        let far = x.hypot(y);
+        let shadow = 0.62 / (1.0 + (((x - 9.0).hypot(y - 14.0) - outer * 1.02) / 9.0).exp());
+        let within = |edge: f32| ((edge - far) * scale + 0.5).clamp(0.0, 1.0);
+        let cover = within(outer) * (1.0 - within(inner));
+        let shadow = shadow * (1.0 - cover) * (1.0 - within(inner));
+        if cover == 0.0 && far < inner {
+            // The glass: the ring's shadow round its edge, deepest towards the
+            // lamp, and the lamp itself, faintly
+            let edge = ((far - inner * 0.84) / (inner * 0.16)).max(0.0);
+            let shade = 0.55 * edge * edge * (1.0 - (x + y) / inner / 2.4).min(1.0);
+            let [x, y] = [x / inner, y / inner];
+            let lamp = 1.0 - ((x + 0.24) / 0.9).hypot((y + 0.72) / 0.39);
+            let lamp = (0.08 * lamp.max(0.0) * 255.0) as u8;
+            let a = (shade * 255.0) as u8;
+            pixels.push(Color32::from_rgba_premultiplied(
+                lamp,
+                lamp,
+                lamp,
+                a.max(lamp),
+            ));
+            continue;
+        }
+        if cover == 0.0 {
+            let a = (shadow * 255.0) as u8;
+            pixels.push(Color32::from_rgba_premultiplied(0, 0, 0, a));
+            continue;
+        }
+        let angle = y.atan2(x);
+        let (facing, across) = ((angle - LAMP).cos(), (angle - LAMP).sin());
+        let v = if far > outer - 9.0 {
+            let tooth = (teeth * angle).cos();
+            0.34 + 0.28 * facing + 0.22 * tooth * across + 0.10 * tooth
+        } else if far > outer - 12.0 {
+            0.5 + 0.48 * facing
+        } else if far < inner + 3.0 {
+            0.5 - 0.46 * facing
+        } else {
+            let line = far * 2.2;
+            let line = lerp(
+                speck(line as i32, 5),
+                speck(line as i32 + 1, 5),
+                line.fract(),
+            );
+            let fan = (-(across / 0.34).powi(2)).exp() * if facing > 0.0 { 1.0 } else { 0.7 };
+            0.36 + 0.36 * fan + (line - 0.5) * (0.05 + 0.15 * fan) - 0.08 * facing
+        };
+        let seam = 1.0 - 0.5 * (-((far - outer + 10.5) / 0.8).powi(2)).exp();
+        let [r, g, b] = metal(v).map(|c| (c * seam * cover * 255.0 + 0.5) as u8);
+        let a = ((cover + shadow) * 255.0 + 0.5) as u8;
+        pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
+    }
+    ColorImage {
+        size: [side, side],
+        pixels,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +264,18 @@ mod tests {
             let contrast = (luminance(text) + 0.05) / (behind + 0.05);
             assert!(contrast >= 4.5, "{text:?} reads at {contrast:.1}:1");
         }
+    }
+
+    /// The glass shows through the ring, and a worn ring shines.
+    #[test]
+    fn a_ring_has_a_hole() {
+        let (old, worn) = (ring(50.0, 38.0, 1.0, false), ring(50.0, 38.0, 1.0, true));
+        let middle = worn.size[0] / 2;
+        assert_eq!(worn[(middle, middle)].a(), 0);
+        assert_eq!(worn[(middle + 40, middle)].a(), 255);
+        let light = |ring: &ColorImage| luminance(ring[(middle + 40, middle)]);
+        assert!(light(&worn) > 2.0 * light(&old));
+        assert_eq!(worn[(0, 0)].a(), 0, "the shadow ends inside the picture");
     }
 
     #[test]

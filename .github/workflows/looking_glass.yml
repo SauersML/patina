@@ -11,6 +11,7 @@ on:
     paths: &looks
       - "src/ui.rs"
       - "src/panel.rs"
+      - "src/pages.rs"
       - "src/metal.rs"
       - "assets/fonts/**"
       - "src/editor.rs"

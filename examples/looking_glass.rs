@@ -193,6 +193,8 @@ fn write_png(path: &Path, px: [u32; 2], rgba: &[u8]) {
 /// A picture of the app's window.
 struct Scene {
     name: &'static str,
+    /// Which of `Panel::pages` is open.
+    page: usize,
     size: [f32; 2],
     scale: f32,
     /// A chord over a kick with the filter down and the bus compressor in,
@@ -204,6 +206,7 @@ struct Scene {
 
 const OPENING: Scene = Scene {
     name: "app-quiet",
+    page: 0,
     size: WINDOW,
     scale: 1.0,
     playing: false,
@@ -217,6 +220,7 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
     ui.show_sky(scene.sky);
+    ui.show_page(scene.page);
     if playing {
         let mut vm = vm.lock();
         let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
@@ -275,10 +279,11 @@ impl ParamHost for Shelf {
     fn end_gesture(&self, _index: usize) {}
 }
 
-fn plugin(out: &Path, scale: f32, pointer: Option<egui::Pos2>) {
+fn plugin(out: &Path, page: usize, scale: f32, pointer: Option<egui::Pos2>) {
     let defs = patina::host_params::param_defs();
     let values = defs.iter().map(|d| d.default_value()).collect();
     let mut editor = EditorState::new(Arc::new(Shelf(Mutex::new(values))));
+    editor.show_page(page);
     let size = [EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32];
     let hover = |_| pointer.map(egui::Event::PointerMoved).into_iter().collect();
     photograph(out, &mut Raster::new(), size, scale, 30, hover, |ctx| {
@@ -309,6 +314,12 @@ fn main() {
             ..playing
         },
         Scene {
+            name: "app-small-details",
+            page: 1,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
             name: "app-large",
             size: [1800.0, 1120.0],
             ..playing
@@ -319,22 +330,44 @@ fn main() {
             ..playing
         },
         Scene {
+            name: "app-details",
+            page: 1,
+            ..playing
+        },
+        Scene {
+            name: "app-effects",
+            page: 2,
+            ..playing
+        },
+        Scene {
+            name: "app-drums",
+            page: 3,
+            ..playing
+        },
+        Scene {
+            name: "app-mix",
+            page: 4,
+            ..playing
+        },
+        Scene {
             name: "app-sky",
             sky: true,
             ..playing
         },
         Scene {
             name: "app-menu",
-            click: Some(pos2(1262.0, 64.0)), // the patch strip's "More"
+            click: Some(pos2(1000.0, 29.0)), // the patch's name
             ..OPENING
         },
     ] {
         app(dir, camera.as_mut(), live, &scene);
     }
-    plugin(&dir.join("plugin.png"), 1.0, None);
+    plugin(&dir.join("plugin.png"), 0, 1.0, None);
+    plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(
         &dir.join("plugin-hover@2x.png"),
+        0,
         2.0,
-        Some(pos2(255.0, 105.0)),
+        Some(pos2(1093.0, 254.0)), // the first Sustain
     );
 }
