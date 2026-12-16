@@ -25,7 +25,7 @@
 use crate::drums::DRUM_CHANNEL;
 use crate::physical::INSTRUMENT_CHANNEL_BASE;
 use crate::sampler::SAMPLER_CHANNEL_BASE;
-use crate::song::{strip_comment, Curve, Param, ParseFinite, Shape, Song};
+use crate::song::{strip_comment, Curve, Param, ParseFinite, Shape};
 use crate::voice_manager::ParamValues;
 
 /// Macros in one patch: `macro1` to `macro8` in the parameter table.
@@ -513,8 +513,10 @@ impl Wiring {
     }
 }
 
-/// The macros of `channel` in `song`: a patch's, or the song's own.
-pub(crate) fn of_channel(song: &Song, channel: u16) -> Wiring {
+/// The macros of `channel` in `song`: a patch's, or the song's own. (What
+/// writes songs out for Logic asks, and only the app does that.)
+#[cfg(feature = "app")]
+pub(crate) fn of_channel(song: &crate::song::Song, channel: u16) -> Wiring {
     let own = song.mix.macros.iter().find(|m| m.0 == channel).map(|m| m.1);
     let patch = || song.channels.get((channel as usize).wrapping_sub(1)).map(|p| p.wiring);
     own.or_else(patch).unwrap_or_default()
