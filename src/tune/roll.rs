@@ -19,7 +19,7 @@ use super::notes::{self, Note};
 use super::resynth::TimeMap;
 use super::{plan, target_curve, time_map, Analysis, NoteSettings, Pick, PitchSet, Plan};
 use super::{Request, Select, Vocal};
-use crate::panel::{INSET, WELL_TXT, WELL_TXT_HOVER};
+use crate::panel::{self, INSET, PHOSPHOR, TOUCH, TOUCH_DEEP, WELL_LINE, WELL_TXT, WELL_TXT_HOVER};
 use crate::sampler::SampleData;
 use eframe::egui::epaint::Mesh;
 use eframe::egui::text::{LayoutJob, TextWrapping};
@@ -32,21 +32,25 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A body, lit from above, and one with a `tune` line of its own.
-const BODY: [Color32; 2] = [Color32::from_rgb(0x74, 0x9c, 0x97), Color32::from_rgb(0x2c, 0x47, 0x47)];
-const BRASS: [Color32; 2] = [Color32::from_rgb(0xf2, 0xc9, 0x78), Color32::from_rgb(0x94, 0x68, 0x22)];
-/// The line that is heard, its glow, and the line that was sung.
-const HEARD: Color32 = Color32::from_rgb(0xba, 0xf6, 0xe4);
-const GLOW: Color32 = Color32::from_rgba_premultiplied(0x18, 0x38, 0x30, 0x20);
-const SUNG: Color32 = Color32::from_rgb(0x4e, 0x79, 0x72);
-/// The rows of the white keys: without a note, with one, and any row that a
-/// note is held over.
-const ROWS: [Color32; 3] =
-    [Color32::from_rgb(0x0e, 0x16, 0x19), Color32::from_rgb(0x14, 0x1e, 0x21), Color32::from_rgb(0x1d, 0x2b, 0x2f)];
+/// A body's top and bottom, lit from above, and its upper rim.
+type Look = ([Color32; 2], Stroke);
+/// Dull as it was sung, a rim of brass where it has a `tune` line of its own;
+/// both dark enough for the bright line to stand out.
+const BODY: Look = {
+    let top = Color32::from_rgb(0x5e, 0x61, 0x52);
+    ([top, Color32::from_rgb(0x30, 0x36, 0x2e)], Stroke { width: 1.0, color: top })
+};
+const MOVED: Look =
+    ([TOUCH_DEEP, Color32::from_rgb(0x4d, 0x3a, 0x1a)], Stroke { width: 1.5, color: TOUCH });
+/// The line that was sung. What is heard is `PHOSPHOR`.
+const SUNG: Color32 = WELL_TXT;
+/// The rows of the white keys, and every row with a note in it.
+const ROW: Color32 = Color32::from_rgb(0x14, 0x1d, 0x19);
+const ROW_IN_USE: Color32 = Color32::from_rgb(0x1b, 0x26, 0x21);
+/// The row that a note is held over.
+const ROW_HELD: Color32 = Color32::from_rgb(0x26, 0x35, 0x2e);
 /// The name of a row without a note.
-const IDLE: Color32 = Color32::from_rgb(0x55, 0x66, 0x6e);
-/// The beats and the edge of the page: they stay behind the notes.
-const LINE: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
+const NAME: Color32 = Color32::from_rgb(0x6e, 0x6c, 0x5f);
 
 /// Left of the field: note names. Under it: beats, then the strip.
 const NAMES_W: f32 = 48.0;
@@ -465,9 +469,7 @@ impl Page {
         self.finish_reading(ui.ctx());
         let well = ui.available_rect_before_wrap();
         ui.allocate_rect(well, Sense::hover());
-        let round = CornerRadius::same(10);
-        ui.painter().rect_filled(well, round, INSET);
-        ui.painter().rect_stroke(well, round, Stroke::new(1.0_f32, LINE), StrokeKind::Inside);
+        panel::well(ui.painter(), well);
         let field = field_of(well);
 
         let response = ui.interact(field, ui.id().with("notes"), Sense::click_and_drag());
@@ -629,7 +631,6 @@ impl Page {
 
     fn draw(&self, ui: &egui::Ui, view: &View, pointer: Option<Pos2>) {
         let take = &self.takes[self.shown];
-        let painter = ui.painter_at(view.field);
         let (plans, target) = match &self.drag {
             Some(drag) => (&drag.plans, &drag.target),
             None => (&take.plans, &take.target),
@@ -638,18 +639,20 @@ impl Page {
         let alt = ui.input(|i| i.modifiers.alt);
         let named = held.or_else(|| take.note_at(view, pointer.filter(|_| !alt)?));
         self.draw_paper(ui, view, plans, held);
+        let painter = ui.painter_at(view.field);
         for k in 0..plans.len() {
             let own = take.own[k] || self.drag.as_ref().map_or(false, |d| d.note == k && d.to.is_some());
-            let color = if own { BRASS } else { BODY };
-            draw_body(&painter, view, take, k, &plans[k], color, named == Some(k));
+            let look = if own { MOVED } else { BODY };
+            draw_body(&painter, view, take, k, &plans[k], look, named == Some(k));
         }
-        let brass = Stroke::new(1.0_f32, BRASS[0]);
+        let brass = Stroke::new(1.0_f32, TOUCH);
         for k in (1..plans.len()).filter(|&k| take.cut_by_hand(k)) {
             let (x, top, bottom) = view.border(plans, k);
             painter.line_segment([pos2(x, top), pos2(x, bottom)], brass);
         }
         draw_line(&painter, view, take, &take.an.curves.pitch, &[Stroke::new(1.0_f32, SUNG)]);
-        let bright = [Stroke::new(5.0_f32, GLOW), Stroke::new(1.5_f32, HEARD)];
+        let glow = Stroke::new(5.0_f32, PHOSPHOR.gamma_multiply(0.13));
+        let bright = [glow, Stroke::new(1.5_f32, PHOSPHOR)];
         draw_line(&painter, view, take, target, &bright);
 
         if let Some(at) = pointer.filter(|_| alt && held.is_none()) {
@@ -665,7 +668,8 @@ impl Page {
         }
         if let Some(now) = self.booth.now() {
             let x = view.x(now);
-            painter.line_segment([pos2(x, view.field.top()), pos2(x, view.field.bottom())], brass);
+            let ends = [pos2(x, view.field.top()), pos2(x, view.field.bottom())];
+            painter.line_segment(ends, Stroke::new(1.0_f32, PHOSPHOR.gamma_multiply(0.6)));
         }
     }
 
@@ -675,28 +679,27 @@ impl Page {
         let (field, vocal) = (view.field, &self.takes[self.shown].vocal);
         let inside = ui.painter_at(field);
         let around = ui.painter();
-        let line = Stroke::new(1.0_f32, LINE);
+        let line = Stroke::new(1.0_f32, WELL_LINE);
         let lowest = (view.cents(field.bottom()) / 100.0).round() as i64;
         let highest = (view.cents(field.top()) / 100.0).round() as i64;
-        let used: Vec<i64> = plans.iter().map(|p| (p.to / 100.0).round() as i64).collect();
-        let lit = held.map(|k| used[k]);
+        let row_of = |p: &Plan| (p.to / 100.0).round() as i64;
+        let lit = held.map(|k| row_of(&plans[k]));
         for key in lowest..=highest {
             let cents = 100.0 * key as f64;
+            let in_use = plans.iter().any(|p| row_of(p) == key);
             let (top, bottom) = (view.y(cents + 50.0), view.y(cents - 50.0));
-            let black = matches!(key.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
-            let in_use = used.contains(&key);
-            if !black || lit == Some(key) {
-                let row = Rect::from_min_max(pos2(field.left(), top), pos2(field.right(), bottom));
-                let color = ROWS[if lit == Some(key) { 2 } else { in_use as usize }];
-                inside.rect_filled(row.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, color);
+            if !in_use && matches!(key.rem_euclid(12), 1 | 3 | 6 | 8 | 10) {
+                continue;
             }
+            let row = Rect::from_min_max(pos2(field.left(), top), pos2(field.right(), bottom));
+            let (fill, name) = if in_use { (ROW_IN_USE, WELL_TXT) } else { (ROW, NAME) };
+            let fill = if lit == Some(key) { ROW_HELD } else { fill };
+            inside.rect_filled(row.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, fill);
             let middle = view.y(cents);
-            let fits = middle > field.top() + 5.0 && middle < field.bottom() - 5.0;
-            if fits && (in_use || !black) {
-                let color = if in_use { WELL_TXT } else { IDLE };
+            if middle > field.top() + 5.0 && middle < field.bottom() - 5.0 {
                 let at = pos2(field.left() - 10.0, middle);
                 let font = FontId::proportional(TYPE);
-                around.text(at, Align2::RIGHT_CENTER, notes::name_of(cents), font, color);
+                around.text(at, Align2::RIGHT_CENTER, notes::name_of(cents), font, name);
             }
         }
         // beats as the song counts them, not closer than a number is wide
@@ -734,7 +737,7 @@ impl Page {
             painter.line_segment(ends, Stroke::new(1.5_f32, color));
         };
         if let Some(gone) = gone {
-            draw(gone, SUNG);
+            draw(gone, SUNG.gamma_multiply(0.6));
         }
         draw(cut, WELL_TXT_HOVER);
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -808,8 +811,8 @@ impl Page {
             left += size.x + 18.0;
         };
         if dot {
-            painter.circle_filled(pos2(strip.left() + 17.0, y), 3.5, BRASS[0]);
-            write("Not saved".to_string(), BRASS[0]);
+            painter.circle_filled(pos2(strip.left() + 17.0, y), 3.5, TOUCH);
+            write("Not saved".to_string(), TOUCH);
         }
         write(message, WELL_TXT);
     }
@@ -831,11 +834,11 @@ fn strip_button(ui: &egui::Ui, right: &mut f32, y: f32, text: &str, lit: bool) -
     *right = cell.left() - 6.0;
     let response = ui.interact(cell, ui.id().with(("strip", text)), Sense::click());
     let color = match (lit, response.hovered()) {
-        (true, _) => BRASS[0],
+        (true, _) => TOUCH,
         (false, true) => WELL_TXT_HOVER,
         (false, false) => WELL_TXT,
     };
-    let edge = if lit || response.hovered() { color } else { LINE };
+    let edge = if lit || response.hovered() { color } else { WELL_LINE };
     let round = CornerRadius::same(6);
     painter.rect_stroke(cell, round, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
     painter.galley(cell.center() - 0.5 * galley.size(), galley, color);
@@ -850,7 +853,7 @@ fn draw_body(
     take: &Take,
     k: usize,
     p: &Plan,
-    color: [Color32; 2],
+    (color, rim): Look,
     named: bool,
 ) {
     let (from, to) = view.across(p);
@@ -885,9 +888,9 @@ fn draw_body(
     }
     painter.add(Shape::mesh(mesh));
     // (a mesh has hard edges; these lines are smooth)
-    let edge = if named { [WELL_TXT_HOVER; 2] } else { color };
-    painter.add(Shape::line(upper, Stroke::new(1.0_f32, edge[0])));
-    painter.add(Shape::line(lower, Stroke::new(1.0_f32, edge[1])));
+    let edge = |color: Color32| if named { WELL_TXT_HOVER } else { color };
+    painter.add(Shape::line(upper, Stroke::new(rim.width, edge(rim.color))));
+    painter.add(Shape::line(lower, Stroke::new(1.0_f32, edge(color[1]))));
 }
 
 /// A pitch line, cents per frame of the take, with a gap where it is NaN.
