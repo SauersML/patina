@@ -379,6 +379,11 @@ impl Panel {
         self.get(id).round().max(0.0) as usize
     }
 
+    /// The drum kit whose turn the next hit is.
+    fn kit(&self) -> Kit {
+        Kit::ALL[self.position("dr_kit").min(1)]
+    }
+
     fn circuit(&self) -> CircuitModel {
         CircuitModel::from_value(self.get("circuit"))
     }
@@ -454,7 +459,14 @@ impl Panel {
 
     fn control(&mut self, ui: &mut egui::Ui, stage: Stage, place: &Place) {
         let &Place(id, name, x, y, look) = place;
-        let mut child = |rect| ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
+        let in_kit = uses(self.kit(), id);
+        let mut child = |rect| {
+            let mut ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
+            if !in_kit {
+                ui.multiply_opacity(0.4);
+            }
+            ui
+        };
         let cell = |dial: &Dial| {
             let corner = stage.at(x, y) - vec2(dial.cell.x / 2.0, dial.center);
             Rect::from_min_size(corner, dial.cell)
@@ -537,6 +549,10 @@ impl Panel {
         if PAGES[self.page].name == "Synth" && (response.contains_pointer() || response.dragged()) {
             reach(ui.painter(), stage, id, stage.at(x, y));
         }
+        let how = match in_kit {
+            true => how,
+            false => "the kit that plays doesn't use it",
+        };
         explain(response, id, how);
     }
 
@@ -917,7 +933,7 @@ impl Panel {
             })
             .collect();
         self.play_hits(painter.ctx(), stage, page, &windows);
-        let kit = Kit::ALL[self.position("dr_kit").min(1)];
+        let kit = self.kit();
         for (i, &(name, x, y, width)) in page.groups.iter().enumerate() {
             well(painter, windows[i]);
             if !Hit::strokes(name).iter().any(|s| kit.has(s.0)) {
@@ -1309,6 +1325,26 @@ fn help(id: &str) -> &'static str {
 
 const DRAG: &str = "drag or scroll · shift for fine · double-click resets";
 
+/// Does this kit use the knob? The break kit goes by most of the 909's; its
+/// room and its dust are its own. What it doesn't use is drawn dim.
+fn uses(kit: Kit, id: &str) -> bool {
+    match kit {
+        Kit::Tr909 => !matches!(id, "br_room" | "br_dust"),
+        Kit::Break => !matches!(
+            id,
+            "tm_level"
+                | "tm_decay"
+                | "lt_tune"
+                | "mt_tune"
+                | "ht_tune"
+                | "bd_sweep_time"
+                | "bd_sweep_curve"
+                | "bd_drive"
+                | "hh_metal"
+        ),
+    }
+}
+
 /// What a control does and how it is moved, for a mouse that rests on it.
 fn explain(control: egui::Response, id: &str, how: &str) {
     control.on_hover_ui(|ui| {
@@ -1607,6 +1643,48 @@ mod tests {
         assert!(long(0.9) > long(0.1) + 20, "{} {}", long(0.9), long(0.1));
         let snare = |kit: f32| Hit::played("Snare", vec![(Param::DrumKit, kit)], 200).columns;
         assert!(snare(0.0) != snare(1.0), "both kits draw the same snare");
+    }
+
+    /// A knob is dim when turning it changes nothing in the kit that plays,
+    /// and only then.
+    #[test]
+    fn the_dim_knobs_are_those_the_kit_does_not_use() {
+        let page = PAGES.iter().find(|page| page.name == "Drums").unwrap();
+        let on_page = |def: &&ParamDef| page.controls.iter().any(|place| place.0 == def.id());
+        let defs = host_params::param_defs();
+        // The knob, and how far it goes
+        let knobs = defs.iter().filter(on_page).filter_map(|def| match def {
+            ParamDef::Float(range) => Some((def.id(), def.param(), range.min, range.max)),
+            ParamDef::Choice(_) => None,
+        });
+        let knobs: Vec<(&str, Param, f32, f32)> = knobs.collect();
+        for kit in Kit::ALL {
+            // Every drum once, with one knob turned and the others half-way
+            let hits = |turned: Param, value: f32| {
+                let mut board = DrumMachine::new(48_000.0);
+                for &(_, param, min, max) in &knobs {
+                    turn_knob(&mut board, param, (min + max) / 2.0);
+                }
+                turn_knob(&mut board, Param::DrumKit, kit as usize as f32);
+                turn_knob(&mut board, turned, value);
+                for voice in DrumVoice::ALL {
+                    if voice != DrumVoice::OpenHat {
+                        board.trigger(voice, 0.8);
+                    }
+                }
+                let sample = |i| {
+                    if i == 2000 {
+                        board.trigger(DrumVoice::OpenHat, 0.8);
+                    }
+                    board.render_next()
+                };
+                (0..6000).map(sample).collect::<Vec<_>>()
+            };
+            for &(id, param, min, max) in &knobs {
+                let heard = hits(param, min) != hits(param, max);
+                assert_eq!(uses(kit, id), heard, "{id} in {kit:?}");
+            }
+        }
     }
 
     /// Dragging the volume in the bar turns the synth's volume.
