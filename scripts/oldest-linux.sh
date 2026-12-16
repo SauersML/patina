@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # oldest-linux.sh FILE...: fails if a finished Linux file wants a newer C library
-# than the README promises. It would not load on anything older, and the machine
+# than docs/install.md promises. It would not load on anything older, and the machine
 # that built it never notices.
 set -euo pipefail
 promised=2.39 # Ubuntu 24.04

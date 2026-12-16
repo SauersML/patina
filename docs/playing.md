@@ -2,20 +2,43 @@
 
 ## The window
 
-Once Patina is running, you'll see the GUI with various controls:
+- **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
+- **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard.
+- Knobs, waveforms and the row of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
-- Use the sliders to adjust volume, ADSR envelope parameters, filter, chorus, and reverb.
-- Select different waveforms.
-- Play notes using your whole computer keyboard: the Z row (with home-row sharps S D G H J) is the lower manual; the Q row runs from one octave up through `]`, with sharps on 2 3 5 6 7 9 0 and `=`. Arrow keys shift the octave.
-- The right-hand cluster is the 909 pad grid, mirrored as glowing pads beside the on-screen keys: `,` kick, `.` snare, `/` clap on the bottom row; `K` closed hat, `L` open hat, `;` rim, `'` ghost snare above. Hold Shift for accent.
-- Click or drag on the on-screen keyboard to play notes with your mouse — pads click too, with strike depth as velocity.
-- Connect a MIDI keyboard (or enable the macOS IAC Driver for virtual MIDI).
+## A song's sound on your keys
+
+`--keys TRACK` puts the sound of one of a song's tracks on the keyboard, on the
+screen, on the computer or over MIDI: its patch or instrument, strip, bus, duck and
+lanes, while the song plays and after it has ended. Save this as `along.song` and
+play over it with `patina --play along.song --keys acid,rhodes`:
+
+```song
+bpm 124
+track drums kit=909 vel=0.8
+(BD=x... SD=....x... HH=..x.)x8
+track acid patch=acidline duck=0.4
+(A1:0.5 A2:0.25 A1:0.25 C2:0.5 G1:0.5)x8
+track rhodes patch=feltkeys reverb_send=0.3
+[A3 C4 E4 G4]:8 [F3 A3 C4 E4]:8
+automate acid.cutoff
+400 1500:16@exp
+```
+
+The keys start on the first name, and a row at the top of the window chooses
+between those tracks and the panel's own sound. A key that is down keeps the sound
+it began with. The keys play a copy of the track, so a note of the song never ends
+one of yours.
+
+- **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin=strad` (`guarneri`, `chamber`) and `piano`. Not yet: `string`, the plain bowed strings, `plate`, the voice box, slices and buses; patina says why.
+- **Wheels and pedal**: velocity reaches all of them, and the pedal holds what you let go (a piano moves its dampers; the song's piano has its own lane, `pno_pedal`). The pitch wheel reaches synth voices and samples, the mod wheel synth voices.
+- **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` or `spec_from=`, which would be heard with no key down.
+- **Shared with the song**: the ten voices of the live synth, so in a busy song one can take the other's. The keys are in equal temperament, whatever the track's `tuning=`. The panel's knobs set the panel's own sound; notes sounding on a synth track follow them until the next one.
 
 ## MIDI
 
-Every automatable parameter answers to a controller, scaled exactly like
-its on-screen knob (log where the knob is log). One chart, defined once in
-`Param::from_cc`:
+Every knob answers to a controller, scaled like the knob on the screen. The chart is
+`Param::from_cc` in the code:
 
 | CC | Parameter | CC | Parameter |
 |----|-----------|----|-----------|
@@ -29,28 +52,14 @@ its on-screen knob (log where the knob is log). One chart, defined once in
 | 8/9/10 | sampler gain / varispeed / pan | 17/18/19 | sampler start / attack / release |
 | 3/4 | sampler cutoff / resonance | | |
 
-Pitch bend is ±2 semitones; in a host it follows the range your controller sends (RPN 0). **Program change** switches factory patches, except on the drum channel (10).
-Songs speak the same language — `automate bend`, `automate mod_wheel`, and
-`automate pedal` work like any other parameter. The song's wheels and pedal are
-not the player's: each works on its own notes, so the pitch wheel no longer
-bends a song that plays along. Voices over OSC are the player's, singing too,
-unless the song has a singing track.
+The pitch bend is ±2 semitones; in a host it follows the range your controller sends
+(RPN 0). A program change picks a factory sound, except on channel 10, which plays
+the drums. A song has wheels and a pedal too (`automate bend`, `mod_wheel`, `pedal`),
+and they move the song's notes only, as yours move only yours. Voices over OSC count
+as yours, singing too, unless the song has a singing track.
 
-### A track's sound on the keys
-
-`patina --play x.song --keys growl` puts the keyboard, on screen, on the
-computer or over MIDI, on the sound of the song's track `growl`: its patch or
-instrument, strip, bus, duck and lanes, while the song plays and after it has
-ended. The keys play a copy of the track, so a note of the song never ends a
-held key, nor a key a note of the song. With `--keys growl,piano` they start on
-`growl`, and the row at the top of the window chooses between the two and the
-panel's own sound. A key that is down keeps the sound it began with.
-
-- **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin=strad` (`guarneri`, `chamber`) and `piano`. A `string`, a plain `violin`, `viola`, `cello` or `contrabass` (one player or a section), a `plate`, the voice box, slices and buses can't be played yet; patina says why.
-- **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's piano has its own `pno_pedal` lane (one without a track's name moves every piano, the keys' too). The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
-- **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` and no `spec_from=`: those would be heard with no key down. A track that feeds itself does so on the keys as well.
-- What keys and song do share: the ten voice cards of the live synth, so on a synth track a busy song can take a held key's card, or a key the song's.
-- The keys are tuned to equal temperament, whatever the track's `tuning=`, and a guitar's `damp=` stays behind. The oscillator, filter and envelope knobs on the panel set the panel's own sound, not the track's; on a synth track they do move the notes that are sounding, until the next one.
+`patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
+that patch.
 
 ## OSC
 
