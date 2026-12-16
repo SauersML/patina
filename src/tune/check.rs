@@ -36,10 +36,14 @@ pub struct NoteCheck {
     pub before: Note,
     /// Planned output start and end (seconds on the take's clock), and
     /// where the voice was measured to start on the output. None for a note
-    /// sung legato, and where no voice starts within 100 ms of the plan.
+    /// sung legato, where the voice runs on into the note, and where no voice
+    /// starts within 100 ms of the plan.
     pub out_start: f64,
     pub out_end: f64,
     pub onset: Option<f64>,
+    /// No onset, but nothing is missing: the note was moved so close to the
+    /// one before that the voice runs on into it.
+    pub runs_on: bool,
     pub target: f64,
     pub after: Option<Note>,
     /// Silenced with `note_gain=off`.
@@ -289,15 +293,22 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             m
         });
         let before = k.checked_sub(1).map(|i| out_spans[i]);
-        let onset = (!off && !n.joined && p.out_start >= 0.0)
-            .then(|| onset(&out_curves.pitch, a, before, (LOOK_S / hop) as usize))
-            .flatten()
-            .map(|j| j as f64 * hop);
+        let look = (LOOK_S / hop) as usize;
+        let measured = !off && !n.joined && p.out_start >= 0.0;
+        let onset = measured.then(|| onset(&out_curves.pitch, a, before, look)).flatten();
+        // Where no voice starts, a voice in the middle of the note (or at the
+        // end of the search) came from before it. At the plan itself it could
+        // be the tail of the note before, and this one missing.
+        let inside = ((a + b) / 2).min(a + look - 1);
+        let sung = out_curves.pitch.get(inside).map_or(false, |c| !c.is_nan());
+        let runs_on = measured && onset.is_none() && sung;
+        let onset = onset.map(|j| j as f64 * hop);
         checks.push(NoteCheck {
             before: n.clone(),
             out_start: p.out_start,
             out_end: p.out_end,
             onset,
+            runs_on,
             target: p.to,
             after,
             off,
@@ -611,6 +622,7 @@ pub fn report(c: &Checks, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
                 o,
                 1000.0 * (o - n.out_start)
             ),
+            None if n.runs_on => "; the voice runs on into it, no onset to measure".to_string(),
             None if !b.joined && !n.off && n.out_start >= 0.0 => {
                 format!("; no voice starts within {:.0} ms of the plan", 1000.0 * LOOK_S)
             }
@@ -744,14 +756,36 @@ mod tests {
         x.extend(vec![0.0; (0.2 * rate) as usize]);
         let an = analyze(&x, rate as u32);
         assert!(an.notes.len() == 2 && !an.notes[1].joined, "{}", note_table(&an, None));
-        for shift in ["0", "0.06", "-0.04"] {
+        // `shift` in beats of half a second; `mute` leaves the moved note out
+        let moved = |shift: &str, mute: bool| -> Checks {
             let mut req = Request::default();
             req.read_line(&format!("2 shift={}", shift)).unwrap();
-            let cor = correct(&x, &x, &an, &plan(&an, &req, &|_| 0.5).0);
-            let c = run(&an, &cor, &x, &x);
+            let mut cor = correct(&x, &x, &an, &plan(&an, &req, &|_| 0.5).0);
+            if mute {
+                let from = cor.lead + (cor.plans[1].out_start * rate as f64) as usize;
+                cor.left[from..].fill(0.0);
+                cor.right[from..].fill(0.0);
+            }
+            run(&an, &cor, &x, &x)
+        };
+        for shift in ["0", "0.06", "-0.04"] {
+            let c = moved(shift, false);
             let note = &c.notes[1];
             let off = 1000.0 * (note.onset.expect("no onset") - note.out_start);
             assert!(off.abs() < 20.0, "shift={}: {:+.0} ms from the plan", shift, off);
+        }
+        // 60 ms earlier leaves a gap too short to hear: no onset, none missing
+        let c = moved("-0.12", false);
+        let said = report(&c, None);
+        assert!(c.notes[1].onset.is_none() && c.notes[1].runs_on, "{}", said);
+        assert!(said.contains("the voice runs on into it"), "{}", said);
+        assert!(!said.contains("no voice starts"), "{}", said);
+        // a note that isn't there is missing, also right after the one before
+        for shift in ["0.12", "-0.12"] {
+            let c = moved(shift, true);
+            let said = report(&c, None);
+            assert!(!c.notes[1].runs_on, "shift={}: {}", shift, said);
+            assert!(said.contains("no voice starts"), "shift={}: {}", shift, said);
         }
     }
 
