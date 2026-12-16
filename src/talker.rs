@@ -166,6 +166,9 @@ pub struct Talker {
     held: f32,
     // Modulator history at the decimated rate
     ring: Vec<f32>,
+    /// `analyze`'s copy of it, in time order and windowed. Kept here because
+    /// a frame is due every 10 ms, in the audio callback.
+    frame: Vec<f32>,
     write: usize,
     hop: usize,
     since_hop: usize,
@@ -260,6 +263,7 @@ impl Talker {
             decim: 0,
             held: 0.0,
             ring: vec![0.0; (WINDOW_S * ar) as usize + 1],
+            frame: vec![0.0; (WINDOW_S * ar) as usize + 1],
             write: 0,
             hop: (HOP_S * ar) as usize,
             since_hop: 0,
@@ -334,7 +338,7 @@ impl Talker {
         // Unwrap the ring into time order, pre-emphasized (whitens the
         // glottal tilt so the poles chase formants, not the source) and
         // Hann-windowed
-        let mut frame = vec![0.0f32; n];
+        let frame = &mut self.frame;
         let mut prev = 0.0f32;
         for i in 0..n {
             let x = self.ring[(self.write + i) % n];
