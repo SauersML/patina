@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, ParamDef};
 use crate::panel::{
-    self, card, fmt_hz, fmt_pct, fmt_time, knob_sized, rail_shapes, rotary_switch, segmented,
-    sublegend, tracked, waveform_selector, Textures, CYAN, TXT_LOW,
+    self, card, knob_sized, rail_shapes, rotary_switch, segmented, sublegend, tracked,
+    waveform_selector, Textures, CYAN, TXT_LOW,
 };
 
 /// Logical size of the editor window; the backdrop is baked at this size.
@@ -96,13 +96,6 @@ impl EditorState {
         let label = label.unwrap_or(name);
         let logarithmic = matches!(display, Display::Seconds | Display::Hertz);
         let mut value = self.host.get(idx);
-        let fmt = move |v: f32| match display {
-            Display::Percent => fmt_pct(v),
-            Display::Fraction => format!("{:.2}", v),
-            Display::Seconds => fmt_time(v),
-            Display::Hertz => fmt_hz(v),
-            Display::Plain(unit) => format!("{:.1}{}", v, unit),
-        };
         if knob_sized(
             ui,
             label,
@@ -111,7 +104,7 @@ impl EditorState {
             max,
             default,
             logarithmic,
-            fmt,
+            |v| display.text(v),
             compact,
         ) {
             self.touch(idx);
