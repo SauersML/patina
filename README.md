@@ -630,7 +630,7 @@ automate music.stutter_halve
 - **every track in every section**, in LUFS
 - **the three things most worth changing**, each with its place and something to paste, then the rest in a line each (`--all`: all of them, with advice)
 
-What it finds: a track hidden behind another (under 15 % of its loudness left), attacks that drown, two tracks about equally strong (within 6 dB) in the same low band, sides that cancel in mono (more than 6 dB), a mix too hot for the output stage or a limiter that works hard, notes that make no sound, a track that sounds on after its last note, a song that stops while it still sounds, tracks out of tune with their score or with each other, two tracks a semitone apart for long, and held notes lost to the voice cap.
+What it finds: a track hidden behind another (under 15 % of its loudness left), attacks that drown, two tracks about equally strong (within 6 dB) in the same low band, a track with notes and no sound at all, sides that cancel in mono (more than 6 dB), a mix too hot for the output stage or a limiter that works hard, notes that make no sound, a track that sounds on after its last note, a song that stops while it still sounds, tracks out of tune with their score or with each other, two tracks a semitone apart for long, and held notes lost to the voice cap.
 
 ```
 patina listen songs/first-rain.song

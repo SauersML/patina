@@ -6,7 +6,7 @@ use crate::drums::kit_for_channel;
 use crate::guitar::{FretMove, GtrEvent};
 use crate::physical::{instrument_for_channel, InstrumentKind};
 use crate::sampler::slot_for_channel;
-use crate::song::{EventKind, Song};
+use crate::song::{EventKind, Param, Song};
 use crate::strings::violin::VlnEvent;
 use std::collections::HashMap;
 
@@ -18,7 +18,7 @@ pub(super) struct Note {
     pub end: f64,
     /// A MIDI key and its fraction. None: a drum, a slice, a harmonic, a bell.
     pub pitch: Option<f32>,
-    /// It bends or slides, so its pitch is not one number.
+    /// It bends, slides or flies past, so its pitch is not one number.
     pub moves: bool,
     /// It sounds on until it is let go: a key or a bow, not a pluck.
     pub held: bool,
@@ -66,6 +66,7 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
     let mut s = Scribe { notes: Vec::new(), on: HashMap::new(), last };
     let kind = |ch: u16| instrument_for_channel(ch).and_then(|i| song.instruments.get(i)).map(|i| &i.kind);
     let (mut stop, mut cents) = (Hands::new(), Hands::new());
+    let flying = flying(song);
     for e in &song.events {
         let t = e.at() - zero;
         match &e.kind {
@@ -172,8 +173,31 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
             _ => {}
         }
     }
+    s.notes.iter_mut().filter(|n| flying.contains(&n.channel)).for_each(|n| n.moves = true);
     s.notes.sort_by(|a, b| a.start.total_cmp(&b.start));
     s.notes
+}
+
+/// The tracks that move through the air (binaural.rs): a Doppler shift bends
+/// their notes, so their pitch is not the written one, and should not be.
+fn flying(song: &Song) -> Vec<u16> {
+    let mut at: HashMap<(u16, usize), f32> = HashMap::new();
+    let (mut out, mut still) = (Vec::new(), Vec::new());
+    for e in &song.events {
+        let EventKind::Param { param, value, channel } = e.kind else { continue };
+        match param {
+            Param::Doppler if value == 0.0 => still.push(channel),
+            Param::Orbit if value != 0.0 => out.push(channel),
+            Param::Distance | Param::PosX | Param::PosY | Param::PosZ => {
+                if at.insert((channel, param as usize), value).is_some_and(|before| before != value) {
+                    out.push(channel);
+                }
+            }
+            _ => {}
+        }
+    }
+    out.retain(|c| !still.contains(c));
+    out
 }
 
 const NAMES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
@@ -215,6 +239,16 @@ mod tests {
         let cello = read("bpm 60\ntail 1\ntrack vc cello\nD3:2 A2:2\n");
         assert_eq!(cello.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["D3", "A2"], "{cello:?}");
         assert!(cello[0].3 && (cello[0].2 - 2.0).abs() < 0.1, "{cello:?}");
+    }
+
+    #[test]
+    fn a_track_that_flies_past_has_no_fixed_pitch() {
+        let moves = |line: &str| {
+            let text = format!("bpm 60\ntail 1\ntrack a distance=2\nC4:4\n{line}");
+            notes(&crate::song::parse_song_text(&text).unwrap(), 0.0)[0].moves
+        };
+        assert!(!moves("") && moves("automate a.distance\n2 20:4\n"));
+        assert!(!moves("automate a.distance\n2 20:4\nautomate a.doppler\n0\n"));
     }
 
     #[test]

@@ -17,6 +17,8 @@
 //            loud tracks in the same bands leave each other about a quarter;
 //            in exactly the same bands one 3 dB softer is gone.
 //   attacks  The same, of what a note adds in its first 60 ms (attack.rs).
+//            What a suggested `gain=` or EQ would leave is worked out the same
+//            way, and printed with it.
 //   mono     What it loses when left and right are added up, K-weighted: 0 dB
 //            in the middle, -3 for two unrelated sides, less when they cancel.
 //   in tune  Where the partials of its held notes are, against where the
@@ -121,7 +123,13 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     if path.starts_with('-') {
         return Err(format!("listen has no {path}\n\n{USAGE}"));
     }
-    let mut song = crate::song::load_song(path)?;
+    let mut song = match crate::song::load_song(path) {
+        Err(e) if e.contains("song contains no events") => {
+            println!("Nothing to hear: this song has only rests.");
+            return Ok(());
+        }
+        song => song?,
+    };
     let cut = audition.cut(&mut song)?;
     let shelf = Shelf::open();
     let heard = hear(&song, &cut, shelf.as_ref());
@@ -325,6 +333,11 @@ struct Track {
     /// Where its fader stands at the start, and whether the song moves it.
     fader: f32,
     rides: bool,
+    /// Its `stereo=`, and whether the song sets its EQ.
+    stereo: f32,
+    eq: bool,
+    /// Another track is keyed, excited or bent by it: it may be silent.
+    feeds: bool,
     ear: Ear,
     near: attack::Near,
     tuner: pitch::Tuner,
@@ -434,6 +447,8 @@ struct Heard {
     /// The song's own end was heard.
     ends: bool,
     warnings: Vec<String>,
+    /// See `excited`.
+    excited: std::cell::OnceCell<Vec<Vec<Spectrum>>>,
 }
 
 /// Play `song`, or what `cut` keeps of it, once and listen to it.
@@ -469,11 +484,11 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     let onsets = onsets(&notes);
     let moments = attack::Moments::new(onsets.iter().map(|o| o.1), samples);
 
-    // A channel's fader: where it stands at the first sample, and whether it
-    // is somewhere else later
-    let fader = |channel: u16| {
+    // A channel's knob: where it stands at the first sample, and whether it is
+    // somewhere else later
+    let knob = |param: Param, channel: u16| {
         let mut set = song.events.iter().filter_map(|e| match e.kind {
-            EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => {
+            EventKind::Param { param: p, value, channel: c } if (p, c) == (param, channel) => {
                 Some((e.time - zero, value))
             }
             _ => None,
@@ -487,6 +502,13 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         });
         (at, later.into_iter().chain(set).any(|(_, v)| v != at))
     };
+    let fader = |channel: u16| knob(Param::TrackGain, channel);
+    // Those that something else listens to: a duck's key, an exciter, a route
+    let mix = &song.mix;
+    let mut feeds: Vec<u16> = mix.duck_keys.iter().map(|k| k.1.channel).collect();
+    feeds.extend(mix.routes.iter().map(|r| r.src));
+    feeds.extend(mix.spec_sources.iter().map(|s| s.1));
+    feeds.extend(song.instruments.iter().filter_map(|i| i.excite));
     let mut tracks: Vec<Track> = channels
         .iter()
         .map(|(name, channel)| Track {
@@ -502,6 +524,9 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
                 }),
             fader: fader(*channel).0,
             rides: fader(*channel).1,
+            stereo: knob(Param::TrackStereo, *channel).0,
+            eq: sets(|p, _| matches!(p, Param::EqLow | Param::EqMid), Some(*channel)),
+            feeds: feeds.contains(channel),
             ear: Ear::new(),
             near: attack::Near::new(Arc::clone(&moments)),
             tuner: pitch::Tuner::new(&notes, *channel),
@@ -574,6 +599,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         sections,
         ends: cut.length_s.is_none(),
         warnings: crate::song::steal_warnings(&steals, &song.tracks, crate::song::OFFLINE_CARDS),
+        excited: Default::default(),
     };
     heard.share_the_buses(&song.mix.buses);
     heard
@@ -766,16 +792,19 @@ impl Heard {
         self.between(&(at(places.start)..at(places.end)))
     }
 
-    /// Every track's excitation at spectrum `f`, over the threshold of
-    /// hearing when the mix is as loud as LISTENING_DB; `gain` does that.
-    fn excite(&self, f: usize, gain: &Spectrum) -> Vec<Spectrum> {
-        let one = |t: &Track| -> Spectrum {
-            let power = &t.ear.power[f];
-            std::array::from_fn(|i| {
-                gain[i] * self.bank.spread[i].iter().zip(power).map(|(w, p)| w * p).sum::<f32>()
-            })
-        };
-        self.tracks.iter().map(one).collect()
+    /// Every track's excitation at every spectrum, over the threshold of
+    /// hearing when the mix is as loud as LISTENING_DB.
+    fn excited(&self) -> &[Vec<Spectrum>] {
+        self.excited.get_or_init(|| {
+            let gain = self.gain();
+            let one = |t: &Track, f: usize| -> Spectrum {
+                std::array::from_fn(|i| {
+                    let into = self.bank.spread[i].iter().zip(&t.ear.power[f]);
+                    gain[i] * into.map(|(w, p)| w * p).sum::<f32>()
+                })
+            };
+            (0..self.dry.power.len()).map(|f| self.tracks.iter().map(|t| one(t, f)).collect()).collect()
+        })
     }
 
     /// How loud the tracks are together, dB.
@@ -790,11 +819,9 @@ impl Heard {
 
     /// How much of each track is left in each place: [track][place].
     fn left(&self) -> Vec<Vec<Left>> {
-        let gain = self.gain();
         let mut out = vec![vec![Left::default(); self.places.len()]; self.tracks.len()];
         for place in 0..self.places.len() {
-            for f in self.frames(place..place + 1) {
-                let tracks = self.excite(f, &gain);
+            for tracks in &self.excited()[self.frames(place..place + 1)] {
                 for band in 0..BANDS {
                     let all: f32 = tracks.iter().map(|t| t[band]).sum();
                     for (t, out) in tracks.iter().zip(&mut out) {
@@ -807,18 +834,18 @@ impl Heard {
         out
     }
 
-    /// The share of track `t` that would be heard in these places if it were
-    /// `boost` times as strong (in power).
-    fn share_at(&self, t: usize, places: &Range<usize>, boost: f32) -> f32 {
-        let gain = self.gain();
+    /// The share of track `t` that would be heard in these places if the
+    /// tracks in `turned` had so many times their power in each band.
+    fn share_if(&self, t: usize, places: &Range<usize>, turned: &[(usize, Spectrum)]) -> f32 {
+        let mut by = vec![[1.0f32; BANDS]; self.tracks.len()];
+        turned.iter().for_each(|(track, gain)| by[*track] = *gain);
         let (mut alone, mut left) = (0.0, 0.0);
-        for f in self.frames(places.clone()) {
-            let tracks = self.excite(f, &gain);
+        for tracks in &self.excited()[self.frames(places.clone())] {
             for band in 0..BANDS {
-                let all: f32 = tracks.iter().map(|t| t[band]).sum();
-                let own = tracks[t][band];
-                alone += partial_loudness(boost * own, 0.0);
-                left += partial_loudness(boost * own, (all - own).max(0.0));
+                let all: f32 = tracks.iter().zip(&by).map(|(t, by)| t[band] * by[band]).sum();
+                let own = tracks[t][band] * by[t][band];
+                alone += partial_loudness(own, 0.0);
+                left += partial_loudness(own, (all - own).max(0.0));
             }
         }
         left / alone.max(1e-20)
@@ -826,10 +853,8 @@ impl Heard {
 
     /// Who hides track `t` in these places the most, and at which frequency.
     fn who_hides(&self, t: usize, places: Range<usize>) -> (usize, f32) {
-        let gain = self.gain();
         let mut lost = vec![[0.0f32; BANDS]; self.tracks.len()];
-        for f in self.frames(places) {
-            let tracks = self.excite(f, &gain);
+        for tracks in &self.excited()[self.frames(places)] {
             for band in 0..BANDS {
                 let all: f32 = tracks.iter().map(|t| t[band]).sum();
                 let e = tracks[t][band];
@@ -909,6 +934,9 @@ mod tests {
             kick: kit_for_channel(t.1).is_some(),
             fader: 1.0,
             rides: false,
+            stereo: 1.0,
+            eq: false,
+            feeds: false,
             ear: Ear::new(),
             near: attack::Near::new(moments.clone()),
             tuner: pitch::Tuner::new(&notes, t.1),
@@ -928,6 +956,7 @@ mod tests {
             sections: Vec::new(),
             ends: false,
             warnings: Vec::new(),
+            excited: Default::default(),
         };
         let mut nobody = pitch::Tuner::default();
         for i in 0..SECONDS * RATE as usize {
@@ -1028,7 +1057,36 @@ mod tests {
         .report(false, &[]);
         assert!(report.contains("1. pad is hidden in beats 8..24"), "{report}");
         assert!(report.contains("organ covers it most"), "{report}");
-        assert!(report.contains("eq_mid_freq=6"), "{report}");
+        // 23 dB down: no fader brings that back
+        assert!(report.contains("Try: another octave for pad: even pad gain=3.98"), "{report}");
+    }
+
+    /// The pad covers two tracks at once: told once, with the pad's fader and
+    /// what that leaves of both.
+    #[test]
+    fn one_that_covers_two_is_told_once() {
+        let heard = song(&[
+            ("pad", 1, &|t| both(0.15 * sine(1000.0, t))),
+            ("a", 2, &|t| both(0.05 * sine(950.0, t))),
+            ("b", 3, &|t| both(0.05 * sine(1060.0, t))),
+        ]);
+        let found = heard.account().findings;
+        assert_eq!(found.iter().filter(|f| f.kind == "hidden").count(), 1);
+        let report = heard.report(false, &[]);
+        assert!(report.contains("1. pad covers a (") && report.contains("Try: pad gain=0."), "{report}");
+        assert!(report.contains("leaves a ") || report.contains("leaves b "), "{report}");
+    }
+
+    /// A track with notes and no sound comes first, unless another listens to it.
+    #[test]
+    fn a_track_without_a_sound_is_told_first() {
+        let notes = (0..4).map(|k| note(2, k as f64, k as f64 + 1.0, 60.0)).collect();
+        let mut heard = song_with(&[("lead", 1, &|t| both(0.1 * sine(1000.0, t))), ("ghost", 2, &|_| both(0.0))], notes);
+        heard.tracks[1].fader = 0.0;
+        let report = heard.report(false, &[]);
+        assert!(report.contains("1. ghost plays 4 notes and makes no sound.\n   Try: ghost gain=1 (now 0)"), "{report}");
+        heard.tracks[1].feeds = true;
+        assert!(!heard.report(false, &[]).contains("makes no sound"));
     }
 
     /// Two equally loud basses fight, but neither is gone.
@@ -1064,7 +1122,7 @@ mod tests {
         };
         let report = song(&[("pad", 1, &wide), ("bell", 2, &|t| both(0.05 * sine(3000.0, t)))]).report(false, &[]);
         assert!(report.contains("On one loudspeaker pad loses 14 dB in beats 0..32"), "{report}");
-        assert!(report.contains("pad with stereo=0.5"), "{report}");
+        assert!(report.contains("pad with stereo=0.2: 3 dB are lost then"), "{report}");
     }
 
     #[test]
@@ -1075,10 +1133,10 @@ mod tests {
         // atanh(tanh(1.5)) / tanh(1.5) = 4.4 dB
         assert!(report.contains("it rounds 4.4 dB off the highest peak"), "{report}");
         assert!(report.contains("in 3 of 8 stretches"), "{report}");
-        assert!(report.contains("Try: bus mix gain=0.7\n"), "{report}");
+        assert!(report.contains("Try: bus mix gain=0.41: it rounds 1 dB off then\n"), "{report}");
         // a fader that moves gets no new value
         heard.mix_gain = (0.8, true);
-        assert!(heard.report(false, &[]).contains("Try: mix.gain 3 dB lower there\n"));
+        assert!(heard.report(false, &[]).contains("Try: mix.gain times 0.41 there: it rounds 1 dB off then\n"));
         // a MIDI file has no line to change
         heard.beats = false;
         assert!(!heard.report(false, &[]).contains("Try"));
@@ -1116,11 +1174,11 @@ mod tests {
         let cents = |t: usize| account.cents[t].unwrap();
         assert!((cents(0) + 20.0).abs() < 2.0 && cents(1).abs() < 2.0, "{:?}", account.cents);
         let kinds: Vec<&str> = account.findings.iter().map(|f| f.kind).collect();
-        for kind in ["tuning", "out of tune", "silent notes", "stuck note"] {
-            assert!(kinds.contains(&kind), "{kind} is not in {kinds:?}");
+        for kind in ["tuning", "silent notes", "stuck note"] {
+            assert_eq!(kinds.iter().filter(|k| **k == kind).count(), 1, "{kind} in {kinds:?}");
         }
         let report = heard.report(true, &[]);
-        assert!(report.contains("flat A4 and true A4 are"), "{report}");
+        assert!(report.contains("cents lower than it is written. It beats against true: A4 and A4 at beat 0"), "{report}");
         assert!(report.contains("A note of true makes no sound, at beat 16"), "{report}");
         assert!(report.contains("flat sounds on for 13 s after its last note at beat 6"), "{report}");
         let json = heard.json("a.song", &[]);

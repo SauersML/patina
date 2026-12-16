@@ -43,7 +43,7 @@ impl Heard {
         self.mix.meter.levels(1.0).2 - self.loudness()
     }
 
-    fn lufs(&self, t: &Track, frames: Range<usize>) -> Option<f32> {
+    pub(super) fn lufs(&self, t: &Track, frames: Range<usize>) -> Option<f32> {
         let level = t.ear.level(&self.bank, frames);
         let lufs = db(level) + self.to_the_mix();
         (level > 0.0 && lufs > self.mix.meter.levels(1.0).2 + PLAYS_DB).then_some(lufs)

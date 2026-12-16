@@ -3,6 +3,19 @@
 use super::attack::{self, Attack};
 use super::score::name;
 use super::*;
+use crate::inserts::{Eq3, EqKnob};
+
+/// What is told first: how bad a kind of finding is, times the share of the
+/// song it holds in (0 to 1). What is broken, whatever the taste, comes before
+/// all of that. These are guesses, not measurements.
+const BROKEN: f32 = 1.0;
+const HIDDEN: f32 = 0.8;
+const TOO_HOT: f32 = 0.6;
+const LOW_END: f32 = 0.5;
+const ATTACKS: f32 = 0.4;
+const MONO: f32 = 0.4;
+const TUNING: f32 = 0.3;
+const SEMITONE: f32 = 0.05;
 
 /// Less than this in mono, more than this off a peak.
 const MONO_LOSS_DB: f32 = -6.0;
@@ -14,8 +27,11 @@ const LIMITED_DB: f32 = 3.0;
 const LIMITED_SHARE: f32 = 0.1;
 /// Heard well enough: what a suggested fader aims at.
 const HEARD_WELL: f32 = 0.3;
-/// How far a suggested fader goes, dB.
+/// How far a suggested fader goes, dB, and the end of its way.
 const STEPS_DB: [f32; 7] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+const FADER_TOP: f32 = 4.0;
+/// A narrower `stereo=` than this is no cure: the two sides are opposite.
+const NARROWEST: f32 = 0.195;
 /// A note this far under its track's level makes no sound.
 const SILENT_DB: f32 = -45.0;
 /// Two notes an octave or nothing apart that differ by this much beat; a
@@ -27,7 +43,7 @@ const CUT_OFF_DB: f32 = -40.0;
 
 #[derive(Debug)]
 pub(super) struct Finding {
-    /// How much of the song it touches, 0 to 1: the order they are told in.
+    /// The order they are told in.
     pub weight: f32,
     pub kind: &'static str,
     pub tracks: Vec<String>,
@@ -35,6 +51,22 @@ pub(super) struct Finding {
     pub at: Option<Range<usize>>,
     pub text: String,
     pub advice: Option<String>,
+}
+
+/// A track that others hide, and where.
+struct Hidden {
+    track: usize,
+    runs: Vec<Range<usize>>,
+    worst: Range<usize>,
+    left: f32,
+    by: usize,
+    at_hz: f32,
+}
+
+impl Hidden {
+    fn places(&self) -> usize {
+        self.runs.iter().map(|r| r.len()).sum()
+    }
 }
 
 /// Everything a report says, worked out once.
@@ -84,6 +116,40 @@ impl Wish {
     }
 }
 
+/// Two tracks on one key that beat, `off` further from it than `with`.
+struct Clash {
+    off: usize,
+    with: usize,
+    cents: f32,
+    notes: String,
+    at: f64,
+    beats: f32,
+}
+
+/// `a, b and c`.
+fn and(all: impl Iterator<Item = String>) -> String {
+    let mut all: Vec<String> = all.collect();
+    let last = all.pop().unwrap_or_default();
+    match all.is_empty() {
+        true => last,
+        false => format!("{} and {last}", all.join(", ")),
+    }
+}
+
+/// The gain that makes a tanh that rounds `db` off a peak round 1 dB off it.
+fn cooler(db: f32) -> f32 {
+    // (what goes in, for so much to go missing)
+    let into = |db: f32| {
+        let (mut lo, mut hi) = (0.0f32, 20.0f32);
+        for _ in 0..40 {
+            let x = 0.5 * (lo + hi);
+            *(if 20.0 * (x / x.tanh()).log10() < db { &mut lo } else { &mut hi }) = x;
+        }
+        hi
+    };
+    (into(SHAVED_DB) / into(db)).min(1.0)
+}
+
 /// A fader value, short.
 pub(super) fn fader(v: f32) -> String {
     let v = if v < 0.1 { (v * 1000.0).round() / 1000.0 } else { (v * 100.0).round() / 100.0 };
@@ -103,20 +169,20 @@ impl Heard {
         });
         let cents: Vec<Option<f32>> = cents.collect();
         let mut found = Vec::new();
-        self.hidden_tracks(&left, &mut found);
-        self.drowned_attacks(&attacks, &mut found);
+        let hidden = self.hidden_tracks(&left);
+        self.masking(&hidden, &mut found);
+        self.drowned_attacks(&attacks, &hidden, &mut found);
         self.low_end(&mut found);
         self.mono(&left, &mut found);
         self.output_stage(&mut found);
         self.missing_notes(&silent, &mut found);
         self.stuck_notes(&mut found);
-        self.out_of_tune(&cents, &mut found);
-        self.clashes(&readings, &mut found);
+        self.tuning(&cents, &readings, &left, &mut found);
         self.rubs(&mut found);
         self.the_end(&mut found);
         for w in &self.warnings {
             // (a cut tail is rarely heard, a held note is)
-            let weight = if w.contains("held note at") { 0.2 } else { 0.01 };
+            let weight = if w.contains("held note at") { BROKEN } else { 0.01 };
             found.push(Finding {
                 weight,
                 kind: "voices",
@@ -125,11 +191,6 @@ impl Heard {
                 text: format!("{w}."),
                 advice: None,
             });
-        }
-        // A track that is hidden loses its attacks too: told once
-        let hidden: Vec<String> = found.iter().filter(|f| f.kind == "hidden").map(|f| f.tracks[0].clone()).collect();
-        for f in found.iter_mut().filter(|f| f.kind == "attacks" && hidden.contains(&f.tracks[0])) {
-            f.weight *= 0.2;
         }
         found.sort_by(|a, b| b.weight.total_cmp(&a.weight));
         Account { left, attacks, silent, cents, findings: found }
@@ -140,56 +201,138 @@ impl Heard {
         let times = 10f32.powf(db / 20.0);
         match t.rides {
             true => format!("every value of {}.gain times {}", t.name, fader(times)),
-            false => format!(
-                "{} gain={} (now {}, {db:+.0} dB)",
-                t.name,
-                fader((t.fader * times).min(4.0)),
-                fader(t.fader)
-            ),
+            false => format!("{} gain={} (now {}, {db:+.0} dB)", t.name, fader(t.fader * times), fader(t.fader)),
         }
     }
 
-    fn hidden_tracks(&self, left: &[Vec<Left>], out: &mut Vec<Finding>) {
-        let song: f32 = left.iter().flatten().map(|l| l.alone).sum();
-        for (t, places) in left.iter().enumerate() {
+    /// How far a track's fader can go up.
+    fn steps(&self, t: usize) -> impl Iterator<Item = f32> + '_ {
+        let t = &self.tracks[t];
+        STEPS_DB.into_iter().filter(move |up| t.rides || t.fader * 10f32.powf(up / 20.0) <= FADER_TOP)
+    }
+
+    /// What an EQ does to the power in every band.
+    fn eq(&self, knobs: &[(EqKnob, f32)]) -> Spectrum {
+        let mut eq = Eq3::new(RATE);
+        knobs.iter().for_each(|(knob, v)| eq.set(*knob, *v));
+        let mut re: Vec<f32> = (0..N).map(|i| eq.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
+        let mut im = vec![0.0; N];
+        crate::spectral::fft(&mut re, &mut im, false);
+        self.bank.centre.map(|f| {
+            let k = (f * N as f32 / RATE).round() as usize;
+            re[k] * re[k] + im[k] * im[k]
+        })
+    }
+
+    /// The tracks that others hide for two places or more.
+    fn hidden_tracks(&self, left: &[Vec<Left>]) -> Vec<Hidden> {
+        let mut out = Vec::new();
+        for (track, places) in left.iter().enumerate() {
             let most = places.iter().map(|l| l.alone).fold(0.0, f32::max);
             let flags: Vec<bool> =
                 places.iter().map(|l| l.alone > 0.1 * most && l.left < HEARD_LEAST * l.alone).collect();
             let runs = runs(&flags);
             let gone = |r: &Range<usize>| places[r.clone()].iter().map(|l| l.alone - l.left).sum::<f32>();
-            let Some(worst) = runs.iter().max_by(|a, b| gone(a).total_cmp(&gone(b))) else {
+            let Some(worst) = runs.iter().max_by(|a, b| gone(a).total_cmp(&gone(b))).cloned() else {
                 continue;
             };
-            let (who, at_hz) = self.who_hides(t, worst.clone());
-            let heard: f32 = places[worst.clone()].iter().map(|l| l.left).sum::<f32>()
-                / places[worst.clone()].iter().map(|l| l.alone).sum::<f32>();
-            let (name, by) = (&self.tracks[t].name, &self.tracks[who].name);
-            let eq = match at_hz {
-                // (the bell goes no lower than 100 Hz)
-                f if f < 150.0 => "eq_low=-4 eq_low_freq=150".to_string(),
-                f => format!("eq_mid=-4 eq_mid_freq={:.0}", f.min(10_000.0)),
-            };
-            let louder = STEPS_DB.iter().find_map(|&up| {
-                let share = self.share_at(t, worst, 10f32.powf(up / 10.0));
-                (share >= HEARD_WELL).then(|| format!("{}: {:.0} % left", self.turn(&self.tracks[t], up), 100.0 * share))
-            });
-            out.push(Finding {
-                weight: runs.iter().map(gone).sum::<f32>() / song,
-                kind: "hidden",
-                tracks: vec![name.clone(), by.clone()],
-                at: Some(worst.clone()),
-                text: format!(
-                    "{name} is hidden in {}: {:.0} % of its loudness is left. {by} covers it most, around {}.",
-                    self.say(worst, runs.len()),
-                    100.0 * heard,
-                    hz(at_hz),
+            let (by, at_hz) = self.who_hides(track, worst.clone());
+            let left = self.share_if(track, &worst, &[]);
+            out.push(Hidden { track, runs, worst, left, by, at_hz });
+        }
+        out
+    }
+
+    /// Who hides whom: a track that hides several is told once.
+    fn masking(&self, hidden: &[Hidden], out: &mut Vec<Finding>) {
+        for by in 0..self.tracks.len() {
+            let mut under: Vec<&Hidden> = hidden.iter().filter(|h| h.by == by).collect();
+            under.sort_by(|a, b| b.places().cmp(&a.places()));
+            let all = self.places.len().max(1) as f32;
+            let share = under.iter().map(|h| h.places() as f32 * (1.0 - h.left)).sum::<f32>() / all;
+            let name = |t: usize| self.tracks[t].name.clone();
+            let (text, advice) = match under.as_slice() {
+                [] => continue,
+                [h] => (
+                    format!(
+                        "{} is hidden in {}: {:.0} % of its loudness is left. {} covers it most, around {}.",
+                        name(h.track),
+                        self.say(&h.worst, h.runs.len()),
+                        100.0 * h.left,
+                        name(by),
+                        hz(h.at_hz),
+                    ),
+                    self.free_one(h),
                 ),
-                advice: Some(match louder {
-                    Some(louder) => format!("{louder}. Or {by} with {eq}"),
-                    None => format!("another octave for {name}, or {by} with {eq}: 12 dB more would not free it"),
-                }),
+                many => (
+                    format!(
+                        "{} covers {}.",
+                        name(by),
+                        and(many.iter().map(|h| {
+                            let at = self.say(&h.worst, h.runs.len());
+                            format!("{} ({:.0} % left in {at})", name(h.track), 100.0 * h.left)
+                        })),
+                    ),
+                    self.free_many(by, many),
+                ),
+            };
+            out.push(Finding {
+                weight: HIDDEN * share.min(1.0),
+                kind: "hidden",
+                tracks: under.iter().map(|h| name(h.track)).chain([name(by)]).collect(),
+                at: Some(under[0].worst.clone()),
+                text,
+                advice,
             });
         }
+    }
+
+    /// One track up until it is heard, or the other out of its way.
+    fn free_one(&self, h: &Hidden) -> Option<String> {
+        let up = |db: f32| self.share_if(h.track, &h.worst, &[(h.track, [10f32.powf(db / 10.0); BANDS])]);
+        let steps: Vec<(f32, f32)> = self.steps(h.track).map(|db| (db, up(db))).collect();
+        let louder = steps.iter().find(|s| s.1 >= HEARD_WELL).or(steps.last());
+        let mut tries: Vec<String> = Vec::new();
+        if let Some((db, left)) = louder {
+            let turn = self.turn(&self.tracks[h.track], *db);
+            tries.push(match *left {
+                l if l >= HEARD_LEAST => format!("{turn}: {:.0} % left", 100.0 * l),
+                l => format!("another octave for {}: even {turn} leaves only {:.0} %", self.tracks[h.track].name, 100.0 * l),
+            });
+        }
+        let by = &self.tracks[h.by];
+        if !by.eq {
+            // (the bell goes no lower than 100 Hz)
+            let (knobs, line) = match h.at_hz {
+                f if f < 150.0 => {
+                    ([(EqKnob::LowFreq, 150.0), (EqKnob::LowGain, -4.0)], "eq_low=-4 eq_low_freq=150".to_string())
+                }
+                f => {
+                    let f = f.min(10_000.0).round();
+                    ([(EqKnob::MidFreq, f), (EqKnob::MidGain, -4.0)], format!("eq_mid=-4 eq_mid_freq={f}"))
+                }
+            };
+            let left = self.share_if(h.track, &h.worst, &[(h.by, self.eq(&knobs))]);
+            // (worth a line only when it does something)
+            if left > 1.5 * h.left && left >= HEARD_LEAST {
+                tries.push(format!("{} with {line}: {:.0} % left", by.name, 100.0 * left));
+            }
+        }
+        (!tries.is_empty()).then(|| tries.join(". Or "))
+    }
+
+    /// The one that covers the others down, until they are heard.
+    fn free_many(&self, by: usize, under: &[&Hidden]) -> Option<String> {
+        let down = |db: f32| {
+            let less = [(by, [10f32.powf(-db / 10.0); BANDS])];
+            under.iter().map(|h| self.share_if(h.track, &h.worst, &less)).collect::<Vec<f32>>()
+        };
+        let heard = |left: &[f32]| left.iter().filter(|l| **l >= HEARD_WELL).count() * 2 >= left.len();
+        let db = STEPS_DB.into_iter().take_while(|db| *db <= 8.0).find(|db| heard(&down(*db))).unwrap_or(6.0);
+        let left = and(
+            under.iter().zip(down(db)).map(|(h, l)| format!("{} {:.0} %", self.tracks[h.track].name, 100.0 * l)),
+        );
+        Some(format!("{} leaves {left}", self.turn(&self.tracks[by], -db)))
     }
 
     /// How every attack of every track fares.
@@ -211,8 +354,7 @@ impl Heard {
         self.onsets.iter().filter(move |o| o.0 == channel).map(|o| o.1)
     }
 
-    fn drowned_attacks(&self, attacks: &[Vec<(f64, Attack)>], out: &mut Vec<Finding>) {
-        let song: usize = attacks.iter().map(Vec::len).sum();
+    fn drowned_attacks(&self, attacks: &[Vec<(f64, Attack)>], hidden: &[Hidden], out: &mut Vec<Finding>) {
         let near: Vec<&attack::Near> = self.tracks.iter().map(|t| &t.near).collect();
         let gain = attack::gain(&self.near, self.loudness());
         for (t, own) in attacks.iter().enumerate() {
@@ -237,7 +379,7 @@ impl Heard {
             let band = most(lost.iter().filter(|a| a.1.by == by).map(|a| a.1.band).collect());
             // (sixty of them are enough to try a fader on)
             let tried: Vec<f64> = lost.iter().step_by(lost.len().div_ceil(60)).map(|a| a.0).collect();
-            let enough = STEPS_DB.iter().find(|&&up| {
+            let enough = self.steps(t).find(|up| {
                 let boost = 10f32.powf(up / 10.0);
                 let heard = |at: &&f64| {
                     attack::judge(&near, t, **at, boost, &self.near, &gain).is_some_and(|a| a.heard)
@@ -245,8 +387,13 @@ impl Heard {
                 tried.iter().filter(heard).count() * 3 >= tried.len() * 2
             });
             let (name, by) = (&self.tracks[t].name, &self.tracks[by].name);
+            let mut weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
+            // (a track that is hidden loses its attacks too: told already)
+            if hidden.iter().any(|h| h.track == t) {
+                weight *= 0.2;
+            }
             out.push(Finding {
-                weight: 0.5 * lost.len() as f32 / song.max(1) as f32,
+                weight,
                 kind: "attacks",
                 tracks: vec![name.clone(), by.clone()],
                 at: Some(worst.clone()),
@@ -258,8 +405,8 @@ impl Heard {
                     hz(self.near.centre[band]),
                 ),
                 advice: Some(match enough {
-                    Some(&up) => format!("{} brings most of them out", self.turn(&self.tracks[t], up)),
-                    None => format!("{name} at another moment or in another octave: 12 dB more would not do"),
+                    Some(up) => format!("{} brings most of them out", self.turn(&self.tracks[t], up)),
+                    None => format!("{name} at another moment or in another octave: its fader alone does not do it"),
                 }),
             });
         }
@@ -311,7 +458,7 @@ impl Heard {
                     }
                 };
                 out.push(Finding {
-                    weight: 0.5 * runs.iter().map(|r| r.len()).sum::<usize>() as f32 / flags.len() as f32,
+                    weight: LOW_END * runs.iter().map(|r| r.len()).sum::<usize>() as f32 / flags.len() as f32,
                     kind: "low end",
                     tracks: vec![a.name.clone(), b.name.clone()],
                     at: Some(longest.clone()),
@@ -329,7 +476,6 @@ impl Heard {
     }
 
     fn mono(&self, left: &[Vec<Left>], out: &mut Vec<Finding>) {
-        let song: f32 = left.iter().flatten().map(|l| l.alone).sum();
         for (t, places) in self.tracks.iter().zip(left) {
             let most = places.iter().map(|l| l.alone).fold(0.0, f32::max);
             let loss = |r: Range<usize>| self.mono_loss(&t.ear, self.frames(r));
@@ -341,9 +487,11 @@ impl Heard {
             else {
                 continue;
             };
-            let touched: f32 = runs.iter().flat_map(|r| &places[r.clone()]).map(|l| l.alone).sum();
+            let touched: usize = runs.iter().map(|r| r.len()).sum();
+            // mid and side add up; so narrow that their sum loses 3 dB
+            let width = t.stereo / (10f32.powf(-loss(worst.clone()) / 10.0) - 1.0).sqrt();
             out.push(Finding {
-                weight: touched / song,
+                weight: MONO * touched as f32 / places.len() as f32,
                 kind: "mono",
                 tracks: vec![t.name.clone()],
                 at: Some(worst.clone()),
@@ -353,7 +501,10 @@ impl Heard {
                     -loss(worst.clone()),
                     self.say(worst, runs.len()),
                 ),
-                advice: Some(format!("{} with stereo=0.5", t.name)),
+                advice: Some(match width {
+                    w if w < NARROWEST => format!("another width effect on {}: its sides are opposite", t.name),
+                    w => format!("{} with stereo={}: 3 dB are lost then", t.name, fader(w)),
+                }),
             });
         }
         let loss = self.low_mono_loss();
@@ -364,7 +515,7 @@ impl Heard {
             };
             let widest = self.tracks.iter().max_by(|a, b| side(a).total_cmp(&side(b)));
             out.push(Finding {
-                weight: 0.2,
+                weight: MONO * 0.5,
                 kind: "low end in mono",
                 tracks: widest.iter().map(|t| t.name.clone()).collect(),
                 at: None,
@@ -395,7 +546,7 @@ impl Heard {
                 let many = places.iter().filter(|s| **s > SHAVED_DB).count();
                 if many > 0 {
                     out.push(finding(
-                        (most / 6.0).min(1.0) * many as f32 / places.len() as f32,
+                        TOO_HOT * (most / 6.0).min(1.0) * many as f32 / places.len() as f32,
                         format!(
                             "The mix is too hot for the output stage: it rounds {most:.1} dB off the highest peak ({}), \
                              and more than {SHAVED_DB:.0} dB in {many} of {} stretches this long.",
@@ -403,8 +554,8 @@ impl Heard {
                             places.len(),
                         ),
                         match self.mix_gain {
-                            (_, true) => "mix.gain 3 dB lower there".into(),
-                            (g, false) => format!("bus mix gain={}", fader(0.7 * g)),
+                            (_, true) => format!("mix.gain times {} there: it rounds 1 dB off then", fader(cooler(most))),
+                            (g, false) => format!("bus mix gain={}: it rounds 1 dB off then", fader(cooler(most) * g)),
                         },
                     ));
                 }
@@ -413,7 +564,7 @@ impl Heard {
                 let share = taken.iter().filter(|s| **s > LIMITED_DB).count() as f32 / taken.len().max(1) as f32;
                 if share > LIMITED_SHARE {
                     out.push(finding(
-                        (most / 12.0).min(1.0) * share,
+                        TOO_HOT * (most / 12.0).min(1.0) * share,
                         format!(
                             "The limiter works hard: it takes up to {most:.1} dB off ({}), and more than {LIMITED_DB:.0} dB \
                              for {:.0} % of the song.",
@@ -433,7 +584,7 @@ impl Heard {
         let of = |t: usize| -> Vec<f64> {
             let ear = &self.tracks[t].ear;
             let floor = ear.level(&self.bank, ear.whole()) * 10f32.powf(SILENT_DB / 10.0);
-            if floor <= 0.0 {
+            if self.lufs(&self.tracks[t], ear.whole()).is_none() {
                 return Vec::new();
             }
             let channel = self.tracks[t].channel;
@@ -449,11 +600,29 @@ impl Heard {
     }
 
     fn missing_notes(&self, silent: &[Vec<f64>], out: &mut Vec<Finding>) {
+        // (one that another track listens to may be meant not to be heard)
+        for (t, track) in self.tracks.iter().enumerate().filter(|(_, t)| !t.feeds) {
+            let notes = self.starts(t).count();
+            if notes == 0 || self.lufs(track, track.ear.whole()).is_some() {
+                continue;
+            }
+            out.push(Finding {
+                weight: 2.0 * BROKEN,
+                kind: "silent track",
+                tracks: vec![track.name.clone()],
+                at: None,
+                text: format!("{} plays {notes} notes and makes no sound.", track.name),
+                advice: Some(match (track.fader, track.rides) {
+                    (g, false) if g < 0.01 => format!("{} gain=1 (now {})", track.name, fader(g)),
+                    _ => format!("look at {}'s fader, gates and ducks, and at its range", track.name),
+                }),
+            });
+        }
         for (t, silent) in silent.iter().enumerate().filter(|(_, s)| !s.is_empty()) {
             let (name, all) = (&self.tracks[t].name, self.starts(t).count());
             let first = self.place(silent[0]);
             out.push(Finding {
-                weight: 0.1 + 0.4 * silent.len() as f32 / all.max(1) as f32,
+                weight: BROKEN + silent.len() as f32 / all.max(1) as f32,
                 kind: "silent notes",
                 tracks: vec![name.clone()],
                 at: Some(first..first + 1),
@@ -490,7 +659,7 @@ impl Heard {
                     if last > level - 20.0 && last > first - 3.0 {
                         let from = self.place(until);
                         out.push(Finding {
-                            weight: 0.5,
+                            weight: BROKEN,
                             kind: "stuck note",
                             tracks: vec![t.name.clone()],
                             at: Some(from..self.place(start - 0.1) + 1),
@@ -510,20 +679,42 @@ impl Heard {
         }
     }
 
-    fn out_of_tune(&self, cents: &[Option<f32>], out: &mut Vec<Finding>) {
-        for (t, cents) in self.tracks.iter().zip(cents) {
-            let Some(c) = cents.filter(|c| c.abs() > OFF_CENTS) else { continue };
-            out.push(Finding {
-                weight: 0.1 + (c.abs() / 200.0).min(0.3),
-                kind: "out of tune",
-                tracks: vec![t.name.clone()],
-                at: None,
-                text: format!(
-                    "{} sounds {:.0} cents {} than it is written, in the middle of its notes.",
-                    t.name,
+    /// Each track whose held notes sound off their written pitch, or beat
+    /// against another track's: what is off is told once, with all it hits.
+    fn tuning(&self, cents: &[Option<f32>], readings: &[(usize, f32)], left: &[Vec<Left>], out: &mut Vec<Finding>) {
+        let clashes = self.clashes(readings);
+        for (t, track) in self.tracks.iter().enumerate() {
+            let off = cents[t].filter(|c| c.abs() > OFF_CENTS);
+            let hit: Vec<&Clash> = clashes.iter().filter(|c| c.off == t).collect();
+            let worst = hit.iter().max_by(|a, b| a.cents.abs().total_cmp(&b.cents.abs()));
+            let Some(most) = off.or(worst.map(|c| c.cents)) else { continue };
+            let mut text = match off {
+                Some(c) => format!(
+                    "{} sounds {:.0} cents {} than it is written.",
+                    track.name,
                     c.abs(),
                     if c > 0.0 { "higher" } else { "lower" },
                 ),
+                None => format!("Some notes of {} sound up to {:.0} cents off their key.", track.name, most.abs()),
+            };
+            if let Some(c) = worst {
+                text += &format!(
+                    " It beats against {}: {} at {}, {:.1} times a second.",
+                    and(hit.iter().map(|c| self.tracks[c.with].name.clone())),
+                    c.notes,
+                    self.moment(c.at),
+                    c.beats,
+                );
+            }
+            let loudest = left[t].iter().map(|l| l.alone).fold(0.0, f32::max);
+            let plays = left[t].iter().filter(|l| l.alone > 0.1 * loudest).count() as f32;
+            let share = plays / left[t].len().max(1) as f32 * if off.is_some() { 1.0 } else { 0.5 };
+            out.push(Finding {
+                weight: TUNING * share * (most.abs() / 30.0).min(1.0),
+                kind: "tuning",
+                tracks: std::iter::once(t).chain(hit.iter().map(|c| c.with)).map(|t| self.tracks[t].name.clone()).collect(),
+                at: worst.map(|c| self.place(c.at)).map(|p| p..p + 1),
+                text,
                 advice: None,
             });
         }
@@ -531,7 +722,7 @@ impl Heard {
 
     /// Pairs of tracks whose notes are the same or octaves apart on paper and
     /// not in sound.
-    fn clashes(&self, readings: &[(usize, f32)], out: &mut Vec<Finding>) {
+    fn clashes(&self, readings: &[(usize, f32)]) -> Vec<Clash> {
         let mut read: Vec<(&Note, f32, f32)> = readings
             .iter()
             .filter_map(|&(i, c)| Some((&self.notes[i], self.notes[i].pitch?, c)))
@@ -546,51 +737,36 @@ impl Heard {
                 if b.start >= a.end {
                     break;
                 }
-                let (keys, apart) = ((pa - pb).round(), 100.0 * (pa - pb) + ca - cb);
+                let keys = (pa - pb).round();
                 let together = a.end.min(b.end) - b.start;
                 if a.channel == b.channel || keys % 12.0 != 0.0 || together < 0.3 {
                     continue;
                 }
-                let apart = apart - 100.0 * keys;
+                let apart = (100.0 * (pa - pb - keys) + ca - cb).abs();
                 let (x, y) = (index(a), index(b));
-                let (pair, i, j) = if x < y { ((x, y), i, j) } else { ((y, x), j, i) };
-                let p = pairs.entry(pair).or_insert((0.0, 0.0, 0.0, i, j));
+                let p = pairs.entry((x.min(y), x.max(y))).or_insert((0.0, 0.0, 0.0, i, j));
                 p.0 += together;
-                if apart.abs() > CLASH_CENTS {
+                if apart > CLASH_CENTS {
                     p.1 += together;
-                    if apart.abs() > p.2 {
-                        (p.2, p.3, p.4) = (apart.abs(), i, j);
+                    if apart > p.2 {
+                        (p.2, p.3, p.4) = (apart, i, j);
                     }
                 }
             }
         }
-        for ((x, y), (together, apart, most, i, j)) in pairs {
-            if apart < 1.0 || apart < 0.2 * together {
-                continue;
+        let bad = pairs.into_values().filter(|(together, apart, ..)| *apart >= 1.0 && *apart >= 0.2 * together);
+        bad.map(|(_, _, apart, i, j)| {
+            let (a, b) = if read[i].2.abs() > read[j].2.abs() { (read[i], read[j]) } else { (read[j], read[i]) };
+            Clash {
+                off: index(a.0),
+                with: index(b.0),
+                cents: a.2,
+                notes: format!("{} and {}", name(a.1), name(b.1)),
+                at: a.0.start.max(b.0.start),
+                beats: pitch::hz(a.1.max(b.1)) * ((apart / 1200.0).exp2() - 1.0),
             }
-            let ((a, pa, ca), (b, pb, cb)) = (read[i], read[j]);
-            let (off, c) = if ca.abs() > cb.abs() { (x, ca) } else { (y, cb) };
-            let high = pitch::hz(pa.max(pb));
-            let at = self.place(a.start.max(b.start));
-            out.push(Finding {
-                weight: 0.1 + 0.3 * (apart / together) as f32,
-                kind: "tuning",
-                tracks: vec![self.tracks[x].name.clone(), self.tracks[y].name.clone()],
-                at: Some(at..at + 1),
-                text: format!(
-                    "{} {} and {} {} are {most:.0} cents out at {}, which beats {:.1} times a second; \
-                     so are {:.0} % of the notes they share.",
-                    self.tracks[x].name,
-                    name(pa),
-                    self.tracks[y].name,
-                    name(pb),
-                    self.moment(a.start.max(b.start)),
-                    high * ((most / 1200.0).exp2() - 1.0),
-                    100.0 * apart / together,
-                ),
-                advice: Some(format!("{} is the one off its written pitch, by {c:+.0} cents", self.tracks[off].name)),
-            });
-        }
+        })
+        .collect()
     }
 
     /// Two tracks a semitone apart (or a ninth of that kind) for a second or
@@ -617,8 +793,9 @@ impl Heard {
             n => format!(" ({} more like it)", n - 1),
         };
         let at = self.place(b.start);
+        let seconds = self.mix.samples as f64 / RATE as f64;
         out.push(Finding {
-            weight: 0.02,
+            weight: SEMITONE * (found.iter().map(|f| f.0).sum::<f64>() / seconds.max(1.0)).min(1.0) as f32,
             kind: "semitone",
             tracks: vec![x.name.clone(), y.name.clone()],
             at: Some(at..at + 1),
@@ -638,7 +815,7 @@ impl Heard {
         let under = self.mix.ending() - self.mix.meter.levels(1.0).2;
         if self.ends && under > CUT_OFF_DB {
             out.push(Finding {
-                weight: 0.25,
+                weight: BROKEN,
                 kind: "ending",
                 tracks: Vec::new(),
                 at: None,
@@ -698,5 +875,13 @@ mod tests {
         assert_eq!(Wish::read("pads under lead by 2.5 dB"), wish("lead", "pads", 2.5));
         assert!(Wish::read("lead louder").is_err() && Wish::read("a over b by loud").is_err());
         assert_eq!([fader(1.2345), fader(0.05432), fader(2.0)], ["1.23", "0.054", "2"]);
+    }
+
+    #[test]
+    fn a_hot_mix_is_cooled_to_one_decibel() {
+        for (db, gain) in [(1.0, 1.0), (1.5, 0.8), (3.0, 0.53), (6.0, 0.32)] {
+            assert!((cooler(db) - gain).abs() < 0.015, "{db}: {}", cooler(db));
+        }
+        assert_eq!(and(["a", "b", "c"].iter().map(|s| s.to_string())), "a, b and c");
     }
 }
