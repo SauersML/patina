@@ -31,6 +31,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, Wheels};
+use crate::macros::{self, Wiring};
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
 
@@ -152,6 +153,8 @@ struct UnitState {
     engine: Option<Engine>,
     preset_number: i32,
     preset_name: String,
+    /// The macros of that preset.
+    wiring: Wiring,
     last_render_error: OSStatus,
     offline_render: u32,
     should_allocate: u32,
@@ -206,6 +209,7 @@ impl AuUnit {
                 engine: None,
                 preset_number: -1,
                 preset_name: "Untitled".to_string(),
+                wiring: Wiring::default(),
                 last_render_error: noErr,
                 offline_render: 0,
                 should_allocate: 1,
@@ -270,8 +274,46 @@ impl AuUnit {
     }
 
     fn value_of(&self, param: Param) -> f32 {
-        let at = self.defs.iter().position(|d| d.param() == param);
-        at.map_or(0.0, |i| self.value(i))
+        let value = |param: Param| self.id_of(param).map_or(0.0, |i| self.value(i));
+        self.wiring().carry(param, value(param), &std::array::from_fn(|i| value(macros::PARAMS[i])))
+    }
+
+    fn id_of(&self, param: Param) -> Option<usize> {
+        self.defs.iter().position(|d| d.param() == param)
+    }
+
+    fn wiring(&self) -> Wiring {
+        self.state.lock().wiring
+    }
+
+    /// Take up a preset: where its knobs stand, and its macros. Both at once,
+    /// so that no block plays the one with the other's. Then tell the host what
+    /// the macros are called. Not from the render thread, and with no lock held.
+    fn set_sound(&self, values: &[f32], wiring: Wiring) {
+        let old = {
+            let mut st = self.state.lock();
+            for (i, &value) in values.iter().enumerate() {
+                self.set_value(i, value);
+            }
+            std::mem::replace(&mut st.wiring, wiring)
+        };
+        if old == wiring {
+            return;
+        }
+        self.notify_property(kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0);
+        for id in macros::PARAMS.iter().filter_map(|&param| self.id_of(param)) {
+            self.notify_property(kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id as u32);
+        }
+    }
+
+    /// What a host calls parameter `id`: a macro goes by the name its preset
+    /// gives it. (Its place in the list never moves: hosts store automation
+    /// by it.)
+    fn title(&self, id: usize) -> String {
+        let def = &self.defs[id];
+        let wiring = self.wiring();
+        let own = wiring.macros().find(|&(param, ..)| param == def.param());
+        own.map_or_else(|| def.name().to_string(), |(_, name, _)| name.title())
     }
 
     /// Tell the host if the latency is not what it was last told. Not from the
@@ -286,7 +328,8 @@ impl AuUnit {
 
     /// Send the engine the parameter values that moved (render thread, or
     /// Initialize while the state lock is held).
-    fn apply_params(&self, engine: &mut Engine, frames: usize) {
+    fn apply_params(&self, engine: &mut Engine, frames: usize, wiring: &Wiring) {
+        engine.knobs.wire(&self.defs, &mut engine.vm, wiring);
         engine.knobs.turn(&self.defs, &mut engine.vm, frames, |i| self.value(i));
     }
 
@@ -378,9 +421,8 @@ impl AuUnit {
 
             // A preset always describes the complete surface: reset to
             // defaults, then lay the saved values on top.
-            for (i, def) in self.defs.iter().enumerate() {
-                self.set_value(i, def.default_value());
-            }
+            let mut values: Vec<f32> = self.defs.iter().map(ParamDef::default_value).collect();
+            let mut wiring = Wiring::default();
             let data = get("data");
             // CFDataGetBytePtr can be null (empty CFData), and from_raw_parts
             // with a null pointer is UB even for a zero length.
@@ -393,6 +435,7 @@ impl AuUnit {
                 let len = CFDataGetLength(data).max(0) as usize;
                 let bytes = std::slice::from_raw_parts(ptr, len);
                 if let Ok(text) = std::str::from_utf8(bytes) {
+                    wiring = Wiring::of_patch(text).unwrap_or_default();
                     for line in text.lines() {
                         let mut parts = line.splitn(2, ' ');
                         let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
@@ -402,11 +445,12 @@ impl AuUnit {
                             continue;
                         };
                         if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
-                            self.set_value(idx, v);
+                            values[idx] = v;
                         }
                     }
                 }
             }
+            self.set_sound(&values, wiring);
 
             {
                 let mut st = self.state.lock();
@@ -489,12 +533,8 @@ fn param_range(def: &ParamDef) -> (f32, f32) {
     }
 }
 
-fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
+fn fill_parameter_info(def: &ParamDef, name: &str, info: &mut AudioUnitParameterInfo) {
     let (min, max) = param_range(def);
-    let (name, default) = match def {
-        ParamDef::Float(fd) => (fd.name, fd.default),
-        ParamDef::Choice(cd) => (cd.name, cd.default as f32),
-    };
     let bytes = name.as_bytes();
     let n = bytes.len().min(51);
     for (i, b) in bytes[..n].iter().enumerate() {
@@ -506,7 +546,7 @@ fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
     info.unit = unit;
     info.minValue = min;
     info.maxValue = max;
-    info.defaultValue = default;
+    info.defaultValue = def.default_value();
     info.flags = flags;
 }
 
@@ -699,7 +739,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
         interleaved: vec![0.0; max_frames * 2],
         pending: Vec::with_capacity(PENDING_EVENTS),
     };
-    unit.apply_params(&mut engine, 0);
+    unit.apply_params(&mut engine, 0, &st.wiring);
     st.engine = Some(engine);
     drop(st);
     unit.tell_latency();
@@ -787,7 +827,7 @@ unsafe extern "C" fn au_get_property(
         kAudioUnitProperty_ParameterInfo => {
             gate!(AudioUnitParameterInfo);
             let mut info: AudioUnitParameterInfo = std::mem::zeroed();
-            fill_parameter_info(&unit.defs[elem as usize], &mut info);
+            fill_parameter_info(&unit.defs[elem as usize], &unit.title(elem as usize), &mut info);
             write_out(info, out_data, io_size)
         }
         kAudioUnitProperty_ParameterValueStrings => {
@@ -1059,9 +1099,7 @@ unsafe extern "C" fn au_set_property(
                 let Ok(values) = host_params::patch_values(&unit.defs, patch) else {
                     return kAudioUnitErr_InvalidPropertyValue;
                 };
-                for (i, value) in values.into_iter().enumerate() {
-                    unit.set_value(i, value);
-                }
+                unit.set_sound(&values, Wiring::of_patch(patch).unwrap_or_default());
                 Some(name.to_string())
             };
             {
@@ -1264,13 +1302,14 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
     let mut retired = None;
     {
         let mut st = unit.state.lock();
+        let wiring = st.wiring;
         if let Some(engine) = st.engine.as_mut() {
             retired = Some(std::mem::replace(&mut engine.vm, fresh));
             engine.pending.clear();
             engine.knobs.engine_changed();
             engine.wheels.engine_changed();
             engine.clock = HostClock::default();
-            unit.apply_params(engine, 0);
+            unit.apply_params(engine, 0, &wiring);
         }
     }
     drop(retired);
@@ -1315,12 +1354,12 @@ unsafe extern "C" fn au_render(
     let (playing, beat, bpm) = unit.song();
     let status = {
         let mut st = unit.state.lock();
-        let max_frames = st.max_frames;
+        let (max_frames, wiring) = (st.max_frames, st.wiring);
         match st.engine.as_mut() {
             None => Err(kAudioUnitErr_Uninitialized),
             Some(_) if in_frames > max_frames => Err(kAudioUnitErr_TooManyFramesToProcess),
             Some(engine) => {
-                unit.apply_params(engine, in_frames as usize);
+                unit.apply_params(engine, in_frames as usize, &wiring);
                 engine.clock.follow(&mut engine.vm, playing, beat, bpm);
 
                 let frames = in_frames as usize;
@@ -2099,6 +2138,28 @@ mod tests {
         }
         assert_eq!(pick(crate::patch::FACTORY.len() as i32), kAudioUnitErr_InvalidPropertyValue);
         assert_eq!(pick(-1), noErr);
+    }
+
+    /// A host reads a preset's macros by their own names, where they always
+    /// stand, and a project brings them back.
+    #[test]
+    fn a_presets_macros_are_named_parameters() {
+        let u = TestUnit::initialized();
+        let unit = u.unit();
+        let names = || macros::PARAMS[..3].iter().map(|&p| unit.title(unit.id_of(p).unwrap())).collect::<Vec<_>>();
+        let named = ["Growl", "Hi mid", "Macro 3"];
+        assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
+        let patch = "macro growl=0.4 cutoff=200..6000\nmacro hi_mid resonance=0..1\n";
+        unit.set_sound(&[], Wiring::of_patch(patch).unwrap());
+        assert_eq!(names(), named);
+        unsafe {
+            let saved = unit.save_state();
+            unit.set_sound(&[], Wiring::default());
+            assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
+            assert_eq!(unit.restore_state(saved), noErr);
+            CFRelease(saved);
+        }
+        assert_eq!(names(), named);
     }
 
     /// The tape plays 6 ms behind. The next reset tells the host, once, and
