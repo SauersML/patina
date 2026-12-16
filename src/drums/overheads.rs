@@ -4,7 +4,8 @@
 // CC0), each at three strengths with only the hit changed: from hard to
 // soft the crash is 2.5, 2.6 and 2.7 dB rms off, the ride 2.8, 3.2 and 3.9,
 // its bell 4.6 at the hardest. That is over 2 ms to 2 s and 400 Hz to
-// 17 kHz, down to 45 dB under each hit's loudest part.
+// 17 kHz, down to 45 dB under each hit's loudest part, and measured in a C
+// copy of this model.
 
 use super::bronze::{at, Alloy, Bronze, Spot, REACH_KHZ};
 use super::cymbal::Stick;
@@ -22,8 +23,6 @@ pub(super) struct Sound {
     /// How much sooner soft hits fall away in the treble: a power of the
     /// hit. A crash darkens by itself, as less energy climbs.
     pub(super) dull: f32,
-    /// How much of the bell a full hit takes with it.
-    pub(super) lean: f32,
     /// How well the usual spot wakes a mode, by its kHz.
     pub(super) spot: fn(f32) -> f32,
     pub(super) level: f32,
@@ -45,7 +44,7 @@ pub(super) const RIDE: Sound = Sound {
             (12.5, 10.9),
             (17.5, 6.9),
         ],
-        loss: [0.15, 0.04, 0.0],
+        loss: [0.15, 0.04],
         blur: 0.15,
         steady: 3.0,
         seed: 21,
@@ -54,7 +53,6 @@ pub(super) const RIDE: Sound = Sound {
     stick: 5.4,
     stick_s: 0.003,
     dull: 0.3,
-    lean: 0.0,
     spot: |_| 1.0,
     level: 0.44,
     pan: 0.3,
@@ -91,7 +89,7 @@ pub(super) const CRASH: Sound = Sound {
             (12.5, -0.9),
             (17.5, 5.2),
         ],
-        loss: [0.083, 0.0485, 0.0],
+        loss: [0.083, 0.0485],
         blur: 0.08,
         steady: 1.0,
         seed: 22,
@@ -100,7 +98,6 @@ pub(super) const CRASH: Sound = Sound {
     stick: 0.5,
     stick_s: 0.003,
     dull: 0.0,
-    lean: 0.0,
     // The thin edge gives way under the stick: a rounder push
     spot: |khz| 0.457 * khz.powf(-0.2),
     level: 0.5,
@@ -138,11 +135,10 @@ impl Overhead {
     pub(super) fn trigger(&mut self, vel: f32, bell: f32) {
         let hit = performance_gain(accent_of(vel));
         let reach = hit.max(0.01).powf(self.sound.dull);
-        let lean = bell.max(self.sound.lean * hit * hit);
         let spot: Spot = std::array::from_fn(|g| {
             std::array::from_fn(|i| {
                 let bow = self.spot[g][i];
-                bow + lean * (self.bell[g][i] - bow)
+                bow + bell * (self.bell[g][i] - bow)
             })
         });
         self.plate.strike(self.sound.bend * hit, reach, &spot);

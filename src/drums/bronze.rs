@@ -17,8 +17,9 @@
 // With this one rule and nothing but the strength of the hit changed, one
 // crash follows recordings of a played one (Virtuosity Drums, CC0) at three
 // strengths from 2 ms to two seconds, 2.5 to 2.7 dB rms off from 400 Hz to
-// 17 kHz. (Their paper has the flow go with the square of the energy, as in
-// flat plates. For this crash the power makes little difference.)
+// 17 kHz (measured in a C copy of this file). Their paper has the flow go
+// with the square of the energy, as in flat plates. For this crash the
+// power makes little difference.
 
 use super::{rc_coef, white};
 use std::f32::consts::TAU;
@@ -33,9 +34,11 @@ const CLIMB: f32 = 200.0;
 /// The stick stays on for a third of a millisecond: its push falls 6 dB an
 /// octave from here.
 const PUSH_HZ: f32 = 450.0;
-/// Above this a full hit is as fitted; a duller one falls away sooner.
+/// A full hit is as fitted. One with less `reach` loses its treble above
+/// `reach` times this.
 pub(super) const REACH_KHZ: f32 = 13.0;
-/// A group with less energy than this is silent (a full crash is 1).
+/// A group with less energy than this is silent. (The loudest one of a full
+/// crash has about 0.2.)
 const SILENCE: f32 = 1e-12;
 
 /// What a cymbal is made of.
@@ -43,13 +46,14 @@ pub(super) struct Alloy {
     pub(super) lowest_hz: f32,
     /// How loud the air hears each mode: kHz, dB.
     pub(super) voice: &'static [(f32, f32)],
-    /// 1/T60 = a + b f + c f^2, f in kHz.
-    pub(super) loss: [f32; 3],
+    /// 1/T60 = a + b f, f in kHz.
+    pub(super) loss: [f32; 2],
     /// How far each line is blurred when the plate is quiet. A plate has
     /// more modes than are modelled here; the blur stands for the rest.
     pub(super) blur: f32,
-    /// Below this many kHz equal hits wake the same modes, above it the
-    /// stick never lands in quite the same place.
+    /// Low modes answer equal hits alike, high ones never do: the stick does
+    /// not land in quite the same place. At this many kHz about a third of
+    /// the pattern returns, and less and less above.
     pub(super) steady: f32,
     pub(super) seed: u32,
 }
@@ -132,8 +136,8 @@ impl Bronze {
                 hz += gap * (1.0 + 0.8 * white(&mut rng));
             }
             let khz = m.khz.iter().sum::<f32>() / LANES as f32;
-            let [a, b, c] = alloy.loss;
-            m.fade = (-13.8 * (a + khz * (b + khz * c)) * turn_s).exp();
+            let [a, b] = alloy.loss;
+            m.fade = (-13.8 * (a + khz * b) * turn_s).exp();
             m.same = (-khz / alloy.steady).exp();
             m.band = (hz - from) / 1000.0;
         }
@@ -178,8 +182,8 @@ impl Bronze {
         for (m, spot) in self.modes.iter_mut().zip(spot) {
             let above = middle(m) / REACH_KHZ;
             let dull = (1.0 + above * above) / (1.0 + (above / reach) * (above / reach));
-            // Chance decides which modes take the hit, never how much a
-            // group takes: equal hits differ, and are equally strong
+            // Chance decides which modes take the hit, and hardly how much a
+            // group takes: equal hits differ, but little in strength
             let stray = (1.0 - m.same * m.same).sqrt();
             let hits: [f32; LANES] =
                 std::array::from_fn(|i| m.same * m.habit[i] + stray * white(&mut self.rng));
