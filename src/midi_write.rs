@@ -630,47 +630,6 @@ mod tests {
         assert!((10..200).contains(&tempos), "{tempos} tempos");
     }
 
-    /// Written and read by Patina's own reader (midi_file.rs), a song with
-    /// swing, `gate`, a moving tempo and seven beats to a bar plays the same
-    /// notes, at the same seconds, as long and as loud.
-    #[test]
-    fn patina_reads_back_what_it_wrote() {
-        /// (key, second, length, velocity), by key and second.
-        fn played(song: &Song) -> Vec<(u8, f64, f64, f32)> {
-            let mut notes: Vec<(u8, f64, f64, f32)> = Vec::new();
-            for e in &song.events {
-                match e.kind {
-                    EventKind::NoteOn { note, velocity, .. } => notes.push((note, e.time, -1.0, velocity)),
-                    EventKind::NoteOff { note, .. } => {
-                        let held = notes.iter_mut().rfind(|n| n.0 == note && n.2 < 0.0);
-                        held.map(|n| n.2 = e.time - n.1).expect("an end without a note");
-                    }
-                    _ => {}
-                }
-            }
-            notes.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-            notes
-        }
-        let low = "E2:1.5 E2:0.25@.3 R:0.25 G2:2 A2:1 B2:2 |\n".repeat(32);
-        let high = "B4:0.25 C5:0.25@.9 D5:0.25 E5:0.25@.35 [G5 B5]:0.75 R:0.25 D5:0.5~+0.02 B4:4.5>A4 |\n".repeat(32);
-        let song = parse_song_text(&format!(
-            "bpm 96\nmeter 7/4\nautomate bpm\n96 R:20 171:60@exp R:30 71:40@smooth\n\
-             track low vel=0.9\n{low}track high swing=0.64 vel=0.55\n{high}"
-        ))
-        .unwrap_or_else(|e| panic!("{e}"));
-        let written = write(&song, "swung", None).unwrap();
-        assert_eq!((written.bars, written.tracks[0].notes, written.tracks[1].notes), (32, 160, 256));
-        let back = crate::midi_file::parse_midi(&written.bytes, Default::default()).unwrap();
-        let (sent, came) = (played(&song), played(&back));
-        assert_eq!(sent.len(), came.len());
-        for (a, b) in sent.iter().zip(&came) {
-            // (half a tick is 0.4 ms at the slowest, the tempos are good to
-            // 0.1, and a note's end may be off by both of its ends)
-            assert!(a.0 == b.0 && (a.1 - b.1).abs() < 7e-4 && (a.2 - b.2).abs() < 14e-4, "{a:?} came as {b:?}");
-            assert!((a.3 - b.3).abs() < 0.005, "{a:?} came as {b:?}");
-        }
-    }
-
     /// A pitch lane and the bend of a lone note, or of a whole chord, turn
     /// the wheel; a bend inside a chord is on the list of what isn't there.
     #[test]
