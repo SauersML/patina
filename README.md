@@ -26,6 +26,7 @@ format for programmatic playback and parameter automation.
 - 💥 Glitch inserts on any track, any bus or the whole mix: beat repeat from 1/8 to 1/64 that can halve itself into a roll, reverse in note slices, and a tape stop with a curve (`stutter`, `stutter_halve`, `reverse`, `tape_stop`, `tape_stop_curve`)
 - 🌀 Generative automation lanes: `{expr}` segments of time at control rate, with noise, step sequences and chaotic systems (Lorenz, Rössler, logistic and Hénon maps, a Kuramoto swarm of coupled oscillators, a double pendulum)
 - 🔀 Audio-rate cross-modulation between tracks: any track's signal as another's FM, filter FM or ring modulator, and routed feedback loops between tracks through a delay, a tone filter and a safety limiter (`fm_from=`, `filter_fm_from=`, `ringmod_from=`, `feed_from=`)
+- 🎹 A modelled grand piano (`track pno piano`, `piano=felt`): felt hammers solved against coupled unison strings on a modal soundboard, sustain pedal with half-pedalling, sympathetic strings, una corda and stretch tuning, no samples
 - 〰️ An additive voice: up to 512 sine partials a note, each with its own ratio, amplitude and pan (a `partials` table), shaped by click-free lanes for tilt, odd/even balance, inharmonic stretch, detune spread, a moving comb and a stereo fan (`track pad additive`, `add_tilt`, `add_comb_phase`, ...)
 - 📐 Free tuning: notes in cents or Hz (`A4+13.7c`, `220hz`) and tuning tables a track plays in (`tuning=just`, `edo19`, `bp`, `cents=` and `ratios=` lists, Scala `.scl` files)
 - 🌾 A granular engine on any track, the whole mix bus, or a send bus any tracks feed: a live capture buffer played back as a cloud of grains with size, density, position, pitch and pan scatter, a pitch set, freeze and reverse probability (`gran`, `gran_size`, `gran_pitches=`, `gran_send=`, a `grains` line, ...)
@@ -380,6 +381,27 @@ track lead guitar=nylon gtr_finger=1
 - **Checks**: `patina guitar-check body steel` (bridge admittance peaks against the published modes), `note 6 0 steel 0.9` (partials, fitted B against the string's own and measured, each partial's T60, the pitch glide), `wav FILE E2` (the same on any recording, for an A/B), `song FILE.song` (every guitar note's pitch, B and decay). Headless: `cargo run --release --no-default-features --example guitar_check -- ...`; CI runs them and renders `songs/guitar.song` (`.github/workflows/guitar.yml`).
 - Demo: `songs/guitar.song`.
 - **Recording chain** (not part of the guitar): `recording_chain tilt=+4.6 corner=191` on its own line makes a song's offline render sound as if it had gone through one particular recording's microphones, placement and EQ. It is flat below `corner` Hz, then rises (or falls) `tilt` dB per octave on the finished mix (src/recchain.rs). An optional `gain=` (dB, +-24) is the recording's own level, applied after the engine's soft limit, so a song can match the recording's loudness with its tracks' gain low enough that the limit's tanh doesn't take the top off the strongest attacks. It is a fit to a recording, not physics. The instruments never use it, and a song that does should say in a comment which recording it was fitted to.
+
+## 🎹 Piano
+
+`track NAME piano` is a physically modelled grand, no samples (`src/piano/`); `piano=felt` is a small, close-miked piano with the practice felt down. It takes ordinary note tokens:
+
+```
+track pno piano vel=0.4 reverb_send=0.3
+A5:3@0.4 E6:2@0.3 [D3 A3 F#4]:4@0.35        # drops
+>12 D2:0.5 A2:0.5 D3:0.5 F#3:0.5            # the left hand: another pass over the same track
+automate pno.pno_pedal
+(0 R:0.22 1 R:3.78)x8                       # a legato foot: up as the harmony changes, down again
+track low piano=felt pno_tone=0.4 pno_noise=1.5
+```
+
+- **Strings**: one to three stiff strings a key (inharmonicity B measured from recorded notes), each swinging across and along the board, tied together by the bridge. The coupled equations are solved partial by partial, so the double decay, the beats and their unevenness come out rather than being drawn in: strings together drain into the soundboard fast, strings against each other sing on. After the hammer leaves, a note is only decaying modes, dropped as they fall below hearing.
+- **Hammer**: a felt mass on a nonlinear, lossy spring, solved against the moving string at 192 kHz. Harder blows are shorter and brighter, and a re-struck string is hit where it is. `@0.1` to `@1` is about 35 dB in the middle of the keyboard (more in the top octaves).
+- **Soundboard**: about a thousand generated modes. The same set gives the bridge admittance that sets each partial's decay and the stereo response you hear. Low strings add longitudinal "phantom" partials.
+- **Pedal**: `pno_pedal` 0 to 1 moves at a foot's speed; around 0.5 the dampers only brush the strings. Lifted strings answer whatever the bridge does, so the pedal blooms. The top keys have no dampers. Put both hands on one track, as above: they then share a soundboard, a foot and the sympathetic strings.
+- **Knobs** (track options and lanes; default in brackets): `pno_tone` felt soft to hard [0.5], `pno_lid` dark to bright, 8 dB either way above 2.5 kHz [0.5], `pno_detune` unison mistuning [1; 3 is an old piano, 8 a saloon], `pno_corda` una corda [0], `pno_res` sympathetic strings [1], `pno_noise` knock, keys, dampers and pedal [1], `pno_width` [1], `pno_mic` inside the lid 0 to out in the room 1 [0.35], `pno_decay` every ringing time [1], `pno_stretch` octave stretch, derived from the strings' own inharmonicity [1; 0 is plain equal temperament]. Tone and una corda act on the next blow, detune, decay and stretch when a key is next struck. `tuning=` and cents (`A4+13.7c`) work as on any track, and the unplayed strings are tuned to the same scale.
+- What is measured and what is not: levels, decays, spectra and knock were fitted against the grand in the University of Iowa's Musical Instrument Samples (`examples/piano_notes.rs` writes single notes for such comparisons); lengths, tensions and felt constants are plausible values, not one maker's drawing. `src/piano/scale.rs` and `board.rs` say which is which.
+- Demo: `songs/first-rain.song`.
 
 ## 〰️ Additive voice
 

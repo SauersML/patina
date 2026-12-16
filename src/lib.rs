@@ -60,6 +60,7 @@ pub mod noise;
 pub mod oscillator;
 pub mod patch;
 pub mod physical;
+pub mod piano;
 pub mod recchain;
 pub mod render;
 pub mod reverb;

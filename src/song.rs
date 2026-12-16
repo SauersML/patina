@@ -550,6 +550,18 @@
 //   track wire modal=string modal_excite=2 modal_stretch=0.002 modal_damp=0.2 modal_spread=0.4 attack=0.4
 //   track cello string=bow str_pressure=0.6 str_pos=0.11 attack=0.15
 //
+// Piano (piano/): `track NAME piano` (a grand) or `piano=felt` (small,
+// close, practice felt down) plays ordinary notes and chords. Its knobs are
+// track options and lanes: pno_tone (felt, 0..1), pno_lid (dark..bright),
+// pno_detune, pno_pedal (0..1, half-pedals between), pno_corda, pno_res
+// (sympathetic strings), pno_noise, pno_width, pno_mic (close..room),
+// pno_decay, pno_stretch (1 = stretched octaves, 0 = none):
+//
+//   track pno piano vel=0.4
+//   [D3 A3]:4 F#5:2@0.5 E5:2@0.4
+//   automate pno.pno_pedal
+//   (0 R:0.2 1 R:3.8)x2
+//
 // Additive voice (additive.rs, Hypha's reference specs/additive.py, matched
 // sample for sample): `track NAME additive` plays up to 512 sine partials
 // a note, the harmonic series unless `additive=NAME` names a table:
@@ -1149,6 +1161,23 @@ param_table! {
     VlnMute:         "vln_mute",       None,      (0.0, 1.0, Lin);
     VlnLoss:         "vln_loss",       None,      (0.0, 1.0, Lin);
     VlnHuman:        "vln_human",      None,      (0.0, 2.0, Lin);
+    // The piano (piano/, `track NAME piano`): felt hardness (0.5 as voiced),
+    // lid and brightness (0.5 as built), the unisons' mistuning, sustain
+    // pedal (0..1, the dampers brush the strings between), una corda, how
+    // strongly undamped strings answer, action noise, stereo width,
+    // microphone distance (0 inside the lid .. 1 in the room), every
+    // ringing time scaled, the tuner's stretch (0 none .. 1 as tuned)
+    PnoTone:         "pno_tone",       None,      (0.0, 1.0, Lin);
+    PnoLid:          "pno_lid",        None,      (0.0, 1.0, Lin);
+    PnoDetune:       "pno_detune",     None,      (0.0, 12.0, Lin);
+    PnoPedal:        "pno_pedal",      None,      (0.0, 1.0, Lin);
+    PnoCorda:        "pno_corda",      None,      (0.0, 1.0, Lin);
+    PnoRes:          "pno_res",        None,      (0.0, 3.0, Lin);
+    PnoNoise:        "pno_noise",      None,      (0.0, 4.0, Lin);
+    PnoWidth:        "pno_width",      None,      (0.0, 2.0, Lin);
+    PnoMic:          "pno_mic",        None,      (0.0, 1.0, Lin);
+    PnoDecay:        "pno_decay",      None,      (0.1, 4.0, Log);
+    PnoStretch:      "pno_stretch",    None,      (0.0, 2.0, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1773,7 +1802,18 @@ impl Param {
             | Param::VlnVibRate
             | Param::VlnMute
             | Param::VlnLoss
-            | Param::VlnHuman => vm.set_instrument_all(self, value),
+            | Param::VlnHuman
+            | Param::PnoTone
+            | Param::PnoLid
+            | Param::PnoDetune
+            | Param::PnoPedal
+            | Param::PnoCorda
+            | Param::PnoRes
+            | Param::PnoNoise
+            | Param::PnoWidth
+            | Param::PnoMic
+            | Param::PnoDecay
+            | Param::PnoStretch => vm.set_instrument_all(self, value),
         }
     }
 
@@ -3493,6 +3533,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o.starts_with("guitar=")
                         || o == "violin"
                         || o.starts_with("violin=")
+                        || o == "piano"
+                        || o.starts_with("piano=")
                 });
                 for opt in line.split_whitespace().skip(2) {
                     if vocal_line {
@@ -3660,6 +3702,17 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 ))
                             },
                         )?);
+                    } else if opt == "piano" || opt.starts_with("piano=") {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
+                            return Err(err("a track plays one instrument".into()));
+                        }
+                        let v = opt.strip_prefix("piano=").unwrap_or("grand");
+                        let preset = crate::piano::Preset::from_name(v).ok_or_else(|| {
+                            err(format!("piano={}: the pianos are {}", v, crate::piano::Preset::NAMES))
+                        })?;
+                        inst_kind = Some(crate::physical::InstrumentKind::Piano(
+                            crate::piano::PianoSpec { preset, temper: None },
+                        ));
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
                             err(format!("capo={}: a fret 0-12", v))
@@ -3956,10 +4009,22 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 {
                     return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar or violin track".into()));
                 }
+                // a piano's unplayed strings stand in the track's tuning too
+                if let (Some(crate::physical::InstrumentKind::Piano(spec)), Some(t)) =
+                    (&mut inst_kind, track_tuning)
+                {
+                    let mut cents = vec![0.0f32; 128];
+                    for k in 0..128 {
+                        if let Some((key, c)) = crate::tuning::nearest_key(tunings[t].1.hz(k)) {
+                            cents[key as usize] = c as f32;
+                        }
+                    }
+                    spec.temper = Some(cents);
+                }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
                         return Err(err(
-                            "an instrument track (string, modal=, additive) cannot also be a \
+                            "an instrument track (string, modal=, additive, piano) cannot also be a \
                              sample=, kit=, vox or patch= track"
                                 .into(),
                         ));
@@ -10324,6 +10389,22 @@ mod tests {
         let reel = &song.samplers[1].data;
         let peak = reel.left.iter().fold(0.0f32, |a, x| a.max(x.abs()));
         assert!(peak > 0.05, "bounce b heard m playing bounce a: peak {peak}");
+    }
+
+    /// A piano track takes plain notes and its own knobs, renders, and
+    /// refuses other instruments' knobs and unknown presets.
+    #[test]
+    fn piano_track_parses_and_sounds() {
+        let song = parse_song(
+            "bpm 120\ntail 0.1\ntrack p piano=felt pno_tone=0.4 tuning=just\n[C4 E4]:0.5@0.6 G4+3c:0.5\nautomate p.pno_pedal\n0 1:0.5\n",
+        )
+        .unwrap();
+        assert!(song.events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { note: 67, .. })));
+        let x = stem_of(&song, "p");
+        assert!(x.iter().any(|v| v.0.abs() > 1e-3) && x.iter().all(|v| v.0.is_finite() && v.1.is_finite()));
+        for bad in ["track p piano=toy\nC4\n", "track p piano str_decay=1\nC4\n", "track s string pno_tone=1\nC4\n"] {
+            assert!(parse_song(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
