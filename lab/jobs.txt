@@ -1,0 +1,15 @@
+kit SD RS
+base drums/kick-learns-to-punch
+beat
+kit SD sd_tone=0.25 sd_snappy=0.45
+cost SD RS
+song origin/main:films/thread/thread.song
+song songs/drums-for-laurie.song --range 64..96
+song songs/ironwater.song --range 0..32
+peek songs/buses.song
+peek songs/clear-signal.song
+peek songs/ducks.song
+peek songs/machine-heart.song
+peek songs/resample.song
+peek songs/talk-to-me.song
+peek songs/vox-humana.song
