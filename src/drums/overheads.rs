@@ -20,6 +20,10 @@ pub(super) struct Sound {
     /// time constant in seconds.
     pub(super) stick: f32,
     pub(super) stick_s: f32,
+    /// Where the stick of a full hit begins to fall away, kHz.
+    pub(super) tip: f32,
+    /// How soon soft hits get quieter: a power of the hit, 1 as on the 909.
+    pub(super) touch: f32,
     /// How much sooner soft hits fall away in the treble: a power of the
     /// hit. A crash darkens by itself, as less energy climbs.
     pub(super) dull: f32,
@@ -57,6 +61,8 @@ pub(super) const RIDE: Sound = Sound {
     bend: 0.097,
     stick: 5.4,
     stick_s: 0.003,
+    tip: REACH_KHZ,
+    touch: 1.0,
     dull: 0.3,
     lean: [0.0, 0.0],
     rings: 4.0,
@@ -104,6 +110,8 @@ pub(super) const CRASH: Sound = Sound {
     bend: 1.0,
     stick: 0.5,
     stick_s: 0.003,
+    tip: REACH_KHZ,
+    touch: 1.0,
     dull: 0.0,
     lean: [0.0, 0.0],
     rings: 4.0,
@@ -142,7 +150,7 @@ impl Overhead {
 
     /// Hit it, somewhere between the usual spot (`bell` 0) and its bell (1).
     pub(super) fn trigger(&mut self, vel: f32, bell: f32) {
-        let hit = performance_gain(accent_of(vel));
+        let hit = performance_gain(accent_of(vel)).powf(self.sound.touch);
         let reach = hit.max(0.01).powf(self.sound.dull);
         let [soft, full] = self.sound.lean;
         let lean = bell.max(soft + (full - soft) * hit * hit);
@@ -155,7 +163,7 @@ impl Overhead {
         self.plate.strike(self.sound.bend * hit, reach, &spot);
         // A soft tip stays on longer, so it ticks less than it hits
         let tick = 1.0 + bell * (BELL_STICK - 1.0);
-        self.stick.reach(1000.0 * REACH_KHZ * reach);
+        self.stick.reach(1000.0 * self.sound.tip * reach);
         self.stick.hit(tick * self.sound.stick * hit.powf(1.25));
     }
 

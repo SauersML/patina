@@ -2,16 +2,17 @@
 // about 1969 has them. Same bronze as the 909 board's (overheads.rs), but
 // thinner, damped, and closer to the stick.
 //
-// The ride keeps time: a clear stick, a small bell that sings along even
-// under quiet hits, hardly any wash. The harder the hit, the more it leans
-// onto the bell. The crash is dark, opens for a moment when hit hard and is
-// gone in little more than a second. Soft hits are darker on both.
+// The ride keeps time: a clear stick with little treble, a small bell that
+// sings along even under quiet hits, hardly any wash, and quiet hits that
+// still carry. The harder the hit, the more it leans onto the bell. The
+// crash is dark, opens for a moment when hit hard and is gone in little more
+// than a second. Soft hits are darker on both.
 //
 // Levels are set against a snare that peaks at 5 V, as the overhead
 // microphones of a recorded kit hear them (Virtuosity Drums, CC0): full
 // hits of the crash 3.5 LU under the snare's, of the ride 15. The ride is
-// 6 dB louder than that here, so that quiet hits carry a song: a CHOICE,
-// like how dry both are.
+// 4 dB louder than that here, and its quiet hits more so, because they have
+// to carry a song: a CHOICE, like how dry both are.
 
 use super::bronze::Alloy;
 use super::overheads::{Overhead, Sound, CRASH, RIDE};
@@ -30,14 +31,16 @@ const BREAK_RIDE: Sound = Sound {
             (12.5, 4.9),
             (17.5, 0.9),
         ],
-        loss: [0.45, 0.11],
+        loss: [0.5, 0.125],
         seed: 23,
         ..RIDE.alloy
     },
-    stick: 11.0,
+    stick: 10.5,
     stick_s: 0.002,
-    dull: 0.9,
-    lean: [0.12, 1.0],
+    tip: 5.5,
+    touch: 0.8,
+    dull: 0.7,
+    lean: [0.25, 1.0],
     rings: 12.0,
     level: 0.6,
     ..RIDE
