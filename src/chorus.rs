@@ -382,7 +382,9 @@ impl Chorus {
         let left = (1.0 - m) * input_left + left_output;
         let right = (1.0 - m) * input_right + right_output;
 
-        (left.clamp(-1.0, 1.0), right.clamp(-1.0, 1.0))
+        // (No clamp: this is the mix bus on its way to the compressor and the
+        // tape. Peaks are the output stage's business, chorus on or off.)
+        (left, right)
     }
 
     fn calculate_delay_samples(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
@@ -653,6 +655,33 @@ mod tests {
             energy > 1.0,
             "chorus should be passing audio again: {energy}"
         );
+    }
+
+    /// The mix bus runs through here, and a loud one is louder than 1.0.
+    /// Switching the chorus on must not clip it: with the insert mix at 0 the
+    /// bus comes out as it went in, and with the chorus in it keeps its peaks.
+    #[test]
+    fn a_loud_bus_is_not_clipped() {
+        let peak = |mix: f32| {
+            let mut chorus = Chorus::new(48000.0);
+            chorus.set_mode(ChorusMode::I);
+            chorus.set_mix(mix);
+            let mut peak = 0.0f32;
+            for n in 0..48000 {
+                let x = 2.0 * (2.0 * PI * 220.0 * n as f32 / 48000.0).sin();
+                let (l, r) = chorus.process(x, x);
+                if mix == 0.0 {
+                    assert_eq!((l, r), (x, x), "sample {n}");
+                }
+                // (once the chorus has faded in: before that the bus is dry)
+                if n >= 9600 {
+                    peak = peak.max(l.abs()).max(r.abs());
+                }
+            }
+            peak
+        };
+        assert!(peak(0.0) > 1.99);
+        assert!(peak(0.3) > 1.4, "{}", peak(0.3));
     }
 
     /// The BBD clock LFO must be ONE shape: same span, same mean, for both
