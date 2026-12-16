@@ -365,6 +365,10 @@ fn a_tracks_macro_leaves_alone_what_all_share() {
     assert_eq!(warned(""), 0);
     assert_eq!(warned("automate bass.growl\n0 1:4\n"), 0);
     assert_eq!(warned("automate bass.room\n0 1:4\n"), 1);
+    // (and one for all tracks says that it moves no track's voice)
+    let said = |line: &str| crate::song::parse_song_text(&format!("track a\nC3:4\n{line}\n")).unwrap().warnings.join("\n");
+    assert!(said("macro open reverb_wet=0..1 cutoff=300..900").contains("`macro bass.open cutoff=...`"));
+    assert_eq!(said("macro room reverb_wet=0..1"), "");
 }
 
 /// A lane on a macro and one on a knob it moves: neither wins. The knob's lane
