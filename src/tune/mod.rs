@@ -170,7 +170,8 @@ pub enum PitchSet {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NoteSettings {
     pub pitch: Option<PitchSet>,
-    /// 0..1: how far the center moves to its target (1 = all the way).
+    /// 0..1: how strictly a scale or melody is kept (`pull`): 1 puts every
+    /// note on it, less leaves the notes alone that are close enough.
     pub correct: Option<f64>,
     /// How much of the slow drift around the center is kept (1 = all,
     /// 0 = a steady center, -1 = mirrored). -1..2.
@@ -528,6 +529,20 @@ fn smoothstep(x: f64) -> f64 {
     x * x * (3.0 - 2.0 * x)
 }
 
+/// How much of the way to its target a note goes that was sung `off` cents
+/// from it. Good notes stay and bad ones land, rather than all of them
+/// moving part of the way: past `far` cents a note goes all the way, under
+/// half of that it stays as sung. `correct` 0.5 makes that 25 and 50 cents,
+/// 0.7 makes it 11 and 21, 1 puts every note on its target, 0 none.
+fn pull(off: f64, correct: f64) -> f64 {
+    let far = 50.0 * (1.0 - correct) / correct.max(1e-9);
+    if off.abs() >= far {
+        1.0
+    } else {
+        smoothstep(2.0 * off.abs() / far - 1.0)
+    }
+}
+
 /// Decide every note's plan. `secs_per_beat(take_secs)` is the song's
 /// beat length where the take is at that moment.
 pub fn plan(
@@ -582,13 +597,14 @@ pub fn plan(
                 (None, None) => (n.center, "keep"),
             },
         };
-        // an explicit pitch is where the note goes; `correct` scales a
-        // snap (scale or melody)
-        let amount = match why {
-            "scale" | "melody" => s.correct.unwrap_or(1.0),
-            _ => 1.0,
-        };
-        let to = n.center + amount * (target - n.center);
+        // an explicit pitch is where the note goes; a snap (scale or
+        // melody) lets good notes be
+        let off = target - n.center;
+        let to = n.center
+            + off * match why {
+                "scale" | "melody" => pull(off, s.correct.unwrap_or(1.0)),
+                _ => 1.0,
+            };
         plans.push(Plan {
             from: n.center,
             to,
@@ -1406,6 +1422,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn bad_notes_land_and_good_ones_are_left_alone() {
+        for off in [-90.0, -3.0, 0.0, 12.0, 400.0] {
+            assert_eq!(pull(off, 1.0), 1.0);
+            assert_eq!(pull(off, 0.0), 0.0);
+        }
+        assert_eq!(pull(-10.0, 0.7), 0.0);
+        assert_eq!(pull(-22.0, 0.7), 1.0);
+        // stricter never pulls less, and no note is left further off than
+        // about half the distance at which it lands
+        for off in 0..=100 {
+            let off = off as f64;
+            for c in 1..=10 {
+                let c = 0.1 * c as f64;
+                assert!(pull(off, c) >= pull(off, c - 0.1), "{} cents at {}", off, c);
+                let left = off * (1.0 - pull(off, c));
+                assert!(left <= 0.56 * 50.0 * (1.0 - c) / c + 1e-9, "{} cents at {}", off, c);
+            }
+        }
+        // in a take: A3 6 cents flat stays the sung note, B3 40 flat lands
+        let rate = 24000.0;
+        let x = sing(&|t| if t < 0.6 { 5694.0 } else { 5860.0 }, 1.2, rate);
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let mut req = Request {
+            scale: Some(Scale::parse("A:minor").unwrap()),
+            ..Default::default()
+        };
+        req.defaults.correct = Some(0.7);
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        assert_eq!(plans[0].to, plans[0].from);
+        assert!((plans[1].to - 5900.0).abs() < 1e-6, "{}", plans[1].to);
     }
 
     #[test]
