@@ -1,0 +1,16 @@
+name: page turner
+on: { push: { branches: [lab/page-turner] } }
+permissions: { contents: read }
+concurrency: { group: lab-page-turner, cancel-in-progress: true }
+jobs:
+  turn:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: |
+          s=0; bash lab/pages.sh 2>&1 | tee pages.txt || s=$?
+          (echo '```'; cat pages.txt; echo '```') >> "$GITHUB_STEP_SUMMARY"; exit $s
+        shell: bash
