@@ -204,6 +204,8 @@ struct Scene {
     /// so every meter has something to say.
     playing: bool,
     sky: bool,
+    /// The text of the sound that is chosen, if not Init.
+    patch: &'static str,
     /// Opened with this song. It plays, or waits if `--keys` offers its tracks.
     song: &'static str,
     /// Opened with `--keys`, on a computer without MIDI.
@@ -218,6 +220,7 @@ const OPENING: Scene = Scene {
     scale: 1.0,
     playing: false,
     sky: false,
+    patch: "",
     song: "",
     keys: "",
     click: None,
@@ -245,6 +248,9 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
     ui.show_sky(scene.sky);
     ui.set_midi_missing(!scene.keys.is_empty());
     ui.show_page(scene.page);
+    if !scene.patch.is_empty() {
+        patina::patch::load(&mut vm.lock(), scene.patch).expect("a patch the engine knows");
+    }
     if playing {
         let mut vm = vm.lock();
         let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
@@ -497,6 +503,27 @@ fn main() {
             name: "app-mix",
             page: 4,
             ..playing
+        },
+        Scene {
+            name: "app-play",
+            page: 5,
+            patch: include_str!("../patches/growler.patch"),
+            click: Some(pos2(640.0, 250.0)), // in the first macro's window
+            ..OPENING
+        },
+        Scene {
+            name: "app-small-play",
+            page: 5,
+            size: WINDOW_MIN,
+            patch: "macro bright=0.6 cutoff=200..9000 resonance=0.2..0.8 filter_env=0..4\n\
+                    macro dirt=0.3 drive=1..4 shaper=0..18 fuzz=0..0.6\n\
+                    macro air=0.5 noise_osc=0..0.3 noise_cutoff=400..12000\n\
+                    macro far=0.4 reverb_wet=0..0.6 reverb_decay=0.4..0.95 echo=0..0.4 spring=0..0.3\n\
+                    macro slow=0.2 attack=0.002..2 release=0.05..6\n\
+                    macro hollow=0.7 pulse_width=0.5..0.9\n\
+                    macro wide=0.5 supersaw_detune=0..1 supersaw_mix=0..1\n\
+                    macro short=0.4 decay=2..0.05 sustain=1..0\n",
+            ..OPENING
         },
         Scene {
             name: "app-sky",
