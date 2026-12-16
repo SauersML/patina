@@ -329,6 +329,16 @@ fn db(ratio: f32) -> f32 {
     10.0 * ratio.max(1e-12).log10()
 }
 
+/// One band of a track's EQ.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Band {
+    /// The song does not use it.
+    Free,
+    Set { gain: f32, hz: f32, q: f32 },
+    /// An automation moves it.
+    Rides,
+}
+
 struct Track {
     name: String,
     channel: u16,
@@ -342,9 +352,9 @@ struct Track {
     /// When the song has it at less than 1/50 of its highest: a fade from or
     /// to nothing.
     down: Vec<Range<f64>>,
-    /// Its `stereo=`, and whether the song sets its EQ.
+    /// Its `stereo=`, and its EQ's low shelf and bell.
     stereo: f32,
-    eq: bool,
+    eq: [Band; 2],
     /// Another track is keyed, excited or bent by it: it may be silent.
     feeds: bool,
     /// It sounds because of another: an exciter, a route.
@@ -514,6 +524,24 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         (at, later.into_iter().chain(set).any(|(_, v)| v != at))
     };
     let fader = |channel: u16| knob(Param::TrackGain, channel);
+    // (a band's gain, frequency and width, and the EQ's own where the song says nothing)
+    let bell = [(Param::EqMid, 0.0), (Param::EqMidFreq, 1000.0), (Param::EqMidQ, 0.7)];
+    let shelf_band = [(Param::EqLow, 0.0), (Param::EqLowFreq, 100.0)];
+    let eq_band = |channel: u16, knobs: &[(Param, f32)]| {
+        let written = |p: Param| {
+            let sets = |e: &crate::song::SongEvent| {
+                matches!(e.kind, EventKind::Param { param, channel: c, .. } if (param, c) == (p, channel))
+            };
+            song.events.iter().any(sets).then(|| knob(p, channel))
+        };
+        let set: Vec<Option<(f32, bool)>> = knobs.iter().map(|k| written(k.0)).collect();
+        let at = |k: usize| set.get(k).copied().flatten().map_or(knobs.get(k).map_or(0.7, |k| k.1), |v| v.0);
+        match () {
+            _ if set.iter().flatten().any(|v| v.1) => Band::Rides,
+            _ if set[0].is_none() => Band::Free,
+            _ => Band::Set { gain: at(0), hz: at(1), q: at(2) },
+        }
+    };
     let down = |channel: u16| -> Vec<Range<f64>> {
         let set = song.events.iter().filter_map(|e| match e.kind {
             EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.time - zero, value)),
@@ -544,7 +572,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
             rides: fader(*channel).1,
             down: down(*channel),
             stereo: knob(Param::TrackStereo, *channel).0,
-            eq: sets(|p, _| matches!(p, Param::EqLow | Param::EqMid), Some(*channel)),
+            eq: [eq_band(*channel, &shelf_band), eq_band(*channel, &bell)],
             feeds: feeds.contains(channel),
             fed: fed.contains(channel),
             ear: Ear::new(),
@@ -995,7 +1023,7 @@ mod tests {
             rides: false,
             down: Vec::new(),
             stereo: 1.0,
-            eq: false,
+            eq: [Band::Free; 2],
             feeds: false,
             fed: false,
             ear: Ear::new(),
@@ -1133,18 +1161,22 @@ mod tests {
             song(&[("bass", 1, &bass), ("pad", 2, &pad)])
         };
         let mut before = hear(1.0);
-        // (it has an EQ already: no other is suggested)
-        before.tracks[1].eq = true;
+        // (an automation moves its EQ: nothing is suggested there)
+        before.tracks[1].eq = [Band::Rides; 2];
         let report = before.report(false, &[]);
         assert!(report.contains("1. bass is hidden"), "{report}");
         let gain = report.split("Try: bass gain=").nth(1).and_then(|s| s.split(' ').next()?.parse().ok());
         let after = hear(gain.unwrap_or_else(|| panic!("{report}"))).report(false, &[]);
         assert!(!after.contains("is hidden"), "{after}");
         // a fader at its end leaves the cut
-        before.tracks[1].eq = false;
+        before.tracks[1].eq = [Band::Free; 2];
         before.tracks[0].fader = 4.0;
         let report = before.report(false, &[]);
-        assert!(report.contains("Try: pad with eq_low=-"), "{report}");
+        assert!(report.contains("Try: pad with eq_low=-") && report.contains(" eq_low_freq=150 lets"), "{report}");
+        // and an EQ that is there is turned, not written twice
+        before.tracks[1].eq[0] = Band::Set { gain: 1.0, hz: 140.0, q: 0.7 };
+        let report = before.report(false, &[]);
+        assert!(report.contains("Try: pad with eq_low=-") && report.contains(" (now 1) lets"), "{report}");
     }
 
     #[test]
@@ -1417,6 +1449,19 @@ mod tests {
         assert!((heard.tracks[1].fader, heard.tracks[1].rides) == (0.25, true));
         assert_eq!(heard.onsets.iter().filter(|o| o.0 == heard.tracks[1].channel).count(), 4);
         assert!(heard.report(false, &[]).contains("LUFS"));
+    }
+
+    #[test]
+    fn it_knows_the_eq_that_is_written() {
+        let eq = |line: &str, more: &str| {
+            let text = format!("bpm 120\ntail 0\ntrack a {line}\nC4:4\n{more}");
+            hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default(), None).tracks[0].eq
+        };
+        assert_eq!(eq("eq_high=3", ""), [Band::Free; 2]);
+        let bell = Band::Set { gain: 2.0, hz: 210.0, q: 0.7 };
+        assert_eq!(eq("eq_mid=2 eq_mid_freq=210", ""), [Band::Free, bell]);
+        assert_eq!(eq("eq_low=-4", ""), [Band::Set { gain: -4.0, hz: 100.0, q: 0.7 }, Band::Free]);
+        assert_eq!(eq("eq_low=-4", "automate a.eq_low\n-4 -8:2\n")[0], Band::Rides);
     }
 
     #[test]

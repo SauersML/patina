@@ -37,15 +37,19 @@ const LIMITED_SHARE: f32 = 0.1;
 /// lost attacks it has to bring out.
 const HEARD_WELL: f32 = 0.3;
 const MOST: f32 = 0.66;
-/// How far a suggested fader goes, dB, and the end of its way; a cut goes no
-/// further than CUT_DB. (What needs more needs something else.)
+/// How far a suggested fader goes up, dB, and the end of its way; what is
+/// taken from the one that covers goes no further than LESS_DB. (What needs
+/// more needs something else.)
 const STEPS_DB: [f32; 6] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0];
-const CUT_DB: f32 = 6.0;
+const LESS_DB: f32 = 6.0;
 const FADER_TOP: f32 = 4.0;
 /// Two that fight in the low end for less of the song than this may.
 const LOW_END_SHARE: f32 = 0.1;
-/// A kick that covers more of a bass's attacks than this is told.
+/// A kick that covers more of a bass's attacks than this is told, if they are
+/// that many. A bass has most of its loudness below BASS_HZ.
 const UNDER_THE_KICK: f32 = 0.4;
+const UNDER_THE_KICK_LEAST: usize = 5;
+const BASS_HZ: f32 = 200.0;
 /// A narrower `stereo=` than this is no cure: the two sides are opposite.
 const NARROWEST: f32 = 0.195;
 /// A note this far under its track's level makes no sound. (A ghost note on a
@@ -92,40 +96,49 @@ impl From<String> for Advice {
 enum Move {
     /// A fader, by so many dB.
     Turn(f32),
-    /// The EQ around this frequency, down by so many dB.
-    Cut(f32, f32),
+    /// The EQ's low shelf or its bell, from the gain it `was` at, if the song
+    /// uses it, to another.
+    Cut { low: bool, hz: f32, q: f32, was: Option<f32>, to: f32 },
 }
 
 impl Move {
-    /// An EQ's knobs for a cut, and how a song writes them. (The bell goes no
-    /// lower than 100 Hz.)
-    fn knobs(hz: f32, db: f32) -> ([(EqKnob, f32); 2], String) {
-        match hz {
-            f if f < 150.0 => {
-                ([(EqKnob::LowFreq, 150.0), (EqKnob::LowGain, -db)], format!("eq_low=-{db} eq_low_freq=150"))
-            }
-            f => {
-                let f = f.min(10_000.0).round();
-                ([(EqKnob::MidFreq, f), (EqKnob::MidGain, -db)], format!("eq_mid=-{db} eq_mid_freq={f}"))
-            }
-        }
-    }
-
     /// What it does to the power at each of these frequencies.
     fn power<const B: usize>(self, centre: &[f32; B]) -> [f32; B] {
-        let (hz, db) = match self {
+        let (low, hz, q, was, to) = match self {
             Move::Turn(db) => return [10f32.powf(db / 10.0); B],
-            Move::Cut(hz, db) => (hz, db),
+            Move::Cut { low, hz, q, was, to } => (low, hz, q, was.unwrap_or(0.0), to),
         };
-        let mut eq = Eq3::new(RATE);
-        Self::knobs(hz, db).0.iter().for_each(|(knob, v)| eq.set(*knob, *v));
-        let mut re: Vec<f32> = (0..N).map(|i| eq.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
-        let mut im = vec![0.0; N];
-        crate::spectral::fft(&mut re, &mut im, false);
-        centre.map(|f| {
-            let k = (f * N as f32 / RATE).round() as usize;
-            re[k] * re[k] + im[k] * im[k]
-        })
+        let response = |gain: f32| -> [f32; B] {
+            let mut eq = Eq3::new(RATE);
+            let knobs = match low {
+                true => vec![(EqKnob::LowFreq, hz), (EqKnob::LowGain, gain)],
+                false => vec![(EqKnob::MidFreq, hz), (EqKnob::MidQ, q), (EqKnob::MidGain, gain)],
+            };
+            knobs.into_iter().for_each(|(knob, v)| eq.set(knob, v));
+            let mut re: Vec<f32> = (0..N).map(|i| eq.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
+            let mut im = vec![0.0; N];
+            crate::spectral::fft(&mut re, &mut im, false);
+            centre.map(|f| {
+                let k = (f * N as f32 / RATE).round() as usize;
+                re[k] * re[k] + im[k] * im[k]
+            })
+        };
+        let (before, after) = (response(was), response(to));
+        std::array::from_fn(|b| after[b] / before[b].max(1e-12))
+    }
+
+    /// How a song writes a cut.
+    fn knobs(self) -> String {
+        match self {
+            Move::Turn(_) => String::new(),
+            Move::Cut { low, hz, was, to, .. } => {
+                let band = if low { "eq_low" } else { "eq_mid" };
+                match was {
+                    Some(was) => format!("{band}={to} (now {was})"),
+                    None => format!("{band}={to} {band}_freq={hz}"),
+                }
+            }
+        }
     }
 }
 
@@ -300,8 +313,23 @@ impl Heard {
     fn line(&self, who: &[usize], what: Move) -> String {
         and(who.iter().map(|t| match what {
             Move::Turn(db) => self.turn(&self.tracks[*t], db),
-            Move::Cut(hz, db) => format!("{} with {}", self.tracks[*t].name, Move::knobs(hz, db).1),
+            cut => format!("{} with {}", self.tracks[*t].name, cut.knobs()),
         }))
+    }
+
+    /// Track `t` with so many dB less around `hz`: in the shelf or the bell,
+    /// with the frequency the song has there, if it uses it; None where an
+    /// automation moves it. (The bell goes no lower than 100 Hz.)
+    fn cut(&self, t: usize, hz: f32, db: f32) -> Option<Move> {
+        let low = hz < 150.0;
+        match self.tracks[t].eq[usize::from(!low)] {
+            Band::Rides => None,
+            Band::Set { gain, hz, q } => Some(Move::Cut { low, hz, q, was: Some(gain), to: gain - db }),
+            Band::Free => {
+                let hz = if low { 150.0 } else { hz.min(10_000.0).round() };
+                Some(Move::Cut { low, hz, q: 0.7, was: None, to: -db })
+            }
+        }
     }
 
     /// Three ways to bring the tracks `under` out from `by`, which covers them
@@ -322,8 +350,8 @@ impl Heard {
         };
         let covers = [by];
         let up = |db: f32| under.iter().all(|t| room(t, db)).then_some(Move::Turn(db));
-        let cut = |db: f32| (db <= CUT_DB && !self.tracks[by].eq).then_some(Move::Cut(hz, db));
-        let down = |db: f32| Some(Move::Turn(-db));
+        let cut = |db: f32| self.cut(by, hz, db).filter(|_| db <= LESS_DB);
+        let down = |db: f32| (db <= LESS_DB).then_some(Move::Turn(-db));
         let ways: [(&[usize], &dyn Fn(f32) -> Option<Move>); 3] = [(under, &up), (&covers, &cut), (&covers, &down)];
         let (mut out, mut most): (Option<(f32, Tried)>, Option<Tried>) = (None, None);
         for (who, way) in ways {
@@ -384,11 +412,18 @@ impl Heard {
 
     /// The last word when no move is enough.
     fn nothing_helps(&self, tried: &Tried, brings: &str) -> Advice {
-        let line = self.line(&tried.who, tried.what);
+        let who = match tried.who.as_slice() {
+            [one] => self.tracks[*one].name.as_str(),
+            _ => "all of them",
+        };
+        let what = match tried.what {
+            Move::Turn(db) => format!("{who} {} dB {}", db.abs(), if db > 0.0 { "up" } else { "down" }),
+            Move::Cut { hz: f, was, to, .. } => format!("{} dB less of {who} around {}", was.unwrap_or(0.0) - to, hz(f)),
+        };
         let most = match tried.hides {
-            Some(t) => format!(": {line} would do, but then {} is hidden", self.tracks[t].name),
+            Some(t) => format!(": {what} would do, but then {} is hidden", self.tracks[t].name),
             None if tried.heard < 0.01 => String::new(),
-            None => format!(": the most is {brings}, with {line}"),
+            None => format!(": the most is {brings}, with {what}"),
         };
         Advice::Tried(format!("No fader and no cut is enough{most}. That leaves another octave, moment or sound."))
     }
@@ -468,7 +503,10 @@ impl Heard {
         let each = under.iter().zip(shares(&tried.who, tried.what));
         let each = and(each.map(|(h, s)| format!("{:.0} % of {}", 100.0 * s, self.tracks[h.track].name)));
         Some(match tried.enough {
-            true => Advice::Try(format!("{} lets {each} through", self.line(&tried.who, tried.what))),
+            true => {
+                let lets = if tried.who.len() > 1 { "let" } else { "lets" };
+                Advice::Try(format!("{} {lets} {each} through", self.line(&tried.who, tried.what)))
+            }
             false => self.nothing_helps(&tried, &each),
         })
     }
@@ -584,7 +622,8 @@ impl Heard {
             let Some(first) = lost.first() else { continue };
             let (track, kick) = (&self.tracks[t], &self.tracks[first.1.by].name);
             let told = |f: &Finding| f.kind == "low end" && [&track.name, kick].iter().all(|n| f.tracks.contains(n));
-            if lost.len() < 3 || lost.len() as f32 <= UNDER_THE_KICK * own.len() as f32 || out.iter().any(told) {
+            let many = lost.len() >= UNDER_THE_KICK_LEAST && lost.len() as f32 > UNDER_THE_KICK * own.len() as f32;
+            if !many || self.most_at(track) > BASS_HZ || out.iter().any(told) {
                 continue;
             }
             let mut places: Vec<usize> = lost.iter().map(|a| self.place(a.0)).collect();
@@ -699,7 +738,10 @@ impl Heard {
                     };
                     let most = who.iter().copied().max_by(|a, b| share(*a).total_cmp(&share(*b)));
                     let less: Vec<usize> = who.iter().copied().filter(|t| Some(*t) != most).collect();
-                    format!("{} with eq_low=-6 eq_low_freq=150", names(&less))
+                    and(less.iter().map(|t| match self.cut(*t, 0.0, 6.0) {
+                        Some(cut) => self.line(&[*t], cut),
+                        None => format!("a lower eq_low on {}", self.tracks[*t].name),
+                    }))
                 }
             };
             out.push(Finding {

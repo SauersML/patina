@@ -215,10 +215,12 @@ mod tests {
         assert!(got[0].1.abs() < 6.0, "{got:?}");
         assert!(read(|t| tone(69.0, 0.0, t), &[(0.0, 0.15, 69.0)]).is_empty());
         assert!(read(|_| 0.0, &[(0.0, 2.0, 69.0)]).is_empty());
-        // a strong line 87 cents over the key, and the note's own partials
+        // a strong line 87 cents over the key is another's: the note's own
+        // two partials are read
         let sine = |f: f32, t: f32| (std::f32::consts::TAU * f * t).sin();
         let other = |t: f32| 0.3 * sine(hz(66.87), t) + 0.02 * (sine(hz(78.0), t) + sine(3.0 * hz(66.0), t));
-        assert!(read(other, &[(0.0, 2.0, 66.0)]).is_empty());
+        let got = read(other, &[(0.0, 2.0, 66.0)]);
+        assert!(got.len() == 1 && got[0].1.abs() < 3.0, "{got:?}");
         // an open string a semitone over it, twice as strong: what can be read
         // of the note is its own
         let ringing = |t: f32| tone(66.0, 5.0, t) + 0.2 * sine(hz(67.0), t);

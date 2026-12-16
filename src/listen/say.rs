@@ -65,7 +65,7 @@ impl Heard {
     }
 
     /// The frequency where most of a track is.
-    fn most_at(&self, t: &Track) -> f32 {
+    pub(super) fn most_at(&self, t: &Track) -> f32 {
         let in_band = |b: usize| self.bank.weight[b] * t.ear.power.iter().map(|p| p[b]).sum::<f32>();
         self.bank.centre[(0..BANDS).max_by(|&a, &b| in_band(a).total_cmp(&in_band(b))).unwrap_or(0)]
     }
