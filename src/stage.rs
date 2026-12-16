@@ -9,8 +9,11 @@
 //
 // WHAT CAN NEVER CHANGE once somebody has saved a song: a plug-in's codes, the
 // order of its instruments, and the order of its knobs. Hosts find automation
-// by a knob's place in the list. New knobs and instruments go at the end, and
-// into tests/data/guitar_knobs.txt or piano_knobs.txt.
+// by a knob's place in the list. New knobs go at the end, and into
+// tests/data/guitar_knobs.txt or piano_knobs.txt. A choice never gets another
+// entry, not even at its end: VST3 stores automation as a share of the way, so
+// today's Nylon would become the third guitar. That one takes a knob of its
+// own, or a plug-in.
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, ParamDef};
 use crate::song::{parse_song_text, Param, Player};
@@ -313,6 +316,36 @@ mod tests {
                 assert!((0.02..0.95).contains(&loud), "{preset} peaks at {loud}");
             }
         }
+    }
+
+    /// The synth's drums are on MIDI channel 10 and its very lowest keys. A
+    /// piano and a guitar have none: channel 10 is like any other, and those
+    /// keys, which neither of them has, are silent.
+    #[test]
+    fn no_key_is_a_drum() {
+        for (plug, note) in [(&PIANO, 60), (&GUITAR, 45)] {
+            let mut vm = ready(plug, 0);
+            host_params::note_on(&mut vm, 0, 0, 0.8);
+            assert!(peak(&mut vm, 0.3) < 1e-4, "{} has a drum", plug.name);
+            let play = |channel: u8| {
+                let mut vm = ready(plug, 0);
+                host_params::note_on(&mut vm, channel, note, 0.8);
+                let loud = peak(&mut vm, 0.3);
+                assert!(loud > 0.005, "{}: {note} on channel {channel} peaks at {loud}", plug.name);
+                host_params::note_off(&mut vm, channel, note);
+                (0..9_600).map(|_| vm.render_next()).collect::<Vec<_>>()
+            };
+            assert!(play(9) == play(0), "{}: {note} is another note on channel 10", plug.name);
+        }
+    }
+
+    /// Hosts keep a bounce open as long as the plug-in says it rings.
+    #[test]
+    fn a_bounce_waits_for_the_strings() {
+        for plug in &PLUGS[1..] {
+            assert!(plug.tail_seconds(|_| 0.0) >= 15.0, "{}", plug.name);
+        }
+        assert_eq!(SYNTH.tail_seconds(|_| 0.0), host_params::tail_seconds(|_| 0.0));
     }
 
     /// A key held through a switch stays on its instrument, to the sample; the
