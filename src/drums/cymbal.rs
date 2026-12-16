@@ -254,6 +254,12 @@ impl Stick {
         }
     }
 
+    /// The same stick with another time constant; 3 ms to begin with.
+    pub(super) fn lasting(mut self, seconds: f32) -> Self {
+        self.env_k = rc_coef(seconds, self.sample_rate);
+        self
+    }
+
     /// Set the corner above which the stick is dull; 13 kHz to begin with.
     pub(super) fn reach(&mut self, hz: f32) {
         self.lp_k = crate::smoothing::one_pole(hz, self.sample_rate);

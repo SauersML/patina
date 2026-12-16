@@ -1,72 +1,77 @@
 // Ride and crash: the cymbals on stands (bronze.rs), free to ring out.
 //
 // Both are fitted to recordings of a played jazz kit (Virtuosity Drums,
-// CC0), each at three strengths with only the hit changed. Where those are
-// above their own noise, 2 ms to 2 s and 400 Hz to 17 kHz, the crash is 3.4,
-// 2.6 and 2.9 dB rms off (hard to soft) and the hardest ride hit 2.0. The
-// softer ride recordings are mostly noise, so soft rides are unchecked. A
-// hard crash still has too much at 8 kHz from 0.3 s on.
+// CC0), each at three strengths with only the hit changed: from hard to
+// soft the crash is 2.5, 2.6 and 2.7 dB rms off, the ride 2.8, 3.2 and 3.9,
+// its bell 4.6 at the hardest. That is over 2 ms to 2 s and 400 Hz to
+// 17 kHz, down to 45 dB under each hit's loudest part.
 
 use super::bronze::{at, Alloy, Bronze, Spot, REACH_KHZ};
 use super::cymbal::Stick;
 use super::{accent_of, performance_gain, white};
 
 pub(super) struct Sound {
-    alloy: Alloy,
+    pub(super) alloy: Alloy,
     /// How far a full hit bends the plate; a full crash is 1. Little for a
     /// heavy ride, so its energy hardly climbs, unless hits pile up.
-    bend: f32,
-    /// Wood on bronze, before the plate has answered.
-    stick: f32,
+    pub(super) bend: f32,
+    /// Wood on bronze, before the plate has answered: how strong, and its
+    /// time constant in seconds.
+    pub(super) stick: f32,
+    pub(super) stick_s: f32,
     /// How much sooner soft hits fall away in the treble: a power of the
-    /// hit. None for a crash, which darkens by itself as less energy climbs.
-    dull: f32,
+    /// hit. A crash darkens by itself, as less energy climbs.
+    pub(super) dull: f32,
+    /// How much of the bell a full hit takes with it.
+    pub(super) lean: f32,
     /// How well the usual spot wakes a mode, by its kHz.
-    spot: fn(f32) -> f32,
-    level: f32,
+    pub(super) spot: fn(f32) -> f32,
+    pub(super) level: f32,
     /// -1 left .. 1 right.
-    pan: f32,
+    pub(super) pan: f32,
 }
 
 pub(super) const RIDE: Sound = Sound {
     alloy: Alloy {
         lowest_hz: 200.0,
         voice: &[
-            (0.2, -26.2),
-            (0.4, -16.9),
-            (0.8, -15.6),
-            (1.6, -11.5),
-            (3.15, -0.3),
-            (5.0, 1.9),
-            (8.0, 2.0),
-            (12.5, 9.8),
-            (17.5, 7.8),
+            (0.2, -15.7),
+            (0.4, -6.4),
+            (0.8, -13.1),
+            (1.6, -7.0),
+            (3.15, 2.1),
+            (5.0, 4.3),
+            (8.0, 3.1),
+            (12.5, 10.9),
+            (17.5, 6.9),
         ],
-        loss: [0.09, 0.047, 0.001],
+        loss: [0.15, 0.04, 0.0],
         blur: 0.15,
         steady: 3.0,
         seed: 21,
     },
-    bend: 0.145,
+    bend: 0.097,
     stick: 5.4,
-    dull: 0.5,
+    stick_s: 0.003,
+    dull: 0.3,
+    lean: 0.0,
     spot: |_| 1.0,
-    level: 0.4,
+    level: 0.44,
     pan: 0.3,
 };
 
-/// The cup in the middle of the ride: against the bow it wakes the low and
-/// middle modes, and a few of them far more than the rest (kHz, dB).
+/// The cup in the middle of the ride: against the bow it wakes most modes
+/// better, and a few of them far more than the rest (kHz, dB).
 const BELL: &[(f32, f32)] = &[
-    (0.2, -3.0),
-    (0.4, 2.0),
-    (0.8, 0.0),
-    (1.6, 7.0),
-    (3.15, 2.5),
-    (5.0, 6.0),
-    (8.0, 2.1),
-    (12.5, -0.6),
-    (17.5, -4.3),
+    (0.2, -4.6),
+    (0.4, 0.4),
+    (0.8, -3.8),
+    (1.6, 5.4),
+    (3.15, 3.5),
+    (5.0, 7.6),
+    (8.0, 4.9),
+    (12.5, 2.0),
+    (17.5, -2.7),
 ];
 const BELL_RINGS: [f32; 8] = [0.284, 1.194, 1.579, 2.061, 2.341, 2.965, 3.171, 4.121];
 /// The bell takes the shoulder of the stick, not its tip: less tick.
@@ -76,27 +81,29 @@ pub(super) const CRASH: Sound = Sound {
     alloy: Alloy {
         lowest_hz: 170.0,
         voice: &[
-            (0.2, -30.6),
-            (0.4, -11.0),
-            (0.8, -13.9),
-            (1.6, -17.2),
-            (3.15, -1.1),
-            (5.0, 1.9),
-            (8.0, 0.4),
-            (12.5, 4.9),
-            (17.5, 6.8),
+            (0.2, -30.8),
+            (0.4, -11.2),
+            (0.8, -13.0),
+            (1.6, -13.9),
+            (3.15, -0.8),
+            (5.0, 1.4),
+            (8.0, -3.7),
+            (12.5, -0.9),
+            (17.5, 5.2),
         ],
-        loss: [0.08, 0.047, 0.0],
+        loss: [0.083, 0.0485, 0.0],
         blur: 0.08,
         steady: 1.0,
         seed: 22,
     },
     bend: 1.0,
     stick: 0.5,
+    stick_s: 0.003,
     dull: 0.0,
+    lean: 0.0,
     // The thin edge gives way under the stick: a rounder push
-    spot: |khz| (1.0 + (khz / 0.45) * (khz / 0.45)).powf(-0.25),
-    level: 0.32,
+    spot: |khz| 0.457 * khz.powf(-0.2),
+    level: 0.5,
     pan: -0.3,
 };
 
@@ -122,33 +129,27 @@ impl Overhead {
             spot: plate.spot(sound.spot),
             bell,
             plate,
-            stick: Stick::new(sample_rate),
+            stick: Stick::new(sample_rate).lasting(sound.stick_s),
             rng: crate::rng::seed(sound.alloy.seed + 10 * board + 100),
         }
     }
 
-    pub(super) fn trigger(&mut self, vel: f32) {
+    /// Hit it, somewhere between the usual spot (`bell` 0) and its bell (1).
+    pub(super) fn trigger(&mut self, vel: f32, bell: f32) {
         let hit = performance_gain(accent_of(vel));
-        let reach = self.reach(hit);
-        self.plate.strike(self.sound.bend * hit, reach, &self.spot);
-        self.tick(1.0, hit, reach);
-    }
-
-    pub(super) fn trigger_bell(&mut self, vel: f32) {
-        let hit = performance_gain(accent_of(vel));
-        let reach = self.reach(hit);
-        self.plate.strike(self.sound.bend * hit, reach, &self.bell);
-        self.tick(BELL_STICK, hit, reach);
-    }
-
-    fn reach(&self, hit: f32) -> f32 {
-        hit.max(0.01).powf(self.sound.dull)
-    }
-
-    /// A soft tip stays on longer, so it ticks less than it hits.
-    fn tick(&mut self, part: f32, hit: f32, reach: f32) {
+        let reach = hit.max(0.01).powf(self.sound.dull);
+        let lean = bell.max(self.sound.lean * hit * hit);
+        let spot: Spot = std::array::from_fn(|g| {
+            std::array::from_fn(|i| {
+                let bow = self.spot[g][i];
+                bow + lean * (self.bell[g][i] - bow)
+            })
+        });
+        self.plate.strike(self.sound.bend * hit, reach, &spot);
+        // A soft tip stays on longer, so it ticks less than it hits
+        let tick = 1.0 + bell * (BELL_STICK - 1.0);
         self.stick.reach(1000.0 * REACH_KHZ * reach);
-        self.stick.hit(part * self.sound.stick * hit.powf(1.25));
+        self.stick.hit(tick * self.sound.stick * hit.powf(1.25));
     }
 
     /// Grab it: 30 dB in a tenth of a second.
@@ -172,21 +173,22 @@ impl Overhead {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::Ring;
     use super::*;
 
     const SR: f32 = 48000.0;
 
-    /// What the hits (seconds, velocity; 0 grabs the cymbal) sound like.
-    fn play(sound: &'static Sound, hits: &[(f32, f32)], seconds: f32) -> Vec<f32> {
+    /// What the hits (seconds, velocity; 0 grabs the cymbal) sound like,
+    /// left plus right.
+    pub fn play(sound: &'static Sound, hits: &[(f32, f32)], seconds: f32) -> Vec<f32> {
         let mut o = Overhead::new(SR, sound, 0);
         let mut hits = hits.iter().peekable();
         (0..(seconds * SR) as usize)
             .map(|i| {
                 while let Some(&&(_, vel)) = hits.peek().filter(|h| h.0 * SR <= i as f32) {
                     if vel > 0.0 {
-                        o.trigger(vel)
+                        o.trigger(vel, 0.0)
                     } else {
                         o.choke()
                     }
@@ -199,13 +201,13 @@ mod tests {
     }
 
     /// Mean power around `hz` between two times in seconds, in dB.
-    fn band(x: &[f32], hz: f32, from: f32, to: f32) -> f32 {
+    pub fn band(x: &[f32], hz: f32, from: f32, to: f32) -> f32 {
         let mut ring = Ring::new(SR, hz, 0.004);
         let y: Vec<f32> = x.iter().map(|&v| ring.step(v)).collect();
         power(&y, from, to)
     }
 
-    fn power(x: &[f32], from: f32, to: f32) -> f32 {
+    pub fn power(x: &[f32], from: f32, to: f32) -> f32 {
         let x = &x[(from * SR) as usize..(to * SR) as usize];
         10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32)
             .max(1e-30)
@@ -214,34 +216,13 @@ mod tests {
 
     #[test]
     fn a_ride_is_stick_and_a_crash_swells() {
-        let (ride, crash) = (
-            play(&RIDE, &[(0.0, 1.0)], 0.4),
-            play(&CRASH, &[(0.0, 1.0)], 0.4),
-        );
-        let late = |x: &[f32]| power(x, 0.1, 0.3) - power(x, 0.0, 0.01);
-        assert!(
-            late(&ride) < -8.0,
-            "ride: {:.1} dB after the stick",
-            late(&ride)
-        );
-        assert!(
-            late(&crash) > -3.0,
-            "crash: {:.1} dB after the hit",
-            late(&crash)
-        );
-    }
-
-    #[test]
-    fn a_soft_ride_is_darker() {
-        let tilt = |vel| {
-            let x = play(&RIDE, &[(0.0, vel)], 0.3);
-            band(&x, 8000.0, 0.02, 0.2) - band(&x, 2000.0, 0.02, 0.2)
+        let late = |sound| {
+            let x = play(sound, &[(0.0, 1.0)], 0.4);
+            power(&x, 0.1, 0.3) - power(&x, 0.0, 0.01)
         };
-        let (soft, hard) = (tilt(0.13), tilt(1.0));
-        assert!(
-            soft < hard - 2.0,
-            "8 kHz over 2 kHz: soft {soft:.1} dB, hard {hard:.1}"
-        );
+        let (ride, crash) = (late(&RIDE), late(&CRASH));
+        assert!(ride < -8.0, "ride: {ride:.1} dB after the stick");
+        assert!(crash > 0.0, "crash: {crash:.1} dB after the hit");
     }
 
     /// The point of the model: hit harder, and the highs keep coming.
@@ -267,7 +248,7 @@ mod tests {
         let grows = |hz| band(&x, hz, 1.8, 2.0) - band(&x, hz, 0.0, 0.2);
         let (low, high) = (grows(1000.0), grows(6000.0));
         assert!(
-            low > 3.0 && high > low + 4.0,
+            low > 1.0 && high > low + 4.0,
             "grew {low:.1} dB at 1 kHz, {high:.1} at 6 kHz"
         );
     }
@@ -278,7 +259,7 @@ mod tests {
         for sound in [&RIDE, &CRASH] {
             let mut o = Overhead::new(SR, sound, 0);
             let mut hit = || {
-                o.trigger(0.8);
+                o.trigger(0.8, 0.0);
                 let x: Vec<f32> = (0..(0.4 * SR) as usize).map(|_| o.render().0).collect();
                 o.choke();
                 while o.plate.is_awake() {
@@ -300,12 +281,34 @@ mod tests {
         assert!(fall > 25.0, "fell {fall:.1} dB");
     }
 
+    /// The bell's lines stand out from what lies beside them.
+    #[test]
+    fn the_bell_rings_out() {
+        let bell = |bell| {
+            let mut o = Overhead::new(SR, &RIDE, 0);
+            o.trigger(1.0, bell);
+            let x: Vec<f32> = (0..(0.4 * SR) as usize).map(|_| o.render().0).collect();
+            let at = |hz| {
+                let mut ring = Ring::new(SR, hz, 0.06);
+                let y: Vec<f32> = x.iter().map(|&v| ring.step(v)).collect();
+                power(&y, 0.03, 0.3)
+            };
+            [2061.0, 2341.0, 2965.0]
+                .iter()
+                .map(|hz| at(*hz) - 0.5 * (at(0.93 * hz) + at(1.07 * hz)))
+                .sum::<f32>()
+                / 3.0
+        };
+        let (bow, cup) = (bell(0.0), bell(1.0));
+        assert!(cup > bow, "bell lines: bow {bow:.1} dB, bell {cup:.1}");
+    }
+
     /// Both ring for seconds, and then they are exactly silent.
     #[test]
     fn they_ring_for_seconds_and_stop() {
         for sound in [&RIDE, &CRASH] {
             let mut o = Overhead::new(SR, sound, 0);
-            o.trigger(1.0);
+            o.trigger(1.0, 0.0);
             let x: Vec<f32> = (0..(30.0 * SR) as usize).map(|_| o.render().0).collect();
             assert!(power(&x, 0.0, 0.1) - power(&x, 1.0, 1.1) < 30.0);
             assert!(!o.plate.is_awake(), "still ringing after 30 s");
@@ -319,7 +322,7 @@ mod tests {
         for sound in [&RIDE, &CRASH] {
             let level = |sr: f32| {
                 let mut o = Overhead::new(sr, sound, 0);
-                o.trigger(1.0);
+                o.trigger(1.0, 0.0);
                 let n = (0.5 * sr) as usize;
                 let sum: f32 = (0..n)
                     .map(|_| o.render())

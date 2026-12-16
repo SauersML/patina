@@ -15,11 +15,10 @@
 // "Phenomenological model for predicting stationary and non-stationary
 // spectra of wave turbulence in vibrating plates", Physica D 316, 2016).
 // With this one rule and nothing but the strength of the hit changed, one
-// crash follows recordings of a played one (Virtuosity Drums, CC0) at
-// three strengths from 2 ms to two seconds, 3.3 to 4.2 dB rms off from
-// 400 Hz to 17 kHz. (Their paper has the flow go with the square
-// of the energy, as in flat plates; for this crash its first power fits
-// better, and curved plates have reason to differ.)
+// crash follows recordings of a played one (Virtuosity Drums, CC0) at three
+// strengths from 2 ms to two seconds, 2.5 to 2.7 dB rms off from 400 Hz to
+// 17 kHz. (Their paper has the flow go with the square of the energy, as in
+// flat plates. For this crash the power makes little difference.)
 
 use super::{rc_coef, white};
 use std::f32::consts::TAU;
@@ -30,7 +29,7 @@ const GROUPS: usize = 30;
 /// Energy, decay and wander move at this pace; the modes run every sample.
 const TURNS_PER_S: f32 = 1500.0;
 /// How readily bronze passes energy up.
-const CLIMB: f32 = 90.0;
+const CLIMB: f32 = 200.0;
 /// The stick stays on for a third of a millisecond: its push falls 6 dB an
 /// octave from here.
 const PUSH_HZ: f32 = 450.0;

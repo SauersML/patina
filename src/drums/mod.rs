@@ -514,9 +514,9 @@ impl DrumMachine {
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),
             DrumVoice::PedalHat => self.hats.trigger_pedal(velocity),
-            DrumVoice::Ride => self.ride.trigger(velocity),
-            DrumVoice::Crash => self.crash.trigger(velocity),
-            DrumVoice::RideBell => self.ride.trigger_bell(velocity),
+            DrumVoice::Ride => self.ride.trigger(velocity, 0.0),
+            DrumVoice::Crash => self.crash.trigger(velocity, 0.0),
+            DrumVoice::RideBell => self.ride.trigger(velocity, 1.0),
             DrumVoice::CrashChoke => self.crash.choke(),
             // no sound yet (`has_sound`)
             _ => {}
