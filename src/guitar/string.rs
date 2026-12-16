@@ -407,6 +407,8 @@ pub struct GString {
     tick: u32,
     dirty_geom: bool,
     dirty_damp: bool,
+    /// the frets under the string moved, by the action
+    dirty_frets: bool,
     /// a slide crossed a fret this block
     click: bool,
     /// the length the coefficients were made for
@@ -491,6 +493,7 @@ impl GString {
             tick: 0,
             dirty_geom: false,
             dirty_damp: false,
+            dirty_frets: true,
             click: false,
             len_at_last: open_len,
         };
@@ -624,6 +627,7 @@ impl GString {
     pub fn set_action(&mut self, scale: f64) {
         self.action = scale.max(0.0);
         self.dirty_damp = true;
+        self.dirty_frets = true;
         // a higher string is pressed further: fretted notes go sharper
         // (the saddle keeps its factory setback)
         if !self.muted {
@@ -1212,13 +1216,15 @@ impl GString {
         // the harmonic finger: a Gaussian pad of the touch's width moving
         // as one, so its projection is the pluck's
         let h = self.touches[Touch::Harmonic as usize];
-        let g = 2.0 / (mu * l);
-        self.tip_c = 0.0;
-        for i in 0..k {
-            let kap = self.kap[i];
-            let p = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
-            self.tip[i] = p;
-            self.tip_c += g * self.b0[i] * p * p;
+        if h.r > 0.0 {
+            let g = 2.0 / (mu * l);
+            self.tip_c = 0.0;
+            for i in 0..k {
+                let kap = self.kap[i];
+                let p = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
+                self.tip[i] = p;
+                self.tip_c += g * self.b0[i] * p * p;
+            }
         }
         if geom {
             for pl in self.plucks.iter_mut() {
@@ -1226,7 +1232,24 @@ impl GString {
                 pluck_shape(&pl.spec, &self.kap[..k], &mut pl.shape);
             }
         }
-        self.frets_under();
+        // a pick that settles or slips away changes the damping at every
+        // sample: the frets stay where they are, the string only gives more
+        // or less there
+        if std::mem::take(&mut self.dirty_frets) || geom {
+            self.frets_under();
+        } else {
+            for j in 0..self.nbuzz {
+                self.buzz[j].compliance = self.give_at(j);
+            }
+        }
+    }
+
+    /// How far the string gives, one sample on, per newton at fret `j` of
+    /// the watch.
+    fn give_at(&self, j: usize) -> f64 {
+        let g = 2.0 / (self.mu * self.len);
+        let sv = &self.buzz_sin[j * MAX_MODES..][..self.k];
+        sv.iter().zip(&self.b0).map(|(s, b0)| g * b0 * s * s).sum()
     }
 
     /// The frets the string may hit, their clearances, and the contact
@@ -1292,7 +1315,6 @@ impl GString {
         }
         cand[..nc].sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let k = self.k;
-        let g = 2.0 / (self.mu * l);
         // where the frets stand now: a fret the string was watching keeps
         // its clearance if the new one is closer (it waits for the string,
         // see the header); one new to the watch waits wherever it stands
@@ -1304,14 +1326,11 @@ impl GString {
         for j in 0..self.nbuzz {
             let (_, x, target) = cand[j];
             let sv = &mut self.buzz_sin[j * MAX_MODES..(j + 1) * MAX_MODES];
-            let mut comp = 0.0;
-            for i in 0..k {
-                let s = (self.kap[i] * x).sin();
-                sv[i] = s;
-                comp += g * self.b0[i] * s * s;
+            for (s, kap) in sv.iter_mut().zip(&self.kap[..k]) {
+                *s = (kap * x).sin();
             }
             let clear = target.max(now(x));
-            self.buzz[j] = BuzzFret { x, target, clear, compliance: comp };
+            self.buzz[j] = BuzzFret { x, target, clear, compliance: self.give_at(j) };
             self.min_clear = self.min_clear.min(target);
             self.raised |= clear > target;
         }

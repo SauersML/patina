@@ -1,0 +1,31 @@
+name: who clicks now
+on:
+  push:
+    branches: ["speed-hare/who-clicks-now"]
+jobs:
+  who:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build main and this branch
+        run: |
+          git worktree add -q ../base origin/main
+          cp examples/performance.rs ../base/examples/
+          cargo build --release --no-default-features --example performance
+          (cd ../base && cargo build --release --no-default-features --example performance)
+          cp target/release/examples/performance head; cp ../base/target/release/examples/performance base
+      - name: Which buffers are slow
+        run: |
+          for exe in base head head base; do
+            echo "== $exe"; ./$exe --runs 5 piano piano-held piano-hush piano-one guitar guitar-held tape-knob spectral vocoder idle
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: The tests of what changed
+        run: |
+          cargo test --release --no-default-features --lib -- piano:: spectral:: body:: guitar:: 2>&1 | tail -80
