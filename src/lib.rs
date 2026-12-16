@@ -115,6 +115,8 @@ pub mod ui;
 
 #[cfg(any(feature = "plugin", feature = "editor", feature = "au"))]
 pub mod host_params;
+#[cfg(any(feature = "plugin", feature = "editor", feature = "au"))]
+pub mod stage;
 
 #[cfg(feature = "editor")]
 pub mod editor;

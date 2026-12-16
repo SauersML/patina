@@ -24,13 +24,14 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
     exit 0
 fi
 
-# Component identity — must match src/au/mod.rs (AU_TYPE/SUBTYPE/MANUFACTURER)
+# Component identity: one bundle, a component for each plug-in. The codes and
+# names must match src/stage.rs, type and manufacturer src/au/mod.rs.
 AU_TYPE="aumu"
-AU_SUBTYPE="Ptna"
 AU_MANU="Saur"
+synth="Ptna" guitar="PtGt" piano="PtPn"
 name="Patina" id="com.sauers.patina.component" view_factory="PatinaAUViewFactory"
 if [[ -n "${PATINA_TEST:-}" ]]; then
-    AU_SUBTYPE="Ptst"
+    synth="Ptst" guitar="TsGt" piano="TsPn"
     name="Patina Test" id="com.sauers.patina-test.component" view_factory="PatinaTestAUViewFactory"
 fi
 
@@ -59,6 +60,34 @@ else
     cp "target/$out/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
 fi
 printf 'BNDL????' > "$bundle/Contents/PkgInfo"
+
+# component SUBTYPE NAME DESCRIPTION
+component() {
+    cat <<COMPONENT
+		<dict>
+			<key>description</key>
+			<string>$3</string>
+			<key>factoryFunction</key>
+			<string>PatinaAUFactory</string>
+			<key>manufacturer</key>
+			<string>$AU_MANU</string>
+			<key>name</key>
+			<string>Sauers: $2</string>
+			<key>sandboxSafe</key>
+			<true/>
+			<key>subtype</key>
+			<string>$1</string>
+			<key>tags</key>
+			<array>
+				<string>Synthesizer</string>
+			</array>
+			<key>type</key>
+			<string>$AU_TYPE</string>
+			<key>version</key>
+			<integer>$version_int</integer>
+		</dict>
+COMPONENT
+}
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -89,28 +118,9 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
 	<string>$version</string>
 	<key>AudioComponents</key>
 	<array>
-		<dict>
-			<key>description</key>
-			<string>Circuit-modeled polyphonic synthesizer with tape, spring, and germanium fuzz</string>
-			<key>factoryFunction</key>
-			<string>PatinaAUFactory</string>
-			<key>manufacturer</key>
-			<string>$AU_MANU</string>
-			<key>name</key>
-			<string>Sauers: $name</string>
-			<key>sandboxSafe</key>
-			<true/>
-			<key>subtype</key>
-			<string>$AU_SUBTYPE</string>
-			<key>tags</key>
-			<array>
-				<string>Synthesizer</string>
-			</array>
-			<key>type</key>
-			<string>$AU_TYPE</string>
-			<key>version</key>
-			<integer>$version_int</integer>
-		</dict>
+$(component "$synth" "$name" "Circuit-modeled polyphonic synthesizer with tape, spring, and germanium fuzz")
+$(component "$guitar" "$name Guitar" "Steel-string and nylon-string guitar, from the pick to the room")
+$(component "$piano" "$name Piano" "Felt piano and concert grand, from the hammers to the room")
 	</array>
 </dict>
 </plist>
@@ -136,10 +146,12 @@ echo "[$(date '+%Y-%m-%d %H:%M:%S')] installed $name.component -> $components_di
 # Nudge the component registrar so hosts see the new build immediately
 killall -9 AudioComponentRegistrar 2>/dev/null || true
 
-if $validate; then
-    auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
-fi
-if $ship; then
-    echo "And the Intel half, through Rosetta:"
-    arch -x86_64 auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
-fi
+for subtype in "$synth" "$guitar" "$piano"; do
+    if $validate; then
+        auval -v "$AU_TYPE" "$subtype" "$AU_MANU"
+    fi
+    if $ship; then
+        echo "And the Intel half, through Rosetta:"
+        arch -x86_64 auval -v "$AU_TYPE" "$subtype" "$AU_MANU"
+    fi
+done

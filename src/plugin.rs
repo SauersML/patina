@@ -11,6 +11,9 @@
 // stepped integer whose positions read as the table's variant names, so a new
 // one needs nothing here.
 //
+// One bundle holds all of Patina's plug-ins (src/stage.rs): the code here is
+// the same for each, and `Which` says which one it is.
+//
 // Bundle with:
 //   cargo xtask bundle patina --release --no-default-features --features plugin
 
@@ -18,10 +21,12 @@ use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::*;
 use parking_lot::Mutex;
+use std::marker::PhantomData;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, Wheels};
+use crate::stage::{self, Plug};
 use crate::voice_manager::VoiceManager;
 
 // ---------------------------------------------------------------------------
@@ -52,8 +57,12 @@ fn build_choice_param(def: &ChoiceDef) -> IntParam {
         min: 0,
         max: variants.len() as i32 - 1,
     };
-    IntParam::new(def.name, def.default as i32, range)
-        .with_value_to_string(Arc::new(move |i| variants[i as usize].to_string()))
+    let mut knob = IntParam::new(def.name, def.default as i32, range);
+    // The choice of an instrument is made once and belongs to the project: it takes hold at the next key only
+    if def.param.is_none() {
+        knob = knob.non_automatable();
+    }
+    knob.with_value_to_string(Arc::new(move |i| variants[i as usize].to_string()))
         .with_string_to_value(Arc::new(move |s| {
             variants.iter().position(|v| *v == s).map(|i| i as i32)
         }))
@@ -80,9 +89,9 @@ impl PatinaParams {
     }
 }
 
-impl Default for PatinaParams {
-    fn default() -> Self {
-        let defs = host_params::param_defs();
+impl PatinaParams {
+    fn new(plug: &Plug) -> Self {
+        let defs = plug.param_defs();
         let controls = defs
             .iter()
             .map(|def| match def {
@@ -117,7 +126,28 @@ unsafe impl Params for PatinaParams {
 // The plugin
 // ---------------------------------------------------------------------------
 
-pub struct PatinaPlugin {
+/// Which of the plug-ins it is.
+pub trait Which: Send + Sync + 'static {
+    const PLUG: &'static Plug;
+}
+
+pub struct Synth;
+impl Which for Synth {
+    const PLUG: &'static Plug = stage::SYNTH;
+}
+pub struct Guitar;
+impl Which for Guitar {
+    const PLUG: &'static Plug = stage::GUITAR;
+}
+pub struct Piano;
+impl Which for Piano {
+    const PLUG: &'static Plug = stage::PIANO;
+}
+
+pub type PatinaPlugin = InHost<Synth>;
+
+pub struct InHost<W> {
+    which: PhantomData<W>,
     params: Arc<PatinaParams>,
     vm: VoiceManager,
     sample_rate: f32,
@@ -156,26 +186,27 @@ struct Spare {
 }
 
 impl Spare {
-    fn new(sample_rate: f32) -> Self {
+    fn new(plug: &Plug, sample_rate: f32) -> Self {
         Self {
-            vm: host_params::engine(sample_rate),
+            vm: plug.engine(sample_rate),
             sample_rate,
             fresh: true,
         }
     }
 }
 
-impl Default for PatinaPlugin {
+impl<W: Which> Default for InHost<W> {
     fn default() -> Self {
-        let params = Arc::new(PatinaParams::default());
+        let params = Arc::new(PatinaParams::new(W::PLUG));
         Self {
+            which: PhantomData,
             knobs: Knobs::new(&params.defs),
             wheels: Wheels::default(),
             clock: HostClock::default(),
             params,
-            vm: host_params::engine(44100.0),
+            vm: W::PLUG.engine(44100.0),
             sample_rate: 44100.0,
-            spare: Arc::new(Mutex::new(Spare::new(44100.0))),
+            spare: Arc::new(Mutex::new(Spare::new(W::PLUG, 44100.0))),
             played: false,
             refill: false,
             quiet: usize::MAX,
@@ -186,7 +217,7 @@ impl Default for PatinaPlugin {
     }
 }
 
-impl PatinaPlugin {
+impl<W: Which> InHost<W> {
     /// Set the engine just put in `vm` to the host's values.
     fn engine_changed(&mut self) {
         self.knobs.engine_changed();
@@ -202,7 +233,7 @@ impl PatinaPlugin {
     fn latency_samples(&self) -> u32 {
         let params = &self.params;
         let seconds = host_params::latency_seconds(|p| {
-            let at = params.defs.iter().position(|d| d.param() == p);
+            let at = params.defs.iter().position(|d| d.param() == Some(p));
             at.map_or(0.0, |i| params.value(i))
         });
         (seconds * self.sample_rate).round() as u32
@@ -219,7 +250,7 @@ impl PatinaPlugin {
     }
 
     fn tail_samples(&self) -> usize {
-        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
+        let tail = W::PLUG.tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
         (tail * self.sample_rate) as usize
     }
 
@@ -244,8 +275,8 @@ impl PatinaPlugin {
     }
 }
 
-impl Plugin for PatinaPlugin {
-    const NAME: &'static str = "Patina";
+impl<W: Which> Plugin for InHost<W> {
+    const NAME: &'static str = W::PLUG.name;
     const VENDOR: &'static str = "Sauers";
     const URL: &'static str = "https://github.com/SauersML/patina";
     const EMAIL: &'static str = "sauerslabs@gmail.com";
@@ -273,7 +304,7 @@ impl Plugin for PatinaPlugin {
         let spare = Arc::clone(&self.spare);
         Box::new(move |sample_rate| {
             // Built and freed outside the lock: a reset meanwhile must not wait
-            let mut next = Spare::new(sample_rate);
+            let mut next = Spare::new(W::PLUG, sample_rate);
             let mut spare = spare.lock();
             // (an `activate` at another rate since then has its own spare)
             if spare.sample_rate == sample_rate {
@@ -291,7 +322,7 @@ impl Plugin for PatinaPlugin {
     /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the
     /// file was saved, and does not stay where the last preset left it.
     fn filter_state(state: &mut PluginState) {
-        for def in host_params::param_defs() {
+        for def in W::PLUG.param_defs() {
             let start = match &def {
                 ParamDef::Float(f) => ParamValue::F32(f.default),
                 ParamDef::Choice(c) => ParamValue::I32(c.default as i32),
@@ -310,8 +341,8 @@ impl Plugin for PatinaPlugin {
         // restore a project
         if self.sample_rate != buffer_config.sample_rate {
             self.sample_rate = buffer_config.sample_rate;
-            self.vm = host_params::engine(self.sample_rate);
-            *self.spare.lock() = Spare::new(self.sample_rate);
+            self.vm = W::PLUG.engine(self.sample_rate);
+            *self.spare.lock() = Spare::new(W::PLUG, self.sample_rate);
             self.engine_changed();
         }
         self.told = self.latency_samples();
@@ -331,7 +362,7 @@ impl Plugin for PatinaPlugin {
                 self.refill = true;
             }
             // Reset again before the background task got to it
-            _ => self.vm = host_params::engine(self.sample_rate),
+            _ => self.vm = W::PLUG.engine(self.sample_rate),
         }
         self.engine_changed();
     }
@@ -424,10 +455,9 @@ impl Plugin for PatinaPlugin {
     }
 }
 
-impl ClapPlugin for PatinaPlugin {
-    const CLAP_ID: &'static str = "com.sauers.patina";
-    const CLAP_DESCRIPTION: Option<&'static str> =
-        Some("Circuit-modeled polyphonic synthesizer with tape, spring, and germanium fuzz");
+impl<W: Which> ClapPlugin for InHost<W> {
+    const CLAP_ID: &'static str = W::PLUG.clap_id;
+    const CLAP_DESCRIPTION: Option<&'static str> = Some(W::PLUG.about);
     const CLAP_MANUAL_URL: Option<&'static str> = None;
     const CLAP_SUPPORT_URL: Option<&'static str> =
         Some("https://github.com/SauersML/patina/issues");
@@ -438,14 +468,14 @@ impl ClapPlugin for PatinaPlugin {
     ];
 }
 
-impl Vst3Plugin for PatinaPlugin {
-    const VST3_CLASS_ID: [u8; 16] = *b"PatinaSynth00001";
+impl<W: Which> Vst3Plugin for InHost<W> {
+    const VST3_CLASS_ID: [u8; 16] = W::PLUG.vst3_id;
     const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
         &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
 }
 
-nice_export_clap!(PatinaPlugin);
-nice_export_vst3!(PatinaPlugin);
+nice_export_clap!(PatinaPlugin, InHost<Guitar>, InHost<Piano>);
+nice_export_vst3!(PatinaPlugin, InHost<Guitar>, InHost<Piano>);
 
 #[cfg(test)]
 mod tests {
@@ -540,8 +570,8 @@ mod tests {
 
     #[test]
     fn selector_positions_read_as_the_tables_names() {
-        let params = PatinaParams::default();
-        for (def, control) in params.defs.iter().zip(&params.controls) {
+        let all = stage::PLUGS.map(PatinaParams::new);
+        for (def, control) in all.iter().flat_map(|params| params.defs.iter().zip(&params.controls)) {
             let (ParamDef::Choice(def), Control::Choice(param)) = (def, control) else {
                 continue;
             };
@@ -557,9 +587,9 @@ mod tests {
     /// A value typed as it reads stays as it reads. In between it goes through the host's 0..1 and the knob's curve.
     #[test]
     fn values_read_the_same_when_typed_back() {
-        let params = PatinaParams::default();
+        let all = stage::PLUGS.map(PatinaParams::new);
         let mut wrong = Vec::new();
-        for (def, control) in params.defs.iter().zip(&params.controls) {
+        for (def, control) in all.iter().flat_map(|params| params.defs.iter().zip(&params.controls)) {
             let Control::Float(param) = control else {
                 continue;
             };
@@ -639,15 +669,15 @@ mod tests {
             request_callback: Some(no_request),
         };
 
-        pub struct Hosted {
-            plugin: Arc<Wrapper<PatinaPlugin>>,
+        pub struct Hosted<W: Which> {
+            plugin: Arc<Wrapper<InHost<W>>>,
             state: *const State,
         }
 
-        impl Hosted {
+        impl<W: Which> Hosted<W> {
             pub fn new() -> Self {
                 unsafe {
-                    let plugin = Wrapper::<PatinaPlugin>::new(&HOST);
+                    let plugin = Wrapper::<InHost<W>>::new(&HOST);
                     let raw: *const clap_plugin = plugin.clap_plugin.as_ptr();
                     assert!((*raw).init.unwrap()(raw));
                     let state = (*raw).get_extension.unwrap()(raw, c"clap.state".as_ptr()) as *const State;
@@ -686,7 +716,7 @@ mod tests {
             /// Every knob somewhere else than where it starts
             pub fn turn_every_knob(&self) {
                 let mut state = self.plugin.get_state_object();
-                for def in host_params::param_defs() {
+                for def in W::PLUG.param_defs() {
                     match (&def, state.params.get_mut(def.id())) {
                         (ParamDef::Float(f), Some(ParamValue::F32(v))) => *v = f.min + 0.3719 * (f.max - f.min),
                         (ParamDef::Choice(c), Some(ParamValue::I32(v))) => *v = (*v + 1) % c.variants.len() as i32,
@@ -701,16 +731,47 @@ mod tests {
     /// A saved project comes back value by value.
     #[test]
     fn a_saved_state_loads_into_a_fresh_plugin() {
-        let (saved, loaded) = (hosted::Hosted::new(), hosted::Hosted::new());
-        let start = saved.values();
-        saved.turn_every_knob();
-        loaded.load(&saved.save());
-        let (saved, loaded) = (saved.values(), loaded.values());
-        for def in host_params::param_defs() {
-            let id = def.id();
-            assert_ne!(saved[id], start[id], "`{id}` was not turned");
-            assert_eq!(loaded[id], saved[id], "`{id}` came back changed");
+        fn comes_back<W: Which>() {
+            let (saved, loaded) = (hosted::Hosted::<W>::new(), hosted::Hosted::<W>::new());
+            let start = saved.values();
+            saved.turn_every_knob();
+            loaded.load(&saved.save());
+            let (saved, loaded) = (saved.values(), loaded.values());
+            for def in W::PLUG.param_defs() {
+                let id = def.id();
+                assert_ne!(saved[id], start[id], "{}: `{id}` was not turned", W::PLUG.name);
+                assert_eq!(loaded[id], saved[id], "{}: `{id}` came back changed", W::PLUG.name);
+            }
         }
+        comes_back::<Synth>();
+        comes_back::<Guitar>();
+        comes_back::<Piano>();
+    }
+
+    /// Guitar and Piano through a host's whole round: a key sounds, a reset is
+    /// silent and keeps the instrument that was chosen, and the next key plays it.
+    #[test]
+    fn the_instruments_play_and_reset() {
+        fn round<W: Which>() {
+            let name = W::PLUG.name;
+            let mut plugin = InHost::<W>::default();
+            let mut desk = Desk::new(plugin.sample_rate, PluginApi::Clap);
+            let (_, choice, _) = plugin.params.param_map().remove(0);
+            unsafe { choice._internal_set_normalized_value(1.0) };
+            desk.block(&mut plugin);
+            let second = plugin.vm.keys_offers()[1].channel;
+            assert_eq!(plugin.vm.keys_channel(), second, "{name}");
+            for start in ["the first start", "a reset", "a reset without a spare engine"] {
+                assert!(desk.block(&mut plugin) < 1e-3, "{name}: {start} isn't silent");
+                let (voice_id, channel, key) = (VoiceID::Wildcard, Channel::Number(0), Key::Number(57));
+                desk.events.push(NoteEvent::NoteOn { timing: 0, voice_id, channel, key, velocity: 0.8 });
+                assert!((0..10).any(|_| desk.block(&mut plugin) > 0.01), "{name}: {start} plays nothing");
+                plugin.reset();
+                assert_eq!(plugin.vm.keys_channel(), second, "{name}: {start} forgets the instrument");
+            }
+        }
+        round::<Guitar>();
+        round::<Piano>();
     }
 
     /// So does one that Patina saved with nice-plug 0.1.10, every knob turned.
@@ -723,7 +784,7 @@ mod tests {
             let (_, value) = value.split_once(':')?;
             value.split_once('}')?.0.trim().parse::<f32>().ok()
         };
-        let plugin = hosted::Hosted::new();
+        let plugin = hosted::Hosted::<Synth>::new();
         plugin.load_json(json);
         let loaded = plugin.values();
         let mut found = 0;
@@ -740,7 +801,7 @@ mod tests {
     /// before: the same file always sounds the same.
     #[test]
     fn a_knob_newer_than_the_file_goes_to_its_default() {
-        let plugin = hosted::Hosted::new();
+        let plugin = hosted::Hosted::<Synth>::new();
         let start = plugin.values();
         plugin.turn_every_knob();
         plugin.load_json(r#"{"version":"0.0.1","params":{"cutoff":{"f32":500.0}},"fields":{}}"#);
@@ -755,10 +816,10 @@ mod tests {
         api: PluginApi,
         latency: std::cell::Cell<u32>,
         restarts: std::cell::Cell<u32>,
-        events: Vec<PluginNoteEvent<PatinaPlugin>>,
+        events: Vec<NoteEvent<()>>,
     }
 
-    impl ProcessContext<PatinaPlugin> for Desk {
+    impl<W: Which> ProcessContext<InHost<W>> for Desk {
         fn plugin_api(&self) -> PluginApi {
             self.api
         }
@@ -767,13 +828,13 @@ mod tests {
         fn transport(&self) -> &Transport {
             &self.song
         }
-        fn next_event(&mut self) -> Option<PluginNoteEvent<PatinaPlugin>> {
+        fn next_event(&mut self) -> Option<PluginNoteEvent<InHost<W>>> {
             (!self.events.is_empty()).then(|| self.events.remove(0))
         }
         fn try_send_event(
             &mut self,
-            _: PluginNoteEvent<PatinaPlugin>,
-        ) -> Result<(), (PluginNoteEvent<PatinaPlugin>, nice_plug::context::process::SendEventError)> {
+            _: PluginNoteEvent<InHost<W>>,
+        ) -> Result<(), (PluginNoteEvent<InHost<W>>, nice_plug::context::process::SendEventError)> {
             Ok(())
         }
         fn set_latency_samples(&self, samples: u32) {
@@ -797,7 +858,7 @@ mod tests {
         }
 
         /// The loudest sample of a block of 512
-        fn block(&mut self, plugin: &mut PatinaPlugin) -> f32 {
+        fn block<W: Which>(&mut self, plugin: &mut InHost<W>) -> f32 {
             let (mut left, mut right) = (vec![0.0f32; 512], vec![0.0f32; 512]);
             let mut buffer = Buffer::default();
             unsafe { buffer.set_slices(512, |channels| *channels = vec![&mut left[..], &mut right[..]]) };
@@ -887,7 +948,7 @@ mod tests {
 
     #[test]
     fn param_map_follows_table_order() {
-        let params = PatinaParams::default();
+        let params = PatinaParams::new(stage::SYNTH);
         let ids: Vec<String> = params
             .param_map()
             .into_iter()

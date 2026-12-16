@@ -1103,9 +1103,16 @@ fn bend_ratio(semitones: f32) -> f32 {
 }
 
 fn is_piano(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
-    crate::physical::instrument_for_channel(channel)
-        .and_then(|i| instruments.get(i)?.as_ref())
-        .is_some_and(|inst| matches!(inst.body, crate::physical::Body::Piano(_)))
+    piano_pedal(instruments, channel).is_some()
+}
+
+/// Where the pedal of the piano on `channel` is; None if no piano is there.
+fn piano_pedal(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> Option<f32> {
+    let instrument = instruments.get(crate::physical::instrument_for_channel(channel)?)?.as_ref()?;
+    match &instrument.body {
+        crate::physical::Body::Piano(piano) => Some(piano.p.pedal),
+        _ => None,
+    }
 }
 
 /// Whether a key let go on `channel` waits for the pedal to go up. The voice
@@ -1723,6 +1730,8 @@ pub struct VoiceManager {
     song_bend_ratio: f32,
     song_mod_wheel: f32,
     pedal_down: bool,
+    /// Where the player's foot has it, 0 up to 1 down.
+    foot: f32,
     /// The song's own sustain pedal (`automate pedal`).
     song_pedal: bool,
     /// What the keyboard plays, and which of its keys are down.
@@ -1874,6 +1883,7 @@ impl VoiceManager {
             song_bend_ratio: 1.0,
             song_mod_wheel: 0.0,
             pedal_down: false,
+            foot: 0.0,
             song_pedal: false,
             hands: crate::keys::Hands::default(),
             held_keys,
@@ -1970,6 +1980,7 @@ impl VoiceManager {
     /// panel's, or one of `keys_offers`.
     pub fn play_keys_on(&mut self, channel: u16) {
         self.hands.play_on(channel);
+        self.tread();
     }
 
     /// The channel whose sound the next key plays.
@@ -3348,6 +3359,21 @@ impl VoiceManager {
         self.hands.song_sings = sings;
     }
 
+    /// The pedals of the pianos on the keys go where the foot is: the one
+    /// that is played has it, and its dampers. One that the hands have left
+    /// only comes up with it, for notes that still ring there; it would be
+    /// heard going down.
+    fn tread(&mut self) {
+        for i in 0..self.hands.offers().len() {
+            let channel = self.hands.offers()[i].channel;
+            if let Some(at) = piano_pedal(&self.instruments, channel) {
+                let played = channel == self.hands.channel();
+                let to = if played { self.foot } else { at.min(self.foot) };
+                self.set_channel_param(channel, Param::PnoPedal, to);
+            }
+        }
+    }
+
     /// The player's sustain pedal (CC64). On lift, every note released under
     /// the pedal is let go at once. The song has a pedal of its own.
     pub fn set_sustain_pedal(&mut self, down: bool) {
@@ -3359,16 +3385,8 @@ impl VoiceManager {
     pub fn set_pedal(&mut self, amount: f32) {
         let down = amount >= 0.5;
         self.pedal_down = down;
-        // (a piano on the keys has the pedal itself, and its dampers. One the
-        // hands have left only gets it back up: its own notes may be waiting,
-        // but the foot isn't on it, and it would be heard going down)
-        for i in 0..self.hands.offers().len() {
-            let channel = self.hands.offers()[i].channel;
-            let played = channel == self.hands.channel();
-            if (played || amount == 0.0) && is_piano(&self.instruments, channel) {
-                self.set_channel_param(channel, Param::PnoPedal, amount);
-            }
-        }
+        self.foot = amount;
+        self.tread();
         if !down {
             self.lift_cards(true);
             for note in 0..=u8::MAX {
