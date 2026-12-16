@@ -10,9 +10,9 @@
 // file says otherwise (registered parameter 0). The engine bends 24 at most:
 // a file that goes further gets a warning.
 //
-// What is one player's live is one instrument's here: volume (7), expression
-// (11), pan (10), the sends (91, 93, 95), the pedal and the resets (120, 121,
-// 123) are for the part of the band they are sent to, and no other.
+// What is one player's live is one instrument's here: the wheels, volume (7),
+// expression (11), pan (10), the sends (91, 93, 95), the pedal and the resets
+// (120, 121, 123) are for the part of the band they are sent to, and no other.
 
 use std::collections::BTreeMap;
 
@@ -864,20 +864,6 @@ mod tests {
             let second = vec![(0, on(1, 64, 100)), (480, off(1, 64)), (0, on(1, 67, 100)), (480, off(1, 67))];
             parse(&smf(Format::Parallel, metrical(480), vec![first, second]))
         };
-        let hear = |song: Song, channel: u16| -> Vec<(f32, f32)> {
-            let mut vm = crate::voice_manager::VoiceManager::new(48000.0, 4);
-            let events = song.events.clone();
-            let _set_up = crate::song::Player::new(&mut vm, song);
-            vm.set_solo(Some(channel));
-            let mut next = events.iter().peekable();
-            let frames = (0..48_000).map(|frame| {
-                while let Some(e) = next.next_if(|e| e.time <= frame as f64 / 48000.0) {
-                    crate::song::dispatch(&mut vm, &e.kind);
-                }
-                vm.render_next()
-            });
-            frames.collect()
-        };
         let (first, other) = (hear(file(None), 1), hear(file(None), 2));
         assert!(other.iter().any(|x| x.0.abs() > 0.01), "the other one is silent");
         for turned in [(7, 40), (10, 0), (11, 90), (64, 127)] {
@@ -886,6 +872,40 @@ mod tests {
             assert_eq!(heard, turned.0 != 64, "{turned:?} on its own channel");
             assert!(hear(file(Some(turned)), 2) == other, "the other one hears {turned:?}");
         }
+    }
+
+    /// The first second of a song, one of its channels alone.
+    fn hear(song: Song, channel: u16) -> Vec<(f32, f32)> {
+        let mut vm = crate::voice_manager::VoiceManager::new(48000.0, 4);
+        let events = song.events.clone();
+        let _set_up = crate::song::Player::new(&mut vm, song);
+        vm.set_solo(Some(channel));
+        let mut next = events.iter().peekable();
+        let frames = (0..48_000).map(|frame| {
+            while let Some(e) = next.next_if(|e| e.time <= frame as f64 / 48000.0) {
+                crate::song::dispatch(&mut vm, &e.kind);
+            }
+            vm.render_next()
+        });
+        frames.collect()
+    }
+
+    /// The same for the wheels: one channel turns both of its own while it
+    /// waits, and the one that plays doesn't notice. Its own two it hears, as
+    /// it always did.
+    #[test]
+    fn a_channel_has_wheels_of_its_own() {
+        let file = |turned: Option<u8>| {
+            let turns = |ch: u8| [(240, turn(ch, -1.0)), (0, cc(ch, 1, 127))];
+            let mut events = vec![(0, on(0, 64, 100))];
+            events.extend(turned.map_or([(240, program(0, 0)), (0, program(0, 0))], turns));
+            events.extend([(720, off(0, 64)), (0, on(1, 48, 100)), (480, off(1, 48))]);
+            parse(&smf(Format::SingleTrack, metrical(480), vec![events]))
+        };
+        let still = hear(file(None), 1);
+        assert!(still.iter().any(|x| x.0.abs() > 0.01), "it is silent");
+        assert!(hear(file(Some(0)), 1) != still, "its own wheels do nothing");
+        assert!(hear(file(Some(1)), 1) == still, "it hears the other one's wheels");
     }
 
     /// Volume and expression by General MIDI's curve; what a channel starts

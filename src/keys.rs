@@ -106,10 +106,18 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     // it, nor what it morphs into: that would be heard with no key down.
     let feeds_itself = song.mix.routes.iter().any(|r| (r.dest, r.src, r.dst) == (Dest::Feed, track, track));
     let left_out = |param: Param| {
-        // (on the keys, the piano's pedal is the player's foot; and a tape that
-        // wanders plays late, which a song makes up for and a hand can't)
-        matches!(param, Param::PnoPedal | Param::SpecMorph | Param::TrackWow | Param::TrackFlutter)
-            || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
+        // (on the keys, the piano's pedal is the player's foot, and the wheels
+        // are the player's too; and a tape that wanders plays late, which a
+        // song makes up for and a hand can't)
+        matches!(
+            param,
+            Param::PnoPedal
+                | Param::PitchBendSemis
+                | Param::ModWheel
+                | Param::SpecMorph
+                | Param::TrackWow
+                | Param::TrackFlutter
+        ) || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
     };
     let mut events = Vec::with_capacity(song.events.len());
     for event in std::mem::take(&mut song.events) {
