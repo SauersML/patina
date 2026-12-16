@@ -39,6 +39,7 @@
 #[cfg(feature = "app")]
 pub mod booth;
 pub mod check;
+pub mod chords;
 pub mod cli;
 pub mod desk;
 pub mod notes;
