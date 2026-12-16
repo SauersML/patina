@@ -485,7 +485,7 @@ fn room_note(song: &crate::song::Song) -> Option<String> {
     if song.clock.time_of.is_none() || song.events.iter().any(named) {
         return None;
     }
-    let wet = Param::ReverbWet.read(&Default::default()).filter(|&wet| wet > 0.0)?;
+    let wet = crate::reverb::WET;
     Some(format!("room: on at reverb_wet={wet}, the song doesn't set it (set reverb_wet=0 turns it off)"))
 }
 
@@ -740,11 +740,14 @@ mod tests {
         let bare = "bpm 120\ntrack a reverb_send=0.2\nC4:4 D4:4\n";
         assert_eq!(
             note(bare).as_deref(),
-            Some("room: on at reverb_wet=0.5, the song doesn't set it (set reverb_wet=0 turns it off)")
+            Some("room: on at reverb_wet=0.3, the song doesn't set it (set reverb_wet=0 turns it off)")
         );
-        // (the number is the engine's own)
-        let vm = crate::voice_manager::VoiceManager::new(48000.0, 4);
-        assert_eq!(vm.params.reverb_wet, 0.5);
+        // (that is the room it plays in)
+        let play = |line: &str| -> Vec<(f32, f32)> {
+            let song = crate::song::parse_song_text(&format!("{bare}{line}\n")).unwrap();
+            crate::song::render_offline_solo(&song, 48000.0, None).collect()
+        };
+        assert!(play("") == play("set reverb_wet=0.3") && play("") != play("set reverb_wet=0.5"));
         for line in [
             "set reverb_wet=0",
             "set reverb_wet=0.5",
