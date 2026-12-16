@@ -2204,6 +2204,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// A struck string is a note and not a thud, soft hammer or hard, high
+    /// up as in the middle: its fundamental keeps its level, and what a
+    /// running mean one period long leaves of it (the note cancels, the push
+    /// of the hammer doesn't) stays under the note.
+    #[test]
+    fn a_struck_string_rings_louder_than_it_thuds() {
+        for hard in [0.0, 0.5] {
+            let mut middle = 0.0;
+            for hz in [261.63, 523.25, 880.0, 1046.5, 1568.0, 2093.0] {
+                let mut s = string_with(StringParams { excite: 1, hard, ..Default::default() });
+                let x = play_string(&mut s, hz, 0.2, 0.2);
+                let note = 20.0 * level_at(&x, SR, hz, 0.05).log10();
+                if middle == 0.0 {
+                    middle = note;
+                }
+                assert!((note - middle).abs() < 5.0, "hardness {hard}, {hz} Hz: {:.1} dB from C4", note - middle);
+                let period = (SR as f64 / hz).round() as usize;
+                let push = x[..(0.08 * SR) as usize].windows(period).map(|w| w.iter().sum::<f32>().abs()).fold(0.0, f32::max)
+                    / period as f32;
+                let ring = &x[(0.05 * SR) as usize..(0.15 * SR) as usize];
+                let ring = (ring.iter().map(|v| v * v).sum::<f32>() / ring.len() as f32).sqrt();
+                let thud = 20.0 * (push / ring).log10();
+                assert!(thud < -4.0, "hardness {hard}, {hz} Hz: a thud of {thud:.1} dB against the note");
+            }
+        }
+    }
+
+    /// The hammer's hardness is heard high up too: more second partial.
+    #[test]
+    fn a_harder_hammer_is_brighter_on_high_notes_too() {
+        for hz in [880.0, 1046.5, 1318.5] {
+            let second = |hard: f32| {
+                let mut s = string_with(StringParams { excite: 1, hard, ..Default::default() });
+                let x = play_string(&mut s, hz, 0.2, 0.2);
+                20.0 * (level_at(&x, SR, 2.0 * hz, 0.05) / level_at(&x, SR, hz, 0.05)).log10()
+            };
+            let (soft, hard) = (second(0.0), second(0.8));
+            assert!(hard > soft + 4.0, "{hz} Hz: second partial {soft:.1} dB soft, {hard:.1} dB hard");
+        }
+    }
+
     /// A bowed string sustains at its pitch for as long as the bow moves,
     /// then rings down when it lifts.
     #[test]
