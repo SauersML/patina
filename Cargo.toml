@@ -55,8 +55,7 @@ parking_lot = "0.12.1"
 # on `rand` at all is what stops the habit coming back.
 
 cpal = { version = "0.15.2", optional = true }
-# wgpu renderer: custom WGSL paint callbacks drive the animated aurora and
-# live glass panels
+# wgpu renderer: a custom WGSL paint callback drives the animated sky
 eframe = { version = "0.31", optional = true, features = ["wgpu"] }
 bytemuck = { version = "1.16", features = ["derive"], optional = true }
 dasp_sample = { version = "0.11", optional = true }
