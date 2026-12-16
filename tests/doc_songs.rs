@@ -38,7 +38,7 @@ fn songs() -> Vec<(String, String)> {
 #[test]
 fn every_song_in_the_docs_plays() {
     let songs = songs();
-    let new = ["ott=", "mono_below=", "stereo_from=", "vel_env", "lfo_per_beat", "phrase breathe", "duck_from="];
+    let new = ["ott=", "mono_below=", "stereo_from=", "deess=", "vel_env", "lfo_per_beat", "phrase breathe", "duck_from="];
     for knob in new.into_iter().chain(["kit=break", "CX", "stroke", "wow=", "synth="]) {
         assert!(songs.iter().any(|(_, s)| s.contains(knob)), "no example for {knob}");
     }
