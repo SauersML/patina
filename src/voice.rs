@@ -1,7 +1,7 @@
 use crate::envelope::Envelope;
 use crate::filter::LadderFilter;
 use crate::hpf::HighPassLadder;
-use crate::oscillator::{CircuitModel, Oscillator, Waveform, PROGRAM_V};
+use crate::oscillator::{CircuitModel, Oscillator, Sub, Waveform, PROGRAM_V};
 use crate::shaper::{Shaper, ShaperMode};
 use crate::sources::{NoiseMode, NoiseOsc, SuperSaw};
 use crate::substrate::SubstrateState;
@@ -1212,7 +1212,7 @@ impl Voice {
             pulse_width,
             None,
             true,
-            self.sub_level > 0.0,
+            if self.sub_level > 0.0 { Sub::Heard } else { Sub::Muted },
         );
         let sync = if self.sync_on {
             self.oscs[0].wrap_frac()
@@ -1239,9 +1239,9 @@ impl Voice {
         };
         let o2_heard =
             self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4;
-        let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, false);
+        let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, Sub::Unused);
         let o3_heard = self.osc_level[1] > 0.0;
-        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, false);
+        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, Sub::Unused);
         self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
 
         // Ring modulator (ARP: "the product of the two input voltages
