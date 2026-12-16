@@ -1,15 +1,16 @@
-// The sounds within the keyboard's reach (`--keys growl,piano`), in a row on
-// the top rail beside the octave: the panel's own and the tracks'. The lit one
-// is what the next key plays. Without `--keys` there is no row.
+// The sounds within the keyboard's reach (`--keys growl,piano`), in a row
+// above the piano: the panel's own and the tracks'. The lit one is what the
+// next key plays. Without `--keys` there is no row.
 
 use super::*;
 use crate::keys::Offer;
+use crate::panel::{push_key, WELL_TXT_HOVER};
 
-const HEIGHT: f32 = 24.0;
+pub(super) const HEIGHT: f32 = 24.0;
 /// The word in front of the names.
-const LEGEND: f32 = 48.0;
+const LEGEND: f32 = 78.0;
 /// A longer name is cut short; the hover text has all of it.
-const CELL_MAX: f32 = 110.0;
+const CELL_MAX: f32 = 130.0;
 
 /// Draw the row. Returns the channel of the sound that was clicked.
 pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u16> {
@@ -22,23 +23,16 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
     let room = ui.available_width() - LEGEND - 24.0;
     let scale = (room / wanted).clamp(0.1, 1.0);
 
-    ui.add_space(12.0);
     let size = vec2(LEGEND + wanted * scale + 4.0, HEIGHT);
     let (bar, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter().clone();
-    painter.rect_filled(bar, CornerRadius::same(6), INSET);
-    painter.rect_stroke(
-        bar,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, WELL_LINE),
-        egui::StrokeKind::Inside,
-    );
+    well(&painter, bar);
     painter.text(
         pos2(bar.left() + 10.0, bar.center().y),
         Align2::LEFT_CENTER,
-        tracked("keys"),
-        FontId::proportional(9.0),
-        TXT_LOW,
+        "Keys play",
+        FontId::proportional(13.0),
+        WELL_TXT,
     );
 
     let mut clicked = None;
@@ -50,7 +44,7 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
         let response = ui.interact(cell, ui.id().with(("keys", channel)), Sense::click());
         let lit = channel == playing;
         if lit {
-            gloss_fill(&painter, cell, 5.0);
+            push_key(&painter, cell, true);
         }
         let color = if lit {
             TOUCH_INK
@@ -61,7 +55,7 @@ pub(super) fn row(ui: &mut egui::Ui, offers: &[Offer], playing: u16) -> Option<u
         };
         let mut text = egui::text::LayoutJob::simple_singleline(
             name.to_string(),
-            FontId::proportional(10.5),
+            FontId::proportional(13.0),
             color,
         );
         text.wrap = egui::text::TextWrapping::truncate_at_width(w - 8.0);
@@ -122,7 +116,7 @@ mod tests {
         let [growl, grand] = [0, 1].map(|i| vm.keys_offers()[i].channel);
         let vm = Arc::new(Mutex::new(vm));
         let mut ui = SynthUI::new(Arc::clone(&vm));
-        for width in [WINDOW[0], 1350.0] {
+        for width in [WINDOW[0], WINDOW_MIN[0]] {
             let ctx = egui::Context::default();
             window(&ctx, &mut ui, width, vec![]);
             for (word, channel) in [("grand", grand), ("panel", 0), ("growl", growl)] {
@@ -150,7 +144,7 @@ mod tests {
         let ctx = egui::Context::default();
         window(&ctx, &mut ui, WINDOW[0], vec![]);
         let output = window(&ctx, &mut ui, WINDOW[0], vec![]);
-        assert!(find(&output, &tracked("Patina")).is_some());
-        assert!(find(&output, &tracked("keys")).is_none());
+        assert!(find(&output, "Patina").is_some());
+        assert!(find(&output, "Keys play").is_none());
     }
 }

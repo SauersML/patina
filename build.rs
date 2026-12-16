@@ -11,8 +11,14 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PATINA_TEST");
 
     let macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
-    let editor = std::env::var("CARGO_FEATURE_EDITOR").is_ok();
-    if !(macos && editor) {
+    if !(macos && std::env::var("CARGO_FEATURE_EDITOR").is_ok()) {
+        return;
+    }
+    // The plugin windows (src/mac_view.rs)
+    println!("cargo:rustc-link-lib=framework=AppKit");
+    println!("cargo:rustc-link-lib=framework=Foundation");
+
+    if std::env::var("CARGO_FEATURE_AU").is_err() {
         return;
     }
 
@@ -24,7 +30,4 @@ fn main() {
         factory.define("PatinaAUViewFactory", "PatinaTestAUViewFactory");
     }
     factory.compile("patina_au_factory");
-
-    println!("cargo:rustc-link-lib=framework=AppKit");
-    println!("cargo:rustc-link-lib=framework=Foundation");
 }

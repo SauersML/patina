@@ -193,12 +193,58 @@ fn write_png(path: &Path, px: [u32; 2], rgba: &[u8]) {
     png.write_image_data(rgba).expect("write picture");
 }
 
-/// The app's window. `playing` holds a chord over a kick with the filter
-/// down and the bus compressor in, so every meter has something to say.
-fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, playing: bool) {
-    let vm = Arc::new(Mutex::new(VoiceManager::new(RATE, 10)));
+/// A picture of the app's window.
+struct Scene {
+    name: &'static str,
+    /// Which of `Panel::pages` is open.
+    page: usize,
+    size: [f32; 2],
+    scale: f32,
+    /// A chord over a kick with the filter down and the bus compressor in,
+    /// so every meter has something to say.
+    playing: bool,
+    sky: bool,
+    /// Opened with this song. It plays, or waits if `--keys` offers its tracks.
+    song: &'static str,
+    /// Opened with `--keys`, on a computer without MIDI.
+    keys: &'static str,
+    click: Option<egui::Pos2>,
+}
+
+const OPENING: Scene = Scene {
+    name: "app-quiet",
+    page: 0,
+    size: WINDOW,
+    scale: 1.0,
+    playing: false,
+    sky: false,
+    song: "",
+    keys: "",
+    click: None,
+};
+
+fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
+    let playing = scene.playing;
+    let mut engine = VoiceManager::new(RATE, 10);
+    let mut player = None;
+    if !scene.song.is_empty() {
+        let mut song = patina::song::parse_song_text(scene.song).expect("a song");
+        if scene.keys.is_empty() {
+            let song = patina::song::Player::new(&mut engine, song);
+            song.cue().store(true, std::sync::atomic::Ordering::Relaxed);
+            player = Some(song);
+        } else {
+            let sounds = patina::keys::twins(&mut song, scene.keys).expect("its tracks");
+            patina::song::Player::new(&mut engine, song);
+            patina::keys::open(sounds, &mut engine);
+        }
+    }
+    let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
+    ui.show_sky(scene.sky);
+    ui.set_midi_missing(!scene.keys.is_empty());
+    ui.show_page(scene.page);
     if playing {
         let mut vm = vm.lock();
         let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
@@ -208,14 +254,24 @@ fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f3
             vm.note_on(note, 0.8);
         }
     }
-    let frames = if playing { 46 } else { 90 };
+    let frames = if playing || player.is_some() { 46 } else { 90 };
+    let click = |frame| match (scene.click, frame) {
+        (Some(pos), 40) => vec![egui::Event::PointerMoved(pos)],
+        (Some(pos), 42 | 44) => vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: frame == 42,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        _ => Vec::new(),
+    };
     photograph(
-        out,
+        &dir.join(format!("{}.png", scene.name)),
         camera,
-        size,
-        scale,
+        scene.size,
+        scene.scale,
         frames,
-        |_| Vec::new(),
+        click,
         |ctx| {
             {
                 let mut vm = vm.lock();
@@ -225,6 +281,9 @@ fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f3
                     vm.note_on_channel(kick, 0.9, patina::drums::DRUM_CHANNEL);
                 }
                 for _ in 0..(RATE / FPS) as usize {
+                    if let Some(player) = &mut player {
+                        player.step(&mut vm);
+                    }
                     vm.render_next();
                 }
             }
@@ -347,10 +406,11 @@ impl ParamHost for Shelf {
     fn end_gesture(&self, _index: usize) {}
 }
 
-fn plugin(out: &Path, scale: f32, pointer: Option<egui::Pos2>) {
+fn plugin(out: &Path, page: usize, scale: f32, pointer: Option<egui::Pos2>) {
     let defs = patina::host_params::param_defs();
     let values = defs.iter().map(|d| d.default_value()).collect();
     let mut editor = EditorState::new(Arc::new(Shelf(Mutex::new(values))));
+    editor.show_page(page);
     let size = [EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32];
     let hover = |_| pointer.map(egui::Event::PointerMoved).into_iter().collect();
     photograph(out, &mut Raster::new(), size, scale, 30, hover, |ctx| {
@@ -369,23 +429,96 @@ fn main() {
     if let Some(gpu) = gpu {
         camera = Box::new(gpu);
     }
-    // The window as it opens, as small as it goes, and on a Retina display
-    for (name, size, scale, playing) in [
-        ("app-quiet", WINDOW, 1.0, false),
-        ("app-small", WINDOW_MIN, 1.0, true),
-        ("app-large", [1800.0, 1120.0], 1.0, true),
-        ("app-playing@2x", WINDOW, 2.0, true),
+    let playing = Scene {
+        playing: true,
+        ..OPENING
+    };
+    for scene in [
+        OPENING,
+        Scene {
+            name: "app-small",
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-details",
+            page: 1,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-drums",
+            page: 3,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-keys",
+            size: WINDOW_MIN,
+            song: "track growl additive\n A2:1\ntrack grand piano\n A3:1\ntrack lead\n A4:1\n",
+            keys: "growl,grand,lead",
+            ..OPENING
+        },
+        Scene {
+            name: "app-large",
+            size: [1800.0, 1120.0],
+            ..playing
+        },
+        Scene {
+            name: "app-playing@2x",
+            scale: 2.0,
+            ..playing
+        },
+        Scene {
+            name: "app-details",
+            page: 1,
+            ..playing
+        },
+        Scene {
+            name: "app-effects",
+            page: 2,
+            ..playing
+        },
+        Scene {
+            name: "app-drums",
+            page: 3,
+            ..playing
+        },
+        Scene {
+            name: "app-drums-break",
+            page: 3,
+            song:
+                "bpm 156\ntrack kit kit=break\nBD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nRD=3...3...\n\
+                   track old wow=0.5 flutter=0.3 age=0.6 hiss=0.2\n [C4 E4 G4]:8\n",
+            ..OPENING
+        },
+        Scene {
+            name: "app-mix",
+            page: 4,
+            ..playing
+        },
+        Scene {
+            name: "app-sky",
+            sky: true,
+            ..playing
+        },
+        Scene {
+            name: "app-menu",
+            click: Some(pos2(1000.0, 29.0)), // the patch's name
+            ..OPENING
+        },
     ] {
-        let out = dir.join(format!("{name}.png"));
-        app(&out, camera.as_mut(), live, size, scale, playing);
+        app(dir, camera.as_mut(), live, &scene);
     }
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
-    plugin(&dir.join("plugin.png"), 1.0, None);
+    plugin(&dir.join("plugin.png"), 0, 1.0, None);
+    plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(
         &dir.join("plugin-hover@2x.png"),
+        0,
         2.0,
-        Some(pos2(255.0, 105.0)),
+        Some(pos2(1093.0, 254.0)), // the first Sustain
     );
 }

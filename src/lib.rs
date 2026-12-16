@@ -113,7 +113,13 @@ pub mod midi_write;
 #[cfg(any(feature = "app", feature = "editor"))]
 pub mod panel;
 #[cfg(any(feature = "app", feature = "editor"))]
-pub mod panel_render;
+mod metal;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod pages;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod patch_shelf;
+#[cfg(feature = "app")]
+pub mod settings;
 #[cfg(feature = "app")]
 pub mod ui;
 
@@ -126,6 +132,8 @@ pub mod logic;
 pub mod editor;
 #[cfg(feature = "editor")]
 pub mod raster;
+#[cfg(all(target_os = "macos", any(feature = "au", all(feature = "plugin", feature = "editor"))))]
+mod mac_view;
 
 #[cfg(feature = "plugin")]
 mod plugin;
