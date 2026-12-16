@@ -1271,15 +1271,19 @@ mod tests {
         assert!(off.abs() < 10.0, "{off} cents");
     }
 
-    /// How far from `hz` the next `seconds` sound.
+    /// How far from `hz` the bowed mode swings in the next `seconds`. (Not the
+    /// whole sound: the other modes of a loud plate can push it through zero
+    /// once more, and one swing too many in a second is 11 cents at D#3.)
     fn cents_from(p: &mut PlateInstrument, seconds: f64, hz: f64) -> f64 {
+        let mode = p.plates[0].bows[0].target;
         let (mut was, mut times) = (0.0, Vec::new());
         for n in 0..(seconds * 48000.0) as usize {
-            let (l, _) = p.render(0.0);
-            if was < 0.0 && l >= 0.0 {
-                times.push(n as f64 - (l / (l - was)) as f64);
+            p.render(0.0);
+            let is = p.plates[0].q[mode];
+            if was < 0.0 && is >= 0.0 {
+                times.push(n as f64 - is / (is - was));
             }
-            was = l;
+            was = is;
         }
         let heard = (times.len() - 1) as f64 * 48000.0 / (times[times.len() - 1] - times[0]);
         1200.0 * (heard / hz).log2()
