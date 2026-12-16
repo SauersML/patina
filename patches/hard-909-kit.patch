@@ -6,7 +6,7 @@
 # Soft keys are ghost notes, hard ones bite.
 dr_keys 1
 dr_kit 0
-volume 0.88
+volume 0.62
 # (a host's level knobs end at 1: hats, clap and ride are there, the rest comes down to them)
 hh_level 1
 bd_level 0.5
