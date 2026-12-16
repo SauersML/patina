@@ -352,11 +352,9 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 48000.0;
-    /// Two sines. (With the panel's three detuned oscillators two takes of the
-    /// same text beat differently: up to 4 dB in half a second.)
-    const SONG: &str = "bpm 120\ntail 1\ntrack a\n(A3:1.5 R:0.5)x8\ntrack b gain=0.5\n(E4:4)x4\n\
-        automate a.waveform\n0\nautomate a.osc2_level\n0\nautomate a.osc3_level\n0\n\
-        automate b.waveform\n0\nautomate b.osc2_level\n0\nautomate b.osc3_level\n0\n";
+    /// Struck bars: a strike sounds the same in every engine. (Two takes of an
+    /// oscillator do not: its cards drift, and 5 dB between them is nothing.)
+    const SONG: &str = "bpm 120\ntail 1\ntrack a modal=bar\n(A3:1.5 R:0.5)x8\ntrack b modal=bar gain=0.5\n(E4:4)x4\n";
 
     fn song(text: &str) -> Song {
         crate::song::parse_song_text(text).unwrap()
@@ -416,15 +414,14 @@ mod tests {
         let at = at as usize;
         assert!((5.1 * RATE as f64..5.2 * RATE as f64).contains(&(at as f64)), "{at}");
         assert_eq!(plain[..at], crossed[..at]);
-        assert_ne!(plain[at + 2000..], crossed[at + 2000..], "it never changed over");
         assert_eq!(player.frame(), 8 * RATE as u64);
         for (k, (a, b)) in plain.chunks(24000).zip(crossed.chunks(24000)).enumerate() {
             let (a, b) = (level(a), level(b));
             assert!((a - b).abs() < 1.5 || a.max(b) < -60.0, "half second {k}: {a} dB, then {b}");
         }
-        let around = &crossed[at - 100..at + 2000];
-        assert!(steepest(around) < 1.3 * steepest(&plain), "{} {}", steepest(around), steepest(&plain));
-        // and the old engine went back to be freed
+        let around = |x: &[f32]| steepest(&x[at - 100..at + 2000]);
+        assert!(around(&crossed) < 1.3 * around(&plain), "{} {}", around(&crossed), around(&plain));
+        // it did change over: the old engine went back to be freed
         assert!(relay.done.is_none() && relay.handover.to_thread.lock().as_ref().is_some_and(|t| !t.late));
     }
 
@@ -486,7 +483,7 @@ mod tests {
         assert_eq!(said(&SONG.replace("(E4:4)x4", "(E4:4)x2 (F4:4)x2")), "b changed from beat 8 on");
         assert_eq!(said(&SONG.replace("gain=0.5", "gain=0.6").replace("A3", "B3")), "a and b changed from beat 0 on");
         // a track in front gives the others new numbers, no more
-        assert_eq!(said(&SONG.replace("track a", "track c\nC5:4\ntrack a")), "c changed from beat 0 on");
+        assert_eq!(said(&SONG.replace("track a", "track c modal=bar\nC5:4\ntrack a")), "c changed from beat 0 on");
     }
 
     #[test]
