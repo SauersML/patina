@@ -34,8 +34,8 @@ impl eframe::App for SynthApp {
         }
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
-            if let Some((booth, read)) = self.sound.look() {
-                self.ui.move_tuner_to(booth, read);
+            if let Some(booth) = self.sound.look() {
+                self.ui.move_tuner_to(booth);
             }
             self.ui.set_sound_missing(self.sound.stream.is_none());
             self.scanned_at = Instant::now();
@@ -86,6 +86,8 @@ impl Order {
     /// now, until an edit comes through the tray.
     fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
         let mut engine = VoiceManager::new(rate, 10); // 10 voices
+        // (until the first block)
+        engine.nobody_listens = true;
         let Some(path) = &self.song else {
             return Ok((engine, None, Vec::new()));
         };
@@ -131,7 +133,6 @@ impl Output {
 /// The sound output and all that plays on it. The window opens without one,
 /// and it is asked for again until it is there.
 struct Sound {
-    order: Order,
     voice_manager: Arc<Mutex<VoiceManager>>,
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
@@ -172,11 +173,6 @@ impl Pulse {
     /// computer that wakes up.
     const TO_START: i32 = 10;
 
-    /// Has any output played the engine yet? (One can open and never ask.)
-    fn was_heard(&self) -> bool {
-        self.blocks.load(Ordering::Relaxed) > 0
-    }
-
     fn begin(&mut self) {
         self.still = Self::PATIENCE - Self::TO_START;
     }
@@ -209,22 +205,20 @@ impl Sound {
     /// Once a second. Ask for a sound output if there is none: after 1, 2, 4
     /// and 8 seconds, then about every ten. (ALSA writes to the terminal each
     /// time.) One that asks for nothing any more is gone. A new one plays the
-    /// phrases of this booth, and if there had to be a new engine too, here are
-    /// the vocals it has read.
-    fn look(&mut self) -> Option<(Arc<Booth>, Option<Vec<Vocal>>)> {
+    /// phrases of this booth.
+    fn look(&mut self) -> Option<Arc<Booth>> {
         if self.stream.is_some() {
             if self.pulse.is_gone() {
                 println!("The sound output is gone.");
             } else if !self.should_move() {
                 if self.pulse.still > 0 {
-                    self.voice_manager.lock().nobody_listens = self.pulse.was_heard();
+                    self.voice_manager.lock().nobody_listens = true;
                 }
                 return None;
             }
             self.stream = None;
         }
-        // (an engine that was never heard is replaced as a whole)
-        self.voice_manager.lock().nobody_listens = self.pulse.was_heard();
+        self.voice_manager.lock().nobody_listens = true;
         // What comes by OSC moves the panel all the same
         if let Some(osc) = &self.osc {
             osc.lock().pass(&mut self.voice_manager.lock());
@@ -232,7 +226,7 @@ impl Sound {
         self.missed += 1;
         if self.missed.is_power_of_two() || self.missed % 10 == 0 {
             match self.come_late() {
-                Ok(found) => return Some(found),
+                Ok(booth) => return Some(booth),
                 Err(e) => self.explain(e),
             }
         }
@@ -258,35 +252,13 @@ impl Sound {
         true
     }
 
-    /// Play on after a gap: a song goes on where it was, at any sample rate.
-    /// But an engine that was never heard is full of notes nobody waits for any
-    /// more, so there is a new one.
-    fn come_late(&mut self) -> Result<(Arc<Booth>, Option<Vec<Vocal>>), Box<dyn std::error::Error>> {
+    /// Play on after a gap, or for the first time: a song goes on where it was,
+    /// at any sample rate.
+    fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
-        let mut read = None;
-        if !self.pulse.was_heard() {
-            let (mut engine, player, vocals) = self.order.set_up(output.rate())?;
-            {
-                let osc = self.osc.as_ref().map(|osc| osc.lock());
-                let mut vm = self.voice_manager.lock();
-                keep_the_panel(&vm, &mut engine)?;
-                if let Some(mut osc) = osc {
-                    osc.move_to(&mut engine);
-                }
-                *vm = engine;
-                self.rate = output.rate();
-            }
-            self.put_on(player);
-            (self.tray, read) = (Arc::default(), Some(vocals));
-        }
         let (booth, speaker) = booth::open(output.rate(), Arc::clone(&self.tray));
         self.open(output, speaker)?;
-        Ok((booth, read))
-    }
-
-    fn put_on(&mut self, player: Option<song::Player>) {
-        self.cue = player.as_ref().map(song::Player::cue);
-        self.song = player.map(|player| Arc::new(Mutex::new(player)));
+        Ok(booth)
     }
 
     /// Play the song, the engine and the note page's phrases on `output`.
@@ -375,15 +347,6 @@ fn the_sound_goes_first() {
     }
 }
 
-/// Every control as the window has it, the sound the keys play, and where the
-/// player's wheels and pedal stand, from one engine to the next.
-fn keep_the_panel(from: &VoiceManager, to: &mut VoiceManager) -> Result<(), String> {
-    patina::patch::apply(to, &patina::patch::serialize(&from.params))?;
-    to.play_keys_on(from.keys_channel());
-    to.take_hands_of(from);
-    Ok(())
-}
-
 /// Windows gives a program that was double-clicked a terminal of its own, and
 /// a black window stood behind the synth. If nobody else is in that terminal,
 /// close it. Started from somebody's terminal, or with its output going into a
@@ -451,7 +414,6 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let midi = MidiHandler::new(Arc::clone(&voice_manager));
     let doorbell = Arc::new(Doorbell::default());
     let mut sound = Sound {
-        order,
         voice_manager: Arc::clone(&voice_manager),
         osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
         bell: Arc::clone(&doorbell),
@@ -460,13 +422,12 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         pulse: Pulse::default(),
         rate,
         tray,
-        song: None,
-        cue: None,
+        cue: player.as_ref().map(song::Player::cue),
+        song: player.map(|player| Arc::new(Mutex::new(player))),
         drawn: false,
         missed: 0,
         why: String::new(),
     };
-    sound.put_on(player);
     if let Err(e) = output.and_then(|output| sound.open(output, speaker)) {
         sound.explain(e);
     }
@@ -945,25 +906,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{keep_the_panel, written_to};
-    use patina::ui::SynthUI;
+    use super::written_to;
     use patina::voice_manager::VoiceManager;
 
-    /// The sound output came late, and at another rate than the engine had.
+    /// The output isn't there yet, or it's still waking up.
     #[test]
-    fn a_late_sound_output_finds_the_panel_as_it_was_left() {
-        let silent = std::sync::Arc::new(parking_lot::Mutex::new(VoiceManager::new(48_000.0, 10)));
-        let _window = SynthUI::new(silent.clone());
-        let mut silent = silent.lock();
-        let turned = "cutoff 432\ndr_kit 1\necho_time 0.31\ncomp_in 1\npitch_shift 3\n";
-        patina::patch::apply(&mut silent, turned).unwrap();
-        silent.note_on(60, 0.8);
-        let mut heard = VoiceManager::new(44_100.0, 10);
-        assert!(heard.params != silent.params);
-        keep_the_panel(&silent, &mut heard).unwrap();
-        assert!(heard.params == silent.params, "a control has moved");
-        assert_eq!(heard.sample_rate(), 44_100.0);
-        assert!(!heard.held_note_states()[60], "a key pressed in silence sounds now");
+    fn keys_pressed_before_the_first_block_do_not_strike_in_it() {
+        let order = super::Order { song: None, patch: None, keys: None };
+        let (mut engine, ..) = order.set_up(48_000.0).unwrap();
+        engine.note_on(60, 0.8);
+        assert!(!engine.held_note_states().contains(&true));
     }
 
     #[test]
@@ -971,10 +923,9 @@ mod tests {
         use std::sync::atomic::Ordering;
         let mut pulse = super::Pulse::default();
         pulse.begin();
-        assert!(!pulse.was_heard(), "it has only opened");
         for _ in 0..5 {
             pulse.blocks.fetch_add(90, Ordering::Relaxed);
-            assert!(!pulse.is_gone() && pulse.was_heard());
+            assert!(!pulse.is_gone());
         }
         assert!(!pulse.is_gone(), "one late block");
         pulse.blocks.fetch_add(1, Ordering::Relaxed);
