@@ -867,16 +867,18 @@ impl Heard {
         self.bank.quiet.map(|q| 10f32.powf((LISTENING_DB - level - q) / 10.0))
     }
 
-    /// How much of each track is left in each place: [track][place].
-    fn left(&self) -> Vec<Vec<Left>> {
+    /// How much of each track is left in each place then: [track][place].
+    fn left(&self, (who, times): Turned) -> Vec<Vec<Left>> {
+        let by: Vec<f32> = (0..self.tracks.len()).map(|t| if who.contains(&t) { times } else { 1.0 }).collect();
         let mut out = vec![vec![Left::default(); self.places.len()]; self.tracks.len()];
         for place in 0..self.places.len() {
             for tracks in &self.excited()[self.frames(place..place + 1)] {
                 for band in 0..BANDS {
-                    let all: f32 = tracks.iter().map(|t| t[band]).sum();
-                    for (t, out) in tracks.iter().zip(&mut out) {
-                        out[place].alone += partial_loudness(t[band], 0.0);
-                        out[place].left += partial_loudness(t[band], (all - t[band]).max(0.0));
+                    let all: f32 = tracks.iter().zip(&by).map(|(t, by)| t[band] * by).sum();
+                    for ((t, by), out) in tracks.iter().zip(&by).zip(&mut out) {
+                        let own = t[band] * by;
+                        out[place].alone += partial_loudness(own, 0.0);
+                        out[place].left += partial_loudness(own, (all - own).max(0.0));
                     }
                 }
             }
@@ -1065,7 +1067,7 @@ mod tests {
 
     /// The share of track `t` that is heard over the whole song.
     fn share(heard: &Heard, t: usize) -> f32 {
-        let left = heard.left();
+        let left = heard.left(NOTHING);
         left[t].iter().map(|l| l.left).sum::<f32>() / left[t].iter().map(|l| l.alone).sum::<f32>()
     }
 
@@ -1169,6 +1171,20 @@ mod tests {
         heard.mix.stage = Stage::Limiter;
         heard.mix.taken[3] = 7.3;
         assert!(heard.report(false, &[]).lines().next().is_some_and(|l| l.ends_with("the limiter takes up to 7.3 dB off")));
+    }
+
+    /// The pad comes out from under the organ with 8 dB more, and hides a flute
+    /// 16 beats after the organ has stopped.
+    #[test]
+    fn what_a_fader_hides_later_is_told() {
+        let pad = |t: f32| both(0.02 * sine(850.0, t));
+        let organ = |t: f32| both(if t < 8.0 { 0.15 } else { 0.0 } * sine(1000.0, t));
+        let flute = |t: f32| both(if t < 12.0 { 0.0 } else { 0.022 } * sine(850.0, t));
+        let alone = song(&[("pad", 1, &pad), ("organ", 2, &organ)]).report(false, &[]);
+        assert!(alone.contains("Try: pad gain=2.51 (now 1, +8 dB) lets"), "{alone}");
+        let report = song(&[("pad", 1, &pad), ("organ", 2, &organ), ("flute", 3, &flute)]).report(false, &[]);
+        let told = "Turning pad up 8 dB would do, but then flute is hidden in beats 24..32.";
+        assert!(!report.contains("flute is hidden in beats 24..32: ") && report.contains(told), "{report}");
     }
 
     /// A fader that an automation moves goes no further than its highest value
