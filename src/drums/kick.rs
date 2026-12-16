@@ -44,7 +44,7 @@ pub(super) struct Kick {
     makeup: f32,
     // Panel
     pub(super) level: f32,
-    tune: f32,
+    pub(super) tune: f32,
     pub(super) attack: f32,
     pub(super) decay: f32,
     pub(super) sweep: f32,
