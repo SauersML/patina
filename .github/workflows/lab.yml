@@ -1,0 +1,33 @@
+name: lab
+# maestro: would main's validator step be green on 067112e? One Linux machine (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/maestro-gate"]
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Only this file differs from 067112e
+        run: |
+          test "$(git rev-parse HEAD^)" = 067112e0aec760a5ead543a07369935f154b4fe0
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/lab.yml
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle
+          save-if: false
+      - run: cargo xtask bundle patina --release --no-default-features --features plugin
+      - name: The validator step of build.yml, word for word
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/step.sh"
+          import yaml
+          jobs = yaml.safe_load(open(".github/workflows/build.yml"))["jobs"]
+          print(next(s["run"] for s in jobs["bundle"]["steps"] if s.get("name", "").startswith("Validate")))
+          PY
+          bash -e "$RUNNER_TEMP/step.sh"
