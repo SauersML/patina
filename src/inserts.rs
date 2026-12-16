@@ -1068,7 +1068,11 @@ struct SplitEdge {
 
 impl SplitDuck {
     /// The sides go half as far down as the middle, where the voice is that
-    /// asks for the room: a wide pad stays wide around it.
+    /// asks for the room: a wide pad stays wide around it. Not so in a band
+    /// that is open at the bottom: a kick is in both speakers, and a wide bass
+    /// would have wider lows on every one. (On a group bus, whose tracks are
+    /// panned already, a part hard left comes back on the right in the band,
+    /// inverted, by the formula 15 dB under what it was at full depth.)
     const SIDES: f32 = 0.5;
 
     pub fn new(sample_rate: f32) -> Self {
@@ -1098,12 +1102,13 @@ impl SplitDuck {
 
     /// ...as this one does, if `1 - dip` is less than what it has.
     pub fn dip(&mut self, (from, to): (f32, f32), dip: f32) {
+        let sides = if from <= 0.0 { 1.0 } else { Self::SIDES };
         let mut low = 0.0;
         for (i, gain) in self.gain.iter_mut().enumerate() {
             let high = self.edges.get(i).map_or(f32::INFINITY, |e| e.hz);
             if from <= low && high <= to {
                 gain[0] = gain[0].min(1.0 - dip);
-                gain[1] = gain[1].min(1.0 - Self::SIDES * dip);
+                gain[1] = gain[1].min(1.0 - sides * dip);
             }
             low = high;
         }
