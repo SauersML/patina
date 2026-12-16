@@ -287,6 +287,28 @@ fn close_our_own_terminal() -> bool {
     ways[1].1
 }
 
+/// The part of the main screen that the taskbar leaves free, in points. To be
+/// asked once winit runs: until then Windows may give other numbers.
+#[cfg(windows)]
+fn free_screen() -> Option<egui::Rect> {
+    const WORK_AREA: u32 = 0x30;
+    #[link(name = "user32")]
+    extern "system" {
+        fn SystemParametersInfoW(what: u32, number: u32, into: *mut std::ffi::c_void, keep: u32) -> i32;
+        fn GetDpiForSystem() -> u32;
+    }
+    let mut free = [0i32; 4]; // left, top, right, bottom
+    // SAFETY: Windows writes four such numbers there, and only now.
+    let (told, dots) = unsafe {
+        (SystemParametersInfoW(WORK_AREA, 0, free.as_mut_ptr().cast(), 0), GetDpiForSystem())
+    };
+    if told == 0 || dots == 0 {
+        return None;
+    }
+    let [left, top, right, bottom] = free.map(|x| x as f32 * 96.0 / dots as f32);
+    Some(egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(right, bottom)))
+}
+
 #[cfg(windows)]
 fn show_in_a_box(text: &str) {
     #[link(name = "user32")]
@@ -347,6 +369,12 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             .with_titlebar_shown(false)
             .with_title_shown(false)
             .with_fullsize_content_view(true),
+        // In view as a whole from the start
+        #[cfg(windows)]
+        window_builder: Some(Box::new(|window| match free_screen().map(patina::ui::opening) {
+            Some(place) => window.with_inner_size(place.size()).with_position(place.min),
+            None => window,
+        })),
         ..Default::default()
     };
 

@@ -932,14 +932,14 @@ pub fn gr_meter(painter: &egui::Painter, rect: Rect, needle_db: f32, lit: bool) 
         let tick = [at(db, 78.0 - long), at(db, 78.0)];
         painter.line_segment(tick, Stroke::new(1.0_f32, color));
         if major {
-            let middle = Align2::CENTER_CENTER;
-            painter.text(
-                at(db, 86.5),
-                middle,
-                format!("{db:.0}"),
-                font(10.5),
-                WELL_TXT,
-            );
+            let word = painter.layout_no_wrap(format!("{db:.0}"), font(10.5), WELL_TXT);
+            let place = Align2::CENTER_CENTER.anchor_size(at(db, 86.5), word.size());
+            // In a small meter the letters are large for it: the outer ones
+            // move in from the edge
+            let room = painter.clip_rect().shrink(0.5);
+            let x = place.left().min(room.right() - place.width());
+            let corner = pos2(x.max(room.left()), place.top());
+            painter.galley(corner, word, WELL_TXT);
         }
     }
 
