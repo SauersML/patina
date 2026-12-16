@@ -1210,6 +1210,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
 }
 
 /// A `track NAME vocal=take.wav` line and what came of it.
+#[derive(Clone)]
 pub struct Vocal {
     pub track: String,
     pub path: String,
@@ -1233,6 +1234,7 @@ pub struct Vocal {
     pub in_grains: bool,
 }
 
+#[derive(Clone)]
 pub struct VocalResult {
     pub take: std::sync::Arc<crate::sampler::SampleData>,
     pub analysis: Analysis,
