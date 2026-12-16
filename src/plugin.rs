@@ -575,6 +575,34 @@ mod tests {
         }
     }
 
+    /// A host keeps a lane as a share of the knob's way, so the way can't change after a release: times and frequencies
+    /// go with its fourth power, the other knobs evenly, and a switch from position to position.
+    #[test]
+    fn a_saved_lane_means_the_same() {
+        let params = PatinaParams::default();
+        for (def, control) in params.defs.iter().zip(&params.controls) {
+            match (def, control) {
+                (ParamDef::Float(def), Control::Float(param)) => {
+                    let slow = matches!(def.display, Display::Seconds | Display::Hertz);
+                    for place in [0.0f32, 0.1, 0.25, 0.5, 0.75, 1.0] {
+                        let share = if slow { place.powi(4) } else { place };
+                        let then = def.min + (def.max - def.min) * share;
+                        let now = param.preview_plain(place);
+                        let near = 1e-5 * (def.max - def.min);
+                        assert!((now - then).abs() <= near, "`{}` at {place} was {then} and is {now}", def.id);
+                    }
+                }
+                (ParamDef::Choice(def), Control::Choice(param)) => {
+                    let last = def.variants.len() - 1;
+                    for i in 0..=last {
+                        assert_eq!(param.preview_plain(i as f32 / last as f32), i as i32, "{}", def.id);
+                    }
+                }
+                _ => unreachable!("a knob and its row differ"),
+            }
+        }
+    }
+
     /// A value typed as it reads stays as it reads. In between it goes through the host's 0..1 and the knob's curve.
     #[test]
     fn values_read_the_same_when_typed_back() {
