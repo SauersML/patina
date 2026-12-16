@@ -2184,9 +2184,12 @@ mod tests {
                 set(&u, id, back);
                 let (now, (min, max)) = (unit.value(id), param_range(def));
                 // half a thousandth of the way: 0.6 % of a time or a frequency at the most
-                let off = match runs_evenly_for_the_host(def) {
-                    true => (now / want).ln().abs() / (max / min).ln(),
-                    false => (now - want).abs() / (max - min),
+                // (by the knob's own unit: `runs_evenly_for_the_host` is what is tested here)
+                let off = match def {
+                    ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz) => {
+                        (now / want).ln().abs() / (max / min).ln()
+                    }
+                    _ => (now - want).abs() / (max - min),
                 };
                 assert!(off < 5.1e-4, "{name}: `{}` stood at {want}, was put back there, and is {now}", def.id());
             }
