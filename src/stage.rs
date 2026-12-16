@@ -36,6 +36,9 @@ pub struct Plug {
     knobs: &'static [&'static [Knob]],
     /// Seconds its strings can still ring under the pedal once all keys are up.
     rings: f32,
+    /// How large its own window is. None: it has none, and hosts show the list
+    /// of its knobs.
+    pub window: Option<(u32, u32)>,
 }
 
 /// One instrument of a plug-in.
@@ -76,6 +79,7 @@ pub static SYNTH: Plug = Plug {
     sounds: &[],
     knobs: &[],
     rings: 0.0,
+    window: Some((1460, 730)),
 };
 
 pub static GUITAR: Plug = Plug {
@@ -96,6 +100,7 @@ pub static GUITAR: Plug = Plug {
     ],
     knobs: &[GUITAR_KNOBS, EFFECTS],
     rings: 11.0,
+    window: None,
 };
 
 pub static PIANO: Plug = Plug {
@@ -116,6 +121,7 @@ pub static PIANO: Plug = Plug {
     ],
     knobs: &[PIANO_KNOBS, EFFECTS],
     rings: 11.0,
+    window: None,
 };
 
 /// All of them, in the order the bundle lists them.
