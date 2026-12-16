@@ -57,7 +57,7 @@ jobs:
           for h in target/base/release/examples/hearing target/release/examples/hearing; do
             [ -x $h ] || continue
             echo "== $h: made-up singers"; $h
-            [ -s marked/1.wav ] && { echo "== $h: vocadito"; $h marked/*.wav; }
+            if [ -s marked/1.wav ]; then echo "== $h: vocadito"; $h marked/*.wav; fi
           done
       - name: Fetch takes
         run: |
