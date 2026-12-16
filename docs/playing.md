@@ -4,7 +4,7 @@
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
 - **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard.
-- Knobs, waveforms and the row of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
+- Knobs, waveforms and the list of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
 ## A song's sound on your keys
 
@@ -25,7 +25,7 @@ automate acid.cutoff
 400 1500:16@exp
 ```
 
-The keys start on the first name, and a row at the top of the window chooses
+The keys start on the first name, and a row above the piano chooses
 between those tracks and the panel's own sound. A key that is down keeps the sound
 it began with. The keys play a copy of the track, so a note of the song never ends
 one of yours.
