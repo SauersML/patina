@@ -1,4 +1,4 @@
-"""highpass_ears.py CPUS WORK: what a listener would notice of the high-pass repair, in the work folder of dig/highpass-songs.sh.
+"""highpass_ears.py CPUS WORK: what a listener would notice of the high-pass repair, from the finished renders of dig/highpass-songs.sh.
 For every song that differs audibly: now (the fault) against the repair, how it was before 12 December against the repair, and chance: the
 repair against the repair with every high-pass 0.01 % higher, which nobody hears but which moves phases just as well.
 For the two films: ten seconds at a time, each affected track alone, and whether the film keeps today's sound with its cutoffs written as 16.
@@ -119,9 +119,17 @@ def film(work, name, path):
     return "\n".join(say)
 
 
+def again(work, build, name, path):
+    """Whether today's build gives the finished render once more, to the bit: else keep/ can't be compared with what is rendered here."""
+    out = f"{work}/again/{name}-{build}.wav"
+    render(work, build, path, out)
+    x, y = load(f"{work}/keep/{name}-{build}.wav"), load(out)
+    return x.shape == y.shape and np.array_equal(x.view("u4"), y.view("u4"))
+
+
 def main():
     cpus, work = int(sys.argv[1]), os.path.abspath(sys.argv[2])
-    for d in ("ears", "before", "nudged", "films", "pairs"):
+    for d in ("ears", "before", "nudged", "films", "pairs", "again"):
         os.makedirs(f"{work}/{d}", exist_ok=True)
     group, songs, stand = 0, {}, set()
     for line in open(f"{work}/result.txt"):
@@ -145,6 +153,11 @@ def main():
             except Exception as e:  # (one song must not take the others with it)
                 bad += 1
                 print(f"DID NOT RUN: {n}: {e!r}")
+    for build, n in (("fixed", "spectral"), ("fault", "spectral"), ("fixed", "claude-drive")):
+        if n in songs:
+            same = again(work, build, n, songs[n][1])
+            bad += not same
+            print(f"{n}, {build}: {'the same to the bit as in keep/' if same else 'NOT THE SAME as in keep/, so nothing below can be trusted'}")
     order = sorted(done, key=lambda n: -done[n]["local"]["thirds"])
     for g in (2, 1):
         print(f"\n=== GROUP {g}: the repair against now, what is noticed most first")
