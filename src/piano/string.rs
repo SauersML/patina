@@ -349,7 +349,8 @@ impl Bank {
     fn build<'a>(&mut self, modes: impl ExactSizeIterator<Item = &'a ModeSpec>, most: usize) {
         let (n, most) = (modes.len().div_ceil(G), most.div_ceil(G));
         let zero = ([0.0f32; G], [0.0f32; G]);
-        // a bank rebuilt while it rings keeps ringing
+        // a bank rebuilt while it rings keeps ringing (place by place: if
+        // its modes changed theirs, `stand` puts them right)
         fit(&mut self.z, n, most, zero);
         fit(&mut self.live, n, most, false);
         for v in [&mut self.w, &mut self.g] {
@@ -369,6 +370,24 @@ impl Bank {
             self.damp[a][q] = m.damp as f32;
             self.turn[a][q] = m.turn as f32;
             self.keep[a][q] = (1.0 / (m.hush * m.hush)) as f32;
+        }
+    }
+
+    /// Where mode `i` is in its turn.
+    fn at(&self, i: usize) -> (f32, f32) {
+        let z = &self.z[i / G];
+        (z.0[i % G], z.1[i % G])
+    }
+
+    /// Stand every mode where `at` says, and wake the groups that ring.
+    fn stand(&mut self, at: impl Iterator<Item = (f32, f32)>) {
+        self.z.fill(([0.0; G], [0.0; G]));
+        for (i, (re, im)) in at.enumerate() {
+            self.z[i / G].0[i % G] = re;
+            self.z[i / G].1[i % G] = im;
+        }
+        for (live, z) in self.live.iter_mut().zip(&self.z) {
+            *live = z.0.iter().chain(&z.1).any(|v| *v != 0.0);
         }
     }
 
@@ -490,6 +509,8 @@ pub struct Desk {
     symp: Vec<ModeSpec>,
     /// the partials as the hammer meets them
     met: Vec<hammer::Mode>,
+    /// where each oscillator of a ringing key was, by its number (`Key::back`)
+    rang: Vec<(f32, f32)>,
 }
 
 impl Default for Desk {
@@ -498,6 +519,7 @@ impl Default for Desk {
             modes: Vec::with_capacity(PARTIALS * FAM),
             symp: Vec::with_capacity(4 * G),
             met: Vec::with_capacity(MET),
+            rang: vec![(0.0, 0.0); PARTIALS * FAM],
         }
     }
 }
@@ -510,8 +532,9 @@ pub struct Key {
     sr: f64,
     bank: Bank,
     symp: Bank,
-    /// per mode of `bank`: its partial, and the string displacement at rest
-    /// in the hammer's way per unit of bridge force
+    /// per mode of `bank`: which oscillator it is (`FAM` numbers for each
+    /// partial, one for each member), and the string displacement at rest in
+    /// the hammer's way per unit of bridge force
     back: Vec<(usize, C)>,
     /// each partial it sounds: its frequency, and how the board gives there
     give: Vec<(f64, C)>,
@@ -648,7 +671,7 @@ impl Key {
         let slant = 0.17 + 0.05 * r.bipolar() as f64;
         let fam = n_str + 1;
         let (struck, hit) = una_corda(setup.corda, n_str);
-        let Desk { modes, symp, .. } = desk;
+        let Desk { modes, symp, rang, .. } = desk;
         modes.clear();
         symp.clear();
         let groups = match self.midi {
@@ -732,12 +755,26 @@ impl Key {
             }
         }
         modes.sort_unstable_by_key(|m| m.0);
+        // Modes stand in the bank by how fast they die, so another setup may
+        // have moved them. A key that still rings takes each one's state to
+        // its new place.
+        let ringing = self.bank.any_live();
+        if ringing {
+            rang.fill((0.0, 0.0));
+            for (i, b) in self.back.iter().enumerate() {
+                rang[b.0] = self.bank.at(i);
+            }
+        }
         self.back.clear();
         fit(&mut self.back, modes.len(), PARTIALS * fam, (0, C(0.0, 0.0)));
         for (b, m) in self.back.iter_mut().zip(modes.iter()) {
-            *b = (m.0[1], m.2);
+            let [_, partial, member] = m.0;
+            *b = ((partial - 1) * FAM + member, m.2);
         }
         self.bank.build(modes.iter().map(|m| &m.1), PARTIALS * fam);
+        if ringing {
+            self.bank.stand(self.back.iter().map(|b| rang[b.0]));
+        }
         self.symp.build(symp.iter(), 2 * symp_n);
         // the wire's own sound waves: slow in a wound string (the copper
         // rides along), five thousand metres a second in plain steel
@@ -774,9 +811,9 @@ impl Key {
         ci.fill(0.0);
         // where the strings are when it lands: they may still be ringing
         if self.bank.any_live() {
-            for (i, &(p, b)) in self.back.iter().enumerate() {
-                let (a, q) = (i / G, i % G);
-                if !self.bank.live[a] || p > n {
+            for (i, &(who, b)) in self.back.iter().enumerate() {
+                let (a, q, p) = (i / G, i % G, who / FAM);
+                if !self.bank.live[a] || p >= n {
                     continue;
                 }
                 let mut z = C(self.bank.z[a].0[q] as f64, self.bank.z[a].1[q] as f64);
@@ -784,8 +821,8 @@ impl Key {
                 let ang = w.1.atan2(w.0) * offset as f64;
                 let e = w.abs().powi(offset as i32);
                 z = z * C(e * ang.cos(), e * ang.sin()) * b;
-                cr[p - 1] += z.0;
-                ci[p - 1] += z.1;
+                cr[p] += z.0;
+                ci[p] += z.1;
             }
         }
         let head = hammer::Head { mass: sc.mass, k: sc.k * hard, p: sc.p, relax: sc.relax };
@@ -891,6 +928,39 @@ impl Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::piano::scale::key_scale;
+
+    /// A knob turned under a ringing key moves its modes about in the bank,
+    /// and every one of them goes on from where it was.
+    #[test]
+    fn a_ringing_key_keeps_its_partials_through_a_rebuild() {
+        let (sr, preset) = (48000.0, Preset::Grand);
+        let board = Board::new(preset, 18_000.0);
+        let (mut anvil, mut desk) = (Anvil::new(sr), Desk::default());
+        let was = Setup { hz: 130.8, detune: 1.0, decay: 1.0, corda: 0.0 };
+        for now in [Setup { decay: 1.4, ..was }, Setup { detune: 3.0, ..was }, Setup { hz: 131.5, ..was }] {
+            let mut k = Key::new(48, key_scale(48, preset), was, preset, &board, &anvil, &mut desk, sr);
+            k.strike(0, 3.0, 1.0, &mut anvil);
+            for _ in 0..200 {
+                k.render(0.0, &anvil);
+            }
+            let states = |k: &Key| {
+                let mut all: Vec<_> = k.back.iter().enumerate().map(|(i, b)| (b.0, i, k.bank.at(i))).collect();
+                all.sort_by_key(|m| m.0);
+                all
+            };
+            let before = states(&k);
+            k.build(now, &board, &anvil, &mut desk);
+            let after = states(&k);
+            let (mut moved, mut ringing) = (0, 0);
+            for (b, a) in before.iter().zip(&after) {
+                assert_eq!((b.0, b.2), (a.0, a.2), "{now:?}: oscillator {} lost its place", b.0);
+                moved += (b.1 != a.1) as usize;
+                ringing += (b.2 != (0.0, 0.0)) as usize;
+            }
+            assert!(moved > 0 && ringing > 50, "{now:?} must move ringing modes: {moved} moved, {ringing} ring");
+        }
+    }
 
     /// The modes of a family reproduce the coupled equations they came from:
     /// a blow on three strings, integrated step by step, against the sum.
