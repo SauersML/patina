@@ -156,7 +156,7 @@
 //     pick = hiss()*exp(-t/2ms) | lowpass(soft)
 //     out = delay(pick, 1/pitch, 0.99)   # `name = sound`, `out` is heard.
 //     release = 200ms            # A number alone is a knob.
-//   track harp synth=twang soft=6khz   # ...or the one in patches/NAME.patch
+//   track harp synth=twang soft=6khz   # ...or the one in twang.patch
 //     C3 G3:0.5 Eb4:0.5 [C4 G4]:2
 //   automate harp.soft           # the block ends where a line starts with a
 //     800 6000:4                 # word of the format (track, automate ...)
@@ -185,7 +185,10 @@
 //
 //   track keys sample=tape.wav root=C3 loop=0.5:2.4 xfade=0.08
 //     C3:4 [C3 Eb3 G3]:8    # a sampler track: the recording becomes an
-//                           # instrument on the keys (sampler.rs). Notes
+//                           # instrument on the keys (sampler.rs). A file
+//                           # is looked for next to the song, then where
+//                           # Patina was started; with spaces in its name
+//                           # it is in quotes: sample="my tape.wav". Notes
 //                           # repitch the tape around root= (varispeed).
 //                           # Options: start=/end= trim the region (secs),
 //                           # loop or loop=a:b sustains it (equal-power
@@ -1988,7 +1991,7 @@ fn parse_song(text: &str) -> Result<Song, String> {
     parse_song_in(text, None)
 }
 
-/// `folder` is the song's own, where its patches are looked for first.
+/// `folder` is the song's own, where the files it names are looked for first.
 fn parse_song_in(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
     // (some editors start a file with a byte order mark)
     let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'), folder)?;
@@ -2356,7 +2359,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
             "tuning" => {
                 // `tuning NAME BASE [root=NOTE] [a4=HZ]`: a table for
                 // `tuning=NAME` tracks (tuning.rs)
-                let toks: Vec<&str> = line.split_whitespace().skip(1).collect();
+                let toks: Vec<&str> = words(line).skip(1).collect();
                 let Some((&name, rest)) = toks.split_first() else {
                     return Err(err("tuning needs a name and a scale: tuning mine just root=D4".into()));
                 };
@@ -2367,8 +2370,9 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         name, name
                     )));
                 }
-                let t = crate::tuning::Tuning::parse(rest, parse_note, |path| {
-                    std::fs::read_to_string(path).map_err(|e| format!("scl={}: {}", path, e))
+                let t = crate::tuning::Tuning::parse(rest, parse_note, |name| {
+                    let path = file_named(name, folder)?;
+                    std::fs::read_to_string(&path).map_err(|e| format!("scl={}: {}", path, e))
                 })
                 .map_err(&err)?;
                 if tunings.iter().any(|(n, _)| n == name) {
@@ -2622,10 +2626,10 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                 // A vocal track: a recorded take on a tape-deck slot of its
                 // own, tuned at load (src/tune); its notes are the melody
                 // the take should sing, not sounds
-                let vocal_line = line.split_whitespace().skip(2).any(|o| o.starts_with("vocal="));
+                let vocal_line = words(line).skip(2).any(|o| o.starts_with("vocal="));
                 let mut vocal: Option<(String, f64, crate::tune::Request)> = None;
                 let mut smp: Option<crate::sampler::SlotConfig> =
-                    if line.split_whitespace().any(|o| o.starts_with("sample=")) || vocal_line {
+                    if words(line).any(|o| o.starts_with("sample=")) || vocal_line {
                         Some(Default::default())
                     } else {
                         None
@@ -2676,8 +2680,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                 let mut gtr_body_size: Option<f64> = None;
                 // `synth=NAME`: a sound of the song's own, whose knobs are
                 // options of this line
-                let track_synth = line
-                    .split_whitespace()
+                let track_synth = words(line)
                     .skip(2)
                     .find_map(|o| o.strip_prefix("synth="))
                     .map(|name| synths.find(name, folder))
@@ -2685,7 +2688,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                     .map_err(&err)?;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
-                let inst_line = track_synth.is_some() || line.split_whitespace().skip(2).any(|o| {
+                let inst_line = track_synth.is_some() || words(line).skip(2).any(|o| {
                     o == "string"
                         || o.starts_with("string=")
                         || o == "modal"
@@ -2702,17 +2705,17 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         || o == "plate"
                         || o.starts_with("plate=")
                 });
-                for opt in line.split_whitespace().skip(2) {
+                for opt in words(line).skip(2) {
                     if vocal_line {
                         let (path, at, req) = vocal.get_or_insert_with(|| (String::new(), 0.0, Default::default()));
                         if let Some(v) = opt.strip_prefix("vocal=") {
-                            if line.split_whitespace().any(|o| o.starts_with("sample=")) {
+                            if words(line).any(|o| o.starts_with("sample=")) {
                                 return Err(err("a vocal= track is its own tape track: no sample=".into()));
                             }
+                            *path = file_named(v, folder).map_err(err)?;
                             smp_data = Some(std::sync::Arc::new(
-                                crate::sampler::load_wav_stereo(v).map_err(err)?,
+                                crate::sampler::load_wav_stereo(path).map_err(err)?,
                             ));
-                            *path = v.to_string();
                             continue;
                         } else if let Some(v) = opt.strip_prefix("at=") {
                             *at = resolve_seek(v, &sections, &bars).map_err(&err)?;
@@ -3065,7 +3068,8 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                     } else if let Some(v) = opt.strip_prefix("wav=") {
                         // A recorded modulator for the vocoder, instead of
                         // the built-in formant voice
-                        vox_wav = Some(crate::vox::load_wav_mono(v).map_err(err)?);
+                        let path = file_named(v, folder).map_err(err)?;
+                        vox_wav = Some(crate::vox::load_wav_mono(&path).map_err(err)?);
                         channel = crate::vox::VOX_CHANNEL;
                     } else if let Some(v) = opt.strip_prefix("pitch=") {
                         // The performance line: sample-accurate carrier
@@ -3074,7 +3078,8 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         // modulator's clock. Float32 ONLY: a PCM curve
                         // would arrive normalized and transpose the
                         // melody to nonsense.
-                        vox_pitch = Some(crate::vox::load_wav_mono_float(v).map_err(err)?);
+                        let path = file_named(v, folder).map_err(err)?;
+                        vox_pitch = Some(crate::vox::load_wav_mono_float(&path).map_err(err)?);
                         channel = crate::vox::VOX_CHANNEL;
                     } else if let Some(v) = opt.strip_prefix("wav_at=") {
                         // The modulator clock, made explicit: the wav
@@ -3126,8 +3131,9 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                             rate: 48000,
                         }));
                     } else if let Some(v) = opt.strip_prefix("sample=") {
+                        let path = file_named(v, folder).map_err(err)?;
                         smp_data = Some(std::sync::Arc::new(
-                            crate::sampler::load_wav_stereo(v).map_err(err)?,
+                            crate::sampler::load_wav_stereo(&path).map_err(err)?,
                         ));
                     } else if smp.is_some() && opt.starts_with("bits=") {
                         let v = &opt[5..];
@@ -5979,14 +5985,43 @@ fn expand_groups(line: &str) -> Result<String, String> {
     Ok(s)
 }
 
+/// Whether a character is part of a file's name in quotes, asked for each one
+/// of a line in turn: `="` opens the name, the next `"` closes it.
+fn in_quotes() -> impl FnMut(char) -> bool {
+    let (mut inside, mut before) = (false, ' ');
+    move |c| {
+        inside = if inside { c != '"' } else { c == '"' && before == '=' };
+        before = c;
+        inside
+    }
+}
+
+/// The words of a line that may name files: `sample="my break.wav"` is one.
+fn words(line: &str) -> impl Iterator<Item = &str> {
+    let mut quoted = in_quotes();
+    line.split(move |c: char| !quoted(c) && c.is_whitespace()).filter(|w| !w.is_empty())
+}
+
+/// The file an option names, in quotes or not: next to the song if it's there
+/// (`folder` is the song's), else seen from where Patina was started.
+fn file_named(name: &str, folder: Option<&std::path::Path>) -> Result<String, String> {
+    let name = match name.strip_prefix('"') {
+        Some(rest) => rest.strip_suffix('"').ok_or_else(|| format!("{name}: no closing quote"))?,
+        None => name,
+    };
+    let beside = folder.map(|f| f.join(name)).filter(|p| p.exists());
+    Ok(beside.and_then(|p| Some(p.to_str()?.to_string())).unwrap_or_else(|| name.to_string()))
+}
+
 /// A `#` starts a comment only at line start or after whitespace, so sharp
-/// note names like F#4 survive.
+/// note names like F#4 survive, and not in a file's name in quotes.
 pub(crate) fn strip_comment(raw: &str) -> &str {
-    let bytes = raw.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+    let (mut quoted, mut before) = (in_quotes(), ' ');
+    for (i, c) in raw.char_indices() {
+        if !quoted(c) && c == '#' && before.is_ascii_whitespace() {
             return &raw[..i];
         }
+        before = c;
     }
     raw
 }
