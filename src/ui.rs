@@ -78,6 +78,8 @@ struct DisplaySnapshot {
     drums: [f32; crate::drums::DrumVoice::COUNT],
     /// The bus compressor's control voltage: what its meter reads.
     comp_gr: f32,
+    /// The channel whose sound the next key plays.
+    keys: u16,
 }
 
 impl DisplaySnapshot {
@@ -89,6 +91,7 @@ impl DisplaySnapshot {
             notes: [false; 128],
             drums: [0.0; crate::drums::DrumVoice::COUNT],
             comp_gr: 0.0,
+            keys: 0,
         }
     }
 
@@ -97,6 +100,7 @@ impl DisplaySnapshot {
         self.notes = vm.held_note_states();
         self.drums = vm.drum_activity();
         self.comp_gr = vm.comp_gain_reduction_db();
+        self.keys = vm.keys_channel();
         let (a, b) = vm.scope.as_slices();
         self.scope[..a.len()].copy_from_slice(a);
         self.scope[a.len()..a.len() + b.len()].copy_from_slice(b);
@@ -1184,9 +1188,9 @@ impl SynthUI {
                     self.shift_octave(-1);
                 }
                 if !self.offers.is_empty() {
-                    let playing = self.voice_manager.lock().keys_channel();
-                    if let Some(channel) = sounds::row(ui, &self.offers, playing) {
+                    if let Some(channel) = sounds::row(ui, &self.offers, self.display.keys) {
                         self.voice_manager.lock().play_keys_on(channel);
+                        self.display.keys = channel;
                     }
                 }
             });
