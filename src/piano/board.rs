@@ -69,7 +69,7 @@ const FELT: Make = Make {
     seed: 9902,
     air_seed: 9902 ^ 0x5a5a,
     give: 0.88e-3,
-    hold: (0.35, 1.6),
+    hold: (0.5, 1.0),
     rim: true,
     lean: 0.22,
     low: (8.5, 950.0, 0.85),
