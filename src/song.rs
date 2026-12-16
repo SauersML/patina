@@ -4096,12 +4096,6 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         return Err(err(format!("unknown track option '{}'", opt)));
                     }
                 }
-                // `violin` alone is the coupled model of one instrument;
-                // with players= it is a section of the lighter one
-                if bowed == Some(crate::strings::family::Family::Violin) && players.is_none() {
-                    bowed = None;
-                    vln_preset = Some(crate::strings::violin::VlnPreset::Strad);
-                }
                 if vln_preset.is_some() && players.is_some() {
                     return Err(err("players= goes with plain violin, viola, cello or contrabass, not violin=".into()));
                 }

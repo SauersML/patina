@@ -363,23 +363,25 @@ track wire modal=string modal_excite=2 modal_stretch=0.002 modal_damp=0.2 modal_
 
 ## 🎻 Bowed strings
 
-Physical models, no samples. `track NAME violin` (or `violin=strad|guarneri|chamber`) is one violin in full: four modal strings with stick-slip friction, a standing bridge and a corpus, all coupled, so open strings ring along (`src/strings/violin.rs`). `track NAME viola`, `cello`, `contrabass`, and any of the four with `players=N` (1-32), is played by `src/strings/section.rs`: **every player is a whole bowed string** (a waveguide with warm-rosin friction) with their own intonation and drift, vibrato, lateness, bow weight, bow noise, chair and body. Nothing is a copy of anything else, so a held chord shimmers the way a section does: partials of ten violins here are 10-14 cents wide and beat like a crowd's, as they do in recordings of real sections. Eight players run per SIMD register, so an orchestra of 48 fits several times over in one core.
+Physical models, no samples. `track NAME violin`, `viola`, `cello` or `contrabass` is one player; `players=N` (up to 32) makes it a section (`src/strings/section.rs`). **Every player is a whole bowed string** (a waveguide with warm-rosin friction) with their own intonation and drift, vibrato, lateness, bow weight, bow noise, chair and body. Nothing is a copy of anything else, so a held chord shimmers the way a section does: partials of ten violins here are 10-14 cents wide and beat like a crowd's, as they do in recordings of real sections. Eight players run per SIMD register, so an orchestra of 48 fits several times over in one core. `violin=strad|guarneri|chamber` is a second, heavier model of one violin (`src/strings/violin.rs`): four modal strings, a standing bridge and a corpus, all coupled, so its open strings ring along, with its own `mics=`.
 
 ```
 track vn1 violin players=10 stage=0.6 vel=0.6
 A4:4@0.05>0.9v0.18 B4:2L C5:2L | [E5 G5 C6]:4 R:4   # hairpin, slurs, divisi
 track vc cello vel=0.7                                # one player: the whole instrument
 D3:2v0.2 A3>D4:2L | [C2 G2 E3]:2 G2:1p R:1
-automate vln_dyn                                      # belongs to the track above
+automate vn1.vln_dyn                                  # one track's lane; unscoped it moves them all
 0.0 0.9:8 0.0:8
 ```
 
-- **Notes**: `A4`, `A4/3` (on string 3; 1 is the highest), `3/5` (string/semitones), `A4-14c`; `:beats`, `@vel`, `~shift`. `L` slurs (no new bow), `d` / `u` down- and up-bow (otherwise alternating), `A4>C5` a slide over the note, `v0.2` vibrato depth in semitones (0.1 narrow, 0.2 warm, 0.35 molto; `v0` senza), `t` sul tasto, `P` sul ponticello, `s` spiccato, `p` pizzicato, `*` / `*3` harmonic, `R` lifts the bow, `X` damps. `@0.1>0.9` is a hairpin over the note. `%` is tremolo (`%7`: strokes per second), each player at their own speed (sections and `players=1`, not `violin=`).
-- **Chords**: one player double-stops, `[D4 A4]`; a section divides, the players shared out over the notes from the bottom.
+- **Notes**: `A4`, `A4/3` (on string 3; 1 is the highest), `3/5` (string/semitones), `A4-14c`; `:beats`, `@vel`, `~shift`. `L` slurs (no new bow), `d` / `u` down- and up-bow (otherwise alternating), `A4>C5` a slide over the note, `v0.2` vibrato depth in semitones (0.1 narrow, 0.2 warm, 0.35 molto; `v0` senza), `t` sul tasto, `P` sul ponticello, `s` spiccato, `p` pizzicato, `*` / `*3` harmonic, `R` lifts the bow, `X` damps. `@0.1>0.9` is a hairpin over the note. `%` is tremolo (`%7`: strokes per second), each player at their own speed (not on `violin=`).
+- **Chords**: one player double-stops, `[D4 A4]` (or bows three or four strings at once); a section divides, the players shared out over the notes from the bottom.
 - **Dynamics**: velocity, `@a>b` and the lane `vln_dyn` (0-1; 0.75 plays every note as written) move bow speed, weight and contact point together, so soft is dark and loud is bright; the last few percent fade to nothing (dal niente).
 - **Bowing**: a bow is about 60 cm of hair. A section's players turn when theirs runs out, each at their own moment, so a chord can be held for minutes without a gap.
 - **Options and lanes**: `players=`, `stage=` (how wide they sit, 0-1), `tune=` (four notes low to high; `tune=C1,A1,D2,G2` for a contrabass with an extension), `body_size=`; `vln_vib`, `vln_vib_rate` (Hz), `vln_port` (how much slurs slide), `vln_mute` (con sordino, 0-1), `vln_force` (0.68), `vln_pos` (0.115 of the string from the bridge), `vln_loss`, `vln_human` (scatter: 0.35; 0 is a machine), `vln_bow` (draw the bow yourself, signed m/s). A section is as loud with 4 players as with 16; its size is in the texture.
-- The section's body curves are fitted to the University of Iowa's anechoic recordings of single notes, within a few dB per band from pianissimo to fortissimo.
+- Violins stay clean up to about E7; a contrabass bowed very softly on its lowest string takes a few tenths of a second to speak.
+- Demo: `songs/strings.song`, a chorale for forty-four players and one.
+- The body curves are fitted to the University of Iowa's anechoic recordings of single notes, within a few dB per band from pianissimo to fortissimo.
 
 ## 🎸 Acoustic guitar
 

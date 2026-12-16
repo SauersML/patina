@@ -219,7 +219,7 @@ fn build_body(modes: &mut [Mode], l: usize, fam: Family, size: f32, rng: &mut Rn
         // Below ~1 kHz (violin) the body radiates the same to all sides; above,
         // each mode has lobes, and two ears or microphones hear different ones
         let bridge = bridge_hz(fam);
-        let lobes = ((hz / (0.35 * bridge)).log2() / 2.0).clamp(0.0, 1.0) * 0.5;
+        let lobes = ((hz / (0.35 * bridge)).log2() / 2.0).clamp(0.0, 1.0) * 0.4;
         let (a, b) = (gauss(rng), gauss(rng));
         mode.set(l, hz, q.max(4.0), g * (1.0 + lobes * a), g * (1.0 + lobes * b), sr);
     }
@@ -305,8 +305,10 @@ struct Block {
     s2: V,
     hp: f32,
     hx: V,
+    hy: V,
     modes: Vec<Mode>,
     force_gain: V,
+    gain: V,
 }
 
 impl Block {
@@ -366,10 +368,13 @@ impl Block {
             ba: Z,
             s1: Z,
             s2: Z,
-            hp: 1.0 - (-TAU * 18.0 / sr).exp(),
+            // (`lowest` leaves room for a fourth below the lowest string)
+            hp: 1.0 - (-TAU * 0.62 * lowest_hz / sr).exp(),
             hx: Z,
+            hy: Z,
             modes: vec![Mode::SILENT; MODES],
             force_gain: Z,
+            gain: Z,
         }
     }
 
@@ -489,12 +494,16 @@ impl Block {
                     + self.taps[2] * (d.0[l] + d.1[l])
                     + self.taps[3] * (e.0[l] + e.1[l]));
             }
-            // the bow leans on the string: its steady pull is not sound
+            // The bow's steady pull is not sound, and when the bow turns the pull
+            // changes sides: a thump that a box this small does not radiate
             let mut u = Z;
             for l in 0..L {
-                let x = x[l] * self.force_gain[l];
+                self.gain[l] += 0.004 * (self.force_gain[l] - self.gain[l]);
+                let x = x[l] * self.gain[l];
                 self.hx[l] += self.hp * (x - self.hx[l]);
                 let x = x - self.hx[l];
+                self.hy[l] += self.hp * (x - self.hy[l]);
+                let x = x - self.hy[l];
                 // bridge resonance: a mass on a spring passes low, rings, then blocks
                 let v3 = x - self.s2[l];
                 let v1 = self.ba[l] * (self.s1[l] + self.bg[l] * v3);
@@ -517,6 +526,54 @@ impl Block {
             out(i, &ol, &or);
         }
         self.now = *goal;
+    }
+
+    /// How loud lane `l`'s body makes a bowed note at `hz`, dB (a sawtooth's
+    /// first twelve partials, the lowest octave counted less, as ears do).
+    fn answer(&self, l: usize, hz: f32, sr: f32) -> f32 {
+        let mut sum = 1e-12f32;
+        for h in 1..=12 {
+            let f = hz * h as f32;
+            if f > 0.4 * sr {
+                break;
+            }
+            let (s, c) = (TAU * f / sr).sin_cos();
+            // a / (1 - p e^-jw) for z' = p z + a u, and its mirror: x = Re z
+            let part = |pr: f32, pi: f32, ar: f32, ai: f32| {
+                let (dr, di) = (1.0 - (pr * c + pi * s), pr * s - pi * c);
+                let m = dr * dr + di * di;
+                ((ar * dr + ai * di) / m, (ai * dr - ar * di) / m)
+            };
+            let (mut re, mut im) = (0.0f32, 0.0f32);
+            for m in &self.modes {
+                let (a, b) = (part(m.c[l], m.s[l], m.ar[l], m.ai[l]), part(m.c[l], -m.s[l], m.ar[l], -m.ai[l]));
+                let g = 0.25 * (m.gl[l] + m.gr[l]);
+                re += g * (a.0 + b.0);
+                im += g * (a.1 + b.1);
+            }
+            let ear = f * f / (f * f + 90.0 * 90.0);
+            sum += (re * re + im * im) * ear / (h * h) as f32;
+        }
+        10.0 * sum.log10()
+    }
+
+    /// Everything that sounds, back to rest.
+    fn hush(&mut self) {
+        self.to_bridge.fill(Z);
+        self.to_nut.fill(Z);
+        self.hist.fill(Z);
+        for v in [
+            &mut self.lp_b, &mut self.lp_n, &mut self.dc_b, &mut self.dc_n, &mut self.roll, &mut self.warm,
+            &mut self.s1, &mut self.s2, &mut self.hx, &mut self.hy, &mut self.pull,
+        ] {
+            *v = Z;
+        }
+        self.z1 = [Z; 2];
+        self.z2 = [Z; 2];
+        self.z0 = [Z; 2];
+        for m in &mut self.modes {
+            (m.x, m.y) = (Z, Z);
+        }
     }
 
     fn set_bridge(&mut self, l: usize, hz: f32, q: f32, leak: f32, sr: f32) {
@@ -608,6 +665,9 @@ struct Player {
     /// Seconds into a pizzicato finger's pull.
     finger: Option<f32>,
     save: f32,
+    /// The body's usual answer, dB, and what this note is evened out by.
+    usual: f32,
+    even: f32,
     /// Since this stroke began from rest, s.
     age: f32,
     off: bool,
@@ -677,7 +737,14 @@ impl Section {
             build_body(&mut blocks[b].modes, l, fam, spec.body_size as f32, &mut rng, sr);
             blocks[b].rng[l] = rng.next_u32().wrapping_add(0x9E37_79B9u32.wrapping_mul(i as u32)) | 1;
             let place = Self::chair(who as usize, n, spec.width, &mut rng, sr);
-            players.push(Player::new(rng, place));
+            let mut pl = Player::new(rng, place);
+            // the middle of what this box does over three octaves
+            let low = spec.tuning.iter().cloned().fold(127.0, f32::min);
+            let mut a: Vec<f32> =
+                (0..18).map(|k| blocks[b].answer(l, 440.0 * ((low + 2.0 * k as f32 - 69.0) / 12.0).exp2(), sr)).collect();
+            a.sort_by(f32::total_cmp);
+            pl.usual = 0.5 * (a[8] + a[9]);
+            players.push(pl);
         }
         let mut s = Section {
             sr,
@@ -949,6 +1016,12 @@ impl Section {
             self.buf[i] = (s[0], s[1]);
         }
         self.clock += CTL as u64;
+        if !peak.is_finite() {
+            // never pass a blown filter on to the mix
+            self.buf = [(0.0, 0.0); CTL];
+            self.ring.fill([0.0; 2]);
+            self.blocks.iter_mut().for_each(Block::hush);
+        }
         if busy || peak > 1e-6 {
             self.quiet = 0.0;
         } else {
@@ -1015,6 +1088,8 @@ impl Player {
             bounce: None,
             finger: None,
             save: 1.0,
+            usual: 0.0,
+            even: 1.0,
             age: 1.0,
             off: false,
             damp: false,
@@ -1092,6 +1167,11 @@ impl Player {
                     self.drift = 3.0 * gauss(&mut self.rng);
                 }
                 self.set_ends(c, b, l);
+                // Every box has loud and quiet notes; every player knows theirs
+                // and leans against them. Two thirds of it, so some wood is left
+                let sr = CTL as f32 / c.dt;
+                let got = b.answer(l, 440.0 * ((self.to - 69.0) / 12.0).exp2(), sr);
+                self.even = 10f32.powf((0.67 * (self.usual - got)).clamp(-9.0, 9.0) / 20.0);
                 // dynamics
                 self.dyn_from = *vel;
                 self.dyn_to = vel_to.unwrap_or(*vel);
@@ -1141,7 +1221,7 @@ impl Player {
 
     /// Reverse the bow: brake, cross zero, take hold again.
     fn turn_bow(&mut self, d: f32) {
-        let dur = (0.055 - 0.022 * self.dynamic) * (1.0 + 0.12 * self.rng.bipolar());
+        let dur = (0.042 - 0.012 * self.dynamic) * (1.0 + 0.12 * self.rng.bipolar());
         self.turn = Some((0.0, dur, self.vel));
         self.dir = d;
         self.hair = 0.0;
@@ -1237,6 +1317,9 @@ impl Player {
             // (the weight comes off at the turn: a bow that stops with its
             // full weight on would choke the string it has just set going)
             lighten = 1.0 - 0.8 * (std::f32::consts::PI * u).sin();
+            if u > 0.5 && self.age > *t {
+                self.age = 0.0;
+            }
             if u >= 1.0 {
                 self.turn = None;
             }
@@ -1257,8 +1340,9 @@ impl Player {
             }
         }
         self.age += dt;
-        // a touch more weight until the string has caught
-        let bite = 1.0 + 0.7 * (-self.age * hz / 5.0).exp();
+        // More weight until the string has caught, for its first periods: without
+        // it a soft low note takes most of a second to speak
+        let bite = 1.0 + 2.4 * (1.0 - 0.7 * d) * (-self.age * hz / 8.0).exp();
         let on = self.bowing as u8 as f32;
         let tau = if self.bowing { 0.012 + 0.03 * (1.0 - d) } else if self.off { 0.008 } else { 0.030 };
         self.grip += (1.0 - (-dt / tau).exp()) * (on - self.grip);
@@ -1295,7 +1379,10 @@ impl Player {
         }
         // Schelleng fraction (see the header). The floor keeps hair on the
         // string through a slow start and a bow change
-        let frac = PRESS * (c.p.force / 0.68) * (0.75 + 0.5 * d) * if c.solo { 1.0 } else { self.press };
+        // Schelleng's floor rises faster toward the bridge than his ceiling, so
+        // the comfortable middle is a bigger share of the maximum there
+        let near = (0.12 / self.beta).max(1.0).powf(0.8);
+        let frac = PRESS * near * (c.p.force / 0.68) * (0.75 + 0.5 * d) * if c.solo { 1.0 } else { self.press };
         let vf = vb.abs().max(0.25 * speed);
         // (a drawn lane holds its force whatever the speed: that is what it is for)
         let vf = if c.bow_lane { 0.25 * (vf / 0.25).clamp(0.4, 1.0 / PRESS) } else { vf };
@@ -1303,7 +1390,9 @@ impl Player {
 
         let w = TAU / period;
         let (tb, tn) = (Self::lag(b.pole_b[l], w), Self::lag(b.pole_n[l], w));
-        let db = (self.beta * period - tb).max(1.6);
+        // (two samples is as short as the interpolator reaches without reading
+        // what is not yet written)
+        let db = (self.beta * period - tb).max(2.0);
         // Friction flattens a bowed note, more the harder it is pressed
         // (McIntyre & Woodhouse's hysteresis): 10-40 cents here. A player hears it
         // and stops the string shorter
@@ -1326,7 +1415,7 @@ impl Player {
         b.tc[l] = (TAU / period).cos();
         b.ts[l] = (TAU / period).sin();
         b.ear_k[l] = 0.17 * TAU / period;
-        let dn = (period * (1.0 - self.trim) - db - tb - tn).max(1.6);
+        let dn = (period * (1.0 - self.trim) - db - tb - tn).max(2.0);
         goal.db[l] = db;
         goal.dn[l] = dn;
         goal.vb[l] = vb;
@@ -1342,9 +1431,9 @@ impl Player {
         b.noise_amt[l] = 0.06;
         // Below the softest bow that still speaks, the sound is faded: from nothing
         let n = (d / 0.05).min(1.0);
-        b.force_gain[l] = if self.bowing && self.finger.is_none() && !c.bow_lane { n * n * (3.0 - 2.0 * n) } else { b.force_gain[l].max(1e-3) };
-        if self.finger.is_some() {
-            b.force_gain[l] = 1.0;
+        b.force_gain[l] = if self.bowing && self.finger.is_none() && !c.bow_lane { n * n * (3.0 - 2.0 * n) * self.even } else { b.force_gain[l].max(1e-3) };
+        if self.finger.is_some() || c.bow_lane {
+            b.force_gain[l] = self.even;
         }
     }
 }

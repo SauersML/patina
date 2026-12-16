@@ -268,8 +268,52 @@ impl VlnEvent {
     }
 }
 
+/// A peaking filter on the radiated sound: +17 dB around 7 kHz.
+///
+/// Not physics. Against the University of Iowa's anechoic violin (mf and ff, all
+/// four strings), the bridge and corpus above come out right to 3 kHz and then
+/// fall 13-17 dB short between 4.5 and 9 kHz (narrow enough to leave the bridge
+/// hill at 2.5 kHz alone): the modelled bridge blocks the
+/// force above its hill more steeply than a real one does. Raising the
+/// corpus's conductance there by 20 dB recovers less than half of it, so the
+/// difference is made up here and named for what it is.
+struct Presence {
+    /// Two peaking sections, `[b0, b1, b2, a1, a2]`: the lift, and -3 dB at
+    /// 2.4 kHz so its skirt does not raise the bridge hill.
+    c: [[f64; 5]; 2],
+    z: [[[f64; 2]; 2]; 2],
+}
+
+impl Presence {
+    fn new(sr: f64) -> Self {
+        let peak = |hz: f64, q: f64, db: f64| {
+            let amp = 10f64.powf(db / 40.0);
+            let (s, c) = (std::f64::consts::TAU * hz.min(0.4 * sr) / sr).sin_cos();
+            let al = s / (2.0 * q);
+            let a0 = 1.0 + al / amp;
+            [(1.0 + al * amp) / a0, -2.0 * c / a0, (1.0 - al * amp) / a0, -2.0 * c / a0, (1.0 - al / amp) / a0]
+        };
+        Presence {
+            c: [peak(7000.0, 1.0, 17.0), peak(2400.0, 1.2, -3.0)],
+            z: [[[0.0; 2]; 2]; 2],
+        }
+    }
+
+    #[inline]
+    fn run(&mut self, ch: usize, mut x: f64) -> f64 {
+        for (c, z) in self.c.iter().zip(&mut self.z[ch]) {
+            let y = c[0] * x + z[0];
+            z[0] = c[1] * x - c[3] * y + z[1];
+            z[1] = c[2] * x - c[4] * y;
+            x = y;
+        }
+        x
+    }
+}
+
 /// Physically modelled stereo violin instrument for Patina.
 pub struct ViolinInstrument {
+    presence: Presence,
     sr: f64,
     dt: f64,
     spec: ViolinSpec,
@@ -366,6 +410,7 @@ impl ViolinInstrument {
             * std::f64::consts::TAU;
 
         ViolinInstrument {
+            presence: Presence::new(sr_f),
             sr: sr_f,
             dt: 1.0 / sr_f,
             spec: spec.clone(),
@@ -905,6 +950,7 @@ impl ViolinInstrument {
             }
         }
 
+        let (l, r) = (self.presence.run(0, l), self.presence.run(1, r));
         let volts = VOLTS_PER_PA * self.fade;
         ((l * volts) as f32, (r * volts) as f32)
     }
