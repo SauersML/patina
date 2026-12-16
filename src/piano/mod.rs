@@ -1,6 +1,6 @@
 // src/piano/mod.rs
 //
-// A physically modelled piano (`track NAME piano`, `piano=felt`). Every key
+// A physically modelled piano (`piano`, `piano=brief`, `piano=felt`). Every key
 // is a unison of stiff strings on one bridge, struck by a felt hammer that
 // is solved against them; the bridge stands on a modal soundboard, whose
 // admittance drains and couples the strings and whose radiation, heard by a
@@ -93,7 +93,7 @@ impl PnoParams {
             stretch: 1.0,
         };
         match preset {
-            Preset::Grand => grand,
+            Preset::Grand | Preset::Brief => grand,
             Preset::Felt => PnoParams { mic: 0.12, detune: 1.35, width: 0.85, ..grand },
         }
     }
