@@ -319,6 +319,8 @@ pub fn knob_sized(
         }
     }
     if response.hovered() {
+        // The wheel turns this and must not scroll the page as well
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         let scroll = ui.input(|i| i.raw_scroll_delta.y);
         if scroll != 0.0 {
             let fine = ui.input(|i| i.modifiers.shift);
@@ -741,6 +743,8 @@ pub fn rotary_switch(
         travel -= response.drag_delta().y / 16.0;
     }
     if response.hovered() {
+        // The wheel turns this and must not scroll the page as well
+        ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
         travel += ui.input(|i| i.raw_scroll_delta.y) / 30.0;
     }
     let mut next = selected;
@@ -1016,7 +1020,7 @@ pub fn card<R>(
             // available_width (unbounded inside rows in egui 0.31). A row's
             // LAST card passes the measured remainder to run flush right.
             if let Some(w) = fill_width {
-                ui.set_min_width((w - 28.0).max(60.0));
+                ui.set_min_width((w - 24.0).max(60.0));
             }
             ui.label(legend(title));
             ui.add_space(6.0);
