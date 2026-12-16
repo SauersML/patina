@@ -417,17 +417,18 @@ fn parse_shape(s: &str) -> Option<Shape> {
 }
 
 /// A parsed chord name: root pitch class, intervals, bass pitch class.
-struct ChordName {
-    root: i32,
-    ivs: &'static [i32],
-    bass: i32,
-    slash: bool,
-    pos: Option<u8>,
+/// (Keyboard tracks read the same names: chords.rs.)
+pub(crate) struct ChordName {
+    pub root: i32,
+    pub ivs: &'static [i32],
+    pub bass: i32,
+    pub slash: bool,
+    pub pos: Option<u8>,
     /// the name with its root and quality normalised, for the library
     key: String,
 }
 
-fn parse_chord_name(s: &str) -> Result<ChordName, String> {
+pub(crate) fn parse_chord_name(s: &str) -> Result<ChordName, String> {
     let (s, pos) = match s.split_once('^') {
         Some((a, p)) => {
             let n: u8 = p

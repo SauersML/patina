@@ -102,6 +102,14 @@
 //                                # time, else rests as long. The luck is
 //                                # the song's own: the same in each render,
 //                                # another with seed=2 on the track.
+//     Dm7:4 G_7:2 C/E:2          # chords by name (chords.rs), as a guitar
+//                                # reads them, but C5 C6 C7 C9 are notes:
+//                                # the chords are C_5 C_6 C_7 C_9. They sit
+//                                # around=B3. strum=0.02 on the track plays
+//                                # a chord's notes 20 ms apart from low to
+//                                # high (-0.02: high to low), arp=up|down|
+//                                # updown one by one, a sixteenth each
+//                                # (arp_step=0.25) over arp_octaves=1.
 //
 //   track beat kit=909 len=0.5   # a drum track: kit= routes it to the
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
@@ -1758,6 +1766,8 @@ enum TrackMode {
         bar: crate::grid::Bar,
         /// its luck: `C4?0.3` and `human=` (dice.rs)
         dice: crate::dice::Dice,
+        /// how it plays chords: `Am7`, `strum=`, `arp=` (chords.rs)
+        hands: crate::chords::Hands,
     },
     Automation {
         param: Param,
@@ -2387,6 +2397,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut swing = 0.5f64;
                 let mut human = 0.0f64;
                 let mut seed: Option<u32> = None;
+                let mut hands = crate::chords::Hands::PLAIN;
                 // mixer-strip options (gain= pan= reverb_send= ... duck=)
                 // become Param events at beat 0 on this track's channel
                 let mut mix_opts: Vec<(Param, f32)> = Vec::new();
@@ -2506,6 +2517,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             .ok_or_else(|| err(format!("human={v}: 0 (a machine) to 1")))?;
                     } else if let Some(v) = opt.strip_prefix("seed=") {
                         seed = Some(v.parse().map_err(|_| err(format!("seed={v}: a whole number, 0 or more")))?);
+                    } else if hands.option(opt).map_err(err)? {
+                        // around= strum= arp= arp_step= arp_octaves=
                     } else if let Some(v) = opt.strip_prefix("duck_from=") {
                         // Key this strip's duck off another track's notes
                         // (resolved below, once every track is known)
@@ -3225,6 +3238,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         .into()));
                 }
                 let dice = crate::dice::Dice::new(&name, seed, human);
+                let keys = gtr_score.is_none()
+                    && vln_score.is_none()
+                    && slice_track.is_none()
+                    && crate::drums::kit_for_channel(channel).is_none();
+                if hands != crate::chords::Hands::PLAIN && !keys {
+                    return Err(err("around=, strum= and arp= are for tracks that play keys (a guitar has gtr_strum=)".into()));
+                }
                 track_channels.push((name, channel));
                 let guitar = gtr_score.map(|g| {
                     guitars.push((channel, track_channels.len() - 1, g));
@@ -3246,6 +3266,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     violin,
                     bar: gtr_grid.map(crate::grid::Bar::new).unwrap_or_default(),
                     dice,
+                    hands,
                 };
             }
             "automate" => {
@@ -3409,8 +3430,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     violin,
                     bar,
                     dice,
+                    hands,
                 } => {
-                    let dice = *dice;
+                    let (dice, hands) = (*dice, *hands);
                     let swing = *swing;
                     let guitar = *guitar;
                     let violin = *violin;
@@ -3420,7 +3442,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let drums = crate::drums::kit_for_channel(channel).is_some();
                     let line = expand_groups(line).map_err(err)?;
                     let tokens = tokenize(&line).map_err(err)?;
-                    for (token, played) in phrases.steps(tokens, bar).map_err(err)? {
+                    let mut steps = phrases.steps(tokens, bar).map_err(err)?;
+                    if !drums && guitar.is_none() && violin.is_none() && slices.is_none() {
+                        let (spelled, slip) = hands.spell(steps, len).map_err(err)?;
+                        steps = spelled;
+                        warnings.extend(slip.map(err));
+                    }
+                    for (token, played) in steps {
                         // (a mistake in a phrase is on another line)
                         let err = |msg: String| match played.line {
                             0 => err(msg),
@@ -3686,10 +3714,19 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 .or_default()
                                 .push((sound_beat, off_beat, hz));
                         }
+                        // `strum=`: the notes of a chord one after the other, in
+                        // the first half of it at the latest
+                        let last = keys.len().saturating_sub(1);
+                        let most = (off_beat - sound_beat) * 0.5 / last.max(1) as f64;
+                        let apart = (hands.strum.abs() * bpm / 60.0).min(most);
+                        let on_beat = |k: usize| {
+                            let nth = if hands.strum < 0.0 { last - k } else { k };
+                            sound_beat + apart * nth as f64
+                        };
                         for (k, &note) in keys.iter().enumerate() {
                             if let Some(cents) = tunes[k] {
                                 events.push((
-                                    sound_beat,
+                                    on_beat(k),
                                     2,
                                     EventKind::Tune {
                                         note,
@@ -3699,7 +3736,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 ));
                             }
                             events.push((
-                                sound_beat,
+                                on_beat(k),
                                 2,
                                 EventKind::NoteOn {
                                     note,
@@ -3729,7 +3766,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             };
                             if semitones != 0.0 {
                                 events.push((
-                                    sound_beat,
+                                    on_beat(k),
                                     3,
                                     EventKind::Bend {
                                         note,
@@ -5815,7 +5852,7 @@ fn split_bends(token: &str) -> Result<(String, Bends), String> {
 }
 
 /// Parse a note name like C4, F#3, Eb5 (C4 = MIDI 60), or a raw MIDI number.
-fn parse_note(s: &str) -> Result<u8, String> {
+pub(crate) fn parse_note(s: &str) -> Result<u8, String> {
     if s.chars().all(|c| c.is_ascii_digit()) {
         let n = s
             .parse::<u8>()

@@ -1,0 +1,47 @@
+# Ten Thumbs — 88 bpm, F major. Somebody who can't read music has found out
+# what the chords are called.
+#
+# A demo of chords by name, strummed on the keys and broken into an arpeggio
+# by the music box. No chord in here is spelled out.
+#
+#   m1-m4    the names, slowly
+#   m5-m12   with a bass, a music box and a kit
+#   m13-m16  the music box goes up two flights of stairs
+#   m17      sit down
+
+bpm 88
+tail 3.5
+meter 4/4
+
+set reverb_wet=0.2 tape_age=0.2
+
+phrase names
+Fmaj7:4 | Dm7:4 | Gm7:2 Gm7/F:2 | C7sus4:2 C_7:2 |
+phrase turn
+Bbmaj7:4 | Am7:2 Dm7:2 | Gm9:4 | C7sus4:2 C_9:2 |
+
+phrase low
+F2:2.5 F2:0.5@0.6 C2 | D2:2.5 D2:0.5@0.6 A1 | G1:2 F2:2 | C2:2 C2:0.5@0.6 D2:0.5@0.6 E2 |
+phrase low_turn
+Bb1:2.5 Bb1:0.5@0.6 F2 | A1:2 D2:2 | G1:2.5 G1:0.5@0.6 D2 | C2:2 C2:0.5@0.6 D2:0.5@0.6 E2 |
+
+phrase beat
+BD=x.....x.'..x.....
+SD@0.7=....x...'....x...
+RS@0.3?0.4=.?.?..?.'.?.?..??
+HH@0.35=x.x.x.x.'x.x.x.o.
+|
+
+track keys patch=wurly vel=0.5 gain=0.7 pan=-0.15 strum=0.022 human=0.4
+names names@0.9 turn names@0.9 Fmaj9:4
+
+track bass patch=slapbass vel=0.7 gain=0.8 human=0.3
+>m5 low | low_turn | low | F2:4
+
+track box patch=musicbox vel=0.4 gain=0.7 pan=0.2 reverb_send=0.3 around=F5 arp=updown human=0.4
+>m5 names turn
+track stairs patch=musicbox vel=0.4 gain=0.7 pan=0.2 reverb_send=0.3 around=F4 arp=up arp_octaves=2 human=0.4
+>m13 names
+
+track drums kit=909 vel=0.75 gain=0.55 human=0.35
+>m5 (beat)x12 BD

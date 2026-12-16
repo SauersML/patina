@@ -42,6 +42,7 @@ mod bars;
 pub mod binaural;
 pub mod body;
 pub mod buscomp;
+mod chords;
 pub mod chorus;
 mod compose;
 mod dice;
