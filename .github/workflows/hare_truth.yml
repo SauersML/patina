@@ -1,0 +1,52 @@
+name: hare truth
+# A throwaway: whole songs, last evening's main against this morning's, with
+# the noise beside every figure. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-truth"]
+permissions: { contents: read }
+concurrency: { group: hare-truth, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  EVENING: 8b50c73d48b5b085050d172ba89f6c2937e1515c
+  MORNING: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+jobs:
+  songs:
+    strategy:
+      fail-fast: false
+      matrix: { on: [ubuntu-24.04-arm, macos-latest] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - name: Both builds
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu 2>/dev/null || lscpu | grep -E 'Model name|^CPU\(s\)'
+          for t in evening:$EVENING morning:$MORNING; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+            cp lab/whole.rs "../${t%%:*}/examples/"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+      - name: Every song twice in each build (Linux)
+        if: runner.os == 'Linux'
+        run: cd ../evening && python3 "$GITHUB_WORKSPACE/lab/truth.py" "$PWD/target/release/examples/whole" "$PWD/../morning/target/release/examples/whole" 2 4
+      - name: The songs that stood out, three times, one at a time (Mac)
+        if: runner.os == 'macOS'
+        env:
+          ONLY: >-
+            songs/just-and-otherwise.song songs/milkteeth.song songs/under-the-sub.song songs/vox-humana.song
+            songs/pulse-choir.song songs/wire-and-bell.song songs/lantern-fish.song songs/first-rain.song
+            films/water/water.song songs/ironwater.song songs/machine-heart.song songs/kick-bass.song
+        run: cd ../evening && python3 "$GITHUB_WORKSPACE/lab/truth.py" "$PWD/target/release/examples/whole" "$PWD/../morning/target/release/examples/whole" 3 1
+      - name: The bird on a Mac, by itself, the faster of two rounds
+        if: runner.os == 'macOS' && !cancelled()
+        run: cd ../morning && target/release/examples/whole films/bird/bird.song 2 | grep -E '^(blocks|mean|half|p99|over|slow)'
