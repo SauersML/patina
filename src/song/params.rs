@@ -139,6 +139,9 @@ param_table! {
     // moves the cutoff
     VelAmp:          "vel_amp",        None,      (0.0, 1.0, Lin);
     VelFilter:       "vel_filter",     None,      (0.0, 4.0, Lin);
+    // Accent: octaves the full velocity swing stretches the filter
+    // envelope's decay, with a third as much in height
+    VelEnv:          "vel_env",        None,      (0.0, 4.0, Lin);
     ReverbDecay:     "reverb_decay",   None,      (0.0, 0.99, Lin);
     ReverbWet:       "reverb_wet",     Some(91),  (0.0, 1.0, Lin);
     ReverbTone:      "reverb_tone",    None,      (800.0, 20000.0, Log);
@@ -714,6 +717,7 @@ impl Param {
             Param::FilterRelease => v.filter_release,
             Param::VelAmp => v.vel_amp,
             Param::VelFilter => v.vel_filter,
+            Param::VelEnv => v.vel_env,
             Param::ReverbDecay => v.reverb_decay,
             Param::ReverbWet => v.reverb_wet,
             Param::ReverbTone => v.reverb_tone,
@@ -942,6 +946,7 @@ impl Param {
             Param::FilterRelease => vm.set_filter_release(value),
             Param::VelAmp => vm.set_vel_amp(value),
             Param::VelFilter => vm.set_vel_filter(value),
+            Param::VelEnv => vm.set_vel_env(value),
             Param::ReverbDecay => vm.set_reverb_decay(value),
             Param::ReverbWet => vm.set_reverb_wet(value),
             Param::ReverbTone => vm.set_reverb_tone(value),
@@ -1419,6 +1424,7 @@ impl Param {
             Param::FilterRelease => p.filter_release = value,
             Param::VelAmp => p.vel_amp = value,
             Param::VelFilter => p.vel_filter = value,
+            Param::VelEnv => p.vel_env = self.clamp(value),
             // Mono is voice-level: it is how THIS track's notes claim cards
             Param::MonoSel => p.mono = value.round() as i32 >= 1,
             // Unison is voice-level: it decides how many cards THIS track's

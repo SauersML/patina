@@ -546,6 +546,7 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
+    flt (Param::VelEnv,         "Velocity to Filter Envelope", Plain(" oct")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
