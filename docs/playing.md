@@ -30,7 +30,7 @@ between those tracks and the panel's own sound. A key that is down keeps the sou
 it began with. The keys play a copy of the track, so a note of the song never ends
 one of yours.
 
-- **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin=strad` (`guarneri`, `chamber`) and `piano`. Not yet: `string`, the plain bowed strings, `plate`, the voice box, slices and buses; patina says why.
+- **Tracks**: synth voices, [your own synths](own-synth.md), `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin=strad` (`guarneri`, `chamber`) and `piano`. Not yet: `string`, the plain bowed strings, `plate`, the voice box, slices and buses; patina says why.
 - **Wheels and pedal**: velocity reaches all of them, and the pedal holds what you let go (a piano moves its dampers; the song's piano has its own lane, `pno_pedal`). The pitch wheel reaches synth voices and samples, the mod wheel synth voices.
 - **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` or `spec_from=`, which would be heard with no key down.
 - **Shared with the song**: the ten voices of the live synth, so in a busy song one can take the other's. The keys are in equal temperament, whatever the track's `tuning=`. The panel's knobs set the panel's own sound; notes sounding on a synth track follow them until the next one.

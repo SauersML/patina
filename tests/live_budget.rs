@@ -331,23 +331,26 @@ track fiddle violin=strad
   A4:1
 track grand piano tuning=just pno_detune=3 pno_decay=1.4 pno_corda=0.5 pno_stretch=1.5
   A3:1
+synth clay
+  push = 3
+  out = saw(pitch) + hiss(side)*exp(-t/9ms) | drive(push) | lowpass(2khz)
+track clay synth=clay
+  A2:1
 track one
   A3:1
 track two
   A3:1
 track three
   A3:1
-track four
-  A3:1
-track five fm_from=four fm=2
+track four fm_from=three fm=2
   A3:1
 ";
-    // (with those five it's fourteen tracks: as many as the engine's list of
+    // (with those four it's fourteen tracks: as many as the engine's list of
     // sounding tracks holds before it grows, which a key must not make it do)
     let mut guilty = Vec::new();
     // (the piano is off its preset, so it strings each key anew at its first note)
-    // (five is under another track's FM, which its cards run oversampled for)
-    let kinds = ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand", "five"];
+    // (four is under another track's FM, which its cards run oversampled for)
+    let kinds = ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand", "clay", "four"];
     // (the last: from one sound to the next while keys are down)
     for name in kinds.into_iter().chain(["growl,lead,tape,steel"]) {
         let mut song = parse_song_text(SONG).unwrap();
@@ -410,6 +413,7 @@ fn sixteen_panics_at_once_never_allocate() {
         ("cello players=3", "A2:8"),
         ("piano", "[A2 E3 A3 C4 E4]:8"),
         ("plate plt_mute=0", "A2:8"),
+        ("synth=it", "[A2 E3 A3]:8\nsynth it\n  out = sine(pitch)*env(1ms, 1ms, 1, 5s)"),
     ] {
         let song = format!(
             "bpm 120\nautomate reverb_wet\n  0\ntrack beat kit=909\n  BD:1\n\
@@ -440,4 +444,43 @@ fn sixteen_panics_at_once_never_allocate() {
         }
     }
     assert!(guilty.is_empty(), "allocated: {guilty:?}");
+}
+
+/// A `synth` block's voices, stolen notes, knobs and every machine it can be
+/// made of.
+#[test]
+fn a_synth_block_never_allocates() {
+    let song = patina::song::parse_song_text(concat!(
+        "synth zoo\n",
+        "  cut = 900hz\n",
+        "  low = saw(pitch, sine(pitch*2)) | lowpass(cut, 0.4) | ladder(2khz, 0.6) | drive(3)\n",
+        "  bell = harmonics(pitch, exp(-k*t)/k, 1) + hiss(side)*env(1ms, 80ms, 0, 50ms)\n",
+        "  out = low + bell*noise(b*3) + delay(low, 5ms*(1 + p), 0.4) | smooth(0.1ms) | wide(0.5, 300hz)\n",
+        "track a synth=zoo\nC3\n",
+    ))
+    .unwrap();
+    let patina::physical::InstrumentKind::Synth(synth) = &song.instruments[0].kind else { panic!("a synth") };
+    let mut s = patina::synth::SynthInstrument::new(synth.clone(), 48_000.0);
+    let before = ALLOCATIONS.get();
+    let mut peak = 0.0f32;
+    for block in 0..600u32 {
+        let key = 30 + (block * 7 % 40) as u8;
+        s.set_clock(block as f64 * 0.01, 1e-4);
+        s.set_knob(0, 300.0 + block as f32);
+        if block % 3 == 0 {
+            s.set_length(0.2);
+            s.note_on(key, 440.0 * ((key as f64 - 69.0) / 12.0).exp2(), 0.8);
+        }
+        if block % 5 == 0 {
+            s.bend(key, 2.0, 0.1, 1.0);
+        }
+        if block % 7 == 0 {
+            s.note_off(key);
+        }
+        for _ in 0..32 {
+            peak = peak.max(black_box(s.render()).0.abs());
+        }
+    }
+    assert!(peak > 0.1 && peak.is_finite());
+    assert_eq!(ALLOCATIONS.get() - before, 0, "a synth block allocated");
 }
