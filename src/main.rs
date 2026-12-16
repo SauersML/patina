@@ -61,22 +61,31 @@ struct SynthApp {
     scanned_at: Instant,
 }
 
+/// The song that plays, and what follows its file (`--watch`).
+type Deck = (song::Player, Option<patina::watch::Relay>);
+
+/// Voices a live engine has.
+const VOICES: usize = 10;
+
 /// What the command line asks to be played.
 struct Order {
     song: Option<String>,
     patch: Option<String>,
     keys: Option<String>,
+    /// Go on with the song's new text whenever its file is saved.
+    watch: bool,
 }
 
 impl Order {
     /// An engine for `rate` with everything on it, and the song's vocals. The
     /// window edits their notes; the song plays them as they are in its file
     /// now.
-    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
-        let mut engine = VoiceManager::new(rate, 10); // 10 voices
+    fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<Deck>, Vec<Vocal>), Box<dyn std::error::Error>> {
+        let mut engine = VoiceManager::new(rate, VOICES);
         let Some(path) = &self.song else {
             return Ok((engine, None, Vec::new()));
         };
+        let seen = self.watch.then(|| patina::watch::look(path));
         let mut song = song::load_song_with_patch(path, self.patch.as_deref())?;
         println!("Song: playing {} events", song.events.len());
         let sounds = self
@@ -85,6 +94,10 @@ impl Order {
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
+        let relay = seen.map(|seen| {
+            let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
+            patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
+        });
         let vocals = std::mem::take(&mut song.vocals);
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
@@ -94,7 +107,7 @@ impl Order {
             }
         }
         patina::keys::open(sounds, &mut engine);
-        Ok((engine, Some(player), vocals))
+        Ok((engine, Some((player, relay)), vocals))
     }
 }
 
@@ -130,7 +143,7 @@ struct Sound {
     /// The engine's own rate.
     rate: f32,
     /// It stays when the stream goes.
-    song: Option<Arc<Mutex<song::Player>>>,
+    song: Option<Arc<Mutex<Deck>>>,
     /// Starts the song (`--play`), once the window has drawn.
     cue: Option<Arc<AtomicBool>>,
     drawn: bool,
@@ -249,7 +262,7 @@ impl Sound {
     fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
         if !self.pulse.was_heard() {
-            let (mut engine, player, _) = self.order.set_up(output.rate())?;
+            let (mut engine, deck, _) = self.order.set_up(output.rate())?;
             {
                 let osc = self.osc.as_ref().map(|osc| osc.lock());
                 let mut vm = self.voice_manager.lock();
@@ -260,16 +273,16 @@ impl Sound {
                 *vm = engine;
                 self.rate = output.rate();
             }
-            self.put_on(player);
+            self.put_on(deck);
         }
         let (booth, speaker) = booth::open(output.rate());
         self.open(output, speaker)?;
         Ok(booth)
     }
 
-    fn put_on(&mut self, player: Option<song::Player>) {
-        self.cue = player.as_ref().map(song::Player::cue);
-        self.song = player.map(|player| Arc::new(Mutex::new(player)));
+    fn put_on(&mut self, deck: Option<Deck>) {
+        self.cue = deck.as_ref().map(|(player, _)| player.cue());
+        self.song = deck.map(|deck| Arc::new(Mutex::new(deck)));
     }
 
     /// Play the song, the engine and the note page's phrases on `output`.
@@ -394,7 +407,7 @@ fn show_in_a_box(text: &str) {
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
-    let (mut engine, player, vocals) = order.set_up(rate)?;
+    let (mut engine, deck, vocals) = order.set_up(rate)?;
     // (without an output the speaker goes, and the note page is silent)
     let (booth, speaker) = booth::open(rate);
     let tuner = order.song.as_deref().and_then(|path| {
@@ -423,7 +436,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         missed: 0,
         why: String::new(),
     };
-    sound.put_on(player);
+    sound.put_on(deck);
     if let Err(e) = output.and_then(|output| sound.open(output, speaker)) {
         sound.explain(e);
     }
@@ -472,7 +485,7 @@ fn write_data<T>(
     output: &mut [T],
     channels: usize,
     voice_manager: &Mutex<VoiceManager>,
-    mut player: Option<&mut song::Player>,
+    mut deck: Option<&mut Deck>,
     mut osc: Option<&mut osc::Player>,
     mut ferry: Option<&mut Ferry>,
     speaker: &mut Speaker,
@@ -496,13 +509,17 @@ fn write_data<T>(
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
         let mut engine = || {
-            if let Some(player) = player.as_mut() {
+            if let Some((player, _)) = deck.as_mut() {
                 player.step(&mut vm);
             }
             if let Some(osc) = osc.as_mut() {
                 osc.step(&mut vm);
             }
-            vm.render_next()
+            let out = vm.render_next();
+            match deck.as_mut() {
+                Some((player, Some(relay))) => relay.cross(player, &mut vm, out),
+                _ => out,
+            }
         };
         let (left, right) = speaker.mix(match ferry.as_mut() {
             Some(ferry) => ferry.next(engine),
@@ -599,6 +616,10 @@ Patina: analog synth simulator
 USAGE:
     patina                                   open the synth (silent until played)
     patina --play <song>                     open the synth and play a song file
+    patina --play <song> --watch             ... and go on with the new text, at the
+                                             same beat, whenever the file is saved
+                                             (the song's own file, not its patches
+                                             and recordings)
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
@@ -769,6 +790,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if keys.is_some() && song_path.is_none() {
         return Err("--keys plays the sound of a song's track: --play <song> --keys TRACK".into());
     }
+    let watch = args.iter().any(|a| a == "--watch");
+    if watch && (song_path.is_none() || osc.is_some()) {
+        return Err("--watch follows a song that plays, without --osc: --play <song> --watch".into());
+    }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
     }
@@ -817,7 +842,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let own = |text: Option<&str>| text.map(String::from);
     #[cfg(windows)]
     let unread = close_our_own_terminal();
-    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys) }, osc);
+    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys), watch }, osc);
     #[cfg(windows)]
     if let (true, Err(e)) = (unread, &ended) {
         show_in_a_box(&e.to_string());
@@ -908,13 +933,13 @@ mod tests {
         let play = |silence: bool| {
             let mut vm = VoiceManager::new(48_000.0, 10);
             let song = song::parse_song_text("bpm 120\ntrack beat kit=909\nBD SD BD SD\n").unwrap();
-            let mut player = song::Player::new(&mut vm, song);
-            player.cue().store(true, Ordering::Relaxed);
+            let mut deck = (song::Player::new(&mut vm, song), None);
+            deck.0.cue().store(true, Ordering::Relaxed);
             let (vm, mut speaker, bell) = (Mutex::new(vm), booth::open(48_000.0).1, Doorbell::default());
             let (mut seen, mut heard) = (None, vec![0.0f32; 2 * 48_000 * 3]);
             for block in heard.chunks_mut(2 * 480) {
                 vm.lock().nobody_listens = silence;
-                write_data(block, 2, &vm, Some(&mut player), None, None, &mut speaker, &bell, &mut seen);
+                write_data(block, 2, &vm, Some(&mut deck), None, None, &mut speaker, &bell, &mut seen);
             }
             heard
         };

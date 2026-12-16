@@ -1761,6 +1761,7 @@ impl Player {
     pub fn new(vm: &mut VoiceManager, song: Song) -> Self {
         register_channels(vm, &song);
         let sample_rate = vm.sample_rate() as f64;
+        self::lead_in(vm, &song, sample_rate);
         let lead_in = (LEAD_IN_S * sample_rate) as u64;
         let end = end_seconds(&song);
         Player {
@@ -1773,6 +1774,19 @@ impl Player {
             sample_rate,
             end,
         }
+    }
+
+    /// One that plays at once, from `start` seconds on, a song that was cut to
+    /// begin there (audition.rs).
+    pub(crate) fn cut_in(vm: &mut VoiceManager, mut song: Song, start: f64) -> Self {
+        song.events.iter_mut().for_each(|e| e.time += start);
+        let frame = (start * vm.sample_rate() as f64).round() as u64;
+        Player { lead_in: 0, frame, ..Player::new(vm, song) }
+    }
+
+    /// How many samples of the song have been asked for.
+    pub fn frame(&self) -> u64 {
+        self.frame
     }
 
     /// Set it, from any thread, and the song starts: now, or once the sound

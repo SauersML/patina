@@ -153,6 +153,11 @@ impl Substrate {
         }
     }
 
+    /// As warm as after so many seconds.
+    pub fn on_for(&mut self, seconds: f64) {
+        self.warmth = 1.0 - (-seconds / WARMUP_TAU).exp();
+    }
+
     /// Test hook: jump the chassis to fully warmed.
     pub fn force_warm(&mut self) {
         self.warmth = 1.0;
