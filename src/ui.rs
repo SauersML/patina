@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::aurora_gpu;
 use crate::host_params::param_defs;
 use crate::pages::{Panel, ParamHost, Sound};
+use crate::patch_shelf as shelf;
 use crate::settings;
 use crate::song::Param;
 use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
@@ -20,8 +21,8 @@ use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
 // The materials and the widgets, shared with the plugin (src/editor.rs)
 use crate::panel::{
     drum_glyph, gr_needle_step, gradient_quad, rail_shapes, step_button, well, Plate, EBONY,
-    EBONY_EDGE, INSET, IVORY, IVORY_SHADE, LAMPLIGHT, PHOSPHOR, TOUCH, TOUCH_DEEP, TOUCH_HI,
-    TOUCH_INK, TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
+    EBONY_EDGE, INSET, IVORY, IVORY_SHADE, LAMPLIGHT, PHOSPHOR, TOUCH, TOUCH_DEEP, TOUCH_INK,
+    TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
 };
 
 mod sounds;
@@ -716,79 +717,34 @@ impl SynthUI {
         }
     }
 
-    /// The patch: its name, one before and one after it, and all of them in a
-    /// menu. The name is brass while the patch is what you hear.
+    /// The patches on their shelf: the factory's and the player's own.
     fn draw_patches(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        well(ui.painter(), rect);
-        let popup = ui.id().with("patches");
-        let mut pick = None;
-        let (before, rest) = rect.split_left_right_at_x(rect.left() + 28.0);
-        let (middle, after) = rest.split_left_right_at_x(rect.right() - 28.0);
-        for (arrow, step, tip) in [(before, -1, -1.0), (after, 1, 1.0)] {
-            let response = ui.interact(arrow, popup.with(step), Sense::click());
-            let color = if response.hovered() { TXT } else { WELL_TXT };
-            let points = [(-2.5, -5.0), (2.5, 0.0), (-2.5, 5.0)];
-            let points = points.map(|(x, y)| arrow.center() + vec2(x * tip, y));
-            let line = Shape::line(points.to_vec(), Stroke::new(1.8_f32, color));
-            ui.painter().add(line);
-            if response.clicked() {
-                self.saved = crate::patch::saved_patches(&crate::patch::dir());
-                let all: Vec<_> = self.patches().collect();
-                let now = all
-                    .iter()
-                    .position(|(name, text)| self.is_chosen(name, text));
-                let next = now.map_or(0, |now| now as i32 + step);
-                let (name, text) = all[next.rem_euclid(all.len() as i32) as usize];
-                pick = Some((name.to_string(), text.to_string()));
-            }
-        }
-
-        let response = ui.interact(middle, popup.with("open"), Sense::click());
-        let untouched = self.patch_untouched();
-        let mut name: String = match &self.patch {
-            Some(patch) => patch.name.chars().take(20).collect(), // a file name can be long
-            None => "No patch".to_string(),
-        };
-        if self.patch.is_some() && !untouched {
-            name += ", changed";
-        }
-        let color = match (untouched, response.hovered()) {
-            (_, true) => TOUCH_HI,
-            (true, false) => TOUCH_TXT,
-            (false, false) => TXT,
-        };
-        let centre = Align2::CENTER_CENTER;
-        let font = FontId::proportional(16.0);
-        ui.painter()
-            .text(middle.center(), centre, name, font, color);
-        if response.clicked() {
+        let factory = crate::patch::FACTORY.iter().map(|&(n, t)| (n, t, "sounds"));
+        let saved = self.saved.iter().map(|(n, t)| (&n[..], &t[..], "yours"));
+        let all: Vec<(&str, &str, &str)> = factory.chain(saved).collect();
+        let about = "";
+        let sounds: Vec<shelf::Sound> = all
+            .iter()
+            .map(|&(name, _, family)| shelf::Sound {
+                name,
+                family,
+                about,
+            })
+            .collect();
+        let chosen = all
+            .iter()
+            .position(|(name, text, _)| self.is_chosen(name, text));
+        let name = self.patch.as_ref().map(|patch| &patch.name[..]);
+        let changed = name.is_some() && !self.patch_untouched();
+        let touched = shelf::row(ui, rect, &sounds, chosen, name, changed);
+        let pick = touched.picked.map(|i| all[i]);
+        let pick = pick.map(|(name, text, _)| (name.to_string(), text.to_string()));
+        if touched.used {
             self.saved = crate::patch::saved_patches(&crate::patch::dir());
-            ui.memory_mut(|m| m.toggle_popup(popup));
         }
-        let close = egui::PopupCloseBehavior::CloseOnClick;
-        egui::popup_below_widget(ui, popup, &response, close, |ui| {
-            ui.set_min_width(170.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let list = egui::ScrollArea::vertical().max_height(480.0);
-            list.show(ui, |ui| {
-                for (name, text) in self.patches() {
-                    let on = self.is_chosen(name, text);
-                    let word = RichText::new(name).color(if on { TOUCH } else { TXT });
-                    if ui.selectable_label(on, word).clicked() {
-                        pick = Some((name.to_string(), text.to_string()));
-                    }
-                }
-            });
-        });
         if let Some((name, text)) = pick {
             self.select_patch(&name, &text);
         }
-    }
-
-    /// Every patch by name: the factory's, then what was found in patches/.
-    fn patches(&self) -> impl Iterator<Item = (&str, &str)> {
-        let saved = self.saved.iter().map(|(n, t)| (n.as_str(), t.as_str()));
-        crate::patch::FACTORY.iter().copied().chain(saved)
     }
 
     // -----------------------------------------------------------------------
