@@ -1,0 +1,6 @@
+bpm 92
+gate 0.92
+tail 3
+set reverb_wet=0 volume=0.5
+track it patch=growler vel=0.8
+C1:1.5 C1:0.5 Eb1:1 C1:1 | F1:2 G1:1 Bb1:1 | C2:3 Bb1:1 | C1:4

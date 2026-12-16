@@ -1,0 +1,28 @@
+name: magpie-turns
+# Growler turned and measured. (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/magpie-turns"]
+permissions:
+  contents: read
+concurrency:
+  group: magpie-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  turns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What a build needs
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Turn and measure
+        run: bash lab/turns/job.sh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: magpie-turns
+          path: out
