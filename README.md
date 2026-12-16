@@ -165,7 +165,7 @@ held key, nor a key a note of the song. With `--keys growl,piano` they start on
 `growl`, and the row at the top of the window chooses between the two and the
 panel's own sound. A key that is down keeps the sound it began with.
 
-- **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin` and `piano`. A `string`, a string section, a `plate`, the voice box, slices and buses can't be played yet; patina says why.
+- **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin=strad` (`guarneri`, `chamber`) and `piano`. A `string`, a plain `violin`, `viola`, `cello` or `contrabass` (one player or a section), a `plate`, the voice box, slices and buses can't be played yet; patina says why.
 - **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's piano has its own `pno_pedal` lane (one without a track's name moves every piano, the keys' too). The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
 - **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` and no `spec_from=`: those would be heard with no key down. A track that feeds itself does so on the keys as well.
 - What keys and song do share: the ten voice cards of the live synth, so on a synth track a busy song can take a held key's card, or a key the song's.

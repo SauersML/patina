@@ -352,7 +352,7 @@ track tape sample=@boom root=A3 release=0.05
   A3:1
 track steel guitar
   E4:1
-track fiddle violin
+track fiddle violin=strad
   A4:1
 track grand piano
   A3:1
@@ -368,6 +368,8 @@ track wire string
   A2:1
 track celli cello players=2
   A2:1
+track folk violin
+  A4:1
 track gong plate
   A2:1
 track wet modal=plate excite=beat
@@ -662,7 +664,7 @@ track glass fm_from=hum fm=2
             ("kit=909", 36),
             ("guitar=steel", 57),
             ("piano=felt", 57),
-            ("cutoff=2000", 57),
+            ("stereo=1.5", 57),
         ] {
             let song = parse_song_text(&format!("track keys {line} gain=1\n")).unwrap();
             let sound = track(&song, "keys").unwrap();
@@ -673,6 +675,13 @@ track glass fm_from=hum fm=2
             let peak = peak(&hear(&mut vm, 0.3));
             assert!(peak > 1e-3, "{line}: {peak}");
         }
+    }
+
+    /// A plain `violin` is a section too, of one player; `violin=strad` isn't.
+    #[test]
+    fn a_plain_violin_is_refused() {
+        let why = twin(&mut parse_song_text(CANT).unwrap(), "folk").err().unwrap();
+        assert_eq!(why, "folk: a string section can't be played live yet: one key let go stops every bow");
     }
 
     #[test]
