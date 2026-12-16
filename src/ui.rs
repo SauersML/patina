@@ -631,6 +631,13 @@ impl SynthUI {
         self.tuner_open = open;
     }
 
+    /// The note editor's phrases go to this booth from now on.
+    pub fn move_tuner_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+        if let Some(page) = &mut self.tuner {
+            page.move_to(booth);
+        }
+    }
+
     /// The window closes: see to it that no edit is lost.
     pub fn leave(&mut self) {
         if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
