@@ -16,9 +16,9 @@
 //               SNAPPY is the noise VCA.
 //   RIM SHOT    A stack of bridged-T resonators rung hard for milliseconds
 //               and clipped — all attack, no body.
-//   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
-//               retrigger envelope (the "flam" of many palms) into a longer
-//               reverb-tail envelope.
+//   HAND CLAP   Noise in two bands, the hollow of the hands and the slap,
+//               under three or four palms that land a little differently
+//               each time, into a room whose highs die first.
 //   HI-HATS     On the hardware these are 6-bit ROM samples — the one part
 //               of the 909 everyone agrees sounds "mid". Per the brief we
 //               DON'T sample: the hats here are a six-oscillator metal bank
@@ -534,6 +534,7 @@ impl DrumMachine {
         if n > 0 {
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
             board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
+            board.clap.rng = crate::rng::seed(board.clap.rng.wrapping_add(n));
         }
         board
     }
@@ -609,8 +610,7 @@ impl DrumMachine {
             || self.snare.amp > 1e-4
             || self.snare.noise_env > 1e-4
             || self.rim.amps[0] > 1e-4
-            || self.clap.burst > 1e-4
-            || self.clap.tail > 1e-4
+            || self.clap.is_ringing()
             || self.hats.ch_env > 1e-4
             || self.hats.oh_env > 1e-4
             || self.toms.iter().any(Tom::is_awake)

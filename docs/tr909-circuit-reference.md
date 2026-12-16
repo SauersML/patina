@@ -260,6 +260,9 @@ NOISE ─► buffers (Q35/Q36, R215 22K, R216 10K, R210 22K, R211 10K, IC26a, R4
   band sits ~1 kHz.
 - **LEVEL:** VR20 50 kΩ(B). Q37, R234 470K, R203 47, C59/C61 0.1 µF at output.
 - Waveform (sheet 9): 500 mV/div, 10 ms/div — burst train + decaying noise tail.
+- **In Patina** the noise runs in two bands, each with a tail of its own, so the
+  room darkens as it fades; three or four palms land a little differently each
+  time (`src/drums/clap.rs`, fitted to recordings of a 909 and an 808).
 
 ---
 

@@ -235,35 +235,26 @@ fn snare_shell_pair_sits_at_the_cap_ratio() {
 fn clap_flams_then_tails() {
     let mut dm = DrumMachine::new(SR);
     dm.set_cp_decay(0.5);
-    dm.trigger_note(39, 1.0);
-    let out = render(&mut dm, (0.4 * SR) as usize);
-    // Bin the first 32 ms into 2 ms RMS windows: the palms at ~0, 10,
-    // and 20 ms stand as separated local maxima (an envelope follower
-    // is too sluggish to resolve the 10 ms gaps under flat noise)
-    let bin = (0.002 * SR) as usize;
-    let rms: Vec<f32> = out[..(0.032 * SR) as usize]
-        .chunks(bin)
-        .map(|c| (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32).sqrt())
+    // Palms stray and noise is rough, so a single clap can hide one of
+    // them: twelve are laid on top of each other
+    let claps: Vec<Vec<f32>> = (0..12)
+        .map(|_| {
+            dm.trigger_note(39, 1.0);
+            render(&mut dm, (0.8 * SR) as usize)
+        })
         .collect();
-    let mut reattacks = 0;
-    for i in 1..rms.len() - 1 {
-        // A re-attack: this window rises clearly above the previous
-        // (the burst envelope decays ~4x over each 10 ms gap)
-        if rms[i] > rms[i - 1] * 1.5 && rms[i] > rms[i + 1] {
-            reattacks += 1;
-        }
+    let energy = |from: f32, to: f32| -> f32 {
+        let part = (from * SR) as usize..(to * SR) as usize;
+        claps.iter().flat_map(|c| &c[part.clone()]).map(|s| s * s).sum()
+    };
+    // The second and third palm land at about 11.5 and 23 ms
+    for palm in [0.0115, 0.023] {
+        let (gap, hit) = (energy(palm - 0.0035, palm - 0.0015), energy(palm + 0.001, palm + 0.003));
+        assert!(hit > 1.5 * gap, "no palm at {palm} s: {hit} after {gap}");
     }
-    assert!(
-        reattacks >= 2,
-        "the flam should retrigger, got {reattacks} re-attacks"
-    );
     // And the tail must outlive the flam window
-    let tail_rms: f32 = out[(0.1 * SR) as usize..(0.2 * SR) as usize]
-        .iter()
-        .map(|s| s * s)
-        .sum::<f32>()
-        .sqrt();
-    assert!(tail_rms > 1e-3, "the room tail should ring past the flam");
+    let tail_rms = (energy(0.1, 0.2) / (12.0 * 0.1 * SR)).sqrt();
+    assert!(tail_rms > 1e-3, "the room tail should ring past the flam: {tail_rms} V");
 }
 
 #[test]
