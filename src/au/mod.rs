@@ -26,7 +26,7 @@ mod ffi;
 
 use ffi::*;
 use parking_lot::Mutex;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1702,6 +1702,20 @@ unsafe extern "C" fn au_lookup(selector: i16) -> AudioComponentMethod {
     }
 }
 
+/// The text of the bundle's patina.json, for the commit `build`, empty if nobody
+/// knows it: whoever packs the bundle asks the library that goes into it
+/// (scripts/knobs_and_sounds.py). Nobody frees it.
+///
+/// # Safety
+/// `build` is a C string.
+#[no_mangle]
+pub unsafe extern "C" fn patina_json(build: *const c_char) -> *mut c_char {
+    let build = CStr::from_ptr(build).to_string_lossy();
+    let known = Some(&*build).filter(|build| !build.is_empty());
+    let text = crate::sounds::json(known).ok().and_then(|text| CString::new(text).ok());
+    text.map_or(std::ptr::null_mut(), CString::into_raw)
+}
+
 /// The entry point named by `factoryFunction` in the component's Info.plist.
 /// The host frees the returned block by calling Close on it.
 #[no_mangle]
@@ -2302,6 +2316,21 @@ mod tests {
             CFRelease(saved);
         }
         assert_eq!(names(), named);
+    }
+
+    /// What the bundle says it has is what a host finds: every knob under its number.
+    #[test]
+    fn the_bundle_says_what_a_host_finds() {
+        let u = TestUnit::open();
+        let ask = |build: &CStr| unsafe { CString::from_raw(patina_json(build.as_ptr())) }.into_string().unwrap();
+        let said = ask(c"0123abc-dirty");
+        let build = "\"build\": \"0123abc-dirty\",\n";
+        assert!(said.contains(build), "{said}");
+        assert_eq!(ask(c""), said.replace(build, ""), "without a commit only that line is missing");
+        for (number, def) in u.unit().defs.iter().enumerate() {
+            let knob = format!("\n{{\"number\": {number}, \"id\": \"{}\", ", def.id());
+            assert!(said.contains(&knob), "{knob}");
+        }
     }
 
     /// A project from a newer Patina, opened and saved in this one, still has what
