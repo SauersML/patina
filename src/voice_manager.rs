@@ -546,6 +546,9 @@ pub struct ChannelMix {
     /// has all of the hit in it.
     sends: [f32; 5],
     pub duck: f32,
+    /// It has a key, or something has fired its duck. Until then the envelope
+    /// rests at 0, and so does `dip`, whatever `duck` says.
+    ducks: bool,
     duck_times: DuckTimes,
     /// The level, dBFS, from which a `.level` key dips all the way.
     duck_level: f32,
@@ -841,6 +844,7 @@ impl ChannelMix {
             pan: 0.0,
             sends: [0.0; 5],
             duck: 0.0,
+            ducks: false,
             duck_times: DuckTimes {
                 attack_step: 0.0,
                 hold: 0,
@@ -957,6 +961,7 @@ impl ChannelMix {
 
     /// The kick, or a listed hit: the strip's duck fires.
     fn trigger_duck(&mut self) {
+        self.ducks = true;
         self.duck_env.trigger(self.duck_times);
     }
 
@@ -973,6 +978,9 @@ impl ChannelMix {
     /// One sample of the duck envelopes.
     #[inline]
     fn advance_duck(&mut self) {
+        if !self.ducks {
+            return;
+        }
         self.duck_env.advance(self.duck_times);
         for k in &mut self.duck_keys {
             match (&mut k.env, &k.ear) {
@@ -2670,6 +2678,7 @@ impl VoiceManager {
                 .split(band);
         }
         m.duck_keys.push(KeyedDuck { key, env, ear });
+        m.ducks = true;
     }
 
     /// The strip's duck fires on the song's listed hits (`duck_at=`), not
