@@ -206,7 +206,6 @@ fn glides(param: Param) -> bool {
             | EchoWet | EchoFeedback | EchoPingPong | EchoTone | ReverbWet | ReverbDecay | ReverbTone | ReverbLowcut
             | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
             | PnoWidth | PnoMic | PnoLid
-            | PnoWidth | PnoMic | PnoLid
     )
 }
 
