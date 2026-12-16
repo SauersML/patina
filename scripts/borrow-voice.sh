@@ -20,14 +20,14 @@ REPO=$(cd "$(dirname "$0")/.." && pwd)
 PY="$REPO/.venv-voice/bin/python"
 
 if [ -x "$PY" ]; then
-    TMP=$(mktemp -d)
+    TMP=$(mktemp -d "${TMPDIR:-/tmp}/patina-voice.XXXXXX") # (remove.py knows it by this name)
     # mlx-audio shells out to `uv pip` for stragglers; point it at the venv
     VIRTUAL_ENV="$REPO/.venv-voice" PATH="$REPO/.venv-voice/bin:$PATH" \
         "$PY" -m mlx_audio.tts.generate \
         --model mlx-community/Kokoro-82M-bf16 \
         --voice "$VOICE" --text "$TEXT" --file_prefix "$TMP/say" >/dev/null
     mv "$TMP/say_000.wav" "$OUT"
-    rm -rf "$TMP"
+    python3 -I "$REPO/scripts/remove.py" "$TMP"
 elif [ "$(uname)" = "Darwin" ]; then
     say ${3:+-v "$3"} -o "$OUT" --data-format=LEI16@22050 "$TEXT"
 else

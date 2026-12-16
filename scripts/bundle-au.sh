@@ -50,7 +50,7 @@ else
 fi
 
 bundle="target/bundled/$name.component"
-rm -rf "$bundle"
+python3 -I scripts/remove.py "$bundle"
 mkdir -p "$bundle/Contents/MacOS"
 if $ship; then
     lipo -create -output "$bundle/Contents/MacOS/Patina" \
@@ -120,7 +120,7 @@ codesign --force --sign - "$bundle"
 
 components_dir="$HOME/Library/Audio/Plug-Ins/Components"
 mkdir -p "$components_dir"
-rm -rf "$components_dir/$name.component"
+python3 -I scripts/remove.py "$components_dir/$name.component"
 if $ship; then
     zip="target/bundled/${name// /-}-AudioUnit-macos.zip"
     # Extended attributes would become ._ files, and those break the signature
