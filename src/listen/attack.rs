@@ -8,7 +8,7 @@
 // whether a track is hidden. A note that swells in or is slurred gains too
 // little at its start to have an attack, and is not counted.
 
-use super::{ear_filter, erb_number, partial_loudness, quiet_db, HEARD_LEAST, LISTENING_DB, RATE};
+use super::{ear_filter, erb_number, partial_loudness, quiet_db, Turned, HEARD_LEAST, LISTENING_DB, RATE};
 use std::sync::Arc;
 
 const N: usize = 1024;
@@ -142,9 +142,6 @@ pub(super) fn gain(bank: &Bank, level: f32) -> Spectrum {
     bank.quiet.map(|q| 10f32.powf((LISTENING_DB - level - q) / 10.0))
 }
 
-/// No track changed.
-pub(super) const NOTHING: (&[usize], &Spectrum) = (&[], &[1.0; BANDS]);
-
 /// How one attack fares.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Attack {
@@ -154,13 +151,13 @@ pub(super) struct Attack {
     pub band: usize,
 }
 
-/// The attack of track `t` at `time`, if the tracks `who` had `by` times their
-/// power in each band; None when nothing starts there.
+/// The attack of track `t` at `time`, if the tracks `who` had `times` their
+/// power; None when nothing starts there.
 pub(super) fn judge(
     tracks: &[&Near],
     t: usize,
     time: f64,
-    (who, by): (&[usize], &Spectrum),
+    (who, times): Turned,
     bank: &Bank,
     gain: &Spectrum,
 ) -> Option<Attack> {
@@ -168,7 +165,7 @@ pub(super) fn judge(
     let excite = |j: usize, f: usize| {
         let mut e = tracks[j].excite(f, bank, gain)?;
         if who.contains(&j) {
-            e.iter_mut().zip(by).for_each(|(e, by)| *e *= by);
+            e.iter_mut().for_each(|e| *e *= times);
         }
         Some(e)
     };
@@ -235,7 +232,7 @@ mod tests {
     fn hears(sounds: &[Sound], time: f64) -> Option<Attack> {
         let tracks = near(sounds, &[time]);
         let bank = Bank::new();
-        judge(&tracks.iter().collect::<Vec<_>>(), 0, time, NOTHING, &bank, &gain(&bank, -20.0))
+        judge(&tracks.iter().collect::<Vec<_>>(), 0, time, super::super::NOTHING, &bank, &gain(&bank, -20.0))
     }
 
     #[test]
