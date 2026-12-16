@@ -268,6 +268,10 @@ USAGE:
                                              full engine, with a level table
     patina --play <song> --export-events <out.json>
                                              the parsed score as timed events
+    patina --play <song> --export-midi <out.mid>
+                                             the notes for a DAW, with tempo, meters
+                                             and sections (also --range, --solo,
+                                             --mute); says what a MIDI file lacks
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
                                              speak a phrase through the voice box
     patina --params                          print every automatable parameter
@@ -428,6 +432,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::export_events(&song, out)?;
         return Ok(());
+    }
+
+    // The notes for a DAW: `--play x.song --export-midi out.mid`
+    if let Some(i) = args.iter().position(|a| a == "--export-midi") {
+        let out = args.get(i + 1).ok_or("--export-midi needs a file: --export-midi out.mid")?;
+        let song = song_path.ok_or("--export-midi requires --play <song.song>")?;
+        let song = song::load_song_with_patch(song, patch)?;
+        return patina::midi_write::export(&song, &options.audition, out).map_err(Into::into);
     }
 
     // One wav per track: `--play x.song --render-stems <dir>`

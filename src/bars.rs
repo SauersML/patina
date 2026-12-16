@@ -27,11 +27,13 @@ struct Meter {
     beat: f64,
     /// Beats in a bar.
     length: f64,
+    /// As the song writes it: 7 and 8.
+    signature: (u32, u32),
 }
 
 impl Default for Bars {
     fn default() -> Self {
-        Self { meters: vec![Meter { bar: 1, beat: 0.0, length: 4.0 }], written: false }
+        Self { meters: vec![Meter { bar: 1, beat: 0.0, length: 4.0, signature: (4, 4) }], written: false }
     }
 }
 
@@ -43,18 +45,18 @@ impl Bars {
             [meter, "from", place] => (*meter, Some(*place)),
             _ => return Err("a meter is written meter 7/8, a later one meter 4/4 from m9".into()),
         };
-        let length = meter
+        let signature = meter
             .split_once('/')
             .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
             .filter(|(n, d)| (1..=64).contains(n) && [1, 2, 4, 8, 16, 32].contains(d))
-            .map(|(n, d)| n as f64 * 4.0 / d as f64)
             .ok_or_else(|| format!("'{meter}' is not a meter, e.g. 4/4, 3/4 or 7/8"))?;
+        let length = signature.0 as f64 * 4.0 / signature.1 as f64;
         let last = self.meters[self.meters.len() - 1];
         match from {
             None if self.written => {
                 return Err(format!("the song has a meter already; say where it changes: meter {meter} from m9"));
             }
-            None => self.meters[0].length = length,
+            None => self.meters[0] = Meter { length, signature, ..self.meters[0] },
             Some(place) => {
                 let beat = self
                     .beat(place)
@@ -67,11 +69,17 @@ impl Bars {
                         last.bar
                     ));
                 }
-                self.meters.push(Meter { bar: last.bar + bars.round() as u32, beat, length });
+                self.meters.push(Meter { bar: last.bar + bars.round() as u32, beat, length, signature });
             }
         }
         self.written = true;
         Ok(())
+    }
+
+    /// The meters as the song writes them, each with the beat it starts on:
+    /// (0, 7, 8) for `meter 7/8`.
+    pub fn meters(&self) -> impl Iterator<Item = (f64, u32, u32)> + '_ {
+        self.meters.iter().map(|m| (m.beat, m.signature.0, m.signature.1))
     }
 
     /// The beat bar `m17` starts on (None: not a bar's name).

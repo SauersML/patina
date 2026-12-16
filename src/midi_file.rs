@@ -7,7 +7,7 @@
 // conventions of src/midi_handler.rs carry over: GM channel 10 is the 909
 // board (one-shots, no note-offs), a velocity-0 note-on is a note-off, CCs go
 // through Param::from_cc, and the pitch wheel spans +/-2 semitones until the
-// file says otherwise (registered parameter 0).
+// file says otherwise (registered parameter 0). midi_write.rs is the way back.
 
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
