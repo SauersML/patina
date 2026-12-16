@@ -1004,7 +1004,7 @@ mod tests {
                 };
                 set(&mut f, from);
                 let (mut p1, mut p2) = (0.0f32, 0.0f32);
-                let (mut steady, mut moved) = (0.0f32, 0.0f32);
+                let (mut before, mut after, mut moved) = (0.0f32, 0.0f32, 0.0f32);
                 for n in 0..24000 {
                     if n == 12000 {
                         set(&mut f, to);
@@ -1013,12 +1013,16 @@ mod tests {
                     let y = f.process(x, 1.0);
                     let d2 = (y - 2.0 * p1 + p2).abs();
                     (p2, p1) = (p1, y);
-                    if (6000..12000).contains(&n) || n >= 18000 {
-                        steady = steady.max(d2);
+                    if (6000..12000).contains(&n) {
+                        before = before.max(d2);
+                    } else if n >= 18000 {
+                        after = after.max(d2);
                     } else if (12000..12100).contains(&n) {
                         moved = moved.max(d2);
                     }
                 }
+                let steady = before.max(after);
+                eprintln!("CLICK {model:?} {knob} {from}->{to}: move {moved:.8} before {before:.8} after {after:.8} ratio {:.3} (against before alone {:.3})", moved / steady, moved / before);
                 assert!(
                     moved < 2.0 * steady,
                     "{model:?} {knob} {from}->{to}: step {moved} vs steady {steady}"

@@ -201,6 +201,28 @@ mod tests {
         assert!(peak <= SHAPER_REF_V * 1.001, "tanh is bounded by its knee: {peak}");
     }
 
+    /// Two inputs that differ in their last bit come out nearly as close:
+    /// 12 dB of drive makes the difference four times as large.
+    #[test]
+    fn a_last_bit_stays_small() {
+        for mode in [ShaperMode::Fold] {
+            let stage = || {
+                let mut s = Shaper::new(48000.0);
+                s.set_mode(mode);
+                s.set_drive_db(12.0);
+                s.db = 12.0;
+                s
+            };
+            let (mut one, mut other) = (stage(), stage());
+            for i in 0..4800 {
+                let x = 1.85 * (std::f32::consts::TAU * 55.0 * i as f32 / 48000.0).sin();
+                let flipped = if i % 3 == 0 { f32::from_bits(x.to_bits() ^ 1) } else { x };
+                let apart = (one.process(x) - other.process(flipped)).abs();
+                assert!(apart < 2e-6, "{mode:?}: {apart} V apart at sample {i}");
+            }
+        }
+    }
+
     #[test]
     fn every_curve_is_antialiased_against_its_naive_form() {
         // A 3.1 kHz sine driven 36 dB: the naive curve's high harmonics
