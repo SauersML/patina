@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -16,51 +17,41 @@ concurrency:
   group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# Every job waits for a machine of its own, and that wait is most of a build's time. So a pull request is one job, and
+# the others follow only where they can say something new.
 jobs:
-  # What this run needs. A pull request that only touches docs skips everything (jobs report "skipped", which
-  # satisfies a required check). Pull requests test on Linux: the suite is DSP and has no macOS-only paths; the
-  # macOS suite runs on a pull request only when it touches what is built differently on macOS (build.rs, the AU,
-  # Cargo files, xtask, workflows) or stands in for its C library (lanes.rs). main and tags run everything.
-  changes:
+  # The suite is DSP, so a pull request tests on Linux. macOS and the bundles run on one only when it touches what is
+  # built differently elsewhere (build.rs, the plugins, Cargo files, xtask, this file) or depends on the processor or
+  # the C library (lanes.rs, the plate's kernel). main and tags run everything.
+  test-linux:
+    name: Test suite (Linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      code: ${{ steps.f.outputs.code }}
-      macos: ${{ steps.f.outputs.macos }}
+      elsewhere: ${{ steps.f.outputs.elsewhere }}
     steps:
-      - id: f
+      - name: Whether macOS and the bundles follow
+        id: f
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          code=true macos=true
-          # Any failure to list the files leaves both true: everything runs.
+          elsewhere=true
+          # If the files cannot be listed it stays true: everything runs.
           if [ "$GITHUB_EVENT_NAME" = pull_request ] &&
-             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename'); then
-            code=false macos=false
+             files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)'); then
+            elsewhere=false
             while IFS= read -r f; do
               case "$f" in
-                *.md | docs/* | LICENSE*) ;;
-                *) code=true ;;
-              esac
-              case "$f" in
-                build.rs | Cargo.toml | Cargo.lock | .cargo/* | src/au/* | src/lanes.rs | xtask/* | .github/workflows/*) macos=true ;;
+                build.rs | Cargo.toml | Cargo.lock | .cargo/* | bundler.toml | xtask/* | .github/workflows/build.yml) elsewhere=true ;;
+                src/au/* | src/plugin.rs | src/host_params.rs | src/song/params.rs | scripts/bundle-au.sh) elsewhere=true ;;
+                src/lanes.rs | src/plate/kernel.rs) elsewhere=true ;;
               esac
             done <<< "$files"
           fi
-          echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "macos=$macos" >> "$GITHUB_OUTPUT"
-          echo "code=$code macos=$macos"
-
-  test-linux:
-    name: Test suite (Linux)
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    steps:
+          echo "elsewhere=$elsewhere" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: ALSA headers (cpal)
@@ -71,13 +62,15 @@ jobs:
           key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test
-      # The default build leaves the plugin and its parameter table out, and a check alone let a panic on load through
-      - run: "cargo test --no-default-features --features plugin --lib -- plugin:: host_params::"
+      # The default build leaves the plugin, its parameter table and its window out, and a check alone let a panic on
+      # load through
+      - run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
 
+  # Also when Linux fails: a merge needs to hear from both
   test:
     name: Test suite (macOS)
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.macos == 'true'
+    needs: test-linux
+    if: ${{ !cancelled() && needs.test-linux.outputs.elsewhere != 'false' }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,10 +86,8 @@ jobs:
   # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
   bundle:
     name: Bundle plugins (${{ matrix.name }})
-    needs: [changes, test-linux, test]
-    if: >-
-      !cancelled() && needs.changes.outputs.code == 'true' && needs.test-linux.result == 'success' &&
-      (needs.test.result == 'success' || needs.test.result == 'skipped')
+    needs: test-linux
+    if: needs.test-linux.outputs.elsewhere == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -128,7 +119,7 @@ jobs:
   release:
     name: Attach bundles to release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: bundle
+    needs: [test, bundle]
     runs-on: ubuntu-latest
     permissions:
       contents: write
