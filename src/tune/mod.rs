@@ -608,6 +608,12 @@ fn smoothstep(x: f64) -> f64 {
 /// the re-singing is made for.
 const STRETCH: f64 = 1.5;
 
+/// What is sung right before a note keeps its own time, up to this long: its
+/// consonant, seconds.
+const CONSONANT: f64 = 0.12;
+/// No note is planned shorter than this, seconds.
+const SHORTEST: f64 = 0.03;
+
 /// Where every note starts and ends with its onset on the grid, `amount` of
 /// the way, and the onsets that were left where they were sung.
 ///
@@ -650,7 +656,7 @@ fn to_grid(notes: &[Note], lines: &[f64], amount: f64) -> (Vec<(f64, f64)>, Vec<
                 let end = match notes.get(k + 1) {
                     Some(next) if next.joined => map.to_out(next.start),
                     Some(next) => {
-                        let consonant = (next.start - n.end).min(0.12);
+                        let consonant = (next.start - n.end).min(CONSONANT);
                         (start + n.len()).min(map.to_out(next.start) - consonant)
                     }
                     None => start + n.len(),
@@ -727,7 +733,9 @@ pub fn plan(
             ));
         }
     }
-    let mut plans = Vec::with_capacity(notes.len());
+    let mut plans: Vec<Plan> = Vec::with_capacity(notes.len());
+    // what the hand asks of each note's time: later by, and how long, beats
+    let mut by_hand = Vec::with_capacity(notes.len());
     for (k, n) in notes.iter().enumerate() {
         let mut s = req.defaults.clone();
         for (sel, e) in &req.edits {
@@ -783,13 +791,26 @@ pub fn plan(
             plans[k].out_start += d;
             plans[k].out_end += d;
         }
-        let p = &mut plans[k];
+        by_hand.push((s.shift, s.len));
+    }
+    // A note that timing moved on to the next one ends sooner and leaves room
+    // for the consonant between them: every onset gets where it is asked to.
+    if timing > 0.0 {
+        for k in 1..plans.len() {
+            if !notes[k].joined {
+                let consonant = (notes[k].start - notes[k - 1].end).min(CONSONANT);
+                let room = (plans[k].out_start - consonant).max(plans[k - 1].out_start + SHORTEST);
+                plans[k - 1].out_end = plans[k - 1].out_end.min(room);
+            }
+        }
+    }
+    for ((p, n), (shift, len)) in plans.iter_mut().zip(notes).zip(by_hand) {
         let spb = secs_per_beat(n.start);
-        if let Some(b) = s.shift {
+        if let Some(b) = shift {
             p.out_start += b * spb;
             p.out_end += b * spb;
         }
-        if let Some(l) = s.len {
+        if let Some(l) = len {
             p.out_end = p.out_start + l * spb;
         }
     }
@@ -824,7 +845,7 @@ pub fn plan(
             plans[k - 1].out_end = plans[k].out_start;
         }
     }
-    // keep order: every note at least 30 ms, never before the one before
+    // keep order: no note too short, none before the end of the one before
     for k in 0..plans.len() {
         if k > 0 && plans[k].out_start < plans[k - 1].out_end - 1e-9 {
             if !notes[k].joined {
@@ -837,9 +858,7 @@ pub fn plan(
             }
             plans[k].out_start = plans[k - 1].out_end;
         }
-        if plans[k].out_end < plans[k].out_start + 0.03 {
-            plans[k].out_end = plans[k].out_start + 0.03;
-        }
+        plans[k].out_end = plans[k].out_end.max(plans[k].out_start + SHORTEST);
     }
     (plans, warnings)
 }
@@ -867,7 +886,7 @@ fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
         if k > 0 && !n.joined {
             let gap_in = n.start - notes[k - 1].end;
             let gap_out = p.out_start - plans[k - 1].out_end;
-            let c = 0.12f64.min(gap_in).min(gap_out);
+            let c = CONSONANT.min(gap_in).min(gap_out);
             if c > 0.005 {
                 push(p.out_start - c, n.start - c, &mut knots);
             }
@@ -1861,6 +1880,67 @@ mod tests {
         let plans = &song.vocals[0].result.as_ref().unwrap().corrected.plans;
         assert!(near(plans[0].out_start, 0.25), "{:?}", plans);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_note_moved_on_to_the_next_makes_room_for_it() {
+        // two notes with a 60 ms consonant between them, written closer
+        let mut an = analyze(&close_pair(24000.0), 24000);
+        let one = Note { joined: false, ..an.notes[0].clone() };
+        an.notes = vec![
+            Note { start: 0.0, end: 0.5, ..one.clone() },
+            Note { start: 0.56, end: 1.0, ..one },
+        ];
+        let written = |start, end| Written { start, end, cents: 6000.0 };
+        let mut req = Request {
+            timing: Some(1.0),
+            melody: vec![written(0.1, 0.5), written(0.5, 1.0)],
+            ..Default::default()
+        };
+        let times = |req: &Request| -> Vec<(f64, f64)> {
+            let (plans, warnings) = plan(&an, req, &|_| 0.5);
+            assert!(warnings.is_empty(), "{:?}", warnings);
+            plans.iter().map(|p| (p.out_start, p.out_end)).collect()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let t = times(&req);
+        assert!(near(t[0].0, 0.1) && near(t[1].0, 0.5), "{:?}", t);
+        assert!(near(t[0].1, 0.44) && near(t[1].1, 0.94), "{:?}", t);
+        // half the way there is still room
+        req.timing = Some(0.5);
+        let t = times(&req);
+        assert!(near(t[1].0, 0.53) && near(t[0].1, 0.47), "{:?}", t);
+        // without timing nothing is touched
+        req.timing = None;
+        assert_eq!(times(&req), [(0.0, 0.5), (0.56, 1.0)]);
+        // a hand that holds a note into the next one still pushes it, and
+        // is told
+        req.read_line("1 len=1.4").unwrap();
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(near(plans[1].out_start, 0.7), "{:?}", plans);
+        assert_eq!(warnings.len(), 1, "{:?}", warnings);
+    }
+
+    #[test]
+    fn a_shift_moves_only_the_note_it_names() {
+        // one written note, sung in two pieces: the second follows the
+        // first to the beat, but not where a hand puts the first
+        let mut an = analyze(&close_pair(24000.0), 24000);
+        let one = Note { joined: false, ..an.notes[0].clone() };
+        an.notes = vec![
+            Note { start: 0.0, end: 0.5, ..one.clone() },
+            Note { start: 0.56, end: 1.0, ..one },
+        ];
+        let mut req = Request {
+            timing: Some(1.0),
+            melody: vec![Written { start: 0.1, end: 1.1, cents: 6000.0 }],
+            ..Default::default()
+        };
+        req.read_line("1 shift=0.1").unwrap();
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        assert!((plans[0].out_start - 0.15).abs() < 1e-9, "{:?}", plans);
+        assert!((plans[1].out_start - 0.66).abs() < 1e-9, "{:?}", plans);
     }
 
     #[test]
