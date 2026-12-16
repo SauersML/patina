@@ -74,6 +74,27 @@ const THIN: f64 = 6.0;
 /// gain (see `Plate::given`). A plate that rings as it should needs
 /// under a hundredth: the leading takes more than it gives.
 const LENT: f64 = 0.02;
+/// (lab only) PLATE_LAB=lent,back,late: the leading's limit; how much of what it took it may give back on top; 1 for the
+/// stretching that starts late. `free`: no leading. `slow`: the housekeeping comes that many times later.
+#[derive(Clone, Copy)]
+pub struct Lab {
+    pub lent: f64,
+    pub back: f64,
+    pub late: bool,
+    pub free: bool,
+    pub slow: usize,
+    pub refused: u64,
+}
+impl Default for Lab {
+    fn default() -> Self {
+        static ENV: std::sync::OnceLock<(f64, f64, bool)> = std::sync::OnceLock::new();
+        let (lent, back, late) = *ENV.get_or_init(|| {
+            let v: Vec<f64> = std::env::var("PLATE_LAB").map_or(vec![LENT, 0.0, 0.0], |v| v.split(',').map(|x| x.parse().unwrap()).collect());
+            (v[0], v[1], v[2] > 0.0)
+        });
+        Lab { lent, back, late, free: false, slow: 1, refused: 0 }
+    }
+}
 /// Below this output (relative to a full blow's order of 1) a plate is still.
 const STILL: f64 = 1e-6;
 
@@ -350,6 +371,7 @@ pub struct PlateInstrument {
     /// fast
     cut: (f64, f64),
     fade: f64,
+    pub lab: Lab,
 }
 
 impl Plate {
@@ -482,6 +504,7 @@ impl PlateInstrument {
             counter: 0,
             cut: (0.0, 0.0),
             fade: (-1.0 / (0.004 * sr as f64)).exp(),
+            lab: Lab::default(),
         }
     }
 
@@ -941,9 +964,9 @@ impl PlateInstrument {
         // (a blow may stretch the plate within a few samples: noticed later, the
         // stretching would start with a jump, whose energy nobody struck)
         let q = &mut self.plates[i];
-        let watched = q.watch > 0 && !q.stretching && bloom > 0.0;
+        let watched = q.watch > 0 && !q.stretching && bloom > 0.0 && !self.lab.late;
         q.watch = q.watch.saturating_sub(1);
-        if n % 64 != 0 && !watched {
+        if n as usize % (64 * self.lab.slow) != 0 && !watched {
             return;
         }
         let modes = self.modes.clone();
@@ -997,7 +1020,7 @@ impl PlateInstrument {
         // free motion
         swing(&mut q.next[..m], &q.b[..m], &q.q[..m], &q.a[..m], &q.q1[..m]);
         let k2 = k * k;
-        if q.stretching && !q.blows.is_empty() {
+        if q.stretching && !q.blows.is_empty() && !self.lab.late {
             // (the energy is just coming in: see `given`)
             q.whole = q.kept(k2);
         }
@@ -1071,12 +1094,14 @@ impl PlateInstrument {
             // hard swings too fast for psi to follow: sqrt(2 V) stays above
             // it, and led after it without end psi fed the plate until it
             // burst. So the leading may take energy, and give only a little.
-            if q.last > 0.0 {
+            if q.last > 0.0 && !self.lab.free {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
-                if gift <= 0.0 || q.given + gift < LENT {
+                if gift <= 0.0 || q.given + gift < self.lab.lent {
                     q.psi = led;
-                    q.given = (q.given + gift).max(0.0);
+                    q.given = (q.given + gift).max(-self.lab.back);
+                } else {
+                    self.lab.refused += 1;
                 }
             }
             q.last = root;
@@ -1253,6 +1278,111 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// (lab only) What the leading may give back of what it took: each blow at 48 kHz against the same blow at four times
+    /// the rate, where psi can follow; and whether any note then grows by itself.
+    #[test]
+    fn the_look_at_what_is_owed() {
+        const WAYS: [(&str, f64, f64, bool); 7] = [
+            ("no leading", LENT, 0.0, true), ("0.02, as in 6829f952", LENT, 0.0, false), ("0.05", 0.05, 0.0, false),
+            ("0.02, back 0.02", LENT, 0.02, false), ("0.02, back 0.05", LENT, 0.05, false), ("0.02, back 0.1", LENT, 0.1, false), ("0.02, back 1", LENT, 1.0, false),
+        ];
+        let pitch = |key: u8| 440.0 * ((key as f64 - 69.0) / 12.0).exp2();
+        let strike = |key: u8, hard: f64, decay: f64, vel: f32, modes: usize, sr: f32, lab: Lab| {
+            let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes };
+            let mut p = PlateInstrument::new(&spec, sr);
+            p.lab = lab;
+            p.p.hard = hard;
+            p.p.decay = decay;
+            p.note_on(key, pitch(key), vel);
+            p
+        };
+        // (in units that don't depend on the rate)
+        let kept = |p: &PlateInstrument| if p.plates[0].active { p.plates[0].kept(1.0 / (p.sr * p.sr)) * p.sr * p.sr } else { f64::NAN };
+        // energy at 0.2 and 1.5 s, and what was refused
+        let ring = |key, hard, decay, vel, modes, sr: usize, lab| {
+            let mut p = strike(key, hard, decay, vel, modes, sr as f32, lab);
+            (0..sr / 5).for_each(|_| { p.render(0.0); });
+            let early = kept(&p);
+            (0..sr / 10 * 13).for_each(|_| { p.render(0.0); });
+            (early, kept(&p), p.lab.refused)
+        };
+        let threads = std::env::var("JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4usize);
+        let db = |x: f64| 10.0 * x.log10();
+        let vels: Vec<f32> = (0..9).map(|i| 0.76 + 0.01 * i as f32).collect();
+        for late in [true, false] {
+            println!("OWED === {}", if late { "6829f952: the stretching starts late" } else { "99c2648e: with the mallet's repair" });
+            for (key, hard, decay) in [(60u8, 0.5, 4.0), (64, 0.5, 10.0), (70, 0.5, 10.0), (76, 0.65, 10.0), (81, 0.65, 10.0), (88, 0.65, 10.0)] {
+                let mut p = strike(key, hard, decay, 0.8, ritz::PLATE_MODES, 48000.0, Lab { late, ..Lab::default() });
+                p.render(0.0);
+                let modes = (0..p.plates[0].live).rev().find(|&m| p.plates[0].a[m] > 0.0).unwrap() + 1;
+                // way 0 is the reference
+                let jobs: Vec<(usize, f32)> = (0..=WAYS.len()).flat_map(|way| vels.iter().map(move |&v| (way, v))).collect();
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let got = std::sync::Mutex::new(vec![(0.0, 0.0, 0u64); jobs.len()]);
+                std::thread::scope(|s| {
+                    for _ in 0..threads {
+                        s.spawn(|| loop {
+                            let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(way, vel)) = jobs.get(j) else { break };
+                            let r = if way == 0 {
+                                ring(key, hard, decay, vel, modes, 192000, Lab { late, slow: 4, lent: f64::INFINITY, ..Lab::default() })
+                            } else {
+                                let (_, lent, back, free) = WAYS[way - 1];
+                                ring(key, hard, decay, vel, modes, 48000, Lab { late, lent, back, free, ..Lab::default() })
+                            };
+                            got.lock().unwrap()[j] = r;
+                        });
+                    }
+                });
+                let got = got.into_inner().unwrap();
+                let (truth, rest) = got.split_at(vels.len());
+                let own: Vec<f64> = truth.iter().map(|r| db(r.1 / r.0)).collect();
+                println!("OWED key {key} hard {hard} decay {decay}, {modes} modes: at 192 kHz {:.1} dB are left from 0.2 to 1.5 s", own.iter().sum::<f64>() / own.len() as f64);
+                for (w, part) in rest.chunks(vels.len()).enumerate() {
+                    let off: Vec<f64> = part.iter().zip(truth).map(|(r, t)| db(r.1 / t.1)).collect();
+                    let early: f64 = part.iter().zip(truth).map(|(r, t)| db(r.0 / t.0)).sum::<f64>() / vels.len() as f64;
+                    let mean = off.iter().sum::<f64>() / off.len() as f64;
+                    let (lo, hi) = off.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+                    let refused = part.iter().map(|r| r.2).sum::<u64>() / vels.len() as u64;
+                    println!("OWED   {:22} at 0.2 s {early:+5.1} dB, at 1.5 s {mean:+5.1} dB ({lo:+.1} to {hi:+.1}) against 192 kHz; refused {refused}", WAYS[w].0);
+                }
+            }
+            // does any note grow by itself?
+            for (name, lent, back, free) in WAYS {
+                let notes: Vec<(u8, f64)> = [0.2, 0.35, 0.5, 0.65, 0.8].into_iter().flat_map(|h| [33u8, 45, 54].into_iter().chain((60..=108).step_by(2)).map(move |k| (k, h))).collect();
+                let next = std::sync::atomic::AtomicUsize::new(0);
+                let grew = std::sync::Mutex::new(vec![]);
+                std::thread::scope(|s| {
+                    for _ in 0..threads {
+                        s.spawn(|| loop {
+                            let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(&(key, hard)) = notes.get(j) else { break };
+                            let mut p = strike(key, hard, 1.0, 0.8, ritz::PLATE_MODES, 48000.0, Lab { late, lent, back, free, ..Lab::default() });
+                            while p.plates[0].active && !p.plates[0].blows.is_empty() {
+                                p.render(0.0);
+                            }
+                            (0..240).for_each(|_| { p.render(0.0); });
+                            let (mut least, mut most) = (kept(&p), 1.0f64);
+                            for _ in 0..150 {
+                                (0..64).for_each(|_| { p.render(0.0); });
+                                let now = kept(&p);
+                                most = if now.is_nan() { f64::INFINITY } else { most.max(now / least) };
+                                least = least.min(now);
+                            }
+                            grew.lock().unwrap().push((most, key, hard));
+                        });
+                    }
+                });
+                let mut grew = grew.into_inner().unwrap();
+                grew.sort_by(|a, b| b.0.total_cmp(&a.0));
+                println!(
+                    "OWED GROW {name}: of {} notes {} broke, {} grew by over 5 %; the most: {}", grew.len(), grew.iter().filter(|g| g.0.is_infinite()).count(),
+                    grew.iter().filter(|g| g.0 > 1.05).count(), grew.iter().take(3).map(|g| format!("key {} at {} x{:.3}", g.1, g.2, g.0)).collect::<Vec<_>>().join(", ")
+                );
+            }
+        }
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
