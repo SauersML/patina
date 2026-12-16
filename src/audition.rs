@@ -254,7 +254,7 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
 }
 
 /// `--range`'s span in seconds; the end is None when it runs to the end.
-fn span(song: &Song, spec: &str) -> Result<(f64, Option<f64>), String> {
+pub(crate) fn span(song: &Song, spec: &str) -> Result<(f64, Option<f64>), String> {
     let sections = &song.clock.sections;
     let known = || {
         let mut s: Vec<(&String, &(f64, f64))> = sections.iter().collect();

@@ -268,6 +268,9 @@ USAGE:
                                              full engine, with a level table
     patina --play <song> --export-events <out.json>
                                              the parsed score as timed events
+    patina --play <song> --export-logic <dir> [--range ..m65]
+                                             a folder to build the song from in
+                                             Logic Pro (src/logic.rs)
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
                                              speak a phrase through the voice box
     patina --params                          print every automatable parameter
@@ -427,6 +430,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let song = song_path.ok_or("--export-events requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::export_events(&song, out)?;
+        return Ok(());
+    }
+
+    // The song for Logic: `--play x.song --export-logic DIR`
+    if let Some(i) = args.iter().position(|a| a == "--export-logic") {
+        let dir = args.get(i + 1).ok_or("--export-logic takes a folder")?;
+        let path = song_path.ok_or("--export-logic requires --play <song.song>")?;
+        let name = std::path::Path::new(path).file_stem().map_or("song".into(), |n| n.to_string_lossy());
+        let song = song::load_song_with_patch(path, patch)?;
+        patina::logic::export(song, &name, dir, &options)?;
         return Ok(());
     }
 

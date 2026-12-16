@@ -109,8 +109,10 @@ pub mod panel_render;
 #[cfg(feature = "app")]
 pub mod ui;
 
-#[cfg(any(feature = "plugin", feature = "editor", feature = "au"))]
+#[cfg(any(feature = "app", feature = "plugin", feature = "editor", feature = "au"))]
 pub mod host_params;
+#[cfg(any(feature = "app", feature = "au"))]
+pub mod logic;
 
 #[cfg(feature = "editor")]
 pub mod editor;
