@@ -6,11 +6,15 @@ name: vocal
 #   - "citation", a soprano singing one word (Wikimedia Commons, CC0)
 #   - "Twinkle Twinkle Little Star" sung with full lyrics (Wikimedia Commons)
 #   - snowflake, "I Miss You" a cappella (ccMixter, CC BY), 209 s
+# And how well it hears (examples/hearing.rs): made-up singers, and vocadito,
+# 40 solo takes with pitch and notes marked by hand (Bittner et al. 2021,
+# CC BY 4.0, https://zenodo.org/records/5578807). Its two annotators agree
+# with each other to an onset F1 of 80.5, 72.8 with pitch: the ceiling there.
 
 on:
   push:
     branches: [main]
-    paths: ["src/tune/**", "examples/tune.rs", ".github/workflows/vocal.yml"]
+    paths: ["src/tune/**", "examples/tune.rs", "examples/hearing.rs", ".github/workflows/vocal.yml"]
   workflow_dispatch:
     inputs:
       base:
@@ -33,13 +37,28 @@ jobs:
       - name: Tuner tests
         run: "cargo test --release --no-default-features --lib tune::"
       - name: Build
-        run: cargo build --release --no-default-features --example tune
+        run: cargo build --release --no-default-features --example tune --example hearing
       - name: Build the base for an A/B
         if: inputs.base != ''
         run: |
           git worktree add ../base "${{ inputs.base }}"
-          cp examples/tune.rs ../base/examples/tune.rs
-          cd ../base && cargo build --release --no-default-features --example tune --target-dir "$GITHUB_WORKSPACE/target/base"
+          cp examples/tune.rs examples/hearing.rs ../base/examples/
+          cd ../base && cargo build --release --no-default-features --example tune --example hearing --target-dir "$GITHUB_WORKSPACE/target/base"
+      - name: How well it hears
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors -o vocadito.zip "https://zenodo.org/api/records/5578807/files/vocadito.zip/content" && unzip -q vocadito.zip -d vocadito || echo "could not fetch vocadito"
+          mkdir -p marked
+          for i in $(seq 40); do
+            [ -s "vocadito/Audio/vocadito_$i.wav" ] || continue
+            mv "vocadito/Audio/vocadito_$i.wav" "marked/$i.wav"
+            mv "vocadito/Annotations/F0/vocadito_${i}_f0.csv" "marked/$i.f0.csv"
+            mv "vocadito/Annotations/Notes/vocadito_${i}_notesA1.csv" "marked/$i.notes.csv"
+          done
+          for h in target/base/release/examples/hearing target/release/examples/hearing; do
+            [ -x $h ] || continue
+            echo "== $h: made-up singers"; $h
+            [ -s marked/1.wav ] && { echo "== $h: vocadito"; $h marked/*.wav; }
+          done
       - name: Fetch takes
         run: |
           command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)

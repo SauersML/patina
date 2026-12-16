@@ -197,6 +197,25 @@ An edit of notes 7 and 15 leaves note 16's core, frame by frame, within
 about 1 cent of the take. Its table center moves 2 to 4 cents because of
 the note's −46 dB tail, which the slow line averages in.
 
+### How well it hears
+
+`examples/hearing.rs` scores the analysis on takes whose pitch and note
+starts are known. The `vocal` workflow runs it on made-up singers and on
+vocadito: 40 solo takes marked by hand (Bittner et al. 2021, CC BY 4.0).
+
+| takes | frames within 50 cents | octave errors | note starts, F1 at 50 ms | with pitch |
+|---|---|---|---|---|
+| vocadito | 98.7% | 0.4% | 77.2 | 66.6 |
+| made-up singers and the voice box | 93.2% | 1.6% | 93.3 | 90.0 |
+
+vocadito's two annotators agree with each other to 80.5 and 72.8. That is
+the ceiling there, not 100. The weak spots:
+
+- **Fry bass:** 40% of its frames go unheard. It sings below the 60 Hz floor.
+- **Raspy tenor:** 10% octave errors, when every second pulse is weaker.
+- **Top soprano:** 5% octave errors, on notes above the 1100 Hz ceiling.
+- **A room or headphone bleed:** heard as voice between the notes.
+
 ### Lowering: residual grains tried and dropped
 
 TD-PSOLA lowering leaves the grain windows short of each other, so the
