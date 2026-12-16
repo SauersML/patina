@@ -67,6 +67,7 @@ pub mod limiter;
 pub mod listen;
 pub mod macros;
 mod mastering;
+pub mod multitrack;
 pub mod noise;
 pub mod osc;
 pub mod oscillator;
