@@ -137,12 +137,12 @@ Songs speak the same language — `automate bend`, `automate mod_wheel`, and
 | `/patina/say` | syllable note velocity seconds | the same, with a length |
 | `/patina/drum` | drum velocity | `BD` `SD` `RS` `CP` `CH` `OH`, or a GM note number |
 | `/patina/param` | name value ... | any control of the panel; also `/patina/param/cutoff 800` |
-| `/patina/panic` | | every note off, the pedal up |
+| `/patina/panic` | | every note off, the pedal up, and whatever was waiting for its time forgotten |
 
 - A **note** is a MIDI number with any fraction (`60.5`) or text as songs write it (`"A4"`, `"A4+13.7c"`, `"220hz"`). Velocity runs 0 to 1, or 2 to 127 as in MIDI, and is 0.8 when left out.
 - **`/patina/set`** takes `note` or `hz` (a slide, up to two octaves from where the voice started), `gain`, `pan`, the sends (`reverb_send`, `echo_send`, `chorus_send`, `spring_send`), and every oscillator, filter, envelope and LFO parameter in `patina --params`. The same pairs can follow the arguments of `on`, `play`, `sing` and `say`.
 - **Syllables** are the voice box's own (`"HH-AH-L-OW1."`, up to 16 phonemes); `""` adds a note to the chord under the current one. There is one mouth: sung voices share it and slide together, and what is set on one (`pan`, `gain`) stays for the next.
-- **Timing**: a bundle's time tag is kept to the sample. Send a little ahead (SuperCollider's `s.latency`, Tidal's `oLatency`); a sung syllable then starts early enough for its vowel to land on the beat. Without a tag, a message plays at the next audio block.
+- **Timing**: a bundle's time tag is kept to the sample. Send a little ahead (SuperCollider's `s.latency`, Tidal's `oLatency`); a sung syllable then starts early enough for its vowel to land on the beat. A score can be sent up to a minute ahead. Without a tag, a message plays at the next audio block.
 - A message that makes no sense is reported in the terminal and ignored.
 
 Python, nothing to install:

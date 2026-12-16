@@ -3,15 +3,17 @@
 //! the addresses.
 //!
 //! Two halves. The `Reader` runs on the network thread: it parses packets,
-//! looks names up and refuses what makes no sense. The `Player` runs in the
-//! audio callback and never allocates or locks: it takes finished actions
-//! from a bounded queue and plays each on its own sample. A bundle's time tag
-//! says which sample; anything else is due when it arrives.
+//! looks names up, refuses what makes no sense and keeps what is not due yet.
+//! The `Player` runs in the audio callback and never allocates or locks: it
+//! takes finished actions from a bounded queue and plays each on its own
+//! sample. A bundle's time tag says which sample; anything else is due when it
+//! arrives.
 //!
 //! Every voice has a channel of its own, so its pitch, cutoff, level and pan
 //! move without touching the others. Sung voices share the voice box.
 
 use std::collections::VecDeque;
+use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,8 +23,13 @@ use crate::song::Param;
 use crate::voice_manager::{ParamValues, VoiceManager, OSC_CHANNEL_BASE, OSC_VOICES};
 use crate::vox::{Boundary, LyricPhone, MAX_LIVE_PHONES, VOX_CHANNEL};
 
-/// Actions that can wait for their time.
+/// Actions on their way to the audio callback.
 const QUEUE: usize = 1024;
+/// How long before its time an action goes there, in seconds.
+const SOON: f64 = 0.1;
+/// Actions the network thread keeps until then: a score sent ahead. (As many
+/// again may be due at once, so a long score never shuts out live playing.)
+const LATER: usize = 8192;
 /// A time tag further ahead than this is two clocks that disagree.
 const MAX_AHEAD_S: f64 = 60.0;
 /// Seconds from the NTP epoch (1900) to the Unix one (1970).
@@ -30,6 +37,8 @@ const NTP_TO_UNIX: f64 = 2_208_988_800.0;
 const DEFAULT_VELOCITY: f64 = 0.8;
 /// Refused messages reported before going quiet.
 const COMPLAINTS: u32 = 20;
+/// The longest a phoneme can be told to last.
+const MAX_PHONE_MS: f32 = 10_000.0;
 
 /// Open `address` (a port on this machine, or address:port) and play what
 /// arrives there on `vm`.
@@ -55,8 +64,12 @@ pub fn listen(address: &str, vm: &mut VoiceManager) -> Result<Player, String> {
 fn serve(socket: UdpSocket, mut reader: Reader) {
     let mut packet = vec![0u8; 65_536];
     loop {
+        let wait = reader.forward(reader.epoch.elapsed().as_secs_f64());
+        let _ = socket.set_read_timeout(wait);
         match socket.recv_from(&mut packet) {
             Ok((n, _)) => reader.packet(&packet[..n]),
+            // (nothing came before something kept for later was due)
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -83,6 +96,9 @@ pub fn link(vm: &mut VoiceManager) -> (Player, Reader) {
     let reader = Reader {
         outbox,
         epoch,
+        later: VecDeque::new(),
+        arrived: 0.0,
+        panic: f64::NEG_INFINITY,
         timed_notes: i64::MAX,
         complaints: 0,
     };
@@ -148,6 +164,18 @@ struct Event {
     action: Action,
 }
 
+/// Put `event` in its place: by time, and then in the order it came. (Not by
+/// frame: the player's clock moves between blocks, and would part a note from
+/// its own off.) A panic drops what was waiting for after it. What is sent
+/// later than the panic still plays.
+fn enqueue(queue: &mut VecDeque<Event>, event: Event) {
+    let i = queue.partition_point(|e| e.at <= event.at);
+    if event.action == Action::Panic {
+        queue.truncate(i);
+    }
+    queue.insert(i, event);
+}
+
 // ---------------------------------------------------------------------------
 // The audio side
 // ---------------------------------------------------------------------------
@@ -169,8 +197,7 @@ struct Slot {
 
 pub struct Player {
     inbox: Receiver<Event>,
-    /// What waits, by time and then in the order it came. (Not by frame: the
-    /// offset moves between blocks, and would part a note from its own off.)
+    /// What is due soon (see `enqueue`).
     queue: VecDeque<Event>,
     slots: [Slot; OSC_VOICES],
     claims: u64,
@@ -202,8 +229,7 @@ impl Player {
             let Ok(event) = self.inbox.try_recv() else {
                 break;
             };
-            let i = self.queue.partition_point(|e| e.at <= event.at);
-            self.queue.insert(i, event);
+            enqueue(&mut self.queue, event);
         }
         self.set_wake();
     }
@@ -307,11 +333,12 @@ impl Player {
                 }
             }
             Action::Panic => {
-                self.queue.clear();
                 vm.all_notes_off();
                 for i in 0..OSC_VOICES {
                     self.release(vm, i);
                 }
+                // (a syllable starts before its note, which may be gone now)
+                vm.vox.hush();
             }
         }
     }
@@ -380,6 +407,12 @@ impl Player {
 pub struct Reader {
     outbox: SyncSender<Event>,
     epoch: Instant,
+    /// What is not due yet (see `enqueue`).
+    later: VecDeque<Event>,
+    /// When the packet being read arrived. Nothing in it is due before that.
+    arrived: f64,
+    /// When the last panic is due.
+    panic: f64,
     /// Notes with a length need no id from the sender: they count down from
     /// the top, where no sender's id reaches.
     timed_notes: i64,
@@ -408,7 +441,28 @@ impl Reader {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |d| d.as_secs_f64()),
         };
+        self.receive(bytes, arrival);
+    }
+
+    fn receive(&mut self, bytes: &[u8], arrival: Arrival) {
+        self.arrived = arrival.now;
         self.element(bytes, arrival, arrival.now, 0);
+        self.forward(arrival.now);
+    }
+
+    /// Pass on what is due soon. Returns how long until there is more to do.
+    fn forward(&mut self, now: f64) -> Option<Duration> {
+        while let Some(&event) = self.later.front() {
+            let early = event.at - now - SOON;
+            if early > 0.0 {
+                return Some(Duration::from_secs_f64(early.max(0.001)));
+            }
+            if self.outbox.try_send(event).is_err() {
+                return Some(Duration::from_millis(5)); // the callback is behind
+            }
+            self.later.pop_front();
+        }
+        None
     }
 
     fn element(&mut self, bytes: &[u8], arrival: Arrival, at: f64, depth: usize) {
@@ -419,7 +473,7 @@ impl Reader {
         if let Err(e) = read {
             self.complaints += 1;
             if self.complaints <= COMPLAINTS {
-                eprintln!("OSC: {e}");
+                eprintln!("OSC: {}", printable(&e));
             }
             if self.complaints == COMPLAINTS {
                 eprintln!("OSC: more refused messages will not be shown");
@@ -509,7 +563,10 @@ impl Reader {
                 }
                 Ok(())
             }
-            "panic" => self.send(at, Action::Panic),
+            "panic" => {
+                self.panic = at.max(self.arrived);
+                self.send(at, Action::Panic)
+            }
             _ => match path.strip_prefix("param/") {
                 Some(name) => self.param(name, &mut args, at),
                 None => Err("no such address".into()),
@@ -540,7 +597,9 @@ impl Reader {
         at: f64,
     ) -> Result<(), String> {
         if let Some((word, lead)) = word {
-            self.send(at - lead, Action::Speak { word, pitch, velocity })?;
+            // (not so early that a panic sent before it cuts it off)
+            let after = if self.panic <= at { self.panic } else { f64::NEG_INFINITY };
+            self.send((at - lead).max(after), Action::Speak { word, pitch, velocity })?;
         }
         self.start(id, true, args, at)?;
         self.send(at, Action::Strike { id, pitch, velocity, seconds })
@@ -561,10 +620,27 @@ impl Reader {
     }
 
     fn send(&mut self, at: f64, action: Action) -> Result<(), String> {
-        self.outbox
-            .try_send(Event { at, action })
-            .map_err(|_| "too much at once, so it was dropped".into())
+        let at = at.max(self.arrived);
+        let room = if at > self.arrived + SOON { LATER } else { 2 * LATER };
+        if self.later.len() >= room {
+            if action != Action::Panic {
+                return Err("too much at once, so it was dropped".into());
+            }
+            self.later.clear();
+        }
+        enqueue(&mut self.later, Event { at, action });
+        Ok(())
     }
+}
+
+/// A complaint quotes the sender, who may be anyone: nothing that steers a
+/// terminal, and not a page of it.
+fn printable(complaint: &str) -> String {
+    complaint
+        .chars()
+        .take(300)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
 }
 
 fn unknown(name: &str) -> String {
@@ -577,7 +653,7 @@ fn is_panel_knob(param: Param) -> bool {
     param.read(&ParamValues::default()).is_some()
         || matches!(
             param,
-            Param::ModWheel | Param::SustainPedal | Param::PitchBendSemis
+            Param::PitchShift | Param::ModWheel | Param::SustainPedal | Param::PitchBendSemis
         )
 }
 
@@ -674,6 +750,9 @@ impl<'a> Args<'a> {
         let len = syllable.phones.len();
         if len > MAX_LIVE_PHONES {
             return Err(format!("{text} is longer than {MAX_LIVE_PHONES} phonemes"));
+        }
+        if syllable.phones.iter().any(|p| p.ms.is_some_and(|ms| ms > MAX_PHONE_MS)) {
+            return Err(format!("{text}: a phoneme lasts {MAX_PHONE_MS} ms at most"));
         }
         let mut phones = [syllable.phones[0]; MAX_LIVE_PHONES];
         phones[..len].copy_from_slice(&syllable.phones);
@@ -784,11 +863,12 @@ mod tests {
         /// A packet that arrives now, with the wall clock at 1000 s.
         fn send(&mut self, bytes: &[u8]) {
             let arrival = Arrival { now: self.now, unix: 1000.0 };
-            self.reader.element(bytes, arrival, self.now, 0);
+            self.reader.receive(bytes, arrival);
         }
 
         /// Render `frames` as one callback; the left side.
         fn block(&mut self, frames: usize) -> Vec<f32> {
+            self.reader.forward(self.now);
             self.player.start_block_at(self.now);
             self.now += frames as f64 / RATE as f64;
             (0..frames)
@@ -977,7 +1057,9 @@ mod tests {
         // The M starts ahead of the beat, where no note is held yet
         let next = packet("/patina/sing", &[I(2), S("M-AA1"), S("A2")]);
         rig.send(&bundle(tag(1000.2), &[next]));
-        rig.block(9360);
+        for _ in 0..39 {
+            rig.block(240);
+        }
         assert!(rig.held().is_empty(), "the beat is still 5 ms away");
         assert!((rig.vm.vox.pitch_target_for_test() - 110.0).abs() < 1.0);
     }
@@ -1039,6 +1121,7 @@ mod tests {
             packet("/patina/on", &[I(1), I(60), F(0.8), S("reverb_wet"), F(0.5)]),
             packet("/patina/play", &[I(60), F(0.8), F(-1.0)]),
             packet("/patina/say", &[S("QQ"), I(60), F(0.8), F(1.0)]),
+            packet("/patina/say", &[S("S:100000000-AA1"), I(60), F(0.8), F(1.0)]),
             packet("/patina/param/gran_mix", &[F(1.0)]),
             bundle(tag(1000.0 + 86_400.0), &[good.clone()]),
             b"#bundle\0".to_vec(),
@@ -1069,11 +1152,14 @@ mod tests {
     #[test]
     fn a_flood_is_dropped_not_kept() {
         let mut rig = Rig::new();
-        for _ in 0..3000 {
+        for _ in 0..3 * LATER {
             rig.send(&packet("/patina/drum", &[S("CH"), F(0.1)]));
         }
         assert!(rig.reader.complaints > 0);
-        rig.block(64);
+        assert!(rig.reader.later.len() <= 2 * LATER);
+        for _ in 0..2 * LATER / QUEUE + 1 {
+            rig.block(64);
+        }
         rig.send(&packet("/patina/on", &[I(1), I(60)]));
         rig.block(64);
         assert_eq!(rig.held().len(), 1);
@@ -1122,17 +1208,35 @@ mod tests {
         assert!(left < 1e-3, "still singing after a panic: {left}");
     }
 
-    /// A phoneme may be given any length, and neither its note's end nor a
-    /// panic cuts it short.
+    /// A consonant with a length of its own outlasts its note, but not a panic.
     #[test]
-    fn a_panic_stops_an_endless_consonant() {
+    fn a_panic_stops_a_long_consonant() {
         let mut rig = Rig::new();
         rig.send(&packet("/patina/param/vox_dry", &[F(0.9)]));
-        rig.send(&packet("/patina/say", &[S("S:100000000-AA1"), S("A2"), F(0.9), F(0.2)]));
+        rig.send(&packet("/patina/say", &[S("S:9000-AA1"), S("A2"), F(0.9), F(0.2)]));
         assert!(left_after(&mut rig, 0.5) > 1e-3, "the S is silent");
         rig.send(&packet("/patina/panic", &[]));
         let left = left_after(&mut rig, 5.0);
         assert!(left < 1e-3, "still hissing after a panic: {left}");
+    }
+
+    /// A syllable's consonants lead its beat, and still come after the panic
+    /// that was sent before it: alone, and in a bundle for later.
+    #[test]
+    fn a_syllable_sent_after_a_panic_is_sung() {
+        let sing = packet("/patina/sing", &[I(1), S("M:150-AA1"), S("A2"), F(0.9)]);
+        for time in [1, tag(1000.3)] {
+            let mut rig = Rig::new();
+            rig.send(&packet("/patina/param/vox_dry", &[F(0.9)]));
+            rig.send(&bundle(time, &[packet("/patina/panic", &[]), sing.clone()]));
+            assert!(left_after(&mut rig, 1.0) > 1e-3, "the panic took the syllable");
+        }
+    }
+
+    #[test]
+    fn a_complaint_cannot_steer_the_terminal() {
+        assert_eq!(printable("\x1b[2J'\u{e9}'\n\u{9b}m"), "?[2J'\u{e9}'??m");
+        assert_eq!(printable(&"a".repeat(60_000)).len(), 300);
     }
 
     /// A score sent a minute ahead fills the queue. Live playing, an `off` and

@@ -635,6 +635,17 @@ impl VoxSource {
         self.armed = true;
     }
 
+    /// Stop mid-syllable, with every key up. (The mouth closes in the few
+    /// milliseconds any segment's end takes.)
+    pub fn hush(&mut self) {
+        self.cur = None;
+        self.queue.clear();
+        self.coda.clear();
+        self.held.clear();
+        self.armed = false;
+        self.phrase_done = true;
+    }
+
     /// Sing `semitones` away from the keys (a slide between them).
     pub fn set_pitch_shift(&mut self, semitones: f32) {
         self.shift = semitones;
@@ -1423,6 +1434,12 @@ impl VoxBox {
     /// the note-on it was aimed at arrives `onset_lead_ms` later.
     pub fn speak(&mut self, phones: &[LyricPhone], boundary: Boundary, note: u8, velocity: f32) {
         self.source.speak(phones, boundary, note, velocity);
+    }
+
+    /// Stop mid-syllable, with every key up.
+    pub fn hush(&mut self) {
+        self.held = 0;
+        self.source.hush();
     }
 
     /// Sing `semitones` away from the keys.
