@@ -34,8 +34,10 @@ fn play(events: &[(f64, MidiMessage)], sound: &str) -> Result<Vec<f32>, Error> {
     let plug = PLUGS.iter().find(|p| at(p).is_some()).ok_or(format!("no instrument `{name}`"))?;
 
     let defs = plug.param_defs();
+    let start = std::time::Instant::now();
     let mut vm = plug.engine(SR);
-    let mut values = plug.preset(&defs, at(plug).unwrap());
+    println!("{}: its engine took {:.2} s to build", plug.name, start.elapsed().as_secs_f32());
+    let mut values = at(plug).and_then(|n| plug.preset(&defs, n)).ok_or("no such preset")?;
     for knob in knobs {
         let (id, value) = knob.split_once('=').unwrap();
         let i = defs.iter().position(|d| d.id() == id).ok_or(format!("{name} has no `{id}`"))?;
@@ -119,13 +121,14 @@ fn main() -> Result<(), Error> {
     std::fs::create_dir_all(dir)?;
     for part in parts {
         let (name, sound) = part.split_once(':').ok_or(format!("`{part}` has no instrument"))?;
-        let (mut tick, mut events, mut found) = (0, Vec::new(), false);
+        let (mut events, mut found) = (Vec::new(), false);
         for track in &smf.tracks {
             let named = |e: &midly::TrackEvent| matches!(e.kind, TrackEventKind::Meta(MetaMessage::TrackName(n)) if n == name.as_bytes());
             if !track.iter().any(named) {
                 continue;
             }
             found = true;
+            let mut tick = 0;
             for event in track {
                 tick += event.delta.as_int() as u64;
                 if let TrackEventKind::Midi { message, .. } = event.kind {
@@ -136,6 +139,7 @@ fn main() -> Result<(), Error> {
         if !found {
             return Err(format!("no track `{name}` in {song}").into());
         }
+        events.sort_by(|a, b| a.0.total_cmp(&b.0));
         let out = play(&events, sound)?;
         let peak = out.iter().fold(0.0f32, |p, s| p.max(s.abs()));
         let path = format!("{dir}/{name}.wav");

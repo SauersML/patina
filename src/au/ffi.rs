@@ -128,6 +128,7 @@ pub const kAudioUnitParameterFlag_CFNameRelease: u32 = 1 << 4;
 pub const kAudioUnitParameterFlag_ValuesHaveStrings: u32 = 1 << 21;
 pub const kAudioUnitParameterFlag_DisplayLogarithmic: u32 = 1 << 22;
 pub const kAudioUnitParameterFlag_IsHighResolution: u32 = 1 << 23;
+pub const kAudioUnitParameterFlag_NonRealTime: u32 = 1 << 24;
 pub const kAudioUnitParameterFlag_HasCFNameString: u32 = 1 << 27;
 pub const kAudioUnitParameterFlag_IsReadable: u32 = 1 << 30;
 pub const kAudioUnitParameterFlag_IsWritable: u32 = 1 << 31;
