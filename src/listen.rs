@@ -1400,6 +1400,25 @@ mod tests {
         assert_eq!(gone.findings.iter().filter(of_the_harp).count(), 1, "{:?}", gone.findings);
     }
 
+    /// Never run.
+    #[test]
+    fn another_octave_is_for_one_or_two_tunes() {
+        const TONES: [f32; 3] = [300.0, 800.0, 2000.0];
+        let organ = |t: f32| both(TONES.iter().map(|hz| 0.2 * sine(*hz, t)).sum());
+        let soft = TONES.map(|hz| move |t: f32| both(0.003 * sine(hz, t)));
+        let told = |channels: &[u16]| {
+            let mut sounds: Vec<Sound> = vec![("organ", 1, &organ)];
+            for (k, channel) in channels.iter().enumerate() {
+                sounds.push((["one", "two", "three"][k], *channel, &soft[k]));
+            }
+            let report = song(&sounds).report(true, &[]);
+            assert!(report.contains("Let organ rest there"), "{report}");
+            report.contains("in another octave")
+        };
+        assert_eq!([told(&[2]), told(&[2, 3]), told(&[2, 3, 4])], [true, true, false]);
+        assert!(!told(&[crate::drums::DRUM_CHANNEL]));
+    }
+
     /// A bass note that starts with the kick is covered by it: no lost attack,
     /// and a question when it is so for most of them.
     #[test]
