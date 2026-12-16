@@ -205,7 +205,9 @@ vocadito: 40 solo takes marked by hand (Bittner et al. 2021, CC BY 4.0).
 | made-up singers and the voice box | 93.2% | 1.6% | 93.3 | 90.0 |
 
 vocadito's two annotators agree with each other to 80.5 and 72.8. That is
-the ceiling there, not 100. The weak spots:
+the ceiling there, not 100. Its pitch and its notes were first estimated by
+Tony, which uses pYIN as we do, and then corrected by hand, so both scores
+may be a little kind to us. The weak spots:
 
 - **Fry bass:** 40% of its frames go unheard. It sings below the 60 Hz floor.
 - **Raspy tenor:** 10% octave errors, when every second pulse is weaker.
