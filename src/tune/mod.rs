@@ -414,16 +414,16 @@ pub struct Request {
     pub melody: Vec<Written>,
 }
 
+pub const LINE_USAGE: &str = "tune needs a track, the notes and what to do with them: \
+    tune TRACK 3 pitch=E4 (notes: 3, 3..5, 2,4, @1.42s, all), \
+    tune TRACK cut @1.42s, tune TRACK join @1.02s..2.1s";
+
 impl Request {
     /// A `tune` line after its track's name: `NOTES key=value...`,
     /// `cut @1.42s,@1.9s` or `join @1.02s..2.1s`.
     pub fn read_line(&mut self, line: &str) -> Result<(), String> {
         let mut words = line.split_whitespace();
-        let notes = words.next().ok_or(
-            "tune needs the notes and what to do with them: tune TRACK 3 pitch=E4 \
-             (notes: 3, 3..5, 2,4, @1.42s, all), tune TRACK cut @1.42s, \
-             tune TRACK join @1.02s..2.1s",
-        )?;
+        let notes = words.next().ok_or(LINE_USAGE)?;
         if notes == "cut" || notes == "join" {
             let wrong = || format!("tune: '{}': write cut @1.42s or join @1.02s..2.1s", line);
             let Ok(Select::Some(picks)) = Select::parse(words.next().ok_or_else(wrong)?) else {

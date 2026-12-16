@@ -3361,7 +3361,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             "tune" => {
                 // `tune TRACK ...`: edit a vocal take (tune::Request::read_line)
                 let rest = line["tune".len()..].trim_start();
-                let (track, edit) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let (track, edit) = rest
+                    .split_once(char::is_whitespace)
+                    .ok_or_else(|| err(crate::tune::LINE_USAGE.into()))?;
                 tune_lines.push((line_no, track.to_string(), edit.to_string()));
             }
             "tail" => {

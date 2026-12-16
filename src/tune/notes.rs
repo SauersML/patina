@@ -244,6 +244,8 @@ pub struct Cuts {
 
 /// A cut this close to a legato border moves the border.
 const NUDGE_S: f64 = 0.030;
+/// A cut between two notes closer than this is there already.
+const CONSONANT_S: f64 = 0.100;
 
 /// Apply hand-set borders to the finished spans (from, to, legato), and
 /// say what could not be done. `pitch` is NaN where nothing is sung.
@@ -276,7 +278,12 @@ fn recut(
             continue; // there is a border already
         }
         let Some(k) = spans.iter().position(|s| s.0 < at && at < s.1) else {
-            warnings.push(format!("tune: cut @{}s: no note sounds there", t));
+            let parted = spans.windows(2).any(|w| {
+                w[0].1 <= at && at < w[1].0 && ((w[1].0 - w[0].1) as f64) * hop < CONSONANT_S
+            });
+            if !parted {
+                warnings.push(format!("tune: cut @{}s: no note sounds there", t));
+            }
             continue;
         };
         let (a, b, legato) = spans[k];
@@ -648,5 +655,12 @@ mod tests {
         assert_eq!(spans(&[1.07], &[]), (vec![c4, d4, g4], 1));
         assert_eq!(spans(&[0.01], &[]), (vec![c4, d4, g4], 1));
         assert_eq!(spans(&[], &[(0.1, 0.2)]), (vec![c4, d4, g4], 1));
+        // cut at the consonant between two notes: done already, nothing to say
+        let mut c = vec![6000.0; 100];
+        c.extend(vec![f64::NAN; 10]);
+        c.extend(vec![6000.0; 100]);
+        let cuts = Cuts { cut: vec![0.525], ..Default::default() };
+        let (notes, _, warnings) = detect(&track_of(&c), &cuts);
+        assert_eq!((notes.len(), warnings.len()), (2, 0));
     }
 }
