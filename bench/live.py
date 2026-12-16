@@ -35,7 +35,7 @@ def spent(exe, case, frames):
         with open(out) as f:
             lines = f.read().splitlines()
     names, files = {}, collections.Counter()
-    library = where = ""
+    library = where = home = ""
     callee = False
     for line in lines:
         key, _, value = line.partition("=")
@@ -50,6 +50,10 @@ def spent(exe, case, frames):
                 # (what is inlined from other people's crates belongs to its user)
                 ours = not re.search("/library/|/deps/|/.cargo/", full) and re.search(r"\bsrc/(.*)\.rs$", full)
                 where = ours.group(1) if ours else "other" if key == "fl" else where
+                home = where if key == "fl" else home
+        elif key == "fn":
+            # (back from what was inlined into the function before)
+            where = home
         elif key == "calls":
             callee = True
         elif re.match(r"[-+*\d]", line):
