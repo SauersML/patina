@@ -84,7 +84,8 @@ attacks that drown, a bass that mostly starts under the kick, two tracks about e
 strong in the same low band, sides that cancel in mono, a mix too hot for the output
 stage, notes or tracks that make no sound, a track that sounds on after its last note, a
 song that stops while it still sounds, tracks out of tune with their score or with each
-other, and held notes lost to the voice cap.
+other, and held notes lost to the voice cap. Two tracks a semitone apart for a second or
+more are a question, after everything else.
 
 For a hidden track or lost attacks it turns that track up on paper, by at most 10 dB, and
 names the smallest step that lets at least 30 % of the track (or two thirds of the lost

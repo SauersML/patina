@@ -1406,7 +1406,8 @@ mod tests {
         let report = heard.report(true, &[]);
         assert!(report.contains("The song stops while it still sounds"), "{report}");
         assert!(report.contains("The low end (under 160 Hz) loses 10 dB on one loudspeaker"), "{report}");
-        assert!(report.contains("pad E4 rubs against lead F4 for 3.0 s from beat 2: meant?"), "{report}");
+        // (a question, after all that is worth changing)
+        assert!(report.ends_with("\nAlso:\n - pad E4 rubs against lead F4 for 3.0 s from beat 2: meant?\n"), "{report}");
     }
 
     #[test]
