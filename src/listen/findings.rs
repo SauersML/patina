@@ -3,7 +3,9 @@
 use super::attack::{self, Attack};
 use super::score::name;
 use super::*;
+use crate::drums::kit_for_channel;
 use crate::physical::instrument_for_channel;
+use crate::sampler::slot_for_channel;
 
 /// What is told first: how bad a kind of finding is, times the share of the
 /// song it holds in (0 to 1). What is broken, whatever the taste, comes before
@@ -332,17 +334,27 @@ impl Heard {
         self.tracks[by].feeds && them.iter().any(|t| self.tracks[*t].fed)
     }
 
-    /// The last word when turning `them` up is not enough: the most that it
-    /// does, and what is heard of them where `by` rests, and whether that is
-    /// enough. (What another octave does is not worked out.)
+    /// The last word when turning the tracks `who` up is not enough: the most
+    /// that it does, and what is heard of them where `by` rests, and whether
+    /// that is enough. (What another octave does is not worked out. A drum has
+    /// none to go to, and three tracks at once nobody moves.)
     fn nothing_helps(
         &self,
         up: Option<&Raised>,
         brings: &str,
-        them: &str,
+        who: &[usize],
         by: usize,
         rest: Option<(bool, String)>,
     ) -> Advice {
+        let them = match who {
+            [one] => self.tracks[*one].name.as_str(),
+            _ => "them",
+        };
+        let has_octaves = |t: &usize| {
+            let channel = self.tracks[*t].channel;
+            kit_for_channel(channel).is_none() && slot_for_channel(channel).is_none()
+        };
+        let octave = who.len() < 3 && who.iter().all(has_octaves);
         let up = match up {
             None => format!("There is no room to turn {them} up."),
             Some(Raised { db, hides: Some(hides), .. }) => {
@@ -353,12 +365,22 @@ impl Heard {
         };
         let by = &self.tracks[by].name;
         Advice::Tried(match rest {
-            Some((true, heard)) => format!("{up} Let {by} rest there (then {heard}), or try {them} in another octave."),
-            Some((false, heard)) => {
-                let only = if heard.starts_with("none") { "" } else { "only " };
-                format!("{up} Even without {by} {only}{heard}. Try {them} in another octave.")
+            Some((true, heard)) => {
+                let or = if octave { format!(", or try {them} in another octave") } else { String::new() };
+                format!("{up} Let {by} rest there (then {heard}){or}.")
             }
-            None => format!("{up} Try {them} in another octave."),
+            rest => {
+                let without = rest.map_or(String::new(), |(_, heard)| {
+                    let only = if heard.starts_with("none") { "" } else { "only " };
+                    format!(" Even without {by} {only}{heard}.")
+                });
+                let last = match who.len() {
+                    _ if octave => format!(" Try {them} in another octave."),
+                    3.. => " Too much plays there at once.".to_string(),
+                    _ => String::new(),
+                };
+                format!("{up}{without}{last}")
+            }
         })
     }
 
@@ -438,15 +460,12 @@ impl Heard {
             let lets = if tracks.len() > 1 { "let" } else { "lets" };
             return Advice::Try(format!("{} {lets} {brings} through", self.turn_all(&tracks, up.db)));
         }
-        let (them, gets) = match tracks.as_slice() {
-            [one] => (self.tracks[*one].name.as_str(), "gets"),
-            _ => ("them", "get"),
-        };
+        let gets = if tracks.len() > 1 { "get" } else { "gets" };
         let rest = (!self.drives(by, &tracks)).then(|| {
             let rest = shares((&[by], 0.0));
             (judge(&rest).1, format!("{} {gets} through", each(&rest)))
         });
-        self.nothing_helps(up.as_ref(), &brings, them, by, rest)
+        self.nothing_helps(up.as_ref(), &brings, &tracks, by, rest)
     }
 
     /// How every attack of every track fares.
@@ -543,7 +562,7 @@ impl Heard {
                         let share = if heard > 0.0 { format!("{:.0} %", 100.0 * heard) } else { "none".into() };
                         (enough, format!("{share} of the ones lost there are heard"))
                     });
-                    self.nothing_helps(up.as_ref(), &brings, name, by, rest)
+                    self.nothing_helps(up.as_ref(), &brings, &[t], by, rest)
                 }
             };
             out.push(Finding {
