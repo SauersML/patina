@@ -3030,6 +3030,11 @@ impl VoiceManager {
         self.master_peak.arm();
     }
 
+    /// `limit_holds samples`: see MasterPeak::hold_samples.
+    pub fn limit_holds_samples(&mut self) {
+        self.master_peak.hold_samples();
+    }
+
     /// The master clipper's drive, dB (0 = out).
     pub fn set_master_clip(&mut self, db: f32) {
         self.master_peak.set_clip(Param::Clip.clamp(db));
@@ -5335,7 +5340,7 @@ impl VoiceManager {
             // ceiling), and the tanh soft limit gives way to a plain
             // safety clamp (tanh took a -1 dBFS ceiling down to -3 dBFS
             // and saturated everything held near it). The trim is at most
-            // 1, so the ceiling is the output's true peak.
+            // 1, so the limiter's ceiling is the output's true peak.
             let (left, right) = self.master_peak.process(left, right);
             (
                 (left * self.output_gain).clamp(-1.0, 1.0),
