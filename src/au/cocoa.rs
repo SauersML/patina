@@ -324,7 +324,12 @@ struct ViewState {
     bitmap_size: (usize, usize),
     start: Instant,
     mouse: Pos2,
+    /// The keys held at the last mouse event: Shift is the fine drag.
+    modifiers: Modifiers,
     pending: Vec<Event>,
+    /// When egui wants a frame though nothing happened: a hover text waits
+    /// for the mouse to rest, then fades in.
+    redraw_at: Option<Instant>,
     timer: Id,
     /// Set while a callback holds `&mut` to this state. AppKit callbacks can
     /// nest -- a cross-process AudioUnitGetParameter/SetParameter can pump
@@ -386,6 +391,7 @@ impl ViewState {
                 vec2(EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32),
             )),
             time: Some(self.start.elapsed().as_secs_f64()),
+            modifiers: self.modifiers,
             events: std::mem::take(&mut self.pending),
             focused: true,
             ..Default::default()
@@ -395,6 +401,11 @@ impl ViewState {
         // The editor closure needs &mut self.editor; split the borrow.
         let editor = &mut self.editor;
         let output = self.ctx.run(raw, |ctx| editor.update(ctx));
+        // "Never" is Duration::MAX, which no Instant can hold
+        self.redraw_at = output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .and_then(|view| Instant::now().checked_add(view.repaint_delay));
         self.raster.update_textures(&output.textures_delta);
         let prims = self.ctx.tessellate(output.shapes, ppp);
 
@@ -467,6 +478,14 @@ impl ViewState {
         send_void_bool(self.view, sel("setNeedsDisplay:"), 1);
     }
 
+    /// Take in where the mouse is and which keys are held.
+    unsafe fn follow(&mut self, event: Id) {
+        self.mouse = self.event_pos(event);
+        self.modifiers = modifiers(send0(event, sel("modifierFlags")) as usize);
+        self.pending.push(Event::PointerMoved(self.mouse));
+        self.set_needs_display();
+    }
+
     /// Convert an NSEvent's window-space location into egui points.
     unsafe fn event_pos(&self, event: Id) -> Pos2 {
         let win_pt = send0_point(event, sel("locationInWindow"));
@@ -475,6 +494,18 @@ impl ViewState {
             transmute(objc_msgSend as *const c_void);
         let local = f(self.view, sel("convertPoint:fromView:"), win_pt, null_mut());
         pos2(local.x as f32, local.y as f32)
+    }
+}
+
+/// egui's modifiers from an NSEvent's `modifierFlags`.
+fn modifiers(flags: usize) -> Modifiers {
+    let held = |bit: usize| flags >> bit & 1 == 1;
+    Modifiers {
+        shift: held(17),
+        ctrl: held(18),
+        alt: held(19),
+        mac_cmd: held(20),
+        command: held(20),
     }
 }
 
@@ -595,12 +626,11 @@ unsafe fn register_view_class() {
     );
     add("drawTick:", draw_tick as *const c_void, "v@:@");
     add("mouseDown:", mouse_down as *const c_void, "v@:@");
-    add("mouseDragged:", mouse_dragged as *const c_void, "v@:@");
     add("mouseUp:", mouse_up as *const c_void, "v@:@");
     add("rightMouseDown:", right_mouse_down as *const c_void, "v@:@");
     add("rightMouseUp:", right_mouse_up as *const c_void, "v@:@");
     add("mouseMoved:", mouse_moved as *const c_void, "v@:@");
-    add("mouseDragged:", mouse_dragged as *const c_void, "v@:@");
+    add("mouseDragged:", mouse_moved as *const c_void, "v@:@");
     add("mouseExited:", mouse_exited as *const c_void, "v@:@");
     add("scrollWheel:", scroll_wheel as *const c_void, "v@:@");
     add(
@@ -745,12 +775,13 @@ unsafe extern "C" fn draw_rect(this: Id, _cmd: Sel, _dirty: CGRect) {
 /// panel in software (millions of pixels), so doing it unconditionally at
 /// frame rate burns a core forever and the AU host kills us for it. Instead
 /// we poll the parameters — cheap — and only mark the view dirty when the
-/// host has actually moved one (automation, or another editor). Local
-/// interaction marks it dirty from the mouse handlers.
+/// host has actually moved one (automation, or another editor) or a frame
+/// that egui asked for is due. Local interaction marks it dirty from the
+/// mouse handlers.
 unsafe extern "C" fn draw_tick(this: Id, _cmd: Sel, _timer: Id) {
     guard((), || {
         ViewState::with(this, |state| {
-            let mut changed = false;
+            let mut changed = state.redraw_at.is_some_and(|at| at <= Instant::now());
             for i in 0..state.last_params.len() {
                 let v = state.host.get(i);
                 if v != state.last_params[i] {
@@ -759,6 +790,7 @@ unsafe extern "C" fn draw_tick(this: Id, _cmd: Sel, _timer: Id) {
                 }
             }
             if changed {
+                state.redraw_at = None;
                 state.set_needs_display();
             }
         });
@@ -768,16 +800,13 @@ unsafe extern "C" fn draw_tick(this: Id, _cmd: Sel, _timer: Id) {
 unsafe fn push_button(this: Id, event: Id, button: PointerButton, pressed: bool) {
     guard((), || {
         ViewState::with(this, |state| {
-            let pos = state.event_pos(event);
-            state.mouse = pos;
-            state.pending.push(Event::PointerMoved(pos));
+            state.follow(event);
             state.pending.push(Event::PointerButton {
-                pos,
+                pos: state.mouse,
                 button,
                 pressed,
-                modifiers: Modifiers::default(),
+                modifiers: state.modifiers,
             });
-            state.set_needs_display();
         });
     })
 }
@@ -795,25 +824,10 @@ unsafe extern "C" fn right_mouse_up(this: Id, _cmd: Sel, event: Id) {
     push_button(this, event, PointerButton::Secondary, false);
 }
 
+/// The mouse moved, with or without a button down.
 unsafe extern "C" fn mouse_moved(this: Id, _cmd: Sel, event: Id) {
     guard((), || {
-        ViewState::with(this, |state| {
-            let pos = state.event_pos(event);
-            state.mouse = pos;
-            state.pending.push(Event::PointerMoved(pos));
-            state.set_needs_display();
-        });
-    })
-}
-
-unsafe extern "C" fn mouse_dragged(this: Id, _cmd: Sel, event: Id) {
-    guard((), || {
-        ViewState::with(this, |state| {
-            let pos = state.event_pos(event);
-            state.mouse = pos;
-            state.pending.push(Event::PointerMoved(pos));
-            state.set_needs_display();
-        });
+        ViewState::with(this, |state| state.follow(event));
     })
 }
 
@@ -821,6 +835,7 @@ unsafe extern "C" fn mouse_exited(this: Id, _cmd: Sel, _event: Id) {
     guard((), || {
         ViewState::with(this, |state| {
             state.pending.push(Event::PointerGone);
+            state.set_needs_display();
         });
     })
 }
@@ -830,12 +845,12 @@ unsafe extern "C" fn scroll_wheel(this: Id, _cmd: Sel, event: Id) {
         ViewState::with(this, |state| {
             let dx = send0_f64(event, sel("scrollingDeltaX")) as f32;
             let dy = send0_f64(event, sel("scrollingDeltaY")) as f32;
+            state.follow(event);
             state.pending.push(Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
                 delta: vec2(dx, dy),
-                modifiers: Modifiers::default(),
+                modifiers: state.modifiers,
             });
-            state.set_needs_display();
         });
     })
 }
@@ -966,7 +981,9 @@ unsafe extern "C" fn ui_view_for_audio_unit(
         bitmap_size: (0, 0),
         start: Instant::now(),
         mouse: pos2(-1.0, -1.0),
+        modifiers: Modifiers::NONE,
         pending: Vec::new(),
+        redraw_at: None,
         timer: null_mut(),
         in_use: false,
     });
@@ -1013,5 +1030,19 @@ pub fn cocoa_view_info() -> Option<(*const c_void, CFStringRef)> {
             return None;
         }
         Some((url, cfstring(&factory_class_name())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NSEventModifierFlagShift and NSEventModifierFlagCommand, with the
+    /// device-dependent low bits a real event carries.
+    #[test]
+    fn shift_and_command_reach_egui() {
+        assert_eq!(modifiers(0x20102), Modifiers::SHIFT);
+        assert_eq!(modifiers(0x100108), Modifiers::MAC_CMD | Modifiers::COMMAND);
+        assert_eq!(modifiers(0x100), Modifiers::NONE);
     }
 }
