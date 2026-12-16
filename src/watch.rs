@@ -230,8 +230,24 @@ pub fn look(path: &str) -> Seen {
 }
 
 fn stamp(path: &str) -> Option<(SystemTime, u64)> {
+    #[cfg(windows)]
+    let about = listed(path).or_else(|| std::fs::metadata(path).ok())?;
+    #[cfg(not(windows))]
     let about = std::fs::metadata(path).ok()?;
     Some((about.modified().ok()?, about.len()))
+}
+
+/// What its folder says of a file. Windows opens a file to ask the file itself,
+/// and may refuse an editor that puts a new one in its place at that moment. The
+/// folder knows of a change once whoever wrote the file has closed it.
+#[cfg(windows)]
+fn listed(path: &str) -> Option<std::fs::Metadata> {
+    let path = std::path::Path::new(path);
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(".".as_ref());
+    let name = path.file_name()?;
+    let entry = std::fs::read_dir(folder).ok()?.flatten().find(|e| e.file_name().eq_ignore_ascii_case(name))?;
+    // (a link says nothing of the file it leads to)
+    entry.metadata().ok().filter(|about| !about.is_symlink())
 }
 
 /// Follow the song at `path`, which was `seen`, then read as `song`, and is
@@ -985,6 +1001,28 @@ mod tests {
         assert_eq!(said(&SONG.replace("gain=0.5", "gain=0.6").replace("A3", "B3")), "a and b changed from beat 0 on");
         // a track in front gives the others new numbers, no more
         assert_eq!(said(&SONG.replace("track a", "track c modal=bar\nC5:4\ntrack a")), "c changed from beat 0 on");
+    }
+
+    /// A look sees a text written over the old one, a file put in its place, and
+    /// that there is none; and it finds one that is named without a folder. Never
+    /// run.
+    #[test]
+    fn a_look_sees_what_was_saved() {
+        let path = std::env::temp_dir().join(format!("patina-watch-look-{}.song", std::process::id()));
+        let fresh = path.with_extension("new");
+        let size = || stamp(path.to_str().unwrap()).map(|s| s.1);
+        let mut sizes = vec![size()];
+        for text in ["a", "ab"] {
+            std::fs::write(&path, text).unwrap();
+            sizes.push(size());
+        }
+        std::fs::write(&fresh, "abc").unwrap();
+        std::fs::rename(&fresh, &path).unwrap();
+        sizes.push(size());
+        std::fs::remove_file(&path).unwrap();
+        sizes.push(size());
+        assert_eq!(sizes, [None, Some(1), Some(2), Some(3), None]);
+        assert!(stamp("Cargo.toml").is_some());
     }
 
     #[test]
