@@ -19,7 +19,7 @@ use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::*;
 use parking_lot::Mutex;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, Wheels};
 use crate::voice_manager::VoiceManager;
@@ -92,6 +92,19 @@ impl Default for PatinaParams {
             .collect();
         Self { defs, controls }
     }
+}
+
+/// Where every knob starts. Worked out when the first plugin is built, because `filter_state` may need it on the audio
+/// thread.
+fn starts() -> &'static [(&'static str, ParamValue)] {
+    static STARTS: OnceLock<Vec<(&'static str, ParamValue)>> = OnceLock::new();
+    STARTS.get_or_init(|| {
+        let start = |def: &ParamDef| match def {
+            ParamDef::Float(f) => ParamValue::F32(f.default),
+            ParamDef::Choice(c) => ParamValue::I32(c.default as i32),
+        };
+        host_params::param_defs().iter().map(|def| (def.id(), start(def))).collect()
+    })
 }
 
 // SAFETY (per the trait contract): the returned pointers stay valid for as
@@ -168,6 +181,7 @@ impl Spare {
 impl Default for PatinaPlugin {
     fn default() -> Self {
         let params = Arc::new(PatinaParams::default());
+        starts();
         Self {
             knobs: Knobs::new(&params.defs),
             wheels: Wheels::default(),
@@ -289,14 +303,13 @@ impl Plugin for PatinaPlugin {
     }
 
     /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the
-    /// file was saved, and does not stay where the last preset left it.
+    /// file was saved, and does not stay where the last preset left it. nice-plug loads a state that a plugin's own
+    /// window sends on the audio thread; such a state has every knob, and then nothing is allocated.
     fn filter_state(state: &mut PluginState) {
-        for def in host_params::param_defs() {
-            let start = match &def {
-                ParamDef::Float(f) => ParamValue::F32(f.default),
-                ParamDef::Choice(c) => ParamValue::I32(c.default as i32),
-            };
-            state.params.entry(def.id().to_string()).or_insert(start);
+        for (id, start) in starts() {
+            if !state.params.contains_key(*id) {
+                state.params.insert(id.to_string(), start.clone());
+            }
         }
     }
 
@@ -450,6 +463,28 @@ nice_export_vst3!(PatinaPlugin);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    // Per thread: the other tests allocate meanwhile
+    thread_local! {
+        static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Counted;
+
+    unsafe impl GlobalAlloc for Counted {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+            System.alloc(layout)
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            System.dealloc(ptr, layout)
+        }
+    }
+
+    #[global_allocator]
+    static COUNTED: Counted = Counted;
 
     /// Building the plugin is the first thing a host does, and a panic there
     /// means it never loads. The selectors used to be matched by id against a
@@ -734,6 +769,21 @@ mod tests {
             }
         }
         assert_eq!(found, 115, "knobs in the file");
+    }
+
+    /// A sound chosen in the plugin's own window would arrive on the audio thread, with every knob in it.
+    #[test]
+    fn a_whole_state_allocates_nothing() {
+        let plugin = PatinaPlugin::default();
+        let value = |i: usize| match &plugin.params.defs[i] {
+            ParamDef::Float(f) => ParamValue::F32(f.max),
+            ParamDef::Choice(_) => ParamValue::I32(0),
+        };
+        let params = plugin.params.defs.iter().enumerate().map(|(i, def)| (def.id().to_string(), value(i))).collect();
+        let mut state = PluginState { version: String::new(), params, fields: Default::default() };
+        let before = ALLOCATIONS.get();
+        PatinaPlugin::filter_state(&mut state);
+        assert_eq!(ALLOCATIONS.get() - before, 0);
     }
 
     /// A file from before a knob existed says nothing about it. The knob then goes to its default, whatever was loaded
