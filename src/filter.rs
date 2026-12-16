@@ -437,7 +437,7 @@ impl LadderFilter {
         self.cutoff += (self.target_cutoff - self.cutoff) * self.param_slew_k;
         self.resonance += (self.target_resonance - self.resonance) * self.param_slew_k;
         if self.drive != self.target_drive {
-            self.drive += (self.target_drive - self.drive) * self.param_slew_k;
+            self.drive = self.target_drive;
             if (self.target_drive - self.drive).abs() < 1e-6 {
                 self.drive = self.target_drive;
             }
