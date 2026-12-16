@@ -1,0 +1,51 @@
+name: take your time
+# A throwaway: the piano's note starts, before and after. Never merged.
+on:
+  push:
+    branches: ["bench/take-your-time"]
+permissions: { contents: read }
+concurrency: { group: take-your-time, cancel-in-progress: true }
+jobs:
+  piano:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env: { BASE: 9ff707943292609f27c2ff278ddd6c47b73a0970 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build both
+        run: |
+          git worktree add -q ../base "$BASE"
+          cp examples/performance.rs ../base/examples/
+          cp tests/live_budget.rs ../base/tests/
+          b="cargo build --release --no-default-features --example performance --example bounce"
+          $b; (cd ../base && $b)
+      - name: The new allocation test on the old code (it should fail)
+        run: |
+          cd ../base
+          if cargo test --release --no-default-features --test live_budget 2>&1 | tee old.txt; then echo "::error::it passed"; exit 1; fi
+          grep "the piano allocated while it played" old.txt
+      - name: Tests
+        if: success() || failure()
+        run: |
+          cargo test --release --no-default-features --test live_budget
+          cargo test --release --no-default-features --lib -- piano:: hammer:: physical::
+      - name: The same samples?
+        if: success() || failure()
+        run: |
+          pip install -q --break-system-packages numpy
+          mkdir -p out/before out/after
+          { echo "| song | samples | that differ | worst, dB under peak |"; echo "|---|--:|--:|--:|"
+            for s in songs/first-rain.song bench/hammer-and-tongs.song; do n=$(basename "$s" .song)
+              ../base/target/release/examples/bounce "$s" "out/before/$n.wav" > /dev/null
+              target/release/examples/bounce "$s" "out/after/$n.wav" > /dev/null
+              python3 bench/same.py "$n" "out/before/$n.wav" "out/after/$n.wav"
+            done; } | tee out/same.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Time
+        if: success() || failure()
+        run: python3 bench/live.py target/release/examples/performance ../base/target/release/examples/performance | tee out/time.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: piano, path: out/, retention-days: 30 }

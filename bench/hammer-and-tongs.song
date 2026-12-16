@@ -1,0 +1,17 @@
+# Everything the piano's hammers and noises can be asked at once: keys struck
+# again before the hammer has left, tuning and knobs on the move, half pedals.
+bpm 120
+tail 3
+track a piano vel=0.6 pno_noise=2
+([C4 E4]:0.01@0.8)x30 (C2:0.005@0.9)x40 (A5:0.013@0.3)x20 R:0.5
+([C2 G2 C3 E3 G3 C4 E4 G4 C5 E5]:0.25@1 [F2 A3 C4 F5]:0.25@0.2)x8 [A0 C8]:2@1
+automate a.pno_pedal
+(0 R:0.4 0.5 R:0.3 1 R:0.3)x8
+automate a.pno_detune
+1 6:8
+automate a.pno_decay
+1 0.4:8
+track b piano=felt vel=0.4 pno_noise=4 tuning=just
+(D3:0.125 A3:0.125 F#4:0.125 B4:0.125 F#5:0.125 D6:0.125)x12
+automate b.pno_corda
+0 1:6
