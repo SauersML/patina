@@ -106,6 +106,21 @@ jobs:
           path: |
             target/bundled/Patina.clap
             target/bundled/Patina.vst3
+      # Patina without a DAW, one download per system on every build of main. Each is unpacked again and has to
+      # play eight beats into a file (no window and no sound card here)
+      - name: The app
+        if: github.event_name != 'pull_request'
+        run: |
+          cargo build --release --bin patina
+          scripts/oldest-linux.sh target/release/patina
+          tar -czf target/bundled/Patina-app-linux.tar.gz -C target/release patina
+          tar -xzf target/bundled/Patina-app-linux.tar.gz -C "$RUNNER_TEMP"
+          scripts/plays.sh "$RUNNER_TEMP/patina"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: app-linux
+          path: target/bundled/Patina-app-linux.tar.gz
 
   # Also when Linux fails: a merge needs to hear from both
   test:
@@ -142,8 +157,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # (a cache is saved once per key: the Mac's has the Audio Unit's dependencies too)
-          key: ${{ matrix.name == 'windows' && 'bundle' || 'bundle-au' }}
+          # (a cache is saved once per key: these have the plugins', the Audio Unit's and the app's dependencies)
+          key: bundle-and-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
         if: matrix.name == 'macos-universal'
@@ -170,6 +185,27 @@ jobs:
         with:
           name: audio-unit
           path: target/bundled/Patina-AudioUnit-macos.zip
+      - name: The app (Apple Silicon and Intel)
+        if: matrix.name == 'macos-universal'
+        run: |
+          scripts/bundle-app.sh
+          unzip -q target/bundled/Patina-app-macos.zip -d "$RUNNER_TEMP"
+          codesign --verify --strict "$RUNNER_TEMP/Patina.app"
+          scripts/plays.sh arch -arm64 "$RUNNER_TEMP/Patina.app/Contents/MacOS/Patina"
+          scripts/plays.sh arch -x86_64 "$RUNNER_TEMP/Patina.app/Contents/MacOS/Patina"
+      - name: The app (Windows)
+        if: matrix.name == 'windows' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          cargo build --release --bin patina
+          (cd target/release && 7z a -tzip ../bundled/Patina-app-windows.zip patina.exe)
+          7z x "-o$RUNNER_TEMP" target/bundled/Patina-app-windows.zip
+          scripts/plays.sh "$RUNNER_TEMP/patina.exe"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: app-${{ matrix.name }}
+          path: target/bundled/Patina-app-*
 
   # A draft: nobody sees it until somebody has read it, put the notes in and published it
   release:
@@ -187,13 +223,23 @@ jobs:
         run: |
           cd artifacts
           for dir in patina-*; do
-            (cd "$dir" && zip -r "../$dir.zip" .)
+            (cd "$dir" && zip -r "../Patina-plugins-${dir#patina-}.zip" .)
           done
       - uses: softprops/action-gh-release@v2
         with:
           draft: true
           files: |
-            artifacts/*.zip
+            artifacts/app-*/*
             artifacts/audio-unit/*.zip
+            artifacts/*.zip
           fail_on_unmatched_files: true
           generate_release_notes: true
+          # (goes on top of GitHub's list of pull requests)
+          body: |
+            ## Which file?
+
+            - **No DAW:** `Patina-app-macos.zip` (Apple Silicon and Intel), `Patina-app-windows.zip` or `Patina-app-linux.tar.gz`. macOS refuses the first start; [here is what to do](https://github.com/SauersML/patina#the-app-from-a-release).
+            - **Logic, GarageBand:** `Patina-AudioUnit-macos.zip`.
+            - **Any other DAW:** the CLAP and VST3 in `Patina-plugins-…`.
+
+            Linux: Ubuntu 24.04 or as new (glibc 2.39). The Windows files are built and tested by machines only; nobody has opened the window there yet.
