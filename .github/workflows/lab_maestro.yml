@@ -1,0 +1,49 @@
+name: lab maestro
+
+# Lab only, never merged: all tests of the next landings, side by side, while the usual test machines can't be reached.
+on:
+  push:
+    branches: [lab/maestro-linux]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # (the name of main's own Linux job, so that this one finds its cache)
+  test-linux:
+    name: ${{ matrix.what }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - what: small push
+            commit: 429cf1acdfdf13caa0e762787fe4e6294df7429b
+          - what: drum kits
+            commit: 2e78f4cae5f110c7528881bdc11d5ebdda94e817
+          - what: lens
+            commit: 47fab0cde36f4406bef783c549d06884328b13ff
+          - what: end of the chain
+            commit: 33a56aa99d3f296b369a9b07a2e5c3fadf811772
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.commit }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: false
+      - name: The listen tests first
+        run: "cargo test --features editor --lib -- listen::"
+      - name: Every test
+        if: ${{ !cancelled() }}
+        run: cargo test --features editor --no-fail-fast
+      - name: The plug-in's own
+        if: ${{ !cancelled() }}
+        run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
