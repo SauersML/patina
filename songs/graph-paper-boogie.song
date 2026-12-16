@@ -1,0 +1,64 @@
+# Graph Paper Boogie — 112 bpm, C minor, eighteen bars and a full stop.
+#
+# A demo of drum grids: look at the beat from above. Every column is a
+# sixteenth, every ' a quarter. The hats are one row, because they are one
+# pair of cymbals: o opens them, the next hit shuts them.
+#
+#   m1-m2    a rim and a hat, counting squares
+#   m3-m10   the boogie
+#   m11-m12  only what a hand can carry
+#   m13-m18  the boogie, with a tune on top
+
+bpm 112
+tail 2.5
+meter 4/4
+
+set reverb_wet=0.14 tape_age=0.15
+
+phrase squares
+RS@.5=5/16
+HH@.3=x...
+
+phrase boogie
+BD@.9=x...'..x.'..x.'.x..
+SD@.8=....'8..2'.2..'8..3
+HH@.65=5353'53o.'5353'535o
+|
+BD@.9=x...'..x.'..x.'....
+SD@.8=....'8..2'.2..'8.35
+HH@.65=5353'5353'53o.'5353
+
+# twelve steps over the same four beats: triplets, up the stairs
+phrase stairs
+BD@.9=x...'....
+SD:4@.8=8.35.4678X3X
+
+phrase walk
+C2:0.75 C2:0.25@0.6 R:0.5 C3:0.25@0.8 R:0.25 Bb1:0.5@0.8 C2:0.5 Eb2:0.5@0.8 G1:0.5@0.9
+
+phrase stab
+R:0.5 [Eb4 G4 Bb4]:0.25 R:0.75 [Eb4 G4 Bb4]:0.5@0.4 R:0.5 [Eb4 G4 Bb4]:0.25 R:1.25
+phrase stab_f
+R:0.5 [Eb4 Ab4 C5]:0.25 R:0.75 [Eb4 Ab4 C5]:0.5@0.4 R:0.5 [Eb4 Ab4 C5]:0.25 R:1.25
+phrase stab_g
+R:0.5 [F4 G4 B4]:0.25 R:0.75 [F4 G4 B4]:0.5@0.4 R:0.5 [F4 G4 B4]:0.25 R:1.25
+
+track drums kit=909 vel=0.9 gain=0.7 swing=0.56
+squares | squares |
+boogie | boogie | boogie | boogie |
+squares | stairs |
+boogie | boogie | boogie |
+BD=X
+
+track bass patch=slapbass vel=0.8 gain=0.8 swing=0.56
+>m3 (walk | walk | walk+5 | walk-5 |)x2
+>m13 walk | walk | walk+5 | walk-5 | walk | walk-5 | C2:2
+
+track keys patch=wurly vel=0.5 gain=0.6 pan=-0.2 swing=0.56
+>m5 stab_f | stab_g | stab | stab | stab_f | stab_g |
+>m13 stab | stab | stab_f | stab_g | stab | stab_g | [C4 Eb4 G4 Bb4]:2
+
+track lead patch=whistle vel=0.55 gain=0.55 reverb_send=0.3 swing=0.56
+>m13 G5:0.75 Bb5:0.25 C6:1.5 R:0.5 Bb5:0.5 G5:0.5 | F5:0.25 G5:0.25 Eb5:1.5 R:2 |
+F5:0.75 Ab5:0.25 C6:1.5 R:0.5 Ab5:0.5 F5:0.5 | D5:0.5 F5:0.5 G5:1.5 R:1.5 |
+G5:0.75 Bb5:0.25 C6:1 Eb6:1 D6:0.5 C6:0.5 | B5:0.5 D6:0.5 G5:3 | C6:2

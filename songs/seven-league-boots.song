@@ -1,0 +1,65 @@
+# Seven-League Boots — 126 bpm, E minor. A walk in 7/8 (two, two and three
+# eighths to a stride), eight bars of flying in 4/4 where one step covers a
+# country, and home again on foot.
+#
+# A demo of bars: every place is a bar number, nobody had to add up 3.5s.
+#
+#   m1-m8    WALK   7/8
+#   m9-m16   LEAP   4/4
+#   m17-m24  HOME   7/8
+
+bpm 126
+tail 3
+
+meter 7/8
+meter 4/4 from m9
+meter 7/8 from m17
+
+section WALK m1..m9
+section LEAP m9..m17
+section HOME m17..m25
+
+set reverb_wet=0.18 tape_age=0.15
+
+phrase step len=0.5
+BD CH@0.5 SD CH@0.5 BD@0.8 SD@0.6 CH@0.6
+phrase leap len=0.5
+BD CH@0.5 SD CH@0.5 BD BD@0.7 SD OH@0.4
+
+phrase walk len=0.5
+E2 E3@0.6 B2 E3@0.6 E2 B2@0.8 E3@0.6
+phrase stride len=0.5
+E2:1.5 E3@0.6 B2:1 E2 E3@0.6
+
+phrase lift
+[E4 B4] [E4 B4]@0.7 [E4 B4]:1.5@0.85
+phrase glide
+[E4 B4]:1.5 [E4 B4]:1.5@0.7 [E4 B4]@0.85
+
+phrase asking
+B4 D5 E5:1.5 | F#5:0.5 E5:0.5 D5 B4:1.5
+phrase answer
+G4 B4 C5:1.5 | D5:0.5 C5:0.5 A4 F#4:1.5
+phrase flying
+G5:1.5 F#5:0.5 E5 D5 | E5:2 B4:2 | E5:1.5 D5:0.5 C5 G4 | A4:2 F#4:2
+
+track drums kit=909 gain=0.7
+(step |)x8 (leap |)x8 (step |)x8 BD
+
+track bass patch=slapbass vel=0.8 gain=0.8
+(walk | walk | walk-4 | walk-2 |)x2
+(stride | stride | stride-4 | stride-2 |)x2
+(walk | walk | walk-4 | walk-2 |)x2 E2:3
+
+track keys patch=wurly vel=0.5 gain=0.6 pan=-0.2
+(lift | lift | lift-4 | lift-2 |)x2
+(glide | glide | glide-4 | glide-2 |)x2
+(lift | lift | lift-4 | lift-2 |)x2 [E4 G4 B4]:3
+
+track lead patch=whistle vel=0.6 gain=0.6 reverb_send=0.3
+>m5 asking | answer | flying | flying+12@0.8 |
+asking | answer | asking | G4 B4 E5:1.5 | E5:3.5
+
+track bell patch=musicbox vel=0.4 len=0.5 gain=0.5 pan=0.3 reverb_send=0.4
+>LEAP-1 B5 D6 E6:4
+>HOME-1 D6 B5 E5:3.5
