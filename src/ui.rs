@@ -230,6 +230,10 @@ pub struct SynthUI {
     /// closes: the patch it began as, and its text.
     kept: Vec<(String, String)>,
     save_error: Option<String>,
+    /// Whether the system's MIDI service is missing, and whether the window
+    /// still says so.
+    midi_missing: bool,
+    says_no_midi: bool,
     voice_manager: Arc<Mutex<VoiceManager>>,
     /// Where the gain-reduction meter's needle is, and how fast it swings.
     comp_needle: f32,
@@ -268,6 +272,9 @@ pub struct SynthUI {
     pending_size: [usize; 2],
     size_stable_frames: u32,
 }
+
+const NO_MIDI: &str = "No MIDI yet: this computer's MIDI service doesn't answer. \
+     The keys in this window play.";
 
 /// A note under the rail that stays in sight. Returns whether it was clicked.
 fn note(ui: &egui::Ui, at: Pos2, words: &str) -> bool {
@@ -308,6 +315,8 @@ impl SynthUI {
             saved: Vec::new(),
             kept: Vec::new(),
             save_error: None,
+            midi_missing: false,
+            says_no_midi: false,
             comp_needle: 0.0,
             comp_needle_vel: 0.0,
             pressed_keys: HashMap::new(),
@@ -438,6 +447,15 @@ impl SynthUI {
     /// The sky's shader is installed, so the player may choose it.
     pub fn set_gpu_available(&mut self, on: bool) {
         self.can_draw_sky = on;
+    }
+
+    /// `MidiHandler::missing`. A note says so until it is clicked or the
+    /// service answers.
+    pub fn set_midi_missing(&mut self, missing: bool) {
+        if missing != self.midi_missing {
+            self.midi_missing = missing;
+            self.says_no_midi = missing;
+        }
     }
 
     /// Open the page that stands `page`th in `Panel::pages`.
@@ -722,10 +740,14 @@ impl SynthUI {
         if save.clicked() {
             self.save_patch();
         }
-        // In sight until the next save works, or a click on it
+        // A failed save is in sight until the next one works, or a click on it
         let at = pos2(save.rect.right(), rail.bottom() + 8.0);
-        if self.save_error.as_ref().is_some_and(|e| note(ui, at, e)) {
-            self.save_error = None;
+        if let Some(error) = &self.save_error {
+            if note(ui, at, error) {
+                self.save_error = None;
+            }
+        } else if self.says_no_midi && note(ui, at, NO_MIDI) {
+            self.says_no_midi = false;
         }
         if self.sound_missing && self.save_error.is_none() {
             note(ui, at, "No sound output. Patina plays as soon as there is one.");
@@ -1686,6 +1708,44 @@ mod tests {
             _ => false,
         });
         assert!(shown);
+    }
+
+    #[test]
+    fn missing_midi_is_said_until_a_click() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(vm);
+        let ctx = egui::Context::default();
+        let mut frame = |missing, events| {
+            ui.set_midi_missing(missing);
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| ui.update(ctx));
+            output.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == NO_MIDI => {
+                    Some(s.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        frame(false, vec![]);
+        assert_eq!(frame(false, vec![]), None);
+        // (a new area is only measured in its first frame)
+        frame(true, vec![]);
+        frame(true, vec![]);
+        let pos = frame(true, vec![]).expect("a note");
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(true, vec![egui::Event::PointerMoved(pos)]);
+        frame(true, vec![button(true)]);
+        frame(true, vec![button(false)]);
+        assert_eq!(frame(true, vec![]), None, "a click puts it away");
     }
 
     #[test]
