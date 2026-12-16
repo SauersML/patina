@@ -1938,6 +1938,14 @@ impl Instrument {
         }
     }
 
+    /// The player's pitch wheel, a ratio on every note's pitch, 1 at rest.
+    /// Only the additive voice follows it so far.
+    pub fn set_wheel(&mut self, ratio: f64) {
+        if let Body::Additive(a) = &mut self.body {
+            a.set_wheel(ratio);
+        }
+    }
+
     /// Set one of this body's knobs. False when the knob belongs to the
     /// other body (or to no instrument at all).
     pub fn set_param(&mut self, param: Param, value: f32) -> bool {
