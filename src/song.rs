@@ -425,7 +425,8 @@
 // vox_formant (semitones, -24..24: the voice's throat moved without its
 // pitch — the formant voice's resonances scale, a wav= recording plays
 // through throat-only PSOLA; -5 is a bigger mouth, +5 a smaller one),
-// glide (portamento seconds, 0 = off), mono (1 = one voice per track,
+// glide (from the track's last note, seconds per octave, 0 = off),
+// mono (1 = one voice per track,
 // last-note priority, overlapping notes slur legato; plain sets),
 // vel_amp (0..1 how far a soft strike drops the level, default 0.7),
 // vel_filter (octaves the velocity swing moves the cutoff, default
