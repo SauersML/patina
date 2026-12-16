@@ -27,20 +27,26 @@ jobs:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build main, the fade, and the fade that holds the DC
+      - name: Build main, the fade out of line, and that with the filter's input by value
         run: |
-          for t in main:4107f5ad fade:8c5a9d8c17a5bb181e68500c342479cee6895d41 held:3353e409a30a7dd5396980bd9dab8e059a1bd596; do
+          O=dbbd918c045a4f7b5d431f57e3b41e533390d84d
+          git cat-file -e "$O^{commit}" 2>/dev/null || git fetch -q origin "$O"
+          for t in main:4107f5ad out:$O value:$O; do
             name=${t%%:*}; git worktree add -q --detach "../$name" "$(git rev-parse --verify "${t#*:}^{commit}")"
             cp examples/performance.rs "../$name/examples/"
+            if [ $name = value ]; then
+              sed -i 's/feed_old_filter(&to)/feed_old_filter(to)/; s/to: &ToFilter/to: ToFilter/' ../value/src/voice.rs
+              git -C ../value diff --stat -- src | cat
+            fi
             (cd "../$name" && git log --oneline -1 && cargo build --release --no-default-features --example performance 2>&1 | tail -2) || echo "::error::$name does not build"
           done
           sha256sum ../*/target/release/examples/performance
       - run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
-      - name: "main to the fade"
-        run: python3 bench/live.py --count ../fade/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: "main to the fade that holds the DC"
+      - name: "main to the fade out of line"
+        run: python3 bench/live.py --count ../out/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "main to that with the filter's input by value"
         if: always()
-        run: python3 bench/live.py --count ../held/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: "Times, main to the fade that holds the DC: is the sound the same, and what is the slowest block?"
+        run: python3 bench/live.py --count ../value/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "Times, main to the fade out of line: is the sound the same, and what is the slowest block?"
         if: always()
-        run: python3 bench/live.py ../held/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 bench/live.py ../out/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
