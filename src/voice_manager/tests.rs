@@ -489,6 +489,7 @@ fn a_keyed_duck_attacks_holds_and_releases() {
             channel: 2,
             filter: KeyFilter::Any,
             depth: 1.0,
+            band: None,
         },
     );
     let env = |vm: &VoiceManager| vm.channel_mix[&1].duck_dip();
@@ -514,6 +515,7 @@ fn a_keyed_duck_attacks_holds_and_releases() {
             channel: DRUM_CHANNEL,
             filter: KeyFilter::Drum(DrumVoice::Snare),
             depth: 1.0,
+            band: None,
         },
     );
     vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
@@ -531,6 +533,7 @@ fn the_deepest_key_ducks_the_strip() {
         channel: DRUM_CHANNEL,
         filter: KeyFilter::Drum(drum),
         depth,
+        band: None,
     };
     let kick = key(DrumVoice::Kick, 0.95);
     let snare = key(DrumVoice::Snare, 0.6);

@@ -64,8 +64,10 @@
 //                                # sounds, all the way from duck_level= dBFS
 //                                # up, not at all 24 dB below; before
 //                                # TRACK's own strip and fader and the
-//                                # volume, which its stem has in it), or by
-//                                # a list of beats,
+//                                # volume, which its stem has in it), any
+//                                # of them on one band of this strip only
+//                                # (`kick:..200`, `vox.level:800..5000@0.6`,
+//                                # Hz), or by a list of beats,
 //                                # `duck_at=4,8,12.5,16..32/0.5,DROP..DROP.end`
 //                                # (beats, sections, A..B/step ranges);
 //                                # duck_attack= duck_hold= (seconds; 0 =
@@ -4247,7 +4249,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             let e = |m: String| format!("line {}: duck_from={}: {}", line_no + 1, spec, m);
             let key = parse_duck_key(name, *channel, &track_channels).map_err(e)?;
             let same = |(c, k): &(u16, crate::voice_manager::DuckKey)| {
-                c == channel && (k.channel, k.filter) == (key.channel, key.filter)
+                c == channel && (k.channel, k.filter, k.band) == (key.channel, key.filter, key.band)
             };
             if mix.duck_keys.iter().any(same) {
                 return Err(e(format!("'{name}' is there twice")));
@@ -4256,14 +4258,16 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
-    // A listed, onset or level key, or one with its share of the depth, dips
-    // nothing with no depth anywhere
+    // A listed, onset or level key, or one with its share of the depth or a
+    // band, dips nothing with no depth anywhere
     let keyed = mix.duck_lists.iter().copied().chain(
         mix.duck_keys
             .iter()
             .filter(|(_, k)| {
                 use crate::voice_manager::KeyFilter;
-                matches!(k.filter, KeyFilter::Onset | KeyFilter::Level) || k.depth < 1.0
+                matches!(k.filter, KeyFilter::Onset | KeyFilter::Level)
+                    || k.depth < 1.0
+                    || k.band.is_some()
             })
             .map(|(c, _)| *c),
     );
@@ -5419,8 +5423,9 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
 }
 
 /// One of `duck_from=`'s keys for the strip on `channel`: `NAME`, `NAME.X`
-/// (a drum voice or a note), `NAME.onset` or `NAME.level`, and `@0.6` for its
-/// share of the strip's depth.
+/// (a drum voice or a note), `NAME.onset` or `NAME.level`, then `:800..5000`
+/// (Hz, open at either end) for the band it dips and `@0.6` for its share of
+/// the strip's depth.
 fn parse_duck_key(
     spec: &str,
     channel: u16,
@@ -5436,15 +5441,21 @@ fn parse_duck_key(
             }
         },
     };
+    let find = |name: &str| track_channels.iter().find(|(t, _)| t == name).map(|(_, c)| *c);
+    // (a colon may also belong to the track's name)
+    let named = source.split('.').next().filter(|n| n.contains(':')).and_then(find).is_some();
+    let (source, band) = match source.split_once(':') {
+        Some((source, hz)) if !named => (source, Some(parse_duck_band(hz)?)),
+        _ => (source, None),
+    };
+    if band.is_some() && channel == crate::voice_manager::MIX_CHANNEL {
+        return Err("bus mix ducks as a whole; a band works on a track or a group bus".into());
+    }
     let (name, part) = match source.split_once('.') {
         Some((n, p)) => (n, Some(p)),
         None => (source, None),
     };
-    let source = track_channels
-        .iter()
-        .find(|(t, _)| t == name)
-        .map(|(_, c)| *c)
-        .ok_or_else(|| format!("no track named '{}'", name))?;
+    let source = find(name).ok_or_else(|| format!("no track named '{}'", name))?;
     // (what it hears of the audio, not of the notes)
     let audio = match part {
         Some("onset") => Some(KeyFilter::Onset),
@@ -5476,7 +5487,23 @@ fn parse_duck_key(
             }
         }
     };
-    Ok(DuckKey { channel: source, filter, depth })
+    Ok(DuckKey { channel: source, filter, depth, band })
+}
+
+/// `800..5000`, `..200` or `5000..`: from and to, in Hz.
+fn parse_duck_band(spec: &str) -> Result<(f32, f32), String> {
+    let edge = |s: &str, open: f32| match s {
+        "" => Some(open),
+        s => s.parse_finite::<f32>().ok().filter(|hz| (20.0..=20000.0).contains(hz)),
+    };
+    let band = spec
+        .split_once("..")
+        .filter(|_| spec != "..")
+        .and_then(|(from, to)| Some((edge(from, 0.0)?, edge(to, f32::INFINITY)?)))
+        .filter(|(from, to)| from < to);
+    band.ok_or_else(|| {
+        format!("':{spec}' is no band: from..to in Hz, 20 to 20000 (:800..5000, :..200, :5000..)")
+    })
 }
 
 /// The most hits one `duck_at=` list expands to.

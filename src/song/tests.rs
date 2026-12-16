@@ -2977,7 +2977,8 @@ fn duck_from_keys_a_strip_off_another_track() {
         DuckKey {
             channel: channel_of(&song, "kick"),
             filter: KeyFilter::Any,
-            depth: 1.0
+            depth: 1.0,
+            band: None
         }
     );
     assert_eq!(
@@ -3087,6 +3088,13 @@ fn a_duck_key_says_what_is_wrong_with_it() {
         ("duck=1 duck_from=kick.BD,kick.BD@0.5", "'kick.BD@0.5' is there twice"),
         ("duck=1 duck_from=kick,snar@0.5", "no track named 'snar'"),
         ("duck=1 duck_from=kick,", "no track named ''"),
+        ("duck=1 duck_from=kick:800-5000", "':800-5000' is no band"),
+        ("duck=1 duck_from=kick:5000..800", "':5000..800' is no band"),
+        ("duck=1 duck_from=kick:..", "':..' is no band"),
+        ("duck=1 duck_from=kick:5..200", "':5..200' is no band"),
+        ("duck=1 duck_from=kick:..200,kick:..200@0.5", "'kick:..200@0.5' is there twice"),
+        ("duck=1 duck_from=kik:..200", "no track named 'kik'"),
+        ("duck=1 duck_from=kick\nC4\nbus mix duck=1 duck_from=kick:..200", "bus mix ducks as a whole"),
     ] {
         let e = song(opts).err().expect(opts);
         assert!(e.contains(want), "{opts}: {e}");
@@ -3094,6 +3102,14 @@ fn a_duck_key_says_what_is_wrong_with_it() {
     let flat = song("duck_from=kick@0.9,snare@0.6").unwrap();
     assert_eq!(flat.warnings.len(), 1, "{:?}", flat.warnings);
     assert!(flat.warnings[0].contains("never sets duck="), "{:?}", flat.warnings);
+    let bands = song("duck=1 duck_from=kick,kick:..200,kick.BD:5000..@0.5,kick.level:800..5000").unwrap();
+    assert!(bands.warnings.is_empty(), "{:?}", bands.warnings);
+    let bands: Vec<_> = bands.mix.duck_keys.iter().map(|(_, k)| (k.band, k.depth)).collect();
+    let open = f32::INFINITY;
+    let want = [(None, 1.0), (Some((0.0, 200.0)), 1.0), (Some((5000.0, open)), 0.5), (Some((800.0, 5000.0)), 1.0)];
+    assert_eq!(bands, want);
+    let colon = parse_song("track a:b kit=909\nBD\ntrack pad duck=1 duck_from=a:b.BD\nC4\n").unwrap();
+    assert_eq!(colon.mix.duck_keys[0].1.band, None);
     let twice = song("duck=1 duck_from=kick duck_from=snare").unwrap();
     let keys: Vec<u16> = twice.mix.duck_keys.iter().map(|(_, k)| k.channel).collect();
     assert_eq!(keys, [channel_of(&twice, "snare")]);
@@ -4016,6 +4032,83 @@ fn a_level_key_ducks_for_as_long_as_it_sounds() {
         .unwrap();
         let n = song.warnings.iter().filter(|w| w.contains("duck_level=")).count();
         assert_eq!(n, told, "{key}: {:?}", song.warnings);
+    }
+}
+
+/// A key with a band dips that part of the strip and leaves the rest, on a
+/// track and on a group bus; and with nothing to dip the strip is as it was.
+#[test]
+fn a_key_with_a_band_dips_that_band() {
+    let render = |bass: &str, bus: &str| -> Vec<(f32, f32)> {
+        let song = parse_song(&format!(
+            "bpm 60\ngate 1\ntail 0\nautomate reverb_wet\n0\nautomate echo\n0\n\
+             track guide gain=0\nR:1 C4:4\n\
+             track bass {bass}\nC2:5\nbus low tracks=bass {bus}\n"
+        ))
+        .unwrap();
+        render_offline(&song, 48000.0).collect()
+    };
+    let plain = render("", "");
+    let dip = |x: &[(f32, f32)]| {
+        20.0 * (frames_rms(x, 2.0, 4.5, 48000.0) / frames_rms(&plain, 2.0, 4.5, 48000.0)).log10()
+    };
+    // (C2 is 65 Hz: nearly all of it is far under 2 kHz, and next to none over 8)
+    for (key, more) in [("guide.level", "duck_level=-60"), ("guide", "duck_hold=2 duck_release=2")] {
+        let duck = |band: &str| format!("duck=1 duck_from={key}:{band} {more}");
+        let (low, high) = (duck("..2000"), duck("8000.."));
+        for (bass, bus) in [(low.as_str(), ""), ("", low.as_str())] {
+            let got = dip(&render(bass, bus));
+            assert!(got < -8.0, "{key}, '{bass}' '{bus}': {got:.2} dB");
+        }
+        let got = dip(&render(&high, ""));
+        assert!(got.abs() < 0.5, "{key} over 8 kHz: {got:.2} dB");
+    }
+    let idle = render("duck=0 duck_from=guide.level:..2000", "");
+    let off: f64 = idle.iter().zip(&plain).map(|(a, b)| ((a.0 - b.0) as f64).powi(2) + ((a.1 - b.1) as f64).powi(2)).sum();
+    assert!(off < 1e-10 * energy_of(&plain), "{off} of {}", energy_of(&plain));
+}
+
+/// The parts of a strip whose duck has bands: as deep as asked in the middle
+/// of the band, half as far at the sides, and where a key without a band goes
+/// deeper that one alone counts.
+#[test]
+fn a_split_duck_goes_as_deep_as_its_deepest_key() {
+    use crate::inserts::SplitDuck;
+    let voice = (800.0, 5000.0);
+    // dB, for a tone in the middle (side = 1) or in the difference (-1)
+    let gain = |hz: f32, side: f32, all: f32, band: f32| {
+        let mut split = SplitDuck::new(48000.0);
+        split.split(voice);
+        let (mut a, mut b) = (0.0f64, 0.0f64);
+        for i in 0..24000 {
+            let x = (i as f32 * hz / 48000.0 * std::f32::consts::TAU).sin();
+            split.set_all(1.0 - all);
+            split.dip(voice, band);
+            let (l, _) = split.process(x, side * x);
+            if i >= 12000 {
+                (a, b) = (a + (l * l) as f64, b + (x * x) as f64);
+            }
+        }
+        10.0 * (a / b).log10() as f32
+    };
+    let near = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 0.4, "{what}: {got:.2} dB, not {want}");
+    near(gain(2000.0, 1.0, 0.0, 1.0), -10.6, "all of it, in the middle of the band");
+    near(gain(100.0, 1.0, 0.0, 1.0), 0.0, "a bass under it");
+    near(gain(2000.0, -1.0, 0.0, 1.0), -3.8, "half as far at the sides");
+    // not both on top of each other: 0.6 and 0.6 are 0.6, everywhere
+    for hz in [100.0, 2000.0, 9000.0] {
+        near(gain(hz, 1.0, 0.6, 0.6), -7.96, "two keys as deep as each other");
+        near(gain(hz, 1.0, 0.6, 0.2), -7.96, "the band less deep");
+    }
+    // nothing down: the input, to the bit
+    let mut split = SplitDuck::new(48000.0);
+    split.split(voice);
+    split.split((0.0, 200.0));
+    for i in 0..4800 {
+        let x = ((i * i) as f32 * 0.37).sin();
+        split.set_all(1.0);
+        split.dip(voice, 0.0);
+        assert_eq!(split.process(x, 0.3 - x), (x, 0.3 - x));
     }
 }
 
