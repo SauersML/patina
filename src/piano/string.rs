@@ -617,7 +617,7 @@ impl Key {
             self.leant = setup.hz;
             self.lean(setup.hz, board);
         }
-        if self.aimed != (setup.hz, setup.corda) {
+        if self.aimed.0 != setup.hz {
             self.aimed = (setup.hz, setup.corda);
             self.aim(setup.hz, setup.corda, anvil, &mut desk.met);
         }
