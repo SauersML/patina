@@ -41,8 +41,8 @@ pub fn engine(sample_rate: f32) -> VoiceManager {
     vm.warm_up();
     vm
 }
-/// Standard pitch-wheel range, in semitones each direction.
-pub const PITCH_BEND_SEMITONES: f32 = 2.0;
+/// How far the pitch wheel bends until a controller sends another range, in semitones each direction.
+const PITCH_BEND_SEMITONES: f32 = 2.0;
 
 /// How a value should be presented to the user; front ends map this to
 /// their own formatter/unit vocabulary. `Seconds` and `Hertz` are
@@ -852,21 +852,67 @@ pub fn note_off(vm: &mut VoiceManager, channel: u8, note: u8) {
     }
 }
 
-/// Route one MIDI controller: the wheel, the sustain pedal, and the two
-/// panic messages (all sound off, all notes off) a host sends on stop.
-/// `value` is 0..1.
-pub fn control_change(vm: &mut VoiceManager, cc: u8, value: f32) {
-    match cc {
-        1 => vm.set_mod_wheel(value),
-        64 => vm.set_sustain_pedal(value >= 0.5),
-        120 | 123 => vm.all_notes_off(),
-        // Reset all controllers: hosts send it at a stop, so that nothing stays bent or held
-        121 => {
-            vm.set_mod_wheel(0.0);
-            vm.set_pitch_bend(0.0);
-            vm.set_sustain_pedal(false);
+/// The pitch wheel and the controllers of a front end. The engine takes a bend in semitones and is replaced at every
+/// reset; how far the wheel bends is kept here.
+pub struct Wheels {
+    /// Where the pitch wheel stands, -1..1.
+    bend: f32,
+    /// Semitones it bends at either end.
+    range: f32,
+    /// The registered parameter (CC 101, 100) that data entry (CC 6, 38) sets now.
+    entry: [u8; 2],
+}
+
+/// The registered parameter for the pitch wheel's range.
+const BEND_RANGE: [u8; 2] = [0, 0];
+const NO_ENTRY: [u8; 2] = [127, 127];
+
+impl Default for Wheels {
+    fn default() -> Self {
+        Self { bend: 0.0, range: PITCH_BEND_SEMITONES, entry: NO_ENTRY }
+    }
+}
+
+impl Wheels {
+    /// A new engine starts with the wheel in the middle.
+    pub fn engine_changed(&mut self) {
+        self.bend = 0.0;
+    }
+
+    /// Move the pitch wheel to `to`, -1..1.
+    pub fn bend(&mut self, vm: &mut VoiceManager, to: f32) {
+        self.bend = to;
+        vm.set_pitch_bend(to * self.range);
+    }
+
+    /// A MIDI controller, `value` 0..1.
+    pub fn control(&mut self, vm: &mut VoiceManager, cc: u8, value: f32) {
+        let number = (value * 127.0).round() as u8;
+        match cc {
+            1 => vm.set_mod_wheel(value),
+            64 => vm.set_sustain_pedal(value >= 0.5),
+            120 | 123 => vm.all_notes_off(),
+            // Reset all controllers: hosts send it at a stop, so that nothing stays bent or held
+            121 => {
+                vm.set_mod_wheel(0.0);
+                vm.set_sustain_pedal(false);
+                self.bend(vm, 0.0);
+                self.entry = NO_ENTRY;
+            }
+            101 => self.entry[0] = number,
+            100 => self.entry[1] = number,
+            // (another maker's parameter: the next data entry is not for the wheel)
+            98 | 99 => self.entry = NO_ENTRY,
+            // Semitones, then cents
+            6 | 38 if self.entry == BEND_RANGE => {
+                self.range = match cc {
+                    6 => number as f32,
+                    _ => self.range.floor() + number.min(99) as f32 / 100.0,
+                };
+                self.bend(vm, self.bend);
+            }
+            _ => (),
         }
-        _ => (),
     }
 }
 
@@ -1099,6 +1145,8 @@ mod tests {
             (Param::SubLevel, 0.0),
             (Param::NoiseLevel, 0.0),
             (Param::LfoPitch, 0.0),
+            (Param::Cutoff, 12000.0),
+            (Param::FilterEnvAmount, 0.0),
         ] {
             knob.apply(&mut vm, at);
         }
@@ -1112,17 +1160,46 @@ mod tests {
         let mut vm = whistle(69);
         let straight = pitch(&mut vm);
         assert!((straight - 440.0).abs() < 10.0, "{straight} Hz");
-        vm.set_pitch_bend(2.0);
-        control_change(&mut vm, 1, 1.0);
-        control_change(&mut vm, 64, 1.0);
+        let mut wheels = Wheels::default();
+        wheels.bend(&mut vm, 1.0);
+        wheels.control(&mut vm, 1, 1.0);
+        wheels.control(&mut vm, 64, 1.0);
         let bent = pitch(&mut vm);
         assert!((bent / straight - 1.122).abs() < 0.02, "{bent} Hz");
 
-        control_change(&mut vm, 121, 0.0);
+        wheels.control(&mut vm, 121, 0.0);
         let back = pitch(&mut vm);
         assert!((back - straight).abs() < 3.0, "{back} Hz, not {straight}");
         note_off(&mut vm, 0, 69);
         assert!(!vm.held_note_states()[69], "the pedal still holds the key");
+    }
+
+    /// A controller says how far its wheel bends (RPN 0): a guitar controller an octave, others 7 or 12 semitones.
+    #[test]
+    fn the_wheel_bends_as_far_as_the_controller_says() {
+        let mut vm = whistle(69);
+        let mut wheels = Wheels::default();
+        let straight = pitch(&mut vm);
+        let mut bent = |wheels: &mut Wheels, sent: &[(u8, u8)]| {
+            for &(cc, number) in sent {
+                wheels.control(&mut vm, cc, number as f32 / 127.0);
+            }
+            (pitch(&mut vm) / straight).log2() * 12.0
+        };
+        let near = |semitones: f32, want: f32| assert!((semitones - want).abs() < 0.15, "{semitones}, not {want}");
+        near(bent(&mut wheels, &[]), 0.0);
+        wheels.bend = 1.0;
+        // the wheel is up already, and follows its new range at once
+        near(bent(&mut wheels, &[(101, 0), (100, 0), (6, 12)]), 12.0);
+        near(bent(&mut wheels, &[(38, 50)]), 12.5);
+        near(bent(&mut wheels, &[(6, 7)]), 7.0);
+        // data entry for something else (fine tuning, another maker's parameter, nothing) leaves it alone
+        near(bent(&mut wheels, &[(100, 1), (6, 3)]), 7.0);
+        near(bent(&mut wheels, &[(100, 0), (99, 1), (98, 8), (6, 3)]), 7.0);
+        near(bent(&mut wheels, &[(101, 0), (100, 0), (101, 127), (100, 127), (6, 3)]), 7.0);
+        // a reset centers the wheel and keeps the range
+        near(bent(&mut wheels, &[(121, 0)]), 0.0);
+        assert_eq!(wheels.range, 7.0);
     }
 
     /// Nothing is still sounding when the tail is over, so a host that stops

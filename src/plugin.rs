@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, PITCH_BEND_SEMITONES};
+use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, Wheels};
 use crate::voice_manager::VoiceManager;
 
 // ---------------------------------------------------------------------------
@@ -122,6 +122,7 @@ pub struct PatinaPlugin {
     vm: VoiceManager,
     sample_rate: f32,
     knobs: Knobs,
+    wheels: Wheels,
     clock: HostClock,
     /// The engine the next `reset` swaps in.
     spare: Arc<Mutex<Spare>>,
@@ -169,6 +170,7 @@ impl Default for PatinaPlugin {
         let params = Arc::new(PatinaParams::default());
         Self {
             knobs: Knobs::new(&params.defs),
+            wheels: Wheels::default(),
             clock: HostClock::default(),
             params,
             vm: host_params::engine(44100.0),
@@ -188,6 +190,7 @@ impl PatinaPlugin {
     /// Set the engine just put in `vm` to the host's values.
     fn engine_changed(&mut self) {
         self.knobs.engine_changed();
+        self.wheels.engine_changed();
         self.clock = HostClock::default();
         self.apply_params(0);
         self.played = false;
@@ -376,13 +379,12 @@ impl Plugin for PatinaPlugin {
                     | NoteEvent::Choke { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. } => {
                         self.vm.all_notes_off();
                     }
-                    // 0.5 is center; a standard wheel spans +/-2 semitones
+                    // (0.5 is center)
                     NoteEvent::MidiPitchBend { value, .. } => {
-                        self.vm
-                            .set_pitch_bend((value - 0.5) * 2.0 * PITCH_BEND_SEMITONES);
+                        self.wheels.bend(&mut self.vm, (value - 0.5) * 2.0);
                     }
                     NoteEvent::MidiCC { cc, value, .. } => {
-                        host_params::control_change(&mut self.vm, cc, value);
+                        self.wheels.control(&mut self.vm, cc, value);
                     }
                     _ => (),
                 }
