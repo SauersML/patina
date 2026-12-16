@@ -296,12 +296,14 @@ struct BodyData {
 
 // Martin D-28, steel strings.
 //   Coupled modes A0 102, T(1,1)2 193, T(1,1)3 204 Hz: Fletcher & Rossing
-//   1998 sec 9.7 (Figs 9.14-9.21). Q: not published for the D-28. The one
-//   published steel-string fit, Hess 2013 Table 1 (R_p 8.99 N s/m on m_p
-//   66.5 g, R_a 0.038 N s/m), gives coupled modes 116 Hz Q 17 and 219 Hz
-//   Q 11 with a bridge peak of -19.3 dB re 1 m/s/N (his Fig. 1b: 15 g/N at
-//   219 Hz): A0 and T(1,1)2 take those. His two-mass model has no back,
-//   so T(1,1)3 keeps the classical guitar's measured 49 (Woodhouse 2004b).
+//   1998 sec 9.7 (Figs 9.14-9.21). Q: not published for the D-28. Six
+//   steel-string guitars built alike (Carcagno et al. 2018, JASA 144 3533,
+//   Table I) have 33-42 for their first mode (96-101 Hz) and 17-28 for the
+//   second (175-188 Hz): A0 and T(1,1)2 take the means, 37 and 23. (They
+//   stood on soft foam: in a player's arms it may be less.) The bridge
+//   peak, -19.3 dB re 1 m/s/N, is Hess 2013's (his Fig. 1b: 15 g/N at
+//   219 Hz). T(1,1)3 keeps the classical guitar's measured 49 (Woodhouse
+//   2004b).
 //   Masses and areas: Hess 2013 (Savart J art. 19, Table 1) measured a
 //   small steel-string guitar (m_p 66.5 g, A 0.0375 m^2, V 11.8 L, hole
 //   0.00811 m^2). The dreadnought top is about 1.4x that area, so m_top =
@@ -332,7 +334,7 @@ const STEEL: BodyData = BodyData {
     },
     low: LowModel {
         target: [102.0, 193.0, 204.0],
-        q: [17.0, 11.0, 49.0],
+        q: [37.0, 23.0, 49.0],
         m_top: 0.092,
         m_back: 0.110,
         back_area: 0.2,
