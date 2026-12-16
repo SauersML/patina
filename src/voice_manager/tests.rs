@@ -123,6 +123,53 @@ fn a_send_glides_under_a_note() {
     assert!(heard > 20000, "{heard}");
 }
 
+/// A fader or a send moved together with a track's first sound is there with
+/// it, and one moved while the track sounds glides. That holds for the tracks that
+/// play no notes too: a guitar and a violin, whose events come ahead of their
+/// beat, and a body that rings with another track. (Theirs used to jump.)
+#[test]
+fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
+    use crate::song::{dispatch, parse_song_text, register_part, Part};
+    for track in [
+        "track it\n>2 A3:6\n",
+        "track it guitar=steel\nR:2 C:6=d...........\n",
+        "track it violin=strad\nR:2 A4:6d\n",
+        "track beat kit=909\n>2 BD BD BD BD BD\ntrack it modal=plate excite=beat\nR:8\n",
+    ] {
+        let lane = "0.25 >2 0.5 >4 0.1";
+        let song = parse_song_text(&format!(
+            "bpm 120\n{track}automate it.gain\n{lane}\nautomate it.echo_send\n{lane}\n"
+        ))
+        .unwrap();
+        let channel = song.tracks.iter().find(|t| t.0 == "it").unwrap().1;
+        let mut vm = VoiceManager::new(48000.0, 8);
+        register_part(&mut vm, &song, Part::Whole);
+        let mut events = song.events.iter().peekable();
+        let (mut heard, mut last) = (false, 0.0f32);
+        for i in 0..3 * 48000 {
+            while let Some(e) = events.next_if(|e| e.time <= i as f64 / 48000.0) {
+                dispatch(&mut vm, &e.kind);
+            }
+            vm.desk_next();
+            let strip = &vm.channel_mix[&channel];
+            assert_eq!(strip.cur_sends[1], strip.cur_gain, "{track:?}: the send goes along");
+            if !strip.fresh && !heard {
+                heard = true;
+                // (a hand on the strings can be heard before the beat)
+                assert!(i > 24000, "{track:?} is heard at sample {i}");
+                if i >= 48000 {
+                    assert_eq!(strip.cur_gain, 0.5, "{track:?}: there with the first sound");
+                }
+            } else if heard {
+                let step = (strip.cur_gain - last).abs();
+                assert!(step < 0.0011, "{track:?}, sample {i}: jumps by {step}");
+            }
+            last = strip.cur_gain;
+        }
+        assert!(heard && (last - 0.1).abs() < 1e-3, "{track:?} ends at {last}");
+    }
+}
+
 #[test]
 fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
     let take = |comp: Option<f32>| {
