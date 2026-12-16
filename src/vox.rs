@@ -71,8 +71,8 @@ fn knob(current: f32, v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// Fourth formant: fixed, like the higher tract resonances it stands for.
-const F4: f32 = 3300.0;
-const B4: f32 = 280.0;
+pub(crate) const F4: f32 = 3300.0;
+pub(crate) const B4: f32 = 280.0;
 
 /// A vowel with no explicit length inside a multi-vowel syllable.
 const INNER_VOWEL_MS: f32 = 160.0;
@@ -215,6 +215,12 @@ impl Phoneme {
             self,
             AA | AE | AH | AO | EH | ER | IH | IY | UH | UW | AY | AW | EY | OW | OY
         )
+    }
+
+    /// Where the first three formants are, and how wide, Hz.
+    pub(crate) fn formants(self) -> ([f32; 3], [f32; 3]) {
+        let s = self.spec();
+        (s.f, s.bw)
     }
 
     /// Diphthongs glide from their Spec targets to a second vowel's.

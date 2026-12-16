@@ -620,6 +620,20 @@ param_table! {
     AddCombFreq:     "add_comb_freq",  None,      (0.0, 1.0, Lin);
     AddCombPhase:    "add_comb_phase", None,      (-10000.0, 10000.0, Lin);
     AddWidth:        "add_width",      None,      (-1.0, 1.0, Lin);
+    // The growl (growl.rs, `track NAME growl`): how far the mouth is open
+    // (0 an `m`, 1 the vowels as they are; the mod wheel opens the rest), how
+    // far the folds above the glottis shut and how unsteady the glottis is,
+    // those folds' own rate in Hz, the throat's length in cm (a man's is
+    // 17.5), breath, which of the track's paths the next note takes, and
+    // walks a beat (0 once over the note, below 0 from the first letter
+    // each time)
+    GrlOpen:         "grl_open",       None,      (0.0, 1.0, Lin);
+    GrlRough:        "grl_rough",      None,      (0.0, 1.0, Lin);
+    GrlFold:         "grl_fold",       None,      (5.0, 200.0, Log);
+    GrlSize:         "grl_size",       None,      (10.0, 60.0, Log);
+    GrlBreath:       "grl_breath",     None,      (0.0, 1.0, Lin);
+    GrlPath:         "grl_path",       None,      (1.0, 256.0, Step);
+    GrlWalk:         "grl_walk",       None,      (-32.0, 32.0, Lin);
 }
 
 pub(crate) fn waveform_from_value(value: f32) -> Waveform {
@@ -1199,6 +1213,13 @@ impl Param {
             | Param::AddCombFreq
             | Param::AddCombPhase
             | Param::AddWidth
+            | Param::GrlOpen
+            | Param::GrlRough
+            | Param::GrlFold
+            | Param::GrlSize
+            | Param::GrlBreath
+            | Param::GrlPath
+            | Param::GrlWalk
             | Param::GtrPos
             | Param::GtrFinger
             | Param::GtrEdge
