@@ -462,6 +462,11 @@ fn set_is_a_lane_with_one_value() {
         let e = parse_song(bad).err().expect(bad);
         assert!(e.starts_with("line 1: set "), "{e}");
     }
+    // what looks like a knob and is not says what to write
+    for (bad, instead) in [("set bpm=90", "bpm 90"), ("track a\nC4\nset a.phase=0.1", "automate a.phase")] {
+        let e = parse_song(bad).err().expect(bad);
+        assert!(e.ends_with(instead), "{e}");
+    }
 }
 
 #[test]
