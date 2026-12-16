@@ -1,0 +1,15 @@
+# The bare table: ideal circuit, filter open, nothing after it.
+wt yawn
+wt_pos 0
+circuit 2
+detune 0
+drive 1
+attack 0.005
+sustain 1
+release 0.1
+cutoff 20000
+resonance 0
+key_track 0
+vel_filter 0
+noise 0
+chorus_hiss 0
