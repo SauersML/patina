@@ -1083,6 +1083,27 @@ mod tests {
         assert!(peak(rig.block(24_000)) > 1e-2, "nothing was said");
     }
 
+    /// A sung voice is the player's, so the player's pedal holds it, unless
+    /// the voice box belongs to a song that sings.
+    #[test]
+    fn the_players_pedal_holds_a_sung_voice() {
+        for (song_sings, held) in [(false, vec![(VOX_CHANNEL, 45)]), (true, vec![])] {
+            let mut rig = Rig::new();
+            if song_sings {
+                rig.vm.song_sings();
+            }
+            rig.vm.set_sustain_pedal(true);
+            rig.send(&packet("/patina/sing", &[I(1), S("AA1"), S("A2")]));
+            rig.block(4_800);
+            assert_eq!(rig.held(), [(VOX_CHANNEL, 45)]);
+            rig.send(&packet("/patina/off", &[I(1)]));
+            rig.block(480);
+            assert_eq!(rig.held(), held, "the song sings: {song_sings}");
+            rig.vm.set_sustain_pedal(false);
+            assert!(rig.held().is_empty());
+        }
+    }
+
     #[test]
     fn a_syllable_begins_on_its_own_pitch_after_a_slide() {
         let mut rig = Rig::new();
