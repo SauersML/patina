@@ -1646,10 +1646,14 @@ pub fn render_offline_set(
     render_offline_threads(song, sample_rate, solo, 1)
 }
 
+/// When `song` is over, tail included.
+fn end_seconds(song: &Song) -> f64 {
+    song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds
+}
+
 /// How many frames `song` plays, tail included.
 pub(crate) fn offline_frames(song: &Song, sample_rate: f32) -> usize {
-    let end = song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds;
-    (end * sample_rate as f64) as usize
+    (end_seconds(song) * sample_rate as f64) as usize
 }
 
 /// The same on `threads` threads (pipeline.rs): the same samples, sooner.
@@ -1711,6 +1715,8 @@ pub struct Player {
     cue: Arc<AtomicBool>,
     frame: u64,
     sample_rate: f64,
+    /// When the song and its tail are over, seconds; never, once they were.
+    end: f64,
 }
 
 impl Player {
@@ -1720,6 +1726,7 @@ impl Player {
         register_channels(vm, &song);
         let sample_rate = vm.sample_rate() as f64;
         let lead_in = (LEAD_IN_S * sample_rate) as u64;
+        let end = end_seconds(&song);
         Player {
             events: song.events,
             next_event: 0,
@@ -1728,6 +1735,7 @@ impl Player {
             cue: Arc::default(),
             frame: 0,
             sample_rate,
+            end,
         }
     }
 
@@ -1751,6 +1759,12 @@ impl Player {
         while let Some(event) = self.events.get(self.next_event).filter(|e| e.time <= t) {
             dispatch(vm, &event.kind);
             self.next_event += 1;
+        }
+        // A song may end with its pedal down. The instrument plays on, and
+        // the last chord would keep its voice cards for good.
+        if t >= self.end {
+            self.end = f64::INFINITY;
+            vm.set_song_pedal(false);
         }
         self.frame += 1;
     }
