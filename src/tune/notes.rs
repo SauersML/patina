@@ -316,6 +316,27 @@ fn recut(
     warnings
 }
 
+/// Where one more cut at `t` would land in these notes, which `cuts` made,
+/// and the border that would move there. None where it can't be made.
+pub fn try_cut(
+    notes: &[Note],
+    cuts: &Cuts,
+    t: f64,
+    pitch: &[f64],
+    hop: f64,
+) -> Option<(f64, Option<f64>)> {
+    let old: Vec<(usize, usize, bool)> = notes.iter().map(|n| (n.a, n.b, n.joined)).collect();
+    let mut new = old.clone();
+    let cut = cuts.cut.iter().copied().chain([t]).collect();
+    recut(&mut new, &Cuts { cut, join: Vec::new() }, pitch, hop);
+    if new == old {
+        return None;
+    }
+    let moved = old.iter().zip(&new).find(|(o, n)| o.0 != n.0);
+    let gone = moved.filter(|_| new.len() == old.len()).map(|(o, _)| o.0 as f64 * hop);
+    Some(((t / hop).round() * hop, gone))
+}
+
 /// Detect the notes of a pitch track, with the borders set by hand. The
 /// strings say which of those could not be set.
 pub fn detect(track: &PitchTrack, cuts: &Cuts) -> (Vec<Note>, Curves, Vec<String>) {
