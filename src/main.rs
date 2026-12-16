@@ -321,6 +321,18 @@ fn usage() -> String {
         .replace("{audition}", patina::audition::USAGE)
 }
 
+/// What `flag` writes to: the word behind it, if the flag is there. A
+/// forgotten one is an error, or the song would start to play instead.
+fn written_to<'a>(args: &'a [String], flag: &str, what: &str) -> Result<Option<&'a str>, String> {
+    let Some(i) = args.iter().position(|a| a == flag) else {
+        return Ok(None);
+    };
+    match args.get(i + 1) {
+        Some(name) if !name.starts_with("--") => Ok(Some(name)),
+        _ => Err(format!("{flag} needs {what}")),
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().collect();
 
@@ -436,12 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Offline bounce: no window, no audio device, exits when the file is
     // done. `--no-normalize` keeps the engine's exact gain for
     // measurement renders.
-    let render_path = args
-        .iter()
-        .position(|a| a == "--render")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-    if let Some(out) = render_path.as_deref() {
+    if let Some(out) = written_to(&args, "--render", "a file")? {
         let song = song_path.ok_or("--render requires --play <song.song>")?;
         let events = song::load_song_with_patch(song, patch)?;
         patina::render::render_with(events, out, &options)?;
@@ -449,12 +456,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // The parsed score as JSON: `--play x.song --export-events out.json`
-    let export_path = args
-        .iter()
-        .position(|a| a == "--export-events")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-    if let Some(out) = export_path.as_deref() {
+    if let Some(out) = written_to(&args, "--export-events", "a file")? {
         let song = song_path.ok_or("--export-events requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::export_events(&song, out)?;
@@ -463,13 +465,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The notes as MIDI: `--play x.song --export-midi out.mid`, or as song.mid
     // in a folder for Logic: `--export-logic <dir>`
-    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
-    let midi_path = match value("--export-logic") {
+    let midi_path = match written_to(&args, "--export-logic", "a folder")? {
         Some(dir) => {
             std::fs::create_dir_all(dir)?;
             Some(format!("{dir}/song.mid"))
         }
-        None => value("--export-midi").cloned(),
+        None => written_to(&args, "--export-midi", "a file")?.map(String::from),
     };
     if let Some(out) = midi_path {
         let song = song_path.ok_or("--export-midi and --export-logic require --play <song.song>")?;
@@ -478,12 +479,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // One wav per track: `--play x.song --render-stems <dir>`
-    let stems_path = args
-        .iter()
-        .position(|a| a == "--render-stems")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-    if let Some(dir) = stems_path.as_deref() {
+    if let Some(dir) = written_to(&args, "--render-stems", "a folder")? {
         let song = song_path.ok_or("--render-stems requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::render_stems_with(song, dir, &options)?;
@@ -509,5 +505,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc, keys),
         SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc, keys),
         format => Err(format!("unsupported sample format {format:?}").into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::written_to;
+
+    #[test]
+    fn a_forgotten_file_is_an_error() {
+        let midi = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(String::from).collect();
+            written_to(&args, "--export-midi", "a file").map(|name| name.map(String::from))
+        };
+        assert_eq!(midi("patina --play x.song"), Ok(None));
+        assert_eq!(midi("patina --play x.song --export-midi x.mid"), Ok(Some("x.mid".into())));
+        let missing = Err("--export-midi needs a file".into());
+        assert_eq!(midi("patina --play x.song --export-midi"), missing);
+        // the next option is not a name
+        assert_eq!(midi("patina --export-midi --play x.song"), missing);
     }
 }
