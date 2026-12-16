@@ -36,6 +36,10 @@ const MOD_RATES: [f32; N] = [0.071, 0.113, 0.167, 0.229, 0.089, 0.137, 0.193, 0.
 /// above its local mean (top 1%) where a fully diffuse tail sits at 6.5;
 /// sweeping every line this far brings it to 7.5, and deeper buys nothing.
 const MOD_DEPTH_MS: f32 = 1.0;
+/// Samples between two evaluations of the modulation's sines. A straight
+/// line in between stays within 1e-5 samples of delay at these rates, where
+/// the delay itself, an f32, moves in steps of 2e-4.
+const MOD_HOP: usize = 32;
 /// The tank input's band limit, Hz, up to a tone of `TONE_OPEN_FROM`.
 const FEED_LP_HZ: f32 = 9500.0;
 /// Tones above this open the input band limit too (the old ceiling).
@@ -192,6 +196,47 @@ impl Feed {
     }
 }
 
+/// The tank lines' slow LFOs, one sine each.
+struct Lfos {
+    phase: [f32; N],
+    inc: [f32; N],
+    value: [f32; N],
+    step: [f32; N],
+    /// Samples left on this straight line.
+    left: usize,
+}
+
+impl Lfos {
+    fn new(sample_rate: f32) -> Self {
+        let phase: [f32; N] = core::array::from_fn(|i| i as f32 / N as f32);
+        Self {
+            phase,
+            inc: core::array::from_fn(|i| MOD_RATES[i] / sample_rate),
+            value: phase.map(|p| (TAU * p).sin()),
+            step: [0.0; N],
+            left: 0,
+        }
+    }
+
+    /// The next sample's sines.
+    #[inline]
+    fn next(&mut self) -> [f32; N] {
+        if self.left == 0 {
+            self.left = MOD_HOP;
+            for i in 0..N {
+                let ahead = self.phase[i] + MOD_HOP as f32 * self.inc[i];
+                self.step[i] = ((TAU * ahead).sin() - self.value[i]) / MOD_HOP as f32;
+            }
+        }
+        self.left -= 1;
+        for i in 0..N {
+            self.phase[i] = wrap::phase(self.phase[i] + self.inc[i]);
+            self.value[i] += self.step[i];
+        }
+        self.value
+    }
+}
+
 pub struct Reverb {
     sample_rate: f32,
     feeds: [Feed; 2],
@@ -201,8 +246,7 @@ pub struct Reverb {
     damping: [OnePoleLp; N],
     /// Per-line decay gain for the current T60 (Jot's condition).
     gains: [f32; N],
-    lfo_phase: [f32; N],
-    lfo_inc: [f32; N],
+    lfos: Lfos,
     mod_depth: f32,
     /// Wet-path low cut so long tails don't accumulate mud.
     out_hp_l: OnePoleLp,
@@ -228,8 +272,7 @@ impl Reverb {
             line_len,
             damping: core::array::from_fn(|_| OnePoleLp::new(5500.0, sample_rate)),
             gains: [0.0; N],
-            lfo_phase: core::array::from_fn(|i| i as f32 / N as f32),
-            lfo_inc: core::array::from_fn(|i| MOD_RATES[i] / sample_rate),
+            lfos: Lfos::new(sample_rate),
             mod_depth: MOD_DEPTH_MS * 1e-3 * sample_rate,
             out_hp_l: OnePoleLp::new(60.0, sample_rate),
             out_hp_r: OnePoleLp::new(60.0, sample_rate),
@@ -367,10 +410,10 @@ impl Reverb {
         let (feed_l, feed_r) = (mid + side, mid - side);
 
         // Tank read: every line slowly modulated (MOD_RATES)
+        let waves = self.lfos.next();
         let mut outs = [0.0f32; N];
         for i in 0..N {
-            self.lfo_phase[i] = wrap::phase(self.lfo_phase[i] + self.lfo_inc[i]);
-            let delay = self.line_len[i] + self.mod_depth * (TAU * self.lfo_phase[i]).sin();
+            let delay = self.line_len[i] + self.mod_depth * waves[i];
             let v = self.lines[i].read_frac(delay);
             let d = self.damping[i].process(v);
             let d = if self.open > 0.0 {
@@ -408,6 +451,23 @@ impl Reverb {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The straight lines between the LFOs' sines: the delay they command is
+    /// the sine's to a few steps of its own f32, at every rate.
+    #[test]
+    fn the_slow_lfos_follow_their_sines() {
+        for sr in [8000.0f32, 44100.0, 48000.0, 96000.0] {
+            let mut lfos = Lfos::new(sr);
+            let depth = MOD_DEPTH_MS * 1e-3 * sr;
+            for _ in 0..(4.0 * sr) as usize {
+                let waves = lfos.next();
+                for i in 0..N {
+                    let off = depth * (waves[i] - (TAU * lfos.phase[i]).sin());
+                    assert!(off.abs() < 1e-3, "{sr} Hz, line {i}: {off} samples off");
+                }
+            }
+        }
+    }
 
     #[test]
     fn transparent_at_zero_wet() {
