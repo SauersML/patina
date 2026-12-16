@@ -248,7 +248,7 @@ const NUDGE_S: f64 = 0.100;
 /// A note cut shorter than this is a slip of the hand.
 const SCRAP_S: f64 = 0.030;
 /// A cut between two notes closer than this is there already.
-const CONSONANT_S: f64 = 0.100;
+pub(super) const CONSONANT_S: f64 = 0.100;
 
 /// Apply hand-set borders to the finished spans (from, to, legato), and
 /// say what could not be done. `pitch` is NaN where nothing is sung.
