@@ -7,7 +7,7 @@
 // fretting hand moves, bends and damps strings.
 
 use super::body::GuitarBody;
-use super::hands::{Gesture, Hands, Move};
+use super::hands::{force, Gesture, Hands, Move};
 use super::string::{GString, PluckSpec, Touch};
 use super::{DampHow, FretMove, GtrEvent, GtrParams, GuitarSpec, Stroke, STRINGS};
 use crate::rng::Rng;
@@ -749,8 +749,8 @@ impl GuitarInstrument {
             let i = s as u8;
             match to {
                 Move::Pluck { fret, .. } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Place }),
-                Move::Hammer { fret } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Hammer }),
-                Move::Pull { fret } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Pull }),
+                Move::Hammer { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::HammerForce(force(vel)) }),
+                Move::Pull { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::PullForce(force(vel)) }),
                 Move::Slide { fret } => self.apply(&GtrEvent::Slide { s: i, fret, secs: self.p.slide as f64 }),
                 Move::Lift => {
                     self.damp(s, DampHow::Lift);
