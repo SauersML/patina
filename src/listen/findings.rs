@@ -91,8 +91,15 @@ struct Raised {
     /// How much is heard then, 0 to 1, and whether that will do.
     heard: f32,
     enough: bool,
-    /// A track that was heard before and is not then.
-    hides: Option<usize>,
+    /// Another track that is hidden then, and where.
+    hides: Option<(usize, Range<usize>)>,
+}
+
+/// Where a track is hidden, for two places or more.
+fn hidden_in(places: &[Left]) -> Vec<Range<usize>> {
+    let most = places.iter().map(|l| l.alone).fold(0.0, f32::max);
+    let flags: Vec<bool> = places.iter().map(|l| l.alone > 0.1 * most && l.left < HEARD_LEAST * l.alone).collect();
+    runs(&flags)
 }
 
 /// A track that others hide, and where.
@@ -200,7 +207,7 @@ pub(super) fn fader(v: f32) -> String {
 
 impl Heard {
     pub fn account(&self) -> Account {
-        let (left, attacks) = (self.left(), self.attacks());
+        let (left, attacks) = (self.left(NOTHING), self.attacks());
         let silent = self.silent_notes();
         let readings: Vec<(usize, f32)> = self.tracks.iter().flat_map(|t| t.tuner.readings()).collect();
         let cents = self.tracks.iter().map(|t| {
@@ -280,7 +287,6 @@ impl Heard {
         &self,
         left: &[Vec<Left>],
         under: &[usize],
-        at: &[Range<usize>],
         heard: impl Fn(Turned) -> (f32, bool),
     ) -> Option<Raised> {
         let room = |db: &f32| {
@@ -292,7 +298,7 @@ impl Heard {
             let (heard, enough) = heard(up);
             if enough {
                 // (further up is only more of it)
-                let hides = self.hides(left, up, at);
+                let hides = self.hides(left, up);
                 return Some(Raised { db, heard, enough: hides.is_none(), hides });
             }
             if !most.as_ref().is_some_and(|m| m.heard >= heard) {
@@ -302,12 +308,16 @@ impl Heard {
         most
     }
 
-    /// Another track that is heard in these places and would not be then.
-    fn hides(&self, left: &[Vec<Left>], turned: Turned, at: &[Range<usize>]) -> Option<usize> {
-        let gone = |t: usize, at: &Range<usize>| {
-            share(&left[t][at.clone()]) >= HEARD_LEAST && self.share_if(t, at, turned) < HEARD_LEAST
-        };
-        (0..self.tracks.len()).filter(|t| !turned.0.contains(t)).find(|t| at.iter().any(|at| gone(*t, at)))
+    /// Another track that is hidden then, anywhere in the song, for two places
+    /// where it is not now: a fader is turned for the whole song.
+    fn hides(&self, left: &[Vec<Left>], turned: Turned) -> Option<(usize, Range<usize>)> {
+        let then = self.left(turned);
+        (0..self.tracks.len()).filter(|t| !turned.0.contains(t)).find_map(|t| {
+            let now = hidden_in(&left[t]);
+            let new = |r: &Range<usize>| r.clone().filter(|p| !now.iter().any(|n| n.contains(p))).count();
+            let most = hidden_in(&then[t]).into_iter().max_by_key(new)?;
+            (new(&most) >= self.places.len().min(2)).then_some((t, most))
+        })
     }
 
     /// One of these may sound because of `by`, an exciter or a route: nobody
@@ -329,9 +339,11 @@ impl Heard {
     ) -> Advice {
         let up = match up {
             None => format!("There is no room to turn {them} up."),
-            Some(Raised { db, hides: Some(t), .. }) => {
-                format!("Turning {them} up {db} dB would do, but then {} is hidden.", self.tracks[*t].name)
-            }
+            Some(Raised { db, hides: Some((t, at)), .. }) => format!(
+                "Turning {them} up {db} dB would do, but then {} is hidden in {}.",
+                self.tracks[*t].name,
+                self.say(at, 1)
+            ),
             Some(up) if up.heard < 0.01 => format!("Turning {them} up does not help."),
             Some(up) => format!("Turning {them} up is not enough: {} dB bring out {brings}.", up.db),
         };
@@ -347,10 +359,7 @@ impl Heard {
     fn hidden_tracks(&self, left: &[Vec<Left>]) -> Vec<Hidden> {
         let mut out = Vec::new();
         for (track, places) in left.iter().enumerate() {
-            let most = places.iter().map(|l| l.alone).fold(0.0, f32::max);
-            let flags: Vec<bool> =
-                places.iter().map(|l| l.alone > 0.1 * most && l.left < HEARD_LEAST * l.alone).collect();
-            let runs = runs(&flags);
+            let runs = hidden_in(places);
             let gone = |r: &Range<usize>| places[r.clone()].iter().map(|l| l.alone - l.left).sum::<f32>();
             let Some(worst) = runs.iter().max_by(|a, b| gone(a).total_cmp(&gone(b))).cloned() else {
                 continue;
@@ -404,7 +413,6 @@ impl Heard {
     /// heard, and at least half of them well.
     fn free(&self, left: &[Vec<Left>], by: usize, under: &[&Hidden]) -> Advice {
         let tracks: Vec<usize> = under.iter().map(|h| h.track).collect();
-        let at: Vec<Range<usize>> = under.iter().map(|h| h.worst.clone()).collect();
         let shares = |turned: Turned| -> Vec<f32> {
             under.iter().map(|h| self.share_if(h.track, &h.worst, turned)).collect()
         };
@@ -417,7 +425,7 @@ impl Heard {
             let one = |(h, s): (&&Hidden, &f32)| format!("{:.0} % of {}", 100.0 * s, self.tracks[h.track].name);
             and(under.iter().zip(shares).map(one))
         };
-        let up = self.way_up(left, &tracks, &at, |turned| judge(&shares(turned)));
+        let up = self.way_up(left, &tracks, |turned| judge(&shares(turned)));
         let brings = up.as_ref().map_or(String::new(), |up| each(&shares((&tracks, 10f32.powf(up.db / 10.0)))));
         if let Some(up) = up.as_ref().filter(|up| up.enough) {
             let lets = if tracks.len() > 1 { "let" } else { "lets" };
@@ -491,7 +499,7 @@ impl Heard {
                 let heard = some.iter().filter(heard).count() as f32 / some.len().max(1) as f32;
                 (heard, heard >= MOST)
             };
-            let up = self.way_up(left, &[t], std::slice::from_ref(&worst), |turned| try_on(&lost_at, turned));
+            let up = self.way_up(left, &[t], |turned| try_on(&lost_at, turned));
             let name = &self.tracks[t].name;
             let weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
             // (those that go under with their track or with a kick are not in it)
