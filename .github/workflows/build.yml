@@ -9,11 +9,12 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# A newer push to a pull request or branch cancels that ref's older runs. main, tags and manual runs each get a
-# group of their own (the run id), so they are never cancelled or replaced while pending.
+# A newer push to a pull request cancels its older runs. On main one run works and one waits: a newer merge replaces
+# the waiting one, so a wave of merges is tested at its last commit and not at each one. Tags get a group of their own
+# (the run id) and are never cancelled or replaced.
 concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   # What this run needs. A pull request that only touches docs skips everything (jobs report "skipped", which
