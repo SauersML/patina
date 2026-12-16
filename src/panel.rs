@@ -62,12 +62,15 @@ pub const EBONY_EDGE: Color32 = Color32::from_rgb(0x38, 0x32, 0x2a);
 /// The front plate, painted at the panel's size.
 pub struct Plate {
     pub texture: TextureHandle,
+    /// The panel's size, also where the picture is smaller and stretched.
     pub size: [usize; 2],
 }
 
 impl Plate {
     pub fn paint(ctx: &egui::Context, size: [usize; 2]) -> Self {
-        let image = metal::plate(size[0], size[1]);
+        // A larger picture than the graphics driver takes would end the app
+        let most = ctx.input(|i| i.max_texture_side);
+        let image = metal::plate(size[0].min(most), size[1].min(most));
         Self {
             texture: ctx.load_texture("plate", image, TextureOptions::LINEAR),
             size,
@@ -1048,6 +1051,17 @@ mod tests {
             width
         };
         assert_eq!(picture(), picture());
+    }
+
+    #[test]
+    fn a_wide_panel_stretches_its_plate() {
+        let _ = egui::Context::default().run(Default::default(), |ctx| {
+            let most = ctx.input(|i| i.max_texture_side);
+            let plate = Plate::paint(ctx, [most + 100, 40]);
+            assert_eq!(plate.texture.size(), [most, 40]);
+            // or the window would paint it again and again
+            assert_eq!(plate.size, [most + 100, 40]);
+        });
     }
 
     /// How far one scroll moves a 0..1 knob that sits at 0.5.
