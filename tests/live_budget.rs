@@ -257,7 +257,7 @@ fn a_saved_song_takes_over_without_allocating() {
     let mut song = parse_song_text(TEXT).unwrap();
     let sounds = keys::twins(&mut song, "organ").unwrap();
     let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
-    let mut relay = watch::follow(name, seen, None, &song, &offers, 48_000.0, 10);
+    let mut relay = watch::follow(name, Some(seen), None, &song, &offers, 48_000.0, 10);
     let mut vm = VoiceManager::new(48_000.0, 10);
     let mut player = Player::new(&mut vm, song);
     keys::open(sounds, &mut vm);
@@ -302,6 +302,37 @@ fn a_saved_song_takes_over_without_allocating() {
     assert_eq!(allocations, 0, "the change allocated");
     drop(relay);
     std::fs::remove_file(&path).unwrap();
+}
+
+/// The window sends the song to another place, then stops it, and the audio
+/// callback asks for no memory. Never run.
+#[test]
+fn a_song_sent_elsewhere_takes_over_without_allocating() {
+    let song = || parse_song_text("bpm 120\ntail 1\ntrack organ additive\n(A2:4)x40\n").unwrap();
+    let first = song();
+    let mut relay = watch::follow("", None, None, &first, &[], 48_000.0, 10);
+    let line = relay.line();
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    let mut player = Player::new(&mut vm, first);
+    for place in [Some(10.0), None] {
+        line.play(song(), place);
+        let (began, mut allocations) = (Instant::now(), 0);
+        let answer = loop {
+            let before = ALLOCATIONS.get();
+            for _ in 0..480 {
+                player.step(&mut vm);
+                let out = vm.render_next();
+                black_box(relay.cross(&mut player, &mut vm, out));
+            }
+            allocations += ALLOCATIONS.get() - before;
+            if let Some(answer) = line.answer() {
+                break answer;
+            }
+            assert!(began.elapsed() < Duration::from_secs(60), "it never came");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!((answer, allocations), (Ok(()), 0), "{place:?}");
+    }
 }
 
 /// Notes land on every key of a piano while its knobs turn: each key at the
