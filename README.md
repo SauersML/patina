@@ -35,7 +35,7 @@ format for programmatic playback and parameter automation.
 - 🔔 Bodies: any track or the whole mix bus heard inside a wine glass, a steel box, a wooden crate, a tube, a room, a hall or a cathedral, by convolution with impulse responses generated from each body's physics, and morphs from one body into another (`body=glass..cathedral`, `body_morph`)
 - 🎬 [None of Them Knows](films): five films whose music is patina and whose pictures are x86-64 assembly
 - 🖥️ Studio-hardware GUI: knobs, ADSR graph, live oscilloscope, keys that light from the engine's real voice state
-- ⌨️ QWERTY keyboard input · 🖱️ click-and-drag keys · 🎹 MIDI input
+- ⌨️ QWERTY keyboard input · 🖱️ click-and-drag keys · 🎹 MIDI input · 📡 OSC input
 - 📜 Text-based song files with per-track sequencing and full parameter automation
 
 ## 🚀 Getting Started
@@ -149,6 +149,76 @@ its on-screen knob (log where the knob is log). One chart, defined once in
 Pitch bend is ±2 semitones. **Program change** switches factory patches.
 Songs speak the same language — `automate bend`, `automate mod_wheel`, and
 `automate pedal` work like any other parameter.
+
+## 📡 OSC
+
+`patina --osc 9000` opens the synth and lets any program that speaks Open Sound Control play it: SuperCollider, TidalCycles, Max, Pure Data, TouchOSC, a script. It is off unless asked for, and then hears this machine only; `--osc 0.0.0.0:9000` hears the network too (anyone on it can play). Each voice has an id you choose, so its pitch, filter, level and place move without touching the others.
+
+| address | arguments | |
+|---|---|---|
+| `/patina/on` | id note velocity | start a voice (velocity 0 stops it) |
+| `/patina/set` | id name value ... | move it while it sounds |
+| `/patina/off` | id | let it go |
+| `/patina/play` | note velocity seconds | a note with a length, no id needed |
+| `/patina/sing` | id syllable note velocity | the voice box sings until `/patina/off` |
+| `/patina/say` | syllable note velocity seconds | the same, with a length |
+| `/patina/drum` | drum velocity | `BD` `SD` `RS` `CP` `CH` `OH`, or a GM note number |
+| `/patina/param` | name value ... | any control of the panel; also `/patina/param/cutoff 800` |
+| `/patina/panic` | | every note off, the pedal up, and whatever was waiting for its time forgotten |
+
+- A **note** is a MIDI number with any fraction (`60.5`) or text as songs write it (`"A4"`, `"A4+13.7c"`, `"220hz"`). Velocity runs 0 to 1, or 2 to 127 as in MIDI, and is 0.8 when left out.
+- **`/patina/set`** takes `note` or `hz` (a slide, up to two octaves from where the voice started), `gain`, `pan`, the sends (`reverb_send`, `echo_send`, `chorus_send`, `spring_send`), and every oscillator, filter, envelope and LFO parameter in `patina --params`. The same pairs can follow the arguments of `on`, `play`, `sing` and `say`.
+- **Syllables** are the voice box's own (`"HH-AH-L-OW1."`, up to 16 phonemes); `""` adds a note to the chord under the current one. There is one mouth: sung voices share it and slide together, and what is set on one (`pan`, `gain`) stays for the next.
+- **Timing**: a bundle's time tag is kept to the sample. Send a little ahead (SuperCollider's `s.latency`, Tidal's `oLatency`); a sung syllable then starts early enough for its vowel to land on the beat. A score can be sent up to a minute ahead. Without a tag, a message plays at the next audio block.
+- A message that makes no sense is reported in the terminal and ignored.
+
+Python, nothing to install:
+
+```python
+import socket, struct, time
+
+def osc(address, *args):
+    text = lambda s: s.encode() + b"\0" * (4 - len(s.encode()) % 4)
+    tags = "," + "".join("s" if isinstance(a, str) else "f" for a in args)
+    data = b"".join(text(a) if isinstance(a, str) else struct.pack(">f", a) for a in args)
+    udp.sendto(text(address) + text(tags) + data, ("127.0.0.1", 9000))
+
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+osc("/patina/on", 1, "A2", 0.8, "cutoff", 400)
+for i in range(100):
+    osc("/patina/set", 1, "note", 45 + i * 0.12, "cutoff", 400 + i * 40)
+    time.sleep(0.02)
+osc("/patina/off", 1)
+osc("/patina/say", "P-AH-T-IY1-N-AH.", "A2", 0.9, 0.8)
+```
+
+SuperCollider:
+
+```supercollider
+p = NetAddr("127.0.0.1", 9000);
+(
+Pbind(
+    \degree, Pwhite(0, 9), \scale, Scale.partch_o1, \dur, 0.2,
+    \play, {
+        p.sendBundle(s.latency,
+            ["/patina/play", ~midinote.value.asFloat, 0.7, ~sustain.value, "pan", 1.0.rand2])
+    }
+).play;
+)
+```
+
+TidalCycles (needs only GHCi with Tidal, not SuperDirt):
+
+```haskell
+import Sound.Tidal.Context
+:set -XOverloadedStrings
+let target = Target {oName = "patina", oAddress = "127.0.0.1", oPort = 9000, oLatency = 0.2, oSchedule = Pre BundleStamp, oWindow = Nothing, oHandshake = False, oBusPort = Nothing}
+let notes = OSC "/patina/play" $ ArgList [("midinote", Nothing), ("velocity", Just $ VF 0.8), ("delta", Just $ VF 0.2)]
+let drums = OSC "/patina/drum" $ ArgList [("drum", Nothing), ("velocity", Just $ VF 0.9)]
+patina <- startStream defaultConfig [(target, [notes, drums])]
+streamReplace patina 1 $ midinote "45 [57 60.5] 52 <64 67>" # velocity 0.7
+streamReplace patina 2 $ pS "drum" "BD CH SD [CH OH]"
+```
 
 ## 📜 Song files
 
