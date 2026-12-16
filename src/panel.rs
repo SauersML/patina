@@ -302,18 +302,18 @@ fn wheel_travel(ui: &egui::Ui, control: &egui::Response) -> f32 {
 /// Rotary control in the language of hardware panel legends: etched tick
 /// marks, a dome-shaded cap, a thin amber value arc (grown from 12 o'clock
 /// for bipolar ranges), and a quiet tabular readout. Drag vertically or
-/// scroll; Shift for fine control; double-click to reset.
+/// scroll; Shift for fine control; double-click to go `home`.
 pub fn knob(
     ui: &mut egui::Ui,
     label: &str,
     value: &mut f32,
     min: f32,
     max: f32,
-    default: f32,
+    home: impl FnOnce() -> f32,
     logarithmic: bool,
     fmt: impl Fn(f32) -> String,
 ) -> bool {
-    knob_sized(ui, label, value, min, max, default, logarithmic, fmt, false)
+    knob_sized(ui, label, value, min, max, home, logarithmic, fmt, false)
 }
 
 pub fn knob_sized(
@@ -322,7 +322,7 @@ pub fn knob_sized(
     value: &mut f32,
     min: f32,
     max: f32,
-    default: f32,
+    home: impl FnOnce() -> f32,
     logarithmic: bool,
     fmt: impl Fn(f32) -> String,
     compact: bool,
@@ -357,7 +357,7 @@ pub fn knob_sized(
     };
 
     if response.double_clicked() {
-        *value = default;
+        *value = home();
         changed = true;
     } else if response.dragged() {
         let fine = ui.input(|i| i.modifiers.shift);
@@ -1144,7 +1144,7 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    knob(ui, "K", &mut value, 0.0, 1.0, 0.5, false, fmt_pct);
+                    knob(ui, "K", &mut value, 0.0, 1.0, || 0.5, false, fmt_pct);
                 });
             });
         }
@@ -1185,7 +1185,7 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let page = egui::ScrollArea::vertical().show(ui, |ui| {
                             ui.add_space(100.0);
-                            knob(ui, "K", &mut value, 0.0, 1.0, 0.5, false, fmt_pct);
+                            knob(ui, "K", &mut value, 0.0, 1.0, || 0.5, false, fmt_pct);
                             ui.add_space(600.0);
                         });
                         scrolled = page.state.offset.y;
