@@ -1,20 +1,11 @@
 name: Cross-Compile
 
-# Release binaries for every target, on main, tags and by hand. Pull requests don't run this: the build workflow
-# already tests and bundles them on Linux and Windows (and on macOS when macOS-specific files change), and these
-# three release builds, two of them on macOS, repeated that on every push.
+# Release binaries for every target, on tags and by hand. The build workflow already tests and bundles main and pull
+# requests; these three release builds, two of them on macOS, only repeated that.
 on:
   push:
-    branches:
-      - main
     tags: ["v*"]
   workflow_dispatch:
-
-# main, tags and manual runs each get a group of their own, so they are never cancelled; any other ref's newer run
-# cancels its older one.
-concurrency:
-  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main')) && github.ref || github.run_id }}
-  cancel-in-progress: true
 
 jobs:
   build:
