@@ -791,7 +791,7 @@ impl<'a> Args<'a> {
         match self.next() {
             Some(Arg::Number(note)) => Ok(Pitch::new(note)?.key),
             Some(Arg::Text(name)) => crate::drums::note_from_name(name)
-                .ok_or_else(|| format!("no drum is called {name} (BD SD RS CP CH OH LT MT HT CR RD RB CX)")),
+                .ok_or_else(|| format!("no drum is called {name} (BD SD RS CP CH OH LT MT HT CR RD RB CX PH)")),
             None => Err("expected a drum".into()),
         }
     }
