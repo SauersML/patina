@@ -3,6 +3,7 @@ use cpal::{Sample, SampleFormat, SizedSample};
 use dasp_sample::FromSample;
 use eframe::egui;
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,12 +26,26 @@ impl eframe::App for SynthApp {
         // Keep ticking even when the panel is idle so a hot-plugged keyboard
         // is noticed without waiting for a mouse move.
         ctx.request_repaint_after(MIDI_RESCAN_EVERY);
+        // A song starts with its window. The second frame is the first sign
+        // that one has reached the screen; the window sleeps, so ask for it.
+        // (egui may lay out one frame in several passes)
+        if let Some(cue) = &self.cue {
+            let passes = ctx.output(|o| o.num_completed_passes) as u64;
+            if ctx.cumulative_pass_nr() > passes {
+                cue.store(true, Ordering::Relaxed);
+                self.cue = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
         self.ui.update(ctx);
     }
 }
 
 struct SynthApp {
     ui: SynthUI,
+    /// Starts the song (`--play`) once the window has drawn.
+    cue: Option<Arc<AtomicBool>>,
     _stream: cpal::Stream,
     /// Owns every open MIDI input; dropping the app closes the ports.
     midi: MidiHandler,
@@ -64,6 +79,7 @@ where
         None => None,
     };
 
+    let cue = player.as_ref().map(song::Player::cue);
     let voice_manager = Arc::new(Mutex::new(engine));
     let midi = MidiHandler::new(Arc::clone(&voice_manager))?;
     let vm_clone = Arc::clone(&voice_manager);
@@ -115,6 +131,7 @@ where
             doorbell.answer(cc.egui_ctx.clone());
             Ok(Box::new(SynthApp {
                 ui,
+                cue,
                 _stream: stream,
                 midi,
                 midi_scanned_at: Instant::now(),
