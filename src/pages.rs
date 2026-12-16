@@ -37,6 +37,10 @@ pub trait ParamHost: Send + Sync {
     fn set(&self, index: usize, value: f32);
     fn begin_gesture(&self, index: usize);
     fn end_gesture(&self, index: usize);
+    /// Where a double-click puts it, if that is not where Init has it.
+    fn home(&self, _index: usize) -> Option<f32> {
+        None
+    }
 }
 
 /// What the engine is doing, for a panel that can hear it.
@@ -362,7 +366,15 @@ impl Panel {
         }
     }
 
-    /// How a knob's range is travelled, and where it stands: now, and in Init.
+    /// Where a control stands until a hand moves it, and where a double-click
+    /// puts it back.
+    fn home(&self, id: &str) -> f32 {
+        let index = self.index_of[id];
+        let init = || self.defs[index].default_value();
+        self.host.home(index).unwrap_or_else(init)
+    }
+
+    /// How a knob's range is travelled, and where it stands: now, and at home.
     fn travel(&self, id: &str) -> (Travel, f32, f32) {
         let index = self.index_of[id];
         let ParamDef::Float(def) = &self.defs[index] else {
@@ -374,10 +386,10 @@ impl Panel {
             logarithmic: matches!(def.display, Display::Seconds | Display::Hertz),
         };
         let now = travel.of(self.host.get(index));
-        (travel, now, travel.of(def.default))
+        (travel, now, travel.of(self.home(id)))
     }
 
-    /// Does this control stand anywhere but where Init has it?
+    /// Does this control stand anywhere but at home?
     fn is_moved(&self, id: &str) -> bool {
         let index = self.index_of[id];
         match &self.defs[index] {
@@ -385,7 +397,7 @@ impl Panel {
                 let (_, now, init) = self.travel(id);
                 moved(now, init)
             }
-            ParamDef::Choice(def) => self.position(id) != def.default,
+            ParamDef::Choice(_) => self.position(id) != self.home(id).round() as usize,
         }
     }
 
@@ -492,7 +504,8 @@ impl Panel {
                 let ParamDef::Float(def) = &self.defs[self.index_of[id]] else {
                     unreachable!("{id} is a selector")
                 };
-                let (min, max, init, display) = (def.min, def.max, def.default, def.display);
+                let (min, max, display) = (def.min, def.max, def.display);
+                let init = self.home(id);
                 let log = matches!(display, Display::Seconds | Display::Hertz);
                 let mut value = self.get(id);
                 let by_beat = id == "lfo_rate" && self.get("lfo_per_beat") > 0.0;
@@ -575,7 +588,8 @@ impl Panel {
         let ParamDef::Float(def) = &self.defs[self.index_of[ID]] else {
             unreachable!("{ID} is a selector")
         };
-        let (min, max, init, display) = (def.min, def.max, def.default, def.display);
+        let (min, max, display) = (def.min, def.max, def.display);
+        let init = self.home(ID);
         let mut value = self.get(ID);
         let none = |_| String::new();
         let turned = knob(ui, "", &mut value, min, max, init, false, none, &BAR_DIAL);
@@ -1765,6 +1779,66 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(lower)]);
         let after = frame(vec![button(lower, false)]);
         assert!(after < before - 0.05, "{before} became {after}");
+    }
+
+    /// A host with a song that starts with every knob at 0.3.
+    struct Singing(Shelf);
+
+    impl ParamHost for Singing {
+        fn get(&self, index: usize) -> f32 {
+            self.0.get(index)
+        }
+        fn set(&self, index: usize, value: f32) {
+            self.0.set(index, value);
+        }
+        fn begin_gesture(&self, _index: usize) {}
+        fn end_gesture(&self, _index: usize) {}
+        fn home(&self, _index: usize) -> Option<f32> {
+            Some(0.3)
+        }
+    }
+
+    /// Over a song, a double-click puts a knob where the song starts, and there
+    /// it is no longer brass. Never run.
+    #[test]
+    fn a_double_click_puts_a_knob_where_the_song_starts() {
+        let values = host_params::param_defs();
+        let values = values.iter().map(|d| d.default_value()).collect();
+        let shelf = Shelf(std::sync::Mutex::new(values));
+        let mut panel = Panel::new(Arc::new(Singing(shelf)));
+        assert!(panel.is_moved("volume"));
+        let ctx = egui::Context::default();
+        let knob = pos2(400.0 - BAR_DIAL.cell.x / 2.0, 29.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: knob,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            vec![egui::Event::PointerMoved(knob)],
+            vec![button(true)],
+            vec![button(false)],
+            vec![button(true)],
+            vec![button(false)],
+        ];
+        for (i, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 58.0))),
+                time: Some(0.05 * i as f64),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let bar = egui::CentralPanel::default().frame(egui::Frame::NONE);
+                bar.show(ctx, |ui| {
+                    let layout = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(layout, |ui| panel.volume(ui));
+                });
+            });
+        }
+        assert_eq!(panel.get("volume"), 0.3);
+        assert!(!panel.is_moved("volume"));
     }
 
     /// Writes down which knob is taken (true) and let go of.

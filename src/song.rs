@@ -1798,11 +1798,26 @@ impl TakeOn {
     }
 }
 
+/// What `song` sets on the panel with its first event: for the whole song, and
+/// on the first kit, whose knobs are the panel's. (So are the voice box's, but no
+/// window has a knob for it.)
+fn sets_at_the_start(song: &Song) -> Vec<(Param, f32)> {
+    // (a string is told of its note a little ahead)
+    let first = song.events.first().map_or(0.0, |e| e.time.max(0.0));
+    let set = |e: &SongEvent| {
+        let EventKind::Param { param, value, channel } = e.kind else { return None };
+        let drum = || ParamValues::default().drum_knob_mut(param).is_some();
+        (channel == 0 || channel == crate::drums::DRUM_CHANNEL && drum()).then_some((param, value))
+    };
+    song.events.iter().take_while(|e| e.time <= first).filter_map(set).collect()
+}
+
 impl Player {
     /// Set `vm` up for `song`. The heavy work (instruments, reels, bodies)
     /// happens here, so call it before the audio stream starts.
     pub fn new(vm: &mut VoiceManager, song: Song) -> Self {
         register_channels(vm, &song);
+        vm.song_sets = Some(sets_at_the_start(&song));
         let sample_rate = vm.sample_rate() as f64;
         self::lead_in(vm, &song, sample_rate);
         let lead_in = (LEAD_IN_S * sample_rate) as u64;
