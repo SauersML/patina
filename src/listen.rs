@@ -17,10 +17,11 @@
 //            loud tracks in the same bands leave each other about a quarter;
 //            in exactly the same bands one 3 dB softer is gone.
 //   attacks  The same, of what a note adds in its first 60 ms (attack.rs).
-//            What a suggested `gain=` or EQ would leave is worked out the same
-//            way, and printed with it.
-//   mono     What it loses when left and right are added up, K-weighted: 0 dB
-//            in the middle, -3 for two unrelated sides, less when they cancel.
+//            What a suggested `gain=` or EQ would let through is worked out the
+//            same way, and printed with it.
+//   in mono  What it loses when left and right are added up, K-weighted: 0 dB
+//            in the middle, -3 for two unrelated sides (nobody misses that,
+//            and it is not told), less when they cancel.
 //   in tune  Where the partials of its held notes are, against where the
 //            score puts them (pitch.rs).
 //
@@ -81,12 +82,18 @@ patina listen <song> [options]: a song in numbers and words
     --all               every finding, not only the first few
 
     LUFS     how loud the track is in the finished mix, while it plays
-    heard    how much of its loudness is left among the other tracks; two
+    heard    how much of its loudness gets through the other tracks; two
              equally loud ones in the same range leave each other about 25 %
-    attacks  how many of its attacks are heard through the others
-    mono     what it loses on one loudspeaker; below -6 dB its sides cancel
+    attacks heard  how many of its attacks get through the others
+    in mono  what it loses on one loudspeaker, where that is more than 4 dB;
+             below -6 its sides cancel
     most at  the frequency where most of it is
     in tune  how far its held notes sound from their written pitch, cents
+
+What it tells you to try was tried, on paper: the hidden track up, a cut in
+the one that covers it, that one down. The smallest step that lets 30 % through
+and hides nobody else is printed; when none does, it says so.
+What the output stage takes and the low end in mono are told when they matter.
 
 Not counted: reverb and echo, panning (two tracks apart count as on top of
 each other), and what is done to the whole mix (compressor, tape, `bus mix`).
@@ -755,7 +762,23 @@ impl Heard {
             2 => " and one more place".into(),
             n => format!(" and {} more places", n - 1),
         };
-        format!("{}{more}", self.span(at))
+        // (people count bars, tracks are written in beats)
+        let beats = match self.beats && self.bars {
+            true => format!(" (beats {}..{})", self.beat(at.start), self.beat(at.end)),
+            false => String::new(),
+        };
+        format!("{}{beats}{more}", self.span(at))
+    }
+
+    /// The beat a place begins at; the one after the last is as long as that.
+    fn beat(&self, place: usize) -> f64 {
+        let at = |k: usize| self.places.get(k).map_or(0.0, |p| p.1);
+        let last = self.places.len().max(1) - 1;
+        let beat = match place > last {
+            true => 2.0 * at(last) - at(last.saturating_sub(1)),
+            false => at(place),
+        };
+        (beat * 100.0).round() / 100.0
     }
 
     fn span(&self, at: &Range<usize>) -> String {
@@ -927,6 +950,28 @@ fn hz(f: f32) -> String {
     }
 }
 
+/// The middle of a band so many ERB wide, and down where one band holds half
+/// an octave the notes that lie in it: `71 Hz (A1 to F2)`.
+fn band(f: f32, wide: f32) -> String {
+    let half = 0.5 * wide * 24.7 * (1.0 + 0.00437 * f);
+    let note = |f: f32| score::name(69.0 + 12.0 * (f / 440.0).log2());
+    match f {
+        f if f < 200.0 => format!("{} ({} to {})", hz(f), note(f - half), note(f + half)),
+        f => hz(f),
+    }
+}
+
+/// `v` in whole steps, and never -0.
+fn tidy(v: f32, step: f32) -> f32 {
+    (v / step).round() * step + 0.0
+}
+
+/// How much of a track is heard in these places.
+fn share(left: &[Left]) -> f32 {
+    let (alone, rest) = left.iter().fold((0.0f32, 0.0f32), |(a, b), l| (a + l.alone, b + l.left));
+    rest / alone.max(1e-20)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1073,12 +1118,48 @@ mod tests {
         .report(false, &[]);
         assert!(report.contains("1. pad is hidden in beats 8..24"), "{report}");
         assert!(report.contains("organ covers it most"), "{report}");
-        // 23 dB down: no fader brings that back
-        assert!(report.contains("Try: another octave for pad: even pad gain=2 "), "{report}");
+        // 23 dB down: no fader brings that back, and it says so
+        assert!(report.contains("\n   No fader and no cut is enough"), "{report}");
     }
 
-    /// The pad covers two tracks at once: told once, with the pad's fader and
-    /// what that leaves of both.
+    /// Of the ways to bring a bass out from under a pad with more to it than
+    /// its low end, the pad's fader is the largest step; and what it says to
+    /// try does what it says.
+    #[test]
+    fn a_suggestion_is_the_smallest_step_and_works() {
+        let hear = |gain: f32| {
+            let bass = move |t: f32| both(0.112 * gain * sine(60.0, t));
+            let pad = |t: f32| both(0.15 * sine(66.0, t) + 0.15 * sine(500.0, t));
+            song(&[("bass", 1, &bass), ("pad", 2, &pad)])
+        };
+        let mut before = hear(1.0);
+        // (it has an EQ already: no other is suggested)
+        before.tracks[1].eq = true;
+        let report = before.report(false, &[]);
+        assert!(report.contains("1. bass is hidden"), "{report}");
+        let gain = report.split("Try: bass gain=").nth(1).and_then(|s| s.split(' ').next()?.parse().ok());
+        let after = hear(gain.unwrap_or_else(|| panic!("{report}"))).report(false, &[]);
+        assert!(!after.contains("is hidden"), "{after}");
+        // a fader at its end leaves the cut
+        before.tracks[1].eq = false;
+        before.tracks[0].fader = 4.0;
+        let report = before.report(false, &[]);
+        assert!(report.contains("Try: pad with eq_low=-"), "{report}");
+    }
+
+    #[test]
+    fn numbers_are_written_for_people() {
+        assert_eq!([band(71.0, 1.0), band(479.0, 1.0)], ["71 Hz (A1 to F2)", "479 Hz"]);
+        assert_eq!(format!("{:+.1} {:+.0}", tidy(-0.04, 0.1), tidy(-0.4, 1.0)), "+0.0 +0");
+        let wide = |t: f32| (0.1 * sine(440.0, t), -0.1 * sine(440.0, t));
+        let bell = |t: f32| both(0.1 * sine(3000.0, t));
+        let columns = |sounds: &[Sound]| song(sounds).report(false, &[]).lines().nth(2).unwrap_or("").to_string();
+        assert!(!columns(&[("bell", 1, &bell)]).contains("mono"));
+        assert!(columns(&[("bell", 1, &bell), ("wide", 2, &wide)]).contains("in mono"));
+    }
+
+    /// The pad covers two tracks at once: told once, with both faders and what
+    /// they let through.
     #[test]
     fn one_that_covers_two_is_told_once() {
         let report = |hz: [f32; 2], level: f32| {
@@ -1092,10 +1173,11 @@ mod tests {
         };
         let one = report([850.0, 1176.0], 0.02);
         assert!(one.contains("1. pad covers a (") || one.contains("1. pad covers b ("), "{one}");
-        assert!(one.contains("Try: pad gain=0.") && one.contains(" % of pad itself"), "{one}");
+        assert!(one.contains("Try: a gain=") || one.contains("Try: b gain="), "{one}");
+        assert!(one.contains(" % of a and ") || one.contains(" % of b and "), "{one}");
         // so near each other that no fader helps
         let near = report([960.0, 1040.0], 0.05);
-        assert!(near.contains("Try: another octave for ") && near.contains("no fader frees them all"), "{near}");
+        assert!(near.contains("No fader and no cut is enough"), "{near}");
     }
 
     /// A track with notes and no sound comes first, unless another listens to it.
@@ -1326,6 +1408,7 @@ mod tests {
         assert_eq!(heard.mix.samples, 288_000);
         assert_eq!(heard.sections.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["B"]);
         assert_eq!((heard.span(&(4..6)), heard.moment(1.75)), ("m5..m7".into(), "m6+0.5".into()));
+        assert_eq!(heard.say(&(4..6), 3), "m5..m7 (beats 12..18) and 2 more places");
         assert!((heard.tracks[0].fader, heard.tracks[0].rides) == (0.5, false));
         assert!((heard.tracks[1].fader, heard.tracks[1].rides) == (0.25, true));
         assert_eq!(heard.onsets.iter().filter(|o| o.0 == heard.tracks[1].channel).count(), 4);

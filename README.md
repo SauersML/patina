@@ -625,12 +625,14 @@ automate music.stutter_halve
 
 `patina listen <song.song>` plays a song once, offline, and says on one screen what you would otherwise need ears for (or an agent that has none):
 
-- the whole: length, loudness and its range, true peak, what the output stage or the limiter takes off, the low end on one loudspeaker
-- **every track**: its loudness in the mix while it plays, how much of it is **heard** among the others, how many of its **attacks** get through, what it loses in mono, where most of it is, and how far its held notes sound from their written pitch
+- the whole: length, loudness and its range, true peak
+- **every track**: its loudness in the mix while it plays, how much of it is **heard** among the others, how many of its **attacks** get through, what it loses in mono (when it loses something), where most of it is, and how far its held notes sound from their written pitch
 - **every track in every section**, in LUFS
 - **the three things most worth changing**, each with its place and something to paste, then the rest in a line each (`--all`: all of them, with advice)
 
-What it finds: a track hidden behind another (under 15 % of its loudness left), attacks that drown, two tracks about equally strong (within 6 dB) in the same low band, a track with notes and no sound at all, sides that cancel in mono (more than 6 dB), a mix too hot for the output stage or a limiter that works hard, notes that make no sound, a track that sounds on after its last note, a song that stops while it still sounds, tracks out of tune with their score or with each other, two tracks a semitone apart for long, and held notes lost to the voice cap.
+For a hidden track or lost attacks it tries three moves on paper: that track up (at most 10 dB), a cut in the one that covers it where they meet (at most 6 dB), and that one down. It names the one that moves the least loudness of those that let at least 30 % of the track (or two thirds of the lost attacks) through and hide nobody else, and says so when none of them does.
+
+What it finds: a track hidden behind another (under 15 % of its loudness gets through), attacks that drown, two tracks about equally strong (within 6 dB) in the same low band, a track with notes and no sound at all, sides that cancel in mono (more than 6 dB), a low end that is weaker on one loudspeaker (more than 2 dB), a mix too hot for the output stage or a limiter that works hard, notes that make no sound, a track that sounds on after its last note, a song that stops while it still sounds, tracks out of tune with their score or with each other, two tracks a semitone apart for long, and held notes lost to the voice cap.
 
 ```
 patina listen songs/first-rain.song
@@ -641,7 +643,7 @@ patina listen song.song --json                              # the same for a pro
 
 The second time is quicker: a modelled instrument (guitar, piano, bowed string, plate) whose notes and patch have not changed is not played again but read from disk, bit for bit the same (at most 1 GB, in the system's folder for caches or in `PATINA_CACHE`; `PATINA_CACHE=off` keeps nothing). Synth voices and drums share a power supply and hear each other through it, so they always play; `--range` helps there.
 
-Places are written as `--range` takes them (bars where the song has a `meter` line), so you can go and hear one. "Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two equally loud tracks in the same range leave each other about 25 %, and in exactly the same range one 3 dB softer is already gone. An attack is judged the same way, by what it adds in its first 60 ms. Not counted: reverb and echo, panning (two tracks apart count as on top of each other), and what is done to the whole mix (compressor, tape, `bus mix`). These are measurements: nobody has listened, and a mix may break every rule on purpose.
+Places are written as `--range` takes them (beats, and bars too where the song has a `meter` line), so you can go and hear one. "Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two equally loud tracks in the same range leave each other about 25 %, and in exactly the same range one 3 dB softer is already gone. An attack is judged the same way, by what it adds in its first 60 ms. Not counted: reverb and echo, panning (two tracks apart count as on top of each other), and what is done to the whole mix (compressor, tape, `bus mix`). These are measurements: nobody has listened, and a mix may break every rule on purpose.
 
 ## 🫨 Feel
 

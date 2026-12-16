@@ -142,6 +142,9 @@ pub(super) fn gain(bank: &Bank, level: f32) -> Spectrum {
     bank.quiet.map(|q| 10f32.powf((LISTENING_DB - level - q) / 10.0))
 }
 
+/// No track changed.
+pub(super) const NOTHING: (&[usize], &Spectrum) = (&[], &[1.0; BANDS]);
+
 /// How one attack fares.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Attack {
@@ -151,28 +154,31 @@ pub(super) struct Attack {
     pub band: usize,
 }
 
-/// The attack of track `t` at `time`, with the track `boost` times as strong
-/// (in power) as it is; None when nothing starts there.
+/// The attack of track `t` at `time`, if the tracks `who` had `by` times their
+/// power in each band; None when nothing starts there.
 pub(super) fn judge(
     tracks: &[&Near],
     t: usize,
     time: f64,
-    boost: f32,
+    (who, by): (&[usize], &Spectrum),
     bank: &Bank,
     gain: &Spectrum,
 ) -> Option<Attack> {
     let at = frame(time);
-    let before = tracks[t].excite(at.saturating_sub(BEFORE), bank, gain)?.map(|p| p * boost);
+    let excite = |j: usize, f: usize| {
+        let mut e = tracks[j].excite(f, bank, gain)?;
+        if who.contains(&j) {
+            e.iter_mut().zip(by).for_each(|(e, by)| *e *= by);
+        }
+        Some(e)
+    };
+    let before = excite(t, at.saturating_sub(BEFORE))?;
     let (mut alone, mut left, mut new) = (0.0f32, 0.0f32, false);
     let mut lost = vec![[0.0f32; BANDS]; tracks.len()];
     for f in at.saturating_sub(1)..=at + AFTER {
-        let Some(now) = tracks[t].excite(f, bank, gain) else { break };
-        let now = now.map(|p| p * boost);
-        let others: Vec<Spectrum> = tracks
-            .iter()
-            .enumerate()
-            .map(|(j, o)| if j == t { [0.0; BANDS] } else { o.excite(f, bank, gain).unwrap_or([0.0; BANDS]) })
-            .collect();
+        let Some(now) = excite(t, f) else { break };
+        let other = |j: usize| if j == t { None } else { excite(j, f) };
+        let others: Vec<Spectrum> = (0..tracks.len()).map(|j| other(j).unwrap_or([0.0; BANDS])).collect();
         let (mut whole, mut a, mut l) = (0.0, 0.0, 0.0);
         for b in 0..BANDS {
             let rise = (now[b] - before[b]).max(0.0);
@@ -228,7 +234,7 @@ mod tests {
     fn hears(sounds: &[Sound], time: f64) -> Option<Attack> {
         let tracks = near(sounds, &[time]);
         let bank = Bank::new();
-        judge(&tracks.iter().collect::<Vec<_>>(), 0, time, 1.0, &bank, &gain(&bank, -20.0))
+        judge(&tracks.iter().collect::<Vec<_>>(), 0, time, NOTHING, &bank, &gain(&bank, -20.0))
     }
 
     #[test]

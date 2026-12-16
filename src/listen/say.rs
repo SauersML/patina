@@ -1,6 +1,6 @@
 // A song that was listened to, as one screen of text and as JSON.
 
-use super::findings::{fader, Account, Finding, Granted};
+use super::findings::{fader, Account, Advice, Finding, Granted};
 use super::*;
 use std::fmt::Write as _;
 
@@ -11,9 +11,13 @@ const ALSO: usize = 6;
 const COLUMNS: usize = 10;
 /// A track this far under the mix does not play.
 const PLAYS_DB: f32 = -50.0;
+/// Two unrelated sides lose 3 dB on one loudspeaker, and nobody misses them.
+const MONO_TOLD_DB: f32 = -4.0;
 
 /// One row of numbers: a track in every section, LUFS (None: it is silent).
 type Row = Vec<Option<f32>>;
+/// What a column of the first table says about a track.
+type Cell<'a> = &'a dyn Fn(usize) -> Option<String>;
 
 impl Heard {
     /// The song's sections, or eight parts of it when it names none.
@@ -66,15 +70,6 @@ impl Heard {
         self.bank.centre[(0..BANDS).max_by(|&a, &b| in_band(a).total_cmp(&in_band(b))).unwrap_or(0)]
     }
 
-    fn stage(&self) -> (&'static str, f32) {
-        let most = self.mix.taken.iter().fold(0.0f32, |m, t| m.max(*t));
-        match self.mix.stage {
-            Stage::Tanh => ("the output stage rounds", most),
-            Stage::Limiter => ("the limiter takes", most),
-            Stage::Other => ("a clipper or filter ends the chain", 0.0),
-        }
-    }
-
     pub(super) fn report(&self, all: bool, wishes: &[Granted]) -> String {
         let (_, _, lufs) = self.mix.meter.levels(1.0);
         if lufs <= -70.0 {
@@ -90,13 +85,8 @@ impl Heard {
         if let Some(range) = self.range() {
             let _ = write!(s, ", range {range:.0} LU");
         }
-        let _ = write!(s, ", true peak {:.1} dBTP", 2.0 * db(self.mix.peak.peak));
-        let (what, most) = self.stage();
-        let _ = match self.mix.stage {
-            Stage::Other => write!(s, ", {what}"),
-            _ => write!(s, ", {what} {most:.1} dB off at most"),
-        };
-        let _ = writeln!(s, ", low end in mono {:+.1} dB", self.low_mono_loss());
+        // (the output stage and the low end in mono are findings, or fine)
+        let _ = writeln!(s, ", true peak {:.1} dBTP", tidy(2.0 * db(self.mix.peak.peak), 0.1));
 
         let wide = self.tracks.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).max(5);
         self.tracks_table(&mut s, wide, &account);
@@ -110,29 +100,37 @@ impl Heard {
     }
 
     fn tracks_table(&self, s: &mut String, wide: usize, account: &Account) {
-        let _ = writeln!(
-            s,
-            "\n{:<wide$}  {:>6}  {:>6}  {:>9}  {:>8}  {:>8}  {:>7}",
-            "track", "LUFS", "heard", "attacks", "mono", "most at", "in tune"
-        );
-        for (t, track) in self.tracks.iter().enumerate() {
-            let _ = write!(s, "{:<wide$}  ", track.name);
-            let Some(lufs) = self.lufs(track, track.ear.whole()) else {
-                let _ = writeln!(s, "silent");
-                continue;
-            };
-            let attacks = &account.attacks[t];
-            let heard = attacks.iter().filter(|a| a.1.heard).count();
-            let _ = writeln!(
-                s,
-                "{lufs:>6.1}  {:>4.0} %  {:>9}  {:>5.1} dB  {:>8}  {:>7}",
-                100.0 * share(&account.left[t]),
-                if attacks.is_empty() { "-".into() } else { format!("{heard}/{}", attacks.len()) },
-                self.mono_loss(&track.ear, track.ear.whole()),
-                hz(self.most_at(track)),
-                account.cents[t].map_or("-".into(), |c| format!("{c:+.0} c")),
-            );
+        let lufs: Vec<Option<f32>> = self.tracks.iter().map(|t| self.lufs(t, t.ear.whole())).collect();
+        let attacks = |t: usize| {
+            let all = &account.attacks[t];
+            let heard = all.iter().filter(|a| a.1.heard).count();
+            (!all.is_empty()).then(|| format!("{heard} of {}", all.len()))
+        };
+        let mono = |t: usize| {
+            let ear = &self.tracks[t].ear;
+            Some(self.mono_loss(ear, ear.whole())).filter(|l| *l < MONO_TOLD_DB).map(|l| format!("{l:.0} dB"))
+        };
+        let columns: [(&str, Cell); 5] = [
+            ("heard", &|t| Some(format!("{:.0} %", 100.0 * share(&account.left[t])))),
+            ("attacks heard", &attacks),
+            ("in mono", &mono),
+            ("most at", &|t| Some(band(self.most_at(&self.tracks[t]), 1.0))),
+            ("in tune", &|t| account.cents[t].map(|c| format!("{:+.0} c", tidy(c, 1.0)))),
+        ];
+        let level = |lufs: &Option<f32>| lufs.map_or("silent".into(), |l| format!("{l:.1}"));
+        let mut lines = vec![format!("{:<wide$}  {:>6}", "track", "LUFS")];
+        lines.extend(self.tracks.iter().zip(&lufs).map(|(t, l)| format!("{:<wide$}  {:>6}", t.name, level(l))));
+        for (head, cell) in columns {
+            let cells: Vec<Option<String>> = (0..lufs.len()).map(|t| lufs[t].and_then(|_| cell(t))).collect();
+            // (a column in which no track has anything to tell is not printed)
+            let Some(most) = cells.iter().flatten().map(|c| c.chars().count()).max() else { continue };
+            let w = most.max(head.len());
+            let _ = write!(lines[0], "  {head:>w$}");
+            for (line, cell) in lines[1..].iter_mut().zip(&cells) {
+                let _ = write!(line, "  {:>w$}", cell.as_deref().unwrap_or("-"));
+            }
         }
+        let _ = writeln!(s, "\n{}", lines.join("\n"));
     }
 
     fn parts_table(&self, s: &mut String, wide: usize) {
@@ -171,9 +169,11 @@ impl Heard {
         for (i, f) in found[..first].iter().enumerate() {
             let _ = writeln!(s, "{}. {}", i + 1, f.text);
             // (a MIDI file has no line to change)
-            if let (Some(advice), true) = (&f.advice, self.beats) {
-                let _ = writeln!(s, "   Try: {advice}");
-            }
+            let _ = match f.advice.as_ref().filter(|_| self.beats) {
+                Some(Advice::Try(line)) => writeln!(s, "   Try: {line}"),
+                Some(Advice::Tried(what)) => writeln!(s, "   {what}"),
+                None => Ok(()),
+            };
         }
         let rest = &found[first..];
         if !rest.is_empty() {
@@ -199,7 +199,7 @@ impl Heard {
             false => format!("[\n    {}\n  ]", items.join(",\n    ")),
         };
         let (_, _, lufs) = self.mix.meter.levels(1.0);
-        let (_, most) = self.stage();
+        let most = self.mix.taken.iter().fold(0.0f32, |m, t| m.max(*t));
         let mut s = format!(
             "{{\n  \"song\": {},\n  \"seconds\": {:.2},\n  \"notes\": {},\n  \"lufs\": {lufs:.2},\n  \"range\": {},\n  \
              \"true_peak\": {:.2},\n  \"stage\": \"{}\",\n  \"taken_db\": {most:.2},\n  \"low_end_mono_db\": {:.2},\n",
@@ -249,14 +249,19 @@ impl Heard {
         });
         let _ = writeln!(s, "  \"tracks\": {},", list(rows.collect()));
         let found = account.findings.iter().map(|f| {
+            let (line, tried) = match f.advice.as_ref().filter(|_| self.beats) {
+                Some(Advice::Try(line)) => (quote(line), "null".into()),
+                Some(Advice::Tried(what)) => ("null".into(), quote(what)),
+                None => ("null".into(), "null".into()),
+            };
             format!(
-                "{{\"kind\": {}, \"weight\": {:.4}, \"tracks\": [{}], \"at\": {}, \"text\": {}, \"try\": {}}}",
+                "{{\"kind\": {}, \"weight\": {:.4}, \"tracks\": [{}], \"at\": {}, \"text\": {}, \"try\": {line}, \
+                 \"tried\": {tried}}}",
                 quote(f.kind),
                 f.weight,
                 strings(&f.tracks),
                 f.at.as_ref().map_or("null".into(), |at| quote(self.span(at).trim_start_matches("beats "))),
                 quote(&f.text),
-                f.advice.as_ref().filter(|_| self.beats).map_or("null".into(), |a| quote(a)),
             )
         });
         let _ = writeln!(s, "  \"findings\": {},", list(found.collect()));
@@ -274,12 +279,6 @@ impl Heard {
         let _ = writeln!(s, "  \"balance\": {}\n}}", list(granted.collect()));
         s
     }
-}
-
-/// How much of a track is heard over the whole song.
-fn share(left: &[Left]) -> f32 {
-    let (alone, rest) = left.iter().fold((0.0f32, 0.0f32), |(a, b), l| (a + l.alone, b + l.left));
-    rest / alone.max(1e-20)
 }
 
 /// A JSON string.
