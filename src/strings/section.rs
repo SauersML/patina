@@ -78,7 +78,7 @@ const Z: V = [0.0; L];
 
 const MU_S: f32 = 1.15;
 const MU_D: f32 = 0.35;
-// The next three are for the usual stroke and the light one (see `SectionSpec::light`).
+// The next three are for the usual stroke and the light one (see `SectionSpec::light_stroke`).
 /// Bow force as a fraction of Schelleng's maximum at `vln_force`'s default.
 const PRESS: [f32; 2] = [0.4, 0.3];
 /// Torsional admittance of the string over its transverse one: how much the
@@ -112,23 +112,16 @@ pub struct SectionSpec {
     pub width: f32,
     /// A cello or contrabass whose strings ring longer than real ones (`vln_ring=long`).
     pub long_ring: bool,
-    /// Violins, violas or cellos that play with the contrabass's stroke (`vln_stroke=light`).
+    /// Whether the bow takes hold lightly (`vln_stroke=light`): less weight, a string
+    /// that is slower to settle, and no swell into a soft note.
     pub light_stroke: bool,
 }
 
 impl SectionSpec {
-    /// Whether the bow takes hold lightly: less weight, a string that is slower to
-    /// settle, and no swell into a soft note. Contrabasses always do: with the
-    /// others' stroke their E1 and D2 settled sooner, but G1 and B1 later, and
-    /// their bow changes came 12 ms late.
-    fn light(&self) -> bool {
-        self.light_stroke || self.family == Family::Bass
-    }
-
     /// How early a song sends a section its notes, s: people move before the beat,
     /// and the longer a soft note takes to come up, the earlier.
     pub fn lead_s(&self) -> f64 {
-        if self.light() { 0.16 } else { 0.30 }
+        if self.light_stroke { 0.16 } else { 0.30 }
     }
 }
 
@@ -281,16 +274,14 @@ fn under(lane: Option<f32>, vel: f32) -> f32 {
 /// How a note played after `rest` seconds comes up: the share of it held back at
 /// first, and the seconds in which that arrives, evenly. Fitted to the University of
 /// Iowa's single notes: a soft cello takes 0.15 to 0.28 s from -20 to -6 dB, a loud
-/// one up to 0.05, a soft violin 0.04 to 0.11. Their violist swells into every note,
-/// loud ones too; ours lies between its neighbours. After a short rest the last note
-/// still sounds, and less is held back. (The contrabass has the light stroke, which is
-/// slow enough by itself.)
+/// one up to 0.05; a contrabass 0.11 to 0.27 and 0.05 to 0.10; a soft violin 0.04 to
+/// 0.11. Their violist swells into every note, loud ones too; ours lies between its
+/// neighbours. After a short rest the last note still sounds, and less is held back.
 fn swell(fam: Family, vel: f32, secs: f32, rest: f32) -> (f32, f32) {
     let (held, long): (f32, f32) = match fam {
         Family::Violin => (0.75, 0.26),
         Family::Viola => (0.80, 0.33),
-        Family::Cello => (0.90, 0.42),
-        Family::Bass => return (0.0, 1e-3),
+        Family::Cello | Family::Bass => (0.90, 0.42),
     };
     let held = held * (rest / REST_S).clamp(0.0, 1.0);
     // (nobody spends a short note arriving)
@@ -804,7 +795,7 @@ impl Section {
         // ones; a contrabass has nothing up there to alias
         let os = if fam == Family::Bass || sr > 80_000.0 { 1 } else { 2 };
         let lowest = 440.0 * ((spec.tuning.iter().cloned().fold(127.0, f32::min) - 69.0 - 5.0) / 12.0).exp2();
-        let mut blocks: Vec<Block> = (0..n.div_ceil(L)).map(|_| Block::new(sr, os, lowest, Y_TOR[spec.light() as usize])).collect();
+        let mut blocks: Vec<Block> = (0..n.div_ceil(L)).map(|_| Block::new(sr, os, lowest, Y_TOR[spec.light_stroke as usize])).collect();
         // One player has four strings, a lane each, on one body and one pair of
         // hands; in a section nobody hears a player's idle strings, so a
         // player is one lane
@@ -948,7 +939,7 @@ impl Section {
                 // (one that swells in: once ON_BEAT of it is there)
                 let gap = self.clock as f64 + ahead * self.sr as f64 - self.lift;
                 let rest = (gap / self.sr as f64) as f32;
-                let light = self.spec.light();
+                let light = self.spec.light_stroke;
                 let comes = if trem.is_none() && !light { swell(self.spec.family, loud, *secs as f32, rest) } else { (0.0, 1e-3) };
                 let start = if light { change } else { start + comes.1 * (1.0 - (1.0 - ON_BEAT) / comes.0.max(1.0 - ON_BEAT)) };
                 if gap < GAP_S * self.sr as f64 && !*pizz && !*spiccato && !light {
@@ -1079,7 +1070,7 @@ impl Section {
             fam: self.spec.family,
             tuning: self.spec.tuning,
             long_ring: self.spec.long_ring,
-            light: self.spec.light(),
+            light: self.spec.light_stroke,
             solo,
             bow_lane: self.bow_lane,
             hand: self.hand,
@@ -1726,11 +1717,12 @@ mod tests {
     #[test]
     fn low_strings_speak_within_eighteen_periods() {
         // the longest start listeners accept (Guettler & Askenfelt 1997)
-        // (the contrabass, with its light stroke, does not: E1 and B1 take up to 22)
-        for midi in [36.0, 43.0, 50.0] {
+        let cello = [36.0, 43.0, 50.0].map(|m| (Family::Cello, m));
+        let bass = [28.0, 31.0, 35.0, 38.0].map(|m| (Family::Bass, m));
+        for (fam, midi) in cello.into_iter().chain(bass) {
             for vel in [0.3, 0.6, 0.9] {
-                let n = speaks_after(Family::Cello, midi, vel);
-                assert!(n <= 18, "{midi} vel {vel}: {n} periods");
+                let n = speaks_after(fam, midi, vel);
+                assert!(n <= 18, "{fam:?} {midi} vel {vel}: {n} periods");
             }
         }
     }
@@ -1777,7 +1769,7 @@ mod tests {
             let x = &x[(a * SR) as usize..(b * SR) as usize];
             (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
         };
-        for (fam, midi) in [(Family::Violin, 69.0), (Family::Cello, 50.0)] {
+        for (fam, midi) in [(Family::Violin, 69.0), (Family::Cello, 50.0), (Family::Bass, 38.0)] {
             let mut s = section(fam, 1);
             let soft = hold(&mut s, midi, 0.3, 0.0, 1.9);
             let again = hold(&mut s, midi, 0.3, 0.0, 1.9);
@@ -1817,7 +1809,7 @@ mod tests {
             assert!(most > 0.5, "{fam:?}: {most}");
             assert_eq!((held, roll, lead), (0.0, 0.22, 0.16), "{fam:?}");
         }
-        for fam in [Family::Violin, Family::Viola, Family::Cello] {
+        for fam in [Family::Violin, Family::Viola, Family::Cello, Family::Bass] {
             let (most, held, roll, lead) = begins(fam, false);
             assert!(most < 0.4 && held > 0.5, "{fam:?}: {most}, {held}");
             assert_eq!((roll, lead), (0.45, 0.30), "{fam:?}");
@@ -1846,12 +1838,20 @@ mod tests {
             }
             [0, 1, 2].map(|k| (sum[k] / sum[3]).sqrt())
         };
-        for (fam, midi) in [(Family::Violin, 69.0), (Family::Viola, 62.0), (Family::Cello, 50.0)] {
+        // On the beat after 1 s, violin to contrabass: 0.57, 0.52, 0.35 and 0.48; if the bow
+        // left late (ON_BEAT 0.05), 0.36, 0.30, 0.15 and 0.14. Each limit lies midway.
+        // (After 0.1 s a contrabass has less: its bow alone needs that long for full speed)
+        for (fam, midi, least, rested) in [
+            (Family::Violin, 69.0, 0.46, 0.6),
+            (Family::Viola, 62.0, 0.41, 0.6),
+            (Family::Cello, 50.0, 0.25, 0.6),
+            (Family::Bass, 38.0, 0.31, 0.4),
+        ] {
             let [early, there, soon] = comes(fam, midi, 1.0);
             let what = format!("{fam:?} after 1 s: {early:.2} of it long before the beat, {there:.2} on it, {soon:.2} just after");
-            assert!(early < 0.25 && there > 0.32 && soon < 1.0, "{what}");
+            assert!(early < 0.25 && there > least && soon < 1.0, "{what}");
             let [_, there, _] = comes(fam, midi, 0.1);
-            assert!(there > 0.6, "{fam:?} after 0.1 s: only {there:.2} of it on the beat");
+            assert!(there > rested, "{fam:?} after 0.1 s: only {there:.2} of it on the beat");
         }
     }
 
