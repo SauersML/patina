@@ -497,17 +497,26 @@ pub struct DrumMachine {
 
 impl DrumMachine {
     pub fn new(sample_rate: f32) -> Self {
-        Self {
+        Self::board(sample_rate, 0)
+    }
+
+    /// Kit board `index` (one per kit track). Board 0 is exactly `new`;
+    /// every further board draws its own noise, as a second machine's
+    /// shift registers would, so two kits striking together thicken
+    /// rather than stack one sample-identical hit.
+    pub fn board(sample_rate: f32, index: usize) -> Self {
+        let n = index as u32;
+        let mut board = Self {
             sample_rate,
             kick: Kick::new(sample_rate),
             snare: Snare::new(sample_rate),
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
             hats: Hats::new(sample_rate),
-            toms: tom::set(sample_rate, 0),
-            ride: Overhead::new(sample_rate, &RIDE, 0),
-            crash: Overhead::new(sample_rate, &CRASH, 0),
-            breaks: BreakKit::new(sample_rate, 0),
+            toms: tom::set(sample_rate, n),
+            ride: Overhead::new(sample_rate, &RIDE, n),
+            crash: Overhead::new(sample_rate, &CRASH, n),
+            breaks: BreakKit::new(sample_rate, n),
             kit: Kit::Tr909,
             br_room: BR_ROOM,
             br_dust: BR_DUST,
@@ -521,23 +530,10 @@ impl DrumMachine {
             tone_target: 1.0,
             tone_lp_l: 0.0,
             tone_lp_r: 0.0,
-        }
-    }
-
-    /// Kit board `index` (one per kit track). Board 0 is exactly `new`;
-    /// every further board draws its own noise, as a second machine's
-    /// shift registers would, so two kits striking together thicken
-    /// rather than stack one sample-identical hit.
-    pub fn board(sample_rate: f32, index: usize) -> Self {
-        let mut board = Self::new(sample_rate);
-        if index > 0 {
-            let n = index as u32;
+        };
+        if n > 0 {
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
             board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
-            board.toms = tom::set(board.sample_rate, n);
-            board.ride = Overhead::new(sample_rate, &RIDE, n);
-            board.crash = Overhead::new(sample_rate, &CRASH, n);
-            board.breaks = BreakKit::new(sample_rate, n);
         }
         board
     }
