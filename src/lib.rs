@@ -63,6 +63,7 @@ mod lanes;
 pub mod lfo;
 pub mod limiter;
 pub mod listen;
+pub mod macros;
 mod mastering;
 pub mod noise;
 pub mod osc;

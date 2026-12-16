@@ -306,6 +306,7 @@ track lead
   A2:1
 automate lead.unison
   3
+macro lead.open wheel cutoff=400..4000 gain=1..0.7
 track bass
   A2:1
 automate bass.mono
@@ -357,6 +358,7 @@ track five
             let note = 36 + (i * 7 % 48) as u8;
             vm.set_sustain_pedal(i % 16 > 8);
             vm.set_pitch_bend((i % 5) as f32 - 2.0);
+            vm.set_mod_wheel((i % 5) as f32 / 4.0);
             let next = vm.keys_offers()[i as usize % vm.keys_offers().len()].channel;
             vm.play_keys_on(next);
             vm.note_on(note, 0.2 + (i % 8) as f32 * 0.1);

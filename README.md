@@ -119,6 +119,19 @@ developer either.
 
 The strip at the top of the panel holds the factory bank (US 3,981,218 style — one click retunes every block at once, live, even under held notes, and every patch lands over Init so nothing leaks from the last one): **Init · Ember · Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern · Tears · Fathom · Warehouse** — sustained, dimensional voices, level-matched to −20 LUFS, each with its own keyboard register. Init is one dry sawtooth with every effect out, and it is also every control's reset position and every plugin parameter's default. `SAVE` snapshots every control to `patches/user-N.patch` — plain text, same parameter names as song automation, edit at will.
 
+**Macros** are knobs a patch makes for itself: one that moves many. A line in the patch file says what it is called, where it starts, and from where to where it takes each knob:
+
+```
+macro growl=0.3 cutoff=160..3600 shaper=0..18 osc2_pitch=0..19
+macro room reverb_wet=0..0.35
+```
+
+A range may run downwards, and a curve may follow it (`cutoff=200..6000@smooth`), the same ones as in a song's lanes; without one the knob travels as it does under the hand. The knobs stay yours: turn the cutoff while `growl` is up, and `growl` moves it from there. A patch has up to eight macros, which move up to 24 knobs together, on the voice as well as gain, sends, drive and the effects. Only what turns smoothly can be moved, and a knob belongs to one macro. MIDI controllers 44 to 51 turn them, and in Logic they stand at the end of the parameter list, by their names. With the word `wheel` anywhere behind the name (`macro growl=0.3 wheel ...`) the mod wheel takes the macro from where it is turned to its end, in place of the usual vibrato. Try it on **Growler**.
+
+In a song the macros of a track's patch have lanes like any knob: `automate bass.growl`. A track without a patch, or one that wants another macro, gets it in a line of the song: `macro bass.growl cutoff=200..3000 reverb_send=0..0.4`. Without a track's name it moves what all tracks share: `macro room reverb_wet=0..0.5`.
+
+If a lane moves the same knob, the lane says where it stands and the macro moves it on from there; at its start value the macro changes nothing. The range then gives the distance and no longer the two ends: with the lane at 1000 and the macro an octave up from its start, you hear 2000.
+
 ## 🎛️ Usage
 
 Once Patina is running, you'll see the GUI with various controls:
@@ -138,7 +151,7 @@ its on-screen knob (log where the knob is log). One chart, defined once in
 
 | CC | Parameter | CC | Parameter |
 |----|-----------|----|-----------|
-| 1 | mod wheel (vibrato) | 85/86 | osc 2 level / pitch |
+| 1 | mod wheel (vibrato, or a macro) | 85/86 | osc 2 level / pitch |
 | 5 | glide time | 87/88 | osc 3 level / pitch |
 | 7 | volume | 89/90 | FM / ring |
 | 64 | sustain pedal | 91/93/95 | reverb / chorus / spring |
