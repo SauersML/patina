@@ -97,9 +97,9 @@ more are a question, after everything else.
 
 For a hidden track or lost attacks it turns that track up on paper, by at most 10 dB, and
 names the smallest step that lets at least 30 % of the track (or two thirds of the lost
-attacks) through and hides nobody else anywhere in the song. When none does, it says so, and how much would be
-heard if the one that covers it rested there. (Whether a fader costs another track its
-attacks is not looked at.)
+attacks) through and hides nobody else anywhere in the song. When none does, it says so,
+and how much would be heard if the one that covers it rested there. (Whether a fader
+costs another track its attacks is not looked at.)
 
 The second time is quicker: a guitar, piano, bowed string or plate whose notes and
 patch have not changed is read from disk, bit for bit the same. Synth voices and drums
