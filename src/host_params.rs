@@ -924,7 +924,8 @@ impl Wheels {
         match cc {
             1 => vm.set_mod_wheel(value),
             64 => vm.set_sustain_pedal(value >= 0.5),
-            120 | 123 => vm.all_notes_off(),
+            120 => vm.panic(),
+            123 => vm.all_notes_off(),
             // Reset all controllers: hosts send it at a stop, so that nothing stays bent or held
             121 => {
                 vm.set_mod_wheel(0.0);
@@ -1257,6 +1258,26 @@ mod tests {
         }
         note_on(&mut vm, 0, note, 0.8);
         vm
+    }
+
+    /// All sound off (120) ends a long release too. All notes off (123) only lifts the keys, and the release rings.
+    #[test]
+    fn all_sound_off_ends_a_long_release() {
+        let left = |cc: u8| {
+            let mut vm = whistle(69);
+            for (knob, at) in
+                [(Param::Release, 3.0), (Param::ReverbWet, 0.0), (Param::EchoWet, 0.0), (Param::SpringWet, 0.0)]
+            {
+                knob.apply(&mut vm, at);
+            }
+            let peak = |vm: &mut VoiceManager| (0..14_400).fold(0.0f32, |top, _| top.max(vm.render_next().0.abs()));
+            let loud = peak(&mut vm);
+            Wheels::default().control(&mut vm, cc, 0.0);
+            peak(&mut vm);
+            peak(&mut vm) / loud
+        };
+        let (sound, notes) = (left(120), left(123));
+        assert!(sound < 0.01 && notes > 0.3, "120 leaves {sound}, 123 leaves {notes}");
     }
 
     /// Hosts reset the controllers at a stop. A wheel or a pedal that was up then must not stay up.

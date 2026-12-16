@@ -1262,6 +1262,8 @@ pub struct VoxBox {
     wav: Option<Vec<f32>>,
     wav_pos: usize,
     wav_active: bool,
+    /// a panic: the recording runs on unheard until the next note
+    hushed: bool,
     /// Performance pitch line in MIDI notes, one value per engine
     /// sample, indexed by `wav_pos` — the modulator's own clock.
     pitch_curve: Option<Vec<f32>>,
@@ -1293,6 +1295,7 @@ impl VoxBox {
             wav: None,
             wav_pos: 0,
             wav_active: false,
+            hushed: false,
             pitch_curve: None,
             held: 0,
             formant: 0.0,
@@ -1446,6 +1449,7 @@ impl VoxBox {
     /// Stop mid-syllable, with every key up.
     pub fn hush(&mut self) {
         self.held = 0;
+        self.hushed = true;
         self.source.hush();
     }
 
@@ -1469,6 +1473,7 @@ impl VoxBox {
             self.throat.reset();
         }
         self.held += 1;
+        self.hushed = false;
         self.source.note_on(note, velocity);
     }
 
@@ -1505,7 +1510,11 @@ impl VoxBox {
             if self.wav_pos >= len {
                 self.wav_active = false;
             }
-            s
+            if self.hushed {
+                0.0
+            } else {
+                s
+            }
         } else if self.wav.is_some() {
             0.0
         } else {

@@ -375,9 +375,12 @@ impl Plugin for PatinaPlugin {
                         host_params::note_off(&mut self.vm, on(channel), note);
                     }
                     // CLAP: every key at once
-                    NoteEvent::NoteOff { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. }
-                    | NoteEvent::Choke { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. } => {
+                    NoteEvent::NoteOff { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. } => {
                         self.vm.all_notes_off();
+                    }
+                    // ...and all sound with them
+                    NoteEvent::Choke { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. } => {
+                        self.vm.panic();
                     }
                     // (0.5 is center)
                     NoteEvent::MidiPitchBend { value, .. } => {
