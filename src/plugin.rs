@@ -14,7 +14,7 @@
 // Bundle with:
 //   cargo xtask bundle patina --release --no-default-features --features plugin
 
-use nice_plug::midi::{Channel, Key};
+use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::*;
 use parking_lot::Mutex;
@@ -370,6 +370,11 @@ impl Plugin for PatinaPlugin {
                     NoteEvent::NoteOff { key: Key::Number(note), channel, .. }
                     | NoteEvent::Choke { key: Key::Number(note), channel, .. } => {
                         host_params::note_off(&mut self.vm, on(channel), note);
+                    }
+                    // CLAP: every key at once
+                    NoteEvent::NoteOff { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. }
+                    | NoteEvent::Choke { key: Key::Wildcard, voice_id: VoiceID::Wildcard, .. } => {
+                        self.vm.all_notes_off();
                     }
                     // 0.5 is center; a standard wheel spans +/-2 semitones
                     NoteEvent::MidiPitchBend { value, .. } => {
@@ -824,6 +829,29 @@ mod tests {
             assert!(late > 0);
             let told = if api == PluginApi::Clap { (0, 1) } else { (late, 0) };
             assert_eq!((desk.latency.get(), desk.restarts.get()), told, "{api:?}: after the stop");
+        }
+    }
+
+    /// A CLAP host may end every key with one event, named by nothing but "any". It used to be thrown away.
+    #[test]
+    fn a_host_can_end_every_note_at_once() {
+        let any = (VoiceID::Wildcard, Channel::Wildcard, Key::Wildcard);
+        let (voice_id, channel, key) = any;
+        for end in [
+            NoteEvent::NoteOff { timing: 0, voice_id, channel, key, velocity: 0.0 },
+            NoteEvent::Choke { timing: 0, voice_id, channel, key },
+        ] {
+            let mut plugin = PatinaPlugin::default();
+            let mut desk = Desk::new(plugin.sample_rate, PluginApi::Clap);
+            for note in [48, 60, 67] {
+                let (key, channel) = (Key::Number(note), Channel::Number(0));
+                desk.events.push(NoteEvent::NoteOn { timing: 0, voice_id, channel, key, velocity: 0.8 });
+            }
+            desk.block(&mut plugin);
+            assert_eq!(plugin.vm.held_note_states().iter().filter(|held| **held).count(), 3);
+            desk.events.push(end);
+            desk.block(&mut plugin);
+            assert!(!plugin.vm.held_note_states().contains(&true), "a note hangs after {end:?}");
         }
     }
 

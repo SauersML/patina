@@ -860,6 +860,12 @@ pub fn control_change(vm: &mut VoiceManager, cc: u8, value: f32) {
         1 => vm.set_mod_wheel(value),
         64 => vm.set_sustain_pedal(value >= 0.5),
         120 | 123 => vm.all_notes_off(),
+        // Reset all controllers: hosts send it at a stop, so that nothing stays bent or held
+        121 => {
+            vm.set_mod_wheel(0.0);
+            vm.set_pitch_bend(0.0);
+            vm.set_sustain_pedal(false);
+        }
         _ => (),
     }
 }
@@ -1063,6 +1069,60 @@ mod tests {
         // a host that never says it plays, and one without a song
         near(block(false, Some(4.1), 60.0), 4.2, 60.0);
         near(block(false, None, 60.0), 4.3, 60.0);
+    }
+
+    /// The pitch of what is held, in Hz: a second of a sine's waves, counted.
+    pub(crate) fn pitch(vm: &mut VoiceManager) -> f32 {
+        let rate = vm.sample_rate() as usize;
+        // (the wheel is slewed)
+        for _ in 0..rate / 10 {
+            vm.render_next();
+        }
+        let (mut below, mut waves) = (false, 0);
+        for _ in 0..rate {
+            let x = vm.render_next().0;
+            waves += (below && x > 0.01) as u32;
+            below = if below { x <= 0.01 } else { x < -0.01 };
+        }
+        waves as f32
+    }
+
+    /// An engine with a pure sine and one key down
+    pub(crate) fn whistle(note: u8) -> VoiceManager {
+        let mut vm = VoiceManager::new(48000.0, 1);
+        for def in param_defs() {
+            def.apply(&mut vm, def.default_value());
+        }
+        for (knob, at) in [
+            (Param::WaveformSel, 0.0),
+            (Param::Sustain, 1.0),
+            (Param::SubLevel, 0.0),
+            (Param::NoiseLevel, 0.0),
+            (Param::LfoPitch, 0.0),
+        ] {
+            knob.apply(&mut vm, at);
+        }
+        note_on(&mut vm, 0, note, 0.8);
+        vm
+    }
+
+    /// Hosts reset the controllers at a stop. A wheel or a pedal that was up then must not stay up.
+    #[test]
+    fn a_reset_leaves_nothing_bent_or_held() {
+        let mut vm = whistle(69);
+        let straight = pitch(&mut vm);
+        assert!((straight - 440.0).abs() < 10.0, "{straight} Hz");
+        vm.set_pitch_bend(2.0);
+        control_change(&mut vm, 1, 1.0);
+        control_change(&mut vm, 64, 1.0);
+        let bent = pitch(&mut vm);
+        assert!((bent / straight - 1.122).abs() < 0.02, "{bent} Hz");
+
+        control_change(&mut vm, 121, 0.0);
+        let back = pitch(&mut vm);
+        assert!((back - straight).abs() < 3.0, "{back} Hz, not {straight}");
+        note_off(&mut vm, 0, 69);
+        assert!(!vm.held_note_states()[69], "the pedal still holds the key");
     }
 
     /// Nothing is still sounding when the tail is over, so a host that stops
