@@ -14,6 +14,7 @@ use crate::sampler::{slot_for_channel, MAX_SLOTS, SAMPLER_CHANNEL_BASE};
 use crate::song::{dispatch, EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
 use crate::vox::VOX_CHANNEL;
+use crate::xmod::Dest;
 
 /// A sound within the keyboard's reach.
 #[derive(Clone)]
@@ -34,7 +35,8 @@ pub struct Sound {
 }
 
 /// The sound of track `name` itself, for a song that plays no notes on it (a
-/// lone `track` line, say): the hands have the track to themselves. Before
+/// lone `track` line, say, without `tuning=`: the keys play equal
+/// temperament). The hands have the track to themselves. Before
 /// `Player::new`, which takes the song; `Sound::open` comes after it.
 pub fn track(song: &Song, name: &str) -> Result<Sound, String> {
     Ok(sound(song, name, find(song, name)?))
@@ -75,7 +77,12 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         if song.instruments.len() >= MAX_INSTRUMENTS {
             return full("instrument tracks", MAX_INSTRUMENTS);
         }
-        song.instruments.push(song.instruments[i].clone());
+        let mut spec = song.instruments[i].clone();
+        if let InstrumentKind::Piano(piano) = &mut spec.kind {
+            // The keys play equal temperament, so its strings stand in it too
+            piano.temper = None;
+        }
+        song.instruments.push(spec);
         INSTRUMENT_CHANNEL_BASE + (song.instruments.len() - 1) as u16
     } else if let Some(i) = slot_for_channel(track) {
         if song.samplers.len() >= MAX_SLOTS {
@@ -95,13 +102,18 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     };
     song.tracks.push((format!("{name} (keys)"), channel));
 
-    // Its lanes and its place on the desk
+    // Its lanes and its place on the desk. Not what another track feeds into
+    // it, nor what it morphs into: that would be heard with no key down.
+    let feeds_itself = song.mix.routes.iter().any(|r| (r.dest, r.src, r.dst) == (Dest::Feed, track, track));
+    let left_out = |param: Param| {
+        // (on the keys, the piano's pedal is the player's foot)
+        matches!(param, Param::PnoPedal | Param::SpecMorph)
+            || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
+    };
     let mut events = Vec::with_capacity(song.events.len());
     for event in std::mem::take(&mut song.events) {
         let twins = match event.kind {
-            // (on the keys, the pedal is the player's foot)
-            EventKind::Param { param: Param::PnoPedal, .. } => None,
-            EventKind::Param { param, value, channel: c } if c == track => {
+            EventKind::Param { param, value, channel: c } if c == track && !left_out(param) => {
                 Some(EventKind::Param { param, value, channel })
             }
             EventKind::DuckHit { channel: c } if c == track => Some(EventKind::DuckHit { channel }),
@@ -117,9 +129,16 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     also(&mut mix.duck_lists, track, channel, |c| c);
     also(&mut mix.shapers, track, channel, |s| &mut s.0);
     also(&mut mix.routes, track, channel, |r| &mut r.dst);
-    also(&mut mix.spec_sources, track, channel, |s| &mut s.0);
     also(&mut mix.gran_pitches, track, channel, |g| &mut g.0);
     also(&mut mix.bodies, track, channel, |b| &mut b.0);
+    // Where the track listens to itself, the twin listens to itself
+    for (_, key) in mix.duck_keys.iter_mut().filter(|k| k.0 == channel && k.1.channel == track) {
+        key.channel = channel;
+    }
+    for route in mix.routes.iter_mut().filter(|r| (r.src, r.dst) == (track, channel)) {
+        route.src = channel;
+    }
+    mix.routes.retain(|r| r.dst != channel || r.dest != Dest::Feed || r.src == channel);
     for (_, members) in mix.buses.iter_mut().filter(|b| b.1.contains(&track)) {
         members.push(channel);
     }
@@ -421,6 +440,62 @@ automate lead.release
                 assert!(heard[0] == heard[1], "{name}: the keys sound different");
             }
         }
+    }
+
+    /// Tracks that listen to themselves, and to each other.
+    const CROSS: &str = "\
+bpm 120
+automate reverb_wet
+  0
+track hum
+  A2:4
+track wire feed_from=wire feed=0.9 feed_time=0.005 dist=0.3
+  A3:0.5
+track fed feed_from=hum feed=0.8 feed_time=0.01
+  E4:0.5
+track pad spec_from=hum
+  C4:1
+automate pad.spec_morph
+  1
+track glass fm_from=hum fm=2
+  E3:1
+";
+
+    #[test]
+    fn a_twin_is_silent_until_a_key_goes_down() {
+        let listen = |name: &str, twins: bool| {
+            let mut song = parse_song_text(CROSS).unwrap();
+            let sound = if twins { twin(&mut song, name) } else { track(&song, name) };
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            let mut player = Player::new(&mut vm, song);
+            // (the downbeat's settings come early in both)
+            for kind in &sound.unwrap().downbeat {
+                dispatch(&mut vm, kind);
+            }
+            let mut next = || {
+                player.step(&mut vm);
+                vm.render_next()
+            };
+            (0..72_000).map(|_| next()).collect::<Vec<_>>()
+        };
+        for name in ["wire", "fed", "pad", "glass"] {
+            let (without, with) = (listen(name, false), listen(name, true));
+            assert!(peak(&without) > 1e-3, "the song is silent");
+            let apart: Vec<_> = without.iter().zip(&with).map(|(a, b)| (a.0 - b.0, a.1 - b.1)).collect();
+            let apart = peak(&apart);
+            assert!(apart < 1e-5, "{name}: the twin is heard with no key down ({apart})");
+        }
+    }
+
+    #[test]
+    fn a_twin_feeds_itself_as_its_track_does() {
+        let (mut on_track, _, track) = stage(CROSS, "wire");
+        let (mut on_keys, ..) = stage(CROSS, "wire");
+        on_track.note_on_channel(57, 0.8, track);
+        on_keys.note_on(57, 0.8);
+        let heard = [hear(&mut on_track, 0.5), hear(&mut on_keys, 0.5)];
+        assert!(peak(&heard[0]) > 1e-3, "the wire is silent");
+        assert!(heard[0] == heard[1], "the keys sound different");
     }
 
     /// The song plays the held key's pitch on the same track, ends its note,

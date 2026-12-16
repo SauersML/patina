@@ -164,9 +164,10 @@ held key, nor a key a note of the song. With `--keys growl,piano` they start on
 panel's own sound. A key that is down keeps the sound it began with.
 
 - **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin` and `piano`. A `string`, a string section, a `plate`, the voice box, slices and buses can't be played yet; patina says why.
-- **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's `pno_pedal` lane stays with the song's own piano. The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
-- What they do share: the ten voice cards of the live synth. On a synth track, a busy song can take a held key's card, or a key the song's.
-- The keys are tuned to equal temperament, whatever the track's `tuning=`. The knobs on the panel turn the panel's own sound, not the track's.
+- **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's piano has its own `pno_pedal` lane (one without a track's name moves every piano, the keys' too). The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
+- **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` and no `spec_from=`: those would be heard with no key down. A track that feeds itself does so on the keys as well.
+- What keys and song do share: the ten voice cards of the live synth, so on a synth track a busy song can take a held key's card, or a key the song's; and the two wheels, which bend the song's synth tracks and samples too.
+- The keys are tuned to equal temperament, whatever the track's `tuning=`, and a guitar's `damp=` stays behind. The knobs on the panel turn the panel's own sound, not the track's.
 
 ## 📡 OSC
 
