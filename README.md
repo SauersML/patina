@@ -63,6 +63,7 @@ More songs are in [`songs/`](songs), each with notes at the top.
 | [The mixer](docs/mixer.md) | a worn tape, EQ, drive, `ott=`, ducking, stereo, compressor, buses, one track driving another, the master |
 | [The synth voice](docs/synth.md) | patches, oscillators, accents, an LFO in beats, kick-bass, supersaw |
 | [Instruments](docs/instruments.md) | piano, guitar, bowed strings, bells, metal plate, additive voice: all modelled, no samples |
+| [Make your own synth](docs/own-synth.md) | an instrument in a few lines of the song: oscillators, FM, noise, strings, filters, your own formulas |
 | [Effects](docs/effects.md) | beat repeat and tape stop, grains, spectral freeze and morph, 3D for headphones, rooms and bodies |
 | [Recordings and voices](docs/recordings.md) | a tape-deck sampler, a voice box that sings, vocal tuning |
 | [Rendering and checking](docs/rendering.md) | WAVs, stems, loudness, part of a song, `patina listen`, `patina feel` |

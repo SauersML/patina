@@ -94,7 +94,7 @@ pub fn is_instrument_param(p: Param) -> bool {
         || crate::strings::violin::is_violin_param(p)
         || crate::piano::is_piano_param(p)
         || crate::plate::is_plate_param(p)
-        || p == Param::ExciteGain
+        || matches!(p, Param::ExciteGain | Param::Knob(_))
 }
 
 /// The track option of the body a knob belongs to, for errors.
@@ -113,6 +113,8 @@ pub fn param_owner(p: Param) -> &'static str {
         "piano"
     } else if crate::plate::is_plate_param(p) {
         "plate"
+    } else if matches!(p, Param::Knob(_)) {
+        "synth="
     } else {
         "string or modal="
     }
@@ -304,6 +306,8 @@ pub enum InstrumentKind {
     /// A viola, cello or contrabass, or any number of violins (strings/section.rs).
     Section(crate::strings::section::SectionSpec),
     Plate(crate::plate::PlateSpec),
+    /// A sound the song describes itself (synth/).
+    Synth(std::sync::Arc<crate::synth::Synth>),
 }
 
 impl InstrumentKind {
@@ -317,6 +321,7 @@ impl InstrumentKind {
             InstrumentKind::Violin(_) | InstrumentKind::Section(_) => crate::strings::violin::is_violin_param(p),
             InstrumentKind::Piano(_) => crate::piano::is_piano_param(p),
             InstrumentKind::Plate(_) => crate::plate::is_plate_param(p) || p == Param::ExciteGain,
+            InstrumentKind::Synth(s) => matches!(p, Param::Knob(i) if (i as usize) < s.knobs.len()),
         }
     }
 
@@ -324,7 +329,7 @@ impl InstrumentKind {
     pub fn excitable(&self) -> bool {
         !matches!(
             self,
-            InstrumentKind::Additive(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_)
+            InstrumentKind::Additive(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_) | InstrumentKind::Synth(_)
         )
     }
 }
@@ -1806,6 +1811,7 @@ pub enum Body {
     Piano(Box<crate::piano::PianoInstrument>),
     Section(Box<crate::strings::section::Section>),
     Plate(Box<crate::plate::PlateInstrument>),
+    Synth(Box<crate::synth::SynthInstrument>),
 }
 
 pub struct Instrument {
@@ -1836,6 +1842,7 @@ impl Instrument {
                 Body::Section(Box::new(crate::strings::section::Section::new(spec, sr)))
             }
             InstrumentKind::Plate(spec) => Body::Plate(Box::new(crate::plate::PlateInstrument::new(spec, sr))),
+            InstrumentKind::Synth(s) => Body::Synth(Box::new(crate::synth::SynthInstrument::new(s.clone(), sr))),
         };
         let mut inst = Instrument {
             body,
@@ -1848,7 +1855,7 @@ impl Instrument {
                 Body::String(s) => s.p.excite = 3,
                 Body::Modal(m) => m.p.excite = 3,
                 Body::Plate(p) => p.p.excite = 2,
-                Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
+                Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) | Body::Synth(_) => {}
             }
         }
         inst
@@ -1865,6 +1872,7 @@ impl Instrument {
             Body::Piano(p) => p.note_on(key, cents, vel),
             Body::Section(v) => v.note_on(key, vel),
             Body::Plate(p) => p.note_on(key, hz, vel),
+            Body::Synth(s) => s.note_on(key, hz, vel),
         }
     }
 
@@ -1878,6 +1886,7 @@ impl Instrument {
             Body::Piano(p) => p.note_off(key),
             Body::Section(v) => v.note_off(key),
             Body::Plate(p) => p.note_off(key),
+            Body::Synth(s) => s.note_off(key),
         }
     }
 
@@ -1892,6 +1901,7 @@ impl Instrument {
             Body::Piano(p) => p.stop(),
             Body::Section(v) => v.stop(),
             Body::Plate(p) => p.stop(),
+            Body::Synth(s) => s.stop(),
         }
     }
 
@@ -1905,6 +1915,7 @@ impl Instrument {
             Body::Piano(p) => p.bend_key(key, semitones, seconds),
             Body::Section(_) => {}
             Body::Plate(p) => p.bend(key, semitones, seconds, power),
+            Body::Synth(s) => s.bend(key, semitones, seconds, power),
         }
     }
 
@@ -1915,6 +1926,7 @@ impl Instrument {
             Body::Modal(m) => m.set_gate(gate),
             Body::Additive(a) => a.set_gate(gate),
             Body::Plate(p) => p.set_gate(gate),
+            Body::Synth(s) => s.set_gate(gate),
             Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
         }
     }
@@ -1985,6 +1997,7 @@ impl Instrument {
             Body::Piano(p) => p.set_param(param, v),
             Body::Section(s) => s.set_param(param, v),
             Body::Plate(p) => p.set_param(param, v),
+            Body::Synth(s) => matches!(param, Param::Knob(i) if s.set_knob(i as usize, v)),
         }
     }
 
@@ -2007,6 +2020,7 @@ impl Instrument {
             Body::Piano(p) => p.render(),
             Body::Section(v) => v.render(),
             Body::Plate(p) => p.render(x as f64),
+            Body::Synth(s) => s.render(),
         };
         (guard(l), guard(r))
     }
@@ -2028,6 +2042,21 @@ impl Instrument {
         }
     }
 
+    /// The song's beat at this sample, and how many beats a sample is: what
+    /// a synth block's `b`, `s` and `beat` count.
+    pub fn set_clock(&mut self, beat: f64, step: f64) {
+        if let Body::Synth(s) = &mut self.body {
+            s.set_clock(beat, step);
+        }
+    }
+
+    /// How long the next note is written, s (song.rs EventKind::Length).
+    pub fn set_length(&mut self, seconds: f64) {
+        if let Body::Synth(s) = &mut self.body {
+            s.set_length(seconds);
+        }
+    }
+
     /// A plate track's modes as they ring now (plate/export.rs).
     pub fn plate(&self) -> Option<&crate::plate::PlateInstrument> {
         match &self.body {
@@ -2046,6 +2075,7 @@ impl Instrument {
             Body::Piano(p) => p.is_silent(),
             Body::Section(v) => v.is_silent(),
             Body::Plate(p) => p.is_silent(),
+            Body::Synth(s) => s.active_voices() == 0,
         }
     }
 }

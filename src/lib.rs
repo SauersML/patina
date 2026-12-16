@@ -89,6 +89,7 @@ pub mod spectral_fx;
 pub mod spring;
 pub mod strings;
 pub mod substrate;
+pub mod synth;
 pub mod talker;
 pub mod tape;
 pub mod tune;

@@ -52,6 +52,14 @@ const CASES: &[(&str, &str)] = &[
     ("tape-on", "automate tape_drive\n0 R:1.02 0.5:0.01@step\ntrack t\nC3:4"),
     ("tape-knob", "automate tape_drive\n0.2 0.6:4\ntrack t\nC3:4"),
     ("spectral", "track t spec_blur=0.6\nC3:4"),
+    (
+        "synth-8",
+        "synth it\nout = saw(pitch) | lowpass(900hz, 0.3)\ntrack t synth=it\n[C2 G2 C3 E3 G3 B3 D4 G4]:4",
+    ),
+    (
+        "stack-8",
+        "synth it\nout = harmonics(pitch, exp(-k*p)/k)\ntrack t synth=it\n[C2 G2 C3 E3 G3 B3 D4 G4]:4",
+    ),
     ("song", "songs/strobe-engine.song 174..184"),
 ];
 

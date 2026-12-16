@@ -151,6 +151,16 @@
 //                                # fits. A group or a phrase is a bar of its
 //                                # own each time: (BD=x... SD=..6.)x4.
 //
+//   synth twang                  # an instrument of the song's own (synth/;
+//     soft = 3khz 200hz..12khz   # docs/own-synth.md): every line is
+//     pick = hiss()*exp(-t/2ms) | lowpass(soft)
+//     out = delay(pick, 1/pitch, 0.99)   # `name = sound`, `out` is heard.
+//     release = 200ms            # A number alone is a knob.
+//   track harp synth=twang soft=6khz   # ...or the one in patches/NAME.patch
+//     C3 G3:0.5 Eb4:0.5 [C4 G4]:2
+//   automate harp.soft           # the block ends where a line starts with a
+//     800 6000:4                 # word of the format (track, automate ...)
+//
 //   track choir vox              # a vox track: notes play the CARRIER
 //     [A2 E3 A3]:2=HH-EH-L-OW    # (the synth chord) while the lyric drives
 //     [F2 C3 F3]:2=W-ER-L-D      # the formant voice through the vocoder.
@@ -940,6 +950,10 @@ pub enum EventKind {
         channel: u16,
         cents: f32,
     },
+    /// How long the note-on that follows on `channel` is written, for a
+    /// `synth` block that shapes its sound over the note (synth/). Sorts
+    /// right before its note-on; only synth tracks carry these.
+    Length { channel: u16, seconds: f64 },
     /// The song's beat clock: at this event the song is at `beat`, moving
     /// at `bpm` until the next one. Every song carries these, and so does a
     /// .mid file that counts in beats: one at the downbeat, then one wherever
@@ -983,6 +997,7 @@ impl EventKind {
             | EventKind::NoteOff { channel: c, .. }
             | EventKind::Bend { channel: c, .. }
             | EventKind::Tune { channel: c, .. }
+            | EventKind::Length { channel: c, .. }
             | EventKind::Guitar { channel: c, .. }
             | EventKind::Violin { channel: c, .. } => c == channel,
             EventKind::Param { channel: c, .. } => c == channel || c == 0,
@@ -1256,6 +1271,7 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             semitones,
             seconds,
         } => vm.bend_note(channel, note, semitones, seconds as f32),
+        &EventKind::Length { channel, seconds } => vm.set_note_length(channel, seconds),
         &EventKind::Clock { beat, bpm } => vm.set_song_clock(beat, bpm),
         &EventKind::DuckHit { channel } => vm.duck_hit(channel),
         EventKind::SliceOn { channel, hit } => vm.slice_on(*channel, hit),
@@ -1848,10 +1864,10 @@ enum TrackMode {
 }
 
 /// The words that start a line of the format, which no phrase can be named.
-const DIRECTIVES: &[&str] = &[
+pub(crate) const DIRECTIVES: &[&str] = &[
     "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "meter", "modes",
-    "partials", "phrase", "recording_chain", "section", "set", "stroke", "tail", "track", "tune",
-    "tuning",
+    "partials", "phrase", "recording_chain", "section", "set", "stroke", "synth", "tail", "track",
+    "tune", "tuning",
 ];
 
 // (beats, order-rank, kind); rank makes offs < params < ons at equal times
@@ -1969,9 +1985,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // every `{expr}` so far: a phrase keeps the number of its own
     let mut gens: Vec<crate::gen::Expr> = Vec::new();
 
+    // `synth` blocks first, wherever they are: a track above may play one,
+    // and their lines are nobody else's
+    let mut synths = crate::synth::Blocks::read(text, DIRECTIVES)?;
+    warnings.append(&mut synths.warnings);
+
     // `meter` lines first, wherever they are: every line may count in bars
     let mut bars = crate::bars::Bars::default();
-    for (i, raw) in text.lines().enumerate() {
+    for (i, raw) in text.lines().enumerate().filter(|(i, _)| !synths.holds(*i)) {
         let words: Vec<&str> = strip_comment(raw).split_whitespace().collect();
         if let Some((&"meter", rest)) = words.split_first() {
             bars.change(rest).map_err(|m| format!("line {}: {}", i + 1, m))?;
@@ -1992,7 +2013,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     for (line_no, raw) in text.lines().enumerate() {
         let err = |msg: String| format!("line {}: {}", line_no + 1, msg);
         let line = strip_comment(raw).trim();
-        if line.is_empty() {
+        if line.is_empty() || synths.holds(line_no) {
             continue;
         }
 
@@ -2117,8 +2138,16 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let (channel, pname) =
                         lane_target("set", name, &track_channels, &instruments).map_err(&err)?;
                     warnings.extend(idle_strip_knob("set", channel, pname).map(&err));
+                    let synth = synth_of(channel, &instruments);
+                    if let Some((s, i)) = synth.and_then(|s| Some((s, s.knob(pname)?))) {
+                        let (value, warning) = s.knob_value(i, v).map_err(&err)?;
+                        warnings.extend(warning.map(&err));
+                        events.push((0.0, 1, param_event(Param::Knob(i), value, channel)));
+                        continue;
+                    }
                     let param = Param::from_name(pname).ok_or_else(|| {
                         err(match pname {
+                            _ if synth.is_some() => format!("set {opt}: {}", synth.unwrap().knob_names()),
                             "bpm" => format!("set {opt}: the tempo has a line of its own, bpm {v}"),
                             "phase" => format!("set {opt}: a phase is a lane, automate {name}"),
                             _ => format!("set {opt}: unknown parameter '{pname}'"),
@@ -2543,9 +2572,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut gtr_gauge6: Option<crate::guitar::presets::Gauge6> = None;
                 let mut gtr_mics: Option<crate::guitar::body::Mics> = None;
                 let mut gtr_body_size: Option<f64> = None;
+                // `synth=NAME`: a sound of the song's own, whose knobs are
+                // options of this line
+                let track_synth = line
+                    .split_whitespace()
+                    .skip(2)
+                    .find_map(|o| o.strip_prefix("synth="))
+                    .map(|name| synths.find(name))
+                    .transpose()
+                    .map_err(&err)?;
                 // (on an instrument's line, attack= and release= shape its
                 // gate; on a tape track they are the slot's own)
-                let inst_line = line.split_whitespace().skip(2).any(|o| {
+                let inst_line = track_synth.is_some() || line.split_whitespace().skip(2).any(|o| {
                     o == "string"
                         || o.starts_with("string=")
                         || o == "modal"
@@ -2605,6 +2643,24 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 "{} is a tape-deck option; a vocal= track plays its take once, tuned",
                                 opt
                             )));
+                        }
+                    }
+                    if let Some(s) = &track_synth {
+                        if opt.starts_with("synth=") {
+                            if inst_kind.is_some() {
+                                return Err(err("a track plays one instrument".into()));
+                            }
+                            inst_kind = Some(crate::physical::InstrumentKind::Synth(s.clone()));
+                            // (the block's own, before what this line says)
+                            inst_opts.insert(0, (Param::Attack, s.attack));
+                            inst_opts.insert(1, (Param::Release, s.release));
+                            continue;
+                        }
+                        if let Some((i, v)) = opt.split_once('=').and_then(|(k, v)| Some((s.knob(k)?, v))) {
+                            let (value, warning) = s.knob_value(i, v).map_err(&err)?;
+                            warnings.extend(warning.map(&err));
+                            inst_opts.push((Param::Knob(i), value));
+                            continue;
                         }
                     }
                     if let Some(v) = opt.strip_prefix("vel=") {
@@ -2935,6 +2991,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // A private patch for this track: the file's
                         // voice-level parameters become this channel
                         let text = read_patch_file(v).map_err(err)?;
+                        if crate::synth::is_block(&text) {
+                            return Err(err(format!("patches/{v}.patch is a synth block: a track plays it with synth={v}")));
+                        }
                         for (param, value) in patch_lines(&text).map_err(err)? {
                             warnings.extend(
                                 clamp_warning(param, value)
@@ -2993,8 +3052,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         parse_sampler_option(cfg, opt, &mut smp_mode_set, &mut clamped)
                             .map_err(err)?;
                         warnings.extend(clamped.into_iter().map(err));
+                    } else if opt == "synth" {
+                        return Err(err("which synth? synth=NAME plays the block that starts `synth NAME`".into()));
                     } else {
-                        return Err(err(format!("unknown track option '{}'", opt)));
+                        let knobs = track_synth.as_ref().map_or(String::new(), |s| format!(": {}", s.knob_names()));
+                        return Err(err(format!("unknown track option '{}'{}", opt, knobs)));
                     }
                 }
                 if vln_preset.is_some() && players.is_some() {
@@ -3142,14 +3204,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
                         return Err(err(
-                            "an instrument track (string, modal=, additive, piano) cannot also be a \
+                            "an instrument track (string, modal=, additive, piano, synth=) cannot also be a \
                              sample=, kit=, vox or patch= track"
                                 .into(),
                         ));
                     }
                     if inst_excite.is_some() && !kind.excitable() {
                         return Err(err(
-                            "excite= drives a string or modal= body; an additive voice has none"
+                            "excite= drives a string or modal= body; an additive voice or a synth has none"
                                 .into(),
                         ));
                     }
@@ -3411,8 +3473,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     if pname == "bpm" {
                         return Err(err("`during` cannot drive the tempo lane".into()));
                     }
-                    let param = Param::from_name(pname)
-                        .ok_or_else(|| err(format!("unknown parameter '{}'", pname)))?;
+                    let param = lane_param(channel, pname, &instruments).map_err(&err)?;
                     // `{expr}` during a section runs through each one
                     let gen_value = match gen_index(toks[2]) {
                         Some(k) => Some(gens.get(k).ok_or_else(|| err("bad expression".into()))?),
@@ -3501,8 +3562,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     mode = TrackMode::Tempo { current: None };
                     continue;
                 }
-                let param = Param::from_name(pname)
-                    .ok_or_else(|| err(format!("unknown parameter '{}'", pname)))?;
+                let param = lane_param(channel, pname, &instruments).map_err(&err)?;
                 track_beat = 0.0;
                 mode = TrackMode::Automation {
                     param,
@@ -3796,6 +3856,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                         cents,
                                     },
                                 ));
+                            }
+                            // (the off beat, seconds below, like a bend's)
+                            if synth_of(channel, &instruments).is_some() {
+                                events.push((sound_beat, 2, EventKind::Length { channel, seconds: off_beat }));
                             }
                             events.push((
                                 sound_beat,
@@ -4105,7 +4169,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 match &mut e.2 {
                     EventKind::NoteOn { .. } | EventKind::SliceOn { .. } => note = start,
                     EventKind::NoteOff { .. } => e.0 = end(start.0, note),
-                    EventKind::Bend { seconds: off, .. } => *off = end(*off, start),
+                    EventKind::Bend { seconds: off, .. } | EventKind::Length { seconds: off, .. } => {
+                        *off = end(*off, start)
+                    }
                     EventKind::Guitar { ev, .. } => {
                         if let Some(off) = ev.span_mut() {
                             *off = end(*off, start);
@@ -4554,8 +4620,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut events: Vec<SongEvent> = events
         .into_iter()
         .map(|(beats, _, mut kind)| {
-            // A bend's off beat becomes its length in seconds
-            if let EventKind::Bend { seconds, .. } = &mut kind {
+            // A bend's off beat becomes its length in seconds, a note's too
+            if let EventKind::Bend { seconds, .. } | EventKind::Length { seconds, .. } = &mut kind {
                 *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
             }
             let mut time = time_of(beats);
@@ -4628,6 +4694,35 @@ fn idle_strip_knob(what: &str, channel: u16, name: &str) -> Option<String> {
     })
 }
 
+/// The `synth` block the track on `channel` plays, if it plays one.
+fn synth_of(channel: u16, instruments: &[crate::physical::InstrumentSpec]) -> Option<&crate::synth::Synth> {
+    match &instruments.get(crate::physical::instrument_for_channel(channel)?)?.kind {
+        crate::physical::InstrumentKind::Synth(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// What a lane's name means on `channel`: a synth's own knob, or one of the
+/// table's.
+fn lane_param(channel: u16, name: &str, instruments: &[crate::physical::InstrumentSpec]) -> Result<Param, String> {
+    let synth = synth_of(channel, instruments);
+    if let Some(i) = synth.and_then(|s| s.knob(name)) {
+        return Ok(Param::Knob(i));
+    }
+    let param = Param::from_name(name).ok_or_else(|| match synth {
+        Some(s) => format!("unknown parameter '{name}': {}", s.knob_names()),
+        None => format!("unknown parameter '{name}'"),
+    })?;
+    // (the panel's voice knobs turn nothing on a synth track but its gate)
+    let panel = param.apply_to_params(&mut ParamValues::default(), param.range().0);
+    match synth {
+        Some(s) if panel && !matches!(param, Param::Attack | Param::Release) => {
+            Err(format!("'{name}' is a knob of the panel's synth, which this track doesn't play: {}", s.knob_names()))
+        }
+        _ => Ok(param),
+    }
+}
+
 /// The channel and parameter a lane's name points at: `cutoff` turns the
 /// panel (channel 0), `lead.cutoff` track `lead`'s own, and
 /// `grains.gran_density` the granular send. `what` is the line's first word.
@@ -4660,6 +4755,10 @@ fn lane_target<'a>(
                     )
                 })?;
             if let Some(param) = Param::from_name(pname) {
+                // (a synth block's own names come first)
+                if synth_of(ch, instruments).is_some_and(|s| s.knob(pname).is_some()) {
+                    return Ok((ch, pname));
+                }
                 if let Some(i) = crate::physical::instrument_for_channel(ch) {
                     let takes = instruments.get(i).map_or(true, |s| s.kind.takes(param));
                     if crate::physical::is_instrument_param(param) && !takes {

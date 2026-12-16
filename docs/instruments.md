@@ -1,7 +1,7 @@
 # Instruments
 
 All of them are models: patina holds no samples. Each plays on a track of its own,
-with its own [strip](mixer.md).
+with its own [strip](mixer.md). Is the one you want missing? [Make it](own-synth.md).
 
 ## Piano
 

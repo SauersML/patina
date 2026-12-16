@@ -4456,6 +4456,7 @@ fn a_panic_silences_every_kind_of_track() {
         ("cello players=2", ""),
         ("piano", "automate x.pno_pedal\n  1\n"),
         ("plate plt_mute=0", ""),
+        ("synth=long", "synth long\n  out = sine(pitch)*env(1ms, 1ms, 1, 5s)\n"),
     ] {
         let notes = if kind == "vox" { "A3:3=AA1 A3:1=AA1" } else { "A3:3 A3:1" };
         let song = format!("bpm 120\nautomate reverb_wet\n  0\ntrack x {kind}\n  {notes}\n{lanes}");
@@ -4509,4 +4510,116 @@ fn all_notes_off_leaves_a_playing_song_alone() {
     let alone = hear(false);
     assert!(alone.iter().any(|x| x.0.abs() > 0.01));
     assert!(hear(true) == alone, "it took something of the song's");
+}
+
+const GROAN: &str = "synth groan\n  push = 5 0..16\n  attack = 9ms\n  out = saw(pitch) | drive(push)\n";
+
+#[test]
+fn a_synth_block_is_an_instrument() {
+    // (the block may stand below the track that plays it, `meter` is a word
+    // like any other in it, and the lines after it are the song's again)
+    let song = parse_song(concat!(
+        "bpm 60\n",
+        "track bass synth=groan push=7 gain=0.8 release=0.3\n",
+        "C2:2 E2\n",
+        "synth groan   # it does\n",
+        "  push = 5 0..16\n",
+        "  meter = sine(b*2)\n",
+        "  attack = 9ms\n",
+        "\n",
+        "  out = saw(pitch)*meter | drive(push)\n",
+        "automate bass.push\n",
+        "5 5:2 12:4\n",
+        "set bass.push=3\n",
+    ))
+    .unwrap();
+    assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+    assert!(matches!(&song.instruments[0].kind, crate::physical::InstrumentKind::Synth(s) if s.name == "groan"));
+    let at_start = |p: Param| -> Vec<f32> {
+        song.events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Param { param, value, .. } if param == p && e.time == 0.0 => Some(value),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(at_start(Param::Attack), [0.009]);
+    assert_eq!(at_start(Param::Release), [0.015, 0.3]);
+    assert_eq!(at_start(Param::Knob(0))[0], 7.0);
+    let top = song.events.iter().filter_map(|e| match e.kind {
+        EventKind::Param { param: Param::Knob(0), value, .. } => Some(value),
+        _ => None,
+    });
+    assert_eq!(top.last(), Some(12.0));
+    // each note is told how long it is held (all of it but the gap before the
+    // next one, which is 80 ms at most), and the engine the beat
+    let lengths: Vec<f64> = song
+        .events
+        .iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Length { seconds, .. } => Some(seconds),
+            _ => None,
+        })
+        .collect();
+    let times = |wanted: fn(&EventKind) -> bool| -> Vec<f64> {
+        song.events.iter().filter(|e| wanted(&e.kind)).map(|e| e.time).collect()
+    };
+    let on = times(|k| matches!(k, EventKind::NoteOn { .. }));
+    let off = times(|k| matches!(k, EventKind::NoteOff { .. }));
+    assert_eq!((lengths.len(), on.len(), off.len()), (2, 2, 2));
+    for (i, want) in [1.92, 0.92].into_iter().enumerate() {
+        assert!((lengths[i] - want).abs() < 1e-9, "{lengths:?}");
+        assert!((off[i] - on[i] - lengths[i]).abs() < 1e-9, "{on:?} {off:?} {lengths:?}");
+    }
+    assert!(song.events.iter().any(|e| matches!(e.kind, EventKind::Clock { .. })));
+    // no other instrument is told a length
+    let plain = parse_song("track a additive\nC2\n").unwrap();
+    assert!(!plain.events.iter().any(|e| matches!(e.kind, EventKind::Length { .. })));
+}
+
+#[test]
+fn a_synth_track_says_what_it_cannot_do() {
+    for (tail, line, says) in [
+        ("track a synth=grown\nC2\n", 5, "this song's synths are groan"),
+        ("track a synth\nC2\n", 5, "synth=NAME"),
+        ("track a synth=groan pish=3\nC2\n", 5, "synth groan's knobs are push"),
+        ("track a synth=groan push=x\nC2\n", 5, "not a number"),
+        ("track a synth=groan additive\nC2\n", 5, "one instrument"),
+        ("track a synth=groan excite=b\nC2\n", 5, "excite="),
+        ("track a synth=groan\nC2\nautomate a.pish\n0:1\n", 7, "knobs are push"),
+        ("track a synth=groan\nC2\nautomate a.cutoff\n0:900\n", 7, "panel's synth"),
+        ("track a synth=groan\nC2\nset a.pish=1\n", 7, "knobs are push"),
+        ("synth groan\nout = saw(pitch)\n", 5, "there is a synth groan above"),
+    ] {
+        let Err(m) = parse_song(&format!("{GROAN}{tail}")) else { panic!("this should not parse: {tail}") };
+        assert!(m.starts_with(&format!("line {line}: ")) && m.contains(says), "{tail}gave: {m}");
+    }
+    let song = parse_song(&format!("{GROAN}track a synth=groan push=99\nC2\n")).unwrap();
+    assert!(song.warnings[0].contains("push goes from 0 to 16"), "{:?}", song.warnings);
+}
+
+/// Rendered ahead on a thread of its own or at the desk, a synth that reads
+/// the beat plays the same samples, through a tempo that moves.
+#[test]
+fn a_synth_keeps_the_beat_on_any_thread() {
+    let text = concat!(
+        "bpm 140\n",
+        "synth step\n",
+        "  out = saw(pitch) | lowpass(seq(b*4, 400hz, 2khz, 900hz), 0.4)\n",
+        "track a synth=step\n",
+        "C2:3 E2 R:0.5 G2:1.5\n",
+        "track b modal=bell\n",
+        "R C5 R C5\n",
+        "automate bpm\n",
+        "140 90:4\n",
+    );
+    let song = parse_song(text).unwrap();
+    let render = |threads: usize| -> Vec<(u32, u32)> {
+        let r = render_offline_threads(&song, 48000.0, None, threads);
+        r.map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    let one = render(1);
+    assert!(one.len() > 48000);
+    assert!(one == render(4), "threads change the sound");
 }

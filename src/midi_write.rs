@@ -684,12 +684,16 @@ mod tests {
             midi_of(&format!(
                 "bpm 97\ngate 1\ntrack pno piano=felt {knobs}\n[C4 E4]:1 C4:1 C5:2 | R:3 G4:1\n\
                  automate pno.pno_pedal\n0 R:1 1 R:1 0.5\n\
-                 track lead {knobs}\nC4:2 D4:2>G4 | E4:0.3333 R:0.6667 F4:3\n{bus}"
+                 track lead {knobs}\nC4:2 D4:2>G4 | E4:0.3333 R:0.6667 F4:3\n\
+                 synth it\n  out = sine(pitch)*(1 - p)\n\
+                 track own synth=it {knobs}\nR:1 C3:2 R:1 | E3:4\n{bus}"
             ))
         };
         let plain = song("", "");
         assert_eq!(plain.bars, 2);
-        for (knobs, bus) in [("wow=0.8", ""), ("", "bus old tracks=pno,lead wow=0.8 flutter=0.3\n")] {
+        let own = plain.tracks.iter().find(|t| t.name == "own").unwrap();
+        assert_eq!((own.notes, &own.absent), (2, &None));
+        for (knobs, bus) in [("wow=0.8", ""), ("", "bus old tracks=pno,lead,own wow=0.8 flutter=0.3\n")] {
             let taped = song(knobs, bus);
             assert_eq!(taped.bars, 2, "{knobs}{bus}");
             let (a, b) = (read(&plain.bytes), read(&taped.bytes));

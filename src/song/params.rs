@@ -28,9 +28,12 @@ pub struct ParamDef {
 /// disagree — the mismatch is unrepresentable, not merely tested-for.
 macro_rules! param_table {
     ($( $(#[$meta:meta])* $variant:ident : $name:literal, $cc:expr, ($lo:expr, $hi:expr, $curve:ident); )+) => {
-        #[derive(Clone, Copy, Debug, PartialEq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Param {
             $( $(#[$meta])* $variant, )+
+            /// Knob n of the `synth` block a track plays (synth/). The block
+            /// names it, so it has no row below.
+            Knob(u8),
         }
 
         /// Every parameter's name/cc row, in table order (`--params`,
@@ -46,6 +49,8 @@ macro_rules! param_table {
             pub fn range(self) -> (f32, f32, Curve) {
                 match self {
                     $( Param::$variant => ($lo, $hi, Curve::$curve), )+
+                    // (the synth holds it in the range its block gives)
+                    Param::Knob(_) => (-1e6, 1e6, Curve::Lin),
                 }
             }
         }
@@ -1185,6 +1190,8 @@ impl Param {
             | Param::PltSpread
             | Param::PltSplit
             | Param::PltMute => vm.set_instrument_all(self, value),
+            // (one track's own: there is none for all of them)
+            Param::Knob(_) => {}
         }
     }
 
