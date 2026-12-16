@@ -1,0 +1,71 @@
+name: hare on a mac
+# A throwaway: the piano's string loop and its transform on Apple Silicon. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-mac"]
+permissions: { contents: read }
+concurrency: { group: hare-mac, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  BEFORE: 5e19a1a44d8c9986984caf69a23f07e13979e301
+  FFT: 652ca061d42cafecc1d858c95fef615276599fcb
+  MAIN: 879cc0463c9548054ad248eaa0ed21d0404de4aa
+  LANES: 08b2641822629ec3c03e5d2fa6c9f47e610c2603
+  WATCH: 610b32428834cfcb34c626b258a387a25394faaf
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: One folder each
+        run: |
+          uname -m; sysctl -n machdep.cpu.brand_string
+          for t in before:$BEFORE fft:$FFT main:$MAIN lanes:$LANES was:$WATCH new:$WATCH; do
+            git cat-file -e "${t#*:}^{commit}" 2>/dev/null || git fetch -q origin "${t#*:}"
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+          done
+          git diff "$LANES~1" "$LANES" | git -C ../new apply --3way
+          git -C ../new diff --cached --stat
+      - name: The piano's tests with the new loop
+        if: success() || failure()
+        run: |
+          cd ../lanes; cargo test --lib -- piano:: 2>&1 | grep -E '^test |^error|^warning: unused|panicked' -A3
+          cargo test --lib -- modes_turn_the_same 2>&1 | grep '1 passed'
+      - name: Four builds of bounce, two songs, the same samples or not
+        if: success() || failure()
+        run: |
+          for t in before fft main lanes; do
+            (cd ../$t && CARGO_TARGET_DIR=$PWD/target cargo build --release --no-default-features --example bounce 2>&1 | tail -1)
+          done
+          shasum -a 256 ../{before,fft,main,lanes}/target/release/examples/bounce
+          cd ../main
+          for s in songs/first-rain films/water/water; do n=$(basename $s)
+            for t in before fft main lanes; do
+              ../$t/target/release/examples/bounce $s.song ../$n-$t.wav --range 0s..60s --no-normalize --threads 1 | tail -2
+            done
+            for p in "before fft" "main lanes"; do set -- $p
+              python3 - ../$n-$1.wav ../$n-$2.wav <<'PY'
+          import array, math, sys
+          a, b = (array.array("f", open(f, "rb").read()[44:]) for f in sys.argv[1:])
+          assert len(a) == len(b), (len(a), len(b))
+          top, off = max(map(abs, a)), max(abs(x - y) for x, y in zip(a, b))
+          print(sys.argv[1:], len(a), "peak", top, "bit-identical" if a.tobytes() == b.tobytes() else f"differs, {20 * math.log10(off / top):.1f} dB")
+          PY
+            done
+          done
+      - name: The stopwatch, ten keys, as it was and with the new loop
+        if: success() || failure()
+        run: |
+          for t in was new; do
+            (cd ../$t && CARGO_TARGET_DIR=$PWD/target cargo test --release --no-default-features --lib --no-run 2>&1 | tail -1)
+          done
+          n=0
+          for t in was new new was; do n=$((n + 1))
+            x=$(ls -t ../$t/target/release/deps/patina-* | grep -v '\.[a-z]*$' | head -1)
+            echo "== $n $t"; (cd ../$t && "$x" where_ten_keys_go --nocapture) | grep -E '^(Grand|Felt)|^round|^ *[3-9] |passed'
+          done
