@@ -7,6 +7,9 @@
 //!       real takes, each with a.f0.csv (seconds, Hz; 0 = unvoiced) and
 //!       a.notes.csv (start s, Hz, length s) beside it
 //!
+//!   ... --example hearing -- --timing [vox/a.wav ...]
+//!       how far from a written melody `timing=1` puts the vowels, and why
+//!
 //! Columns: `50c` true voiced frames heard within 50 cents, `oct` heard an
 //! octave or more away, `miss` heard as unvoiced, `false` unvoiced frames
 //! heard as voiced, `p50`/`p95` the pitch error in cents where it is right;
@@ -431,8 +434,140 @@ impl Score {
     }
 }
 
+/// The beat of a note is where its vowel starts.
+fn vowel(n: &Sung) -> f64 {
+    n.start + if n.onset == 'm' { 0.03 } else { 0.0 }
+}
+
+/// A melody the singer missed by about `spread` seconds, note for note.
+fn missed(take: &Take, spread: f64, rng: &mut Rng) -> Vec<tune::Written> {
+    let mut starts: Vec<f64> = Vec::new();
+    for n in &take.notes {
+        let bell: f64 = (0..4).map(|_| rng.bipolar() as f64).sum::<f64>() / 1.155;
+        let at = vowel(n) + spread * bell.clamp(-2.0, 2.0);
+        starts.push(starts.last().map_or(at, |last| at.max(last + 0.08)));
+    }
+    let end = |k: usize| match take.notes.get(k + 1) {
+        Some(next) if next.start - take.notes[k].end < 0.15 => starts[k + 1],
+        _ => starts[k] + take.notes[k].end - take.notes[k].start,
+    };
+    (0..starts.len())
+        .map(|k| tune::Written { start: starts[k], end: end(k), cents: take.notes[k].cents })
+        .collect()
+}
+
+/// Guesses at where a note's vowel starts: the note's own start, the first
+/// frame within so many dB of its loudest, and the steepest rise.
+const GUESSES: [&str; 5] = ["start", "-9 dB", "-6 dB", "-3 dB", "steep"];
+
+fn guesses(an: &tune::Analysis, n: &tune::notes::Note) -> [f64; 5] {
+    let (hop, level) = (an.track.hop, &an.track.level_db);
+    let to = n.b.min(n.a + (0.4 / hop) as usize);
+    let loud = level[n.a..to].iter().copied().fold(f64::MIN, f64::max);
+    let early = n.a..(n.a + n.b).div_ceil(2).min(n.a + (0.2 / hop) as usize);
+    let within = |db: f64| early.clone().find(|&j| level[j] >= loud - db).unwrap_or(n.a);
+    let rise = |j: usize| level[(j + 2).min(level.len() - 1)] - level[j.saturating_sub(2)];
+    let steep = early.clone().max_by(|&i, &j| rise(i).total_cmp(&rise(j))).unwrap_or(n.a);
+    let steep = if loud - level[n.a] > 6.0 { steep } else { n.a };
+    [n.a, within(9.0), within(6.0), within(3.0), steep].map(|j| j as f64 * hop)
+}
+
+const CAUSES: [&str; 5] = [
+    "in place (10 ms)",
+    "consonant: the note starts before its vowel, or after",
+    "waited: the note before it had not ended",
+    "went to another written note",
+    "no note starts within 100 ms of it",
+];
+
+/// Milliseconds: how many, the median, nine in ten, the worst, share over 50.
+fn spread_of(off: &[f64]) -> String {
+    let mut v: Vec<f64> = off.iter().map(|x| 1000.0 * x.abs()).collect();
+    v.sort_by(f64::total_cmp);
+    if v.is_empty() {
+        return format!("{:>5}", 0);
+    }
+    let at = |q: f64| v[((q * v.len() as f64) as usize).min(v.len() - 1)];
+    let over = 100.0 * v.iter().filter(|x| **x > 50.0).count() as f64 / v.len() as f64;
+    format!("{:>5} {:>6.0} {:>6.0} {:>6.0} {:>6.1}", v.len(), at(0.5), at(0.9), v[v.len() - 1], over)
+}
+
+fn timing(takes: &[Take]) {
+    let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    println!("{:<46} {:>5} {:>6} {:>6} {:>6} {:>6}", "ms from the beat", "n", "p50", "p90", "worst", ">50 %");
+    for spread in [0.04, 0.08] {
+        let mut rng = Rng::new(7);
+        // per vowel: how it begins, off as sung, off as tuned, why
+        let mut all: Vec<(char, f64, f64, usize)> = Vec::new();
+        for (take, an) in takes.iter().zip(&heard) {
+            for _ in 0..3 {
+                let melody = missed(take, spread, &mut rng);
+                let req = tune::Request { timing: Some(1.0), melody: melody.clone(), ..Default::default() };
+                let (plans, _) = tune::plan(an, &req, &|_| 0.5);
+                let map = tune::time_map(&an.notes, &plans, 1.0);
+                for (n, w) in take.notes.iter().zip(&melody) {
+                    let at = vowel(n);
+                    let off = map.to_out(at) - w.start;
+                    let far = |k: &usize| (an.notes[*k].start - at).abs();
+                    let near = (0..an.notes.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+                    let why = match near.filter(|k| far(k) <= 0.1) {
+                        _ if off.abs() <= 0.01 => 0,
+                        None => 4,
+                        Some(k) if (plans[k].out_start - w.start).abs() <= 0.005 => 1,
+                        Some(k) if k > 0 && plans[k].out_start - plans[k - 1].out_end < 0.002 => 2,
+                        Some(_) => 3,
+                    };
+                    all.push((n.onset, at - w.start, off, why));
+                }
+            }
+        }
+        let of = |pick: &dyn Fn(&(char, f64, f64, usize)) -> Option<f64>| -> String {
+            spread_of(&all.iter().filter_map(|v| pick(v)).collect::<Vec<_>>())
+        };
+        println!("\nsung about {:.0} ms off", 1000.0 * spread);
+        println!("  {:<44} {}", "as sung", of(&|v| Some(v.1)));
+        println!("  {:<44} {}", "timing=1", of(&|v| Some(v.2)));
+        for (i, cause) in CAUSES.iter().enumerate() {
+            println!("    {:<42.42} {}", cause, of(&|v| (v.3 == i).then_some(v.2)));
+        }
+        let mut kinds: Vec<char> = all.iter().map(|v| v.0).collect();
+        kinds.sort();
+        kinds.dedup();
+        for kind in kinds {
+            println!("    begins with {:<30} {}", kind, of(&|v| (v.0 == kind).then_some(v.2)));
+        }
+    }
+    println!("\nwhere the vowel starts, by five guesses (vowels with a note within 100 ms)");
+    let mut found: Vec<(char, [f64; 5])> = Vec::new();
+    for (take, an) in takes.iter().zip(&heard) {
+        for n in &take.notes {
+            let off = |k: &tune::notes::Note| (k.start - vowel(n)).abs();
+            let near = an.notes.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+            if let Some(k) = near.filter(|k| off(k) <= 0.1) {
+                found.push((n.onset, guesses(an, k).map(|t| t - vowel(n))));
+            }
+        }
+    }
+    let mut kinds: Vec<char> = found.iter().map(|v| v.0).collect();
+    kinds.sort();
+    kinds.dedup();
+    for kind in std::iter::once(None).chain(kinds.into_iter().map(Some)) {
+        println!("  {}", kind.map_or("all".to_string(), |c| format!("begins with {c}")));
+        for (i, name) in GUESSES.iter().enumerate() {
+            let off: Vec<f64> =
+                found.iter().filter(|v| kind.map_or(true, |c| v.0 == c)).map(|v| v.1[i]).collect();
+            let mean = 1000.0 * off.iter().sum::<f64>() / off.len().max(1) as f64;
+            println!("    {:<34} {:>+6.0} {}", name, mean, spread_of(&off));
+        }
+    }
+}
+
 fn main() {
-    let paths: Vec<String> = std::env::args().skip(1).collect();
+    let mut paths: Vec<String> = std::env::args().skip(1).collect();
+    let on_time = paths.first().map_or(false, |p| p == "--timing");
+    if on_time {
+        paths.remove(0);
+    }
     let takes: Vec<Take> = if paths.is_empty() {
         let boxes = [
             voice_box("box, low", 36, 0.12, -2.0),
@@ -443,6 +578,9 @@ fn main() {
     } else {
         paths.iter().map(|p| recorded(p)).collect()
     };
+    if on_time {
+        return timing(&takes);
+    }
     println!(
         "{:<14} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5}   {:>4} {:>5} {:>6} {:>6}",
         "take", "50c%", "oct%", "miss%", "false%", "p50", "p95", "sung", "heard", "onset", "+pitch"
