@@ -1,5 +1,31 @@
 use super::*;
 
+/// The voice box is left out until something speaks, and no sample shows
+/// it: at rest every one of its circuits only ever added zeros.
+#[test]
+fn an_unused_voice_box_is_left_out_without_a_trace() {
+    let render = |mode: f32, awake: bool| -> Vec<(u32, u32)> {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        vm.set_vox_mode(mode);
+        vm.set_vox_dry(1.0);
+        vm.set_vox_breath(1.0);
+        if awake {
+            vm.wake_vox();
+        }
+        vm.note_on(60, 0.8);
+        (0..4800).map(|_| vm.render_next()).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    for mode in [0.0, 1.0, 2.0, 3.0] {
+        assert!(render(mode, true) == render(mode, false), "circuit {mode}");
+    }
+
+    let mut vm = VoiceManager::new(48000.0, 4);
+    vm.note_on(60, 0.8);
+    assert!(!vm.vox_awake);
+    vm.note_on_channel(57, 0.8, VOX_CHANNEL);
+    assert!(vm.vox_awake);
+}
+
 /// The output bus's DC blocker takes DC and leaves the lowest notes:
 /// a 35 Hz sine (Db1) comes through within half a dB, and a constant
 /// offset is gone a fifth of a second later.
