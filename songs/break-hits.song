@@ -1,0 +1,17 @@
+# Lab only: every drum of the break kit alone, at 1, 0.6, 0.3 and 0.15,
+# two seconds apart, with neither room nor dust.
+bpm 120
+tail 2
+automate reverb_wet
+0
+automate br_room
+0
+automate br_dust
+0
+track beat kit=break
+BD:4@1 BD:4@0.6 BD:4@0.3 BD:4@0.15
+SD:4@1 SD:4@0.6 SD:4@0.3 SD:4@0.15
+CH:4@1 CH:4@0.6 CH:4@0.3 CH:4@0.15
+OH:4@1 OH:4@0.6 OH:4@0.3 OH:4@0.15
+RD:4@1 RD:4@0.6 RD:4@0.3 RD:4@0.15
+CR:4@1 CR:4@0.6 CR:4@0.3 CR:4@0.15
