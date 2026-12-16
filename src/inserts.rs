@@ -260,6 +260,163 @@ impl Dist {
     }
 }
 
+/// Three bands, each pulled towards the same level (`ott=`): what is louder
+/// comes down, what is softer comes up, so a sound stays dense and bright
+/// whatever its filters do. `amount` (0..1) is how much of the way, in dB:
+/// at 0.5, two moments 20 dB apart end up 10 dB apart.
+///
+/// The bands are three octaves each, 30 Hz to 15 kHz, and get a third of
+/// -18 dBFS each: a sound with as much in every octave stays as loud as the
+/// alignment level (EBU R 68), and any other leans towards it. One-pole cuts
+/// part them. They are shallow, but they add up to the input exactly, and no
+/// band ever stands against another: whatever the gains, a lone tone never
+/// falls into a hole between two of them.
+///
+/// A band is never turned up more than 12 dB, and the further it is under
+/// FLOOR the less it moves: hiss at -80 dBFS comes up by 0.1 dB, at -70 by
+/// 1, at -60 by 6.
+///
+/// A gain comes down as fast as the level is known and goes up slower. So a
+/// hit after a pause comes in at its own level, not on a gain that shot up as
+/// it began. Over a tail that has already come up it starts louder, until the
+/// gain is down again: nothing here looks ahead.
+///
+/// A plain part of the strip, not a box: turning it in while playing asks
+/// for no memory.
+#[derive(Clone)]
+pub struct Ott {
+    /// In the path from the moment its amount leaves 0 until it is back
+    /// there and every gain is 1 again.
+    on: bool,
+    amount: f32,
+    amount_cur: f32,
+    /// What lies under each cut, of both sides.
+    under: [[f32; 2]; 2],
+    cut_k: [f32; 2],
+    /// Each band's mean power, both sides together.
+    power: [f32; 3],
+    /// Its gain, on its way to what the power asked for.
+    gain: [f32; 3],
+    step: [f32; 3],
+    /// Samples until the gains are worked out again.
+    left: usize,
+    power_k: f32,
+    rise_k: f32,
+    amount_k: f32,
+}
+
+impl Ott {
+    /// Where the bands part, Hz.
+    const CUTS: [f32; 2] = [240.0, 1920.0];
+    /// The power each is pulled to: a third of -18 dBFS.
+    const TARGET: f32 = 0.005_283;
+    /// 12 dB up.
+    const MOST: f32 = 4.0;
+    /// How long a band's power is averaged.
+    const MEAN_S: f32 = 0.010;
+    /// How slowly a gain goes up. (As fast as it comes down, it shoots up
+    /// while a sound begins, and it follows the swings of a low tone and bends
+    /// it: at 0.5, 41 Hz at -12 dBFS got 2.3 % of harmonics, and gets 0.7 %
+    /// this way. Slower still, less comes up between fast notes.)
+    const RISE_S: f32 = 0.020;
+    /// -60 dBFS: here a band moves half as far as it would, 10 dB lower a
+    /// tenth.
+    const FLOOR: f32 = 1e-6;
+    /// The gains are worked out every 8 samples and reached in a line.
+    const EVERY: usize = 8;
+
+    pub fn new(sample_rate: f32) -> Self {
+        use crate::smoothing::{approach, one_pole, KNOB_SMOOTH_S};
+        Self {
+            on: false,
+            amount: 0.0,
+            amount_cur: 0.0,
+            under: [[0.0; 2]; 2],
+            cut_k: Self::CUTS.map(|hz| one_pole(hz, sample_rate)),
+            power: [0.0; 3],
+            gain: [1.0; 3],
+            step: [0.0; 3],
+            left: 0,
+            power_k: approach(Self::MEAN_S, sample_rate),
+            rise_k: approach(Self::RISE_S, sample_rate / Self::EVERY as f32),
+            amount_k: approach(KNOB_SMOOTH_S, sample_rate / Self::EVERY as f32),
+        }
+    }
+
+    /// Turn it, gliding there, or `at_once` (before the first note).
+    pub fn set_amount(&mut self, v: f32, at_once: bool) {
+        if !v.is_finite() {
+            return;
+        }
+        self.amount = v.clamp(0.0, 1.0);
+        if self.amount > 0.0 && !self.on {
+            // in from out: nothing is left from the last time
+            self.on = true;
+            self.amount_cur = 0.0;
+            self.under = [[0.0; 2]; 2];
+            (self.power, self.gain, self.step) = ([0.0; 3], [1.0; 3], [0.0; 3]);
+            self.left = 0;
+        }
+        if at_once {
+            self.amount_cur = self.amount;
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.on
+    }
+
+    /// One stereo sample in bus units.
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        if self.left == 0 {
+            self.work_out_the_gains();
+        }
+        self.left -= 1;
+        for (gain, step) in self.gain.iter_mut().zip(self.step) {
+            *gain += step;
+        }
+        let mut out = [0.0f32; 2];
+        let mut power = [0.0f32; 3];
+        for (c, x) in [l, r].into_iter().enumerate() {
+            for (under, k) in self.under.iter_mut().zip(self.cut_k) {
+                under[c] += k * (x - under[c]);
+            }
+            let [low, upto] = [self.under[0][c], self.under[1][c]];
+            for (i, band) in [low, upto - low, x - upto].into_iter().enumerate() {
+                out[c] += band * self.gain[i];
+                power[i] += 0.5 * band * band;
+            }
+        }
+        for (mean, now) in self.power.iter_mut().zip(power) {
+            *mean += (now - *mean) * self.power_k;
+        }
+        (out[0], out[1])
+    }
+
+    fn work_out_the_gains(&mut self) {
+        use crate::smoothing::flush;
+        self.left = Self::EVERY;
+        if self.amount == 0.0 && self.gain.iter().all(|g| (g - 1.0).abs() < 1e-5) {
+            // turned out, and a wire again: it leaves the path
+            self.on = false;
+            return;
+        }
+        self.amount_cur = flush(self.amount_cur + (self.amount - self.amount_cur) * self.amount_k);
+        for i in 0..3 {
+            let power = flush(self.power[i]);
+            self.power[i] = power;
+            let all = (0.5 * self.amount_cur * (Self::TARGET / (power + 1e-20)).ln()).exp().min(Self::MOST);
+            let to = 1.0 + (all - 1.0) * power / (power + Self::FLOOR);
+            let way = to - self.gain[i];
+            // (the last bit of the way up in one go: a slow one would be too
+            // small for an f32 next to 1, and never arrive)
+            let way = if way > 1e-4 { way * self.rise_k } else { way };
+            self.step[i] = way / Self::EVERY as f32;
+        }
+        self.under = self.under.map(|sides| sides.map(flush));
+    }
+}
+
 /// One RBJ biquad, transposed direct form II, stereo, in f64 (a 20 Hz
 /// shelf at 192 kHz puts the poles a hair from the unit circle).
 #[derive(Clone, Copy)]
@@ -1294,6 +1451,110 @@ mod tests {
         assert!(!m.is_active());
         m.set(200.0, false);
         assert!((0..4800).all(|_| m.process(0.0, 0.0) == (0.0, 0.0)));
+    }
+
+    fn through_ott(amount: f32, hz: f32, dbfs: f32) -> f32 {
+        let mut o = Ott::new(SR);
+        o.set_amount(amount, true);
+        let level = 10f32.powf(dbfs / 20.0) * 2f32.sqrt();
+        let y: Vec<f32> = sine(hz, level, 48000).iter().map(|&v| o.process(v, v).0).collect();
+        20.0 * rms(&y[24000..]).log10()
+    }
+
+    /// Half of the way at 0.5: 20 dB apart in, 10 dB apart out.
+    #[test]
+    fn ott_pulls_loud_and_soft_together() {
+        for (hz, want) in [(80.0, [-25.4, -20.2, -15.1]), (9000.0, [-24.4, -19.0, -13.8])] {
+            for (dbfs, want) in [-30.0, -20.0, -10.0].into_iter().zip(want) {
+                let got = through_ott(0.5, hz, dbfs);
+                assert!((got - want).abs() < 0.3, "{hz} Hz at {dbfs}: {got:.2}, not {want}");
+            }
+        }
+    }
+
+    /// The bands never cancel: a lone tone comes out about as loud wherever
+    /// it lies, between two bands too.
+    #[test]
+    fn ott_has_no_hole_between_its_bands() {
+        for amount in [0.5, 0.8, 1.0] {
+            for hz in [60.0, 120.0, 240.0, 480.0, 680.0, 960.0, 1920.0, 3840.0, 7680.0] {
+                let off = through_ott(amount, hz, -20.0) + 20.0;
+                assert!((-1.5..3.5).contains(&off), "{hz} Hz at {amount}: {off:+.1} dB");
+            }
+        }
+    }
+
+    /// Turned to 0 under a tone it leaves the path, and comes back into it,
+    /// without a step.
+    #[test]
+    fn ott_leaves_the_path_at_0() {
+        let x = sine(80.0, 0.5, 96000);
+        let own = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let mut o = Ott::new(SR);
+        o.set_amount(0.5, true);
+        let mut last = 0.0;
+        for (i, &v) in x.iter().enumerate() {
+            match i {
+                24100 => o.set_amount(0.0, false),
+                72100 => o.set_amount(0.5, false),
+                _ => {}
+            }
+            let y = if o.is_active() { o.process(v, v).0 } else { v };
+            assert!((y - last).abs() < 1.1 * own, "a step of {} at sample {i}", y - last);
+            last = y;
+            assert!(i != 72000 || (!o.is_active() && y == v));
+        }
+        assert!(o.is_active());
+    }
+
+    /// Hits every half second, a thump and a click: the most the peak of one
+    /// comes up, dB. After silence it comes in at about its own level. Over a
+    /// tail at -40 dBFS the gains are up when it comes, and its start is
+    /// louder.
+    #[test]
+    fn ott_lets_a_hit_in_at_its_level() {
+        let every = SR as usize / 2;
+        let tone = |hz: f32, t: f32| (std::f32::consts::TAU * hz * t).sin();
+        for (tail, amount, most) in [(0.0, 0.5, 0.6), (0.0, 1.0, 1.5), (0.01, 0.5, 3.0), (0.01, 1.0, 7.7)] {
+            let x: Vec<f32> = (0..6 * every)
+                .map(|i| {
+                    let (t, all) = ((i % every) as f32 / SR, i as f32 / SR);
+                    let hit = 0.35 * tone(60.0, t) * (-t / 0.05).exp() + 0.15 * tone(3000.0, t) * (-t / 0.02).exp();
+                    hit + tail * (tone(220.0, all) + tone(3000.0, all))
+                })
+                .collect();
+            let mut o = Ott::new(SR);
+            o.set_amount(amount, true);
+            let y: Vec<f32> = x.iter().map(|&v| o.process(v, v).0).collect();
+            let peak = |v: &[f32]| v[..960].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            for (n, (x, y)) in x.chunks(every).zip(y.chunks(every)).enumerate().skip(1) {
+                let up = 20.0 * (peak(y) / peak(x)).log10();
+                assert!(up < most, "hit {n} over a tail of {tail}, ott={amount}: {up:+.2} dB");
+            }
+        }
+    }
+
+    /// Hiss in a pause stays where it is, and silence becomes silence.
+    #[test]
+    fn ott_leaves_pauses_alone() {
+        let mut o = Ott::new(SR);
+        o.set_amount(1.0, true);
+        let mut seed = 1u32;
+        let hiss: Vec<f32> = (0..48000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed as f32 / u32::MAX as f32 - 0.5) * 3.46e-4 // -80 dBFS
+            })
+            .collect();
+        let y: Vec<f32> = hiss.iter().map(|&v| o.process(v, v).0).collect();
+        let up = 20.0 * (rms(&y) / rms(&hiss)).log10();
+        assert!((-0.1..0.5).contains(&up), "hiss moved by {up:.2} dB");
+        for v in sine(220.0, 0.5, 24000) {
+            o.process(v, v);
+        }
+        let last = (0..48000).map(|_| o.process(0.0, 0.0)).last();
+        assert_eq!(last, Some((0.0, 0.0)));
+        assert!(o.power == [0.0; 3] && o.under == [[0.0; 2]; 2]);
     }
 
     /// The lo-fi converters change the grain, not the level: rate
