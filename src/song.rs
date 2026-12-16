@@ -131,7 +131,8 @@
 //                                # alone. kit=break is such a board with a
 //                                # small acoustic kit in a room (BD SD CH
 //                                # OH PH RD CR), whose quiet hits are
-//                                # ghost notes.
+//                                # ghost notes. kit=909-first is Patina's
+//                                # first 909, for songs mixed on it.
 //                                # kit=<track> plays an earlier kit
 //                                # track's board instead: one machine, one
 //                                # strip, one stem, and a closed hat on one
@@ -1187,6 +1188,8 @@ pub struct SongMix {
     pub buses: Vec<(u16, Vec<u16>)>,
     /// `duck_at=`: strips keyed by the song's listed hits.
     pub duck_lists: Vec<u16>,
+    /// `kit=909-first`: the boards that play the first 909.
+    pub first_kits: Vec<u16>,
     /// `wow=` `flutter=` `age=` `hiss=`: (channel, how late its tape plays);
     /// found by worn::even_out.
     pub worn: Vec<(u16, u32)>,
@@ -1409,6 +1412,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
         for &(_, channel) in &song.tracks {
             vm.add_kit(channel);
         }
+        vm.set_first_kits(&song.mix.first_kits);
     }
     // A throat lane on the voice box or a slot needs its recording's
     // glottal epochs, found once here rather than mid-song
@@ -3145,8 +3149,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             kit_boards += 1;
                             // the 909 says so too: a new board starts where
                             // the panel's knobs stand
-                            mix_opts.push((Param::DrumKit, own as u8 as f32));
+                            let turned = own == crate::drums::Kit::Break;
+                            mix_opts.push((Param::DrumKit, turned as u8 as f32));
                             let board = crate::drums::kit_channel(kit_boards - 1);
+                            if own == crate::drums::Kit::First {
+                                mix.first_kits.push(board);
+                            }
                             kits.push((board, own));
                             board
                         } else {

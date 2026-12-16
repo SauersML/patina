@@ -113,7 +113,7 @@ automate lead.cutoff
 # ---- 909: a player, not a clock. Every bar authored on a 16th grid:
 # ghosts, flams, 32nd rolls, doubled kicks, displaced hits, hat bursts,
 # a silent bar before the big fill, rim clicks alone in the breakdown. ----
-track kick kit=909 vel=0.8 len=0.25
+track kick kit=909-first vel=0.8 len=0.25
 >B
 BD@0.95 . . . . . BD@0.8 . . . BD@0.55 . . . . .
 BD@0.95 . . . . . . BD@0.8 . . . . BD@0.8 . . .

@@ -1749,6 +1749,39 @@ fn a_break_kit_plays_its_own_drums() {
     assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
 }
 
+/// `kit=909-first` is Patina's first 909, on a board of its own beside any
+/// other kit. It has no pedal, and the engine's next song is rid of it.
+#[test]
+fn the_first_909_plays_where_a_track_asks_for_it() {
+    let text = |a: &str, b: &str| {
+        format!("bpm 120\ntail 0.5\ntrack a kit={a}\nBD SD CP OH\ntrack b kit={b}\nSD CH BD CP\n")
+    };
+    let stems = |a: &str, b: &str| {
+        let song = parse_song(&text(a, b)).unwrap();
+        ["a", "b"].map(|track| stem_bits(&song, channel_of(&song, track)))
+    };
+    let [a, b] = stems("909", "909");
+    let [first, beside] = stems("909-first", "909");
+    assert!(first != a && beside == b);
+    let [beside, first] = stems("909", "909-first");
+    assert!(first != b && beside == a);
+    assert!(parse_song("track a kit=909-first\nBD PH\n").is_err());
+
+    let play = |songs: &[String]| -> Vec<(u32, u32)> {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        let mut players: Vec<Player> = songs.iter().map(|s| Player::new(&mut vm, parse_song(s).unwrap())).collect();
+        let mut player = players.pop().unwrap();
+        let frames = (0..((LEAD_IN_S + 2.0) * 48000.0) as usize).map(|_| {
+            player.step(&mut vm);
+            vm.render_next()
+        });
+        frames.map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    let (old, new) = (text("909-first", "909-first"), text("909", "909"));
+    assert!(play(&[old.clone()]) != play(&[new.clone()]));
+    assert!(play(&[old, new.clone()]) == play(&[new]), "the first 909 stayed for the next song");
+}
+
 /// The bank's kits put the drums on the keys. A track with one as its patch
 /// would play the synth behind it, so the error names the kit to write.
 #[test]

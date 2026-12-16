@@ -38,6 +38,8 @@
 //     gated-short snares)
 //   - a second kit, BREAK (`dr_kit 1`, breaks.rs): a small acoustic kit in a
 //     room, for breaks
+//   - the snare, clap and hats of Patina's first 909 (first.rs), for songs
+//     mixed on them
 //   - a bus DRIVE (the "mixer channel slammed into the red" that half of
 //     techno is built on), ADAA-antialiased
 //
@@ -60,6 +62,7 @@ mod breaks;
 mod bronze;
 mod clap;
 mod cymbal;
+mod first;
 mod hats;
 mod kick;
 mod overheads;
@@ -71,6 +74,7 @@ mod tom;
 
 use breaks::BreakKit;
 use clap::Clap;
+use first::FirstKit;
 use hats::Hats;
 use kick::Kick;
 use overheads::{Overhead, CRASH, RIDE};
@@ -118,6 +122,9 @@ pub fn kit_for_channel(channel: u16) -> Option<usize> {
 pub enum Kit {
     Tr909,
     Break,
+    /// Patina's first 909. Only a song's `kit=909-first` asks for it, and
+    /// `dr_kit` has no number for it.
+    First,
 }
 
 impl Kit {
@@ -127,6 +134,7 @@ impl Kit {
         Some(match s {
             "909" => Kit::Tr909,
             "break" => Kit::Break,
+            "909-first" => Kit::First,
             _ => return None,
         })
     }
@@ -135,7 +143,11 @@ impl Kit {
     /// gets an error, a MIDI note stays silent.
     pub fn has(self, voice: DrumVoice) -> bool {
         use DrumVoice::*;
-        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke)
+        match self {
+            Kit::Tr909 => true,
+            Kit::Break => !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke),
+            Kit::First => voice != PedalHat,
+        }
     }
 }
 
@@ -537,6 +549,7 @@ pub struct DrumMachine {
     /// plays them never runs them.
     breaks: BreakKit,
     kit: Kit,
+    first: FirstKit,
     br_room: f32,
     br_dust: f32,
     /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
@@ -587,6 +600,7 @@ impl DrumMachine {
             crash: Overhead::new(sample_rate, &CRASH, n),
             breaks: BreakKit::new(sample_rate, n),
             kit: Kit::Tr909,
+            first: FirstKit::new(sample_rate, n),
             br_room: BR_ROOM,
             br_dust: BR_DUST,
             noise_rng: 0x6D2B_79F5,
@@ -627,6 +641,10 @@ impl DrumMachine {
         {
             return;
         }
+        let knobs = (&self.snare, &self.clap, &self.hats);
+        if self.first.on && self.first.trigger(voice, velocity, knobs) {
+            return;
+        }
         match voice {
             DrumVoice::Kick => self.kick.trigger(velocity),
             DrumVoice::Snare => self.snare.trigger(velocity),
@@ -647,7 +665,7 @@ impl DrumMachine {
 
     /// This voice's momentary VCA level, 0..1 — the truth behind one pad.
     pub fn voice_env(&self, voice: DrumVoice) -> f32 {
-        self.breaks.voice_env(voice).max(match voice {
+        self.breaks.voice_env(voice).max(self.first.voice_env(voice)).max(match voice {
             DrumVoice::Kick => (self.kick.amp + self.kick.click).min(1.0),
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Rim => self.rim.amps[0],
@@ -687,6 +705,7 @@ impl DrumMachine {
             || self.ride.plate.is_awake()
             || self.crash.plate.is_awake()
             || self.breaks.is_active()
+            || self.first.is_awake()
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -697,10 +716,16 @@ impl DrumMachine {
         let noise = white(&mut self.noise_rng);
 
         let bd = self.kick.render();
-        let sd = self.snare.render(noise);
+        let mut sd = self.snare.render(noise);
         let rs = self.rim.render();
-        let cp = self.clap.render(noise);
-        let (hh_l, hh_r) = self.hats.render();
+        let mut cp = self.clap.render(noise);
+        let (mut hh_l, mut hh_r) = self.hats.render();
+        if self.first.is_awake() {
+            let knobs = (&self.snare, &self.clap, &self.hats);
+            let [snare, clap, hats] = self.first.render(noise, knobs);
+            (sd, cp) = (sd + snare, cp + clap);
+            (hh_l, hh_r) = (hh_l + hats * 0.46, hh_r + hats * 0.54);
+        }
         let toms: f32 = self.toms.iter_mut().map(Tom::render).sum();
         let (rd_l, rd_r) = self.ride.render();
         let (cr_l, cr_r) = self.crash.render();
@@ -749,6 +774,11 @@ impl DrumMachine {
         if !v.is_nan() {
             self.kit = Kit::ALL[v.round().clamp(0.0, 1.0) as usize];
         }
+    }
+    /// Whether this board's 909 is the first one. A song says so
+    /// (`kit=909-first`), no knob does.
+    pub fn set_first(&mut self, on: bool) {
+        self.first.on = on;
     }
     /// The break kit's air: 0 only the close microphones, 1 the whole room.
     pub fn set_br_room(&mut self, v: f32) {
