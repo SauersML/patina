@@ -618,7 +618,7 @@ impl PlateInstrument {
     }
 
     /// The plate of fundamental hz: the one ringing at that pitch, a free
-    /// one, or the quietest.
+    /// one, or the quietest (one just taken is silent, and still to be heard).
     fn plate(&mut self, hz: f64) -> usize {
         self.counter += 1;
         let same = |p: &Plate| p.active && (p.hz / hz).log2().abs() < 1e-4;
@@ -635,7 +635,7 @@ impl PlateInstrument {
             (0..self.plates.len())
                 .min_by(|&a, &b| {
                     let (a, b) = (&self.plates[a], &self.plates[b]);
-                    (!a.keys.is_empty(), level(a)).partial_cmp(&(!b.keys.is_empty(), level(b))).unwrap()
+                    (!a.keys.is_empty(), a.n == 0, level(a)).partial_cmp(&(!b.keys.is_empty(), b.n == 0, level(b))).unwrap()
                 })
                 .unwrap()
         };
@@ -1151,6 +1151,25 @@ mod tests {
         assert!(p.plates.len() == PLATES && p.plates.iter().any(|q| q.hz == semitones_up(53)));
     }
 
+    /// Eight keys held, and two more pressed at once: the second takes another
+    /// plate, not the one the first has just been given.
+    #[test]
+    fn two_new_pitches_at_once_are_both_heard() {
+        for excite in [0, 1] {
+            let mut p = eight_plates();
+            for key in 45..53 {
+                p.note_on(key, semitones_up(key), 0.0); // (held, not struck again)
+            }
+            (p.p.excite, p.p.mode) = (excite, 1);
+            for key in [53, 54] {
+                p.note_on(key, semitones_up(key), 0.8);
+            }
+            for key in [53, 54] {
+                assert!(p.plates.iter().any(|q| q.keys == [key]), "key {key}, excite {excite}");
+            }
+        }
+    }
+
     /// The plate it takes was ringing. That dies away in a few milliseconds:
     /// stopped dead, it clicks.
     #[test]
@@ -1170,8 +1189,7 @@ mod tests {
             let mut was = 0.0;
             step(&mut p, &mut was, 1 + 30 * later);
             let before = step(&mut p, &mut was, 960);
-            // (takes a plate, strikes nothing; and the same one again at once,
-            // the quietest now)
+            // (takes two plates at once, strikes nothing)
             for key in [53, 54] {
                 p.note_on(key, semitones_up(key), 0.0);
                 p.note_off(key);
