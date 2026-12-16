@@ -71,7 +71,7 @@ automate bass.wt_pos
 - `yawn`, the only table so far, is hollow and shut at 0 and wide open at 1. It is made from a formula, in `src/wavetable.rs`.
 - A table goes by its name: in a patch, with `set`, or over OSC (`/patina/param/wt yawn`). `wt none` takes it out.
 - Above C5 an open place gets quieter, because part of its sound lies too high to be played. What doesn't fit is left out, so the table itself makes no false tones.
-- A table takes 4.2 MB once for the whole program, not for each note or track.
+- A table takes about 5 MB once for the whole program, not for each note or track.
 
 ## Kick-bass, walls and risers
 

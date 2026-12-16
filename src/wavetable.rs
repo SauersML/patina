@@ -135,7 +135,11 @@ impl Table {
                 bands.push(Band::new(&cycles, harmonics, &sines));
             }
             last = harmonics;
-            top *= 0.793_700_525_984_1; // 2^(-1/3)
+            // A third of an octave shorter, 2^(-1/3). From 64 harmonics down,
+            // where a note's own end lies in its loudest part, a sixth: then
+            // what a band leaves out for want of a better one is over 20 kHz
+            // at 48 kHz
+            top *= if harmonics > 64 { 0.793_700_525_984_1 } else { 0.890_898_718_140_4 };
         }
         Self { bands }
     }
