@@ -1045,6 +1045,17 @@ mod tests {
         assert!(rig.held().is_empty());
     }
 
+    /// The first word anybody sends, after a silence, with no song and no
+    /// control touched. (A voice box that rests until it speaks must wake.)
+    #[test]
+    fn say_sounds_without_a_song() {
+        let peak = |x: Vec<f32>| x.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        let mut rig = Rig::new();
+        assert!(peak(rig.block(48_000)) < 1e-3, "not silent before");
+        rig.send(&packet("/patina/say", &[S("P-AH-T-IY1-N-AH."), S("A2"), F(0.9), F(0.8)]));
+        assert!(peak(rig.block(24_000)) > 1e-2, "nothing was said");
+    }
+
     #[test]
     fn a_syllable_begins_on_its_own_pitch_after_a_slide() {
         let mut rig = Rig::new();
