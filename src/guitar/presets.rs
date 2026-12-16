@@ -162,7 +162,10 @@ const E_STEEL: f64 = 2.0e11;
 /// gauge (Woodhouse's measured 108 and 336 e-6 N m^2 for the heavier 13 and
 /// 17 match this rule within 8%). Wound strings: EI is Woodhouse 2012
 /// Table I's measured value (Martin 80/20), the core fitted to it. Losses:
-/// Woodhouse 2012 Table I, steel, new.
+/// Woodhouse 2012 Table I, steel, new, but for the G's eta_B: the table has
+/// 1.8e-2, while the curve drawn for that string (Fig. 3) is his formula with
+/// 0.59e-2, and above 4.8 kHz 15 of its 21 measured points, which include
+/// what the body takes, lie under the table's.
 ///
 /// Tuned to recordings (CC0, the A/B in .github/workflows/guitar.yml),
 /// inside the range Woodhouse measured across his strings:
@@ -181,7 +184,7 @@ fn steel_ej16() -> [StringPhys; 6] {
     // None = plain (core = gauge); Some = measured EI of the wound string
     let ei: [Option<f64>; 6] = [None, None, Some(234e-6), Some(255e-6), Some(327e-6), Some(255e-6)];
     let eta_f = [7e-5, 6e-5, 11e-5, 9e-5, 11e-5, 5e-5];
-    let eta_b = [0.7e-2, 1.1e-2, 1.8e-2, 1.1e-2, 0.4e-2, 0.3e-2];
+    let eta_b = [0.7e-2, 1.1e-2, 0.59e-2, 1.1e-2, 0.4e-2, 0.3e-2];
     // Woodhouse's per-string values were 2.5 1.0 1.2 1.3 1.2 1.7 (see above)
     let eta_a = [1.0; 6];
     std::array::from_fn(|i| {

@@ -1785,6 +1785,18 @@ mod tests {
         }
     }
 
+    /// By itself a string can't lose more than was measured on a guitar,
+    /// body included: near 5 kHz Woodhouse 2012's points for the new steel G
+    /// start above 2e-4 and crowd below 4e-4 (Fig. 3).
+    #[test]
+    fn the_steel_g_loses_no_more_than_was_measured() {
+        let s = string(Preset::Steel, 2);
+        let i = (5000.0 / midi_hz(55.0)) as usize;
+        let eta = 2.0 * s.own[i] / s.w0[i];
+        println!("steel G at {:.0} Hz: loss factor {eta:.2e}", s.w0[i] / (2.0 * PI));
+        assert!((2.0e-4..4.0e-4).contains(&eta), "{eta:.2e}");
+    }
+
     #[test]
     fn projection_is_exact_at_the_same_length() {
         let a: Vec<f64> = (0..100).map(|i| ((i * 37 % 11) as f64 - 5.0) / (1.0 + i as f64)).collect();
