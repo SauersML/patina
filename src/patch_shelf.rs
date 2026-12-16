@@ -24,6 +24,17 @@ const FAMILIES: [&str; 12] = [
     "texture",
 ];
 
+/// What a sound is called that somebody changed and left. Stand it right after
+/// the one it began as, with the same family: then a step back leads to it.
+pub fn yours(began: &str) -> String {
+    format!("your {began}")
+}
+
+/// What the sound called `name` began as.
+pub fn began(name: &str) -> &str {
+    name.strip_prefix("your ").unwrap_or(name)
+}
+
 /// What the player did with the shelf in this frame: places in its list.
 #[derive(Default)]
 pub struct Touched {
