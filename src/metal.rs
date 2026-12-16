@@ -99,6 +99,16 @@ pub fn plate(w: usize, h: usize) -> ColorImage {
     }
 }
 
+/// The shadow of a disc of radius 1 whose middle is at `x`, `y` when seen from
+/// the disc, `soft` at its edge. It has faded away `end` below the middle: a
+/// picture that ends there shows no edge of its own.
+fn shadow(x: f32, y: f32, soft: f32, end: f32) -> impl Fn(f32, f32) -> f32 {
+    let dark =
+        move |px: f32, py: f32| 0.62 / (1.0 + (((px - x).hypot(py - y) - 1.02) / soft).exp());
+    let left = dark(x, end);
+    move |px, py| (dark(px, py) - left).max(0.0)
+}
+
 /// A turned cap seen from the front, `radius` points wide at `scale` pixels
 /// per point: knurled skirt, bright chamfer, spun face, and the shadow it
 /// throws on the plate. `worn` is brass that hands have polished.
@@ -113,6 +123,7 @@ pub fn cap(radius: f32, scale: f32, worn: bool) -> ColorImage {
         }
     };
     let teeth = (radius * 2.1).max(24.0).floor();
+    let shadow = shadow(0.16, 0.24, 0.13, 1.5);
     let sample = |x: f32, y: f32| -> [f32; 4] {
         // x and y in radii from the middle
         let (r, angle) = (x.hypot(y), y.atan2(x));
@@ -137,10 +148,8 @@ pub fn cap(radius: f32, scale: f32, worn: bool) -> ColorImage {
         };
         let seam = 1.0 - 0.55 * (-((r - 0.825) * radius * 2.0).powi(2)).exp();
         let cover = if r < 1.0 { 1.0 } else { 0.0 };
-        let away = ((x - 0.16).hypot(y - 0.24) - 1.02) / 0.13;
-        let shadow = 0.62 / (1.0 + away.exp());
         let [red, green, blue] = metal(v).map(|c| c * seam * cover);
-        [red, green, blue, cover + shadow * (1.0 - cover)]
+        [red, green, blue, cover + shadow(x, y) * (1.0 - cover)]
     };
     let side = (radius * 3.1 * scale).ceil() as usize;
     let place = |pixel: usize, i: usize| {
@@ -158,6 +167,79 @@ pub fn cap(radius: f32, scale: f32, worn: bool) -> ColorImage {
             let [r, g, b, a] = sum.map(|c| (c * 255.0 / (FINE * FINE) as f32 + 0.5) as u8);
             pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
         }
+    }
+    ColorImage {
+        size: [side, side],
+        pixels,
+    }
+}
+
+/// A turned ring round a glass, seen from the front: knurled rim, spun face,
+/// bright lip round the hole. `outer` and `inner` are radii in points.
+pub fn ring(outer: f32, inner: f32, scale: f32, worn: bool) -> ColorImage {
+    let [shade, light, glare] = if worn { BRASS } else { BRONZE }.map(rgb);
+    let metal = |v: f32| {
+        if v < 0.5 {
+            mix(shade, light, v.max(0.0) * 2.0)
+        } else {
+            mix(light, glare, v.min(1.0) * 2.0 - 1.0)
+        }
+    };
+    let teeth = (outer * 0.7).round();
+    let shadow = shadow(0.042, 0.065, 0.042, 1.18);
+    let side = (outer * 2.4 * scale).ceil() as usize;
+    let mut pixels = Vec::with_capacity(side * side);
+    for i in 0..side * side {
+        let [x, y] = [i % side, i / side].map(|p| (p as f32 + 0.5 - side as f32 / 2.0) / scale);
+        let far = x.hypot(y);
+        let within = |edge: f32| ((edge - far) * scale + 0.5).clamp(0.0, 1.0);
+        let cover = within(outer) * (1.0 - within(inner));
+        let shadow = shadow(x / outer, y / outer) * (1.0 - cover) * (1.0 - within(inner));
+        if cover == 0.0 && far < inner {
+            // The glass: the ring's shadow round its edge, deepest towards the
+            // lamp, and the lamp itself, faintly
+            let edge = ((far - inner * 0.84) / (inner * 0.16)).max(0.0);
+            let shade = 0.55 * edge * edge * (1.0 - (x + y) / inner / 2.4).min(1.0);
+            let [x, y] = [x / inner, y / inner];
+            let lamp = 1.0 - ((x + 0.24) / 0.9).hypot((y + 0.72) / 0.39);
+            let lamp = (0.08 * lamp.max(0.0) * 255.0) as u8;
+            let a = (shade * 255.0) as u8;
+            pixels.push(Color32::from_rgba_premultiplied(
+                lamp,
+                lamp,
+                lamp,
+                a.max(lamp),
+            ));
+            continue;
+        }
+        if cover == 0.0 {
+            let a = (shadow * 255.0) as u8;
+            pixels.push(Color32::from_rgba_premultiplied(0, 0, 0, a));
+            continue;
+        }
+        let angle = y.atan2(x);
+        let (facing, across) = ((angle - LAMP).cos(), (angle - LAMP).sin());
+        let v = if far > outer - 9.0 {
+            let tooth = (teeth * angle).cos();
+            0.34 + 0.28 * facing + 0.22 * tooth * across + 0.10 * tooth
+        } else if far > outer - 12.0 {
+            0.5 + 0.48 * facing
+        } else if far < inner + 3.0 {
+            0.5 - 0.46 * facing
+        } else {
+            let line = far * 2.2;
+            let line = lerp(
+                speck(line as i32, 5),
+                speck(line as i32 + 1, 5),
+                line.fract(),
+            );
+            let fan = (-(across / 0.34).powi(2)).exp() * if facing > 0.0 { 1.0 } else { 0.7 };
+            0.36 + 0.36 * fan + (line - 0.5) * (0.05 + 0.15 * fan) - 0.08 * facing
+        };
+        let seam = 1.0 - 0.5 * (-((far - outer + 10.5) / 0.8).powi(2)).exp();
+        let [r, g, b] = metal(v).map(|c| (c * seam * cover * 255.0 + 0.5) as u8);
+        let a = ((cover + shadow) * 255.0 + 0.5) as u8;
+        pixels.push(Color32::from_rgba_premultiplied(r, g, b, a));
     }
     ColorImage {
         size: [side, side],
@@ -193,6 +275,25 @@ mod tests {
         }
     }
 
+    /// The shadow fades away before the picture ends, so no edge shows.
+    fn ends_softly(image: &ColorImage) -> bool {
+        let last = image.size[0] - 1;
+        let edge = (0..=last).flat_map(|i| [(i, 0), (i, last), (0, i), (last, i)]);
+        edge.map(|at| image[at].a()).all(|a| a == 0)
+    }
+
+    /// The glass shows through the ring, and a worn ring shines.
+    #[test]
+    fn a_ring_has_a_hole() {
+        let (old, worn) = (ring(50.0, 38.0, 1.0, false), ring(50.0, 38.0, 1.0, true));
+        let middle = worn.size[0] / 2;
+        assert_eq!(worn[(middle, middle)].a(), 0);
+        assert_eq!(worn[(middle + 40, middle)].a(), 255);
+        let light = |ring: &ColorImage| luminance(ring[(middle + 40, middle)]);
+        assert!(light(&worn) > 2.0 * light(&old));
+        assert!(ends_softly(&worn));
+    }
+
     #[test]
     fn a_worn_cap_shines_and_the_lamp_is_at_the_upper_left() {
         let middle = |cap: &ColorImage, dx: f32, dy: f32| {
@@ -206,6 +307,6 @@ mod tests {
         // On the chamfer, 0.79 of the way out
         let edge = 0.79 * 28.0 * std::f32::consts::FRAC_1_SQRT_2;
         assert!(middle(&worn, -edge, -edge) > 3.0 * middle(&worn, edge, edge));
-        assert_eq!(worn[(0, 0)].a(), 0, "the shadow ends inside the picture");
+        assert!(ends_softly(&worn));
     }
 }
