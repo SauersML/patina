@@ -76,8 +76,9 @@ for beats in 4 16; do
       say "$n, $t by itself: $(grep -h 'Levels\|arning' "$W/$n-$t.log" | tr '\n' ' ' | cut -c1-300)"
     done
     in=$(level "loop-$beats-$t"); out=$(level "alone-$t-$beats-$t")
-    if [ -n "$in" ] && [ -n "$out" ]; then
-      say "    $t, a note of $((beats / 2)) s: $(awk -v i="$in" -v o="$out" 'BEGIN { d = i - o; printf "%+.1f dB in the loop, %s", d, d > 12 ? "MORE than 12" : "not more than 12" }')"
+    d=$(awk -v i="$in" -v o="$out" 'BEGIN { if (i == "" || o == "") exit 1; d = i - o; m = (d > 12) ? "MORE than 12" : "not more than 12"; printf("%+.1f dB in the loop, %s", d, m) }')
+    if [ -n "$d" ]; then
+      say "    $t, a note of $((beats / 2)) s: $d"
     else
       bad "no level for $t, $beats beats"
     fi
