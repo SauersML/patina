@@ -3626,15 +3626,6 @@ impl VoiceManager {
         }
     }
 
-    /// Take over from another engine what the player's hands and foot left
-    /// standing and no patch holds: the wheels, the pedal, the pitch shift.
-    pub fn take_hands_of(&mut self, from: &Self) {
-        self.bend_target = from.bend_target;
-        self.set_mod_wheel(from.mod_wheel);
-        self.set_sustain_pedal(from.pedal_down);
-        self.set_pitch_shift(from.params.pitch_shift);
-    }
-
     /// Let go of the cards that only a pedal still holds: the player's, or
     /// the song's.
     fn lift_cards(&mut self, by_hands: bool) {
