@@ -126,6 +126,8 @@ struct Sound {
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
     stream: Option<cpal::Stream>,
+    /// The output it plays on.
+    on: String,
     pulse: Pulse,
     /// The engine's own rate, and whether an output has played it yet.
     rate: f32,
@@ -194,10 +196,11 @@ impl Sound {
     /// phrases of this booth.
     fn look(&mut self) -> Option<Arc<Booth>> {
         if self.stream.is_some() {
-            if !self.pulse.is_gone() {
+            if self.pulse.is_gone() {
+                println!("The sound output is gone.");
+            } else if !self.should_move() {
                 return None;
             }
-            println!("The sound output is gone.");
             self.stream = None;
         }
         // What comes by OSC moves the panel all the same
@@ -214,6 +217,25 @@ impl Sound {
             }
         }
         None
+    }
+
+    /// Has the system chosen another output, headphones just plugged in? On
+    /// Windows a stream stays where it was opened; on a Mac, and with a sound
+    /// server on Linux, it moves by itself.
+    fn should_move(&mut self) -> bool {
+        if !cfg!(windows) {
+            return false;
+        }
+        let device = cpal::default_host().default_output_device();
+        let Some(name) = device.and_then(|device| device.name().ok()) else {
+            return false;
+        };
+        // (one that can't be used is no reason to leave one that plays)
+        if name == self.on || Output::find().is_err() {
+            return false;
+        }
+        println!("The system's sound output is now {name}.");
+        true
     }
 
     /// Play on after a gap: a song goes on where it was, at any sample rate.
@@ -260,7 +282,8 @@ impl Sound {
             format => return Err(format!("unsupported sample format {format:?}").into()),
         }?;
         stream.play()?;
-        println!("Output device: {}", output.device.name()?);
+        self.on = output.device.name()?;
+        println!("Output device: {}", self.on);
         println!("Selected output config: {:?}", output.config);
         self.stream = Some(stream);
         self.pulse.begin();
@@ -387,6 +410,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
         bell: Arc::clone(&doorbell),
         stream: None,
+        on: String::new(),
         pulse: Pulse::default(),
         rate,
         heard: false,
