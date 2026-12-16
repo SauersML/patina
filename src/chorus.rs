@@ -1,4 +1,5 @@
 use crate::rng::Rng;
+use crate::smoothing::flush;
 use std::f32::consts::PI;
 
 /// The BBD clock LFO is one shape, used by BOTH channels.
@@ -147,11 +148,12 @@ impl Chorus {
         let max_delay_ms = 40.0;
         let size = (sample_rate * max_delay_ms / 1000.0) as usize;
         let mut rng = Rng::new(crate::rng::seed(0x_B8D_0B0A));
-        let voices = vec![
-            Voice::new(0.513, 0.515, 0.007, &mut rng),
-            Voice::new(0.75, 0.753, 0.006, &mut rng),
-            Voice::new(0.95, 0.953, 0.005, &mut rng),
-        ];
+        // Room for the largest mode, so a switch throw never allocates
+        let mut voices = Vec::with_capacity(4);
+        voices.extend(
+            [(0.513, 0.515, 0.007), (0.75, 0.753, 0.006), (0.95, 0.953, 0.005)]
+                .map(|(l, r, depth)| Voice::new(l, r, depth, &mut rng)),
+        );
         Self {
             buffer_left: vec![0.0; size],
             buffer_right: vec![0.0; size],
@@ -235,33 +237,30 @@ impl Chorus {
             return;
         }
         self.mode = mode;
-        let rng = &mut self.rng;
-        let (voices, mix) = match mode {
+        // (left rate, right rate, depth) of each BBD line
+        let (voices, mix): (&[(f32, f32, f32)], f32) = match mode {
             ChorusMode::Off => {
                 // The voices keep running while the wet signal fades out
                 self.wet_dry_mix = 0.0;
                 return;
             }
-            ChorusMode::I => (vec![Voice::new(0.513, 0.515, 0.00535, rng)], 0.5),
-            ChorusMode::II => (vec![Voice::new(0.863, 0.865, 0.00535, rng)], 0.8),
-            ChorusMode::III => (
-                vec![
-                    Voice::new(0.513, 0.515, 0.0037, rng),
-                    Voice::new(0.863, 0.865, 0.0037, rng),
-                ],
-                0.5,
-            ),
+            ChorusMode::I => (&[(0.513, 0.515, 0.00535)], 0.5),
+            ChorusMode::II => (&[(0.863, 0.865, 0.00535)], 0.8),
+            ChorusMode::III => (&[(0.513, 0.515, 0.0037), (0.863, 0.865, 0.0037)], 0.5),
             ChorusMode::IV => (
-                vec![
-                    Voice::new(0.5, 0.502, 0.007, rng),
-                    Voice::new(0.75, 0.752, 0.006, rng),
-                    Voice::new(1.0, 1.002, 0.005, rng),
-                    Voice::new(1.25, 1.252, 0.004, rng),
+                &[
+                    (0.5, 0.502, 0.007),
+                    (0.75, 0.752, 0.006),
+                    (1.0, 1.002, 0.005),
+                    (1.25, 1.252, 0.004),
                 ],
                 0.6,
             ),
         };
-        self.voices = voices;
+        let rng = &mut self.rng;
+        self.voices.clear();
+        self.voices
+            .extend(voices.iter().map(|&(l, r, depth)| Voice::new(l, r, depth, rng)));
         self.wet_dry_mix = mix;
         // A switch throw rebuilds the BBD voices from the mode's own
         // preset, which used to silently DISCARD the rate and depth knobs:
@@ -474,7 +473,7 @@ impl LowPassFilter {
     }
 
     fn process(&mut self, input: f32) -> f32 {
-        self.prev += self.alpha * (input - self.prev);
+        self.prev = flush(self.prev + self.alpha * (input - self.prev));
         self.prev
     }
 }
@@ -496,7 +495,7 @@ impl HighPassFilter {
 
     fn process(&mut self, input: f32) -> f32 {
         let alpha = 1.0 / (1.0 + self.cutoff);
-        let output = alpha * (self.prev_output + input - self.prev_input);
+        let output = flush(alpha * (self.prev_output + input - self.prev_input));
         self.prev_input = input;
         self.prev_output = output;
         output

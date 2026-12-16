@@ -14,6 +14,7 @@
 // One knob: 0 = true bypass, 1 = full Fuzz-Face scream.
 
 use crate::adaa::AdaaTanh;
+use crate::smoothing::flush;
 
 /// The operating point's offset from center, in the shaper's own units:
 /// it makes the clipping uneven, so even harmonics appear. 0.9 puts the
@@ -50,7 +51,7 @@ impl DcBlock {
 
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
-        let y = x - self.x1 + self.pole * self.y1;
+        let y = flush(x - self.x1 + self.pole * self.y1);
         self.x1 = x;
         self.y1 = y;
         y

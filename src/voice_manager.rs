@@ -466,7 +466,7 @@ impl DcBlocker {
 
     #[inline]
     fn process(&mut self, x: f32) -> f32 {
-        let y = x - self.x1 + self.pole * self.y1;
+        let y = crate::smoothing::flush(x - self.x1 + self.pole * self.y1);
         self.x1 = x;
         self.y1 = y;
         y
@@ -819,7 +819,9 @@ impl ChannelMix {
     #[inline]
     fn advance_duck(&mut self) {
         match self.duck_stage {
-            DuckStage::Release => self.duck_env *= self.duck_decay,
+            DuckStage::Release => {
+                self.duck_env = crate::smoothing::flush(self.duck_env * self.duck_decay);
+            }
             DuckStage::Attack => {
                 self.duck_env += self.duck_attack_step;
                 if self.duck_env >= 1.0 {
@@ -1327,6 +1329,14 @@ fn tap_add(taps: &mut [Tap], channel: u16, l: f32, r: f32) {
     }
 }
 
+/// The pitch wheel's slew, 1/s: 10.4 ms, and exactly 0.002 a sample at
+/// 48 kHz.
+const BEND_SLEW: f32 = 96.0;
+
+/// The channels a live engine sounds without a song (the panel and its 909
+/// board), with room to spare.
+const LIVE_CHANNELS: usize = 4;
+
 pub struct VoiceManager {
     pub voices: Vec<Voice>,
     /// The rhythm section: 909-style analog drum boards sharing the
@@ -1379,6 +1389,7 @@ pub struct VoiceManager {
     // depth, and the sustain pedal with its held-note bookkeeping
     bend_target: f32,
     bend_ratio: f32,
+    bend_smooth_k: f32,
     mod_wheel: f32,
     pedal_down: bool,
     sustained: [bool; 128],
@@ -1479,6 +1490,10 @@ impl VoiceManager {
         channel_params.insert(VOX_CHANNEL, carrier);
         let mut channel_lfos = ChannelMap::default();
         channel_lfos.insert(VOX_CHANNEL, ChannelLfo::new(sample_rate, &carrier));
+        // The panel plays from the audio callback: its first key press must
+        // not be what sizes these (tests/live_budget.rs counts allocations)
+        let mut held_keys = ChannelMap::default();
+        held_keys.insert(0, Vec::with_capacity(128));
         Self {
             voices: (0..num_voices)
                 .map(|i| Voice::new(sample_rate, i))
@@ -1509,17 +1524,18 @@ impl VoiceManager {
             last_note_cv: None,
             bend_target: 1.0,
             bend_ratio: 1.0,
+            bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
             pedal_down: false,
             sustained: [false; 128],
-            held_keys: ChannelMap::default(),
+            held_keys,
             note_counter: 0,
             samples_rendered: 0,
             last_note_on_sample: u64::MAX,
             channel_params,
             channel_lfos,
             channel_mix: ChannelMap::default(),
-            sounded: ChannelMap::default(),
+            sounded: ChannelMap::with_capacity_and_hasher(LIVE_CHANNELS, Default::default()),
             song_beat: 0.0,
             beat_step: 120.0 / 60.0 / sample_rate as f64,
             bus_glitch: None,
@@ -1534,10 +1550,10 @@ impl VoiceManager {
             master_peak: crate::limiter::MasterPeak::new(sample_rate),
             solo: None,
             solo_asked: Vec::new(),
-            steals: Vec::new(),
+            steals: Vec::with_capacity(LIVE_CHANNELS),
             card_pool: None,
-            card_in: Vec::new(),
-            card_out: Vec::new(),
+            card_in: vec![CardIn::default(); num_voices],
+            card_out: vec![None; num_voices],
             params,
             scope: VecDeque::with_capacity(SCOPE_LEN),
             gain: params.volume,
@@ -1589,9 +1605,6 @@ impl VoiceManager {
         self.update_channel_pitch_shift(channel, p.pitch_shift);
     }
 
-    /// Update one parameter on a channel and re-assert it on that
-    /// channel's sounding voices — per-track automation. Master effects
-    /// and noise fall through to the global path; LFO routing is local.
     /// Solo one channel for a stem bounce (None restores the full mix).
     pub fn set_solo(&mut self, channel: Option<u16>) {
         self.solo_asked = channel.into_iter().collect();
@@ -2226,6 +2239,9 @@ impl VoiceManager {
         self.master_peak.set_release(Param::LimitRelease.clamp(seconds));
     }
 
+    /// Update one parameter on a channel and re-assert it on that
+    /// channel's sounding voices — per-track automation. Master effects
+    /// and noise fall through to the global path; LFO routing is local.
     pub fn set_channel_param(&mut self, channel: u16, param: crate::song::Param, value: f32) {
         use crate::song::Param as P;
         // The glitch inserts: on the track's strip, or unscoped on the bus
@@ -2638,12 +2654,6 @@ impl VoiceManager {
         true
     }
 
-    /// Release a note on one specific channel only.
-    /// A note bend (`C4:2>G3` in a song): the sounding `note` on
-    /// `channel` glides `semitones` away from its pitch over `seconds`
-    /// (the note's held length), along the channel's `bend_curve`, then
-    /// holds there. Keyboard cards and sampler heads bend; a kit hit has
-    /// no pitch to bend. Sent right after the note's note-on.
     /// A guitar track's event (src/guitar): strums, plucks, the fretting hand.
     /// `ahead`: seconds until it is due (a song sends them early); `at`:
     /// the song time it is due, s (part of a note's identity).
@@ -2664,6 +2674,11 @@ impl VoiceManager {
         }
     }
 
+    /// A note bend (`C4:2>G3` in a song): the sounding `note` on
+    /// `channel` glides `semitones` away from its pitch over `seconds`
+    /// (the note's held length), along the channel's `bend_curve`, then
+    /// holds there. Keyboard cards and sampler heads bend; a kit hit has
+    /// no pitch to bend. Sent right after the note's note-on.
     pub fn bend_note(&mut self, channel: u16, note: u8, semitones: f32, seconds: f32) {
         if !semitones.is_finite() || !seconds.is_finite() || semitones == 0.0 {
             return;
@@ -2704,6 +2719,7 @@ impl VoiceManager {
         }
     }
 
+    /// Release a note on one specific channel only.
     pub fn note_off_channel(&mut self, note: u8, channel: u16) {
         // Drum voices are one-shots fired by their trigger pulse; the
         // gate's falling edge does nothing on the hardware either
@@ -2739,6 +2755,14 @@ impl VoiceManager {
     pub fn note_off(&mut self, note: u8) {
         if !self.key_up(note, 0) {
             self.release_note(note, |_| true);
+        }
+    }
+
+    /// Lift the pedal and every key: MIDI's all-notes-off.
+    pub fn all_notes_off(&mut self) {
+        self.set_sustain_pedal(false);
+        for note in 0..128 {
+            self.note_off(note);
         }
     }
 
@@ -3342,9 +3366,9 @@ impl VoiceManager {
         // (an exponential frequency ratio), filter in octaves, PWM on the
         // pulse comparator threshold
         let lfo = self.lfo.next();
-        // Pitch bend slews (~ms scale) toward its target; mod wheel adds
+        // Pitch bend slews (~10 ms) toward its target; mod wheel adds
         // performance vibrato on top of the patch's own LFO>Pitch depth
-        self.bend_ratio += (self.bend_target - self.bend_ratio) * 0.002;
+        self.bend_ratio += (self.bend_target - self.bend_ratio) * self.bend_smooth_k;
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for channel in self.channel_lfos.values_mut() {
@@ -4153,6 +4177,37 @@ mod tests {
 
     /// A strip's own compressor (`comp=`): out is bit-identical to no
     /// compressor at all, and in, it makes the part denser (lower crest).
+    /// The wheel takes as long to arrive at every sample rate.
+    #[test]
+    fn the_pitch_wheel_slews_in_time_not_samples() {
+        let after_10_ms = |rate: f32| {
+            let mut vm = VoiceManager::new(rate, 1);
+            vm.set_pitch_bend(2.0);
+            run(&mut vm, 0.01);
+            vm.bend_ratio
+        };
+        assert_eq!(BEND_SLEW / 48000.0, 0.002);
+        let (at_48k, at_96k) = (after_10_ms(48000.0), after_10_ms(96000.0));
+        assert!(at_48k > 1.05, "the wheel never moved: {at_48k}");
+        assert!((at_48k - at_96k).abs() < 2e-4, "{at_48k} against {at_96k}");
+    }
+
+    /// The output DC blocker's tail must end in zeros: unflushed, rounding
+    /// held it at a denormal for good, slowing this engine and everything
+    /// after it in a host's chain on x86.
+    #[test]
+    fn a_finished_note_leaves_silence_not_denormals() {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.set_reverb_wet(0.0);
+        vm.note_on(45, 1.0);
+        run(&mut vm, 0.2);
+        vm.note_off(45);
+        for i in 0..4 * 48000 {
+            let (l, r) = vm.render_next();
+            assert!(!l.is_subnormal() && !r.is_subnormal(), "sample {i}: {l:e} {r:e}");
+        }
+    }
+
     #[test]
     fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
         let take = |comp: Option<f32>| {
