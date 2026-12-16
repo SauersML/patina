@@ -1272,6 +1272,47 @@ mod tests {
         assert!(rig.held().is_empty(), "a panic waits behind the score");
     }
 
+    /// Drum hits 50 s ahead, until `room` more actions would fill the waiting list.
+    fn nearly_full(room: usize) -> Rig {
+        let mut rig = Rig::new();
+        let hit = bundle(tag(1050.0), &[packet("/patina/drum", &[S("CH"), F(0.1)])]);
+        while rig.reader.later.len() < LATER - room {
+            rig.send(&hit);
+        }
+        rig
+    }
+
+    /// A long score that ends with a panic is played up to that panic.
+    #[test]
+    fn a_panic_at_the_end_of_a_full_score_leaves_the_score() {
+        let mut rig = nearly_full(2);
+        rig.send(&bundle(tag(1000.2), &[packet("/patina/on", &[I(1), I(60)])]));
+        rig.send(&bundle(tag(1055.0), &[packet("/patina/panic", &[])]));
+        left_after(&mut rig, 0.3);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [60]);
+    }
+
+    /// The last note that fits has room for its off.
+    #[test]
+    fn a_full_list_still_takes_an_off() {
+        let mut rig = nearly_full(2);
+        rig.send(&bundle(tag(1000.2), &[packet("/patina/on", &[I(1), I(60)])]));
+        rig.send(&bundle(tag(1000.4), &[packet("/patina/off", &[I(1)])]));
+        left_after(&mut rig, 0.6);
+        assert!(rig.held().is_empty(), "the off was refused, and the note hangs");
+    }
+
+    /// A message is taken whole or not at all: no syllable without its note.
+    #[test]
+    fn half_a_message_does_not_get_in() {
+        let mut rig = nearly_full(0);
+        rig.send(&packet("/patina/param/vox_dry", &[F(0.9)]));
+        let hiss = [S("S:9000-IY"), S("A2"), F(0.8), F(0.1)];
+        rig.send(&bundle(tag(1000.3), &[packet("/patina/say", &hiss)]));
+        let left = left_after(&mut rig, 0.5);
+        assert!(left < 1e-3, "a syllable began without its note: {left}");
+    }
+
     /// A sender whose clock is a second behind, with only its offs tagged: both
     /// messages are due at once, in the order they came.
     #[test]
