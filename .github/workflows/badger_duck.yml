@@ -1,0 +1,43 @@
+name: badger duck
+
+# The duck's test with its new yardstick, on main with the duck commit. On this lab branch only, never on main.
+on:
+  push:
+    branches: ["lab/bug-badger-duck"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: badger-duck
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      - name: as committed, the test must pass
+        shell: bash
+        run: cargo test --features editor --lib -- --nocapture --test-threads 1 a_part_of_a_song_keeps_every_duck_key
+      - name: a key that ignores its share, the test must fail
+        shell: bash
+        run: |
+          sed -i 's/Some(env) => dip.max(k.key.depth \* env.level)/Some(env) => dip.max(env.level)/' src/voice_manager.rs
+          [ "$(git diff --numstat src/voice_manager.rs | cut -f1)" = 1 ]
+          cargo test --features editor --lib -- --nocapture --test-threads 1 a_part_of_a_song_keeps_every_duck_key 2>&1 | tee planted.txt || true
+          grep -q '^test result: FAILED. 0 passed; 1 failed' planted.txt
+      - name: as committed, every library test must pass
+        shell: bash
+        run: |
+          git checkout src/voice_manager.rs
+          touch src/voice_manager.rs
+          cargo test --features editor --lib 2>&1 | tail -60

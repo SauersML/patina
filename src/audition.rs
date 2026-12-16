@@ -857,10 +857,21 @@ mod tests {
             let held = i(0.005)..i(0.195);
             db(rms(&ducked[held.clone()]), rms(&plain[held]))
         };
+        // (the old yardstick: the bass next to itself a moment later)
+        let old = |x: &[(f32, f32)], beat: f64| {
+            let i = |s: f64| ((beat * 0.5 + s) * RATE as f64) as usize;
+            db(rms(&x[i(0.005)..i(0.195)]), rms(&x[i(0.4)..i(0.495)]))
+        };
+        for (beat, what) in [(0.0, "kick"), (1.0, "stab")] {
+            let (a, b) = (old(&full, 8.0 + beat), old(&part, beat));
+            let (c, d) = (old(&full_flat, 8.0 + beat), old(&part_flat, beat));
+            println!("old yardstick, {what}: ducked {a:.1} in the song, {b:.1} in the range; never ducked {c:.1} and {d:.1}");
+        }
         for (beat, what, share) in [(0.0, "kick", 0.95), (1.0, "stab", 0.6)] {
             let asked = db(1.0 - share, 1.0);
             let in_song = dip(&full, &full_flat, 8.0 + beat);
             let in_range = dip(&part, &part_flat, beat);
+            println!("{what}: {asked:.2} dB asked, {in_song:.2} in the song, {in_range:.2} in the range");
             assert!(
                 (in_song - asked).abs() < 1.0 && (in_range - asked).abs() < 1.0,
                 "{what}: {asked:.1} dB asked, {in_song:.1} in the song, {in_range:.1} in the range"
