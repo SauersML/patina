@@ -4350,6 +4350,17 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
         instruments[idx].excite = Some(source);
         let channel = crate::physical::INSTRUMENT_CHANNEL_BASE + idx as u16;
+        if source == crate::voice_manager::MIX_CHANNEL
+            || mix.buses.iter().any(|(bus, on)| *bus == source && on.contains(&channel))
+        {
+            warnings.push(format!(
+                "line {}: excite={}: this instrument plays through {} itself, and an instrument \
+                 cannot excite itself, so it hears nothing",
+                line_no + 1,
+                name,
+                name
+            ));
+        }
         if !events
             .iter()
             .any(|(_, _, k)| matches!(k, EventKind::NoteOn { channel: c, .. } if *c == channel))
