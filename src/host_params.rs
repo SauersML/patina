@@ -23,7 +23,7 @@
 //
 // ORDER is the Audio Unit parameter-ID order (the AU uses each entry's index
 // as its AudioUnitParameterID) and the CLAP/VST3 display order. Saved projects
-// depend on it, and on the ids, ranges and switch positions:
+// depend on it, and on the ids, ranges, switch positions and defaults:
 // `host_params_shipped.txt` lists them, and a test compares.
 
 use crate::macros::Wiring;
@@ -1155,16 +1155,17 @@ mod tests {
 
     /// Saved projects hold on to all of this. Settings are stored by id (a
     /// switch by its position), automation by the position in the table (Audio
-    /// Unit) or as a fraction of the range (CLAP, VST3). Change a line that
-    /// has shipped, and old projects play something else.
+    /// Unit) or as a fraction of the range (CLAP, VST3). A sound that leaves a
+    /// knob out has it at its default. Change a line that has shipped, and old
+    /// projects play something else.
     #[test]
     fn saved_projects_find_their_knobs() {
         let line = |def: &ParamDef| match def {
             ParamDef::Float(f) => {
-                let log = matches!(f.display, Display::Seconds | Display::Hertz);
-                format!("{} {} to {}{}", f.id, f.min, f.max, if log { " log" } else { "" })
+                let log = if matches!(f.display, Display::Seconds | Display::Hertz) { " log" } else { "" };
+                format!("{} {} to {}{log} (default {})", f.id, f.min, f.max, f.default)
             }
-            ParamDef::Choice(c) => format!("{}: {}", c.id, c.variants.join(", ")),
+            ParamDef::Choice(c) => format!("{}: {} (default {})", c.id, c.variants.join(", "), c.variants[c.default]),
         };
         let table: Vec<String> = param_defs().iter().map(line).collect();
         let shipped: Vec<&str> = include_str!("host_params_shipped.txt").lines().collect();
