@@ -2,7 +2,12 @@
 //! not wait on the heap.
 //! cargo test --test live_budget -- --nocapture
 use patina::{
-    chorus::ChorusMode, drums::DRUM_CHANNEL, oscillator::CircuitModel, voice_manager::VoiceManager,
+    chorus::ChorusMode,
+    drums::DRUM_CHANNEL,
+    oscillator::CircuitModel,
+    piano::{PianoInstrument, PianoSpec, Preset},
+    song::Param,
+    voice_manager::VoiceManager,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -117,4 +122,32 @@ fn live_playback_never_allocates() {
             startup.as_secs_f64() * 1000.0
         );
     }
+}
+
+/// A piano rebuilds a key whose tuning or knobs have moved, starts and ends
+/// its noises, and hears every key let go at once, all in the callback.
+#[test]
+fn a_piano_never_allocates_while_it_plays() {
+    let mut piano = PianoInstrument::new(&PianoSpec { preset: Preset::Grand, temper: None }, 48_000.0);
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    for block in 0..176usize {
+        let turn = |n: usize| (block % n) as f32 / (n - 1) as f32;
+        piano.set_param(Param::PnoDetune, 12.0 * turn(5));
+        piano.set_param(Param::PnoDecay, 0.2 + 3.0 * turn(7));
+        piano.set_param(Param::PnoCorda, turn(3));
+        piano.set_param(Param::PnoStretch, 2.0 * turn(4));
+        piano.set_param(Param::PnoPedal, turn(2));
+        // twice up the keyboard, up to a quarter tone either side
+        piano.note_on(21 + (block % 88) as u8, 100.0 * turn(11) - 50.0, 0.8);
+        if block % 22 == 21 {
+            (0..128).for_each(|key| piano.note_off(key));
+        }
+        for _ in 0..128 {
+            let (l, r) = black_box(piano.render());
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "the piano allocated while it played");
 }

@@ -6,7 +6,7 @@
 
 use super::board::{room, zone_of, Board, Convolver, BLOCK, ZONES};
 use super::scale::{hammer_speed, key_scale, stretch_cents, KEYS, KEY_HI, KEY_LO};
-use super::string::{Key, Setup};
+use super::string::{Desk, Key, Setup};
 use super::{PianoSpec, PnoParams, Preset};
 use crate::hammer::{Anvil, Blow};
 use crate::oscillator::PROGRAM_V;
@@ -19,8 +19,9 @@ const LEVEL: f32 = 0.05 * PROGRAM_V;
 /// Share of the bridge's motion that reaches a string standing elsewhere on
 /// it (a transfer mobility is smaller than a driving-point one).
 const ACROSS: f32 = 0.6;
-/// Samples the noises are laid out ahead.
-const AHEAD: usize = 16384;
+/// Noises under way at once: every key struck and let go within a tenth of a
+/// second makes about as many.
+const NOISES: usize = 512;
 /// Below this force, N, the bridge is still.
 const STILL: f32 = 2e-5;
 
@@ -30,7 +31,7 @@ enum Do {
     Off { key: usize },
 }
 
-/// A noise still to be written: a burst shaped and filtered.
+/// A burst of noise, shaped and filtered.
 #[derive(Clone, Copy)]
 struct Burst {
     /// seconds of rise and fall
@@ -42,6 +43,54 @@ struct Burst {
     gain: f64,
 }
 
+/// What a noise is made of.
+#[derive(Clone, Copy)]
+enum Stuff {
+    /// a burst, its gain, the poles of its filters and where they are
+    Hiss { b: Burst, r: Rng, norm: f64, a: f64, h: f64, l1: f64, l2: f64, dc: f64 },
+    /// one raised cosine this high
+    Thump(f64),
+}
+
+/// A noise on its way into the bridge, made as it sounds.
+#[derive(Clone, Copy)]
+struct Noise {
+    /// samples until it starts, samples of it made, and of how many
+    wait: usize,
+    at: usize,
+    len: usize,
+    /// where it goes in
+    x: f64,
+    stuff: Stuff,
+}
+
+impl Noise {
+    /// Add its next block to the driving points either side of it.
+    fn render(&mut self, sr: f64, bus: &mut [[f32; BLOCK]; ZONES]) {
+        let (z, t) = zone_of(self.x);
+        let from = self.wait.min(BLOCK);
+        self.wait -= from;
+        for j in from..(from + self.len - self.at).min(BLOCK) {
+            let v = match &mut self.stuff {
+                Stuff::Hiss { b, r, norm, a, h, l1, l2, dc } => {
+                    let ts = self.at as f64 / sr;
+                    *l1 += *a * (r.bipolar() as f64 - *l1);
+                    *l2 += *a * (*l1 - *l2);
+                    *dc += *h * (*l2 - *dc);
+                    let env = (1.0 - (-ts / b.rise).exp()) * (-ts / b.fall).exp();
+                    (*norm * env * (*l2 - *dc)) as f32
+                }
+                Stuff::Thump(gain) => {
+                    (*gain * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * self.at as f64 / self.len as f64).cos())) as f32
+                }
+            };
+            bus[z][j] += v * (1.0 - t) as f32;
+            bus[z + 1][j] += v * t as f32;
+            self.at += 1;
+        }
+    }
+}
+
 pub struct PianoInstrument {
     sr: f64,
     preset: Preset,
@@ -49,6 +98,7 @@ pub struct PianoInstrument {
     board: Board,
     keys: Vec<Key>,
     anvil: Anvil,
+    desk: Desk,
     stretch: [f32; 128],
     /// cents each key is tuned to now, from its last note or the temperament
     cents: Vec<f32>,
@@ -59,11 +109,8 @@ pub struct PianoInstrument {
     room: Convolver,
     /// force on each driving point this block
     bus: Vec<[f32; BLOCK]>,
-    /// the noises to come, per driving point, a ring
-    knocks: Vec<Vec<f32>>,
-    knock_at: usize,
-    /// blocks until the last noise laid out is through
-    knock_left: usize,
+    /// the action's noises under way, oldest first
+    noises: Vec<Noise>,
     /// where the foot is, following `p.pedal` at a foot's speed
     foot: f32,
     /// blocks of quiet still owed to the responses' tails
@@ -81,27 +128,28 @@ impl PianoInstrument {
         let stretch = stretch_cents(spec.preset);
         let cents: Vec<f32> =
             (0..128).map(|k| spec.temper.as_ref().and_then(|t| t.get(k)).copied().unwrap_or(0.0)).collect();
+        let (anvil, mut desk) = (Anvil::new(sr), Desk::default());
         let keys = (KEY_LO..=KEY_HI)
-            .map(|k| Key::new(k, key_scale(k, spec.preset), setup(k, cents[k], &stretch, &p), spec.preset, &board, sr))
+            .map(|k| Key::new(k, key_scale(k, spec.preset), setup(k, cents[k], &stretch, &p), spec.preset, &board, &anvil, &mut desk, sr))
             .collect();
         PianoInstrument {
             sr,
             preset: spec.preset,
             p,
             keys,
-            anvil: Anvil::new(sr),
+            anvil,
+            desk,
             stretch,
             cents,
-            todo: Vec::with_capacity(64),
+            // (all notes off is one for every key)
+            todo: Vec::with_capacity(4 * KEYS),
             out: [[0.0; BLOCK]; 2],
             pos: 0,
             body: Convolver::new(&board.responses(sr, spec.preset)),
             room: Convolver::new(&room(sr, spec.preset)),
             board,
             bus: vec![[0.0; BLOCK]; ZONES],
-            knocks: vec![vec![0.0; AHEAD]; ZONES],
-            knock_at: 0,
-            knock_left: 0,
+            noises: Vec::with_capacity(NOISES),
             foot: 0.0,
             tail: 0,
             shelf: [0.0; 2],
@@ -175,53 +223,38 @@ impl PianoInstrument {
     }
 
     /// The last blow on a key: peak force and contact time.
-    pub fn last_blow(&self, key: usize) -> Blow {
-        self.keys[key - KEY_LO].last
+    pub fn last_blow(&self, key: usize) -> &Blow {
+        &self.keys[key - KEY_LO].blow
     }
 
     fn retune(&mut self, i: usize) {
         let k = &self.keys[i];
         let want = setup(k.midi, self.cents[k.midi], &self.stretch, &self.p);
         if want != k.setup {
-            self.keys[i].build(want, &self.board);
+            self.keys[i].build(want, &self.board, &self.anvil, &mut self.desk);
         }
     }
 
-    /// Lay a noise out from `at` samples ahead at bridge position `x`.
+    /// Start a noise `wait` samples from now at bridge position `x`.
+    fn noise(&mut self, wait: usize, x: f64, len: usize, stuff: Stuff) {
+        if self.noises.len() < NOISES {
+            self.noises.push(Noise { wait, at: 0, len, x, stuff });
+        }
+    }
+
     fn burst(&mut self, at: usize, x: f64, b: Burst, seed: u32) {
-        let n = (((b.rise + 6.0 * b.fall) * self.sr) as usize).min(AHEAD - at - 2 * BLOCK);
-        let (z, t) = zone_of(x);
-        let mut r = Rng::new(rng::seed(seed));
-        let a = 1.0 - (-2.0 * std::f64::consts::PI * b.low / self.sr).exp();
-        let h = 1.0 - (-2.0 * std::f64::consts::PI * b.high / self.sr).exp();
-        let (mut l1, mut l2, mut dc) = (0.0f64, 0.0f64, 0.0f64);
+        let pole = |hz: f64| 1.0 - (-2.0 * std::f64::consts::PI * hz / self.sr).exp();
+        let (a, h) = (pole(b.low), pole(b.high));
         // (so a burst is as strong whatever band it is given)
         let norm = b.gain / (b.low / self.sr * 1.6).sqrt().min(1.0);
-        for i in 0..n {
-            let ts = i as f64 / self.sr;
-            l1 += a * (r.bipolar() as f64 - l1);
-            l2 += a * (l1 - l2);
-            dc += h * (l2 - dc);
-            let env = (1.0 - (-ts / b.rise).exp()) * (-ts / b.fall).exp();
-            let v = (norm * env * (l2 - dc)) as f32;
-            let j = (self.knock_at + at + i) % AHEAD;
-            self.knocks[z][j] += v * (1.0 - t) as f32;
-            self.knocks[z + 1][j] += v * t as f32;
-        }
-        self.knock_left = self.knock_left.max((at + n) / BLOCK + 2);
+        let r = Rng::new(rng::seed(seed));
+        let len = ((b.rise + 6.0 * b.fall) * self.sr) as usize;
+        self.noise(at, x, len, Stuff::Hiss { b, r, norm, a, h, l1: 0.0, l2: 0.0, dc: 0.0 });
     }
 
     /// A blunt push on the frame: a raised cosine `width` seconds long.
     fn thump(&mut self, at: usize, x: f64, width: f64, gain: f64) {
-        let n = ((width * self.sr) as usize).max(2);
-        let (z, t) = zone_of(x);
-        for i in 0..n {
-            let v = (gain * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos())) as f32;
-            let j = (self.knock_at + at + i) % AHEAD;
-            self.knocks[z][j] += v * (1.0 - t) as f32;
-            self.knocks[z + 1][j] += v * t as f32;
-        }
-        self.knock_left = self.knock_left.max((at + n) / BLOCK + 2);
+        self.noise(at, x, ((width * self.sr) as usize).max(2), Stuff::Thump(gain));
     }
 
     fn strike(&mut self, at: usize, key: usize, cents: f32, vel: f32) {
@@ -330,7 +363,7 @@ impl PianoInstrument {
             }
             if k.sounding {
                 busy = true;
-                k.render(k.damper.powi(3));
+                k.render(k.damper.powi(3), &self.anvil);
                 let (z, t) = zone_of(k.scale.bridge);
                 let t = t as f32;
                 for i in 0..BLOCK {
@@ -341,19 +374,20 @@ impl PianoInstrument {
                 }
             }
         }
-        if self.knock_left > 0 {
+        if !self.noises.is_empty() {
             busy = true;
-            self.knock_left -= 1;
-            for (b, ring) in self.bus.iter_mut().zip(&mut self.knocks) {
+            let mut heard = [[0.0f32; BLOCK]; ZONES];
+            for n in &mut self.noises {
+                n.render(self.sr, &mut heard);
+            }
+            self.noises.retain(|n| n.at < n.len);
+            for (b, h) in self.bus.iter_mut().zip(&heard) {
                 for i in 0..BLOCK {
-                    let j = (self.knock_at + i) % AHEAD;
-                    let v = std::mem::take(&mut ring[j]);
-                    b[i] += v;
-                    total[i] += v;
+                    b[i] += h[i];
+                    total[i] += h[i];
                 }
             }
         }
-        self.knock_at = (self.knock_at + BLOCK) % AHEAD;
 
         // the strings nobody struck
         let push = self.p.res * ACROSS;
