@@ -4,7 +4,7 @@
 # tags: pad bell glass long high
 # keys: C4..C7
 # wheel: vibrato
-# play: 58 | [E5 B5]:4 | [C5 G5 E6]:4 | [D5 A5 F#6]:6
+# play: 58 | E6:4 | B5:2 F#6:2 | [C5 G5 E6]:4 | [D5 A5 F#6]:6
 
 # Oscillators
 circuit 2
