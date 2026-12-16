@@ -15,6 +15,7 @@ use super::ritz::{Block, Lane};
 /// class and only ya += B xa is done. The vectors cover B's classes whole.
 pub fn couple(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>) {
     assert!(b.ends.len() == 2 * ya.len() && xa.len() == ya.len() && b.tiles.len() == 8 * b.lanes.len());
+    assert!(b.turned.len() == b.tiles.len());
     assert!(yb.as_ref().map_or(true, |y| y.len() == xb.len()));
     #[cfg(target_arch = "x86_64")]
     {
@@ -87,31 +88,48 @@ fn avx2(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [L
     plain::<true>(b, xb, xa, ya, yb)
 }
 
-/// The same in plain Rust.
+/// The same in plain Rust. B' xa runs down a tile's rows and B xb along them,
+/// so each takes the tile laid its own way: whole registers at a time, and
+/// every sum still adds its terms in the order they stand in.
 #[inline(always)]
 fn plain<const FUSED: bool>(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], mut yb: Option<&mut [Lane]>) {
     let add = |a: f32, x: f32, y: f32| if FUSED { x.mul_add(y, a) } else { a + x * y };
     let mut from = 0;
     for (e, &end) in b.ends.iter().enumerate() {
         let at = 8 * (e % 2);
-        for (&l, tile) in b.lanes[from..end].iter().zip(b.tiles[8 * from..8 * end].chunks_exact(8)) {
-            for (r, c) in tile.iter().enumerate() {
-                let x = xa[e / 2].0[at + r];
-                let y = match &mut yb {
-                    Some(yb) => {
-                        let mut sum = [0.0f32; 16];
-                        for t in 0..16 {
-                            sum[t] = c.0[t] * xb[l].0[t];
-                        }
-                        ya[e / 2].0[at + r] += sum.iter().sum::<f32>();
-                        &mut yb[l]
-                    }
-                    None => &mut ya[l],
-                };
+        let x: [f32; 8] = std::array::from_fn(|r| xa[e / 2].0[at + r]);
+        let mut along: [f32; 8] = std::array::from_fn(|r| ya[e / 2].0[at + r]);
+        let tiles = b.tiles[8 * from..8 * end].chunks_exact(8).zip(b.turned[8 * from..8 * end].chunks_exact(8));
+        for (&l, (tile, turned)) in b.lanes[from..end].iter().zip(tiles) {
+            let y = match &mut yb {
+                Some(yb) => &mut yb[l],
+                None => &mut ya[l],
+            };
+            // (copied out and back: it stays in registers for all eight rows)
+            let mut down = *y;
+            for (c, &x) in tile.iter().zip(&x) {
                 for t in 0..16 {
-                    y.0[t] = add(y.0[t], c.0[t], x);
+                    down.0[t] = add(down.0[t], c.0[t], x);
                 }
             }
+            *y = down;
+            if yb.is_some() {
+                let mut sum = [-0.0f32; 8];
+                for (c, p) in turned.iter().zip(xb[l].0.chunks_exact(2)) {
+                    for r in 0..8 {
+                        sum[r] += c.0[r] * p[0];
+                    }
+                    for r in 0..8 {
+                        sum[r] += c.0[8 + r] * p[1];
+                    }
+                }
+                for r in 0..8 {
+                    along[r] += sum[r];
+                }
+            }
+        }
+        if yb.is_some() {
+            ya[e / 2].0[at..at + 8].copy_from_slice(&along);
         }
         from = end;
     }
@@ -209,18 +227,82 @@ pub fn listen(x: &[f64], y: &[f64], l: &[f64], r: &[f64]) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plate::ritz::turned;
+
+    /// The two products as they are written down, a coefficient at a time.
+    fn spelled_out<const FUSED: bool>(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], mut yb: Option<&mut [Lane]>) {
+        let add = |a: f32, x: f32, y: f32| if FUSED { x.mul_add(y, a) } else { a + x * y };
+        let mut from = 0;
+        for (e, &end) in b.ends.iter().enumerate() {
+            let at = 8 * (e % 2);
+            for (&l, tile) in b.lanes[from..end].iter().zip(b.tiles[8 * from..8 * end].chunks_exact(8)) {
+                for (r, c) in tile.iter().enumerate() {
+                    let x = xa[e / 2].0[at + r];
+                    let y = match &mut yb {
+                        Some(yb) => {
+                            let mut sum = [0.0f32; 16];
+                            for t in 0..16 {
+                                sum[t] = c.0[t] * xb[l].0[t];
+                            }
+                            ya[e / 2].0[at + r] += sum.iter().sum::<f32>();
+                            &mut yb[l]
+                        }
+                        None => &mut ya[l],
+                    };
+                    for t in 0..16 {
+                        y.0[t] = add(y.0[t], c.0[t], x);
+                    }
+                }
+            }
+            from = end;
+        }
+    }
+
+    /// Laid both ways, a tile gives what it gives a coefficient at a time, to
+    /// the last bit, with a second vector and for a symmetric block.
+    #[test]
+    fn a_turned_tile_adds_in_the_same_order() {
+        fn bits(way: impl Fn(&Block, &[Lane], &[Lane], &mut [Lane], Option<&mut [Lane]>), both: bool) -> Vec<u32> {
+            let (b, xb, xa, start) = example();
+            let (mut ya, mut yb) = (start.clone(), [start.clone(), start].concat()[..3].to_vec());
+            way(&b, &xb, &xa, &mut ya, if both { Some(&mut yb) } else { None });
+            ya.iter().chain(&yb).flat_map(|l| l.0.map(f32::to_bits)).collect()
+        }
+        for both in [true, false] {
+            assert!(bits(plain::<true>, both) == bits(spelled_out::<true>, both), "fused, both: {both}");
+            assert!(bits(plain::<false>, both) == bits(spelled_out::<false>, both), "not fused, both: {both}");
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+                // SAFETY: the features are there
+                let wide = |b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>| unsafe { avx2(b, xb, xa, ya, yb) };
+                assert!(bits(wide, both) == bits(spelled_out::<true>, both), "AVX2, both: {both}");
+            }
+        }
+    }
+
+    /// A block of two lanes by three, its two vectors, and something of two
+    /// lanes to add onto.
+    fn example() -> (Block, Vec<Lane>, Vec<Lane>, Vec<Lane>) {
+        let mut rng = crate::rng::Rng::new(7);
+        let mut lanes = |n: usize| -> Vec<Lane> { (0..n).map(|_| Lane(std::array::from_fn(|_| rng.bipolar()))).collect() };
+        let tiles = lanes(48);
+        let b = Block { row: 0, col: 1, ends: vec![2, 2, 5, 6], lanes: vec![0, 1, 0, 1, 0, 1], turned: turned(&tiles), tiles };
+        (b, lanes(3), lanes(2), lanes(2))
+    }
 
     /// Whatever path the processor takes gives the plain product.
     #[test]
     fn paths_agree() {
         let mut rng = crate::rng::Rng::new(7);
         let mut lanes = |n: usize| -> Vec<Lane> { (0..n).map(|_| Lane(std::array::from_fn(|_| rng.bipolar()))).collect() };
+        let tiles = lanes(48);
         let b = Block {
             row: 0,
             col: 1,
             ends: vec![2, 2, 5, 6],
             lanes: vec![0, 2, 0, 1, 2, 1],
-            tiles: lanes(48),
+            turned: turned(&tiles),
+            tiles,
         };
         let (xb, xa) = (lanes(3), lanes(2));
         let zero = |n| vec![Lane([0.0; 16]); n];
