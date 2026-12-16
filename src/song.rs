@@ -2775,9 +2775,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 )));
                             }
                             kit_boards += 1;
-                            if own != crate::drums::Kit::Tr909 {
-                                mix_opts.push((Param::DrumKit, own as u8 as f32));
-                            }
+                            // the 909 says so too: a new board starts where
+                            // the panel's knobs stand
+                            mix_opts.push((Param::DrumKit, own as u8 as f32));
                             let board = crate::drums::kit_channel(kit_boards - 1);
                             kits.push((board, own));
                             board

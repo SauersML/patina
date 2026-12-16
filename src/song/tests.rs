@@ -1685,6 +1685,28 @@ fn a_break_kit_plays_its_own_drums() {
     assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
 }
 
+/// `kit=909` is a 909 even where the panel, or a patch, left the switch on
+/// BREAK: on the panel's own board and on one built for the song.
+#[test]
+fn a_909_track_is_a_909_whatever_the_panel_says() {
+    let play = |panel: f32, song: &str| -> Vec<(u32, u32)> {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        Param::DrumKit.apply(&mut vm, panel);
+        let mut player = Player::new(&mut vm, parse_song(song).unwrap());
+        // a live song's lead-in, and then a second of it
+        let frames = (0..((LEAD_IN_S + 1.0) * 48000.0) as usize).map(|_| {
+            player.step(&mut vm);
+            vm.render_next()
+        });
+        frames.map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    for song in ["track a kit=909\nBD SD CH\n", "track a kit=909\nBD SD CH\ntrack b kit=909\nSD BD OH\n"] {
+        let fresh = play(0.0, song);
+        assert!(fresh.iter().any(|x| f32::from_bits(x.0).abs() > 0.01), "silent: {song}");
+        assert!(fresh == play(1.0, song), "the panel's kit played: {song}");
+    }
+}
+
 /// Kick glide controls (`bd_sweep_time`, `bd_sweep_curve`) automate both
 /// globally and scoped per kit track without leaking across boards.
 #[test]
