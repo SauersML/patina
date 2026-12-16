@@ -1,0 +1,26 @@
+name: dig
+# Throwaway: lives on dig/** branches only, never merged (board/bin/dig.py)
+on: {push: {branches: ["dig/**"]}}
+permissions: {contents: read}
+concurrency: {group: "dig-${{ github.ref }}", cancel-in-progress: true}
+jobs:
+  dig:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: bash dig/dig.sh
+  also:
+    needs: dig
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: bash dig/chorus.sh
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: out, path: out/, retention-days: 7}
