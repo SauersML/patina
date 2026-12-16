@@ -287,19 +287,21 @@ impl Heard {
         }
     }
 
-    /// One track up until it is heard, or the other out of its way.
-    fn free_one(&self, h: &Hidden) -> Option<String> {
+    /// A hidden track's own fader, up until it is heard.
+    fn raise(&self, h: &Hidden) -> Option<String> {
         let up = |db: f32| self.share_if(h.track, &h.worst, &[(h.track, [10f32.powf(db / 10.0); BANDS])]);
         let steps: Vec<(f32, f32)> = self.steps(h.track).map(|db| (db, up(db))).collect();
-        let louder = steps.iter().find(|s| s.1 >= HEARD_WELL).or(steps.last());
-        let mut tries: Vec<String> = Vec::new();
-        if let Some((db, left)) = louder {
-            let turn = self.turn(&self.tracks[h.track], *db);
-            tries.push(match *left {
-                l if l >= HEARD_LEAST => format!("{turn}: {:.0} % left", 100.0 * l),
-                l => format!("another octave for {}: even {turn} leaves only {:.0} %", self.tracks[h.track].name, 100.0 * l),
-            });
-        }
+        let (db, left) = *steps.iter().find(|s| s.1 >= HEARD_WELL).or(steps.last())?;
+        let turn = self.turn(&self.tracks[h.track], db);
+        Some(match left {
+            l if l >= HEARD_LEAST => format!("{turn}: {:.0} % left", 100.0 * l),
+            l => format!("another octave for {}: even {turn} leaves only {:.0} %", self.tracks[h.track].name, 100.0 * l),
+        })
+    }
+
+    /// One track up until it is heard, or the other out of its way.
+    fn free_one(&self, h: &Hidden) -> Option<String> {
+        let mut tries: Vec<String> = self.raise(h).into_iter().collect();
         let by = &self.tracks[h.by];
         if !by.eq {
             // (the bell goes no lower than 100 Hz)
@@ -321,18 +323,25 @@ impl Heard {
         (!tries.is_empty()).then(|| tries.join(". Or "))
     }
 
-    /// The one that covers the others down, until they are heard.
+    /// The one that covers the others down, until they are heard, and what that
+    /// leaves of itself; or theirs up, if it would go under.
     fn free_many(&self, by: usize, under: &[&Hidden]) -> Option<String> {
         let down = |db: f32| {
             let less = [(by, [10f32.powf(-db / 10.0); BANDS])];
-            under.iter().map(|h| self.share_if(h.track, &h.worst, &less)).collect::<Vec<f32>>()
+            let left: Vec<f32> = under.iter().map(|h| self.share_if(h.track, &h.worst, &less)).collect();
+            let own = under.iter().map(|h| self.share_if(by, &h.worst, &less)).fold(1.0, f32::min);
+            (left, own)
         };
         let heard = |left: &[f32]| left.iter().filter(|l| **l >= HEARD_WELL).count() * 2 >= left.len();
-        let db = STEPS_DB.into_iter().take_while(|db| *db <= 8.0).find(|db| heard(&down(*db))).unwrap_or(6.0);
-        let left = and(
-            under.iter().zip(down(db)).map(|(h, l)| format!("{} {:.0} %", self.tracks[h.track].name, 100.0 * l)),
-        );
-        Some(format!("{} leaves {left}", self.turn(&self.tracks[by], -db)))
+        let db = STEPS_DB.into_iter().take_while(|db| *db <= 8.0).find(|db| heard(&down(*db).0)).unwrap_or(6.0);
+        let (left, own) = down(db);
+        if own < HEARD_WELL {
+            let up: Vec<String> = under.iter().take(3).filter_map(|h| self.raise(h)).collect();
+            return (!up.is_empty()).then(|| up.join(". And "));
+        }
+        let left = under.iter().zip(left).map(|(h, l)| format!("{} {:.0} %", self.tracks[h.track].name, 100.0 * l));
+        let by = &self.tracks[by];
+        Some(format!("{} leaves {}, and {:.0} % of {} itself", self.turn(by, -db), and(left), 100.0 * own, by.name))
     }
 
     /// How every attack of every track fares.

@@ -1065,16 +1065,21 @@ mod tests {
     /// what that leaves of both.
     #[test]
     fn one_that_covers_two_is_told_once() {
-        let heard = song(&[
-            ("pad", 1, &|t| both(0.15 * sine(1000.0, t))),
-            ("a", 2, &|t| both(0.05 * sine(950.0, t))),
-            ("b", 3, &|t| both(0.05 * sine(1060.0, t))),
-        ]);
-        let found = heard.account().findings;
-        assert_eq!(found.iter().filter(|f| f.kind == "hidden").count(), 1);
-        let report = heard.report(false, &[]);
-        assert!(report.contains("1. pad covers a (") && report.contains("Try: pad gain=0."), "{report}");
-        assert!(report.contains("leaves a ") || report.contains("leaves b "), "{report}");
+        let report = |hz: [f32; 2], level: f32| {
+            let heard = song(&[
+                ("pad", 1, &|t| both(0.15 * sine(1000.0, t))),
+                ("a", 2, &|t| both(level * sine(hz[0], t))),
+                ("b", 3, &|t| both(level * sine(hz[1], t))),
+            ]);
+            assert_eq!(heard.account().findings.iter().filter(|f| f.kind == "hidden").count(), 1);
+            heard.report(false, &[])
+        };
+        let one = report([850.0, 1176.0], 0.02);
+        assert!(one.contains("1. pad covers a (") || one.contains("1. pad covers b ("), "{one}");
+        assert!(one.contains("Try: pad gain=0.") && one.contains(" % of pad itself"), "{one}");
+        // so near that the pad would be hidden itself: their faders instead
+        let near = report([960.0, 1040.0], 0.05);
+        assert!(!near.contains("Try: pad") && near.contains("a gain=") && near.contains(". And "), "{near}");
     }
 
     /// A track with notes and no sound comes first, unless another listens to it.

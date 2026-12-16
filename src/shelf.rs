@@ -2,8 +2,10 @@
 //
 // An instrument with no `excite=` is rendered ahead of the desk (pipeline.rs)
 // and hears nothing but its own events: its samples follow from its spec,
-// those events, the sample rate and this program, and from nothing else. So
-// they are kept in a file named by a hash of all of that. Change a note of the
+// those events, the sample rate, this program and the kind of processor, and
+// from nothing else. So they are kept in a file named by a hash of all of that.
+// (And from the system's sine: an update of its math library may change a last
+// bit.) Change a note of the
 // cello, and only the cello is played again; the guitars come from here, bit
 // for bit what they would play. Voice cards and drums share a supply rail:
 // each of them hears all the others, and they are always played.
@@ -64,10 +66,11 @@ impl Shelf {
 
     /// `frames` samples of instrument `index`: from here, or on their way.
     pub fn find(&self, song: &Song, index: usize, open: bool, rate: f32, frames: usize) -> Kept {
-        let Some(name) = name(song, index, open, rate, frames) else { return Kept::No };
+        let Some(name) = name(song, index, open, rate) else { return Kept::No };
         let name = self.0.join(name);
         if let Ok(file) = File::options().read(true).write(true).open(&name) {
-            if file.metadata().is_ok_and(|m| m.len() == 8 * frames as u64) {
+            // (a longer song with the same notes begins with the same samples)
+            if file.metadata().is_ok_and(|m| m.len() >= 8 * frames as u64) {
                 // (used now: the last to go)
                 let _ = file.set_modified(SystemTime::now());
                 return Kept::Here(BufReader::with_capacity(1 << 16, file));
@@ -146,8 +149,8 @@ impl Drop for Going {
     }
 }
 
-/// The file for all that instrument `index` plays in `frames` samples.
-fn name(song: &Song, index: usize, open: bool, rate: f32, frames: usize) -> Option<String> {
+/// The file for all that instrument `index` plays.
+fn name(song: &Song, index: usize, open: bool, rate: f32) -> Option<String> {
     // Another build may play it differently
     let program = fs::metadata(std::env::current_exe().ok()?).ok()?;
     let built = program.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
@@ -162,13 +165,27 @@ fn name(song: &Song, index: usize, open: bool, rate: f32, frames: usize) -> Opti
             h.write_u8(0xff);
         }
     };
-    say(format!("{} {built:?} {index} {open} {rate} {frames}", program.len()));
+    say(format!("{} {built:?} {} {index} {open} {rate}", program.len(), processor()));
     say(format!("{:?} {:?}", song.instruments[index], song.channels));
     let channel = crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16;
-    let end = frames as f64 / rate as f64;
     let its = |e: &&SongEvent| e.kind.is_for_instrument(channel);
-    song.events.iter().take_while(|e| e.time <= end).filter(its).for_each(|e| say(format!("{e:?}")));
+    song.events.iter().filter(its).for_each(|e| say(format!("{e:?}")));
     Some(format!("{:016x}{:016x}.{ENDING}", hashes[0].finish(), hashes[1].finish()))
+}
+
+/// Which of the plate's kernels runs here (plate/kernel.rs): they round
+/// differently.
+fn processor() -> u8 {
+    #[cfg(target_arch = "x86_64")]
+    return [
+        std::is_x86_feature_detected!("avx512f"),
+        std::is_x86_feature_detected!("avx2"),
+        std::is_x86_feature_detected!("fma"),
+    ]
+    .iter()
+    .fold(0, |bits, has| 2 * bits + *has as u8);
+    #[cfg(not(target_arch = "x86_64"))]
+    0
 }
 
 #[cfg(test)]
@@ -207,6 +224,10 @@ mod tests {
         // another note on the violin: the guitar's file still serves
         let (_, three) = play(&SONG.replace("A4:1u", "B4:1u"), &shelf);
         assert!(three.len() == 3 && one.iter().all(|n| three.contains(n)), "{three:?}");
+        // a longer song with the same notes: longer files under the same names,
+        // and they serve the short one
+        let (_, four) = play(&SONG.replace("tail 0.5", "tail 0.8"), &shelf);
+        assert!(four == three && bits(&play(SONG, &shelf).0) == bits(&plain));
         // what is on the shelf is what is played: a guitar put to sleep there
         // is silent
         for name in &one {
