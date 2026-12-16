@@ -4493,6 +4493,8 @@ mod tests {
         let render = |mode: f32, awake: bool| -> Vec<(u32, u32)> {
             let mut vm = VoiceManager::new(48000.0, 4);
             vm.set_vox_mode(mode);
+            vm.set_vox_dry(1.0);
+            vm.set_vox_breath(1.0);
             if awake {
                 vm.wake_vox();
             }
