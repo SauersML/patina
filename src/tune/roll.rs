@@ -476,13 +476,15 @@ impl Page {
     }
 
     /// The note around this second was edited: hear it in the song, if the song
-    /// comes to it in a moment, or else its phrase alone.
-    fn hear(&self, secs: f64) {
+    /// comes to it in a moment, or else its phrase alone. `took` is what the edit
+    /// before this one took: asked for before this one goes to the splicer, which
+    /// may be through with it by now.
+    fn hear(&self, secs: f64, took: f64) {
         let take = &self.takes[self.shown];
         let soon = |k: usize| {
             let song = self.booth.song().filter(|_| take.deck.is_some())?;
             let (now, p) = (song - take.vocal.at_s, &take.plans[k]);
-            let ready = READY_S.max(1.5 * self.splicer.took());
+            let ready = READY_S.max(1.5 * took);
             Some(p.out_start - now <= SOON_S && p.out_end - now >= ready)
         };
         if self.near(secs).and_then(soon) == Some(true) {
@@ -706,8 +708,9 @@ impl Page {
         let middle = 0.5 * (n.start + n.end);
         if let Some(to) = drag.to.filter(|to| (to - now).abs() >= 0.5) {
             let pitch = format!("pitch={}", notes::name_of(to));
+            let took = self.splicer.took();
             if self.change(&Change::Set(drag.note, &[pitch.as_str()])) {
-                self.hear(middle);
+                self.hear(middle, took);
                 return;
             }
         }
@@ -733,10 +736,11 @@ impl Page {
             return;
         };
         let middle = 0.5 * (take.an.notes[k].start + take.an.notes[k].end);
+        let took = self.splicer.took();
         let edited = double && before == Some(k) && self.change(&Change::PutBack(k));
         self.clicked = Some(k);
         if edited {
-            self.hear(middle);
+            self.hear(middle, took);
         } else {
             self.sing(middle);
         }
