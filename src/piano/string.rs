@@ -175,19 +175,20 @@ fn fma(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// `L` numbers worked at once. Written out by hand because this one loop is
+/// `N` numbers worked at once. Written out by hand because this one loop is
 /// the cost of the whole instrument and the compiler, left to find the lanes
 /// itself, shuffles half of them (7x slower, measured). A 512-bit register
-/// where the build allows it, else a plain array every target can vectorize.
+/// where the build allows it (`N` is `L` there), else a plain array every
+/// target can vectorize.
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512f"))]
 mod lanes {
     use super::L;
     use std::arch::x86_64::*;
     #[derive(Clone, Copy)]
-    pub struct V(__m512);
-    impl V {
+    pub struct V<const N: usize>(__m512);
+    impl<const N: usize> V<N> {
         #[inline(always)]
-        pub fn load(a: &[f32]) -> V {
+        pub fn load(a: &[f32]) -> Self {
             let a: &[f32; L] = a.try_into().unwrap();
             // SAFETY: 16 floats behind a checked reference; avx512f is on
             V(unsafe { _mm512_loadu_ps(a.as_ptr()) })
@@ -199,29 +200,29 @@ mod lanes {
             unsafe { _mm512_storeu_ps(a.as_mut_ptr(), self.0) }
         }
         #[inline(always)]
-        pub fn all(x: f32) -> V {
+        pub fn all(x: f32) -> Self {
             // SAFETY: avx512f is on
             V(unsafe { _mm512_set1_ps(x) })
         }
         #[inline(always)]
-        pub fn add(self, o: V) -> V {
+        pub fn add(self, o: Self) -> Self {
             // SAFETY: avx512f is on
             V(unsafe { _mm512_add_ps(self.0, o.0) })
         }
         #[inline(always)]
-        pub fn mul(self, o: V) -> V {
+        pub fn mul(self, o: Self) -> Self {
             // SAFETY: avx512f is on
             V(unsafe { _mm512_mul_ps(self.0, o.0) })
         }
         /// self * b + c
         #[inline(always)]
-        pub fn mul_add(self, b: V, c: V) -> V {
+        pub fn mul_add(self, b: Self, c: Self) -> Self {
             // SAFETY: avx512f is on
             V(unsafe { _mm512_fmadd_ps(self.0, b.0, c.0) })
         }
         /// self * b - c
         #[inline(always)]
-        pub fn mul_sub(self, b: V, c: V) -> V {
+        pub fn mul_sub(self, b: Self, c: Self) -> Self {
             // SAFETY: avx512f is on
             V(unsafe { _mm512_fmsub_ps(self.0, b.0, c.0) })
         }
@@ -229,21 +230,21 @@ mod lanes {
 }
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
 mod lanes {
-    use super::{fma, L};
+    use super::fma;
     #[derive(Clone, Copy)]
     #[repr(align(32))]
-    pub struct V([f32; L]);
-    impl V {
+    pub struct V<const N: usize>([f32; N]);
+    impl<const N: usize> V<N> {
         #[inline(always)]
-        fn of(f: impl Fn(usize) -> f32) -> V {
-            let mut v = [0.0; L];
+        fn of(f: impl Fn(usize) -> f32) -> Self {
+            let mut v = [0.0; N];
             for (q, v) in v.iter_mut().enumerate() {
                 *v = f(q);
             }
             V(v)
         }
         #[inline(always)]
-        pub fn load(a: &[f32]) -> V {
+        pub fn load(a: &[f32]) -> Self {
             V(a.try_into().unwrap())
         }
         #[inline(always)]
@@ -251,25 +252,25 @@ mod lanes {
             a.copy_from_slice(&self.0);
         }
         #[inline(always)]
-        pub fn all(x: f32) -> V {
-            V([x; L])
+        pub fn all(x: f32) -> Self {
+            V([x; N])
         }
         #[inline(always)]
-        pub fn add(self, o: V) -> V {
+        pub fn add(self, o: Self) -> Self {
             V::of(|q| self.0[q] + o.0[q])
         }
         #[inline(always)]
-        pub fn mul(self, o: V) -> V {
+        pub fn mul(self, o: Self) -> Self {
             V::of(|q| self.0[q] * o.0[q])
         }
         /// self * b + c
         #[inline(always)]
-        pub fn mul_add(self, b: V, c: V) -> V {
+        pub fn mul_add(self, b: Self, c: Self) -> Self {
             V::of(|q| fma(self.0[q], b.0[q], c.0[q]))
         }
         /// self * b - c
         #[inline(always)]
-        pub fn mul_sub(self, b: V, c: V) -> V {
+        pub fn mul_sub(self, b: Self, c: Self) -> Self {
             V::of(|q| fma(self.0[q], b.0[q], -c.0[q]))
         }
     }
@@ -277,40 +278,63 @@ mod lanes {
 use lanes::V;
 
 type Pair = ([f32; G], [f32; G]);
+type Sums = [[f32; L]; BLOCK];
+
+/// Lanes carried through a block at a time where nothing better is known: all
+/// a mode needs should stay in registers, and plain SSE has room for 8.
+const W: usize = if cfg!(all(target_arch = "x86_64", not(target_feature = "avx"))) { 8 } else { L };
 
 /// `G` modes turned through a block and summed into `acc`; with a force
-/// `x`, driven by it through their gains `g`.
-#[inline(always)]
-fn turn(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut [[f32; L]; BLOCK]) {
-    let two = |a: &[f32; G]| [V::load(&a[..L]), V::load(&a[L..])];
-    let (mut zr, mut zi, wr, wi) = (two(&z.0), two(&z.1), two(w.0), two(w.1));
-    match x {
-        None => {
-            for a in acc.iter_mut() {
-                V::load(a).add(zr[0]).add(zr[1]).store(a);
-                for q in 0..2 {
-                    let (r, i) = (zr[q], zi[q]);
-                    zr[q] = r.mul_sub(wr[q], i.mul(wi[q]));
-                    zi[q] = r.mul_add(wi[q], i.mul(wr[q]));
-                }
-            }
-        }
-        Some((x, g)) => {
-            let (gr, gi) = (two(&g.0), two(&g.1));
-            for (a, &x) in acc.iter_mut().zip(x) {
-                V::load(a).add(zr[0]).add(zr[1]).store(a);
-                let x = V::all(x);
-                for q in 0..2 {
-                    let (r, i) = (zr[q], zi[q]);
-                    zr[q] = x.mul_add(gr[q], r.mul_sub(wr[q], i.mul(wi[q])));
-                    zi[q] = x.mul_add(gi[q], r.mul_add(wi[q], i.mul(wr[q])));
-                }
-            }
-        }
+/// `x`, driven by it through their gains `g`. The same bits on every path.
+fn turn(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut Sums) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: the feature is there
+        return unsafe { turn_avx2(z, w, x, acc) };
     }
-    for q in 0..2 {
-        zr[q].store(&mut z.0[q * L..(q + 1) * L]);
-        zi[q].store(&mut z.1[q * L..(q + 1) * L]);
+    turn_by::<W>(z, w, x, acc)
+}
+
+/// (without the fused multiply-add most of these machines have as well: it
+/// would round differently)
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn turn_avx2(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut Sums) {
+    turn_by::<L>(z, w, x, acc)
+}
+
+/// `N` lanes through the whole block, then the next `N`. Each of the sums in
+/// `acc` still gets its modes in the same order, so `N` changes no bit.
+#[inline(always)]
+fn turn_by<const N: usize>(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut Sums) {
+    for at in (0..G).step_by(N) {
+        let part = at..at + N;
+        let sums = at % L..at % L + N;
+        let (mut r, mut i) = (V::<N>::load(&z.0[part.clone()]), V::<N>::load(&z.1[part.clone()]));
+        let (wr, wi) = (V::load(&w.0[part.clone()]), V::load(&w.1[part.clone()]));
+        match x {
+            None => {
+                for a in acc.iter_mut() {
+                    let a = &mut a[sums.clone()];
+                    V::load(a).add(r).store(a);
+                    (r, i) = (r.mul_sub(wr, i.mul(wi)), r.mul_add(wi, i.mul(wr)));
+                }
+            }
+            Some((x, g)) => {
+                let (gr, gi) = (V::load(&g.0[part.clone()]), V::load(&g.1[part.clone()]));
+                for (a, &x) in acc.iter_mut().zip(x) {
+                    let a = &mut a[sums.clone()];
+                    V::load(a).add(r).store(a);
+                    let x = V::all(x);
+                    (r, i) = (
+                        x.mul_add(gr, r.mul_sub(wr, i.mul(wi))),
+                        x.mul_add(gi, r.mul_add(wi, i.mul(wr))),
+                    );
+                }
+            }
+        }
+        r.store(&mut z.0[part.clone()]);
+        i.store(&mut z.1[part]);
     }
 }
 
@@ -941,6 +965,44 @@ impl Key {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// However many lanes go through the block together, and whatever the
+    /// processor has, every mode and every sum is what one mode after the
+    /// other gives, to the last bit.
+    #[test]
+    fn modes_turn_the_same_in_any_company() {
+        let mut rng = Rng::new(11);
+        let mut some = |size: f32| -> [f32; G] { std::array::from_fn(|_| size * rng.bipolar()) };
+        let (z, w, g) = ((some(1.0), some(1.0)), (some(0.7), some(0.7)), (some(0.1), some(0.1)));
+        let force = [some(3.0), some(3.0)].concat();
+        let start: Sums = std::array::from_fn(|_| some(2.0)[..L].try_into().unwrap());
+        for x in [None, Some((<&[f32; BLOCK]>::try_from(&force[..]).unwrap(), &g))] {
+            let (mut z1, mut acc1) = (z, start);
+            for q in 0..G {
+                for t in 0..BLOCK {
+                    let (r, i) = (z1.0[q], z1.1[q]);
+                    acc1[t][q % L] += r;
+                    z1.0[q] = fma(r, w.0[q], -(i * w.1[q]));
+                    z1.1[q] = fma(r, w.1[q], i * w.0[q]);
+                    if let Some((x, g)) = x {
+                        z1.0[q] = fma(x[t], g.0[q], z1.0[q]);
+                        z1.1[q] = fma(x[t], g.1[q], z1.1[q]);
+                    }
+                }
+            }
+            let bits = |z: &Pair, acc: &Sums| -> Vec<u32> {
+                z.0.iter().chain(&z.1).chain(acc.iter().flatten()).map(|v| v.to_bits()).collect()
+            };
+            let one_by_one = bits(&z1, &acc1);
+            type Turn = fn(&mut Pair, (&[f32; G], &[f32; G]), Option<(&[f32; BLOCK], &Pair)>, &mut Sums);
+            let ways: [(&str, Turn); 3] = [("this machine's", turn), ("plain", turn_by::<W>), ("widest", turn_by::<L>)];
+            for (name, turn) in ways {
+                let (mut z2, mut acc2) = (z, start);
+                turn(&mut z2, (&w.0, &w.1), x, &mut acc2);
+                assert!(bits(&z2, &acc2) == one_by_one, "{name}, driven: {}", x.is_some());
+            }
+        }
+    }
 
     /// The modes of a family reproduce the coupled equations they came from:
     /// a blow on three strings, integrated step by step, against the sum.
