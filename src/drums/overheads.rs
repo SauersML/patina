@@ -4,7 +4,8 @@
 // CC0), each at three strengths with only the hit changed: from hard to
 // soft the crash is 2.5, 2.6 and 2.7 dB rms off, the ride 2.8, 3.2 and 3.9,
 // its bell 4.6 at the hardest. That is over 2 ms to 2 s and 400 Hz to
-// 17 kHz, down to 45 dB under each hit's loudest part.
+// 17 kHz, down to 45 dB under each hit's loudest part, and measured in a C
+// copy of this model.
 
 use super::bronze::{at, Alloy, Bronze, Spot, REACH_KHZ};
 use super::cymbal::Stick;
@@ -48,7 +49,7 @@ pub(super) const RIDE: Sound = Sound {
             (12.5, 10.9),
             (17.5, 6.9),
         ],
-        loss: [0.15, 0.04, 0.0],
+        loss: [0.15, 0.04],
         blur: 0.15,
         steady: 3.0,
         seed: 21,
@@ -95,7 +96,7 @@ pub(super) const CRASH: Sound = Sound {
             (12.5, -0.9),
             (17.5, 5.2),
         ],
-        loss: [0.083, 0.0485, 0.0],
+        loss: [0.083, 0.0485],
         blur: 0.08,
         steady: 1.0,
         seed: 22,
@@ -158,6 +159,12 @@ impl Overhead {
         self.stick.hit(tick * self.sound.stick * hit.powf(1.25));
     }
 
+    /// Grab it: 30 dB in a tenth of a second.
+    #[allow(dead_code)] // the break kit has no choke; the 909's CX does
+    pub(super) fn choke(&mut self) {
+        self.plate.hand = 5.0;
+    }
+
     #[inline]
     pub(super) fn render(&mut self) -> (f32, f32) {
         if !self.plate.is_awake() {
@@ -180,14 +187,19 @@ pub(super) mod tests {
 
     const SR: f32 = 48000.0;
 
-    /// What the hits (seconds, velocity) sound like, left plus right.
+    /// What the hits (seconds, velocity; 0 grabs the cymbal) sound like,
+    /// left plus right.
     pub fn play(sound: &'static Sound, hits: &[(f32, f32)], seconds: f32) -> Vec<f32> {
         let mut o = Overhead::new(SR, sound, 0);
         let mut hits = hits.iter().peekable();
         (0..(seconds * SR) as usize)
             .map(|i| {
                 while let Some(&&(_, vel)) = hits.peek().filter(|h| h.0 * SR <= i as f32) {
-                    o.trigger(vel, 0.0);
+                    if vel > 0.0 {
+                        o.trigger(vel, 0.0)
+                    } else {
+                        o.choke()
+                    }
                     hits.next();
                 }
                 let (l, r) = o.render();
@@ -257,6 +269,7 @@ pub(super) mod tests {
             let mut hit = || {
                 o.trigger(0.8, 0.0);
                 let x: Vec<f32> = (0..(0.4 * SR) as usize).map(|_| o.render().0).collect();
+                o.choke();
                 while o.plate.is_awake() {
                     o.render();
                 }
@@ -267,6 +280,35 @@ pub(super) mod tests {
             assert!((power(&a, 0.0, 0.4) - power(&b, 0.0, 0.4)).abs() < 2.0);
             assert!(power(&apart, 0.0, 0.4) > power(&a, 0.0, 0.4) - 6.0);
         }
+    }
+
+    #[test]
+    fn a_grabbed_crash_stops() {
+        let x = play(&CRASH, &[(0.0, 1.0), (0.5, 0.0)], 0.8);
+        let fall = power(&x, 0.45, 0.5) - power(&x, 0.65, 0.7);
+        assert!(fall > 25.0, "fell {fall:.1} dB");
+    }
+
+    /// The bell's lines stand out from what lies beside them.
+    #[test]
+    fn the_bell_rings_out() {
+        let bell = |bell| {
+            let mut o = Overhead::new(SR, &RIDE, 0);
+            o.trigger(1.0, bell);
+            let x: Vec<f32> = (0..(0.4 * SR) as usize).map(|_| o.render().0).collect();
+            let at = |hz| {
+                let mut ring = Ring::new(SR, hz, 0.06);
+                let y: Vec<f32> = x.iter().map(|&v| ring.step(v)).collect();
+                power(&y, 0.03, 0.3)
+            };
+            [2061.0, 2341.0, 2965.0]
+                .iter()
+                .map(|hz| at(*hz) - 0.5 * (at(0.93 * hz) + at(1.07 * hz)))
+                .sum::<f32>()
+                / 3.0
+        };
+        let (bow, cup) = (bell(0.0), bell(1.0));
+        assert!(cup > bow, "bell lines: bow {bow:.1} dB, bell {cup:.1}");
     }
 
     /// Both ring for seconds, and then they are exactly silent.

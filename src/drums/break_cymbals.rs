@@ -30,7 +30,7 @@ const BREAK_RIDE: Sound = Sound {
             (12.5, 4.9),
             (17.5, 0.9),
         ],
-        loss: [0.45, 0.11, 0.0],
+        loss: [0.45, 0.11],
         seed: 23,
         ..RIDE.alloy
     },
@@ -57,7 +57,7 @@ const BREAK_CRASH: Sound = Sound {
             (12.5, -12.8),
             (17.5, -9.6),
         ],
-        loss: [0.35, 0.15, 0.0],
+        loss: [0.35, 0.15],
         seed: 24,
         ..CRASH.alloy
     },
