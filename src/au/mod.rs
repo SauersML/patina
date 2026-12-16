@@ -321,7 +321,7 @@ impl AuUnit {
     /// Send the engine the parameter values that moved (render thread, or
     /// Initialize while the state lock is held).
     fn apply_params(&self, engine: &mut Engine, wiring: &Wiring) {
-        engine.knobs.wire(&mut engine.vm, wiring);
+        engine.knobs.wire(&self.defs, &mut engine.vm, wiring);
         engine.knobs.turn(&self.defs, &mut engine.vm, |i| self.value(i));
     }
 

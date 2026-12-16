@@ -301,6 +301,11 @@ impl Wiring {
         self.wires.iter().filter(move |w| Some(w.slot as usize) == slot)
     }
 
+    /// Whether a macro moves `param`.
+    pub fn has(&self, param: Param) -> bool {
+        self.wires.iter().any(|w| w.param == param)
+    }
+
     /// The parameter behind the macro called `name`.
     pub fn find(&self, name: &str) -> Option<Param> {
         self.macros().find(|(_, n, _)| n.as_str() == name).map(|(param, ..)| param)

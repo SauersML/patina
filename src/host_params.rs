@@ -210,10 +210,19 @@ impl Knobs {
     }
 
     /// Give `vm` the macros of the patch the host chose or its project saved.
-    pub fn wire(&mut self, vm: &mut VoiceManager, wiring: &Wiring) {
-        if vm.params.wiring != *wiring {
-            vm.set_macros(0, *wiring);
-            self.engine_changed();
+    /// It hears again of the knobs they move or moved, and of no others: sent
+    /// again, a knob jumps to its place.
+    pub fn wire(&mut self, defs: &[ParamDef], vm: &mut VoiceManager, wiring: &Wiring) {
+        let old = vm.params.wiring;
+        if old == *wiring {
+            return;
+        }
+        vm.set_macros(0, *wiring);
+        for (sent, def) in self.sent.iter_mut().zip(defs) {
+            let param = def.param();
+            if param.macro_slot().is_some() || old.has(param) || wiring.has(param) {
+                *sent = f32::NAN;
+            }
         }
     }
 
@@ -1084,12 +1093,30 @@ mod tests {
             let mut app = VoiceManager::new(48000.0, 1);
             crate::patch::load(&mut app, text).unwrap();
             let mut plugin = VoiceManager::new(48000.0, 1);
-            Knobs::new(&defs).wire(&mut plugin, &Wiring::of_patch(text).unwrap());
+            Knobs::new(&defs).wire(&defs, &mut plugin, &Wiring::of_patch(text).unwrap());
             for (def, value) in defs.iter().zip(patch_values(&defs, text).unwrap()) {
                 def.apply(&mut plugin, value);
             }
             assert_eq!(panel(&plugin), panel(&app), "{name}");
         }
+    }
+
+    /// Another patch's macros send the engine the knobs they move, not all.
+    #[test]
+    fn new_macros_leave_the_other_knobs_alone() {
+        let defs = param_defs();
+        let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+        knobs.turn(&defs, &mut vm, |i| defs[i].default_value());
+        let mut again = |patch: &str| -> Vec<&'static str> {
+            knobs.wire(&defs, &mut vm, &Wiring::of_patch(patch).unwrap());
+            let sent: Vec<&'static str> = (0..defs.len()).filter(|&i| knobs.sent[i].is_nan()).map(|i| defs[i].id()).collect();
+            knobs.turn(&defs, &mut vm, |i| defs[i].default_value());
+            sent.into_iter().filter(|id| !id.starts_with("macro")).collect()
+        };
+        assert_eq!(again("macro a cutoff=200..900\n"), ["cutoff"]);
+        assert!(again("macro a cutoff=200..900\n").is_empty());
+        assert_eq!(again("macro b reverb_wet=0..1\n").len(), 2);
+        assert_eq!(again(""), ["reverb_wet"]);
     }
 
     /// A project from before its patch had macros holds no such lines. Its
@@ -1112,15 +1139,15 @@ mod tests {
         }
         let mut host = engine(48000.0);
         let mut knobs = Knobs::new(&defs);
-        knobs.wire(&mut host, &Wiring::default());
+        knobs.wire(&defs, &mut host, &Wiring::default());
         knobs.turn(&defs, &mut host, |i| values[i]);
         assert!(play(&mut app) == play(&mut host));
 
         let (mut used, mut knobs) = (engine(48000.0), Knobs::new(&defs));
         let with = patch_values(&defs, growler).unwrap();
-        knobs.wire(&mut used, &Wiring::of_patch(growler).unwrap());
+        knobs.wire(&defs, &mut used, &Wiring::of_patch(growler).unwrap());
         knobs.turn(&defs, &mut used, |i| with[i]);
-        knobs.wire(&mut used, &Wiring::default());
+        knobs.wire(&defs, &mut used, &Wiring::default());
         knobs.turn(&defs, &mut used, |i| values[i]);
         assert!(used.params == host.params);
     }
@@ -1141,7 +1168,7 @@ mod tests {
 
         let mut vm = engine(48000.0);
         let mut knobs = Knobs::new(&defs);
-        knobs.wire(&mut vm, &wiring);
+        knobs.wire(&defs, &mut vm, &wiring);
         knobs.turn(&defs, &mut vm, |i| values[i]);
         values[at(wiring.find("growl").unwrap())] = 0.8;
         knobs.turn(&defs, &mut vm, |i| values[i]);
@@ -1150,7 +1177,7 @@ mod tests {
 
         let mut again = engine(48000.0);
         let mut knobs = Knobs::new(&defs);
-        knobs.wire(&mut again, &Wiring::of_patch(&wiring.text(&wiring.starts())).unwrap());
+        knobs.wire(&defs, &mut again, &Wiring::of_patch(&wiring.text(&wiring.starts())).unwrap());
         knobs.turn(&defs, &mut again, |i| values[i]);
         let played = play(&mut vm);
         assert!(played.iter().any(|s| s.0.abs() > 1e-3));
