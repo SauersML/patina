@@ -4125,18 +4125,22 @@ impl VoiceManager {
         self.song_bend_ratio += (self.song_bend_target - self.song_bend_ratio) * self.bend_smooth_k;
         // The song's, and the player's: `by_hand` says whose turn a channel
         let wheels = [(self.song_bend_ratio, self.song_mod_wheel), (self.bend_ratio, self.mod_wheel)];
+        // (mostly both rest, and it doesn't matter whose turn it is)
+        let alike = wheels[0] == wheels[1];
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for (&id, channel) in self.channel_lfos.iter_mut() {
-            let (bend, wheel) = wheels[by_hand(&self.hands, id) as usize];
+            let (bend, wheel) = wheels[(!alike && by_hand(&self.hands, id)) as usize];
             let sample = if channel.per_beat > 0.0 {
                 channel.generator.step((channel.per_beat as f64 * self.beat_step) as f32)
             } else {
                 channel.generator.next()
             };
             let cents = channel.depths.0 + wheel * 75.0;
+            // (few tracks have vibrato, and without it this is 2^0)
+            let vibrato = if cents == 0.0 { 1.0 } else { (sample * cents / 1200.0).exp2() };
             channel.modulation = (
-                (sample * cents / 1200.0).exp2() * bend,
+                vibrato * bend,
                 sample * channel.depths.1,
                 sample * channel.depths.2,
             );
