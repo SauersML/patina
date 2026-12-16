@@ -1,7 +1,6 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, SizedSample};
 use dasp_sample::FromSample;
-#[cfg(any(windows, test))]
 use eframe::egui_wgpu::wgpu;
 use eframe::{egui, egui_wgpu};
 use parking_lot::Mutex;
@@ -22,7 +21,20 @@ use patina::voice_manager::VoiceManager;
 const MIDI_RESCAN_EVERY: Duration = Duration::from_secs(1);
 
 impl eframe::App for SynthApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // A picture drawn without a graphics card takes a while. wgpu takes the
+        // next one all the same, and on Windows they pile up: seconds from a
+        // click to its picture, and a crash when the window closes.
+        if self.by_hand {
+            if let Some(pen) = frame.wgpu_render_state() {
+                let before = Instant::now();
+                let _ = pen.device.poll(wgpu::Maintain::Wait);
+                lab::WAITED.store(before.elapsed().as_millis() as u64, Ordering::Relaxed);
+            }
+        }
+        if let Some(rs) = frame.wgpu_render_state() {
+            lab::picture(&rs.queue);
+        }
         if self.midi_scanned_at.elapsed() >= MIDI_RESCAN_EVERY {
             self.midi.refresh();
             self.ui.set_midi_missing(self.midi.missing());
@@ -51,8 +63,84 @@ impl eframe::App for SynthApp {
     }
 }
 
+mod lab {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, AtomicU64};
+    pub static WAITED: AtomicU64 = AtomicU64::new(0);
+    pub static LOCK: AtomicU64 = AtomicU64::new(0);
+    /// The sound's thread, as cpal leaves it and as it is then (0 is normal, 15 the highest).
+    pub static PRIORITY: [AtomicI32; 2] = [AtomicI32::new(-99), AtomicI32::new(-99)];
+    static PICTURES: AtomicU64 = AtomicU64::new(0);
+    static BLOCKS: AtomicU64 = AtomicU64::new(0);
+    static LARGEST: AtomicU64 = AtomicU64::new(0);
+    static EMPTY: AtomicU64 = AtomicU64::new(0);
+    static LATE: AtomicU64 = AtomicU64::new(0);
+    static MISSING: AtomicU64 = AtomicU64::new(0);
+    static SLOWEST: AtomicU64 = AtomicU64::new(0);
+
+    pub fn priority() -> i32 {
+        #[cfg(windows)]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetCurrentThread() -> *mut std::ffi::c_void;
+                fn GetThreadPriority(thread: *mut std::ffi::c_void) -> i32;
+            }
+            // SAFETY: as in `the_sound_goes_first`
+            return unsafe { GetThreadPriority(GetCurrentThread()) };
+        }
+        #[cfg(not(windows))]
+        -99
+    }
+
+    pub fn picture(queue: &wgpu::Queue) {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let start = *START.get_or_init(Instant::now);
+        let n = PICTURES.fetch_add(1, Ordering::Relaxed);
+        let get = |x: &AtomicU64| x.load(Ordering::Relaxed);
+        let ms = start.elapsed().as_millis();
+        eprintln!("LAB {ms} frame {n} waited {}", get(&WAITED));
+        eprintln!(
+            "LAB {ms} sound {} blocks, largest {}, empty {}, late {}, missing {} us, slowest {} us, lock {} us, priority {} then {}",
+            get(&BLOCKS), get(&LARGEST), get(&EMPTY), get(&LATE), get(&MISSING),
+            SLOWEST.swap(0, Ordering::Relaxed), LOCK.swap(0, Ordering::Relaxed),
+            PRIORITY[0].load(Ordering::Relaxed), PRIORITY[1].load(Ordering::Relaxed)
+        );
+        let asked = Instant::now();
+        queue.on_submitted_work_done(move || {
+            eprintln!("LAB {} done {n} after {}", start.elapsed().as_millis(), asked.elapsed().as_millis())
+        });
+    }
+
+    /// Windows asks for as many frames as are free. All of them: it had run dry. Otherwise the rest is
+    /// how long the block may take before it does.
+    pub struct Block(Instant, u64);
+    impl Block {
+        pub fn begin(frames: usize) -> Self {
+            BLOCKS.fetch_add(1, Ordering::Relaxed);
+            let largest = LARGEST.fetch_max(frames as u64, Ordering::Relaxed);
+            if frames as u64 >= largest {
+                EMPTY.fetch_add(1, Ordering::Relaxed);
+            }
+            Block(Instant::now(), largest.saturating_sub(frames as u64) * 1_000_000 / 48_000)
+        }
+    }
+    impl Drop for Block {
+        fn drop(&mut self) {
+            let took = self.0.elapsed().as_micros() as u64;
+            SLOWEST.fetch_max(took, Ordering::Relaxed);
+            if self.1 > 0 && took > self.1 {
+                LATE.fetch_add(1, Ordering::Relaxed);
+                MISSING.fetch_add(took - self.1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 struct SynthApp {
     ui: SynthUI,
+    /// There is no graphics card: the processor draws the window.
+    by_hand: bool,
     /// Starts the song (`--play`) once the window has drawn.
     cue: Option<Arc<AtomicBool>>,
     _stream: cpal::Stream,
@@ -117,9 +205,17 @@ where
     let doorbell = Arc::new(Doorbell::default());
     let (bell, mut seen) = (Arc::clone(&doorbell), None);
 
+    let mut begun = false;
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                if !std::mem::replace(&mut begun, true) {
+                    lab::PRIORITY[0].store(lab::priority(), Ordering::Relaxed);
+                    if std::env::var_os("LAB_EQUAL").is_none() {
+                        the_sound_goes_first();
+                    }
+                    lab::PRIORITY[1].store(lab::priority(), Ordering::Relaxed);
+                }
             write_data(
                 data,
                 channels,
@@ -159,17 +255,26 @@ where
         "Patina",
         options,
         Box::new(|cc| {
+            let mut by_hand = false;
             // The WGSL sky pipeline lives in egui's callback resources
             let mut ui = ui;
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 let by = rs.adapter.get_info();
                 println!("Window: drawn by {} ({:?})", by.name, by.backend);
-                patina::aurora_gpu::init(rs);
-                ui.set_gpu_available(true);
+                println!("It is a {:?}", by.device_type);
+                by_hand = by.device_type == wgpu::DeviceType::Cpu && std::env::var_os("LAB_ASBEFORE").is_none();
+                if by_hand {
+                    // (it would keep the whole processor busy)
+                    println!("Window: no graphics card, so the sky stands still");
+                } else {
+                    patina::aurora_gpu::init(rs);
+                    ui.set_gpu_available(true);
+                }
             }
             doorbell.answer(cc.egui_ctx.clone());
             Ok(Box::new(SynthApp {
                 ui,
+                by_hand,
                 cue,
                 _stream: stream,
                 midi,
@@ -192,6 +297,12 @@ fn no_window(why: &eframe::Error) -> String {
         other => other.to_string(),
     };
     format!("Patina can't open its window: {why}. It can still play a song into a file, see patina --help")
+}
+
+/// Is it the processor that draws, for want of a graphics card? Then the sky
+/// stands still, and every picture waits for the one before.
+fn draws_by_hand(card: wgpu::DeviceType) -> bool {
+    card == wgpu::DeviceType::Cpu
 }
 
 /// The window's way to the graphics card. On Windows Patina chooses it.
@@ -240,6 +351,25 @@ fn turn_to_draw(by: wgpu::Backend, card: wgpu::DeviceType) -> (bool, u8) {
     (by == wgpu::Backend::Dx12, card)
 }
 
+/// Nothing else on this computer may keep the sound waiting. cpal asks Windows
+/// for that as well, but it hands over the thread's number where a handle
+/// belongs (`boost_current_thread_priority`, 0.15.3), and nothing happens. To
+/// be called once, by the thread that makes the sound.
+fn the_sound_goes_first() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const TIME_CRITICAL: i32 = 15;
+        // SAFETY: that handle always stands for the thread that asks, and
+        // nobody has to close it.
+        unsafe { SetThreadPriority(GetCurrentThread(), TIME_CRITICAL) };
+    }
+}
+
 fn write_data<T>(
     output: &mut [T],
     channels: usize,
@@ -252,8 +382,11 @@ fn write_data<T>(
 ) where
     T: Sample + FromSample<f32>,
 {
+    let _lab = lab::Block::begin(output.len() / channels);
     // Lock once per callback, not once per frame
+    let lab_asked = Instant::now();
     let mut vm = voice_manager.lock();
+    lab::LOCK.fetch_max(lab_asked.elapsed().as_micros() as u64, Ordering::Relaxed);
     if let Some(osc) = osc.as_mut() {
         osc.start_block();
     }
@@ -597,6 +730,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::written_to;
+
+    /// Every graphics card keeps the sky, also one that doesn't say what it is.
+    #[test]
+    fn only_the_processor_draws_by_hand() {
+        use super::{draws_by_hand, wgpu::DeviceType::*};
+        assert!(draws_by_hand(Cpu));
+        for card in [DiscreteGpu, IntegratedGpu, VirtualGpu, Other] {
+            assert!(!draws_by_hand(card), "{card:?}");
+        }
+    }
 
     /// An old card's OpenGL doesn't say what kind of card it is, its Direct3D
     /// 12 does. Whoever has a window by OpenGL keeps it.
