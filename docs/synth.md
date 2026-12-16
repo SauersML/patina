@@ -21,7 +21,9 @@ of sounds yet.
 `Save` writes every knob to `patches/user-N.patch` (a Mac app opened from the
 Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plain
 text, a knob and its value on each line, with the names that songs use. In a song,
-`track bass patch=sunbass` plays `patches/sunbass.patch`.
+`track bass patch=sunbass` plays `sunbass.patch` from `patches` next to the song or
+from right beside it, else from `patches` where you started Patina, else the one
+built in: everything in [`patches/`](../patches) is.
 
 Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
 or move in a lane (`automate bass.cutoff`).
