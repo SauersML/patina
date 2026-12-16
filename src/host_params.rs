@@ -212,6 +212,28 @@ impl Knobs {
     }
 }
 
+/// Seconds until the sound is 60 dB down after the last key is up, as `value`
+/// has the knobs set: the note rings out, then its echoes, then the room after
+/// the last of those. A host that asks keeps the plugin running, or a bounce
+/// open, this long.
+pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
+    // The envelope alone is 60 dB down after 1.73 release times, but a whole
+    // voice was only 58 down after 1.75. (4 s: a drum or a cymbal rings on by
+    // itself, however short the release is.)
+    let mut tail = (2.0 * value(Param::Release)).max(4.0);
+    if value(Param::SpringWet) > 0.0 {
+        tail += 2.0;
+    }
+    if value(Param::EchoWet) > 0.0 {
+        let lost_each_time = -value(Param::EchoFeedback).max(1e-3).log10();
+        tail += value(Param::EchoTime) * (1.0 + 3.0 / lost_each_time);
+    }
+    if value(Param::ReverbWet) > 0.0 {
+        tail += value(Param::ReverbPre) + crate::reverb::Reverb::t60(value(Param::ReverbDecay));
+    }
+    tail
+}
+
 /// Engine order for the waveform selector — the order of `Waveform as u8`,
 /// which is also the order `song::waveform_from_value` inverts. A host
 /// selector index is therefore the exact value `Param::apply` expects, and
@@ -873,6 +895,43 @@ mod tests {
                     def.id()
                 );
             }
+        }
+    }
+
+    /// Nothing is still sounding when the tail is over, so a host that stops
+    /// there cuts nothing off.
+    #[test]
+    fn the_tail_outlasts_the_sound() {
+        let settings: [&[(Param, f32)]; 5] = [
+            &[],
+            &[(Param::Release, 4.0)],
+            &[(Param::EchoWet, 0.6), (Param::EchoTime, 0.5), (Param::EchoFeedback, 0.6)],
+            &[(Param::ReverbWet, 0.8), (Param::ReverbDecay, 0.99), (Param::SpringWet, 0.8)],
+            &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 2.5)],
+        ];
+        const SR: f32 = 44100.0;
+        for knobs in settings {
+            let mut vm = VoiceManager::new(SR, 1);
+            for def in param_defs() {
+                def.apply(&mut vm, def.default_value());
+            }
+            for &(param, value) in knobs {
+                param.apply(&mut vm, value);
+            }
+            let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+            let peak = |vm: &mut VoiceManager, seconds: f32| {
+                (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
+                    let (l, r) = vm.render_next();
+                    peak.max(l.abs()).max(r.abs())
+                })
+            };
+            vm.note_on(57, 1.0);
+            let loud = peak(&mut vm, 0.3);
+            vm.note_off(57);
+            peak(&mut vm, tail);
+            let left = peak(&mut vm, 3.0);
+            let names: Vec<_> = knobs.iter().map(|(p, _)| p.name()).collect();
+            assert!(left < loud * 1e-3, "{names:?}: {left} of {loud} left after {tail} s");
         }
     }
 
