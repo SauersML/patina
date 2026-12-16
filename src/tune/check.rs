@@ -262,7 +262,10 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         let a = ((p.out_start / hop).round() as usize).min(nf_out);
         let b = ((p.out_end / hop).round() as usize).min(nf_out);
         let voiced = (a..b).filter(|&j| !out_curves.slow[j].is_nan()).count();
-        let after = (b > a && voiced * 2 >= (b - a)).then(|| {
+        // a silenced note has no voice of its own, only its neighbours' ends:
+        // nothing below measures it
+        let off = p.gain_db == f64::NEG_INFINITY;
+        let after = (!off && b > a && voiced * 2 >= (b - a)).then(|| {
             let mut m = notes::measure(&out_track, &out_curves, a, b, n.joined);
             if m.center.is_nan() {
                 m.center = f64::NAN;
@@ -272,7 +275,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         let _ = k;
         let look = (0.1 / hop) as usize;
         let onset = (a.saturating_sub(look)..(a + look).min(nf_out))
-            .find(|&j| !out_curves.pitch[j].is_nan())
+            .find(|&j| !off && !out_curves.pitch[j].is_nan())
             .map(|j| j as f64 * hop);
         checks.push(NoteCheck {
             before: n.clone(),
@@ -281,7 +284,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             onset,
             target: p.to,
             after,
-            off: p.gain_db == f64::NEG_INFINITY,
+            off,
             why: p.why,
         });
     }
@@ -301,7 +304,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             hop,
         );
         let ob = ((cor.plans[k].out_start / hop).round() as usize).min(nf_out.saturating_sub(2));
-        let after = if nf_out > 2 {
+        let after = if nf_out > 2 && !checks[k - 1].off && !checks[k].off {
             transition_ms(&pout, ob, cor.plans[k - 1].to, cor.plans[k].to, hop)
         } else {
             None
@@ -317,7 +320,14 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
     );
     let (mut d_out, mut d_res, mut cnt) = (0.0, 0.0, 0usize);
     let (mut b_out, mut b_res, mut bcnt) = (0.0, 0.0, 0usize);
-    for (n, p) in an.notes.iter().zip(&cor.plans) {
+    let heard: Vec<&Note> = an
+        .notes
+        .iter()
+        .zip(&checks)
+        .filter(|(_, c)| !c.off)
+        .map(|(n, _)| n)
+        .collect();
+    for n in &heard {
         let (ca, cb) = notes::core(n.a, n.b, hop);
         for j in (ca..cb).step_by(4) {
             if an.curves.pitch[j].is_nan() {
@@ -352,7 +362,6 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
                     }
                 })
                 .collect();
-            let _ = p;
             let (lo, lr) = (lsd(&ei, &eo, k0, k1), lsd(&ei, &er, k0, k1));
             d_out += lo;
             d_res += lr;
@@ -394,8 +403,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         .collect();
     let marks_in = resynth::marks(&mono_in, an.rate as f32, &f0_in, &runs_in);
     let marks_out = resynth::marks(&mono_out, an.rate as f32, &f0_out, &runs_out);
-    let cores_in: Vec<(f64, f64)> = an
-        .notes
+    let cores_in: Vec<(f64, f64)> = heard
         .iter()
         .map(|n| {
             let (a, b) = notes::core(n.a, n.b, hop);
@@ -408,8 +416,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         .collect();
     let (ji, si) = jitter_shimmer(&mono_in, &marks_in, &cores_in);
     let (jo, so) = jitter_shimmer(&mono_out, &marks_out, &cores_out);
-    let frames_in: Vec<usize> = an
-        .notes
+    let frames_in: Vec<usize> = heard
         .iter()
         .flat_map(|n| {
             let (a, b) = notes::core(n.a, n.b, hop);
