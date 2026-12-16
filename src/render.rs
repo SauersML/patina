@@ -118,6 +118,7 @@ pub fn render_stems_with(mut song: crate::song::Song, dir: &str, options: &Rende
         let why = "--lufs masters a whole mix (--render); stems keep the level the mix hears";
         return Err(Error::new(ErrorKind::InvalidInput, why));
     }
+    say_room(&song);
     let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
     render_stems_cut(&song, dir, options.format, &cut, options.threads)
 }
@@ -472,9 +473,30 @@ pub fn render_to_wav(
     render_cut(song, path, &RenderOptions { normalize, format, ..Default::default() }, &Default::default())
 }
 
+/// What a render says about a song that never names `reverb_wet`: the room
+/// behind the whole mix is on by default, and nothing in the song shows it.
+/// None for a song with the line, and for a MIDI file, which cannot have one.
+fn room_note(song: &crate::song::Song) -> Option<String> {
+    use crate::song::{EventKind, Param};
+    let named = |e: &crate::song::SongEvent| matches!(e.kind, EventKind::Param { param: Param::ReverbWet, .. });
+    if song.clock.time_of.is_none() || song.events.iter().any(named) {
+        return None;
+    }
+    let wet = Param::ReverbWet.read(&Default::default()).filter(|&wet| wet > 0.0)?;
+    Some(format!("room: on at reverb_wet={wet}, the song doesn't set it (set reverb_wet=0 turns it off)"))
+}
+
+/// The same on the terminal. Before a cut, which may drop a later line.
+fn say_room(song: &crate::song::Song) {
+    if let Some(note) = room_note(song) {
+        eprintln!("{note}");
+    }
+}
+
 /// Bounce `song` as `options` ask: the whole of it, or a range, or some of
 /// its tracks.
 pub fn render_with(mut song: crate::song::Song, path: &str, options: &RenderOptions) -> Result<()> {
+    say_room(&song);
     let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
     render_cut(&song, path, options, &cut)
 }
@@ -705,6 +727,29 @@ mod tests {
             meter.push(frame);
         }
         meter
+    }
+
+    /// A song that never names the room hears about it; one that does, at
+    /// any value and anywhere in the song, does not.
+    #[test]
+    fn a_song_that_leaves_the_room_on_is_told_so() {
+        let note = |text: &str| room_note(&crate::song::parse_song_text(text).unwrap());
+        let bare = "bpm 120\ntrack a reverb_send=0.2\nC4:4 D4:4\n";
+        assert_eq!(
+            note(bare).as_deref(),
+            Some("room: on at reverb_wet=0.5, the song doesn't set it (set reverb_wet=0 turns it off)")
+        );
+        // (the number is the engine's own)
+        let vm = crate::voice_manager::VoiceManager::new(48000.0, 4);
+        assert_eq!(vm.params.reverb_wet, 0.5);
+        for line in [
+            "set reverb_wet=0",
+            "set reverb_wet=0.5",
+            "automate reverb_wet\n0",
+            "automate reverb_wet\nR:4 0.1 0.4:2",
+        ] {
+            assert_eq!(note(&format!("{bare}{line}\n")), None, "'{line}'");
+        }
     }
 
     /// Every sample track is its own strip, so `render_stems` must write a
