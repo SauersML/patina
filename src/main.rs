@@ -784,12 +784,13 @@ Patina: analog synth simulator
 
 USAGE:
     patina                                   open the synth (silent until played)
-    patina --play <song>                     open the synth and play a song file
+    patina <song>                            open the synth and play a song file
+                                             (short for patina --play <song>)
     patina --play <song> --watch             ... and go on with the new text, at the
                                              same beat, whenever the file is saved
                                              (the song's own file, not its patches
                                              and recordings)
-    patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
+    patina --play <tune.mid> --patch <NAME>  play a MIDI file on a patch, aurora say
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
                                              (growl,piano: choose in the window)
@@ -842,16 +843,63 @@ fn usage() -> String {
         .replace("{audition}", patina::audition::USAGE)
 }
 
-/// What `flag` writes to: the word behind it, if the flag is there. A
-/// forgotten one is an error, or the song would start to play instead.
-fn written_to<'a>(args: &'a [String], flag: &str, what: &str) -> Result<Option<&'a str>, String> {
-    let Some(i) = args.iter().position(|a| a == flag) else {
-        return Ok(None);
-    };
-    match args.get(i + 1) {
-        Some(name) if !name.starts_with("--") => Ok(Some(name)),
-        _ => Err(format!("{flag} needs {what}")),
+/// The app's options, each with what has to stand behind it.
+const OPTIONS: &[(&str, &str)] = &[
+    ("--play", "a song"),
+    ("--patch", "the name of a patch"),
+    ("--keys", "the name of a track, or several: growl,piano"),
+    ("--watch", ""),
+    ("--osc", "a port or address:port"),
+    ("--render", "a file"),
+    ("--render-stems", "a folder"),
+    ("--export-events", "a file"),
+    ("--export-midi", "a file"),
+    ("--export-logic", "a folder"),
+    ("--say", "a phrase"),
+    ("--out", "a file"),
+    ("--params", ""),
+];
+
+/// Every word of the command line has to mean something, or a slip would open
+/// an empty synth and nobody would say why. `patina x.song` becomes
+/// `patina --play x.song`.
+fn read_words(args: &mut Vec<String>) -> Result<(), String> {
+    // (the Finder's number for the app it starts; not every macOS adds one)
+    args.retain(|a| !a.starts_with("-psn_"));
+    let (mut song, mut i) = (None, 1);
+    while let Some(word) = args.get(i) {
+        match OPTIONS.iter().copied().find(|(flag, _)| *flag == *word) {
+            Some((_, "")) => i += 1,
+            Some((flag, what)) => {
+                if args.get(i + 1).map_or(true, |next| next.starts_with("--")) {
+                    return Err(format!("{flag} needs {what}"));
+                }
+                i += 2;
+            }
+            None if word.starts_with('-') => {
+                return Err(format!("there is no option {word} (patina --help shows them all)"));
+            }
+            None if song.is_some() || args.iter().any(|a| a == "--play") => {
+                return Err(format!(
+                    "'{word}' is one word too many: one song at a time, and a path with spaces in quotes (patina --help)"
+                ));
+            }
+            None => {
+                song = Some(i);
+                i += 1;
+            }
+        }
     }
+    if let Some(i) = song {
+        args.insert(i, "--play".into());
+    }
+    Ok(())
+}
+
+/// The word behind `flag`, if the flag is there.
+fn behind<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let i = args.iter().position(|a| a == flag)?;
+    args.get(i + 1).map(String::as_str)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -890,6 +938,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let options = patina::render::RenderOptions::from_args(&mut args)?;
+    read_words(&mut args)?;
 
     // `patina --params`: the automatable parameter chart, straight from
     // the single source of truth (song::PARAM_DEFS + Param::range) — the
@@ -917,48 +966,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // `patina --say "HH-AH-L-OW W-ER-L-D" [--out say.wav]`: render the
     // voice box speaking a phrase, no window, no audio device
-    if let Some(text) = args
-        .iter()
-        .position(|a| a == "--say")
-        .and_then(|i| args.get(i + 1))
-    {
-        let out = args
-            .iter()
-            .position(|a| a == "--out")
-            .and_then(|i| args.get(i + 1))
-            .map(String::as_str)
-            .unwrap_or("renders/say.wav");
+    if let Some(text) = behind(&args, "--say") {
+        let out = behind(&args, "--out").unwrap_or("renders/say.wav");
         let song = song::parse_song_text(&say_song(text))?;
         patina::render::render_with(song, out, &options)?;
         return Ok(());
     }
 
-    let song_path = args
-        .iter()
-        .position(|a| a == "--play")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-    // No --play given: open silent. Songs only play when asked for.
-    let song_path = song_path.as_deref();
-    // `--play tune.mid --patch NAME`: the voice (patches/NAME.patch) every
-    // melodic channel of a MIDI file plays; Init when absent
-    let patch = args
-        .iter()
-        .position(|a| a == "--patch")
-        .and_then(|i| args.get(i + 1))
-        .cloned();
-    let patch = patch.as_deref();
+    // No song given: open silent. Songs only play when asked for.
+    let song_path = behind(&args, "--play");
+    // `--play tune.mid --patch NAME`: the voice (NAME.patch) every melodic
+    // channel of a MIDI file plays; Init when absent
+    let patch = behind(&args, "--patch");
     // `--osc 9000`: this machine only; `--osc 0.0.0.0:9000`: the network too
-    let osc = match args.iter().position(|a| a == "--osc") {
-        Some(i) => Some(args.get(i + 1).ok_or("--osc takes a port or address:port")?.as_str()),
-        None => None,
-    };
+    let osc = behind(&args, "--osc");
     // `--play x.song --keys growl`: the keyboard plays that track's sound;
     // `--keys growl,piano`: the first, and the others at a click
-    let keys = match args.iter().position(|a| a == "--keys") {
-        Some(i) => Some(args.get(i + 1).ok_or("--keys takes the name of a track, or several: growl,piano")?.as_str()),
-        None => None,
-    };
+    let keys = behind(&args, "--keys");
     if keys.is_some() && song_path.is_none() {
         return Err("--keys plays the sound of a song's track: --play <song> --keys TRACK".into());
     }
@@ -973,7 +997,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Offline bounce: no window, no audio device, exits when the file is
     // done. `--no-normalize` keeps the engine's exact gain for
     // measurement renders.
-    if let Some(out) = written_to(&args, "--render", "a file")? {
+    if let Some(out) = behind(&args, "--render") {
         let song = song_path.ok_or("--render requires --play <song.song>")?;
         let events = song::load_song_with_patch(song, patch)?;
         patina::render::render_with(events, out, &options)?;
@@ -981,7 +1005,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // The parsed score as JSON: `--play x.song --export-events out.json`
-    if let Some(out) = written_to(&args, "--export-events", "a file")? {
+    if let Some(out) = behind(&args, "--export-events") {
         let song = song_path.ok_or("--export-events requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::export_events(&song, out)?;
@@ -989,7 +1013,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // The notes as MIDI: `--play x.song --export-midi out.mid`
-    if let Some(out) = written_to(&args, "--export-midi", "a file")? {
+    if let Some(out) = behind(&args, "--export-midi") {
         let path = song_path.ok_or("--export-midi requires --play <song.song>")?;
         let song = song::load_song_with_patch(path, patch)?;
         patina::midi_write::export(&song, path, &options.audition, out)?;
@@ -997,7 +1021,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // The whole song for Logic: `--play x.song --export-logic <dir>`
-    if let Some(dir) = written_to(&args, "--export-logic", "a folder")? {
+    if let Some(dir) = behind(&args, "--export-logic") {
         let path = song_path.ok_or("--export-logic requires --play <song.song>")?;
         let song = song::load_song_with_patch(path, patch)?;
         patina::logic::export(song, path, dir, &options)?;
@@ -1005,7 +1029,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // One wav per track: `--play x.song --render-stems <dir>`
-    if let Some(dir) = written_to(&args, "--render-stems", "a folder")? {
+    if let Some(dir) = behind(&args, "--render-stems") {
         let song = song_path.ok_or("--render-stems requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::render_stems_with(song, dir, &options)?;
@@ -1025,7 +1049,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::written_to;
     use patina::voice_manager::VoiceManager;
 
     /// The output isn't there yet, or it's still waking up.
@@ -1196,16 +1219,35 @@ mod tests {
     }
 
     #[test]
-    fn a_forgotten_file_is_an_error() {
-        let midi = |line: &str| {
-            let args: Vec<String> = line.split(' ').map(String::from).collect();
-            written_to(&args, "--export-midi", "a file").map(|name| name.map(String::from))
+    fn a_song_alone_plays_and_a_slip_is_said() {
+        let read = |line: &str| {
+            let mut args: Vec<String> = line.split(' ').map(String::from).collect();
+            super::read_words(&mut args).map(|()| args.join(" "))
         };
-        assert_eq!(midi("patina --play x.song"), Ok(None));
-        assert_eq!(midi("patina --play x.song --export-midi x.mid"), Ok(Some("x.mid".into())));
-        let missing = Err("--export-midi needs a file".into());
-        assert_eq!(midi("patina --play x.song --export-midi"), missing);
-        // the next option is not a name
-        assert_eq!(midi("patina --export-midi --play x.song"), missing);
+        for (line, means) in [
+            ("patina", "patina"),
+            ("patina x.song", "patina --play x.song"),
+            ("patina --watch x.song --keys acid", "patina --watch --play x.song --keys acid"),
+            ("patina tune.mid --patch ember", "patina --play tune.mid --patch ember"),
+            ("patina x.song --render x.wav", "patina --play x.song --render x.wav"),
+            ("patina --play x.song --export-midi x.mid", "patina --play x.song --export-midi x.mid"),
+            ("patina --osc 9000", "patina --osc 9000"),
+            ("patina -psn_0_12345", "patina"),
+        ] {
+            assert_eq!(read(line).as_deref(), Ok(means), "{line}");
+        }
+        for (line, says) in [
+            ("patina --rendr x.wav", "no option --rendr"),
+            ("patina x.song --loud", "no option --loud"),
+            ("patina my x.song", "'x.song' is one word too many"),
+            ("patina --play my x.song", "'x.song' is one word too many"),
+            ("patina --play", "--play needs a song"),
+            ("patina --play x.song --export-midi", "--export-midi needs a file"),
+            // the next option is not a name
+            ("patina --export-midi --play x.song", "--export-midi needs a file"),
+        ] {
+            let e = read(line).unwrap_err();
+            assert!(e.contains(says), "{line}: {e}");
+        }
     }
 }
