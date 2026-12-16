@@ -1252,8 +1252,11 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
         } => vm.note_on_channel(note, velocity, channel),
         &EventKind::NoteOff { note, channel } => vm.note_off_channel(note, channel),
         // (the player's hands and foot have wheels and a pedal of their own)
-        &EventKind::Param { param: Param::PitchBendSemis, value, .. } => vm.set_song_bend(value),
-        &EventKind::Param { param: Param::ModWheel, value, .. } => vm.set_song_mod_wheel(value),
+        &EventKind::Param { param: Param::PitchBendSemis, value, channel: 0 } => vm.set_song_bend(value),
+        &EventKind::Param { param: Param::ModWheel, value, channel: 0 } => vm.set_song_mod_wheel(value),
+        // (a .mid file's instrument has its own; no track of a .song can)
+        &EventKind::Param { param: Param::PitchBendSemis, value, channel } => vm.set_channel_bend(channel, value),
+        &EventKind::Param { param: Param::ModWheel, value, channel } => vm.set_channel_mod_wheel(channel, value),
         &EventKind::Param { param: Param::SustainPedal, value, .. } => vm.set_song_pedal(value >= 0.5),
         &EventKind::Param {
             param,
