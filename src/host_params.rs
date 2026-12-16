@@ -1024,6 +1024,35 @@ mod tests {
         assert!(held(&vm) > 0 && !hit(&vm), "the next patch still plays drums");
     }
 
+    /// A kit from the bank, picked in a host, plays the drums on General MIDI's keys on an ordinary channel. Middle C,
+    /// which is no drum, changes nothing: the synth is not behind it. With the next sound the keys are the synth's again.
+    #[test]
+    fn a_kit_from_the_bank_plays_on_the_usual_drum_keys() {
+        const SR: f32 = 48000.0;
+        let defs = param_defs();
+        // How much a fifth of a second holds after a key, or after none
+        let heard = |patch: &str, key: Option<u8>| -> f32 {
+            let mut vm = engine(SR);
+            let values = patch_values(&defs, patch).unwrap();
+            Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| values[i]);
+            if let Some(note) = key {
+                note_on(&mut vm, 0, note, 0.9);
+            }
+            (0..9600).map(|_| vm.render_next()).map(|(l, r)| l * l + r * r).sum()
+        };
+        let kits: Vec<_> = crate::patch::FACTORY.iter().filter(|(name, _)| name.ends_with("Kit")).collect();
+        assert_eq!(kits.len(), 4);
+        for (name, patch) in kits {
+            let rest = heard(patch, None);
+            for note in [36, 38, 42, 46, 49, 51, 0] {
+                assert!(heard(patch, Some(note)) > rest + 1e-3, "{name}: note {note} is silent");
+            }
+            assert_eq!(heard(patch, Some(60)), rest, "{name}: middle C plays");
+        }
+        let (_, ember) = crate::patch::FACTORY[1];
+        assert!(heard(ember, Some(60)) > heard(ember, None) + 1e-3, "Ember's middle C is silent");
+    }
+
     /// Saved projects hold on to all of this. Settings are stored by id (a
     /// switch by its position), automation by the position in the table (Audio
     /// Unit) or as a fraction of the range (CLAP, VST3). Change a line that
