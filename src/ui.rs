@@ -5,7 +5,6 @@ use eframe::egui::{
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1012,16 +1011,17 @@ impl SynthUI {
 
         self.draw_patch_menu(ui, bar, end, &menu_name, shown);
 
-        // SAVE: snapshot the current knobs to patches/user-N.patch
+        // SAVE: snapshot the current knobs to user-N.patch
         let cell = Rect::from_min_size(
             pos2(bar.right() - save_w - 6.0, bar.top() + 4.0),
             vec2(save_w, height - 8.0),
         );
-        let mut response = ui.interact(cell, ui.id().with("preset-save"), Sense::click());
+        let response = ui.interact(cell, ui.id().with("preset-save"), Sense::click());
         if response.clicked() {
             let params = self.voice_manager.lock().params;
             self.save_error = None;
-            match crate::patch::save_user_patch(Path::new(crate::patch::DIR), &params) {
+            let dir = crate::patch::dir();
+            match crate::patch::save_user_patch(&dir, &params) {
                 Ok(name) => {
                     self.patch = Some(Chosen {
                         name,
@@ -1029,11 +1029,24 @@ impl SynthUI {
                         set: params,
                     })
                 }
-                Err(e) => self.save_error = Some(e.to_string()),
+                Err(e) => self.save_error = Some(format!("Not saved in {}: {e}", dir.display())),
             }
         }
         if let Some(error) = &self.save_error {
-            response = response.on_hover_text(format!("not saved: {error}"));
+            // In sight until the next save works, or a click on it
+            let seen = egui::Area::new(ui.id().with("not-saved"))
+                .order(egui::Order::Foreground)
+                .pivot(Align2::RIGHT_TOP)
+                .fixed_pos(cell.right_bottom() + vec2(0.0, 8.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style())
+                        .show(ui, |ui| ui.add(egui::Label::new(error).sense(Sense::click())))
+                        .inner
+                })
+                .inner;
+            if seen.clicked() {
+                self.save_error = None;
+            }
         }
         let color = if response.hovered() { TOUCH_HI } else { TOUCH };
         painter.rect_stroke(
@@ -1111,7 +1124,7 @@ impl SynthUI {
             Stroke::NONE,
         ));
         if response.clicked() {
-            self.saved = crate::patch::saved_patches(Path::new(crate::patch::DIR));
+            self.saved = crate::patch::saved_patches(&crate::patch::dir());
             ui.memory_mut(|m| m.toggle_popup(popup));
         }
 
@@ -2823,6 +2836,27 @@ mod tests {
         bell.ring(&vm, &mut seen, true);
         bell.ring(&vm, &mut seen, false);
         assert_eq!(bell.rung(), (true, true), "a ring waits to be answered");
+    }
+
+    #[test]
+    fn a_save_that_fails_says_why_without_being_pointed_at() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(vm);
+        ui.save_error = Some("Not saved in patches: Read-only file system".into());
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut frame = || ctx.run(input.clone(), |ctx| ui.update(ctx));
+        // (a new area is only measured in its first frame)
+        frame();
+        frame();
+        let shown = frame().shapes.iter().any(|s| match &s.shape {
+            Shape::Text(text) => text.galley.text().contains("Read-only file system"),
+            _ => false,
+        });
+        assert!(shown);
     }
 
     #[test]

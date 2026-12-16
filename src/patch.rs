@@ -8,7 +8,7 @@
 
 use crate::song::{Param, ParseFinite, PARAM_DEFS};
 use crate::voice_manager::{ParamValues, VoiceManager};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The factory bank, embedded so the binary is self-contained.
 pub const FACTORY: &[(&str, &str)] = &[
@@ -110,6 +110,22 @@ pub fn serialize(p: &ParamValues) -> String {
 /// Where patches are saved, and where songs look for them.
 pub const DIR: &str = "patches";
 
+/// `DIR` in the folder Patina was started from. A Mac app opened from the
+/// Finder is started from `/`, where nothing can be saved: its patches are in
+/// the player's Music folder, which gets its Patina folder with the first one.
+pub fn dir() -> PathBuf {
+    let here = std::env::current_dir().unwrap_or_default();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    dir_from(cfg!(target_os = "macos"), &here, home)
+}
+
+fn dir_from(mac: bool, here: &Path, home: Option<PathBuf>) -> PathBuf {
+    match home {
+        Some(home) if mac && here == Path::new("/") => home.join("Music/Patina").join(DIR),
+        _ => PathBuf::from(DIR),
+    }
+}
+
 /// Save the current sound to `dir`/user-N.patch, N = first free slot.
 /// Returns its name, user-N.
 pub fn save_user_patch(dir: &Path, p: &ParamValues) -> std::io::Result<String> {
@@ -149,6 +165,17 @@ pub fn saved_patches(dir: &Path) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_app_from_the_finder_keeps_its_patches_in_the_music_folder() {
+        let home = || Some(PathBuf::from("/Users/me"));
+        let root = Path::new("/");
+        assert_eq!(dir_from(true, root, home()), Path::new("/Users/me/Music/Patina/patches"));
+        // From a terminal, on another system or without a home: where it was
+        assert_eq!(dir_from(true, Path::new("/Users/me/patina"), home()), Path::new(DIR));
+        assert_eq!(dir_from(false, root, home()), Path::new(DIR));
+        assert_eq!(dir_from(true, root, None), Path::new(DIR));
+    }
 
     /// Every factory patch must apply with zero unknown parameters, and
     /// leave the engine in a sane audible state.
