@@ -1376,11 +1376,12 @@ fn analyze(felt: &mut Felt, notes: Option<&SongNotes>) {
             })
             .collect()
     };
-    // A pick's onset looks at every signal that rises within 20 ms of it:
-    // a kick's falling pitch reaches the bands one after another
+    // A pick's onset looks at every signal that rises on the way to its
+    // crest: a kick's falling pitch reaches the bands one after another, and
+    // a ripple in the room just before the beat can open the pick early
     let onset_near = |k: usize, kc: usize, from: isize| {
         let mut all: Vec<(usize, f64, usize)> = Vec::new();
-        for j in k..=(k + 4).min(env_on.len() - 1) {
+        for j in k..=kc.max(k + 4).min(env_on.len() - 1) {
             for r in rising(j, from) {
                 if !all.iter().any(|a| a.0 == r.0) {
                     all.push(r);
@@ -2866,6 +2867,28 @@ mod tests {
         }
         let (iv, _) = regular_interval(&t).unwrap();
         assert!((iv - 60.0 / 140.0).abs() < 0.002, "spacing {iv}");
+    }
+
+    /// One drum in a room is not felt late now and then. Its pitch falls from
+    /// 262 to 53 Hz, so its bass arrives well after its start; read for 20 ms
+    /// only, the bands gave the same hit 9 ms or 28 ms.
+    #[test]
+    fn a_deep_kick_in_a_room_is_never_felt_late() {
+        let (rate, beat, hits) = (48000.0, 60.0 / 140.0, 32);
+        let mut room = crate::reverb::Reverb::new(rate as f32);
+        room.set_decay(0.5);
+        room.set_wet(0.3);
+        let frames = (0..(rate * beat * (hits as f64 + 1.0)) as usize).map(|i| {
+            let t = i as f64 / rate;
+            let s = t - (t / beat).floor().min(hits as f64 - 1.0) * beat;
+            let turns = 52.6 * (s + 4.0 * 0.013 * (1.0 - (-s / 0.013).exp()));
+            let x = 0.5 * (TAU * turns).sin() / (1.0 + (s / 0.12).powi(6));
+            room.process(x as f32, x as f32)
+        });
+        let felt = feel(frames, rate, Settings::new(Venue::Field(Field::default())), None);
+        let late: Vec<f64> = felt.hits.iter().enumerate().map(|(i, h)| h.t - i as f64 * beat).collect();
+        assert_eq!(late.len(), hits, "{late:?}");
+        assert!(late.iter().all(|l| *l < 0.016), "{late:?}");
     }
 
     #[test]
