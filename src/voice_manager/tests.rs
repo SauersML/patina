@@ -396,14 +396,15 @@ fn a_keyed_duck_attacks_holds_and_releases() {
     vm.set_channel_param(1, Param::DuckAttack, 0.01);
     vm.set_channel_param(1, Param::DuckHold, 0.05);
     vm.set_channel_param(1, Param::DuckRelease, 0.02);
-    vm.set_duck_key(
+    vm.add_duck_key(
         1,
         DuckKey {
             channel: 2,
             filter: KeyFilter::Any,
+            depth: 1.0,
         },
     );
-    let env = |vm: &VoiceManager| vm.channel_mix[&1].duck_env;
+    let env = |vm: &VoiceManager| vm.channel_mix[&1].duck_dip();
     vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
     vm.render_next();
     assert_eq!(env(&vm), 0.0, "a keyed strip must ignore the kick");
@@ -420,17 +421,70 @@ fn a_keyed_duck_attacks_holds_and_releases() {
     // a filtered key: only that drum voice
     let mut vm = VoiceManager::new(sr, 8);
     vm.set_channel_param(1, Param::DuckAmount, 1.0);
-    vm.set_duck_key(
+    vm.add_duck_key(
         1,
         DuckKey {
             channel: DRUM_CHANNEL,
             filter: KeyFilter::Drum(DrumVoice::Snare),
+            depth: 1.0,
         },
     );
     vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
     assert_eq!(env(&vm), 0.0);
     vm.note_on_channel(38, 1.0, DRUM_CHANNEL);
     assert_eq!(env(&vm), 1.0);
+}
+
+/// Several keys on one strip: at every sample it is ducked as far as the
+/// deepest of them alone would duck it, through attack, hold and release.
+#[test]
+fn the_deepest_key_ducks_the_strip() {
+    let sr = 48000.0;
+    let key = |drum, depth| DuckKey {
+        channel: DRUM_CHANNEL,
+        filter: KeyFilter::Drum(drum),
+        depth,
+    };
+    let kick = key(DrumVoice::Kick, 0.95);
+    let snare = key(DrumVoice::Snare, 0.6);
+    let hat = key(DrumVoice::ClosedHat, 1.0);
+    let mut vm = VoiceManager::new(sr, 8);
+    let strips: [(u16, &[DuckKey]); 4] =
+        [(1, &[kick]), (2, &[snare]), (3, &[hat]), (4, &[kick, snare, hat])];
+    for (channel, keys) in strips {
+        vm.set_channel_param(channel, Param::DuckAmount, 1.0);
+        vm.set_channel_param(channel, Param::DuckAttack, 0.002);
+        vm.set_channel_param(channel, Param::DuckHold, 0.045);
+        vm.set_channel_param(channel, Param::DuckRelease, 0.05);
+        for &k in keys {
+            vm.add_duck_key(channel, k);
+        }
+    }
+    let mut deepest = [0; 3];
+    for i in 0..(sr * 0.8) as usize {
+        match i {
+            0 | 19200 => vm.note_on_channel(36, 1.0, DRUM_CHANNEL),
+            4800 => vm.note_on_channel(38, 1.0, DRUM_CHANNEL),
+            24000 => vm.note_on_channel(42, 1.0, DRUM_CHANNEL),
+            _ => {}
+        }
+        vm.render_next();
+        let dip = |channel: u16| vm.channel_mix[&channel].duck_dip();
+        let alone = [dip(1), dip(2), dip(3)];
+        let most = alone.iter().fold(0.0f32, |a, &b| a.max(b));
+        assert_eq!(dip(4), most, "sample {i}: {alone:?}");
+        if most > 0.0 {
+            deepest[alone.iter().position(|&d| d == most).unwrap()] += 1;
+        }
+        // (while each holds)
+        match i {
+            1000 => assert_eq!(dip(4), 0.95),
+            5800 => assert_eq!(dip(4), 0.6),
+            25000 => assert_eq!(dip(4), 1.0),
+            _ => {}
+        }
+    }
+    assert!(deepest.iter().all(|&n| n > 1000), "each has its turn: {deepest:?}");
 }
 
 /// With no attack and no hold the envelope is the original kick duck,
@@ -448,7 +502,7 @@ fn the_plain_kick_duck_is_unchanged() {
     for _ in 0..4800 {
         vm.render_next();
         want *= decay;
-        assert_eq!(vm.channel_mix[&1].duck_env, want);
+        assert_eq!(vm.channel_mix[&1].duck_dip(), want);
     }
 }
 
@@ -505,7 +559,7 @@ fn the_duck_fires_from_either_kick_route() {
         let mut vm = VoiceManager::new(sr, 8);
         vm.set_channel_param(1, Param::DuckAmount, 0.8);
         vm.note_on_channel(note, 0.9, crate::drums::DRUM_CHANNEL);
-        vm.channel_mix.get(&1).map_or(false, |m| m.duck_env > 0.5)
+        vm.channel_mix.get(&1).map_or(false, |m| m.duck_dip() > 0.5)
     };
     assert!(fired(36), "GM kick must duck");
     assert!(fired(35), "the GM kick's alias must duck");
