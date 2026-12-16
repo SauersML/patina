@@ -1,0 +1,85 @@
+name: hare m1
+# A throwaway: what a new bow note costs on an M1, films/ice before and after two
+# small savings, and which functions films/bird spends its time in. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-m1"]
+permissions: { contents: read }
+concurrency: { group: hare-m1, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  EVENING: 8b50c73d48b5b085050d172ba89f6c2937e1515c
+  OLD: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+  MAIN: 13c2fa7c3d8a07cc42500be59f8dd976bc2dfc75
+  BOW: 577f7c0611c740ad1e06ae560fd7b277bc97f1fc
+  SAVED: 64f49d7b273cb656f809ae1b8b024ec5552e6490
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Five builds
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          for t in evening:$EVENING old:$OLD bow:$BOW main:$MAIN saved:$SAVED; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"; cp lab/whole.rs "../${t%%:*}/examples/"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole --example bounce 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+      - name: singing-plate, before and with the bow's two commits, in both orders, the faster of two rounds each
+        run: |
+          cd ../old
+          for t in old bow bow old; do
+            echo "== $t"; ../$t/target/release/examples/whole songs/singing-plate.song 2 | grep -E '^(blocks|mean|half|p99|over|slow)' | tr '\n' ' '; echo
+          done
+      - name: The same samples on a Mac?
+        run: |
+          same() { ../$1/target/release/examples/bounce $3 ../$1.wav --no-normalize > /dev/null 2>&1 && ../$2/target/release/examples/bounce $3 ../$2.wav --no-normalize > /dev/null 2>&1 || { echo "$3: does not render"; return; }
+            cmp ../$1.wav ../$2.wav && echo "$3, $1 and $2: bit-identical, $(wc -c < ../$2.wav) bytes" || echo "$3, $1 and $2: NOT the same"; }
+          cd ../main
+          same old bow songs/singing-plate.song; same old bow songs/wire-and-bell.song
+          for s in films/ice/ice.song songs/ducks.song songs/buses.song songs/resample.song; do same main saved $s; done
+      - name: films/ice, yesterday evening, main, and with the three savings
+        run: |
+          cd ../evening; all=$(for b in evening main saved; do echo $b=$PWD/../$b/target/release/examples/whole; done)
+          SONGS="films/ice/ice.song songs/under-the-sub.song" python3 "$GITHUB_WORKSPACE/lab/steps.py" 6 1 $all
+      - name: Strings alone, us per 64 frames
+        run: |
+          for n in nobody one-strad five-strads one-player eight-players sixteen-players; do
+            echo "$n: $(../main/target/release/examples/whole lab/$n.song 5 | grep -E '^(mean|half|p99|over1333)' | tr '\n' ' ')"
+          done
+      - name: films/bird, five seconds at a time
+        run: cd ../main && WINDOWS=5 target/release/examples/whole films/bird/bird.song 2 | grep -E '^(blocks|mean|half|p99|over|slow|window)'
+  bird:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build and the profile need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          sudo apt-get install -y -q linux-tools-generic "linux-tools-$(uname -r)" > ../apt.txt 2>&1 || tail -3 ../apt.txt
+          echo "PERF=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1)" >> "$GITHUB_ENV"
+      - name: The build
+        run: |
+          git worktree add -q --detach ../main $MAIN; cp lab/whole.rs ../main/examples/
+          cd ../main && cargo build --release --no-default-features --example whole 2>&1 | tail -1
+      - name: Strings alone, us per 64 frames
+        run: |
+          for n in nobody one-strad five-strads one-player eight-players sixteen-players; do
+            echo "$n: $(../main/target/release/examples/whole lab/$n.song 5 | grep -E '^(mean|half|p99|over1333)' | tr '\n' ' ')"
+          done
+      - name: Two stretches of films/bird by function, the dearest first, each twice
+        run: |
+          cd ../main; exe=target/release/examples/whole
+          for span in 104..111 112.6..125; do echo "##### $span s"; SPAN=$span python3 "$GITHUB_WORKSPACE/lab/where.py" "$PERF" $exe $exe 1 films/bird/bird.song; done
