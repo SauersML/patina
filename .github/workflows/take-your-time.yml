@@ -33,7 +33,8 @@ jobs:
         run: cargo test --release --no-default-features --test live_budget
       - name: Tests, instruments
         if: success() || failure()
-        run: cargo test --release --no-default-features --lib -- piano:: hammer:: physical:: guitar::
+        run: |
+          cargo test --release --no-default-features --lib -- piano:: hammer:: physical:: guitar::
       - name: The same samples?
         if: success() || failure()
         run: |
