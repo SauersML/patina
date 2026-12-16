@@ -4857,6 +4857,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 ));
             }
         }
+        let voice = |p: &Param| channel == 0 && p.apply_to_params(&mut ParamValues::neutral(), p.range().0);
+        for (m, name, _) in wiring.macros() {
+            let knob = wiring.moves(m).map(|w| w.param).find(voice).map(Param::name);
+            warnings.extend(knob.map(|k| format!("macro {0} moves {k} on the keyboard and on no track: `macro bass.{0} {k}=...` is track bass's own", name.as_str())));
+        }
         match channels.get_mut((channel as usize).wrapping_sub(1)) {
             Some(p) => (p.wiring, p.macros) = (wiring, wiring.starts()),
             None => mix.macros.push((channel, wiring)),
