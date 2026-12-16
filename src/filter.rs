@@ -576,7 +576,7 @@ impl LadderFilter {
 
         // 2x oversampling; exact placement via tan prewarp per substep
         let t_step = 0.5 / self.sample_rate;
-        let g_base = (PI * fc * t_step).tan();
+        let [g_base] = lanes::tan([PI * fc * t_step]);
         let g = [
             g_base * self.mismatch[0],
             g_base * self.mismatch[1],
@@ -896,7 +896,7 @@ mod tests {
                         let x = (TAU * 110.0 * (i + 1) as f32 * t as f32 / 48000.0).sin();
                         io[i] = (x * i as f32 * 3.0, 3.0 * (t as f32 * 1e-3 + i as f32).sin());
                     }
-                    let want: Vec<f32> = one.iter_mut().zip(&io).map(|(f, x)| f.process(x.0, x.1.exp2())).collect();
+                    let want: Vec<f32> = one.iter_mut().zip(&io).map(|(f, x)| f.process(x.0, lanes::exp2([x.1])[0])).collect();
                     let mut batch = LadderBatch::new(model);
                     for i in 0..n {
                         batch.load(i, &mut many[i], io[i].0, io[i].1);

@@ -11,9 +11,10 @@
 // `exp` and `exp2` here are glibc's own `expf` and `exp2f` (Szabolcs Nagy's,
 // from ARM's optimized-routines: a 32-entry table of 2^(i/32) and a cubic, in
 // double), `tan` is its `tanf` (Sun's fdlibm kernel), and the tests compare
-// them with the library's over the floats the callers use. (On a platform
-// with another C library, the last bit of these can differ from what that
-// library gave.)
+// them with the library's over the floats the callers use. C libraries differ
+// in the last bit of some values (Apple's, newer glibc's), so
+// the loops that run one value at a time call these too, one lane wide:
+// what a voice sounds like must not depend on how many others play.
 
 /// 2^(i/32) as bits, less i/32 in the exponent field (glibc's
 /// `__exp2f_data.tab`): adding k << 47 to entry k % 32 gives 2^(k/32).
@@ -60,7 +61,7 @@ pub(crate) fn select(on: bool, a: f32, b: f32) -> f32 {
     f32::from_bits((a.to_bits() & mask) | (b.to_bits() & !mask))
 }
 
-/// `f32::exp2` of every lane, for |x| < 126.
+/// `f32::exp2` of every lane, for |x| <= 126 (inputs are held there).
 #[inline(always)]
 pub(crate) fn exp2<const N: usize>(x: [f32; N]) -> [f32; N] {
     const SHIFT: f64 = 6755399441055744.0 / 32.0; // 1.5 * 2^52 / 32
@@ -69,7 +70,7 @@ pub(crate) fn exp2<const N: usize>(x: [f32; N]) -> [f32; N] {
     const C2: f64 = 0.6931471806916203;
     let mut out = [0.0; N];
     for i in 0..N {
-        let x = x[i] as f64;
+        let x = x[i].clamp(-126.0, 126.0) as f64;
         let kd = x + SHIFT;
         let k = kd.to_bits();
         let r = x - (kd - SHIFT);
@@ -109,10 +110,15 @@ pub(crate) fn tan<const N: usize>(x: [f32; N]) -> [f32; N] {
 
 #[cfg(test)]
 mod tests {
+    /// The same float or its neighbour: C libraries differ in how they round
+    /// the last bit, Apple's from glibc's and glibc's from release to release.
+    fn agree(got: f32, want: f32) -> bool {
+        got.to_bits().abs_diff(want.to_bits()) <= 1
+    }
+
     /// Every float from -40 to -1e-3 (some 128 million): the library
-    /// `exp`, bit for bit (one float in the next 12 million, down to -110,
-    /// rounds the other way at 1e-28). Ignored by default for its
-    /// length; the sweep below always runs.
+    /// `exp`. Ignored by default for its length; the sweep below always
+    /// runs.
     fn check(step: u32) {
         let (lo, hi) = (1e-3f32.to_bits(), 40f32.to_bits());
         for start in (lo..hi).step_by(8 * step as usize) {
@@ -120,7 +126,7 @@ mod tests {
             let y = super::exp(x);
             for k in 0..8 {
                 let want = x[k].exp();
-                assert!(y[k].to_bits() == want.to_bits(), "exp({:e}): {:e} vs {want:e}", x[k], y[k]);
+                assert!(agree(y[k], want), "exp({:e}): {:e} vs {want:e}", x[k], y[k]);
             }
         }
     }
@@ -137,12 +143,12 @@ mod tests {
             let x: [f32; 8] = std::array::from_fn(|k| f32::from_bits(bits + 61 * k as u32).min(0.785));
             let y = super::tan(x);
             for k in 0..8 {
-                assert_eq!(y[k].to_bits(), x[k].tan().to_bits(), "tan({:e})", x[k]);
+                assert!(agree(y[k], x[k].tan()), "tan({:e})", x[k]);
             }
         }
         for n in -2_000_000..2_000_000 {
             let x = n as f32 * 1.03e-5;
-            assert_eq!(super::exp2([x])[0].to_bits(), x.exp2().to_bits(), "exp2({x:e})");
+            assert!(agree(super::exp2([x])[0], x.exp2()), "exp2({x:e})");
         }
     }
 

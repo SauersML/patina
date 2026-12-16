@@ -274,6 +274,14 @@ pub(crate) struct ToFilter {
     pub amp_env: f32,
 }
 
+impl ToFilter {
+    /// `octaves` as a factor on the cutoff, for a filter solved on its own:
+    /// the function a batch uses, so that both land on the same bits.
+    pub fn cutoff_mult(&self) -> f32 {
+        crate::lanes::exp2([self.octaves])[0]
+    }
+}
+
 impl Voice {
     pub fn new(sample_rate: f32, index: usize) -> Self {
         let seed = (index as u32).wrapping_add(1);
@@ -843,7 +851,7 @@ impl Voice {
             return (0.0, 0.0);
         }
         let to = self.to_filter(noise, pitch_mult, lfo_cutoff_oct, pw_offset, substrate, bleed);
-        let filtered = self.filter.process(to.input, to.octaves.exp2());
+        let filtered = self.filter.process(to.input, to.cutoff_mult());
         self.from_filter(filtered, to.amp_env)
     }
 
