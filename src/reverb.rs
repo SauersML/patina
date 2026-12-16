@@ -213,9 +213,10 @@ pub struct Reverb {
     open: f32,
 }
 
-/// How much of the mix goes in until something sets `reverb_wet`. (The panel
-/// starts at 0.5 and tells the reverb when somebody turns it.)
+/// How much of the mix goes in, and how long it rings (`t60`), until something
+/// sets `reverb_wet` and `reverb_decay`. The panel starts with both.
 pub(crate) const WET: f32 = 0.3;
+pub(crate) const DECAY: f32 = 0.55;
 
 impl Reverb {
     pub fn new(sample_rate: f32) -> Self {
@@ -239,7 +240,7 @@ impl Reverb {
             wet: WET,
             open: 0.0,
         };
-        r.set_decay(0.55);
+        r.set_decay(DECAY);
         r
     }
 
