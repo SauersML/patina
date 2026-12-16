@@ -816,7 +816,8 @@ impl SynthUI {
         let count = (self.panel.count() + self.tuner.is_some() as usize) as f32;
         let width = ((rail.width() - 750.0) / count).clamp(400.0 / count, 110.0);
         corner.x += self.panel.tabs(ui, corner, width, &mut self.tuner_open);
-        if let Some(notes) = &self.tuner {
+        if let Some(notes) = &mut self.tuner {
+            notes.keep_up(); // the tab shows its notes while it is closed
             self.tuner_open |= tuner_tab(ui, corner, width, notes, self.tuner_open);
             corner.x += width;
         }
