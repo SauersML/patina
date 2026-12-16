@@ -470,31 +470,54 @@ mod tests {
         }
     }
 
-    /// By where the sound repeats best, up to three semitones off.
+    /// How far the sound lies from `note`, up to three semitones, by its lowest
+    /// four partials: so near, none of them can be taken for another. (The upper
+    /// ones of a thick string are sharp and loud, and where it repeats best is
+    /// not always its pitch.)
+    fn semitones_off(vm: &mut VoiceManager, note: f32) -> f32 {
+        use std::f64::consts::TAU;
+        peak(vm, 0.15);
+        let n = 19_200;
+        let window = |i: usize| 0.5 - 0.5 * (TAU * i as f64 / n as f64).cos();
+        let x: Vec<f64> = (0..n).map(|i| window(i) * vm.render_next().0 as f64).collect();
+        // (Goertzel's: how loud `x` is at one frequency)
+        let power = |hz: f64| -> f64 {
+            let turn = 2.0 * (TAU * hz / SR as f64).cos();
+            let (a, b) = x.iter().fold((0.0, 0.0), |(a, b), x| (x + turn * a - b, a));
+            a * a + b * b - turn * a * b
+        };
+        let loud = |cents: i32| -> f64 {
+            let hz = 440.0 * ((note as f64 - 69.0) / 12.0 + cents as f64 / 1200.0).exp2();
+            (1..=4).map(|partial| power(partial as f64 * hz)).sum()
+        };
+        let best = (-60..=60).map(|step| (loud(5 * step), 5 * step)).max_by(|a, b| a.0.total_cmp(&b.0));
+        best.unwrap().1 as f32 / 100.0
+    }
+
     #[track_caller]
     fn sounds(vm: &mut VoiceManager, note: f32) {
-        peak(vm, 0.15);
-        let x: Vec<f64> = (0..9_600).map(|_| vm.render_next().0 as f64).collect();
-        let differs = |lag: usize| -> f64 { (0..4_800).map(|i| (x[i] - x[i + lag]).powi(2)).sum() };
-        let want = 440.0 * ((note - 69.0) / 12.0).exp2();
-        let lags = (0.84 * SR / want) as usize..(1.19 * SR / want) as usize;
-        let hz = SR / lags.min_by(|&a, &b| differs(a).total_cmp(&differs(b))).unwrap() as f32;
-        assert!((12.0 * (hz / want).log2()).abs() < 0.4, "{hz} Hz, not {want} Hz");
+        let off = semitones_off(vm, note);
+        assert!(off.abs() < 0.4, "{off} semitones off {note}");
     }
 
     /// The low string is let down for the two keys below it, also while it
     /// still rings, and is up again for the next.
     #[test]
     fn a_guitar_reaches_down_to_d() {
-        for sound in 0..GUITAR.sounds.len() {
+        let mut wrong = Vec::new();
+        for (sound, name) in GUITAR.presets().into_iter().enumerate().take(GUITAR.sounds.len()) {
             let mut vm = ready(GUITAR, sound);
             Param::ReverbWet.apply(&mut vm, 0.0);
             for key in [38, 40, 39, 43, 38] {
                 host_params::note_on(&mut vm, 0, key, 0.7);
-                sounds(&mut vm, key as f32);
+                let off = semitones_off(&mut vm, key as f32);
                 host_params::note_off(&mut vm, 0, key);
+                if off.abs() >= 0.4 {
+                    wrong.push(format!("{name}, key {key}: {off} semitones off"));
+                }
             }
         }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// Bent up two semitones a string sounds the note two frets higher; one
