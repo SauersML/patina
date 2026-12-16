@@ -194,6 +194,34 @@ fn odd_harmonics(y: &[f32], c: isize, lag: f64, rate: f64) -> f64 {
     sums[1] / sums[0]
 }
 
+/// A voice can get so raspy that only two of its periods fit. The path can't
+/// jump an octave, so it is silent there. From a `raspy` frame at most 50 ms
+/// inside the end of a note we go on outwards, an octave above those two
+/// periods, while the pitch moves less than half a semitone a frame.
+fn go_on_where_two_fit(f0: &mut [f64], aper: &mut [f64], raspy: &[bool], cands: &[Vec<(f64, f64, f64)>]) {
+    let n = f0.len();
+    for back in [false, true] {
+        let mut near = 0usize;
+        for i in 1..n {
+            let (j, last) = if back { (n - 1 - i, n - i) } else { (i, i - 1) };
+            if raspy[last] {
+                near = 10;
+            }
+            if f0[j] > 0.0 || near == 0 {
+                near = near.saturating_sub(1);
+                continue;
+            }
+            let from = f0[last];
+            let step = |f: f64| (12.0 * (2.0 * f / from).log2()).abs();
+            let two = cands[j].iter().filter(|c| c.0 < RASPY_BELOW && c.2 < 0.4 && step(c.0) < 0.5);
+            match two.min_by(|a, b| step(a.0).total_cmp(&step(b.0))) {
+                Some(&(f, _, depth)) => (f0[j], aper[j]) = (2.0 * f, depth),
+                None => near = 0,
+            }
+        }
+    }
+}
+
 pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
     let factor = ((rate as f64 / 20000.0).floor() as usize).max(1);
     let y = decimate(x, factor);
@@ -529,6 +557,19 @@ pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
             }
         }
     }
+    // raspy: heard at one period, though two fit clearly better
+    let raspy: Vec<bool> = (0..n_frames)
+        .map(|j| {
+            let c = ((j * hop_n) as f64 / factor as f64).round() as isize;
+            cands[j].iter().any(|&(f, _, depth)| {
+                (2.0 * f / f0[j] - 1.0).abs() < 0.04
+                    && f < RASPY_BELOW
+                    && depth + 0.1 < aper[j]
+                    && odd_harmonics(&y, c, ar / f, ar) < ODD
+            })
+        })
+        .collect();
+    go_on_where_two_fit(&mut f0, &mut aper, &raspy, &cands);
     let nearby = (NEARBY_S / hop).round() as usize;
     let mut sung: Vec<bool> = (0..n_frames)
         .map(|j| {
@@ -634,6 +675,25 @@ mod tests {
         // and so is one whose vowel lifts every second harmonic
         let open = |k: usize| [0.5, 1.0, 0.0, 0.6, 0.0, 0.4, 0.0, 0.3][k - 1];
         assert!(near(heard(440.0, &open, 8), 440.0));
+    }
+
+    #[test]
+    fn a_raspy_note_goes_on_where_only_two_periods_fit() {
+        // two periods fit from frame 5 to 24, one only from 10 to 19
+        let two = |j: usize| 90.0 + j as f64;
+        let cands: Vec<Vec<(f64, f64, f64)>> = (0..30)
+            .map(|j| if (5..25).contains(&j) { vec![(two(j), 0.1, 0.2)] } else { vec![(70.0, 0.1, 0.2)] })
+            .collect();
+        let heard: Vec<f64> = (0..30).map(|j| if (10..20).contains(&j) { 2.0 * two(j) } else { 0.0 }).collect();
+        let go_on = |raspy: bool| {
+            let (mut f0, mut aper) = (heard.clone(), vec![0.3; 30]);
+            let raspy: Vec<bool> = heard.iter().map(|&f| raspy && f > 0.0).collect();
+            go_on_where_two_fit(&mut f0, &mut aper, &raspy, &cands);
+            f0
+        };
+        let whole: Vec<f64> = (0..30).map(|j| if (5..25).contains(&j) { 2.0 * two(j) } else { 0.0 }).collect();
+        assert_eq!(go_on(true), whole);
+        assert_eq!(go_on(false), heard); // a clean voice stays as it is
     }
 
     #[test]
