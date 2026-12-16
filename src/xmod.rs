@@ -392,6 +392,9 @@ const FEED_OS_DELAY: f32 = 1.796;
 pub struct FeedPath {
     buf: Vec<(f32, f32)>,
     w: usize,
+    /// So many of the newest samples in `buf` count. What is older has been
+    /// forgotten and reads as silence, so forgetting costs nothing.
+    known: usize,
     delay: f32,
     cur_delay: f32,
     delay_k: f32,
@@ -421,6 +424,7 @@ impl FeedPath {
         let mut p = Self {
             buf: vec![(0.0, 0.0); len],
             w: 0,
+            known: 0,
             delay: 0.0,
             cur_delay: 0.0,
             // a moved delay glides (a tape-like bend), never jumps
@@ -487,13 +491,18 @@ impl FeedPath {
     pub fn process(&mut self, x: (f32, f32), gain: f32) -> (f32, f32) {
         let n = self.buf.len();
         self.buf[self.w] = x;
+        self.known = (self.known + 1).min(n);
         self.cur_delay += (self.delay - self.cur_delay) * self.delay_k;
         let pos = self.w as f32 - (self.cur_delay - FEED_OS_DELAY).max(0.0);
         let base = pos.floor();
         let frac = pos - base;
         let i0 = (base as isize).rem_euclid(n as isize) as usize;
         let i1 = (i0 + 1) % n;
-        let (a, b) = (self.buf[i0], self.buf[i1]);
+        let read = |i: usize| {
+            let age = if i <= self.w { self.w - i } else { self.w + n - i };
+            if age < self.known { self.buf[i] } else { (0.0, 0.0) }
+        };
+        let (a, b) = (read(i0), read(i1));
         let (mut l, mut r) = (a.0 + (b.0 - a.0) * frac, a.1 + (b.1 - a.1) * frac);
         self.w = (self.w + 1) % n;
         self.lp_k += (self.lp_target - self.lp_k) * self.knob_k;
@@ -538,9 +547,7 @@ impl FeedPath {
     }
 
     fn reset(&mut self) {
-        for s in self.buf.iter_mut() {
-            *s = (0.0, 0.0);
-        }
+        self.known = 0;
         self.lp = (0.0, 0.0);
         self.dc_x = (0.0, 0.0);
         self.dc_y = (0.0, 0.0);
@@ -598,6 +605,36 @@ mod tests {
         let e = |v: &[f32]| v.iter().map(|x| (x * x) as f64).sum::<f64>().sqrt();
         let ratio = e(&out) / e(&burst);
         assert!((ratio - 1.0).abs() < 2e-3, "came out at {ratio} of its size");
+    }
+
+    /// Forgotten is forgotten, though the old sound still lies in the delay
+    /// line; what comes in afterwards comes out as it does from a new one.
+    #[test]
+    fn a_feed_path_forgets_what_it_held() {
+        let d = (0.1 * SR) as usize;
+        let new = || {
+            let mut p = FeedPath::new(SR);
+            p.set_time(0.1, true);
+            p
+        };
+        let mut p = new();
+        for i in 0..3 * d {
+            p.process(((i as f32 * 0.1).sin() * 0.3, 0.2), 1.0);
+        }
+        p.reset();
+        for _ in 0..d + d / 2 {
+            assert_eq!(p.process((0.0, 0.0), 1.0), (0.0, 0.0));
+        }
+        let mut fresh = new();
+        let mut loudest = 0.0f32;
+        for i in 0..3 * d {
+            let x = (i as f32 * 0.07).sin() * 0.3;
+            let (a, b) = (p.process((x, -x), 1.0), fresh.process((x, -x), 1.0));
+            // (they stand at different places in the line, so not to the bit)
+            assert!((a.0 - b.0).abs() < 2e-3 && (a.1 - b.1).abs() < 2e-3, "{i}: {a:?} {b:?}");
+            loudest = loudest.max(a.0.abs());
+        }
+        assert!(loudest > 0.2, "nothing came through: {loudest}");
     }
 
     #[test]
