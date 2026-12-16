@@ -1335,6 +1335,8 @@ mod tests {
         an.notes = pieces;
         let mut quiet = NoteSettings::default();
         assert!(quiet.parse_option("note_gain=off").unwrap());
+        // a semitone up, so that there would be slides to measure
+        assert!(quiet.parse_option("pitch=+1").unwrap());
         let req = Request {
             edits: vec![(Select::parse("2").unwrap(), quiet)],
             ..Default::default()
