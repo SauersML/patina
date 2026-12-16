@@ -1128,6 +1128,7 @@ impl Player {
                 self.turn = None;
                 self.trem = None;
                 self.damp = true;
+                self.set_ends(c, b, l);
             }
             Act::Vib(d) => self.note_vib = Some(*d),
             Act::Note { midi, to, secs, string, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, harmonic, trem } => {
@@ -1541,6 +1542,25 @@ mod tests {
                     let best = (-10..=10).map(|c| 4.0 * c as f64).max_by(|a, b| at(*a, h).total_cmp(&at(*b, h))).unwrap();
                     assert!(best.abs() <= 8.0, "{fam:?} {midi} vel {vel}: {best} cents");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_string_stops_at_x_and_at_a_panic() {
+        for (fam, midi) in [(Family::Bass, 28.0), (Family::Cello, 57.0)] {
+            for panic in [false, true] {
+                let mut s = section(fam, 1);
+                let rms = |x: &[f64]| (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+                let bowed = rms(&hold(&mut s, midi, 0.7, 1.0, 0.3));
+                if panic {
+                    s.stop();
+                } else {
+                    s.event_song(&VlnEvent::Damp { s: 255 }, 0.0, 0.0);
+                }
+                let x: Vec<f64> = (0..(0.9 * SR) as usize).map(|_| s.render().0 as f64).collect();
+                let left = rms(&x[(0.8 * SR) as usize..]) / bowed;
+                assert!(left < 0.01, "{fam:?} {midi}, panic {panic}: {left:.4} of it is left");
             }
         }
     }
