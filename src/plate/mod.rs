@@ -80,6 +80,15 @@ pub static OLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 // (FAST: the gifts forgotten as fast as in the first version. NONE: no gifts.)
 pub static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static NONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// (LIMIT, or PLATE_LENT=0.1: another limit than LENT)
+pub static LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn lent() -> f64 {
+    static ENV: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    match LIMIT.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => ENV.get_or_init(|| std::env::var("PLATE_LENT").ok().map(|v| v.parse().unwrap())).unwrap_or(LENT),
+        bits => f64::from_bits(bits),
+    }
+}
 fn old() -> bool {
     static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENV.get_or_init(|| std::env::var("PLATE_OLD").is_ok()) || OLD.load(std::sync::atomic::Ordering::Relaxed)
@@ -92,6 +101,7 @@ struct Look {
     most_fed: f64,
     broke: u32,
     refused: u64,
+    most_given: f64,
 }
 impl Drop for PlateInstrument {
     fn drop(&mut self) {
@@ -102,8 +112,8 @@ impl Drop for PlateInstrument {
         k.starts.sort_by(f64::total_cmp);
         let at = |x: f64| k.starts.get(((k.starts.len() as f64 - 1.0) * x) as usize).copied().unwrap_or(0.0);
         eprintln!(
-            "LOOK {:?} root {:?} modes {} hard {}: {} blows; {} fed themselves (by up to x{:.1}), {} broke; the stretching started {} times, with a jump in energy of x{:.2} (median), x{:.2} (most); refused {}",
-            self.spec.metal, self.spec.root, self.modes.len(), self.p.hard, k.blows, k.fed, k.most_fed, k.broke, k.starts.len(), at(0.5), at(1.0), k.refused
+            "LOOK {:?} root {:?} modes {} hard {}: {} blows; {} fed themselves (by up to x{:.1}), {} broke; the stretching started {} times, with a jump in energy of x{:.2} (median), x{:.2} (most); refused {}; share of the gifts up to {:.4}",
+            self.spec.metal, self.spec.root, self.modes.len(), self.p.hard, k.blows, k.fed, k.most_fed, k.broke, k.starts.len(), at(0.5), at(1.0), k.refused, k.most_given
         );
     }
 }
@@ -1122,12 +1132,13 @@ impl PlateInstrument {
             if q.last > 0.0 {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
-                if !(gift <= 0.0 || q.given + gift < LENT) {
+                if !(gift <= 0.0 || q.given + gift < lent()) {
                     self.look.refused += 1;
                 }
-                if old() || !(gift > 0.0 && NONE.load(std::sync::atomic::Ordering::Relaxed)) && (gift <= 0.0 || q.given + gift < LENT) {
+                if old() || !(gift > 0.0 && NONE.load(std::sync::atomic::Ordering::Relaxed)) && (gift <= 0.0 || q.given + gift < lent()) {
                     q.psi = led;
                     q.given = (q.given + gift).max(0.0);
+                    self.look.most_given = self.look.most_given.max(q.given);
                 }
             }
             q.last = root;
@@ -1258,6 +1269,12 @@ mod tests {
         }
     }
 
+    const LIMITS: [f64; 6] = [0.02, 0.05, 0.1, 0.2, 0.5, 1.0];
+
+    fn pitch(key: u8) -> f64 {
+        440.0 * ((key as f64 - 69.0) / 12.0).exp2()
+    }
+
     /// (lab only) How long the gifts hold a ring up: the energy left at 1.5 s of what there was at 0.2 s.
     #[test]
     fn the_look_at_the_long_ring() {
@@ -1265,39 +1282,43 @@ mod tests {
         let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
         for (key, hard, decay) in [(60, 0.5, 4.0), (64, 0.5, 4.0), (64, 0.5, 10.0), (70, 0.5, 10.0), (81, 0.65, 10.0), (60, 0.2, 10.0)] {
             let mut line = format!("RING key {key} hard {hard} decay {decay}:");
-            for (name, fast, none) in [("fast", true, false), ("slow", false, false), ("no gifts", false, true)] {
-                FAST.store(fast, Relaxed);
-                NONE.store(none, Relaxed);
+            for limit in [0.0].into_iter().chain(LIMITS) {
+                NONE.store(limit == 0.0, Relaxed);
+                LIMIT.store(if limit == 0.0 { 0 } else { limit.to_bits() }, Relaxed);
                 let mut p = PlateInstrument::new(&spec, 48000.0);
                 p.p.hard = hard;
                 p.p.decay = decay;
-                p.note_on(key, semitones_up(key), 0.8);
+                p.note_on(key, pitch(key), 0.8);
                 let kept = |p: &PlateInstrument| p.plates[0].kept(1.0 / (p.sr * p.sr));
                 run(&mut p, 0.2);
                 let early = kept(&p);
                 run(&mut p, 1.3);
-                line += &format!(" {name} {:.3} (refused {});", kept(&p) / early, p.look.refused);
+                line += &format!(" {limit}: {:.3};", kept(&p) / early);
             }
             println!("{line}");
         }
-        FAST.store(false, Relaxed);
+        LIMIT.store(0, Relaxed);
         NONE.store(false, Relaxed);
     }
 
-    /// (lab only) glass-gnome's grid, as it was and with the fix; and with no stretching at all, for the level.
+    /// (lab only) glass-gnome's grid: with no stretching, as it was, and under each limit.
     #[test]
     fn the_look_at_every_note() {
         use std::sync::atomic::Ordering::Relaxed;
         let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        // for each way: notes that broke, that grew by over 5 %, the most that one grew
+        let mut sums = vec![(0u32, 0u32, 0.0f64); LIMITS.len() + 1];
         for hard in [0.2, 0.35, 0.5, 0.65] {
             for key in [33, 45, 54].into_iter().chain((60..=108).step_by(2)) {
-                let mut line = format!("GRID hard {hard} key {key}:");
-                for (name, was, bloom) in [("flat", true, 0.0), ("before", true, 1.0), ("after", false, 1.0)] {
-                    OLD.store(was, Relaxed);
+                let mut line = format!("GRID hard {hard} key {key}: peak, level at 0.15 s, grew by;");
+                for way in 0..LIMITS.len() + 2 {
+                    // 0 flat, 1 as it was, then the limits
+                    OLD.store(way < 2, Relaxed);
+                    LIMIT.store(if way < 2 { 0 } else { LIMITS[way - 2].to_bits() }, Relaxed);
                     let mut p = PlateInstrument::new(&spec, 48000.0);
                     p.p.hard = hard;
-                    p.p.bloom = bloom;
-                    p.note_on(key, semitones_up(key), 0.8);
+                    p.p.bloom = if way == 0 { 0.0 } else { 1.0 };
+                    p.note_on(key, pitch(key), 0.8);
                     let (mut peak, mut late) = (0f32, 0f32);
                     for i in 0..9600 {
                         let (l, r) = p.render(0.0);
@@ -1308,14 +1329,28 @@ mod tests {
                         }
                     }
                     let db = |x: f32| 20.0 * (x / PLATE_V as f32).max(1e-9).log10();
-                    line += &format!(" {name} peak {:.1} late {:.1} fed x{:.1}{};", db(peak), db(late.sqrt()), p.look.most_fed, if p.look.broke > 0 { " BROKE" } else { "" });
-                    if name == "after" {
-                        line += &format!(" start x{:.2} refused {}", p.look.starts.iter().fold(0.0f64, |a, &b| a.max(b)), p.look.refused);
+                    let name = match way {
+                        0 => "flat".to_string(),
+                        1 => "was".to_string(),
+                        _ => LIMITS[way - 2].to_string(),
+                    };
+                    let broke = p.look.broke > 0;
+                    line += &format!(" {name} {:.1} {:.1} x{:.2}{};", db(peak), db(late.sqrt()), p.look.most_fed, if broke { " BROKE" } else { "" });
+                    if way > 0 {
+                        let s = &mut sums[way - 1];
+                        s.0 += broke as u32;
+                        s.1 += (p.look.most_fed > 1.05) as u32;
+                        s.2 = s.2.max(p.look.most_fed);
                     }
                 }
                 println!("{line}");
             }
         }
+        for (i, (broke, grew, most)) in sums.iter().enumerate() {
+            let name = if i == 0 { "as it was".to_string() } else { format!("limit {}", LIMITS[i - 1]) };
+            println!("SUM {name}: of 112 notes {broke} broke, {grew} grew by over 5 %, the most x{most:.2}");
+        }
+        LIMIT.store(0, Relaxed);
         OLD.store(false, Relaxed);
     }
 
