@@ -366,7 +366,8 @@ most with 4 or 8 sampler notes and nothing else: 0.33 to 0.61 %.
 
 ## Not done yet
 
-- Polyphonic material: PSOLA needs one voice.
+- Several voices at once: PSOLA needs one. Struck strings have
+  [chord tuning](chord-tuning.md).
 - Shifts beyond about an octave, and a better lowering than plain TD-PSOLA
   (HNR still drops about 1 to 2 dB at −4 to −7).
 - A true-envelope formant correction for very large shifts.
