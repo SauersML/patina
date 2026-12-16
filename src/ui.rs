@@ -4,6 +4,7 @@ use eframe::egui::{
     Sense, Shape, Stroke, Vec2,
 };
 use parking_lot::Mutex;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -221,6 +222,9 @@ pub struct SynthUI {
     patch: Option<Chosen>,
     /// What the patch menu found in patches/ when it was opened.
     saved: Vec<(String, String)>,
+    /// What somebody changed and left without saving it, until the window
+    /// closes: the patch it began as, and its text.
+    kept: Vec<(String, String)>,
     save_error: Option<String>,
     voice_manager: Arc<Mutex<VoiceManager>>,
     /// Where the gain-reduction meter's needle is, and how fast it swings.
@@ -294,6 +298,7 @@ impl SynthUI {
             active_mouse_note: None,
             patch: None,
             saved: Vec::new(),
+            kept: Vec::new(),
             save_error: None,
             comp_needle: 0.0,
             comp_needle_vel: 0.0,
@@ -322,6 +327,7 @@ impl SynthUI {
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
+        self.keep_changes();
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
             self.patch = Some(Chosen {
@@ -332,6 +338,19 @@ impl SynthUI {
             self.display.params = vm.params;
             *self.engine.shown.lock() = vm.params;
         }
+    }
+
+    /// Before another patch takes its place: keep the one that plays, if
+    /// somebody has changed it.
+    fn keep_changes(&mut self) {
+        let Some(patch) = &self.patch else { return };
+        if self.patch_untouched() {
+            return;
+        }
+        let began = shelf::began(&patch.name).to_string();
+        let text = crate::patch::serialize(&self.voice_manager.lock().params);
+        self.kept.retain(|(other, _)| *other != began);
+        self.kept.push((began, text));
     }
 
     /// Is this the patch last chosen? The name alone does not say: an edited
@@ -663,15 +682,29 @@ impl SynthUI {
         }
     }
 
-    /// The patches on their shelf: the factory's and the player's own.
+    /// Every patch for the shelf: its name, its text and its family. The
+    /// factory's, the player's own, and what somebody changed and left.
+    fn patches(&self) -> Vec<(Cow<'_, str>, &str, &'static str)> {
+        let factory = crate::patch::FACTORY.iter();
+        let factory = factory.map(|&(name, text)| (Cow::Borrowed(name), text, "sounds"));
+        let saved = self.saved.iter();
+        let saved = saved.map(|(name, text)| (Cow::Borrowed(&name[..]), &text[..], "yours"));
+        let mut all: Vec<(Cow<str>, &str, &'static str)> = factory.chain(saved).collect();
+        for (began, text) in &self.kept {
+            let at = all.iter().rposition(|(name, ..)| name == began);
+            let family = at.map_or("yours", |at| all[at].2);
+            let place = at.map_or(all.len(), |at| at + 1);
+            all.insert(place, (shelf::yours(began).into(), &text[..], family));
+        }
+        all
+    }
+
     fn draw_patches(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let factory = crate::patch::FACTORY.iter().map(|&(n, t)| (n, t, "sounds"));
-        let saved = self.saved.iter().map(|(n, t)| (&n[..], &t[..], "yours"));
-        let all: Vec<(&str, &str, &str)> = factory.chain(saved).collect();
+        let all = self.patches();
         let about = "";
         let sounds: Vec<shelf::Sound> = all
             .iter()
-            .map(|&(name, _, family)| shelf::Sound {
+            .map(|(name, _, family)| shelf::Sound {
                 name,
                 family,
                 about,
@@ -683,7 +716,7 @@ impl SynthUI {
         let name = self.patch.as_ref().map(|patch| &patch.name[..]);
         let changed = name.is_some() && !self.patch_untouched();
         let touched = shelf::row(ui, rect, &sounds, chosen, name, changed);
-        let pick = touched.picked.map(|i| all[i]);
+        let pick = touched.picked.map(|i| &all[i]);
         let pick = pick.map(|(name, text, _)| (name.to_string(), text.to_string()));
         if touched.used {
             self.saved = crate::patch::saved_patches(&crate::patch::dir());
@@ -1533,6 +1566,29 @@ mod tests {
             _ => false,
         });
         assert!(shown);
+    }
+
+    #[test]
+    fn a_step_back_leads_to_what_you_had() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(Arc::clone(&vm));
+        let (name, text) = crate::patch::FACTORY[1];
+        let (next, next_text) = crate::patch::FACTORY[2];
+        ui.select_patch(name, text);
+        Param::Cutoff.apply(&mut vm.lock(), 432.0);
+        ui.display.capture(&vm.lock());
+        ui.select_patch(next, next_text);
+
+        let all = ui.patches();
+        let at = all.iter().position(|(name, ..)| *name == next).unwrap();
+        let (before, its_text) = (all[at - 1].0.to_string(), all[at - 1].1.to_string());
+        assert_eq!(before, format!("your {name}"));
+        ui.select_patch(&before, &its_text);
+        assert_eq!(vm.lock().params.cutoff, 432.0);
+
+        // Left as it is, it stays, and there is only one of it
+        ui.select_patch(next, next_text);
+        assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + 1);
     }
 
     #[test]
