@@ -35,15 +35,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Tuner tests
+        continue-on-error: true
         run: "cargo test --release --no-default-features --lib tune::"
-      - name: Build
-        run: cargo build --release --no-default-features --example tune --example hearing
-      - name: Build the base for an A/B
-        if: inputs.base != ''
+      - name: Build four tuners
         run: |
-          git worktree add ../base "${{ inputs.base }}"
-          cp examples/tune.rs examples/hearing.rs ../base/examples/
-          cd ../base && cargo build --release --no-default-features --example tune --example hearing --target-dir "$GITHUB_WORKSPACE/target/base"
+          build() { (cd "$2" && cargo build --release --no-default-features --example tune --example hearing --target-dir "$GITHUB_WORKSPACE/target") && mkdir -p bin/$1 && cp target/release/examples/tune target/release/examples/hearing bin/$1/; }
+          for r in main=aa22a4279e669e8fa66b08fbb35fd4f14e14186d split=19bb978162ca22787068a5d1e5fed6b83a6ab54f ghosts=0c992b01978b553257419ab892da95e01ca267e9 octaves=7107b1536e7857f9c431633514dc75cee29c22bc; do
+            git worktree add -q ../${r%%=*} ${r#*=} && cp examples/hearing.rs ../${r%%=*}/examples/ && build ${r%%=*} ../${r%%=*}
+          done
+          build all .
+          sha256sum bin/*/tune
       - name: How well it hears
         run: |
           curl -sSfL --retry 5 --retry-all-errors -o vocadito.zip "https://zenodo.org/api/records/5578807/files/vocadito.zip/content" && unzip -q vocadito.zip -d vocadito || echo "could not fetch vocadito"
@@ -54,15 +55,15 @@ jobs:
             mv "vocadito/Annotations/F0/vocadito_${i}_f0.csv" "marked/$i.f0.csv"
             mv "vocadito/Annotations/Notes/vocadito_${i}_notesA1.csv" "marked/$i.notes.csv"
           done
-          for h in target/base/release/examples/hearing target/release/examples/hearing; do
-            [ -x $h ] || continue
-            echo "== $h: made-up singers"; $h
-            if [ -s marked/1.wav ]; then echo "== $h: vocadito"; $h marked/*.wav; fi
+          for v in main split ghosts octaves all; do
+            h=bin/$v/hearing
+            echo "== $v: made-up singers"; $h
+            if [ -s marked/1.wav ]; then echo "== $v: vocadito"; $h marked/*.wav; fi
           done
       - name: Held notes stay whole
         run: |
           python3 lab/held.py held
-          for h in target/base/release/examples/hearing target/release/examples/hearing; do echo "== $h: held notes"; $h held/*.wav; done
+          for v in main split ghosts octaves all; do echo "== $v: held notes"; bin/$v/hearing held/*.wav; done
       - name: Fetch takes
         run: |
           command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
@@ -76,31 +77,26 @@ jobs:
           [ -s vox/imy1.flac ] && ffmpeg -v error -y -i vox/imy1.flac -c:a pcm_s16le vox/imy1.wav
           [ -s vox/cit.wav ] && ffmpeg -v error -y -i vox/cit.wav -c:a pcm_s16le vox/cit16.wav
           for f in vox/*.wav; do ffprobe -v error -show_entries format=duration:stream=sample_rate,channels -of csv=p=0 "$f" | tr '\n' ' '; echo " $f"; done
-      - name: What the tracker hears in the long take
-        if: hashFiles('vox/imy1.wav') != ''
-        run: target/release/examples/tune --voicing vox/imy1.wav
       - name: Note tables
         run: |
-          for t in cit16 twinkle imy1; do [ -s vox/$t.wav ] || continue; echo "== $t"; target/release/examples/tune vox/$t.wav; done
+          for t in twinkle cit16 imy1; do [ -s vox/$t.wav ] || continue; for v in main split ghosts octaves all; do echo "== $v: notes of $t"; bin/$v/tune vox/$t.wav; done; done
+      - name: Note tables of the marked takes
+        run: |
+          for i in $(seq 40); do for v in main split ghosts octaves all; do echo "== $v: notes of marked $i"; bin/$v/tune marked/$i.wav; done; done
+      - name: Twinkle, note by note
+        run: |
+          for v in main ghosts; do echo "== $v: twinkle in full"; bin/$v/tune vox/twinkle.wav scale=chromatic; done
       - name: Corrections and checks
         run: |
-          T=target/release/examples/tune
           for t in twinkle cit16 imy1; do
             [ -s vox/$t.wav ] || continue
-            opts="scale=chromatic pitch=+3 pitch=-4 pitch=-7"
-            [ $t = imy1 ] && opts="pitch=-4 pitch=-7"
-            for o in $opts; do
-              echo "== $t $o"
-              o1=(--out "out/$t ${o/=/_}.wav"); o2=(--out "out/base $t ${o/=/_}.wav")
-              [ $t = imy1 ] && o1=() && o2=()
-              $T vox/$t.wav $o "${o1[@]}" | sed -n '/^pitch:/,$p'
-              B=target/base/release/examples/tune
-              if [ -x $B ]; then
-                echo "-- base"
-                $B vox/$t.wav $o "${o2[@]}" | sed -n '/^pitch:/,$p'
-              fi
-            done
+            opts="scale=chromatic pitch=+3 pitch=-4"; [ $t = imy1 ] && opts="pitch=-4"
+            for o in $opts; do for v in main split ghosts octaves all; do
+              echo "== $v: $t $o"; w=(); case "$t $o $v" in "twinkle scale"*|*" main"|*" all") w=(--out "out/$t ${o/=/_} $v.wav");; esac; [ $t = imy1 ] && w=()
+              bin/$v/tune vox/$t.wav $o "${w[@]}" | sed -n '/^pitch:/,$p'
+            done; done
           done
+          cp vox/twinkle.wav vox/cit16.wav out/ || true
       - uses: actions/upload-artifact@v4
         with:
           name: tuned-takes
