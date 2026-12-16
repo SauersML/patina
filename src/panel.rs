@@ -348,20 +348,17 @@ impl Dial {
         let font = FontId::proportional(self.words);
         let quiet = if engaged { TXT } else { TXT_LOW };
         let center = pos2(rect.center().x, rect.top() + self.center);
-        painter.text(
-            center - vec2(0.0, self.groove + 3.5),
-            Align2::CENTER_BOTTOM,
-            name,
-            font.clone(),
-            quiet,
-        );
-        painter.text(
-            center + vec2(0.0, (self.groove * 0.95).max(self.cap + 3.0)),
-            Align2::CENTER_TOP,
-            reading,
-            font,
-            if worn { TOUCH_TXT } else { quiet },
-        );
+        // (the knob in the bar at the top has neither)
+        let write = |at: Pos2, side: Align2, word: &str, color: Color32| {
+            if !word.is_empty() {
+                painter.text(at, side, word, font.clone(), color);
+            }
+        };
+        let above = center - vec2(0.0, self.groove + 3.5);
+        write(above, Align2::CENTER_BOTTOM, name, quiet);
+        let below = center + vec2(0.0, (self.groove * 0.95).max(self.cap + 3.0));
+        let color = if worn { TOUCH_TXT } else { quiet };
+        write(below, Align2::CENTER_TOP, reading, color);
     }
 }
 
