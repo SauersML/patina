@@ -226,6 +226,11 @@ impl Wheel {
         true
     }
 
+    /// Reset all controllers: it stands in the middle. How far it bends stays.
+    pub(crate) fn reset(&mut self) {
+        *self = Self { range: self.range, ..Self::default() };
+    }
+
     /// How far it bends the sound where it stands.
     pub(crate) fn semitones(&self) -> f32 {
         self.at * self.range

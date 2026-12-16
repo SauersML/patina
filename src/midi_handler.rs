@@ -27,6 +27,16 @@ struct PortState {
     pedal_down: bool,
     /// The pitch wheel of each channel, and how far it bends.
     wheels: [Wheel; 16],
+    /// What the last of them to move asked of the sound, semitones.
+    bend: f32,
+}
+
+impl PortState {
+    /// The wheel of `channel` has moved, or bends farther now: the new bend.
+    fn turned(&mut self, channel: usize) -> f32 {
+        self.bend = self.wheels[channel].semitones();
+        self.bend
+    }
 }
 
 impl Default for PortState {
@@ -35,6 +45,7 @@ impl Default for PortState {
             keys: [false; 128],
             pedal_down: false,
             wheels: [Wheel::default(); 16],
+            bend: 0.0,
         }
     }
 }
@@ -125,7 +136,7 @@ impl MidiHandler {
             let gone = self.ports.remove(i);
             // Close first, so no callback can start a note after we release it.
             drop(gone._connection);
-            release_port(&mut self.voice_manager.lock(), &mut gone.state.lock());
+            unplug(&self.voice_manager, &gone.state, self.ports.iter().map(|open| &open.state));
             println!("MIDI input removed: {}", gone.name);
         }
 
@@ -172,6 +183,21 @@ impl MidiHandler {
     }
 }
 
+/// A keyboard is gone, and what it held and bent goes with it. A wheel that is
+/// still up on another one, of those `left`, bends on.
+fn unplug<'a>(
+    vm: &Mutex<VoiceManager>,
+    gone: &Mutex<PortState>,
+    left: impl Iterator<Item = &'a Arc<Mutex<PortState>>>,
+) {
+    let up = left.map(|state| state.lock().bend).find(|&bend| bend != 0.0);
+    let (mut vm, mut gone) = (vm.lock(), gone.lock());
+    if gone.bend != 0.0 && vm.is_bent_to(gone.bend) {
+        vm.set_pitch_bend(up.unwrap_or(0.0));
+    }
+    release_port(&mut vm, &mut gone);
+}
+
 /// Disconnect is also the last pedal-up event for that input. Keys already
 /// released under sustain are absent from the key table but still sound.
 fn release_port(vm: &mut VoiceManager, state: &mut PortState) {
@@ -191,10 +217,11 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
     let Ok(LiveEvent::Midi { channel, message }) = LiveEvent::parse(message) else {
         return;
     };
+    let channel = channel.as_int() as usize;
     // GM convention: channel 10 (0-indexed 9) is the drum channel — those
     // notes hit the live 909 board's (board 0's) trigger inputs instead of
     // the keyboard voices.
-    let drums = channel.as_int() == 9;
+    let drums = channel == 9;
     match message {
         MidiMessage::NoteOn { key, vel } => {
             let note = key.as_int();
@@ -228,9 +255,9 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
         // far that is (2 semitones if it has not).
         MidiMessage::PitchBend { bend } => {
             let semitones = {
-                let wheel = &mut state.lock().wheels[channel.as_int() as usize];
-                wheel.at = bend.as_f32();
-                wheel.semitones()
+                let mut state = state.lock();
+                state.wheels[channel].at = bend.as_f32();
+                state.turned(channel)
             };
             vm.lock().set_pitch_bend(semitones);
         }
@@ -246,9 +273,26 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
                 vm.lock().all_notes_off();
                 return;
             }
+            // Reset all controllers, as in a host: the player's wheels and
+            // pedal. A song that is playing keeps its own.
+            if controller.as_int() == 121 {
+                {
+                    let mut state = state.lock();
+                    state.wheels[channel].reset();
+                    state.bend = 0.0;
+                    state.pedal_down = false;
+                }
+                let mut vm = vm.lock();
+                vm.set_mod_wheel(0.0);
+                vm.set_sustain_pedal(false);
+                vm.set_pitch_bend(0.0);
+                return;
+            }
             let (range, up) = {
-                let wheel = &mut state.lock().wheels[channel.as_int() as usize];
-                (wheel.control(controller.as_int(), value.as_int()), (wheel.at != 0.0).then(|| wheel.semitones()))
+                let mut state = state.lock();
+                let range = state.wheels[channel].control(controller.as_int(), value.as_int());
+                let up = range && state.wheels[channel].at != 0.0;
+                (range, up.then(|| state.turned(channel)))
             };
             if range {
                 // (a wheel that is up follows its new range at once)
@@ -405,6 +449,88 @@ mod tests {
         let [a, b, c] = range(1, 48);
         assert!(hear(&[a, b, c, KEY, DOWN], None) == bent(-2.0), "that was another channel's wheel");
         assert!(hear(&[KEY, DOWN, a, b, c], None) == bent(-2.0), "and it is not up");
+    }
+
+    /// A keyboard pulled with its wheel up takes the bend along. Another one's
+    /// stays, also where both wheels stand at the same place.
+    #[test]
+    fn an_unplugged_keyboard_leaves_nothing_bent() {
+        const DOWN: [u8; 3] = [0xe0, 0, 0];
+        const HALF: [u8; 3] = [0xe0, 0, 0x20];
+        // (which wheel moves, true: that of the keyboard that goes)
+        let hear = |moves: &[(bool, [u8; 3])], bend: Option<f32>| -> Vec<(f32, f32)> {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 1)));
+            let [gone, stays] = [0; 2].map(|_| Arc::new(Mutex::new(PortState::default())));
+            for (goes, message) in moves {
+                handle_message(&vm, if *goes { &gone } else { &stays }, message);
+            }
+            unplug(&vm, &gone, [&stays].into_iter());
+            let mut vm = vm.lock();
+            if let Some(semitones) = bend {
+                vm.set_pitch_bend(semitones);
+            }
+            vm.note_on(69, 0.8);
+            (0..4800).map(|_| vm.render_next()).collect()
+        };
+        let bent = |semitones: f32| hear(&[], Some(semitones));
+        assert!(bent(0.0) != bent(-1.0) && bent(-1.0) != bent(-2.0));
+        assert!(hear(&[(true, DOWN)], None) == bent(0.0), "it is still bent");
+        assert!(hear(&[(true, DOWN), (false, HALF)], None) == bent(-1.0), "the other moved last");
+        assert!(hear(&[(false, HALF), (true, DOWN)], None) == bent(-1.0), "the other is still down");
+        assert!(hear(&[(true, DOWN), (false, DOWN)], None) == bent(-2.0), "both at the same place");
+    }
+
+    /// Reset all controllers puts the player's wheels and pedal back, as in a
+    /// host. What a playing song has turned stays, and so does the range.
+    #[test]
+    fn a_reset_is_for_the_players_wheels_and_pedal() {
+        use crate::song::{dispatch, parse_song_text, EventKind, Param, Player};
+        const KEY: [u8; 3] = [0x90, 69, 100];
+        const DOWN: [u8; 3] = [0xe0, 0, 0];
+        const VIBRATO: [u8; 3] = [0xb0, 1, 127];
+        const PEDAL: [u8; 3] = [0xb0, 64, 127];
+        const LIFT: [u8; 3] = [0xb0, 64, 0];
+        const RESET: [u8; 3] = [0xb0, 121, 0];
+        let hear = |song: bool, sent: &[[u8; 3]]| -> Vec<(f32, f32)> {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 4)));
+            let state = Arc::new(Mutex::new(PortState::default()));
+            if song {
+                // (bent, trembling, and its note only on its pedal)
+                let mut vm = vm.lock();
+                let _song = Player::new(&mut vm, parse_song_text("track lead\n  A3:1\n").unwrap());
+                for param in [Param::PitchBendSemis, Param::ModWheel, Param::SustainPedal] {
+                    dispatch(&mut vm, &EventKind::Param { param, value: 1.0, channel: 0 });
+                }
+                vm.note_on_channel(57, 0.8, 1);
+                vm.note_off_channel(57, 1);
+            }
+            for message in sent {
+                handle_message(&vm, &state, message);
+            }
+            let mut vm = vm.lock();
+            (0..4800).map(|_| vm.render_next()).collect()
+        };
+        let still = hear(false, &[PEDAL, LIFT, KEY]);
+        assert!(still != hear(false, &[VIBRATO, DOWN, KEY]));
+        assert!(still == hear(false, &[VIBRATO, DOWN, PEDAL, RESET, KEY]), "something is still turned");
+        let [a, b, c] = [[0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 12]];
+        assert!(
+            hear(false, &[a, b, c, LIFT, KEY, DOWN]) == hear(false, &[a, b, c, RESET, KEY, DOWN]),
+            "the reset took the range back"
+        );
+        let song = hear(true, &[]);
+        assert!(song.iter().any(|x| x.0.abs() > 1e-3), "the song's note is over");
+        assert!(song == hear(true, &[RESET]), "the reset is not the song's");
+
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 4)));
+        let state = Arc::new(Mutex::new(PortState::default()));
+        for message in [PEDAL, KEY, [0x80, 69, 0]] {
+            handle_message(&vm, &state, &message);
+        }
+        assert!(vm.lock().held_note_states()[69]);
+        handle_message(&vm, &state, &RESET);
+        assert!(!vm.lock().held_note_states()[69], "the pedal still holds the key");
+        assert!(!state.lock().pedal_down);
     }
 
     #[test]

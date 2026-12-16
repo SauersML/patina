@@ -3320,6 +3320,11 @@ impl VoiceManager {
         self.bend_target = bend_ratio(semitones);
     }
 
+    /// Whether that is where the player's bend was last set.
+    pub fn is_bent_to(&self, semitones: f32) -> bool {
+        self.bend_target == bend_ratio(semitones)
+    }
+
     /// The song's: it bends the song's notes, and none of the player's.
     pub fn set_song_bend(&mut self, semitones: f32) {
         self.song_bend_target = bend_ratio(semitones);
