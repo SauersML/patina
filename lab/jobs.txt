@@ -1,0 +1,9 @@
+song films/thread/thread.song --range 224.16..227.85 --solo kick
+song films/thread/thread.song --range 224.16..253.70
+song songs/buses.song
+song songs/clear-signal.song
+song songs/ducks.song
+song songs/machine-heart.song
+song songs/resample.song
+song songs/talk-to-me.song
+song songs/vox-humana.song
