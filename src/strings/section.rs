@@ -1244,13 +1244,24 @@ impl Player {
     /// Set the reflections for the string being played.
     fn set_ends(&mut self, c: &Ctx, b: &mut Block, l: usize) {
         let fam = c.fam;
+        let hz = 440.0 * ((self.to - 69.0) / 12.0).exp2();
+        // (a section stops its strings, open ones included: with the hand)
+        let open = c.solo && (self.to - c.tuning[self.string]).abs() < 0.05 || self.harmonic;
+        // Plucked cellos and basses (the University of Iowa's, 103 notes) fade as if
+        // both ends stopped at 40 times the note's pitch, open or stopped, and even
+        // their fundamentals ring no longer than this many seconds
+        let (top, secs): (f32, f32) = match (fam, open) {
+            (Family::Cello, true) => (40.0 * hz, 5.0),
+            (Family::Bass, true) => (40.0 * hz, 10.0),
+            (Family::Cello | Family::Bass, false) => (40.0 * hz, 3.0),
+            _ => (f32::INFINITY, f32::INFINITY),
+        };
         // How dull each end is: the finger's flesh takes the top off at the nut
         // end, wood and winding at the bridge
-        // (a section stops its strings, open ones included: with the hand)
-        let open = c.solo && (self.to - c.tuning[self.string]).abs() < 0.05;
-        let hz_b = [13_000.0, 12_000.0, 11_000.0, 9_000.0][fam as usize];
-        let hz_n = [11_000.0, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open || self.harmonic { 1.7 } else { 1.0 };
-        let q = if self.damp { 6.0 } else if open || self.harmonic { 420.0 } else { [90.0, 100.0, 140.0, 170.0][fam as usize] };
+        let hz_b = [13_000.0_f32, 12_000.0, 11_000.0, 9_000.0][fam as usize].min(top);
+        let hz_n = ([11_000.0_f32, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open { 1.7 } else { 1.0 }).min(top);
+        let q = if open { 420.0 } else { [90.0_f32, 100.0, 140.0, 170.0][fam as usize] };
+        let q = if self.damp { 6.0 } else { q.min(secs * hz / 2.2) };
         let loss = 1.0 - 0.85 * c.p.loss.clamp(0.0, 1.0);
         let sr = b.os as f32 / (c.dt / CTL as f32);
         b.pole_b[l] = (-TAU * hz_b * loss / sr).exp();
@@ -1609,6 +1620,26 @@ mod tests {
             let x: Vec<f64> = (0..(0.5 * SR) as usize).map(|_| s.render().0 as f64).collect();
             let off = cents(&x[(0.1 * SR) as usize..], midi);
             assert!(off.abs() <= 4.0, "{fam:?} {midi} plucked {off} cents off");
+        }
+    }
+
+    #[test]
+    fn cello_and_bass_strings_ring_as_long_as_recorded_ones() {
+        // seconds to fall 60 dB, first and eighth partial: open C, open E, stopped F
+        for (fam, midi, low, high) in [(Family::Cello, 36.0, 4.8, 1.8), (Family::Bass, 28.0, 9.6, 3.0), (Family::Bass, 29.0, 3.0, 1.7)] {
+            let mut s = section(fam, 1);
+            hold(&mut s, midi, 0.6, 1.5, 0.0);
+            s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
+            let x: Vec<f64> = (0..(1.8 * SR) as usize).map(|_| s.render().0 as f64).collect();
+            for (partial, want) in [(1.0, low), (8.0, high)] {
+                let hz = partial * 440.0 * ((midi as f64 - 69.0) / 12.0).exp2();
+                let at = |t: f64| {
+                    let n = |t: f64| (t * SR as f64) as usize;
+                    10.0 * power(&x[n(t)..n(t + 0.6)], hz).log10()
+                };
+                let secs = 60.0 / (at(0.2) - at(1.2));
+                assert!((secs / want).ln().abs() < 0.2, "{fam:?} {midi}, partial {partial}: {secs:.1} s, not {want}");
+            }
         }
     }
 
