@@ -2455,7 +2455,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         plate_modes = Some(v.parse::<usize>().ok().filter(|n| (8..=most).contains(n)).ok_or_else(|| {
                             err(format!("modes={}: how many of a plate's modes sound, 8-{}", v, most))
                         })?);
-                    } else if let Some(v) = opt.strip_prefix("root=") {
+                    } else if let Some(v) = opt.strip_prefix("root=").filter(|_| smp.is_none()) {
+                        // (a tape track has a root= of its own, below)
                         plate_root = Some(pitch_hz(v).map_err(|m| err(format!("root={}: {}", v, m)))?);
                     } else if opt == "string" || opt.starts_with("string=") {
                         if inst_kind.is_some() {
