@@ -1055,7 +1055,7 @@ fn langevin_pair(x: f32) -> (f32, f32) {
                     + x2 * (2.0 / 189.0 + x2 * (-1.0 / 675.0 + x2 * (2.0 / 10395.0)))),
         )
     } else {
-        let e = (-2.0 * ax).exp();
+        let [e] = crate::lanes::exp([-2.0 * ax]);
         let one_minus = 1.0 - e;
         let coth = (1.0 + e) / one_minus;
         let inv_x = 1.0 / ax;
