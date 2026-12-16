@@ -4554,26 +4554,33 @@ impl VoiceManager {
     }
 
     fn turn_gang(&mut self, at: usize) {
+        use Param as P;
         let channel = self.macros[at].channel;
-        let outer = self.turning.replace(channel);
-        for i in 0..self.macros[at].knobs() {
-            let p = if channel == 0 { Some(&self.params) } else { self.channel_params.get(&channel) };
-            let Some((param, value)) = self.macros[at].knob(i, p) else { continue };
-            if crate::macros::on_card(param) {
-                for voice in self.voices.iter_mut().filter(|v| v.channel() == channel) {
+        let p = if channel == 0 { Some(&self.params) } else { self.channel_params.get(&channel) };
+        let [cards, desk] = self.macros[at].turns(p);
+        let turns = |params: &[Param]| cards.iter().any(|turn| params.contains(&turn.0));
+        if !cards.is_empty() {
+            let tuned = turns(&[P::Detune, P::Osc2Pitch, P::Osc3Pitch]);
+            for voice in self.voices.iter_mut().filter(|v| v.channel() == channel) {
+                for &(param, value) in cards.iter() {
                     voice.turn(param, value);
                 }
-                // an instrument's gate follows its track's attack and release
-                let inst = crate::physical::instrument_for_channel(channel)
-                    .filter(|_| matches!(param, Param::Attack | Param::Release))
-                    .and_then(|i| self.instruments.get_mut(i)?.as_mut());
-                if let (Some(inst), Some(p)) = (inst, self.channel_params.get(&channel)) {
-                    let ParamValues { attack, release, .. } = self.macros[at].heard(p);
-                    inst.set_gate(crate::physical::Gate { attack, release });
+                if tuned {
+                    voice.update_freq_mults();
                 }
-            } else {
-                self.turn_on_desk(channel, param, value);
             }
+            // an instrument's gate follows its track's attack and release
+            let inst = crate::physical::instrument_for_channel(channel)
+                .filter(|_| turns(&[P::Attack, P::Release]))
+                .and_then(|i| self.instruments.get_mut(i)?.as_mut());
+            if let (Some(inst), Some(p)) = (inst, p) {
+                let ParamValues { attack, release, .. } = self.macros[at].heard(p);
+                inst.set_gate(crate::physical::Gate { attack, release });
+            }
+        }
+        let outer = self.turning.replace(channel);
+        for &(param, value) in desk.iter() {
+            self.turn_on_desk(channel, param, value);
         }
         self.turning = outer;
     }

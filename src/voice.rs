@@ -441,7 +441,8 @@ impl Voice {
         }
     }
 
-    fn update_freq_mults(&mut self) {
+    /// The oscillators' pitches from detune and intervals.
+    pub(crate) fn update_freq_mults(&mut self) {
         let fine = (self.detune_cents / 1200.0 * std::f32::consts::LN_2).exp();
         self.oscs[0].set_freq_mult(1.0);
         self.oscs[1].set_freq_mult(fine * (self.osc_pitch_semi[0] / 12.0).exp2());
@@ -645,7 +646,8 @@ impl Voice {
         self.bend_power = curve_power(p.bend_curve);
     }
 
-    /// Turn one of the knobs a macro can move (`macros::on_card`).
+    /// Turn one of the knobs a macro can move (`macros::on_card`). Behind the
+    /// last one that moves an oscillator comes `update_freq_mults`.
     pub fn turn(&mut self, param: crate::song::Param, value: f32) {
         use crate::song::Param as P;
         match param {
@@ -655,12 +657,12 @@ impl Voice {
             P::Saturation => self.filter.set_saturation(value),
             P::HpfCutoff => self.hpf.set_cutoff(value),
             P::PitchShift => self.set_pitch_shift_semitones(value),
-            P::Detune => self.set_detune(value),
+            P::Detune => self.detune_cents = value.clamp(0.0, 50.0),
             P::Osc1Level => self.osc1_level = value,
             P::Osc2Level => self.set_osc_level(1, value),
             P::Osc3Level => self.set_osc_level(2, value),
-            P::Osc2Pitch => self.set_osc_pitch(1, value),
-            P::Osc3Pitch => self.set_osc_pitch(2, value),
+            P::Osc2Pitch => self.osc_pitch_semi[0] = value.clamp(-24.0, 24.0),
+            P::Osc3Pitch => self.osc_pitch_semi[1] = value.clamp(-24.0, 24.0),
             P::SubLevel => self.set_sub_level(value),
             P::PulseWidth => self.set_pulse_width(value),
             P::OscFm => self.set_fm_amount(value),

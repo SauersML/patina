@@ -65,7 +65,7 @@ pub fn name_in(line: &str) -> &str {
 
 /// A list of fixed size: a patch is copied on the audio thread.
 #[derive(Clone, Copy, Debug)]
-struct Few<T, const N: usize> {
+pub(crate) struct Few<T, const N: usize> {
     items: [T; N],
     len: usize,
 }
@@ -83,10 +83,15 @@ impl<T: Copy, const N: usize> Few<T, N> {
     }
 
     fn push(&mut self, item: T, what: &str) -> Result<(), String> {
-        let place = self.items.get_mut(self.len).ok_or_else(|| format!("at most {N} {what}"))?;
+        self.add(item).then_some(()).ok_or_else(|| format!("at most {N} {what}"))
+    }
+
+    /// False if the list is full.
+    fn add(&mut self, item: T) -> bool {
+        let Some(place) = self.items.get_mut(self.len) else { return false };
         *place = item;
         self.len += 1;
-        Ok(())
+        true
     }
 }
 
@@ -151,37 +156,65 @@ pub struct Wire {
 }
 
 impl Wire {
+    fn reach(&self) -> Reach {
+        let log = is_log(self.param);
+        let own = if log { Shape::Exp } else { Shape::Lin };
+        let (from, to, shape) = (self.from, self.to, self.curve.unwrap_or(own));
+        Reach { from, to, shape, log, limits: self.param.accepts() }
+    }
+
     /// Where a macro at `at` has the knob.
     pub fn place(&self, at: f32) -> f32 {
+        self.reach().place(at)
+    }
+
+    /// How far the knob goes when its macro goes from `start` to `at`.
+    fn way(&self, start: f32, at: f32) -> f32 {
+        let reach = self.reach();
+        if at == start { 0.0 } else { reach.way(reach.place(start), reach.place(at)) }
+    }
+
+    /// Where the knob is, standing at `stands` and moved by `way`.
+    fn moved(&self, stands: f32, way: f32) -> f32 {
+        self.reach().moved(stands, way)
+    }
+}
+
+/// A wire with what the parameter table says about its knob: a moving macro
+/// needs that for each sample.
+#[derive(Clone, Copy)]
+struct Reach {
+    from: f32,
+    to: f32,
+    shape: Shape,
+    log: bool,
+    limits: (f32, f32),
+}
+
+impl Reach {
+    fn place(&self, at: f32) -> f32 {
         if at >= 1.0 {
             return self.to; // (to the last bit)
         }
-        let own = if is_log(self.param) { Shape::Exp } else { Shape::Lin };
-        self.curve.unwrap_or(own).interpolate(self.from, self.to, at)
+        self.shape.interpolate(self.from, self.to, at)
     }
 
-    /// How far the knob goes when its macro goes from `start` to `at`: octaves
-    /// on a knob in Hz or seconds, else its own unit.
-    fn way(&self, start: f32, at: f32) -> f32 {
-        if at == start {
-            return 0.0;
-        }
-        let (then, now) = (self.place(start), self.place(at));
-        if is_log(self.param) {
+    /// From one place to another: octaves on a knob in Hz or seconds, else its
+    /// own unit.
+    fn way(&self, then: f32, now: f32) -> f32 {
+        if self.log {
             (now / then).log2()
         } else {
             now - then
         }
     }
 
-    /// Where the knob is, standing at `stands` and moved by `way`.
     fn moved(&self, stands: f32, way: f32) -> f32 {
         if way == 0.0 {
             return stands;
         }
-        let (lo, hi) = self.param.accepts();
-        let moved = if is_log(self.param) { stands * way.exp2() } else { stands + way };
-        moved.clamp(lo, hi)
+        let moved = if self.log { stands * way.exp2() } else { stands + way };
+        moved.clamp(self.limits.0, self.limits.1)
     }
 }
 
@@ -572,10 +605,24 @@ pub fn heard(p: &ParamValues, param: Param) -> Option<f32> {
     Some(p.wiring.carry(param, at?, &p.macros))
 }
 
+/// What stays the same about a wire while its gang is there.
+#[derive(Clone, Copy)]
+struct Hung {
+    reach: Reach,
+    /// Where the macro's start has the knob.
+    begins: f32,
+    /// `on_card`.
+    card: bool,
+    /// The channel's patch values hold the knob: the panel has all of its own
+    /// in there, a track the cards'.
+    kept: bool,
+}
+
 /// A channel's macros at work.
 pub(crate) struct Gang {
     pub channel: u16,
     wiring: Wiring,
+    hung: [Hung; WIRES],
     /// Where the macros and the mod wheel are turned to; what comes of both,
     /// and where the macros are on the way there.
     set: [f32; MACROS],
@@ -583,6 +630,8 @@ pub(crate) struct Gang {
     want: [f32; MACROS],
     now: [f32; MACROS],
     ways: [f32; WIRES],
+    /// The place of its macro that each way was worked out for.
+    measured: [f32; WIRES],
     /// Where the knobs stand that no patch value holds, and what each was
     /// turned to last.
     stands: [f32; WIRES],
@@ -600,15 +649,24 @@ pub(crate) struct Gang {
 impl Gang {
     pub fn new(channel: u16, p: &ParamValues, wheel: f32, sample_rate: f32) -> Self {
         let wiring = p.wiring.only(|param| channel == 0 || param.reaches_track(channel));
+        let default = ParamValues::default();
+        let hung = wiring.wires.items.map(|wire| {
+            let start = wiring.macros.get(wire.slot as usize).map_or(0.0, |m| m.start);
+            let card = on_card(wire.param);
+            let kept = card || (channel == 0 && wire.param.read(&default).is_some());
+            Hung { reach: wire.reach(), begins: wire.place(start), card, kept }
+        });
         let mut gang = Self {
             channel,
             wiring,
+            hung,
             set: p.macros,
             wheel,
             want: p.macros,
             now: p.macros,
             ways: [0.0; WIRES],
-            stands: [0.0; WIRES],
+            measured: [f32::NAN; WIRES],
+            stands: hung.map(|knob| knob.begins),
             turned: [f32::NAN; WIRES],
             glide: crate::smoothing::approach(GLIDE_S, sample_rate),
             fresh: true,
@@ -616,9 +674,6 @@ impl Gang {
             gliding: false,
             count: 0,
         };
-        for (stands, wire) in gang.stands.iter_mut().zip(wiring.wires.iter()) {
-            *stands = wire.place(wiring.start(wire));
-        }
         gang.aim();
         gang
     }
@@ -668,7 +723,7 @@ impl Gang {
         self.forget();
         let i = self.wiring.wires.iter().position(|w| w.param == param && !on_card(param))?;
         self.stands[i] = value;
-        self.turned[i] = self.wiring.wires[i].moved(value, self.ways[i]);
+        self.turned[i] = self.hung[i].reach.moved(value, self.ways[i]);
         Some(self.turned[i])
     }
 
@@ -682,6 +737,7 @@ impl Gang {
     /// stands.
     pub fn rest(&mut self) {
         self.ways = [0.0; WIRES];
+        self.measured = [f32::NAN; WIRES];
         self.turned = [f32::NAN; WIRES];
         self.count = 1;
     }
@@ -711,9 +767,15 @@ impl Gang {
     }
 
     fn measure(&mut self) {
-        for (way, wire) in self.ways.iter_mut().zip(self.wiring.wires.iter()) {
-            let at = if wire.struck { self.want } else { self.now };
-            *way = wire.way(self.wiring.start(wire), at[wire.slot as usize]);
+        for (i, wire) in self.wiring.wires.iter().enumerate() {
+            let at = if wire.struck { &self.want } else { &self.now };
+            let at = at[wire.slot as usize];
+            if at != self.measured[i] {
+                self.measured[i] = at;
+                let Hung { reach, begins, .. } = &self.hung[i];
+                let starts = at == self.wiring.start(wire);
+                self.ways[i] = if starts { 0.0 } else { reach.way(*begins, reach.place(at)) };
+            }
         }
     }
 
@@ -735,39 +797,36 @@ impl Gang {
         built.then_some((wire.param, [wire.to, wire.from]))
     }
 
-    /// Knob `i`, if it has to be turned now: where to. `p` says where the
-    /// channel's knobs stand.
-    pub fn knob(&mut self, i: usize, p: Option<&ParamValues>) -> Option<(Param, f32)> {
-        let wire = self.wiring.wires[i];
-        let waits = !(on_card(wire.param) || wire.struck || self.fresh);
-        if waits && self.count.wrapping_sub(1) % DESK_EVERY != 0 {
-            return None;
+    /// The knobs that have to be turned now, and where to: those on the cards,
+    /// and the others. `p` says where the channel's knobs stand.
+    pub fn turns(&mut self, p: Option<&ParamValues>) -> [Few<(Param, f32), WIRES>; 2] {
+        let mut turns = [Few::new((Param::Cutoff, 0.0)); 2];
+        let desk = self.fresh || self.count.wrapping_sub(1) % DESK_EVERY == 0;
+        for i in 0..self.knobs() {
+            let (wire, card) = (self.wiring.wires[i], self.hung[i].card);
+            if !(card || wire.struck || desk) {
+                continue;
+            }
+            let value = self.place(i, p);
+            if value != self.turned[i] {
+                self.turned[i] = value;
+                turns[!card as usize].add((wire.param, value));
+            }
         }
-        let value = self.place(i, p);
-        if value == self.turned[i] {
-            return None;
-        }
-        self.turned[i] = value;
-        Some((wire.param, value))
+        turns
     }
 
     /// Where the macros have knob `i` at this moment.
     fn place(&self, i: usize, p: Option<&ParamValues>) -> f32 {
-        let wire = self.wiring.wires[i];
-        let kept = p.filter(|_| self.is_kept(wire.param)).and_then(|p| stands(wire.param, p));
-        wire.moved(kept.unwrap_or(self.stands[i]), self.ways[i])
+        let knob = &self.hung[i];
+        let kept = p.filter(|_| knob.kept).and_then(|p| stands(self.wiring.wires[i].param, p));
+        knob.reach.moved(kept.unwrap_or(self.stands[i]), self.ways[i])
     }
 
     /// Where they have `param`, if it is on one of them.
     pub fn place_of(&self, param: Param, p: &ParamValues) -> Option<f32> {
         let i = self.wiring.wires.iter().position(|w| w.param == param)?;
         Some(self.place(i, Some(p)))
-    }
-
-    /// Whether the channel's patch values hold `param`: the panel has all of
-    /// its own in there, a track the cards'.
-    fn is_kept(&self, param: Param) -> bool {
-        on_card(param) || (self.channel == 0 && param.read(&ParamValues::default()).is_some())
     }
 
     /// `p` with the cards' knobs where the macros have them now, for a note
