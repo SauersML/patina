@@ -3448,7 +3448,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if let Some(what) = taken {
                     return Err(err(format!("phrase '{name}': that is already {what}; pick another name")));
                 }
-                phrases.define(name, options).map_err(err)?;
+                phrases.define(name, options, line_no + 1).map_err(err)?;
                 mode = TrackMode::Phrase(name.to_string());
             }
             "tail" => {
@@ -4712,7 +4712,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
                 TrackMode::Phrase(name) => {
                     let line = expand_groups(line).map_err(err)?;
-                    phrases.write(name, tokenize(&line).map_err(err)?).map_err(err)?;
+                    phrases.write(name, tokenize(&line).map_err(err)?, line_no + 1).map_err(err)?;
                 }
                 TrackMode::Notes {
                     vel,
@@ -4735,6 +4735,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let line = expand_groups(line).map_err(err)?;
                     let tokens = tokenize(&line).map_err(err)?;
                     for (token, played) in phrases.steps(tokens).map_err(err)? {
+                        // (a mistake in a phrase is on another line)
+                        let err = |msg: String| match played.line {
+                            0 => err(msg),
+                            line => err(format!("{msg} (written on line {line})")),
+                        };
                         if token == "|" {
                             continue;
                         }
@@ -5230,6 +5235,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
             },
         }
+    }
+    for (line, name) in phrases.unplayed() {
+        warnings.push(format!("line {line}: phrase {name} is never played"));
     }
 
     // Guitar tracks' hands join the song (cancelled damps dropped)
