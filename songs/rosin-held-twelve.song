@@ -1,0 +1,6 @@
+bpm 60
+tail 1.5
+automate reverb_wet
+0
+track it violin players=12 vel=0.7
+R:1 A4:6v0 R:1 A4:6v0.2 R:1
