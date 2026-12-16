@@ -1,0 +1,51 @@
+name: perch-mac
+# key-kestrel: Patina Guitar and Patina Piano in a host. The Mac (Audio Unit, auval).
+# (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/key-kestrel-mac"]
+permissions:
+  contents: read
+concurrency:
+  group: perch-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: With pluck-pixie's bd5176ed, for everything below
+        run: |
+          pixie=bd5176ed8220b786e45dcb23954dee43c34b9c30
+          git fetch -q --depth 2 origin $pixie
+          git show --format= $pixie | git apply
+      - uses: dtolnay/rust-toolchain@stable
+      - run: "cargo test --no-default-features --features au --lib --no-fail-fast -- au:: host_params:: stage:: editor::"
+      - if: ${{ !cancelled() }}
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - if: ${{ !cancelled() }}
+        name: Patina Test, built and through auval
+        run: |
+          python3 lab/no_rm.py
+          PATINA_TEST=1 scripts/bundle-au.sh --ship
+      # (the script stops at the first one that fails)
+      - if: ${{ !cancelled() }}
+        name: auval, each plug-in for itself
+        run: |
+          failed=0
+          for code in Ptst TsGt TsPn; do
+            if auval -v aumu $code Saur > $code.txt 2>&1; then echo "$code: passed"; else echo "$code: FAILED"; failed=1; tail -40 $code.txt; fi
+          done
+          exit $failed
+      - if: ${{ !cancelled() }}
+        name: Time to open, memory, slowest block
+        run: |
+          cargo build --release --no-default-features --features plugin --example curtain
+          sysctl -n machdep.cpu.brand_string
+          for i in 0 1 2; do target/release/examples/curtain $i; done
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with: { name: patina-test, path: target/bundled/*.zip }
