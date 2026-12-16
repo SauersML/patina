@@ -1,0 +1,8 @@
+bpm 100
+tail 1.5
+automate reverb_wet
+0
+track 0 cello players=8 pan=0.2 len=1 vel=0.6
+R:1 F#3 F#3 G3 A3 | A3 G3 F#3 E3 | D3 D3 E3 F#3 | F#3:1.5 E3:.5 E3:2 | F#3 F#3 G3 A3 | A3 G3 F#3 E3 | D3 D3 E3 F#3 | E3:1.5 D3:.5 D3:2 R:1
+track 1 contrabass players=4 pan=0.3 len=1 vel=0.6
+R:1 F#2 F#2 G2 A2 | A2 G2 F#2 E2 | D2 D2 E2 F#2 | F#2:1.5 E2:.5 E2:2 | F#2 F#2 G2 A2 | A2 G2 F#2 E2 | D2 D2 E2 F#2 | E2:1.5 D2:.5 D2:2 R:1

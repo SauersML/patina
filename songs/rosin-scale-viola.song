@@ -1,0 +1,6 @@
+bpm 60
+tail 1.5
+automate reverb_wet
+0
+track it viola
+R:1 C3:0.5 D3:0.5 E3:0.5 F3:0.5 G3:0.5 A3:0.5 B3:0.5 C4:0.5 D4:0.5 E4:0.5 F4:0.5 G4:0.5 A4:0.5 B4:0.5 C5:0.5 R:1 C5:0.5 B4:0.5L A4:0.5L G4:0.5L F4:0.5 E4:0.5L D4:0.5L C4:0.5L B3:0.5 A3:0.5L G3:0.5L F3:0.5L E3:0.5 D3:0.5L C3:0.5L 
