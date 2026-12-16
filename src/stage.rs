@@ -470,28 +470,11 @@ mod tests {
         }
     }
 
-    /// How far the sound lies from `note`, up to three semitones, by its lowest
-    /// four partials: so near, none of them can be taken for another. (The upper
-    /// ones of a thick string are sharp and loud, and where it repeats best is
-    /// not always its pitch.)
+    /// How many semitones the sound lies from `note`.
     fn semitones_off(vm: &mut VoiceManager, note: f32) -> f32 {
-        use std::f64::consts::TAU;
         peak(vm, 0.15);
-        let n = 19_200;
-        let window = |i: usize| 0.5 - 0.5 * (TAU * i as f64 / n as f64).cos();
-        let x: Vec<f64> = (0..n).map(|i| window(i) * vm.render_next().0 as f64).collect();
-        // (Goertzel's: how loud `x` is at one frequency)
-        let power = |hz: f64| -> f64 {
-            let turn = 2.0 * (TAU * hz / SR as f64).cos();
-            let (a, b) = x.iter().fold((0.0, 0.0), |(a, b), x| (x + turn * a - b, a));
-            a * a + b * b - turn * a * b
-        };
-        let loud = |cents: i32| -> f64 {
-            let hz = 440.0 * ((note as f64 - 69.0) / 12.0 + cents as f64 / 1200.0).exp2();
-            (1..=4).map(|partial| power(partial as f64 * hz)).sum()
-        };
-        let best = (-60..=60).map(|step| (loud(5 * step), 5 * step)).max_by(|a, b| a.0.total_cmp(&b.0));
-        best.unwrap().1 as f32 / 100.0
+        let x: Vec<f64> = (0..19_200).map(|_| vm.render_next().0 as f64).collect();
+        crate::guitar::semitones_off(&x, SR as f64, note as f64) as f32
     }
 
     #[track_caller]

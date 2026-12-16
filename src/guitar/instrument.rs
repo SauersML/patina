@@ -1206,6 +1206,40 @@ mod tests {
         assert!(db(dn, pn) < -80.0, "the later passage moved");
     }
 
+    /// D and D sharp, by the force of the low string alone: whatever rings along
+    /// with it is not in there.
+    #[test]
+    fn the_low_string_alone_sounds_d() {
+        use crate::guitar::presets::Preset;
+        let mut wrong = Vec::new();
+        for preset in [Preset::Steel, Preset::Nylon] {
+            let spec = GuitarSpec {
+                preset,
+                tuning: [64.0, 59.0, 55.0, 50.0, 45.0, 40.0],
+                capo: 0,
+                gauge6: Default::default(),
+                mics: None,
+                body_size: 1.0,
+                human: Default::default(),
+            };
+            let mut guitar = GuitarInstrument::new(&spec, SR as f32);
+            for key in [38, 40, 39, 43, 38] {
+                guitar.note_on(key, 0.0, 0.7);
+                let mut force = Vec::new();
+                for _ in 0..26_400 {
+                    guitar.render();
+                    force.push(guitar.strings[STRINGS - 1].bridge_force(0.0, 0.0).0);
+                }
+                guitar.note_off(key);
+                let off = crate::guitar::semitones_off(&force[7_200..], SR, key as f64);
+                if off.abs() >= 0.4 {
+                    wrong.push(format!("{preset:?}, key {key}: the string is {off} semitones off"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// Six keys at one moment: every string is plucked, the lowest at once,
     /// each next one in a later buffer of 64, also if a key goes up meanwhile.
     /// A key alone never waits, and one let go before its finger came still

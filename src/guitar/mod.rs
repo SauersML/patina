@@ -260,6 +260,29 @@ impl HumanSeed {
 }
 
 mod instrument;
+
+/// For the tests: how many semitones `x` lies from `note`, up to three, by its
+/// lowest four partials: so near, none of them can be taken for another. (The
+/// upper ones of a thick string are sharp and loud, and where it repeats best
+/// is not always its pitch.)
+#[cfg(test)]
+pub(crate) fn semitones_off(x: &[f64], sr: f64, note: f64) -> f64 {
+    use std::f64::consts::TAU;
+    let n = x.len() as f64;
+    let x: Vec<f64> = x.iter().enumerate().map(|(i, x)| x * (0.5 - 0.5 * (TAU * i as f64 / n).cos())).collect();
+    // (Goertzel's: how loud `x` is at one frequency)
+    let power = |hz: f64| -> f64 {
+        let turn = 2.0 * (TAU * hz / sr).cos();
+        let (a, b) = x.iter().fold((0.0, 0.0), |(a, b), x| (x + turn * a - b, a));
+        a * a + b * b - turn * a * b
+    };
+    let loud = |cents: i32| -> f64 {
+        let hz = 440.0 * ((note - 69.0) / 12.0 + cents as f64 / 1200.0).exp2();
+        (1..=4).map(|partial| power(partial as f64 * hz)).sum()
+    };
+    let best = (-60..=60).map(|step| (loud(5 * step), 5 * step)).max_by(|a, b| a.0.total_cmp(&b.0));
+    best.unwrap().1 as f64 / 100.0
+}
 pub use instrument::{GuitarInstrument, LEAD_S};
 
 /// `mics=x,y,z/x,y,z`: two microphones, m, in the body's frame (x from the
