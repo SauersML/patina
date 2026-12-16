@@ -1236,7 +1236,10 @@ impl Player {
         let open = c.solo && (self.to - c.tuning[self.string]).abs() < 0.05;
         let hz_b = [13_000.0, 12_000.0, 11_000.0, 9_000.0][fam as usize];
         let hz_n = [11_000.0, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open || self.harmonic { 1.7 } else { 1.0 };
-        let q = if self.damp { 6.0 } else if open || self.harmonic { 420.0 } else { [90.0, 100.0, 140.0, 170.0][fam as usize] };
+        // Open strings ring about ten seconds on a bass and on a cello's C, five to
+        // eight above it (Meyer 2009, 3.3), so low ones lose more in every period
+        let free = (4.5 * 440.0 * ((self.to - 69.0) / 12.0).exp2()).min(420.0);
+        let q = if self.damp { 6.0 } else if open || self.harmonic { free } else { [90.0, 100.0, 140.0, 170.0][fam as usize] };
         let loss = 1.0 - 0.85 * c.p.loss.clamp(0.0, 1.0);
         let sr = b.os as f32 / (c.dt / CTL as f32);
         b.pole_b[l] = (-TAU * hz_b * loss / sr).exp();
@@ -1560,6 +1563,17 @@ mod tests {
             let off = cents(&x[(0.1 * SR) as usize..], midi);
             assert!(off.abs() <= 4.0, "{fam:?} {midi} plucked {off} cents off");
         }
+    }
+
+    #[test]
+    fn a_bass_rings_about_ten_seconds_on_its_open_e() {
+        let mut s = section(Family::Bass, 1);
+        hold(&mut s, 28.0, 0.6, 1.5, 0.0);
+        s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
+        let x: Vec<f64> = (0..(4.3 * SR) as usize).map(|_| s.render().0 as f64).collect();
+        let at = |t: f64| 10.0 * power(&x[(t * SR as f64) as usize..((t + 1.0) * SR as f64) as usize], 41.203).log10();
+        let secs = 60.0 * 3.0 / (at(0.3) - at(3.3));
+        assert!((8.0..12.5).contains(&secs), "falls 60 dB in {secs:.1} s");
     }
 
     #[test]
