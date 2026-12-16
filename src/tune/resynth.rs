@@ -51,19 +51,7 @@ const UNVOICED_S: f64 = 0.005;
 /// unvoiced (the caller decides voicing, bridged gaps included).
 pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64)]) -> Vec<Mark> {
     let n = x.len() as f64;
-    let at = |i: f64| -> f64 {
-        let k = i.floor();
-        let f = i - k;
-        let k = k as isize;
-        let g = |j: isize| {
-            if j >= 0 && (j as usize) < x.len() {
-                x[j as usize] as f64
-            } else {
-                0.0
-            }
-        };
-        g(k) * (1.0 - f) + g(k + 1) * f
-    };
+    let mut search = Search::default();
     let mut voiced_marks: Vec<Vec<f64>> = Vec::new();
     for &(ra, rb) in runs {
         let mut ms = Vec::new();
@@ -102,43 +90,7 @@ pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64
             if c >= rb.min(n - 1.0) {
                 break;
             }
-            let half = (p * 0.5).max(4.0);
-            let search = (p * 0.25).max(2.0);
-            let step = if p > 400.0 { 2.0 } else { 1.0 };
-            let corr = |cand: f64| -> f64 {
-                let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
-                let mut u = -half;
-                while u <= half {
-                    let a = at(m + u);
-                    let b = at(cand + u);
-                    ab += a * b;
-                    aa += a * a;
-                    bb += b * b;
-                    u += step;
-                }
-                if aa > 0.0 && bb > 0.0 {
-                    ab / (aa * bb).sqrt()
-                } else {
-                    0.0
-                }
-            };
-            let mut best = c;
-            let mut best_c = f64::MIN;
-            let mut d = -search.round();
-            while d <= search.round() {
-                let v = corr(c + d);
-                if v > best_c {
-                    best_c = v;
-                    best = c + d;
-                }
-                d += 1.0;
-            }
-            // parabolic refinement on the integer grid
-            let (l, r) = (corr(best - 1.0), corr(best + 1.0));
-            let den = l - 2.0 * best_c + r;
-            if den < 0.0 {
-                best += (0.5 * (l - r) / den).clamp(-0.5, 0.5);
-            }
+            let (mut best, best_c) = search.next(x, m, c, p);
             if best_c < 0.3 {
                 best = c;
             }
@@ -223,6 +175,121 @@ pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64
         );
     }
     out
+}
+
+/// The take between its samples, on straight lines; silence outside it.
+fn at(x: &[f32], i: f64) -> f64 {
+    // (rounded down by hand: `floor` is a call on a plain x86-64)
+    let k = i as isize;
+    let k = k - (k as f64 > i) as isize;
+    let f = i - k as f64;
+    // (a place before the take is a huge one as usize, so outside too)
+    let g = |j: isize| x.get(j as usize).map_or(0.0, |v| *v as f64);
+    g(k) * (1.0 - f) + g(k + 1) * f
+}
+
+/// Candidates [`alike`] weighs in one go.
+const LANES: usize = 8;
+
+/// How alike the stretch `a` (of energy `aa`) is to `L` stretches of `b`
+/// that begin one sample apart: normalized cross-correlation, reading `b`
+/// every `step` samples. Every candidate has its own sums, added up in the
+/// order of time, so `L` changes the speed and no bit of the result.
+fn alike<const L: usize>(a: &[f64], aa: f64, b: &[f64], step: usize) -> [f64; L] {
+    let (mut ab, mut bb) = ([0.0f64; L], [0.0f64; L]);
+    for (a, b) in a.iter().zip(b.windows(L).step_by(step)) {
+        for l in 0..L {
+            ab[l] += a * b[l];
+            bb[l] += b[l] * b[l];
+        }
+    }
+    std::array::from_fn(|l| {
+        if aa > 0.0 && bb[l] > 0.0 {
+            ab[l] / (aa * bb[l]).sqrt()
+        } else {
+            0.0
+        }
+    })
+}
+
+/// The search for a run's next mark, and its tables, kept from mark to mark.
+#[derive(Default)]
+struct Search {
+    /// The period around the last mark.
+    a: Vec<f64>,
+    /// The take around the predicted mark, as far as any candidate reads.
+    b: Vec<f64>,
+    /// How alike each candidate is.
+    like: Vec<f64>,
+}
+
+impl Search {
+    /// The place within a quarter of the period `p` around `c` where the take
+    /// is most like itself around `m`, and how alike it is there.
+    ///
+    /// The candidates are whole samples apart, so all of them read the take
+    /// at the same places between its samples, and one table serves them all.
+    /// A double holds places evenly spaced only between two powers of two.
+    /// There a whole sample is an even number of steps, so all candidates
+    /// are rounded alike, ties too. Where the table would reach across a
+    /// power of two (some twenty marks in a take of minutes), each candidate
+    /// reads for itself. That way the marks are to the bit those of a search
+    /// that reads everything anew each time.
+    fn next(&mut self, x: &[f32], m: f64, c: f64, p: f64) -> (f64, f64) {
+        let Search { a, b, like } = self;
+        let half = (p * 0.5).max(4.0);
+        let reach = (p * 0.25).max(2.0).round();
+        let step = if p > 400.0 { 2 } else { 1 };
+        let count = (2.0 * half) as usize / step + 1;
+        let u = |k: usize| (k * step) as f64 - half;
+        a.clear();
+        a.extend((0..count).map(|k| at(x, m + u(k))));
+        let a: &[f64] = a;
+        let aa = a.iter().fold(0.0, |sum, a| sum + a * a);
+
+        // one candidate more at each end, for the parabola
+        let candidates = 2 * reach as usize + 3;
+        let place = |i: usize| c + (i as f64 - reach - 1.0);
+        let from = place(0) - half;
+        let to = place(candidates) + half;
+        let even = from.to_bits() >> 52 == to.to_bits() >> 52;
+        let alone = |b: &mut Vec<f64>, place: f64| -> f64 {
+            b.clear();
+            b.extend((0..count).map(|k| at(x, place + u(k))));
+            alike::<1>(a, aa, b, 1)[0]
+        };
+        like.clear();
+        if even {
+            let len = (count - 1) * step + candidates + LANES;
+            b.clear();
+            b.extend((0..len).map(|j| at(x, from + j as f64)));
+            for i in (0..candidates).step_by(LANES) {
+                like.extend(alike::<LANES>(a, aa, &b[i..], step));
+            }
+        } else {
+            like.extend((0..candidates).map(|i| alone(b, place(i))));
+        }
+
+        let mut i = reach as usize + 1;
+        let mut best_c = f64::MIN;
+        for (k, &v) in like.iter().enumerate().take(candidates - 1).skip(1) {
+            if v > best_c {
+                (i, best_c) = (k, v);
+            }
+        }
+        let mut best = place(i);
+        // parabolic refinement on the integer grid
+        let (l, r) = if even {
+            (like[i - 1], like[i + 1])
+        } else {
+            (alone(b, best - 1.0), alone(b, best + 1.0))
+        };
+        let den = l - 2.0 * best_c + r;
+        if den < 0.0 {
+            best += (0.5 * (l - r) / den).clamp(-0.5, 0.5);
+        }
+        (best, best_c)
+    }
 }
 
 /// Move a run's marks, all by the same share of a period, onto the
@@ -683,6 +750,99 @@ mod tests {
         for (a, b) in [(12735, 28755), (38735, x.len())] {
             let rest = off(a, b);
             assert!(rest < 1e-6, "{}..{} off by {} of the peak", a, b, rest);
+        }
+    }
+
+    /// The search as it was written first: every candidate reads both
+    /// stretches anew, one sample after the other.
+    fn search_word_for_word(x: &[f32], m: f64, c: f64, p: f64) -> (f64, f64) {
+        let at = |i: f64| -> f64 {
+            let k = i.floor();
+            let f = i - k;
+            let k = k as isize;
+            let g = |j: isize| {
+                if j >= 0 && (j as usize) < x.len() {
+                    x[j as usize] as f64
+                } else {
+                    0.0
+                }
+            };
+            g(k) * (1.0 - f) + g(k + 1) * f
+        };
+        let half = (p * 0.5).max(4.0);
+        let search = (p * 0.25).max(2.0);
+        let step = if p > 400.0 { 2.0 } else { 1.0 };
+        let corr = |cand: f64| -> f64 {
+            let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+            let mut u = -half;
+            while u <= half {
+                let a = at(m + u);
+                let b = at(cand + u);
+                ab += a * b;
+                aa += a * a;
+                bb += b * b;
+                u += step;
+            }
+            if aa > 0.0 && bb > 0.0 {
+                ab / (aa * bb).sqrt()
+            } else {
+                0.0
+            }
+        };
+        let mut best = c;
+        let mut best_c = f64::MIN;
+        let mut d = -search.round();
+        while d <= search.round() {
+            let v = corr(c + d);
+            if v > best_c {
+                best_c = v;
+                best = c + d;
+            }
+            d += 1.0;
+        }
+        let (l, r) = (corr(best - 1.0), corr(best + 1.0));
+        let den = l - 2.0 * best_c + r;
+        if den < 0.0 {
+            best += (0.5 * (l - r) / den).clamp(-0.5, 0.5);
+        }
+        (best, best_c)
+    }
+
+    #[test]
+    fn the_quick_search_finds_the_same_marks_to_the_bit() {
+        // a voice with breath in it, long enough to pass sample 65536, and
+        // a silence that starts at 60000
+        let mut x = voice(196.0, 1.5, 48000.0);
+        let mut dice = 1u32;
+        for v in x.iter_mut() {
+            dice = dice.wrapping_mul(1664525).wrapping_add(1013904223);
+            *v += (dice >> 8) as f32 / (1u32 << 24) as f32 * 0.004 - 0.002;
+        }
+        x[60000..61500].fill(0.0);
+        let mut quick = Search::default();
+        let mut same = |m: f64, p: f64| {
+            let c = m + p;
+            let (place, like) = quick.next(&x, m, c, p);
+            let (place0, like0) = search_word_for_word(&x, m, c, p);
+            assert_eq!(
+                (place.to_bits(), like.to_bits()),
+                (place0.to_bits(), like0.to_bits()),
+                "after {m}, period {p}: {place} ({like}), was {place0} ({like0})"
+            );
+        };
+        // periods of every length a voice has, and shorter and longer ones
+        let periods = [5.0, 7.9, 31.7, 48.0, 109.09, 244.898, 399.9, 400.0, 400.1, 873.3];
+        for (i, p) in periods.into_iter().enumerate() {
+            // anywhere, in the silence, before the take and past its end
+            for m in [0.0, 3.3, 5000.123, 23456.789, 60700.5, 71990.25] {
+                same(m + i as f64 / 7.0, p);
+            }
+            // across the powers of two, at every part of the way
+            for power in [1024.0, 32768.0, 65536.0] {
+                for part in 0..12 {
+                    same(power - p * part as f64 * 0.2 + 0.3, p);
+                }
+            }
         }
     }
 
