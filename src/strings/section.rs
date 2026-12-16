@@ -936,6 +936,17 @@ impl Section {
         self.event_song(&VlnEvent::BowLift, 0.0, 0.0);
     }
 
+    /// Every player stops at once, whatever they were about to do.
+    pub fn stop(&mut self) {
+        if self.asleep {
+            return;
+        }
+        for player in &mut self.players {
+            player.todo.clear();
+            player.todo.push((self.clock, Act::Damp));
+        }
+    }
+
     // --- audio ----------------------------------------------------------------
 
     pub fn render(&mut self) -> (f32, f32) {
