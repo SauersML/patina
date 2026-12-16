@@ -503,6 +503,41 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// The same keys with a palm on some of the other strings. The low G sets
+    /// the open G string ringing, three times as high as a note two semitones
+    /// under D: with that one string held still the guitar is heard at D.
+    #[test]
+    fn the_open_g_string_rings_along_with_the_low_d() {
+        use crate::guitar::{DampHow, GtrEvent};
+        let mut wrong = Vec::new();
+        for (sound, name) in GUITAR.presets().into_iter().enumerate().take(GUITAR.sounds.len()) {
+            for (held, strings) in [
+                ("none", &[] as &[u8]),
+                ("the G string", &[2][..]),
+                ("all but the G string", &[0, 1, 3, 4][..]),
+                ("all five", &[0, 1, 2, 3, 4][..]),
+            ] {
+                let mut vm = ready(GUITAR, sound);
+                Param::ReverbWet.apply(&mut vm, 0.0);
+                let channel = vm.keys_channel();
+                for &s in strings {
+                    vm.guitar_event(channel, &GtrEvent::Damp { s, how: DampHow::Palm }, 0.0, 0.0);
+                }
+                let mut heard = Vec::new();
+                for key in [38, 40, 39, 43, 38] {
+                    host_params::note_on(&mut vm, 0, key, 0.7);
+                    heard.push(semitones_off(&mut vm, key as f32));
+                    host_params::note_off(&mut vm, 0, key);
+                }
+                println!("{name}, held: {held}: {heard:?} semitones off");
+                if strings.contains(&2) && heard.iter().any(|off| off.abs() >= 0.4) {
+                    wrong.push(format!("{name}, held: {held}: {heard:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
     /// Bent up two semitones a string sounds the note two frets higher; one
     /// that is hammered on or pulled off sounds its new note.
     #[test]
