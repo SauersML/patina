@@ -789,6 +789,7 @@
 mod params;
 pub use params::*;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::voice_manager::{ParamValues, VoiceManager};
@@ -1684,9 +1685,13 @@ pub fn render_offline_threads(
     }
 }
 
-/// The silence before a live song's downbeat, seconds: the audio stream and
-/// the window settle in it.
+/// The longest silence before a live song's downbeat, seconds. The window
+/// opens in it and ends it with `Player::cue`; one that never draws cannot
+/// keep the song back.
 const LEAD_IN_S: f64 = 1.2;
+
+/// The shortest: headphones that have to wake up swallow what comes sooner.
+const WAKE_S: f64 = 0.4;
 
 /// A song on the live engine. The audio callback steps it, so every event
 /// lands on its own sample as in a bounce. (A thread sleeping from event to
@@ -1695,7 +1700,10 @@ const LEAD_IN_S: f64 = 1.2;
 pub struct Player {
     events: Vec<SongEvent>,
     next_event: usize,
+    /// Samples of silence left, and how many when the cue begins to count.
     lead_in: u64,
+    cue_from: u64,
+    cue: Arc<AtomicBool>,
     frame: u64,
     sample_rate: f64,
 }
@@ -1706,21 +1714,33 @@ impl Player {
     pub fn new(vm: &mut VoiceManager, song: Song) -> Self {
         register_channels(vm, &song);
         let sample_rate = vm.sample_rate() as f64;
+        let lead_in = (LEAD_IN_S * sample_rate) as u64;
         Player {
             events: song.events,
             next_event: 0,
-            lead_in: (LEAD_IN_S * sample_rate) as u64,
+            lead_in,
+            cue_from: lead_in - (WAKE_S * sample_rate) as u64,
+            cue: Arc::default(),
             frame: 0,
             sample_rate,
         }
+    }
+
+    /// Set it, from any thread, and the song starts: now, or once the sound
+    /// has been on for `WAKE_S`.
+    pub fn cue(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cue)
     }
 
     /// Send `vm` what is due before its next sample.
     #[inline]
     pub fn step(&mut self, vm: &mut VoiceManager) {
         if self.lead_in > 0 {
-            self.lead_in -= 1;
-            return;
+            if self.lead_in > self.cue_from || !self.cue.load(Ordering::Relaxed) {
+                self.lead_in -= 1;
+                return;
+            }
+            self.lead_in = 0;
         }
         let t = self.frame as f64 / self.sample_rate;
         while let Some(event) = self.events.get(self.next_event).filter(|e| e.time <= t) {
