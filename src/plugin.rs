@@ -231,7 +231,8 @@ impl PatinaPlugin {
     }
 
     fn tail_samples(&self) -> usize {
-        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
+        let (_, bpm) = self.vm.song_clock();
+        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0), bpm);
         (tail * self.sample_rate) as usize
     }
 

@@ -184,10 +184,11 @@ const PAGES: &[Page] = &[
             Place("reverb_tone", "Tone", 385.0, 290.0, L),
             Place("reverb_lowcut", "Low cut", 515.0, 290.0, L),
             Place("echo", "Mix", 822.0, 210.0, HERO),
-            Place("echo_time", "Time", 990.0, 290.0, M),
-            Place("echo_feedback", "Repeats", 1085.0, 290.0, M),
-            Place("echo_tone", "Tone", 1180.0, 290.0, M),
-            Place("echo_pingpong", "Ping-pong", 1275.0, 290.0, M),
+            Place("echo_time", "Time", 980.0, 290.0, M),
+            Place("echo_beats", "Sync", 1058.0, 290.0, Look::Switch),
+            Place("echo_feedback", "Repeats", 1136.0, 290.0, M),
+            Place("echo_tone", "Tone", 1214.0, 290.0, M),
+            Place("echo_pingpong", "Ping-pong", 1292.0, 290.0, M),
             Place("chorus_mode", "", 30.0, 520.0, Look::Keys(&["Off", "I", "II", "III", "IV"], 40.0)),
             Place("chorus_rate", "Rate", 330.0, 540.0, L),
             Place("chorus_depth", "Depth", 450.0, 540.0, L),
@@ -558,10 +559,15 @@ impl Panel {
 
     fn control(&mut self, ui: &mut egui::Ui, stage: Stage, place: &Place) {
         let &Place(id, name, x, y, look) = place;
-        let in_kit = uses(self.kit(), id);
+        let by_beat = self.by_beat(id);
+        let idle = match by_beat && id == "echo_time" {
+            true => Some("Sync is on and sets the time by the beat"),
+            false if !uses(self.kit(), id) => Some("the kit that plays doesn't use it"),
+            false => None,
+        };
         let mut child = |rect| {
             let mut ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect));
-            if !in_kit {
+            if idle.is_some() {
                 ui.multiply_opacity(0.4);
             }
             ui
@@ -584,7 +590,6 @@ impl Panel {
                 let init = self.home(id);
                 let log = matches!(display, Display::Seconds | Display::Hertz);
                 let mut value = self.get(id);
-                let by_beat = id == "lfo_rate" && self.get("lfo_per_beat") > 0.0;
                 let read = |v: f32| match by_beat {
                     true => "by beat".into(),
                     false => reading(id, v, display),
@@ -649,11 +654,16 @@ impl Panel {
         if PAGES[self.page].name == "Synth" && (response.contains_pointer() || response.dragged()) {
             reach(ui.painter(), stage, id, stage.at(x, y));
         }
-        let how = match in_kit {
-            true => how,
-            false => "the kit that plays doesn't use it",
-        };
-        explain(response, id, how);
+        explain(response, id, idle.unwrap_or(how));
+    }
+
+    /// Does the beat set what this knob would, so that turning it changes nothing?
+    fn by_beat(&self, id: &str) -> bool {
+        match id {
+            "lfo_rate" => self.get("lfo_per_beat") > 0.0,
+            "echo_time" => self.position("echo_beats") > 0,
+            _ => false,
+        }
     }
 
     /// The volume in the bar at the top, within reach from every page. While
@@ -1132,18 +1142,30 @@ impl Panel {
     }
 
     /// The echo's repeats over two and a half seconds: when each comes and how
-    /// loud it is.
+    /// loud it is. An echo by the beat stands among five beats, whatever the
+    /// tempo. (Only the song knows when it is slow enough to halve a long one,
+    /// `echo::delay_s`.)
     fn repeats(&mut self, ui: &mut egui::Ui, stage: Stage) {
         let window = stage.boxed(940.0, 64.0, 392.0, 140.0);
         let painter = ui.painter();
         well(painter, window);
         let inner = window.shrink(16.0 * stage.size);
-        let (mix, time) = (self.get("echo"), self.get("echo_time").max(0.02));
+        let beats = Param::EchoBeats.switch_value(self.get("echo_beats"));
+        let time = crate::echo::delay_s(self.get("echo_time"), beats, 120.0).max(0.02);
+        let mix = self.get("echo");
         let again = self.get("echo_feedback");
-        let worn = ["echo", "echo_time", "echo_feedback"].map(|id| self.is_moved(id));
+        let worn = ["echo", "echo_time", "echo_beats", "echo_feedback"].map(|id| self.is_moved(id));
         let color = if worn.contains(&true) { TOUCH } else { DULL };
         let ground = [inner.left_bottom(), inner.right_bottom()];
         painter.line_segment(ground, Stroke::new(1.0_f32, WELL_LINE));
+        if beats > 0.0 {
+            // (two and a half seconds are five beats at 120)
+            for beat in 1..5 {
+                let x = inner.left() + beat as f32 / 5.0 * inner.width();
+                let line = [pos2(x, inner.top()), pos2(x, inner.bottom())];
+                painter.line_segment(line, Stroke::new(1.0_f32, WELL_LINE));
+            }
+        }
         let stroke = |at: f32, level: f32, color: Color32| {
             let foot = inner.left_bottom() + vec2(at / 2.5 * inner.width(), 0.0);
             let head = foot - vec2(0.0, level * inner.height());
@@ -1525,6 +1547,7 @@ fn help(id: &str) -> &'static str {
         "spring" => "A second reverb made of steel springs, as in a guitar amplifier.",
         "echo" => "How loud the echo is.",
         "echo_time" => "How long until it comes back.",
+        "echo_beats" => "The time as a note length, instead of Time. It follows the song's tempo.",
         "echo_feedback" => "How much of each echo is echoed again.",
         "echo_tone" => "How bright the repeats are. Each one is darker than the one before.",
         "echo_pingpong" => "How far the repeats jump from side to side.",
@@ -2112,6 +2135,18 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(lower)]);
         let after = frame(vec![button(lower, false)]);
         assert!(after < before - 0.05, "{before} became {after}");
+    }
+
+    /// Echo Time does nothing while Sync is on, and says so.
+    #[test]
+    fn sync_takes_the_echo_time_out() {
+        let values = host_params::param_defs();
+        let values = values.iter().map(|d| d.default_value()).collect();
+        let shelf = Arc::new(Shelf(std::sync::Mutex::new(values)));
+        let panel = Panel::new(shelf.clone());
+        assert!(!panel.by_beat("echo_time"));
+        shelf.set(panel.index_of["echo_beats"], 1.0);
+        assert!(panel.by_beat("echo_time") && !panel.by_beat("echo_feedback"));
     }
 
     /// A host with a song that starts with every knob at 0.3.
