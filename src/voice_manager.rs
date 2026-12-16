@@ -183,6 +183,8 @@ pub struct ParamValues {
     pub dr_kit: f32,
     pub br_room: f32,
     pub br_dust: f32,
+    /// The player's keys: 0 play the panel's sound, 1 the drums.
+    pub dr_keys: f32,
     // The voice box's panel (bus-level, like the effects)
     pub vox_level: f32,
     pub vox_dry: f32,
@@ -411,6 +413,7 @@ impl Default for ParamValues {
             dr_kit: 0.0,
             br_room: crate::drums::BR_ROOM,
             br_dust: crate::drums::BR_DUST,
+            dr_keys: 0.0,
             vox_level: 0.8,
             vox_dry: 0.0,
             vox_breath: 0.12,
@@ -2056,11 +2059,15 @@ impl VoiceManager {
         states
     }
 
-    /// A key of the keyboard goes down: the panel's sound, or the track's
-    /// that `play_keys_on` chose.
+    /// A key of the keyboard goes down: the panel's sound (with `dr_keys` its
+    /// drums), or the track's that `play_keys_on` chose.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
         if self.nobody_listens {
             return;
+        }
+        // (a drum is hit, not held: its key has nothing to let go of)
+        if self.params.dr_keys > 0.5 && self.hands.channel() == 0 {
+            return self.note_on_channel(note, velocity, DRUM_CHANNEL);
         }
         let (channel, before) = self.hands.press(note);
         if before != channel {
@@ -4998,6 +5005,12 @@ impl VoiceManager {
     }
 
     // --- The rhythm section's panel ---------------------------------------
+
+    /// What the player's next keys play: the panel's sound, or from 0.5 up
+    /// the drums.
+    pub fn set_drum_keys(&mut self, v: f32) {
+        self.params.dr_keys = Param::DrumKeys.clamp(v).round();
+    }
 
     /// A 909 knob, unaddressed: the live panel, a patch line, a MIDI CC,
     /// or unscoped song automation (`automate bd_tune`). It turns the

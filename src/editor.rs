@@ -520,6 +520,7 @@ impl EditorState {
                     panel::vseparator(ui, 90.0);
                     self.drum_group(ui, "Bus", &[("dr_drive", "Drive"), ("dr_tone", "Tone")]);
                     self.pswitch(ui, "dr_kit", "Kit");
+                    self.pswitch(ui, "dr_keys", "Keys");
                 });
             },
         );
