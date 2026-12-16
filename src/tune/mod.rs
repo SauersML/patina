@@ -188,6 +188,9 @@ pub struct NoteSettings {
     pub pitch: Option<PitchSet>,
     /// 0..1: how far the center moves to its target (1 = all the way).
     pub correct: Option<f64>,
+    /// Cents: a note sung this close to its scale or melody note stays as
+    /// it was sung (`stands_out`). 0, the default, moves every note.
+    pub leave: Option<f64>,
     /// How much of the slow drift around the center is kept (1 = all,
     /// 0 = a steady center, -1 = mirrored). -1..2.
     pub drift: Option<f64>,
@@ -211,6 +214,7 @@ impl NoteSettings {
         NoteSettings {
             pitch: self.pitch.or(base.pitch),
             correct: self.correct.or(base.correct),
+            leave: self.leave.or(base.leave),
             drift: self.drift.or(base.drift),
             vibrato: self.vibrato.or(base.vibrato),
             transition: self.transition.or(base.transition),
@@ -239,6 +243,7 @@ impl NoteSettings {
         match k {
             "pitch" => self.pitch = Some(parse_pitch_set(v)?),
             "correct" => self.correct = Some(num(v, 0.0, 1.0)?),
+            "leave" => self.leave = Some(num(v, 0.0, 100.0)?),
             "drift" => self.drift = Some(num(v, -1.0, 2.0)?),
             "vibrato" => self.vibrato = Some(num(v, 0.0, 3.0)?),
             "transition" => {
@@ -515,7 +520,7 @@ impl Request {
         for word in words {
             if !set.parse_option(word)? {
                 return Err(format!(
-                    "tune: unknown option '{}' (pitch= correct= drift= vibrato= transition= formant= note_gain= shift= len=)",
+                    "tune: unknown option '{}' (pitch= correct= leave= drift= vibrato= transition= formant= note_gain= shift= len=)",
                     word
                 ));
             }
@@ -546,8 +551,9 @@ pub struct Plan {
     /// The sung center and the new one, cents.
     pub from: f64,
     pub to: f64,
-    /// Where the target came from: "scale", "melody", "set", "keep", or
-    /// "glide" (a short slurred note riding its neighbours' moves).
+    /// Where the target came from: "scale", "melody", "set", "keep",
+    /// "close" (left as sung, `leave=`), or "glide" (a short slurred note
+    /// riding its neighbours' moves).
     pub why: &'static str,
     pub drift: f64,
     pub vibrato: f64,
@@ -707,6 +713,24 @@ fn to_grid(notes: &[Note], lines: &[f64], amount: f64) -> (Vec<(f64, f64)>, Vec<
     }
 }
 
+/// A note held shorter than this is heard less exactly: `leave=` gives it
+/// more room, twice as much at this length.
+const HELD_S: f64 = 0.3;
+
+/// Is a note `secs` long, sung `off` cents from where it should be, wrong
+/// enough to be moved? What the ear needs is distance times length, so a
+/// short note may be further off than a held one. A short one that sits
+/// nearer to a note outside the scale is passing through and stays; where a
+/// melody is written, a wrong note is wrong however short.
+fn stands_out(off: f64, secs: f64, leave: f64, written: bool) -> bool {
+    let room = leave * (1.0 + HELD_S / secs.max(1e-3));
+    if written {
+        off.abs() > room.min(50.0)
+    } else {
+        off.abs() > room && (off.abs() <= 50.0 || secs >= HELD_S)
+    }
+}
+
 /// Decide every note's plan. `secs_per_beat(take_secs)` is the song's
 /// beat length where the take is at that moment.
 pub fn plan(
@@ -776,11 +800,18 @@ pub fn plan(
                 (None, None) => (n.center, "keep"),
             },
         };
-        // an explicit pitch is where the note goes; `correct` scales a
-        // snap (scale or melody)
-        let amount = match why {
-            "scale" | "melody" => s.correct.unwrap_or(1.0),
-            _ => 1.0,
+        // an explicit pitch is where the note goes; `leave` and `correct`
+        // are for a snap (scale or melody)
+        let leave = s.leave.unwrap_or(0.0);
+        let (amount, why) = match why {
+            "scale" | "melody"
+                if leave > 0.0
+                    && !stands_out(target - n.center, n.len(), leave, why == "melody") =>
+            {
+                (0.0, "close")
+            }
+            "scale" | "melody" => (s.correct.unwrap_or(1.0), why),
+            _ => (1.0, why),
         };
         let to = n.center + amount * (target - n.center);
         plans.push(Plan {
@@ -842,7 +873,7 @@ pub fn plan(
     // moves with its neighbours, by the mean of their moves.
     for k in 0..plans.len() {
         let n = &notes[k];
-        let snapped = matches!(plans[k].why, "scale" | "melody");
+        let snapped = matches!(plans[k].why, "scale" | "melody" | "close");
         let next_joined = k + 1 < notes.len() && notes[k + 1].joined;
         if !snapped || n.len() >= 0.1 || !(n.joined || next_joined) {
             continue;
@@ -1974,6 +2005,48 @@ mod tests {
         let (plans, warnings) = plan(&an, &req, &|_| 0.5);
         assert!(near(plans[1].out_start, 0.7), "{:?}", plans);
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
+    }
+
+    #[test]
+    fn only_a_note_that_stands_out_is_moved() {
+        let an = analyze(&close_pair(24000.0), 24000);
+        // one note this far from C4 and this long: where does it go?
+        let goes = |cents: f64, secs: f64, options: &[&str], melody: bool| {
+            let mut an = an.clone();
+            let one = an.notes[0].clone();
+            an.notes = vec![Note { start: 0.0, end: secs, center: 6000.0 + cents, joined: false, ..one }];
+            let mut req = Request {
+                scale: Some(Scale::parse("C:major").unwrap()),
+                ..Default::default()
+            };
+            if melody {
+                req.melody = vec![Written { start: 0.0, end: secs, cents: 6000.0 }];
+            }
+            for o in options {
+                assert!(req.defaults.parse_option(o).unwrap());
+            }
+            let (plans, _) = plan(&an, &req, &|_| 0.5);
+            plans[0].to - 6000.0
+        };
+        // without the option every note goes to the scale
+        assert_eq!(goes(-6.0, 0.6, &[], false), 0.0);
+        // a held note has 30 cents of room at leave=20, a short one more
+        assert_eq!(goes(-25.0, 0.6, &["leave=20"], false), -25.0);
+        assert_eq!(goes(-35.0, 0.6, &["leave=20"], false), 0.0);
+        assert_eq!(goes(-35.0, 0.2, &["leave=20"], false), -35.0);
+        // C#4 is not in C major: held, it is a wrong note (a little nearer
+        // to D4 here); short, it is passing through
+        assert_eq!(goes(105.0, 0.5, &["leave=20"], false), 200.0);
+        assert_eq!(goes(105.0, 0.15, &["leave=20"], false), 105.0);
+        // a written note is meant, however short
+        assert_eq!(goes(105.0, 0.15, &["leave=20"], true), 0.0);
+        assert_eq!(goes(20.0, 0.5, &["leave=20"], true), 20.0);
+        // what is moved is moved by correct=, what is left is not
+        assert_eq!(goes(-40.0, 0.6, &["leave=20", "correct=0.5"], false), -20.0);
+        assert_eq!(goes(-25.0, 0.6, &["leave=20", "correct=0.5"], false), -25.0);
+        // a pitch set by hand is not a snap
+        assert_eq!(goes(-5.0, 0.6, &["leave=20", "pitch=C4"], false), 0.0);
+        assert!(NoteSettings::default().parse_option("leave=-1").is_err());
     }
 
     #[test]
