@@ -1034,6 +1034,33 @@ impl<const N: usize> AcousticBody<N> {
         self.p = self.mics.step(&self.vacc);
     }
 
+    /// What the bridge's rocking pair is to each mode never changes: its shape,
+    /// its drive, and the compliance they add up to. `StringBank::new` works
+    /// it out, because the first step may already be in the audio callback;
+    /// after that this returns at once.
+    #[inline]
+    pub(super) fn fit_rock(&mut self, g_bass: f64, g_treble: f64) {
+        let n = self.q.len();
+        let Some(line) = &self.line else { return };
+        if self.rock.gains == (g_bass, g_treble) && self.rock.phi.len() == n {
+            return;
+        }
+        let fa_r = g_bass - g_treble;
+        let fb_r = if N == 1 {
+            (g_bass - g_treble) * self.saddle_xi[0]
+        } else {
+            g_bass * self.saddle_xi[N - 1] - g_treble * self.saddle_xi[0]
+        };
+        let phi: Vec<f64> = (0..n).map(|j| line.a[j] * fa_r + line.b[j] * fb_r).collect();
+        let u: Vec<f64> = (0..n).map(|j| line.ua[j] * fa_r + line.ub[j] * fb_r).collect();
+        let mut compliance = 0.0;
+        for j in 0..n {
+            compliance += self.b0[j] * phi[j] * u[j];
+        }
+        let moments = (0..n).map(|j| [line.a[j], line.b[j], line.ta[j], line.tb[j]]).collect();
+        self.rock = Rock { gains: (g_bass, g_treble), phi, u, compliance, moments };
+    }
+
     /// Advance the body by one sample with exact 1-step implicit coupling to a
     /// passive standing bridge rocking force `f_rock` applied as
     /// `f[N-1].0 += g_bass * f_rock` and `f[0].0 -= g_treble * f_rock`.
@@ -1059,6 +1086,7 @@ impl<const N: usize> AcousticBody<N> {
         } else {
             g_bass * self.w[N - 1][0] - g_treble * self.w[0][0]
         };
+        self.fit_rock(g_bass, g_treble);
 
         let f_rock = if let Some(line) = &self.line {
             let (mut fa, mut fb, mut ga, mut gb) = (0.0, 0.0, 0.0, 0.0);
@@ -1069,12 +1097,6 @@ impl<const N: usize> AcousticBody<N> {
                 ga += f_base[s].1;
                 gb += x * f_base[s].1;
             }
-            let fa_r = g_bass - g_treble;
-            let fb_r = if N == 1 {
-                (g_bass - g_treble) * self.saddle_xi[0]
-            } else {
-                g_bass * self.saddle_xi[N - 1] - g_treble * self.saddle_xi[0]
-            };
 
             let (a1, a2, b0, b1) = (&self.a1[..n], &self.a2[..n], &self.b0[..n], &self.b1[..n]);
             let (q, q1, u1, qdd) = (
@@ -1084,20 +1106,7 @@ impl<const N: usize> AcousticBody<N> {
                 &mut self.qdd[..n],
             );
             let (ua, ub, uta, utb) = (&line.ua[..n], &line.ub[..n], &line.uta[..n], &line.utb[..n]);
-            let (ca, cb, cta, ctb) = (&line.a[..n], &line.b[..n], &line.ta[..n], &line.tb[..n]);
 
-            // What the rocking pair is to each mode never changes: its shape,
-            // its drive, and the compliance they add up to
-            if self.rock.gains != (g_bass, g_treble) || self.rock.phi.len() != n {
-                let phi: Vec<f64> = (0..n).map(|j| ca[j] * fa_r + cb[j] * fb_r).collect();
-                let u: Vec<f64> = (0..n).map(|j| ua[j] * fa_r + ub[j] * fb_r).collect();
-                let mut compliance = 0.0;
-                for j in 0..n {
-                    compliance += b0[j] * phi[j] * u[j];
-                }
-                let moments = (0..n).map(|j| [ca[j], cb[j], cta[j], ctb[j]]).collect();
-                self.rock = Rock { gains: (g_bass, g_treble), phi, u, compliance, moments };
-            }
             let (phi, u_r) = (&self.rock.phi[..n], &self.rock.u[..n]);
 
             // The two passes are elementwise, so they run as SIMD; the sums
@@ -2350,5 +2359,20 @@ mod tests {
         let rolloff = 20.0 * (p200.0.hypot(p200.1) / p100.0.hypot(p100.1)).log10();
         eprintln!("Violin Strad sub-A0 rolloff (100->200 Hz): {rolloff:.1} dB/oct");
         assert!(rolloff > 18.0, "sub-A0 rolloff {rolloff:.1} dB/oct should exceed 18 dB/oct");
+    }
+
+    #[test]
+    fn a_violin_s_first_step_builds_nothing() {
+        use crate::strings::{bank::StringBank, bridge::*, string::ModalString};
+        let phys = crate::strings::violin_dominant_strings();
+        let strings = std::array::from_fn(|i| ModalString::new_fretless(phys[i], 0.328, phys[i].note, 48_000.0));
+        let bridge = BridgeCoupling::StandingBridge(StandingBridge::new(StandingBridgeSpec::violin_strad(), 48_000.0, 1.0));
+        let body = AcousticBody::new(&BodySpec::<4>::violin_strad(), 48_000.0, 1.0, None, [MicPattern::Omni; 2]);
+        let mut bank = StringBank::new(strings, bridge, body);
+        let at = |b: &AcousticBody<4>| (b.rock.phi.as_ptr(), b.rock.u.as_ptr(), b.rock.moments.as_ptr());
+        let built = at(&bank.body);
+        assert_eq!(bank.body.rock.phi.len(), bank.body.q.len());
+        bank.bridge.step_into_body(&mut bank.body, &[(0.1, 0.2); 4]);
+        assert_eq!(at(&bank.body), built);
     }
 }
