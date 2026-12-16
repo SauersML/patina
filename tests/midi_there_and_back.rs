@@ -2,20 +2,13 @@
 //! midi_write.rs writes, midi_file.rs reads as the same song.
 #![cfg(feature = "app")]
 
-use midly::Smf;
 use patina::midi_file::parse_midi;
 use patina::midi_write::{write, Ticks, Written};
 use patina::song::{parse_song_text, EventKind, Param, Song};
 use patina::voice_manager::ParamValues;
 
-/// The `n`th track of the file and its tempo, as a song. (One at a time: the
-/// file has them all on one channel.)
-fn read_back(written: &Written, n: usize) -> Song {
-    let all = Smf::parse(&written.bytes).unwrap();
-    let tracks = vec![all.tracks[0].clone(), all.tracks[n + 1].clone()];
-    let mut bytes = Vec::new();
-    Smf { header: all.header, tracks }.write_std(&mut bytes).unwrap();
-    parse_midi(&bytes, ParamValues::default()).unwrap()
+fn read_back(written: &Written) -> Song {
+    parse_midi(&written.bytes, ParamValues::default()).unwrap()
 }
 
 #[derive(Debug)]
@@ -66,8 +59,11 @@ fn every_note_comes_back() {
     for (n, track) in written.tracks.iter().enumerate() {
         let name = &track.name;
         assert!(track.absent.is_none() && track.left_out.is_empty(), "{name}: {:?}", track.left_out);
-        let back = read_back(&written, n);
-        let (want, got) = (notes(&song, track.channel), notes(&back, back.tracks[0].1));
+        // (all on one channel of the file, and none of them names a sound; the
+        // four start together, so they are first heard in the file's order)
+        let back = read_back(&written);
+        assert_eq!(back.tracks.len(), 4);
+        let (want, got) = (notes(&song, track.channel), notes(&back, back.tracks[n].1));
         assert!(want.len() >= 4, "{name} has {} notes", want.len());
         assert_eq!((want.len(), want.len()), (got.len(), track.notes), "{name}");
         let back_ticks = Ticks::of(&back);
@@ -94,7 +90,7 @@ fn the_pitch_comes_back() {
     let song = parse_song_text("gate 1\ntrack a\nC4:4>+7 A3:4\nautomate a.pitch_shift\n0 >4 -3.5\n").unwrap();
     let written = write(&song, "there", None).unwrap();
     assert_eq!(written.tracks[0].wheel, Some(7));
-    let back = read_back(&written, 0);
+    let back = read_back(&written);
     let ticks = Ticks::of(&back);
     let turns: Vec<(u32, f32)> = back
         .events

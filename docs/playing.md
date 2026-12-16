@@ -59,7 +59,11 @@ the song's notes only, as yours move only yours. Voices over OSC count as yours,
 too, unless the song has a singing track.
 
 `patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
-that patch.
+that patch. Volume (7), expression (11), pan (10), the sends (91 reverb, 93 chorus, 95
+spring), the pedal and the resets (120, 121, 123) are for the instrument they are sent
+to. That is the channel if the file names one sound for it (a program change); if it
+names none or several, each track is an instrument of its own, because sequencers put
+all their tracks on channel 1. Channel 10 is the drum board.
 
 ## OSC
 
