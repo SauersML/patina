@@ -5,16 +5,18 @@
 // those events, the sample rate, this program and the kind of processor, and
 // from nothing else. So they are kept in a file named by a hash of all of that.
 // (And from the system's sine: an update of its math library may change a last
-// bit.) Change a note of the
-// cello, and only the cello is played again; the guitars come from here, bit
-// for bit what they would play. Voice cards and drums share a supply rail:
-// each of them hears all the others, and they are always played.
+// bit.) Change a note of the cello, and only the cello is played again; the
+// guitars come from here, bit for bit what they would play. A track's fader,
+// EQ and sends sit on the desk, behind this: turning them plays nothing again.
+// Voice cards and drums share a supply rail: each of them hears all the
+// others, and they are always played.
 //
 // The files lie where the system keeps such things, or in `PATINA_CACHE`
 // (`PATINA_CACHE=off`: nowhere). The ones not used for longest go when there
 // is more than KEEP of them; all of them may be deleted at any time.
 
-use crate::song::{Song, SongEvent};
+use crate::song::{dispatch, EventKind, Song};
+use crate::voice_manager::VoiceManager;
 use std::fs::{self, File};
 use std::hash::Hasher;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -165,11 +167,26 @@ fn name(song: &Song, index: usize, open: bool, rate: f32) -> Option<String> {
             h.write_u8(0xff);
         }
     };
-    say(format!("{} {built:?} {} {index} {open} {rate}", program.len(), processor()));
-    say(format!("{:?} {:?}", song.instruments[index], song.channels));
+    say(format!("{} {built:?} {} {open} {rate}", program.len(), processor()));
+    say(format!("{:?}", song.instruments[index]));
     let channel = crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16;
-    let its = |e: &&SongEvent| e.kind.is_for_instrument(channel);
-    song.events.iter().filter(its).for_each(|e| say(format!("{e:?}")));
+    // Its strip is not heard here, but one with an insert has the instrument
+    // go on through its silences: from when to when counts, not the settings
+    let mut strip = VoiceManager::new(rate, 0);
+    let mut rings = false;
+    for e in song.events.iter().filter(|e| e.kind.is_for_instrument(channel)) {
+        match e.kind {
+            EventKind::Param { param, channel: c, .. } if c == channel && param.is_on_the_strip() => {
+                dispatch(&mut strip, &e.kind);
+                if strip.strip_rings(channel) != rings {
+                    rings = !rings;
+                    say(format!("{rings} {}", e.time));
+                }
+            }
+            // (which of the song's instruments it is does not matter)
+            _ => say(format!("{e:?}").replace(&format!("channel: {channel}"), "")),
+        }
+    }
     Some(format!("{:016x}{:016x}.{ENDING}", hashes[0].finish(), hashes[1].finish()))
 }
 
@@ -224,10 +241,25 @@ mod tests {
         // another note on the violin: the guitar's file still serves
         let (_, three) = play(&SONG.replace("A4:1u", "B4:1u"), &shelf);
         assert!(three.len() == 3 && one.iter().all(|n| three.contains(n)), "{three:?}");
+        // faders, pans, sends and another track's knobs leave them all as they
+        // are; the desk still hears the fader
+        let turned = SONG.replace("vel=0.7", "vel=0.7 gain=0.5 pan=0.3 reverb_send=0.4 comp=-20");
+        let turned = turned + "automate pad.cutoff\n900\n";
+        let (quiet, same) = play(&turned, &shelf);
+        assert!(same == three, "{same:?}");
+        let fresh = crate::song::parse_song_text(&turned).unwrap();
+        assert!(bits(&quiet) == bits(&crate::song::render_offline(&fresh, 48000.0).collect::<Vec<_>>()));
+        assert!(bits(&quiet) != bits(&plain));
+        // an EQ keeps the instrument running: played once, whatever it is set to
+        let with_eq = |db: &str| turned.replace("pan=0.3", &format!("eq_low={db}"));
+        let (low, more) = play(&with_eq("-3"), &shelf);
+        let fresh = crate::song::parse_song_text(&with_eq("-3")).unwrap();
+        assert!(bits(&low) == bits(&crate::song::render_offline(&fresh, 48000.0).collect::<Vec<_>>()));
+        assert!(more.len() == 4 && play(&with_eq("-6"), &shelf).1 == more, "{more:?}");
         // a longer song with the same notes: longer files under the same names,
         // and they serve the short one
         let (_, four) = play(&SONG.replace("tail 0.5", "tail 0.8"), &shelf);
-        assert!(four == three && bits(&play(SONG, &shelf).0) == bits(&plain));
+        assert!(four == more && bits(&play(SONG, &shelf).0) == bits(&plain));
         // what is on the shelf is what is played: a guitar put to sleep there
         // is silent
         for name in &one {
