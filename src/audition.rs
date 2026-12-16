@@ -649,6 +649,103 @@ mod tests {
         assert!(r > 0.8, "correlation {r:.3}");
     }
 
+    /// A sung note held into the range is still singing: the syllable began
+    /// before the range did, ahead of its note.
+    #[test]
+    fn a_range_inside_a_sung_note_has_its_voice() {
+        let both = |text: &str, from: usize, to: usize| {
+            let song = parse_song_text(text).unwrap();
+            let full: Vec<_> = render_offline_solo(&song, RATE, None)
+                .skip(from * 48000)
+                .take((to - from) * 48000)
+                .collect();
+            (rms(&cut(text, range(&format!("{from}..{to}")))), rms(&full))
+        };
+        let song = |score: &str| format!("bpm 60\ntail 0\ntrack choir vox\n{score}\n");
+        // held since long before the pre-roll; then a pre-roll (from 7) that
+        // starts between the consonant and its note
+        for (score, from, to) in [("[A2 E3 A3]:12=AA", 8, 10), ("R:7 [A2 E3 A3]:6=S-AA", 8, 10)] {
+            let (part, full) = both(&song(score), from, to);
+            assert!(full > 1e-3, "{score}: the whole song sings ({full})");
+            assert!(db(part, full).abs() < 2.0, "{score}: {part} in the range, {full} in the song");
+        }
+        // a syllable that is over stays over
+        let (part, full) = both(&song("[A2 E3 A3]:2=AA R:10"), 6, 8);
+        assert!(part < full * 1.5 + 1e-4, "{part} in the range, {full} in the song");
+    }
+
+    /// A chord let go over the synth's sustain pedal sounds until the pedal
+    /// lifts, in a range as in the song.
+    #[test]
+    fn a_range_keeps_what_the_pedal_holds() {
+        let both = |lane: &str| {
+            let text = format!("bpm 120\ntail 14\ntrack pad\n[C3 G3]:0.5\nautomate pedal\n{lane}\n");
+            let song = parse_song_text(&text).unwrap();
+            let full: Vec<_> =
+                render_offline_solo(&song, RATE, None).skip(8 * 48000).take(4 * 48000).collect();
+            (rms(&cut(&text, range("16..24"))), rms(&full))
+        };
+        let (part, full) = both("1");
+        assert!(full > 1e-2, "the song holds the chord ({full})");
+        assert!(db(part, full).abs() < 1.5, "{part} in the range, {full} in the song");
+        // lifted at beat 4, long before the range
+        let (part, full) = both("1 1:4 0:0.1");
+        assert!(part < 1e-3 && full < 1e-3, "{part} in the range, {full} in the song");
+    }
+
+    /// The pedal is the synth's: a recording that ended is not started again
+    /// because the pedal is still down.
+    #[test]
+    fn the_pedal_does_not_hold_the_tape() {
+        let text = "bpm 120\ntail 24\ntrack a\nC4:1 E4:1\n\
+            bounce tune from 0..2 tracks=a\n\
+            track mem sample=@tune mode=oneshot root=C3\n>2 C3:0.5\n\
+            automate pedal\n1\n";
+        let mut song = parse_song_text(text).unwrap();
+        let mem = song.tracks.iter().find(|t| t.0 == "mem").unwrap().1;
+        let starts = |song: &Song| {
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == mem);
+            song.lead.iter().chain(&song.events).filter(on).count()
+        };
+        assert_eq!(starts(&song), 1);
+        range("40..44").cut(&mut song).unwrap();
+        assert_eq!(starts(&song), 0, "the tape is struck again at the range's start");
+    }
+
+    /// A recording that ended long before the range stays ended, also when
+    /// the deck is run ahead for another one.
+    #[test]
+    fn a_reel_that_is_over_is_not_played_again() {
+        let text = "bpm 120\ntail 0\ntrack a\n(C4 E4 G4 C5)x2\n\
+            bounce tune from 0..8 tracks=a\n\
+            track old sample=@tune mode=oneshot root=C3\n>8 C3:0.5\n\
+            track held sample=@tune loop gain=0 root=C3\n>44 C3:16\n";
+        let full: Vec<_> = render_offline_solo(&parse_song_text(text).unwrap(), RATE, None).collect();
+        let part = rms(&cut(text, range("48..56")));
+        let (played, over) = (rms(&full[4 * 48000..8 * 48000]), rms(&full[24 * 48000..28 * 48000]));
+        assert!(played > 1e-2 && over < 1e-3, "the song: {played} at beat 8, {over} at beat 48");
+        assert!(part < 1e-3, "{part} in the range");
+    }
+
+    /// Drums hit before the range are not hit again where it starts: not a
+    /// long note's, nor those of a MIDI file, whose drums have no note-off.
+    #[test]
+    fn a_range_does_not_hit_the_drums_again() {
+        let hits = |midi: bool| {
+            let mut song =
+                parse_song_text("bpm 120\ntail 1\ntrack k kit=909\nBD SD OH:14 BD\n").unwrap();
+            if midi {
+                song.events.retain(|e| !matches!(e.kind, EventKind::NoteOff { .. }));
+            }
+            range("8..18").cut(&mut song).unwrap();
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { .. });
+            song.events.iter().filter(on).map(|e| e.time).collect::<Vec<_>>()
+        };
+        // (beat 16, from the pre-roll's start at beat 6)
+        assert_eq!(hits(false), [5.0]);
+        assert_eq!(hits(true), [5.0]);
+    }
+
     /// A solo keeps what keys and drives it, and drops the rest; its level
     /// is its stem's.
     #[test]
