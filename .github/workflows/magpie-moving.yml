@@ -1,0 +1,29 @@
+name: magpie-moving
+# What a moving macro costs. (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/magpie-moving"]
+permissions:
+  contents: read
+concurrency:
+  group: magpie-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  moving:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 3 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What a build and a count need
+        run: sudo apt-get update && sudo apt-get install -y valgrind libasound2-dev pkg-config
+      - name: Count
+        run: bash lab/magpie_moving.sh
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: magpie-moving
+          path: out
