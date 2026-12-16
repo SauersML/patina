@@ -1,7 +1,7 @@
 // The AU's custom view. kAudioUnitProperty_CocoaUI hands the host a factory
 // class name; the host instantiates it and calls uiViewForAudioUnit:, and we
 // answer with an NSView that software-renders the shared egui editor
-// (src/editor.rs, src/au/raster.rs).
+// (src/editor.rs, src/raster.rs).
 //
 // Getting this to work out of process (how Logic always hosts AUs) took two
 // things that are easy to get wrong:
@@ -35,8 +35,8 @@ use std::time::Instant;
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
 
 use super::ffi::{cfstring, CFStringRef, OSStatus};
-use super::raster::Raster;
 use crate::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
+use crate::raster::Raster;
 
 /// Private property carrying the [pointer, pid] handshake to the in-process
 /// view. Apple reserves IDs below 64000; this sits in the third-party range.
