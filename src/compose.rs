@@ -8,6 +8,7 @@
 //   track lead
 //   riff riff+5 riff@0.6 riff*2
 
+use crate::grid::{self, Bar};
 use std::collections::HashMap;
 
 /// A phrase may play others, so its length can grow by powers.
@@ -27,11 +28,20 @@ pub(crate) struct Played {
     pub default_len: Option<f64>,
     /// The line it is written on, if that is in a phrase (else 0).
     pub line: usize,
+    /// Beats to go back first: the next row of a grid (grid.rs).
+    pub back: f64,
 }
 
 impl Played {
-    const AS_WRITTEN: Self =
-        Self { semitones: 0, vel: 1.0, stretch: 1.0, default_vel: None, default_len: None, line: 0 };
+    pub const AS_WRITTEN: Self = Self {
+        semitones: 0,
+        vel: 1.0,
+        stretch: 1.0,
+        default_vel: None,
+        default_len: None,
+        line: 0,
+        back: 0.0,
+    };
 
     /// Whether the notes themselves are moved, scaled or stretched.
     pub fn is_changed(&self) -> bool {
@@ -92,10 +102,11 @@ struct Phrase {
     vel: Option<f32>,
     len: Option<f64>,
     steps: Vec<Step>,
+    bar: Bar,
 }
 
 impl Phrases {
-    /// The `phrase NAME [vel=V] [len=L]` line; its tokens follow (`write`).
+    /// The `phrase NAME [vel=V] [len=L] [grid=G]` line; its tokens follow (`write`).
     pub fn define(&mut self, name: &str, options: &[&str], line: usize) -> Result<(), String> {
         let plain = word(name) == name && !name.contains('#');
         if !plain || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -107,7 +118,8 @@ impl Phrases {
             match opt.split_once('=').map(|(k, v)| (k, number(v))) {
                 Some(("vel", Some(v))) if v <= 1.0 => phrase.vel = Some(v as f32),
                 Some(("len", Some(l))) => phrase.len = Some(l),
-                _ => return Err(format!("phrase {name}: '{opt}' is not vel=0..1 or len=BEATS")),
+                Some(("grid", Some(g))) => phrase.bar = Bar::new(g),
+                _ => return Err(format!("phrase {name}: '{opt}' is not vel=0..1, len=BEATS or grid=BEATS")),
             }
         }
         if self.0.insert(name.to_string(), phrase).is_some() {
@@ -130,8 +142,11 @@ impl Phrases {
                 "phrase {name}: a phrase cannot play itself; the part that plays it starts with a track line"
             ));
         }
-        let mut steps = self.steps(tokens)?;
+        // (its bar goes on from the line before)
+        let mut bar = self.0.get_mut(name).map(|p| std::mem::take(&mut p.bar)).unwrap_or_default();
+        let mut steps = self.steps(tokens, &mut bar)?;
         let phrase = self.0.get_mut(name).expect("defined by its phrase line");
+        phrase.bar = bar;
         for (_, p) in &mut steps {
             p.default_vel = p.default_vel.or(phrase.vel);
             p.default_len = p.default_len.or(phrase.len);
@@ -144,10 +159,22 @@ impl Phrases {
         Ok(())
     }
 
-    /// `tokens` with every phrase spelled out.
-    pub fn steps(&mut self, tokens: Vec<String>) -> Result<Vec<Step>, String> {
+    /// `tokens` with every phrase and every grid row spelled out; `bar` holds
+    /// the rows of the lines before.
+    pub fn steps(&mut self, tokens: Vec<String>, bar: &mut Bar) -> Result<Vec<Step>, String> {
         let mut out = Vec::with_capacity(tokens.len());
         for token in tokens {
+            if out.len() > MAX_STEPS {
+                return Err(format!("over {MAX_STEPS} tokens on one line"));
+            }
+            if grid::is_row(&token) {
+                out.extend(bar.row(&token)?);
+                continue;
+            }
+            bar.close();
+            if token == grid::BREAK {
+                continue;
+            }
             let name = word(&token);
             match self.0.get_mut(name) {
                 None => out.push((token, Played::AS_WRITTEN)),
@@ -157,9 +184,6 @@ impl Phrases {
                         .map_err(|m| format!("phrase {name}: {m}"))?;
                     out.extend(phrase.steps.iter().map(|(t, p)| (t.clone(), p.within(outer))));
                 }
-            }
-            if out.len() > MAX_STEPS {
-                return Err(format!("over {MAX_STEPS} tokens on one line"));
             }
         }
         Ok(out)
