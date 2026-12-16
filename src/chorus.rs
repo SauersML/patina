@@ -129,6 +129,52 @@ pub enum ChorusMode {
     IV,
 }
 
+/// The swing of a line's delay at depth 1, s: the scale of the modes' own.
+const FULL_DEPTH_S: f32 = 0.010;
+
+impl ChorusMode {
+    /// The mode at a position of the switch.
+    pub(crate) fn of(position: f32) -> Self {
+        match position.round() as i32 {
+            i32::MIN..=0 => ChorusMode::Off,
+            1 => ChorusMode::I,
+            2 => ChorusMode::II,
+            3 => ChorusMode::III,
+            _ => ChorusMode::IV,
+        }
+    }
+
+    /// (left rate, right rate, depth) of each BBD line, and their share of the mix.
+    fn preset(self) -> (&'static [(f32, f32, f32)], f32) {
+        match self {
+            ChorusMode::Off => (&[], 0.0),
+            ChorusMode::I => (&[(0.513, 0.515, 0.00535)], 0.5),
+            ChorusMode::II => (&[(0.863, 0.865, 0.00535)], 0.8),
+            ChorusMode::III => (&[(0.513, 0.515, 0.0037), (0.863, 0.865, 0.0037)], 0.5),
+            ChorusMode::IV => (
+                &[
+                    (0.5, 0.502, 0.007),
+                    (0.75, 0.752, 0.006),
+                    (1.0, 1.002, 0.005),
+                    (1.25, 1.252, 0.004),
+                ],
+                0.6,
+            ),
+        }
+    }
+
+    /// Where the rate and depth knobs would stand for what this mode does until
+    /// somebody turns them: the middle of its lines, to three places.
+    pub(crate) fn own(self) -> Option<(f32, f32)> {
+        let (lines, _) = self.preset();
+        let middle = |of: fn(&(f32, f32, f32)) -> f32| {
+            let sum: f32 = lines.iter().map(of).sum();
+            (sum / lines.len() as f32 * 1000.0).round() / 1000.0
+        };
+        (!lines.is_empty()).then(|| (middle(|l| l.0), middle(|l| l.2 / FULL_DEPTH_S)))
+    }
+}
+
 struct LowPassFilter {
     prev: f32,
     alpha: f32,
@@ -204,6 +250,11 @@ impl Chorus {
         }
     }
 
+    /// Whether nobody has turned the rate, and the depth: the mode's own play.
+    pub(crate) fn untouched(&self) -> (bool, bool) {
+        (self.rate.is_none(), self.depth.is_none())
+    }
+
     pub fn set_rate(&mut self, rate: f32) {
         // House rule: automation re-asserts values every block; a setter
         // that re-randomizes (or resets) state must early-return on an
@@ -246,8 +297,7 @@ impl Chorus {
         let rng = &mut self.rng;
         for voice in newest(&mut self.voices, &mut self.waiting) {
             // Knob is 0..1; voice depth is the LFO delay swing in seconds.
-            // Full depth = 10 ms, matching the scale of the mode presets.
-            voice.depth = depth * 0.010 * rng.range(0.9, 1.1);
+            voice.depth = depth * FULL_DEPTH_S * rng.range(0.9, 1.1);
         }
     }
 
@@ -260,26 +310,12 @@ impl Chorus {
             return;
         }
         self.mode = mode;
-        // (left rate, right rate, depth) of each BBD line
-        let (voices, mix): (&[(f32, f32, f32)], f32) = match mode {
-            ChorusMode::Off => {
-                // The voices keep running while the wet signal fades out
-                self.wet_dry_mix = 0.0;
-                return;
-            }
-            ChorusMode::I => (&[(0.513, 0.515, 0.00535)], 0.5),
-            ChorusMode::II => (&[(0.863, 0.865, 0.00535)], 0.8),
-            ChorusMode::III => (&[(0.513, 0.515, 0.0037), (0.863, 0.865, 0.0037)], 0.5),
-            ChorusMode::IV => (
-                &[
-                    (0.5, 0.502, 0.007),
-                    (0.75, 0.752, 0.006),
-                    (1.0, 1.002, 0.005),
-                    (1.25, 1.252, 0.004),
-                ],
-                0.6,
-            ),
-        };
+        let (voices, mix) = mode.preset();
+        if mode == ChorusMode::Off {
+            // The voices keep running while the wet signal fades out
+            self.wet_dry_mix = 0.0;
+            return;
+        }
         // Voices swapped under a held note jump to another delay: a pop. So
         // the old ones fade out while the new ones fade in, one fade at a time.
         if self.voices_heard && self.leaving.is_empty() {

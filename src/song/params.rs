@@ -1087,16 +1087,7 @@ impl Param {
             Param::Spread => vm.set_spread(value),
             Param::SpreadMode => vm.set_spread_mode(value),
             Param::SpreadCard => vm.set_spread_card(value),
-            Param::ChorusModeSel => {
-                let mode = match value.round() as i32 {
-                    i32::MIN..=0 => ChorusMode::Off,
-                    1 => ChorusMode::I,
-                    2 => ChorusMode::II,
-                    3 => ChorusMode::III,
-                    _ => ChorusMode::IV,
-                };
-                vm.set_chorus_mode(mode);
-            }
+            Param::ChorusModeSel => vm.set_chorus_mode(ChorusMode::of(value)),
             Param::ChorusRate => vm.set_chorus_rate(value),
             Param::ChorusDepth => vm.set_chorus_depth(value),
             Param::ChorusHiss => vm.set_chorus_hiss(value),

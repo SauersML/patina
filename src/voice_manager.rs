@@ -5602,12 +5602,34 @@ impl VoiceManager {
         }
     }
 
+    /// The panel's values for somebody to look at: `params`, but a chorus whose
+    /// rate or depth nobody has turned shows its mode's own. They don't go back
+    /// into the engine: a rate that is set draws the lines' speeds anew.
+    pub fn as_played(&self) -> ParamValues {
+        let mut p = self.params;
+        if let Some((rate, depth)) = p.chorus_mode.own() {
+            let untouched = self.chorus.untouched();
+            p.chorus_rate = if untouched.0 { rate } else { p.chorus_rate };
+            p.chorus_depth = if untouched.1 { depth } else { p.chorus_depth };
+        }
+        p
+    }
+
     /// Where the song on this engine has `param` as it begins, if there is one.
     pub fn song_start(&self, param: Param) -> Option<f32> {
         // (`waveform` turns the other two oscillators as well)
         let all = matches!(param, Param::Osc2Wave | Param::Osc3Wave).then_some(Param::WaveformSel);
         let set = self.song_sets.as_ref()?.iter().rev().find(|s| s.0 == param || Some(s.0) == all);
-        set.map(|s| s.1).or_else(|| param.read(&ParamValues::default()))
+        let own = || {
+            let is_rate = match param {
+                Param::ChorusRate => true,
+                Param::ChorusDepth => false,
+                _ => return None,
+            };
+            let (rate, depth) = ChorusMode::of(self.song_start(Param::ChorusModeSel)?).own()?;
+            Some(if is_rate { rate } else { depth })
+        };
+        set.map(|s| s.1).or_else(own).or_else(|| param.read(&ParamValues::default()))
     }
 
     /// A 909 knob addressed to one kit track (`automate beat.bd_tune`):
