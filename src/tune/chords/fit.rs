@@ -463,6 +463,16 @@ impl<'a> Fit<'a> {
         look(x, &self.lines, &self.waves, self.d)
     }
 
+    /// The power of what no line explains in a part of the recording.
+    pub fn rest(&self, part: std::ops::Range<usize>) -> f64 {
+        let left = |(x, c): (&Vec<f32>, &Vec<C>)| -> f64 {
+            let lines = self.sound(c);
+            let both = x[part.clone()].iter().zip(&lines[part.clone()]);
+            both.map(|(x, l)| ((x - l) as f64).powi(2)).sum()
+        };
+        self.x.iter().zip(&self.c).map(left).sum()
+    }
+
     /// The lines `c`, sung.
     fn sound(&self, c: &[C]) -> Vec<f32> {
         let mut out = vec![0.0; self.x[0].len()];

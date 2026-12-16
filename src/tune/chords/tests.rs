@@ -219,6 +219,31 @@ fn a_new_string_leaves_the_one_that_rings_alone() {
 }
 
 #[test]
+fn every_string_is_heard_when_it_was_struck() {
+    // a chord rings, another is strummed over it, and the ear dates all of its
+    // strings by one moment, a little early or late
+    let len = (2.0 * RATE) as usize;
+    let mut notes = [50.0, 57.0, 62.0].map(|key| voice(key, 0.2)).to_vec();
+    notes.iter_mut().for_each(|n| n.off = RATE as usize);
+    notes.extend([(52.0, 1.0), (59.0, 1.012), (64.0, 1.03)].map(|(key, on)| voice(key, on)));
+    let parts: Vec<Vec<f32>> = (0..6)
+        .map(|k| string(&notes[k], 0.1, k as u64 + 1, len))
+        .collect();
+    let x = sum(&parts);
+    let struck: Vec<usize> = notes.iter().map(|n| n.on).collect();
+    for off in [-0.008, 0.01] {
+        for (k, n) in notes.iter_mut().enumerate() {
+            n.on = ((if k < 3 { 0.2 } else { 1.0 } + off) * RATE) as usize;
+        }
+        stroke::settle(&x, RATE, &mut notes);
+        let ms = |(n, on): (&Voice, &usize)| (n.on as f64 - *on as f64) / RATE * 1000.0;
+        let late: Vec<f64> = notes.iter().zip(&struck).map(ms).collect();
+        println!("told {off} s off, heard minus struck, ms: {late:.1?}");
+        assert!(late.iter().all(|ms| ms.abs() < 2.0), "{late:.1?}");
+    }
+}
+
+#[test]
 fn a_note_that_has_ended_takes_nothing() {
     // the third partial of E2 and the second of B2 are one line
     let len = (2.5 * RATE) as usize;

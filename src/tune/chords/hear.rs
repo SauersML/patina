@@ -8,7 +8,7 @@
 // stiffness from the way the upper ones run sharp. A note rings on through
 // later strums until its own partials drop or it is struck again.
 
-use super::{partial, Voice};
+use super::{partial, stroke, Voice};
 use crate::spectral::fft;
 use std::f64::consts::{PI, TAU};
 
@@ -522,6 +522,7 @@ pub fn hear(x: &[f32], rate: f64, chords: &[Chord]) -> Heard {
         live = [keep, heard].concat();
     }
     out.notes.extend(live.into_iter().map(|v| v.1));
+    stroke::settle(&low.x, low.rate, &mut out.notes);
     for v in &mut out.notes {
         v.on *= low.by;
         v.off = if v.off >= len {

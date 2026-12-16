@@ -4,6 +4,7 @@
 //
 //   hear.rs    where the written notes are in the take: when each begins and
 //              ends, its pitch and its stiffness
+//   stroke.rs  when each string of a strum was struck, to the millisecond
 //   fit.rs     every partial of every note, fitted together
 //   share.rs   partials that lie on top of each other, shared out
 //   take.rs    a song's `chords=` track and its `tune` lines
@@ -17,6 +18,7 @@
 mod fit;
 pub mod hear;
 mod share;
+mod stroke;
 pub mod take;
 
 use fit::{add, Fit, Line, C};
@@ -140,6 +142,27 @@ fn lines(notes: &[Voice], a: usize, b: usize, rate: f64, d: usize) -> Vec<Line> 
         .collect()
 }
 
+/// `job(0)`, `job(1)` and so on up to `n`, on all threads there are.
+fn each<T: Send>(n: usize, job: impl Fn(usize) -> T + Sync) -> Vec<T> {
+    let (next, done) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|s| {
+        for _ in 0..threads.min(n) {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                if k >= n {
+                    break;
+                }
+                let made = job(k);
+                done.lock().unwrap().push((k, made));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}
+
 /// What the changes add to the recording between samples a and b.
 fn piece(
     x: &[Vec<f32>],
@@ -234,21 +257,10 @@ pub fn change(x: &[Vec<f32>], rate: f64, notes: &[Voice], changes: &[Change]) ->
                 .any(|(n, c)| *c != Change::NONE && n.on < b && n.off > a)
         })
         .collect();
-    let (next, done) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    std::thread::scope(|s| {
-        for _ in 0..threads.min(pieces.len()) {
-            s.spawn(|| {
-                while let Some(&(a, b)) = pieces.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let diff = piece(x, rate, notes, changes, a, b);
-                    done.lock().unwrap().push((a, b, diff));
-                }
-            });
-        }
+    let diffs = each(pieces.len(), |k| {
+        piece(x, rate, notes, changes, pieces[k].0, pieces[k].1)
     });
-    let mut done = done.into_inner().unwrap();
-    done.sort_by_key(|p| p.0);
-    for (a, b, diff) in done {
+    for ((a, b), diff) in pieces.into_iter().zip(diffs) {
         for (out, diff) in out.iter_mut().zip(diff) {
             for (t, (o, v)) in out[a..b].iter_mut().zip(diff).enumerate() {
                 let rise = if a == 0 { 1.0 } else { t as f32 / fade as f32 };
