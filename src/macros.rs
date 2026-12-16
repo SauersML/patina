@@ -571,6 +571,14 @@ impl Gang {
         self.aim();
     }
 
+    /// The macros go from their starts to where the wheel has them, and are not
+    /// there at once.
+    pub fn come_in(&mut self) {
+        self.fresh = false;
+        self.now = self.set;
+        self.measure();
+    }
+
     pub fn takes_wheel(&self) -> bool {
         self.wiring.takes_wheel()
     }
@@ -677,13 +685,25 @@ impl Gang {
         if waits && self.count.wrapping_sub(1) % DESK_EVERY != 0 {
             return None;
         }
-        let kept = p.filter(|_| self.is_kept(wire.param)).and_then(|p| stands(wire.param, p));
-        let value = wire.moved(kept.unwrap_or(self.stands[i]), self.ways[i]);
+        let value = self.place(i, p);
         if value == self.turned[i] {
             return None;
         }
         self.turned[i] = value;
         Some((wire.param, value))
+    }
+
+    /// Where the macros have knob `i` at this moment.
+    fn place(&self, i: usize, p: Option<&ParamValues>) -> f32 {
+        let wire = self.wiring.wires[i];
+        let kept = p.filter(|_| self.is_kept(wire.param)).and_then(|p| stands(wire.param, p));
+        wire.moved(kept.unwrap_or(self.stands[i]), self.ways[i])
+    }
+
+    /// Where they have `param`, if it is on one of them.
+    pub fn place_of(&self, param: Param, p: &ParamValues) -> Option<f32> {
+        let i = self.wiring.wires.iter().position(|w| w.param == param)?;
+        Some(self.place(i, Some(p)))
     }
 
     /// Whether the channel's patch values hold `param`: the panel has all of

@@ -259,19 +259,35 @@ impl Knobs {
     }
 
     /// Give `vm` the macros of the patch the host chose or its project saved.
-    /// It hears again of the knobs they move or moved, and of no others: sent
-    /// again, a knob jumps to its place.
+    /// It hears again of the knobs they move or moved, and of no others. One
+    /// that glides stays where it is heard, and `turn` takes it on from there:
+    /// a note may be held.
     pub fn wire(&mut self, defs: &[ParamDef], vm: &mut VoiceManager, wiring: &Wiring) {
         let old = vm.params.wiring;
         if old == *wiring {
             return;
         }
-        vm.set_macros(0, *wiring);
-        for (i, param) in defs.iter().map(ParamDef::param).enumerate() {
-            if param.macro_slot().is_some() || old.has(param) || wiring.has(param) {
-                (self.now[i], self.to[i]) = (f32::NAN, f32::NAN);
-                self.moving.retain(|m| m.0 != i);
+        // (a macro has moved it on from where the host was told it is)
+        for (i, def) in defs.iter().enumerate().filter(|(_, d)| old.has(d.param())) {
+            if let Some(heard) = vm.macros_have(def.param()).filter(|_| !self.now[i].is_nan()) {
+                self.now[i] = heard;
             }
+        }
+        vm.set_macros(0, *wiring);
+        vm.macros_come_in();
+        for (i, def) in defs.iter().enumerate() {
+            let param = def.param();
+            let is_macro = param.macro_slot().is_some();
+            if !(is_macro || old.has(param) || wiring.has(param)) {
+                continue;
+            }
+            self.moving.retain(|m| m.0 != i);
+            if is_macro || !glides(param) {
+                self.now[i] = f32::NAN;
+            } else if !self.now[i].is_nan() {
+                def.apply(vm, self.now[i]);
+            }
+            self.to[i] = self.now[i];
         }
     }
 
@@ -1545,8 +1561,63 @@ mod tests {
         };
         assert_eq!(again("macro a cutoff=200..900\n"), ["cutoff"]);
         assert!(again("macro a cutoff=200..900\n").is_empty());
-        assert_eq!(again("macro b reverb_wet=0..1\n").len(), 2);
-        assert_eq!(again(""), ["reverb_wet"]);
+        assert_eq!(again("macro b resonance=0..1\n"), ["cutoff", "resonance"]);
+        assert_eq!(again(""), ["resonance"]);
+    }
+
+    /// Under a held note a sound with a macro comes in, and goes, as one does
+    /// that has the same knobs in the same places and no macro. The mod wheel
+    /// may be up.
+    #[test]
+    fn a_macro_comes_in_without_a_click() {
+        let defs = param_defs();
+        const BLOCK: usize = 512;
+        let play = |sounds: [&str; 2], wheel: f32| -> Vec<f32> {
+            let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+            vm.set_mod_wheel(wheel);
+            let mut heard = Vec::new();
+            for (n, text) in sounds.iter().enumerate() {
+                let (values, wiring) = (patch_values(&defs, text).unwrap(), Wiring::of_patch(text).unwrap());
+                for block in 0..12 {
+                    knobs.wire(&defs, &mut vm, &wiring);
+                    knobs.turn(&defs, &mut vm, BLOCK, |i| values[i]);
+                    if n + block == 0 {
+                        vm.note_on(69, 0.8);
+                    }
+                    for _ in 0..BLOCK {
+                        knobs.glide(&defs, &mut vm);
+                        heard.push(vm.render_next().0);
+                    }
+                }
+            }
+            heard
+        };
+        let step = |a: &[f32]| a.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        for (knob, low, high) in [("osc1_level", 0.2, 1.0), ("noise_osc", 0.0, 1.0), ("reverb_wet", 0.0, 0.8)] {
+            // the noise has to be a dull one, or it hides the click
+            let base = "waveform 0\nsustain 1\nfilter_env 0\nlfo_pitch 0\nnoise_cutoff 200\n";
+            let plain = |at: f32| format!("{base}{knob} {at}\n");
+            let with = |macros: &str, at: f32| format!("{base}{knob} {at}\nmacro {macros}\n");
+            let low_up = with(&format!("a {knob}={low}..{high}"), low);
+            let high_up = with(&format!("b=1 {knob}={low}..{high}"), high);
+            for (what, sounds, same) in [
+                ("comes", [plain(low), high_up.clone()], [plain(low), plain(high)]),
+                ("goes", [high_up.clone(), plain(low)], [plain(high), plain(low)]),
+                ("changes", [low_up, high_up], [plain(low), plain(high)]),
+            ] {
+                let [a, b] = [&sounds, &same].map(|s| play([&s[0], &s[1]], 0.0));
+                let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                let loud = b.iter().fold(0.0f32, |top, s| top.max(s.abs()));
+                assert!(off < 1e-3 * loud, "{knob} {what}: {off} off, of {loud}");
+            }
+            // With the wheel up the macro is on its way at once: from its start
+            let wheel = with(&format!("c wheel {knob}={low}..{high}"), low);
+            for (what, sounds) in [("comes", [plain(low), wheel.clone()]), ("goes", [wheel, plain(low)])] {
+                let top = step(&play([&plain(high), &plain(high)], 0.0)).max(step(&play([&plain(low), &plain(low)], 0.0)));
+                let turned = step(&play([&sounds[0], &sounds[1]], 1.0));
+                assert!(turned < 1.5 * top, "{knob} {what} with the wheel up: a step of {turned}, the note has {top}");
+            }
+        }
     }
 
     /// A project from before its patch had macros holds no such lines. Its

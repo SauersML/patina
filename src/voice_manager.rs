@@ -3900,6 +3900,20 @@ impl VoiceManager {
         self.set_gang(channel, &p);
     }
 
+    /// Where the panel's macros have `param` at this moment, if one moves it.
+    pub(crate) fn macros_have(&self, param: Param) -> Option<f32> {
+        self.macros.iter().find(|g| g.channel == 0)?.place_of(param, &self.params)
+    }
+
+    /// The panel has new macros, and each knob is where it was heard before.
+    /// Under a note they go from their starts to where the wheel has them.
+    pub(crate) fn macros_come_in(&mut self) {
+        let sounds = self.voices.iter().any(|v| v.channel() == 0 && v.is_active());
+        if let Some(gang) = self.macros.iter_mut().find(|g| sounds && g.channel == 0) {
+            gang.come_in();
+        }
+    }
+
     fn set_gang(&mut self, channel: u16, p: &ParamValues) {
         self.macros.retain(|g| g.channel != channel);
         if !p.wiring.is_empty() {
