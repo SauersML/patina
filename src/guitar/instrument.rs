@@ -1053,21 +1053,22 @@ mod tests {
     }
 
     /// Thumb and nail at the same moment on one guitar: each string is
-    /// plucked where, and pushed for as long as, its own stroke says. A
-    /// note without a stroke keeps the track's.
+    /// plucked where its own stroke says, as on a track set to that point.
+    /// A note without a stroke keeps the track's.
     #[test]
     fn two_strokes_at_once() {
-        let (log, _) = play(
-            "bpm 120\nstroke thumb pos=0.3\nstroke nail pos=0.1\n\
-             track g guitar gtr_human=0 gtr_pos=0.2\n>1 6/0:1'thumb >1 1/0:1'nail >1 4/0:1\n",
-        );
-        let scale = crate::guitar::presets::Preset::Steel.neck().scale;
-        for (string, pos) in [(5, 0.3), (0, 0.1), (3, 0.2)] {
-            let x = log.iter().find_map(|r| match r {
+        let x = |text: &str, string: usize| -> f64 {
+            let plucked = |r: &HumanRec| match r {
                 HumanRec::Pluck { s, x, .. } if *s == string => Some(*x),
                 _ => None,
-            });
-            assert!((x.unwrap() / scale - pos).abs() < 1e-6, "string {}: {x:?}", string + 1);
+            };
+            play(text).0.iter().find_map(plucked).unwrap()
+        };
+        let both = "bpm 120\nstroke thumb pos=0.3\nstroke nail pos=0.1\n\
+                    track g guitar gtr_human=0 gtr_pos=0.2\n>1 6/0:1'thumb >1 1/0:1'nail >1 4/0:1\n";
+        for (string, pos) in [(5, 0.3), (0, 0.1), (3, 0.2)] {
+            let alone = format!("bpm 120\ntrack g guitar gtr_human=0 gtr_pos={pos}\n>1 {}/0:1\n", string + 1);
+            assert_eq!(x(both, string), x(&alone, string), "string {}", string + 1);
         }
     }
 
