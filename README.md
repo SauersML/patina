@@ -75,9 +75,11 @@ It is silent until you play, on the keys in its window or on a MIDI keyboard.
 has the same files under "Artifacts", for anybody signed in to GitHub.
 
 - **macOS** (11 or newer, Apple Silicon and Intel), `Patina-app-macos.zip`. **The first start
-  is refused:** Patina is not signed with an Apple developer certificate, and
-  macOS says that it could not verify the app. If you trust this repository,
-  click **Done**, not "Move to Trash", then open System Settings > Privacy &
+  is refused:** "Apple could not verify “Patina” is free of malware that may
+  harm your Mac or compromise your privacy." macOS says this about every
+  download that Apple has not checked, and Patina has no Apple developer
+  account to have it checked with. If you trust this repository, click
+  **Done**, not "Move to Trash", then open System Settings > Privacy &
   Security, scroll down to Security and click **Open Anyway**. macOS asks once
   more, and from then on Patina opens like any other app (Apple's
   [explanation](https://support.apple.com/en-us/102445)).
@@ -85,6 +87,8 @@ has the same files under "Artifacts", for anybody signed in to GitHub.
   the app: **More info**, then **Run anyway**. It is built and plays into a file
   on a Windows machine, but nobody has opened its window there yet.
 - **Linux**, `Patina-app-linux.tar.gz`: Ubuntu 24.04 or as new (glibc 2.39).
+  Without a desktop, install ALSA's library first, even for rendering into a
+  file: `sudo apt install libasound2t64`.
 
 ## 🔌 Plugins
 
