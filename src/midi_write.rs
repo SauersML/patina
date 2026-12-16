@@ -9,9 +9,9 @@
 // The notes come from the song's events, so they stand where Patina plays them
 // and last as long: swing, `gate`, velocities and phase lanes are in them. A
 // track's pitch lane and its note bends turn the pitch wheel, over the usual 2
-// semitones or as far as the file says, and the pedal is controller 64. Faders
-// and pans stay out: a mixer has its own. What a single channel can't say is
-// listed, never dropped in silence.
+// semitones or as far as the file says, and the pedal is controller 64. Faders,
+// pans and the other knobs stay out: a mixer and an instrument have their own.
+// What a single channel can't say is listed, never dropped in silence.
 
 use midly::num::{u14, u15, u24, u28, u4, u7};
 use midly::{
@@ -285,6 +285,8 @@ fn one_track<'a>(
     // The patch of a track the synth's own voices play: the pedal and the
     // wheel reach those, a pitch lane as well
     let patch = channel.checked_sub(1).and_then(|c| song.channels.get(c as usize));
+    let modeled = crate::physical::instrument_for_channel(channel).and_then(|i| song.instruments.get(i));
+    let piano = modeled.is_some_and(|i| matches!(i.kind, crate::physical::InstrumentKind::Piano(_)));
     let mut notes: Vec<Note> = Vec::new();
     // by key: its last note, and whether that is still held
     let mut last = [(0usize, false); 128];
@@ -333,7 +335,8 @@ fn one_track<'a>(
                 tuned += 1;
                 cents_most = if cents.abs() > cents_most.abs() { cents } else { cents_most };
             }
-            EventKind::Param { param: Param::PnoPedal, value, channel: c } if c == channel => {
+            // (without a track's name it is every piano's)
+            EventKind::Param { param: Param::PnoPedal, value, channel: c } if piano && (c == channel || c == 0) => {
                 pedal.push((at, (value * 127.0).round().clamp(0.0, 127.0) as u8));
             }
             // (one pedal and one `bend` under every track)
@@ -717,8 +720,7 @@ mod tests {
             "gate 1\ntrack pno piano=felt\n[C4 C4]:1 C4:1 C5:2\nautomate pno.pno_pedal\n0 R:1 1 R:1 0.5\n\
              track syn\nC4:4\nautomate pedal\n1\n",
         );
-        let file = read(&written.bytes);
-        let pedal = |t: usize| -> Vec<(u32, u8)> {
+        fn pedal(track: &[(u32, TrackEventKind)]) -> Vec<(u32, u8)> {
             let cc = |e: &(u32, TrackEventKind)| match e.1 {
                 TrackEventKind::Midi { message: MidiMessage::Controller { controller, value }, .. } => {
                     assert_eq!(controller.as_int(), 64);
@@ -726,13 +728,24 @@ mod tests {
                 }
                 _ => None,
             };
-            file[t].1.iter().filter_map(cc).collect()
-        };
-        assert_eq!(pedal(1), [(0, 0), (960, 127), (1920, 64), (3839, 0)]);
-        assert_eq!(pedal(2), [(0, 127), (3839, 0)]);
+            track.iter().filter_map(cc).collect()
+        }
+        let file = read(&written.bytes);
+        assert_eq!(pedal(&file[1].1), [(0, 0), (960, 127), (1920, 64), (3839, 0)]);
+        assert_eq!(pedal(&file[2].1), [(0, 127), (3839, 0)]);
         let keys: Vec<_> = notes(&file[1].1).iter().map(|n| (n.0, n.1, n.2)).collect();
         assert_eq!(keys, [(0, 960, 60), (960, 1920, 60), (1920, 3839, 72)]);
         assert_eq!(written.tracks[0].left_out, ["keys struck twice at one moment (1)"]);
+        // a pedal lane without a track's name is every piano's, and nobody else's
+        let all = midi_of(
+            "track one piano=felt\nC4:4\ntrack two piano=grand\nE4:4\ntrack syn\nG4:4\n\
+             automate pno_pedal\n0 R:1 1 R:1 0.5\n",
+        );
+        let file = read(&all.bytes);
+        for t in [1, 2] {
+            assert_eq!(pedal(&file[t].1), [(0, 0), (960, 127), (1920, 64), (3839, 0)], "track {t}");
+        }
+        assert!(pedal(&file[3].1).is_empty());
     }
 
     /// Up to an end that is asked for: what comes after it isn't there, and a
