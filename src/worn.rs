@@ -639,6 +639,19 @@ mod tests {
         assert_eq!(a, pitch(4, &knobs, 60), "but each the same every time");
     }
 
+    /// One tape under both channels: a part in the middle stays there, and in
+    /// mono it loses nothing to the machine.
+    #[test]
+    fn both_channels_come_off_one_tape() {
+        let mut m = machine(8, &[(Param::TrackWow, 1.0), (Param::TrackFlutter, 1.0), (Param::TrackAge, 1.0)]);
+        let mut rng = Rng::new(11);
+        for _ in 0..10 * SR as usize {
+            let x = rng.bipolar();
+            let (l, r) = m.process(x, x);
+            assert_eq!(l, r);
+        }
+    }
+
     #[test]
     fn age_takes_the_treble_and_drops_out() {
         let level = |age: f32, hz: f32| -> Vec<f64> {
