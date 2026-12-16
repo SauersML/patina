@@ -6,6 +6,7 @@
 //! window moves the places apart or together and scales what stands on them.
 
 use egui::epaint::Mesh;
+use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense,
     Shape, Stroke, StrokeKind, UiBuilder, Vec2,
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 use crate::drums::{DrumMachine, DrumVoice, Kit};
 use crate::host_params::{self, Display, ParamDef};
+use crate::macros::{Wire, Wiring, MACROS};
 use crate::oscillator::{CircuitModel, Oscillator, PROGRAM_V};
 use crate::panel::{
     arc, contour, gr_meter, keys, knob, moved, ring, rotary_switch, wave_glyph, well, wheel_travel,
@@ -40,6 +42,10 @@ pub trait ParamHost: Send + Sync {
     /// Where a double-click puts it, if that is not where Init has it.
     fn home(&self, _index: usize) -> Option<f32> {
         None
+    }
+    /// The macros of the sound that plays.
+    fn wiring(&self) -> Wiring {
+        Wiring::default()
     }
 }
 
@@ -69,6 +75,7 @@ enum Look {
 
 /// A control: its id in `host_params`, the name on the panel, the middle of
 /// its cap (keys: their upper left corner), and its look.
+#[derive(Clone, Copy)]
 struct Place(&'static str, &'static str, f32, f32, Look);
 
 struct Page {
@@ -264,7 +271,44 @@ const PAGES: &[Page] = &[
             Place("tape_age", "Age", 770.0, 570.0, L),
         ],
     },
+    // Last, because only a sound with macros has it. As many as it has share
+    // the stage (`seat`); here stand all eight
+    Page {
+        name: "Play",
+        groups: &[],
+        controls: &[
+            Place("macro1", "", 60.0, 94.75, L),
+            Place("macro2", "", 740.0, 94.75, L),
+            Place("macro3", "", 60.0, 267.25, L),
+            Place("macro4", "", 740.0, 267.25, L),
+            Place("macro5", "", 60.0, 439.75, L),
+            Place("macro6", "", 740.0, 439.75, L),
+            Place("macro7", "", 60.0, 612.25, L),
+            Place("macro8", "", 740.0, 612.25, L),
+        ],
+    },
 ];
+
+/// The part of the stage that the `i`th of `count` macros has: up to three
+/// stand one below the other, more in two columns.
+fn strip(i: usize, count: usize) -> Rect {
+    const GAP: Vec2 = vec2(28.0, 14.0);
+    let columns = if count > 3 { 2 } else { 1 };
+    let cells = vec2(columns as f32, count.div_ceil(columns) as f32);
+    let cell = (STAGE + GAP) / cells;
+    let corner = vec2((i % columns) as f32, (i / columns) as f32) * cell;
+    Rect::from_min_size(corner.to_pos2(), cell - GAP)
+}
+
+/// The knob of a macro that has `strip`: as large as fits under the heading.
+fn seat(id: &'static str, strip: Rect) -> Place {
+    let dial = match strip.height() > 215.0 {
+        true => &HERO_DIAL,
+        false => &LARGE_DIAL,
+    };
+    let x = strip.left() + dial.cell.x / 2.0 + 16.0;
+    Place(id, "", x, strip.center().y + 15.5, Look::Knob(dial))
+}
 
 /// The stage as it stands in the window.
 #[derive(Clone, Copy)]
@@ -342,6 +386,38 @@ impl Panel {
         self.page = page.min(PAGES.len() - 1);
     }
 
+    /// The macros that move something here, by their places in the sound's
+    /// list. (In a sound that comes from a song, one may have moved only what
+    /// the song's track had.)
+    fn macros(&self) -> Vec<usize> {
+        let wiring = self.host.wiring();
+        let all = wiring.macros().enumerate();
+        let some = all.filter(|(_, (param, ..))| wiring.moves(*param).next().is_some());
+        some.map(|(slot, _)| slot).collect()
+    }
+
+    /// The pages that the sound has.
+    fn here(&self) -> &'static [Page] {
+        let bare = self.macros().is_empty();
+        &PAGES[..PAGES.len() - bare as usize]
+    }
+
+    /// How many tabs there are.
+    pub fn count(&self) -> usize {
+        self.here().len()
+    }
+
+    /// The controls of a page, where they stand now.
+    fn places(&self, page: &Page) -> Vec<Place> {
+        if page.name != "Play" {
+            return page.controls.to_vec();
+        }
+        let macros = self.macros();
+        let place =
+            |(i, &slot): (usize, &usize)| seat(page.controls[slot].0, strip(i, macros.len()));
+        macros.iter().enumerate().map(place).collect()
+    }
+
     fn get(&self, id: &str) -> f32 {
         self.host.get(self.index_of[id])
     }
@@ -370,8 +446,15 @@ impl Panel {
     /// puts it back.
     fn home(&self, id: &str) -> f32 {
         let index = self.index_of[id];
-        let init = || self.defs[index].default_value();
-        self.host.home(index).unwrap_or_else(init)
+        let def = &self.defs[index];
+        let start = || {
+            def.param().macro_slot()?;
+            let wiring = self.host.wiring();
+            let found = wiring.macros().find(|(param, ..)| *param == def.param());
+            found.map(|(.., start)| start)
+        };
+        let home = self.host.home(index).or_else(start);
+        home.unwrap_or_else(|| def.default_value())
     }
 
     /// How a knob's range is travelled, and where it stands: now, and at home.
@@ -418,18 +501,10 @@ impl Panel {
     /// Draw the open page into `rect`.
     pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, sound: Option<&Sound>) {
         let stage = Stage::new(rect);
-        let page = &PAGES[self.page];
+        // (another sound may have no macros)
+        let page = self.here().get(self.page).unwrap_or(&PAGES[0]);
         for &(title, x, y, width) in page.groups {
-            let from = stage.at(x, y);
-            let to = stage.at(x + width, y);
-            groove(ui.painter(), from, to);
-            ui.painter().text(
-                from + vec2(0.0, 7.0) * stage.size,
-                Align2::LEFT_TOP,
-                title,
-                stage.font(14.5),
-                TXT,
-            );
+            heading(ui.painter(), stage, title, x, y, width);
         }
         match page.name {
             "Synth" => {
@@ -466,10 +541,11 @@ impl Panel {
                     gr_meter(ui.painter(), meter, sound.needle, on);
                 }
             }
+            "Play" => self.play(ui, stage),
             _ => {}
         }
-        for place in page.controls {
-            self.control(ui, stage, place);
+        for place in self.places(page) {
+            self.control(ui, stage, &place);
         }
 
         // Close the gesture bracket once the pointer lets go and nothing
@@ -1081,6 +1157,147 @@ impl Panel {
         }
     }
 
+    /// A strip for every macro. Beside its knob is a window in which each knob
+    /// that it moves draws its way, from the macro at 0 on the left to 1 on the
+    /// right; then their names, and where they are now. A hand in the window
+    /// turns the macro.
+    fn play(&mut self, ui: &mut egui::Ui, stage: Stage) {
+        let wiring = self.host.wiring();
+        let knobs = PAGES[PAGES.len() - 1].controls;
+        let macros = self.macros();
+        for (i, &slot) in macros.iter().enumerate() {
+            let strip = strip(i, macros.len());
+            let (left, top, right) = (strip.left(), strip.top(), strip.right());
+            let Place(id, _, x, ..) = seat(knobs[slot].0, strip);
+            let param = self.defs[self.index_of[id]].param();
+            heading(
+                ui.painter(),
+                stage,
+                &self.title(param),
+                left,
+                top,
+                strip.width(),
+            );
+            let from = 2.0 * x - left;
+            let width = 0.55 * (right - from - 24.0);
+            let window = stage.boxed(from, top + 38.0, width, strip.height() - 42.0);
+            let inner = window.shrink(14.0 * stage.size);
+
+            let salt = ui.id().with((id, "window"));
+            let hand = ui.interact(window, salt, Sense::click_and_drag());
+            let to = hand.interact_pointer_pos();
+            if let Some(to) = to.filter(|_| hand.dragged() || hand.clicked()) {
+                let part = (to.x - inner.left()) / inner.width();
+                self.set(id, part.clamp(0.0, 1.0));
+            }
+            if hand.double_clicked() {
+                self.set(id, self.home(id));
+            }
+            explain(hand, id, "drag across · double-click resets");
+
+            let row = |k: usize| {
+                let y = top + 38.0 + 26.0 * k as f32;
+                let start = stage.at(from + width + 24.0, y);
+                Rect::from_min_max(start, stage.at(right, y + 26.0))
+            };
+            let wires: Vec<&Wire> = wiring.moves(param).collect();
+            let room = ((strip.height() - 42.0) / 26.0) as usize;
+            let named = match wires.len() > room {
+                true => room - 1,
+                false => wires.len(),
+            };
+            let lit = (0..named).find(|&k| ui.rect_contains_pointer(row(k)));
+
+            let painter = ui.painter();
+            well(painter, window);
+            let at: [f32; MACROS] = std::array::from_fn(|slot| self.get(knobs[slot].0));
+            let now = inner.left() + at[slot] * inner.width();
+            let stands = [pos2(now, inner.top()), pos2(now, inner.bottom())];
+            painter.line_segment(stands, Stroke::new(1.5_f32, WELL_TXT));
+            let color = if self.is_moved(id) { TOUCH } else { DULL };
+            let font = stage.font(13.5);
+            for (k, wire) in wires.iter().enumerate() {
+                let color = match lit {
+                    Some(row) if row == k => TOUCH_HI,
+                    Some(_) => color.gamma_multiply(0.35),
+                    None => color,
+                };
+                let moved = self.moved_by(&wiring, wire);
+                let spot = |x: f32, part: f32| inner.left_bottom() + vec2(x, -part) * inner.size();
+                const STEPS: usize = 48;
+                let way = (0..=STEPS).map(|n| {
+                    let mut there = at;
+                    there[slot] = n as f32 / STEPS as f32;
+                    spot(there[slot], moved(&there).0)
+                });
+                glow(painter, way.collect(), color, 2.0 * stage.size);
+                let (part, words) = moved(&at);
+                painter.circle_filled(spot(at[slot], part), 4.5 * stage.size, color);
+                if k < named {
+                    let row = row(k);
+                    let ink = if lit == Some(k) { TXT } else { TXT_MID };
+                    let value = painter.text(
+                        row.right_center(),
+                        Align2::RIGHT_CENTER,
+                        words,
+                        font.clone(),
+                        TXT_LOW,
+                    );
+                    let mut name =
+                        LayoutJob::simple_singleline(self.title(wire.param), font.clone(), ink);
+                    name.wrap = TextWrapping::truncate_at_width(value.left() - 8.0 - row.left());
+                    let name = painter.layout_job(name);
+                    let corner = row.left_center() - vec2(0.0, name.size().y / 2.0);
+                    painter.galley(corner, name, ink);
+                }
+            }
+            if named < wires.len() {
+                let more = format!("and {} more", wires.len() - named);
+                painter.text(
+                    row(named).left_center(),
+                    Align2::LEFT_CENTER,
+                    more,
+                    font,
+                    TXT_LOW,
+                );
+            }
+        }
+    }
+
+    /// Where the knob on `wire` is for any places of the macros: as a part of
+    /// its range, and in words.
+    fn moved_by(&self, wiring: &Wiring, wire: &Wire) -> impl Fn(&[f32; MACROS]) -> (f32, String) {
+        let (wiring, param) = (*wiring, wire.param);
+        let index = self.defs.iter().position(|def| def.param() == param);
+        // What no host has a knob for stands where the macro begins
+        let begins = wiring.begins(param).unwrap_or(wire.from);
+        let stands = index.map_or(begins, |index| self.host.get(index));
+        let (min, max, _) = param.range();
+        let (id, display, travel) = match index.map(|index| &self.defs[index]) {
+            Some(ParamDef::Float(def)) => {
+                let (travel, ..) = self.travel(def.id);
+                (def.id, Some(def.display), travel)
+            }
+            _ => (
+                "",
+                None,
+                Travel {
+                    min,
+                    max,
+                    logarithmic: false,
+                },
+            ),
+        };
+        move |at| {
+            let value = wiring.carry(param, stands, at);
+            let words = match display {
+                Some(display) => reading(id, value, display),
+                None => format!("{value:.2}"),
+            };
+            (travel.of(value), words)
+        }
+    }
+
     /// The pages' tabs, each a map of its page: a dot for every control where
     /// it stands, gold if it has been moved. `elsewhere` says that the window
     /// shows something else than one of these pages, until a tab is clicked.
@@ -1093,7 +1310,10 @@ impl Panel {
         elsewhere: &mut bool,
     ) -> f32 {
         let mut left = corner.x;
-        for (i, page) in PAGES.iter().enumerate() {
+        if self.page >= self.count() {
+            self.page = 0;
+        }
+        for (i, page) in self.here().iter().enumerate() {
             let open = i == self.page && !*elsewhere;
             let (response, map) = tab(ui, pos2(left, corner.y), width, page.name, open);
             left += width;
@@ -1102,9 +1322,10 @@ impl Panel {
                 *elsewhere = false;
             }
             let painter = ui.painter();
+            let places = self.places(page);
             // Moved ones last, so that nothing covers them
             for gold in [false, true] {
-                for &Place(id, _, x, y, _) in page.controls {
+                for &Place(id, _, x, y, _) in &places {
                     if self.is_moved(id) != gold {
                         continue;
                     }
@@ -1116,8 +1337,9 @@ impl Panel {
                     }
                 }
             }
-            let gold = page.controls.iter().filter(|place| self.is_moved(place.0));
-            let mut names: Vec<&str> = gold.map(|place| self.name(place.0)).collect();
+            let gold = places.iter().filter(|place| self.is_moved(place.0));
+            let param = |place: &Place| self.defs[self.index_of[place.0]].param();
+            let mut names: Vec<String> = gold.map(|place| self.title(param(place))).collect();
             let more = names.len().saturating_sub(12);
             names.truncate(12);
             let mut hint = if names.is_empty() {
@@ -1133,13 +1355,22 @@ impl Panel {
         left - corner.x
     }
 
-    /// What a host calls a parameter.
-    fn name(&self, id: &str) -> &'static str {
-        match &self.defs[self.index_of[id]] {
-            ParamDef::Float(def) => def.name,
-            ParamDef::Choice(def) => def.name,
+    /// What a host calls a parameter; one that no host has goes by its name in
+    /// a patch.
+    fn title(&self, param: Param) -> String {
+        match self.defs.iter().position(|def| def.param() == param) {
+            Some(index) => host_params::title(&self.defs, index, &self.host.wiring()),
+            None => param.name().replace('_', " "),
         }
     }
+}
+
+/// A line across the stage with its title under it.
+fn heading(painter: &egui::Painter, stage: Stage, title: &str, x: f32, y: f32, width: f32) {
+    let from = stage.at(x, y);
+    groove(painter, from, stage.at(x + width, y));
+    let corner = from + vec2(0.0, 7.0) * stage.size;
+    painter.text(corner, Align2::LEFT_TOP, title, stage.font(14.5), TXT);
 }
 
 /// A tab that takes `width` of the rail, and the place for its map.
@@ -1345,6 +1576,7 @@ fn help(id: &str) -> &'static str {
         "tape_flutter" => "Fast shaking of the pitch.",
         "tape_drive" => "How hot the tape is recorded: rounder and thicker.",
         "tape_age" => "How worn the tape is: duller, noisier, with small gaps.",
+        "macro1" | "macro2" | "macro3" | "macro4" | "macro5" | "macro6" | "macro7" | "macro8" => "One knob that moves several others. The window beside it shows which, and how far.",
         _ => "",
     }
 }
@@ -1666,6 +1898,107 @@ mod tests {
                     let both = rect.shrink(1.0).intersects(*there);
                     assert!(!both, "{id} {rect:?} lies on {other} {there:?}");
                 }
+            }
+        }
+    }
+
+    /// However many macros a sound has, each has its knob on its own strip,
+    /// under the heading. With all eight they stand as the table says.
+    #[test]
+    fn the_macros_share_the_stage() {
+        let table = PAGES.last().unwrap().controls;
+        let stage = Rect::from_min_size(Pos2::ZERO, STAGE);
+        for count in 1..=MACROS {
+            for i in 0..count {
+                let strip = strip(i, count);
+                assert!(
+                    stage.expand(0.01).contains_rect(strip),
+                    "{i} of {count}: {strip:?}"
+                );
+                let apart = |k| !strip.shrink(1.0).intersects(super::strip(k, count));
+                assert!((0..i).all(apart), "{i} of {count} lies on another");
+                let Place(_, _, x, y, Look::Knob(dial)) = seat("", strip) else {
+                    panic!("a macro is a knob")
+                };
+                let corner = pos2(x, y) - vec2(dial.cell.x / 2.0, dial.center);
+                let cell = Rect::from_min_size(corner, dial.cell);
+                let free = strip.with_min_y(strip.top() + 24.0);
+                assert!(
+                    free.contains_rect(cell),
+                    "{i} of {count}: {cell:?} in {free:?}"
+                );
+                if count == MACROS {
+                    assert_eq!((table[i].2, table[i].3), (x, y));
+                }
+            }
+        }
+    }
+
+    /// An engine's knobs as they stand.
+    struct Still(crate::voice_manager::ParamValues);
+
+    impl ParamHost for Still {
+        fn get(&self, index: usize) -> f32 {
+            let param = host_params::param_defs()[index].param();
+            param.switch_index(param.read(&self.0).unwrap())
+        }
+        fn set(&self, _: usize, _: f32) {}
+        fn begin_gesture(&self, _: usize) {}
+        fn end_gesture(&self, _: usize) {}
+        fn wiring(&self) -> Wiring {
+            self.0.wiring
+        }
+    }
+
+    /// The page Play draws a knob where the engine has it, also one that a
+    /// hand has turned since; and only a sound with macros has the page.
+    #[test]
+    fn a_macros_lines_go_where_its_knobs_are_heard() {
+        let mut vm = crate::voice_manager::VoiceManager::new(48_000.0, 1);
+        assert_eq!(
+            Panel::new(Arc::new(Still(vm.params))).count(),
+            PAGES.len() - 1
+        );
+        // One that moves nothing here has no strip, and the next keeps its knob
+        let song = "macro far=0.5\nmacro bright=0.2 cutoff=200..900\n";
+        vm.params.wiring = Wiring::of_state(song).unwrap();
+        let panel = Panel::new(Arc::new(Still(vm.params)));
+        let places = panel.places(&PAGES[PAGES.len() - 1]);
+        assert_eq!(
+            places.iter().map(|place| place.0).collect::<Vec<_>>(),
+            ["macro2"]
+        );
+
+        let growler = crate::patch::FACTORY
+            .iter()
+            .find(|patch| patch.0 == "Growler");
+        crate::patch::load(&mut vm, growler.unwrap().1).unwrap();
+        Param::Resonance.apply(&mut vm, 0.9);
+        for part in [0.0, 0.3, 0.7, 1.0] {
+            Param::Macro1.apply(&mut vm, part);
+            let panel = Panel::new(Arc::new(Still(vm.params)));
+            assert_eq!(panel.count(), PAGES.len());
+            assert_eq!(
+                panel.is_moved("macro1"),
+                part != 0.3,
+                "home is where the patch starts it"
+            );
+            let wiring = vm.params.wiring;
+            for wire in wiring.moves(Param::Macro1) {
+                let id = panel
+                    .defs
+                    .iter()
+                    .find(|def| def.param() == wire.param)
+                    .unwrap()
+                    .id();
+                let heard = crate::macros::heard(&vm.params, wire.param).unwrap();
+                let (drawn, words) = panel.moved_by(&wiring, wire)(&vm.params.macros);
+                let there = panel.travel(id).0.of(heard);
+                assert!(
+                    (drawn - there).abs() < 1e-4,
+                    "{id} at {part}: {drawn}, heard at {there}"
+                );
+                assert!(!words.is_empty());
             }
         }
     }
