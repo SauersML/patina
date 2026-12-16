@@ -296,7 +296,10 @@ DAC (RA9) ─► VCA Q85 (R483 47K, R480 5.6K) ─► IC67b
 
 ---
 
-## 8. Crash & ride cymbals (PCM + analog post-processing; omitted from Patina by design)
+## 8. Crash & ride cymbals (PCM + analog post-processing)
+
+Patina models neither circuit: its ride and crash are modelled cymbals
+(src/drums/bronze.rs, overheads.rs).
 
 Same architecture as hi-hat, one PCM voice each, each with a **TUNE** control
 (which changes the sample playback clock rate).
