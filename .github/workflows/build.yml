@@ -157,8 +157,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # (a cache is saved once per key: these have the plugins', the Audio Unit's and the app's dependencies)
-          key: bundle-and-app
+          # (a cache is saved once per key: these have the plugins', the Audio Unit's and the app's dependencies, and
+          # on Windows the tests')
+          key: ${{ matrix.name == 'windows' && 'bundle-app-and-tests' || 'bundle-and-app' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
         if: matrix.name == 'macos-universal'
@@ -211,6 +212,11 @@ jobs:
         with:
           name: app-${{ matrix.name }}
           path: target/bundled/Patina-app-*
+      # Files, paths, threads and clocks are different there. Last, so that a red test still leaves the downloads; and
+      # in this job, because a job of its own would wait for a second machine
+      - name: Test suite (Windows)
+        if: matrix.name == 'windows' && github.event_name != 'pull_request'
+        run: cargo test
 
   # A draft: nobody sees it until somebody has read it, put the notes in and published it.
   # To make one: raise the version in Cargo.toml, let main's build turn green, tag that commit of main. Never an older
