@@ -19,13 +19,10 @@
 //   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
 //               retrigger envelope (the "flam" of many palms) into a longer
 //               reverb-tail envelope.
-//   HI-HATS     On the hardware these are 6-bit ROM samples — the one part
-//               of the 909 everyone agrees sounds "mid". Per the brief we
-//               DON'T sample: the hats here are a six-oscillator metal bank
-//               (the 808/606 lineage) pushed through the 909's own analog
-//               post-processing — steep high-pass, VCA, and the shared
-//               choke between closed and open — with a METAL knob to blend
-//               the clangy bank against pure filtered noise.
+//   HI-HATS     On the hardware these are 6-bit recordings of real hats.
+//               No recordings here: a modelled pair of cymbals instead
+//               (cymbal.rs, hats.rs), with one pedal between closed and
+//               open. METAL goes from a wash to ringing lines.
 //   TOMS        On the hardware three oscillators apiece. Not here: a
 //               modelled drum skin (tom.rs).
 //   (The sequencer is deliberately omitted; songs and MIDI are the
@@ -54,7 +51,7 @@
 // service notes); the resonator center frequencies, envelope time
 // constants, and sweep depths are the documented/measured values for the
 // circuit blocks, trimmed by ear inside their service tolerances; knob
-// range extensions and the hat metal bank are labeled CHOICE.
+// range extensions are labeled CHOICE.
 
 mod break_cymbals;
 mod break_hats;
@@ -138,7 +135,7 @@ impl Kit {
     /// gets an error, a MIDI note stays silent.
     pub fn has(self, voice: DrumVoice) -> bool {
         use DrumVoice::*;
-        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke)
+        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke | PedalHat)
     }
 }
 
@@ -174,10 +171,11 @@ pub enum DrumVoice {
     RideBell,
     /// A hand on the crash: no sound of its own.
     CrashChoke,
+    PedalHat,
 }
 
 impl DrumVoice {
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
 
     /// Panel order: the LED row, and the index of `activity()`. The panel
     /// shows the first six; new voices go at the end.
@@ -195,6 +193,7 @@ impl DrumVoice {
         DrumVoice::Ride,
         DrumVoice::RideBell,
         DrumVoice::CrashChoke,
+        DrumVoice::PedalHat,
     ];
 
     /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
@@ -215,6 +214,7 @@ impl DrumVoice {
         DrumVoice::Ride,
         DrumVoice::RideBell,
         DrumVoice::CrashChoke,
+        DrumVoice::PedalHat,
     ];
 
     /// Which voice a note strikes, by either route. `None` = not ours.
@@ -228,7 +228,8 @@ impl DrumVoice {
             37 => DrumVoice::Rim,
             38 | 40 => DrumVoice::Snare,
             39 => DrumVoice::Clap,
-            42 | 44 => DrumVoice::ClosedHat,
+            42 => DrumVoice::ClosedHat,
+            44 => DrumVoice::PedalHat,
             46 => DrumVoice::OpenHat,
             41 | 43 => DrumVoice::LowTom,
             45 | 47 => DrumVoice::MidTom,
@@ -258,6 +259,7 @@ impl DrumVoice {
             "RD" | "RIDE" => DrumVoice::Ride,
             "RB" | "BELL" => DrumVoice::RideBell,
             "CX" | "CHOKE" => DrumVoice::CrashChoke,
+            "PH" | "PEDAL" => DrumVoice::PedalHat,
             _ => return None,
         })
     }
@@ -270,7 +272,8 @@ impl DrumVoice {
             DrumVoice::Snare => 38,     // D1  (40 accepted too)
             DrumVoice::Rim => 37,       // C#1
             DrumVoice::Clap => 39,      // D#1
-            DrumVoice::ClosedHat => 42, // F#1 (44 pedal hat accepted too)
+            DrumVoice::ClosedHat => 42, // F#1
+            DrumVoice::PedalHat => 44,  // G#1
             DrumVoice::OpenHat => 46,   // A#1
             DrumVoice::LowTom => 43,    // G1  (41 accepted too)
             DrumVoice::MidTom => 47,    // B1  (45 accepted too)
@@ -299,11 +302,12 @@ impl DrumVoice {
             DrumVoice::Ride => 10,
             DrumVoice::RideBell => 11,
             DrumVoice::CrashChoke => 12,
+            DrumVoice::PedalHat => 13,
         }
     }
 }
 
-/// The board also owns a sliver at the very bottom of MIDI: thirteen semitones
+/// The board also owns a sliver at the very bottom of MIDI: fourteen semitones
 /// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
 /// all — hide MIDI channel selection entirely, so "put the drums on channel
 /// 10" is not something a user can actually do there. These notes sit below
@@ -311,7 +315,7 @@ impl DrumVoice {
 /// costing the keyboard a single usable key.
 ///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
 ///     F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride
-///     B-2 ride bell · C-1 crash choke
+///     B-2 ride bell · C-1 crash choke · C#-1 pedal hat
 pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
 
 /// Is this one of the reserved bottom-of-range drum notes?
@@ -320,7 +324,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
 }
 
 /// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR (or CC) RD RB CX.
+/// LT MT HT CR (or CC) RD RB CX PH.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -391,13 +395,8 @@ pub const SWEEP_TIME_MAX: f32 = 2.0;
 /// brought up against the kick. Same NaN rule as `knob`.
 pub const LEVEL_MAX: f32 = 4.0;
 
-/// The hats' level reaches four times further: +24 dB over the panel's
-/// full level of 1. A closed hat is a 20-50 ms burst above 6 kHz, so
-/// matching the kick's PEAK leaves it far quieter to the ear: at
-/// LEVEL_MAX it peaked 1 dB under a default kick but its hit carried
-/// 13 dB less K-weighted energy (the loudness measure, over the hit's
-/// first 100 ms). At 16 the closed hat is within about 1 dB of the kick
-/// and the open hat has room above it.
+/// The hats' level reaches four times further, to +24 dB: old songs were
+/// written against a much quieter hat.
 pub const HH_LEVEL_MAX: f32 = 16.0;
 
 #[inline]
@@ -512,7 +511,7 @@ impl DrumMachine {
             snare: Snare::new(sample_rate),
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
-            hats: Hats::new(sample_rate),
+            hats: Hats::new(sample_rate, n),
             toms: tom::set(sample_rate, n),
             ride: Overhead::new(sample_rate, &RIDE, n),
             crash: Overhead::new(sample_rate, &CRASH, n),
@@ -533,7 +532,6 @@ impl DrumMachine {
         };
         if n > 0 {
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
-            board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
         }
         board
     }
@@ -572,6 +570,7 @@ impl DrumMachine {
             DrumVoice::Ride => self.ride.trigger(velocity, 0.0),
             DrumVoice::RideBell => self.ride.trigger(velocity, 1.0),
             DrumVoice::CrashChoke => self.crash.choke(),
+            DrumVoice::PedalHat => self.hats.trigger_pedal(velocity),
         }
     }
 
@@ -582,8 +581,10 @@ impl DrumMachine {
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Rim => self.rim.amps[0],
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
-            DrumVoice::ClosedHat => self.hats.ch_env,
-            DrumVoice::OpenHat => self.hats.oh_env,
+            DrumVoice::ClosedHat | DrumVoice::PedalHat => {
+                self.hats.plate.level() * (1.0 - self.hats.pedal)
+            }
+            DrumVoice::OpenHat => self.hats.plate.level() * self.hats.pedal,
             DrumVoice::LowTom => self.toms[0].level_now(),
             DrumVoice::MidTom => self.toms[1].level_now(),
             DrumVoice::HighTom => self.toms[2].level_now(),
@@ -611,8 +612,7 @@ impl DrumMachine {
             || self.rim.amps[0] > 1e-4
             || self.clap.burst > 1e-4
             || self.clap.tail > 1e-4
-            || self.hats.ch_env > 1e-4
-            || self.hats.oh_env > 1e-4
+            || self.hats.plate.is_awake()
             || self.toms.iter().any(Tom::is_awake)
             || self.ride.plate.is_awake()
             || self.crash.plate.is_awake()
@@ -630,14 +630,14 @@ impl DrumMachine {
         let sd = self.snare.render(noise);
         let rs = self.rim.render();
         let cp = self.clap.render(noise);
-        let hh = self.hats.render();
+        let (hh_l, hh_r) = self.hats.render();
         let toms: f32 = self.toms.iter_mut().map(Tom::render).sum();
         let (rd_l, rd_r) = self.ride.render();
         let (cr_l, cr_r) = self.crash.render();
 
         // Equal-power-ish constant pans (CHOICE, desk layout)
-        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46 + toms + rd_l + cr_l;
-        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54 + toms + rd_r + cr_r;
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh_l + toms + rd_l + cr_l;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh_r + toms + rd_r + cr_r;
         if self.breaks.is_active() {
             let (bl, br) = self.breaks.render(&self.kick, &self.snare, &self.hats);
             l += bl;
