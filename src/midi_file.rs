@@ -13,12 +13,14 @@
 // What is one player's live is one instrument's here: the wheels, volume (7),
 // expression (11), pan (10), the sends (91, 93, 95), the pedal and the resets
 // (120, 121, 123) are for the part of the band they are sent to, and no other.
+// Where the live chart and General MIDI mean different things by a number, a
+// file means General MIDI's: https://www.amei.or.jp/midistandardcommittee/Recommended_Practice/e/GM2-v12a.pdf
 
 use std::collections::BTreeMap;
 
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
-use crate::song::{EventKind, Param, Song, SongEvent};
+use crate::song::{Curve, EventKind, Param, Song, SongEvent};
 use crate::voice_manager::ParamValues;
 
 /// GM channel 10, 0-indexed.
@@ -102,7 +104,7 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
     merged.sort_by_key(|e| e.0);
     let clock = TickClock::new(smf.header.timing, tempos)?;
 
-    let mut band = Band::read(&merged);
+    let mut band = Band::read(&merged, &voice);
     let mut events: Vec<SongEvent> = Vec::with_capacity(merged.len());
     let mut said: Vec<EventKind> = Vec::new();
     // The room is behind the whole mix. In a file that says how much of it a
@@ -244,7 +246,7 @@ struct Band {
 }
 
 impl Band {
-    fn read(merged: &[Placed]) -> Self {
+    fn read(merged: &[Placed], voice: &ParamValues) -> Self {
         // the first program each track names for a channel (a drum track that
         // picks its kit says nothing about the others)
         let mut sounds: BTreeMap<(u8, usize), u8> = BTreeMap::new();
@@ -277,7 +279,7 @@ impl Band {
                     };
                     (name, melodic)
                 };
-                band.parts.push(Part::new(midi, channel, name));
+                band.parts.push(Part::new(midi, channel, name, *voice));
                 band.parts.len() - 1
             });
             band.of.insert((track, midi), part);
@@ -294,38 +296,46 @@ struct Part {
     /// `track` in a .song).
     channel: u16,
     name: String,
+    /// The patch it plays, as the file finds it.
+    voice: ParamValues,
     wheel: Wheel,
     volume: u8,
     expression: u8,
     pedal: bool,
+    /// Portamento: its time (controller 5), and whether it is on (65).
+    slide: (Option<u8>, bool),
     /// The keys that are down, and those let go that the pedal holds.
     down: [bool; 128],
     rings: [bool; 128],
     /// What the engine has been told, starting with how a channel starts.
-    told: [(Param, f32); 7],
+    told: Vec<(Param, f32)>,
 }
 
 impl Part {
-    fn new(midi: u8, channel: u16, name: String) -> Self {
+    fn new(midi: u8, channel: u16, name: String, voice: ParamValues) -> Self {
+        let sound = (71..=77).chain([5]).filter_map(Param::from_cc);
+        let mix = [
+            (Param::TrackGain, 1.0),
+            (Param::TrackPan, 0.0),
+            (Param::ReverbSend, 0.0),
+            (Param::ChorusSend, 0.0),
+            (Param::SpringSend, 0.0),
+            (Param::ModWheel, 0.0),
+            (Param::PitchBendSemis, 0.0),
+        ];
         Self {
+            told: mix.into_iter().chain(sound.filter_map(|p| Some((p, p.read(&voice)?)))).collect(),
             midi,
             channel,
             name,
+            voice,
             wheel: Wheel::default(),
             volume: 100,
             expression: 127,
             pedal: false,
+            slide: (None, false),
             down: [false; 128],
             rings: [false; 128],
-            told: [
-                (Param::TrackGain, 1.0),
-                (Param::TrackPan, 0.0),
-                (Param::ReverbSend, 0.0),
-                (Param::ChorusSend, 0.0),
-                (Param::SpringSend, 0.0),
-                (Param::ModWheel, 0.0),
-                (Param::PitchBendSemis, 0.0),
-            ],
         }
     }
 
@@ -399,8 +409,9 @@ impl Part {
                     }
                 }
             }
-            // Reset all controllers: volume, pan and sends are the mix, and
-            // stay
+            // Reset all controllers: the volume, the pan, the sends and the
+            // sound (71 to 78) stay, by the MIDI Association's list
+            // (https://www.amei.or.jp/midistandardcommittee/Recommended_Practice/e/rp15.pdf)
             121 => {
                 self.expression = 127;
                 self.tell(Param::TrackGain, self.level(), out);
@@ -408,11 +419,30 @@ impl Part {
                 self.wheel.reset();
                 self.turn(out);
                 self.foot(false, out);
+                self.slide.1 = false;
+                self.glide(out);
             }
-            // (a drum has no wheels, and nothing to hold)
-            1 | 64 if drums => {}
+            // (a drum has no wheels, nothing to hold and no patch)
+            1 | 5 | 64 | 65 | 71..=79 if drums => {}
             1 => self.tell(Param::ModWheel, dial, out),
             64 => self.foot(value >= 64, out),
+            5 => {
+                self.slide.0 = Some(value);
+                self.glide(out);
+            }
+            65 => {
+                self.slide.1 = value >= 64;
+                self.glide(out);
+            }
+            71..=77 => {
+                if let Some(param) = Param::from_cc(controller) {
+                    self.tell(param, around(param, self.own(param), value), out);
+                }
+            }
+            // The vibrato's delay, which no patch has, and the finer half of
+            // the next note's velocity (https://midi.org/high-resolution-velocity-prefix).
+            // The live chart has other knobs on these two
+            78 | 88 => {}
             _ if self.wheel.control(controller, value) => self.turn(out),
             _ => {
                 if let Some(param) = Param::from_cc(controller) {
@@ -422,10 +452,10 @@ impl Part {
         }
     }
 
-    /// The part's gain, by the curve General MIDI recommends for its volume
-    /// and its expression: 40 log10(value / 127) dB each, so that half the way
-    /// down is 12 dB. A volume of 100 is what a channel has when nothing is
-    /// said, and is a gain of 1 here.
+    /// The part's gain, by General MIDI 2's curve for its volume and its
+    /// expression (3.3.4 and 3.3.6): 40 log10(value / 127) dB each, so that half
+    /// the way down is 12 dB. A volume of 100 is what a channel has when nothing
+    /// is said, and is a gain of 1 here.
     fn level(&self) -> f32 {
         (self.volume as f32 / 100.0 * (self.expression as f32 / 127.0)).powi(2)
     }
@@ -434,6 +464,20 @@ impl Part {
         if self.midi != GM_DRUMS {
             self.tell(Param::PitchBendSemis, self.wheel.semitones(), out);
         }
+    }
+
+    /// What the patch has.
+    fn own(&self, param: Param) -> f32 {
+        param.read(&self.voice).unwrap_or(0.0)
+    }
+
+    /// Portamento's time counts while it is on. Otherwise the patch's does.
+    fn glide(&mut self, out: &mut Vec<EventKind>) {
+        let seconds = match self.slide {
+            (Some(time), true) => Param::Glide.midi_value(time as f32 / 127.0),
+            _ => self.own(Param::Glide),
+        };
+        self.tell(Param::Glide, seconds, out);
     }
 
     /// The pedal. What it holds is let go when it comes up.
@@ -466,6 +510,27 @@ impl Part {
             told.1 = value;
             out.push(EventKind::Param { param, value, channel: self.channel });
         }
+    }
+}
+
+/// A sound controller (71 to 77) starts from what the patch has, `own`: 64 is
+/// no change (General MIDI 2, 3.3.11 to 3.3.17, which leaves the rest to us).
+/// Here 0 and 127 are the two ends of the knob, and between them and the middle
+/// it turns evenly.
+fn around(param: Param, own: f32, value: u8) -> f32 {
+    let (low, high, curve) = param.range();
+    // (a patch can say "attack 0", which is below the knob's end)
+    let near = param.clamp(own);
+    let (from, to, way) = match value {
+        0 => return low,
+        64 => return own,
+        127.. => return high,
+        1..=63 => (low, near, value as f32 / 64.0),
+        _ => (near, high, (value - 64) as f32 / 63.0),
+    };
+    match curve {
+        Curve::Log => param.clamp(from * (to / from).powf(way)),
+        _ => param.clamp(from + (to - from) * way),
     }
 }
 
@@ -873,6 +938,91 @@ mod tests {
             assert_eq!(heard, turned.0 != 64, "{turned:?} on its own channel");
             assert!(hear(file(Some(turned)), 2) == other, "the other one hears {turned:?}");
         }
+    }
+
+    /// A patch that is nowhere near the middle of its knobs.
+    fn far_off() -> ParamValues {
+        let patch = "cutoff 2600\nresonance 0.4\nattack 0.02\ndecay 0.9\nrelease 0.4\n\
+                     lfo_rate 5\nlfo_pitch 12\nglide 0.05\n";
+        crate::song::params_from_patch(patch).unwrap()
+    }
+
+    /// Many files open with a row of controllers that say "no change". The patch
+    /// sounds as it does without them, to the bit.
+    #[test]
+    fn no_change_is_no_change() {
+        let with = |head: &[(u8, u8)]| {
+            let head = head.iter().map(|&(controller, value)| (0, cc(0, controller, value)));
+            let notes = [(0, on(0, 48, 100)), (240, off(0, 48)), (0, on(0, 60, 60)), (480, off(0, 60))];
+            let bytes = smf(Format::SingleTrack, metrical(480), vec![head.chain(notes).collect()]);
+            parse_midi(&bytes, far_off()).unwrap()
+        };
+        let bare = hear(with(&[]), 1);
+        assert!(bare.iter().any(|x| x.0.abs() > 0.01), "it is silent");
+        for controller in 71..=77 {
+            assert!(hear(with(&[(controller, 64)]), 1) == bare, "64 on {controller} is heard");
+            assert!(hear(with(&[(controller, 20), (controller, 64)]), 1) == bare, "{controller} doesn't come back");
+        }
+        // the vibrato's delay, a finer velocity, a time for a portamento that
+        // is off, and one that is on without a time
+        for (controller, value) in [(78, 100), (88, 100), (5, 100), (65, 127)] {
+            assert!(hear(with(&[(controller, value)]), 1) == bare, "{controller} is heard");
+        }
+    }
+
+    /// 64 is the patch's own setting, the ends are the knob's, and it turns one
+    /// way in between.
+    #[test]
+    fn a_sound_controller_starts_from_the_patch() {
+        for controller in 71..=77 {
+            let param = Param::from_cc(controller).unwrap();
+            let own = param.read(&far_off()).unwrap();
+            let turns = [127, 96, 65, 64, 63, 32, 0].map(|value| (10, cc(0, controller, value)));
+            let events = turns.into_iter().chain([(0, on(0, 60, 100))]).collect();
+            let song = parse_midi(&smf(Format::SingleTrack, metrical(480), vec![events]), far_off()).unwrap();
+            let got: Vec<f32> = said(&song, param).iter().map(|s| s.1).collect();
+            let (name, (low, high, _)) = (param.name(), param.range());
+            assert_eq!(got.len(), 7, "{name}: {got:?}");
+            assert_eq!((got[0], got[3], got[6]), (high, own, low), "{name}");
+            assert!(got.windows(2).all(|w| w[0] > w[1]), "{name}: {got:?}");
+        }
+    }
+
+    /// A patch can say "attack 0". No ratio leads up from there.
+    #[test]
+    fn an_attack_of_nothing_can_be_turned_up() {
+        let voice = crate::song::params_from_patch("attack 0\n").unwrap();
+        let events = vec![(0, cc(0, 73, 96)), (0, on(0, 60, 100))];
+        let song = parse_midi(&smf(Format::SingleTrack, metrical(480), vec![events]), voice).unwrap();
+        let attack = said(&song, Param::Attack)[0].1;
+        assert!(attack > 0.001 && attack < 1.0, "{attack}");
+    }
+
+    /// The time may come before the switch, and a reset turns only the switch.
+    #[test]
+    fn portamento_waits_for_its_switch() {
+        let events = vec![
+            (0, on(0, 60, 100)),
+            (0, cc(0, 5, 64)),
+            (480, cc(0, 65, 127)),
+            (480, cc(0, 65, 0)),
+            (480, cc(0, 65, 64)),
+            (480, cc(0, 121, 0)),
+            (480, cc(0, 65, 127)),
+        ];
+        let song = parse_midi(&smf(Format::SingleTrack, metrical(480), vec![events]), far_off()).unwrap();
+        let (own, time) = (far_off().glide, Param::Glide.midi_value(64.0 / 127.0));
+        let switched = [(0.5, time, 1), (1.0, own, 1), (1.5, time, 1), (2.0, own, 1), (2.5, time, 1)];
+        assert_eq!(said(&song, Param::Glide), switched);
+    }
+
+    /// The drums have no patch that these could turn.
+    #[test]
+    fn a_drum_hears_no_sound_controller() {
+        let head = [1, 5, 64, 65, 88].into_iter().chain(71..=79).map(|controller| (0, cc(9, controller, 100)));
+        let events = head.chain([(0, turn(9, 1.0)), (0, on(9, 36, 100))]).collect();
+        let song = parse(&smf(Format::SingleTrack, metrical(480), vec![events]));
+        assert_eq!(song.events.len(), 1, "{:?}", song.events);
     }
 
     /// The first second of a song, one of its channels alone.
