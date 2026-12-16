@@ -892,6 +892,90 @@ impl Key {
 mod tests {
     use super::*;
 
+    /// Lab only: where a rebuild's time goes, us, the median of 41 each.
+    /// cargo test --release --lib where_a_rebuild_goes -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn where_a_rebuild_goes() {
+        use std::time::Instant;
+        let sr = 48000.0;
+        let preset = Preset::Grand;
+        let board = Board::new(preset, (0.46 * sr as f64).min(18_000.0));
+        let (anvil, mut desk) = (Anvil::new(sr), Desk::default());
+        let mut chord = [0.0f64; 7];
+        println!("whole = board + hammer + the rest; the rest holds the family and the tilt; the old sort is what the new one replaced");
+        println!("key     whole    board   hammer the rest | family     tilt | old sort | board/whole family/whole");
+        for key in [21usize, 36, 48, 55, 64, 72, 84, 96, 108] {
+            let hz = 440.0 * ((key as f64 - 69.0) / 12.0).exp2();
+            let setup = Setup { hz, detune: 1.0, decay: 1.0, corda: 0.0 };
+            let scale = crate::piano::scale::key_scale(key, preset);
+            let mut k = Key::new(key, scale, setup, preset, &board, &anvil, &mut desk, sr);
+            let mut median = |f: &mut dyn FnMut(&mut Key, &mut Desk)| {
+                let mut t: Vec<f64> = (0..41)
+                    .map(|_| {
+                        let s = Instant::now();
+                        f(&mut k, &mut desk);
+                        std::hint::black_box(&k);
+                        s.elapsed().as_secs_f64() * 1e6
+                    })
+                    .collect();
+                t.sort_by(f64::total_cmp);
+                t[20]
+            };
+            let whole = median(&mut |k, d| {
+                (k.leant, k.aimed) = (f64::NAN, (f64::NAN, f64::NAN));
+                k.build(setup, &board, &anvil, d);
+            });
+            let lean = median(&mut |k, _| k.lean(hz, &board));
+            let aim = median(&mut |k, d| k.aim(hz, 0.0, &anvil, &mut d.met));
+            let rest = median(&mut |k, d| k.build(setup, &board, &anvil, d));
+            // families like the ones `build` solves, as many and as wide, not the very same
+            let fam = scale.strings + 1;
+            let families = median(&mut |k, _| {
+                let mut r = Rng::new(rng::seed(40_000 + key as u32));
+                let mut b = [1.0f64; FAM];
+                b[fam - 1] = 0.23;
+                for (n, &(f, y)) in (1usize..).zip(&k.give) {
+                    let khz = f / 1000.0;
+                    let loss = scale.loss[0] + scale.loss[1] * khz + scale.loss[2] * khz * khz;
+                    let mut d = [C(0.0, 0.0); FAM];
+                    for (j, d) in d.iter_mut().enumerate().take(fam) {
+                        let c = 0.4 * (j as f64 - 1.0) + 0.10 * r.bipolar() as f64;
+                        let l = loss * (1.0 + 0.15 * r.bipolar() as f64);
+                        *d = C(-l, 2.0 * PI * f * c * (2f64.ln() / 1200.0));
+                    }
+                    std::hint::black_box((n, family(&d, &b, y.scale(scale.tension / scale.len), fam)));
+                }
+            });
+            let tilt = median(&mut |k, _| {
+                for &(f, _) in &k.give {
+                    std::hint::black_box(HUSH / 10f64.powf(tilt_db(f, preset).min(0.0) / 20.0));
+                }
+            });
+            // (the copy of the list is in this one: a few us too many)
+            let sort = median(&mut |_, d| {
+                let mut m: Vec<(usize, usize, C, [f64; 7])> = d.modes.iter().map(|m| (m.0[2], m.0[1], m.1.w, [0.0; 7])).collect();
+                m.sort_by_key(|m| (m.1, m.0));
+                m.sort_unstable_by_key(|m| {
+                    let sigma = -m.2 .0.hypot(m.2 .1).ln() * sr;
+                    (((m.1 - 1) / (G / 2)) * 100 + (sigma.log2() * 2.0).clamp(-40.0, 40.0) as usize, m.1, m.0)
+                });
+                std::hint::black_box(&m);
+            });
+            println!(
+                "{key:>3}  {whole:>8.1} {lean:>8.1} {aim:>8.1} {rest:>8.1} | {families:>7.1} {tilt:>7.1} | {sort:>8.1} | {:>8.2} {:>8.2}",
+                lean / whole,
+                families / whole
+            );
+            if [36, 48, 55, 64].contains(&key) {
+                for (c, v) in chord.iter_mut().zip([whole, lean, aim, rest, families, tilt, sort]) {
+                    *c += v;
+                }
+            }
+        }
+        println!("C2 C3 G3 E4 together, us (whole, board, hammer, the rest, family, tilt, old sort): {chord:.0?}; board/whole {:.2}", chord[1] / chord[0]);
+    }
+
     /// The modes of a family reproduce the coupled equations they came from:
     /// a blow on three strings, integrated step by step, against the sum.
     #[test]
