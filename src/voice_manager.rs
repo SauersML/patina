@@ -580,6 +580,8 @@ pub struct ChannelMix {
     body: Option<Box<crate::body::Body>>,
     /// The stereo image (`stereo=`), before the pan; out until set.
     image: Option<Box<crate::inserts::Imager>>,
+    /// ...and no side below a frequency (`mono_below=`).
+    mono_below: crate::inserts::MonoBelow,
     /// Runs through silence like a strip with a ringing insert, for an
     /// engine that stands in for the desk (`hold_strip_open`).
     held_open: bool,
@@ -811,6 +813,7 @@ impl ChannelMix {
             bin: None,
             body: None,
             image: None,
+            mono_below: crate::inserts::MonoBelow::new(sample_rate),
             held_open: false,
         }
     }
@@ -891,6 +894,7 @@ impl ChannelMix {
             || self.bin.is_some()
             || self.body.is_some()
             || self.image.is_some()
+            || self.mono_below.is_active()
     }
 
     /// The kick, or a listed hit: the strip's duck fires.
@@ -1166,6 +1170,9 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     // the rooms as wide as it sounds dry
     if let Some(im) = m.image.as_mut() {
         (l, r) = im.process(l, r);
+    }
+    if m.mono_below.is_active() {
+        (l, r) = m.mono_below.process(l, r);
     }
     // A placed track goes to its point around the head instead of the
     // pan, and its sends hear the source at a constant level (the room
@@ -2095,6 +2102,7 @@ impl VoiceManager {
                         .set_width(value);
                 }
             }
+            P::MonoBelow => m.mono_below.set(value, m.fresh),
             P::SpringSend => m.set_send(0, value),
             P::EchoSend => m.set_send(1, value),
             P::ReverbSend => m.set_send(2, value),

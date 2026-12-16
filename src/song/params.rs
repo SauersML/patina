@@ -257,6 +257,8 @@ param_table! {
     // The strip's stereo image (inserts::Imager): 1 as it is, 0 mono,
     // 2 widest (a mono source too; the mono sum never changes)
     TrackStereo:     "stereo",         None,      (0.0, 2.0, Lin);
+    // No side under this frequency, Hz (inserts::MonoBelow); 0 = out
+    MonoBelow:       "mono_below",     None,      (0.0, 2000.0, Lin);
     ReverbSend:      "reverb_send",    None,      (0.0, 1.0, Lin);
     SpringSend:      "spring_send",    None,      (0.0, 1.0, Lin);
     ChorusSend:      "chorus_send",    None,      (0.0, 1.0, Lin);
@@ -824,6 +826,7 @@ impl Param {
             Param::TrackGain
             | Param::TrackPan
             | Param::TrackStereo
+            | Param::MonoBelow
             | Param::ReverbSend
             | Param::SpringSend
             | Param::ChorusSend
@@ -1240,6 +1243,7 @@ impl Param {
             P::TrackGain
                 | P::TrackPan
                 | P::TrackStereo
+                | P::MonoBelow
                 | P::ReverbSend
                 | P::SpringSend
                 | P::ChorusSend
