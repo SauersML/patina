@@ -178,7 +178,7 @@ fn channels(song: &Song, names: &[String]) -> Result<Vec<u16>, String> {
 }
 
 /// The channel an event plays on (0: the panel, the whole instrument).
-fn channel_of(kind: &EventKind) -> u16 {
+pub(crate) fn channel_of(kind: &EventKind) -> u16 {
     match *kind {
         EventKind::NoteOn { channel, .. }
         | EventKind::NoteOff { channel, .. }

@@ -52,12 +52,19 @@ struct SynthApp {
     midi_scanned_at: Instant,
 }
 
+/// The song that plays, and what follows its file (`--watch`).
+type Deck = (song::Player, Option<patina::watch::Relay>);
+
+/// Voices a live engine has.
+const VOICES: usize = 10;
+
 fn run<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     song_path: Option<&str>,
     patch: Option<&str>,
     osc_address: Option<&str>,
+    watch: bool,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     T: Sample + SizedSample + FromSample<f32>,
@@ -65,12 +72,13 @@ where
     let sample_rate = config.sample_rate.0 as f32;
     let channels = config.channels as usize;
 
-    let mut engine = VoiceManager::new(sample_rate, 10); // 10 voices
-    let mut player = match song_path {
+    let mut engine = VoiceManager::new(sample_rate, VOICES);
+    let mut deck: Option<Deck> = match song_path {
         Some(path) => {
             let song = song::load_song_with_patch(path, patch)?;
             println!("Song: playing {} events", song.events.len());
-            Some(song::Player::new(&mut engine, song))
+            let relay = watch.then(|| patina::watch::follow(path, patch, &song, sample_rate, VOICES));
+            Some((song::Player::new(&mut engine, song), relay))
         }
         None => None,
     };
@@ -79,7 +87,7 @@ where
         None => None,
     };
 
-    let cue = player.as_ref().map(song::Player::cue);
+    let cue = deck.as_ref().map(|(player, _)| player.cue());
     let voice_manager = Arc::new(Mutex::new(engine));
     let midi = MidiHandler::new(Arc::clone(&voice_manager));
     let vm_clone = Arc::clone(&voice_manager);
@@ -93,7 +101,7 @@ where
                 data,
                 channels,
                 &vm_clone,
-                player.as_mut(),
+                deck.as_mut(),
                 osc.as_mut(),
                 &bell,
                 &mut seen,
@@ -147,7 +155,7 @@ fn write_data<T>(
     output: &mut [T],
     channels: usize,
     voice_manager: &Mutex<VoiceManager>,
-    mut player: Option<&mut song::Player>,
+    mut deck: Option<&mut Deck>,
     mut osc: Option<&mut osc::Player>,
     bell: &Doorbell,
     seen: &mut Seen,
@@ -161,13 +169,17 @@ fn write_data<T>(
     }
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
-        if let Some(player) = player.as_mut() {
+        if let Some((player, _)) = deck.as_mut() {
             player.step(&mut vm);
         }
         if let Some(osc) = osc.as_mut() {
             osc.step(&mut vm);
         }
-        let (left, right) = vm.render_next();
+        let mut out = vm.render_next();
+        if let Some((player, Some(relay))) = deck.as_mut() {
+            out = relay.cross(player, &mut vm, out);
+        }
+        let (left, right) = out;
         peak = peak.max(left.abs()).max(right.abs());
         // A mono device hears both sides
         if let [mono] = frame {
@@ -259,6 +271,8 @@ Patina: analog synth simulator
 USAGE:
     patina                                   open the synth (silent until played)
     patina --play <song>                     open the synth and play a song file
+    patina --play <song> --watch             ... and go on with the new text, at the
+                                             same beat, whenever the file is saved
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
     patina --osc <port | address:port>       ... and let other programs play it over
                                              Open Sound Control (also with --play)
@@ -391,6 +405,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(i) => Some(args.get(i + 1).ok_or("--osc takes a port or address:port")?.as_str()),
         None => None,
     };
+    let watch = args.iter().any(|a| a == "--watch");
+    if watch && (song_path.is_none() || osc.is_some()) {
+        return Err("--watch follows a song that plays, without --osc: --play <song> --watch".into());
+    }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
     }
@@ -448,12 +466,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = supported_config.config();
     match supported_config.sample_format() {
-        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch, osc),
-        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch, osc),
-        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch, osc),
-        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch, osc),
-        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc),
-        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc),
+        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch, osc, watch),
+        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch, osc, watch),
+        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch, osc, watch),
+        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch, osc, watch),
+        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc, watch),
+        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc, watch),
         format => Err(format!("unsupported sample format {format:?}").into()),
     }
 }
