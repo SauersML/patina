@@ -58,6 +58,7 @@ pub mod guitar;
 pub mod hammer;
 pub mod hpf;
 pub mod inserts;
+pub mod keys;
 mod lanes;
 pub mod lfo;
 pub mod limiter;

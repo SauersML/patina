@@ -58,6 +58,7 @@ fn run<T>(
     song_path: Option<&str>,
     patch: Option<&str>,
     osc_address: Option<&str>,
+    keys: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     T: Sample + SizedSample + FromSample<f32>,
@@ -68,9 +69,18 @@ where
     let mut engine = VoiceManager::new(sample_rate, 10); // 10 voices
     let mut player = match song_path {
         Some(path) => {
-            let song = song::load_song_with_patch(path, patch)?;
+            let mut song = song::load_song_with_patch(path, patch)?;
             println!("Song: playing {} events", song.events.len());
-            Some(song::Player::new(&mut engine, song))
+            let twin = keys.map(|name| patina::keys::twin(&mut song, name)).transpose()?;
+            let player = song::Player::new(&mut engine, song);
+            if let (Some(name), Some(twin)) = (keys, twin) {
+                println!("Keys: playing {name}");
+                if let Some(caution) = twin.caution {
+                    println!("Keys: {caution}");
+                }
+                twin.open(&mut engine);
+            }
+            Some(player)
         }
         None => None,
     };
@@ -260,6 +270,8 @@ USAGE:
     patina                                   open the synth (silent until played)
     patina --play <song>                     open the synth and play a song file
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
+    patina --play <song> --keys <TRACK>      ... and play the sound of one of its
+                                             tracks on the keyboard, or over MIDI
     patina --osc <port | address:port>       ... and let other programs play it over
                                              Open Sound Control (also with --play)
     patina --play <song> --render <out.wav>  bounce a song offline, no audio device
@@ -398,6 +410,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(i) => Some(args.get(i + 1).ok_or("--osc takes a port or address:port")?.as_str()),
         None => None,
     };
+    // `--play x.song --keys growl`: the keyboard plays that track's sound
+    let keys = match args.iter().position(|a| a == "--keys") {
+        Some(i) => Some(args.get(i + 1).ok_or("--keys takes the name of a track")?.as_str()),
+        None => None,
+    };
+    if keys.is_some() && song_path.is_none() {
+        return Err("--keys plays the sound of a song's track: --play <song> --keys TRACK".into());
+    }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
     }
@@ -455,12 +475,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = supported_config.config();
     match supported_config.sample_format() {
-        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch, osc),
-        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch, osc),
-        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch, osc),
-        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch, osc),
-        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc),
-        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc),
+        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch, osc, keys),
+        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch, osc, keys),
+        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch, osc, keys),
+        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch, osc, keys),
+        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc, keys),
+        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc, keys),
         format => Err(format!("unsupported sample format {format:?}").into()),
     }
 }

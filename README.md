@@ -178,6 +178,19 @@ Pitch bend is ±2 semitones; in a host it follows the range your controller send
 Songs speak the same language — `automate bend`, `automate mod_wheel`, and
 `automate pedal` work like any other parameter.
 
+### A track's sound on the keys
+
+`patina --play x.song --keys growl` puts the keyboard, on screen, on the
+computer or over MIDI, on the sound of the song's track `growl`: its patch or
+instrument, strip, bus, duck and lanes, while the song plays and after it has
+ended. The keys play a copy of the track, so a note of the song never ends a
+held key, nor a key a note of the song.
+
+- **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin` and `piano`. A `string`, a string section, a `plate`, the voice box, slices and buses can't be played yet; patina says why.
+- **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's `pno_pedal` lane stays with the song's own piano. The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
+- What they do share: the ten voice cards of the live synth (on a synth track, a busy song can take a held key's card, or a key the song's) and the pedal, which also holds the song's synth notes.
+- The keys are tuned to equal temperament, whatever the track's `tuning=`. The knobs on the panel turn the panel's own sound, not the track's.
+
 ## 📡 OSC
 
 `patina --osc 9000` opens the synth and lets any program that speaks Open Sound Control play it: SuperCollider, TidalCycles, Max, Pure Data, TouchOSC, a script. It is off unless asked for, and then hears this machine only; `--osc 0.0.0.0:9000` hears the network too (anyone on it can play). Each voice has an id you choose, so its pitch, filter, level and place move without touching the others.
