@@ -3745,6 +3745,25 @@ fn the_mix_bus_has_an_eq() {
     assert!(frames_rms(&gated, 0.40, 0.48, 48000.0) < 1e-4);
 }
 
+/// `ott=0` is out, `ott=` works ahead of the fader (so turning a track
+/// down still turns it down), and a lane turns the same knob.
+#[test]
+fn ott_levels_a_track_ahead_of_its_fader() {
+    let render = |options: &str, lane: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack a {options}\nC2:4\n{lane}");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let level = |x: &[(f32, f32)]| 20.0 * frames_rms(x, 0.5, 1.5, 48000.0).log10();
+    let plain = render("gain=0.1", "");
+    assert!(plain == render("gain=0.1 ott=0", ""));
+    let (up, down) = (render("gain=0.1 ott=1", ""), render("gain=0.05 ott=1", ""));
+    assert!(up != plain);
+    let fader = level(&up) - level(&down);
+    assert!((fader - 6.02).abs() < 0.2, "half the fader is {fader:.2} dB");
+    let ridden = render("gain=0.1", "automate a.ott\n1\n");
+    assert!((level(&ridden) - level(&up)).abs() < 0.05);
+}
+
 /// `mono_below=` narrows a wide track's low end, and is out at 0.
 #[test]
 fn mono_below_reaches_the_strip() {
