@@ -44,6 +44,8 @@ const CUT_DB: f32 = 6.0;
 const FADER_TOP: f32 = 4.0;
 /// Two that fight in the low end for less of the song than this may.
 const LOW_END_SHARE: f32 = 0.1;
+/// A kick that covers more of a bass's attacks than this is told.
+const UNDER_THE_KICK: f32 = 0.4;
 /// A narrower `stereo=` than this is no cure: the two sides are opposite.
 const NARROWEST: f32 = 0.195;
 /// A note this far under its track's level makes no sound. (A ghost note on a
@@ -258,6 +260,7 @@ impl Heard {
         self.masking(&left, &hidden, &mut found);
         self.drowned_attacks(&left, &attacks, &hidden, &mut found);
         self.low_end(&hidden, &mut found);
+        self.under_the_kick(&attacks, &hidden, &mut found);
         self.mono(&left, &mut found);
         self.output_stage(&mut found);
         self.missing_notes(&silent, &mut found);
@@ -500,16 +503,8 @@ impl Heard {
         let near: Vec<&attack::Near> = self.tracks.iter().map(|t| &t.near).collect();
         let gain = attack::gain(&self.near, self.loudness());
         for (t, own) in attacks.iter().enumerate() {
-            // Not those that go under where the whole track does, by the same one
-            // (told already), nor those that start with a kick that covers them:
-            // that is how the two share
-            let told = |a: &(f64, Attack)| {
-                let place = self.place(a.0);
-                let gone = |h: &Hidden| (h.track, h.by) == (t, a.1.by) && h.runs.iter().any(|r| r.contains(&place));
-                let by = self.tracks[a.1.by].channel;
-                let kick = |n: &Note| n.kick && n.channel == by && (n.start - a.0).abs() < 0.03;
-                hidden.iter().any(gone) || self.notes.iter().any(kick)
-            };
+            // Not those that start with a kick that covers them (under_the_kick)
+            let told = |a: &(f64, Attack)| self.goes_with_its_track(t, a, hidden) || self.starts_with_the_kick(a);
             let lost: Vec<&(f64, Attack)> = own.iter().filter(|a| !a.1.heard && !told(a)).collect();
             if lost.len() < 3 || lost.len() * 5 < own.len() {
                 continue;
@@ -559,6 +554,63 @@ impl Heard {
                     band(at_hz, 2.0),
                 ),
                 advice,
+            });
+        }
+    }
+
+    /// This attack of track `t` goes under where the whole track does, by the
+    /// same one: told already.
+    fn goes_with_its_track(&self, t: usize, a: &(f64, Attack), hidden: &[Hidden]) -> bool {
+        let place = self.place(a.0);
+        let same = |h: &&Hidden| (h.track, h.by) == (t, a.1.by);
+        hidden.iter().filter(same).any(|h| h.runs.iter().any(|r| r.contains(&place)))
+    }
+
+    /// The one that covers this attack is a kick that starts with it.
+    fn starts_with_the_kick(&self, a: &(f64, Attack)) -> bool {
+        let by = self.tracks[a.1.by].channel;
+        self.notes.iter().any(|n| n.kick && n.channel == by && (n.start - a.0).abs() < 0.03)
+    }
+
+    /// A bass and a kick share the beat, and the kick may cover a third of the
+    /// bass's attacks; where it is many more, that is worth a question. (Not
+    /// where the two are told to fight in the low end.)
+    fn under_the_kick(&self, attacks: &[Vec<(f64, Attack)>], hidden: &[Hidden], out: &mut Vec<Finding>) {
+        for (t, own) in attacks.iter().enumerate() {
+            let under = |a: &&(f64, Attack)| {
+                !a.1.heard && self.starts_with_the_kick(a) && !self.goes_with_its_track(t, a, hidden)
+            };
+            let lost: Vec<&(f64, Attack)> = own.iter().filter(under).collect();
+            let Some(first) = lost.first() else { continue };
+            let (track, kick) = (&self.tracks[t], &self.tracks[first.1.by].name);
+            let told = |f: &Finding| f.kind == "low end" && [&track.name, kick].iter().all(|n| f.tracks.contains(n));
+            if lost.len() < 3 || lost.len() as f32 <= UNDER_THE_KICK * own.len() as f32 || out.iter().any(told) {
+                continue;
+            }
+            let mut places: Vec<usize> = lost.iter().map(|a| self.place(a.0)).collect();
+            places.dedup();
+            let at = places[0]..places[0] + 1;
+            out.push(Finding {
+                weight: 0.5 * ATTACKS * places.len() as f32 / self.places.len() as f32,
+                kind: "under the kick",
+                tracks: vec![track.name.clone(), kick.clone()],
+                text: format!(
+                    "{} of {} attacks of {} start under the kick of {kick} and are not heard on their own, the first in {}: \
+                     meant?",
+                    lost.len(),
+                    own.len(),
+                    track.name,
+                    self.say(&at, 1),
+                ),
+                at: Some(at),
+                // (louder does not separate the two)
+                advice: Some(Advice::Try(match track.ducks {
+                    true => format!("if not, a deeper duck= on {}, or its notes a sixteenth later", track.name),
+                    false => format!(
+                        "if not, {} with duck=0.5 duck_from={kick}.BD, or its notes a sixteenth later",
+                        track.name
+                    ),
+                })),
             });
         }
     }

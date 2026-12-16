@@ -1299,27 +1299,31 @@ mod tests {
         assert_eq!(gone.findings.iter().filter(of_the_harp).count(), 1, "{:?}", gone.findings);
     }
 
-    /// A bass note that starts with the kick is covered by it: no finding.
+    /// A bass note that starts with the kick is covered by it: no lost attack,
+    /// and a question when it is so for most of them.
     #[test]
     fn a_kick_may_cover_the_bass_it_plays_with() {
         let hit = |t: f32| (-(t % 1.0) * 9.0).exp();
         let kick = |t: f32| both(0.5 * hit(t) * sine(100.0, t));
         let bass = |t: f32| both(0.05 * hit(t) * sine(104.0, t) + 0.005 * sine(3000.0, t));
         let beat = crate::drums::DRUM_CHANNEL;
-        let lost = |late: f64| {
-            let of = |channel: u16, late: f64, kick: bool| {
-                (0..SECONDS).map(move |k| {
+        // is it told as lost attacks, and as a question about the kick?
+        let told = |late: f64, every: usize| {
+            let of = |channel: u16, late: f64, kick: bool, every: usize| {
+                (0..SECONDS).step_by(every).map(move |k| {
                     let at = k as f64 + late;
                     Note { held: false, kick, ..note(channel, at, at + 0.9, 38.0) }
                 })
             };
             // (and a hat with every bass note, which is no excuse)
-            let notes = of(beat, late, true).chain(of(beat, 0.0, false)).chain(of(2, 0.0, false)).collect();
+            let hats = of(beat, 0.0, false, 1);
+            let notes = of(beat, late, true, every).chain(hats).chain(of(2, 0.0, false, 1)).collect();
             let account = song_with(&[("beat", beat, &kick), ("bass", 2, &bass)], notes).account();
-            account.findings.iter().any(|f| f.kind == "attacks")
+            ["attacks", "under the kick"].map(|kind| account.findings.iter().any(|f| f.kind == kind))
         };
-        // (the same sound, with the kick written elsewhere)
-        assert!(!lost(0.0) && lost(0.05) && lost(-0.1));
+        assert_eq!(told(0.0, 1), [false, true]);
+        // (the same sound, with the kick written elsewhere, or with every third note)
+        assert_eq!([told(0.05, 1), told(-0.1, 1), told(0.0, 3)], [[true, false]; 3]);
     }
 
     /// Two tracks on one key, one of them 30 cents flat; a key that makes no
