@@ -126,6 +126,8 @@ pub mod logic;
 pub mod editor;
 #[cfg(feature = "editor")]
 pub mod raster;
+#[cfg(all(target_os = "macos", any(feature = "au", all(feature = "plugin", feature = "editor"))))]
+mod mac_view;
 
 #[cfg(feature = "plugin")]
 mod plugin;
