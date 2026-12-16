@@ -9,10 +9,11 @@
 // in after launch starts playing without a restart, and a keyboard pulled
 // mid-chord has its notes released instead of ringing forever.
 //
-// There is no "unconnected" state to get wrong: the handler cannot be built
-// without a VoiceManager, and it connects to everything it can see.
+// The handler cannot be built without a VoiceManager, and it connects to
+// everything it can see. A system whose MIDI service doesn't answer is one
+// where it sees nothing yet: Patina opens without it.
 
-use midir::{Ignore, MidiInput, MidiInputConnection};
+use midir::{Ignore, InitError, MidiInput, MidiInputConnection};
 use midly::{live::LiveEvent, MidiMessage};
 use parking_lot::Mutex;
 use std::error::Error;
@@ -49,34 +50,60 @@ struct OpenPort {
 pub struct MidiHandler {
     voice_manager: Arc<Mutex<VoiceManager>>,
     /// One long-lived client used only to enumerate ports on each re-scan.
-    scanner: MidiInput,
+    /// None while the system's MIDI service doesn't answer.
+    scanner: Option<MidiInput>,
+    start: fn() -> Result<MidiInput, InitError>,
+    /// Re-scans without a client so far.
+    missed: u32,
     ports: Vec<OpenPort>,
 }
 
 impl MidiHandler {
     /// Builds the handler and connects to every MIDI input currently present.
     ///
-    /// Fails only if the OS MIDI system itself cannot be initialised; a port
-    /// that refuses to open is logged and skipped so one bad device never
-    /// takes the keyboard with it.
-    pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Result<Self, Box<dyn Error>> {
+    /// A port that refuses to open is logged and skipped so one bad device
+    /// never takes the keyboard with it, and without the OS MIDI system the
+    /// window's own keys still play.
+    pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        Self::with(voice_manager, || MidiInput::new("patina_midi_scan"))
+    }
+
+    fn with(
+        voice_manager: Arc<Mutex<VoiceManager>>,
+        start: fn() -> Result<MidiInput, InitError>,
+    ) -> Self {
         let mut handler = Self {
             voice_manager,
-            scanner: MidiInput::new("patina_midi_scan")?,
+            scanner: None,
+            start,
+            missed: 0,
             ports: Vec::new(),
         };
         handler.refresh();
-        if handler.ports.is_empty() {
+        if handler.scanner.is_none() {
+            eprintln!("No MIDI: the system's MIDI service does not answer. Patina plays without it and will ask again.");
+        } else if handler.ports.is_empty() {
             println!("No MIDI input devices found — plug a keyboard in and it will connect.");
         }
-        Ok(handler)
+        handler
     }
 
     /// Re-scans the MIDI inputs: opens ports that appeared, closes ports that
     /// vanished (releasing any notes they were holding), leaves the rest alone.
     /// Cheap enough to call every second from the UI thread.
     pub fn refresh(&mut self) {
-        let present = self.scanner.ports();
+        if self.scanner.is_none() {
+            // The first scan asks, then the 2nd, 4th, 8th ...: a service that
+            // is only slow is there soon, one that is missing costs nothing
+            self.missed += 1;
+            if self.missed.is_power_of_two() {
+                self.scanner = (self.start)().ok();
+            }
+        }
+        let Some(scanner) = &self.scanner else {
+            return;
+        };
+        let present = scanner.ports();
 
         // Close what disappeared, and let go of its notes.
         let mut i = 0;
@@ -97,7 +124,7 @@ impl MidiHandler {
             if self.ports.iter().any(|open| open.port == port) {
                 continue;
             }
-            let name = match self.scanner.port_name(&port) {
+            let name = match scanner.port_name(&port) {
                 Ok(name) => name,
                 Err(e) => {
                     eprintln!("Could not read MIDI input name: {e}");
@@ -226,6 +253,24 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// It quit before its window came whenever the MIDI service was slow.
+    #[test]
+    fn patina_opens_without_midi_and_asks_again() {
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut midi = MidiHandler::with(vm, || {
+            ASKED.fetch_add(1, Ordering::Relaxed);
+            Err(InitError)
+        });
+        assert_eq!(ASKED.load(Ordering::Relaxed), 1);
+        for _ in 0..9 {
+            midi.refresh();
+        }
+        assert_eq!(ASKED.load(Ordering::Relaxed), 4, "at scans 1, 2, 4 and 8 of 10");
+        assert!(midi.ports.is_empty());
+    }
 
     #[test]
     fn disconnect_releases_notes_already_lifted_under_sustain() {
