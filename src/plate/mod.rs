@@ -618,7 +618,7 @@ impl PlateInstrument {
     }
 
     /// The plate of fundamental hz: the one ringing at that pitch, a free
-    /// one, or the quietest (one just taken is silent, and still to be heard).
+    /// one, or the quietest.
     fn plate(&mut self, hz: f64) -> usize {
         self.counter += 1;
         let same = |p: &Plate| p.active && (p.hz / hz).log2().abs() < 1e-4;
@@ -635,7 +635,7 @@ impl PlateInstrument {
             (0..self.plates.len())
                 .min_by(|&a, &b| {
                     let (a, b) = (&self.plates[a], &self.plates[b]);
-                    (!a.keys.is_empty(), a.n == 0, level(a)).partial_cmp(&(!b.keys.is_empty(), b.n == 0, level(b))).unwrap()
+                    (!a.keys.is_empty(), level(a)).partial_cmp(&(!b.keys.is_empty(), level(b))).unwrap()
                 })
                 .unwrap()
         };

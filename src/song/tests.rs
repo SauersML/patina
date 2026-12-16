@@ -1554,16 +1554,6 @@ fn drum_tracks_trigger_the_rhythm_section() {
     assert!(all_drum, "kit= tracks must route every note to the board");
     // Drum names outside a kit= track stay errors
     assert!(parse_song("bpm 120\ntrack a\nBD\n").is_err());
-    // A drum with a name but no sound yet says so, rather than resting
-    for voice in crate::drums::DrumVoice::ALL.into_iter().filter(|v| !v.has_sound()) {
-        let name = format!("{voice:?}");
-        let played = format!("track beat kit=909\n{name}\n");
-        let ducked = format!("track beat kit=909\nBD\ntrack a duck=0.5 duck_from=beat.{name}\nC4\n");
-        for song in [played, ducked] {
-            let err = parse_song(&song).err().expect("a drum without a sound plays");
-            assert!(err.contains("has no") && err.contains(&name), "{err}");
-        }
-    }
     // Another kit name is refused, not ignored
     assert!(parse_song("bpm 120\ntrack beat kit=808\nBD\n").is_err());
 

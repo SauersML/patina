@@ -1560,6 +1560,7 @@ pub struct VoiceManager {
     bend_smooth_k: f32,
     mod_wheel: f32,
     pedal_down: bool,
+    sustained: [bool; 128],
     /// Every key down on each channel, oldest first. On a mono channel
     /// this is the SH-101's note stack: last-note priority, and lifting
     /// the sounding key falls back to the newest key still down.
@@ -1702,6 +1703,7 @@ impl VoiceManager {
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
             pedal_down: false,
+            sustained: [false; 128],
             held_keys,
             note_counter: 0,
             samples_rendered: 0,
@@ -2616,6 +2618,8 @@ impl VoiceManager {
         }
         self.note_counter += 1;
         let age = self.note_counter;
+        // A fresh press owns the note again; it is no longer the pedal's
+        self.sustained[note as usize] = false;
         // Onto the channel's key stack. Whether another key was already
         // down is what makes a mono note legato.
         let keys = self.held_keys.entry(channel).or_default();
@@ -2979,16 +2983,18 @@ impl VoiceManager {
     /// selects. While the sustain pedal is down, released keys keep
     /// ringing: the release is deferred until the pedal lifts.
     fn release_note(&mut self, note: u8, on: impl Fn(u16) -> bool) {
-        let cards = self
+        let mut cards = self
             .voices
             .iter_mut()
             .filter(|v| v.is_held() && v.note == Some(note) && on(v.channel()));
-        for voice in cards {
-            if self.pedal_down {
-                voice.leave_to_pedal();
-            } else {
-                voice.release();
+        if self.pedal_down {
+            if cards.next().is_some() {
+                self.sustained[note as usize] = true;
             }
+            return;
+        }
+        for voice in cards {
+            voice.release();
         }
     }
 
@@ -3053,8 +3059,13 @@ impl VoiceManager {
         self.pedal_down = down;
         if !down {
             for voice in self.voices.iter_mut() {
-                voice.lift_pedal();
+                if let Some(note) = voice.note {
+                    if voice.is_held() && self.sustained[note as usize] {
+                        voice.release();
+                    }
+                }
             }
+            self.sustained = [false; 128];
         }
     }
 
@@ -4454,7 +4465,7 @@ impl VoiceManager {
 
     /// The panel pads' LEDs: each voice's VCA on whichever board rings
     /// loudest, so a song's second and third kits light the pads too.
-    pub fn drum_activity(&self) -> [f32; DrumVoice::COUNT] {
+    pub fn drum_activity(&self) -> [f32; 6] {
         let mut levels = self.drums.activity();
         for (_, board) in &self.kits {
             for (level, other) in levels.iter_mut().zip(board.activity()) {

@@ -4116,14 +4116,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         let filter = match part {
             None => KeyFilter::Any,
             Some("onset") => KeyFilter::Onset,
-            Some(p) => {
-                let kit = crate::drums::kit_for_channel(source);
-                let drum = kit.map_or(Ok(None), |_| drum_named(p)).map_err(&e)?;
-                match drum {
-                    Some(voice) => KeyFilter::Drum(voice),
-                    None => KeyFilter::Note(parse_note(p).map_err(&e)?),
-                }
-            }
+            Some(p) => match crate::drums::kit_for_channel(source)
+                .and_then(|_| crate::drums::DrumVoice::from_name(p))
+            {
+                Some(voice) => KeyFilter::Drum(voice),
+                None => KeyFilter::Note(parse_note(p).map_err(e)?),
+            },
         };
         mix.duck_keys.push((
             channel,
@@ -5502,14 +5500,6 @@ fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
-/// A drum by its name, or None. A drum without a sound yet is an error.
-fn drum_named(s: &str) -> Result<Option<crate::drums::DrumVoice>, String> {
-    match crate::drums::DrumVoice::from_name(s) {
-        Some(voice) if !voice.has_sound() => Err(format!("the kit has no {voice:?} yet ('{s}')")),
-        voice => Ok(voice),
-    }
-}
-
 /// Parse one note-track token into
 /// (notes, duration-in-beats, velocity, timing-shift).
 /// An empty notes list is a rest. On drum tracks the instrument names
@@ -5559,8 +5549,8 @@ fn parse_note_token(
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
         if drums {
-            if let Some(voice) = drum_named(s)? {
-                return Ok((voice.gm_note(), Fine::Key));
+            if let Some(n) = crate::drums::note_from_name(s) {
+                return Ok((n, Fine::Key));
             }
         }
         parse_pitch(s)

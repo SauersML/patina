@@ -171,11 +171,6 @@ impl MasterPeak {
         }
     }
 
-    /// How many samples late the limiter hands the mix on.
-    pub fn latency(&self) -> usize {
-        self.delay.len()
-    }
-
     pub fn is_active(&self) -> bool {
         self.clip_on || self.limit_on
     }
