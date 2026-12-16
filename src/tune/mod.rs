@@ -767,6 +767,39 @@ pub fn target_curve(an: &Analysis, plans: &[Plan]) -> Vec<f64> {
     q
 }
 
+/// Formant (semitones) and gain (a factor, so that a note can be off) per
+/// frame. A note's settings fade out over 20 ms beyond its ends. Where two
+/// notes' ramps lie on top of each other they share the frame, so neighbours
+/// with the same setting keep it across their border.
+fn throat_and_level(
+    notes: &[Note],
+    plans: &[Plan],
+    frames: usize,
+    hop: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let mut formant = vec![0.0f64; frames];
+    let mut gain = vec![0.0f64; frames];
+    let mut share = vec![0.0f64; frames];
+    let ramp = (0.02 / hop).max(1.0);
+    for (note, p) in notes.iter().zip(plans) {
+        let a = note.a as f64 - ramp;
+        let b = note.b as f64 + ramp;
+        for j in (a.max(0.0) as usize)..(b.min(frames as f64) as usize) {
+            let jf = j as f64;
+            let w = ((jf - a) / ramp).min((b - jf) / ramp).clamp(0.0, 1.0);
+            share[j] += w;
+            formant[j] += w * p.formant;
+            gain[j] += w * (10f64.powf(p.gain_db / 20.0) - 1.0);
+        }
+    }
+    for j in 0..frames {
+        let w = share[j].max(1.0);
+        formant[j] /= w;
+        gain[j] = 1.0 + gain[j] / w;
+    }
+    (formant, gain)
+}
+
 /// Correct a take: plans in, audio out.
 pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Corrected {
     let rate = an.rate as f64;
@@ -811,24 +844,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
         let f = x - j as f64;
         v[j] * (1.0 - f) + v[j + 1] * f
     };
-    // formant (semitones) and gain (a factor, so that a note can be off) per
-    // frame, ramped 20 ms at note edges
-    let mut formant = vec![0.0f64; n];
-    let mut gain = vec![1.0f64; n];
-    let ramp = (0.02 / hop).max(1.0);
-    for (note, p) in an.notes.iter().zip(plans) {
-        if p.formant == 0.0 && p.gain_db == 0.0 {
-            continue;
-        }
-        let a = note.a as f64 - ramp;
-        let b = note.b as f64 + ramp;
-        for j in (a.max(0.0) as usize)..(b.min(n as f64) as usize) {
-            let jf = j as f64;
-            let w = ((jf - a) / ramp).min((b - jf) / ramp).clamp(0.0, 1.0);
-            formant[j] += w * p.formant;
-            gain[j] *= 1.0 + w * (10f64.powf(p.gain_db / 20.0) - 1.0);
-        }
-    }
+    let (formant, gain) = throat_and_level(&an.notes, plans, n, hop);
     // analysis marks over the voiced runs (bridged gaps follow the filled line)
     let runs_s: Vec<(f64, f64)> = an
         .runs
@@ -1304,6 +1320,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tied_notes_with_the_same_setting_keep_it_across_their_border() {
+        let x = sing(&|t| if t < 0.5 { 6000.0 } else { 6200.0 }, 1.0, 24000.0);
+        let an = analyze(&x, 24000);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let (first, second) = (&an.notes[0], &an.notes[1]);
+        let set = |which: &str| {
+            let mut s = NoteSettings::default();
+            assert!(s.parse_option("formant=2").unwrap());
+            assert!(s.parse_option("note_gain=6").unwrap());
+            let req = Request {
+                edits: vec![(Select::parse(which).unwrap(), s)],
+                ..Default::default()
+            };
+            let plans = plan(&an, &req, &|_| 0.5).0;
+            throat_and_level(&an.notes, &plans, an.track.len(), an.track.hop)
+        };
+        // the same on both: flat from the first note's start to the second's end
+        let (formant, gain) = set("all");
+        for j in first.a..second.b {
+            assert!((formant[j] - 2.0).abs() < 1e-9, "{}: {} st", j, formant[j]);
+            assert!((gain[j] - 1.99526).abs() < 1e-4, "{}: x{}", j, gain[j]);
+        }
+        // on the second only: no jump, and the first keeps its own up to 20 ms
+        // before the border
+        let (formant, gain) = set("2");
+        for j in first.a + 1..second.b {
+            let step = (formant[j] - formant[j - 1]).abs();
+            assert!(step < 0.75, "{}: a step of {} st", j, step);
+        }
+        let away = (0.02 / an.track.hop).ceil() as usize;
+        assert_eq!((formant[first.b - away], gain[first.b - away]), (0.0, 1.0));
+        assert!((formant[second.a + away] - 2.0).abs() < 1e-9);
     }
 
     #[test]
