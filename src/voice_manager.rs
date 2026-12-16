@@ -3527,6 +3527,7 @@ impl VoiceManager {
     /// the vocoder, twenty-odd filters a sample, to put out zero. (A song
     /// that will speak wakes it at the downbeat, so its breath and vibrato
     /// have run as long as they always had.)
+    // (choosing a circuit does not: without a voice all four are silent)
     pub(crate) fn wake_vox(&mut self) {
         if !self.vox_awake {
             self.vox_awake = true;
@@ -4486,18 +4487,21 @@ mod tests {
     use super::*;
 
     /// The voice box is left out until something speaks, and no sample shows
-    /// it: at rest it only ever added zeros.
+    /// it: at rest every one of its circuits only ever added zeros.
     #[test]
     fn an_unused_voice_box_is_left_out_without_a_trace() {
-        let render = |awake: bool| -> Vec<(u32, u32)> {
+        let render = |mode: f32, awake: bool| -> Vec<(u32, u32)> {
             let mut vm = VoiceManager::new(48000.0, 4);
+            vm.set_vox_mode(mode);
             if awake {
                 vm.wake_vox();
             }
             vm.note_on(60, 0.8);
             (0..4800).map(|_| vm.render_next()).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
         };
-        assert!(render(true) == render(false));
+        for mode in [0.0, 1.0, 2.0, 3.0] {
+            assert!(render(mode, true) == render(mode, false), "circuit {mode}");
+        }
 
         let mut vm = VoiceManager::new(48000.0, 4);
         vm.note_on(60, 0.8);
