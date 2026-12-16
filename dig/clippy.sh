@@ -11,7 +11,7 @@ sccache --show-stats > /dev/null 2>&1 || export RUSTC_WRAPPER= CARGO_BUILD_RUSTC
 OUT="$W/clippy.txt"; : > "$OUT"
 say() { echo "$*" | tee -a "$OUT"; }
 cargo clippy -V > "$W/version.txt" 2>&1 || { say "DID NOT RUN: no clippy here"; cat "$W/version.txt" | tee -a "$OUT"; exit 1; }
-say "$(uname -srm), $(rustc -V), $(cat "$W/version.txt"), $(git rev-parse HEAD~1)"
+say "$(uname -srm), $(rustc -V), $(cat "$W/version.txt"), 0ce0d6a4 under $(git rev-parse HEAD)"
 BAD=0
 look() { # name | title | features | what goes to clippy itself
   local name=$1 title=$2 features=$3 code more=()
@@ -24,7 +24,7 @@ look() { # name | title | features | what goes to clippy itself
   python3 "$HERE/clippy_errors.py" "$W" "$title" "$code" ${more[@]+"${more[@]}"} < "$W/$name.json" | tee -a "$OUT"
   # an error that isn't clippy's: a library the machine lacks, a build script that stopped
   if [ "$code" -ne 0 ]; then grep -v '^ *\(Compiling\|Checking\|Downloaded\|Downloading\|Finished\|Blocking\|Updating\|Locking\|Adding\) ' "$W/$name.err" | grep -v '^ *$' | tail -25 | cut -c1-300 | sed 's/^/    | /' | tee -a "$OUT"; fi
-  if ! grep -q '"package_id":"[^"]*patina[^"]*"' "$W/$name.json"; then say "    CLIPPY NEVER GOT TO PATINA with $features"; BAD=1; fi
+  if ! grep -q '"package_id": *"[^"]*patina[^"]*"' "$W/$name.json"; then say "    CLIPPY NEVER GOT TO PATINA with $features"; BAD=1; fi
 }
 for f in app plugin,editor au,editor; do
   n=${f/,/-}
