@@ -66,9 +66,13 @@ format for programmatic playback and parameter automation.
 
 ### The app from a release
 
-Without Rust and without a DAW: download the app for your system, unpack it and
-open it. It is silent until you play, on the keys in its window or on a MIDI
-keyboard.
+Without Rust and without a DAW: download the app for your system from the
+[releases](https://github.com/SauersML/patina/releases), unpack it and open it.
+It is silent until you play, on the keys in its window or on a MIDI keyboard.
+
+**There is no release yet.** Until there is, the newest green
+[build of main](https://github.com/SauersML/patina/actions/workflows/build.yml?query=branch%3Amain+is%3Asuccess)
+has the same files under "Artifacts", for anybody signed in to GitHub.
 
 - **macOS** (11 or newer, Apple Silicon and Intel), `Patina-app-macos.zip`. **The first start
   is refused:** Patina is not signed with an Apple developer certificate, and
