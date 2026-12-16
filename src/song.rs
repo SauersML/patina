@@ -434,7 +434,10 @@
 // vox_formant (semitones, -24..24: the voice's throat moved without its
 // pitch — the formant voice's resonances scale, a wav= recording plays
 // through throat-only PSOLA; -5 is a bigger mouth, +5 a smaller one),
-// glide (portamento seconds, 0 = off), mono (1 = one voice per track,
+// glide (from the track's last note, seconds per octave, 0 = off; the
+// notes of a chord start in tune; `glide_from=any` on the track line: from
+// the last note of any synth track, and a chord's first note slides too),
+// mono (1 = one voice per track,
 // last-note priority, overlapping notes slur legato; plain sets),
 // vel_amp (0..1 how far a soft strike drops the level, default 0.7),
 // vel_filter (octaves the velocity swing moves the cutoff, default
@@ -1187,6 +1190,8 @@ pub struct SongMix {
     pub buses: Vec<(u16, Vec<u16>)>,
     /// `duck_at=`: strips keyed by the song's listed hits.
     pub duck_lists: Vec<u16>,
+    /// `glide_from=any`: tracks that glide from the last note of any track.
+    pub glide_from_any: Vec<u16>,
     /// `wow=` `flutter=` `age=` `hiss=`: (channel, how late its tape plays);
     /// found by worn::even_out.
     pub worn: Vec<(u16, u32)>,
@@ -1523,6 +1528,9 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     }
     for &channel in &song.mix.duck_lists {
         vm.set_duck_listed(channel);
+    }
+    for &channel in &song.mix.glide_from_any {
+        vm.set_glide_from_any(channel);
     }
     for (channel, shaper) in &song.mix.shapers {
         vm.set_shaper(*channel, shaper.clone());
@@ -2746,6 +2754,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut track_spec_from: Option<String> = None;
                 let mut track_body: Option<String> = None;
                 let mut track_pitches: Option<Vec<f32>> = None;
+                let mut glide_from_any = false;
                 let mut shape_spec: Option<String> = None;
                 let mut shape_beats: Option<f64> = None;
                 // A physical-model instrument: its body, its excite source
@@ -2905,6 +2914,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         track_body = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("gran_pitches=") {
                         track_pitches = Some(parse_pitch_set(v).map_err(err)?);
+                    } else if let Some(v) = opt.strip_prefix("glide_from=") {
+                        if v != "any" {
+                            return Err(err(format!(
+                                "glide_from={v}: only glide_from=any is known, the last note of any synth \
+                                 track; without it a note glides from its own track's last"
+                            )));
+                        }
+                        glide_from_any = true;
                     } else if let Some(v) = opt.strip_prefix("shape=") {
                         shape_spec = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("shape_beats=") {
@@ -3585,6 +3602,15 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
                 if track_tuning.is_some() && slice_track.is_some() {
                     return Err(err("a slice track plays slice picks, not pitches: no tuning=".into()));
+                }
+                if glide_from_any {
+                    let synth = crate::drums::kit_for_channel(channel).is_none()
+                        && crate::sampler::slot_for_channel(channel).is_none()
+                        && crate::physical::instrument_for_channel(channel).is_none();
+                    if !synth {
+                        return Err(err("glide_from= needs a synth track, no other has `glide`".into()));
+                    }
+                    mix.glide_from_any.push(channel);
                 }
                 if let Some(spec) = shape_spec {
                     let shaper = crate::inserts::Shaper::parse(&spec, shape_beats).map_err(err)?;

@@ -140,6 +140,7 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         events.extend(twins.map(|kind| SongEvent { time, kind }));
     }
     song.events = events;
+    // (not `glide_from_any`: a player's keys glide from the player's last)
     let mix = &mut song.mix;
     also(&mut mix.duck_keys, track, channel, |k| &mut k.0);
     also(&mut mix.duck_lists, track, channel, |c| c);
