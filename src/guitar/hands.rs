@@ -8,8 +8,14 @@
 
 use super::STRINGS;
 
+/// The lowest string. (String 0 is the highest.)
+const LOWEST: usize = STRINGS - 1;
+
 /// The highest fret a key is played on.
 const LAST_FRET: f32 = 19.0;
+/// Semitones the lowest string is let down for a key below it: guitarists tune
+/// it to D for just these notes.
+const LET_DOWN: f32 = 2.0;
 /// Frets between the lowest and the highest finger of a grip.
 const STRETCH: f32 = 4.0;
 /// Semitones a finger hammers on or pulls off without the hand moving.
@@ -68,6 +74,8 @@ pub struct Hands {
     hand: f32,
     /// The string played last.
     last: usize,
+    /// Semitones the lowest string is let down now.
+    down: f32,
     grips: u32,
     legato: bool,
     slide: bool,
@@ -85,9 +93,13 @@ impl Hands {
         }
     }
 
-    /// How far the strings are bent and how far they swing, in semitones.
-    pub fn sway(&self) -> (f32, f32) {
-        (self.bend, self.vibrato)
+    /// How far string `s` is bent and how far it swings, in semitones.
+    pub fn sway(&self, s: usize) -> (f32, f32) {
+        (self.bend - self.down_on(s), self.vibrato)
+    }
+
+    fn down_on(&self, s: usize) -> f32 {
+        if s == LOWEST { self.down } else { 0.0 }
     }
 
     /// The key string `s` sounds.
@@ -146,7 +158,7 @@ impl Hands {
                 self.strings[s].key = self.strings[s].under.take();
                 moves[s] = Some(match (was, self.strings[s].key) {
                     // (as loud as the line it belongs to)
-                    (Some(was), Some(back)) => finger(was, back, back as f32 - open[s], vel),
+                    (Some(was), Some(back)) => finger(was, back, back as f32 - open[s] + self.down_on(s), vel),
                     _ => Move::Lift,
                 });
             }
@@ -171,7 +183,11 @@ impl Hands {
             };
             taken |= 1 << on;
             let (key, vel) = keys[i];
-            let fret = key as f32 - open[on];
+            let above = key as f32 - open[on];
+            if on == LOWEST {
+                self.down = (-above).max(0.0);
+            }
+            let fret = above.max(0.0);
             self.strings[on] = Held { key: Some(key), under: None, vel, up: false, grip: self.grips };
             self.last = on;
             self.reach_to(fret);
@@ -183,8 +199,9 @@ impl Hands {
     /// `key` on the string played last, without the other hand, if that string
     /// still sounds and the finger gets there.
     fn follow(&mut self, key: u8, vel: f32, open: &[f32; STRINGS]) -> Option<Move> {
+        let nut = open[self.last] - self.down_on(self.last);
         let string = &mut self.strings[self.last];
-        let (old, fret) = (string.key?, key as f32 - open[self.last]);
+        let (old, fret) = (string.key?, key as f32 - nut);
         let near = (key as f32 - old as f32).abs() <= REACH;
         if key == old || !(0.0..=LAST_FRET).contains(&fret) || !(self.slide || near) {
             return None;
@@ -206,10 +223,12 @@ impl Hands {
             let (mut cost, mut low, mut high) = (0.0, f32::MAX, 0.0f32);
             for (i, &(key, _)) in keys.iter().enumerate() {
                 let s = nth(grip, i);
-                let fret = key as f32 - open[s];
-                if !(0.0..=LAST_FRET).contains(&fret) {
+                let above = key as f32 - open[s];
+                let least = if s == LOWEST { -LET_DOWN } else { 0.0 };
+                if !(least..=LAST_FRET).contains(&above) {
                     continue 'grips;
                 }
+                let fret = above.max(0.0);
                 if fret > 0.0 {
                     (low, high) = (low.min(fret), high.max(fret));
                 }
@@ -310,9 +329,30 @@ mod tests {
     #[test]
     fn a_grip_for_two_pianists_keeps_what_it_can() {
         let mut hands = Hands::default();
-        assert_eq!(grip(&mut hands, &[39]), "x x x x x x");
+        assert_eq!(grip(&mut hands, &[37]), "x x x x x x");
         let far = grip(&mut hands, &[41, 58, 76, 83]);
         assert_eq!(far.split(' ').filter(|f| *f != "x").count(), 4, "{far}");
+    }
+
+    /// D and D sharp lie below the low E. Its string is let down for them, stays
+    /// there while fingers move on it, and is up again for the next pluck.
+    #[test]
+    fn the_lowest_string_goes_down_to_d() {
+        let mut hands = Hands::default();
+        assert_eq!(grip(&mut hands, &[38, 45, 50, 57, 62, 66]), "0 0 0 2 3 2");
+        hands.set(Gesture::Bend(0.5));
+        assert_eq!((hands.sway(5).0, hands.sway(4).0), (-1.5, 0.5));
+        assert_eq!(grip(&mut hands, &[40]), "0 x x x x x");
+        assert_eq!(hands.sway(5).0, 0.5);
+
+        // (no finger gets below an open string, so this one is plucked)
+        hands.set(Gesture::Legato(true));
+        assert_eq!(grip(&mut hands, &[39]), "0 x x x x x");
+        hands.press(41, 0.4);
+        assert_eq!(hands.moves(&OPEN)[5], Some(Move::Hammer { fret: 2.0, vel: 0.4 }));
+        assert_eq!(hands.sway(5).0, -0.5);
+        hands.lift(41);
+        assert_eq!(hands.moves(&OPEN)[5], Some(Move::Pull { fret: 0.0, vel: 0.4 }));
     }
 
     /// The same key lies elsewhere when the hand is up the neck.
