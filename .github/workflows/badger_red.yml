@@ -1,0 +1,32 @@
+name: badger, red main
+
+# How far off a loud bowed plate is after a bend, on an Apple and on an ARM Linux machine. On this lab branch only, never on main.
+on:
+  push:
+    branches: ["lab/bug-badger-red-main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: badger-red-main
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: the look, and the two tests three ways
+        run: bash dig/red.sh "$RUNNER_TEMP/red"

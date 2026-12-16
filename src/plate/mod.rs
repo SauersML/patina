@@ -1289,6 +1289,69 @@ mod tests {
         1200.0 * (heard / hz).log2()
     }
 
+    /// (A look, not a test: it prints and passes. Three rulers on the same
+    /// seconds: the sound's zero crossings, the bowed mode's, and how fast the
+    /// sound's own component at the wanted pitch turns.)
+    #[test]
+    fn how_the_bend_settles() {
+        use std::f64::consts::TAU;
+        for (key, hz, vel, by) in [
+            (50, 146.83, 0.7, 1.0),
+            (50, 146.83, 0.3, 1.0),
+            (50, 146.83, 1.0, 1.0),
+            (45, 110.0, 0.7, 1.0),
+            (57, 220.0, 0.7, 2.0),
+            (62, 293.66, 0.7, -1.0),
+        ] {
+            let mut p = plate(17.0);
+            p.p.excite = 1;
+            p.note_on(key, hz, vel);
+            run(&mut p, 1.0);
+            p.bend(key, by, 0.5, 1.0);
+            run(&mut p, 0.5);
+            let want = if by == 1.0 && key == 50 { 155.56 } else { hz * (by as f64 / 12.0).exp2() };
+            for second in 1..=6 {
+                let mode = p.plates[0].bows[0].target;
+                let (mut sound, mut swing) = (Vec::new(), Vec::new());
+                for _ in 0..48000 {
+                    sound.push(p.render(0.0).0 as f64);
+                    swing.push(p.plates[0].q[mode]);
+                }
+                // cents, how many crossings, the shortest way from one to the next in swings
+                let cross = |x: &[f64]| {
+                    let at: Vec<f64> =
+                        (1..x.len()).filter(|&n| x[n - 1] < 0.0 && x[n] >= 0.0).map(|n| n as f64 - x[n] / (x[n] - x[n - 1])).collect();
+                    if at.len() < 2 {
+                        return (f64::NAN, at.len(), f64::NAN);
+                    }
+                    let heard = (at.len() - 1) as f64 * 48000.0 / (at[at.len() - 1] - at[0]);
+                    let gap = at.windows(2).map(|w| w[1] - w[0]).fold(f64::MAX, f64::min) * want / 48000.0;
+                    (1200.0 * (heard / want).log2(), at.len(), gap)
+                };
+                let turned: Vec<(f64, f64)> = (0..46)
+                    .map(|k| {
+                        (0..4800).fold((0.0, 0.0), |z, j| {
+                            let n = 960 * k + j;
+                            let x = sound[n] * (0.5 - 0.5 * (TAU * j as f64 / 4800.0).cos());
+                            let (s, c) = (TAU * want * n as f64 / 48000.0).sin_cos();
+                            (z.0 + x * c, z.1 - x * s)
+                        })
+                    })
+                    .collect();
+                let (re, im) = turned
+                    .windows(2)
+                    .map(|w| (w[1].0 * w[0].0 + w[1].1 * w[0].1, w[1].1 * w[0].0 - w[1].0 * w[0].1))
+                    .fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+                let part = 1200.0 * (1.0 + im.atan2(re) / TAU * 50.0 / want).log2();
+                let ((s, ns, gap), (m, nm, _)) = (cross(&sound), cross(&swing));
+                println!(
+                    "BEND {key} vel {vel} by {by:+} second {second}: sound {s:+9.4} ({ns} crossings, shortest {gap:.3}), mode {m:+9.4} ({nm}), component {part:+9.4} cents, stretching {}",
+                    p.plates[0].stretching
+                );
+            }
+        }
+    }
+
     /// `D3>D#3`, loud: the ear that keeps the note in tune follows the bend.
     #[test]
     fn a_loud_bowed_note_keeps_its_bend() {
