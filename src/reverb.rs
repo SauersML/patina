@@ -20,6 +20,7 @@
 // the ear hears "air" instead of "metal".
 
 use crate::smoothing::flush;
+use crate::wrap;
 use std::f32::consts::TAU;
 
 const N: usize = 8;
@@ -63,7 +64,7 @@ impl DelayLine {
     #[inline]
     fn push(&mut self, x: f32) {
         self.buffer[self.write] = flush(x);
-        self.write = (self.write + 1) % self.buffer.len();
+        self.write = wrap::index(self.write + 1, self.buffer.len());
     }
 
     /// Read `delay` samples back (fractional, linear interpolation).
@@ -73,15 +74,15 @@ impl DelayLine {
         let delay = delay.clamp(1.0, (len - 2) as f32);
         let d0 = delay as usize;
         let frac = delay - d0 as f32;
-        let i0 = (len + self.write - 1 - d0) % len;
-        let i1 = (len + i0 - 1) % len;
+        let i0 = wrap::index(len + self.write - 1 - d0, len);
+        let i1 = wrap::index(len + i0 - 1, len);
         self.buffer[i0] * (1.0 - frac) + self.buffer[i1] * frac
     }
 
     #[inline]
     fn read_int(&self, delay: usize) -> f32 {
         let len = self.buffer.len();
-        let i = (len + self.write - 1 - delay.min(len - 2)) % len;
+        let i = wrap::index(len + self.write - 1 - delay.min(len - 2), len);
         self.buffer[i]
     }
 }
@@ -368,7 +369,7 @@ impl Reverb {
         // Tank read: every line slowly modulated (MOD_RATES)
         let mut outs = [0.0f32; N];
         for i in 0..N {
-            self.lfo_phase[i] = (self.lfo_phase[i] + self.lfo_inc[i]) % 1.0;
+            self.lfo_phase[i] = wrap::phase(self.lfo_phase[i] + self.lfo_inc[i]);
             let delay = self.line_len[i] + self.mod_depth * (TAU * self.lfo_phase[i]).sin();
             let v = self.lines[i].read_frac(delay);
             let d = self.damping[i].process(v);

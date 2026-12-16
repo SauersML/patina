@@ -25,6 +25,7 @@
 // and an echo that drifts out of tune with the dry note blurs the line.
 
 use crate::smoothing::{approach, flush, one_pole};
+use crate::wrap;
 
 /// Longest delay the line holds, seconds (the knob's ceiling).
 pub const MAX_TIME_S: f32 = 2.5;
@@ -57,7 +58,7 @@ impl Line {
     #[inline]
     fn push(&mut self, x: f32) {
         self.buf[self.write] = flush(x);
-        self.write = (self.write + 1) % self.buf.len();
+        self.write = wrap::index(self.write + 1, self.buf.len());
     }
 
     /// The sample `delay` samples behind the most recent write, read with
@@ -70,7 +71,7 @@ impl Line {
         let t = delay - d;
         let d = d as usize;
         // index of the sample exactly `k` behind the last write
-        let at = |k: usize| self.buf[(len + self.write - 1 - k) % len];
+        let at = |k: usize| self.buf[wrap::index(len + self.write - 1 - k, len)];
         let (xm1, x0, x1, x2) = (at(d - 1), at(d), at(d + 1), at(d + 2));
         let c1 = 0.5 * (x1 - xm1);
         let c2 = xm1 - 2.5 * x0 + 2.0 * x1 - 0.5 * x2;

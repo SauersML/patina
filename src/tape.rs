@@ -59,6 +59,7 @@
 
 use crate::oxide::Oxide;
 use crate::rng::Rng;
+use crate::wrap;
 use std::f32::consts::PI;
 
 // --- Transport ---
@@ -494,7 +495,7 @@ impl Tape {
         // never reads stale audio out of the delay line
         self.buffer_left[self.write] = input_left;
         self.buffer_right[self.write] = input_right;
-        self.write = (self.write + 1) % self.size;
+        self.write = wrap::index(self.write + 1, self.size);
 
         let transport_on = self.wow + self.flutter + self.drive + self.age >= 1e-4;
         self.transport_mix = if transport_on {
@@ -718,7 +719,7 @@ impl Tape {
         let echo = self.print_buffer[ch][self.print_index];
         self.print_buffer[ch][self.print_index] = recorded;
         if ch == 1 {
-            self.print_index = (self.print_index + 1) % self.print_buffer[0].len();
+            self.print_index = wrap::index(self.print_index + 1, self.print_buffer[0].len());
         }
         let with_echo = recorded + self.print_lp[ch].process(echo) * self.print_level;
         let tape_signal = with_echo * self.dropout_env;
@@ -1217,14 +1218,15 @@ fn read_fractional(buffer: &[f32], write: usize, delay: f32, size: usize) -> f32
     // position (frac of the position, not of the delay — using delay.fract()
     // mirrors the sub-sample offset and clicks at every integer crossing).
     let pos = write as f32 - 1.0 - delay + 2.0 * size as f32;
-    let read = pos as usize % size;
+    // (between one lap and three; a NaN reads index 0)
+    let read = wrap::index((pos as usize).saturating_sub(size), size);
     let frac = pos.fract();
     cubic_interpolate(
         &[
-            buffer[(read + size - 1) % size],
+            buffer[wrap::index(read + size - 1, size)],
             buffer[read],
-            buffer[(read + 1) % size],
-            buffer[(read + 2) % size],
+            buffer[wrap::index(read + 1, size)],
+            buffer[wrap::index(read + 2, size)],
         ],
         frac,
     )

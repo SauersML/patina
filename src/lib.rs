@@ -86,6 +86,7 @@ pub mod vocoder;
 pub mod voice;
 pub mod voice_manager;
 pub mod vox;
+pub(crate) mod wrap;
 pub mod xmod;
 
 #[cfg(feature = "app")]

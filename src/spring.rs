@@ -16,6 +16,7 @@
 // which smears each echo into the characteristic descending "boing".
 
 use crate::smoothing::flush;
+use crate::wrap;
 use std::f32::consts::TAU;
 
 /// First-order allpass, H(z) = (a + z^-1) / (1 + a z^-1).
@@ -117,7 +118,7 @@ impl Spring {
         }
         v = self.damping.process(v);
         self.delay[self.idx] = flush(input + v * self.feedback);
-        self.idx = (self.idx + 1) % self.delay.len();
+        self.idx = wrap::index(self.idx + 1, self.delay.len());
         v
     }
 }

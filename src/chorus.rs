@@ -1,5 +1,6 @@
 use crate::rng::Rng;
 use crate::smoothing::flush;
+use crate::wrap;
 use std::f32::consts::PI;
 
 /// The BBD clock LFO is one shape, used by BOTH channels.
@@ -361,7 +362,7 @@ impl Chorus {
 
         self.buffer_left[self.index] = input_with_feedback_left;
         self.buffer_right[self.index] = input_with_feedback_right;
-        self.index = (self.index + 1) % self.size;
+        self.index = wrap::index(self.index + 1, self.size);
 
         let (left_output, right_output) =
             self.calculate_delay_samples(input_with_feedback_left, input_with_feedback_right);
@@ -412,28 +413,29 @@ impl Chorus {
             let pos_left = self.index as f32 - 1.0 - delay_left + 2.0 * self.size as f32;
             let pos_right = self.index as f32 - 1.0 - delay_right + 2.0 * self.size as f32;
 
-            let index_left = pos_left as usize % self.size;
-            let index_right = pos_right as usize % self.size;
+            // (both sit between one lap and three; a NaN reads index 0)
+            let index_left = wrap::index((pos_left as usize).saturating_sub(self.size), self.size);
+            let index_right = wrap::index((pos_right as usize).saturating_sub(self.size), self.size);
 
             let frac_left = pos_left.fract();
             let frac_right = pos_right.fract();
 
             let sample_left = cubic_interpolate(
                 &[
-                    self.buffer_left[(index_left + self.size - 1) % self.size],
+                    self.buffer_left[wrap::index(index_left + self.size - 1, self.size)],
                     self.buffer_left[index_left],
-                    self.buffer_left[(index_left + 1) % self.size],
-                    self.buffer_left[(index_left + 2) % self.size],
+                    self.buffer_left[wrap::index(index_left + 1, self.size)],
+                    self.buffer_left[wrap::index(index_left + 2, self.size)],
                 ],
                 frac_left,
             );
 
             let sample_right = cubic_interpolate(
                 &[
-                    self.buffer_right[(index_right + self.size - 1) % self.size],
+                    self.buffer_right[wrap::index(index_right + self.size - 1, self.size)],
                     self.buffer_right[index_right],
-                    self.buffer_right[(index_right + 1) % self.size],
-                    self.buffer_right[(index_right + 2) % self.size],
+                    self.buffer_right[wrap::index(index_right + 1, self.size)],
+                    self.buffer_right[wrap::index(index_right + 2, self.size)],
                 ],
                 frac_right,
             );
