@@ -506,9 +506,12 @@ fn timing(takes: &[Take]) {
         let mut rng = Rng::new(7);
         // per vowel: how it begins, off as sung, off as tuned, why
         let mut all: Vec<(char, f64, f64, usize)> = Vec::new();
+        // melodies sung, and those with more vowels over 50 ms than as sung
+        let (mut sung, mut worse) = (0, 0);
         for (take, an) in takes.iter().zip(&heard) {
             for _ in 0..3 {
                 let melody = missed(take, spread, &mut rng);
+                let first = all.len();
                 let req = tune::Request { timing: Some(1.0), melody: melody.clone(), ..Default::default() };
                 let (plans, warnings) = tune::plan(an, &req, &|_| 0.5);
                 // plan() says which notes had to wait. (A legato note always
@@ -537,6 +540,11 @@ fn timing(takes: &[Take]) {
                     };
                     all.push((n.onset, at - w.start, off, why));
                 }
+                let over = |pick: fn(&(char, f64, f64, usize)) -> f64| {
+                    all[first..].iter().filter(|v| pick(v).abs() > 0.05).count()
+                };
+                sung += 1;
+                worse += (over(|v| v.2) > over(|v| v.1)) as usize;
             }
         }
         let of = |pick: &dyn Fn(&(char, f64, f64, usize)) -> Option<f64>| -> String {
@@ -545,6 +553,7 @@ fn timing(takes: &[Take]) {
         println!("\nsung about {:.0} ms off", 1000.0 * spread);
         println!("  {:<44} {}", "as sung", of(&|v| Some(v.1)));
         println!("  {:<44} {}", "timing=1", of(&|v| Some(v.2)));
+        println!("  takes with more vowels over 50 ms than as sung: {worse} of {sung}");
         let late = |v: &&(char, f64, f64, usize)| v.2.abs() > 0.05;
         let bad = all.iter().filter(late).count().max(1);
         for (i, cause) in CAUSES.iter().enumerate() {
