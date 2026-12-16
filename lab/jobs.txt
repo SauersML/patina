@@ -1,0 +1,3 @@
+base dc3dbc0
+kit BD SD RS CP CH OH
+peek songs/*.song
