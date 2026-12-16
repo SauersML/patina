@@ -256,7 +256,17 @@ fn under(lane: Option<f32>, vel: f32) -> f32 {
 /// notes, whose soft ones take 0.1 to 0.3 s from -20 to -6 dB and whose loud ones
 /// are there within 0.1 s (the viola lies between its neighbours: not measured).
 /// The contrabass is slow enough by itself.
-fn swell(fam: Family, vel: f32, secs: f32) -> (f32, f32) {
+fn lab(k: &str, or: f32) -> f32 {
+    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
+}
+
+/// When a swell has come to the share `x`, s after it began (lab).
+fn there(held: f32, tau: f32, x: f32) -> f32 {
+    let left = ((1.0 - x) / held.max(1e-6)).min(1.0);
+    if lab("LAB_FORM", 0.0) > 0.5 { tau * (1.0 - left) } else { -tau * left.ln() }
+}
+
+fn swell(fam: Family, vel: f32, secs: f32, rest: f32) -> (f32, f32) {
     let (held, tau): (f32, f32) = match fam {
         Family::Violin => (0.75, 0.20),
         Family::Viola => (0.80, 0.25),
@@ -264,7 +274,9 @@ fn swell(fam: Family, vel: f32, secs: f32) -> (f32, f32) {
         Family::Bass => return (0.0, 1e-3),
     };
     // (nobody spends a short note arriving)
-    (held, (tau * ((1.0 - vel) / 0.6).clamp(0.0, 1.0) * secs.clamp(0.1, 1.0)).max(1e-3))
+    let need = lab("LAB_REST", 0.0);
+    let held = held * if need > 0.0 { (rest / need).clamp(0.0, 1.0) } else { 1.0 };
+    (held, (tau * lab("LAB_LONG", 1.0) * ((1.0 - vel) / 0.6).clamp(0.0, 1.0) * secs.clamp(0.1, 1.0)).max(1e-3))
 }
 
 /// A unit normal, limited to 2.5 sigma (nobody in a section is that far off).
@@ -652,6 +664,7 @@ enum Act {
         vib: Option<f32>,
         harmonic: Option<usize>,
         trem: Option<f32>,
+        swell: (f32, f32),
     },
     Vib(f32),
     Lift,
@@ -718,6 +731,7 @@ struct Player {
     /// Since the last note that began from rest, s, and how that one swells in.
     since: f32,
     swell: (f32, f32),
+    straight: bool,
     off: bool,
     damp: bool,
     /// How much shorter than its nominal length the ear asks the string to be.
@@ -914,10 +928,12 @@ impl Section {
                 let loud = under(self.dynamic, *vel);
                 let (start, change) = (0.012 + 0.45 * run_up(hz, loud), 0.025 + 0.030 * (1.0 - *vel) + (5.0 / hz).min(0.085));
                 // (one that swells in has a quarter of its sound on the beat)
-                let (held, tau) = swell(self.spec.family, loud, *secs as f32);
+                let rest = ((self.clock as f64 + ahead * self.sr as f64 - self.lift) / self.sr as f64) as f32;
+                let (held, tau) = if trem.is_some() { (0.0, 1e-3) } else { swell(self.spec.family, loud, *secs as f32, rest) };
+                let comes = (held, tau);
                 let start = match self.spec.family {
                     Family::Bass => change,
-                    _ if trem.is_none() => start + tau * (held / 0.75).ln(),
+                    _ if trem.is_none() => start + there(held, tau, lab("LAB_BEAT", 0.25)),
                     _ => start,
                 };
                 let gap = self.clock as f64 + ahead * self.sr as f64 - self.lift;
@@ -961,6 +977,7 @@ impl Section {
                             vib: *vib,
                             harmonic: *harmonic,
                             trem: *trem,
+                            swell: comes,
                         },
                     };
                     self.tell(i, act, ahead, early, spread);
@@ -1176,6 +1193,7 @@ impl Player {
             age: 1.0,
             since: 1.0,
             swell: (0.0, 1e-3),
+            straight: lab("LAB_FORM", 0.0) > 0.5,
             off: false,
             damp: false,
             trim: 0.012,
@@ -1219,7 +1237,7 @@ impl Player {
                 self.set_ends(c, b, l);
             }
             Act::Vib(d) => self.note_vib = Some(*d),
-            Act::Note { midi, to, secs, string, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, harmonic, trem } => {
+            Act::Note { midi, to, secs, string, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, harmonic, trem, swell } => {
                 let mut sounding = self.bowing && self.grip > 0.2;
                 let mut crossing = false;
                 if c.solo && !self.bowing && c.hand.on && !*pizz {
@@ -1310,7 +1328,7 @@ impl Player {
                         self.age = 0.0;
                         self.since = 0.0;
                         let loud = if c.fam == Family::Bass { *vel } else { under(c.dynamic, *vel) };
-                        self.swell = if trem.is_none() { swell(c.fam, loud, *secs) } else { (0.0, 1e-3) };
+                        self.swell = *swell;
                         self.dynamic = loud;
                     }
                     self.hair = 0.12 * self.rng.unipolar() * self.hair_len;
@@ -1553,7 +1571,8 @@ impl Player {
         b.noise_amt[l] = 0.06;
         // Below the softest bow that still speaks, the sound is faded: from nothing
         let n = (d / 0.05).min(1.0);
-        let come = 1.0 - self.swell.0 * (-self.since / self.swell.1).exp();
+        let left = self.since / self.swell.1;
+        let come = 1.0 - self.swell.0 * if self.straight { (1.0 - left).max(0.0) } else { (-left).exp() };
         b.force_gain[l] = if self.bowing && self.finger.is_none() && !c.bow_lane { n * n * (3.0 - 2.0 * n) * self.even * come } else { b.force_gain[l].max(1e-3) };
         if self.finger.is_some() || c.bow_lane {
             b.force_gain[l] = self.even;

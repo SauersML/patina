@@ -4723,7 +4723,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let section = crate::physical::instrument_for_channel(*channel)
                     .and_then(|i| instruments.get(i))
                     .is_some_and(|s| matches!(s.kind, crate::physical::InstrumentKind::Section(_)));
-                let lead = if section { crate::strings::section::LEAD_S } else { crate::strings::violin::LEAD_S };
+                let lead = if section { std::env::var("LAB_LEAD").ok().and_then(|v| v.parse().ok()).unwrap_or(crate::strings::section::LEAD_S) } else { crate::strings::violin::LEAD_S };
                 let sent = (time - lead).max(0.0);
                 *ahead = time - sent;
                 *at = time;
