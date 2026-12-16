@@ -189,7 +189,7 @@ param_table! {
     // patches, `automate bd_tune`) a knob turns every kit's board; scoped
     // (`automate beat.bd_tune`) it turns that kit track's board alone.
     // Unitless 0..1 panel knob rotations; the circuits map them onto
-    // their electrical ranges. The five voice levels are linear gains
+    // their electrical ranges. The six voice levels are linear gains
     // reaching 4 (+12 dB over a full panel level of 1), the hats' 16
     // (+24 dB, drums::HH_LEVEL_MAX): the stock knob positions (0..1)
     // sound exactly as they did, and a hat or rim can be brought up to
@@ -216,6 +216,12 @@ param_table! {
     HhMetal:         "hh_metal",       Some(57),  (0.0, 1.0, Lin);
     ChDecay:         "ch_decay",       Some(58),  (0.0, 1.0, Lin);
     OhDecay:         "oh_decay",       Some(59),  (0.0, 1.0, Lin);
+    // The toms' tuning is in semitones from their own notes: E2, A2, D3
+    TomLevel:        "tm_level",       None,      (0.0, 4.0, Lin);
+    TomDecay:        "tm_decay",       None,      (0.0, 1.0, Lin);
+    LowTomTune:      "lt_tune",        None,      (-12.0, 12.0, Lin);
+    MidTomTune:      "mt_tune",        None,      (-12.0, 12.0, Lin);
+    HighTomTune:     "ht_tune",        None,      (-12.0, 12.0, Lin);
     DrumDrive:       "dr_drive",       Some(60),  (0.0, 1.0, Lin);
     DrumTone:        "dr_tone",        Some(61),  (0.0, 1.0, Lin);
     // The voice box (vox.rs). vox_level reaches 2: the band vocoder's
@@ -593,14 +599,14 @@ impl Param {
     }
 
     /// The span a knob sweeps: a MIDI controller, a plugin's host
-    /// parameter, the app's panel. The table range, except the five 909
+    /// parameter, the app's panel. The table range, except the six drum
     /// voice levels: a song line reaches 4 (+12 dB, the desk channel's
     /// trim; the hats 16), while a knob turns the stock panel's 0..1, as it always has
     /// (CC 55 at full is hh_level 1, a saved plugin session holds its
     /// levels, a .mid file's level CCs render as they did).
     pub fn knob_range(self) -> (f32, f32, Curve) {
         match self {
-            Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel => {
+            Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel => {
                 (0.0, 1.0, Curve::Lin)
             }
             // The card's ratio switch: three positions (2, 4, 10:1); a
@@ -766,6 +772,11 @@ impl Param {
             Param::HhMetal => v.hh_metal,
             Param::ChDecay => v.ch_decay,
             Param::OhDecay => v.oh_decay,
+            Param::TomLevel => v.tm_level,
+            Param::TomDecay => v.tm_decay,
+            Param::LowTomTune => v.lt_tune,
+            Param::MidTomTune => v.mt_tune,
+            Param::HighTomTune => v.ht_tune,
             Param::DrumDrive => v.dr_drive,
             Param::DrumTone => v.dr_tone,
             Param::VoxLevel => v.vox_level,
@@ -1004,6 +1015,11 @@ impl Param {
             | Param::HhMetal
             | Param::ChDecay
             | Param::OhDecay
+            | Param::TomLevel
+            | Param::TomDecay
+            | Param::LowTomTune
+            | Param::MidTomTune
+            | Param::HighTomTune
             | Param::DrumDrive
             | Param::DrumTone => vm.set_drum_knob(self, value),
             Param::VoxLevel => vm.set_vox_level(value),
@@ -1202,6 +1218,11 @@ impl Param {
             | P::HhMetal
             | P::ChDecay
             | P::OhDecay
+            | P::TomLevel
+            | P::TomDecay
+            | P::LowTomTune
+            | P::MidTomTune
+            | P::HighTomTune
             | P::DrumDrive
             | P::DrumTone => crate::drums::kit_for_channel(channel).is_some(),
             P::VoxLevel
