@@ -282,6 +282,8 @@ pub struct SynthUI {
     /// main snare pad — it flashes only on its own strikes.
     ghost_flash: f32,
     theme_applied: bool,
+    /// There is no sound output; the scope says so.
+    sound_missing: bool,
     notes_active: bool,
     display: DisplaySnapshot,
     textures: Option<Textures>,
@@ -481,6 +483,7 @@ impl SynthUI {
             mouse_pad_down: None,
             ghost_flash: 0.0,
             theme_applied: false,
+            sound_missing: false,
             notes_active: false,
             display: DisplaySnapshot::new(),
             textures: None,
@@ -623,6 +626,11 @@ impl SynthUI {
         v.selection.stroke = Stroke::new(1.0_f32, TOUCH);
 
         ctx.set_style(style);
+    }
+
+    /// Tell the player whether there is a sound output.
+    pub fn set_sound_missing(&mut self, missing: bool) {
+        self.sound_missing = missing;
     }
 
     /// The song has a vocal, and this page edits its notes.
@@ -2032,6 +2040,12 @@ impl SynthUI {
         );
         if self.notes_active {
             painter.circle_filled(pos2(rect.left() + 40.0, rect.top() + 10.5), 2.0, CYAN);
+        }
+
+        if self.sound_missing {
+            let note = "No sound output. Patina plays as soon as there is one.";
+            let at = inner.center() - vec2(0.0, 14.0);
+            painter.text(at, Align2::CENTER_CENTER, note, FontId::proportional(12.0), WELL_TXT);
         }
 
         let samples = &self.display.scope[..self.display.scope_len];

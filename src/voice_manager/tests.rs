@@ -1612,3 +1612,21 @@ fn a_level_key_sets_in_without_a_step() {
     assert!(most < 0.005, "a step of {most}");
     assert!(down.is_some_and(|i| i < 480), "all the way down at sample {down:?}");
 }
+
+/// A sound output that turns up late gets an engine of its own.
+#[test]
+fn the_wheels_and_the_pedal_stay_where_they_were_left() {
+    let mut before = VoiceManager::new(48_000.0, 4);
+    for (param, value) in [
+        (Param::PitchBendSemis, -1.5),
+        (Param::ModWheel, 0.6),
+        (Param::SustainPedal, 1.0),
+        (Param::PitchShift, 3.0),
+    ] {
+        param.apply(&mut before, value);
+    }
+    let mut after = VoiceManager::new(44_100.0, 4);
+    after.take_hands_of(&before);
+    assert_eq!(after.bend_target, bend_ratio(-1.5));
+    assert_eq!((after.mod_wheel, after.pedal_down, after.params.pitch_shift), (0.6, true, 3.0));
+}
