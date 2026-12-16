@@ -10,7 +10,8 @@ use midly::{MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 use patina::host_params::{self, Knobs, Wheels};
 use patina::stage::{self, PLUGS};
 
-const SR: f32 = 44_100.0;
+/// As songs are rendered.
+const SR: f32 = 48_000.0;
 const BLOCK: usize = 512;
 
 type Error = Box<dyn std::error::Error>;
