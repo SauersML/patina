@@ -185,6 +185,10 @@ pub struct Voice {
     /// Its tracking coefficient for `FM_MEAN_TAU_S` at this rate.
     fm_mean_k: f32,
     prev_osc2: f32,
+    /// Accent: the velocity swing's reach into the filter envelope
+    /// (`vel_env`, octaves of decay time), and the height it gave this note.
+    vel_env: f32,
+    env_height: f32,
     /// Cross-track FM (xmod.rs) runs the oscillators and mixer 4x
     /// oversampled; None until a card plays a track another track FMs.
     fm_os: Option<Box<FmOversample>>,
@@ -357,6 +361,8 @@ impl Voice {
             fm_mean: 1.0,
             fm_mean_k: smoothing_coef(FM_MEAN_TAU_S, sample_rate),
             prev_osc2: 0.0,
+            vel_env: 0.0,
+            env_height: 1.0,
             fm_os: None,
             sync_on: false,
             ring_amount: 0.0,
@@ -441,6 +447,10 @@ impl Voice {
 
     pub fn set_vel_filter(&mut self, octaves: f32) {
         self.vel_filter = octaves.clamp(0.0, 4.0);
+    }
+
+    pub fn set_vel_env(&mut self, octaves: f32) {
+        self.vel_env = octaves;
     }
 
     pub fn set_glide_rate(&mut self, rate: f32) {
@@ -546,6 +556,7 @@ impl Voice {
         self.set_filter_env_amount(p.filter_env_amount);
         self.set_vel_amp(p.vel_amp);
         self.set_vel_filter(p.vel_filter);
+        self.set_vel_env(p.vel_env);
         self.set_pulse_width(p.pulse_width);
         self.set_osc1_mix([p.mix_saw, p.mix_pulse, p.mix_tri, p.mix_sine]);
         self.envelope.set_attack(p.attack);
@@ -753,9 +764,20 @@ impl Voice {
             self.filter_env.note_on();
         }
         self.velocity = velocity.clamp(0.0, 1.0);
+        self.accent_filter_env();
         self.age = age;
         self.held = true;
         self.on_pedal = false;
+    }
+
+    /// A hard note's filter envelope decays longer and reaches further, a
+    /// soft one's shorter and less: `vel_env` octaves of time across the
+    /// velocity swing, and a third of that in height.
+    fn accent_filter_env(&mut self) {
+        let oct = (self.velocity - 0.5) * self.vel_env;
+        let (time, height) = if oct == 0.0 { (1.0, 1.0) } else { (oct.exp2(), (oct / 3.0).exp2()) };
+        self.filter_env.set_decay_scale(time);
+        self.env_height = height;
     }
 
     /// Set the keyboard CV to `note`: the glide distance from the source
@@ -989,7 +1011,7 @@ impl Voice {
         let note = self.note.unwrap_or(60) as f32 + self.tune_cents / 100.0;
         let key_oct = (note - 60.0) / 12.0 * self.key_track;
         let vel_oct = (self.velocity - 0.5) * self.vel_filter;
-        let mod_oct = filter_env * self.filter_env_amount
+        let mod_oct = filter_env * self.filter_env_amount * self.env_height
             + key_oct
             + vel_oct
             + lfo_cutoff_oct
@@ -1676,6 +1698,43 @@ mod tests {
         let (os, raw) = (db(core_alias_power(true)), db(core_alias_power(false)));
         assert!(os < -60.0, "oversampled FM aliases at {os:.1} dB");
         assert!(raw > os + 20.0, "the base rate should be far worse: {raw:.1} vs {os:.1} dB");
+    }
+
+    /// `vel_env 2`: at full velocity the filter envelope takes twice as long
+    /// to fall as at half, and stands 1.26 times as high; at half velocity,
+    /// or with the knob at 0, a note is what it always was.
+    #[test]
+    fn an_accent_makes_the_filter_envelope_longer_and_higher() {
+        let sr = 48_000.0f32;
+        // (seconds from the top to a third of it, the height)
+        let env = |vel_env: f32, velocity: f32| -> (f32, f32) {
+            let p = crate::voice_manager::ParamValues {
+                filter_env_amount: 2.0,
+                filter_attack: 0.001,
+                filter_decay: 0.3,
+                filter_sustain: 0.0,
+                vel_env,
+                ..Default::default()
+            };
+            let mut v = Voice::new(sr, 0);
+            v.apply_params(&p);
+            v.trigger(41, velocity, 0, None);
+            let mut x = Vec::new();
+            for _ in 0..48_000 {
+                v.render_next(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+                x.push(v.filter_env.level_for_test() * v.env_height);
+            }
+            let top = x.iter().cloned().fold(0.0f32, f32::max);
+            let at = x.iter().position(|&y| y == top).unwrap();
+            let third = x[at..].iter().position(|&y| y < top / 3.0).unwrap();
+            (third as f32 / sr, top)
+        };
+        let plain = env(0.0, 0.5);
+        assert_eq!(env(0.0, 1.0), plain);
+        assert_eq!(env(2.0, 0.5), plain);
+        let accent = env(2.0, 1.0);
+        assert!((accent.0 / plain.0 - 2.0).abs() < 0.02, "{} s against {} s", accent.0, plain.0);
+        assert!((accent.1 / plain.1 - 1.26).abs() < 0.01, "{} against {}", accent.1, plain.1);
     }
 
     /// Turning the oversampler on mid-note neither clicks nor moves the

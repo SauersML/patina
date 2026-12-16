@@ -91,6 +91,9 @@ pub struct ParamValues {
     /// and how many octaves the velocity swing moves the cutoff.
     pub vel_amp: f32,
     pub vel_filter: f32,
+    /// Accent: octaves of filter-envelope decay across the velocity swing,
+    /// and a third as much height (0 = out).
+    pub vel_env: f32,
     /// Mono voice mode (SH-101 assigner): the channel owns one card
     /// stack, and overlapping notes slur on it without re-striking.
     pub mono: bool,
@@ -319,6 +322,7 @@ impl Default for ParamValues {
             filter_release: 0.3,
             vel_amp: crate::voice::VEL_AMP,
             vel_filter: crate::voice::VEL_TRACK,
+            vel_env: 0.0,
             mono: false,
             reverb_decay: 0.5,
             reverb_wet: 0.5,
@@ -3186,6 +3190,13 @@ impl VoiceManager {
         self.params.vel_filter = Param::VelFilter.clamp(octaves);
         for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
             voice.set_vel_filter(self.params.vel_filter);
+        }
+    }
+
+    pub fn set_vel_env(&mut self, octaves: f32) {
+        self.params.vel_env = Param::VelEnv.clamp(octaves);
+        for voice in self.voices.iter_mut().filter(|v| v.channel() == 0) {
+            voice.set_vel_env(self.params.vel_env);
         }
     }
 
