@@ -1,0 +1,9 @@
+# The whole table once, slowly, on a chord at C5: no drive, filter open.
+bpm 120
+gate 1
+tail 1
+
+track t patch=slow vel=0.6
+[C5 E5 G5 B5]:32
+automate t.wt_pos
+0 1:32

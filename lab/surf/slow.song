@@ -1,0 +1,9 @@
+# The whole table once, slowly, on one C2: no drive, filter open.
+bpm 120
+gate 1
+tail 1
+
+track t patch=slow vel=0.8
+C2:32
+automate t.wt_pos
+0 1:32
