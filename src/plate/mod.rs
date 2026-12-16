@@ -1280,8 +1280,8 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
-    /// (lab only) What the leading may give back of what it took: each blow at 48 kHz against the same blow at four times
-    /// the rate, where psi can follow; and whether any note then grows by itself.
+    /// (lab only) What the leading may give back of what it took: each blow at 48 and 44.1 kHz against the same blow at four
+    /// times the rate, where psi can follow; and whether any note then grows by itself.
     #[test]
     fn the_look_at_what_is_owed() {
         const WAYS: [(&str, f64, f64, bool); 7] = [
@@ -1311,10 +1311,10 @@ mod tests {
         let threads = std::env::var("JOBS").ok().and_then(|v| v.parse().ok()).unwrap_or(4usize);
         let db = |x: f64| 10.0 * x.log10();
         let vels: Vec<f32> = (0..9).map(|i| 0.76 + 0.01 * i as f32).collect();
-        for late in [true, false] {
-            println!("OWED === {}", if late { "6829f952: the stretching starts late" } else { "99c2648e: with the mallet's repair" });
+        for (late, rate) in [(true, 48000usize), (true, 44100), (false, 48000), (false, 44100)] {
+            println!("OWED === {rate} Hz, {}", if late { "6829f952: the stretching starts late" } else { "99c2648e: with the mallet's repair" });
             for (key, hard, decay) in [(60u8, 0.5, 4.0), (64, 0.5, 10.0), (70, 0.5, 10.0), (76, 0.65, 10.0), (81, 0.65, 10.0), (88, 0.65, 10.0)] {
-                let mut p = strike(key, hard, decay, 0.8, ritz::PLATE_MODES, 48000.0, Lab { late, ..Lab::default() });
+                let mut p = strike(key, hard, decay, 0.8, ritz::PLATE_MODES, rate as f32, Lab { late, ..Lab::default() });
                 p.render(0.0);
                 let modes = (0..p.plates[0].live).rev().find(|&m| p.plates[0].a[m] > 0.0).unwrap() + 1;
                 // way 0 is the reference
@@ -1327,10 +1327,10 @@ mod tests {
                             let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             let Some(&(way, vel)) = jobs.get(j) else { break };
                             let r = if way == 0 {
-                                ring(key, hard, decay, vel, modes, 192000, Lab { late, slow: 4, lent: f64::INFINITY, ..Lab::default() })
+                                ring(key, hard, decay, vel, modes, 4 * rate, Lab { late, slow: 4, lent: f64::INFINITY, ..Lab::default() })
                             } else {
                                 let (_, lent, back, free) = WAYS[way - 1];
-                                ring(key, hard, decay, vel, modes, 48000, Lab { late, lent, back, free, ..Lab::default() })
+                                ring(key, hard, decay, vel, modes, rate, Lab { late, lent, back, free, ..Lab::default() })
                             };
                             got.lock().unwrap()[j] = r;
                         });
@@ -1339,27 +1339,32 @@ mod tests {
                 let got = got.into_inner().unwrap();
                 let (truth, rest) = got.split_at(vels.len());
                 let own: Vec<f64> = truth.iter().map(|r| db(r.1 / r.0)).collect();
-                println!("OWED key {key} hard {hard} decay {decay}, {modes} modes: at 192 kHz {:.1} dB are left from 0.2 to 1.5 s", own.iter().sum::<f64>() / own.len() as f64);
+                println!("OWED key {key} hard {hard} decay {decay}, {modes} modes: at four times the rate {:.1} dB from 0.2 to 1.5 s", own.iter().sum::<f64>() / own.len() as f64);
+                let mut alone = 0.0;
                 for (w, part) in rest.chunks(vels.len()).enumerate() {
                     let off: Vec<f64> = part.iter().zip(truth).map(|(r, t)| db(r.1 / t.1)).collect();
                     let early: f64 = part.iter().zip(truth).map(|(r, t)| db(r.0 / t.0)).sum::<f64>() / vels.len() as f64;
                     let mean = off.iter().sum::<f64>() / off.len() as f64;
+                    if w == 0 {
+                        alone = mean;
+                    }
                     let (lo, hi) = off.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
                     let refused = part.iter().map(|r| r.2).sum::<u64>() / vels.len() as u64;
-                    println!("OWED   {:22} at 0.2 s {early:+5.1} dB, at 1.5 s {mean:+5.1} dB ({lo:+.1} to {hi:+.1}) against 192 kHz; refused {refused}", WAYS[w].0);
+                    println!("OWED   {:22} at 0.2 s {early:+5.1} dB, at 1.5 s {mean:+5.1} dB ({lo:+.1} to {hi:+.1}) against four times the rate, {:+.1} dB of it through the leading; refused {refused}", WAYS[w].0, mean - alone);
                 }
             }
             // does any note grow by itself?
             for (name, lent, back, free) in WAYS {
-                let notes: Vec<(u8, f64)> = [0.2, 0.35, 0.5, 0.65, 0.8].into_iter().flat_map(|h| [33u8, 45, 54].into_iter().chain((60..=108).step_by(2)).map(move |k| (k, h))).collect();
+                let blows = [0.2, 0.35, 0.5, 0.65, 0.8, 1.0].into_iter().flat_map(|h| [0.5f32, 0.8, 1.0].map(|v| (h, v)));
+                let notes: Vec<(u8, f64, f32)> = blows.flat_map(|(h, v)| [33u8, 45, 54].into_iter().chain((60..=108).step_by(2)).map(move |k| (k, h, v))).collect();
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let grew = std::sync::Mutex::new(vec![]);
                 std::thread::scope(|s| {
                     for _ in 0..threads {
                         s.spawn(|| loop {
                             let j = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some(&(key, hard)) = notes.get(j) else { break };
-                            let mut p = strike(key, hard, 1.0, 0.8, ritz::PLATE_MODES, 48000.0, Lab { late, lent, back, free, ..Lab::default() });
+                            let Some(&(key, hard, vel)) = notes.get(j) else { break };
+                            let mut p = strike(key, hard, 1.0, vel, ritz::PLATE_MODES, rate as f32, Lab { late, lent, back, free, ..Lab::default() });
                             while p.plates[0].active && !p.plates[0].blows.is_empty() {
                                 p.render(0.0);
                             }
@@ -1371,7 +1376,7 @@ mod tests {
                                 most = if now.is_nan() { f64::INFINITY } else { most.max(now / least) };
                                 least = least.min(now);
                             }
-                            grew.lock().unwrap().push((most, key, hard));
+                            grew.lock().unwrap().push((most, key, hard, vel));
                         });
                     }
                 });
@@ -1379,7 +1384,7 @@ mod tests {
                 grew.sort_by(|a, b| b.0.total_cmp(&a.0));
                 println!(
                     "OWED GROW {name}: of {} notes {} broke, {} grew by over 5 %; the most: {}", grew.len(), grew.iter().filter(|g| g.0.is_infinite()).count(),
-                    grew.iter().filter(|g| g.0 > 1.05).count(), grew.iter().take(3).map(|g| format!("key {} at {} x{:.3}", g.1, g.2, g.0)).collect::<Vec<_>>().join(", ")
+                    grew.iter().filter(|g| g.0 > 1.05).count(), grew.iter().take(3).map(|g| format!("key {} at {}, velocity {}, x{:.3}", g.1, g.2, g.3, g.0)).collect::<Vec<_>>().join(", ")
                 );
             }
         }

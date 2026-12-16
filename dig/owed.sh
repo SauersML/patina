@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# May the leading give back what it took from a plate? Six notes against the same blows at 192 kHz, every note for growing by itself,
+# May the leading give back what it took from a plate? At 48 and 44.1 kHz: six notes against the same blows at four times the rate, every
+# note at three strengths for growing by itself,
 # with the mallet's repair and without; then Grain and singing-plate, by sample and by ear.
-#   JOBS=8 bash dig/owed.sh WORKDIR     in a clone of this branch; one release test build, one release example, ten renders of two songs
+#   JOBS=8 bash dig/owed.sh WORKDIR     in a clone of this branch; one release test build, one release example, twelve renders of two songs
 # Leaves WORKDIR/owed.txt and WORKDIR/pairs/. Exit code 0 only if everything ran.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); REPO=$(git -C "$HERE" rev-parse --show-toplevel)
