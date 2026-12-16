@@ -44,6 +44,8 @@
 //                                # stereo= (0..2: 0 mono, 1 as it is, 2 a
 //                                # mono source widened to uncorrelated
 //                                # speakers, its mono sum unchanged)
+//                                # mono_below= (Hz, 0 = out: no difference
+//                                # between the speakers under it)
 //                                # reverb_send= spring_send= chorus_send=
 //                                # echo_send= (0..1, into the shared tanks at unity)
 //                                # duck= (sidechain depth 0..1: 0.5 = -6 dB,

@@ -3635,6 +3635,42 @@ fn the_mix_bus_has_an_eq() {
     assert!(frames_rms(&gated, 0.40, 0.48, 48000.0) < 1e-4);
 }
 
+/// `mono_below=` narrows a wide track's low end, and is out at 0.
+#[test]
+fn mono_below_reaches_the_strip() {
+    let render = |options: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack a gain=0.2 stereo=2 {options}\nC2:4\n");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let side = |x: &[(f32, f32)]| x[24000..].iter().map(|f| ((f.0 - f.1) as f64).powi(2)).sum::<f64>();
+    let wide = render("");
+    assert!(wide == render("mono_below=0"));
+    let less = 10.0 * (side(&render("mono_below=2000")) / side(&wide)).log10();
+    assert!(less < -10.0, "the side fell by {less:.1} dB");
+}
+
+/// `mono_below=` switched in and out under a long bow: what it takes out of
+/// the side comes and goes gradually. (A violin plays no notes as the desk
+/// counts them, and its strip took every move for one before the first
+/// sound. In numpy, the largest step is under 0.08 of the most it takes when
+/// it glides, and over 0.24 when it jumps.)
+#[test]
+fn mono_below_moves_without_a_click_under_a_violin() {
+    let side = |lane: &str| -> Vec<f32> {
+        let text = format!(
+            "bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack v violin=strad gain=0.5 stereo=2\nR:1 G3:9d\n{lane}"
+        );
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(240_000).map(|(l, r)| l - r).collect()
+    };
+    let most = |x: &[f32]| x.iter().fold(0.0, |m: f32, v| m.max(v.abs()));
+    let plain = side("");
+    let moved = side("automate v.mono_below\n300 >3 0 >4 300 >5 0 >6 300 >7 0 >8 300 >9 0\n");
+    let taken: Vec<f32> = plain.iter().zip(&moved).map(|(a, b)| a - b).collect();
+    assert!(most(&taken) > 0.1 * most(&plain), "it takes {} of {}", most(&taken), most(&plain));
+    let steps: Vec<f32> = taken.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(most(&steps) < 0.15 * most(&taken), "a step of {} in {}", most(&steps), most(&taken));
+}
+
 /// What a bus line refuses, each with a reason.
 #[test]
 fn bus_lines_say_what_is_wrong() {
