@@ -1,0 +1,62 @@
+name: lab render-rocket
+on:
+  push:
+    branches: [lab/render-rocket]
+concurrency:
+  group: lab-render-rocket
+  cancel-in-progress: true
+env:
+  # the build of the tag, and the one whose files were checked before
+  RUN: 49915734313
+  BEFORE: 49890643386
+# (reading only: nothing here can touch a release)
+permissions: { contents: read, actions: read }
+jobs:
+  same:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: repo }
+      - uses: actions/download-artifact@v4
+        with: { path: old/artifacts, run-id: "${{ env.BEFORE }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}" }
+      - name: packed with the release job's own lines, both
+        run: |
+          ln -s ../repo old/repo
+          (cd old && bash repo/lab/together.sh)
+          bash repo/lab/together.sh
+      - name: the same as what was checked before?
+        run: python3 repo/lab/compare.py old/release release
+      - name: every file, opened
+        if: always()
+        run: python3 -I repo/lab/inside.py release out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: inside, path: out }
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: repo }
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, run-id: "${{ env.RUN }}", github-token: "${{ github.token }}" }
+      - name: packed with the release job's own lines
+        run: bash repo/lab/together.sh
+      - name: the plug-ins from the Linux zip, in two hosts
+        timeout-minutes: 8
+        run: bash repo/lab/host.sh "$PWD/release/Patina-plugins-linux.zip"
+      - name: what the plug-in says of itself, and does the app play alone
+        if: always()
+        run: |
+          $(find tools -type f -name clap-validator | head -1) list plugins 2>&1 | tail -20 || true
+          $(find tools -type f -name clap-validator | head -1) validate unpacked/Patina.clap 2>&1 | grep -i -m3 "version\|vendor" || true
+          sudo apt-get update -q > /dev/null
+          sudo apt-get install -y -q libasound2t64 > /dev/null
+          mkdir alone
+          tar -xzf release/Patina-app-linux.tar.gz -C alone
+          cd alone
+          printf 'bpm 120\n\ntrack a\nC4 E4 G4 C5\n' > plain.song
+          ./patina --play plain.song --render plain.wav && echo "it plays"
