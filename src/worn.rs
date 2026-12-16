@@ -504,6 +504,8 @@ fn plays(kind: &EventKind) -> Option<u16> {
 /// everything its tracks do. The strip behind the tape stays where it is, but
 /// for the knobs set by the time of its first note: those stay ahead of the
 /// note, so that they land at once and don't glide under it (`ChannelMix::fresh`).
+/// (A strip without notes of its own, a body rung by another track, keeps them all
+/// on the beat.)
 pub(crate) fn even_out(song: &mut Song) {
     let mut most: BTreeMap<u16, [f32; 2]> = BTreeMap::new();
     for e in &song.events {
@@ -540,7 +542,7 @@ pub(crate) fn even_out(song: &mut Song) {
     for e in &mut song.events {
         let earlier = match e.kind {
             EventKind::Param { param, channel, .. } if is_behind(param) => {
-                let before = first.get(&channel).map_or(true, |first| e.time <= *first);
+                let before = first.get(&channel).is_some_and(|first| e.time <= *first);
                 bus(channel) + if before { late(channel) } else { 0.0 }
             }
             EventKind::Param { channel, .. } => late(channel) + bus(channel),
