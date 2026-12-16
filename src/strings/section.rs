@@ -1442,6 +1442,9 @@ impl Player {
         // (McIntyre & Woodhouse's hysteresis): 10-40 cents here. A player hears it
         // and stops the string shorter, for as long as the bow holds it: a string
         // that rings, or was plucked, is as long as it is written
+        // The first periods of a stroke are flat until the slip has settled. An ear
+        // that acted on them would leave the note 10 to 20 cents sharp just after,
+        // so it waits, and the hand keeps to what the last note needed
         let (zr, zi, or, oi) = (b.z2[0][l], b.z2[1][l], b.z0[0][l], b.z0[1][l]);
         self.ear[0] += zr * or + zi * oi;
         self.ear[1] += zi * or - zr * oi;
@@ -1449,7 +1452,8 @@ impl Player {
         self.ear_t += dt;
         if self.ear_t > (3.0 * period / srx).max(0.012) {
             let off = self.ear[1].atan2(self.ear[0]) / (dt * TAU * hz);
-            if self.ear[0] > 0.0 && off.abs() < 0.06 && self.slide_t >= 1.0 && self.bowing && self.turn.is_none() {
+            let caught = self.age > 2.0 * run_up(hz, d);
+            if caught && self.ear[0] > 0.0 && off.abs() < 0.06 && self.slide_t >= 1.0 && self.bowing && self.turn.is_none() {
                 self.trim = (self.trim - 0.3 * off).clamp(-0.01, 0.05);
             }
             self.ear = [0.0; 2];
@@ -1634,6 +1638,22 @@ mod tests {
         let hz = 440.0 * ((midi as f64 - 69.0) / 12.0).exp2();
         let at = |c: &i32| power(x, hz * (*c as f64 / 1200.0).exp2());
         (-60..=60).max_by(|a, b| at(a).total_cmp(&at(b))).unwrap() as f64
+    }
+
+    #[test]
+    fn a_note_does_not_start_sharp() {
+        let mut sum = 0.0;
+        for midi in [57.0, 62.0, 69.0, 76.0] {
+            for vel in [0.3, 0.6] {
+                let mut s = section(Family::Violin, 1);
+                // (one note to learn what the bow does to the pitch, then a rest)
+                hold(&mut s, midi, vel, 1.0, 0.0);
+                s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
+                (0..(0.6 * SR) as usize).for_each(|_| _ = s.render());
+                sum += cents(&hold(&mut s, midi, vel, 0.07, 0.06), midi);
+            }
+        }
+        assert!((sum / 8.0).abs() <= 5.0, "{:.1} cents off on average", sum / 8.0);
     }
 
     #[test]
