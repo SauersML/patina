@@ -21,8 +21,10 @@ tests() {
 }
 tests old "$OLD" "a_plate_is_as_loud_as_it_was_struck"
 say "    (the late start with the new test: must fail)"
+grep -q '^test .*a_plate_is_as_loud_as_it_was_struck \.\.\. FAILED$' "$W/old-tests.log" || say "NOT AS EXPECTED: the new test did not run and fail on the old code"
 tests new "$NEW" ""
 say "    (every test: none may fail)"
+grep -q '^test result: ok\. [1-9]' "$W/new-tests.log" || say "NOT AS EXPECTED: the new code did not run and pass"
 
 tree look "$LOOK"
 (cd "$W/look" && CARGO_TARGET_DIR="$W/target-look" cargo test --release --no-default-features --lib -- the_look_at_the_mallet --nocapture) > "$W/look.log" 2>&1
@@ -48,4 +50,5 @@ done
 uv venv -q --python 3.12 "$W/py" && uv pip install -q --python "$W/py/bin/python" numpy
 "$W/py/bin/python" "$HERE/cut.py" "$W/songs" 2>&1 | tee -a "$OUT"
 say "for bug-badger: result.txt and songs/"
-say "=== done"
+grep -q 'DID NOT RUN\|NOT AS EXPECTED\|did not build' "$OUT" && { say "=== done, exit 1"; exit 1; }
+say "=== done, exit 0"
