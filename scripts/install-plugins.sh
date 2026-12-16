@@ -25,7 +25,7 @@ case "$(uname -s)" in
 esac
 
 mkdir -p "$clap_dir" "$vst3_dir"
-rm -rf "$clap_dir/Patina.clap" "$vst3_dir/Patina.vst3"
+python3 -I scripts/remove.py "$clap_dir/Patina.clap" "$vst3_dir/Patina.vst3"
 cp -R target/bundled/Patina.clap "$clap_dir/"
 cp -R target/bundled/Patina.vst3 "$vst3_dir/"
 
