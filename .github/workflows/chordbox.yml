@@ -1,0 +1,28 @@
+name: chordbox
+on:
+  push:
+    branches: [lab/chord-surgeon]
+concurrency:
+  group: chordbox
+  cancel-in-progress: true
+jobs:
+  box:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      # the chord tuner without the song around it
+      - run: sed -i '' '/pub mod take;/d' src/tune/chords/mod.rs
+      - run: cargo build --release
+        working-directory: chordbox
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chordbox
+          path: chordbox/target/release/chordbox
+      - run: chordbox/target/release/chordbox ten
+      # one failure must not hide the next
+      - run: cargo test --no-fail-fast
+        if: ${{ !cancelled() }}
+        working-directory: chordbox
+      - run: "git checkout -- src && cargo test --lib --no-fail-fast -- tune::"
+        if: ${{ !cancelled() }}
