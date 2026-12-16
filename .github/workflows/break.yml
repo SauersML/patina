@@ -1,0 +1,61 @@
+name: break-kit
+
+# The break kit on lab/break-kit-tests only, never merged: one Linux job that
+# plays, measures and tests it.
+on:
+  push:
+    branches: ["lab/break-kit-tests"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: break-kit-tests
+  cancel-in-progress: true
+
+jobs:
+  break-kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: test
+          save-if: false
+      - name: Build, and play the bar
+        run: bash lab/render.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: break-kit, path: out, retention-days: 14 }
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - name: Drum and song tests
+        if: success() || failure()
+        run: "cargo test --features editor --lib -- drums:: song::"
+      - name: The plug-in's own tests
+        if: success() || failure()
+        run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
+      - name: Every other library test
+        if: success() || failure()
+        run: "cargo test --features editor --lib -- --skip drums:: --skip song::"
+      - name: What it costs
+        if: success() || failure()
+        run: bash lab/cost.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: cost, path: out/cost.txt, retention-days: 14 }
+      - name: Old songs, bit for bit
+        if: success() || failure()
+        run: bash lab/songs.sh
+      # The new test must fail on the song.rs from before the fix, and for its own reason
+      - name: The kit=909 test is red without the fix
+        if: success() || failure()
+        run: |
+          git fetch -q --depth 1 origin 23b7dd3f414cd9de648115fdc4435083c47f58f4
+          git show 23b7dd3f414cd9de648115fdc4435083c47f58f4:src/song.rs > src/song.rs
+          if cargo test --features editor --lib -- a_909_track_is_a_909_whatever_the_panel_says > red.txt 2>&1; then echo "it passes without the fix"; exit 1; fi
+          grep "the panel's kit played" red.txt || { tail -30 red.txt; exit 1; }
