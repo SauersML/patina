@@ -31,4 +31,5 @@ check() {
 check old "$OLD" "ordinary_wav broken_number empty_wav" "every_ordinary_wav_loads a_broken_number_in_a_float_wav_is_silence"
 check new "$NEW" "sampler:: vox:: song:: tune:: feel:: render:: guitar::check" ""
 say "for bug-badger: result.txt"
-say "=== done"
+grep -q 'DID NOT RUN\|NOT AS EXPECTED\|did not build' "$OUT" && { say "=== done, exit 1"; exit 1; }
+say "=== done, exit 0"
