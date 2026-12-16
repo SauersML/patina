@@ -3759,9 +3759,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 .parse_finite::<f64>()
                                 .map_err(|_| err(format!("invalid timing '{}'", v)))?;
                             if !(0.0..=1.0).contains(&t) {
-                                return Err(err("timing= is 0..1 (how far onsets move to the written notes)".into()));
+                                return Err(err("timing= is 0..1 (how far onsets move to the written notes or the grid)".into()));
                             }
-                            req.timing = t;
+                            req.timing = Some(t);
+                            continue;
+                        } else if let Some(v) = opt.strip_prefix("grid=") {
+                            req.grid = Some(crate::tune::parse_grid(v).map_err(err)?);
                             continue;
                         } else if req.defaults.parse_option(opt).map_err(err)? {
                             continue;
