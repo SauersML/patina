@@ -561,10 +561,12 @@ pub struct ChannelMix {
     /// played still glides from unity, where the channel stood.
     fresh: bool,
     /// What it takes off the gain this sample, worked out once by
-    /// `advance_duck`: `duck` times the deepest envelope.
+    /// `advance_duck`: `duck` times the deepest envelope with no band.
     dip: f32,
     /// What keys the duck: none = every kit's kick.
     duck_keys: Vec<KeyedDuck>,
+    /// The strip in parts, if a key names a band: it takes `dip` off too.
+    duck_split: Option<Box<crate::inserts::SplitDuck>>,
     /// `duck_at=` hits key it (the song's DuckHit events), so the kick
     /// does not unless `duck_from=` asks.
     duck_listed: bool,
@@ -712,8 +714,8 @@ impl DuckEnv {
 #[derive(Clone)]
 struct KeyedDuck {
     key: DuckKey,
-    /// Its own envelope, unless it dips all the way: then it fires the
-    /// strip's. A level always has its own, to follow.
+    /// Its own envelope, unless it dips the whole strip all the way: then it
+    /// fires the strip's. A level always has its own, to follow.
     env: Option<DuckEnv>,
     ear: Ear,
 }
@@ -757,6 +759,9 @@ pub struct DuckKey {
     /// Its share of the strip's `duck=` (over 0, to 1), however hard the
     /// note is struck.
     pub depth: f32,
+    /// What of the strip it dips, from and to in Hz (0 and infinity: an open
+    /// end); None is all of it.
+    pub band: Option<(f32, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -847,6 +852,7 @@ impl ChannelMix {
             dip: 0.0,
             fresh: true,
             duck_keys: Vec::new(),
+            duck_split: None,
             duck_listed: false,
             comp: None,
             comp_threshold: 0.0,
@@ -932,6 +938,7 @@ impl ChannelMix {
     /// a sampler slot's strip with one runs on through the slot's silence.
     fn rings_on(&self) -> bool {
         self.held_open
+            || self.duck_split.is_some()
             || self.eq.is_some()
             || self.dist.is_some()
             || self.ott.is_active()
@@ -974,14 +981,24 @@ impl ChannelMix {
             }
         }
         self.dip = self.duck * self.duck_dip();
+        // ...and in each band the deepest of those that reach it
+        if let Some(split) = self.duck_split.as_mut() {
+            split.set_all(1.0 - self.dip);
+            for k in &self.duck_keys {
+                if let (Some(env), Some(band)) = (&k.env, k.key.band) {
+                    split.dip(band, self.duck * k.key.depth * env.level);
+                }
+            }
+        }
     }
 
-    /// How far the strip is ducked, 0..1 of its `duck`: the deepest key.
+    /// How far the whole strip is ducked, 0..1 of its `duck`: the deepest key
+    /// with no band.
     #[inline]
     fn duck_dip(&self) -> f32 {
         self.duck_keys.iter().fold(self.duck_env.level, |dip, k| match &k.env {
-            Some(env) => dip.max(k.key.depth * env.level),
-            None => dip,
+            Some(env) if k.key.band.is_none() => dip.max(k.key.depth * env.level),
+            _ => dip,
         })
     }
 
@@ -1231,7 +1248,11 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(x) = m.xmod.as_mut() {
         x.tap = (l, r);
     }
-    let mut g = m.cur_gain * (1.0 - m.dip);
+    let mut g = m.cur_gain;
+    match m.duck_split.as_mut() {
+        Some(split) => (l, r) = split.process(l, r),
+        None => g *= 1.0 - m.dip,
+    }
     if let Some(sh) = m.shaper.as_ref() {
         g *= sh.1;
     }
@@ -2638,8 +2659,16 @@ impl VoiceManager {
                 prev: (0.0, 0.0),
             });
         }
-        let env = (key.depth < 1.0 || key.filter == KeyFilter::Level).then(DuckEnv::new);
-        self.strip_mut(channel).duck_keys.push(KeyedDuck { key, env, ear });
+        let whole = key.depth == 1.0 && key.band.is_none() && key.filter != KeyFilter::Level;
+        let env = (!whole).then(DuckEnv::new);
+        let sr = self.sample_rate;
+        let m = self.strip_mut(channel);
+        if let Some(band) = key.band {
+            m.duck_split
+                .get_or_insert_with(|| Box::new(crate::inserts::SplitDuck::new(sr)))
+                .split(band);
+        }
+        m.duck_keys.push(KeyedDuck { key, env, ear });
     }
 
     /// The strip's duck fires on the song's listed hits (`duck_at=`), not

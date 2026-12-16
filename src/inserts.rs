@@ -1041,6 +1041,91 @@ impl LevelKey {
     }
 }
 
+/// A duck that takes down only part of the spectrum (`duck_from=kick:..200`):
+/// the strip parted at every edge its keys name, each part with its own gain.
+/// The parts are the differences of one-pole low-passes, so they add up to the
+/// strip again and no phase turns. 6 dB an octave is gentle: a band of 800 Hz
+/// to 5 kHz goes down by 10 to 11 dB at most, and what is next to it a little.
+#[derive(Clone, Debug)]
+pub struct SplitDuck {
+    sample_rate: f32,
+    /// Going up.
+    edges: Vec<SplitEdge>,
+    /// The gain of the part under each edge, and of the one over the last:
+    /// of the middle, and of the difference between the speakers.
+    gain: Vec<[f32; 2]>,
+    /// ...and what they all are where no band goes down.
+    all: f32,
+}
+
+#[derive(Clone, Debug)]
+struct SplitEdge {
+    hz: f32,
+    k: f32,
+    /// Everything under it, middle and difference.
+    low: [f32; 2],
+}
+
+impl SplitDuck {
+    /// The sides go half as far down as the middle, where the voice is that
+    /// asks for the room: a wide pad stays wide around it.
+    const SIDES: f32 = 0.5;
+
+    pub fn new(sample_rate: f32) -> Self {
+        Self { sample_rate, edges: Vec::new(), gain: vec![[1.0; 2]], all: 1.0 }
+    }
+
+    /// Part the strip where a band `from..to` (Hz) begins and ends; 0 and
+    /// infinity are its open ends.
+    pub fn split(&mut self, (from, to): (f32, f32)) {
+        for hz in [from, to] {
+            let known = self.edges.iter().any(|e| e.hz == hz);
+            if known || hz <= 0.0 || !hz.is_finite() {
+                continue;
+            }
+            let at = self.edges.iter().position(|e| e.hz > hz).unwrap_or(self.edges.len());
+            let k = crate::smoothing::one_pole(hz, self.sample_rate);
+            self.edges.insert(at, SplitEdge { hz, k, low: [0.0; 2] });
+            self.gain.push([1.0; 2]);
+        }
+    }
+
+    /// This sample every part has the gain `all`, unless a band goes deeper.
+    pub fn set_all(&mut self, all: f32) {
+        self.all = all;
+        self.gain.fill([all; 2]);
+    }
+
+    /// ...as this one does, if `1 - dip` is less than what it has.
+    pub fn dip(&mut self, (from, to): (f32, f32), dip: f32) {
+        let mut low = 0.0;
+        for (i, gain) in self.gain.iter_mut().enumerate() {
+            let high = self.edges.get(i).map_or(f32::INFINITY, |e| e.hz);
+            if from <= low && high <= to {
+                gain[0] = gain[0].min(1.0 - dip);
+                gain[1] = gain[1].min(1.0 - Self::SIDES * dip);
+            }
+            low = high;
+        }
+    }
+
+    /// One stereo sample. With nothing down it is the input times `all`,
+    /// to the bit.
+    #[inline]
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let x = [0.5 * (l + r), 0.5 * (l - r)];
+        let top = self.gain[self.edges.len()];
+        let mut less = [(top[0] - self.all) * x[0], (top[1] - self.all) * x[1]];
+        for (edge, part) in self.edges.iter_mut().zip(self.gain.windows(2)) {
+            for c in 0..2 {
+                edge.low[c] = crate::smoothing::flush(edge.low[c] + edge.k * (x[c] - edge.low[c]));
+                less[c] += (part[0][c] - part[1][c]) * edge.low[c];
+            }
+        }
+        (l * self.all + less[0] + less[1], r * self.all + less[0] - less[1])
+    }
+}
+
 /// One Schroeder all-pass section: flat magnitude, a phase that turns
 /// fast across frequency.
 #[derive(Clone)]
