@@ -1,11 +1,11 @@
 // Ride and crash: the cymbals on stands (bronze.rs), free to ring out.
 //
 // Both are fitted to recordings of a played jazz kit (Virtuosity Drums,
-// CC0), each at three strengths with only the hit changed. A Python
-// version of the model is 4.2 dB rms off the hardest ride hit and 3.3 to
-// 4.2 off the crash, over 2 ms to 2 s and 400 Hz to 17 kHz, where the
-// recordings are above their own noise. The softer ride recordings mostly
-// are not, so soft rides are unchecked.
+// CC0), each at three strengths with only the hit changed. Where those are
+// above their own noise, 2 ms to 2 s and 400 Hz to 17 kHz, the crash is 3.4,
+// 2.6 and 2.9 dB rms off (hard to soft) and the hardest ride hit 2.0. The
+// softer ride recordings are mostly noise, so soft rides are unchecked. A
+// hard crash still has too much at 8 kHz from 0.3 s on.
 
 use super::bronze::{at, Alloy, Bronze, Spot, REACH_KHZ};
 use super::cymbal::Stick;
@@ -55,12 +55,12 @@ pub(super) const RIDE: Sound = Sound {
     pan: 0.3,
 };
 
-/// The cup in the middle of the ride: against the bow it wakes the middle
-/// modes, and a few of them far more than the rest (kHz, dB).
+/// The cup in the middle of the ride: against the bow it wakes the low and
+/// middle modes, and a few of them far more than the rest (kHz, dB).
 const BELL: &[(f32, f32)] = &[
-    (0.2, -17.0),
-    (0.4, -12.0),
-    (0.8, -1.8),
+    (0.2, -3.0),
+    (0.4, 2.0),
+    (0.8, 0.0),
     (1.6, 7.0),
     (3.15, 2.5),
     (5.0, 6.0),
@@ -96,7 +96,7 @@ pub(super) const CRASH: Sound = Sound {
     dull: 0.0,
     // The thin edge gives way under the stick: a rounder push
     spot: |khz| (1.0 + (khz / 0.45) * (khz / 0.45)).powf(-0.25),
-    level: 0.24,
+    level: 0.32,
     pan: -0.3,
 };
 
