@@ -523,6 +523,30 @@ track tape sample=@reel root=A3
         }
     }
 
+    #[test]
+    fn the_wheel_bends_the_growl_on_the_keys_and_not_the_songs() {
+        // The period of an A2, in samples, once the wheel has come to rest
+        let period = |on_keys: bool, semitones: f32| {
+            let (mut vm, _, track) = stage(SONG, "growl");
+            match on_keys {
+                true => vm.note_on(45, 0.8),
+                false => vm.note_on_channel(45, 0.8, track),
+            }
+            vm.set_pitch_bend(semitones);
+            hear(&mut vm, 0.3);
+            let x = hear(&mut vm, 0.1);
+            let alike = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a.0 * b.0).sum::<f32>();
+            (340..480usize).max_by(|a, b| alike(*a).total_cmp(&alike(*b))).unwrap()
+        };
+        for (on_keys, semitones, samples) in [(true, 0.0, 436), (true, 2.0, 389), (false, 2.0, 436)] {
+            let heard = period(on_keys, semitones);
+            assert!(
+                heard.abs_diff(samples) <= 3,
+                "keys {on_keys}, wheel at {semitones}: a period of {heard} samples, not {samples}"
+            );
+        }
+    }
+
     /// Tracks that listen to themselves, and to each other.
     const CROSS: &str = "\
 bpm 120
