@@ -208,6 +208,9 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
                 param.apply(&mut vm.lock(), param.midi_value(t));
             }
         }
+        // On the drum channel a program picks a kit (GM), and there is only
+        // the 909: the keyboard's sound is not meant.
+        MidiMessage::ProgramChange { .. } if drums => {}
         // Program change flips the whole instrument to a factory patch,
         // keyboard register included, as a click on the panel does.
         MidiMessage::ProgramChange { program } => {
@@ -331,6 +334,19 @@ mod tests {
                 "'{name}' differs from a click on it"
             );
         }
+    }
+
+    #[test]
+    fn a_program_change_on_the_drum_channel_leaves_the_keyboard_alone() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 1)));
+        let state = Arc::new(Mutex::new(PortState::default()));
+        let knobs = || crate::patch::serialize(&vm.lock().params);
+        handle_message(&vm, &state, &[0xc0, 1]);
+        let ember = knobs();
+        handle_message(&vm, &state, &[0xc9, 12]);
+        assert_eq!(knobs(), ember);
+        handle_message(&vm, &state, &[0xc0, 12]);
+        assert_ne!(knobs(), ember, "the keyboard's own channel still picks");
     }
 
     #[test]
