@@ -1,0 +1,14 @@
+song songs/rosin-open-bass.song
+song songs/rosin-walk.song
+exam viola
+exam cello
+exam contrabass
+exam cello players=8
+song songs/rosin-ode-cello.song
+song songs/rosin-ode-contrabass.song
+song songs/rosin-ode-sections.song
+song songs/rosin-alone-cello.song
+song songs/rosin-alone-contrabass.song
+song songs/rosin-scale-cello.song
+song songs/rosin-scale-contrabass.song
+song songs/strings.song
