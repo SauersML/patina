@@ -12,10 +12,10 @@ use super::{accent_of, performance_gain, white};
 const BRONZE: &Curve = &[
     (0.3, -14.0, -16.0),
     (0.5, -8.0, -9.0),
-    (1.0, -3.0, -7.0),
-    (3.0, -1.0, -3.5),
-    (5.0, 1.5, 1.5),
-    (8.0, -1.0, -0.5),
+    (1.0, -4.5, -8.5),
+    (3.0, -1.5, -4.0),
+    (5.0, 1.0, 1.0),
+    (8.0, -0.5, 0.0),
     (12.5, -3.0, -1.0),
     (18.0, -5.0, -3.0),
 ];
@@ -94,7 +94,7 @@ impl Hats {
                 // METAL: ringing lines at 1, a wash at 0
                 1.3 * (1.0 - self.metal),
                 |khz| {
-                    let shut = shut * (0.93 + 0.0028 * khz * khz);
+                    let shut = shut * (0.97 + 0.0012 * khz * khz);
                     let open = hand + 0.1 + 0.045 * khz;
                     shut + (open - shut) * gap + slam
                 },
