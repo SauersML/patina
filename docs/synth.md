@@ -8,10 +8,15 @@ on is in [How it works inside](inside.md).
 
 A click on the patch's name at the top opens the factory sounds: **Init · Ember ·
 Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern ·
-Tears · Fathom · Warehouse · Growler**. A click turns every knob at once, under held notes
-too, and nothing is left of the sound before it. All but Growler are
-level-matched to −20 LUFS, and each has its own range of the keyboard. Init is one dry sawtooth
-with every effect out; it is also what each knob resets to.
+Tears · Fathom · Warehouse · Bocuma · Kaini**, four drum kits, **909 Kit · Hard 909
+Kit · Break Kit · Dusty Break Kit** ([their keys](playing.md#drums-on-the-keys)), and
+**Growler**, which has [a macro](#macros). A click turns every knob at once, under held
+notes too, and nothing is left of the sound before it. Init to Warehouse were set to the
+same loudness, −20 LUFS, each in its own range of the keyboard. Init is one dry sawtooth
+with every effect out; without a song it is also where a double-click takes a knob.
+
+The Audio Unit gives its host the same list, as presets. The CLAP and VST3 have no list
+of sounds yet.
 
 `Save` writes every knob to `patches/user-N.patch` (a Mac app opened from the
 Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plain
