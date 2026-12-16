@@ -505,7 +505,7 @@ impl Tape {
         // never reads stale audio out of the delay line
         self.buffer_left[self.write] = input_left;
         self.buffer_right[self.write] = input_right;
-        self.write = (self.write + 1) % self.size;
+        self.write = on_the_ring(self.write + 1, self.size);
 
         let transport_on = Self::delay_s(self.wow + self.flutter + self.drive + self.age) > 0.0;
         self.transport_mix = if transport_on {
@@ -543,10 +543,15 @@ impl Tape {
         let wow_sq = self.wow_heard * self.wow_heard; // perceptual taper
         let flutter_sq = self.flutter_heard * self.flutter_heard;
         let scrape_amp = self.flutter_heard * (0.2 + 0.8 * self.age_heard);
+        // (a knob at 0 needs no sine; the noises run on, so a knob that is
+        // turned up later finds them where they would have been)
+        let swing = |depth: f32, phase: f32| {
+            if depth == 0.0 { 0.0 } else { depth * (2.0 * PI * phase).sin() }
+        };
         let delay_seconds = CENTER_DELAY_S
-            + wow_sq * WOW_DEPTH_S * (2.0 * PI * self.wow_phase).sin()
+            + swing(wow_sq * WOW_DEPTH_S, self.wow_phase)
             + wow_sq * DRIFT_DEPTH_S * self.drift.next()
-            + flutter_sq * FLUTTER_DEPTH_S * (2.0 * PI * self.flutter_phase).sin()
+            + swing(flutter_sq * FLUTTER_DEPTH_S, self.flutter_phase)
             + flutter_sq * JITTER_DEPTH_S * self.jitter.next()
             + scrape_amp * SCRAPE_DEPTH_S * self.scrape.next();
         let max_delay = self.size as f32 - 4.0;
@@ -742,7 +747,7 @@ impl Tape {
         let echo = self.print_buffer[ch][self.print_index];
         self.print_buffer[ch][self.print_index] = recorded;
         if ch == 1 {
-            self.print_index = (self.print_index + 1) % self.print_buffer[0].len();
+            self.print_index = on_the_ring(self.print_index + 1, self.print_buffer[0].len());
         }
         let with_echo = recorded + self.print_lp[ch].process(echo) * self.print_level;
         let tape_signal = with_echo * self.dropout_env;
@@ -1269,17 +1274,17 @@ fn read_fractional(buffer: &[f32], write: usize, delay: f32, size: usize) -> f32
     // position (frac of the position, not of the delay — using delay.fract()
     // mirrors the sub-sample offset and clicks at every integer crossing).
     let pos = write as f32 - 1.0 - delay + 2.0 * size as f32;
-    let read = pos as usize % size;
+    // (two rounds and a bit at most)
+    let read = on_the_ring(on_the_ring(pos as usize, size), size);
     let frac = pos.fract();
-    cubic_interpolate(
-        &[
-            buffer[(read + size - 1) % size],
-            buffer[read],
-            buffer[(read + 1) % size],
-            buffer[(read + 2) % size],
-        ],
-        frac,
-    )
+    let at = |ahead: usize| buffer[on_the_ring(read + ahead, size)];
+    cubic_interpolate(&[at(size - 1), at(0), at(1), at(2)], frac)
+}
+
+/// `i % size` for an `i` below `2 * size`, without the division.
+#[inline]
+fn on_the_ring(i: usize, size: usize) -> usize {
+    if i >= size { i - size } else { i }
 }
 
 fn cubic_interpolate(y: &[f32; 4], mu: f32) -> f32 {
@@ -1640,6 +1645,22 @@ mod tests {
                     db.abs() < 2.5,
                     "at {sr} Hz, {freq} Hz is {db:+.2} dB against the 1 kHz reference"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_ring_is_read_as_with_divisions() {
+        let (size, mut rng) = (37usize, Rng::new(3));
+        let buffer: Vec<f32> = (0..size).map(|_| rng.bipolar()).collect();
+        for write in 0..size {
+            for step in 0..=(size - 6) * 8 {
+                let delay = 2.0 + step as f32 / 8.0;
+                let pos = write as f32 - 1.0 - delay + 2.0 * size as f32;
+                let at = |ahead: usize| buffer[(pos as usize + ahead) % size];
+                let want = cubic_interpolate(&[at(size - 1), at(0), at(1), at(2)], pos.fract());
+                let got = read_fractional(&buffer, write, delay, size);
+                assert_eq!(got.to_bits(), want.to_bits(), "write {write}, delay {delay}");
             }
         }
     }
