@@ -283,7 +283,8 @@ impl Player {
             Action::Param { param, value } => {
                 param.apply(vm, value);
                 // A sounding voice follows the panel, as its own keys do
-                if param.apply_to_params(&mut vm.params.clone(), value) {
+                let mut panel = vm.params;
+                if param.apply_to_params(&mut panel, value) {
                     for i in 0..OSC_VOICES {
                         if self.slots[i].held && !self.slots[i].sung {
                             vm.set_channel_param(self.channel(i), param, value);
@@ -293,6 +294,7 @@ impl Player {
             }
             Action::Panic => {
                 self.queue.clear();
+                vm.all_notes_off();
                 for i in 0..OSC_VOICES {
                     self.release(vm, i);
                 }
@@ -612,12 +614,14 @@ impl<'a> Args<'a> {
         })
     }
 
+    /// 0 to 1, or MIDI's 2 to 127, as Max and Pd keyboards send it.
     fn velocity(&mut self) -> Result<f32, String> {
         let velocity = match self.0.first() {
             Some(Arg::Number(_)) => self.number("velocity")?,
             _ => DEFAULT_VELOCITY,
         };
-        Ok(velocity.clamp(0.0, 1.0) as f32)
+        let full = if velocity >= 2.0 { 127.0 } else { 1.0 };
+        Ok((velocity / full).clamp(0.0, 1.0) as f32)
     }
 
     fn seconds(&mut self) -> Result<f64, String> {
@@ -918,9 +922,21 @@ mod tests {
         // Out of range is clamped, as everywhere
         assert_eq!(rig.vm.params.resonance, Param::Resonance.clamp(9.0));
         assert_eq!(rig.reader.complaints, 0);
+        // Under the pedal, and with a key of the panel's down too
+        rig.vm.set_sustain_pedal(true);
+        rig.vm.note_on(64, 0.8);
         rig.send(&packet("/patina/panic", &[]));
         rig.block(64);
         assert!(rig.held().is_empty());
+    }
+
+    #[test]
+    fn velocities_are_fractions_or_midi() {
+        let read = |v| Args(&[Arg::Number(v)]).velocity().unwrap();
+        // (a pattern's accent just over 1 is still loud)
+        assert_eq!([0.0, 0.5, 1.1, 127.0, 400.0].map(read), [0.0, 0.5, 1.0, 1.0, 1.0]);
+        assert_eq!(read(64.0), (64.0f64 / 127.0) as f32);
+        assert_eq!(Args(&[]).velocity().unwrap(), DEFAULT_VELOCITY as f32);
     }
 
     #[test]
