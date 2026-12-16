@@ -308,7 +308,7 @@ mod tests {
         let zero = |n| vec![Lane([0.0; 16]); n];
         let (mut a1, mut b1, mut a2, mut b2) = (zero(2), zero(3), zero(2), zero(3));
         couple(&b, &xb, &xa, &mut a1, Some(&mut b1));
-        plain::<false>(&b, &xb, &xa, &mut a2, Some(&mut b2));
+        spelled_out::<false>(&b, &xb, &xa, &mut a2, Some(&mut b2));
         for (x, y) in a1.iter().chain(&b1).zip(a2.iter().chain(&b2)) {
             for t in 0..16 {
                 assert!((x.0[t] - y.0[t]).abs() < 1e-5);
