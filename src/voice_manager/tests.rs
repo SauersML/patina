@@ -900,6 +900,34 @@ fn sustain_pedal_holds_released_notes() {
     );
 }
 
+/// Two tracks on the same key: the pedal holds the card whose key is up
+/// and no other. (It used to remember keys, not cards, so a second track's
+/// key press left the first one's note hanging for good.)
+#[test]
+fn the_pedal_holds_a_card_not_a_key() {
+    let held = |vm: &VoiceManager| {
+        vm.voices.iter().filter(|v| v.is_held()).map(|v| v.channel()).collect::<Vec<_>>()
+    };
+    let mut vm = VoiceManager::new(44100.0, 8);
+    vm.set_sustain_pedal(true);
+    vm.note_on_channel(60, 0.9, 1);
+    vm.note_off_channel(60, 1);
+    vm.note_on_channel(60, 0.9, 2);
+    assert_eq!(held(&vm), [1, 2]);
+    vm.set_sustain_pedal(false);
+    assert_eq!(held(&vm), [2], "1's key is up, 2's is down");
+    vm.note_off_channel(60, 2);
+    assert!(held(&vm).is_empty());
+
+    // The other way round: 2's key going up does not end 1's
+    vm.set_sustain_pedal(true);
+    vm.note_on_channel(60, 0.9, 1);
+    vm.note_on_channel(60, 0.9, 2);
+    vm.note_off_channel(60, 2);
+    vm.set_sustain_pedal(false);
+    assert_eq!(held(&vm), [1], "1's key is still down");
+}
+
 #[test]
 fn pitch_bend_shifts_frequency() {
     let sr = 44100.0;
