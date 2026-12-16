@@ -288,7 +288,14 @@
 //   track's without them), and `grid=` its grid's step (a sixteenth
 //   without it, whatever the track says). A phrase may play phrases above
 //   it. It holds no seek. Guitar, violin and slice tracks play it as
-//   written, without a suffix; on a kit it takes * and @.
+//   written, without a suffix; on a kit it takes * and @. A lane plays
+//   phrases too (its breakpoints, holds and {expr}), and takes *:
+//     phrase breathe
+//     400 2000:2@smooth 400:2@smooth
+//     automate pad.cutoff
+//     (breathe)x3 breathe*2
+//   `*2` slows breakpoints down. An {expr} keeps its speed and runs twice
+//   as long; only what it says with `p` stretches.
 //
 // Automation tracks ramp a synth parameter through breakpoints:
 //
@@ -1925,6 +1932,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         std::collections::HashMap::new();
 
     let mut phrases = crate::compose::Phrases::default();
+    // every `{expr}` so far: a phrase keeps the number of its own
+    let mut gens: Vec<crate::gen::Expr> = Vec::new();
 
     // `meter` lines first, wherever they are: every line may count in bars
     let mut bars = crate::bars::Bars::default();
@@ -1954,18 +1963,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
 
         // A generative segment's `{expr}` may hold spaces and parentheses:
-        // lift each out of an automation line, leaving `{K}` behind
+        // lift each out of a lane's or a phrase's line, leaving `{K}` behind
         let lifted;
-        let mut gens: Vec<crate::gen::Expr> = Vec::new();
         let lane_line = line.starts_with("automate")
             || matches!(
                 mode,
-                TrackMode::Automation { .. } | TrackMode::Tempo { .. } | TrackMode::Phase { .. }
+                TrackMode::Automation { .. }
+                    | TrackMode::Tempo { .. }
+                    | TrackMode::Phase { .. }
+                    | TrackMode::Phrase(_)
             );
         let line = if lane_line && line.contains('{') {
-            let (text, exprs) = lift_gens(line).map_err(&err)?;
-            gens = exprs;
-            lifted = text;
+            lifted = lift_gens(line, &mut gens).map_err(&err)?;
             lifted.as_str()
         } else {
             line
@@ -3474,10 +3483,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let tokens = tokenize(&line).map_err(err)?;
                     for (token, played) in phrases.steps(tokens, bar).map_err(err)? {
                         // (a mistake in a phrase is on another line)
-                        let err = |msg: String| match played.line {
-                            0 => err(msg),
-                            line => err(format!("{msg} (written on line {line})")),
-                        };
+                        let err = |msg: String| err(written_on(played.line, msg));
                         track_beat -= played.back * played.stretch;
                         if token == "|" {
                             // (once a track: every later one is off as well.
@@ -3493,6 +3499,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         if let Some(beat) = seek_target(&token) {
                             track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
                             continue;
+                        }
+                        if gen_index(&token).is_some() {
+                            return Err(err("an {expression} is for lanes, not for notes".into()));
                         }
                         let vel = played.default_vel.unwrap_or(vel);
                         let len = played.default_len.unwrap_or(len);
@@ -3775,10 +3784,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     channel,
                 } => {
                     let (param, channel) = (*param, *channel);
-                    let line = expand_groups(line).map_err(err)?;
-                    let tokens = tokenize(&line).map_err(err)?;
+                    let tokens = lane_tokens(line, &mut phrases).map_err(err)?;
                     let last = tokens.len().saturating_sub(1);
-                    for (ti, token) in tokens.into_iter().enumerate() {
+                    for (ti, (token, line)) in tokens.into_iter().enumerate() {
+                        let err = |msg: String| err(written_on(line, msg));
                         if token == "|" {
                             continue;
                         }
@@ -3855,8 +3864,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     }
                 }
                 TrackMode::Tempo { current } => {
-                    let line = expand_groups(line).map_err(err)?;
-                    for token in tokenize(&line).map_err(err)? {
+                    for (token, line) in lane_tokens(line, &mut phrases).map_err(err)? {
+                        let err = |msg: String| err(written_on(line, msg));
                         if token == "|" {
                             continue;
                         }
@@ -3918,8 +3927,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
                 TrackMode::Phase { track, current } => {
                     let track = *track;
-                    let line = expand_groups(line).map_err(err)?;
-                    for token in tokenize(&line).map_err(err)? {
+                    for (token, line) in lane_tokens(line, &mut phrases).map_err(err)? {
+                        let err = |msg: String| err(written_on(line, msg));
                         if token == "|" {
                             continue;
                         }
@@ -4984,9 +4993,8 @@ enum AutoToken {
 
 /// Lift every `{expr}` out of a lane line, compiled, leaving `{K}` (its
 /// index) in its place for the tokenizer and the repeat groups.
-fn lift_gens(line: &str) -> Result<(String, Vec<crate::gen::Expr>), String> {
+fn lift_gens(line: &str, exprs: &mut Vec<crate::gen::Expr>) -> Result<String, String> {
     let mut out = String::with_capacity(line.len());
-    let mut exprs = Vec::new();
     let mut rest = line;
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
@@ -5007,7 +5015,7 @@ fn lift_gens(line: &str) -> Result<(String, Vec<crate::gen::Expr>), String> {
         return Err("unmatched '}'".into());
     }
     out.push_str(rest);
-    Ok((out, exprs))
+    Ok(out)
 }
 
 /// The expression index of a lifted `{K}` token (with or without its
@@ -5535,9 +5543,12 @@ fn parse_automation_token(token: &str) -> Result<AutoToken, String> {
         ));
     }
 
-    let value = s
-        .parse_finite::<f32>()
-        .map_err(|_| "invalid value".to_string())?;
+    let value = s.parse_finite::<f32>().map_err(|_| match crate::compose::word(s) {
+        name if name.starts_with(|c: char| c.is_ascii_alphabetic()) => {
+            format!("'{name}' is not a number, and no phrase above this line has that name")
+        }
+        _ => "invalid value".to_string(),
+    })?;
     match dur {
         Some(dur) => Ok(AutoToken::Ramp {
             to: value,
@@ -5605,6 +5616,43 @@ fn strip_comment(raw: &str) -> &str {
         }
     }
     raw
+}
+
+/// A lane's tokens with every phrase spelled out, and the line each is
+/// written on, if that is in a phrase (else 0). `breathe*2` takes twice as long.
+fn lane_tokens(
+    line: &str,
+    phrases: &mut crate::compose::Phrases,
+) -> Result<Vec<(String, usize)>, String> {
+    let tokens = tokenize(&expand_groups(line)?)?;
+    let is_length = |s: &str| s.strip_prefix('*').map_or(s.is_empty(), |x| x.parse::<f64>().is_ok());
+    if let Some(token) = tokens.iter().find(|t| phrases.suffix(t).map_or(false, |s| !is_length(s))) {
+        return Err(format!(
+            "'{token}': a lane's phrase takes only a length, like *2 or *0.5; + - and @ are for notes"
+        ));
+    }
+    let steps = phrases.steps(tokens, &mut crate::grid::Bar::default())?;
+    let spelled = steps.into_iter().map(|(token, played)| {
+        if played.semitones != 0 || played.vel != 1.0 {
+            return Err("this phrase plays another one with + - or @, and those are for notes".into());
+        }
+        // (`V:D@shape`, `R:D`, `{K}:D@N`: only D changes)
+        let longer = token.split_once(':').filter(|_| played.stretch != 1.0).and_then(|(value, rest)| {
+            let end = rest.find('@').unwrap_or(rest.len());
+            let beats = rest[..end].parse_finite::<f64>().ok()? * played.stretch;
+            Some(format!("{value}:{beats}{}", &rest[end..]))
+        });
+        Ok((longer.unwrap_or(token), played.line))
+    });
+    spelled.collect()
+}
+
+/// A mistake in a phrase, with the line it is really on (0: this one).
+fn written_on(line: usize, msg: String) -> String {
+    match line {
+        0 => msg,
+        line => format!("{msg} (written on line {line})"),
+    }
 }
 
 /// Split a line into tokens, keeping bracketed chords together.
