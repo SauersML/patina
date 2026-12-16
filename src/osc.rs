@@ -1079,6 +1079,114 @@ mod tests {
         assert_eq!(rig.held().len(), 1);
     }
 
+    // ---- what a rude sender does (bug-badger's) ----
+
+    /// The loudest sample after `seconds` more.
+    fn left_after(rig: &mut Rig, seconds: f32) -> f32 {
+        for _ in 0..(seconds * RATE) as usize / 480 {
+            rig.block(480);
+        }
+        rig.block(4800).iter().fold(0.0, |peak, x| peak.max(x.abs()))
+    }
+
+    /// Scripts begin with a panic. What they send after it still plays.
+    #[test]
+    fn a_panic_leaves_what_came_after_it() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/on", &[I(1), I(60)]));
+        rig.send(&packet("/patina/panic", &[]));
+        rig.send(&packet("/patina/on", &[I(2), I(64)]));
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [64]);
+        // and within one bundle
+        let next = [packet("/patina/panic", &[]), packet("/patina/on", &[I(3), I(67)])];
+        rig.send(&bundle(1, &next));
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [67]);
+    }
+
+    /// A panic between a sung note's early consonant and its beat drops the
+    /// note, so nothing is left to end the syllable.
+    #[test]
+    fn a_panic_stops_a_syllable_that_began_early() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/param/vox_dry", &[F(0.9)]));
+        let sing = packet("/patina/sing", &[I(1), S("M:150-AA1"), S("A2"), F(0.9)]);
+        rig.send(&bundle(tag(1000.2), &[sing]));
+        for _ in 0..12 {
+            rig.block(480); // to 120 ms: the M has begun, its note has not
+        }
+        assert!(rig.held().is_empty());
+        rig.send(&packet("/patina/panic", &[]));
+        let left = left_after(&mut rig, 5.0);
+        assert!(left < 1e-3, "still singing after a panic: {left}");
+    }
+
+    /// A phoneme may be given any length, and neither its note's end nor a
+    /// panic cuts it short.
+    #[test]
+    fn a_panic_stops_an_endless_consonant() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/param/vox_dry", &[F(0.9)]));
+        rig.send(&packet("/patina/say", &[S("S:100000000-AA1"), S("A2"), F(0.9), F(0.2)]));
+        assert!(left_after(&mut rig, 0.5) > 1e-3, "the S is silent");
+        rig.send(&packet("/patina/panic", &[]));
+        let left = left_after(&mut rig, 5.0);
+        assert!(left < 1e-3, "still hissing after a panic: {left}");
+    }
+
+    /// A score sent a minute ahead fills the queue. Live playing, an `off` and
+    /// a panic must still get through.
+    #[test]
+    fn a_score_sent_ahead_does_not_block_live_playing() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/on", &[I(1), I(60)]));
+        rig.block(64);
+        for _ in 0..6 {
+            let notes: Vec<_> =
+                (0..100).map(|_| packet("/patina/play", &[I(72), F(0.5), F(0.1)])).collect();
+            rig.send(&bundle(tag(1050.0), &notes));
+            rig.block(64);
+        }
+        rig.send(&packet("/patina/off", &[I(1)]));
+        rig.send(&packet("/patina/on", &[I(2), I(64)]));
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [64]);
+        rig.send(&packet("/patina/panic", &[]));
+        rig.block(64);
+        assert!(rig.held().is_empty(), "a panic waits behind the score");
+    }
+
+    /// A sender whose clock is a second behind, with only its offs tagged: both
+    /// messages are due at once, in the order they came.
+    #[test]
+    fn a_late_tag_does_not_overtake_what_came_before_it() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/on", &[I(1), I(60)]));
+        rig.send(&bundle(tag(999.0), &[packet("/patina/off", &[I(1)])]));
+        rig.block(64);
+        assert!(rig.held().is_empty(), "the off overtook its on");
+    }
+
+    /// An id used again and again while it rings leaves one voice, and one off
+    /// ends it.
+    #[test]
+    fn an_id_reused_while_it_rings_leaves_nothing_behind() {
+        let mut rig = Rig::new();
+        for note in 40..70 {
+            rig.send(&packet("/patina/on", &[I(7), I(note)]));
+            if note % 3 == 0 {
+                rig.block(64);
+            }
+        }
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [69]);
+        rig.send(&packet("/patina/off", &[I(7)]));
+        rig.send(&packet("/patina/off", &[I(7)]));
+        rig.block(64);
+        assert!(rig.held().is_empty());
+    }
+
     #[test]
     fn a_packet_crosses_a_real_socket() {
         let mut vm = VoiceManager::new(RATE, 10);
