@@ -490,8 +490,10 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     // (without an output the speaker goes, and the note page is silent)
     let tray: Arc<Tray> = Arc::default();
     let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
+    // (before the audio callback has the relay)
+    let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
     let tuner = order.song.as_deref().and_then(|path| {
-        roll::Page::open(path, vocals, booth, order.watch).unwrap_or_else(|e| {
+        roll::Page::open(path, vocals, booth, line).unwrap_or_else(|e| {
             eprintln!("the tuner stays closed: {e}");
             None
         })
