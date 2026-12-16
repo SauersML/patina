@@ -1,0 +1,77 @@
+name: lab render-rocket
+on:
+  push:
+    branches: [lab/render-rocket-first-song]
+concurrency:
+  group: lab-render-rocket-first-song
+  cancel-in-progress: true
+env:
+  RUN: 49915734313
+  GH_TOKEN: ${{ github.token }}
+  PYTHONUTF8: 1
+permissions: { contents: read, actions: read }
+defaults: { run: { shell: bash } }
+jobs:
+  # Fresh machines without a checkout: the app from the tag's build, the notes, and nothing else of ours in the folder
+  alone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { machine: ubuntu-24.04, app: app-linux }
+          - { machine: windows-latest, app: app-windows }
+          - { machine: macos-26-intel, app: app-macos-universal }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 40
+    steps:
+      - name: the download, and what is read
+        run: |
+          mkdir -p kit download out
+          PY=$(test $RUNNER_OS = Windows && echo python || echo python3)
+          echo "PY=$PY" >> "$GITHUB_ENV"
+          for f in first.py window.py unsaved.py watch.py eyes.py notes.md; do
+            curl -fsSL --retry 3 -o "kit/$f" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/lab/$f"
+          done
+          for i in $(seq 60); do
+            gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "${{ matrix.app }}" -D download && break
+            echo "not there yet"
+            sleep 30
+          done
+          $PY -c 'import hashlib,glob; [print(hashlib.sha256(open(f,"rb").read()).hexdigest(), f) for f in glob.glob("download/*")]'
+          curl -fsSL --retry 3 -o project.zip "https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/v0.1.0.zip"
+          mkdir alone
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update -q > /dev/null && sudo apt-get install -y -q libasound2t64 > /dev/null
+              tar -xzf download/*.tar.gz -C alone && unzip -q project.zip ;;
+            Windows) 7z x -oalone download/*.zip > /dev/null && 7z x project.zip > /dev/null ;;
+            macOS) ditto -x -k download/*.zip alone && unzip -q project.zip ;;
+          esac
+          cp -R alone/. patina-0.1.0/
+      - name: the notes' song, with nothing but the download
+        run: $PY kit/first.py kit/notes.md alone
+      - name: the README's song, in the project folder
+        if: always()
+        run: $PY kit/first.py patina-0.1.0/README.md patina-0.1.0 "$PWD/kit/notes.md"
+      - uses: LABSN/sound-ci-helpers@8d23f568d34e481a2ce2bc94445795476d29b53a # v1
+        if: always() && runner.os == 'Windows'
+      - name: with its window and its sound (Windows)
+        if: always() && runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
+          python -m pip install --quiet pillow psutil numpy sounddevice
+          python kit/window.py alone
+      - name: with its window (Mac)
+        if: always() && runner.os == 'macOS'
+        timeout-minutes: 3
+        run: |
+          cd alone
+          Patina.app/Contents/MacOS/Patina --play first.song > ../out/window.txt 2>&1 &
+          app=$!
+          sleep 12
+          screencapture -x ../out/first-song.png
+          kill -0 $app && echo "still open after 12 s" || { echo "it has ended"; cat ../out/window.txt; exit 1; }
+          kill $app
+          cat ../out/window.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "first-${{ runner.os }}", path: out }
