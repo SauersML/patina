@@ -338,6 +338,8 @@ pub struct Page {
     ask: Option<String>,
     /// The song is being read again.
     reading: Option<Receiver<Result<Vec<Vocal>, String>>>,
+    /// That failed: the text is the file's, the takes are still the old ones.
+    behind: bool,
     /// What the strip says in place of the hint.
     said: String,
 }
@@ -375,6 +377,7 @@ impl Page {
             clicked: None,
             ask: None,
             reading: None,
+            behind: false,
             said: String::new(),
         };
         if page.desk.found() {
@@ -542,10 +545,18 @@ impl Page {
             return;
         }
         let Some((text, vocals)) = self.news.take() else { return };
-        if self.desk.is_current() {
+        let current = self.desk.is_current();
+        if current {
             self.ask = None; // saved here, or read since
-        } else if self.desk.has_read(&text) {
-            // and changed again since: that comes next
+        }
+        if self.desk.has_read(&text) {
+            // (if the file has changed again since, that comes next)
+            if self.behind {
+                self.said.clear();
+                self.take_up(vocals);
+            }
+        } else if current {
+            // an older text: the page is further already
         } else if self.unsaved() {
             self.news = Some((text, vocals));
             self.ask();
@@ -594,6 +605,7 @@ impl Page {
         match read {
             Ok(vocals) => self.take_up(vocals),
             Err(e) => {
+                self.behind = true;
                 self.said = e;
                 self.follow();
             }
@@ -602,6 +614,7 @@ impl Page {
 
     /// These are the song's vocals now. The page stays where it is.
     fn take_up(&mut self, vocals: Vec<Vocal>) {
+        self.behind = false;
         let track = self.takes[self.shown].vocal.track.clone();
         let mut takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
         takes.iter_mut().for_each(|take| take.plays_among(&self.takes));
@@ -1702,6 +1715,30 @@ pub(crate) mod tests {
             assert!(!player.page.unsaved() && !asked(&mut player));
             assert_eq!(player.page.takes[0].vocal.at_beat, 8.0);
         }
+    }
+
+    #[test]
+    fn a_page_that_could_not_read_the_song_has_it_from_the_one_that_plays() {
+        let song = Song::new("behind");
+        let mut player = Player::new(song.page_of(device(), true));
+        let theirs = song.text().replace("at=4", "at=8");
+        std::fs::write(song.path(), &theirs).unwrap();
+        player.press(Modifiers::COMMAND, Key::S);
+        player.wait();
+        // The recording is just being replaced
+        let (take, away) = (song.0.join("take.wav"), song.0.join("away.wav"));
+        std::fs::rename(&take, &away).unwrap();
+        player.click_on("Take the file as it is");
+        player.read();
+        std::fs::rename(&away, &take).unwrap();
+        let page = &player.page;
+        assert!(page.desk.text() == theirs && !page.said.is_empty(), "it could be read");
+        assert_eq!(page.takes[0].vocal.at_beat, 4.0);
+
+        saved_elsewhere(&song, &player.page, &theirs);
+        player.frame(vec![]);
+        assert_eq!(player.page.takes[0].vocal.at_beat, 8.0);
+        assert_eq!(player.page.said, "");
     }
 
     #[test]
