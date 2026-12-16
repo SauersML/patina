@@ -158,3 +158,5 @@ mod tests {
         check(1);
     }
 }
+
+compile_error!("throwaway: proves that macOS follows a red Linux, see #89");
