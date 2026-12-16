@@ -130,6 +130,45 @@ fn live_playback_never_allocates() {
     }
 }
 
+/// One key at a time always takes the same voice card. If that one breaks,
+/// the next note is heard all the same, and mending the card at its note-on
+/// doesn't allocate.
+#[test]
+fn a_broken_card_plays_its_next_note() {
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    vm.set_reverb_wet(0.0);
+    vm.set_release(0.01);
+    vm.set_osc_level(1, 0.5);
+    let before = ALLOCATIONS.get();
+    // the peak of a note's last 50 ms; the card is idle again after it
+    let mut play = |key: u8, breaks: bool| {
+        vm.note_on(key, 0.9);
+        let mut peak = 0.0f32;
+        for i in 0..9_600 {
+            if breaks && i == 4_800 {
+                vm.set_osc_level(1, f32::NAN);
+            }
+            if breaks && i == 4_801 {
+                vm.set_osc_level(1, 0.5);
+            }
+            let (l, r) = black_box(vm.render_next());
+            assert!(l.is_finite() && r.is_finite());
+            if i >= 7_200 {
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+        }
+        vm.note_off(key);
+        for _ in 0..24_000 {
+            black_box(vm.render_next());
+        }
+        peak
+    };
+    let (whole, broken, next) = (play(45, false), play(45, true), play(45, false));
+    assert!(whole > 0.001 && broken < 0.1 * whole, "the card did not break: {whole}, {broken}");
+    assert!(next > 0.5 * whole, "the note after it: {next}, before it {whole}");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "a note-on allocated");
+}
+
 /// Everything a sender can do reaches the audio callback without touching
 /// the heap: notes, singing, drums, and every parameter it may name. (The
 /// network thread that reads the packets may allocate.)
