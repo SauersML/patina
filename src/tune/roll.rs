@@ -447,6 +447,9 @@ impl Page {
         match self.desk.change(&take.vocal.track, &take.an, change) {
             Ok(true) => {
                 self.follow();
+                while self.splicer.busy() {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
                 return true;
             }
             Ok(false) => {}
