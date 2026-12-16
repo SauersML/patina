@@ -39,7 +39,7 @@ music.
 
 ```
 patina --play x.song --export-midi x.mid       # the notes, for Logic or another sequencer
-patina --play x.song --export-logic x/         # the same as x/song.mid
+patina --play x.song --export-logic x/         # a folder to build the song from in Logic
 ```
 
 The file has the tempo with its glides, the meters, a marker for each section and a
@@ -61,6 +61,14 @@ automate bpm
 - A track's `pitch_shift` lane and its glides (`D5:2>E5`) turn the pitch wheel, over 2 semitones, or further where the file says so. Whatever plays the notes keeps its own `pitch_shift` at 0. The pedal is controller 64.
 - `--range ..m9` ends the file there; `--solo` and `--mute` choose its tracks.
 - What one MIDI channel can't say, such as notes tuned in cents or a glide inside a chord, is printed, and so are the tracks that aren't in the file: recordings, guitars and bowed strings, and silent ones.
+
+`--export-logic` writes what a song in Logic can be built from. Nothing opens the
+folder by itself yet:
+
+- `song.mid`: the notes of the tracks with a `patch=`, which Patina's Audio Unit plays.
+- `sounds/`: a preset of the Audio Unit for each of them.
+- `audio/`: every other track as a recording, without the song's reverb, echo, tape and master.
+- `song.json`: the tracks with their faders, pan and automation, in the names and units that the plug-in shows. Whatever Logic won't do by itself is in `leftOut`, in words: sends, buses, equalizers, silent tracks, and all that lies over the whole mix.
 
 ## Listen
 
