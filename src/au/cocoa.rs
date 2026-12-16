@@ -35,7 +35,9 @@ use std::time::Instant;
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
 
 use super::ffi::{cfstring, CFStringRef, OSStatus};
+use super::{from_host, to_host};
 use crate::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
+use crate::host_params::{param_defs, ParamDef};
 use crate::raster::Raster;
 
 /// Private property carrying the [pointer, pid] handshake to the in-process
@@ -259,9 +261,11 @@ fn bundle_path() -> Option<String> {
 /// `audio_unit` the host handed the view. That handle is a real, possibly
 /// cross-process proxy: out of process, the view lives in the host's UI
 /// process while the engine runs in AUHostingService, and Get/SetParameter
-/// bridge between them. So the view never touches the engine directly.
+/// bridge between them. So the view never touches the engine directly, and
+/// sees the knobs as every host does (`to_host`).
 struct AuParamHost {
     au: *mut c_void,
+    defs: Vec<ParamDef>,
 }
 unsafe impl Send for AuParamHost {}
 unsafe impl Sync for AuParamHost {}
@@ -285,9 +289,10 @@ impl ParamHost for AuParamHost {
     fn get(&self, index: usize) -> f32 {
         let mut value = 0.0f32;
         unsafe { AudioUnitGetParameter(self.au, index as u32, 0, 0, &mut value) };
-        value
+        from_host(&self.defs[index], value)
     }
     fn set(&self, index: usize, value: f32) {
+        let value = to_host(&self.defs[index], value);
         unsafe { AudioUnitSetParameter(self.au, index as u32, 0, 0, value, 0) };
         // Let the host observe the change for automation recording.
         self.notify(0, index); // kAudioUnitEvent_ParameterValueChange
@@ -971,8 +976,8 @@ unsafe extern "C" fn ui_view_for_audio_unit(
     let _: Id = send0(tracking, sel("release"));
 
     // Build the egui side.
-    let host = Arc::new(AuParamHost { au: audio_unit });
-    let nparams = crate::host_params::param_defs().len();
+    let host = Arc::new(AuParamHost { au: audio_unit, defs: param_defs() });
+    let nparams = host.defs.len();
     let ctx = egui::Context::default();
     let state = Box::new(ViewState {
         view,
@@ -1041,6 +1046,53 @@ pub fn cocoa_view_info() -> Option<(*const c_void, CFStringRef)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::au::ffi::*;
+    use crate::au::{PatinaAUFactory, AU_MANUFACTURER, AU_TYPE};
+
+    #[link(name = "AudioToolbox", kind = "framework")]
+    extern "C" {
+        fn AudioComponentRegister(
+            desc: *const AudioComponentDescription,
+            name: CFStringRef,
+            version: u32,
+            factory: extern "C" fn(*const AudioComponentDescription) -> *mut AudioComponentPlugInInterface,
+        ) -> *mut c_void;
+        fn AudioComponentInstanceNew(component: *mut c_void, instance: *mut *mut c_void) -> OSStatus;
+        fn AudioComponentInstanceDispose(instance: *mut c_void) -> OSStatus;
+    }
+
+    /// The panel shows and turns every knob in its own unit, whatever the host
+    /// has of it (`to_host`). Through the system's own calls, as in Logic.
+    #[test]
+    fn the_panel_has_its_knobs_in_their_own_units() {
+        let kind = AudioComponentDescription {
+            componentType: AU_TYPE,
+            componentSubType: fourcc(b"Ptry"),
+            componentManufacturer: AU_MANUFACTURER,
+            componentFlags: 0,
+            componentFlagsMask: 0,
+        };
+        let mut au: *mut c_void = null_mut();
+        unsafe {
+            let component = AudioComponentRegister(&kind, cfstring("Sauers: Patina on trial"), 1, PatinaAUFactory);
+            assert!(!component.is_null());
+            assert_eq!(AudioComponentInstanceNew(component, &mut au), noErr);
+        }
+        let host = AuParamHost { au, defs: param_defs() };
+        for (index, def) in host.defs.iter().enumerate() {
+            let reads = |want: f32, when: &str| {
+                let got = host.get(index);
+                assert!((got - want).abs() <= 1e-5 * want.abs(), "`{}` reads {got} {when}, not {want}", def.id());
+            };
+            reads(def.default_value(), "at the start");
+            if let ParamDef::Float(_) = def {
+                let want = def.param().midi_value(0.3);
+                host.set(index, want);
+                reads(want, "after a turn");
+            }
+        }
+        assert_eq!(unsafe { AudioComponentInstanceDispose(au) }, noErr);
+    }
 
     /// NSEventModifierFlagShift and NSEventModifierFlagCommand, with the
     /// device-dependent low bits a real event carries.
