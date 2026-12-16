@@ -1,0 +1,28 @@
+name: chord tuner, several strums
+on:
+  push:
+    branches: [lab/chord-surgeon-quick]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: "cargo test --release --lib tune:: -- --nocapture"
+      - name: with the solver's last knots cut
+        if: always()
+        run: |
+          cp chordlab/plain/fit-cut.rs src/tune/chords/fit.rs
+          cargo test --release --lib tune::chords -- --nocapture
+  table:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev python3-numpy python3-scipy
+      - run: bash chordlab/strums_job3.sh /usr/bin/python3

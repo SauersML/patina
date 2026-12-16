@@ -32,11 +32,9 @@ const MERGE: f64 = 5.0;
 /// where a note begins and fade into each other.
 const PIECE: f64 = 2.0;
 const FADE: f64 = 0.05;
-/// Notes that sound together for less than this share no line, seconds: a
-/// string struck again begins a new one.
-const TOGETHER: f64 = 0.05;
-/// A line fades out over this many knots where its note ends. A strum ends
-/// it, and the note ends 20 ms later, so the old note stays away until then.
+/// A note that ends this soon after another begins was ended by it, seconds.
+const STRUM: f64 = 0.05;
+/// A line fades out over this many knots where its note ends.
 const END: f64 = 2.0;
 
 /// One note of a chord.
@@ -80,11 +78,25 @@ impl Change {
     };
 }
 
+/// Where the fit lets go of each note. A strum ends what rang until then, and
+/// those notes' own ends lie 20 ms later. There a string struck again would
+/// be two lines on one place, which no fit can tell apart.
+fn ends(notes: &[Voice], rate: f64) -> Vec<usize> {
+    let soon = (STRUM * rate) as usize;
+    let end = |n: &Voice| {
+        let on = notes.iter().map(|m| m.on);
+        let strum = on.filter(|&t| t > n.on && t < n.off && t + soon >= n.off);
+        strum.min().unwrap_or(n.off)
+    };
+    notes.iter().map(end).collect()
+}
+
 /// The lines the notes' partials make in the samples `a..b`, counted from a.
 fn lines(notes: &[Voice], a: usize, b: usize, rate: f64, d: usize) -> Vec<Line> {
+    let ends = ends(notes, rate);
     let mut all: Vec<(f64, usize, usize)> = Vec::new();
     for (k, n) in notes.iter().enumerate() {
-        if n.on.max(a) + 3 * d < n.off.min(b) {
+        if n.on.max(a) + 3 * d < ends[k].min(b) {
             let audible = |h: &usize| n.partial(*h) < TOP.min(0.45 * rate);
             all.extend((1..).take_while(audible).map(|h| (n.partial(h), k, h)));
         }
@@ -97,17 +109,17 @@ fn lines(notes: &[Voice], a: usize, b: usize, rate: f64, d: usize) -> Vec<Line> 
             _ => groups.push(vec![p]),
         }
     }
+    // a note that begins when the others on its place have ended is a new line
     let mut apart: Vec<Vec<(f64, usize, usize)>> = Vec::new();
     for mut g in groups {
         g.sort_by_key(|p| notes[p.1].on);
         let mut end = 0;
         for p in g {
-            let n = &notes[p.1];
-            if n.on + (TOGETHER * rate) as usize >= end {
+            if notes[p.1].on >= end {
                 apart.push(Vec::new());
             }
             apart.last_mut().unwrap().push(p);
-            end = end.max(n.off);
+            end = end.max(ends[p.1]);
         }
     }
     let w = |f: f64| TAU * f / rate;
@@ -115,7 +127,7 @@ fn lines(notes: &[Voice], a: usize, b: usize, rate: f64, d: usize) -> Vec<Line> 
         .iter()
         .map(|g| {
             let on = g.iter().map(|p| notes[p.1].on.max(a)).min().unwrap() - a;
-            let off = g.iter().map(|p| notes[p.1].off.min(b)).max().unwrap() - a;
+            let off = g.iter().map(|p| ends[p.1].min(b)).max().unwrap() - a;
             // the lowest partial number is as a rule the loudest
             let lead = g.iter().min_by_key(|p| p.2).unwrap();
             Line {
@@ -153,19 +165,19 @@ fn piece(
         if parts.iter().all(|p| changes[p.note] == Change::NONE) {
             continue;
         }
-        // A line fades back to the recording where its note ends. Where only
-        // the piece ends the note rings on: the last knot holds, and the
-        // pieces fade into each other.
-        let rings = l.members.iter().any(|m| notes[m.0].off >= b);
+        // A line's last knot holds from where the fit let go of the note to
+        // where the note ends, and there the line fades back to the recording.
+        // Where only the piece ends the note rings on, and the pieces fade
+        // into each other.
+        let last = l.on + (l.knots - 1) * d;
+        let off = l.members.iter().map(|m| sounds[m.0].1).max().unwrap();
+        let rings = off >= b - a;
+        let held = (off.min(b - a) - last) / d + rings as usize;
         let fade = |c: &[C], g: f64| -> Vec<C> {
-            let last = c.len() - 1;
-            let ramp = |m: usize| ((last - m) as f64 / END).min(1.0);
-            if rings {
-                return c.iter().chain(&c[last..]).map(|c| *c * g).collect();
-            }
-            c.iter()
-                .enumerate()
-                .map(|(m, c)| *c * (g * ramp(m)))
+            let end = c.len() - 1 + held;
+            let ramp = |m: usize| ((end - m) as f64 / END).min(1.0);
+            (0..=end)
+                .map(|m| c[m.min(c.len() - 1)] * if rings { g } else { g * ramp(m) })
                 .collect()
         };
         for (ch, diff) in diff.iter_mut().enumerate() {
@@ -198,13 +210,14 @@ pub fn change(x: &[Vec<f32>], rate: f64, notes: &[Voice], changes: &[Change]) ->
     let mut out = x.to_vec();
     let len = x.first().map_or(0, |c| c.len());
     let fade = (FADE * rate) as usize;
-    // pieces end just before a note begins
+    // pieces end just before a strum begins
     let mut ends = vec![0];
     let mut on: Vec<usize> = notes
         .iter()
         .map(|n| n.on.saturating_sub(fade / 10))
         .collect();
     on.sort();
+    on.dedup_by(|t, first| *t < *first + (STRUM * rate) as usize);
     for t in on {
         if t as f64 > ends[ends.len() - 1] as f64 + PIECE * rate {
             ends.push(t);

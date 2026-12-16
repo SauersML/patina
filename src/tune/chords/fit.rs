@@ -30,7 +30,7 @@ const DOUBT: f64 = 1e-2;
 const NEAR: f64 = 200.0;
 /// A line this far under the loudest is left in the recording: -90 dB.
 const QUIET: f64 = 1e-9;
-/// Lines solved exactly together, at most.
+/// Lines solved exactly together, at most, of those that sound at once.
 const GROUP: usize = 12;
 /// The solver stops when a step would explain this little of the sound, or
 /// after so many steps.
@@ -216,12 +216,34 @@ fn overlap(delta: isize, cut: (bool, bool), dw: f64, d: isize) -> C {
     s * 0.5
 }
 
+/// Lines that follow each other share a lane: each line's first knot on their
+/// common clock, its lane, and how many lanes that takes.
+fn lanes(ids: &[usize], lines: &[Line], d: usize) -> (Vec<usize>, Vec<usize>, usize) {
+    let first = ids.iter().map(|&i| lines[i].on).min().unwrap();
+    let start: Vec<usize> = ids.iter().map(|&i| (lines[i].on - first) / d).collect();
+    let mut order: Vec<usize> = (0..ids.len()).collect();
+    order.sort_by_key(|&q| start[q]);
+    let (mut lane, mut free) = (vec![0; ids.len()], Vec::new());
+    for q in order {
+        let end = start[q] + lines[ids[q]].knots;
+        match free.iter().position(|&f| f <= start[q]) {
+            Some(k) => (lane[q], free[k]) = (k, end),
+            None => {
+                lane[q] = free.len();
+                free.push(end);
+            }
+        }
+    }
+    (start, lane, free.len())
+}
+
 /// Neighbouring lines, solved exactly. Knots of one moment stand side by
 /// side, so the matrix is a narrow band: row r holds column r - k at k.
 struct Group {
     ids: Vec<usize>,
-    /// Each line's first knot on the group's clock.
     start: Vec<usize>,
+    lane: Vec<usize>,
+    lanes: usize,
     rows: usize,
     width: usize,
     /// The inner products of the lines' hats.
@@ -230,10 +252,9 @@ struct Group {
 
 impl Group {
     fn new(ids: Vec<usize>, lines: &[Line], d: usize) -> Group {
-        let first = ids.iter().map(|&i| lines[i].on).min().unwrap();
-        let start: Vec<usize> = ids.iter().map(|&i| (lines[i].on - first) / d).collect();
+        let (start, lane, s) = lanes(&ids, lines, d);
         let ends = ids.iter().zip(&start).map(|(&i, s)| lines[i].knots + s);
-        let (s, width) = (ids.len(), 3 * ids.len());
+        let width = 3 * s;
         let rows = ends.max().unwrap() * s;
         let mut own = vec![C::default(); rows * width];
         let step = d as isize;
@@ -241,26 +262,25 @@ impl Group {
             for (q, &j) in ids.iter().enumerate() {
                 let (a, b) = (&lines[i], &lines[j]);
                 let dw = b.w - a.w;
-                for back in (if q > p { 1 } else { 0 })..3 {
+                for back in (if lane[q] > lane[p] { 1 } else { 0 })..3 {
                     // knot m of a, and knot m + lag of b, `back` places before it
                     let lag = start[p] as isize - start[q] as isize - back as isize;
                     let delta = b.on as isize - a.on as isize + lag * step;
-                    if delta.abs() >= 2 * step {
+                    let from = (-lag).max(0);
+                    let to = (b.knots as isize - lag).min(a.knots as isize);
+                    if delta.abs() >= 2 * step || from >= to {
                         continue;
                     }
                     let whole = overlap(delta, (false, false), dw, step);
-                    for m in 0..a.knots {
+                    for m in from as usize..to as usize {
                         let n = m as isize + lag;
-                        if n < 0 || n >= b.knots as isize {
-                            continue;
-                        }
                         let g = if m == 0 || n == 0 {
                             overlap(delta, (m == 0, n == 0), dw, step)
                         } else {
                             whole
                         };
-                        let row = (m + start[p]) * s + p;
-                        own[row * width + back * s + p - q] =
+                        let row = (m + start[p]) * s + lane[p];
+                        own[row * width + back * s + lane[p] - lane[q]] =
                             g * C::cis(dw * (a.on + m * d) as f64);
                     }
                 }
@@ -275,6 +295,8 @@ impl Group {
         Group {
             ids,
             start,
+            lane,
+            lanes: s,
             rows,
             width,
             own,
@@ -284,11 +306,11 @@ impl Group {
     /// The Cholesky factor of the group's matrix with its prior; the
     /// diagonal is kept as its inverse.
     fn factor(&self, at: &[usize], lines: &[Line], prior: &Prior) -> Vec<C> {
-        let (s, w) = (self.ids.len(), self.width);
+        let (s, w) = (self.lanes, self.width);
         let mut a = self.own.clone();
         for (q, &i) in self.ids.iter().enumerate() {
             for m in 0..lines[i].knots {
-                let row = ((m + self.start[q]) * s + q) * w;
+                let row = ((m + self.start[q]) * s + self.lane[q]) * w;
                 for l in 0..=m.min(2) {
                     a[row + l * s] += C(prior[l][at[i] + m - l], 0.0);
                 }
@@ -313,8 +335,8 @@ impl Group {
 
     /// Solve for this group's knots of `r`, into `z`.
     fn solve(&self, l: &[C], at: &[usize], lines: &[Line], r: &[C], z: &mut [C]) {
-        let (s, w) = (self.ids.len(), self.width);
-        let place = |q: usize, m: usize| (m + self.start[q]) * s + q;
+        let (s, w) = (self.lanes, self.width);
+        let place = |q: usize, m: usize| (m + self.start[q]) * s + self.lane[q];
         let mut y = vec![C::default(); self.rows];
         for (q, &i) in self.ids.iter().enumerate() {
             for m in 0..lines[i].knots {
@@ -345,10 +367,10 @@ impl Group {
     }
 }
 
-/// Split lines, sorted by frequency, at their widest gaps, until no group is
-/// larger than GROUP. A gap near an end counts less.
-fn split(ids: &[usize], lines: &[Line], out: &mut Vec<Vec<usize>>) {
-    if ids.len() <= GROUP {
+/// Split lines, sorted by frequency, at their widest gaps, until no group
+/// takes more than GROUP lanes. A gap near an end counts less.
+fn split(ids: &[usize], lines: &[Line], d: usize, out: &mut Vec<Vec<usize>>) {
+    if lanes(ids, lines, d).2 <= GROUP {
         out.push(ids.to_vec());
         return;
     }
@@ -360,8 +382,8 @@ fn split(ids: &[usize], lines: &[Line], out: &mut Vec<Vec<usize>>) {
     let k = (1..ids.len())
         .max_by(|&a, &b| worth(a).total_cmp(&worth(b)))
         .unwrap();
-    split(&ids[..k], lines, out);
-    split(&ids[k..], lines, out);
+    split(&ids[..k], lines, d, out);
+    split(&ids[k..], lines, d, out);
 }
 
 /// The prior's precision: `[l][k]` ties knots k and k + l.
@@ -413,7 +435,7 @@ impl<'a> Fit<'a> {
         order.sort_by(|&a, &b| lines[a].w.total_cmp(&lines[b].w));
         let mut groups = Vec::new();
         if !order.is_empty() {
-            split(&order, &lines, &mut groups);
+            split(&order, &lines, d, &mut groups);
         }
         let groups = groups
             .into_iter()

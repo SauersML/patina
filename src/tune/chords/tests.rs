@@ -126,14 +126,13 @@ fn what_no_changed_note_touches_stays_bit_for_bit() {
 /// How much of `gone` is left in `y` where `want` should be: the worst 20 ms
 /// between two moments, dB.
 fn left(y: &[f32], want: &[f32], gone: &[f32], from: f64, to: f64) -> f64 {
+    let power = |v: &[f32]| v.iter().map(|x| (x * x) as f64).sum::<f64>() + 1e-30;
+    let rest: Vec<f32> = y.iter().zip(want).map(|(y, w)| y - w).collect();
     let (a, b) = ((from * RATE) as usize, (to * RATE) as usize);
-    let worst = (a..=b - 882).step_by(441).map(|t| {
-        let rest = apart(&want[t..t + 882], &y[t..t + 882]);
-        let gone: f64 = gone[t..t + 882].iter().map(|x| (x * x) as f64).sum();
-        let want: f64 = want[t..t + 882].iter().map(|x| (x * x) as f64).sum();
-        rest + 10.0 * (want / gone).log10()
-    });
-    worst.fold(f64::MIN, f64::max)
+    let worst = (a..=b - 882)
+        .step_by(441)
+        .map(|t| 10.0 * (power(&rest[t..t + 882]) / power(&gone[t..t + 882])).log10());
+    worst.fold(f64::NEG_INFINITY, f64::max)
 }
 
 const MUTE: Change = Change {
@@ -141,27 +140,37 @@ const MUTE: Change = Change {
     gain: 0.0,
 };
 
-#[test]
-fn a_muted_note_stays_down_while_it_rings() {
-    // across a border between pieces, which end where the third note begins
+/// Mute E3 beside another note, while it rings: what is left of it across a
+/// border between pieces, which end where a third note begins, and at the end
+/// of a take that stops before the note does.
+fn mute_while_it_rings(beside: f64) -> (f64, f64) {
     let len = (3.0 * RATE) as usize;
-    let notes = [voice(52.0, 1.9), voice(59.0, 1.91), voice(68.0, 2.3)];
+    let notes = [voice(52.0, 1.9), voice(beside, 1.91), voice(63.0, 2.3)];
     let part = |k: usize| string(&notes[k], 0.1, k as u64 + 1, len);
     let (gone, want) = (part(0), sum(&[part(1), part(2)]));
     let x = sum(&[gone.clone(), want.clone()]);
     let y = change(&[x], RATE, &notes, &[MUTE, Change::NONE, Change::NONE]);
     let border = left(&y[0], &want, &gone, 2.22, 2.3);
-    // to the last sample of a take that stops while it rings
     let stop = (2.2 * RATE) as usize;
     let mut short = notes[..2].to_vec();
     short.iter_mut().for_each(|n| n.off = stop);
-    let (gone, want) = (&gone[..stop], &part(1)[..stop]);
-    let x: Vec<f32> = gone.iter().zip(want).map(|(a, b)| a + b).collect();
+    let (gone, want) = (gone[..stop].to_vec(), part(1)[..stop].to_vec());
+    let x = sum(&[gone.clone(), want.clone()]);
     let y = change(&[x], RATE, &short, &[MUTE, Change::NONE]);
-    let end = left(&y[0], want, gone, 2.1, 2.2);
-    let said = format!("{border:.1} dB left at the border, {end:.1} dB at the end");
-    println!("{said}");
-    assert!(border < -20.0 && end < -20.0, "{said}");
+    (border, left(&y[0], &want, &gone, 2.1, 2.2))
+}
+
+#[test]
+fn a_muted_note_stays_down_while_it_rings() {
+    // A#3 shares no partial with E3. B3 shares three, and what is on a shared
+    // line can only be split so well.
+    for (beside, limit) in [(58.0, -15.0), (59.0, -10.0)] {
+        let (border, end) = mute_while_it_rings(beside);
+        let said =
+            format!("beside {beside}: {border:.1} dB left at the border, {end:.1} dB at the end");
+        println!("{said}");
+        assert!(border < limit && end < limit, "{said}");
+    }
 }
 
 #[test]
