@@ -466,4 +466,72 @@ fn main() {
     let clock = std::time::Instant::now();
     let an = tune::analyze(&long, first.rate);
     println!("\n4 minutes analysed in {:.2} s, {} notes", clock.elapsed().as_secs_f64(), an.notes.len());
+    how_long_an_edit_takes(long, &an);
+}
+
+/// Lab only: one note of a four-minute take is moved up. How long until the
+/// whole take is there again, and how long until its phrase is?
+fn how_long_an_edit_takes(long: Vec<f32>, an: &tune::Analysis) {
+    let ms = |clock: std::time::Instant| 1000.0 * clock.elapsed().as_secs_f64();
+    let show = |what: &str, mut times: Vec<f64>| {
+        times.sort_by(f64::total_cmp);
+        println!("  {what:<58} {:>8.1} ms (of {}: {:.1} to {:.1})", times[times.len() / 2], times.len(), times[0], times[times.len() - 1]);
+    };
+    println!("\none note of these four minutes moved up by two semitones, the middle of so many times:");
+    let k = an.notes.len() / 2;
+    let mut req = tune::Request::default();
+    req.read_line(&format!("{} pitch=+2", k + 1)).unwrap();
+    let (mut plan, mut whole, mut marks, mut copy, mut part) = (vec![], vec![], vec![], vec![], vec![]);
+    let (plans, _) = tune::plan(an, &req, &|_| 0.5);
+    for _ in 0..5 {
+        let clock = std::time::Instant::now();
+        std::hint::black_box(tune::plan(an, &req, &|_| 0.5));
+        plan.push(ms(clock));
+        let clock = std::time::Instant::now();
+        let sung = std::hint::black_box(tune::correct(&long, &long, an, &plans));
+        whole.push(ms(clock));
+        // (as `correct` asks for them; they don't depend on the edit)
+        let (hop, rate) = (an.track.hop, an.rate as f64);
+        let pitch = &an.curves.pitch;
+        let f0_at = |pos: f64| {
+            let j = ((pos / rate / hop).round().max(0.0) as usize).min(pitch.len() - 1);
+            if pitch[j].is_nan() { 0.0 } else { pyin::hz_of(pitch[j]) }
+        };
+        let runs: Vec<(f64, f64)> =
+            an.runs.iter().map(|&(a, b)| (a as f64 * hop * rate, (b as f64 - 0.5) * hop * rate)).collect();
+        let clock = std::time::Instant::now();
+        std::hint::black_box(tune::resynth::marks(&long, an.rate as f32, &f0_at, &runs));
+        marks.push(ms(clock));
+        let clock = std::time::Instant::now();
+        std::hint::black_box((sung.left.clone(), sung.right.clone()));
+        copy.push(ms(clock));
+    }
+    show("where the notes go (plan)", plan);
+    show("the whole take again (correct)", whole);
+    show("  of this, finding the periods, the same for every edit", marks);
+    show("copying the whole take", copy);
+    let take = patina::sampler::SampleData { left: long.clone(), right: long, rate: an.rate };
+    let mut longest = (0.0f64, 0);
+    for i in 0..an.notes.len() {
+        // (a phrase ends with a rest of 150 ms, as in the booth)
+        let rest = |i: usize| an.notes[i].start - an.notes[i - 1].end >= 0.15;
+        let first = (1..=i).rev().find(|&i| rest(i)).unwrap_or(0);
+        let secs = an.notes[i].end - an.notes[first].start;
+        longest = if secs > longest.0 { (secs, i) } else { longest };
+    }
+    for (what, k) in [("its phrase, from letting go to the first sound", k), ("the longest phrase", longest.1)] {
+        part.clear();
+        for _ in 0..5 {
+            let (booth, mut speaker) = tune::booth::open(48_000.0);
+            let clock = std::time::Instant::now();
+            booth.sing(tune::booth::Part::of(&take, an, &plans, k).unwrap());
+            while booth.now().is_none() {
+                speaker.start_block();
+                std::hint::spin_loop();
+            }
+            part.push(ms(clock));
+        }
+        show(what, part.clone());
+    }
+    println!("  (the longest phrase is {:.1} s)", longest.0);
 }
