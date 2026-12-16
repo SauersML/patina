@@ -102,7 +102,7 @@ impl EditorState {
             &mut value,
             min,
             max,
-            default,
+            || default,
             logarithmic,
             |v| display.text(v),
             compact,
