@@ -248,7 +248,7 @@ const NUDGE_S: f64 = 0.100;
 /// A note cut shorter than this is a slip of the hand.
 const SCRAP_S: f64 = 0.030;
 /// A cut between two notes closer than this is there already.
-const CONSONANT_S: f64 = 0.100;
+pub(super) const CONSONANT_S: f64 = 0.100;
 
 /// Apply hand-set borders to the finished spans (from, to, legato), and
 /// say what could not be done. `pitch` is NaN where nothing is sung.
@@ -277,7 +277,7 @@ fn recut(
     let nudge = (NUDGE_S / hop).round() as usize;
     let scrap = (SCRAP_S / hop).round() as usize;
     let by_hand: Vec<usize> = cuts.cut.iter().map(|t| (t / hop).round() as usize).collect();
-    for (t, &at) in cuts.cut.iter().zip(&by_hand) {
+    for (i, (t, &at)) in cuts.cut.iter().zip(&by_hand).enumerate() {
         if spans.iter().any(|s| s.0 == at) {
             continue; // there is a border already
         }
@@ -293,10 +293,11 @@ fn recut(
         let (a, b, legato) = spans[k];
         let next_legato = spans.get(k + 1).map_or(false, |s| s.2);
         // the nearer border moves here if that leaves a note, but never one
-        // that was set by hand: cut at both its ends, a note can be shorter
-        // than NUDGE_S
+        // that a cut before this one set: cut at both its ends, a note can
+        // be shorter than NUDGE_S. (A cut after this one has no say, so one
+        // more never changes what the others did.)
         let moves = |border: usize, legato: bool| {
-            legato && border.abs_diff(at) <= nudge && !by_hand.contains(&border)
+            legato && border.abs_diff(at) <= nudge && !by_hand[..i].contains(&border)
         };
         let left = moves(a, legato) && b - at >= scrap;
         let right = moves(b, next_legato) && at - a >= scrap;
@@ -314,6 +315,27 @@ fn recut(
         }
     }
     warnings
+}
+
+/// Where one more cut at `t` would land in these notes, which `cuts` made,
+/// and the border that would move there. None where it can't be made.
+pub fn try_cut(
+    notes: &[Note],
+    cuts: &Cuts,
+    t: f64,
+    pitch: &[f64],
+    hop: f64,
+) -> Option<(f64, Option<f64>)> {
+    let old: Vec<(usize, usize, bool)> = notes.iter().map(|n| (n.a, n.b, n.joined)).collect();
+    let mut new = old.clone();
+    let cut = cuts.cut.iter().copied().chain([t]).collect();
+    recut(&mut new, &Cuts { cut, join: Vec::new() }, pitch, hop);
+    if new == old {
+        return None;
+    }
+    let moved = old.iter().zip(&new).find(|(o, n)| o.0 != n.0);
+    let gone = moved.filter(|_| new.len() == old.len()).map(|(o, _)| o.0 as f64 * hop);
+    Some(((t / hop).round() * hop, gone))
 }
 
 /// Detect the notes of a pitch track, with the borders set by hand. The
