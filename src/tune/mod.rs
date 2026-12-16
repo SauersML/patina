@@ -7,6 +7,7 @@
 //   track lead vocal=take.wav at=8 scale=A:minor     # tune a take to A minor
 //   tune lead 3 pitch=E4 drift=0.3                   # one note, by number
 //   tune lead 5..7 vibrato=0.5 transition=80         # a run of them
+//   tune lead @1.42s pitch=E4                        # the note sounding 1.42 s into the take
 //
 // Pipeline, all at song load (offline):
 //   pyin.rs     pitch track (pYIN: YIN candidates + HMM), 5 ms frames
@@ -285,11 +286,82 @@ pub fn parse_pitch_set(v: &str) -> Result<PitchSet, String> {
     Ok(PitchSet::To(((oct + 1) * 12 + pc) as f64 * 100.0 + cents))
 }
 
-/// Which notes a `tune` line names: `3`, `3..5`, `2,4,9`, `all`.
+/// Which notes a `tune` line names: `3`, `3..5`, `@1.42s`, `@1.2s..3.4s`,
+/// a list of those (`2,4,@1.42s`), or `all`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Select {
     All,
-    Some(Vec<(usize, usize)>),
+    Some(Vec<Pick>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pick {
+    /// First to last note number, as `patina tune` lists them, from 1.
+    /// A number means another note once the take is cut differently.
+    Numbers(usize, usize),
+    /// The note sounding at this second of the take, however it is cut.
+    At(f64),
+    /// The notes whose middle lies between these seconds of the take.
+    Between(f64, f64),
+}
+
+impl Pick {
+    fn parse(s: &str) -> Result<Pick, String> {
+        let wrong = || format!("tune: '{}' names no notes (3, 3..5, @1.42s, @1.2s..3.4s, all)", s);
+        if let Some(times) = s.strip_prefix('@') {
+            let secs = |v: &str| {
+                v.strip_suffix('s')
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|t| t.is_finite() && *t >= 0.0)
+                    .ok_or_else(wrong)
+            };
+            return match times.split_once("..") {
+                None => Ok(Pick::At(secs(times)?)),
+                Some((a, b)) => match (secs(a)?, secs(b)?) {
+                    (a, b) if a < b => Ok(Pick::Between(a, b)),
+                    _ => Err(format!("tune: '{}': ranges run up", s)),
+                },
+            };
+        }
+        let (a, b) = s.split_once("..").unwrap_or((s, s));
+        let a: usize = a.parse().map_err(|_| wrong())?;
+        let b: usize = b.parse().map_err(|_| wrong())?;
+        if a == 0 || b < a {
+            return Err(format!("tune: '{}': notes count from 1, ranges run up", s));
+        }
+        Ok(Pick::Numbers(a, b))
+    }
+
+    /// Is note number `k` (from 1) named?
+    fn has(&self, k: usize, n: &Note) -> bool {
+        match *self {
+            Pick::Numbers(a, b) => (a..=b).contains(&k),
+            Pick::At(t) => n.start <= t && t < n.end,
+            Pick::Between(a, b) => (a..=b).contains(&n.middle()),
+        }
+    }
+
+    /// What to tell the author when the take has no such note.
+    fn missing(&self, notes: &[Note]) -> Option<String> {
+        let found = match *self {
+            Pick::Numbers(_, b) => b <= notes.len(),
+            _ => notes.iter().any(|n| self.has(0, n)),
+        };
+        if found {
+            return None;
+        }
+        Some(match *self {
+            Pick::Numbers(_, b) => format!(
+                "tune: note {} named, but the take has {} notes (`patina tune` lists them)",
+                b,
+                notes.len()
+            ),
+            Pick::At(t) => format!("tune: no note sounds at @{}s (`patina tune` lists them)", t),
+            Pick::Between(a, b) => {
+                format!("tune: no note in @{}s..{}s (`patina tune` lists them)", a, b)
+            }
+        })
+    }
 }
 
 impl Select {
@@ -297,35 +369,21 @@ impl Select {
         if s == "all" {
             return Ok(Select::All);
         }
-        let mut v = Vec::new();
-        for part in s.split(',') {
-            let (a, b) = match part.split_once("..") {
-                Some((a, b)) => (a, b),
-                None => (part, part),
-            };
-            let a: usize = a
-                .parse()
-                .map_err(|_| format!("tune: '{}' is not a note number (1, 3..5, 2,4, all)", s))?;
-            let b: usize = b
-                .parse()
-                .map_err(|_| format!("tune: '{}' is not a note number (1, 3..5, 2,4, all)", s))?;
-            if a == 0 || b < a {
-                return Err(format!("tune: '{}': notes count from 1, ranges run up", s));
-            }
-            v.push((a, b));
-        }
-        Ok(Select::Some(v))
+        s.split(',').map(Pick::parse).collect::<Result<_, _>>().map(Select::Some)
     }
-    pub fn has(&self, k: usize) -> bool {
+
+    /// Is note number `k` (from 1) named?
+    pub fn has(&self, k: usize, n: &Note) -> bool {
         match self {
             Select::All => true,
-            Select::Some(v) => v.iter().any(|&(a, b)| (a..=b).contains(&k)),
+            Select::Some(picks) => picks.iter().any(|p| p.has(k, n)),
         }
     }
-    pub fn max(&self) -> usize {
+
+    fn missing(&self, notes: &[Note]) -> Vec<String> {
         match self {
-            Select::All => 0,
-            Select::Some(v) => v.iter().map(|r| r.1).max().unwrap_or(0),
+            Select::All => Vec::new(),
+            Select::Some(picks) => picks.iter().filter_map(|p| p.missing(notes)).collect(),
         }
     }
 }
@@ -425,13 +483,7 @@ pub fn plan(
     let mut warnings = Vec::new();
     let notes = &an.notes;
     for (sel, _) in &req.edits {
-        if sel.max() > notes.len() {
-            warnings.push(format!(
-                "tune: note {} named, but the take has {} notes (`patina tune <take.wav>` lists them)",
-                sel.max(),
-                notes.len()
-            ));
-        }
+        warnings.extend(sel.missing(notes));
     }
     // the written note each sung note sings: most overlap, else nearest onset within 250 ms
     let written: Vec<Option<usize>> = notes
@@ -461,7 +513,7 @@ pub fn plan(
     for (k, n) in notes.iter().enumerate() {
         let mut s = req.defaults.clone();
         for (sel, e) in &req.edits {
-            if sel.has(k + 1) {
+            if sel.has(k + 1, n) {
                 s = e.over(&s);
             }
         }
@@ -1025,8 +1077,8 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
 pub fn note_table(an: &Analysis, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
     let mut s = String::new();
     s.push_str(&format!(
-        "{:>3}  {:>7} {:>7} {:>6}  {:<10} {:>7} {:>6} {:>12} {:>6}  {}\n",
-        "#", "start", "end", "beat", "note", "cents", "drift", "vibrato", "dB", "legato"
+        "{:>3}  {:<9} {:>7} {:>7} {:>6}  {:<10} {:>7} {:>6} {:>12} {:>6}  {}\n",
+        "#", "name", "start", "end", "beat", "note", "cents", "drift", "vibrato", "dB", "legato"
     ));
     for (k, n) in an.notes.iter().enumerate() {
         let beat = beat_of.map_or("-".to_string(), |f| format!("{:.2}", f(n.start)));
@@ -1034,8 +1086,9 @@ pub fn note_table(an: &Analysis, beat_of: Option<&dyn Fn(f64) -> f64>) -> String
             .vibrato
             .map_or("-".to_string(), |(r, e)| format!("{:.1}Hz ±{:.0}c", r, e));
         s.push_str(&format!(
-            "{:>3}  {:>7.3} {:>7.3} {:>6}  {:<10} {:>7.1} {:>6.0} {:>12} {:>6.1}  {}\n",
+            "{:>3}  {:<9} {:>7.3} {:>7.3} {:>6}  {:<10} {:>7.1} {:>6.0} {:>12} {:>6.1}  {}\n",
             k + 1,
+            format!("@{:.2}s", n.middle()),
             n.start,
             n.end,
             beat,
@@ -1359,7 +1412,50 @@ mod tests {
         assert!(s.parse_option("drift=0.5").unwrap());
         assert!(!s.parse_option("gain=2").unwrap());
         assert!(s.parse_option("vibrato=9").is_err());
-        assert_eq!(Select::parse("3..5").unwrap(), Select::Some(vec![(3, 5)]));
-        assert!(Select::parse("0").is_err());
+        assert_eq!(
+            Select::parse("3..5,@1.42s,@1.2s..3.4s").unwrap(),
+            Select::Some(vec![
+                Pick::Numbers(3, 5),
+                Pick::At(1.42),
+                Pick::Between(1.2, 3.4)
+            ])
+        );
+        for bad in ["0", "5..3", "@1.42", "@-1s", "@nans", "@3s..1s", "@", "3,"] {
+            assert!(Select::parse(bad).is_err(), "{}", bad);
+        }
+    }
+
+    #[test]
+    fn a_time_names_the_same_note_however_the_take_is_cut() {
+        let rate = 24000.0;
+        let x = close_pair(rate);
+        let an = analyze(&x, rate as u32);
+        // the same take, its first note cut in two
+        let mut recut = an.clone();
+        let mut early = recut.notes[0].clone();
+        early.end = 0.1;
+        recut.notes[0].start = 0.1;
+        recut.notes.insert(0, early);
+        let named = |an: &Analysis, sel: &str| -> Vec<f64> {
+            let sel = Select::parse(sel).unwrap();
+            let notes = an.notes.iter().enumerate();
+            notes.filter(|(k, n)| sel.has(k + 1, n)).map(|(_, n)| n.center).collect()
+        };
+        assert_ne!(named(&an, "2"), named(&recut, "2"));
+        let second = vec![an.notes[1].center];
+        for sel in ["@0.45s", "@0.4s..0.6s"] {
+            assert_eq!(named(&an, sel), second);
+            assert_eq!(named(&recut, sel), second);
+        }
+        // the table prints a name that finds its own note
+        for n in &an.notes {
+            assert_eq!(named(&an, &format!("@{:.2}s", n.middle())), vec![n.center]);
+        }
+        // a name that finds nothing is said, not skipped
+        let req = Request {
+            edits: vec![(Select::parse("@0.7s,9").unwrap(), NoteSettings::default())],
+            ..Default::default()
+        };
+        assert_eq!(plan(&an, &req, &|_| 0.5).1.len(), 2);
     }
 }

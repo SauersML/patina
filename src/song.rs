@@ -3360,8 +3360,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             }
             "tune" => {
                 // `tune TRACK NOTES key=value...`: edit notes of a vocal
-                // take, numbered as `patina tune` lists them
-                let usage = "tune TRACK NOTES options (NOTES: 3, 3..5, 2,4, all)";
+                // take, named by the number or the time `patina tune` lists
+                let usage = "tune TRACK NOTES options (NOTES: 3, 3..5, 2,4, @1.42s, all)";
                 let mut it = line.split_whitespace().skip(1);
                 let track = it.next().ok_or_else(|| err(format!("tune needs a track: {usage}")))?;
                 let sel = it.next().ok_or_else(|| err(format!("tune needs the notes: {usage}")))?;

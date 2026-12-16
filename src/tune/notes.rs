@@ -54,6 +54,9 @@ impl Note {
     pub fn len(&self) -> f64 {
         self.end - self.start
     }
+    pub fn middle(&self) -> f64 {
+        0.5 * (self.start + self.end)
+    }
 }
 
 /// The curves notes are cut from, per frame of the track.
