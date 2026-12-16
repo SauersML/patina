@@ -2445,7 +2445,21 @@ impl VoiceManager {
             return;
         }
         if channel == 0 {
-            param.apply(self, value);
+            // A song's voice knob with no track name. The tracks that play
+            // it have it on their own channels (song.rs), so here it turns
+            // the panel's cards and no other track's sounding notes.
+            let mut p = self.params;
+            if !param.apply_to_params(&mut p, value) {
+                param.apply(self, value);
+                return;
+            }
+            self.params = p;
+            self.lfo.set_rate(p.lfo_rate);
+            self.lfo.set_shape(p.lfo_shape);
+            for voice in self.voices.iter_mut().filter(|v| v.channel() == 0 && v.is_active()) {
+                voice.apply_params(&p);
+            }
+            self.update_channel_pitch_shift(0, p.pitch_shift);
             return;
         }
         // A sampler track's transport automation lands on its own slot
