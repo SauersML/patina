@@ -1165,6 +1165,10 @@ pub fn load_wav_mono_float(path: &str) -> Result<(Vec<f32>, u32), String> {
 // The voice box: source + vocoder, wired to the bus
 // ---------------------------------------------------------------------------
 
+/// The highest note a pitch line gets, 20 kHz. One in cents would ask for an
+/// infinite pitch, and an oscillator never comes back from there.
+const LINE_TOP: f32 = 135.0;
+
 pub struct VoxBox {
     pub source: VoxSource,
     vocoder: Vocoder,
@@ -1326,7 +1330,10 @@ impl VoxBox {
     /// the melody and the mouth can never drift apart. Values pass
     /// through unnormalized — a float32 wav carries 62.0 as 62.0.
     pub fn set_pitch_curve(&mut self, samples: &[f32], source_rate: u32) {
-        let out = self.resample(samples, source_rate);
+        let mut out = self.resample(samples, source_rate);
+        for m in &mut out {
+            *m = m.min(LINE_TOP);
+        }
         self.pitch_curve = (!out.is_empty()).then_some(out);
     }
 
@@ -2107,6 +2114,36 @@ mod tests {
             let y = vb.process((((k as f32 * 110.0 / sr) % 1.0) * 2.0 - 1.0) * 5.0);
             assert!(y.is_finite());
         }
+    }
+
+    /// A card that played a pitch line in cents was silent from then on, for
+    /// other tracks too: its oscillators had been at an infinite pitch.
+    #[test]
+    fn a_pitch_line_in_cents_breaks_no_card() {
+        let sr = 48000.0;
+        let calm = crate::substrate::SubstrateState { pitch_mult: 1.0, cutoff_oct: 0.0 };
+        let next_note = |line: f32| {
+            let mut vb = VoxBox::new(sr);
+            vb.set_wav(&[0.1; 4800], 48_000);
+            vb.set_pitch_curve(&[line; 4800], 48_000);
+            vb.note_on(45, 1.0);
+            let mut card = crate::voice::Voice::new(sr, 0);
+            card.trigger(45, 1.0, 0, None);
+            for _ in 0..480 {
+                let cv = vb.pitch_cv();
+                assert!(cv.is_some(), "the line doesn't play");
+                card.set_cv_override(cv);
+                vb.process(card.render_next(0.0, 1.0, 0.0, 0.0, calm, 0.0).0);
+            }
+            card.set_cv_override(None);
+            card.trigger(57, 1.0, 1, None);
+            let out: Vec<f32> = (0..9600).map(|_| card.render_next(0.0, 1.0, 0.0, 0.0, calm, 0.0).0).collect();
+            // (from top to bottom: a broken oscillator holds one voltage)
+            let end = &out[7200..];
+            end.iter().fold(f32::MIN, |m, &y| m.max(y)) - end.iter().fold(f32::MAX, |m, &y| m.min(y))
+        };
+        let (notes, cents) = (next_note(62.0), next_note(6200.0));
+        assert!(notes > 0.1 && cents > 0.5 * notes, "the next note swings {cents} V, after a line in notes {notes} V");
     }
 
     /// Velocity comes off the song parser unvalidated (`C4@NaN` parses).

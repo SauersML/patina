@@ -2560,6 +2560,23 @@ fn pitch_curves_must_be_float32() {
     assert!(e.contains("float32"), "{e}");
 }
 
+/// A pitch line in hertz plays far over what anyone hears. The song says so
+/// and plays on; one that stays within the MIDI notes is no matter.
+#[test]
+fn a_pitch_line_in_hertz_is_told_so() {
+    let said = |name: &str, line: &[f32]| {
+        let file = write_fixture_wav(name, 48000, true, line);
+        let song = parse_song(&format!("bpm 120\ntrack v vox pitch={file}\nA2:1\n")).unwrap();
+        song.warnings.join("\n")
+    };
+    let hertz = said("patina-pitch-hertz.wav", &[0.0, 196.0, 220.0]);
+    for word in ["line 2", "patina-pitch-hertz.wav", "220", "MIDI"] {
+        assert!(hertz.contains(word), "no {word} in: {hertz}");
+    }
+    let notes = said("patina-pitch-notes.wav", &[0.0, 55.0, 127.0]);
+    assert!(!notes.contains("MIDI"), "{notes}");
+}
+
 /// gate carves "a small separation": proportional on short notes,
 /// capped at 80 ms on long ones — gate 0.9 on a 64-beat pad must not
 /// cut 6.4 beats of held keys.
