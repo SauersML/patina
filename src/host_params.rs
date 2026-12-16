@@ -362,8 +362,8 @@ pub const COMP_ATTACK_NAMES: &[&str] = &["0.1 ms", "0.3 ms", "1 ms", "3 ms", "10
 pub const COMP_RELEASE_NAMES: &[&str] = &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "Auto"];
 /// The echo's note lengths, `echo::SYNC_BEATS` by name.
 pub const ECHO_SYNC_NAMES: &[&str] = &[
-    "Off", "1/32", "1/16 triplet", "1/16", "1/8 triplet", "1/16 dotted", "1/8", "1/4 triplet",
-    "1/8 dotted", "1/4", "1/2 triplet", "1/4 dotted", "1/2", "1/1 triplet", "1/2 dotted", "1/1",
+    "Off", "1/32 triplet", "1/32", "1/16 triplet", "1/32 dotted", "1/16", "1/8 triplet", "1/16 dotted", "1/8",
+    "1/4 triplet", "1/8 dotted", "1/4", "1/2 triplet", "1/4 dotted", "1/2", "1/1 triplet", "1/2 dotted", "1/1",
 ];
 const KEY_SYNC_NAMES: &[&str] = &["Free", "Sync"];
 const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
@@ -1361,7 +1361,7 @@ mod tests {
             assert!((beats - 4.0 / part * longer).abs() < 1e-6, "{name} is {beats} beats");
         }
         let at = |beats| ECHO_SYNC_NAMES[Param::EchoBeats.switch_index(beats) as usize];
-        for (beats, name) in [(0.0, "Off"), (0.01, "1/32"), (0.75, "1/8 dotted"), (0.8, "1/8 dotted"), (4.0, "1/1")] {
+        for (beats, name) in [(0.0, "Off"), (0.01, "1/32 triplet"), (0.75, "1/8 dotted"), (0.8, "1/8 dotted"), (4.0, "1/1")] {
             assert_eq!(at(beats), name, "{beats}");
         }
         for i in 0..SYNC_BEATS.len() {

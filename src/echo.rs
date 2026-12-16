@@ -50,9 +50,9 @@ pub fn delay_s(seconds: f32, beats: f32, bpm: f64) -> f32 {
 /// The lengths a switch offers for the echo in beats: Off, then 1/32 to 1/1,
 /// straight, dotted and triplet (`host_params::ECHO_SYNC_NAMES`). Hosts save
 /// the position, so nothing can be added later without moving the others.
-pub const SYNC_BEATS: [f32; 16] = [
-    0.0, 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.375, 0.5, 2.0 / 3.0,
-    0.75, 1.0, 4.0 / 3.0, 1.5, 2.0, 8.0 / 3.0, 3.0, 4.0,
+pub const SYNC_BEATS: [f32; 18] = [
+    0.0, 1.0 / 12.0, 0.125, 1.0 / 6.0, 0.1875, 0.25, 1.0 / 3.0, 0.375, 0.5,
+    2.0 / 3.0, 0.75, 1.0, 4.0 / 3.0, 1.5, 2.0, 8.0 / 3.0, 3.0, 4.0,
 ];
 
 /// The position nearest to `beats`, by ratio. Only 0 is Off.

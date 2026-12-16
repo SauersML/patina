@@ -113,4 +113,4 @@ noise_mode: Lowpass, Bandpass, Highpass
 spread_mode: Rotate, Fan
 bd_sweep_time 0 to 2
 bd_sweep_curve -1 to 1
-echo_beats: Off, 1/32, 1/16 triplet, 1/16, 1/8 triplet, 1/16 dotted, 1/8, 1/4 triplet, 1/8 dotted, 1/4, 1/2 triplet, 1/4 dotted, 1/2, 1/1 triplet, 1/2 dotted, 1/1
+echo_beats: Off, 1/32 triplet, 1/32, 1/16 triplet, 1/32 dotted, 1/16, 1/8 triplet, 1/16 dotted, 1/8, 1/4 triplet, 1/8 dotted, 1/4, 1/2 triplet, 1/4 dotted, 1/2, 1/1 triplet, 1/2 dotted, 1/1
