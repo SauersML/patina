@@ -27,9 +27,10 @@
 //!   `*N` artificial harmonic touched at fret N (`3/2*14`), `L` let ring,
 //!   `M` palm-muted (`M0.3` a lighter palm, 0..1), `u` upstroke. E.g. `3/5:0.5h7:0.5p5:1`, `2/8b2:1r:1`,
 //!   `4/7:2v`, `6/0:0.5M`, `2/8B1:1r:1`.
-//! * `'NAME` on a note or a chord: plucked with that stroke (`6/0:1L'thumb@0.7`).
-//!   A line above the track names it: `stroke thumb finger=0.6 pos=0.25`, with any
-//!   of `finger= edge= pos= angle= push=`; the rest follows the track's `gtr_*`.
+//! * `'NAME` last in a note, chain, `[..]` or chord, before any `@`, `~` or `!`:
+//!   all it plucks is plucked with that stroke (`6/0:1L'thumb@0.7`, `G:4=d.du'thumb`).
+//!   A line names it for every guitar track below: `stroke thumb finger=0.6 pos=0.25`,
+//!   with any of `finger= edge= pos= angle= push=`; the rest follows the track's `gtr_*`.
 //! * Pitches: `E4`, `C#3:1`, `E4/2` (on string 2), chains with pitch
 //!   targets (`A3/3:0.5hB3`). `[E2 B2 E3]` plays pitches together on
 //!   strings chosen near the hand (max stretch 4 frets).
@@ -47,7 +48,7 @@
 //!   next chord ring on; the rest are damped at the change.
 
 use super::{DampHow, FretMove, GtrEvent, Stroke, STRINGS};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Highest fret a written `S/F` may name.
 pub const MAX_FRET: f32 = 24.0;
@@ -516,7 +517,7 @@ pub struct GuitarScore {
     /// strings a `damp=` passage holds muted (until played or changed)
     damped: [bool; STRINGS],
     /// the song's strokes by name, and the one this token is played with
-    pub strokes: HashMap<String, Stroke>,
+    pub strokes: BTreeMap<String, Stroke>,
     stroke: Stroke,
 }
 
@@ -542,7 +543,7 @@ impl GuitarScore {
             shapes: HashMap::new(),
             events: Vec::new(),
             damped: [false; STRINGS],
-            strokes: HashMap::new(),
+            strokes: BTreeMap::new(),
             stroke: Stroke::default(),
         }
     }
@@ -737,12 +738,15 @@ impl GuitarScore {
         }
         // `'thumb`: what this token plucks is plucked with that stroke
         if let Some((note, rest)) = token.split_once('\'') {
-            let end = rest.find(|c| matches!(c, ':' | '@' | '~' | '!' | '=')).unwrap_or(rest.len());
-            let (name, tail) = rest.split_at(end);
-            self.stroke = *self
-                .strokes
-                .get(name)
-                .ok_or_else(|| format!("no stroke called '{name}' (a line above the track: stroke {name} finger=0.6)"))?;
+            let (name, tail) = rest.split_at(rest.find(['@', '~', '!']).unwrap_or(rest.len()));
+            if note.contains(['@', '~']) || !Stroke::is_name(name) {
+                return Err("a stroke goes last, before any @, ~ or !, e.g. 6/0:1'thumb@0.7".into());
+            }
+            let Some(&stroke) = self.strokes.get(name) else {
+                let known: Vec<&str> = self.strokes.keys().map(|n| n.as_str()).collect();
+                return Err(format!("no stroke called '{name}' above this track (strokes there: {})", known.join(" ")));
+            };
+            self.stroke = stroke;
             let taken = self.token(&format!("{note}{tail}"), t, ctx);
             self.stroke = Stroke::default();
             return taken;
@@ -1650,17 +1654,28 @@ mod tests {
         assert_eq!(ev[1], (0.0, O_FRET, GtrEvent::Bend { s: 1, semis: 1.0, secs: 0.0 }));
     }
 
-    /// `'thumb` marks one token's plucks, wherever the rest of it stands.
+    /// `'thumb` marks the plucks of its own token, chain, group or pattern.
+    /// Anywhere but last it is an error; so is a name nobody gave.
     #[test]
     fn a_stroke_belongs_to_its_token() {
         let thumb = Stroke { finger: Some(0.6), ..Default::default() };
         let mut g = GuitarScore::new(STANDARD, 0, 0.5);
         g.strokes.insert("thumb".into(), thumb);
-        let tokens = ["6/0:1L'thumb@0.7", "1/0:1", "6/0'thumb:1!G", "[E2 B2]:1'thumb", "C:1'thumb=d.", "C:1=b."];
+        let tokens = ["6/0:0.5h2:0.5L'thumb@0.7~0.01", "1/0:1", "6/0:1'thumb!G@0.5", "[E2 B2]:1'thumb", "C:1=d.'thumb", "C:1=b."];
         for (i, tok) in tokens.iter().enumerate() {
             assert_eq!(g.token(tok, i as f64, ctx()).unwrap(), 1.0, "{tok}");
         }
-        assert!(g.token("6/0'nail", 6.0, ctx()).unwrap_err().contains("no stroke called 'nail'"));
+        for (tok, want) in [
+            ("6/0'nail", "no stroke called 'nail' above this track (strokes there: thumb)"),
+            ("6/0'thumb:1", "goes last"),
+            ("6/0:1@0.7'thumb", "goes last"),
+            ("C:1'thumb=d.", "goes last"),
+            ("[E2'thumb B2]:1", "goes last"),
+            ("6/0:1'", "goes last"),
+        ] {
+            let e = g.token(tok, 6.0, ctx()).unwrap_err();
+            assert!(e.contains(want), "{tok}: {e}");
+        }
         let played: Vec<(f64, bool)> = g
             .finish()
             .iter()
@@ -1669,7 +1684,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(played, [(0.0, true), (1.0, false), (2.0, true), (3.0, true), (3.0, true), (4.0, true), (5.0, false)]);
+        assert_eq!(played, [(0.01, true), (1.0, false), (2.0, true), (3.0, true), (3.0, true), (4.0, true), (5.0, false)]);
     }
 
     #[test]

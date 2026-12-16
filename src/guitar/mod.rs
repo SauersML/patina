@@ -78,6 +78,11 @@ pub struct Stroke {
 }
 
 impl Stroke {
+    /// Letters, digits and `_`, a letter first: what a stroke may be called.
+    pub fn is_name(s: &str) -> bool {
+        s.starts_with(char::is_alphabetic) && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+
     /// The field that stands in for a track's knob, if a stroke has it.
     pub fn field(&mut self, knob: Param) -> Option<&mut Option<f32>> {
         Some(match knob {

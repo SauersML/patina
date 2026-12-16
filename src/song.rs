@@ -1777,7 +1777,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // guitar tracks' parsers: (channel, track index, parser)
     let mut guitars: Vec<(u16, usize, crate::guitar::score::GuitarScore)> = Vec::new();
     // `stroke NAME ...` lines: ways of plucking, for the guitars below them
-    let mut strokes: std::collections::HashMap<String, crate::guitar::Stroke> = std::collections::HashMap::new();
+    let mut strokes: std::collections::BTreeMap<String, crate::guitar::Stroke> = std::collections::BTreeMap::new();
     // violin tracks' parsers: (channel, track index, parser)
     let mut violins: Vec<(u16, usize, crate::strings::violin_score::ViolinScore)> = Vec::new();
     let mut excite_from: Vec<(usize, usize, String)> = Vec::new();
@@ -1959,7 +1959,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut words = line.split_whitespace().skip(1);
                 let name = words
                     .next()
-                    .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+                    .filter(|n| crate::guitar::Stroke::is_name(n))
                     .ok_or_else(|| err("stroke needs a name, e.g. stroke thumb finger=0.6 pos=0.25".into()))?;
                 let mut stroke = crate::guitar::Stroke::default();
                 for opt in words {
