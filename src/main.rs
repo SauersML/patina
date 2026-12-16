@@ -94,7 +94,7 @@ where
 
     let cue = player.as_ref().map(song::Player::cue);
     let voice_manager = Arc::new(Mutex::new(engine));
-    let midi = MidiHandler::new(Arc::clone(&voice_manager))?;
+    let midi = MidiHandler::new(Arc::clone(&voice_manager));
     let vm_clone = Arc::clone(&voice_manager);
     let doorbell = Arc::new(Doorbell::default());
     let (bell, mut seen) = (Arc::clone(&doorbell), None);
