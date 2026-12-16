@@ -1,8 +1,5 @@
 name: hare on a mac
-# A throwaway: the piano's string loop and its transform on Apple Silicon. Never merged.
-# Second run. The first (49758240036) had the tests green and the string loop
-# bit-identical; its stopwatch looked for the test program in a folder that
-# Rust 1.100 no longer uses. Cargo starts it now.
+# A throwaway: the piano's string loop on Apple Silicon, as it was, one row, two rows. Never merged.
 on:
   push:
     branches: ["lab/speed-hare-mac"]
@@ -11,9 +8,9 @@ concurrency: { group: hare-mac, cancel-in-progress: true }
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
-  BEFORE: 5e19a1a44d8c9986984caf69a23f07e13979e301
-  FFT: 652ca061d42cafecc1d858c95fef615276599fcb
-  LANES: 08b2641822629ec3c03e5d2fa6c9f47e610c2603
+  MAIN: 5169b14b5d049fc8cb45e1e5c650ebd170c42998
+  ONE: 6e4340221eb45d3e88038837af75171f5444f3ac
+  NEW: 4fe2a8c03c4990be43a26e55c2607cf19619bcd4
   WATCH: 610b32428834cfcb34c626b258a387a25394faaf
 jobs:
   mac:
@@ -27,60 +24,25 @@ jobs:
       - name: One folder each
         run: |
           uname -m; sysctl -n machdep.cpu.brand_string
-          for t in before:$BEFORE fft:$FFT was:$WATCH new:$WATCH; do
-            git cat-file -e "${t#*:}^{commit}" 2>/dev/null || git fetch -q origin "${t#*:}"
-            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+          for t in was:$WATCH one:$WATCH two:$WATCH land:$NEW; do
+            git worktree add -q --detach "../${t%%:*}" "$(git rev-parse --verify "${t#*:}^{commit}")"
           done
-          git diff "$LANES~1" "$LANES" | git -C ../new apply --3way
-          git -C ../new diff --cached --stat
-      - name: The stopwatch, ten keys, as it was and with the new loop
+          for t in one:$ONE two:$NEW; do
+            git diff $MAIN "${t#*:}" -- src/piano/string.rs | git -C "../${t%%:*}" apply --3way
+            git -C "../${t%%:*}" diff --cached --stat
+          done
+      - name: The stopwatch, ten keys, as it was, one row, two rows
         if: success() || failure()
         run: |
           ten() { (cd "../$1" && CARGO_TARGET_DIR=$PWD/target cargo test --release --no-default-features --lib "${@:2}" 2>&1); }
-          for t in was new; do ten $t --no-run | tail -1; done
+          for t in was one two; do ten $t --no-run | tail -1; done
           n=0
-          for t in was new new was; do n=$((n + 1))
+          for t in was one two two one was; do n=$((n + 1))
             echo "== $n $t"; ten $t -- where_ten_keys_go --nocapture > ../ten-$n.txt || { tail -20 ../ten-$n.txt; exit 1; }
             grep -E '^(Grand|Felt)|^round|^ *[0-9]+ +[0-9]+ |passed' ../ten-$n.txt
           done
-      - name: The transform, is it the table of sines that differs
+      - name: The piano's tests on the commit itself, and the bit test optimised
         if: success() || failure()
         run: |
-          cat > ../lab.rs <<'RS'
-
-          #[cfg(test)]
-          mod hare_lab {
-              use super::*;
-              use std::hint::black_box;
-              #[inline(never)]
-              fn pair(a: f32) -> (f32, f32) {
-                  (a.cos(), a.sin())
-              }
-              fn hash(v: impl Iterator<Item = f32>) -> u64 {
-                  v.fold(0xcbf29ce484222325, |h, x| (h ^ x.to_bits() as u64).wrapping_mul(0x100000001b3))
-              }
-              #[test]
-              fn what_the_table_holds() {
-                  let table: Vec<(f32, f32)> = TABLE_HERE;
-                  let lengths = (1..=FFT_MAX.ilog2()).map(|bits| 1usize << bits);
-                  let angles: Vec<f32> = lengths.flat_map(|len| (0..len / 2).map(move |k| -std::f32::consts::TAU * k as f32 / len as f32)).collect();
-                  assert_eq!(table.len(), angles.len());
-                  let off = |f: &dyn Fn(f32) -> (f32, f32)| table.iter().zip(&angles).filter(|(t, a)| **t != f(**a)).count();
-                  let alone = off(&|a| (black_box(a).cos(), black_box(a).sin()));
-                  println!("\nfactors {}, unlike cosf and sinf {alone}, unlike the pair {}", table.len(), off(&|a| pair(black_box(a))));
-                  println!("table {:016x}", hash(table.iter().flat_map(|t| [t.0, t.1])));
-                  for n in [64usize, 1024, 4096].into_iter().filter(|n| *n <= FFT_MAX) {
-                      let mut re: Vec<f32> = (0..n).map(|i| ((i * 7919 % 1009) as f32 - 504.0) / 1009.0).collect();
-                      let mut im = vec![0.0; n];
-                      fft(&mut re, &mut im, false);
-                      println!("transform of {n}: {:016x}", hash(re.iter().chain(&im).copied()));
-                  }
-              }
-          }
-          RS
-          sed 's/TABLE_HERE/twiddles().to_vec()/' ../lab.rs >> ../before/src/spectral.rs
-          sed 's/TABLE_HERE/{ let t = twiddles(); t.0.iter().copied().zip(t.1.iter().copied()).collect() }/' ../lab.rs >> ../fft/src/spectral.rs
-          for t in before fft; do
-            echo "== $t"; (cd ../$t && CARGO_TARGET_DIR=$PWD/target cargo test --release --no-default-features --lib -- what_the_table_holds --nocapture > ../table-$t.txt 2>&1) || { tail -30 ../table-$t.txt; exit 1; }
-            grep -E '^(factors|table|transform)|passed' ../table-$t.txt
-          done
+          (cd ../land && cargo test --lib -- piano:: 2>&1 | grep -E '^test |^error|^warning: unused|panicked' -A3)
+          (cd ../two && CARGO_TARGET_DIR=$PWD/target cargo test --release --no-default-features --lib -- modes_turn_the_same 2>&1 | grep -E '^test ')
