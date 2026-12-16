@@ -16,8 +16,10 @@
 use super::notes::Note;
 use super::Written;
 
-/// A singer is about this far from the beat, seconds, ...
+/// A singer is at most about this far from the beat, seconds, ...
 const LATE_S: f64 = 0.1;
+/// ... and at best about this far, ...
+const PROMPT_S: f64 = 0.04;
 /// ... and this far from the pitch, cents.
 const OFF_CENTS: f64 = 50.0;
 /// A wrong pitch costs no more than this: the tuner is there to correct it.
@@ -36,6 +38,8 @@ const APART: f64 = 0.4;
 const CLEAR: f64 = 1.0;
 /// Nobody is this far off, seconds.
 const REACH_S: f64 = 1.0;
+/// So many clear notes tell a singer's habits.
+const ENOUGH: usize = 8;
 
 /// What a sung note is in the written melody.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,13 +85,21 @@ fn rising(x: f64) -> f64 {
 
 /// (Sung in another octave a melody is still the same.)
 fn off_pitch(cents: f64) -> f64 {
-    let cents = (cents + 600.0).rem_euclid(1200.0) - 600.0;
-    rising(cents / OFF_CENTS).min(WRONG_PITCH)
+    rising(fold(cents) / OFF_CENTS).min(WRONG_PITCH)
+}
+
+/// The same interval within half an octave, up or down.
+fn fold(cents: f64) -> f64 {
+    (cents + 600.0).rem_euclid(1200.0) - 600.0
 }
 
 struct Score<'a> {
     notes: &'a [Note],
     melody: &'a [Written],
+    /// This singer's habits: how far from the beat, seconds, and how far
+    /// above or below the written pitch as a whole, cents.
+    late: f64,
+    tuned: f64,
 }
 
 impl Score<'_> {
@@ -98,18 +110,22 @@ impl Score<'_> {
 
     fn begins(&self, i: usize, j: usize) -> f64 {
         let (n, w) = (&self.notes[i], &self.melody[j]);
-        rising((n.start - w.start) / LATE_S) + self.shows(i) * off_pitch(n.center - w.cents)
+        // (who is always in time is less likely to be off by chance)
+        let time = (self.late / LATE_S).ln() + rising((n.start - w.start) / self.late);
+        time + self.shows(i) * off_pitch(n.center - self.tuned - w.cents)
     }
 
     fn goes(&self, i: usize, j: usize, held: Held) -> f64 {
         let (n, w) = (&self.notes[i], &self.melody[j]);
-        let mut pitch = off_pitch(n.center - w.cents);
+        let mut pitch = off_pitch(n.center - self.tuned - w.cents);
         if held == Held::Sung {
             // (pieces of one note have the same pitch, right or wrong)
             pitch = pitch.min(off_pitch(n.center - self.notes[i - 1].center));
         }
-        let over = rising((n.start - w.end).max(0.0) / LATE_S);
-        PIECE + if n.joined { 0.0 } else { APART } + over + self.shows(i) * pitch
+        // it can go on until the next one begins, but not start after its end
+        let next = self.melody.get(j + 1).map_or(f64::INFINITY, |w| w.start);
+        let over = (n.start - w.end).max(n.end - next.max(w.end)).max(0.0);
+        PIECE + if n.joined { 0.0 } else { APART } + rising(over / self.late) + self.shows(i) * pitch
     }
 
     fn unwritten(&self, i: usize) -> f64 {
@@ -165,9 +181,34 @@ impl Row {
     }
 }
 
+fn median(mut of: Vec<f64>) -> f64 {
+    of.sort_by(f64::total_cmp);
+    of[of.len() / 2]
+}
+
 /// Read `notes` in `melody`; both are in order of their starts.
 pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
-    let score = Score { notes, melody };
+    let first = read(&Score { notes, melody, late: LATE_S, tuned: 0.0 });
+    // then once more, knowing the singer from the notes that are clear
+    let clear: Vec<(&Note, &Written)> = notes
+        .iter()
+        .zip(&first)
+        .filter_map(|(n, f)| match f.part {
+            Part::Begins(j) if f.place => Some((n, &melody[j])),
+            _ => None,
+        })
+        .collect();
+    if clear.len() < ENOUGH {
+        return first;
+    }
+    // (1.48 times the median distance is the spread of a bell curve)
+    let late = 1.48 * median(clear.iter().map(|(n, w)| (n.start - w.start).abs()).collect());
+    let tuned = median(clear.iter().map(|(n, w)| fold(n.center - w.cents)).collect());
+    read(&Score { notes, melody, late: late.clamp(PROMPT_S, LATE_S), tuned: tuned.clamp(-50.0, 50.0) })
+}
+
+fn read(score: &Score) -> Vec<Found> {
+    let (notes, melody) = (score.notes, score.melody);
     let n = notes.len();
     // up to every state from the beginning, and from there to the end
     let mut come: Vec<Row> = (0..=n).map(|i| score.row(i)).collect();
@@ -305,6 +346,47 @@ mod tests {
         assert!(up[0].pitch && !up[1].pitch, "{:?}", up);
     }
 
+    /// Twelve notes of 0.4 s that go up and down by whole tones.
+    fn scale_run() -> Vec<(f64, f64, f64)> {
+        let note = |k: usize| (0.4 * k as f64, 0.4 * k as f64 + 0.4, 6000.0 + 200.0 * (k % 3) as f64);
+        (0..12).map(note).collect()
+    }
+
+    #[test]
+    fn a_slide_up_to_a_note_belongs_to_it() {
+        // the singer is in time; two notes begin a semitone and a half too
+        // low, in a piece of its own that is nearer to the note before
+        let melody = scale_run();
+        let (mut notes, mut want) = (Vec::new(), Vec::new());
+        for (k, &(from, to, cents)) in melody.iter().enumerate() {
+            let slides = k == 4 || k == 8;
+            if slides {
+                notes.push((from, from + 0.12, cents - 150.0));
+                want.push(Begins(k));
+            }
+            notes.push((if slides { from + 0.12 } else { from }, to, cents - 10.0));
+            want.push(if slides { Goes(k) } else { Begins(k) });
+        }
+        let found = follow(&sung(&notes), &written(&melody));
+        assert_eq!(parts(&found), want);
+        assert!(found.iter().all(|f| f.pitch), "{:?}", found);
+    }
+
+    #[test]
+    fn a_singer_who_is_flat_as_a_whole_is_understood() {
+        // the last note is as far from one written note as from the other,
+        // and 45 cents flat like all the rest: then it is the higher one
+        let (mut melody, mut notes) = (scale_run(), scale_run());
+        melody.extend([(6.0, 6.2, 6000.0), (6.4, 6.6, 6100.0)]);
+        notes.push((6.2, 6.4, 6100.0));
+        notes.iter_mut().for_each(|n| n.2 -= 45.0);
+        let found = follow(&sung(&notes), &written(&melody));
+        assert_eq!(found[12], Found { part: Begins(13), place: true, pitch: true });
+        // alone it could be either
+        let alone = follow(&sung(&notes[12..]), &written(&melody[12..]));
+        assert!(!alone[0].pitch, "{:?}", alone);
+    }
+
     #[test]
     fn a_missing_note_shifts_nobody() {
         let melody = [(0.0, 0.25, 6000.0), (0.25, 0.5, 6000.0), (0.5, 0.75, 6200.0), (0.75, 1.0, 6000.0)];
@@ -373,10 +455,10 @@ mod tests {
                     .collect()
             };
             let (notes, melody) = (sung(&some(4.0)), written(&some(4.0)));
-            let score = Score { notes: &notes, melody: &melody };
+            let score = Score { notes: &notes, melody: &melody, late: LATE_S, tuned: 0.0 };
             let mut all = Vec::new();
             try_all(&score, (0, Held::Over), 0.0, &mut Vec::new(), &mut all);
-            for (i, found) in follow(&notes, &melody).iter().enumerate() {
+            for (i, found) in read(&score).iter().enumerate() {
                 let mut readings: Vec<(Part, f64)> = Vec::new();
                 for (parts, price) in &all {
                     match readings.iter_mut().find(|r| r.0 == parts[i]) {
