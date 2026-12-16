@@ -42,6 +42,8 @@ pub const NL_MODES: usize = 256;
 pub const NL_STRESSES: usize = 20;
 /// Polynomials along each side.
 const DEGREE: usize = 60;
+/// The even ones of them, or the odd ones: a mode is made of one or the other.
+const HALF: usize = DEGREE / 2;
 /// Poisson's ratio of the metals here.
 pub const NU: f64 = 0.33;
 
@@ -275,6 +277,17 @@ pub enum Kind {
     Difference,
 }
 
+impl Kind {
+    /// The polynomials its coefficients go with, in u and in v: 0 the even
+    /// ones, 1 the odd ones.
+    fn odd(self) -> (usize, usize) {
+        match self {
+            Kind::Single(class) => (class as usize & 1, class as usize >> 1),
+            Kind::Sum | Kind::Difference => (1, 0),
+        }
+    }
+}
+
 /// One mode: frequency number, symmetry and polynomial coefficients.
 #[derive(Clone, Debug)]
 pub struct Mode {
@@ -283,6 +296,9 @@ pub struct Mode {
     /// coefficient of p_i(u) p_j(v) at i * DEGREE + j. A pair's halves both
     /// hold f(x, y), the one odd across x.
     coef: Arc<Vec<f64>>,
+    /// The same, HALF by HALF, without the rows and columns that its symmetry
+    /// leaves empty.
+    tight: Arc<Vec<f64>>,
 }
 
 /// A plate's modes, lowest first, and its nonlinear couplings.
@@ -297,13 +313,31 @@ pub struct PlateModes {
 /// Points along a side where a bow or a finger may go.
 const EDGE: usize = 60;
 
+/// The polynomials at one place, the even ones and the odd ones.
+type Halves = [[f64; HALF]; 2];
+
+fn halves(u: f64) -> Halves {
+    let (p, _, _) = legendre(DEGREE, u);
+    [0, 1].map(|odd| std::array::from_fn(|k| p[2 * k + odd]))
+}
+
 impl Mode {
-    fn value(&self, pu: &[f64], pv: &[f64]) -> f64 {
+    /// f(u, v), and f(v, u) if it is one of a pair.
+    fn parts(&self, pu: &Halves, pv: &Halves) -> (f64, f64) {
+        let (i, j) = self.kind.odd();
+        let across = match self.kind {
+            Kind::Single(_) => 0.0,
+            _ => tight(&self.tight, &pv[i], &pu[j]),
+        };
+        (tight(&self.tight, &pu[i], &pv[j]), across)
+    }
+
+    fn join(&self, (f, across): (f64, f64)) -> f64 {
         let s = std::f64::consts::FRAC_1_SQRT_2;
         match self.kind {
-            Kind::Single(_) => bilinear(&self.coef, pu, pv),
-            Kind::Sum => s * (bilinear(&self.coef, pu, pv) + bilinear(&self.coef, pv, pu)),
-            Kind::Difference => s * (bilinear(&self.coef, pu, pv) - bilinear(&self.coef, pv, pu)),
+            Kind::Single(_) => f,
+            Kind::Sum => s * (f + across),
+            Kind::Difference => s * (f - across),
         }
     }
 }
@@ -401,9 +435,12 @@ impl PlateModes {
         let ints = integrals(DEGREE);
         let mut modes: Vec<Mode> = Vec::new();
         let mut add = |set: Vec<(f64, Vec<f64>)>, kinds: &[Kind]| {
+            let (i, j) = kinds[0].odd(); // (a pair's halves have the same)
             for (lambda, coef) in set {
-                let coef = Arc::new(coef);
-                modes.extend(kinds.iter().map(|&kind| Mode { lambda, kind, coef: coef.clone() }));
+                let at = |k: usize| coef[(2 * (k / HALF) + i) * DEGREE + 2 * (k % HALF) + j];
+                let tight: Vec<f64> = (0..HALF * HALF).map(at).collect();
+                let (tight, coef) = (Arc::new(tight), Arc::new(coef));
+                modes.extend(kinds.iter().map(|&kind| Mode { lambda, kind, coef: coef.clone(), tight: tight.clone() }));
             }
         };
         if (aspect - 1.0).abs() < 1e-9 {
@@ -496,9 +533,10 @@ impl PlateModes {
         let along = k / EDGE % 2 == 1;
         let point = |t: f64| if along { (at.0, t) } else { (t, at.1) };
         let t = if along { at.1 } else { at.0 };
+        let still = halves(if along { at.0 } else { at.1 });
         let value = |t: f64| {
-            let (u, v) = point(t);
-            self.mode_at(m, u, v)
+            let (mode, moving) = (&self.modes[m], halves(t));
+            mode.join(if along { mode.parts(&still, &moving) } else { mode.parts(&moving, &still) })
         };
         for (mut lo, mut hi) in [((t - h).max(0.0), t), (t, (t + h).min(1.0))] {
             let a = value(lo);
@@ -518,20 +556,22 @@ impl PlateModes {
         at
     }
 
-    /// One mode's shape at one point.
-    pub fn mode_at(&self, m: usize, u: f64, v: f64) -> f64 {
-        self.modes[m].value(&legendre(DEGREE, u).0, &legendre(DEGREE, v).0)
-    }
-
     /// Every mode's shape at one point (u, v in 0..1).
     pub fn at(&self, u: f64, v: f64) -> Vec<f64> {
         // (a bow lands on a point of the edge, where every mode is known)
         if let Some(known) = self.edge.get().and_then(|edge| edge.iter().find(|point| point.0 == (u, v))) {
             return known.1.clone();
         }
-        let (pu, _, _) = legendre(DEGREE, u);
-        let (pv, _, _) = legendre(DEGREE, v);
-        self.modes.iter().map(|m| m.value(&pu, &pv)).collect()
+        let (pu, pv) = (halves(u), halves(v));
+        let mut parts = (0.0, 0.0);
+        let shape = self.modes.iter().map(|m| {
+            // (a difference comes right after its sum, and is made of the same)
+            if m.kind != Kind::Difference {
+                parts = m.parts(&pu, &pv);
+            }
+            m.join(parts)
+        });
+        shape.collect()
     }
 
     /// One mode's shape on a g x g grid, row by row from v = 0, sampled at
@@ -558,6 +598,24 @@ impl PlateModes {
             })
             .collect()
     }
+}
+
+/// `bilinear` for a mode's `tight` coefficients. It leaves out only zeros, and
+/// adds the rest in `bilinear`'s order (every other of its eight sums is empty),
+/// so the result is the same to the bit.
+fn tight(c: &[f64], pu: &[f64; HALF], pv: &[f64; HALF]) -> f64 {
+    let row = |c: &[f64]| {
+        let mut s = [0.0f64; 4];
+        let (cc, cp) = (c.chunks_exact(4), pv.chunks_exact(4));
+        let rest: f64 = cc.remainder().iter().zip(cp.remainder()).map(|(x, y)| x * y).sum();
+        for (x, y) in cc.zip(cp) {
+            for j in 0..4 {
+                s[j] += x[j] * y[j];
+            }
+        }
+        s.iter().sum::<f64>() + rest
+    };
+    c.chunks_exact(HALF).zip(pu).map(|(c, p)| p * row(c)).sum()
 }
 
 fn bilinear(c: &[f64], pu: &[f64], pv: &[f64]) -> f64 {
@@ -1064,6 +1122,28 @@ mod tests {
         assert!(p.modes.edge.get().is_some());
     }
 
+    /// A mode's shape at a point, every coefficient of it, zeros too.
+    fn spelled_out(mode: &Mode, (u, v): (f64, f64)) -> f64 {
+        let (pu, pv) = (legendre(DEGREE, u).0, legendre(DEGREE, v).0);
+        mode.join((bilinear(&mode.coef, &pu, &pv), bilinear(&mode.coef, &pv, &pu)))
+    }
+
+    /// Without the zeros every mode has the same shape, to the bit: on a
+    /// square, where modes come in pairs, and on an oblong, where none do.
+    #[test]
+    fn a_mode_is_the_same_without_its_zeros() {
+        for aspect in [1.0, 1.4] {
+            let p = PlateModes::get(aspect, PLATE_MODES);
+            for at in [(0.3, 0.1), (0.71, 0.64), (0.0, 0.47), (1.0, 1.0)] {
+                let shape = p.at(at.0, at.1);
+                for (m, mode) in p.modes.iter().enumerate() {
+                    let want = spelled_out(mode, at);
+                    assert!(shape[m] == want, "aspect {aspect}, mode {m} at {at:?}: {} for {want}", shape[m]);
+                }
+            }
+        }
+    }
+
     /// What the edge knows is what the plate would work out, to the bit, and
     /// the fingers land where the bowed mode stands still.
     #[test]
@@ -1072,12 +1152,11 @@ mod tests {
         p.edge();
         for m in (0..p.len()).step_by(23) {
             let (bow, fingers) = p.bowing(m, 0.3, 0.1);
-            let (pu, pv) = (legendre(DEGREE, bow.0).0, legendre(DEGREE, bow.1).0);
-            let slowly: Vec<f64> = p.modes.iter().map(|mode| mode.value(&pu, &pv)).collect();
+            let slowly: Vec<f64> = p.modes.iter().map(|mode| spelled_out(mode, bow)).collect();
             assert!(p.at(bow.0, bow.1) == slowly, "mode {m}, bowed at {bow:?}");
-            for (u, v) in fingers {
-                let moves = p.mode_at(m, u, v);
-                assert!(moves.abs() < 1e-6, "mode {m} moves by {moves} under the finger at {u}, {v}");
+            for finger in fingers {
+                let moves = spelled_out(&p.modes[m], finger);
+                assert!(moves.abs() < 1e-6, "mode {m} moves by {moves} under the finger at {finger:?}");
             }
         }
     }
