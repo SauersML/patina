@@ -222,6 +222,15 @@ struct Engine {
     vm: Arc<Mutex<VoiceManager>>,
     shown: Mutex<ParamValues>,
     params: Vec<Param>,
+    /// Where the song starts with each of `params`; None: there is no song.
+    starts: Mutex<Vec<Option<f32>>>,
+}
+
+impl Engine {
+    fn look_where_the_song_starts(&self, vm: &VoiceManager) {
+        let start = |&param: &Param| Some(param.switch_index(vm.song_start(param)?));
+        *self.starts.lock() = self.params.iter().map(start).collect();
+    }
 }
 
 impl ParamHost for Engine {
@@ -247,11 +256,17 @@ impl ParamHost for Engine {
 
     fn begin_gesture(&self, _index: usize) {}
     fn end_gesture(&self, _index: usize) {}
+
+    fn home(&self, index: usize) -> Option<f32> {
+        self.starts.lock()[index]
+    }
 }
 
 pub struct SynthUI {
     /// The tracks the keyboard can play (`--keys`).
     offers: Vec<crate::keys::Offer>,
+    /// What the song sets as it begins, when the panel last asked where it starts.
+    song_sets: Option<Vec<(Param, f32)>>,
     /// The notes of the song's vocal, and whether they are shown in place of
     /// the knobs.
     tuner: Option<roll::Page>,
@@ -393,10 +408,12 @@ impl SynthUI {
             vm: Arc::clone(&voice_manager),
             shown: Mutex::new(display.params),
             params: defs.iter().map(|def| def.param()).collect(),
+            starts: Mutex::new(vec![None; defs.len()]),
         });
         Self {
             voice_manager,
             offers,
+            song_sets: None,
             tuner: None,
             tuner_open: false,
             panel: Panel::new(engine.clone()),
@@ -612,6 +629,11 @@ impl SynthUI {
             // (`--watch` brings an engine whose tracks may have other numbers)
             if vm.keys_offers() != self.offers {
                 self.offers = vm.keys_offers().to_vec();
+            }
+            // (and with a new text the song may start somewhere else)
+            if vm.song_sets != self.song_sets {
+                self.song_sets = vm.song_sets.clone();
+                self.engine.look_where_the_song_starts(&vm);
             }
             *self.engine.shown.lock() = vm.params;
         }
@@ -2059,6 +2081,38 @@ mod tests {
         assert!(vm.lock().params == before, "the window turned a knob");
         assert!(ui.display.params == before, "the window shows something else");
         assert!(ui.patch.is_none(), "a patch is lit that nobody chose");
+    }
+
+    /// Over a song every control's home is where the song starts; without one it
+    /// is Init. (`pages.rs` tests the double-click itself.)
+    #[test]
+    fn a_double_click_goes_back_to_where_the_song_starts() {
+        use crate::song::{parse_song_text, Player};
+        let text = "bpm 120\nset volume=0.3 waveform=1\nautomate cutoff\n900 3000:8\n\
+                    track beat kit=909 comp_threshold=-30\nBD:4 BD:4\ntrack hats kit=909\nCH:4\n\
+                    set beat.bd_tune=0.8 hats.hh_tune=0.9\n";
+        let mut vm = VoiceManager::new(48000.0, 10);
+        let mut player = Player::new(&mut vm, parse_song_text(text).unwrap());
+        player.cue().store(true, AtomicOrdering::Relaxed);
+        let begun = (0..48_000).any(|_| {
+            player.step(&mut vm);
+            vm.params.volume == 0.3
+        });
+        assert!(begun, "the song never began");
+        let start = vm.params;
+        assert!((start.volume, start.bd_tune) == (0.3, 0.8));
+        let engine = |vm: VoiceManager| {
+            let mut ui = SynthUI::over_a_song(Arc::new(Mutex::new(vm)));
+            let _ = egui::Context::default().run(Default::default(), |ctx| ui.update(ctx));
+            ui.engine.clone()
+        };
+        let over = engine(vm);
+        for (i, param) in over.params.iter().enumerate() {
+            let there = param.switch_index(param.read(&start).unwrap());
+            assert_eq!(over.home(i), Some(there), "{param:?}");
+        }
+        let alone = engine(VoiceManager::new(48000.0, 10));
+        assert!((0..alone.params.len()).all(|i| alone.home(i).is_none()));
     }
 
     #[test]
