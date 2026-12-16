@@ -69,5 +69,12 @@ for kind in none level band; do
     say "$kind: $(echo "$e - $s" | bc) s"
   done
 done
+# something else, small: a program change tells the panel its patch (goes with #71)
+tree field "$FIELD"
+(cd "$W/field" && CARGO_TARGET_DIR="$W/target-field" cargo test --features editor --lib -- midi_handler --test-threads "${JOBS:-4}") > "$W/field-tests.log" 2>&1
+say "=== field ($FIELD), midi_handler: $(grep '^test result' "$W/field-tests.log" || echo 'DID NOT RUN')"
+grep '^test .*FAILED$' "$W/field-tests.log" | tee -a "$OUT"
+grep -A12 '^error' "$W/field-tests.log" | head -40 | tee -a "$OUT"
+
 say "for bug-badger: result.txt (the songs can stay behind)"
 say "=== done"
