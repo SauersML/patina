@@ -2,6 +2,7 @@ use crate::buscomp::BusComp;
 use crate::chorus::{Chorus, ChorusMode};
 use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, DRUM_CHANNEL};
 use crate::fuzz::Fuzz;
+use crate::guitar::hands::Gesture;
 use crate::lfo::Lfo;
 use crate::noise::NoiseSource;
 use crate::oscillator::{CircuitModel, Waveform, PROGRAM_V};
@@ -1985,6 +1986,17 @@ impl VoiceManager {
         self.hands.channel()
     }
 
+    /// The player's wheels and switches go to every instrument within the
+    /// keyboard's reach. (Nothing, while there is none.)
+    pub fn gesture(&mut self, gesture: Gesture) {
+        for offer in self.hands.offers() {
+            let i = crate::physical::instrument_for_channel(offer.channel);
+            if let Some(inst) = i.and_then(|i| self.instruments.get_mut(i)?.as_mut()) {
+                inst.gesture(gesture);
+            }
+        }
+    }
+
     /// The tracks' sounds within the keyboard's reach.
     pub fn keys_offers(&self) -> &[crate::keys::Offer] {
         self.hands.offers()
@@ -3308,6 +3320,7 @@ impl VoiceManager {
     /// Slewed in render_next so stepped MIDI bend values never zipper.
     pub fn set_pitch_bend(&mut self, semitones: f32) {
         self.bend_target = bend_ratio(semitones);
+        self.gesture(Gesture::Bend(semitones.clamp(-24.0, 24.0)));
     }
 
     /// The song's: it bends the song's notes, and none of the player's.
@@ -3330,6 +3343,7 @@ impl VoiceManager {
     /// LFO>Pitch knob — full wheel adds 75 cents of swing.
     pub fn set_mod_wheel(&mut self, value: f32) {
         self.mod_wheel = Param::ModWheel.clamp(value);
+        self.gesture(Gesture::Vibrato(self.mod_wheel));
     }
 
     /// The song's (`automate mod_wheel`).
