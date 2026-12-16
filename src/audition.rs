@@ -649,6 +649,31 @@ mod tests {
         assert!(r > 0.8, "correlation {r:.3}");
     }
 
+    /// A sung note held into the range is still singing: the syllable began
+    /// before the range did, ahead of its note.
+    #[test]
+    fn a_range_inside_a_sung_note_has_its_voice() {
+        let both = |text: &str, from: usize, to: usize| {
+            let song = parse_song_text(text).unwrap();
+            let full: Vec<_> = render_offline_solo(&song, RATE, None)
+                .skip(from * 48000)
+                .take((to - from) * 48000)
+                .collect();
+            (rms(&cut(text, range(&format!("{from}..{to}")))), rms(&full))
+        };
+        let song = |score: &str| format!("bpm 60\ntail 0\ntrack choir vox\n{score}\n");
+        // held since long before the pre-roll; then a pre-roll (from 7) that
+        // starts between the consonant and its note
+        for (score, from, to) in [("[A2 E3 A3]:12=AA", 8, 10), ("R:7 [A2 E3 A3]:6=S-AA", 8, 10)] {
+            let (part, full) = both(&song(score), from, to);
+            assert!(full > 1e-3, "{score}: the whole song sings ({full})");
+            assert!(db(part, full).abs() < 2.0, "{score}: {part} in the range, {full} in the song");
+        }
+        // a syllable that is over stays over
+        let (part, full) = both(&song("[A2 E3 A3]:2=AA R:10"), 6, 8);
+        assert!(part < full * 1.5 + 1e-4, "{part} in the range, {full} in the song");
+    }
+
     /// A solo keeps what keys and drives it, and drops the rest; its level
     /// is its stem's.
     #[test]
