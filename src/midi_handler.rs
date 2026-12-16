@@ -192,6 +192,12 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
             vm.lock().set_pitch_bend(bend.as_f32() * 2.0);
         }
         MidiMessage::Controller { controller, value } => {
+            // All sound off, all notes off
+            if matches!(controller.as_int(), 120 | 123) {
+                *state.lock() = PortState::default();
+                vm.lock().all_notes_off();
+                return;
+            }
             if controller.as_int() == 64 {
                 state.lock().pedal_down = value.as_int() >= 64;
             }
@@ -247,6 +253,20 @@ mod tests {
         vm.note_on(64, 0.8);
         vm.note_off(64);
         assert!(!vm.held_note_states()[64]);
+    }
+
+    #[test]
+    fn all_notes_off_lets_go_of_keys_and_pedal() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let state = Arc::new(Mutex::new(PortState::default()));
+        handle_message(&vm, &state, &[0xb0, 64, 127]);
+        handle_message(&vm, &state, &[0x90, 60, 100]);
+        handle_message(&vm, &state, &[0x90, 64, 100]);
+        handle_message(&vm, &state, &[0x80, 60, 0]);
+        handle_message(&vm, &state, &[0xb0, 123, 0]);
+        assert!(!vm.lock().held_note_states().iter().any(|&down| down));
+        assert!(!state.lock().pedal_down);
+        assert!(!state.lock().keys.iter().any(|&down| down));
     }
 
     #[test]
