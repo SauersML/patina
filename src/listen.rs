@@ -1139,10 +1139,13 @@ mod tests {
         assert!(report.contains("it rounds 4.4 dB off the highest peak"), "{report}");
         assert!(report.contains("in 3 of 8 stretches"), "{report}");
         assert!(report.contains("Try: bus mix gain=0.41: it rounds 1 dB off then\n"), "{report}");
-        // the way it is after that advice, and one peak of 1.9 dB, are fine
-        for (peak, told) in [(0.612, false), (0.88, false), (0.95, true)] {
-            let once = song(&[("loud", 1, &|t: f32| both(if t < 2.0 { peak } else { 0.2 } * sine(440.0, t)))]);
-            assert_eq!(once.report(false, &[]).contains("too hot"), told, "{peak}");
+        // 1 dB, as after that advice, is fine; so are 1.9 dB in one place, and
+        // 1.5 dB in two, though they are a quarter of this short song
+        for (peak, until, told) in
+            [(0.612, 5.9, false), (0.88, 1.9, false), (0.95, 1.9, true), (0.77, 3.9, false), (0.77, 5.9, true)]
+        {
+            let heard = song(&[("loud", 1, &|t: f32| both(if t < until { peak } else { 0.2 } * sine(440.0, t)))]);
+            assert_eq!(heard.report(false, &[]).contains("too hot"), told, "{peak} for {until} s");
         }
         // a fader that moves gets no new value
         heard.mix_gain = (0.8, true);

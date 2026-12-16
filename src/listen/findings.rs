@@ -21,10 +21,12 @@ const SEMITONE: f32 = 0.05;
 const MONO_LOSS_DB: f32 = -6.0;
 const LOW_MONO_LOSS_DB: f32 = -2.0;
 const SHAVED_DB: f32 = 1.0;
-/// That much is told when it is so for this share of the places, or when one
-/// peak loses this much more. (A steady sine with such a peak gets 3 % of
-/// distortion at 1 dB and 6 % at 2; of 71 songs in the repo, 6 are told.)
+/// That much is told when it is so for this share of the places and in this
+/// many, or when one peak loses SHAVED_ONCE_DB. The limits come from the numbers
+/// of 71 songs in the repo, of which 6 are told; nobody has checked them by ear.
+/// (A steady sine with such a peak gets 3 % of distortion at 1 dB, 6 % at 2.)
 const SHAVED_SHARE: f32 = 0.25;
+const SHAVED_PLACES: usize = 3;
 const SHAVED_ONCE_DB: f32 = 2.0;
 /// A limiter may do more before it is heard: this much, for this share of
 /// the song.
@@ -568,7 +570,8 @@ impl Heard {
         match self.mix.stage {
             Stage::Tanh => {
                 let many = places.iter().filter(|s| **s > SHAVED_DB).count();
-                if most >= SHAVED_ONCE_DB || many as f32 >= SHAVED_SHARE * places.len() as f32 {
+                let often = many >= SHAVED_PLACES && many as f32 >= SHAVED_SHARE * places.len() as f32;
+                if often || most >= SHAVED_ONCE_DB {
                     out.push(finding(
                         TOO_HOT * (most / 6.0).min(1.0) * many as f32 / places.len() as f32,
                         format!(
