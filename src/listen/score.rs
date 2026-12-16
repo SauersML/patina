@@ -2,7 +2,7 @@
 // at which pitch. Read off the parsed events, so it is what the engine is
 // told, with every phrase, chord and strum already spelled out.
 
-use crate::drums::kit_for_channel;
+use crate::drums::{kit_for_channel, DrumVoice};
 use crate::guitar::{FretMove, GtrEvent};
 use crate::physical::{instrument_for_channel, InstrumentKind};
 use crate::sampler::slot_for_channel;
@@ -22,6 +22,8 @@ pub(super) struct Note {
     pub moves: bool,
     /// It sounds on until it is let go: a key or a bow, not a pluck.
     pub held: bool,
+    /// It is a kick drum.
+    pub kick: bool,
 }
 
 /// What each string is stopped at, or a key's cents.
@@ -38,7 +40,7 @@ impl Scribe {
     fn begin(&mut self, key: (u16, u8), start: f64, pitch: Option<f32>, held: bool) {
         self.end(key, start);
         self.on.insert(key, self.notes.len());
-        self.notes.push(Note { channel: key.0, start, end: self.last, pitch, moves: false, held });
+        self.notes.push(Note { channel: key.0, start, end: self.last, pitch, moves: false, held, kick: false });
     }
 
     fn end(&mut self, key: (u16, u8), at: f64) {
@@ -95,6 +97,9 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
                 let rings = matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_)));
                 let struck = drum || rings && !bowed.contains(&channel);
                 s.begin(key, t, (!drum && !bell).then(|| note as f32 + off / 100.0), !struck);
+                if let (Some(n), Some(_)) = (s.notes.last_mut(), kit_for_channel(channel)) {
+                    n.kick = matches!(DrumVoice::for_note(note), Some(DrumVoice::Kick));
+                }
             }
             &EventKind::NoteOff { note, channel } => s.end((channel, note), t),
             &EventKind::Bend { note, channel, .. } => s.moves((channel, note)),
@@ -179,6 +184,7 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
                                 pitch: Some(n.midi).filter(|_| harmonic.is_none()),
                                 moves: n.to.is_some(),
                                 held: !pizz,
+                                kick: false,
                             });
                         }
                     }
@@ -245,6 +251,8 @@ mod tests {
 
         let beat = read("bpm 60\ntail 1\ntrack beat kit=909\nBD SD\n");
         assert_eq!(beat.iter().map(|n| (n.0.as_str(), n.3)).collect::<Vec<_>>(), [("-", false); 2]);
+        let song = crate::song::parse_song_text("bpm 60\ntail 1\ntrack beat kit=909\nBD SD CH BD\n").unwrap();
+        assert_eq!(notes(&song, 0.0).iter().map(|n| n.kick).collect::<Vec<_>>(), [true, false, false, true]);
 
         // a capo moves what a fret means, and an open string is its tuning
         let guitar = read("bpm 60\ntail 1\ntrack g guitar=steel capo=2 grid=0.5\nxx0232:2=[4]3..\n");

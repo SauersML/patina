@@ -155,6 +155,7 @@ mod tests {
                 pitch: Some(pitch),
                 moves: false,
                 held: true,
+                kick: false,
             })
             .collect();
         let mut tuner = Tuner::new(&all, 1);

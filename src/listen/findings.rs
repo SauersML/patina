@@ -399,9 +399,9 @@ impl Heard {
             let told = |a: &(f64, Attack)| {
                 let place = self.place(a.0);
                 let gone = |h: &Hidden| (h.track, h.by) == (t, a.1.by) && h.runs.iter().any(|r| r.contains(&place));
-                let by = &self.tracks[a.1.by];
-                let kick = || self.onsets.iter().any(|o| o.0 == by.channel && (o.1 - a.0).abs() < 0.03);
-                hidden.iter().any(gone) || by.kick && kick()
+                let by = self.tracks[a.1.by].channel;
+                let kick = |n: &Note| n.kick && n.channel == by && (n.start - a.0).abs() < 0.03;
+                hidden.iter().any(gone) || self.notes.iter().any(kick)
             };
             let lost: Vec<&(f64, Attack)> = own.iter().filter(|a| !a.1.heard && !told(a)).collect();
             if lost.len() < 3 || lost.len() * 5 < own.len() {
@@ -495,13 +495,17 @@ impl Heard {
                 }
             }
         }
-        // Three that fight in one place are three pairs, and one finding
+        // Three that fight in one place are three pairs, and one finding. (Half
+        // of a pair's places have to be the fight's.)
         pairs.sort_by_key(|p| std::cmp::Reverse(places(&p.1)));
         let mut fights: Vec<(Vec<usize>, Vec<Range<usize>>, usize)> = Vec::new();
         for pair in pairs {
-            let meets = |a: &Range<usize>| pair.1.iter().any(|b| a.start < b.end && b.start < a.end);
+            let shared = |with: &[Range<usize>]| {
+                let both = |a: &Range<usize>, b: &Range<usize>| a.end.min(b.end).saturating_sub(a.start.max(b.start));
+                pair.1.iter().flat_map(|a| with.iter().map(move |b| both(a, b))).sum::<usize>()
+            };
             let same = |f: &&mut (Vec<usize>, Vec<Range<usize>>, usize)| {
-                f.2 == pair.2 && pair.0.iter().any(|t| f.0.contains(t)) && f.1.iter().any(meets)
+                f.2 == pair.2 && pair.0.iter().any(|t| f.0.contains(t)) && 2 * shared(&f.1) >= places(&pair.1)
             };
             match fights.iter_mut().find(same) {
                 Some(f) => pair.0.iter().for_each(|t| {

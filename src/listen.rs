@@ -34,7 +34,6 @@ mod say;
 mod score;
 
 use crate::audition::{Audition, Cut};
-use crate::drums::{kit_for_channel, DrumVoice};
 use crate::mastering::TruePeak;
 use crate::pipeline::Pipeline;
 use crate::render::Meter;
@@ -533,13 +532,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
             name: name.clone(),
             channel: *channel,
             ducks: sets(|p, v| p == Param::DuckAmount && v > 0.0, Some(*channel)),
-            kick: kit_for_channel(*channel).is_some()
-                && song.events.iter().any(|e| match e.kind {
-                    EventKind::NoteOn { note, channel: c, .. } => {
-                        c == *channel && matches!(DrumVoice::for_note(note), Some(DrumVoice::Kick))
-                    }
-                    _ => false,
-                }),
+            kick: notes.iter().any(|n| n.kick && n.channel == *channel),
             fader: fader(*channel).0,
             rides: fader(*channel).1,
             down: down(*channel),
@@ -937,6 +930,7 @@ fn hz(f: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drums::kit_for_channel;
 
     const SECONDS: usize = 16;
 
@@ -1000,7 +994,7 @@ mod tests {
     }
 
     fn note(channel: u16, start: f64, end: f64, pitch: f32) -> Note {
-        Note { channel, start, end, pitch: Some(pitch), moves: false, held: true }
+        Note { channel, start, end, pitch: Some(pitch), moves: false, held: true, kick: false }
     }
 
     fn sine(hz: f32, t: f32) -> f32 {
@@ -1231,15 +1225,19 @@ mod tests {
         let bass = |t: f32| both(0.05 * hit(t) * sine(104.0, t) + 0.005 * sine(3000.0, t));
         let beat = crate::drums::DRUM_CHANNEL;
         let lost = |late: f64| {
-            let of = |channel: u16, late: f64| {
-                (0..SECONDS).map(move |k| Note { held: false, ..note(channel, k as f64 + late, k as f64 + 1.0, 38.0) })
+            let of = |channel: u16, late: f64, kick: bool| {
+                (0..SECONDS).map(move |k| {
+                    let at = k as f64 + late;
+                    Note { held: false, kick, ..note(channel, at, at + 0.9, 38.0) }
+                })
             };
-            let notes = of(beat, late).chain(of(2, 0.0)).collect();
+            // (and a hat with every bass note, which is no excuse)
+            let notes = of(beat, late, true).chain(of(beat, 0.0, false)).chain(of(2, 0.0, false)).collect();
             let account = song_with(&[("beat", beat, &kick), ("bass", 2, &bass)], notes).account();
             account.findings.iter().any(|f| f.kind == "attacks")
         };
-        // (the same sound, with the kick written 50 ms later)
-        assert!(!lost(0.0) && lost(0.05));
+        // (the same sound, with the kick written elsewhere)
+        assert!(!lost(0.0) && lost(0.05) && lost(-0.1));
     }
 
     /// Two tracks on one key, one of them 30 cents flat; a key that makes no
