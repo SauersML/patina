@@ -3638,6 +3638,17 @@ impl VoiceManager {
         }
     }
 
+    /// Where the player's wheels and pedal stand.
+    pub fn wheels(&self) -> crate::keys::Wheels {
+        crate::keys::Wheels { bend: self.bend_target, modulation: self.mod_wheel, pedal: self.pedal_down }
+    }
+
+    pub fn set_wheels(&mut self, to: crate::keys::Wheels) {
+        self.bend_target = to.bend;
+        self.set_mod_wheel(to.modulation);
+        self.set_sustain_pedal(to.pedal);
+    }
+
     /// Let go of the cards that only a pedal still holds: the player's, or
     /// the song's.
     fn lift_cards(&mut self, by_hands: bool) {

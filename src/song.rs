@@ -1700,7 +1700,7 @@ pub fn render_offline_set(
 }
 
 /// When `song` is over, tail included.
-fn end_seconds(song: &Song) -> f64 {
+pub(crate) fn end_seconds(song: &Song) -> f64 {
     song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds
 }
 
