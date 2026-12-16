@@ -65,7 +65,7 @@ automate bpm
 `--export-logic` writes what a song in Logic can be built from. Nothing opens the
 folder by itself yet:
 
-- `song.mid`: the notes of the tracks with a `patch=`, which Patina's Audio Unit plays.
+- `song.mid`: the notes of the tracks that play the synth, for Patina's Audio Unit.
 - `sounds/`: a preset of the Audio Unit for each of them.
 - `audio/`: every other track as a recording, without the song's reverb, echo, tape and master.
 - `song.json`: the tracks with their faders, pan and automation, in the names and units that the plug-in shows. Whatever Logic won't do by itself is in `leftOut`, in words: sends, buses, equalizers, silent tracks, and all that lies over the whole mix.
