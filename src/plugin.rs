@@ -276,7 +276,7 @@ impl Plugin for PatinaPlugin {
 
     type SysExMessage = ();
     #[cfg(all(feature = "editor", target_os = "macos"))]
-    type Editor = window::Window;
+    type Editor = window::Opener;
     #[cfg(not(all(feature = "editor", target_os = "macos")))]
     type Editor = ();
     /// Rebuild the spare engine at this sample rate.
@@ -303,7 +303,7 @@ impl Plugin for PatinaPlugin {
 
     #[cfg(all(feature = "editor", target_os = "macos"))]
     fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Self::Editor> {
-        Some(window::Window::new(self.params.clone()))
+        Some(window::Opener::new(self.params.clone()))
     }
 
     /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the

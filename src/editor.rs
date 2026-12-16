@@ -35,14 +35,14 @@ pub trait ParamHost: Send + Sync {
 }
 
 /// What a plugin's window shows, whichever plugin and format it is.
-pub struct Panel {
+pub struct Window {
     /// Width and height, in points. Hosts ask before there is a window.
     pub size: (u32, u32),
     /// Build it, on the knobs of `ParamHost`.
     pub open: fn(Arc<dyn ParamHost>) -> Box<dyn Face>,
 }
 
-pub const PANEL: Panel = Panel {
+pub const PANEL: Window = Window {
     size: (EDITOR_WIDTH, EDITOR_HEIGHT),
     open: |host| Box::new(EditorState::new(host)),
 };

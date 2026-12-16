@@ -24,7 +24,7 @@ use std::time::Instant;
 
 use egui::{pos2, vec2, Event, Modifiers, PointerButton, Pos2, Rect};
 
-use crate::editor::{Face, Panel, ParamHost};
+use crate::editor::{Face, ParamHost, Window};
 use crate::raster::Raster;
 
 /// Editor refresh rate. 30 Hz keeps arcs and hover smooth without burning
@@ -668,14 +668,14 @@ unsafe extern "C" fn view_dealloc(this: Id, _cmd: Sel) {
 pub struct View(Id);
 
 impl View {
-    /// `panel` on the `knobs` knobs of `host`. None if there is no AppKit. On
+    /// `window` on the `knobs` knobs of `host`. None if there is no AppKit. On
     /// the main thread only, as everything here.
-    pub unsafe fn new(panel: &Panel, host: Arc<dyn ParamHost>, knobs: usize) -> Option<View> {
+    pub unsafe fn new(window: &Window, host: Arc<dyn ParamHost>, knobs: usize) -> Option<View> {
         let view_class = view_class();
         if view_class.is_null() {
             return None;
         }
-        let (width, height) = panel.size;
+        let (width, height) = window.size;
         let size = CGSize { width: width as f64, height: height as f64 };
         let frame = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size };
         let view = send0(view_class, sel("alloc"));
@@ -716,7 +716,7 @@ impl View {
             view,
             size,
             last_params: (0..knobs).map(|i| host.get(i)).collect(),
-            face: (panel.open)(host.clone()),
+            face: (window.open)(host.clone()),
             host,
             ctx: egui::Context::default(),
             raster: Raster::new(),

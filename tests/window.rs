@@ -8,7 +8,7 @@
 fn main() {
     #[cfg(target_os = "macos")]
     unsafe {
-        mac::the_window_opens_and_leaves_nothing_behind();
+        mac::the_window_opens_and_leaves_nothing_behind_and_a_drag_goes_all_the_way();
         println!("the window: ok");
     }
 }
@@ -100,16 +100,41 @@ mod mac {
     const BEGIN: u16 = 7;
     const END: u16 = 8;
 
-    // --- The host: it takes every value over at once, which CLAP allows ------
+    /// One block of sound, as clap/process.h and audio-buffer.h have it.
+    #[repr(C)]
+    struct Process {
+        steady_time: i64,
+        frames: u32,
+        transport: *const c_void,
+        inputs: *const c_void,
+        outputs: *mut Buffer,
+        input_count: u32,
+        output_count: u32,
+        from_host: *const Nothing,
+        to_host: *const Out,
+    }
+
+    #[repr(C)]
+    struct Buffer {
+        data32: *mut *mut f32,
+        data64: *const c_void,
+        channels: u32,
+        latency: u32,
+        constant_mask: u64,
+    }
+
+    // --- The host: it takes every value over at once, which CLAP allows, or --
+    // --- with its next block of sound (`plays`), as hosts do while they play --
 
     struct Desk {
         plugin: Plugin,
         params: *const Params,
+        plays: bool,
         /// What the plugin sent: the event's kind, and the knob.
         heard: Vec<(u16, u32)>,
     }
     unsafe impl Send for Desk {}
-    static DESK: Mutex<Desk> = Mutex::new(Desk { plugin: null(), params: null(), heard: Vec::new() });
+    static DESK: Mutex<Desk> = Mutex::new(Desk { plugin: null(), params: null(), plays: false, heard: Vec::new() });
 
     fn heard() -> Vec<(u16, u32)> {
         std::mem::take(&mut DESK.lock().unwrap().heard)
@@ -138,11 +163,38 @@ mod mac {
     unsafe extern "C" fn flush_now(_: *const clap_host) {
         let (plugin, params) = {
             let desk = DESK.lock().unwrap();
+            if desk.plays {
+                return;
+            }
             (desk.plugin, desk.params)
         };
         let from_host = Nothing { ctx: null_mut(), size: none, get: nothing };
         let to_host = Out { ctx: null_mut(), try_push: hear };
         ((*params).flush)(plugin, &from_host, &to_host);
+    }
+
+    const BLOCK: usize = 4096;
+
+    unsafe fn block(plugin: Plugin) {
+        let mut sound = [[0.0f32; BLOCK]; 2];
+        let [left, right] = &mut sound;
+        let mut channels = [left.as_mut_ptr(), right.as_mut_ptr()];
+        let mut outputs = Buffer { data32: channels.as_mut_ptr(), data64: null(), channels: 2, latency: 0, constant_mask: 0 };
+        let from_host = Nothing { ctx: null_mut(), size: none, get: nothing };
+        let to_host = Out { ctx: null_mut(), try_push: hear };
+        let process = Process {
+            steady_time: -1,
+            frames: BLOCK as u32,
+            transport: null(),
+            inputs: null(),
+            outputs: &mut outputs,
+            input_count: 0,
+            output_count: 1,
+            from_host: &from_host,
+            to_host: &to_host,
+        };
+        let status = (*plugin).process.unwrap()(plugin, (&process as *const Process).cast());
+        assert_ne!(status, 0, "the plugin could not play");
     }
     static HOST_PARAMS: HostParams = HostParams { rescan, clear, request_flush: flush_now };
 
@@ -342,7 +394,7 @@ mod mac {
         }
     }
 
-    pub unsafe fn the_window_opens_and_leaves_nothing_behind() {
+    pub unsafe fn the_window_opens_and_leaves_nothing_behind_and_a_drag_goes_all_the_way() {
         send!(class("NSApplication"), "sharedApplication"; Id);
         assert!(clap_entry.init.unwrap()(c"".as_ptr()));
         let factory = clap_entry.get_factory.unwrap()(c"clap.plugin-factory".as_ptr()) as *const clap_plugin_factory;
@@ -353,7 +405,7 @@ mod mac {
         let (gui, params) = (extension(c"clap.gui") as *const Gui, extension(c"clap.params") as *const Params);
         assert!(!gui.is_null(), "the plugin has no window");
         let (gui, params) = (&*gui, &*params);
-        *DESK.lock().unwrap() = Desk { plugin, params, heard: Vec::new() };
+        *DESK.lock().unwrap() = Desk { plugin, params, plays: false, heard: Vec::new() };
         assert!(!(gui.can_resize)(plugin));
 
         // Open, look, close, three times over
@@ -393,7 +445,7 @@ mod mac {
                 open.mouse("mouseDragged:", x, y - 20.0);
                 let said = heard();
                 if said.iter().any(|(kind, _)| *kind == VALUE) && !said.iter().any(|(kind, _)| *kind == END) {
-                    return Some(said[0]);
+                    return Some((said[0], (x, y)));
                 }
                 // (a switch, or nothing)
                 open.mouse("mouseUp:", x, y);
@@ -402,7 +454,7 @@ mod mac {
                 None
             })
         });
-        let (kind, id) = knob.expect("no knob anywhere on the panel");
+        let ((kind, id), (x, y)) = knob.expect("no knob anywhere on the panel");
         assert_eq!(kind, BEGIN);
         let value = || {
             let mut value = f64::NAN;
@@ -413,6 +465,48 @@ mod mac {
         open.close(plugin, gui);
         assert_eq!(heard(), [(END, id)], "the window closed with a knob in the hand");
         assert_eq!(value(), turned);
+
+        // While the host plays, a knob reads its new value only after the next block. A drag in small steps within one
+        // block has to go as far as one with a block after each step.
+        assert!((*plugin).activate.unwrap()(plugin, 48000.0, 1, BLOCK as u32));
+        assert!((*plugin).start_processing.unwrap()(plugin));
+        DESK.lock().unwrap().plays = true;
+        let open = pooled(|| Open::new(plugin, gui));
+        // (a CLAP's knobs all go from 0 to 1; away from the nearer end)
+        let ahead = if turned < 0.5 { -1.0 } else { 1.0 };
+        let drag = |direction: f64, blocks: bool| {
+            pooled(|| {
+                open.mouse("mouseMoved:", x, y);
+                open.mouse("mouseDown:", x, y);
+                // (the first step is wide enough to be no click)
+                let steps = (0..=8).map(|step| y + direction * (8.0 + 3.0 * step as f64));
+                let mut last = y;
+                for step in steps {
+                    last = step;
+                    open.mouse("mouseDragged:", x, step);
+                    if blocks {
+                        block(plugin);
+                    }
+                }
+                open.mouse("mouseUp:", x, last);
+                block(plugin);
+                open.draw();
+            });
+            value()
+        };
+        let one_block = drag(ahead, false);
+        let back = drag(-ahead, true);
+        let nine_blocks = drag(ahead, true);
+        let way = (nine_blocks - back).abs();
+        assert!(way > 0.0, "the drag moved nothing");
+        assert!((back - turned).abs() < way * 1e-3, "there and back is not the same: from {turned} to {back}");
+        let short = (one_block - nine_blocks).abs();
+        assert!(short < way * 1e-3, "in one block the knob went to {one_block}, the hand to {nine_blocks}");
+        open.close(plugin, gui);
+        DESK.lock().unwrap().plays = false;
+        (*plugin).stop_processing.unwrap()(plugin);
+        (*plugin).deactivate.unwrap()(plugin);
+        heard();
 
         // And the next window begins with empty hands
         let open = pooled(|| Open::new(plugin, gui));

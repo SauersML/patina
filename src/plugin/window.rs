@@ -78,7 +78,7 @@ impl ParamHost for Hands {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::Window;
+pub use mac::Opener;
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -91,15 +91,15 @@ mod mac {
     use std::io;
 
     /// What the host opens the window with.
-    pub struct Window(Arc<PatinaParams>);
+    pub struct Opener(Arc<PatinaParams>);
 
-    impl Window {
+    impl Opener {
         pub(in crate::plugin) fn new(params: Arc<PatinaParams>) -> Self {
             Self(params)
         }
     }
 
-    impl Editor for Window {
+    impl Editor for Opener {
         type Handle = Open;
 
         fn spawn(
