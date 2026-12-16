@@ -350,17 +350,9 @@ impl Page {
     }
 
     /// The sound comes from another device now, at a rate of its own. Every
-    /// edit stays as it is; a phrase that was being sung is not heard. If a new
-    /// engine plays there, `read` is what it has read in the song file, and it
-    /// gets the edits that aren't in it.
-    pub fn move_to(&mut self, booth: Arc<Booth>, read: Option<Vec<Vocal>>) {
+    /// edit stays as it is; a phrase that was being sung is not heard.
+    pub fn move_to(&mut self, booth: Arc<Booth>) {
         self.booth = booth;
-        if let Some(vocals) = read {
-            self.splicer = Splicer::new(Arc::clone(self.booth.tray()));
-            let read: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
-            self.takes.iter_mut().for_each(|take| take.plays_among(&read));
-            self.give();
-        }
     }
 
     /// Is there an edit that isn't in the song file?
@@ -1301,7 +1293,7 @@ pub(crate) mod tests {
         player.drag(from, from - vec2(0.0, 2.0 * row), |_| {});
         let (edits, old) = (player.edits(), Arc::clone(&player.page.booth));
         let new = device();
-        player.page.move_to(Arc::clone(&new), None);
+        player.page.move_to(Arc::clone(&new));
         assert!(player.edits() == edits && player.page.unsaved());
         assert!(old.busy() && !new.busy());
         player.wait();
@@ -1382,7 +1374,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_new_engine_gets_the_edits_that_are_not_in_the_file() {
+    fn a_take_that_nobody_has_fetched_waits_for_the_next_output() {
         let song = Song::new("engine");
         let tray: Arc<Tray> = Arc::default();
         let mut player = Player::new(song.page_on(device_for(Arc::clone(&tray))));
@@ -1391,22 +1383,11 @@ pub(crate) mod tests {
         sung(&player.page);
         // The output goes before anybody has fetched the take. The next one
         // plays the same engine, and the take still lies there.
-        player.page.move_to(device_for(Arc::clone(&tray)), None);
+        player.page.move_to(device_for(Arc::clone(&tray)));
         assert!(!player.page.splicer.busy(), "sung again for nothing");
-        let same = Stage::on(&song.path(), tray).play(5.0);
-        // An engine that was never heard gives way to one that reads the file
-        let read = || Some(load_song(&song.path()).unwrap().vocals);
-        let tray: Arc<Tray> = Arc::default();
-        player.page.move_to(device_for(Arc::clone(&tray)), read());
-        sung(&player.page);
-        let new = Stage::on(&song.path(), tray).play(5.0);
+        let heard = Stage::on(&song.path(), tray).play(5.0);
         player.press(Modifiers::COMMAND, Key::S);
-        let saved = Stage::new(&song.path()).play(5.0);
-        assert!(same == saved, "the take is lost with the output");
-        assert!(new == saved, "the new engine plays the file without the edit");
-        // Now it is in the file, and there is nothing to add
-        player.page.move_to(device(), read());
-        assert!(!player.page.splicer.busy());
+        assert!(heard == Stage::new(&song.path()).play(5.0), "the take is lost with the output");
     }
 
     #[test]
