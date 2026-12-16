@@ -1002,6 +1002,27 @@ fn a_ghost_note_is_wires_and_no_stick() {
     assert!(db(stick) < -1.5, "a ghost's stick is only {:.1} dB down", -db(stick));
 }
 
+/// From soft to hard the snare grows as a played one does: against the full
+/// hit, a smooth line through sixteen recorded strengths.
+#[test]
+fn a_break_snare_grows_like_a_played_one() {
+    // over twelve hits, since no two are alike
+    let mean = |digit: u32| {
+        let mut dm = close_break_board(SR);
+        let mut hit = || {
+            dm.trigger(DrumVoice::Snare, digit as f32 / 9.0);
+            hit_db(&render(&mut dm, 28800)[..4800])
+        };
+        (0..12).map(|_| hit()).sum::<f64>() / 12.0
+    };
+    let full = mean(9);
+    let over = [(2, -21.7), (3, -17.3), (4, -13.6), (5, -10.1), (6, -7.2), (7, -4.6)]
+        .map(|(digit, played)| mean(digit) - full - played);
+    println!("over the played snare at 2 to 7: {over:+.1?} dB");
+    assert!(over.iter().sum::<f64>().abs() / 6.0 < 1.6, "{over:+.1?}");
+    assert!(over.iter().all(|x| x.abs() < 2.4), "{over:+.1?}");
+}
+
 /// A kick under a long snare leaves the wires their length.
 #[test]
 fn a_kick_does_not_cut_the_wires_off() {
