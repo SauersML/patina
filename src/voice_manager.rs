@@ -1886,14 +1886,31 @@ impl VoiceManager {
         self.note_on_channel(note, velocity, channel);
     }
 
-    /// The keyboard plays `channel`'s sound from its next key on (0: the
-    /// panel's). Makes the room that the first key would otherwise have to
-    /// ask for, so call it before the audio starts.
-    pub fn play_keys_on(&mut self, channel: u16) {
-        self.held_keys.entry(channel).or_insert_with(|| Vec::with_capacity(128));
-        self.sounded.reserve(1);
+    /// Put a track's sound within the keyboard's reach, for `play_keys_on`.
+    /// Makes the room that its first key would otherwise have to ask for,
+    /// however many tracks have sounded by then, so call it before the audio
+    /// starts.
+    pub(crate) fn offer_keys(&mut self, offer: crate::keys::Offer) {
+        self.held_keys.entry(offer.channel).or_insert_with(|| Vec::with_capacity(128));
+        self.sounded.reserve(128);
         self.steals.reserve(64);
+        self.hands.offer(offer);
+    }
+
+    /// The keyboard plays `channel`'s sound from its next key on: 0, the
+    /// panel's, or one of `keys_offers`.
+    pub fn play_keys_on(&mut self, channel: u16) {
         self.hands.play_on(channel);
+    }
+
+    /// The channel whose sound the next key plays.
+    pub fn keys_channel(&self) -> u16 {
+        self.hands.channel()
+    }
+
+    /// The tracks' sounds within the keyboard's reach.
+    pub fn keys_offers(&self) -> &[crate::keys::Offer] {
+        self.hands.offers()
     }
 
     /// Store a per-channel parameter snapshot; voices triggered on that
@@ -3216,8 +3233,11 @@ impl VoiceManager {
     pub fn set_sustain_pedal(&mut self, down: bool) {
         self.pedal_down = down;
         // (a piano on the keys has the pedal itself, and its dampers)
-        if is_piano(&self.instruments, self.hands.channel()) {
-            self.set_channel_param(self.hands.channel(), Param::PnoPedal, down as u8 as f32);
+        for i in 0..self.hands.offers().len() {
+            let channel = self.hands.offers()[i].channel;
+            if is_piano(&self.instruments, channel) {
+                self.set_channel_param(channel, Param::PnoPedal, down as u8 as f32);
+            }
         }
         if !down {
             self.lift_cards(true);
