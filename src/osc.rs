@@ -215,10 +215,15 @@ impl Player {
     /// Play on `vm` from now on, another engine than before. The voices so far
     /// stay behind; what is not due yet comes along.
     pub fn move_to(&mut self, vm: &mut VoiceManager) {
+        self.move_to_at(self.epoch.elapsed().as_secs_f64(), vm);
+    }
+
+    fn move_to_at(&mut self, now: f64, vm: &mut VoiceManager) {
         vm.open_osc_channels();
         self.slots = [Slot::default(); OSC_VOICES];
         self.rate = vm.sample_rate() as f64;
-        self.offset = f64::NAN;
+        // (it may be a while until the first block)
+        self.offset = now * self.rate;
         self.frame = 0;
         self.wake = u64::MAX;
     }
@@ -236,6 +241,10 @@ impl Player {
         } else {
             seen
         };
+        self.take_in();
+    }
+
+    fn take_in(&mut self) {
         while self.queue.len() < QUEUE {
             let Ok(event) = self.inbox.try_recv() else {
                 break;
@@ -243,6 +252,36 @@ impl Player {
             enqueue(&mut self.queue, event);
         }
         self.set_wake();
+    }
+
+    /// Time passes without a sound output: call it now and then instead of
+    /// `start_block` and `step`, and once more ahead of a new output's first
+    /// block. What is due by now happens, each at its own time, so a note whose
+    /// length is over has ended when the sound is back, and one that isn't plays
+    /// the rest.
+    pub fn pass(&mut self, vm: &mut VoiceManager) {
+        self.pass_until(self.epoch.elapsed().as_secs_f64(), vm);
+    }
+
+    fn pass_until(&mut self, now: f64, vm: &mut VoiceManager) {
+        if self.offset.is_nan() {
+            self.start_block_at(now);
+        }
+        let now = self.frame_of(now).max(self.frame);
+        let mut spoke = false;
+        loop {
+            self.take_in();
+            if self.wake > now {
+                break;
+            }
+            self.frame = self.frame.max(self.wake);
+            spoke |= self.act(vm, false);
+        }
+        self.frame = now;
+        // (the last word doesn't wait for a listener either)
+        if spoke && !self.slots.iter().any(|s| s.sung && s.held) {
+            vm.vox.hush();
+        }
     }
 
     /// The frame that plays at `at`; the past is frame 0.
@@ -254,12 +293,14 @@ impl Player {
     #[inline]
     pub fn step(&mut self, vm: &mut VoiceManager) {
         if self.frame >= self.wake {
-            self.act(vm);
+            self.act(vm, true);
         }
         self.frame += 1;
     }
 
-    fn act(&mut self, vm: &mut VoiceManager) {
+    /// Do what is due. Says whether that was a word, among others.
+    fn act(&mut self, vm: &mut VoiceManager, heard: bool) -> bool {
+        let mut spoke = false;
         for i in 0..OSC_VOICES {
             if self.slots[i].held && self.slots[i].ends <= self.frame {
                 self.release(vm, i);
@@ -270,9 +311,14 @@ impl Player {
                 break;
             }
             self.queue.pop_front();
-            self.play(vm, action);
+            spoke |= matches!(action, Action::Speak { .. });
+            // (a hit nobody heard is over, and has no end that would say so)
+            if heard || !matches!(action, Action::Drum { .. }) {
+                self.play(vm, action);
+            }
         }
         self.set_wake();
+        spoke
     }
 
     fn set_wake(&mut self) {
@@ -1010,6 +1056,77 @@ mod tests {
             .collect();
         let long = heard.iter().filter(|h| **h).count();
         assert_eq!(long, 441, "10 ms at the new rate");
+    }
+
+    /// Headphones pulled out while a score plays, others found three seconds
+    /// later, and almost another until they ask for sound. What began and ended
+    /// meanwhile is over, and what goes on longer plays its rest.
+    #[test]
+    fn a_gap_without_sound_piles_nothing_up() {
+        let mut rig = Rig::new();
+        rig.block(480);
+        for i in 0..38 {
+            let note = packet("/patina/play", &[I(40 + i), F(0.8), F(0.05)]);
+            rig.send(&bundle(tag(1000.0 + 0.1 * i as f64), &[note]));
+        }
+        rig.send(&bundle(tag(1001.5), &[packet("/patina/play", &[I(90), F(0.8), F(3.0)])]));
+        for _ in 0..3 {
+            rig.now += 1.0;
+            rig.reader.forward(rig.now);
+            rig.player.pass_until(rig.now, &mut rig.vm);
+        }
+        rig.now += 0.8;
+        rig.reader.forward(rig.now);
+        // (the first block of the new output)
+        rig.player.pass_until(rig.now, &mut rig.vm);
+        rig.block(480);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [90]);
+        let rest = (0..100).filter(|_| {
+            rig.block(480);
+            !rig.held().is_empty()
+        });
+        let rest = rest.count();
+        assert!((68..=70).contains(&rest), "0.7 s were left, it took {rest} hundredths more");
+    }
+
+    /// Nothing of a note or a drum hit that is over is heard afterwards.
+    #[test]
+    fn a_gap_without_sound_leaves_silence() {
+        let loudest = |what: &[u8], gap: bool| {
+            let mut rig = Rig::new();
+            rig.block(480);
+            rig.send(what);
+            if gap {
+                rig.now += 1.0;
+                rig.reader.forward(rig.now);
+                rig.player.pass_until(rig.now, &mut rig.vm);
+            }
+            rig.block(4800).iter().fold(0.0f32, |top, s| top.max(s.abs()))
+        };
+        for what in [
+            packet("/patina/play", &[I(60), F(0.9), F(0.05)]),
+            packet("/patina/drum", &[S("SD"), F(0.9)]),
+        ] {
+            let (after, usual) = (loudest(&what, true), loudest(&what, false));
+            assert!(after < 1e-3 && usual > 1e-2, "{after} after a gap, {usual} without");
+        }
+    }
+
+    /// The same for an app that opened without an output: from the moment the
+    /// first one is found, a new engine waits for its first block.
+    #[test]
+    fn a_new_engine_that_waits_piles_nothing_up() {
+        let mut rig = Rig::new();
+        rig.now = 5.0;
+        rig.player.move_to_at(rig.now, &mut rig.vm);
+        rig.send(&packet("/patina/play", &[I(60), F(0.8), F(0.05)]));
+        rig.now += 2.0;
+        rig.reader.forward(rig.now);
+        rig.player.pass_until(rig.now, &mut rig.vm);
+        assert!(rig.held().is_empty(), "a note from before the first block");
+        rig.send(&packet("/patina/play", &[I(62), F(0.8), F(0.05)]));
+        rig.block(480);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [62]);
     }
 
     #[test]
