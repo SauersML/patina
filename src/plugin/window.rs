@@ -75,6 +75,14 @@ impl ParamHost for Hands {
         }
         unsafe { self.host.raw_end_set_parameter(self.params.pointer(index)) };
     }
+
+    fn sound(&self) -> Option<String> {
+        self.params.sound.lock().clone()
+    }
+
+    fn set_sound(&self, name: Option<&str>) {
+        *self.params.sound.lock() = name.map(str::to_string);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -170,6 +178,9 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_params;
+    use crate::patch::FACTORY;
+    use crate::sounds::{place, Sounds};
     use nice_plug::context::gui::GuiContextInner;
     use nice_plug::prelude::{ParamPtr, PluginApi, PluginState};
 
@@ -243,5 +254,99 @@ mod tests {
 
         unsafe { params.pointer(knob)._internal_set_normalized_value(0.0) };
         assert_eq!(hands.get(knob), params.reading(knob), "automation moved it, and the panel shows something else");
+    }
+
+    /// A window on a plugin in a host that is not playing: nobody takes a value over until the test says so.
+    fn at_rest() -> (Arc<PatinaParams>, Arc<Busy>, Arc<Hands>, Sounds) {
+        let params = Arc::new(PatinaParams::default());
+        let host = Arc::new(Busy::default());
+        let hands = Arc::new(Hands::new(params.clone(), GuiContext::new(host.clone())));
+        let sounds = Sounds::new(hands.clone());
+        (params, host, hands, sounds)
+    }
+
+    /// Every knob that stands elsewhere than in `wanted`.
+    fn astray(params: &PatinaParams, value: impl Fn(usize) -> f32, wanted: &[f32]) -> Vec<String> {
+        let knobs = params.defs.iter().zip(wanted).enumerate();
+        let off = knobs.filter(|(i, (def, want))| {
+            let range = match def {
+                host_params::ParamDef::Float(f) => f.max - f.min,
+                host_params::ParamDef::Choice(_) => 1.0,
+            };
+            (value(*i) - **want).abs() > range * 2e-6
+        });
+        off.map(|(i, (def, want))| format!("{} at {} and not at {want}", def.id(), value(i))).collect()
+    }
+
+    /// Two sounds clicked within one of the host's blocks: the second one plays, and nothing of the first is in it.
+    #[test]
+    fn two_quick_clicks_play_the_second() {
+        let (params, host, hands, mut sounds) = at_rest();
+        assert_eq!((sounds.name().as_deref(), sounds.changed()), (Some("Init"), false));
+        let (ember, warehouse) = (place("Ember").unwrap(), place("Warehouse").unwrap());
+        let wanted = host_params::patch_values(&params.defs, FACTORY[warehouse].1).unwrap();
+        assert!(astray(&params, |i| params.reading(i), &wanted).len() > 20, "too much like Init to say anything");
+        sounds.choose(ember);
+        sounds.choose(warehouse);
+        assert_eq!(astray(&params, |i| hands.get(i), &wanted), [""; 0], "in the window, before the block");
+        assert!(!sounds.changed());
+        host.block();
+        assert_eq!(astray(&params, |i| params.reading(i), &wanted), [""; 0], "in the engine, after it");
+        assert_eq!((sounds.name().as_deref(), sounds.changed()), (Some("Warehouse"), false));
+        let (begun, ended) = *host.gestures.lock();
+        assert!(begun > 20 && begun == ended, "{begun} gestures begun, {ended} ended");
+        assert_eq!(sounds.yours(), None, "Init and Ember are nobody's own");
+    }
+
+    /// Settings of the player's own survive a walk along the shelf, and one click brings back every knob, whether the
+    /// host has taken the sounds in between over or not.
+    #[test]
+    fn one_click_brings_yours_back() {
+        for plays in [false, true] {
+            let (params, host, hands, mut sounds) = at_rest();
+            let block = || if plays { host.block() };
+            sounds.choose(place("Ember").unwrap());
+            block();
+            let cutoff = params.defs.iter().position(|def| def.id() == "cutoff").unwrap();
+            hands.begin_gesture(cutoff);
+            hands.set(cutoff, 1234.5);
+            hands.end_gesture(cutoff);
+            block();
+            assert!(sounds.changed());
+            let yours: Vec<f32> = (0..params.defs.len()).map(|i| hands.get(i)).collect();
+
+            for next in ["Tears", "Kaini", "Init"] {
+                sounds.choose(place(next).unwrap());
+                block();
+                assert_eq!((sounds.name().as_deref(), sounds.changed()), (Some(next), false));
+                assert_eq!(sounds.yours(), Some("Ember"));
+            }
+            sounds.back();
+            assert_eq!(astray(&params, |i| hands.get(i), &yours), [""; 0], "in the window");
+            host.block();
+            assert_eq!(astray(&params, |i| params.reading(i), &yours), [""; 0], "in the engine");
+            assert_eq!((sounds.name().as_deref(), sounds.changed()), (Some("Ember"), true));
+            assert_eq!(sounds.yours(), None);
+        }
+    }
+
+    /// A project from before sounds had names: its knobs are the player's own.
+    #[test]
+    fn a_project_without_a_name_can_come_back_too() {
+        let (params, host, hands, mut sounds) = at_rest();
+        for (i, def) in params.defs.iter().enumerate() {
+            if let host_params::ParamDef::Float(_) = def {
+                unsafe { params.pointer(i)._internal_set_normalized_value(0.3719) };
+            }
+        }
+        assert_eq!((sounds.name(), sounds.changed()), (None, false));
+        let yours: Vec<f32> = (0..params.defs.len()).map(|i| hands.get(i)).collect();
+        sounds.choose(place("Fathom").unwrap());
+        host.block();
+        assert_eq!(sounds.yours(), Some(""));
+        sounds.back();
+        host.block();
+        assert_eq!(astray(&params, |i| params.reading(i), &yours), [""; 0]);
+        assert_eq!(sounds.name(), None);
     }
 }

@@ -32,6 +32,18 @@ pub trait ParamHost: Send + Sync {
     fn set(&self, index: usize, value: f32);
     fn begin_gesture(&self, index: usize);
     fn end_gesture(&self, index: usize);
+
+    /// The name of the sound that the knobs began as (src/sounds.rs). It is
+    /// saved with the project. None: they have no name.
+    fn sound(&self) -> Option<String> {
+        None
+    }
+    fn set_sound(&self, _name: Option<&str>) {}
+    /// The format's own way to a sound of the bank's, if it has one: every knob
+    /// and the name in one step.
+    fn pick(&self, _place: usize) -> bool {
+        false
+    }
 }
 
 /// What a plugin's window shows, whichever plugin and format it is.

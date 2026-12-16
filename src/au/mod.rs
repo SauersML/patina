@@ -46,6 +46,8 @@ pub const TEST_BUILD: bool = match option_env!("PATINA_TEST") {
 pub const AU_TYPE: u32 = fourcc(b"aumu");
 pub const AU_SUBTYPE: u32 = fourcc(if TEST_BUILD { b"Ptst" } else { b"Ptna" });
 pub const AU_MANUFACTURER: u32 = fourcc(b"Saur");
+/// The present preset's name until there is one.
+const NO_NAME: &str = "Untitled";
 
 /// CoreAudio's kAUDefaultMaxFramesPerSlice.
 const DEFAULT_MAX_FRAMES: u32 = 1156;
@@ -205,7 +207,7 @@ impl AuUnit {
                 max_frames: DEFAULT_MAX_FRAMES,
                 engine: None,
                 preset_number: -1,
-                preset_name: "Untitled".to_string(),
+                preset_name: NO_NAME.to_string(),
                 last_render_error: noErr,
                 offline_render: 0,
                 should_allocate: 1,
@@ -428,6 +430,12 @@ impl AuUnit {
                 let name = get("name");
                 if !name.is_null() && CFGetTypeID(name) == CFStringGetTypeID() {
                     st.preset_name = cfstring_to_string(name);
+                    // (a sound of the bank's is known by its name: another
+                    // version may have it in another place)
+                    if st.preset_number >= 0 {
+                        let place = crate::patch::FACTORY.iter().position(|(name, _)| *name == st.preset_name);
+                        st.preset_number = place.map_or(-1, |place| place as i32);
+                    }
                 }
             }
             noErr
@@ -2279,6 +2287,26 @@ mod tests {
                 unit.restore_state(ptr::null()),
                 kAudioUnitErr_InvalidPropertyValue
             );
+        }
+    }
+
+    /// A project saved with a sound of the bank's finds it by its name, wherever this version has it.
+    #[test]
+    fn a_sound_is_found_by_its_name() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for (name, place) in [("Ember", 1), ("Nobody's", -1)] {
+            {
+                let mut st = unit.state.lock();
+                (st.preset_number, st.preset_name) = (3, name.to_string());
+            }
+            unsafe {
+                let saved = unit.save_state();
+                assert_eq!(unit.restore_state(saved as _), noErr);
+                CFRelease(saved as _);
+            }
+            let st = unit.state.lock();
+            assert_eq!((st.preset_number, st.preset_name.as_str()), (place, name));
         }
     }
 

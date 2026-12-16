@@ -18,6 +18,7 @@ use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::*;
 use parking_lot::Mutex;
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -72,7 +73,13 @@ struct PatinaParams {
     defs: Vec<ParamDef>,
     /// Indexed like `defs`.
     controls: Vec<Control>,
+    /// The name of the sound that the knobs began as (src/sounds.rs). The audio
+    /// thread never asks for it.
+    sound: Mutex<Option<String>>,
 }
+
+/// What `sound` is called in a saved state.
+const SOUND: &str = "sound";
 
 impl PatinaParams {
     fn value(&self, index: usize) -> f32 {
@@ -109,7 +116,7 @@ impl Default for PatinaParams {
                 ParamDef::Choice(cd) => Control::Choice(build_choice_param(cd)),
             })
             .collect();
-        Self { defs, controls }
+        Self { defs, controls, sound: Mutex::new(None) }
     }
 }
 
@@ -120,6 +127,15 @@ unsafe impl Params for PatinaParams {
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
         let knobs = self.defs.iter().enumerate();
         knobs.map(|(i, def)| (def.id().to_string(), self.pointer(i), String::new())).collect()
+    }
+
+    fn serialize_fields(&self) -> BTreeMap<String, String> {
+        self.sound.lock().iter().map(|name| (SOUND.to_string(), name.clone())).collect()
+    }
+
+    /// A state without a name was saved before there were any.
+    fn deserialize_fields(&self, fields: &BTreeMap<String, String>) {
+        *self.sound.lock() = fields.get(SOUND).cloned();
     }
 }
 
@@ -611,7 +627,6 @@ mod tests {
     mod hosted {
         use super::*;
         use nice_plug::wrapper::clap::{clap_host, clap_plugin, Wrapper, CLAP_VERSION};
-        use std::collections::BTreeMap;
         use std::ffi::{c_char, c_void};
 
         // clap/stream.h (both directions have this shape) and clap/ext/state.h
@@ -692,6 +707,17 @@ mod tests {
                 self.load(&file);
             }
 
+            /// The name in the state that a host would save.
+            pub fn sound(&self) -> Option<String> {
+                self.plugin.get_state_object().fields.remove(SOUND)
+            }
+
+            pub fn set_sound(&self, name: &str) {
+                let mut state = self.plugin.get_state_object();
+                state.fields.insert(SOUND.to_string(), name.to_string());
+                self.plugin.set_state_object_from_gui(state);
+            }
+
             pub fn values(&self) -> BTreeMap<String, f32> {
                 let value = |v| match v {
                     ParamValue::F32(v) => v,
@@ -765,6 +791,18 @@ mod tests {
         for (id, value) in plugin.values() {
             assert_eq!(value, if id == "cutoff" { 500.0 } else { start[&id] }, "`{id}`");
         }
+    }
+
+    /// The name of a sound is saved with it, and an older file, which has none, leaves none behind.
+    #[test]
+    fn a_sound_is_saved_by_its_name() {
+        let (saved, loaded) = (hosted::Hosted::new(), hosted::Hosted::new());
+        assert_eq!(saved.sound(), None);
+        saved.set_sound("Sea of \"Dials\"");
+        loaded.load(&saved.save());
+        assert_eq!(loaded.sound().as_deref(), Some("Sea of \"Dials\""));
+        loaded.load_json(include_str!("../tests/data/saved_with_nice_plug_0_1_10.json"));
+        assert_eq!(loaded.sound(), None);
     }
 
     /// What a host gives `process`: a song, and notes for the next block.

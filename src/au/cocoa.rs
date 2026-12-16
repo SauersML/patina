@@ -21,7 +21,9 @@ use std::ffi::{c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
 
-use super::ffi::{cfstring, CFStringRef, OSStatus};
+use super::ffi::{
+    cfstring, cfstring_to_string, kAudioUnitProperty_PresentPreset, noErr, AUPreset, CFRelease, CFStringRef, OSStatus,
+};
 use crate::editor::{ParamHost, PANEL};
 use crate::mac_view::{class, guard, View};
 
@@ -45,6 +47,27 @@ extern "C" {
         elem: u32,
         value: f32,
         buffer_offset: u32,
+    ) -> OSStatus;
+    fn AudioUnitGetProperty(
+        unit: *mut c_void,
+        property: u32,
+        scope: u32,
+        elem: u32,
+        out_data: *mut c_void,
+        io_size: *mut u32,
+    ) -> OSStatus;
+    fn AudioUnitSetProperty(
+        unit: *mut c_void,
+        property: u32,
+        scope: u32,
+        elem: u32,
+        data: *const c_void,
+        size: u32,
+    ) -> OSStatus;
+    fn AUParameterListenerNotify(
+        listener: *mut c_void,
+        object: *mut c_void,
+        parameter: *const AudioUnitParameterRef,
     ) -> OSStatus;
     fn AUEventListenerNotify(
         listener: *mut c_void,
@@ -140,6 +163,19 @@ impl AuParamHost {
         };
         unsafe { AUEventListenerNotify(null_mut(), self.au, &event) };
     }
+
+    /// The preset with this number and name is present now. From 0 on it is
+    /// the factory's, and the Audio Unit turns every knob to it (mod.rs).
+    fn set_preset(&self, number: i32, name: &str) -> bool {
+        const SIZE: u32 = size_of::<AUPreset>() as u32;
+        unsafe {
+            let preset = AUPreset { presetNumber: number, presetName: cfstring(name) };
+            let data = &preset as *const AUPreset as *const c_void;
+            let status = AudioUnitSetProperty(self.au, kAudioUnitProperty_PresentPreset, 0, 0, data, SIZE);
+            CFRelease(preset.presetName);
+            status == noErr
+        }
+    }
 }
 
 impl ParamHost for AuParamHost {
@@ -158,6 +194,38 @@ impl ParamHost for AuParamHost {
     }
     fn end_gesture(&self, index: usize) {
         self.notify(2, index); // End
+    }
+
+    fn sound(&self) -> Option<String> {
+        let mut preset = AUPreset { presetNumber: -1, presetName: null() };
+        let mut size = size_of::<AUPreset>() as u32;
+        let name = unsafe {
+            let data = &mut preset as *mut AUPreset as *mut c_void;
+            let status = AudioUnitGetProperty(self.au, kAudioUnitProperty_PresentPreset, 0, 0, data, &mut size);
+            if status != noErr || preset.presetName.is_null() {
+                return None;
+            }
+            let name = cfstring_to_string(preset.presetName);
+            CFRelease(preset.presetName);
+            name
+        };
+        (name != super::NO_NAME).then_some(name)
+    }
+
+    fn set_sound(&self, name: Option<&str>) {
+        self.set_preset(-1, name.unwrap_or(super::NO_NAME));
+    }
+
+    fn pick(&self, place: usize) -> bool {
+        const ANY: u32 = u32::MAX; // kAUParameterListener_AnyParameter
+        let name = crate::patch::FACTORY[place].0;
+        let picked = self.set_preset(place as i32, name);
+        if picked {
+            // The host's own knobs are to follow
+            let all = AudioUnitParameterRef { mAudioUnit: self.au, mParameterID: ANY, mScope: 0, mElement: 0 };
+            unsafe { AUParameterListenerNotify(null_mut(), null_mut(), &all) };
+        }
+        picked
     }
 }
 
