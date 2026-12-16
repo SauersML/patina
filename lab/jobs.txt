@@ -1,0 +1,13 @@
+base 3a6c214
+song songs/spectral.song
+song songs/spectral.song --threads 1
+song songs/spectral.song --threads 3
+song songs/twelvedoors.song
+song songs/twelvedoors.song --threads 1
+song songs/twelvedoors.song --threads 3
+song songs/cross-mod.song
+song songs/cross-mod.song --threads 1
+song songs/cross-mod.song --threads 3
+song songs/the-next-chapter.song
+song songs/the-next-chapter.song --threads 1
+song songs/the-next-chapter.song --threads 3
