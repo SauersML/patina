@@ -38,6 +38,11 @@ impl EditorState {
         self.panel.open(page);
     }
 
+    /// The window goes: no knob stays in the hand.
+    pub fn let_go(&mut self) {
+        self.panel.let_go();
+    }
+
     pub fn update(&mut self, ctx: &egui::Context) {
         let plate = self.plate.get_or_insert_with(|| {
             dress(ctx);

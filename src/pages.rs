@@ -337,14 +337,20 @@ impl Panel {
     fn set(&mut self, id: &str, value: f32) {
         let index = self.index_of[id];
         if self.active_gesture != Some(index) {
-            if let Some(before) = self.active_gesture.take() {
-                self.host.end_gesture(before);
-            }
+            self.let_go();
             self.host.begin_gesture(index);
             self.active_gesture = Some(index);
         }
         self.touched = true;
         self.host.set(index, value);
+    }
+
+    /// End the gesture of a knob that is still in the hand: a host that
+    /// records automation waits for that, also when the window goes first.
+    pub fn let_go(&mut self) {
+        if let Some(index) = self.active_gesture.take() {
+            self.host.end_gesture(index);
+        }
     }
 
     /// How a knob's range is travelled, and where it stands: now, and in Init.
@@ -447,12 +453,8 @@ impl Panel {
 
         // Close the gesture bracket once the pointer lets go and nothing
         // moved this frame (scroll/double-click settle one frame later).
-        if let Some(index) = self.active_gesture {
-            let pointer_down = ui.input(|i| i.pointer.any_down());
-            if !pointer_down && !self.touched {
-                self.host.end_gesture(index);
-                self.active_gesture = None;
-            }
+        if !self.touched && !ui.input(|i| i.pointer.any_down()) {
+            self.let_go();
         }
         self.touched = false;
     }
@@ -1724,6 +1726,46 @@ mod tests {
         frame(vec![egui::Event::PointerMoved(lower)]);
         let after = frame(vec![button(lower, false)]);
         assert!(after < before - 0.05, "{before} became {after}");
+    }
+
+    /// Writes down which knob is taken (true) and let go of.
+    #[derive(Default)]
+    struct Gestures(std::sync::Mutex<Vec<(usize, bool)>>);
+
+    impl ParamHost for Gestures {
+        fn get(&self, index: usize) -> f32 {
+            host_params::param_defs()[index].default_value()
+        }
+        fn set(&self, _index: usize, _value: f32) {}
+        fn begin_gesture(&self, index: usize) {
+            self.0.lock().unwrap().push((index, true));
+        }
+        fn end_gesture(&self, index: usize) {
+            self.0.lock().unwrap().push((index, false));
+        }
+    }
+
+    /// The gesture of a knob ends once: when the next knob is taken, or when
+    /// the panel is told to let go.
+    #[test]
+    fn a_knob_is_let_go_of_once() {
+        let host = Arc::new(Gestures::default());
+        let mut panel = Panel::new(host.clone());
+        for value in [900.0, 1000.0] {
+            panel.set("cutoff", value);
+        }
+        panel.set("drive", 0.5);
+        panel.let_go();
+        panel.let_go();
+        let [cutoff, drive] = ["cutoff", "drive"].map(|id| panel.index_of[id]);
+        let said = host.0.lock().unwrap();
+        let want = [
+            (cutoff, true),
+            (cutoff, false),
+            (drive, true),
+            (drive, false),
+        ];
+        assert_eq!(said[..], want);
     }
 
     struct Shelf(std::sync::Mutex<Vec<f32>>);
