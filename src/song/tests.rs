@@ -113,6 +113,26 @@ fn scoped_automation_must_land_on_its_track() {
     assert!(parse_song(&format!("{head}automate noise\n0.1\n")).is_ok());
 }
 
+/// A song that ends with its pedal down lets go of its last chord once its
+/// tail is over, and not before.
+#[test]
+fn the_end_of_a_live_song_lifts_its_pedal() {
+    let song = parse_song("bpm 120\ntail 0.5\nautomate pedal\n1\ntrack pad\n[A3 C4]:1\n").unwrap();
+    let end = end_seconds(&song);
+    let mut vm = VoiceManager::new(48_000.0, 4);
+    let mut player = Player::new(&mut vm, song);
+    player.cue().store(true, Ordering::Relaxed);
+    let mut held = |seconds: f64| {
+        for _ in 0..(seconds * 48_000.0) as usize {
+            player.step(&mut vm);
+            vm.render_next();
+        }
+        vm.voices.iter().filter(|v| v.is_held()).count()
+    };
+    assert_eq!(held(WAKE_S + end - 0.05), 2, "the pedal holds the chord to the end");
+    assert_eq!(held(0.1), 0, "nobody lifts it");
+}
+
 /// Where the live player starts two notes half a second apart, in samples,
 /// when its cue comes at sample `cue_at`.
 fn live_starts(cue_at: Option<usize>) -> Vec<usize> {
