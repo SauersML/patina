@@ -42,7 +42,7 @@ automate tape_age
   0.3
 
 # ---- the voice -------------------------------------------------------
-track voice vox wav=renders/nevernot-line-sung.wav pitch=renders/nevernot-pitch.wav vel=1 len=1
+track voice vox wav=renders/nevernot-line-sung.wav pitch=renders/nevernot-pitch.wav vel=1 len=1 glide_from=any
   R:8 E2:8@0.02
   E4:112
   E4:2 G4:2 A4:2 B4:3 A4:1.5 B4:1.5 C#5:2 B4:2
@@ -63,7 +63,7 @@ track voice vox wav=renders/nevernot-line-sung.wav pitch=renders/nevernot-pitch.
 
 # A second bank of keys on the same vox channel: doubles the choir
 # spans' carrier for density
-track choir vox vel=1 len=1
+track choir vox vel=1 len=1 glide_from=any
   R:16
   R:112
   G3:3 E3:3 F#3:3 A3:3 G#3:4
@@ -89,7 +89,7 @@ automate choir.glide
 
 # The third voice of the pre-chorus trio: inner-voice steps, then one
 # leap of a fifth on 'dissolve' — paid for with a stepwise descent
-track third vox vel=1 len=1
+track third vox vel=1 len=1 glide_from=any
   R:128
   C4:2 D4:2 C4:1 G4:3 F#4:2 E4:2 F#4:2 G#4:2
   R:108
@@ -129,7 +129,7 @@ automate voice.attack
 # a honeybee's actual wingbeat — with per-voice noise as wing-air and
 # a jittering 16th-note micro-melody under 80 ms glide: hover, wander,
 # leave. It crosses the stereo field on entry and recedes downward.
-track buzz vel=0.55 len=0.25
+track buzz vel=0.55 len=0.25 glide_from=any
   R:1
   A3:0.75 G#3:0.25 A3:0.5 A#3:0.25 A3:0.75 G#3:0.5 A3:0.5 B3:0.25 A3:0.75 G#3:0.25 A3:0.5 A#3:0.25 A3:0.75 G#3:0.5 A3:1.25
   R:427
@@ -163,7 +163,7 @@ automate buzz.pan
   -0.5 R:8 0.5:8@lin R:420 -0.6:8@lin
 
 # ---- the saw wall: slow counterpoint, one step at a time -------------
-track sawS vel=0.72 len=4
+track sawS vel=0.72 len=4 glide_from=any
   E4:6 F#4:4 E4:6
   (E4:5 F#4:4 E4:5 D4:2)x7
   G4:6 A4:6 B4:4
@@ -179,7 +179,7 @@ track sawS vel=0.72 len=4
   E5:20
   E5:12 R:16
 
-track sawA vel=0.58 len=4
+track sawA vel=0.58 len=4 glide_from=any
   G3:7 F#3:3 G3:6
   (G3:3 F#3:4 E3:4 D3:5)x7
   E3:6 F#3:6 G#3:4
@@ -195,7 +195,7 @@ track sawA vel=0.58 len=4
   G4:8 E4:12
   E4:12 R:16
 
-track sawT vel=0.58 len=4
+track sawT vel=0.58 len=4 glide_from=any
   B3:16
   (B3:6 A3:5 B3:5)x7
   C3:6 D3:6 E3:4
@@ -211,7 +211,7 @@ track sawT vel=0.58 len=4
   B3:8 E4:12
   E4:12 R:16
 
-track sawB vel=0.62 len=4
+track sawB vel=0.62 len=4 glide_from=any
   E2:4 E2:4 E2:4 D2:4
   (E2:4 D2:4 A2:4 B2:4)x7
   C2:6 D2:6 E2:4
@@ -227,7 +227,7 @@ track sawB vel=0.62 len=4
   A2:4 G2:4 E2:12
   E2:28
 
-track bass patch=deepsine vel=0.85 len=4
+track bass patch=deepsine vel=0.85 len=4 glide_from=any
   E1:4 E1:4 E1:4 D1:4
   (E1:4 D1:4 A1:4 B1:4)x7
   C1:6 D1:6 E1:4
