@@ -478,6 +478,7 @@ pub fn render_to_wav(
 
 /// What a render says about a song that never names `reverb_wet`: the room
 /// behind the whole mix is on by default, and nothing in the song shows it.
+/// Nor that a recorded voice gets less of it.
 /// None for a song with the line, and for a MIDI file, which cannot have one.
 fn room_note(song: &crate::song::Song) -> Option<String> {
     use crate::song::{EventKind, Param};
@@ -486,7 +487,16 @@ fn room_note(song: &crate::song::Song) -> Option<String> {
         return None;
     }
     let wet = crate::reverb::WET;
-    Some(format!("room: on at reverb_wet={wet}, the song doesn't set it (set reverb_wet=0 turns it off)"))
+    let voices: Vec<&str> =
+        song.tracks.iter().filter(|t| song.mix.aside.contains(&t.1)).map(|t| t.0.as_str()).collect();
+    let less = match voices.is_empty() {
+        true => String::new(),
+        false => {
+            let less = (1000.0 * wet * crate::voice_manager::VOICE_ROOM).round() / 1000.0;
+            format!(" ({less} for {})", voices.join(", "))
+        }
+    };
+    Some(format!("room: on at reverb_wet={wet}{less}, the song doesn't set it (set reverb_wet=0 turns it off)"))
 }
 
 /// The same on the terminal. Before a cut, which may drop a later line.
@@ -756,6 +766,10 @@ mod tests {
         ] {
             assert_eq!(note(&format!("{bare}{line}\n")), None, "'{line}'");
         }
+        // (a recorded voice gets less of it, and the line says so)
+        let mut song = crate::song::parse_song_text(bare).unwrap();
+        song.mix.aside = vec![song.tracks[0].1];
+        assert!(room_note(&song).unwrap().starts_with("room: on at reverb_wet=0.3 (0.06 for a), the song"));
     }
 
     /// Every sample track is its own strip, so `render_stems` must write a

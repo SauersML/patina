@@ -258,6 +258,10 @@ impl Reverb {
         }
     }
 
+    pub(crate) fn wet(&self) -> f32 {
+        self.wet
+    }
+
     pub fn set_wet(&mut self, wet: f32) {
         self.wet = wet.clamp(0.0, 1.0);
     }
