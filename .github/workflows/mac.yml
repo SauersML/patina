@@ -1,0 +1,27 @@
+name: mac tests
+# The train's tests on a Mac, nothing else. Never merged.
+on:
+  push:
+    branches: [lab/maestro-mac]
+permissions:
+  contents: read
+concurrency:
+  group: lab-maestro-mac
+  cancel-in-progress: true
+jobs:
+  mac:
+    name: Test suite (macOS, both features)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: test
+          save-if: false
+      - run: cargo test
+      - if: ${{ !cancelled() }}
+        run: "cargo test --no-default-features --features plugin --lib -- plugin:: host_params::"
+      - if: ${{ !cancelled() }}
+        run: "cargo test --no-default-features --features au --lib -- au:: editor:: plugin:: host_params::"
