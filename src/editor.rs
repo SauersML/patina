@@ -59,7 +59,7 @@ impl EditorState {
                     TOUCH_TXT,
                 );
                 let tabs = pos2(name.right() + 24.0, rail.top() + 6.0);
-                self.panel.tabs(ui, tabs, 116.0);
+                self.panel.tabs(ui, tabs, 116.0, &mut false);
                 let layout = egui::Layout::right_to_left(egui::Align::Center);
                 let right = rail
                     .with_min_x(rail.right() - 200.0)

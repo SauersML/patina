@@ -14,12 +14,15 @@ use eframe::egui::{self, pos2, vec2, FullOutput, Rect};
 use eframe::egui_wgpu::{RenderState, ScreenDescriptor, WgpuConfiguration};
 use eframe::wgpu;
 use parking_lot::Mutex;
+use std::cell::Cell;
+use std::f32::consts::{PI, TAU};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use patina::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
 use patina::raster::Raster;
+use patina::tune::{booth, cli::write_wav, roll};
 use patina::ui::{SynthUI, WINDOW, WINDOW_MIN};
 use patina::voice_manager::VoiceManager;
 
@@ -289,6 +292,84 @@ fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
     );
 }
 
+/// Ten notes for the tuner, none quite in tune: a buzz through a throat.
+/// (There is no recording of a person in this repo.)
+fn sung_take(rate: f32) -> Vec<f32> {
+    // MIDI note, seconds, the rest after it, how loud
+    let notes: [(f32, f32, f32, f32); 10] = [
+        (57.3, 0.50, 0.00, 0.8),
+        (59.7, 0.35, 0.00, 0.6),
+        (60.2, 0.90, 0.30, 1.0),
+        (63.6, 0.45, 0.00, 0.9),
+        (61.8, 0.40, 0.00, 0.5),
+        (60.3, 1.10, 0.40, 0.7),
+        (56.8, 0.40, 0.00, 0.6),
+        (59.9, 0.60, 0.00, 1.0),
+        (64.4, 0.50, 0.00, 0.9),
+        (61.7, 1.30, 0.30, 0.6),
+    ];
+    let pole = |hz: f32, wide: f32| {
+        let r = (-PI * wide / rate).exp();
+        (2.0 * r * (TAU * hz / rate).cos(), -r * r)
+    };
+    let throat = [pole(650.0, 80.0), pole(1100.0, 90.0), pole(2600.0, 120.0)];
+    let (mut out, mut rings, mut phase) = (Vec::new(), [[0.0f32; 2]; 3], 0.0f32);
+    for (note, secs, rest, loud) in notes {
+        for i in 0..(secs * rate) as usize {
+            let t = i as f32 / rate;
+            // a scoop into the note, then a vibrato that comes in late
+            let vibrato = 0.7 * (t - 0.2).clamp(0.0, 0.5) * (TAU * 5.4 * t).sin();
+            let bend = vibrato - 0.9 * (-20.0 * t).exp();
+            phase += 440.0 * ((note + bend - 69.0) / 12.0).exp2() / rate;
+            let mut x = 0.0;
+            if phase >= 1.0 {
+                phase -= 1.0;
+                x = 0.002 * loud * (0.3 + 0.7 * (PI * t / secs).sin());
+            }
+            for (&(a, b), ring) in throat.iter().zip(&mut rings) {
+                x += a * ring[0] + b * ring[1];
+                *ring = [x, ring[0]];
+            }
+            out.push(x);
+        }
+        out.resize(out.len() + (rest * rate) as usize, 0.0);
+    }
+    out
+}
+
+/// The window with the tuner open and the pointer on a note.
+fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32) {
+    let dir = std::env::temp_dir().join("patina-looking-glass");
+    std::fs::create_dir_all(&dir).expect("create the take's folder");
+    let (take, song) = (dir.join("take.wav"), dir.join("sung.song"));
+    let sung = sung_take(RATE);
+    write_wav(&take.to_string_lossy(), &sung, &sung, RATE as u32).expect("write the take");
+    let text = format!(
+        "bpm 100\ntrack lead vocal={} at=4 scale=A:minor\ntune lead @2.2s pitch=D4\n",
+        take.display()
+    );
+    std::fs::write(&song, text).expect("write the song");
+    let song = song.to_string_lossy();
+    let vocals = patina::song::load_song(&song).expect("a song that loads").vocals;
+    let page = roll::Page::open(&song, vocals, booth::open(RATE).0).expect("a song on disk");
+
+    let mut ui = SynthUI::new(Arc::new(Mutex::new(VoiceManager::new(RATE, 10))));
+    ui.set_gpu_available(gpu);
+    ui.set_tuner(page.expect("a vocal"), true);
+    // Down through the third note's time until the pointer is on it
+    let (y, found) = (Cell::new(60.0), Cell::new(false));
+    let reach = |_| {
+        if !found.get() {
+            y.set(y.get() + 7.0);
+        }
+        vec![egui::Event::PointerMoved(pos2(0.24 * size[0], y.get()))]
+    };
+    photograph(out, camera, size, scale, 100, reach, |ctx| {
+        ui.update(ctx);
+        found.set(ctx.output(|o| o.cursor_icon) == egui::CursorIcon::ResizeVertical);
+    });
+}
+
 /// A plugin host that remembers what the panel sets.
 struct Shelf(Mutex<Vec<f32>>);
 
@@ -407,6 +488,8 @@ fn main() {
     ] {
         app(dir, camera.as_mut(), live, &scene);
     }
+    tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0);
+    tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0);
     plugin(&dir.join("plugin.png"), 0, 1.0, None);
     plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(

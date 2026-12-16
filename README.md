@@ -407,6 +407,17 @@ tune lead join @1.02s..2.1s                    # what is sung from 1.02 s to 2.1
 - Natural by default: drift and vibrato are kept, slides are kept and re-aimed, a short slurred note rides its neighbours, consonants, attacks and breaths keep their own time and samples, and a note nobody asked to change comes out as it went in. A first note moved back starts the take that much before its `at=`, so the consonant before it is kept.
 - The track is a tape-deck track: it takes the mixer strip (`gain=`, `pan=`, sends, inserts) and renders as its own stem.
 
+### By hand
+
+`patina --play song.song` shows a **Tuner** tab at the top when the song has a vocal. It opens the take's notes: each a body on the row of its semitone, as thick as it is loud, brass where a `tune` line names it. The bright line is the pitch you hear, the faint one what was sung.
+
+- Drag a note to another semitone; with Shift, by cents. When you let go, its phrase, from rest to rest, is sung again and played alone and dry. A click plays it as it is.
+- Double-click a note to put it back. `tune TRACK all` lines stay.
+- Hold Alt (Option on a Mac) to see where a click would cut, and which border would move there. Two clicks on a cut take it away.
+- Cmd-Z and Shift-Cmd-Z undo and redo (Ctrl on Linux and Windows). The wheel moves along the take, pinching or Cmd with the wheel zooms, Escape lets go of a note without moving it.
+- Every edit is a word on a `tune` line, so the text can do all the window does. The file is written when you save (Cmd-S), and only this track's `tune` lines change in it. If somebody else has changed the file, the window asks. Edits you had not saved when you closed the window wait in `song.song.unsaved` and are there again the next time; if the song has been changed since, the window asks first. Once they are saved or taken back, that file is gone.
+- The song that is playing keeps the vocal it was opened with; open it again to hear the edits in it.
+
 ## 📼 The tape deck
 
 A `sample=` track puts a recording on the keys. Everything is optional but

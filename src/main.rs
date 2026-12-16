@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
+use patina::tune::booth::{self, Speaker};
+use patina::tune::roll;
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
 
@@ -41,6 +43,10 @@ impl eframe::App for SynthApp {
         }
         self.ui.update(ctx);
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.ui.leave();
+    }
 }
 
 struct SynthApp {
@@ -68,6 +74,8 @@ where
     let channels = config.channels as usize;
 
     let mut engine = VoiceManager::new(sample_rate, 10); // 10 voices
+    let (booth, mut speaker) = booth::open(sample_rate);
+    let mut tuner = None;
     let mut player = match song_path {
         Some(path) => {
             let mut song = song::load_song_with_patch(path, patch)?;
@@ -76,6 +84,13 @@ where
                 .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
                 .transpose()?
                 .unwrap_or_default();
+            // the window edits the vocal's notes; the song plays them as they
+            // were when it was opened
+            let vocals = std::mem::take(&mut song.vocals);
+            match roll::Page::open(path, vocals, booth) {
+                Ok(page) => tuner = page,
+                Err(e) => eprintln!("the tuner stays closed: {e}"),
+            }
             let player = song::Player::new(&mut engine, song);
             for sound in &sounds {
                 println!("Keys: {}", sound.offer.name);
@@ -109,6 +124,7 @@ where
                 &vm_clone,
                 player.as_mut(),
                 osc.as_mut(),
+                &mut speaker,
                 &bell,
                 &mut seen,
             )
@@ -121,6 +137,9 @@ where
 
     let mut ui = SynthUI::new(Arc::clone(&voice_manager));
     ui.remember_in(patina::settings::file());
+    if let Some(page) = tuner {
+        ui.set_tuner(page, false);
+    }
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -164,6 +183,7 @@ fn write_data<T>(
     voice_manager: &Mutex<VoiceManager>,
     mut player: Option<&mut song::Player>,
     mut osc: Option<&mut osc::Player>,
+    speaker: &mut Speaker,
     bell: &Doorbell,
     seen: &mut Seen,
 ) where
@@ -174,6 +194,7 @@ fn write_data<T>(
     if let Some(osc) = osc.as_mut() {
         osc.start_block();
     }
+    speaker.start_block();
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
         if let Some(player) = player.as_mut() {
@@ -182,7 +203,7 @@ fn write_data<T>(
         if let Some(osc) = osc.as_mut() {
             osc.step(&mut vm);
         }
-        let (left, right) = vm.render_next();
+        let (left, right) = speaker.mix(vm.render_next());
         peak = peak.max(left.abs()).max(right.abs());
         // A mono device hears both sides
         if let [mono] = frame {
