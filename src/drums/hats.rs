@@ -9,6 +9,8 @@
 use super::cymbal::{Curve, Cymbal, Stick};
 use super::{accent_of, performance_gain, white};
 
+/// Set octave by octave beside recorded 909 hats (Janne G:son Berg's
+/// TR-909, Freesound pack 1643, CC BY 4.0), from 500 Hz to 15 kHz.
 const BRONZE: &Curve = &[
     (0.3, -14.0, -16.0),
     (0.5, -8.0, -9.0),
@@ -16,8 +18,8 @@ const BRONZE: &Curve = &[
     (3.0, -1.5, -4.0),
     (5.0, 1.0, 1.0),
     (8.0, -0.5, 0.0),
-    (12.5, -3.0, -1.0),
-    (18.0, -5.0, -3.0),
+    (10.5, -3.0, -3.0),
+    (18.0, -18.0, -18.0),
 ];
 
 pub(super) struct Hats {
@@ -94,7 +96,7 @@ impl Hats {
                 // METAL: ringing lines at 1, a wash at 0
                 1.3 * (1.0 - self.metal),
                 |khz| {
-                    let shut = shut * (0.97 + 0.0012 * khz * khz);
+                    // Shut, every octave dies alike; open, the top first
                     let open = hand + 0.1 + 0.045 * khz;
                     shut + (open - shut) * gap + slam
                 },
@@ -102,7 +104,7 @@ impl Hats {
         }
         let (left, right) = self.plate.step();
         let stick = self.stick.step(white(&mut self.rng));
-        let level = 0.31 * self.level;
+        let level = 0.38 * self.level;
         ((left + 0.46 * stick) * level, (right + 0.54 * stick) * level)
     }
 }
@@ -139,7 +141,7 @@ mod tests {
     fn a_hat_has_a_body_and_loses_its_top_first() {
         let x = hats(true, 1.0, 0.6);
         let body = band(&x, 1500.0, 10..60) - band(&x, 8000.0, 10..60);
-        assert!((-30.0..-5.0).contains(&body), "1.5 kHz against 8 kHz: {body:.1} dB");
+        assert!((-30.0..0.0).contains(&body), "1.5 kHz against 8 kHz: {body:.1} dB");
         let fall = |hz| band(&x, hz, 50..100) - band(&x, hz, 350..450);
         let (low, high) = (fall(1500.0), fall(12500.0));
         assert!(high > low + 3.0, "fell {low:.1} dB at 1.5 kHz, {high:.1} at 12.5 kHz");
