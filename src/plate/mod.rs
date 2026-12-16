@@ -1261,4 +1261,50 @@ mod tests {
         let off = cents_from(&mut p, 1.0, 155.56);
         assert!(off.abs() < 10.0, "{off} cents");
     }
+    /// (a look, not a test: it always fails, to show what it saw)
+    #[test]
+    fn how_the_next_note_sounds() {
+        let mut said = String::from("LOOK\n");
+        for (name, first, release) in [("alone", false, 5.0), ("slow bow before it", true, 5.0), ("quick bow before it", true, 0.1)] {
+            let mut p = plate(17.0);
+            (p.p.excite, p.p.mode) = (1, 13);
+            p.set_gate(Gate { attack: 0.05, release });
+            if first {
+                p.note_on(50, 146.83, 0.7);
+                run(&mut p, 2.0);
+                p.note_off(50);
+            }
+            p.note_on(51, 155.56, 0.7);
+            for half in 1..=10 {
+                let (mut was, mut times) = ([0.0f64; 2], [Vec::new(), Vec::new()]);
+                for n in 0..24000 {
+                    let l = p.render(0.0).0 as f64;
+                    for (k, is) in [l, p.plates[0].q[12]].into_iter().enumerate() {
+                        if was[k] < 0.0 && is >= 0.0 {
+                            times[k].push(n as f64 - is / (is - was[k]));
+                        }
+                        was[k] = is;
+                    }
+                }
+                let cents = |t: &[f64]| {
+                    if t.len() < 2 {
+                        return f64::NAN;
+                    }
+                    1200.0 * ((t.len() - 1) as f64 * 48000.0 / (t[t.len() - 1] - t[0]) / 155.56).log2()
+                };
+                let a = p.amplitudes();
+                let speed = |m: usize| a[m] * p.ratios[m] as f32;
+                let mut loud: Vec<usize> = (0..a.len()).collect();
+                loud.sort_by(|&i, &j| speed(j).total_cmp(&speed(i)));
+                let loud: Vec<String> = loud[..5].iter().map(|&m| format!("{}:{:.3}", m + 1, speed(m))).collect();
+                let q = &p.plates[0];
+                let ear = q.tuned.iter().find(|t| t.0 == 12).map_or(0.0, |t| t.3);
+                said += &format!(
+                    "LOOK {name:20} {:.1} s: sound {:+7.1}, mode {:+6.1} cents, ear {ear:+.4}, file {:.3}, bows {}, loudest {}\n",
+                    0.5 * half as f64, cents(&times[0]), cents(&times[1]), q.file[12], q.bows.len(), loud.join(" ")
+                );
+            }
+        }
+        panic!("{said}");
+    }
 }
