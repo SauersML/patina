@@ -61,6 +61,7 @@ mod lanes;
 pub mod lfo;
 pub mod limiter;
 mod mastering;
+pub mod multitrack;
 pub mod noise;
 pub mod osc;
 pub mod oscillator;
