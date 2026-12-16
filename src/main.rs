@@ -535,7 +535,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
             .with_min_inner_size(patina::ui::WINDOW_MIN)
             .with_titlebar_shown(false)
             .with_title_shown(false)
-            .with_fullsize_content_view(true),
+            .with_fullsize_content_view(true)
+            .with_icon(eframe::icon_data::from_png_bytes(ICON).expect("a test reads it")),
         // In view as a whole from the start
         #[cfg(windows)]
         window_builder: Some(Box::new(|window| match free_screen().map(patina::ui::opening) {
@@ -591,6 +592,13 @@ fn no_window(why: &eframe::Error) -> String {
     };
     format!("Patina can't open its window: {why}. It can still play a song into a file, see patina --help")
 }
+
+/// The lens: in the Dock, the taskbar and the corner of the window. On a Mac it
+/// stands on a plate, as icons do there.
+#[cfg(target_os = "macos")]
+const ICON: &[u8] = include_bytes!("../assets/icon-mac.png");
+#[cfg(not(target_os = "macos"))]
+const ICON: &[u8] = include_bytes!("../assets/icon.png");
 
 /// The window's way to the graphics card. On Windows Patina chooses it.
 fn who_draws() -> egui_wgpu::WgpuConfiguration {
@@ -1019,6 +1027,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::written_to;
     use patina::voice_manager::VoiceManager;
+
+    #[test]
+    fn the_icon_can_be_read() {
+        let icon = eframe::icon_data::from_png_bytes(super::ICON).unwrap();
+        assert_eq!(icon.width, icon.height);
+    }
 
     /// The output isn't there yet, or it's still waking up.
     #[test]

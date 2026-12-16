@@ -14,6 +14,15 @@ lipo -create -output "$app/Contents/MacOS/Patina" \
     target/aarch64-apple-darwin/release/patina target/x86_64-apple-darwin/release/patina
 printf 'APPL????' > "$app/Contents/PkgInfo"
 python3 -I scripts/thank_you_notes.py app "$app/Contents/Resources/licenses" aarch64-apple-darwin x86_64-apple-darwin
+# The icon, in the sizes Finder and the Dock ask for
+icons="$(mktemp -d)/Patina.iconset"
+mkdir "$icons"
+for size in 16 32 128 256; do
+    sips -z $size $size assets/icon-mac.png --out "$icons/icon_${size}x$size.png" > /dev/null
+    sips -z $((size * 2)) $((size * 2)) assets/icon-mac.png --out "$icons/icon_${size}x$size@2x.png" > /dev/null
+done
+cp assets/icon-mac.png "$icons/icon_512x512.png"
+iconutil --convert icns --output "$app/Contents/Resources/Patina.icns" "$icons"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -22,6 +31,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleExecutable</key>
+	<string>Patina</string>
+	<key>CFBundleIconFile</key>
 	<string>Patina</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.sauers.patina</string>
