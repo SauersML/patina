@@ -292,12 +292,14 @@ fn recut(
         };
         let (a, b, legato) = spans[k];
         let next_legato = spans.get(k + 1).map_or(false, |s| s.2);
-        // the nearer border moves here, but never one that was set by hand:
-        // cut at both its ends, a note can be shorter than NUDGE_S
+        // the nearer border moves here if that leaves a note, but never one
+        // that was set by hand: cut at both its ends, a note can be shorter
+        // than NUDGE_S
         let moves = |border: usize, legato: bool| {
             legato && border.abs_diff(at) <= nudge && !by_hand.contains(&border)
         };
-        let (left, right) = (moves(a, legato), moves(b, next_legato));
+        let left = moves(a, legato) && b - at >= scrap;
+        let right = moves(b, next_legato) && at - a >= scrap;
         if left && (!right || at - a <= b - at) {
             spans[k - 1].1 = at;
             spans[k].0 = at;
@@ -581,6 +583,26 @@ mod tests {
             aperiodicity: vec![0.05; cents.len()],
             level_db: vec![-20.0; cents.len()],
         }
+    }
+
+    #[test]
+    fn a_moved_border_never_leaves_a_scrap() {
+        let pitch = vec![6900.0; 220];
+        let cut = |spans: &[(usize, usize, bool)], at: f64| {
+            let mut spans = spans.to_vec();
+            let cuts = Cuts { cut: vec![at], join: Vec::new() };
+            let warnings = recut(&mut spans, &cuts, &pitch, 0.005);
+            (spans, warnings.len())
+        };
+        // a slurred note of 100 ms before a rest: a border moved to 10 ms
+        // before its end would leave 10 ms of it, 40 ms before is fine
+        let last = [(0, 200, false), (200, 220, true)];
+        assert_eq!(cut(&last, 1.09), (last.to_vec(), 1));
+        assert_eq!(cut(&last, 1.06), (vec![(0, 212, false), (212, 220, true)], 0));
+        // the same after a rest, from the other side
+        let first = [(0, 20, false), (20, 220, true)];
+        assert_eq!(cut(&first, 0.01), (first.to_vec(), 1));
+        assert_eq!(cut(&first, 0.04), (vec![(0, 8, false), (8, 220, true)], 0));
     }
 
     #[test]
