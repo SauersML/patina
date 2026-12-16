@@ -117,7 +117,7 @@ const PLUCKS: usize = 6;
 /// string pulls over a saddle the height of the bridge above the top, so
 /// a stretch also presses on it). An assumption, not a measured number:
 /// small, so it adds the 2f "tension" component without dominating.
-const ROCK: f64 = 0.05;
+pub(super) const ROCK: f64 = 0.05;
 
 /// Where the fretting fingertip presses, as a share of the fret gap behind
 /// the fret (players are taught to press just behind it).

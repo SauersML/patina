@@ -226,6 +226,30 @@ fn steel_pb070(low_e: &StringPhys) -> StringPhys {
     }
 }
 
+/// The wire of a nylon bass string's winding, m, from the string's weight:
+/// a silver-plated copper wire (8960 kg/m^3) wound close, turn on turn, over
+/// a nylon core (1140 kg/m^3) that fills what is left of the gauge. (The
+/// core fitted to the bending stiffness won't do: a bundle of threads bends
+/// far more easily than a solid core, so it comes out much too thick.)
+///
+/// Never inlined: with this loop inside `nylon_ej45` the optimiser rounds
+/// other numbers there differently. E of strings 1 and 2 changes in its last
+/// bit, and nylon songs with it.
+#[inline(never)]
+fn wrap_of_weight(mu: f64, d_out: f64) -> f64 {
+    let weight = |w: f64| 8960.0 * PI * PI * w * (d_out - w) / 4.0 + 1140.0 * PI * (d_out - 2.0 * w).powi(2) / 4.0;
+    let (mut thin, mut thick) = (0.0, 0.4 * d_out);
+    for _ in 0..40 {
+        let w = 0.5 * (thin + thick);
+        if weight(w) < mu {
+            thin = w;
+        } else {
+            thick = w;
+        }
+    }
+    0.5 * (thin + thick)
+}
+
 /// D'Addario EJ45 (normal tension: 28.5 32.7 41.0 nylon, 29w 35w 43w).
 /// Unit weights from the chart. EI from Woodhouse 2012 Table I (nylon,
 /// measured on hard tension, the nearest published set). Nylon's modulus
@@ -263,7 +287,7 @@ fn nylon_ej45() -> [StringPhys; 6] {
             eta_f: eta_f[i],
             eta_a: eta_a[i],
             eta_b: eta_b[i],
-            winding: if wound { 0.5 * (d_out - d_core) } else { 0.0 },
+            winding: if wound { wrap_of_weight(mu[i], d_out) } else { 0.0 },
         }
     })
 }

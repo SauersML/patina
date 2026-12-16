@@ -345,6 +345,7 @@ fn a_guitar_never_allocates_while_it_plays() {
         let s = (beat % 6) as u8;
         let fret = (beat % 9) as f32;
         guitar.set_param(Param::GtrPalm, (beat % 4) as f32 / 6.0);
+        guitar.set_param(Param::GtrSqueak, (beat % 3) as f32 / 2.0);
         match beat % 5 {
             0 => guitar.event(&GtrEvent::Strum { frets: [Some(fret), Some(1.0), Some(0.0), Some(2.0), Some(3.0), None], vel: 0.8, up: beat % 2 == 0, top: 6, chuck: beat % 15 == 0, stroke: Default::default() }),
             1 => guitar.event(&GtrEvent::Fret { s, fret: fret + 2.0, how: FretMove::Hammer }),
