@@ -1,0 +1,89 @@
+name: hare bow
+# A throwaway: a bowed note's late block, the plate's kernel with AVX2, and what
+# the voice cards spend their time on. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-bow"]
+permissions: { contents: read }
+concurrency: { group: hare-bow, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+  BEFORE: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+  TURNED: b6b09aa8392351bd7bc5c526a768bc6b8dc1d751
+  BOW: a6a741e6ae89c1ef4626e5a730a5883b3bed42a2
+  SONGS: "songs/singing-plate.song songs/wire-and-bell.song films/grain/grain.song"
+jobs:
+  bow:
+    strategy:
+      fail-fast: false
+      matrix: { on: [ubuntu-24.04-arm, ubuntu-24.04] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          lscpu | grep 'Model name'
+      - name: The plate's tests
+        run: |
+          cargo test --release --no-default-features --lib -- plate:: > ../tests.txt 2>&1 || { tail -60 ../tests.txt; exit 1; }
+          sed -n '/^running/,$p' ../tests.txt
+      - name: Three builds (on x86 without the AVX-512 path, which none of them changes)
+        run: |
+          for t in before:$BEFORE turned:$TURNED bow:$BOW; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+            cp lab/whole.rs "../${t%%:*}/examples/"
+            sed -i 's/if std::is_x86_feature_detected!("avx512f") {/if false \&\& std::is_x86_feature_detected!("avx512f") {/' "../${t%%:*}/src/plate/kernel.rs"
+            grep -c 'if false && std::is_x86_feature_detected' "../${t%%:*}/src/plate/kernel.rs"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole --example bounce 2>&1 | tail -3; exit "${PIPESTATUS[0]}")
+          done
+      - name: The plate's songs from start to end, in both orders
+        run: |
+          cd ../before
+          for t in before turned bow bow turned before; do
+            for s in $SONGS; do
+              ../$t/target/release/examples/whole $s 1 | awk -v n="$t $s" '
+                $1 ~ /^(mean|half|p99|p999|over1000|over1333|blocks)$/ { line = line " " $1 " " $2 }
+                $1 == "slow" { line = line " | " $2 " us at " $3 " s" } END { print n ":" line }' &
+            done
+            wait
+          done
+      - name: The same samples?
+        run: |
+          cd ../before
+          for s in $SONGS; do
+            for t in before turned bow; do ../$t/target/release/examples/bounce $s ../$t.wav --no-normalize > /dev/null; done
+            for t in turned bow; do
+              if cmp ../before.wav ../$t.wav; then echo "$s, $t: bit-identical, $(wc -c < ../$t.wav) bytes"; else echo "$s, $t: NOT the same"; fi
+            done
+          done
+  cards:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          sudo apt-get install -y -q linux-tools-generic "linux-tools-$(uname -r)" > ../apt.txt 2>&1 || tail -3 ../apt.txt
+          echo "PERF=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1)" >> "$GITHUB_ENV"
+          lscpu | grep 'Model name'
+      - name: The build, with frame pointers
+        env: { RUSTFLAGS: "-C force-frame-pointers=yes" }
+        run: |
+          git worktree add -q --detach ../before $BEFORE
+          cp lab/whole.rs ../before/examples/
+          cd ../before && cargo build --release --no-default-features --example whole 2>&1 | tail -3; exit "${PIPESTATUS[0]}"
+      - name: The voice cards of ordinary songs
+        run: cd ../before && python3 "$GITHUB_WORKSPACE/lab/cards.py" target/release/examples/whole "$PERF"
