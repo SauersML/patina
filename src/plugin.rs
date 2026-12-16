@@ -440,6 +440,41 @@ mod tests {
         }
     }
 
+    /// A value typed as it reads stays as it reads. In between it goes through the host's 0..1 and the knob's curve.
+    #[test]
+    fn values_read_the_same_when_typed_back() {
+        let params = PatinaParams::default();
+        let mut wrong = Vec::new();
+        for (def, control) in params.defs.iter().zip(&params.controls) {
+            let Control::Float(param) = control else {
+                continue;
+            };
+            for step in 0..=1000 {
+                let text = param.normalized_value_to_string(step as f32 / 1000.0, true);
+                let typed = param.string_to_normalized_value(&text).unwrap();
+                let again = param.normalized_value_to_string(typed, true);
+                if again != text {
+                    wrong.push(format!("{}: {text} -> {again}", def.id()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// clap-validator goes down to 1234.5678 Hz, and a panic while starting takes the host with it.
+    #[test]
+    fn a_very_low_sample_rate_is_no_reason_to_crash() {
+        let mut plugin = PatinaPlugin::default();
+        plugin.sample_rate = 1234.5678;
+        plugin.vm = host_params::engine(plugin.sample_rate);
+        plugin.engine_changed();
+        plugin.vm.note_on(57, 0.8);
+        for _ in 0..2048 {
+            let (left, right) = plugin.vm.render_next();
+            assert!(left.is_finite() && right.is_finite());
+        }
+    }
+
     #[test]
     fn param_map_follows_table_order() {
         let params = PatinaParams::default();

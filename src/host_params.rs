@@ -62,16 +62,22 @@ pub enum Display {
 impl Display {
     /// `v` as every host and the plugin panel read it out.
     pub fn text(self, v: f32) -> String {
-        match self {
+        // The next unit starts where the value rounds up to it: a typed 1 kHz can come back as 999.99 Hz
+        let text = match self {
             Display::Percent => format!("{:.0}%", v * 100.0),
             Display::Fraction | Display::Plain("") => format!("{v:.2}"),
-            Display::Seconds | Display::Plain(" s") if v < 0.01 => format!("{:.1} ms", v * 1e3),
-            Display::Seconds | Display::Plain(" s") if v < 1.0 => format!("{:.0} ms", v * 1e3),
+            Display::Seconds | Display::Plain(" s") if v < 0.00995 => format!("{:.1} ms", v * 1e3),
+            Display::Seconds | Display::Plain(" s") if v < 0.9995 => format!("{:.0} ms", v * 1e3),
             Display::Seconds => format!("{v:.2} s"),
-            Display::Hertz if v < 10.0 => format!("{v:.2} Hz"),
-            Display::Hertz if v < 1000.0 => format!("{v:.0} Hz"),
+            Display::Hertz if v < 9.995 => format!("{v:.2} Hz"),
+            Display::Hertz if v < 999.5 => format!("{v:.0} Hz"),
             Display::Hertz => format!("{:.1} kHz", v / 1e3),
             Display::Plain(unit) => format!("{v:.1}{unit}"),
+        };
+        match text.strip_prefix('-') {
+            // ("-0.0 st")
+            Some(zero) if !zero.contains(|c: char| matches!(c, '1'..='9')) => zero.to_string(),
+            _ => text,
         }
     }
 

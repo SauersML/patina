@@ -275,7 +275,7 @@ impl Reverb {
     /// State is preserved across retunes so rides don't tick.
     pub fn set_tone(&mut self, cutoff: f32) {
         let top = TONE_MAX.min(0.45 * self.sample_rate);
-        let fc = cutoff.clamp(800.0, top);
+        let fc = cutoff.clamp(800f32.min(top), top);
         // Up to TONE_OPEN_FROM the tone is the loop damping's corner, as
         // it always was. Above it the damping holds there and fades out of
         // the loop, and the input band limit fades out with it, both

@@ -357,7 +357,8 @@ impl Binaural {
         // air absorption: 0.15 dB a metre at 10 kHz, as a one-pole
         let air_k = {
             let ratio2 = (10f64.powf(0.015 * r_c) - 1.0).max(1e-9);
-            let fc = (10_000.0 / ratio2.sqrt()).clamp(500.0, 0.45 * self.sr as f64);
+            let top = 0.45 * self.sr as f64;
+            let fc = (10_000.0 / ratio2.sqrt()).clamp(500f64.min(top), top);
             crate::smoothing::one_pole(fc as f32, self.sr)
         };
         self.room_lp += (room - self.room_lp) * air_k;
@@ -422,6 +423,16 @@ mod tests {
     use super::*;
 
     const SR: f32 = 48000.0;
+
+    /// The air's lowest corner lies above what 1000 Hz can carry; that must not panic.
+    #[test]
+    fn a_very_low_sample_rate_has_air_too() {
+        let mut b = Binaural::new(1000.0);
+        for _ in 0..2000 {
+            let ((left, right), _) = b.process(0.5, 0.5);
+            assert!(left.is_finite() && right.is_finite());
+        }
+    }
 
     fn placed(knobs: &[(Knob, f32)]) -> Binaural {
         let mut b = Binaural::new(SR);

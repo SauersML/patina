@@ -159,7 +159,8 @@ impl Echo {
     /// The loop lowpass corner, Hz: each pass through the line darkens the
     /// repeat by this 2-pole filter.
     pub fn set_tone(&mut self, cutoff_hz: f32) {
-        let fc = cutoff_hz.clamp(200.0, 0.45 * self.sample_rate);
+        let top = 0.45 * self.sample_rate;
+        let fc = cutoff_hz.clamp(200f32.min(top), top);
         self.k_lp = one_pole(fc, self.sample_rate);
     }
 
@@ -219,6 +220,17 @@ mod tests {
     use super::*;
 
     const SR: f32 = 48_000.0;
+
+    /// The tone's lowest corner lies above what 400 Hz can carry; that must not panic in a host.
+    #[test]
+    fn a_very_low_sample_rate_has_an_echo_too() {
+        let mut echo = Echo::new(400.0);
+        echo.set_tone(5000.0);
+        for _ in 0..800 {
+            let (left, right) = echo.process(0.5, 0.5);
+            assert!(left.is_finite() && right.is_finite());
+        }
+    }
 
     fn impulse_response(echo: &mut Echo, secs: f32, send: bool) -> Vec<(f32, f32)> {
         let n = (secs * SR) as usize;
