@@ -77,15 +77,15 @@ const MU_D: f32 = 0.35;
 // stroke it had: with the others' its E1 and D2 settled sooner, but G1 and B1
 // later, and its bow changes came 12 ms late.
 /// Bow force as a fraction of Schelleng's maximum at `vln_force`'s default.
-const PRESS: [f32; 4] = [0.4, 0.4, 0.4, 0.3];
+const PRESS: [f32; 4] = [0.4, 0.4, 0.4, 0.4];
 /// Torsional admittance of the string over its transverse one: how much the
 /// string rolls under the bow. That rounds corners, and it is what lets a
 /// string settle into Helmholtz motion: at 0.22 low ones took a second. A
 /// steel cello D measures 1/2.07 (Loach & Woodhouse 1999), violin strings
 /// 1/1.4 to 1/3.44 (Schumacher, quoted in Mansour's 2016 thesis).
-const Y_TOR: [f32; 4] = [0.45, 0.45, 0.45, 0.22];
+const Y_TOR: [f32; 4] = [0.45, 0.45, 0.45, 0.45];
 /// Rosin: about how far one nominal slip warms it.
-const HOT: [f32; 4] = [3.5, 3.5, 3.5, 2.0];
+const HOT: [f32; 4] = [3.5, 3.5, 3.5, 3.5];
 
 macro_rules! each {
     ($l:ident => $e:expr) => {{
@@ -261,7 +261,7 @@ fn swell(fam: Family, vel: f32, secs: f32) -> (f32, f32) {
         Family::Violin => (0.75, 0.20),
         Family::Viola => (0.80, 0.25),
         Family::Cello => (0.90, 0.32),
-        Family::Bass => return (0.0, 1e-3),
+        Family::Bass => (0.90, 0.22),
     };
     // (nobody spends a short note arriving)
     (held, (tau * ((1.0 - vel) / 0.6).clamp(0.0, 1.0) * secs.clamp(0.1, 1.0)).max(1e-3))
@@ -916,12 +916,11 @@ impl Section {
                 // (one that swells in has a quarter of its sound on the beat)
                 let (held, tau) = swell(self.spec.family, loud, *secs as f32);
                 let start = match self.spec.family {
-                    Family::Bass => change,
                     _ if trem.is_none() => start + tau * (held / 0.75).ln(),
                     _ => start,
                 };
                 let gap = self.clock as f64 + ahead * self.sr as f64 - self.lift;
-                if gap < GAP_S * self.sr as f64 && !*pizz && !*spiccato && self.spec.family != Family::Bass {
+                if gap < GAP_S * self.sr as f64 && !*pizz && !*spiccato {
                     self.players.iter_mut().for_each(Player::stay_on);
                 }
                 let on = self.players.iter().any(Player::will_be_bowing);
@@ -1309,7 +1308,7 @@ impl Player {
                         self.turn = None;
                         self.age = 0.0;
                         self.since = 0.0;
-                        let loud = if c.fam == Family::Bass { *vel } else { under(c.dynamic, *vel) };
+                        let loud = under(c.dynamic, *vel);
                         self.swell = if trem.is_none() { swell(c.fam, loud, *secs) } else { (0.0, 1e-3) };
                         self.dynamic = loud;
                     }
@@ -1357,7 +1356,7 @@ impl Player {
 
     fn hands(&mut self, c: &Ctx, b: &mut Block, l: usize, goal: &mut Hands, sr: f32) {
         let dt = c.dt;
-        let bass = c.fam == Family::Bass;
+        let bass = false;
         let human = c.p.human.clamp(0.0, 2.0) / VlnParams::default().human;
         // how loud, 0..1
         if self.dyn_t < 1.0 {
