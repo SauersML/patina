@@ -230,8 +230,76 @@ pub fn look(path: &str) -> Seen {
 }
 
 fn stamp(path: &str) -> Option<(SystemTime, u64)> {
+    #[cfg(windows)]
+    if let Some(about) = listed(path) {
+        return Some(about);
+    }
     let about = std::fs::metadata(path).ok()?;
     Some((about.modified().ok()?, about.len()))
+}
+
+/// What its folder says of a file. Windows opens a file to ask the file itself,
+/// and may refuse an editor that puts a new one in its place at that moment. The
+/// folder knows of a change once whoever wrote the file has closed it.
+#[cfg(windows)]
+fn listed(path: &str) -> Option<(SystemTime, u64)> {
+    const TAGGED: u32 = 0x400;
+    const A_LINK: u32 = 0x2000_0000;
+    /// From 1601 to 1970, in steps of 100 ns.
+    const TO_1970: u64 = 116_444_736_000_000_000;
+    // (no file is called that, and Windows would look for a pattern)
+    let name = std::path::Path::new(path).file_name()?.to_str()?;
+    if name.contains(['*', '?', '<', '>', '"']) {
+        return None;
+    }
+    let found = find(path)?;
+    // (a link says nothing of the file it leads to)
+    if found.kind & TAGGED != 0 && found.tag & A_LINK != 0 {
+        return None;
+    }
+    let long = |upper: u32, lower: u32| u64::from(upper) << 32 | u64::from(lower);
+    let [lower, upper] = found.times[2];
+    let steps = long(upper, lower).checked_sub(TO_1970)?;
+    let since = Duration::new(steps / 10_000_000, (steps % 10_000_000) as u32 * 100);
+    Some((SystemTime::UNIX_EPOCH + since, long(found.size[0], found.size[1])))
+}
+
+/// (`WIN32_FIND_DATAW`)
+#[cfg(windows)]
+#[repr(C)]
+struct Found {
+    kind: u32,
+    /// Made, read, written: of each time the lower half first.
+    times: [[u32; 2]; 3],
+    /// The upper half first.
+    size: [u32; 2],
+    tag: u32,
+    _names: [u32; 138],
+}
+
+/// Ask a folder for one name. The standard library can only read the whole
+/// list, which takes too long 25 times a second in a folder with thousands of
+/// files.
+#[cfg(windows)]
+fn find(path: &str) -> Option<Found> {
+    const _: () = assert!(std::mem::size_of::<Found>() == 592);
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FindFirstFileW(path: *const u16, into: *mut Found) -> isize;
+        fn FindClose(search: isize) -> i32;
+    }
+    let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    // SAFETY: the path ends with a zero. `Found` is all numbers and as large as
+    // what Windows writes there. A search that began is closed at once.
+    unsafe {
+        let mut found = std::mem::zeroed();
+        let search = FindFirstFileW(path.as_ptr(), &mut found);
+        if search == -1 {
+            return None;
+        }
+        FindClose(search);
+        Some(found)
+    }
 }
 
 /// Follow the song at `path`, which was `seen`, then read as `song`, and is
@@ -985,6 +1053,35 @@ mod tests {
         assert_eq!(said(&SONG.replace("gain=0.5", "gain=0.6").replace("A3", "B3")), "a and b changed from beat 0 on");
         // a track in front gives the others new numbers, no more
         assert_eq!(said(&SONG.replace("track a", "track c modal=bar\nC5:4\ntrack a")), "c changed from beat 0 on");
+    }
+
+    /// A look sees a text written over the old one, a file put in its place, and
+    /// that there is none; and it finds one that is named without a folder. Never
+    /// run.
+    #[test]
+    fn a_look_sees_what_was_saved() {
+        let path = std::env::temp_dir().join(format!("patina-watch-look-{}.song", std::process::id()));
+        let fresh = path.with_extension("new");
+        let size = || stamp(path.to_str().unwrap()).map(|s| s.1);
+        let mut sizes = vec![size()];
+        for text in ["a", "ab"] {
+            std::fs::write(&path, text).unwrap();
+            sizes.push(size());
+        }
+        std::fs::write(&fresh, "abc").unwrap();
+        std::fs::rename(&fresh, &path).unwrap();
+        sizes.push(size());
+        std::fs::remove_file(&path).unwrap();
+        sizes.push(size());
+        assert_eq!(sizes, [None, Some(1), Some(2), Some(3), None]);
+        let about = std::fs::metadata("Cargo.toml").unwrap();
+        let itself = Some((about.modified().unwrap(), about.len()));
+        assert_eq!(stamp("Cargo.toml"), itself);
+        #[cfg(windows)]
+        {
+            assert_eq!(listed("Cargo.toml"), itself, "the folder says something else");
+            assert!(listed("Cargo.tom?").is_none() && listed("Cargo.*").is_none(), "a pattern");
+        }
     }
 
     #[test]
