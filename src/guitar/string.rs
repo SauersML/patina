@@ -831,11 +831,23 @@ impl GString {
         self.contact = 0.0;
         if l1 + wz.abs() > self.min_clear {
             let mut raised = false;
+            // Every fret reads the same string until one of them pushes it:
+            // `FRETS` at a time, each its own sum
+            let (mut sums, mut fresh) = ([(0.0, 0.0); FRETS], 0..0);
             for j in 0..self.nbuzz {
                 let b = self.buzz[j];
                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
                 let wend = wz * (1.0 - b.x / self.len);
-                let (zn, zo) = dot2(sv, &self.qz[..k], &self.qz1[..k]);
+                if !fresh.contains(&j) {
+                    fresh = j..j + FRETS;
+                    let rows = std::array::from_fn(|f| {
+                        // (past the last fret, any row: nobody reads its sum)
+                        let j = (j + f).min(BUZZ_FRETS - 1);
+                        &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k]
+                    });
+                    sums = dot2_rows(rows, &self.qz[..k], &self.qz1[..k]);
+                }
+                let (zn, zo) = sums[j - fresh.start];
                 let (zn, zo) = (wend + zn, wend + zo);
                 // a fret moved up under the string rises only as far as
                 // the string has left it room (see the header)
@@ -859,6 +871,7 @@ impl GString {
                     self.qz[i] += self.b0[i] * gf * sv[i];
                     self.uz1[i] += gf * sv[i];
                 }
+                fresh = 0..0;
                 self.contact += f;
             }
             self.raised = raised;
@@ -1375,29 +1388,44 @@ impl GString {
 /// Lanes of the partial sums in the dot products below (and `state_sums`).
 const LANES: usize = 4;
 
-/// (sum w a, sum w b) in LANES interleaved partial sums, added pairwise,
-/// then the tail: a fixed order, SIMD.
+/// Frets measured against the string at once.
+const FRETS: usize = 4;
+
+/// (sum w a, sum w b) for each row of weights w, in LANES interleaved
+/// partial sums, added pairwise, then the tail: a fixed order, SIMD. A sum
+/// waits on its own last addition, so four rows take little longer than one.
 #[inline(always)]
-fn dot2(w: &[f64], a: &[f64], b: &[f64]) -> (f64, f64) {
-    let k = w.len();
-    let (a, b) = (&a[..k], &b[..k]);
-    let (mut sa, mut sb) = ([0.0f64; LANES], [0.0f64; LANES]);
+fn dot2_rows(w: [&[f64]; FRETS], a: &[f64], b: &[f64]) -> [(f64, f64); FRETS] {
+    let k = a.len();
     let whole = k - k % LANES;
-    for ((w4, a4), b4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)).zip(b.chunks_exact(LANES)) {
-        for l in 0..LANES {
-            sa[l] += a4[l] * w4[l];
-            sb[l] += b4[l] * w4[l];
+    let (b, w) = (&b[..k], w.map(|w| &w[..k]));
+    let at = |v: &[f64], i: usize| -> [f64; LANES] { v[i..i + LANES].try_into().unwrap() };
+    let mut s = [[0.0f64; LANES]; 2 * FRETS];
+    for i in (0..whole).step_by(LANES) {
+        let (a4, b4) = (at(a, i), at(b, i));
+        for f in 0..FRETS {
+            let w4 = at(w[f], i);
+            for l in 0..LANES {
+                s[f][l] += a4[l] * w4[l];
+            }
+            for l in 0..LANES {
+                s[FRETS + f][l] += b4[l] * w4[l];
+            }
         }
     }
-    let (mut ra, mut rb) = ((sa[0] + sa[1]) + (sa[2] + sa[3]), (sb[0] + sb[1]) + (sb[2] + sb[3]));
-    for i in whole..k {
-        ra += a[i] * w[i];
-        rb += b[i] * w[i];
+    let r = pairwise(&s);
+    let mut out = [(0.0, 0.0); FRETS];
+    for (f, o) in out.iter_mut().enumerate() {
+        *o = (r[f], r[FRETS + f]);
+        for i in whole..k {
+            o.0 += a[i] * w[f][i];
+            o.1 += b[i] * w[f][i];
+        }
     }
-    (ra, rb)
+    out
 }
 
-/// sum w (a - b), as `dot2`.
+/// sum w (a - b), as `dot2_rows`.
 #[inline(always)]
 fn dot_diff(w: &[f64], a: &[f64], b: &[f64]) -> f64 {
     let k = w.len();

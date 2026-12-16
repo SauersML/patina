@@ -19,6 +19,7 @@
 //     Cardioid { aim }}` spherical-wave near-field proximity filter
 
 use super::{pairwise, MicPattern, Mics, BODY_SIZE, C_AIR, LANES, RHO_AIR};
+use crate::lanes::SparseSums;
 use crate::rng::Rng;
 use std::f64::consts::PI;
 
@@ -781,6 +782,17 @@ impl MicArray {
 // AcousticBody<const N: usize>
 // ============================================================================
 
+/// The bridge's rocking force on the modes of a line-saddle body
+/// (`AcousticBody::step_rocking_coupled`), and those modes' four moments in rows.
+#[derive(Clone, Debug, Default)]
+struct Rock {
+    gains: (f64, f64),
+    phi: Vec<f64>,
+    u: Vec<f64>,
+    compliance: f64,
+    moments: Vec<[f64; 4]>,
+}
+
 /// Generalized coupled acoustic body resonator for `N` strings.
 pub struct AcousticBody<const N: usize> {
     modes: Vec<BodyMode<N>>,
@@ -802,10 +814,10 @@ pub struct AcousticBody<const N: usize> {
     qdd: Vec<f64>,
 
     line: Option<LineShapes>,
+    rock: Rock,
 
-    // Source gather CSR
-    by_src: Vec<(u32, f64)>,
-    by_src_at: Vec<usize>,
+    // Each source's modes and volumes
+    by_src: SparseSums,
     vacc: Vec<f64>,
 
     mics: MicArray,
@@ -899,8 +911,8 @@ impl<const N: usize> AcousticBody<N> {
             u1: vec![0.0; n_modes],
             qdd: vec![0.0; n_modes],
             line,
-            by_src,
-            by_src_at,
+            rock: Rock::default(),
+            by_src: SparseSums::new(&by_src_at, &by_src),
             vacc: vec![0.0; sources.len()],
             mics: mic_array,
             w: [[0.0; 2]; N],
@@ -1018,13 +1030,7 @@ impl<const N: usize> AcousticBody<N> {
         }
 
         // Gather source volume accelerations and spatialize through MicArray
-        for (k, v) in self.vacc.iter_mut().enumerate() {
-            let mut a = 0.0;
-            for &(j, vol) in &self.by_src[self.by_src_at[k]..self.by_src_at[k + 1]] {
-                a += vol * self.qdd[j as usize];
-            }
-            *v = a;
-        }
+        self.by_src.run(&self.qdd, &mut self.vacc);
         self.p = self.mics.step(&self.vacc);
     }
 
@@ -1080,40 +1086,55 @@ impl<const N: usize> AcousticBody<N> {
             let (ua, ub, uta, utb) = (&line.ua[..n], &line.ub[..n], &line.uta[..n], &line.utb[..n]);
             let (ca, cb, cta, ctb) = (&line.a[..n], &line.b[..n], &line.ta[..n], &line.tb[..n]);
 
-            // Pass 1: free modal step under f_base, accumulating w_r_free & c_rock
-            let mut w_r_free = 0.0;
-            let mut c_rock = 0.0;
+            // What the rocking pair is to each mode never changes: its shape,
+            // its drive, and the compliance they add up to
+            if self.rock.gains != (g_bass, g_treble) || self.rock.phi.len() != n {
+                let phi: Vec<f64> = (0..n).map(|j| ca[j] * fa_r + cb[j] * fb_r).collect();
+                let u: Vec<f64> = (0..n).map(|j| ua[j] * fa_r + ub[j] * fb_r).collect();
+                let mut compliance = 0.0;
+                for j in 0..n {
+                    compliance += b0[j] * phi[j] * u[j];
+                }
+                let moments = (0..n).map(|j| [ca[j], cb[j], cta[j], ctb[j]]).collect();
+                self.rock = Rock { gains: (g_bass, g_treble), phi, u, compliance, moments };
+            }
+            let (phi, u_r) = (&self.rock.phi[..n], &self.rock.u[..n]);
+
+            // The two passes are elementwise, so they run as SIMD; the sums
+            // over the modes are kept out of them and in mode order, so
+            // songs keep their bits (docs/performance.md has what
+            // reordering them costs and gives).
+
+            // Pass 1: free modal step under f_base, into qdd, its drive into u1
             for j in 0..n {
                 let u_base = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
-                let (qj, q1j) = (q[j], q1[j]);
-                let q_free = a1[j] * qj - a2[j] * q1j + b0[j] * u_base + b1[j] * u1[j];
-                let phi_r = ca[j] * fa_r + cb[j] * fb_r;
-                let u_r = ua[j] * fa_r + ub[j] * fb_r;
-                w_r_free += phi_r * q_free;
-                c_rock += b0[j] * phi_r * u_r;
-                // Temporarily store q_free in qdd, u_base in u1? Keep q/q1 intact until Pass 2!
-                qdd[j] = q_free;
+                qdd[j] = a1[j] * q[j] - a2[j] * q1[j] + b0[j] * u_base + b1[j] * u1[j];
+                u1[j] = u_base;
+            }
+            let mut w_r_free = 0.0;
+            for j in 0..n {
+                w_r_free += phi[j] * qdd[j];
             }
 
-            let f_rock = solve_f_rock(w_r_free, w_r_prev, c_rock.max(0.0));
+            let f_rock = solve_f_rock(w_r_free, w_r_prev, self.rock.compliance.max(0.0));
 
-            // Pass 2: add exact f_rock response and finalize state + saddle displacements
-            let (mut m0, mut m1, mut m2, mut m3) = (0.0, 0.0, 0.0, 0.0);
+            // Pass 2: add exact f_rock response and finalize state
             for j in 0..n {
-                let u_base = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
-                let u_r = ua[j] * fa_r + ub[j] * fb_r;
-                let u_tot = u_base + u_r * f_rock;
                 let (qj, q1j) = (q[j], q1[j]);
-                let qn = qdd[j] + b0[j] * u_r * f_rock;
+                let qn = qdd[j] + b0[j] * u_r[j] * f_rock;
                 qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
                 q1[j] = qj;
                 q[j] = qn;
-                u1[j] = u_tot;
-                m0 += ca[j] * qn;
-                m1 += cb[j] * qn;
-                m2 += cta[j] * qn;
-                m3 += ctb[j] * qn;
+                u1[j] += u_r[j] * f_rock;
             }
+            // the saddle's four moments, side by side
+            let mut m = [0.0; 4];
+            for (c, &qn) in self.rock.moments[..n].iter().zip(&*q) {
+                for l in 0..4 {
+                    m[l] += c[l] * qn;
+                }
+            }
+            let [m0, m1, m2, m3] = m;
             self.w2 = self.w1;
             self.w1 = self.w;
             for s in 0..N {
@@ -1202,13 +1223,7 @@ impl<const N: usize> AcousticBody<N> {
             f_rock
         };
 
-        for (k, v) in self.vacc.iter_mut().enumerate() {
-            let mut a = 0.0;
-            for &(j, vol) in &self.by_src[self.by_src_at[k]..self.by_src_at[k + 1]] {
-                a += vol * self.qdd[j as usize];
-            }
-            *v = a;
-        }
+        self.by_src.run(&self.qdd, &mut self.vacc);
         self.p = self.mics.step(&self.vacc);
         f_rock
     }

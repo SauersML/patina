@@ -108,6 +108,112 @@ pub(crate) fn tan<const N: usize>(x: [f32; N]) -> [f32; N] {
     out
 }
 
+/// Sparse sums, several at once: out[k] = sum over k's (j, weight) of
+/// weight * x[j], each added up in the order given.
+///
+/// One such sum is a chain of additions, each waiting for the last. Eight
+/// outputs side by side are eight chains in one vector, every one the same
+/// numbers in the same order as alone, so the bits do not change. Shorter
+/// lists are padded with zero weights.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SparseSums {
+    /// Per group of eight outputs: which outputs (usize::MAX: none), and its
+    /// rows in `rows`.
+    groups: Vec<([usize; 8], std::ops::Range<usize>)>,
+    rows: Vec<([u32; 8], [f64; 8])>,
+    /// When most weights are there (every mode of a body moves nearly every
+    /// piece of its plate), the whole matrix instead, zeros and all: a block
+    /// of `DENSE` x 8 outputs per entry, x's index first, so nothing is
+    /// looked up. A zero weight adds a zero.
+    dense: Vec<Vec<[[f64; 8]; DENSE]>>,
+}
+
+/// Vectors of outputs a dense pass sums at once.
+const DENSE: usize = 4;
+
+impl SparseSums {
+    /// Output k's terms are `terms[at[k]..at[k + 1]]`.
+    pub(crate) fn new(at: &[usize], terms: &[(u32, f64)]) -> Self {
+        let len = |k: usize| at[k + 1] - at[k];
+        // lists of a length together, so little is padded
+        let mut order: Vec<usize> = (0..at.len().saturating_sub(1)).filter(|&k| len(k) > 0).collect();
+        order.sort_by_key(|&k| std::cmp::Reverse(len(k)));
+        let mut sums = Self::default();
+        for group in order.chunks(8) {
+            let start = sums.rows.len();
+            for r in 0..len(group[0]) {
+                let mut row = ([0u32; 8], [0.0; 8]);
+                for (l, &k) in group.iter().enumerate() {
+                    if r < len(k) {
+                        (row.0[l], row.1[l]) = terms[at[k] + r];
+                    }
+                }
+                sums.rows.push(row);
+            }
+            let mut outs = [usize::MAX; 8];
+            outs[..group.len()].copy_from_slice(group);
+            sums.groups.push((outs, start..sums.rows.len()));
+        }
+        let inputs = terms.iter().map(|t| t.0 as usize + 1).max().unwrap_or(0);
+        let outputs = at.len().saturating_sub(1);
+        if inputs * outputs.next_multiple_of(8) <= 4 * terms.len() {
+            sums.dense = vec![vec![[[0.0; 8]; DENSE]; inputs]; outputs.div_ceil(8 * DENSE)];
+            for k in 0..outputs {
+                let mut last = None;
+                for &(j, w) in &terms[at[k]..at[k + 1]] {
+                    // (only for lists in ascending order, each input once)
+                    if last.is_some_and(|l| j <= l) {
+                        sums.dense.clear();
+                        return sums;
+                    }
+                    last = Some(j);
+                    sums.dense[k / (8 * DENSE)][j as usize][k / 8 % DENSE][k % 8] = w;
+                }
+            }
+        }
+        sums
+    }
+
+    /// Fill `out` (outputs with no terms are zeroed).
+    #[inline]
+    pub(crate) fn run(&self, x: &[f64], out: &mut [f64]) {
+        if !self.dense.is_empty() {
+            for (block, out) in self.dense.iter().zip(out.chunks_mut(8 * DENSE)) {
+                let mut acc = [[0.0f64; 8]; DENSE];
+                for (w, &x) in block.iter().zip(x) {
+                    for (a, w) in acc.iter_mut().zip(w) {
+                        for l in 0..8 {
+                            a[l] += w[l] * x;
+                        }
+                    }
+                }
+                for (k, o) in out.iter_mut().enumerate() {
+                    *o = acc[k / 8][k % 8];
+                }
+            }
+            return;
+        }
+        out.fill(0.0);
+        for (outs, rows) in &self.groups {
+            let mut acc = [0.0f64; 8];
+            for (j, w) in &self.rows[rows.clone()] {
+                let mut v = [0.0; 8];
+                for l in 0..8 {
+                    v[l] = x[j[l] as usize];
+                }
+                for l in 0..8 {
+                    acc[l] += w[l] * v[l];
+                }
+            }
+            for (l, &k) in outs.iter().enumerate() {
+                if let Some(o) = out.get_mut(k) {
+                    *o = acc[l];
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// The same float or its neighbour: C libraries differ in how they round
@@ -135,6 +241,36 @@ mod tests {
     fn exp_is_the_library_exp() {
         check(97);
         assert_eq!(super::exp([-1e6, -200.0, 0.0]), [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn sparse_sums_are_the_sums_in_order() {
+        let mut rng = crate::rng::Rng::new(5);
+        let x: Vec<f64> = (0..97).map(|_| rng.bipolar() as f64 * 1.1).collect();
+        // sparse lists of every length, and full ones with a hole or two
+        for full in [false, true] {
+            let (mut at, mut terms) = (vec![0], Vec::new());
+            for k in 0..37 {
+                for j in 0..97 {
+                    let keep = if full { j % 9 != k % 9 } else { rng.next_u32() % 37 < k };
+                    if keep && (full || j % 5 == 0) {
+                        terms.push((j, rng.bipolar() as f64 / 3.0));
+                    }
+                }
+                at.push(terms.len());
+            }
+            let sums = super::SparseSums::new(&at, &terms);
+            assert_eq!(!sums.dense.is_empty(), full);
+            let mut got = vec![9.0; 37];
+            sums.run(&x, &mut got);
+            for k in 0..37 {
+                let mut a = 0.0;
+                for &(j, w) in &terms[at[k]..at[k + 1]] {
+                    a += w * x[j as usize];
+                }
+                assert_eq!(got[k].to_bits(), a.to_bits(), "sum {k}, full {full}");
+            }
+        }
     }
 
     #[test]

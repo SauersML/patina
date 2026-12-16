@@ -59,6 +59,48 @@ so they do not establish an improvement. The main live-window saving comes
 from less frequent scheduled UI work, which this headless CPU benchmark
 does not measure.
 
+## Rendering quickly
+
+To write a song, render the part you are working on:
+
+```sh
+RUSTFLAGS="-C target-cpu=native" cargo build --locked --profile fast --no-default-features --example bounce
+target/fast/examples/bounce x.song out.wav --range CHORUS          # or 16..32, 12.5s..20s, VERSE..
+target/fast/examples/bounce x.song out.wav --range CHORUS --solo pad
+target/fast/examples/bounce x.song --render-stems stems/           # every track, one pass
+```
+
+**Use the `fast` profile with `target-cpu=native`.** It renders as quickly as
+`release` and compiles in a fraction of the time. CPU seconds on a shared
+2-core Xeon (Sapphire Rapids, 2.3 GHz), best of three, 8 s of each song:
+
+| | `fast`, native | `release`, native | `release`, x86-64 |
+| --- | ---: | ---: | ---: |
+| Compile, from nothing | 70 | 105 | 92 |
+| Compile, after a one-line edit | 34 | as from nothing | as from nothing |
+| already-there (voices) | 4.2 | 4.2 | 4.0 |
+| tidal-arp (voices, tape) | 1.1 | 1.1 | 1.1 |
+| guitar (three guitars) | 1.7 | 1.8 | 1.9 |
+| three solo violins | 3.2 | 2.9 | 3.2 |
+
+All three wrote the same bits. Differences under about 10% are within what the
+machine's other work moved these numbers. `target-cpu=native` is worth little
+on the voices and up to a tenth on the modelled instruments; leave it off for a
+binary that has to run elsewhere. `release` is for shipping the app.
+
+A render prints its wall-clock speed and its CPU seconds. On a busy machine
+compare the CPU seconds: the wall clock measures the neighbours.
+
+**What a range leaves out.** The parameters, the clock, held notes, ringing
+strings and recordings under way are put in place at the pre-roll (3 s before
+the range, `--preroll S`); phases, noise and older tails are not. Against the
+same span of the full render, with 2 and 4 s of pre-roll, levels were within
+0.4 dB and octave bands within about 2.5 dB on average, and a longer pre-roll did not bring them closer (pads:
+2.1 dB at 2 s of pre-roll, 2.0 at 8 s), except for a fingerpicked guitar, 2.3 dB
+at 4 s and 1.5 at 8 s, where the longer one began at the phrase. What is left is
+the free-running oscillators beating from other phases. Before a mix decision,
+render the whole song.
+
 ## Offline bounces
 
 WAV and stem rendering stream frames directly from the engine into a 64 KiB
@@ -86,6 +128,22 @@ with a spin barrier every sample; it pays only on idle cores.
 
 `--render-stems` plays the song once on one desk and runs one master chain per
 strip behind it.
+
+The hot loops solve independent things side by side, in plain Rust the
+compiler vectorizes (`src/lanes.rs`, `src/oxide.rs`, `filter::LadderBatch`):
+the tape's six hysteresis cells, up to eight voices' ladder filters, the
+guitar's frets, the modes of an instrument's body under every radiating patch.
+Each lane is the scalar arithmetic to the bit, with `exp`, `exp2` and `tan`
+written out as glibc computes them. Two things learned on the way:
+
+- Sums over a violin's modes stay in mode order, so its songs keep their bits.
+  Summing in eight interleaved parts instead was tried: the render moved by
+  -158 dBFS RMS (-144 peak) over 17 s of three bowed violins, inaudible, and
+  would be the next step if the body's cost ever matters more than its bits.
+- The compiler folds constants with its own `exp`, which can differ from the C
+  library's in the last bit, so which function gets inlined can move a render
+  by about -100 dBFS. A `release` build from before this work differed from a
+  `fast` one on `glitch.song`. Compare bits between builds of one profile.
 
 The audio engine avoids channel routing for idle voice cards and computes
 modulation once per channel. The transistor filters use an 11/10 rational

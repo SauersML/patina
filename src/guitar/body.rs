@@ -465,10 +465,8 @@ pub struct GuitarBody {
     /// per mode: (source, volume per unit q), flattened; `src_at[j]..src_at[j+1]`
     src: Vec<(usize, f64)>,
     src_at: Vec<usize>,
-    /// the same by source: (mode, volume per unit q), modes in order;
-    /// `by_src_at[k]..by_src_at[k+1]`
-    by_src: Vec<(u32, f64)>,
-    by_src_at: Vec<usize>,
+    /// the same by source: (mode, volume per unit q), modes in order
+    by_src: crate::lanes::SparseSums,
     /// each source's volume acceleration this sample, m^3/s^2
     vacc: Vec<f64>,
     /// each source's recent volume accelerations (ring, `ring` long)
@@ -584,8 +582,7 @@ impl GuitarBody {
             line: None,
             src: Vec::new(),
             src_at: vec![0],
-            by_src: Vec::new(),
-            by_src_at: Vec::new(),
+            by_src: Default::default(),
             vacc: vec![0.0; sources.len()],
             hist: vec![vec![0.0; ring]; sources.len()],
             ring,
@@ -619,17 +616,18 @@ impl GuitarBody {
             b.src.extend(m.src.iter().filter(|e| e.1 != 0.0));
             b.src_at.push(b.src.len());
         }
-        b.by_src_at.push(0);
+        let (mut by_src, mut by_src_at) = (Vec::new(), vec![0usize]);
         for k in 0..b.vacc.len() {
             for j in 0..n {
                 for &(kk, vol) in &b.src[b.src_at[j]..b.src_at[j + 1]] {
                     if kk == k {
-                        b.by_src.push((j as u32, vol));
+                        by_src.push((j as u32, vol));
                     }
                 }
             }
-            b.by_src_at.push(b.by_src.len());
+            by_src_at.push(by_src.len());
         }
+        b.by_src = crate::lanes::SparseSums::new(&by_src_at, &by_src);
         b.make_taps();
         b.line = LineShapes::fit(&b.modes);
         b
@@ -750,13 +748,7 @@ impl GuitarBody {
     /// order (the same sums a scatter over the modes makes, one running
     /// sum a source, no store between the adds).
     fn gather_sources(&mut self) {
-        for (k, v) in self.vacc.iter_mut().enumerate() {
-            let mut a = 0.0;
-            for &(j, vol) in &self.by_src[self.by_src_at[k]..self.by_src_at[k + 1]] {
-                a += vol * self.qdd[j as usize];
-            }
-            *v = a;
-        }
+        self.by_src.run(&self.qdd, &mut self.vacc);
     }
 
     /// `step`'s modes for any shapes: twelve participations a mode.
