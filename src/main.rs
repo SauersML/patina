@@ -256,8 +256,9 @@ USAGE:
     patina --params                          print every automatable parameter
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
-    patina listen <song>                     what a mixing engineer would notice:
-                                             hidden tracks, fights, mono, level
+    patina listen <song> [options]           a song in numbers and words: levels by
+                                             section, what is hidden, what to change
+                                             (patina listen --help)
     patina tune <take.wav | song> [options]  the notes a vocal take sings, and a
                                              tuned take before/after with checks
                                              (patina tune --help)

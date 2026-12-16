@@ -1,29 +1,45 @@
-// `patina listen x.song`: what a mixing engineer would notice, in words, with
-// the tracks and beats it is about and a line to try. Four things: a track
-// hidden behind another, two that fight in the low end, one that cancels in
-// mono, and a mix too hot for the output stage.
+// `patina listen x.song`: a song in numbers and words, for somebody who
+// cannot hear it (yet): how loud each track is in each section, what is
+// hidden and behind what, which attacks drown, what the peaks do, which notes
+// make no sound or never end, what is out of tune, and the few things most
+// worth changing, each with its place and a line to paste.
 //
 // It plays the song once and measures every track where it leaves its strip,
 // so faders, EQs, ducks and buses count; the rooms and what is done to the
 // whole mix do not.
 //
-//   heard  How much of a track's loudness is left among the others: partial
-//          loudness after Moore, Glasberg and Baer (J. Audio Eng. Soc. 45,
-//          1997, p. 224, equation 17) on bands one ERB wide (Glasberg and
-//          Moore, Hear. Res. 47, 1990, p. 103), the mix at LISTENING_DB.
-//          Simplified: one growth of loudness at every frequency, both ears
-//          as one (so panning two tracks apart changes nothing). Two equally
-//          loud tracks in the same bands leave each other about a quarter; in
-//          exactly the same bands one 3 dB softer is gone.
-//   mono   What it loses when left and right are added up, K-weighted: 0 dB
-//          in the middle, -3 for two unrelated sides, less when they cancel.
+//   heard    How much of a track's loudness is left among the others: partial
+//            loudness after Moore, Glasberg and Baer (J. Audio Eng. Soc. 45,
+//            1997, p. 224, equation 17) on bands one ERB wide (Glasberg and
+//            Moore, Hear. Res. 47, 1990, p. 103), the mix at LISTENING_DB.
+//            Simplified: one growth of loudness at every frequency, both ears
+//            as one (so panning two tracks apart changes nothing). Two equally
+//            loud tracks in the same bands leave each other about a quarter;
+//            in exactly the same bands one 3 dB softer is gone.
+//   attacks  The same, of what a note adds in its first 60 ms (attack.rs).
+//   mono     What it loses when left and right are added up, K-weighted: 0 dB
+//            in the middle, -3 for two unrelated sides, less when they cancel.
+//   in tune  Where the partials of its held notes are, against where the
+//            score puts them (pitch.rs).
+//
+// score.rs reads the notes, findings.rs decides what is worth a sentence,
+// say.rs prints.
 
+mod attack;
+mod findings;
+mod pitch;
+mod say;
+mod score;
+
+use crate::audition::{Audition, Cut};
 use crate::drums::{kit_for_channel, DrumVoice};
+use crate::mastering::TruePeak;
 use crate::render::Meter;
 use crate::song::{EventKind, Param, Song};
 use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
-use std::fmt::Write as _;
+use score::Note;
 use std::ops::Range;
+use std::sync::{mpsc::sync_channel, Arc};
 
 const RATE: f32 = 48000.0;
 /// The spectra: 85 ms long, one every 43 ms.
@@ -35,14 +51,16 @@ const BANDS: usize = 38;
 const LOW_BANDS: usize = 4;
 /// How loud the mix is taken to be played, dB SPL.
 const LISTENING_DB: f32 = 75.0;
-/// A place in the song is this many beats long, or seconds in a MIDI file.
+/// A place in the song is a bar, where the song counts bars, else this many
+/// beats long, or seconds in a MIDI file.
 const PLACE_BEATS: usize = 4;
 const PLACE_S: usize = 2;
-/// What is worth a sentence: less of a track heard, more lost in mono, more
-/// rounded off a peak.
+/// A track, or an attack, is lost when less of it than this is heard.
 const HEARD_LEAST: f32 = 0.15;
-const MONO_LOSS_DB: f32 = -6.0;
-const SHAVED_DB: f32 = 1.0;
+/// Samples handed from the engine to the ears at a time, and how many such
+/// blocks may wait.
+const BLOCK: usize = 8192;
+const WAITING: usize = 4;
 /// A sound is gone in a band where the others have this many times its power:
 /// K of the 1997 model above 1 kHz, -3 dB. The model lets K rise to 13.5 dB at
 /// 50 Hz, but that is for a tone in noise: two equally loud basses would each
@@ -50,36 +68,106 @@ const SHAVED_DB: f32 = 1.0;
 const HIDES: f32 = 0.5;
 
 const USAGE: &str = "\
-patina listen <song>: what a mixing engineer would notice, in words
+patina listen <song> [options]: a song in numbers and words
 
-    level    how loud the track is while it plays, against the whole mix
+    --json              everything as JSON, for a program or an agent
+    --range <A..B>      only this span: beats, bars (m5..m9), a section
+    --balance <WISH>    the gain= that gets you there, ready to paste:
+                        \"lead over pads by 4\" (dB, while both play).
+                        Again for another wish
+    --all               every finding, not only the first few
+
+    LUFS     how loud the track is in the finished mix, while it plays
     heard    how much of its loudness is left among the other tracks; two
              equally loud ones in the same range leave each other about 25 %
+    attacks  how many of its attacks are heard through the others
     mono     what it loses on one loudspeaker; below -6 dB its sides cancel
     most at  the frequency where most of it is
+    in tune  how far its held notes sound from their written pitch, cents
 
 Not counted: reverb and echo, panning (two tracks apart count as on top of
 each other), and what is done to the whole mix (compressor, tape, `bus mix`).
 In exactly the same range a track only 3 dB softer already counts as hidden.
-`--range 64..96` lets you hear a place.
+`--range 64..96` lets you hear a place, with --play and --render too.
 These are measurements: nobody has listened, and a mix may break every rule
 on purpose.
 ";
 
 pub fn cli(args: &[String]) -> Result<(), String> {
-    match args {
-        [a] if a == "--help" || a == "-h" => print!("{USAGE}"),
-        [path] if !path.starts_with('-') => {
-            let song = crate::song::load_song(path)?;
-            print!("{}", hear(&song).report());
+    let mut args = args.to_vec();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{USAGE}");
+        return Ok(());
+    }
+    let mut flag = |name: &str| {
+        let at = args.iter().position(|a| a == name);
+        at.map(|i| args.remove(i)).is_some()
+    };
+    let (json, all) = (flag("--json"), flag("--all"));
+    let mut wishes = Vec::new();
+    while let Some(i) = args.iter().position(|a| a == "--balance") {
+        args.remove(i);
+        if i == args.len() {
+            return Err("--balance needs a wish, e.g. --balance \"lead over pads by 4\"".into());
         }
-        _ => return Err(format!("listen takes one song\n\n{USAGE}")),
+        wishes.push(findings::Wish::read(&args.remove(i))?);
+    }
+    let audition = Audition::from_args(&mut args)?;
+    let [path] = args.as_slice() else {
+        return Err(format!("listen takes one song\n\n{USAGE}"));
+    };
+    if path.starts_with('-') {
+        return Err(format!("listen has no {path}\n\n{USAGE}"));
+    }
+    let mut song = crate::song::load_song(path)?;
+    let cut = audition.cut(&mut song)?;
+    let heard = hear(&song, &cut);
+    let wishes = wishes.iter().map(|w| heard.grant(w)).collect::<Result<Vec<_>, _>>()?;
+    match json {
+        true => print!("{}", heard.json(path, &wishes)),
+        false => print!("{}", heard.report(all, &wishes)),
     }
     Ok(())
 }
 
+/// Frequency to ERB number and back.
+fn erb_number(hz: f32) -> f32 {
+    21.4 * (1.0 + 0.00437 * hz).log10()
+}
+
+fn erb_hz(number: f32) -> f32 {
+    (10f32.powf(number / 21.4) - 1.0) / 0.00437
+}
+
+/// Of the excitation at each of these frequencies, how much the power at each
+/// of them makes: a rounded-exponential filter.
+fn ear_filter<const B: usize>(centre: &[f32; B]) -> [[f32; B]; B] {
+    std::array::from_fn(|i| {
+        let width = 24.7 * (1.0 + 0.00437 * centre[i]);
+        let p = 4.0 * centre[i] / width;
+        let row: [f32; B] = std::array::from_fn(|k| {
+            let g = (centre[k] - centre[i]).abs() / centre[i];
+            (1.0 + p * g) * (-p * g).exp()
+        });
+        let sum: f32 = row.iter().sum();
+        row.map(|w| w / sum)
+    })
+}
+
+/// The threshold of hearing, dB SPL: Terhardt's curve (Hear. Res. 1, 1979,
+/// p. 155).
+fn quiet_db(hz: f32) -> f32 {
+    let k = hz / 1000.0;
+    3.64 * k.powf(-0.8) - 6.5 * (-0.6 * (k - 3.3).powi(2)).exp() + 1e-3 * k.powi(4)
+}
+
+fn hann(n: usize) -> Vec<f32> {
+    (0..n).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / n as f32).cos()).collect()
+}
+
 /// The ear's bands: which bins of a spectrum fall into each, how loud they
 /// count, and how far one is heard into the next.
+#[derive(Clone)]
 struct Bank {
     window: Vec<f32>,
     band: Vec<Option<usize>>,
@@ -96,30 +184,14 @@ struct Bank {
 
 impl Bank {
     fn new() -> Self {
-        // Frequency to ERB number and back, and the width of a band there
-        let number = |hz: f32| 21.4 * (1.0 + 0.00437 * hz).log10();
-        let hz = |number: f32| (10f32.powf(number / 21.4) - 1.0) / 0.00437;
-        let width = |hz: f32| 24.7 * (1.0 + 0.00437 * hz);
-        let centre: [f32; BANDS] = std::array::from_fn(|b| hz(b as f32 + 1.5));
+        let centre: [f32; BANDS] = std::array::from_fn(|b| erb_hz(b as f32 + 1.5));
         let band = (0..HOP)
-            .map(|k| number(k as f32 * RATE / N as f32) as usize)
+            .map(|k| erb_number(k as f32 * RATE / N as f32) as usize)
             .enumerate()
             .map(|(k, b)| (k > 0 && b <= BANDS).then(|| b.max(1) - 1))
             .collect();
-        let spread = std::array::from_fn(|i| {
-            // a rounded-exponential filter around band i
-            let p = 4.0 * centre[i] / width(centre[i]);
-            let row: [f32; BANDS] = std::array::from_fn(|k| {
-                let g = (centre[k] - centre[i]).abs() / centre[i];
-                (1.0 + p * g) * (-p * g).exp()
-            });
-            let sum: f32 = row.iter().sum();
-            row.map(|w| w / sum)
-        });
         Self {
-            window: (0..N)
-                .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos())
-                .collect(),
+            window: hann(N),
             band,
             centre,
             // (asked of the meter itself, a tone at a time)
@@ -131,12 +203,8 @@ impl Bank {
                 }
                 10f32.powf((meter.levels(1.0).2 + 0.691) / 10.0)
             }),
-            spread,
-            // Terhardt's curve (Hear. Res. 1, 1979, p. 155)
-            quiet: centre.map(|f| {
-                let k = f / 1000.0;
-                3.64 * k.powf(-0.8) - 6.5 * (-0.6 * (k - 3.3).powi(2)).exp() + 1e-3 * k.powi(4)
-            }),
+            spread: ear_filter(&centre),
+            quiet: centre.map(quiet_db),
             re: vec![0.0; N],
             im: vec![0.0; N],
         }
@@ -181,19 +249,19 @@ impl Ear {
     }
 
     #[inline]
-    fn push(&mut self, (l, r): (f32, f32), bank: &mut Bank) {
+    fn push(&mut self, (l, r): (f32, f32), bank: &mut Bank, tuner: &mut pitch::Tuner) {
         self.left[self.at] = l;
         self.right[self.at] = r;
         self.at += 1;
         if self.at == N {
-            self.look(bank);
+            self.look(bank, tuner);
             self.left.copy_within(HOP.., 0);
             self.right.copy_within(HOP.., 0);
             self.at = HOP;
         }
     }
 
-    fn look(&mut self, bank: &mut Bank) {
+    fn look(&mut self, bank: &mut Bank, tuner: &mut pitch::Tuner) {
         let (mut power, mut mono) = ([0.0; BANDS], [0.0; BANDS]);
         if self.left.iter().chain(&self.right).any(|x| *x != 0.0) {
             let Bank { window, band, re, im, .. } = bank;
@@ -211,21 +279,29 @@ impl Ear {
             // to the mean square (a Hann window's squares average 3/8)
             let scale = 2.0 / (N as f32 * N as f32 * 0.375);
             power.iter_mut().chain(&mut mono).for_each(|p| *p *= scale);
+            tuner.look(self.power.len(), |k| {
+                let (a, b0, c, d) = (re[k], im[k], re[N - k], im[N - k]);
+                a * a + b0 * b0 + c * c + d * d
+            });
         }
         self.power.push(power);
         self.mono.push(mono);
     }
 
-    /// Mean K-weighted power while it plays: without what lies 10 dB or more
-    /// under the mean, as BS.1770 gates a programme.
-    fn level(&self, bank: &Bank) -> f32 {
-        let all: Vec<f32> = self.power.iter().map(|p| bank.weigh(p)).collect();
+    /// Mean K-weighted power in these spectra while it plays: without what
+    /// lies 10 dB or more under the mean, as BS.1770 gates a programme.
+    fn level(&self, bank: &Bank, frames: Range<usize>) -> f32 {
+        let all: Vec<f32> = self.power[frames].iter().map(|p| bank.weigh(p)).collect();
         let mean = |floor: f32| {
             let (sum, n) =
                 all.iter().filter(|&&p| p > floor).fold((0.0f32, 0usize), |(s, n), p| (s + p, n + 1));
             sum / n.max(1) as f32
         };
         mean(0.1 * mean(0.0))
+    }
+
+    fn whole(&self) -> Range<usize> {
+        0..self.power.len()
     }
 }
 
@@ -240,35 +316,130 @@ struct Track {
     ducks: bool,
     /// It is a kit that plays its bass drum, which others can duck under.
     kick: bool,
+    /// Where its fader stands at the start, and whether the song moves it.
+    fader: f32,
+    rides: bool,
     ear: Ear,
+    near: attack::Near,
+    tuner: pitch::Tuner,
 }
 
-/// A song, heard: all that `report` needs.
+impl Track {
+    fn listen(&mut self, block: &[(f32, f32)], bank: &mut Bank, near: &attack::Bank) {
+        for s in block {
+            self.ear.push(*s, bank, &mut self.tuner);
+            self.near.push(*s, near);
+        }
+    }
+}
+
+/// What has the last word on the mix's peaks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stage {
+    /// The output's own rounding, a tanh.
+    Tanh,
+    Limiter,
+    /// A clipper, or a filter after the output: not measured.
+    Other,
+}
+
+/// The finished mix.
+struct Mix {
+    ear: Ear,
+    /// (a mix has no notes to tune)
+    nobody: pitch::Tuner,
+    meter: Meter,
+    peak: TruePeak,
+    stage: Stage,
+    /// What the stage took off the highest peak of every HOP, dB.
+    taken: Vec<f32>,
+    samples: usize,
+    /// The sum of squares of the last tenth of a second, and of the one
+    /// before it that is still being filled.
+    end: (f32, f32),
+}
+
+impl Mix {
+    fn new(stage: Stage) -> Self {
+        Self {
+            ear: Ear::new(),
+            nobody: pitch::Tuner::default(),
+            meter: Meter::default(),
+            peak: TruePeak::new(),
+            stage,
+            taken: Vec::new(),
+            samples: 0,
+            end: (0.0, 0.0),
+        }
+    }
+
+    fn push(&mut self, out: (f32, f32), held: f32, bank: &mut Bank) {
+        self.ear.push(out, bank, &mut self.nobody);
+        self.meter.push(out);
+        self.peak.push(out);
+        let took = match self.stage {
+            // The output stage is a tanh: what went in is the atanh
+            Stage::Tanh => {
+                let y = out.0.abs().max(out.1.abs()).clamp(1e-6, 0.999_999);
+                20.0 * (y.atanh() / y).log10()
+            }
+            Stage::Limiter => -20.0 * held.max(1e-6).log10(),
+            Stage::Other => 0.0,
+        };
+        if self.samples % HOP == 0 {
+            self.taken.push(took);
+        } else if let Some(most) = self.taken.last_mut() {
+            *most = most.max(took);
+        }
+        if self.samples % (RATE as usize / 10) == 0 {
+            self.end = (self.end.1, 0.0);
+        }
+        self.end.1 += out.0 * out.0 + out.1 * out.1;
+        self.samples += 1;
+    }
+
+    /// How loud it still is where it stops, dB on the scale of LUFS.
+    fn ending(&self) -> f32 {
+        db(self.end.0.max(self.end.1) / (0.1 * RATE)) - 0.691
+    }
+}
+
+/// A song, heard: all that a report needs.
 struct Heard {
     bank: Bank,
+    near: attack::Bank,
     tracks: Vec<Track>,
     /// The tracks' plain sum, before the effects.
     dry: Ear,
-    meter: Meter,
-    /// What the output stage took off the highest peak of every HOP, dB
-    /// (None: a clipper or limiter stands in its place, or a filter after it).
-    shaved: Option<Vec<f32>>,
-    /// The song sets the mix's fader itself (`bus mix gain=`, or a lane).
-    mix_fader: bool,
-    /// Where each place starts, seconds.
-    places: Vec<f64>,
+    mix: Mix,
+    /// The fader of `bus mix`, and whether the song moves it.
+    mix_gain: (f32, bool),
+    notes: Vec<Note>,
+    /// When each track starts something: a note, a chord, a strum.
+    onsets: Vec<(u16, f64)>,
+    /// Where each place starts, in seconds of what was listened to, and on
+    /// which beat of the song.
+    places: Vec<(f64, f64)>,
     /// They are beats: a song text, with lines to change (not a MIDI file).
     beats: bool,
-    samples: usize,
+    /// They are bars.
+    bars: bool,
+    sections: Vec<(String, Range<f64>)>,
+    /// The song's own end was heard.
+    ends: bool,
+    warnings: Vec<String>,
 }
 
-/// Play `song` once and listen to it.
-fn hear(song: &Song) -> Heard {
+/// Play `song`, or what `cut` keeps of it, once and listen to it.
+fn hear(song: &Song, cut: &Cut) -> Heard {
     let mut channels: Vec<(String, u16)> = Vec::new();
     let panel = song.events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { channel: 0, .. }));
     let named = song.tracks.iter().cloned().chain(panel.then(|| ("(no track)".to_string(), 0)));
+    let wanted = |ch: u16| {
+        ch != MIX_CHANNEL && (bus_for_channel(ch).is_some() || cut.heard.as_ref().is_none_or(|h| h.contains(&ch)))
+    };
     for (name, channel) in named {
-        if channel != MIX_CHANNEL && !channels.iter().any(|(_, c)| *c == channel) {
+        if wanted(channel) && !channels.iter().any(|(_, c)| *c == channel) {
             channels.push((name, channel));
         }
     }
@@ -278,8 +449,38 @@ fn hear(song: &Song) -> Heard {
                 if wanted(param, value) && on.unwrap_or(channel) == channel)
         })
     };
-    let limited = sets(|p, v| (p == Param::Limit && v < 0.0) || (p == Param::Clip && v > 0.0), None);
-    let tracks = channels
+    let stage = match () {
+        _ if sets(|p, v| p == Param::Limit && v < 0.0, None) => Stage::Limiter,
+        _ if sets(|p, v| p == Param::Clip && v > 0.0, None) || song.recording_chain.is_some() => Stage::Other,
+        _ => Stage::Tanh,
+    };
+
+    let (skip, samples) = cut.frames(crate::song::offline_frames(song, RATE));
+    let (zero, seconds) = (skip as f64 / RATE as f64, samples as f64 / RATE as f64);
+    let mut notes = score::notes(song, zero);
+    notes.retain(|n| n.start < seconds && n.end > 0.0);
+    let onsets = onsets(&notes);
+    let moments = attack::Moments::new(onsets.iter().map(|o| o.1), samples);
+
+    // A channel's fader: where it stands at the first sample, and whether it
+    // is somewhere else later
+    let fader = |channel: u16| {
+        let mut set = song.events.iter().filter_map(|e| match e.kind {
+            EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => {
+                Some((e.time - zero, value))
+            }
+            _ => None,
+        });
+        let mut at = 1.0;
+        let later = set.by_ref().find(|(t, v)| {
+            if *t <= 1e-6 {
+                at = *v;
+            }
+            *t > 1e-6
+        });
+        (at, later.into_iter().chain(set).any(|(_, v)| v != at))
+    };
+    let mut tracks: Vec<Track> = channels
         .iter()
         .map(|(name, channel)| Track {
             name: name.clone(),
@@ -292,60 +493,163 @@ fn hear(song: &Song) -> Heard {
                     }
                     _ => false,
                 }),
+            fader: fader(*channel).0,
+            rides: fader(*channel).1,
             ear: Ear::new(),
+            near: attack::Near::new(Arc::clone(&moments)),
+            tuner: pitch::Tuner::new(&notes, *channel),
         })
         .collect();
-    let total = crate::song::offline_frames(song, RATE);
-    let seconds = total as f64 / RATE as f64;
-    let start = |k: usize| match &song.clock.time_of {
-        Some(time_of) => time_of((k * PLACE_BEATS) as f64),
-        None => (k * PLACE_S) as f64,
-    };
-    let mut heard = Heard {
-        bank: Bank::new(),
-        tracks,
-        dry: Ear::new(),
-        meter: Meter::default(),
-        shaved: (!limited && song.recording_chain.is_none()).then(Vec::new),
-        mix_fader: sets(|p, _| p == Param::TrackGain, Some(MIX_CHANNEL)),
-        places: (0..).map(start).take_while(|&t| t < seconds).collect(),
-        beats: song.clock.time_of.is_some(),
-        samples: 0,
-    };
+
+    // Every track has an ear of its own on a thread of its own, and so have
+    // their sum and the mix
+    let (bank, near) = (Bank::new(), attack::Bank::new());
+    let (mut dry, mut mix) = (Ear::new(), Mix::new(stage));
     let channels: Vec<u16> = channels.iter().map(|(_, c)| *c).collect();
-    play(song, &channels, |strips, dry, out| heard.push(strips, dry, out));
+    let steals = std::thread::scope(|scope| {
+        let mut feeds = Vec::new();
+        let mut feed = || {
+            let (feed, blocks) = sync_channel::<Arc<Block>>(WAITING);
+            feeds.push(feed);
+            (blocks, bank.clone())
+        };
+        for (k, track) in tracks.iter_mut().enumerate() {
+            let ((blocks, mut bank), near) = (feed(), &near);
+            scope.spawn(move || blocks.iter().for_each(|b| track.listen(&b.strips[k], &mut bank, near)));
+        }
+        let ((blocks, mut bank), dry) = (feed(), &mut dry);
+        scope.spawn(move || {
+            let mut nobody = pitch::Tuner::default();
+            blocks.iter().for_each(|b| b.dry.iter().for_each(|s| dry.push(*s, &mut bank, &mut nobody)))
+        });
+        let ((blocks, mut bank), mix) = (feed(), &mut mix);
+        scope.spawn(move || {
+            blocks.iter().for_each(|b| b.out.iter().for_each(|(s, held)| mix.push(*s, *held, &mut bank)))
+        });
+        play(song, &channels, cut, |block| {
+            let block = Arc::new(block);
+            feeds.iter().for_each(|f| f.send(Arc::clone(&block)).expect("an ear stopped listening"));
+        })
+    });
+
+    let clock = &song.clock;
+    let bars = clock.bars.written();
+    let beat = |k: usize| match bars {
+        true => clock.bars.beat(&format!("m{}", k + 1)).unwrap_or(0.0),
+        false => (k * PLACE_BEATS) as f64,
+    };
+    // (`cut` moved the song: what it calls this beat is `from_s` earlier)
+    let time = |beat: f64| clock.time_of.as_ref().map(|time_of| time_of(beat) - cut.from_s);
+    let start = |k: usize| match time(beat(k)) {
+        Some(t) => (t, beat(k)),
+        None => ((k * PLACE_S) as f64 - cut.from_s, 0.0),
+    };
+    let places: Vec<(f64, f64)> = (0..).map(start).take_while(|p| p.0 < seconds).collect();
+    let mut sections: Vec<(String, Range<f64>)> = clock
+        .sections
+        .iter()
+        .filter_map(|(name, (a, b))| Some((name.clone(), time(*a)?.max(0.0)..time(*b)?.min(seconds))))
+        .filter(|(_, at)| at.end - at.start > 0.1)
+        .collect();
+    sections.sort_by(|a, b| a.1.start.total_cmp(&b.1.start).then(b.1.end.total_cmp(&a.1.end)));
+    let mut heard = Heard {
+        bank,
+        near,
+        tracks,
+        dry,
+        mix,
+        mix_gain: fader(MIX_CHANNEL),
+        notes,
+        onsets,
+        places,
+        beats: clock.time_of.is_some(),
+        bars,
+        sections,
+        ends: cut.length_s.is_none(),
+        warnings: crate::song::steal_warnings(&steals, &song.tracks, crate::song::OFFLINE_CARDS),
+    };
     heard.share_the_buses(&song.mix.buses);
     heard
 }
 
-/// The serial render loop (song.rs), with the strips tapped on the way:
-/// `each` gets every track's sample, their sum, and the finished mix's.
-fn play(song: &Song, channels: &[u16], mut each: impl FnMut(&[(f32, f32)], (f32, f32), (f32, f32))) {
+/// When each channel starts something: notes within 15 ms are one chord.
+fn onsets(notes: &[Note]) -> Vec<(u16, f64)> {
+    let mut out: Vec<(u16, f64)> = Vec::new();
+    // (one that starts with a range may come out a hair before it)
+    for n in notes.iter().filter(|n| n.start > -0.005) {
+        // (they come in order: a chord's first note is not far back)
+        if !out.iter().rev().take_while(|o| n.start - o.1 < 0.015).any(|o| o.0 == n.channel) {
+            out.push((n.channel, n.start.max(0.0)));
+        }
+    }
+    out
+}
+
+/// What the engine hands on, BLOCK samples of it.
+struct Block {
+    /// Of every track.
+    strips: Vec<Vec<(f32, f32)>>,
+    dry: Vec<(f32, f32)>,
+    /// The finished mix, and the gain the limiter holds it at.
+    out: Vec<((f32, f32), f32)>,
+}
+
+impl Block {
+    fn new(tracks: usize) -> Self {
+        let empty = || Vec::with_capacity(BLOCK);
+        Self { strips: (0..tracks).map(|_| empty()).collect(), dry: empty(), out: Vec::with_capacity(BLOCK) }
+    }
+}
+
+/// The serial render loop (song.rs), with the strips tapped on the way. Says
+/// which notes were lost to the voice cap.
+fn play(
+    song: &Song,
+    channels: &[u16],
+    cut: &Cut,
+    mut each: impl FnMut(Block),
+) -> Vec<crate::voice_manager::VoiceSteal> {
     let mut vm = VoiceManager::new(RATE, crate::song::OFFLINE_CARDS);
-    vm.set_solo(None);
+    match &cut.heard {
+        Some(set) => vm.set_solo_set(set.clone()),
+        None => vm.set_solo(None),
+    }
     vm.warm_up();
     crate::song::register_part(&mut vm, song, crate::song::Part::Whole);
     crate::song::lead_in(&mut vm, song, RATE as f64);
     vm.tap_stems(channels);
     let mut chain =
         song.recording_chain.as_ref().map(|c| crate::recchain::ChainFilter::new(c, RATE as f64));
-    let mut strips = vec![(0.0, 0.0); channels.len()];
+    let (skip, samples) = cut.frames(crate::song::offline_frames(song, RATE));
+    let mut block = Block::new(channels.len());
     let mut next = 0;
-    for frame in 0..crate::song::offline_frames(song, RATE) {
+    for frame in 0..skip + samples {
         let t = frame as f64 / RATE as f64;
         while next < song.events.len() && song.events[next].time <= t {
             crate::song::dispatch(&mut vm, &song.events[next].kind);
             next += 1;
         }
         let desk = vm.desk_next();
-        for (s, f) in strips.iter_mut().zip(vm.stem_frames()) {
-            *s = (f.left, f.right);
+        if frame >= skip {
+            for (s, f) in block.strips.iter_mut().zip(vm.stem_frames()) {
+                s.push((f.left, f.right));
+            }
+            block.dry.push((desk.left, desk.right));
         }
-        let dry = (desk.left, desk.right);
         let master = vm.master_effects(desk);
         let (l, r) = vm.master_out(master);
-        each(&strips, dry, chain.as_mut().map_or((l, r), |c| c.process(l, r)));
+        let out = chain.as_mut().map_or((l, r), |c| c.process(l, r));
+        if frame >= skip {
+            block.out.push((out, vm.limiter_holds()));
+            if block.out.len() == BLOCK {
+                each(std::mem::replace(&mut block, Block::new(channels.len())));
+            }
+        }
     }
+    if !block.out.is_empty() {
+        each(block);
+    }
+    vm.voice_steals().to_vec()
 }
 
 /// Stretches of at least two places in a row (of one, in a song that short)
@@ -362,9 +666,6 @@ fn runs(flags: &[bool]) -> Vec<Range<usize>> {
     out
 }
 
-/// How much of the song it touches (0 to 1), and the sentence.
-type Finding = (f32, String);
-
 /// A track in one place: how loud it would be alone, and how much is left.
 #[derive(Clone, Copy, Default)]
 struct Left {
@@ -372,26 +673,24 @@ struct Left {
     left: f32,
 }
 
-impl Heard {
-    fn push(&mut self, strips: &[(f32, f32)], dry: (f32, f32), out: (f32, f32)) {
-        for (track, s) in self.tracks.iter_mut().zip(strips) {
-            track.ear.push(*s, &mut self.bank);
-        }
-        self.dry.push(dry, &mut self.bank);
-        self.meter.push(out);
-        if let Some(shaved) = self.shaved.as_mut() {
-            // The output stage is a tanh: what went in is the atanh
-            let y = out.0.abs().max(out.1.abs()).clamp(1e-6, 0.999_999);
-            let took = 20.0 * (y.atanh() / y).log10();
-            if self.samples % HOP == 0 {
-                shaved.push(took);
-            } else if let Some(most) = shaved.last_mut() {
-                *most = most.max(took);
-            }
-        }
-        self.samples += 1;
-    }
+/// What a bus makes of the sum of its members, in every spectrum and band.
+fn bus_gain<const B: usize>(bus: &[[f32; B]], members: &[&[[f32; B]]]) -> Vec<[f32; B]> {
+    let gain = |(f, out): (usize, &[f32; B])| -> [f32; B] {
+        std::array::from_fn(|b| {
+            let into: f32 = members.iter().filter_map(|m| m.get(f)).map(|m| m[b]).sum();
+            if into > 0.0 { out[b] / into } else { 0.0 }
+        })
+    };
+    bus.iter().enumerate().map(gain).collect()
+}
 
+fn scale<const B: usize>(power: &mut [[f32; B]], gain: &[[f32; B]]) {
+    for (p, g) in power.iter_mut().zip(gain) {
+        p.iter_mut().zip(g).for_each(|(p, g)| *p *= g);
+    }
+}
+
+impl Heard {
     /// A track on a group bus is heard through it: hand what each bus does to
     /// its sum on to its tracks, and drop the buses.
     fn share_the_buses(&mut self, buses: &[(u16, Vec<u16>)]) {
@@ -399,22 +698,16 @@ impl Heard {
             let Some(b) = self.tracks.iter().position(|t| t.channel == *bus) else {
                 continue;
             };
-            let bus = self.tracks.remove(b).ear;
-            let mut on: Vec<&mut Ear> = self
-                .tracks
-                .iter_mut()
-                .filter(|t| members.contains(&t.channel))
-                .map(|t| &mut t.ear)
-                .collect();
-            for (f, out) in bus.power.iter().enumerate() {
-                for band in 0..BANDS {
-                    let into: f32 = on.iter().map(|e| e.power[f][band]).sum();
-                    let gain = if into > 0.0 { out[band] / into } else { 0.0 };
-                    for e in on.iter_mut() {
-                        e.power[f][band] *= gain;
-                        e.mono[f][band] *= gain;
-                    }
-                }
+            let bus = self.tracks.remove(b);
+            let on = |t: &&Track| members.contains(&t.channel);
+            let (slow, quick) = (
+                bus_gain(&bus.ear.power, &self.tracks.iter().filter(on).map(|t| &t.ear.power[..]).collect::<Vec<_>>()),
+                bus_gain(&bus.near.power, &self.tracks.iter().filter(on).map(|t| &t.near.power[..]).collect::<Vec<_>>()),
+            );
+            for t in self.tracks.iter_mut().filter(|t| members.contains(&t.channel)) {
+                scale(&mut t.ear.power, &slow);
+                scale(&mut t.ear.mono, &slow);
+                scale(&mut t.near.power, &quick);
             }
         }
         self.tracks.retain(|t| bus_for_channel(t.channel).is_none());
@@ -428,20 +721,54 @@ impl Heard {
             2 => " and one more place".into(),
             n => format!(" and {} more places", n - 1),
         };
-        match self.beats {
-            true => format!("beats {}..{}{more}", at.start * PLACE_BEATS, at.end * PLACE_BEATS),
-            false => format!("{}s..{}s{more}", at.start * PLACE_S, at.end * PLACE_S),
+        format!("{}{more}", self.span(at))
+    }
+
+    fn span(&self, at: &Range<usize>) -> String {
+        match (self.beats, self.bars) {
+            (true, true) => format!("m{}..m{}", at.start + 1, at.end + 1),
+            (true, false) => format!("beats {}..{}", at.start * PLACE_BEATS, at.end * PLACE_BEATS),
+            _ => format!("{}s..{}s", at.start * PLACE_S, at.end * PLACE_S),
         }
+    }
+
+    /// The place this moment is in.
+    fn place(&self, t: f64) -> usize {
+        self.places.partition_point(|p| p.0 <= t + 1e-6).max(1) - 1
+    }
+
+    /// A moment as a song writes it: `m17+1.5`, or `beat 65.5`.
+    fn moment(&self, t: f64) -> String {
+        let k = self.place(t);
+        let (Some(a), true) = (self.places.get(k), self.beats) else {
+            return format!("{t:.1}s");
+        };
+        // (the beats of the place before it stand in for the last one's)
+        let (from, to) = match self.places.get(k + 1) {
+            Some(b) => (a, b),
+            None if k > 0 => (&self.places[k - 1], a),
+            None => return format!("{t:.1}s"),
+        };
+        let into = (t - a.0) / (to.0 - from.0) * (to.1 - from.1);
+        let tidy = |beats: f64| (beats * 20.0).round() / 20.0;
+        match (self.bars, tidy(into) > 0.0) {
+            (true, true) => format!("m{}+{}", k + 1, tidy(into)),
+            (true, false) => format!("m{}", k + 1),
+            _ => format!("beat {}", tidy(a.1 + into)),
+        }
+    }
+
+    /// The spectra from one moment to another.
+    fn between(&self, at: &Range<f64>) -> Range<usize> {
+        let all = self.dry.power.len();
+        let frame = |t: f64| ((t * RATE as f64 / HOP as f64).ceil() as usize).min(all);
+        frame(at.start)..frame(at.end).max(frame(at.start))
     }
 
     /// The spectra that belong to these places.
     fn frames(&self, places: Range<usize>) -> Range<usize> {
-        let all = self.dry.power.len();
-        let first = |place: usize| match self.places.get(place) {
-            Some(t) => ((t * RATE as f64 / HOP as f64).ceil() as usize).min(all),
-            None => all,
-        };
-        first(places.start)..first(places.end)
+        let at = |place: usize| self.places.get(place).map_or(f64::INFINITY, |p| p.0);
+        self.between(&(at(places.start)..at(places.end)))
     }
 
     /// Every track's excitation at spectrum `f`, over the threshold of
@@ -456,8 +783,13 @@ impl Heard {
         self.tracks.iter().map(one).collect()
     }
 
+    /// How loud the tracks are together, dB.
+    fn loudness(&self) -> f32 {
+        db(self.dry.level(&self.bank, self.dry.whole()))
+    }
+
     fn gain(&self) -> Spectrum {
-        let level = db(self.dry.level(&self.bank));
+        let level = self.loudness();
         self.bank.quiet.map(|q| 10f32.powf((LISTENING_DB - level - q) / 10.0))
     }
 
@@ -478,6 +810,23 @@ impl Heard {
             }
         }
         out
+    }
+
+    /// The share of track `t` that would be heard in these places if it were
+    /// `boost` times as strong (in power).
+    fn share_at(&self, t: usize, places: &Range<usize>, boost: f32) -> f32 {
+        let gain = self.gain();
+        let (mut alone, mut left) = (0.0, 0.0);
+        for f in self.frames(places.clone()) {
+            let tracks = self.excite(f, &gain);
+            for band in 0..BANDS {
+                let all: f32 = tracks.iter().map(|t| t[band]).sum();
+                let own = tracks[t][band];
+                alone += partial_loudness(boost * own, 0.0);
+                left += partial_loudness(boost * own, (all - own).max(0.0));
+            }
+        }
+        left / alone.max(1e-20)
     }
 
     /// Who hides track `t` in these places the most, and at which frequency.
@@ -503,98 +852,6 @@ impl Heard {
         (who, self.bank.centre[worst])
     }
 
-    fn hidden_tracks(&self, left: &[Vec<Left>], out: &mut Vec<Finding>) {
-        let song: f32 = left.iter().flatten().map(|l| l.alone).sum();
-        for (t, places) in left.iter().enumerate() {
-            let most = places.iter().map(|l| l.alone).fold(0.0, f32::max);
-            let flags: Vec<bool> =
-                places.iter().map(|l| l.alone > 0.1 * most && l.left < HEARD_LEAST * l.alone).collect();
-            let runs = runs(&flags);
-            let gone = |r: &Range<usize>| places[r.clone()].iter().map(|l| l.alone - l.left).sum::<f32>();
-            let Some(worst) = runs.iter().max_by(|a, b| gone(a).total_cmp(&gone(b))) else {
-                continue;
-            };
-            let (who, at_hz) = self.who_hides(t, worst.clone());
-            let heard: f32 = places[worst.clone()].iter().map(|l| l.left).sum::<f32>()
-                / places[worst.clone()].iter().map(|l| l.alone).sum::<f32>();
-            let (name, by) = (&self.tracks[t].name, &self.tracks[who].name);
-            let at = self.say(worst, runs.len());
-            out.push((
-                runs.iter().map(gone).sum::<f32>() / song,
-                format!(
-                    "{name} is hidden in {at}: {:.0} % of its loudness is left. {by} covers it most, around {}.\n   \
-                     Try: {name} louder, or {by} with {}",
-                    100.0 * heard,
-                    hz(at_hz),
-                    match at_hz {
-                        // (the bell goes no lower than 100 Hz)
-                        f if f < 150.0 => "eq_low=-4 eq_low_freq=150".to_string(),
-                        f => format!("eq_mid=-4 eq_mid_freq={:.0}", f.min(10_000.0)),
-                    },
-                ),
-            ));
-        }
-    }
-
-    /// Two tracks that are both strong in the same low band at the same time.
-    fn low_end(&self, out: &mut Vec<Finding>) {
-        let low = |t: &Track, f: usize| -> [f32; LOW_BANDS] { std::array::from_fn(|b| t.ear.power[f][b]) };
-        // The strongest low band of any track at each moment
-        let top: Vec<f32> = (0..self.dry.power.len())
-            .map(|f| self.tracks.iter().flat_map(|t| low(t, f)).fold(0.0, f32::max))
-            .collect();
-        let floor = 1e-3 * top.iter().fold(0.0f32, |m, p| m.max(*p));
-        for (i, a) in self.tracks.iter().enumerate() {
-            for b in &self.tracks[i + 1..] {
-                let mut at = [0usize; LOW_BANDS];
-                let flags: Vec<bool> = (0..self.places.len())
-                    .map(|place| {
-                        let frames = self.frames(place..place + 1);
-                        let mut both = 0;
-                        for f in frames.clone() {
-                            let (x, y) = (low(a, f), low(b, f));
-                            // both within 6 dB of the strongest
-                            let fights = |k: &usize| x[*k].min(y[*k]) > 0.25 * top[f].max(floor);
-                            if let Some(k) = (0..LOW_BANDS).find(fights) {
-                                at[k] += 1;
-                                both += 1;
-                            }
-                        }
-                        both > 0 && both * 4 >= frames.len()
-                    })
-                    .collect();
-                let runs = runs(&flags);
-                let Some(longest) = runs.iter().max_by_key(|r| r.len()) else {
-                    continue;
-                };
-                let band = (0..LOW_BANDS).max_by_key(|&k| at[k]).unwrap_or(0);
-                let give_way = |to: &Track, t: &Track| match t.ducks {
-                    true => format!("a deeper duck= on {}", t.name),
-                    false => format!("{} with duck=0.5 duck_from={}.BD", t.name, to.name),
-                };
-                let advice = match (a.kick, b.kick) {
-                    (true, false) => give_way(a, b),
-                    (false, true) => give_way(b, a),
-                    _ => {
-                        let sum = |t: &Track| t.ear.power.iter().map(|p| p[band]).sum::<f32>();
-                        let less = if sum(a) < sum(b) { a } else { b };
-                        format!("{} with eq_low=-6 eq_low_freq=150", less.name)
-                    }
-                };
-                out.push((
-                    0.5 * runs.iter().map(|r| r.len()).sum::<usize>() as f32 / flags.len() as f32,
-                    format!(
-                        "{} and {} are about equally strong around {} at the same time in {}.\n   Try: {advice}",
-                        a.name,
-                        b.name,
-                        hz(self.bank.centre[band]),
-                        self.say(longest, runs.len()),
-                    ),
-                ));
-            }
-        }
-    }
-
     /// What `ear` loses in mono, dB, in these spectra.
     fn mono_loss(&self, ear: &Ear, frames: Range<usize>) -> f32 {
         let sum = |s: &[Spectrum]| s.iter().map(|p| self.bank.weigh(p)).sum::<f32>();
@@ -605,107 +862,28 @@ impl Heard {
         db(sum(&ear.mono[frames]) / both)
     }
 
-    fn mono(&self, left: &[Vec<Left>], out: &mut Vec<Finding>) {
-        let song: f32 = left.iter().flatten().map(|l| l.alone).sum();
-        for (t, places) in self.tracks.iter().zip(left) {
-            let most = places.iter().map(|l| l.alone).fold(0.0, f32::max);
-            let loss = |r: Range<usize>| self.mono_loss(&t.ear, self.frames(r));
-            let flags: Vec<bool> = (0..places.len())
-                .map(|p| places[p].alone > 0.1 * most && loss(p..p + 1) < MONO_LOSS_DB)
-                .collect();
-            let runs = runs(&flags);
-            let Some(worst) = runs.iter().min_by(|a, b| loss((*a).clone()).total_cmp(&loss((*b).clone())))
-            else {
-                continue;
-            };
-            let touched: f32 = runs.iter().flat_map(|r| &places[r.clone()]).map(|l| l.alone).sum();
-            out.push((
-                touched / song,
-                format!(
-                    "On one loudspeaker {} loses {:.0} dB in {}: its two sides cancel.\n   Try: {} with stereo=0.5",
-                    t.name,
-                    -loss(worst.clone()),
-                    self.say(worst, runs.len()),
-                    t.name,
-                ),
-            ));
+    /// The same of the finished mix below 160 Hz, unweighted.
+    fn low_mono_loss(&self) -> f32 {
+        let sum = |s: &[Spectrum]| s.iter().flat_map(|p| &p[..LOW_BANDS]).sum::<f32>();
+        let both = sum(&self.mix.ear.power);
+        if both <= 0.0 {
+            return 0.0;
         }
+        db(sum(&self.mix.ear.mono) / both)
     }
 
-    fn output_stage(&self, out: &mut Vec<Finding>) {
-        let Some(shaved) = &self.shaved else { return };
-        let of = |p: usize| shaved[self.frames(p..p + 1)].iter().fold(0.0f32, |m, s| m.max(*s));
-        let places: Vec<f32> = (0..self.places.len()).map(of).collect();
-        let Some(worst) = (0..places.len()).max_by(|&a, &b| places[a].total_cmp(&places[b])) else {
-            return;
-        };
-        let many = places.iter().filter(|s| **s > SHAVED_DB).count();
-        if many == 0 {
-            return;
-        }
-        out.push((
-            (places[worst] / 6.0).min(1.0) * many as f32 / places.len() as f32,
-            format!(
-                "The mix is too hot for the output stage: it rounds {:.1} dB off the highest peak ({}), and more than \
-                 {SHAVED_DB:.0} dB in {many} of {} stretches this long.\n   Try: {}",
-                places[worst],
-                self.say(&(worst..worst + 1), 1),
-                places.len(),
-                if self.mix_fader { "mix.gain 3 dB lower there" } else { "bus mix gain=0.7" },
-            ),
-        ));
-    }
-
-    fn report(&self) -> String {
-        let (_, _, lufs) = self.meter.levels(1.0);
-        if lufs <= -70.0 {
-            return "silent: no track makes a sound\n".into();
-        }
-        let mut s = format!("{lufs:.1} LUFS\n");
-        let everything = 0..self.dry.power.len();
-        let left = self.left();
-        let whole = self.dry.level(&self.bank).max(1e-20);
-        let wide = self.tracks.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).max(5);
-        let _ = writeln!(
-            s,
-            "\n{:<wide$}  {:>8}  {:>6}  {:>8}  {:>8}",
-            "track", "level", "heard", "mono", "most at"
-        );
-        for (t, left) in self.tracks.iter().zip(&left) {
-            let (alone, rest) = left.iter().fold((0.0f32, 0.0f32), |(a, b), l| (a + l.alone, b + l.left));
-            let level = t.ear.level(&self.bank);
-            if level <= 0.0 {
-                let _ = writeln!(s, "{:<wide$}  silent", t.name);
-                continue;
-            }
-            let in_band = |b: usize| self.bank.weight[b] * t.ear.power.iter().map(|p| p[b]).sum::<f32>();
-            let top = (0..BANDS).max_by(|&a, &b| in_band(a).total_cmp(&in_band(b))).unwrap_or(0);
-            let _ = writeln!(
-                s,
-                "{:<wide$}  {:>5.1} LU  {:>4.0} %  {:>5.1} dB  {:>8}",
-                t.name,
-                db(level / whole),
-                100.0 * rest / alone.max(1e-20),
-                self.mono_loss(&t.ear, everything.clone()),
-                hz(self.bank.centre[top]),
-            );
-        }
-
-        let mut found = Vec::new();
-        self.hidden_tracks(&left, &mut found);
-        self.low_end(&mut found);
-        self.mono(&left, &mut found);
-        self.output_stage(&mut found);
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        s.push('\n');
-        if found.is_empty() {
-            s.push_str("Nothing stands out.\n");
-        }
-        for (i, (_, text)) in found.iter().enumerate() {
-            let text = if self.beats { text.as_str() } else { text.split('\n').next().unwrap_or(text) };
-            let _ = writeln!(s, "{}. {text}", i + 1);
-        }
-        s
+    /// The loudness range, LU: how far the quiet parts lie under the loud ones
+    /// (EBU Tech 3342: the middle of what is heard in windows of 3 s).
+    fn range(&self) -> Option<f32> {
+        const WINDOW: usize = (3.0 * RATE) as usize / HOP;
+        let all: Vec<f32> = self.mix.ear.power.iter().map(|p| self.bank.weigh(p)).collect();
+        let mut windows: Vec<f32> = all.windows(WINDOW).map(|w| w.iter().sum::<f32>() / WINDOW as f32).collect();
+        windows.retain(|p| db(*p) - 0.691 > -70.0);
+        let mean = windows.iter().sum::<f32>() / windows.len().max(1) as f32;
+        windows.retain(|p| *p > 0.01 * mean);
+        windows.sort_by(f32::total_cmp);
+        let at = |share: f32| windows.get((share * (windows.len().max(1) - 1) as f32).round() as usize);
+        Some(db(at(0.95)? / at(0.10)?))
     }
 }
 
@@ -724,33 +902,59 @@ mod tests {
 
     type Sound<'a> = (&'a str, u16, &'a dyn Fn(f32) -> (f32, f32));
 
-    /// A made-up song at 120 bpm, each track a function of the time.
-    fn song(tracks: &[Sound]) -> Heard {
+    /// A made-up song at 120 bpm, each track a function of the time,
+    /// with these notes on paper.
+    fn song_with(tracks: &[Sound], notes: Vec<Note>) -> Heard {
+        let onsets = onsets(&notes);
+        let moments = attack::Moments::new(onsets.iter().map(|o| o.1), SECONDS * RATE as usize);
         let track = |t: &Sound| Track {
             name: t.0.into(),
             channel: t.1,
             ducks: false,
             kick: kit_for_channel(t.1).is_some(),
+            fader: 1.0,
+            rides: false,
             ear: Ear::new(),
+            near: attack::Near::new(moments.clone()),
+            tuner: pitch::Tuner::new(&notes, t.1),
         };
         let mut heard = Heard {
             bank: Bank::new(),
+            near: attack::Bank::new(),
             tracks: tracks.iter().map(track).collect(),
             dry: Ear::new(),
-            meter: Meter::default(),
-            shaved: Some(Vec::new()),
-            mix_fader: false,
-            places: (0..SECONDS / 2).map(|k| k as f64 * 2.0).collect(),
+            mix: Mix::new(Stage::Tanh),
+            mix_gain: (1.0, false),
+            onsets,
+            notes,
+            places: (0..SECONDS / 2).map(|k| (k as f64 * 2.0, k as f64 * 4.0)).collect(),
             beats: true,
-            samples: 0,
+            bars: false,
+            sections: Vec::new(),
+            ends: false,
+            warnings: Vec::new(),
         };
+        let mut nobody = pitch::Tuner::default();
         for i in 0..SECONDS * RATE as usize {
             let at = i as f32 / RATE;
-            let strips: Vec<_> = tracks.iter().map(|t| t.2(at)).collect();
-            let sum = strips.iter().fold((0.0, 0.0), |s, x| (s.0 + x.0, s.1 + x.1));
-            heard.push(&strips, sum, (sum.0.tanh(), sum.1.tanh()));
+            let mut sum = (0.0, 0.0);
+            for (sound, t) in tracks.iter().zip(&mut heard.tracks) {
+                let s = sound.2(at);
+                sum = (sum.0 + s.0, sum.1 + s.1);
+                t.listen(&[s], &mut heard.bank, &heard.near);
+            }
+            heard.dry.push(sum, &mut heard.bank, &mut nobody);
+            heard.mix.push((sum.0.tanh(), sum.1.tanh()), 1.0, &mut heard.bank);
         }
         heard
+    }
+
+    fn song(tracks: &[Sound]) -> Heard {
+        song_with(tracks, Vec::new())
+    }
+
+    fn note(channel: u16, start: f64, end: f64, pitch: f32) -> Note {
+        Note { channel, start, end, pitch: Some(pitch), moves: false, held: true }
     }
 
     fn sine(hz: f32, t: f32) -> f32 {
@@ -795,7 +999,7 @@ mod tests {
             share(&heard, 0),
             share(&heard, 1)
         );
-        assert!(heard.report().contains("Nothing stands out"), "{}", heard.report());
+        assert!(heard.report(false, &[]).contains("Nothing stands out"), "{}", heard.report(false, &[]));
     }
 
     /// 1000 and 1040 Hz share a band: equally loud they leave each other
@@ -826,7 +1030,7 @@ mod tests {
             ("organ", 2, &|t| both(organ(t) * sine(660.0, t))),
             ("bell", 3, &|t| both(0.05 * sine(4000.0, t))),
         ])
-        .report();
+        .report(false, &[]);
         assert!(report.contains("1. pad is hidden in beats 8..24"), "{report}");
         assert!(report.contains("organ covers it most"), "{report}");
         assert!(report.contains("eq_mid_freq=6"), "{report}");
@@ -841,7 +1045,7 @@ mod tests {
         ]);
         let (a, b) = (share(&heard, 0), share(&heard, 1));
         assert!((0.2..0.45).contains(&a) && (0.2..0.45).contains(&b), "{a} {b}");
-        let report = heard.report();
+        let report = heard.report(false, &[]);
         assert!(!report.contains("is hidden") && report.contains("a and b are about equally"), "{report}");
     }
 
@@ -851,7 +1055,7 @@ mod tests {
             ("beat", crate::drums::DRUM_CHANNEL, &|t| both(0.3 * sine(60.0, t))),
             ("bass", 2, &|t| both(if t < 8.0 { 0.25 } else { 0.05 } * sine(65.0, t))),
         ])
-        .report();
+        .report(false, &[]);
         assert!(report.contains("beat and bass are about equally strong"), "{report}");
         assert!(report.contains("in beats 0..16"), "{report}");
         assert!(report.contains("bass with duck=0.5 duck_from=beat.BD"), "{report}");
@@ -863,7 +1067,7 @@ mod tests {
             let (m, s) = (0.02 * sine(440.0, t), 0.1 * sine(445.0, t));
             (m + s, m - s)
         };
-        let report = song(&[("pad", 1, &wide), ("bell", 2, &|t| both(0.05 * sine(3000.0, t)))]).report();
+        let report = song(&[("pad", 1, &wide), ("bell", 2, &|t| both(0.05 * sine(3000.0, t)))]).report(false, &[]);
         assert!(report.contains("On one loudspeaker pad loses 14 dB in beats 0..32"), "{report}");
         assert!(report.contains("pad with stereo=0.5"), "{report}");
     }
@@ -872,17 +1076,75 @@ mod tests {
     fn a_hot_mix_is_found() {
         let loud = |t: f32| both(if t < 6.0 { 1.5 } else { 0.2 } * sine(440.0, t));
         let mut heard = song(&[("loud", 1, &loud)]);
-        let report = heard.report();
+        let report = heard.report(false, &[]);
         // atanh(tanh(1.5)) / tanh(1.5) = 4.4 dB
         assert!(report.contains("it rounds 4.4 dB off the highest peak"), "{report}");
         assert!(report.contains("in 3 of 8 stretches"), "{report}");
         assert!(report.contains("Try: bus mix gain=0.7\n"), "{report}");
-        // a fader that is written already, and may move, gets no new value
-        heard.mix_fader = true;
-        assert!(heard.report().contains("Try: mix.gain 3 dB lower there\n"));
+        // a fader that moves gets no new value
+        heard.mix_gain = (0.8, true);
+        assert!(heard.report(false, &[]).contains("Try: mix.gain 3 dB lower there\n"));
         // a MIDI file has no line to change
         heard.beats = false;
-        assert!(!heard.report().contains("Try"));
+        assert!(!heard.report(false, &[]).contains("Try"));
+    }
+
+    /// Eight plucks under an organ on their own pitch, then eight without it.
+    #[test]
+    fn attacks_that_drown_are_counted_and_a_fader_is_suggested() {
+        let pluck = |t: f32| {
+            let into = t % 1.0;
+            let open = 0.5 - 0.5 * (std::f32::consts::PI * (into / 0.008).min(1.0)).cos();
+            both(0.05 * open * sine(660.0, t) * (-into * 9.0).exp())
+        };
+        let organ = |t: f32| both(if t < 8.0 { 0.15 } else { 0.0 } * sine(640.0, t));
+        let notes = (0..SECONDS).map(|k| Note { held: false, ..note(1, k as f64, k as f64 + 1.0, 76.0) }).collect();
+        let heard = song_with(&[("harp", 1, &pluck), ("organ", 2, &organ)], notes);
+        let account = heard.account();
+        let lost = account.attacks[0].iter().filter(|a| !a.1.heard).count();
+        assert!((7..=8).contains(&lost) && account.attacks[0].len() == SECONDS, "{lost}");
+        assert!(account.attacks[1].is_empty());
+        let report = heard.report(true, &[]);
+        assert!(report.contains("attacks of harp are lost") && report.contains("organ covers them"), "{report}");
+        assert!(report.contains("harp gain="), "{report}");
+    }
+
+    /// Two tracks on one key, one of them 20 cents flat; a key that makes no
+    /// sound; and a tone that goes on long after its key was let go.
+    #[test]
+    fn tuning_missing_and_stuck_notes_are_found() {
+        let flat = |t: f32| both(0.1 * sine(440.0 * (-20f32 / 1200.0).exp2(), t));
+        let true_a = |t: f32| both(if t < 4.0 { 0.1 } else { 0.0 } * sine(440.0, t));
+        let notes = vec![note(1, 0.0, 3.0, 69.0), note(2, 0.0, 3.5, 69.0), note(2, 8.0, 9.0, 69.0)];
+        let heard = song_with(&[("flat", 1, &flat), ("true", 2, &true_a)], notes);
+        let account = heard.account();
+        let cents = |t: usize| account.cents[t].unwrap();
+        assert!((cents(0) + 20.0).abs() < 2.0 && cents(1).abs() < 2.0, "{:?}", account.cents);
+        let kinds: Vec<&str> = account.findings.iter().map(|f| f.kind).collect();
+        for kind in ["tuning", "out of tune", "silent notes", "stuck note"] {
+            assert!(kinds.contains(&kind), "{kind} is not in {kinds:?}");
+        }
+        let report = heard.report(true, &[]);
+        assert!(report.contains("flat A4 and true A4 are"), "{report}");
+        assert!(report.contains("A note of true makes no sound, at beat 16"), "{report}");
+        assert!(report.contains("flat sounds on for 13 s after its last note at beat 6"), "{report}");
+        let json = heard.json("a.song", &[]);
+        assert!(json.contains("\"silent_notes\": [\"beat 16\"]"), "{json}");
+    }
+
+    #[test]
+    fn a_wish_for_a_balance_names_the_fader() {
+        let mut heard = song(&[
+            ("lead", 1, &|t| both(0.1 * sine(1000.0, t))),
+            ("pads", 2, &|t| both(0.1 * sine(1100.0, t))),
+        ]);
+        heard.tracks[0].fader = 0.5;
+        let wish = findings::Wish::read("lead over pads by 6").unwrap();
+        let granted = heard.grant(&wish).unwrap();
+        assert!(granted.now.abs() < 0.5, "{}", granted.now);
+        assert!((granted.either[0].2 - 1.0).abs() < 0.06 && (granted.either[1].2 - 0.5).abs() < 0.03);
+        assert!(heard.report(false, &[granted]).contains("lead gain="));
+        assert!(heard.grant(&findings::Wish::read("lead over bass by 6").unwrap()).is_err());
     }
 
     #[test]
@@ -907,31 +1169,52 @@ mod tests {
         .unwrap();
         let channels: Vec<u16> = song.tracks.iter().map(|t| t.1).collect();
         let mut heard = Vec::new();
-        play(&song, &channels, |_, _, out| heard.push(out));
+        play(&song, &channels, &Cut::default(), |b| heard.extend(b.out.iter().map(|o| o.0)));
         assert_eq!(heard, crate::song::render_offline(&song, RATE).collect::<Vec<_>>());
 
-        let heard = hear(&song);
+        let heard = hear(&song, &Cut::default());
         let names: Vec<&str> = heard.tracks.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["beat", "low", "high"]);
-        let level = |t: usize| db(heard.tracks[t].ear.level(&heard.bank));
+        let level = |t: usize| db(heard.tracks[t].ear.level(&heard.bank, heard.tracks[t].ear.whole()));
         assert!(level(1) - level(2) > 10.0, "{} {}", level(1), level(2));
-        assert!(heard.report().contains("LUFS"));
+        assert!(heard.report(false, &[]).contains("LUFS"));
+    }
+
+    /// `--range` hears what a render of that range has, and calls its places
+    /// by their names in the whole song; bars count where the song counts.
+    #[test]
+    fn a_range_keeps_its_place_in_the_song() {
+        let text = "bpm 120\nmeter 3/4\ntail 0.5\nsection A m1..m5\nsection B m5..m9\n\
+                    track low gain=0.5\n(A2:1 C3:2)x8\ntrack high gain=0.25\n>B (A4:3)x4\n\
+                    automate high.gain\n0.25 >m7 0.5\n";
+        let mut song = crate::song::parse_song_text(text).unwrap();
+        let audition = Audition { range: Some("B".into()), ..Audition::default() };
+        let cut = audition.cut(&mut song).unwrap();
+        let heard = hear(&song, &cut);
+        assert_eq!(heard.mix.samples, 288_000);
+        assert_eq!(heard.sections.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), ["B"]);
+        assert_eq!((heard.span(&(4..6)), heard.moment(1.75)), ("m5..m7".into(), "m6+0.5".into()));
+        assert!((heard.tracks[0].fader, heard.tracks[0].rides) == (0.5, false));
+        assert!((heard.tracks[1].fader, heard.tracks[1].rides) == (0.25, true));
+        assert_eq!(heard.onsets.iter().filter(|o| o.0 == heard.tracks[1].channel).count(), 4);
+        assert!(heard.report(false, &[]).contains("LUFS"));
     }
 
     #[test]
     fn it_knows_a_mix_fader_that_is_written() {
         let fader = |line: &str| {
             let text = format!("bpm 120\ntail 0\ntrack a\nC4:4\n{line}");
-            hear(&crate::song::parse_song_text(&text).unwrap()).mix_fader
+            hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default()).mix_gain
         };
-        assert!(!fader("") && !fader("bus mix duck=0.1\n"));
-        assert!(fader("bus mix gain=0.8\n") && fader("bus mix\nautomate mix.gain\n0.2 1:4\n"));
+        assert_eq!([fader(""), fader("bus mix duck=0.1\n")], [(1.0, false); 2]);
+        assert_eq!(fader("bus mix gain=0.8\n"), (0.8, false));
+        assert_eq!(fader("bus mix\nautomate mix.gain\n0.2 1:4\n"), (0.2, true));
     }
 
     #[test]
     fn a_song_without_notes_is_called_silent() {
         // (a text with rests and nothing else is refused before it gets here)
         let song = crate::song::parse_song_text("bpm 120\ntail 2\nautomate waveform\n1\ntrack a\nR:4\n").unwrap();
-        assert!(hear(&song).report().contains("silent"));
+        assert!(hear(&song, &Cut::default()).report(false, &[]).contains("silent"));
     }
 }

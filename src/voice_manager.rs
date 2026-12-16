@@ -3632,6 +3632,11 @@ impl VoiceManager {
         self.stems.as_ref().map_or(&[], |s| &s.frames)
     }
 
+    /// The gain the master limiter held the last sample at (1: nothing).
+    pub(crate) fn limiter_holds(&self) -> f32 {
+        self.master_peak.holding()
+    }
+
     pub fn render_next(&mut self) -> (f32, f32) {
         let desk = self.desk_next();
         let master = self.master_effects(desk);

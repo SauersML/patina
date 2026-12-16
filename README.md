@@ -623,14 +623,23 @@ automate music.stutter_halve
 
 ## 👂 Listen
 
-`patina listen <song.song>` plays a song once, offline, and says in words what a mixing engineer would notice, with the tracks, the beats and a line to try:
+`patina listen <song.song>` plays a song once, offline, and says on one screen what you would otherwise need ears for (or an agent that has none):
 
-- a track that is **hidden**: under 15 % of its loudness is left among the others (two equally loud tracks in the same range leave each other about 25 %; in exactly the same range one 3 dB softer is already gone), with who covers it and at which frequencies. This is the partial loudness of Moore, Glasberg and Baer (1997), simplified
-- two tracks that are about equally strong (within 6 dB) in the same **low** band, for a quarter of the time or more
-- a track that loses more than 6 dB on **one loudspeaker**, because its two sides cancel
-- a mix so hot that the **output stage** rounds more than 1 dB off its peaks
+- the whole: length, loudness and its range, true peak, what the output stage or the limiter takes off, the low end on one loudspeaker
+- **every track**: its loudness in the mix while it plays, how much of it is **heard** among the others, how many of its **attacks** get through, what it loses in mono, where most of it is, and how far its held notes sound from their written pitch
+- **every track in every section**, in LUFS
+- **the three things most worth changing**, each with its place and something to paste, then the rest in a line each (`--all`: all of them, with advice)
 
-Above that is a line for each track: its level in the mix, how much of it is heard, its mono loss, and where most of it is. Places are written as `--range` takes them, so you can go and hear one. Not counted: reverb and echo, panning (two tracks apart count as on top of each other), and what is done to the whole mix (compressor, tape, `bus mix`). These are measurements: nobody has listened, and a mix may break every rule on purpose.
+What it finds: a track hidden behind another (under 15 % of its loudness left), attacks that drown, two tracks about equally strong (within 6 dB) in the same low band, sides that cancel in mono (more than 6 dB), a mix too hot for the output stage or a limiter that works hard, notes that make no sound, a track that sounds on after its last note, a song that stops while it still sounds, tracks out of tune with their score or with each other, two tracks a semitone apart for long, and held notes lost to the voice cap.
+
+```
+patina listen songs/first-rain.song
+patina listen song.song --range CHORUS                      # only that part, and only its time
+patina listen song.song --balance "lead over pads by 4"     # the gain= that gets you there
+patina listen song.song --json                              # the same for a program
+```
+
+Places are written as `--range` takes them (bars where the song has a `meter` line), so you can go and hear one. "Heard" is the partial loudness of Moore, Glasberg and Baer (1997), simplified: two equally loud tracks in the same range leave each other about 25 %, and in exactly the same range one 3 dB softer is already gone. An attack is judged the same way, by what it adds in its first 60 ms. Not counted: reverb and echo, panning (two tracks apart count as on top of each other), and what is done to the whole mix (compressor, tape, `bus mix`). These are measurements: nobody has listened, and a mix may break every rule on purpose.
 
 ## 🫨 Feel
 
