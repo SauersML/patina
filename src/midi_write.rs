@@ -141,16 +141,17 @@ enum Order {
 
 /// Write the song in the file `from` to `path`, up to the end of the range
 /// and with the tracks that are asked for, and say what is in it.
-pub fn export(mut song: Song, from: &str, asked: &Audition, path: &str) -> Result<(), String> {
-    let (heard, start, to) = asked.part(&song)?;
+pub fn export(song: &Song, from: &str, asked: &Audition, path: &str) -> Result<(), String> {
+    let (heard, start, to) = asked.part(song)?;
     if start > 0.0 {
         return Err("a MIDI file starts where the song does: --range ..CHORUS, or 0..64".into());
     }
+    let mut tracks = song.tracks.clone();
     if let Some(heard) = heard {
-        song.tracks.retain(|t| heard.contains(&t.1));
+        tracks.retain(|t| heard.contains(&t.1));
     }
     let name = std::path::Path::new(from).file_stem().map_or("".into(), |n| n.to_string_lossy());
-    let written = write(&song, &name, to)?;
+    let written = write_tracks(song, &tracks, &name, to)?;
     std::fs::write(path, &written.bytes).map_err(|e| format!("could not write '{path}': {e}"))?;
     println!("{path}: {} bars", written.bars);
     // (tracks that are missing for one reason share a line)
@@ -180,6 +181,17 @@ pub fn export(mut song: Song, from: &str, asked: &Audition, path: &str) -> Resul
 /// Nothing stands on the last bar line, which would open another bar: a note
 /// that reaches it ends a tick before.
 pub fn write(song: &Song, name: &str, to: Option<f64>) -> Result<Written, String> {
+    write_tracks(song, &song.tracks, name, to)
+}
+
+/// `write` with some of the song's tracks: the others are neither in the file
+/// nor in what is said about it.
+pub fn write_tracks(
+    song: &Song,
+    chosen: &[(String, u16)],
+    name: &str,
+    to: Option<f64>,
+) -> Result<Written, String> {
     let ticks = Ticks::of(song);
     let bars = &song.clock.bars;
     let is_note = |k: &EventKind| matches!(k, EventKind::NoteOn { .. } | EventKind::NoteOff { .. });
@@ -213,7 +225,7 @@ pub fn write(song: &Song, name: &str, to: Option<f64>) -> Result<Written, String
     let mut file = Smf::new(Header::new(Format::Parallel, Timing::Metrical(u15::from(PER_BEAT))));
     file.tracks.push(chunk(head));
     let mut tracks: Vec<Track> = Vec::new();
-    for (name, channel) in &song.tracks {
+    for (name, channel) in chosen {
         if crate::voice_manager::bus_for_channel(*channel).is_some() {
             continue;
         }
@@ -753,5 +765,10 @@ mod tests {
                 ("tape", "recordings, audio only"),
             ]
         );
+        // of two chosen ones the song is as long, and nothing is said of the rest
+        let two = write_tracks(&song, &[song.tracks[4].clone(), song.tracks[1].clone()], "two", None).unwrap();
+        assert_eq!(two.bars, write(&song, "all", None).unwrap().bars);
+        assert_eq!(two.tracks.iter().map(|t| (&*t.name, t.notes)).collect::<Vec<_>>(), [("gtr", 0), ("hats", 9)]);
+        assert_eq!(read(&two.bytes).len(), 2);
     }
 }
