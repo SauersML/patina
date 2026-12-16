@@ -6,14 +6,16 @@
 patina --play x.song --render out.wav               # the song as a WAV, its peak at -1 dBFS
 patina --play x.song --render out.wav --lufs -14    # ... at a loudness instead
 patina --play x.song --render-stems stems/          # one WAV for each track
+patina --play x.song --multitrack parts/            # files to mix somewhere else
 ```
 
 - **Loudness**: peak, RMS and LUFS are printed either way, and `--no-normalize` keeps the engine's own gain. `--lufs` (−40 to −5) turns the mix up into a look-ahead limiter with its true peak at −1 dBTP and prints how much that took off. −14 is what Spotify plays at; for louder masters they advise a true peak under −2 dBTP, which patina does not do for you. At most 12 dB come off a peak, then it warns. That is where patina stops, not a recommendation.
-- **Stems** go through the whole engine, each with its share of the sends and a master chain of its own, not normalized, with a table of their levels.
+- **Stems** go through the whole engine, each with its share of the sends and a master chain of its own, not normalized, with a table of their levels. Each has been through a compressor and a tape of its own, so they don't add up to the mix.
+- **`--multitrack`** writes what does: each track after its fader (a group bus stands for its tracks), and `rooms.wav` with what the reverb, the echo and the other effects made of them all. At unity they add up to what the mix's bus compressor hears, and patina prints how exactly. That compressor, the tape and all that follows are yours to redo; it lists which of them the song uses.
 - `--bits 16` and `--bits 24` write dithered PCM instead of 32-bit float. `--threads N` (default: every core) changes the time it takes, never a sample.
 - **Too many notes**: a render has 64 voices (and 24 tape heads). When a note finds them all sounding it cuts another, and patina says which track lost one, and when.
 
-These work with `--say` too, except stems.
+These work with `--say` too, except stems and `--multitrack`.
 
 ## Part of a song
 
