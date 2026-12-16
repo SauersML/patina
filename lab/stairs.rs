@@ -1,5 +1,6 @@
 //! Lab only: a host's automation through the plugin's knobs.
 //!     stairs OUTDIR     every knob swept, as raw f32 stereo
+//!     stairs pair OUTDIR   something to listen to, with blocks of 1024
 //!     stairs time       what a frame costs with all of them moving
 //!     stairs hiss       how quiet it gets after a note, with a worn tape (for #70)
 //! (lines marked @base or @head are for that side alone; the workflow drops the others)
@@ -114,30 +115,68 @@ fn sweep(defs: &[ParamDef], s: &Sweep, every: usize) -> Vec<f32> {
     out
 }
 
-/// Something to listen to: a held chord, and four moves a player would draw
-fn listen(defs: &[ParamDef]) -> Vec<f32> {
+/// The host's block in the pair for listening
+const PAIR: usize = 1024;
+/// A held chord, still for a second, then a curve up and down twice a second for four, then still again.
+/// Knob, at rest, at the other end, what else is turned
+const CHORDS: &[(&str, f32, f32, &[(&str, f32)])] = &[
+    ("osc1_level", 1.0, 0.1, &[("waveform", 3.0)]),
+    ("detune", 0.0, 30.0, &[("waveform", SAW), ("osc2_wave", SAW), ("osc2_level", 0.8)]),
+    ("pulse_width", 0.5, 0.9, &[("waveform", 1.0)]),
+];
+
+fn chord(defs: &[ParamDef], id: &str, rest: f32, far: f32, also: &[(&str, f32)]) -> Vec<f32> {
     let (mut vm, mut knobs) = (host_params::engine(RATE), Knobs::new(defs));
-    let mut values = stage(defs, &[("waveform", 1.0), ("cutoff", 3000.0), ("volume", 0.6), ("pulse_width", 0.5),
-        ("osc2_wave", SAW), ("osc2_level", 0.0), ("echo_time", 0.35), ("echo_feedback", 0.4)]);
+    let (mut values, knob) = (stage(defs, also), at(defs, id));
+    values[at(defs, "cutoff")] = 3000.0;
+    values[at(defs, "volume")] = 0.4;
     let mut out = Vec::new();
-    for i in 0..(16.0 * RATE) as usize {
-        let (t, now) = (i as f32 / RATE, i % BLOCK == 0);
-        if now {
-            let part = (t / 4.0) as usize;
-            let mut set = |id: &str, x: f32| values[at(defs, id)] = x;
-            // Oscillator 2 swells in and out; the pulse breathes; oscillator 2 climbs an octave and falls; the mix
-            // drops out of a wall of reverb and comes back
-            set("osc2_level", if part == 0 { curve(t, 0.0, 1.0, false) } else { 0.6 });
-            set("pulse_width", if part == 1 { curve(t, 0.1, 0.9, false) } else { 0.5 });
-            set("osc2_pitch", if part == 2 { curve(t / 4.0, 0.0, 12.0, false) } else { 0.0 });
-            set("reverb_wet", if part == 3 { curve(t, 0.0, 1.0, false) } else { 0.0 });
+    for i in 0..(6.0 * RATE) as usize {
+        if i % PAIR == 0 {
+            let t = i as f32 / RATE;
+            values[knob] = if (1.0..5.0).contains(&t) { curve(t - 1.0, rest, far, false) } else { rest };
             knobs.turn(defs, &mut vm, |k| values[k]); //@base
-            knobs.turn(defs, &mut vm, BLOCK, |k| values[k]); //@head
+            knobs.turn(defs, &mut vm, PAIR, |k| values[k]); //@head
         }
         if i == 100 {
             for n in [45, 57, 61, 64] {
                 host_params::note_on(&mut vm, 0, n, 0.8);
             }
+        }
+        knobs.glide(defs, &mut vm); //@head
+        let (l, r) = vm.render_next();
+        out.extend([l, r]);
+    }
+    out
+}
+
+/// Four bars of an electric piano at 120, its echo opening from nothing to 0.7, and three seconds to ring out
+fn opening_echo(defs: &[ParamDef]) -> Vec<f32> {
+    const HALF_BEAT: usize = 12000;
+    const BARS: [[u8; 3]; 4] = [[57, 60, 64], [53, 57, 60], [55, 60, 64], [55, 59, 62]];
+    let (mut vm, mut knobs) = (host_params::engine(RATE), Knobs::new(defs));
+    let mut values = host_params::patch_values(defs, include_str!("../patches/feltkeys.patch")).unwrap();
+    values[at(defs, "echo_time")] = 0.375;
+    values[at(defs, "echo_feedback")] = 0.45;
+    let echo = at(defs, "echo");
+    // (the chord that starts or ends this many samples in: on 1, on the and of 2, on 4)
+    let hit = |i: usize| {
+        let half = i / HALF_BEAT;
+        let on = i % HALF_BEAT == 0 && half < 32 && [0, 3, 6].contains(&(half % 8));
+        on.then(|| BARS[half / 8])
+    };
+    let mut out = Vec::new();
+    for i in 0..(11.0 * RATE) as usize {
+        if i % PAIR == 0 {
+            values[echo] = 0.7 * (i as f32 / RATE / 8.0).min(1.0);
+            knobs.turn(defs, &mut vm, |k| values[k]); //@base
+            knobs.turn(defs, &mut vm, PAIR, |k| values[k]); //@head
+        }
+        for n in i.checked_sub(100).and_then(hit).into_iter().flatten() {
+            host_params::note_on(&mut vm, 0, n, 0.8);
+        }
+        for n in i.checked_sub(9700).and_then(hit).into_iter().flatten() {
+            host_params::note_off(&mut vm, 0, n);
         }
         knobs.glide(defs, &mut vm); //@head
         let (l, r) = vm.render_next();
@@ -229,11 +268,19 @@ fn main() {
     if to == "hiss" {
         return hiss(&defs);
     }
+    if to == "pair" {
+        let to = std::env::args().nth(2).expect("pair OUTDIR");
+        std::fs::create_dir_all(&to).unwrap();
+        for &(id, rest, far, also) in CHORDS {
+            save(format!("{to}/chord-{id}.f32"), &chord(&defs, id, rest, far, also));
+        }
+        save(format!("{to}/echo-opens.f32"), &opening_echo(&defs));
+        return;
+    }
     std::fs::create_dir_all(&to).unwrap();
     for s in SWEEPS {
         for (name, every) in [("stairs", BLOCK), ("smooth", 1), ("still", 0)] {
             save(format!("{to}/{}.{name}.f32", s.0), &sweep(&defs, s, every));
         }
     }
-    save(format!("{to}/listen.f32"), &listen(&defs));
 }

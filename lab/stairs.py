@@ -1,10 +1,10 @@
-"""stairs.py BASE HEAD OUT: clicks at the block edges of a host's automation, before and after.
+"""stairs.py BASE HEAD: clicks at the block edges of a host's automation, before and after.
 
 A block is 512 frames. At each edge the knob jumps, so a click is a burst above 5 kHz in the first 1.5 ms that is at
 least twice (6 dB) the strongest 1.5 ms in the rest of that block. "edge over rest" is the mean of that burst's level
 over the mean of the rest, in dB: 0 when nothing happens at the edges.
 """
-import sys, wave
+import sys
 import numpy as np
 
 RATE, BLOCK, FRAME = 48000, 512, 72
@@ -28,13 +28,8 @@ def edges(x):
     db = lambda v: 10 * np.log10(v)
     return int(clicks.sum()), n, db(first.mean() / rest.mean()), db(first.max())
 
-def save(path, x, gain):
-    with wave.open(path, "wb") as w:
-        w.setnchannels(2); w.setsampwidth(2); w.setframerate(RATE)
-        w.writeframes((np.clip(x * gain, -1, 1) * 32767).astype("<i2").tobytes())
-
-def main(base, head, out):
-    import glob, os
+def main(base, head):
+    import os
     order = [l.split('"')[1] for l in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "stairs.rs"))
              if l.startswith('    ("') and l.rstrip().endswith("),")]
     print(f"{'knob':16} {'clicks before':>14} {'after':>6} {'smooth':>7} {'still':>6}   edge over rest, dB: before after smooth   loudest burst, dBFS: before after")
@@ -49,13 +44,6 @@ def main(base, head, out):
         total = [t + x[0] for t, x in zip(total, e)]
         print(f"{knob:16} {e[0][0]:>8}/{e[0][1]:<5} {e[1][0]:>6} {e[2][0]:>7} {e[3][0]:>6} {e[0][2]:>27.1f} {e[1][2]:5.1f} {e[2][2]:6.1f} {e[0][3]:>29.0f} {e[1][3]:5.0f}{same}{silent}")
     print("all", *total)
-    os.makedirs(out, exist_ok=True)
-    a, b = load(f"{base}/listen.f32"), load(f"{head}/listen.f32")
-    rms = [np.sqrt((x ** 2).mean()) for x in (a, b)]
-    g = 0.7 / max(np.abs(a).max(), np.abs(b).max() * rms[0] / rms[1])
-    save(f"{out}/before.wav", a, g)
-    save(f"{out}/after.wav", b, g * rms[0] / rms[1])
-    print(f"listen: levels {20*np.log10(rms[0]):.2f} and {20*np.log10(rms[1]):.2f} dB, matched")
 
 if __name__ == "__main__":
     main(*sys.argv[1:])
