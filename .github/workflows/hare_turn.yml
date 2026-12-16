@@ -1,0 +1,25 @@
+name: hare turn
+# A throwaway: the piano's string loop by itself, on three kinds of machine. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-turn"]
+permissions: { contents: read }
+concurrency: { group: hare-turn, cancel-in-progress: true }
+jobs:
+  turn:
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-latest, ubuntu-24.04, ubuntu-24.04-arm] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The loop by itself
+        run: |
+          uname -m; sysctl -n machdep.cpu.brand_string 2>/dev/null || lscpu | grep 'Model name'
+          rustc --version
+          cd hare; rustc -C opt-level=3 -C codegen-units=1 --edition 2021 turn.rs -o turn
+          rustc -C opt-level=3 -C codegen-units=1 --edition 2021 --emit asm turn.rs -o turn.s
+          ./turn; echo; ./turn; echo; python3 count.py turn.s
