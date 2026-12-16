@@ -39,6 +39,10 @@ const CASES: &[(&str, &str)] = &[
     ("guitar", "track t guitar=steel\nC:4=d.du.udu"),
     // (every fret moves, twice in the measured second)
     ("changes", "track t guitar=steel\nF:0.5=d Bm:0.5=d F:0.5=d Bm:0.5=d F:0.5=d Bm:0.5=d"),
+    ("changes-n", "track t guitar=nylon\nF:0.5=d Bm:0.5=d F:0.5=d Bm:0.5=d F:0.5=d Bm:0.5=d"),
+    // a pick, then a finger, on the lowest string, a quarter block later each time
+    ("low-pick", "track t guitar=steel\n(6/0:0.2513)x12"),
+    ("low-finger", "track t guitar=nylon\n(6/0:0.2513)x12"),
     ("piano", "track t piano\n[C2 C3 G3 E4]:1 [G2 B3 D4 G4]:1 [A2 C4 E4 A4]:1 [F2 A3 C4 F4]:1"),
     ("drums", "track t kit=909 len=0.125\n([BD CH] CH [SD OH] CH [BD CP] CH [SD RS] CH)x4"),
     (
