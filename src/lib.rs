@@ -57,6 +57,7 @@ pub mod inserts;
 mod lanes;
 pub mod lfo;
 pub mod limiter;
+pub mod listen;
 pub mod noise;
 pub mod oscillator;
 mod oxide;

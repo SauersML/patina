@@ -12,7 +12,7 @@ use std::io::{BufWriter, Error, ErrorKind, Read, Result, Seek, SeekFrom, Write};
 /// A one-hour bounce needs ~288 KB of block history instead of 1.38 GB
 /// of weighted samples. Block energies retain exact two-stage gating.
 #[derive(Default)]
-struct Meter {
+pub(crate) struct Meter {
     filters: [[f64; 8]; 2],
     hop_energy: f64,
     hops: [f64; 4],
@@ -24,7 +24,7 @@ struct Meter {
 }
 
 impl Meter {
-    fn push(&mut self, (l, r): (f32, f32)) {
+    pub(crate) fn push(&mut self, (l, r): (f32, f32)) {
         const B1: [f64; 3] = [1.53512485958697, -2.69169618940638, 1.19839281085285];
         const A1: [f64; 2] = [-1.69065929318241, 0.73248077421585];
         const A2: [f64; 2] = [-1.99004745483398, 0.99007225036621];
@@ -51,7 +51,7 @@ impl Meter {
         }
     }
 
-    fn levels(&self, gain: f32) -> (f32, f32, f32) {
+    pub(crate) fn levels(&self, gain: f32) -> (f32, f32, f32) {
         let gain_sq = gain as f64 * gain as f64;
         let peak = 20.0 * (self.peak * gain).max(1e-9).log10();
         let rms = 10.0

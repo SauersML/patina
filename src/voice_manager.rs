@@ -893,8 +893,8 @@ impl SendBus {
 /// (pipeline.rs) or run several master chains off one desk (stems).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BusFrame {
-    left: f32,
-    right: f32,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
     sends: SendBus,
     /// `bus mix`'s fader, duck and shaper this sample; None without one.
     mix_gain: Option<f32>,
