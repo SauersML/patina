@@ -794,6 +794,8 @@ pub struct SamplerBank {
 
 impl SamplerBank {
     pub fn new(sample_rate: f32) -> Self {
+        // Built now, not in the audio callback that plays the first sample
+        sinc_table();
         Self {
             sample_rate,
             slots: (0..MAX_SLOTS).map(|_| None).collect(),
