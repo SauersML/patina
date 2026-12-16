@@ -21,6 +21,7 @@ impl eframe::App for SynthApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.midi_scanned_at.elapsed() >= MIDI_RESCAN_EVERY {
             self.midi.refresh();
+            self.ui.set_midi_missing(self.midi.missing());
             self.midi_scanned_at = Instant::now();
         }
         // Keep ticking even when the panel is idle so a hot-plugged keyboard
