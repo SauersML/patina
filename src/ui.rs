@@ -704,6 +704,8 @@ impl SynthUI {
         {
             self.shift_octave(-1);
         }
+        ui.add_space(4.0);
+        self.panel.volume(ui);
         ui.add_space(8.0);
         let word = |word: &str, on: bool| {
             let color = if on { TOUCH } else { TXT_MID };

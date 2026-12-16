@@ -90,6 +90,12 @@ impl EditorState {
                 );
                 let tabs = pos2(name.right() + 24.0, rail.top() + 6.0);
                 self.panel.tabs(ui, tabs, 116.0);
+                let layout = egui::Layout::right_to_left(egui::Align::Center);
+                let right = rail
+                    .with_min_x(rail.right() - 200.0)
+                    .with_max_x(rail.right() - 24.0);
+                let bar = egui::UiBuilder::new().max_rect(right).layout(layout);
+                self.panel.volume(&mut ui.new_child(bar));
                 self.panel.show(ui, page.shrink2(vec2(24.0, 10.0)), None);
             });
 
