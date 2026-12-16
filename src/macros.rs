@@ -187,7 +187,7 @@ fn is_log(param: Param) -> bool {
 /// built when it is first used, and a plug-in is handed its patches on the
 /// audio thread. A song's macros come before the song plays, and move that too.
 /// (So with the compressor: the panel's is there, a track's is on its strip.)
-fn in_a_patch(param: Param) -> bool {
+pub(crate) fn in_a_patch(param: Param) -> bool {
     on_card(param)
         || (param.read(&ParamValues::default()).is_some() && !param.is_strip_comp_knob())
         || at_rest(param).is_some()
@@ -311,11 +311,22 @@ impl Default for Wiring {
 impl Wiring {
     /// The macros in a patch's text.
     pub fn of_patch(text: &str) -> Result<Self, String> {
+        Self::read(text, false)
+    }
+
+    /// The macros in what a plug-in saved. One may have no knobs there: in the
+    /// song it comes from it moved what no plug-in has, and it keeps its place
+    /// in the list.
+    pub fn of_state(text: &str) -> Result<Self, String> {
+        Self::read(text, true)
+    }
+
+    fn read(text: &str, bare: bool) -> Result<Self, String> {
         let mut wiring = Self::default();
         for (no, raw) in text.lines().enumerate() {
             let line = strip_comment(raw).trim();
             if is_line(line) {
-                let read = wiring.add(line).and_then(|()| wiring.fits_a_patch());
+                let read = wiring.take(line, bare).and_then(|()| wiring.fits_a_patch());
                 read.map_err(|e| format!("line {}: {e}", no + 1))?;
             }
         }
@@ -375,6 +386,11 @@ impl Wiring {
 
     /// Read `macro NAME[=START] [wheel] KNOB=FROM..TO[@CURVE] ...`.
     pub fn add(&mut self, line: &str) -> Result<(), String> {
+        self.take(line, false)
+    }
+
+    /// `bare`: the line may name no knob.
+    fn take(&mut self, line: &str, bare: bool) -> Result<(), String> {
         let usage = "a macro reads `macro growl=0.4 cutoff=200..6000 shaper=0..24`";
         let mut words = line.split_whitespace().skip(1);
         let head = words.next().ok_or(usage)?;
@@ -384,7 +400,7 @@ impl Wiring {
             .ok_or_else(|| format!("{head}: a macro starts at a number from 0 to 1"))?;
         let (wheel, knobs): (Vec<&str>, Vec<&str>) = words.partition(|&w| w == "wheel");
         let wheel = !wheel.is_empty();
-        if knobs.is_empty() {
+        if knobs.is_empty() && !bare {
             return Err(usage.into());
         }
         if self.find(name).is_some() {

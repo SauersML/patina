@@ -2224,6 +2224,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 for (param, value) in wiring.settings(&line) {
                     if param.macro_slot().is_none() {
                         lane_target("macro", &on(param.name()), &track_channels, &instruments, &[]).map_err(&err)?;
+                        if let Param::Knob(_) = lane_param(channel, param.name(), &instruments).map_err(&err)? {
+                            return Err(err(format!("macro {name}: {} is the synth block's own, and a macro can't move that yet", param.name())));
+                        }
                     }
                     events.push((0.0, 1, param_event(param, value, channel)));
                 }
@@ -4807,7 +4810,7 @@ fn lane_param(channel: u16, name: &str, instruments: &[crate::physical::Instrume
         None => format!("unknown parameter '{name}'"),
     })?;
     // (the panel's voice knobs turn nothing on a synth track but its gate)
-    let panel = param.apply_to_params(&mut ParamValues::default(), param.range().0);
+    let panel = param.macro_slot().is_none() && param.apply_to_params(&mut ParamValues::default(), param.range().0);
     match synth {
         Some(s) if panel && !matches!(param, Param::Attack | Param::Release) => {
             Err(format!("'{name}' is a knob of the panel's synth, which this track doesn't play: {}", s.knob_names()))

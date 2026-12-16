@@ -912,9 +912,25 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
 }
 
 /// The knobs as the Audio Unit saves them: one line for each, `<id> <value>`.
-/// `{:?}` on f32 round-trips exactly through str::parse.
-pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32) -> String {
-    defs.iter().enumerate().map(|(i, def)| format!("{} {:?}\n", def.id(), value(i))).collect()
+/// `{:?}` on f32 round-trips exactly through str::parse. Then the `macro`
+/// lines, which an older Patina skips.
+pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32, wiring: &Wiring) -> String {
+    let knobs: String = defs.iter().enumerate().map(|(i, def)| format!("{} {:?}\n", def.id(), value(i))).collect();
+    knobs + &wiring.text(&wiring.starts())
+}
+
+/// What a host calls entry `i` of `defs`: a macro goes by the name its patch
+/// gives it. (One that is called like a knob says what it is, because people
+/// and `--export-logic` find a knob by its name.)
+pub fn title(defs: &[ParamDef], i: usize, wiring: &Wiring) -> String {
+    let Some((_, name, _)) = wiring.macros().find(|m| m.0 == defs[i].param()) else {
+        return defs[i].name().to_string();
+    };
+    let title = name.title();
+    match defs.iter().any(|def| def.name().eq_ignore_ascii_case(&title)) {
+        true => format!("{title} (macro)"),
+        false => title,
+    }
 }
 
 /// Route one MIDI note-on to the keyboard voices or, on GM channel 10
@@ -1569,6 +1585,17 @@ mod tests {
         assert!(again("macro a cutoff=200..900\n").is_empty());
         assert_eq!(again("macro b resonance=0..1\n"), ["cutoff", "resonance"]);
         assert_eq!(again(""), ["resonance"]);
+    }
+
+    /// No two entries of a host's list have one name, whatever a patch calls its
+    /// macros.
+    #[test]
+    fn a_macro_called_like_a_knob_says_so() {
+        let defs = param_defs();
+        let wiring = Wiring::of_patch("macro filter_cutoff cutoff=200..900\nmacro hi_mid resonance=0..1\n").unwrap();
+        let at = |param: Param| defs.iter().position(|d| d.param() == param).unwrap();
+        let titles = [Param::Macro1, Param::Macro2, Param::Macro3, Param::Cutoff].map(|p| title(&defs, at(p), &wiring));
+        assert_eq!(titles, ["Filter cutoff (macro)", "Hi mid", defs[at(Param::Macro3)].name(), "Filter Cutoff"]);
     }
 
     /// Under a held note a sound with a macro comes in, and goes, as one does

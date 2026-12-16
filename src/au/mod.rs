@@ -310,10 +310,7 @@ impl AuUnit {
     /// gives it. (Its place in the list never moves: hosts store automation
     /// by it.)
     fn title(&self, id: usize) -> String {
-        let def = &self.defs[id];
-        let wiring = self.wiring();
-        let own = wiring.macros().find(|&(param, ..)| param == def.param());
-        own.map_or_else(|| def.name().to_string(), |(_, name, _)| name.title())
+        crate::host_params::title(&self.defs, id, &self.wiring())
     }
 
     /// Tell the host if the latency is not what it was last told. Not from the
@@ -389,7 +386,7 @@ impl AuUnit {
             CFRelease(k);
             CFRelease(v);
 
-            let blob = crate::host_params::state_text(&self.defs, |i| self.value(i));
+            let blob = crate::host_params::state_text(&self.defs, |i| self.value(i), &self.wiring());
             let k = cfstring("data");
             let d = CFDataCreate(kCFAllocatorDefault, blob.as_ptr(), blob.len() as CFIndex);
             CFDictionarySetValue(dict, k, d);
@@ -435,7 +432,7 @@ impl AuUnit {
                 let len = CFDataGetLength(data).max(0) as usize;
                 let bytes = std::slice::from_raw_parts(ptr, len);
                 if let Ok(text) = std::str::from_utf8(bytes) {
-                    wiring = Wiring::of_patch(text).unwrap_or_default();
+                    wiring = Wiring::of_state(text).unwrap_or_default();
                     for line in text.lines() {
                         let mut parts = line.splitn(2, ' ');
                         let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
@@ -2355,7 +2352,7 @@ mod tests {
             })
             .collect();
         let subtype = String::from_utf8(AU_SUBTYPE.to_be_bytes().into()).unwrap();
-        let knobs = crate::host_params::state_text(&unit.defs, |i| wanted[i]);
+        let knobs = crate::host_params::state_text(&unit.defs, |i| wanted[i], &Wiring::default());
         let preset = crate::aupreset::preset(&subtype, "pad & <co>", &knobs);
         unsafe {
             let data = CFDataCreate(kCFAllocatorDefault, preset.as_ptr(), preset.len() as CFIndex);
