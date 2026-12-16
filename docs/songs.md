@@ -136,7 +136,7 @@ beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 `set reverb_wet=0.2 lead.cutoff=900` sets knobs that stay put, any number on a line,
 under the `track` line they belong to. A lane written after it takes over.
 
-**The room is on unless the song turns it off.** `reverb_wet` starts at 0.5 and sends
+**The room is on unless the song turns it off.** `reverb_wet` starts at 0.3 and sends
 the whole mix into the reverb, dry recordings too. A render of a song that never
 mentions it says `room: on`. For a dry song write `set reverb_wet=0`; for reverb on
 one track only, write that and then `reverb_send=` on the track
