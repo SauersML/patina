@@ -549,3 +549,4 @@ automate limit
 -3
 automate limit_ceiling
 -1.2
+limit_holds samples
