@@ -745,6 +745,10 @@ impl SynthUI {
         // still use their normal write path when the player interacts.
         if let Some(vm) = self.voice_manager.try_lock() {
             self.display.capture(&vm);
+            // (`--watch` brings an engine whose tracks may have other numbers)
+            if vm.keys_offers() != self.offers {
+                self.offers = vm.keys_offers().to_vec();
+            }
         }
         // Delayed repaints make egui's stable_dt use its 60 Hz prediction.
         // Use elapsed time so metering and fades keep their duration at 10/30 Hz.
