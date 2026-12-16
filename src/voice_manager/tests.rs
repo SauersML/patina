@@ -130,6 +130,18 @@ fn a_bare_strip_is_not_asked_and_an_insert_always_is() {
     assert!(vm.channel_mix[&1].rings_on());
 }
 
+/// However many strips a song has, the panel's own fits in without asking for
+/// memory.
+#[test]
+fn there_is_room_for_the_panels_strip() {
+    let mut vm = VoiceManager::new(48_000.0, 1);
+    for channel in 1..=30 {
+        vm.plain_strip(channel);
+        vm.make_room_for_the_panel();
+        assert!(vm.channel_mix.capacity() > vm.channel_mix.len(), "{channel} strips fill the list");
+    }
+}
+
 /// A voice card that breaks falls silent, and the one beside it plays on and
 /// is heard.
 #[test]
