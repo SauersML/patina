@@ -897,8 +897,7 @@ impl GString {
                 let b = self.buzz[j];
                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
                 let wend = wz * (1.0 - b.x / self.len);
-                let (zn, zo) = dot2(sv, &self.qz[..k], &self.qz1[..k]);
-                let (zn, zo) = (wend + zn, wend + zo);
+                let zn = wend + dot(sv, &self.qz[..k]);
                 // a fret moved up under the string rises only as far as
                 // the string has left it room (see the header)
                 let mut clear = b.clear;
@@ -911,6 +910,8 @@ impl GString {
                 if pen <= 0.0 {
                     continue;
                 }
+                // (where it was a sample ago: only a fret it touches asks)
+                let zo = wend + dot(sv, &self.qz1[..k]);
                 let f = (self.kc * pen - self.rc * (zn - zo) / dt)
                     / (1.0 + self.kc * b.compliance + self.rc * b.compliance / dt);
                 if f <= 0.0 {
@@ -1472,29 +1473,27 @@ impl GString {
 /// Lanes of the partial sums in the dot products below (and `state_sums`).
 const LANES: usize = 4;
 
-/// (sum w a, sum w b) in LANES interleaved partial sums, added pairwise,
-/// then the tail: a fixed order, SIMD.
+/// sum w a in LANES interleaved partial sums, added pairwise, then the
+/// tail: a fixed order, SIMD.
 #[inline(always)]
-fn dot2(w: &[f64], a: &[f64], b: &[f64]) -> (f64, f64) {
+fn dot(w: &[f64], a: &[f64]) -> f64 {
     let k = w.len();
-    let (a, b) = (&a[..k], &b[..k]);
-    let (mut sa, mut sb) = ([0.0f64; LANES], [0.0f64; LANES]);
+    let a = &a[..k];
+    let mut s = [0.0f64; LANES];
     let whole = k - k % LANES;
-    for ((w4, a4), b4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)).zip(b.chunks_exact(LANES)) {
+    for (w4, a4) in w[..whole].chunks_exact(LANES).zip(a.chunks_exact(LANES)) {
         for l in 0..LANES {
-            sa[l] += a4[l] * w4[l];
-            sb[l] += b4[l] * w4[l];
+            s[l] += a4[l] * w4[l];
         }
     }
-    let (mut ra, mut rb) = ((sa[0] + sa[1]) + (sa[2] + sa[3]), (sb[0] + sb[1]) + (sb[2] + sb[3]));
+    let mut r = (s[0] + s[1]) + (s[2] + s[3]);
     for i in whole..k {
-        ra += a[i] * w[i];
-        rb += b[i] * w[i];
+        r += a[i] * w[i];
     }
-    (ra, rb)
+    r
 }
 
-/// sum w (a - b), as `dot2`.
+/// sum w (a - b), as `dot`.
 #[inline(always)]
 fn dot_diff(w: &[f64], a: &[f64], b: &[f64]) -> f64 {
     let k = w.len();
