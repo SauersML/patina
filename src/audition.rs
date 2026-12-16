@@ -42,7 +42,7 @@ use std::collections::{HashMap, HashSet};
 /// has the measurements it was chosen by.
 pub const PREROLL_S: f64 = 3.0;
 /// A pluck older than this is not struck again for the pre-roll.
-const RING_S: f64 = 6.0;
+pub(crate) const RING_S: f64 = 6.0;
 
 /// What part of a song to render, and how: the flags `patina --render` and
 /// the `bounce` example share.
