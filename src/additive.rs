@@ -509,6 +509,10 @@ impl AdditiveInstrument {
         }
     }
 
+    pub fn stop(&mut self) {
+        self.voices.iter_mut().for_each(|v| v.held = false);
+    }
+
     pub fn bend(&mut self, key: u8, semitones: f32, seconds: f32, power: f32) {
         let sr = self.sr;
         for v in self.voices.iter_mut().filter(|v| v.held && v.key == key) {

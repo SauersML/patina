@@ -117,6 +117,8 @@ pub struct PianoInstrument {
     noises: Vec<Noise>,
     /// where the foot is, following `p.pedal` at a foot's speed
     foot: f32,
+    /// blocks the dampers stay down for, whatever the foot does (`stop`)
+    stopped: usize,
     /// blocks of quiet still owed to the responses' tails
     tail: usize,
     shelf: [f32; 2],
@@ -158,6 +160,7 @@ impl PianoInstrument {
             bus: vec![[0.0; BLOCK]; ZONES],
             noises: Vec::with_capacity(NOISES),
             foot: 0.0,
+            stopped: 0,
             tail: 0,
             shelf: [0.0; 2],
             air: 0.0,
@@ -177,6 +180,14 @@ impl PianoInstrument {
         if (KEY_LO..=KEY_HI).contains(&key) {
             self.todo.push((self.pos, Do::Off { key }));
         }
+    }
+
+    /// Every key up and every damper down for half a second, also under a
+    /// pedal. The pedal itself stays where the song has it.
+    pub fn stop(&mut self) {
+        let pos = self.pos;
+        self.todo.extend((KEY_LO..=KEY_HI).map(|key| (pos, Do::Off { key })));
+        self.stopped = (0.5 * self.sr) as usize / BLOCK;
     }
 
     /// No piano bends; a song may ask all the same (`C4:2>G3`).
@@ -353,7 +364,11 @@ impl PianoInstrument {
         }
         // the dampers' weight on the strings against the foot: all of it
         // until a third of the way, gone at seven tenths, light between
-        let rest = 1.0 - ((self.foot - 0.3) / 0.4).clamp(0.0, 1.0);
+        let mut rest = 1.0 - ((self.foot - 0.3) / 0.4).clamp(0.0, 1.0);
+        if self.stopped > 0 {
+            self.stopped -= 1;
+            rest = 1.0;
+        }
         let settle = (block_s / 0.022) as f32;
 
         for b in &mut self.bus {

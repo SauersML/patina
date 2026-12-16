@@ -1104,6 +1104,14 @@ impl SamplerBank {
         }
     }
 
+    /// Every head lets go, one-shots too, and fades over its slot's release.
+    pub fn stop(&mut self) {
+        for h in self.heads.iter_mut().filter(|h| h.stage != Stage::Off) {
+            h.held = false;
+            h.stage = Stage::Release;
+        }
+    }
+
     /// Mix all heads for one output sample, in volts. `pitch_mult` is the
     /// shared bend/vibrato bus ratio — tape speed follows the wheel.
     pub fn render_next(&mut self, pitch_mult: f32) -> (f32, f32) {

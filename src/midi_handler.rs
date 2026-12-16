@@ -228,7 +228,12 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
             // All sound off, all notes off
             if matches!(controller.as_int(), 120 | 123) {
                 *state.lock() = PortState::default();
-                vm.lock().all_notes_off();
+                let mut vm = vm.lock();
+                if controller.as_int() == 120 {
+                    vm.panic();
+                } else {
+                    vm.all_notes_off();
+                }
                 return;
             }
             if controller.as_int() == 64 {

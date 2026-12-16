@@ -3258,6 +3258,26 @@ impl VoiceManager {
         }
     }
 
+    /// Silence: MIDI's all-sound-off, OSC's panic. Every key comes up, the
+    /// player's and the song's, whatever pedal is down, and what would ring
+    /// on is stopped by hand: one-shot samples, undamped strings, gongs. A
+    /// song that plays goes on with its next notes.
+    pub fn panic(&mut self) {
+        self.all_notes_off();
+        for voice in self.voices.iter_mut().filter(|v| v.is_held()) {
+            voice.release();
+        }
+        for keys in self.held_keys.values_mut() {
+            keys.clear();
+        }
+        self.held_tune.clear();
+        self.vox.hush();
+        self.sampler.stop();
+        for instrument in self.instruments.iter_mut().flatten() {
+            instrument.stop();
+        }
+    }
+
     /// Let go of every gated card sounding `note` on the channels `on`
     /// selects. While their sustain pedal is down, released keys keep
     /// ringing: the release is deferred until the pedal lifts.
