@@ -58,6 +58,8 @@ pub struct Found {
     pub place: bool,
     /// ... and none that would give it another pitch.
     pub pitch: bool,
+    /// If one would: the written note it is sung over, if it may be that one.
+    pub over: Option<usize>,
 }
 
 /// Whether the written note begun last may go on.
@@ -256,13 +258,19 @@ fn read(score: &Score) -> Vec<Found> {
                     }
                 }
             }
-            judge(&readings, melody)
+            judge(&readings, melody, sung_over(&notes[i], melody))
         })
         .collect()
 }
 
+/// The written note that this one overlaps most.
+fn sung_over(n: &Note, melody: &[Written]) -> Option<usize> {
+    let over = |j: usize| n.end.min(melody[j].end) - n.start.max(melody[j].start);
+    (0..melody.len()).filter(|&j| over(j) > 0.0).max_by(|&a, &b| over(a).total_cmp(&over(b)))
+}
+
 /// The cheapest of a note's readings, and what is clear about it.
-fn judge(readings: &[(Part, f64)], melody: &[Written]) -> Found {
+fn judge(readings: &[(Part, f64)], melody: &[Written], over: Option<usize>) -> Found {
     let &(part, price) = readings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).expect("a note can be unwritten");
     let near = || readings.iter().filter(move |r| r.1 < price + CLEAR).map(|r| r.0);
     // (a piece and an unwritten note have no place of their own)
@@ -274,10 +282,14 @@ fn judge(readings: &[(Part, f64)], melody: &[Written]) -> Found {
         Part::Begins(j) | Part::Goes(j) => Some(melody[j].cents),
         Part::Unwritten => None,
     };
+    let clear = near().all(|p| pitch(p) == pitch(part));
+    // (what is best read as unwritten is not pulled to what is written there)
+    let over = over.filter(|_| !clear && part != Part::Unwritten);
     Found {
         part,
         place: near().all(|p| place(p) == place(part)),
-        pitch: near().all(|p| pitch(p) == pitch(part)),
+        pitch: clear,
+        over: over.filter(|&j| near().any(|p| p == Part::Begins(j) || p == Part::Goes(j))),
     }
 }
 
@@ -343,7 +355,7 @@ mod tests {
         let wrong = follow(&sung(&[(0.05, 0.4, 6310.0), (0.4, 0.9, 6300.0)]), &melody[..1]);
         assert!(parts(&wrong) == [Begins(0), Goes(0)] && wrong.iter().all(|f| f.pitch), "{:?}", wrong);
         let up = follow(&sung(&[(0.05, 0.4, 6000.0), (0.4, 0.9, 6100.0)]), &melody[..1]);
-        assert!(up[0].pitch && !up[1].pitch, "{:?}", up);
+        assert!(up[0].pitch && !up[1].pitch && up[1].over == Some(0), "{:?}", up);
     }
 
     /// Twelve notes of 0.4 s that go up and down by whole tones.
@@ -381,7 +393,7 @@ mod tests {
         notes.push((6.2, 6.4, 6100.0));
         notes.iter_mut().for_each(|n| n.2 -= 45.0);
         let found = follow(&sung(&notes), &written(&melody));
-        assert_eq!(found[12], Found { part: Begins(13), place: true, pitch: true });
+        assert_eq!(found[12], Found { part: Begins(13), place: true, pitch: true, over: None });
         // alone it could be either
         let alone = follow(&sung(&notes[12..]), &written(&melody[12..]));
         assert!(!alone[0].pitch, "{:?}", alone);
@@ -406,8 +418,8 @@ mod tests {
         let one = |start: f64| follow(&sung(&[(start, start + 0.2, 6000.0)]), &melody)[0];
         // (both have the same pitch)
         assert!(!one(0.2).place && one(0.2).pitch);
-        assert_eq!(one(0.05), Found { part: Begins(0), place: true, pitch: true });
-        assert_eq!(one(0.35), Found { part: Begins(1), place: true, pitch: true });
+        assert_eq!(one(0.05), Found { part: Begins(0), place: true, pitch: true, over: None });
+        assert_eq!(one(0.35), Found { part: Begins(1), place: true, pitch: true, over: None });
         let melody = written(&[(0.0, 0.2, 6000.0), (0.4, 0.6, 6200.0)]);
         let between = follow(&sung(&[(0.2, 0.4, 6100.0)]), &melody)[0];
         assert!(!between.place && !between.pitch, "{:?}", between);
@@ -467,7 +479,7 @@ mod tests {
                     }
                 }
                 let price = |part: Part| readings.iter().find(|r| r.0 == part).unwrap().1;
-                let best = judge(&readings, &melody);
+                let best = judge(&readings, &melody, None);
                 // (two readings can cost the same)
                 assert!((price(found.part) - price(best.part)).abs() < 1e-9, "{:?} {:?}", notes, melody);
                 let same = (found.place, found.pitch) == (best.place, best.pitch);

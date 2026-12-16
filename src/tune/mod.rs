@@ -801,10 +801,11 @@ pub fn plan(
                 s = e.over(&s);
             }
         }
-        // the written note that is clearly its own
+        // the written note that is its own, or if that isn't clear, the one
+        // it is sung over
         let own = match found[k].part {
             Part::Begins(i) | Part::Goes(i) if found[k].pitch => Some(i),
-            _ => None,
+            _ => found[k].over,
         };
         let (target, why) = match s.pitch {
             Some(PitchSet::To(c)) => (c, "set"),
@@ -891,6 +892,9 @@ pub fn plan(
         plans[k].why = "glide";
         alone[k] = false;
     }
+    let doubt = |&k: &usize| found[k].over.is_some() && plans[k].why == "melody";
+    let doubt: Vec<usize> = (0..notes.len()).filter(doubt).map(|k| k + 1).collect();
+    left_alone("pitch by what is written there", &doubt, |_| false, "", &mut warnings);
     let alone: Vec<usize> = (0..notes.len()).filter(|&k| alone[k]).map(|k| k + 1).collect();
     let (pitch, hint) = match req.scale {
         Some(_) => ("pitch by the scale", ""),
@@ -2000,6 +2004,15 @@ mod tests {
         req.read_line("1 pitch=D4").unwrap();
         let (plans, warnings) = plan(&an, &req, &|_| 0.5);
         assert!(plans[0].to == 6200.0 && warnings.len() == 1, "{:?} {:?}", plans, warnings);
+    }
+
+    #[test]
+    fn an_unclear_note_gets_the_pitch_that_is_written_there() {
+        // a semitone up in the middle of a written note: meant or missed?
+        let an = sung(&[(0.05, 0.4, 6000.0), (0.4, 0.9, 6100.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&[(0.0, 1.0, 6000.0)], None), &|_| 0.5);
+        assert_eq!(plans[1].to, 6000.0, "{:?}", plans);
+        assert_eq!(warnings, ["tune: pitch by what is written there for 2: no written note is clearly its own"]);
     }
 
     /// Four written notes; sung 60 ms late and 20 cents flat.
