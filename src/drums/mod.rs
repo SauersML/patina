@@ -124,10 +124,11 @@ pub enum DrumVoice {
     HighTom,
     Crash,
     Ride,
+    PedalHat,
 }
 
 impl DrumVoice {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
 
     /// Panel order: the LED row, and the index of `activity()`. The panel
     /// shows the first six; new voices go at the end.
@@ -143,6 +144,7 @@ impl DrumVoice {
         DrumVoice::HighTom,
         DrumVoice::Crash,
         DrumVoice::Ride,
+        DrumVoice::PedalHat,
     ];
 
     /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
@@ -161,6 +163,7 @@ impl DrumVoice {
         DrumVoice::HighTom,
         DrumVoice::Crash,
         DrumVoice::Ride,
+        DrumVoice::PedalHat,
     ];
 
     /// Named, but not built yet: a song that asks for one gets an error,
@@ -181,7 +184,8 @@ impl DrumVoice {
             37 => DrumVoice::Rim,
             38 | 40 => DrumVoice::Snare,
             39 => DrumVoice::Clap,
-            42 | 44 => DrumVoice::ClosedHat,
+            42 => DrumVoice::ClosedHat,
+            44 => DrumVoice::PedalHat,
             46 => DrumVoice::OpenHat,
             41 | 43 => DrumVoice::LowTom,
             45 | 47 => DrumVoice::MidTom,
@@ -206,6 +210,7 @@ impl DrumVoice {
             "HT" | "HIGHTOM" => DrumVoice::HighTom,
             "CR" | "CRASH" => DrumVoice::Crash,
             "RD" | "RIDE" => DrumVoice::Ride,
+            "PH" | "PEDAL" => DrumVoice::PedalHat,
             _ => return None,
         })
     }
@@ -218,7 +223,8 @@ impl DrumVoice {
             DrumVoice::Snare => 38,     // D1  (40 accepted too)
             DrumVoice::Rim => 37,       // C#1
             DrumVoice::Clap => 39,      // D#1
-            DrumVoice::ClosedHat => 42, // F#1 (44 pedal hat accepted too)
+            DrumVoice::ClosedHat => 42, // F#1
+            DrumVoice::PedalHat => 44,  // G#1
             DrumVoice::OpenHat => 46,   // A#1
             DrumVoice::LowTom => 43,    // G1  (41 accepted too)
             DrumVoice::MidTom => 47,    // B1  (45 accepted too)
@@ -243,11 +249,12 @@ impl DrumVoice {
             DrumVoice::HighTom => 8,
             DrumVoice::Crash => 9,
             DrumVoice::Ride => 10,
+            DrumVoice::PedalHat => 11,
         }
     }
 }
 
-/// The board also owns a sliver at the very bottom of MIDI: eleven semitones
+/// The board also owns a sliver at the very bottom of MIDI: twelve semitones
 /// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
 /// all — hide MIDI channel selection entirely, so "put the drums on channel
 /// 10" is not something a user can actually do there. These notes sit below
@@ -255,6 +262,7 @@ impl DrumVoice {
 /// costing the keyboard a single usable key.
 ///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
 ///     F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride
+///     B-2 pedal hat
 pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
 
 /// Is this one of the reserved bottom-of-range drum notes?
@@ -263,7 +271,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
 }
 
 /// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR RD.
+/// LT MT HT CR RD PH.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -480,6 +488,7 @@ impl DrumMachine {
             DrumVoice::Clap => self.clap.trigger(velocity),
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),
+            DrumVoice::PedalHat => self.hats.trigger_pedal(velocity),
             // no sound yet (`has_sound`)
             _ => {}
         }
@@ -492,7 +501,9 @@ impl DrumMachine {
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Rim => self.rim.amps[0],
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
-            DrumVoice::ClosedHat => self.hats.plate.level() * (1.0 - self.hats.pedal),
+            DrumVoice::ClosedHat | DrumVoice::PedalHat => {
+                self.hats.plate.level() * (1.0 - self.hats.pedal)
+            }
             DrumVoice::OpenHat => self.hats.plate.level() * self.hats.pedal,
             _ => 0.0,
         }

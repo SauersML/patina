@@ -426,7 +426,7 @@ fn board_goes_quiet_and_reports_it() {
 /// reports silence, and the board emits NaN until it is rebuilt.
 #[test]
 fn a_non_finite_velocity_cannot_latch_the_board() {
-    for note in [0u8, 1, 2, 3, 4, 5, 36, 38, 37, 39, 42, 46] {
+    for note in [0u8, 1, 2, 3, 4, 5, 36, 38, 37, 39, 42, 46, 44] {
         let mut dm = DrumMachine::new(SR);
         dm.trigger_note(note, f32::NAN);
         for _ in 0..(0.2 * SR) as usize {
@@ -457,7 +457,7 @@ fn a_non_finite_velocity_cannot_latch_the_board() {
 fn velocity_outside_zero_to_one_is_bounded() {
     for vel in [-3.0f32, 0.0, 1.0, 9.0, f32::INFINITY, f32::NEG_INFINITY] {
         let mut dm = DrumMachine::new(SR);
-        for note in [36u8, 38, 37, 39, 42, 46] {
+        for note in [36u8, 38, 37, 39, 42, 46, 44] {
             dm.trigger_note(note, vel);
         }
         let mut peak = 0.0f32;
@@ -539,7 +539,7 @@ fn a_non_finite_knob_cannot_poison_the_board() {
     for (name, set) in knobs {
         let mut dm = DrumMachine::new(SR);
         set(&mut dm, f32::NAN);
-        for note in [36u8, 38, 37, 39, 42, 46] {
+        for note in [36u8, 38, 37, 39, 42, 46, 44] {
             dm.trigger_note(note, 1.0);
         }
         let mut peak = 0.0f32;
@@ -571,7 +571,7 @@ fn every_voice_is_stable_across_the_supported_rate_band() {
         96000.0,
         192000.0,
     ] {
-        for note in [36u8, 38, 37, 39, 42, 46] {
+        for note in [36u8, 38, 37, 39, 42, 46, 44] {
             let mut dm = DrumMachine::new(sr);
             dm.trigger_note(note, 1.0);
             let mut peak = 0.0f32;
@@ -620,7 +620,7 @@ fn every_route_to_a_voice_agrees() {
     }
     // The low sliver: exactly notes 0..=LOW_DRUM_LAST, in its own
     // chromatic order, and the constant is read off the array
-    assert_eq!(LOW_DRUM_LAST, 10);
+    assert_eq!(LOW_DRUM_LAST, 11);
     for (i, v) in DrumVoice::LOW_SLIVER.iter().enumerate() {
         let note = i as u8;
         assert!(is_low_drum_note(note));
@@ -631,9 +631,9 @@ fn every_route_to_a_voice_agrees() {
     // The documented sliver layout, spelled out
     assert_eq!(
         DrumVoice::LOW_SLIVER,
-        [Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride],
+        [Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride, PedalHat],
         "C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open · \
-         F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride"
+         F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride · B-2 pedal hat"
     );
     // Names resolve to notes that resolve back to the same voice
     for (name, want) in [
@@ -658,6 +658,8 @@ fn every_route_to_a_voice_agrees() {
         ("CRASH", Crash),
         ("RD", Ride),
         ("RIDE", Ride),
+        ("PH", PedalHat),
+        ("PEDAL", PedalHat),
     ] {
         assert_eq!(DrumVoice::from_name(name), Some(want), "name {name}");
         let note = note_from_name(name).unwrap();
@@ -667,7 +669,6 @@ fn every_route_to_a_voice_agrees() {
     let aliases = [
         (35u8, Kick),
         (40, Snare),
-        (44, ClosedHat),
         (41, LowTom),
         (45, MidTom),
         (48, HighTom),
@@ -678,7 +679,7 @@ fn every_route_to_a_voice_agrees() {
         assert_eq!(DrumVoice::for_note(note), Some(want), "GM alias {note}");
     }
     // Nothing else on the keyboard belongs to the board
-    for note in 11u8..=127 {
+    for note in 12u8..=127 {
         let owned = matches!(note, 35..=51 | 57 | 59);
         assert_eq!(DrumVoice::for_note(note).is_some(), owned, "note {note}");
     }
@@ -696,8 +697,8 @@ fn activity_is_indexed_by_pad_index() {
         let act = dm.activity();
         assert!(act[v.pad_index()] > 0.1, "{v:?} pad did not light");
         for other in DrumVoice::ALL {
-            // The two hats share one source and one envelope pair
-            let hats = |x: DrumVoice| matches!(x, DrumVoice::ClosedHat | DrumVoice::OpenHat);
+            // The three hats are one pair of cymbals
+            let hats = |x: DrumVoice| matches!(x, DrumVoice::ClosedHat | DrumVoice::OpenHat | DrumVoice::PedalHat);
             if other != v && !(hats(v) && hats(other)) {
                 assert!(
                     act[other.pad_index()] < 0.05,
