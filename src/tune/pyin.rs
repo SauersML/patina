@@ -72,11 +72,11 @@ const HOP_SECONDS: f64 = 0.005;
 
 /// How far a sung frame may lie under the loudest within half a second
 /// either way: this far if it is perfectly periodic, a soft ending;
-const CLEAN_DB: f64 = 28.0;
+const CLEAN_DB: f64 = 40.0;
 /// this far if d' (the middle one of seven frames) is at ROUGH, a breath or
 /// a consonant; and above ROUGH nothing is sung.
 const ROUGH_DB: f64 = 10.0;
-const ROUGH: f64 = 0.4;
+const ROUGH: f64 = 0.6;
 const NEARBY_S: f64 = 0.5;
 /// What follows a sung frame is sung too while d' is under this and the
 /// pitch moves less than half a semitone a frame: the end of a note, or its
@@ -599,10 +599,10 @@ mod tests {
             *s *= match i as f32 / rate {
                 t if t < 0.4 => 1.0,
                 t if t < 0.65 => 10f32.powf(-8.0 * (t - 0.4)),
-                t if t < 0.9 => 0.02,
+                t if t < 0.9 => 0.005,
                 t if t < 1.3 => 1.0,
                 t if t < 1.9 => 0.0,
-                _ => 0.02,
+                _ => 0.005,
             };
         }
         let tr = track(&x, rate);

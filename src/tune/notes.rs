@@ -79,7 +79,7 @@ pub struct Curves {
 }
 
 const BRIDGE_S: f64 = 0.030;
-const MIN_RUN_S: f64 = 0.050;
+const MIN_RUN_S: f64 = 0.030;
 const SMOOTH_S: f64 = 0.160;
 const MIN_NOTE_S: f64 = 0.060;
 const MERGE_CENTS: f64 = 40.0;
