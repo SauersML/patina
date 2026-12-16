@@ -295,8 +295,10 @@ pub fn zone_of(x: f64) -> (usize, f64) {
 // ---------------------------------------------------------------------------
 
 /// Block lengths of the partitioned convolution. A tier of block B covers
-/// taps from B up to the next tier's block, so its blocks are complete just
-/// before they are needed and the whole adds no delay to the block grid.
+/// taps from 2B up to where the next tier begins. What a block adds is thus
+/// due only once the next one has come in, and is worked out meanwhile, a
+/// share in every small block: none of them has to carry a big transform
+/// and all its products at once.
 const TIERS: [usize; 3] = [BLOCK, 512, 4096];
 
 struct Tier {
@@ -313,9 +315,11 @@ struct Tier {
     /// blocks the ring still holds something in, per input
     live: Vec<usize>,
     fill: usize,
-    input: Vec<f32>,
+    /// every input's block now coming in, the last one, the one before
+    heard: [Vec<f32>; 3],
     outl: Vec<f32>,
     outr: Vec<f32>,
+    /// the sum being worked out
     re: Vec<f32>,
     im: Vec<f32>,
 }
@@ -346,7 +350,7 @@ impl Tier {
             at: 0,
             live: vec![0; inputs],
             fill: 0,
-            input: vec![0.0; inputs * n],
+            heard: std::array::from_fn(|_| vec![0.0; inputs * b]),
             outl: vec![0.0; b],
             outr: vec![0.0; b],
             re: vec![0.0; n],
@@ -360,59 +364,79 @@ impl Tier {
             l[t] += self.outl[self.fill + t];
             r[t] += self.outr[self.fill + t];
         }
-        let (b, n) = (self.b, 2 * self.b);
         for (i, x) in x.iter().enumerate() {
-            let o = i * n + b + self.fill;
-            self.input[o..o + BLOCK].copy_from_slice(x);
+            let o = i * self.b + self.fill;
+            self.heard[0][o..o + BLOCK].copy_from_slice(x);
         }
         self.fill += BLOCK;
-        if self.fill < b {
+        if self.fill == self.b {
+            self.fill = 0;
+            self.outl.copy_from_slice(&self.re[self.b..]);
+            self.outr.copy_from_slice(&self.im[self.b..]);
+            self.re.fill(0.0);
+            self.im.fill(0.0);
+            self.heard.rotate_right(1);
+            self.at = (self.at + self.parts - 1) % self.parts;
+        }
+        self.work(self.fill / BLOCK, self.b / BLOCK);
+    }
+
+    /// One of the `shares` in which the last block is worked out: for every
+    /// input a transform and its products, and at the end the way back.
+    fn work(&mut self, share: usize, shares: usize) {
+        let each = 1 + self.parts;
+        let steps = self.inputs * each + 1;
+        for step in share * steps / shares..(share + 1) * steps / shares {
+            match (step / each, step % each) {
+                (i, _) if i == self.inputs => fft(&mut self.re, &mut self.im, true),
+                (i, 0) => self.transform(i),
+                (i, p) => self.multiply(i, p - 1),
+            }
+        }
+    }
+
+    /// The spectrum of an input's last two blocks, into the ring.
+    fn transform(&mut self, i: usize) {
+        let (b, n) = (self.b, 2 * self.b);
+        let o = (i * self.parts + self.at) * n;
+        let (xr, xi) = (&mut self.xr[o..o + n], &mut self.xi[o..o + n]);
+        xr[..b].copy_from_slice(&self.heard[2][i * b..(i + 1) * b]);
+        xr[b..].copy_from_slice(&self.heard[1][i * b..(i + 1) * b]);
+        xi.fill(0.0);
+        if xr.iter().any(|v| *v != 0.0) {
+            fft(xr, xi, false);
+            self.live[i] = self.parts;
+        } else {
+            self.live[i] = self.live[i].saturating_sub(1);
+        }
+    }
+
+    /// Part `p` of an input's response times what came in `p` blocks ago.
+    fn multiply(&mut self, i: usize, p: usize) {
+        if self.live[i] == 0 {
             return;
         }
-        self.fill = 0;
-        self.at = (self.at + self.parts - 1) % self.parts;
-        self.re.fill(0.0);
-        self.im.fill(0.0);
-        for i in 0..self.inputs {
-            let xin = &mut self.input[i * n..(i + 1) * n];
-            let o = (i * self.parts + self.at) * n;
-            if xin.iter().any(|v| *v != 0.0) {
-                self.xr[o..o + n].copy_from_slice(xin);
-                self.xi[o..o + n].fill(0.0);
-                fft(&mut self.xr[o..o + n], &mut self.xi[o..o + n], false);
-                self.live[i] = self.parts;
-            } else {
-                self.xr[o..o + n].fill(0.0);
-                self.xi[o..o + n].fill(0.0);
-                self.live[i] = self.live[i].saturating_sub(1);
-            }
-            xin.copy_within(b.., 0);
-            if self.live[i] == 0 {
-                continue;
-            }
-            for p in 0..self.parts {
-                let xo = (i * self.parts + (self.at + p) % self.parts) * n;
-                let ho = (i * self.parts + p) * n;
-                let (xr, xi) = (&self.xr[xo..xo + n], &self.xi[xo..xo + n]);
-                let (hr, hi) = (&self.hr[ho..ho + n], &self.hi[ho..ho + n]);
-                let (re, im) = (&mut self.re[..n], &mut self.im[..n]);
-                for k in 0..n {
-                    re[k] += xr[k] * hr[k] - xi[k] * hi[k];
-                    im[k] += xr[k] * hi[k] + xi[k] * hr[k];
-                }
-            }
+        let n = 2 * self.b;
+        let xo = (i * self.parts + (self.at + p) % self.parts) * n;
+        let ho = (i * self.parts + p) * n;
+        let (xr, xi) = (&self.xr[xo..xo + n], &self.xi[xo..xo + n]);
+        let (hr, hi) = (&self.hr[ho..ho + n], &self.hi[ho..ho + n]);
+        let (re, im) = (&mut self.re[..n], &mut self.im[..n]);
+        for k in 0..n {
+            re[k] += xr[k] * hr[k] - xi[k] * hi[k];
+            im[k] += xr[k] * hi[k] + xi[k] * hr[k];
         }
-        fft(&mut self.re, &mut self.im, true);
-        self.outl.copy_from_slice(&self.re[b..]);
-        self.outr.copy_from_slice(&self.im[b..]);
     }
 }
 
+/// Taps before the first tier begins.
+const HEAD: usize = 2 * TIERS[0];
+
 /// `inputs` mono signals each through its own stereo response, summed.
 pub struct Convolver {
-    /// the first BLOCK taps, done directly: [input][side][tap]
-    head: Vec<[[f32; BLOCK]; 2]>,
-    past: Vec<[f32; 2 * BLOCK]>,
+    /// the first taps, done directly: [input][side][tap]
+    head: Vec<[[f32; HEAD]; 2]>,
+    past: Vec<[f32; HEAD + BLOCK]>,
     tiers: Vec<Tier>,
     pub len: usize,
 }
@@ -420,33 +444,33 @@ pub struct Convolver {
 impl Convolver {
     pub fn new(h: &[[Vec<f32>; 2]]) -> Self {
         let len = h[0][0].len();
-        let mut head = vec![[[0.0; BLOCK]; 2]; h.len()];
+        let mut head = vec![[[0.0; HEAD]; 2]; h.len()];
         for (hd, h) in head.iter_mut().zip(h) {
             for s in 0..2 {
-                hd[s].copy_from_slice(&h[s][..BLOCK]);
+                hd[s].copy_from_slice(&h[s][..HEAD]);
             }
         }
         let mut tiers = Vec::new();
         for (i, &b) in TIERS.iter().enumerate() {
-            let to = TIERS.get(i + 1).map_or(len, |&t| t.min(len));
-            if b < to {
-                tiers.push(Tier::new(b, h, b, to));
+            let to = TIERS.get(i + 1).map_or(len, |&t| len.min(2 * t));
+            if 2 * b < to {
+                tiers.push(Tier::new(b, h, 2 * b, to));
             }
         }
-        Convolver { head, past: vec![[0.0; 2 * BLOCK]; h.len()], tiers, len }
+        Convolver { head, past: vec![[0.0; HEAD + BLOCK]; h.len()], tiers, len }
     }
 
     pub fn process(&mut self, x: &[[f32; BLOCK]], l: &mut [f32; BLOCK], r: &mut [f32; BLOCK]) {
         for (i, x) in x.iter().enumerate() {
             let past = &mut self.past[i];
             past.copy_within(BLOCK.., 0);
-            past[BLOCK..].copy_from_slice(x);
+            past[HEAD..].copy_from_slice(x);
             if past.iter().all(|v| *v == 0.0) {
                 continue;
             }
-            for k in 0..BLOCK {
+            for k in 0..HEAD {
                 let (a, b) = (self.head[i][0][k], self.head[i][1][k]);
-                let src = &past[BLOCK - k..2 * BLOCK - k];
+                let src = &past[HEAD - k..HEAD - k + BLOCK];
                 for t in 0..BLOCK {
                     l[t] += a * src[t];
                     r[t] += b * src[t];
