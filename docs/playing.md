@@ -52,11 +52,11 @@ Every knob answers to a controller, scaled like the knob on the screen. The char
 | 8/9/10 | sampler gain / varispeed / pan | 17/18/19 | sampler start / attack / release |
 | 3/4 | sampler cutoff / resonance | | |
 
-The pitch bend is ±2 semitones; in a host it follows the range your controller sends
-(RPN 0). A program change picks a factory sound, except on channel 10, which plays
-the drums. A song has wheels and a pedal too (`automate bend`, `mod_wheel`, `pedal`),
-and they move the song's notes only, as yours move only yours. Voices over OSC count
-as yours, singing too, unless the song has a singing track.
+The pitch bend is ±2 semitones, or as far as your controller says (RPN 0), ±24 at most.
+A program change picks a factory sound, except on channel 10, which plays the drums. A
+song has wheels and a pedal too (`automate bend`, `mod_wheel`, `pedal`), and they move
+the song's notes only, as yours move only yours. Voices over OSC count as yours, singing
+too, unless the song has a singing track.
 
 `patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
 that patch.
