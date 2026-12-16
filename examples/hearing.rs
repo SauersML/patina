@@ -472,11 +472,14 @@ fn guesses(an: &tune::Analysis, n: &tune::notes::Note) -> [f64; 5] {
     [n.a, within(9.0), within(6.0), within(3.0), steep].map(|j| j as f64 * hop)
 }
 
-const CAUSES: [&str; 5] = [
+const CAUSES: [&str; 8] = [
     "in place (10 ms)",
     "consonant: the note starts before its vowel, or after",
     "waited: the note before it had not ended",
     "went to another written note",
+    "left where it was sung",
+    "taken for a piece of the note before it",
+    "something else",
     "no note starts within 100 ms of it",
 ];
 
@@ -494,7 +497,11 @@ fn spread_of(off: &[f64]) -> String {
 
 fn timing(takes: &[Take]) {
     let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
-    println!("{:<46} {:>5} {:>6} {:>6} {:>6} {:>6}", "ms from the beat", "n", "p50", "p90", "worst", ">50 %");
+    // (the last column: the share of all vowels more than 50 ms off)
+    println!(
+        "{:<46} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "ms from the beat", "n", "p50", "p90", "worst", ">50 %", "of all"
+    );
     for spread in [0.04, 0.08] {
         let mut rng = Rng::new(7);
         // per vowel: how it begins, off as sung, off as tuned, why
@@ -503,7 +510,15 @@ fn timing(takes: &[Take]) {
             for _ in 0..3 {
                 let melody = missed(take, spread, &mut rng);
                 let req = tune::Request { timing: Some(1.0), melody: melody.clone(), ..Default::default() };
-                let (plans, _) = tune::plan(an, &req, &|_| 0.5);
+                let (plans, warnings) = tune::plan(an, &req, &|_| 0.5);
+                // plan() says which notes had to wait. (A legato note always
+                // starts as the one before ends: that alone says nothing.)
+                let waited = |k: usize| {
+                    let start = format!("tune: note {} would start before", k + 1);
+                    warnings.iter().any(|w| w.starts_with(&start))
+                };
+                let moved = |k: usize| plans[k].out_start - an.notes[k].start;
+                let is_at = |k: usize, w: &tune::Written| (plans[k].out_start - w.start).abs() <= 0.005;
                 let map = tune::time_map(&an.notes, &plans, 1.0);
                 for (n, w) in take.notes.iter().zip(&melody) {
                     let at = vowel(n);
@@ -512,10 +527,13 @@ fn timing(takes: &[Take]) {
                     let near = (0..an.notes.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
                     let why = match near.filter(|k| far(k) <= 0.1) {
                         _ if off.abs() <= 0.01 => 0,
-                        None => 4,
-                        Some(k) if (plans[k].out_start - w.start).abs() <= 0.005 => 1,
-                        Some(k) if k > 0 && plans[k].out_start - plans[k - 1].out_end < 0.002 => 2,
-                        Some(_) => 3,
+                        None => 7,
+                        Some(k) if is_at(k, w) => 1,
+                        Some(k) if waited(k) => 2,
+                        Some(k) if melody.iter().any(|v| is_at(k, v)) => 3,
+                        Some(k) if moved(k).abs() < 1e-6 => 4,
+                        Some(k) if k > 0 && (moved(k) - moved(k - 1)).abs() < 1e-6 => 5,
+                        Some(_) => 6,
                     };
                     all.push((n.onset, at - w.start, off, why));
                 }
@@ -527,8 +545,12 @@ fn timing(takes: &[Take]) {
         println!("\nsung about {:.0} ms off", 1000.0 * spread);
         println!("  {:<44} {}", "as sung", of(&|v| Some(v.1)));
         println!("  {:<44} {}", "timing=1", of(&|v| Some(v.2)));
+        let late = |v: &&(char, f64, f64, usize)| v.2.abs() > 0.05;
+        let bad = all.iter().filter(late).count().max(1);
         for (i, cause) in CAUSES.iter().enumerate() {
-            println!("    {:<42.42} {}", cause, of(&|v| (v.3 == i).then_some(v.2)));
+            let part = all.iter().filter(late).filter(|v| v.3 == i).count();
+            let row = of(&|v| (v.3 == i).then_some(v.2));
+            println!("    {:<42.42} {:<33} {:>6.1}", cause, row, 100.0 * part as f64 / bad as f64);
         }
         let mut kinds: Vec<char> = all.iter().map(|v| v.0).collect();
         kinds.sort();
