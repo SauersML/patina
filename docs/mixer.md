@@ -103,9 +103,12 @@ track bass patch=sunbass stereo=1.5 mono_below=150   # wide, but not its lowest 
 - `duck_from=lead`, the notes of a track; `duck_from=beat.BD`, one drum or one note of it
 - `duck_from=beat.BD,beat.SD@0.6`, several, each with its share of `duck=`: here the snare dips 0.6 as far, however hard either is struck. The deeper dip counts
 - `duck_from=loop.onset`, the sound of a track or a bus (also at `gain=0`): each time it jumps by 6 dB, over −50 dBFS and at most every 40 ms
+- `duck_from=vox.level`, how loud a track or a bus is: the strip stays down for as long as it sounds, a held note too. All the way from `duck_level=` (dBFS) up, not at all 24 dB below
+- `duck_from=kick:..200`, `vox.level:800..5000@0.6`, any of these on one band of the strip (Hz, 20 to 20000, open at either end)
 - `duck_at=4,8,12.5,16..32/0.5,DROP..DROP.end`, beats, sections, and `A..B/step` ranges up to B. Such a strip skips the kick unless `duck_from=` asks for it
 
-`duck_attack=` `duck_hold=` `duck_release=` (seconds) shape the dip.
+`duck_attack=` `duck_hold=` `duck_release=` (seconds) shape the dip. Without an
+attack the strip snaps down, and behind a level it takes 5 ms.
 
 ```song
 bpm 126
@@ -114,6 +117,22 @@ track beat kit=909
 track pad patch=aurora duck=0.8 duck_from=beat.BD,beat.SD@0.6 duck_release=0.2
 [A2 E3 C4]:16
 ```
+
+To make room for a voice, take the pad down where the voice is, by about 5 dB, and
+only while it sings:
+
+```song
+bpm 96
+track choir vox
+A3:2=L-AA1 C4:2=L-OW1 A3:4=L-AA1
+track pad patch=aurora duck=0.6 duck_from=choir.level:800..5000 duck_hold=0.1 duck_release=0.15
+[A2 E3 C4]:10
+```
+
+- `duck_level=` is −33 if you don't say. With it, each of 40 recorded singers got most of the dip while they sang. For a voice you know, about 14 dB under its loud places is better.
+- That level is rms, before the track's own strip and fader. So a `gain=0` guide holds the others down, and riding the voice's `gain` changes nothing here. Don't read it off the track's stem, which has the strip, the fader and the volume in it (`volume` at its 0.5 alone takes 6 dB). A bus is heard after its tracks' faders.
+- A track on a worn tape (`wow=`) is heard before the tape: the dip comes up to 27 ms before the sound.
+- A band has gentle slopes, 6 dB an octave: 800 to 5000 goes down by some 10 dB at most. The sides go half as far as the middle, or all the way in a band open at the bottom. In each band the deepest key counts. `bus mix` ducks as a whole.
 
 ## Shape
 
