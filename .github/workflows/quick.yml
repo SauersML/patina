@@ -1,0 +1,15 @@
+name: chord tuner, the prior's repair
+on:
+  push:
+    branches: [lab/chord-surgeon-far]
+permissions:
+  contents: read
+jobs:
+  table:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev python3-numpy python3-scipy
+      - run: bash chordlab/strums_job8.sh /usr/bin/python3
