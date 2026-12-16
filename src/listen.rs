@@ -1370,6 +1370,26 @@ mod tests {
         assert!(json.contains("\"silent_notes\": [\"beat 16\"]"), "{json}");
     }
 
+    /// A song that stops in full sound, a bass whose sides cancel, and two held
+    /// notes a semitone apart.
+    #[test]
+    fn a_cut_off_end_a_bass_lost_in_mono_and_a_rub_are_found() {
+        let bass = |t: f32| (0.2 * sine(65.0, t), -0.1 * sine(65.0, t));
+        let sounds: [Sound; 3] = [
+            ("bass", 1, &bass),
+            ("pad", 2, &|t| both(0.1 * sine(329.6, t))),
+            ("lead", 3, &|t| both(0.1 * sine(349.2, t))),
+        ];
+        let end = SECONDS as f64;
+        let mut heard = song_with(&sounds, vec![note(1, 0.0, end, 36.0), note(2, 0.0, end, 64.0), note(3, 1.0, 4.0, 65.0)]);
+        assert!(!heard.report(true, &[]).contains("stops while"));
+        heard.ends = true;
+        let report = heard.report(true, &[]);
+        assert!(report.contains("The song stops while it still sounds"), "{report}");
+        assert!(report.contains("The low end (under 160 Hz) loses 10 dB on one loudspeaker"), "{report}");
+        assert!(report.contains("pad E4 rubs against lead F4 for 3.0 s from beat 2: meant?"), "{report}");
+    }
+
     #[test]
     fn a_wish_for_a_balance_names_the_fader() {
         let mut heard = song(&[
