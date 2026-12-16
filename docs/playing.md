@@ -60,6 +60,7 @@ too, unless the song has a singing track.
 
 All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
 only echoes and the room fade out by themselves. The song goes on with its next notes.
+All notes off (CC 123) ends what you hold and leaves a playing song alone.
 
 `patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
 that patch.
