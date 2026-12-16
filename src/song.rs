@@ -23,6 +23,13 @@
 //                            # (set 1 at each section start; `base` is the
 //                            # value everywhere else — asserted at beat 0
 //                            # and restored at each section end).
+//   meter 7/8                # count in bars (bars.rs): `m17` names the
+//                            # start of bar 17 wherever a beat goes, so
+//                            # `section CH1 m17..m33` or `>m17+2` (any
+//                            # place takes + or - beats, `>CH1-1`). A beat
+//                            # stays a quarter note. `meter 4/4 from m9`
+//                            # changes it. Without a line it is 4/4; with
+//                            # one, a `|` off its bar is reported.
 //
 //   track lead vel=0.9 len=0.5   # start a note track; tracks play in parallel.
 //                                # vel = default velocity (0..1)
@@ -214,7 +221,8 @@
 //                         sampler and instrument tracks bend; kit hits
 //                         cannot. In a tuning, a note target bends to
 //                         that key's tuned pitch.
-//   |                     bar line, ignored (readability only)
+//   |                     bar line, for the reader (checked in a song
+//                         with a `meter` line)
 //   >16  >CH1             a seek, as a token of its own: the lane's
 //                         cursor jumps to beat 16 (or a section's start,
 //                         `>CH1.end` its end), forwards or back. It works
@@ -1019,6 +1027,8 @@ pub struct Song {
 pub struct SongClock {
     /// `section` lines: name -> (first beat, end beat).
     pub sections: std::collections::HashMap<String, (f64, f64)>,
+    /// `meter` lines: where bar `m17` starts.
+    pub bars: crate::bars::Bars,
     /// Beats to seconds through the tempo lane (None for a MIDI file).
     pub time_of: Option<Arc<dyn Fn(f64) -> f64 + Send + Sync>>,
 }
@@ -1744,8 +1754,8 @@ enum TrackMode {
 
 /// The words that start a line of the format, which no phrase can be named.
 const DIRECTIVES: &[&str] = &[
-    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "modes", "partials",
-    "phrase", "recording_chain", "section", "set", "tail", "track", "tune", "tuning",
+    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "meter", "modes",
+    "partials", "phrase", "recording_chain", "section", "set", "tail", "track", "tune", "tuning",
 ];
 
 // (beats, order-rank, kind); rank makes offs < params < ons at equal times
@@ -1850,6 +1860,17 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         std::collections::HashMap::new();
 
     let mut phrases = crate::compose::Phrases::default();
+
+    // `meter` lines first, wherever they are: every line may count in bars
+    let mut bars = crate::bars::Bars::default();
+    for (i, raw) in text.lines().enumerate() {
+        let words: Vec<&str> = strip_comment(raw).split_whitespace().collect();
+        if let Some((&"meter", rest)) = words.split_first() {
+            bars.change(rest).map_err(|m| format!("line {}: {}", i + 1, m))?;
+        }
+    }
+    // The track whose `|` was last reported off its bar
+    let mut off_bar: Option<usize> = None;
 
     let mut mode = TrackMode::None;
     let mut track_beat = 0.0_f64;
@@ -2006,6 +2027,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     events.push((0.0, 1, param_event(param, value, channel)));
                 }
             }
+            "meter" => {} // read before the first line
             "phrase" => {
                 // `phrase NAME [vel=] [len=]`: tokens to play by name (compose.rs)
                 let words: Vec<&str> = line.split_whitespace().skip(1).collect();
@@ -2049,11 +2071,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let (a, b) = range
                     .split_once("..")
                     .ok_or_else(|| err(format!("section range must be A..B, got '{}'", range)))?;
-                let a: f64 = a
-                    .parse_finite()
+                let a = resolve_seek(a, &sections, &bars)
                     .map_err(|_| err(format!("invalid section start '{}'", a)))?;
-                let b: f64 = b
-                    .parse_finite()
+                let b = resolve_seek(b, &sections, &bars)
                     .map_err(|_| err(format!("invalid section end '{}'", b)))?;
                 if b <= a || a < 0.0 {
                     return Err(err(format!("section {}: end must be after start", name)));
@@ -2156,8 +2176,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     .ok_or_else(|| err(format!("bounce {} needs its span: {usage}", name)))?;
                 let (a, b) = match span.split_once("..") {
                     Some((a, b)) => (
-                        resolve_seek(a, &sections).map_err(&err)?,
-                        resolve_seek(b, &sections).map_err(&err)?,
+                        resolve_seek(a, &sections, &bars).map_err(&err)?,
+                        resolve_seek(b, &sections, &bars).map_err(&err)?,
                     ),
                     None => *sections.get(span).ok_or_else(|| {
                         err(format!("bounce {}: '{}' is not A..B or a section", name, span))
@@ -2237,7 +2257,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     } else if let Some(v) = opt.strip_prefix("duck_from=") {
                         duck_from.push((line_no, channel, v.to_string()));
                     } else if let Some(v) = opt.strip_prefix("duck_at=") {
-                        duck_at = Some(parse_hit_list(v, &sections).map_err(err)?);
+                        duck_at = Some(parse_hit_list(v, &sections, &bars).map_err(err)?);
                     } else if let Some((k, v)) = opt.split_once('=').filter(|(k, _)| {
                         Param::from_name(k).map_or(false, |p| {
                             (p.is_strip() || p.is_strip_comp_knob())
@@ -2403,7 +2423,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             *path = v.to_string();
                             continue;
                         } else if let Some(v) = opt.strip_prefix("at=") {
-                            *at = resolve_seek(v, &sections).map_err(&err)?;
+                            *at = resolve_seek(v, &sections, &bars).map_err(&err)?;
                             if *at < 0.0 {
                                 return Err(err("at= is the beat the take starts on: 0 or later".into()));
                             }
@@ -2455,7 +2475,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         track_duck_from = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("duck_at=") {
                         // ...or off a list of beats
-                        track_duck_at = Some(parse_hit_list(v, &sections).map_err(err)?);
+                        track_duck_at = Some(parse_hit_list(v, &sections, &bars).map_err(err)?);
                     } else if let Some((dest, v)) = opt
                         .split_once('=')
                         .and_then(|(k, v)| crate::xmod::Dest::from_option(k).map(|d| (d, v)))
@@ -3359,10 +3379,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             line => err(format!("{msg} (written on line {line})")),
                         };
                         if token == "|" {
+                            // (once a track: every later one is off as well.
+                            // A stretched phrase has bars of its own.)
+                            if off_bar != Some(track) && played.stretch == 1.0 {
+                                if let Some(why) = bars.misplaced(track_beat) {
+                                    warnings.push(err(why));
+                                    off_bar = Some(track);
+                                }
+                            }
                             continue;
                         }
                         if let Some(beat) = seek_target(&token) {
-                            track_beat = resolve_seek(beat, &sections).map_err(err)?;
+                            track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
                             continue;
                         }
                         let vel = played.default_vel.unwrap_or(vel);
@@ -3654,7 +3682,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             continue;
                         }
                         if let Some(beat) = seek_target(&token) {
-                            track_beat = resolve_seek(beat, &sections).map_err(err)?;
+                            track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
                             continue;
                         }
                         if let Some(k) = gen_index(&token) {
@@ -3731,7 +3759,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             continue;
                         }
                         if let Some(beat) = seek_target(&token) {
-                            track_beat = resolve_seek(beat, &sections).map_err(err)?;
+                            track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
                             continue;
                         }
                         if let Some(k) = gen_index(&token) {
@@ -3793,7 +3821,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             continue;
                         }
                         if let Some(beat) = seek_target(&token) {
-                            track_beat = resolve_seek(beat, &sections).map_err(err)?;
+                            track_beat = resolve_seek(beat, &sections, &bars).map_err(err)?;
                             continue;
                         }
                         if let Some(k) = gen_index(&token) {
@@ -4384,7 +4412,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         bounces,
         vocals,
         recording_chain,
-        clock: SongClock { sections, time_of: Some(Arc::new(time_of)) },
+        clock: SongClock { sections, bars, time_of: Some(Arc::new(time_of)) },
         lead: Vec::new(),
         lead_s: 0.0,
     })
@@ -5227,12 +5255,13 @@ const MAX_DUCK_HITS: usize = 100_000;
 fn parse_hit_list(
     spec: &str,
     sections: &std::collections::HashMap<String, (f64, f64)>,
+    bars: &crate::bars::Bars,
 ) -> Result<Vec<f64>, String> {
     let mut hits = Vec::new();
     for item in spec.split(',').filter(|i| !i.is_empty()) {
         let e = |m: &str| format!("duck_at={}: '{}' {}", spec, item, m);
         match item.split_once("..") {
-            None => hits.push(resolve_seek(item, sections).map_err(|m| e(&m))?),
+            None => hits.push(resolve_seek(item, sections, bars).map_err(|m| e(&m))?),
             Some((a, rest)) => {
                 let (b, step) = match rest.split_once('/') {
                     Some((b, s)) => (
@@ -5242,8 +5271,8 @@ fn parse_hit_list(
                     ),
                     None => (rest, 1.0),
                 };
-                let a = resolve_seek(a, sections).map_err(|m| e(&m))?;
-                let b = resolve_seek(b, sections).map_err(|m| e(&m))?;
+                let a = resolve_seek(a, sections, bars).map_err(|m| e(&m))?;
+                let b = resolve_seek(b, sections, bars).map_err(|m| e(&m))?;
                 if step <= 0.0 {
                     return Err(e("needs a step above 0"));
                 }
@@ -5296,10 +5325,12 @@ fn seek_target(token: &str) -> Option<&str> {
 }
 
 /// Resolve a `>` seek target: a plain beat number, a section name (its
-/// start), or `NAME.end` (its end).
-fn resolve_seek(
+/// start), `NAME.end` (its end) or a bar (`m17`), the last three with beats
+/// added or taken away if need be (`CH1-1`, `m17+2`).
+pub(crate) fn resolve_seek(
     spec: &str,
     sections: &std::collections::HashMap<String, (f64, f64)>,
+    bars: &crate::bars::Bars,
 ) -> Result<f64, String> {
     if let Some(to) = spec.strip_prefix("->") {
         return Err(format!("unknown token '{}'; a time seek is written >{}", spec, to));
@@ -5310,14 +5341,22 @@ fn resolve_seek(
         }
         return Ok(beat);
     }
-    let (name, end) = match spec.strip_suffix(".end") {
-        Some(n) => (n, true),
-        None => (spec, false),
+    let place = |name: &str| match name.strip_suffix(".end") {
+        Some(name) => sections.get(name).map(|r| r.1),
+        None => sections.get(name).map(|r| r.0).or_else(|| bars.beat(name)),
     };
-    sections
-        .get(name)
-        .map(|&(a, b)| if end { b } else { a })
-        .ok_or_else(|| format!("invalid seek '>{}' (not a beat or a defined section)", spec))
+    let moved = || {
+        let i = spec.rfind(['+', '-'])?;
+        Some(place(&spec[..i])? + spec[i..].parse_finite::<f64>().ok()?)
+    };
+    match place(spec).or_else(moved) {
+        Some(beat) if beat < 0.0 => Err(format!("invalid seek '>{}' (before the song starts)", spec)),
+        Some(beat) => Ok(beat),
+        None => Err(format!(
+            "invalid seek '>{}' (not a beat or a defined section, nor a bar like m17)",
+            spec
+        )),
+    }
 }
 
 /// Parse one automation token: `V`, `V:D`, `V:D@shape`, or `R:D` / `.:D`.
