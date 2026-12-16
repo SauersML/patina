@@ -9,6 +9,9 @@
 // restore (kAudioUnitProperty_ClassInfo) round-trips every parameter, which
 // is what Logic stores in project files and .aupreset documents.
 //
+// One bundle holds all of Patina's plug-ins (src/stage.rs), each a component
+// with a subtype of its own. The factory is told which one a host wants.
+//
 // Bundle with: scripts/bundle-au.sh  (validates with `auval -v aumu Ptna Saur`)
 
 // The Apple constant vocabulary is kept verbatim (kAudioUnit...) so it can
@@ -32,6 +35,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, Wheels};
 use crate::song::Param;
+use crate::stage::{self, Plug};
 use crate::voice_manager::VoiceManager;
 
 /// Built with PATINA_TEST=1: "Patina Test", a plugin of its own that can sit
@@ -44,8 +48,11 @@ pub const TEST_BUILD: bool = match option_env!("PATINA_TEST") {
 };
 
 pub const AU_TYPE: u32 = fourcc(b"aumu");
-pub const AU_SUBTYPE: u32 = fourcc(if TEST_BUILD { b"Ptst" } else { b"Ptna" });
 pub const AU_MANUFACTURER: u32 = fourcc(b"Saur");
+
+fn subtype(plug: &Plug) -> u32 {
+    fourcc(if TEST_BUILD { &plug.au_test_subtype } else { &plug.au_subtype })
+}
 
 /// CoreAudio's kAUDefaultMaxFramesPerSlice.
 const DEFAULT_MAX_FRAMES: u32 = 1156;
@@ -163,13 +170,14 @@ struct UnitState {
 }
 
 struct AuUnit {
+    plug: &'static Plug,
     /// The host-side AudioComponentInstance, passed back to property listeners.
     comp_instance: usize,
     defs: Vec<ParamDef>,
     /// Current value of each table entry (f32 bits), indexed like `defs`.
     /// The entry index IS the AudioUnitParameterID.
     values: Vec<AtomicU32>,
-    /// The factory patches, numbered as in the bank. The host is handed
+    /// The plug-in's presets, numbered in its order. The host is handed
     /// pointers to these.
     presets: Vec<AUPreset>,
     state: Mutex<UnitState>,
@@ -181,21 +189,23 @@ unsafe impl Send for AuUnit {}
 unsafe impl Sync for AuUnit {}
 
 impl AuUnit {
-    fn new(comp_instance: AudioComponentInstance) -> Self {
-        let defs = host_params::param_defs();
+    fn new(plug: &'static Plug, comp_instance: AudioComponentInstance) -> Self {
+        let defs = plug.param_defs();
         let values = defs
             .iter()
             .map(|d| AtomicU32::new(d.default_value().to_bits()))
             .collect();
-        let presets = crate::patch::FACTORY
+        let presets = plug
+            .presets()
             .iter()
             .enumerate()
-            .map(|(i, (name, _))| AUPreset {
+            .map(|(i, name)| AUPreset {
                 presetNumber: i as i32,
                 presetName: cfstring(name),
             })
             .collect();
         Self {
+            plug,
             comp_instance: comp_instance as usize,
             defs,
             values,
@@ -262,7 +272,7 @@ impl AuUnit {
     }
 
     fn tail_seconds(&self) -> f64 {
-        host_params::tail_seconds(|p| self.value_of(p)) as f64
+        self.plug.tail_seconds(|p| self.value_of(p)) as f64
     }
 
     fn latency_seconds(&self) -> f64 {
@@ -270,7 +280,7 @@ impl AuUnit {
     }
 
     fn value_of(&self, param: Param) -> f32 {
-        let at = self.defs.iter().position(|d| d.param() == param);
+        let at = self.defs.iter().position(|d| d.param() == Some(param));
         at.map_or(0.0, |i| self.value(i))
     }
 
@@ -348,7 +358,7 @@ impl AuUnit {
             };
             put_num("version", 0);
             put_num("type", AU_TYPE as i32);
-            put_num("subtype", AU_SUBTYPE as i32);
+            put_num("subtype", subtype(self.plug) as i32);
             put_num("manufacturer", AU_MANUFACTURER as i32);
             put_num("preset-number", number);
 
@@ -382,7 +392,7 @@ impl AuUnit {
             };
             let matches = |key: &str, expect: u32| cfnumber_to_i32(get(key)) == Some(expect as i32);
             if !matches("type", AU_TYPE)
-                || !matches("subtype", AU_SUBTYPE)
+                || !matches("subtype", subtype(self.plug))
                 || !matches("manufacturer", AU_MANUFACTURER)
             {
                 return kAudioUnitErr_InvalidPropertyValue;
@@ -470,6 +480,10 @@ fn param_unit_and_flags(def: &ParamDef) -> (u32, u32) {
         | kAudioUnitParameterFlag_CFNameRelease
         | kAudioUnitParameterFlag_ValuesHaveStrings;
     match def {
+        // (the choice of an instrument takes hold at the next key only)
+        ParamDef::Choice(ChoiceDef { param: None, .. }) => {
+            (kAudioUnitParameterUnit_Indexed, base | kAudioUnitParameterFlag_NonRealTime)
+        }
         ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, base),
         ParamDef::Float(fd) => match fd.display {
             // (the Percent unit runs to 100, and these knobs to 1)
@@ -594,8 +608,11 @@ fn property_info(
             err => Err(err),
         },
         kMusicDeviceProperty_InstrumentCount => global_only(4, false),
+        // (a plug-in without a window of its own: the host lists its knobs)
         #[cfg(feature = "editor")]
-        kAudioUnitProperty_CocoaUI => global_only(size_of::<AudioUnitCocoaViewInfo>(), false),
+        kAudioUnitProperty_CocoaUI if unit.plug.window.is_some() => {
+            global_only(size_of::<AudioUnitCocoaViewInfo>(), false)
+        }
         #[cfg(feature = "editor")]
         cocoa::PROP_PATINA_UNIT => global_only(size_of::<[u64; 2]>(), false),
         _ => Err(kAudioUnitErr_InvalidProperty),
@@ -666,6 +683,7 @@ unsafe fn write_out_bytes(bytes: &[u8], out_data: *mut c_void, io_size: *mut u32
 #[repr(C)]
 struct Wrapper {
     iface: AudioComponentPlugInInterface,
+    plug: &'static Plug,
     unit: Option<Box<AuUnit>>,
 }
 
@@ -682,7 +700,8 @@ unsafe fn unit<'a>(this: *mut c_void) -> Result<&'a AuUnit, OSStatus> {
 }
 
 unsafe extern "C" fn au_open(this: *mut c_void, instance: AudioComponentInstance) -> OSStatus {
-    wrapper(this).unit = Some(Box::new(AuUnit::new(instance)));
+    let wrapper = wrapper(this);
+    wrapper.unit = Some(Box::new(AuUnit::new(wrapper.plug, instance)));
     noErr
 }
 
@@ -701,7 +720,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     }
     let max_frames = st.max_frames as usize;
     let mut engine = Engine {
-        vm: host_params::engine(st.sample_rate as f32),
+        vm: unit.plug.engine(st.sample_rate as f32),
         knobs: Knobs::new(&unit.defs),
         wheels: Wheels::default(),
         clock: HostClock::default(),
@@ -892,7 +911,7 @@ unsafe extern "C" fn au_get_property(
         }
         kMusicDeviceProperty_InstrumentCount => write_out(0u32, out_data, io_size),
         #[cfg(feature = "editor")]
-        kAudioUnitProperty_CocoaUI => {
+        kAudioUnitProperty_CocoaUI if unit.plug.window.is_some() => {
             gate!(AudioUnitCocoaViewInfo);
             match cocoa::cocoa_view_info() {
                 Some((bundle_url, class_name)) => write_out(
@@ -1064,17 +1083,14 @@ unsafe extern "C" fn au_set_property(
             let factory = if preset.presetNumber < 0 {
                 None
             } else {
-                let Some((name, patch)) = crate::patch::FACTORY.get(preset.presetNumber as usize)
-                else {
-                    return kAudioUnitErr_InvalidPropertyValue;
-                };
-                let Ok(values) = host_params::patch_values(&unit.defs, patch) else {
+                let number = preset.presetNumber as usize;
+                let Some(values) = unit.plug.preset(&unit.defs, number) else {
                     return kAudioUnitErr_InvalidPropertyValue;
                 };
                 for (i, value) in values.into_iter().enumerate() {
                     unit.set_value(i, value);
                 }
-                Some(name.to_string())
+                Some(unit.plug.presets()[number].to_string())
             };
             {
                 let mut st = unit.state.lock();
@@ -1272,7 +1288,7 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
     // freeing the old one are both allocator work, so they happen OUTSIDE
     // the lock; only the swap is done under it.
     let sample_rate = unit.state.lock().sample_rate;
-    let fresh = host_params::engine(sample_rate as f32);
+    let fresh = unit.plug.engine(sample_rate as f32);
     let mut retired = None;
     {
         let mut st = unit.state.lock();
@@ -1638,11 +1654,14 @@ unsafe extern "C" fn au_lookup(selector: i16) -> AudioComponentMethod {
 }
 
 /// The entry point named by `factoryFunction` in the component's Info.plist.
-/// The host frees the returned block by calling Close on it.
+/// The host frees the returned block by calling Close on it. `desc` says which
+/// of the bundle's components it wants.
 #[no_mangle]
-pub extern "C" fn PatinaAUFactory(
-    _desc: *const AudioComponentDescription,
+pub unsafe extern "C" fn PatinaAUFactory(
+    desc: *const AudioComponentDescription,
 ) -> *mut AudioComponentPlugInInterface {
+    let wanted = desc.as_ref().map(|d| d.componentSubType);
+    let plug = stage::PLUGS.into_iter().find(|p| Some(subtype(p)) == wanted);
     let wrapper = Box::new(Wrapper {
         iface: AudioComponentPlugInInterface {
             Open: au_open,
@@ -1650,6 +1669,7 @@ pub extern "C" fn PatinaAUFactory(
             Lookup: au_lookup,
             reserved: std::ptr::null_mut(),
         },
+        plug: plug.unwrap_or(stage::SYNTH),
         unit: None,
     });
     Box::into_raw(wrapper) as *mut AudioComponentPlugInInterface
@@ -1673,10 +1693,22 @@ mod tests {
 
     impl TestUnit {
         fn open() -> Self {
-            let iface = PatinaAUFactory(ptr::null());
-            let this = iface as *mut c_void;
-            unsafe { assert_eq!(au_open(this, 0xBEEF as *mut c_void), noErr) };
-            TestUnit(this)
+            Self::open_plug(stage::SYNTH)
+        }
+
+        fn open_plug(plug: &Plug) -> Self {
+            let desc = AudioComponentDescription {
+                componentType: AU_TYPE,
+                componentSubType: subtype(plug),
+                componentManufacturer: AU_MANUFACTURER,
+                componentFlags: 0,
+                componentFlagsMask: 0,
+            };
+            unsafe {
+                let this = PatinaAUFactory(&desc) as *mut c_void;
+                assert_eq!(au_open(this, 0xBEEF as *mut c_void), noErr);
+                TestUnit(this)
+            }
         }
 
         fn initialized() -> Self {
@@ -1726,9 +1758,15 @@ mod tests {
     #[test]
     fn the_bundle_and_the_code_have_the_same_name() {
         let script = include_str!("../../scripts/bundle-au.sh");
-        let subtype = String::from_utf8(AU_SUBTYPE.to_be_bytes().into()).unwrap();
-        assert_eq!(subtype, if TEST_BUILD { "Ptst" } else { "Ptna" });
-        assert!(script.contains(&format!("AU_SUBTYPE=\"{subtype}\"")));
+        let codes = stage::PLUGS.map(|p| String::from_utf8(subtype(p).to_be_bytes().into()).unwrap());
+        assert_eq!(codes[0], if TEST_BUILD { "Ptst" } else { "Ptna" });
+        let [synth, guitar, piano] = &codes;
+        assert!(script.contains(&format!("synth=\"{synth}\" guitar=\"{guitar}\" piano=\"{piano}\"")));
+        for (var, plug) in ["synth", "guitar", "piano"].into_iter().zip(stage::PLUGS) {
+            let name = plug.name.replacen("Patina", "$name", 1);
+            let entry = format!("$(component \"${var}\" \"{name}\" \"{}\")", plug.about);
+            assert!(script.contains(&entry), "the bundle doesn't list {}: {entry}", plug.name);
+        }
         #[cfg(feature = "editor")]
         {
             let factory = cocoa::factory_class_name();
@@ -2064,12 +2102,43 @@ mod tests {
         }
     }
 
-    /// The host's preset menu lists the factory patches, and picking one sets
+    /// The guitar and the piano: a preset chooses the instrument, a key plays
+    /// it, and Logic's reset at every stop silences it and keeps the choice.
+    #[test]
+    fn the_instruments_play_and_reset() {
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+        for plug in [stage::GUITAR, stage::PIANO] {
+            let u = TestUnit::open_plug(plug);
+            for (number, name) in plug.presets().into_iter().enumerate() {
+                let values = plug.preset(&u.unit().defs, number).unwrap();
+                values.iter().enumerate().for_each(|(i, v)| u.unit().set_value(i, *v));
+                unsafe { assert_eq!(au_initialize(u.0), noErr) };
+                for start in ["the first start", "a reset"] {
+                    assert!(peak(&render_left(&u, 512)) < 1e-3, "{name}: {start} isn't silent");
+                    unsafe { assert_eq!(au_midi_event(u.0, 0x90, 57, 100, 0), noErr) };
+                    let loud = (0..10).map(|_| peak(&render_left(&u, 512))).fold(0.0, f32::max);
+                    assert!(loud > 0.01, "{name}: {start} plays {loud}");
+                    unsafe { assert_eq!(au_reset(u.0, kAudioUnitScope_Global, 0), noErr) };
+                    let state = u.unit().state.lock();
+                    let vm = &state.engine.as_ref().unwrap().vm;
+                    assert_eq!(vm.keys_channel(), vm.keys_offers()[number].channel, "{name}: {start}");
+                }
+                unsafe { assert_eq!(au_uninitialize(u.0), noErr) };
+            }
+        }
+    }
+
+    /// The host's preset menu lists the plug-in's presets, and picking one sets
     /// the knobs to it.
     #[test]
-    fn factory_patches_are_the_hosts_presets() {
-        let u = TestUnit::open();
+    fn a_plugins_presets_are_the_hosts() {
+        stage::PLUGS.into_iter().for_each(presets_reach_the_host);
+    }
+
+    fn presets_reach_the_host(plug: &Plug) {
+        let u = TestUnit::open_plug(plug);
         let unit = u.unit();
+        let names = plug.presets();
         let pick = |number: i32| unsafe {
             let preset = AUPreset { presetNumber: number, presetName: ptr::null() };
             au_set_property(
@@ -2093,23 +2162,23 @@ mod tests {
                 &mut size,
             );
             assert_eq!(status, noErr);
-            assert_eq!(CFArrayGetCount(array) as usize, crate::patch::FACTORY.len());
-            for (i, (name, _)) in crate::patch::FACTORY.iter().enumerate() {
+            assert_eq!(CFArrayGetCount(array) as usize, names.len());
+            for (i, name) in names.iter().enumerate() {
                 let entry = &*(CFArrayGetValueAtIndex(array, i as CFIndex) as *const AUPreset);
                 assert_eq!(entry.presetNumber, i as i32);
                 assert_eq!(cfstring_to_string(entry.presetName), *name);
             }
             CFRelease(array);
         }
-        for (i, (name, patch)) in crate::patch::FACTORY.iter().enumerate() {
+        for (i, name) in names.iter().enumerate() {
             assert_eq!(pick(i as i32), noErr);
-            let want = host_params::patch_values(&unit.defs, patch).unwrap();
+            let want = plug.preset(&unit.defs, i).unwrap();
             for (id, want) in want.iter().enumerate() {
                 assert_eq!(unit.value(id), *want, "{name}: `{}`", unit.defs[id].id());
             }
             assert_eq!(unit.state.lock().preset_name, *name);
         }
-        assert_eq!(pick(crate::patch::FACTORY.len() as i32), kAudioUnitErr_InvalidPropertyValue);
+        assert_eq!(pick(names.len() as i32), kAudioUnitErr_InvalidPropertyValue);
         assert_eq!(pick(-1), noErr);
     }
 
@@ -2234,7 +2303,11 @@ mod tests {
     /// come back, and a dictionary that is not ours must be refused.
     #[test]
     fn class_info_round_trips_and_rejects_foreign_state() {
-        let u = TestUnit::open();
+        stage::PLUGS.into_iter().for_each(state_round_trips);
+    }
+
+    fn state_round_trips(plug: &Plug) {
+        let u = TestUnit::open_plug(plug);
         let unit = u.unit();
         let expected: Vec<f32> = unit
             .defs
@@ -2261,6 +2334,11 @@ mod tests {
                     "`{}` did not round-trip",
                     unit.defs[i].id()
                 );
+            }
+            // (no other of the bundle's plug-ins takes it for its own)
+            for other in stage::PLUGS.into_iter().filter(|p| p.name != plug.name) {
+                let other = TestUnit::open_plug(other);
+                assert_eq!(other.unit().restore_state(saved), kAudioUnitErr_InvalidPropertyValue);
             }
             CFRelease(saved);
 
@@ -2309,7 +2387,7 @@ mod tests {
                 CFRelease(n);
             };
             put("type", AU_TYPE as i32);
-            put("subtype", AU_SUBTYPE as i32);
+            put("subtype", subtype(unit.plug) as i32);
             put("manufacturer", AU_MANUFACTURER as i32);
             let k = cfstring("data");
             let d = CFDataCreate(kCFAllocatorDefault, blob.as_ptr(), blob.len() as CFIndex);
@@ -2398,7 +2476,11 @@ mod tests {
     /// view reads exactly this and nothing else.
     #[test]
     fn parameter_info_is_well_formed_for_every_id() {
-        let u = TestUnit::open();
+        stage::PLUGS.into_iter().for_each(parameter_info_is_well_formed);
+    }
+
+    fn parameter_info_is_well_formed(plug: &Plug) {
+        let u = TestUnit::open_plug(plug);
         let count = u.unit().defs.len();
         unsafe {
             for id in 0..count as u32 {
