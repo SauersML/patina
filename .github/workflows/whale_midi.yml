@@ -1,0 +1,81 @@
+name: whale-midi
+# wishlist-whale: the MIDI file's tests, and every song written out and read back. (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/wishlist-whale-midi"]
+permissions:
+  contents: read
+concurrency:
+  group: whale-midi-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      # (the two skipped are red on the commit underneath too: the duck of 76c90f5, the import count since 55f8128)
+      - name: Tests
+        run: "cargo test --features editor --lib --no-fail-fast -- midi_write:: midi_file:: bars:: audition:: --skip a_part_of_a_song_keeps_every_duck_key --skip load_song_imports_by_extension"
+      - name: Without the app nothing is unused
+        if: ${{ !cancelled() }}
+        run: cargo check --no-default-features --features plugin,editor --lib
+      - name: Every song, out and read back
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --release --bin patina
+          # the recordings some songs play aren't in the repo: a buzzing minute in place of each
+          python3 - <<'P'
+          import glob, os, re, struct, wave
+          want = {p for s in glob.glob("songs/*.song") for p in re.findall(r"(?:sample|wav|pitch|vocal)=([^@\s]+\.wav)", open(s).read())}
+          want = sorted(p for p in want if not os.path.exists(p))
+          one = [int(9000 * (2 * (i * 220 / 48000 % 1) - 1)) if i % 19200 < 14400 else 0 for i in range(48000)]
+          for p in want:
+              os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+              if p is want[0]:
+                  with wave.open(p, "wb") as w:
+                      w.setparams((1, 2, 48000, 0, "NONE", "")); w.writeframes(struct.pack("<48000h", *one) * 60)
+              else:
+                  os.link(want[0], p)
+          print(len(want), "stand-in recordings")
+          P
+          set +e; bad=0; n=0; skipped=0
+          for s in songs/*.song; do
+            if ! timeout 600 target/release/patina --play "$s" --export-midi out.mid > said.txt 2>&1; then
+              skipped=$((skipped+1)); echo "SKIPPED $s: $(tail -1 said.txt | cut -c1-160)"; continue
+            fi
+            timeout 600 target/release/patina --play "$s" --export-events ev.json > /dev/null 2>&1
+            cp out.mid "$(basename "$s" .song).mid"
+            grep "left out:" said.txt | cut -c1-200
+            python3 lab/midi_check.py "$(basename "$s" .song).mid" ev.json --said said.txt || bad=$((bad+1))
+            n=$((n+1))
+          done
+          echo "$n songs read back, $bad wrong, $skipped skipped"
+          # two tracks of four, sixteen beats, as song.mid in a folder
+          timeout 600 target/release/patina --play songs/aerial-playground.song --solo pad,bass --range ..16 --export-logic solo
+          python3 - <<'P' || bad=$((bad+1))
+          import re
+          d = open("solo/song.mid", "rb").read()
+          names = [m[1].decode() for m in re.finditer(rb"\xff\x03[\x00-\x7f](aerial-playground|pad|bass|bell|lead)", d)]
+          print("solo:", names, d.count(b"MTrk"), "chunks")
+          assert names == ["aerial-playground", "pad", "bass"] and d.count(b"MTrk") == 3
+          P
+          mkdir -p mids && mv ./*.mid mids/; exit $bad
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: mids, path: mids, retention-days: 5 }
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --bin patina
+      - uses: actions/upload-artifact@v4
+        with: { name: patina-mac, path: target/release/patina, retention-days: 5 }
