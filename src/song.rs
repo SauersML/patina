@@ -1793,7 +1793,8 @@ struct GenClock {
 }
 
 fn parse_song(text: &str) -> Result<Song, String> {
-    let mut song = parse_song_gens(text)?;
+    // (some editors start a file with a byte order mark)
+    let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'))?;
     crate::tune::resolve(&mut song)?;
     resolve_bounces(&mut song)?;
     Ok(song)
@@ -1816,6 +1817,7 @@ fn parse_song_gens(text: &str) -> Result<Song, String> {
 
 fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
+    let mut bpm_line: Option<usize> = None;
     let mut gate = 0.9_f64;
     let mut tail_seconds = DEFAULT_TAIL_SECONDS;
     let mut events: Vec<RawEvent> = Vec::new();
@@ -1931,6 +1933,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     .map_err(|_| err("invalid bpm".into()))?;
                 if !(20.0..=MAX_SONG_BPM as f64).contains(&bpm) {
                     return Err(err(format!("bpm must be 20-{MAX_SONG_BPM}")));
+                }
+                if let Some(first) = bpm_line.replace(line_no + 1) {
+                    warnings.push(err(format!(
+                        "this bpm replaces line {first}'s for the whole song; to change the \
+                         tempo on the way, use an `automate bpm` lane"
+                    )));
                 }
             }
             "gate" => {
@@ -2083,6 +2091,17 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     .map_err(|_| err(format!("invalid section end '{}'", b)))?;
                 if b <= a || a < 0.0 {
                     return Err(err(format!("section {}: end must be after start", name)));
+                }
+                if let Some(extra) = it.next() {
+                    warnings.push(err(format!(
+                        "'{extra}' is not read: one section a line (section {name} {range})"
+                    )));
+                }
+                if name.parse_finite::<f64>().is_ok() {
+                    warnings.push(err(format!(
+                        "section '{name}' reads as a number, so `>{name}` seeks beat {name}, not \
+                         this section; give it a name with a letter"
+                    )));
                 }
                 if sections.insert(name.to_string(), (a, b)).is_some() {
                     return Err(err(format!("section '{}' defined twice", name)));
@@ -2330,6 +2349,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     .nth(1)
                     .ok_or_else(|| err("track needs a name".into()))?
                     .to_string();
+                if name.contains('=') {
+                    warnings.push(err(format!(
+                        "this track is now called '{name}'; a name comes before the options: \
+                         track NAME {name}"
+                    )));
+                }
+                if track_channels.iter().any(|(t, _)| *t == name) {
+                    warnings.push(err(format!(
+                        "'{name}' already names a track or a bus: `{name}.` lanes, routes and \
+                         buses reach the first one only"
+                    )));
+                }
                 if name == "grains" {
                     return Err(err(
                         "'grains' names the granular send (`automate grains.gran_density`); \
@@ -3330,6 +3361,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     mode = TrackMode::None;
                     continue;
                 }
+                if toks.len() > 2 {
+                    warnings.push(err(format!(
+                        "automate {name}: the values on this line are not read; they go on the \
+                         next one (or here as `VALUE during SECTION`)"
+                    )));
+                }
                 if pname == "bpm" && channel == 0 {
                     track_beat = 0.0;
                     mode = TrackMode::Tempo { current: None };
@@ -3722,6 +3759,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         }
                         let seg = parse_automation_token(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                        warnings.extend(idle_shape(&token).map(&err));
                         match seg {
                             AutoToken::Hold(dur) => track_beat += dur,
                             AutoToken::Set(value) => {
@@ -3797,6 +3835,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         }
                         let seg = parse_automation_token(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                        warnings.extend(idle_shape(&token).map(&err));
                         match seg {
                             AutoToken::Hold(dur) => track_beat += dur,
                             AutoToken::Set(value) => {
@@ -3868,6 +3907,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         }
                         let seg = parse_automation_token(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                        warnings.extend(idle_shape(&token).map(&err));
                         let lane = phase_lanes.entry(track).or_default();
                         match seg {
                             AutoToken::Hold(dur) => track_beat += dur,
@@ -5415,6 +5455,14 @@ fn parse_automation_token(token: &str) -> Result<AutoToken, String> {
     }
 }
 
+/// What to say of a shape with no time to run over: `600@smooth` is a jump
+/// (as `600@step` is meant to be).
+fn idle_shape(token: &str) -> Option<String> {
+    let (value, shape) = token.rsplit_once('@')?;
+    (!value.contains(':') && shape != "step")
+        .then(|| format!("token '{token}' jumps: a shape needs a value before it and a duration, like `0 {value}:4@{shape}`"))
+}
+
 /// Expand `( tokens )xN` repeat groups textually, innermost first, so
 /// loops read as loops instead of walls of copy-paste. `(...)` with no
 /// suffix is a plain grouping. Nesting works: `((C4)x2 D4)x2`.
@@ -5765,7 +5813,7 @@ fn split_bends(token: &str) -> Result<(String, Bends), String> {
 
 /// Parse a note name like C4, F#3, Eb5 (C4 = MIDI 60), or a raw MIDI number.
 fn parse_note(s: &str) -> Result<u8, String> {
-    if s.chars().all(|c| c.is_ascii_digit()) {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
         let n = s
             .parse::<u8>()
             .map_err(|_| format!("invalid MIDI number '{}'", s))?;
@@ -5776,7 +5824,7 @@ fn parse_note(s: &str) -> Result<u8, String> {
     }
 
     let mut chars = s.chars();
-    let letter = chars.next().ok_or("empty note")?;
+    let letter = chars.next().ok_or("no note here (a space before a ':' or '@'?)")?;
     let mut semitone: i32 = match letter.to_ascii_uppercase() {
         'C' => 0,
         'D' => 2,
