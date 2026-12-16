@@ -36,6 +36,11 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 early and settles, negative falls late. Synth, vox, sampler and instrument tracks
 glide.
 
+`automate TRACK.glide` (seconds per octave, 0 is off) slides each note of a synth
+track in from the track's last one, and the notes of a chord start in tune. With
+`glide_from=any` on the track line the slide starts from the last note of any synth
+track, and the first note of a chord slides too: `songs/last-warm-room.song`.
+
 ## Phrases
 
 `phrase NAME` names the tokens on the lines under it. Any track, and any lane, plays
