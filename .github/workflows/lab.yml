@@ -1,0 +1,67 @@
+name: lab
+# rack-ranger: "Patina Test" next to an installed Patina, kept as an artifact for real Logic (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/rack-ranger"]
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  twins:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      THERE: Library/Audio/Plug-Ins/Components
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Patina, as it would be installed already
+        run: |
+          git log --oneline -3
+          PROFILE=dev scripts/bundle-au.sh
+          (cd ~ && find "$THERE/Patina.component" -type f -exec shasum -a 256 {} +) | tee before.txt
+      - name: Patina Test, built and packed like a release, auval on both halves
+        run: |
+          PATINA_TEST=1 scripts/bundle-au.sh --ship
+          unzip -l target/bundled/Patina-Test-AudioUnit-macos.zip
+          ! unzip -l target/bundled/Patina-Test-AudioUnit-macos.zip | grep '\._'
+          shasum -a 256 target/bundled/Patina-Test-AudioUnit-macos.zip
+          (cd ~ && shasum -a 256 "$THERE/Patina Test.component/Contents/MacOS/Patina")
+          (cd ~ && plutil -p "$THERE/Patina Test.component/Contents/Info.plist")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-test
+          path: target/bundled/Patina-Test-AudioUnit-macos.zip
+      - name: Patina itself is untouched, and still passes
+        run: |
+          (cd ~ && find "$THERE/Patina.component" -type f -exec shasum -a 256 {} +) | diff before.txt - && echo "YES  not one byte of Patina has changed"
+          auval -a | grep Saur
+          auval -v aumu Ptna Saur | tail -4
+          for one in "Patina" "Patina Test"; do echo "== $one"; (cd ~ && strings -a "$THERE/$one.component/Contents/MacOS/Patina" | grep -oE "Patina(Test)?AUView(Factory)?" | sort | uniq -c); done
+      - name: Both windows in one process
+        run: |
+          clang -fobjc-arc -framework AppKit -framework AudioToolbox -framework CoreAudio -o both lab/both.m
+          ./both
+      # Same folder and profile as the first step's Patina, no change but the variable
+      - name: Switching the variable is enough to rebuild
+        run: |
+          PROFILE=dev PATINA_TEST=1 scripts/bundle-au.sh
+          names() { strings -a "target/bundled/$1.component/Contents/MacOS/Patina" | grep -oE "Patina(Test)?AUView(Factory)?" | sort | uniq -c; }
+          echo "== Patina"; names "Patina"; echo "== Patina Test"; names "Patina Test"
+          names "Patina Test" | grep -q PatinaTestAUView
+          ./both
+      # The same with the old class names: shows what the new ones are for
+      - name: And with the class names shared (expected to fail)
+        run: |
+          sed -i '' -e 's/"PatinaTestAUView"/"PatinaAUView"/' src/au/cocoa.rs
+          git diff --stat
+          PROFILE=dev PATINA_TEST=1 scripts/bundle-au.sh
+          if ./both; then echo "The names make no difference here"; else echo "As expected: one window is drawn by the wrong plugin"; fi
+          git checkout src/au/cocoa.rs
+      - name: The Audio Unit's tests, as a test build
+        if: always()
+        run: |
+          PATINA_TEST=1 cargo test --no-default-features --features au --lib -- au:: editor::
