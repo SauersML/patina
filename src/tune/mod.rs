@@ -10,6 +10,9 @@
 //   tune lead @1.42s pitch=E4                        # the note sounding 1.42 s into the take
 //   tune lead cut @1.42s                             # a border here: one note becomes two
 //   tune lead join @1.02s..2.1s                      # what is sung from here to there is one note
+//   track gtr chords=strum.wav                       # several notes at once (chords/)
+//   tune gtr chord @1.42s E2,B2,E3,G#3               # what sounds after that strum
+//   tune gtr @1.42s:G#3 pitch=G3                     # one of them: E major turns minor
 //
 // Pipeline, all at song load (offline):
 //   pyin.rs     pitch track (pYIN: YIN candidates + HMM), 5 ms frames
@@ -466,18 +469,33 @@ pub struct Request {
     /// Where `tune` lines cut and join notes, before any note is named.
     pub cuts: Cuts,
     pub melody: Vec<Written>,
+    /// The take has several notes at once (a `chords=` track), and the
+    /// chords that `tune` lines write down.
+    pub chords: bool,
+    pub written: Vec<chords::hear::Chord>,
 }
 
 pub const LINE_USAGE: &str = "tune needs a track, the notes and what to do with them: \
     tune TRACK 3 pitch=E4 (notes: 3, 3..5, 2,4, @1.42s, @1.42s:E3, all), \
-    tune TRACK cut @1.42s, tune TRACK join @1.02s..2.1s";
+    tune TRACK cut @1.42s, tune TRACK join @1.02s..2.1s, \
+    tune TRACK chord @1.42s E2,B2,E3 (a chords= track)";
 
 impl Request {
     /// A `tune` line after its track's name: `NOTES key=value...`,
-    /// `cut @1.42s,@1.9s` or `join @1.02s..2.1s`.
+    /// `cut @1.42s,@1.9s`, `join @1.02s..2.1s` or `chord @1.42s E2,B2,E3`.
     pub fn read_line(&mut self, line: &str) -> Result<(), String> {
         let mut words = line.split_whitespace();
         let notes = words.next().ok_or(LINE_USAGE)?;
+        if self.chords && (notes == "cut" || notes == "join") {
+            return Err(format!("tune: {} is for a vocal= track; on a chords= track write chord @1.42s E2,B2,E3", notes));
+        }
+        if notes == "chord" {
+            if !self.chords {
+                return Err("tune: chord is for a chords= track; a vocal= track sings one note at a time".into());
+            }
+            self.written.push(chords::take::parse(line)?);
+            return Ok(());
+        }
         if notes == "cut" || notes == "join" {
             let wrong = || format!("tune: '{}': write cut @1.42s or join @1.02s..2.1s", line);
             let Ok(Select::Some(picks)) = Select::parse(words.next().ok_or_else(wrong)?) else {
@@ -850,6 +868,9 @@ pub fn plan(
             plans[k - 1].out_end = plans[k].out_start;
         }
     }
+    if req.chords {
+        return (plans, warnings); // notes of a chord sound together
+    }
     // keep order: no note too short, none before the end of the one before
     for k in 0..plans.len() {
         if k > 0 && plans[k].out_start < plans[k - 1].out_end - 1e-9 {
@@ -1219,6 +1240,14 @@ pub struct VocalResult {
 }
 
 impl Vocal {
+    /// What its track line calls it.
+    pub fn kind(&self) -> &'static str {
+        if self.request.chords {
+            "chords"
+        } else {
+            "vocal"
+        }
+    }
     /// Song seconds at a beat (linear past the table).
     pub fn secs_of(&self, beat: f64) -> f64 {
         let t = &self.beat_secs;
@@ -1320,18 +1349,22 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         });
         v.request.melody = melody;
         let take = song.samplers[v.slot].data.clone();
-        let mono = mono_of(&take.left, &take.right);
-        let mut analysis = analyze(&mono, take.rate);
-        analysis.cut(&v.request.cuts);
         let at_s = v.at_s;
-        let secs = take.frames() as f64 / take.rate.max(1) as f64;
-        let mut request = std::mem::take(&mut v.request);
-        request.set_grid(v.at_beat, secs, &|beat| v.secs_of(beat) - at_s);
-        v.request = request;
-        let spb = |t: f64| v.secs_per_beat(at_s + t);
-        let (plans, warnings) = plan(&analysis, &v.request, &spb);
-        let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
-        corrected.warnings = warnings;
+        let (analysis, mut corrected) = if v.request.chords {
+            chords::take::tune(&take, &v.request).map_err(|e| format!("track {}: {}", v.track, e))?
+        } else {
+            let mut analysis = analyze(&mono_of(&take.left, &take.right), take.rate);
+            analysis.cut(&v.request.cuts);
+            let secs = take.frames() as f64 / take.rate.max(1) as f64;
+            let mut request = std::mem::take(&mut v.request);
+            request.set_grid(v.at_beat, secs, &|beat| v.secs_of(beat) - at_s);
+            v.request = request;
+            let spb = |t: f64| v.secs_per_beat(at_s + t);
+            let (plans, warnings) = plan(&analysis, &v.request, &spb);
+            let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
+            corrected.warnings = warnings;
+            (analysis, corrected)
+        };
         let (reel, placed, cut) = reel_of(&corrected, take.rate, at_s);
         let start = placed.start;
         let lost = corrected.left[..cut].iter().chain(&corrected.right[..cut]);
@@ -1342,7 +1375,7 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
             ));
         }
         for w in &corrected.warnings {
-            song.warnings.push(format!("vocal {}: {}", v.track, w));
+            song.warnings.push(format!("{} {}: {}", v.kind(), v.track, w));
         }
         let secs = reel.frames() as f64 / reel.rate.max(1) as f64;
         song.samplers[v.slot].data = std::sync::Arc::new(reel);

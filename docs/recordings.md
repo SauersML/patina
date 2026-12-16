@@ -131,3 +131,20 @@ track lead vocal=take.wav at=8 scale=A:minor reverb_send=0.12
 - Every edit is a word on a `tune` line, so the text can do all the window does. The file is written when you save (Cmd-S), and only this track's `tune` lines change in it. If somebody else has changed the file, the window asks. Edits you had not saved when you closed the window wait in `song.song.unsaved` and are there again the next time; if the song has been changed since, the window asks first. Once they are saved or taken back, that file is gone.
 - Two things wait until the song is opened again: what a `bounce` has of the vocal, and a vocal whose throat is automated (`smp_formant`). The window says so when you save. It also says so when somebody else has moved the take or changed the tempo in the file: the song that is playing then stays as it was.
 - With `--watch` the song has an edit once you save it, and then nothing waits, those two neither. Until then a note you let go plays its phrase alone.
+
+## Chord tuning
+
+One note inside a strummed guitar's or a piano's chord, on a track of its own (`src/tune/chords`, design and measurements in [chord-tuning.md](chord-tuning.md)):
+
+```
+track gtr chords=strum.wav at=4
+tune gtr chord @1.42s E2,B2,E3,G#3             # what sounds after the strum at 1.42 s
+tune gtr @1.42s:G#3 pitch=G3                   # E major turns into E minor
+tune gtr @1.42s:E2 note_gain=-6                # its bass note, softer
+tune gtr @1.42s:B2 note_gain=off               # its fifth, muted
+```
+
+- Only chords you write down are touched, two to four notes each, on guitar and piano. `patina tune strum.wav --chords --edit "chord @1.42s E2,B2,E3,G#3"` lists their notes with their pitch and level.
+- A `chords=` track takes `scale=`, `pitch=`, `correct=` and `note_gain=`. The notes must hold their pitch: no bends, no vibrato.
+- A note with its octave in the same chord is changed with a warning: it is the weak spot.
+- The Tuner window doesn't show these tracks: edit their notes in the text.
