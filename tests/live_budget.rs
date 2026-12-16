@@ -314,7 +314,7 @@ track tape sample=@boom root=A3
   A2:1
 track steel guitar
   E3:1
-track fiddle violin
+track fiddle violin=strad
   A4:1
 track grand piano tuning=just
   A3:1
