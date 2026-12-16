@@ -21,12 +21,13 @@ IFS=. read -r vmaj vmin vpat <<<"$version"
 version_int=$(( (vmaj << 16) | (vmin << 8) | vpat ))
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] building Audio Unit v$version ($version_int)"
-CARGO_INCREMENTAL=0 cargo build --release --no-default-features --features au
+profile="${PROFILE:-release}" # CI validates a `dev` build
+CARGO_INCREMENTAL=0 cargo build --profile "$profile" --no-default-features --features au
 
 bundle="target/bundled/Patina.component"
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS"
-cp target/release/libpatina.dylib "$bundle/Contents/MacOS/Patina"
+cp "target/${profile/#dev/debug}/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
 printf 'BNDL????' > "$bundle/Contents/PkgInfo"
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
