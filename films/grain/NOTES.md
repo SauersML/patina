@@ -23,3 +23,7 @@ climax the lost sand is allowed to fall back from above.
 | 0:54 | the dance: five against three against seven; at 1:00 more sand rains in |
 | 1:36 | everything leaves the plate |
 | 1:47 | one high D, and the figure it makes |
+
+**The mix**: the film's sound was rendered with the plate instrument as it stood just before it landed (8b50c73). On main the
+gongs ring longer and brighter, so a re-render of grain.song is a sibling of the film's soundtrack, not a copy: its hush after
+the climax is less deep. Lower the gongs' `plt_decay` and set `plt_bloom` to about two thirds to come close.

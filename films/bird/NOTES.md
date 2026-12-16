@@ -52,3 +52,5 @@ flock's manners, then run `score.py` again.
 - Sampling only the first 48 neighbours in a crowd makes every bird see the same 48, and the rest are drawn to a point.
 - One boundary for all gives discs and boxes. Give each bird its own reach and tear the boundary with a slow field.
 - The dark bands need no trick: apparent area is wing area times the cosine of the bank, and a turn is a bank.
+
+`bird.song` here is what compose.py writes to build/bird.song, kept so the music can be read and played without running it.
