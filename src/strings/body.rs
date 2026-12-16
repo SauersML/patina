@@ -2351,4 +2351,19 @@ mod tests {
         eprintln!("Violin Strad sub-A0 rolloff (100->200 Hz): {rolloff:.1} dB/oct");
         assert!(rolloff > 18.0, "sub-A0 rolloff {rolloff:.1} dB/oct should exceed 18 dB/oct");
     }
+
+    #[test]
+    fn a_violin_s_first_step_builds_nothing() {
+        use crate::strings::{bank::StringBank, bridge::*, string::ModalString};
+        let phys = crate::strings::violin_dominant_strings();
+        let strings = std::array::from_fn(|i| ModalString::new_fretless(phys[i], 0.328, phys[i].note, 48_000.0));
+        let bridge = BridgeCoupling::StandingBridge(StandingBridge::new(StandingBridgeSpec::violin_strad(), 48_000.0, 1.0));
+        let body = AcousticBody::new(&BodySpec::<4>::violin_strad(), 48_000.0, 1.0, None, [MicPattern::Omni; 2]);
+        let mut bank = StringBank::new(strings, bridge, body);
+        let at = |b: &AcousticBody<4>| (b.rock.phi.as_ptr(), b.rock.u.as_ptr(), b.rock.moments.as_ptr());
+        let built = at(&bank.body);
+        assert_eq!(bank.body.rock.phi.len(), bank.body.q.len());
+        bank.bridge.step_into_body(&mut bank.body, &[(0.1, 0.2); 4]);
+        assert_eq!(at(&bank.body), built);
+    }
 }
