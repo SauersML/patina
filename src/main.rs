@@ -273,7 +273,9 @@ USAGE:
                                              sequencer (--range ..64 ends it there,
                                              --solo and --mute choose tracks)
     patina --play <song> --export-logic <dir>
-                                             the same as song.mid, for Logic
+                                             a folder to build the song from in
+                                             Logic Pro: that file, the sounds,
+                                             the faders and the automation
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
                                              speak a phrase through the voice box
     patina --params                          print every automatable parameter
@@ -436,19 +438,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // The notes as MIDI: `--play x.song --export-midi out.mid`, or as song.mid
-    // in a folder for Logic: `--export-logic <dir>`
-    let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1));
-    let midi_path = match value("--export-logic") {
-        Some(dir) => {
-            std::fs::create_dir_all(dir)?;
-            Some(format!("{dir}/song.mid"))
+    // The notes as MIDI: `--play x.song --export-midi out.mid`. The whole song
+    // for Logic: `--export-logic <dir>`
+    for flag in ["--export-midi", "--export-logic"] {
+        let Some(i) = args.iter().position(|a| a == flag) else {
+            continue;
+        };
+        let out = args.get(i + 1).ok_or_else(|| format!("{flag} needs a place to write to"))?;
+        let path = song_path.ok_or_else(|| format!("{flag} requires --play <song.song>"))?;
+        let song = song::load_song_with_patch(path, patch)?;
+        match flag {
+            "--export-midi" => patina::midi_write::export(song, path, &options.audition, out)?,
+            _ => patina::logic::export(song, path, out, &options)?,
         }
-        None => value("--export-midi").cloned(),
-    };
-    if let Some(out) = midi_path {
-        let song = song_path.ok_or("--export-midi and --export-logic require --play <song.song>")?;
-        patina::midi_write::export(song::load_song_with_patch(song, patch)?, song, &options.audition, &out)?;
         return Ok(());
     }
 
