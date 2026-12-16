@@ -1820,6 +1820,21 @@ pub const MIX_CHANNEL: u16 = BUS_CHANNEL_BASE + MAX_BUSES as u16;
 pub const OSC_VOICES: usize = 16;
 pub const OSC_CHANNEL_BASE: u16 = BUS_CHANNEL_BASE - OSC_VOICES as u16;
 
+/// The note a player struck last: where the next one glides from, the "hold
+/// capacitor" of US 3,991,645.
+struct LastNote {
+    /// Octaves from A440.
+    cv: f32,
+    /// When it was struck, on the clock of `samples_rendered`.
+    at: u64,
+}
+
+/// Whose last note a note on `channel` glides from: its own track's. The voices
+/// played by id are one player, though each has a channel of its own.
+fn glide_hand(channel: u16) -> u16 {
+    if is_osc_channel(channel) { OSC_CHANNEL_BASE } else { channel }
+}
+
 fn is_osc_channel(channel: u16) -> bool {
     (OSC_CHANNEL_BASE..OSC_CHANNEL_BASE + OSC_VOICES as u16).contains(&channel)
 }
@@ -1938,9 +1953,8 @@ pub struct VoiceManager {
     slew_left: SlewLimiter,
     slew_right: SlewLimiter,
     sample_rate: f32,
-    /// CV (octaves from A440) of the most recently triggered note — the
-    /// "hold capacitor" that glide charges from (US 3,991,645).
-    last_note_cv: Option<f32>,
+    /// By `glide_hand`.
+    last_notes: ChannelMap<LastNote>,
     // Performance controllers (live playing state, not patch parameters):
     // pitch bend as a slewed frequency ratio, mod wheel adding vibrato
     // depth, and the sustain pedal with its held-note bookkeeping
@@ -1972,7 +1986,6 @@ pub struct VoiceManager {
     note_counter: u64,
     /// Sample clock, for the chord-detection window on glide.
     samples_rendered: u64,
-    last_note_on_sample: u64,
     /// Per-song-channel parameter snapshots (the per-track patches).
     channel_params: ChannelMap<ParamValues>,
     channel_lfos: ChannelMap<ChannelLfo>,
@@ -2115,7 +2128,7 @@ impl VoiceManager {
             slew_left: SlewLimiter::new(sample_rate),
             slew_right: SlewLimiter::new(sample_rate),
             sample_rate,
-            last_note_cv: None,
+            last_notes: ChannelMap::with_capacity_and_hasher(128, Default::default()),
             bend_target: 1.0,
             bend_ratio: 1.0,
             bend_smooth_k: BEND_SLEW / sample_rate,
@@ -2132,7 +2145,6 @@ impl VoiceManager {
             held_keys,
             note_counter: 0,
             samples_rendered: 0,
-            last_note_on_sample: u64::MAX,
             channel_params,
             channel_lfos,
             // (room for the panel's strip, and no more than the first strip
@@ -3245,19 +3257,17 @@ impl VoiceManager {
             self.restart_beat_lfo(channel);
         }
 
-        // Glide starts from the most recently played note, mono-synth
+        // Glide starts from the track's most recently played note, mono-synth
         // style — EXCEPT within a chord: notes struck together (within
         // ~25 ms) must not swoop in formation from one pitch, which was
         // the old glissando-comedy bug. Chord members start in tune.
         let chord_window = (self.sample_rate * 0.025) as u64;
-        let is_chord = self
-            .samples_rendered
-            .checked_sub(self.last_note_on_sample)
-            .map(|d| d < chord_window)
-            .unwrap_or(false);
-        let glide_from = if is_chord { None } else { self.last_note_cv };
-        self.last_note_on_sample = self.samples_rendered;
-        self.last_note_cv = Some(crate::voice::note_cv(note) + cents / 1200.0);
+        let struck = LastNote { cv: crate::voice::note_cv(note) + cents / 1200.0, at: self.samples_rendered };
+        let glide_from = self
+            .last_notes
+            .insert(glide_hand(channel), struck)
+            .filter(|last| self.samples_rendered.wrapping_sub(last.at) >= chord_window)
+            .map(|last| last.cv);
 
         let chan_params = self.channel_patch(channel);
 
@@ -3694,7 +3704,9 @@ impl VoiceManager {
         }
         if moved {
             // The hold capacitor now carries the key it fell back to
-            self.last_note_cv = Some(crate::voice::note_cv(back_to) + back_cents / 1200.0);
+            if let Some(last) = self.last_notes.get_mut(&glide_hand(channel)) {
+                last.cv = crate::voice::note_cv(back_to) + back_cents / 1200.0;
+            }
         }
         moved
     }
