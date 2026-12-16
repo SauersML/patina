@@ -1174,6 +1174,35 @@ mod tests {
         assert!(!vm.held_note_states()[69], "the pedal still holds the key");
     }
 
+    /// A reset is the player's: their wheels go home, and what a playing song has bent stays bent.
+    #[test]
+    fn a_reset_leaves_the_songs_wheels_alone() {
+        use crate::song::{dispatch, parse_song_text, EventKind, Player};
+        let hear = |on_keys: bool, turned: bool, reset: bool| {
+            let mut vm = VoiceManager::new(48000.0, 4);
+            let _song = Player::new(&mut vm, parse_song_text("track lead\n  A3:1\n").unwrap());
+            if turned {
+                for param in [Param::PitchBendSemis, Param::ModWheel] {
+                    param.apply(&mut vm, 1.0);
+                    dispatch(&mut vm, &EventKind::Param { param, value: 1.0, channel: 0 });
+                }
+            }
+            if reset {
+                Wheels::default().control(&mut vm, 121, 0.0);
+            }
+            match on_keys {
+                true => vm.note_on(57, 0.8),
+                false => vm.note_on_channel(57, 0.8, 1),
+            }
+            (0..14_400).map(|_| vm.render_next()).collect::<Vec<_>>()
+        };
+        for on_keys in [true, false] {
+            let (still, turned, back) = (hear(on_keys, false, false), hear(on_keys, true, false), hear(on_keys, true, true));
+            assert!(turned != still, "nothing turned, keys {on_keys}");
+            assert!(back == if on_keys { still } else { turned }, "after the reset, keys {on_keys}");
+        }
+    }
+
     /// A controller says how far its wheel bends (RPN 0): a guitar controller an octave, others 7 or 12 semitones.
     #[test]
     fn the_wheel_bends_as_far_as_the_controller_says() {

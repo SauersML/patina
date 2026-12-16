@@ -1203,7 +1203,9 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             channel,
         } => vm.note_on_channel(note, velocity, channel),
         &EventKind::NoteOff { note, channel } => vm.note_off_channel(note, channel),
-        // (the player's foot is on another pedal)
+        // (the player's hands and foot have wheels and a pedal of their own)
+        &EventKind::Param { param: Param::PitchBendSemis, value, .. } => vm.set_song_bend(value),
+        &EventKind::Param { param: Param::ModWheel, value, .. } => vm.set_song_mod_wheel(value),
         &EventKind::Param { param: Param::SustainPedal, value, .. } => vm.set_song_pedal(value >= 0.5),
         &EventKind::Param {
             param,
@@ -1254,6 +1256,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for (i, p) in song.channels.iter().enumerate() {
         vm.set_channel_params((i + 1) as u16, *p);
     }
+    vm.set_song_sings(song.tracks.iter().any(|t| t.1 == crate::vox::VOX_CHANNEL));
     if let Part::Ahead { index, open } = part {
         vm.set_instrument(index, &song.instruments[index]);
         if open {

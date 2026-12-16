@@ -6,7 +6,7 @@ use crate::lfo::Lfo;
 use crate::noise::NoiseSource;
 use crate::oscillator::{CircuitModel, Waveform, PROGRAM_V};
 use crate::reverb::Reverb;
-use crate::sampler::{slot_for_channel, SamplerBank, SamplerSlot};
+use crate::sampler::{slot_for_channel, SamplerBank, SamplerSlot, SAMPLER_CHANNEL_BASE};
 use crate::song::Param;
 use crate::spring::SpringReverb;
 use crate::echo::Echo;
@@ -984,10 +984,14 @@ fn strip_unheard(mixes: &mut ChannelMap<ChannelMix>, ch: u16, l: f32, r: f32) {
     }
 }
 
-/// Whether a player's hands play `channel` (the keyboard, or a voice played by
-/// id over OSC), and not the song.
+/// Whether a player's hands play `channel` (the keyboard, a voice played by id
+/// over OSC, or the voice box unless the song sings), and not the song.
 fn by_hand(hands: &crate::keys::Hands, channel: u16) -> bool {
-    hands.own(channel) || is_osc_channel(channel)
+    hands.own(channel) || is_osc_channel(channel) || channel == VOX_CHANNEL && !hands.song_sings
+}
+
+fn bend_ratio(semitones: f32) -> f32 {
+    (semitones.clamp(-24.0, 24.0) / 12.0).exp2()
 }
 
 fn is_piano(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
@@ -1588,6 +1592,11 @@ pub struct VoiceManager {
     bend_ratio: f32,
     bend_smooth_k: f32,
     mod_wheel: f32,
+    /// The song's own wheels (`automate bend`, `automate mod_wheel`); those
+    /// above are the player's.
+    song_bend_target: f32,
+    song_bend_ratio: f32,
+    song_mod_wheel: f32,
     pedal_down: bool,
     /// The song's own sustain pedal (`automate pedal`).
     song_pedal: bool,
@@ -1736,6 +1745,9 @@ impl VoiceManager {
             bend_ratio: 1.0,
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
+            song_bend_target: 1.0,
+            song_bend_ratio: 1.0,
+            song_mod_wheel: 0.0,
             pedal_down: false,
             song_pedal: false,
             hands: crate::keys::Hands::default(),
@@ -3143,10 +3155,15 @@ impl VoiceManager {
         moved
     }
 
-    /// Pitch bend in semitones (a wheel typically spans +/-2). Slewed in
-    /// render_next so stepped MIDI bend values never zipper.
+    /// The player's pitch bend in semitones (a wheel typically spans +/-2).
+    /// Slewed in render_next so stepped MIDI bend values never zipper.
     pub fn set_pitch_bend(&mut self, semitones: f32) {
-        self.bend_target = (semitones.clamp(-24.0, 24.0) / 12.0).exp2();
+        self.bend_target = bend_ratio(semitones);
+    }
+
+    /// The song's: it bends the song's notes, and none of the player's.
+    pub fn set_song_bend(&mut self, semitones: f32) {
+        self.song_bend_target = bend_ratio(semitones);
     }
 
     pub fn set_pitch_shift(&mut self, semitones: f32) {
@@ -3160,10 +3177,21 @@ impl VoiceManager {
         self.bend_ratio.log2() * 12.0
     }
 
-    /// Mod wheel (CC1, 0..1): performance vibrato on top of the LFO>Pitch
-    /// knob — full wheel adds 75 cents of swing.
+    /// The player's mod wheel (CC1, 0..1): performance vibrato on top of the
+    /// LFO>Pitch knob — full wheel adds 75 cents of swing.
     pub fn set_mod_wheel(&mut self, value: f32) {
         self.mod_wheel = Param::ModWheel.clamp(value);
+    }
+
+    /// The song's (`automate mod_wheel`).
+    pub fn set_song_mod_wheel(&mut self, value: f32) {
+        self.song_mod_wheel = Param::ModWheel.clamp(value);
+    }
+
+    /// Whether the song has words for the voice box, which is then the song's:
+    /// it follows the song's wheels and pedal, and not the player's.
+    pub(crate) fn set_song_sings(&mut self, sings: bool) {
+        self.hands.song_sings = sings;
     }
 
     /// The player's sustain pedal (CC64). On lift, every note released under
@@ -3702,7 +3730,8 @@ impl VoiceManager {
     /// to start in its middle (audition.rs) runs them up to the cut.
     pub(crate) fn run_recordings(&mut self) {
         let mut out = [(0.0f32, 0.0f32); crate::sampler::MAX_SLOTS];
-        self.sampler.render_next_slots(self.bend_ratio, &mut out);
+        let bend = self.song_bend_ratio;
+        self.sampler.render_next_slots(|_| bend, &mut out);
         self.vox.process(0.0);
     }
 
@@ -3811,27 +3840,35 @@ impl VoiceManager {
         // Pitch bend slews (~10 ms) toward its target; mod wheel adds
         // performance vibrato on top of the patch's own LFO>Pitch depth
         self.bend_ratio += (self.bend_target - self.bend_ratio) * self.bend_smooth_k;
+        self.song_bend_ratio += (self.song_bend_target - self.song_bend_ratio) * self.bend_smooth_k;
+        // The song's, and the player's: `by_hand` says whose turn a channel
+        let wheels = [(self.song_bend_ratio, self.song_mod_wheel), (self.bend_ratio, self.mod_wheel)];
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
-        for channel in self.channel_lfos.values_mut() {
+        for (&id, channel) in self.channel_lfos.iter_mut() {
+            let (bend, wheel) = wheels[by_hand(&self.hands, id) as usize];
             let sample = if channel.per_beat > 0.0 {
                 channel.generator.step((channel.per_beat as f64 * self.beat_step) as f32)
             } else {
                 channel.generator.next()
             };
-            let cents = channel.depths.0 + self.mod_wheel * 75.0;
+            let cents = channel.depths.0 + wheel * 75.0;
             channel.modulation = (
-                (sample * cents / 1200.0).exp2() * self.bend_ratio,
+                (sample * cents / 1200.0).exp2() * bend,
                 sample * channel.depths.1,
                 sample * channel.depths.2,
             );
         }
-        let vibrato_cents = self.params.lfo_pitch + self.mod_wheel * 75.0;
-        let panel_pitch_mult = if vibrato_cents > 0.01 {
-            (lfo * vibrato_cents / 1200.0).exp2() * self.bend_ratio
-        } else {
-            self.bend_ratio
-        };
+        // (samples, and what has no LFO of its own, swing with the panel's)
+        let panel_lfo_pitch = self.params.lfo_pitch;
+        let pitch_mults = wheels.map(|(bend, wheel)| {
+            let vibrato_cents = panel_lfo_pitch + wheel * 75.0;
+            if vibrato_cents > 0.01 {
+                (lfo * vibrato_cents / 1200.0).exp2() * bend
+            } else {
+                bend
+            }
+        });
         let lfo_cutoff_oct = lfo * self.params.lfo_filter;
         // Each voice holds its own base width (per-channel patches); only
         // the shared LFO's swing travels from here
@@ -3908,9 +3945,13 @@ impl VoiceManager {
             let (mut pitch_mult, mut cutoff_mod, pwm_mod) = self
                 .channel_lfos
                 .get(&voice.channel())
-                .map_or((panel_pitch_mult, lfo_cutoff_oct, pw_offset), |channel| {
-                    channel.modulation
-                });
+                .map_or_else(
+                    || {
+                        let by_hand = by_hand(&self.hands, voice.channel());
+                        (pitch_mults[by_hand as usize], lfo_cutoff_oct, pw_offset)
+                    },
+                    |channel| channel.modulation,
+                );
             // FM and filter FM from another track, this sample
             let mut fm_os = false;
             if self.routes.is_some() {
@@ -4075,14 +4116,17 @@ impl VoiceManager {
         }
 
         // The tape deck too: same bus, same volts, same rail load — and
-        // its varispeed follows the shared bend/vibrato bus, so the pitch
-        // wheel bends tape and oscillators together. One strip for the
+        // its varispeed follows the bend/vibrato bus of whoever plays it, so
+        // the pitch wheel bends tape and oscillators together. One strip for the
         // whole deck (its slots keep their own smp_gain/smp_pan).
         // Every sample track gets a REAL strip: per-slot buckets, each
         // through its own channel's gain/pan/sends/duck.
         let mut slot_out = [(0.0f32, 0.0f32); crate::sampler::MAX_SLOTS];
-        self.sampler
-            .render_next_slots(panel_pitch_mult, &mut slot_out);
+        let hands = &self.hands;
+        self.sampler.render_next_slots(
+            |slot| pitch_mults[by_hand(hands, SAMPLER_CHANNEL_BASE + slot as u16) as usize],
+            &mut slot_out,
+        );
         for (i, &(sl, sr)) in slot_out.iter().enumerate() {
             let ch = crate::sampler::SAMPLER_CHANNEL_BASE + i as u16;
             if !self.taps.is_empty() {
