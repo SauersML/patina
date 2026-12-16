@@ -1,0 +1,9 @@
+bpm 120
+automate reverb_wet
+0
+automate tape_drive
+0 R:1.99 0.5:0.01@step R:1.99 0:0.01@step R:1.99 0.3:0.01@step R:1.99 0:0.01@step R:1.99 0.8:0.01@step
+track pad
+[C3 G3 C4 E4]:12
+track kit kit=909 len=0.5
+(BD CH SD CH)x6
