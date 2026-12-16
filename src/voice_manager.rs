@@ -528,7 +528,7 @@ pub struct ChannelMix {
     cur_pan: f32,
     /// Fired by the kick, the listed hits, and every key at full depth.
     duck_env: DuckEnv,
-    /// No note has played on this channel yet. While that holds, a fader,
+    /// Nothing has sounded on this channel yet. While that holds, a fader,
     /// pan or send move lands where it is set instead of gliding there from
     /// unity: the de-zipper is for moves under sound, and gliding from 1
     /// let a kit track's first hit (`gain=0.2`, or `gain=0` meant to mute
@@ -1099,6 +1099,10 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     // Detecting in volts read every part ~20 dB hot.
     const TO_BUS: f32 = 0.7 / PROGRAM_V;
     let (mut l, mut r) = (l, r);
+    // Not every track plays notes: a guitar and a violin send events, ahead
+    // of their beat, and the voice box speaks. They have entered once they
+    // are heard.
+    m.fresh &= l == 0.0 && r == 0.0;
     // A routed feed comes in and the ring modulator multiplies, ahead of
     // every insert (xmod.rs)
     if let Some(x) = m.xmod.as_mut() {
