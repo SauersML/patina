@@ -1239,12 +1239,12 @@ impl Player {
         let bends = if fam == Family::Violin { f32::INFINITY } else { 50.0 * pitch(c.tuning[self.string]) };
         // (a section stops its strings, open ones included: with the hand)
         let open = c.solo && (self.to - c.tuning[self.string]).abs() < 0.05;
-        let hz_b = [13_000.0, 12_000.0, 11_000.0, 9_000.0][fam as usize].min(bends);
-        let hz_n = ([11_000.0, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open || self.harmonic { 1.7 } else { 1.0 }).min(bends);
+        let hz_b = [13_000.0_f32, 12_000.0, 11_000.0, 9_000.0][fam as usize].min(bends);
+        let hz_n = ([11_000.0_f32, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open || self.harmonic { 1.7 } else { 1.0 }).min(bends);
         // What is left rings, open, about ten seconds on a bass and on a cello's
         // C, five to eight above it; stopped, three on a bass and two on a cello
         // (Meyer 2009, 3.3). So low notes lose more in every period
-        let (q, secs) = if open || self.harmonic {
+        let (q, secs): (f32, f32) = if open || self.harmonic {
             (420.0, 10.0)
         } else {
             ([90.0, 100.0, 140.0, 170.0][fam as usize], if fam == Family::Bass { 3.0 } else { 2.2 })
