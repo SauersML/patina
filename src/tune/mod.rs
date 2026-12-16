@@ -191,6 +191,10 @@ pub struct NoteSettings {
     /// Cents: a note sung this close to its scale or melody note stays as
     /// it was sung (`stands_out`). 0, the default, moves every note.
     pub leave: Option<f64>,
+    /// Seconds a note has to be held for `leave` to judge it strictly: a
+    /// shorter one has more room, and stays where it is nearer to a note
+    /// outside the scale. Not set: `HELD_S`.
+    pub held: Option<f64>,
     /// How much of the slow drift around the center is kept (1 = all,
     /// 0 = a steady center, -1 = mirrored). -1..2.
     pub drift: Option<f64>,
@@ -215,6 +219,7 @@ impl NoteSettings {
             pitch: self.pitch.or(base.pitch),
             correct: self.correct.or(base.correct),
             leave: self.leave.or(base.leave),
+            held: self.held.or(base.held),
             drift: self.drift.or(base.drift),
             vibrato: self.vibrato.or(base.vibrato),
             transition: self.transition.or(base.transition),
@@ -244,6 +249,7 @@ impl NoteSettings {
             "pitch" => self.pitch = Some(parse_pitch_set(v)?),
             "correct" => self.correct = Some(num(v, 0.0, 1.0)?),
             "leave" => self.leave = Some(num(v, 0.0, 100.0)?),
+            "held" => self.held = Some(num(v, 0.0, 2000.0)? / 1000.0),
             "drift" => self.drift = Some(num(v, -1.0, 2.0)?),
             "vibrato" => self.vibrato = Some(num(v, 0.0, 3.0)?),
             "transition" => {
@@ -520,7 +526,7 @@ impl Request {
         for word in words {
             if !set.parse_option(word)? {
                 return Err(format!(
-                    "tune: unknown option '{}' (pitch= correct= leave= drift= vibrato= transition= formant= note_gain= shift= len=)",
+                    "tune: unknown option '{}' (pitch= correct= leave= held= drift= vibrato= transition= formant= note_gain= shift= len=)",
                     word
                 ));
             }
@@ -713,8 +719,8 @@ fn to_grid(notes: &[Note], lines: &[f64], amount: f64) -> (Vec<(f64, f64)>, Vec<
     }
 }
 
-/// A note held shorter than this is heard less exactly: `leave=` gives it
-/// more room, twice as much at this length.
+/// `held=` where nothing is written: at this length a note has twice the
+/// room of `leave=`. Chosen by trying, on few singers.
 const HELD_S: f64 = 0.3;
 
 /// Is a note `secs` long, sung `off` cents from where it should be, wrong
@@ -722,12 +728,12 @@ const HELD_S: f64 = 0.3;
 /// short note may be further off than a held one. A short one that sits
 /// nearer to a note outside the scale is passing through and stays; where a
 /// melody is written, a wrong note is wrong however short.
-fn stands_out(off: f64, secs: f64, leave: f64, written: bool) -> bool {
-    let room = leave * (1.0 + HELD_S / secs.max(1e-3));
+fn stands_out(off: f64, secs: f64, leave: f64, held: f64, written: bool) -> bool {
+    let room = leave * (1.0 + held / secs.max(1e-3));
     if written {
         off.abs() > room.min(50.0)
     } else {
-        off.abs() > room && (off.abs() <= 50.0 || secs >= HELD_S)
+        off.abs() > room && (off.abs() <= 50.0 || secs >= held)
     }
 }
 
@@ -803,13 +809,10 @@ pub fn plan(
         // an explicit pitch is where the note goes; `leave` and `correct`
         // are for a snap (scale or melody)
         let leave = s.leave.unwrap_or(0.0);
+        let held = s.held.unwrap_or(HELD_S);
+        let wrong = |written| stands_out(target - n.center, n.len(), leave, held, written);
         let (amount, why) = match why {
-            "scale" | "melody"
-                if leave > 0.0
-                    && !stands_out(target - n.center, n.len(), leave, why == "melody") =>
-            {
-                (0.0, "close")
-            }
+            "scale" | "melody" if leave > 0.0 && !wrong(why == "melody") => (0.0, "close"),
             "scale" | "melody" => (s.correct.unwrap_or(1.0), why),
             _ => (1.0, why),
         };
@@ -2038,6 +2041,9 @@ mod tests {
         // to D4 here); short, it is passing through
         assert_eq!(goes(105.0, 0.5, &["leave=20"], false), 200.0);
         assert_eq!(goes(105.0, 0.15, &["leave=20"], false), 105.0);
+        // how long is held is a setting: 0 judges every note alike
+        assert_eq!(goes(105.0, 0.15, &["leave=20", "held=100"], false), 200.0);
+        assert_eq!(goes(-25.0, 0.1, &["leave=20", "held=0"], false), 0.0);
         // a written note is meant, however short
         assert_eq!(goes(105.0, 0.15, &["leave=20"], true), 0.0);
         assert_eq!(goes(20.0, 0.5, &["leave=20"], true), 20.0);

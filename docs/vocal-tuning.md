@@ -371,8 +371,8 @@ alone counted against it. Somebody who tunes by hand leaves most notes alone.
 `leave=20` does that: a note stays exactly as sung while it is within
 20 cents x (1 + 0.3 s / its length) of its note: 30 cents for a note of 0.6 s,
 50 for one of 0.2 s. A note more than 50 cents from the scale moves only if it
-is held for 0.3 s; shorter, it is taken as passing through. Where a melody is
-written, a wrong note always moves.
+is held for 0.3 s; shorter, it is taken as passing through. `held=` sets that
+time. Where a melody is written, a wrong note always moves.
 
 - General: lay listeners reject a sung melody at about 20 to 40 cents
   (P. Larrouy-Maestri and colleagues, conference slides, 2015 and 2016), and

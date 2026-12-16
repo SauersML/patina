@@ -31,6 +31,8 @@ TAKE OPTIONS (the track line's, applied to every note):
     leave=CENTS    only move what stands out: a note this close to its
                    scale or melody note stays as sung, a short one has more
                    room (leave=20)
+    held=MS        with leave=: how long a note is held before it is judged
+                   strictly (300; 0 judges every note alike)
     vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB|off
     --edit \"LINE\"       a song's `tune` line without the track (repeatable):
                         --edit \"cut @1.42s\" --edit \"@1.6s pitch=E4\"
