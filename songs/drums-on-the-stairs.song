@@ -1,0 +1,25 @@
+# Drums on the Stairs — 112 bpm. Somebody dropped the kick drum at the top
+# of the stairs, and it turned out to know a tune on the way down.
+#
+# A demo of `BD+5`: one 909, no bass and no lead. The kick plays the line,
+# semitone by semitone from where its tune knob stands, and the snare falls
+# down after it.
+#
+#   beats  0-16  the kick finds the line
+#   beats 16-32  the snare and the rim come too
+
+bpm 112
+tail 2
+
+automate bd_tune
+0.2
+automate bd_decay
+0.7
+automate reverb_wet
+0.12
+
+track stairs kit=909 vel=0.8 len=0.5
+(BD BD@0.5 BD+7 BD+5 BD+3 BD@0.5 BD+3 BD-2)x4
+(BD [BD+7 CH]@0.6 [SD BD+5] CH@0.5 BD+3 CH@0.5 [SD BD+3] BD-2)x3
+BD+12 SD+6 SD+4 SD+2 SD:0.25 SD-2:0.25 SD-4:0.25 SD-6:0.25 RS+5:0.25 RS:0.25 RS-5:0.25 RS-9:0.25
+BD-5:2

@@ -177,6 +177,14 @@ impl DrumVoice {
         })
     }
 
+    /// Whether a hit can be moved in pitch (`trigger_pitched`).
+    pub fn has_pitch(self) -> bool {
+        match self {
+            DrumVoice::Kick | DrumVoice::Snare | DrumVoice::Rim => true,
+            DrumVoice::Clap | DrumVoice::ClosedHat | DrumVoice::OpenHat => false,
+        }
+    }
+
     /// The GM note this voice answers to — what a name resolves to when
     /// something needs a note number to put on the trigger bus.
     pub fn gm_note(self) -> u8 {

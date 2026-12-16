@@ -2457,7 +2457,10 @@ impl VoiceManager {
             // miss the reserved low sliver's kick (note 0), which is the
             // ONLY kick a Logic user can play, so ducking silently did
             // nothing in the host it was most needed in.
-            if DrumVoice::for_note(note) == Some(DrumVoice::Kick) {
+            let Some(voice) = DrumVoice::for_note(note) else {
+                return;
+            };
+            if voice == DrumVoice::Kick {
                 for m in self.channel_mix.values_mut() {
                     if m.duck > 0.0 && m.duck_key.is_none() && !m.duck_listed {
                         m.trigger_duck();
@@ -2465,7 +2468,7 @@ impl VoiceManager {
                 }
             }
             if let Some(board) = self.kit_board(channel) {
-                board.trigger_note(note, velocity);
+                board.trigger_pitched(voice, velocity, cents / 100.0);
             }
             return;
         }

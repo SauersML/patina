@@ -93,6 +93,9 @@
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
 //                                # (BD SD RS CP CH OH) or GM notes; velocity
 //                                # is the accent bus (@1 = full accent).
+//                                # `BD+5` strikes that hit 5 semitones above
+//                                # where the drum's TUNE stands (BD, SD and
+//                                # RS; fractions too, up to 24 either way).
 //                                # Every kit=909 track is a 909 board of
 //                                # its own: its knobs (`automate
 //                                # beat.hh_tune`), strip and stem are its
@@ -4863,18 +4866,16 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // track is not holding at another pitch, and tells
                         // the engine the cents from that key's 12-TET pitch
                         let tuned = tuning.is_some() || fine.iter().any(|f| *f != Fine::Key);
-                        if drums && fine.iter().any(|f| *f != Fine::Key) {
-                            return Err(err(format!(
-                                "token '{}': a drum hit has no pitch to tune",
-                                token
-                            )));
-                        }
                         let mut keys = notes.clone();
                         let mut tunes: Vec<Option<f32>> = vec![None; notes.len()];
                         let mut pitches: Vec<f64> = Vec::with_capacity(notes.len());
                         for (k, &note) in notes.iter().enumerate() {
                             if drums {
-                                break;
+                                // (`BD+5`: the hit's own cents, no key to find)
+                                if let Fine::Cents(cents) = fine[k] {
+                                    tunes[k] = Some(cents as f32);
+                                }
+                                continue;
                             }
                             let hz = note_pitch(note, fine[k], tuning).unwrap_or(0.0);
                             pitches.push(hz);
@@ -6729,9 +6730,7 @@ fn parse_note_token(
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
         if drums {
-            if let Some(n) = crate::drums::note_from_name(s) {
-                return Ok((n, Fine::Key));
-            }
+            return parse_hit(s);
         }
         parse_pitch(s)
     };
@@ -6786,6 +6785,30 @@ fn parse_pitch(s: &str) -> Result<(u8, Fine), String> {
         }
     }
     Ok((parse_note(s)?, Fine::Key))
+}
+
+/// A drum: a name or a note number, and on a name the semitones this hit is
+/// struck above or below where the drum's TUNE stands (`BD+5`, `SD-2.5`).
+fn parse_hit(s: &str) -> Result<(u8, Fine), String> {
+    let end = s.find(['+', '-']).unwrap_or(s.len());
+    let Some(voice) = crate::drums::DrumVoice::from_name(&s[..end]) else {
+        return match parse_pitch(s)? {
+            (note, Fine::Key) => Ok((note, Fine::Key)),
+            _ => Err("a drum hit has no pitch to tune; semitones move it, as in BD+5".into()),
+        };
+    };
+    if end == s.len() {
+        return Ok((voice.gm_note(), Fine::Key));
+    }
+    let semitones = s[end..]
+        .parse_finite::<f64>()
+        .ok()
+        .filter(|by| by.abs() <= 24.0)
+        .ok_or("a hit moves by up to 24 semitones, as in BD+5 or SD-2.5")?;
+    if !voice.has_pitch() {
+        return Err(format!("{} has no pitch to move (BD, SD and RS do)", &s[..end]));
+    }
+    Ok((voice.gm_note(), Fine::Cents(100.0 * semitones)))
 }
 
 /// The frequency a note plays: its key in `tuning` (12-TET at A4 440 when
@@ -8767,13 +8790,41 @@ mod tests {
         let a = pitch_of_stem(&synth("C4"), "s", 261.6);
         let b = pitch_of_stem(&synth("C4+35c"), "s", 261.6 * (35f64 / 1200.0).exp2());
         assert!((cents_off(b, a) - 35.0).abs() < 0.2, "{a} -> {b}: {}", cents_off(b, a));
-        // drum hits have no pitch
+        // drum hits move by semitones (BD+5), not by cents
         assert!(parse_song("track d kit=909\nBD+10c\n").is_err());
         // a token ending in a wide character is an error, not a panic
         for bad in ["C\u{266F}4", "A4\u{266F}", "C4+3\u{00E7}", "\u{00E9}hz"] {
             assert!(parse_song(&format!("track s\n{bad}\n")).is_err(), "{bad}");
         }
         assert!(parse_song("track d kit=909 tuning=just\nBD\n").is_err());
+    }
+
+    /// `BD+5` strikes the kick five semitones above its TUNE, for that hit
+    /// alone, and a drum without a pitch says so.
+    #[test]
+    fn a_drum_hit_can_be_moved_in_pitch() {
+        let kit = |hits: &str| parse_song(&format!("tail 0.1\ntrack d kit=909\n{hits}\n"));
+        assert_eq!(
+            tunes_of(&kit("BD+5 BD [SD-2.5 CH]:0.5@0.7 RS+0").unwrap()),
+            vec![(36, 500.0), (38, -250.0), (37, 0.0)]
+        );
+        let render = |hits: &str| -> Vec<(f32, f32)> {
+            render_offline(&kit(hits).unwrap(), 48000.0).take(9600).collect()
+        };
+        assert!(render("BD+0") == render("BD"));
+        assert!(render("BD+5") != render("BD"));
+        for (bad, why) in [
+            ("BD+10c", "up to 24 semitones"),
+            ("BD+", "up to 24 semitones"),
+            ("SD-25", "up to 24 semitones"),
+            ("CH+5", "CH has no pitch to move"),
+            ("C1+10c", "no pitch to tune"),
+            ("60hz", "no pitch to tune"),
+            ("BD>+5", "no pitch to bend"),
+        ] {
+            let e = kit(bad).err().unwrap_or_else(|| panic!("{bad} was taken"));
+            assert!(e.contains(why), "{bad}: {e}");
+        }
     }
 
     /// A tuning table retunes the track's keys: just intonation on D puts
