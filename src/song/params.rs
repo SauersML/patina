@@ -461,6 +461,8 @@ param_table! {
     GtrPush:         "gtr_push",       None,      (0.0, 0.1, Lin);
     GtrLoss:         "gtr_loss",       None,      (0.0, 1.0, Lin);
     GtrSlide:        "gtr_slide",      None,      (0.005, 1.0, Log);
+    // the squeak of a finger moving along a wound string (0: none)
+    GtrSqueak:       "gtr_squeak",     None,      (0.0, 1.0, Lin);
     // The violin (strings/violin.rs, `track NAME violin`): signed bow velocity
     // (m/s, + down-bow / - up-bow when automated), normal force (N), contact
     // point beta from bridge, vibrato depth (semitones), vibrato rate (Hz),
@@ -1209,6 +1211,7 @@ impl Param {
             | Param::GtrLoss
             | Param::GtrPush
             | Param::GtrSlide
+            | Param::GtrSqueak
             | Param::VlnBow
             | Param::VlnForce
             | Param::VlnPos
