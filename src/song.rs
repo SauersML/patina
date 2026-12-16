@@ -2864,6 +2864,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                 let mut players: Option<usize> = None;
                 let mut stage: Option<f32> = None;
                 let mut long_ring = false;
+                let mut light_stroke = false;
                 let mut gtr_capo: Option<u8> = None;
                 let mut raw_tune: Option<String> = None;
                 let mut gtr_grid: Option<f64> = None;
@@ -3162,6 +3163,11 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                             return Err(err(format!("vln_ring={v}: `long`, or leave it out")));
                         }
                         long_ring = true;
+                    } else if let Some(v) = opt.strip_prefix("vln_stroke=") {
+                        if v != "light" {
+                            return Err(err(format!("vln_stroke={v}: `light`, or leave it out")));
+                        }
+                        light_stroke = true;
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
                             err(format!("capo={}: a fret 0-12", v))
@@ -3414,6 +3420,9 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                 if long_ring && !matches!(bowed, Some(crate::strings::family::Family::Cello | crate::strings::family::Family::Bass)) {
                     return Err(err("vln_ring= belongs to a cello or contrabass track".into()));
                 }
+                if light_stroke && (vln_preset.is_some() || matches!(bowed, None | Some(crate::strings::family::Family::Bass))) {
+                    return Err(err("vln_stroke= belongs to a plain violin, viola or cello track (a contrabass always plays light)".into()));
+                }
                 let mut gtr_score = None;
                 let mut vln_score = None;
                 if let Some(preset) = gtr_preset {
@@ -3489,6 +3498,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         body_size,
                         width: stage.unwrap_or(0.5),
                         long_ring,
+                        light_stroke,
                     }));
                 } else if let Some(preset) = vln_preset {
                     if inst_kind.is_some() {
@@ -5076,10 +5086,13 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                 if let Some(end) = ev.span_mut() {
                     *end = (time_of(*end) - time_of(beats)).max(0.0);
                 }
-                let section = crate::physical::instrument_for_channel(*channel)
-                    .and_then(|i| instruments.get(i))
-                    .is_some_and(|s| matches!(s.kind, crate::physical::InstrumentKind::Section(_)));
-                let lead = if section { crate::strings::section::LEAD_S } else { crate::strings::violin::LEAD_S };
+                let lead = crate::physical::instrument_for_channel(*channel).and_then(|i| instruments.get(i)).map_or(
+                    crate::strings::violin::LEAD_S,
+                    |s| match &s.kind {
+                        crate::physical::InstrumentKind::Section(spec) => spec.lead_s(),
+                        _ => crate::strings::violin::LEAD_S,
+                    },
+                );
                 let sent = (time - lead).max(0.0);
                 *ahead = time - sent;
                 *at = time;

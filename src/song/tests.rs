@@ -4898,18 +4898,19 @@ fn a_synth_keeps_the_beat_on_any_thread() {
 }
 
 #[test]
-fn a_long_ring_is_only_for_the_strings_it_changes() {
+fn a_long_ring_and_a_light_stroke_are_only_for_the_strings_they_change() {
     let plays = |track: &str| parse_song(&format!("track a {track}\nA3:1\n")).is_ok();
-    for (track, fine) in [
-        ("cello", true),
-        ("contrabass players=4", true),
-        ("violin", false),
-        ("viola players=4", false),
-        ("violin=strad", false),
-        ("modal=bell", false),
+    for (track, ring, stroke) in [
+        ("cello", true, true),
+        ("contrabass players=4", true, false),
+        ("violin", false, true),
+        ("viola players=4", false, true),
+        ("violin=strad", false, false),
+        ("modal=bell", false, false),
     ] {
         assert!(plays(track), "{track}");
-        assert_eq!(plays(&format!("{track} vln_ring=long")), fine, "{track} vln_ring=long");
+        assert_eq!(plays(&format!("{track} vln_ring=long")), ring, "{track} vln_ring=long");
+        assert_eq!(plays(&format!("{track} vln_stroke=light")), stroke, "{track} vln_stroke=light");
     }
-    assert!(!plays("cello vln_ring=short"));
+    assert!(!plays("cello vln_ring=short") && !plays("cello vln_stroke=heavy"));
 }

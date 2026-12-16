@@ -6,7 +6,7 @@ fn main() {
     let fam = Family::from_name(&a[1]).unwrap();
     let f = |i: usize| a[i].parse::<f32>().unwrap();
     let sr = f(6);
-    let spec = SectionSpec { family: fam, players: f(2) as usize, tuning: fam.tuning(), human: HumanSeed::for_track("t"), body_size: 1.0, width: 0.6, long_ring: false };
+    let spec = SectionSpec { family: fam, players: f(2) as usize, tuning: fam.tuning(), human: HumanSeed::for_track("t"), body_size: 1.0, width: 0.6, long_ring: false, light_stroke: false };
     let mut s = Section::new(&spec, sr);
     let mut out: Vec<u8> = Vec::new();
     let t0 = std::time::Instant::now();
