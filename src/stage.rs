@@ -285,15 +285,10 @@ mod tests {
             (GUITAR, include_str!("../tests/data/guitar_knobs.txt")),
             (PIANO, include_str!("../tests/data/piano_knobs.txt")),
         ] {
-            let line = |def: &ParamDef| match def {
-                ParamDef::Float(f) => format!("{} {} to {}", f.id, f.min, f.max),
-                ParamDef::Choice(c) => format!("{}: {}", c.id, c.variants.join(", ")),
-            };
-            let now: Vec<String> = plug.param_defs().iter().map(line).collect();
+            let now: Vec<String> = plug.param_defs().iter().map(host_params::shipped_line).collect();
             let then: Vec<&str> = shipped.lines().collect();
             assert_eq!(now.len(), then.len(), "{}: a new knob goes in the file too", plug.name);
-            assert!(now[0].starts_with(then[0]), "{}: {}", plug.name, now[0]);
-            assert_eq!(now[1..], then[1..], "{}", plug.name);
+            assert_eq!(now, then, "{}", plug.name);
             assert_eq!(plug.sounds.len(), plug.choice.2.len());
         }
     }
