@@ -1825,7 +1825,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // `vocal=` tracks: (line, track, slot, channel, at beat, path, request),
     // and the `tune TRACK NOTES ...` lines that edit them
     let mut vocal_specs: Vec<(usize, String, usize, u16, f64, String, crate::tune::Request)> = Vec::new();
-    let mut tune_lines: Vec<(usize, String, crate::tune::Select, crate::tune::NoteSettings)> = Vec::new();
+    let mut tune_lines: Vec<(usize, String, String)> = Vec::new();
     let mut tuned_keys: std::collections::HashMap<(usize, u8), Vec<(f64, f64, f64)>> =
         std::collections::HashMap::new();
 
@@ -1943,23 +1943,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 mix.gran_pitches.push((0, set));
             }
             "tune" => {
-                // `tune TRACK NOTES key=value...`: edit notes of a vocal
-                // take, named by the number or the time `patina tune` lists
-                let usage = "tune TRACK NOTES options (NOTES: 3, 3..5, 2,4, @1.42s, all)";
-                let mut it = line.split_whitespace().skip(1);
-                let track = it.next().ok_or_else(|| err(format!("tune needs a track: {usage}")))?;
-                let sel = it.next().ok_or_else(|| err(format!("tune needs the notes: {usage}")))?;
-                let sel = crate::tune::Select::parse(sel).map_err(err)?;
-                let mut set = crate::tune::NoteSettings::default();
-                for opt in it {
-                    if !set.parse_option(opt).map_err(err)? {
-                        return Err(err(format!(
-                            "tune: unknown option '{}' (pitch= correct= drift= vibrato= transition= formant= note_gain= shift= len=)",
-                            opt
-                        )));
-                    }
-                }
-                tune_lines.push((line_no, track.to_string(), sel, set));
+                // `tune TRACK ...`: edit a vocal take (tune::Request::read_line)
+                let rest = line["tune".len()..].trim_start();
+                let (track, edit) = rest
+                    .split_once(char::is_whitespace)
+                    .ok_or_else(|| err(crate::tune::LINE_USAGE.into()))?;
+                tune_lines.push((line_no, track.to_string(), edit.to_string()));
             }
             "set" => {
                 // `set reverb_wet=0.2 lead.cutoff=900`: knobs that stand at
@@ -4183,9 +4172,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         let secs = take.frames() as f64 / take.rate.max(1) as f64;
         let last = max_beat.max(at_beat) + secs * 8.0 + 16.0;
         let beat_secs: Vec<f64> = (0..=(last * 16.0).ceil() as usize).map(|k| time_of(k as f64 / 16.0)).collect();
-        for (_, t, sel, set) in tune_lines.iter().filter(|l| l.1 == track) {
-            request.edits.push((sel.clone(), set.clone()));
-            let _ = t;
+        for (line_no, _, edit) in tune_lines.iter().filter(|l| l.1 == track) {
+            request.read_line(edit).map_err(|e| format!("line {}: {}", line_no + 1, e))?;
         }
         let _ = line_no;
         vocals.push(crate::tune::Vocal {
@@ -4200,7 +4188,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             result: None,
         });
     }
-    for (line_no, track, _, _) in &tune_lines {
+    for (line_no, track, _) in &tune_lines {
         if !vocals.iter().any(|v| &v.track == track) {
             return Err(format!(
                 "line {}: tune {}: no `track {} vocal=take.wav` line",
