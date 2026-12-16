@@ -21,6 +21,12 @@
 // moving against each other barely moves it and sings on. The double decay,
 // the beats and their irregularity from partial to partial all fall out.
 //
+// The motion along the board has a way out of its own. It rocks the bridge
+// instead of pushing it, so it hardly shares in b, loses little (in D) and
+// speaks for itself (`Sway`). Were it heard only through b, the modes that
+// outlive the first second would be the very ones the bridge cannot feel,
+// and no note would keep the long, quiet aftersound a piano has.
+//
 // The hammer (hammer.rs) is solved against the moving string and its force
 // played into the bank; from then on the note is nothing but decaying modes:
 // one complex rotation each per sample.
@@ -566,12 +572,12 @@ impl Key {
             // never dead level, or two members would be one
             *c = (*c - mean + 0.05 * (j as f64 - 0.5 * (n_str - 1) as f64)) * setup.detune.max(0.02);
         }
-        // the sway along the board: its own tuning, a weaker foothold on the
-        // bridge, a small share of a blow that is never quite square
+        // the sway along the board: its own tuning, a weak foothold on the
+        // bridge's up and down, a share of a blow that is never quite square
         let sway = n_str;
         cents[sway] = 0.25 * r.bipolar() as f64 + 0.12;
-        let grip = 0.23 + 0.06 * r.bipolar() as f64;
-        let slant = 0.17 + 0.05 * r.bipolar() as f64;
+        let grip = sc.sway.grip + 0.06 * r.bipolar() as f64;
+        let slant = sc.sway.slant + 0.05 * r.bipolar() as f64;
         let fam = n_str + 1;
         // una corda: the first of the strings is missed
         let mut struck = [0.0f64; FAM];
@@ -603,15 +609,22 @@ impl Key {
             let w = 2.0 * PI * f;
             let khz = f / 1000.0;
             let (yr, yi) = board.admittance(sc.bridge, f);
-            let s = C(yr, yi).scale(sc.tension / sc.len / setup.decay);
+            let load = sc.tension / sc.len / setup.decay;
+            let s = C(yr, yi).scale(load);
+            let rock = sc.sway.rock * load * board.mean(sc.bridge, f);
             let loss = (sc.loss[0] + sc.loss[1] * khz + sc.loss[2] * khz * khz) / setup.decay;
             let mut d = [C(0.0, 0.0); FAM];
-            let mut b = [1.0f64; FAM];
+            // standing on the bridge, and heard from it
+            let (mut b, mut o) = ([1.0f64; FAM], [1.0f64; FAM]);
             b[sway] = grip;
+            o[sway] = sc.sway.lean.unwrap_or(grip);
             for j in 0..fam {
                 // each string's own stiffness and end differ a little too
                 let c = cents[j] + 0.10 * setup.detune * r.bipolar() as f64;
-                let l = loss * (1.0 + 0.15 * r.bipolar() as f64) * if j == sway { 0.85 } else { 1.0 };
+                let mut l = loss * (1.0 + 0.15 * r.bipolar() as f64);
+                if j == sway {
+                    l = 0.85 * l + rock;
+                }
                 d[j] = C(-l, w * c * (2f64.ln() / 1200.0));
             }
             let (l, v) = family(&d, &b, s, fam);
@@ -635,10 +648,11 @@ impl Key {
                 let mut vv = C(0.0, 0.0);
                 let mut vh = C(0.0, 0.0);
                 let mut vu = C(0.0, 0.0);
-                let mut vb = C(0.0, 0.0);
+                let (mut vb, mut vo) = (C(0.0, 0.0), C(0.0, 0.0));
                 for j in 0..fam {
                     vv = vv + v[k][j] * v[k][j];
                     vb = vb + v[k][j].scale(b[j]);
+                    vo = vo + v[k][j].scale(o[j]);
                     if j < n_str {
                         vh = vh + v[k][j].scale(struck[j] * uneven[j] / hit);
                         vu = vu + v[k][j].scale(struck[j] / hit);
@@ -648,14 +662,14 @@ impl Key {
                 }
                 let pole = (C(0.0, w) + l[k]).scale(dt).exp();
                 // impulse J on the strings: bridge force Re(-i a shape J e^..)
-                let g = (vb * vh / vv) * C(0.0, -a * shape * turned * dt);
+                let g = (vo * vh / vv) * C(0.0, -a * shape * turned * dt);
                 modes.push((
                     k,
                     n,
                     ModeSpec { w: pole, g, damp, turn: w * dt, hush },
-                    (vu / vb).scale(turned / pull),
+                    (vu / vo).scale(turned / pull),
                 ));
-                let gs = vb * vb / vv;
+                let gs = vb * vo / vv;
                 best[k] = (gs.abs() / l[k].0.abs().max(1e-3), k);
                 if n <= symp_n {
                     symp.push(ModeSpec { w: pole, g: (gs * s).scale(-2.0 * dt), damp, turn: w * dt, hush: hush * 0.4 });
