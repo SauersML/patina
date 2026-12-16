@@ -1,0 +1,17 @@
+name: karaoke
+# Glottis-gremlin's rehearsal room: small numpy studies of re-singing. Never merged.
+on:
+  push:
+    branches: ["gremlin/karaoke"]
+permissions: { contents: read }
+concurrency: { group: karaoke, cancel-in-progress: true }
+jobs:
+  sing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash karaoke/sing.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: karaoke, path: karaoke/out/, retention-days: 3 }

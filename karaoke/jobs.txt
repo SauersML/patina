@@ -1,0 +1,14 @@
+exam.py low_a c50 c-200 c500 c-1200 s1.5 flat
+exam.py low_i c50 c-500 c1200 s2 hard
+exam.py mid_a c25 c-50 c200 c-500 s0.6 hard
+exam.py mid_vib flat hard c100 s1.5
+exam.py high_a flat c100 c-400 c700 s1.5
+exam.py sopr flat c-200 c-500 hard s1.5
+exam.py breathy c50 c-300 c500 c1200 s0.6 s1.5 s2 flat
+exam.py raspy c50 c-300 c500 s0.6 s2 hard
+ghosts.py raspy,low_a,breathy,sopr
+try8.py twinkle 50,200,-200,-400,700
+try8.py cit 50,200,-200,-400,700
+try9.py twinkle
+try9.py cit
+back3.py
