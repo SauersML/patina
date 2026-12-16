@@ -8,7 +8,7 @@
 
 use super::body::GuitarBody;
 use super::string::{GString, PluckSpec, Touch};
-use super::{DampHow, FretMove, GtrEvent, GtrParams, GuitarSpec, STRINGS};
+use super::{DampHow, FretMove, GtrEvent, GtrParams, GuitarSpec, Stroke, STRINGS};
 use crate::rng::Rng;
 use crate::song::Param;
 
@@ -118,7 +118,7 @@ enum Action {
     /// The picking hand starts loading string `s`; it lets go `stick`
     /// seconds later. `harm`: a finger touches this fret's node first.
     /// `onset`: the note's time (`onset_key`), for its scatter's seed.
-    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stick: f64, onset: i64 },
+    Pluck { s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stroke: Stroke, stick: f64, onset: i64 },
     Untouch { s: usize, who: Touch },
     /// A chuck: the strumming hand lies across the string.
     Mute { s: usize },
@@ -377,12 +377,25 @@ impl GuitarInstrument {
         // (off a song: the guitar's own clock)
         let onset = onset_key(at.unwrap_or(self.clock as f64 / self.sr + ahead));
         match *ev {
-            GtrEvent::Pluck { s, vel, up, dead, harm, palm } => {
-                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, due, onset, true);
+            GtrEvent::Pluck { s, vel, up, dead, harm, palm, stroke } => {
+                self.schedule_pluck(s as usize % STRINGS, vel, up, dead, harm, palm, stroke, due, onset, true);
             }
-            GtrEvent::Strum { frets, vel, up, top, chuck } => self.strum(frets, vel, up, top, chuck, due, onset),
+            GtrEvent::Strum { frets, vel, up, top, chuck, stroke } => {
+                self.strum(frets, vel, up, top, chuck, stroke, due, onset)
+            }
             _ => self.pending.push((due, ev.clone())),
         }
+    }
+
+    /// The hand a stroke is played with, 0 plectrum .. 1 fingertip.
+    fn finger(&self, stroke: Stroke) -> f64 {
+        stroke.finger.unwrap_or(self.p.finger).clamp(0.0, 1.0) as f64
+    }
+
+    /// How soft the edge is that the string slips off (`soft_edge`).
+    fn edge(&self, stroke: Stroke) -> f64 {
+        let set = stroke.edge.or(self.edge_set.then_some(self.p.edge));
+        soft_edge(self.finger(stroke), set.map(|e| e as f64))
     }
 
     /// The picking hand: a push on string `s` that lets go at `due` (or
@@ -390,15 +403,16 @@ impl GuitarInstrument {
     #[allow(clippy::too_many_arguments)]
     /// `hand`: a note of its own (not one string of a strum), so the
     /// fretting hand changes to it ahead of the pick (LH_LEAD_S).
-    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, due: u64, note_at: i64, hand: bool) {
-        let f = self.p.finger.clamp(0.0, 1.0) as f64;
+    fn schedule_pluck(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stroke: Stroke, due: u64, note_at: i64, hand: bool) {
+        let f = self.finger(stroke);
         // the push: the string's deflection at release over the speed the
         // hand moves. Pavlidou's 84-170 ms is a slow, deliberate classical
         // stroke; a fast thumb in a running bass lets go of a ringing
         // string within ~15-25 ms (its dip in a recording), so a song may
         // set the stroke's length itself (`gtr_push`)
-        let push = if self.p.push > 0.0 {
-            (self.p.push as f64).clamp(PICK_ONSET_S, LEAD_S)
+        let push = stroke.push.unwrap_or(self.p.push) as f64;
+        let push = if push > 0.0 {
+            push.clamp(PICK_ONSET_S, LEAD_S)
         } else {
             (1.0 - f) * PICK_ONSET_S + f * FINGER_ONSET_S
         };
@@ -411,7 +425,7 @@ impl GuitarInstrument {
         // the slip, and a sample's room, before the next push may start
         // (the slip as pluck_now will make it, at the softest the hand's
         // 6% scatter can make this pluck; off the edge the string slips from)
-        let edge = soft_edge(f, self.edge_set.then_some(self.p.edge as f64));
+        let edge = self.edge(stroke);
         let fmax = 4.0 - 1.0 * f;
         let soft = fmax * (0.94 * vel as f64).clamp(0.0, 1.0).powf(1.5);
         let slip = ((0.00008 + 0.0004 * edge) * release_scale(soft, fmax, edge) * self.sr).ceil() as u64;
@@ -439,7 +453,7 @@ impl GuitarInstrument {
         let stick = (release - start) as f64 / self.sr;
         #[cfg(test)]
         self.log.push((s, start, release));
-        self.queue.push((start, Action::Pluck { s, vel, up, dead, harm, palm, stick, onset: note_at }));
+        self.queue.push((start, Action::Pluck { s, vel, up, dead, harm, palm, stroke, stick, onset: note_at }));
     }
 
     fn apply(&mut self, ev: &GtrEvent) {
@@ -534,7 +548,7 @@ impl GuitarInstrument {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stick: f64, onset: i64) {
+    fn pluck_now(&mut self, s: usize, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stroke: Stroke, stick: f64, onset: i64) {
         self.palm_note[s] = palm;
         if let Some(h) = harm {
             // a finger touches the node over the fret and lifts as soon
@@ -542,7 +556,7 @@ impl GuitarInstrument {
             let scale = self.strings[s].scale();
             let x = scale * 2f64.powf(-(self.fret_of(h) as f64) / 12.0);
             self.strings[s].touch(Touch::Harmonic, x, 0.004, R_HARMONIC);
-            let f = self.p.finger.clamp(0.0, 1.0) as f64;
+            let f = self.finger(stroke);
             let lift = self.clock + ((stick + HARMONIC_HOLD_S - quick_stroke(f)) * self.sr).round() as u64;
             self.queue.push((lift, Action::Untouch { s, who: Touch::Harmonic }));
             self.harm_pin[s] = Some(x);
@@ -566,7 +580,7 @@ impl GuitarInstrument {
         } else if self.strings[s].fret() >= 0.0 {
             self.strings[s].untouch(Touch::Mute);
         }
-        let f = self.p.finger.clamp(0.0, 1.0) as f64;
+        let f = self.finger(stroke);
         // the note: this string, at this time, at the fret it now stands at
         let fret = self.strings[s].fret();
         self.seed_note(mix(mix(PLUCK_TAG, s as u64), mix(onset as u64, fret.to_bits() as u64)), onset);
@@ -576,19 +590,19 @@ impl GuitarInstrument {
         let pick_angle = if up { 0.3 } else { -0.3 };
         // unless the song says how the stroke goes: a thumb's rest stroke
         // or a slap pushes the string into the top, toward the frets
-        let angle = match self.p.angle {
+        let angle = match stroke.angle.or(self.p.angle) {
             Some(deg) => (deg as f64).to_radians(),
             None => pick_angle * (1.0 - f) + 0.75 * f,
         };
         // the edge the string slips off: flesh, or a nail as hard and thin
         // as a plectrum (`soft_edge`)
-        let soft = soft_edge(f, self.edge_set.then_some(self.p.edge as f64));
+        let soft = self.edge(stroke);
         let width = 0.002 + 0.0075 * soft;
         let x = match self.harm_pin[s] {
             // a harmonic: the player picks where the sounded mode moves,
             // its antinode nearest the bridge, L/(2N) (unless the song set
             // the picking point)
-            Some(xt) if !self.pos_set => {
+            Some(xt) if !self.pos_set && stroke.pos.is_none() => {
                 let l = self.strings[s].length();
                 let n = sounded_mode(xt, l);
                 let x = l / (2.0 * n as f64) + 0.004 * self.jitter();
@@ -602,7 +616,7 @@ impl GuitarInstrument {
                 );
                 x
             }
-            _ => (self.p.pos as f64 * scale + 0.004 * self.jitter()).clamp(0.02, 0.5 * self.strings[s].length()),
+            _ => (stroke.pos.unwrap_or(self.p.pos) as f64 * scale + 0.004 * self.jitter()).clamp(0.02, 0.5 * self.strings[s].length()),
         };
         #[cfg(test)]
         self.human_log.push(HumanRec::Pluck { s, onset, fret, vel, x });
@@ -647,7 +661,7 @@ impl GuitarInstrument {
 
     /// A strum: the pick crosses the strings in turn.
     #[allow(clippy::too_many_arguments)]
-    fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, due: u64, onset: i64) {
+    fn strum(&mut self, frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, stroke: Stroke, due: u64, onset: i64) {
         // the strings the pick meets, in turn (index 0 = string 1): a down
         // strum starts at the shape's lowest sounding one
         let low = (0..STRINGS).rev().find(|&i| frets[i].is_some()).unwrap_or(STRINGS - 1);
@@ -672,7 +686,7 @@ impl GuitarInstrument {
             // the pick loses a little to each string it crosses
             let v = vel * (1.0 - 0.15 * k as f32 / (n.max(2) - 1) as f32);
             let at = due + (t * self.sr) as u64;
-            self.schedule_pluck(s, v, up, dead, None, 0.0, at, onset, false);
+            self.schedule_pluck(s, v, up, dead, None, 0.0, stroke, at, onset, false);
             if chuck {
                 // the hand lies across the string as the push starts
                 let start = self.queue.last().map_or(at, |q| q.0);
@@ -711,7 +725,7 @@ impl GuitarInstrument {
         self.keys[s] = Some(key);
         let fret = key as f32 - (self.spec.tuning[s] + self.spec.capo as f32).round();
         self.event(&GtrEvent::Fret { s: s as u8, fret, how: FretMove::Place });
-        self.event(&GtrEvent::Pluck { s: s as u8, vel, up: false, dead: false, harm: None, palm: 0.0 });
+        self.event(&GtrEvent::pluck(s as u8, vel));
     }
 
     pub fn note_off(&mut self, key: u8) {
@@ -760,8 +774,8 @@ impl GuitarInstrument {
                 if self.queue[i].0 <= now {
                     let (_, a) = self.queue.remove(i);
                     match a {
-                        Action::Pluck { s, vel, up, dead, harm, palm, stick, onset } => {
-                            self.pluck_now(s, vel, up, dead, harm, palm, stick, onset)
+                        Action::Pluck { s, vel, up, dead, harm, palm, stroke, stick, onset } => {
+                            self.pluck_now(s, vel, up, dead, harm, palm, stroke, stick, onset)
                         }
                         Action::Untouch { s, who } => self.strings[s].untouch(who),
                         Action::Mute { s } => {
@@ -1017,6 +1031,44 @@ mod tests {
             g.dedup();
             assert_eq!(g, want, "{what}: the notes whose scatter changed: {diff:?}");
             println!("{what}: {} of {} notes changed, only the edited one", diff.len(), by_note(&base).len());
+        }
+    }
+
+    /// A stroke does for one note what the same knobs on the track do, to
+    /// the bit: each field alone, all together, on a harmonic and a strum too.
+    #[test]
+    fn a_stroke_plays_as_the_tracks_knobs_would() {
+        let render = |head: &str, knobs: &str, mark: &str| -> Vec<(f32, f32)> {
+            let text = format!("bpm 120\ntail 0.5\n{head}track g guitar{knobs}\n6/0:1{mark} 3/12*:0.5{mark} C:1{mark}\n");
+            render_offline(&parse_song_text(&text).unwrap(), SR as f32).collect()
+        };
+        let plain = render("", "", "");
+        let all = "finger=0.6 edge=0.3 pos=0.25 angle=-15 push=0.02";
+        for fields in all.split(' ').chain([all]) {
+            let knobs: String = fields.split(' ').map(|f| format!(" gtr_{f}")).collect();
+            let track = render("", &knobs, "");
+            assert!(track != plain, "{fields}: the knobs do nothing here");
+            assert!(render(&format!("stroke thumb {fields}\n"), "", "'thumb") == track, "{fields}");
+        }
+    }
+
+    /// Thumb and nail at the same moment on one guitar: each string is
+    /// plucked where its own stroke says, as on a track set to that point.
+    /// A note without a stroke keeps the track's.
+    #[test]
+    fn two_strokes_at_once() {
+        let x = |text: &str, string: usize| -> f64 {
+            let plucked = |r: &HumanRec| match r {
+                HumanRec::Pluck { s, x, .. } if *s == string => Some(*x),
+                _ => None,
+            };
+            play(text).0.iter().find_map(plucked).unwrap()
+        };
+        let both = "bpm 120\nstroke thumb pos=0.3\nstroke nail pos=0.1\n\
+                    track g guitar gtr_human=0 gtr_pos=0.2\n>1 6/0:1'thumb >1 1/0:1'nail >1 4/0:1\n";
+        for (string, pos) in [(5, 0.3), (0, 0.1), (3, 0.2)] {
+            let alone = format!("bpm 120\ntrack g guitar gtr_human=0 gtr_pos={pos}\n>1 {}/0:1\n", string + 1);
+            assert_eq!(x(both, string), x(&alone, string), "string {}", string + 1);
         }
     }
 

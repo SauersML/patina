@@ -1834,7 +1834,8 @@ enum TrackMode {
 /// The words that start a line of the format, which no phrase can be named.
 const DIRECTIVES: &[&str] = &[
     "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "meter", "modes",
-    "partials", "phrase", "recording_chain", "section", "set", "tail", "track", "tune", "tuning",
+    "partials", "phrase", "recording_chain", "section", "set", "stroke", "tail", "track", "tune",
+    "tuning",
 ];
 
 // (beats, order-rank, kind); rank makes offs < params < ons at equal times
@@ -1917,6 +1918,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut instruments: Vec<crate::physical::InstrumentSpec> = Vec::new();
     // guitar tracks' parsers: (channel, track index, parser)
     let mut guitars: Vec<(u16, usize, crate::guitar::score::GuitarScore)> = Vec::new();
+    // `stroke NAME ...` lines: ways of plucking, for the guitars below them
+    let mut strokes: std::collections::BTreeMap<String, crate::guitar::Stroke> = std::collections::BTreeMap::new();
     // violin tracks' parsers: (channel, track index, parser)
     let mut violins: Vec<(u16, usize, crate::strings::violin_score::ViolinScore)> = Vec::new();
     let mut excite_from: Vec<(usize, usize, String)> = Vec::new();
@@ -2133,6 +2136,31 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
                 phrases.define(name, options, line_no + 1).map_err(err)?;
                 mode = TrackMode::Phrase(name.to_string());
+            }
+            "stroke" => {
+                let mut words = line.split_whitespace().skip(1);
+                let name = words
+                    .next()
+                    .filter(|n| crate::guitar::Stroke::is_name(n))
+                    .ok_or_else(|| err("stroke needs a name, e.g. stroke thumb finger=0.6 pos=0.25".into()))?;
+                let mut stroke = crate::guitar::Stroke::default();
+                for opt in words {
+                    let (knob, field, value) = opt
+                        .split_once('=')
+                        .and_then(|(k, v)| {
+                            let knob = Param::from_name(&format!("gtr_{k}"))?;
+                            Some((knob, stroke.field(knob)?, v.parse_finite::<f32>().ok()?))
+                        })
+                        .ok_or_else(|| {
+                            err(format!("stroke {name}: '{opt}' is not finger=, edge=, pos=, angle= or push= and a number"))
+                        })?;
+                    warnings.extend(clamp_warning(knob, value).map(&err));
+                    let (lo, hi) = knob.accepts();
+                    *field = Some(value.clamp(lo, hi));
+                }
+                if strokes.insert(name.to_string(), stroke).is_some() {
+                    return Err(err(format!("stroke '{name}' defined twice")));
+                }
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -2986,6 +3014,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     if let Some(v) = &gtr_damp {
                         score.damp_strings(v, 0.0).map_err(err)?;
                     }
+                    score.strokes = strokes.clone();
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
                         crate::guitar::GuitarSpec {

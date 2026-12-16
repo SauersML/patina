@@ -65,6 +65,37 @@ pub enum DampHow {
     Lean(f32),
 }
 
+/// One way of plucking a string: a song's `stroke NAME ...` line, played by
+/// the notes marked `'NAME`. What it leaves out follows the track's `gtr_*`
+/// knobs. Set per note, so thumb and fingers share one guitar.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stroke {
+    pub finger: Option<f32>,
+    pub edge: Option<f32>,
+    pub pos: Option<f32>,
+    pub angle: Option<f32>,
+    pub push: Option<f32>,
+}
+
+impl Stroke {
+    /// Letters, digits and `_`, a letter first: what a stroke may be called.
+    pub fn is_name(s: &str) -> bool {
+        s.starts_with(char::is_alphabetic) && s.chars().all(|c| c.is_alphanumeric() || c == '_')
+    }
+
+    /// The field that stands in for a track's knob, if a stroke has it.
+    pub fn field(&mut self, knob: Param) -> Option<&mut Option<f32>> {
+        Some(match knob {
+            Param::GtrFinger => &mut self.finger,
+            Param::GtrEdge => &mut self.edge,
+            Param::GtrPos => &mut self.pos,
+            Param::GtrAngle => &mut self.angle,
+            Param::GtrPush => &mut self.push,
+            _ => return None,
+        })
+    }
+}
+
 /// One thing a guitar track does, at its beat. `secs` fields hold the END
 /// BEAT while parsing and are turned into seconds once the tempo is known
 /// (see `GtrEvent::span_mut`).
@@ -80,12 +111,12 @@ pub enum GtrEvent {
     /// Pluck string `s`. `up`: an upstroke. `dead`: fretting hand muting
     /// (a ghost thud). `harm`: a touching finger at this fret (a harmonic,
     /// lifted just after the pluck). `palm`: palm-muted.
-    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32 },
+    Pluck { s: u8, vel: f32, up: bool, dead: bool, harm: Option<f32>, palm: f32, stroke: Stroke },
     /// A strum across the strings: `frets[i]` is string i's fret (None =
     /// muted by the hand, still hit by the pick), `up` the direction,
     /// `top` how many strings from the edge the pick reaches (6 = all),
     /// `chuck` = every string muted (percussive).
-    Strum { frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool },
+    Strum { frets: [Option<f32>; STRINGS], vel: f32, up: bool, top: u8, chuck: bool, stroke: Stroke },
     /// Bend string `s` to `semis` above its fret, reaching it after `secs`.
     Bend { s: u8, semis: f32, secs: f64 },
     /// Vibrato on string `s`, `depth` semitones (0 stops it).
@@ -95,6 +126,11 @@ pub enum GtrEvent {
 }
 
 impl GtrEvent {
+    /// A plain downstroke on string `s`, as the track's knobs have it.
+    pub fn pluck(s: u8, vel: f32) -> Self {
+        GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: 0.0, stroke: Stroke::default() }
+    }
+
     /// The time span this event carries (an end beat while parsing).
     pub fn span_mut(&mut self) -> Option<&mut f64> {
         match self {
