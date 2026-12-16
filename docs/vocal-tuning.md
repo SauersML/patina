@@ -310,9 +310,16 @@ WRONG_PITCH 4.5, UNWRITTEN 3, UNSUNG 2.25, TWO_IN_ONE 1.5, PIECE 1, APART 1.6
 and CLEAR 0.3, an unclear note always goes to the written note it is sung over,
 and a piece no longer pays for what it reaches into the next note.
 
+### `correct=` as a threshold: tried and left out
+
+`correct=` moves every note by the same share. We tried a limit instead: a note
+that is far off lands, one that is close stays exactly as sung. On the held
+notes of one phrase, by an independent pitch tracker, the middle note was 14 to
+17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
+So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
+
 ## Not done yet
 
-- An edit made in the window is heard in the song only when it is opened again.
 - Polyphonic material: PSOLA needs one voice.
 - Shifts beyond about an octave, and a better lowering than plain TD-PSOLA
   (HNR still drops about 1 to 2 dB at −4 to −7).
