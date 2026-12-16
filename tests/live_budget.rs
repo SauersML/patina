@@ -186,6 +186,19 @@ fn playing_over_osc_never_allocates() {
         }
     }
     assert!(guilty.is_empty(), "allocated: {guilty:?}");
+    // Between two outputs time passes without a block. The new one's first
+    // block catches up on the audio thread, however much there was.
+    for i in 100..400 {
+        reader.packet(&message("/patina/play", &[I(40 + i % 40), F(0.9), F(0.001)]));
+        reader.packet(&message("/patina/say", &[S(words[i as usize % 4]), I(50), F(0.9), F(0.001)]));
+        reader.packet(&message("/patina/drum", &[S("SD"), F(0.7)]));
+        reader.packet(&message("/patina/on", &[I(i), I(60)]));
+        if i % 50 == 49 {
+            let before = ALLOCATIONS.get();
+            player.pass(&mut vm);
+            assert_eq!(ALLOCATIONS.get() - before, 0, "catching up allocated");
+        }
+    }
 }
 
 /// Notes land on every key of a piano while its knobs turn: each key at the
