@@ -1597,6 +1597,7 @@ mod tests {
     #[test]
     fn everything_fits_in_the_window() {
         let song = roll::tests::Song::new("fits");
+        let mut wrong = Vec::new();
         for size in [WINDOW, WINDOW_MIN, [1800.0, 1120.0]] {
             for page in 0..=Panel::pages().count() {
                 let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
@@ -1622,21 +1623,22 @@ mod tests {
                         continue;
                     };
                     let at = clipped.shape.visual_bounding_rect();
-                    assert!(
-                        clipped.clip_rect.contains_rect(at),
-                        "page {page}, {size:?}: `{}` is at {at:?}",
-                        text.galley.text()
-                    );
+                    let word = text.galley.text();
+                    if !clipped.clip_rect.contains_rect(at) {
+                        wrong.push(format!("page {page}, {size:?}: `{word}` is at {at:?}"));
+                    }
                     if size == WINDOW_MIN {
-                        words.push((text.galley.text(), at.shrink(1.0)));
+                        words.push((word, at.shrink(1.0)));
                     }
                 }
                 for (i, (word, at)) in words.iter().enumerate() {
-                    let on = words[..i].iter().find(|other| other.1.intersects(*at));
-                    assert!(on.is_none(), "page {page}: `{word}` lies on {on:?}");
+                    if let Some(on) = words[..i].iter().find(|other| other.1.intersects(*at)) {
+                        wrong.push(format!("page {page}: `{word}` lies on {on:?}"));
+                    }
                 }
             }
         }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// The smallest window, with a mouse that clicks on words.
