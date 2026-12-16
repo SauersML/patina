@@ -315,6 +315,19 @@ impl Page {
         self.desk.unsaved()
     }
 
+    /// The notes as they lie on the page, for a map one wide and one high:
+    /// both ends of each, and whether a `tune` line names it.
+    pub fn map(&self) -> impl Iterator<Item = ([Pos2; 2], bool)> + '_ {
+        let take = &self.takes[self.shown];
+        let (begin, end) = take.ends();
+        let (low, high) = self.span;
+        let x = move |secs: f64| ((secs - begin) / (end - begin)) as f32;
+        take.plans.iter().zip(&take.own).map(move |(p, &own)| {
+            let y = ((high - p.to) / (high - low)) as f32;
+            ([pos2(x(p.out_start), y), pos2(x(p.out_end), y)], own)
+        })
+    }
+
     /// The window closes.
     pub fn leave(&mut self) -> Result<(), String> {
         self.desk.leave()
@@ -955,6 +968,14 @@ pub(crate) mod tests {
             let page = Page::open(&self.path(), vocals, device()).unwrap().unwrap();
             assert_eq!(page.takes[0].plans.len(), 3, "{:?}", page.takes[0].an.notes);
             page
+        }
+        /// The page with its first note moved, and not saved.
+        pub(crate) fn edited(&self) -> Page {
+            let mut player = Player::new(self.page());
+            let (from, row) = (player.note(0), player.view().row);
+            player.drag(from, from - vec2(0.0, 2.0 * row), |_| {});
+            assert!(player.page.unsaved());
+            player.page
         }
     }
 
