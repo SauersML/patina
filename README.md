@@ -103,7 +103,7 @@ driven by one shared parameter table (`src/host_params.rs`):
   against it. In Logic, it appears as an instrument under
   **Sauers → Patina**; keyboard voices on any MIDI channel, the 909 board on
   channel 10, and every knob automatable with Logic's parameter curves. It
-  carries the **same panel as the standalone app** — the exact knobs, glass,
+  carries the **same panel as the standalone app** — the exact knobs, metal,
   and glyphs — software-rendered (`src/editor.rs`, `src/raster.rs`) and
   vended as a CocoaUI view (`src/au/cocoa.rs`) that survives Logic's
   out-of-process view host by drawing through AppKit's `drawRect:` cycle.
@@ -143,7 +143,7 @@ developer either.
 
 ## 🎚️ Patches
 
-The strip at the top of the panel holds the factory bank (US 3,981,218 style — one click retunes every block at once, live, even under held notes, and every patch lands over Init so nothing leaks from the last one): **Init · Ember · Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern · Tears · Fathom · Warehouse** — sustained, dimensional voices, level-matched to −20 LUFS, each with its own keyboard register. Init is one dry sawtooth with every effect out, and it is also every control's reset position and every plugin parameter's default. `SAVE` snapshots every control to `patches/user-N.patch` — plain text, same parameter names as song automation, edit at will.
+The strip at the top of the panel holds the factory bank (US 3,981,218 style — one click retunes every block at once, live, even under held notes, and every patch lands over Init so nothing leaks from the last one): **Init · Ember · Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern · Tears · Fathom · Warehouse** — sustained, dimensional voices, level-matched to −20 LUFS, each with its own keyboard register. Init is one dry sawtooth with every effect out, and it is also every control's reset position and every plugin parameter's default. `Save` snapshots every control to `patches/user-N.patch` — plain text, same parameter names as song automation, edit at will.
 
 ## 🎛️ Usage
 

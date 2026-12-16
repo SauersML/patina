@@ -190,12 +190,33 @@ fn write_png(path: &Path, px: [u32; 2], rgba: &[u8]) {
     png.write_image_data(rgba).expect("write picture");
 }
 
-/// The app's window. `playing` holds a chord over a kick with the filter
-/// down and the bus compressor in, so every meter has something to say.
-fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, playing: bool) {
+/// A picture of the app's window.
+struct Scene {
+    name: &'static str,
+    size: [f32; 2],
+    scale: f32,
+    /// A chord over a kick with the filter down and the bus compressor in,
+    /// so every meter has something to say.
+    playing: bool,
+    sky: bool,
+    click: Option<egui::Pos2>,
+}
+
+const OPENING: Scene = Scene {
+    name: "app-quiet",
+    size: WINDOW,
+    scale: 1.0,
+    playing: false,
+    sky: false,
+    click: None,
+};
+
+fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
+    let playing = scene.playing;
     let vm = Arc::new(Mutex::new(VoiceManager::new(RATE, 10)));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
+    ui.show_sky(scene.sky);
     if playing {
         let mut vm = vm.lock();
         let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
@@ -206,13 +227,23 @@ fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f3
         }
     }
     let frames = if playing { 46 } else { 90 };
+    let click = |frame| match (scene.click, frame) {
+        (Some(pos), 40) => vec![egui::Event::PointerMoved(pos)],
+        (Some(pos), 42 | 44) => vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: frame == 42,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        _ => Vec::new(),
+    };
     photograph(
-        out,
+        &dir.join(format!("{}.png", scene.name)),
         camera,
-        size,
-        scale,
+        scene.size,
+        scene.scale,
         frames,
-        |_| Vec::new(),
+        click,
         |ctx| {
             {
                 let mut vm = vm.lock();
@@ -266,15 +297,39 @@ fn main() {
     if let Some(gpu) = gpu {
         camera = Box::new(gpu);
     }
-    // The window as it opens, as small as it goes, and on a Retina display
-    for (name, size, scale, playing) in [
-        ("app-quiet", WINDOW, 1.0, false),
-        ("app-small", WINDOW_MIN, 1.0, true),
-        ("app-large", [1800.0, 1120.0], 1.0, true),
-        ("app-playing@2x", WINDOW, 2.0, true),
+    let playing = Scene {
+        playing: true,
+        ..OPENING
+    };
+    for scene in [
+        OPENING,
+        Scene {
+            name: "app-small",
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-large",
+            size: [1800.0, 1120.0],
+            ..playing
+        },
+        Scene {
+            name: "app-playing@2x",
+            scale: 2.0,
+            ..playing
+        },
+        Scene {
+            name: "app-sky",
+            sky: true,
+            ..playing
+        },
+        Scene {
+            name: "app-menu",
+            click: Some(pos2(1262.0, 64.0)), // the patch strip's "More"
+            ..OPENING
+        },
     ] {
-        let out = dir.join(format!("{name}.png"));
-        app(&out, camera.as_mut(), live, size, scale, playing);
+        app(dir, camera.as_mut(), live, &scene);
     }
     plugin(&dir.join("plugin.png"), 1.0, None);
     plugin(
