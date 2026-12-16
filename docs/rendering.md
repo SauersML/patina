@@ -10,7 +10,7 @@ patina --play x.song --render-stems stems/          # one WAV for each track
 
 - **Loudness**: peak, RMS and LUFS are printed either way, and `--no-normalize` keeps the engine's own gain. `--lufs` (−40 to −5) turns the mix up into a look-ahead limiter with its true peak at −1 dBTP and prints how much that took off. −14 is what Spotify plays at; for louder masters they advise a true peak under −2 dBTP, which patina does not do for you. At most 12 dB come off a peak, then it warns. That is where patina stops, not a recommendation.
 - **Stems** go through the whole engine, each with its share of the sends and a master chain of its own, not normalized, with a table of their levels.
-- `--bits 16` writes dithered 16-bit PCM instead of 32-bit float. `--threads N` (default: every core) changes the time it takes, never a sample.
+- `--bits 16` and `--bits 24` write dithered PCM instead of 32-bit float. `--threads N` (default: every core) changes the time it takes, never a sample.
 - **Too many notes**: a render has 64 voices (and 24 tape heads). When a note finds them all sounding it cuts another, and patina says which track lost one, and when.
 
 These work with `--say` too, except stems.
