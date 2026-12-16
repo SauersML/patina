@@ -1,0 +1,43 @@
+name: hare bin
+
+# The piano's highest-rate test on the old line and on the new one. On this lab branch only, never on main.
+on:
+  push:
+    branches: ["lab/speed-hare-bin"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hare-bin
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      - name: on the old line the test must fail, one past the end
+        shell: bash
+        run: |
+          sed -i 's/at((n - k) % n)/at(n - k)/' src/piano/board.rs
+          [ "$(git diff --numstat src/piano/board.rs | cut -f1,2 | tr '\t' ' ')" = "1 1" ]
+          cargo test --lib -- piano:: 2>&1 | tee old.txt || true
+          grep -q '^test piano::instrument::tests::all_keys_play_at_the_highest_rate ... FAILED' old.txt
+          grep -q 'the len is 32768 but the index is 32768' old.txt
+          grep -q '^test result: FAILED. [0-9]* passed; 1 failed' old.txt
+      - name: as committed all piano tests must pass
+        shell: bash
+        run: |
+          git checkout src/piano/board.rs
+          touch src/piano/board.rs
+          cargo test --lib -- piano:: 2>&1 | tail -40
+          time cargo test --lib -- all_keys_play_at_the_highest_rate 2>&1 | grep '^test '
