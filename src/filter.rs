@@ -983,7 +983,10 @@ mod tests {
 
     /// A drive or saturation move under a held note must glide, not step:
     /// the ladder holds the signal at the old input scale, so an instant
-    /// make-up change rescaled it within one sample.
+    /// make-up change rescaled it within one sample. More drive is also
+    /// louder, so the move is held against the rougher of the two settings.
+    /// (Saturation that jumps up from 0 passes, and should: the stage fades
+    /// in, `sat_fade`, and without that fade it fails here.)
     #[test]
     fn drive_and_saturation_moves_do_not_click() {
         let sr = 48000.0;
@@ -1010,7 +1013,7 @@ mod tests {
                     let y = f.process(x, 1.0);
                     let d2 = (y - 2.0 * p1 + p2).abs();
                     (p2, p1) = (p1, y);
-                    if (6000..12000).contains(&n) {
+                    if (6000..12000).contains(&n) || n >= 18000 {
                         steady = steady.max(d2);
                     } else if (12000..12100).contains(&n) {
                         moved = moved.max(d2);
