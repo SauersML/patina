@@ -3,17 +3,18 @@
 
     python3 -I scripts/thank_you_notes.py app|plugin|au FOLDER [TARGET...]
 
-Writes FOLDER/packages.txt (every package, its licence and the text of it) and
-FOLDER/rust-library.html (the same for Rust's own library, as Rust ships it).
-Without a TARGET it is the machine this runs on. Stops when a package comes
-under terms that are not in READ below: read them, then add them or drop the
-package.
+Writes FOLDER/packages.txt (every package and the fonts in it, each with its
+licence and the text of it) and FOLDER/rust-library.html (the same for Rust's
+own library, as Rust ships it). Without a TARGET it is the machine this runs on.
+Stops when a package comes under terms that are not in READ below: read them,
+then add them or drop the package.
 """
 
 import json
 import pathlib
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -91,12 +92,41 @@ def ways(terms):
     return either()
 
 
+def engraved(font):
+    """The copyright and the licence that a font file carries in itself."""
+    data, words = font.read_bytes(), {}
+    for i in range(struct.unpack_from(">H", data, 4)[0]):
+        tag, _, table, _ = struct.unpack_from(">4s3L", data, 12 + 16 * i)
+        if tag != b"name":
+            continue
+        _, count, strings = struct.unpack_from(">3H", data, table)
+        for j in range(count):
+            platform, _, language, what, size, at = struct.unpack_from(">6H", data, table + 6 + 12 * j)
+            if what in (0, 13, 14) and language in (0, 0x409):  # copyright, licence, its address; in English
+                at += table + strings
+                words[what] = data[at:at + size].decode("mac_roman" if platform == 1 else "utf-16-be", "replace")
+    return "\n\n".join(words[k].strip() for k in sorted(words) if words[k].strip())
+
+
 def texts(package):
+    """The package's own licence texts, and those of the fonts in it."""
     folder = pathlib.Path(package["manifest_path"]).parent
-    files = [f for f in folder.rglob("*") if f.is_file() and TEXT.match(f.name) and f.suffix not in CODE]
+    files = [f for f in folder.rglob("*") if f.is_file() and f.suffix not in CODE]
+    fonts = [f for f in files if f.suffix.lower() in (".ttf", ".otf")
+             and not {"tests", "examples", "benches"} & set(f.relative_to(folder).parts)]
+    cases = {f.parent for f in fonts}
+    own = {f for f in files if TEXT.match(f.name) and f.parent not in cases}
     if package["license_file"]:
-        files.append(folder / package["license_file"])
-    return [f.read_text(encoding="utf-8", errors="replace").strip() for f in sorted(set(files))]
+        own.add(folder / package["license_file"])
+    beside = {f for f in files if f.parent in cases and (f.suffix == ".txt" or TEXT.match(f.name))}
+    for f in fonts:
+        if not engraved(f) and not any(b.parent == f.parent for b in beside):
+            sys.exit(f"thank_you_notes.py: {package['name']}: the font {f.name} says nothing of its licence")
+
+    def read(some):
+        return [f.read_text(encoding="utf-8", errors="replace").strip() for f in sorted(some)]
+
+    return read(own), read(beside) + [f"The font {f.name}:\n\n{engraved(f)}" for f in sorted(fonts) if engraved(f)]
 
 
 def main(feature, folder, *targets):
@@ -113,10 +143,10 @@ def main(feature, folder, *targets):
         fine = [way for way in ways(terms) if way <= READ] if p["license"] else []
         if not fine:
             unread.append(f"{name}: {terms}")
-        own = texts(p)
+        own, of_fonts = texts(p)
         if not own:
-            bare.append((name, p, fine))
-        for text in own:
+            bare.append((name, p, [way - {"OFL-1.1", "Ubuntu-font-1.0"} if of_fonts else way for way in fine]))
+        for text in own + of_fonts:
             found.setdefault(" ".join(text.split()).lower(), (text, []))[1].append(name)
 
     # Some packages only name their licence. Its text is always the same, but for who wrote the package
