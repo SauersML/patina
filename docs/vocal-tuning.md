@@ -97,9 +97,10 @@ We split the line the same way:
 - **drift** is slow minus the center;
 - **vibrato** is pitch minus slow.
 
-Notes come from an optimal piecewise-constant fit of the slow line:
+Notes come from an optimal piecewise-constant fit of a quicker line, the
+same average over 90 ms:
 
-- A split must save as much as a 60-cent step held 100 ms either side.
+- A split must save as much as a 90-cent step held 100 ms either side.
 - Short pieces with no plateau, lying between their neighbours, are glides
   and are dissolved into them.
 - A note sung again on the same pitch splits where the level dips by 5 dB
