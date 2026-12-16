@@ -27,6 +27,11 @@ pub const FACTORY: &[(&str, &str)] = &[
     ("Warehouse", include_str!("../patches/warehouse.patch")),
     ("Bocuma", include_str!("../patches/bocuma.patch")),
     ("Kaini", include_str!("../patches/kaini.patch")),
+    // The drums on the usual drum keys (`dr_keys 1`)
+    ("909 Kit", include_str!("../patches/909-kit.patch")),
+    ("Hard 909 Kit", include_str!("../patches/hard-909-kit.patch")),
+    ("Break Kit", include_str!("../patches/break-kit.patch")),
+    ("Dusty Break Kit", include_str!("../patches/dusty-break-kit.patch")),
 ];
 
 /// A `#` starts a comment at line start or after whitespace (same rule as

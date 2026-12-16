@@ -1,0 +1,11 @@
+# Break Kit
+# for: a small acoustic kit, dry and close, for breaks that get cut up
+# tags: drums kit acoustic break
+# keys: C1 kick, D1 snare, F#1 closed hat, A#1 open hat, C#2 crash, D#2 ride
+# A soft snare is a ghost note, with more wires and less stick. No two hits
+# are alike.
+dr_keys 1
+dr_kit 1
+volume 1
+br_room 0.35
+br_dust 0.25
