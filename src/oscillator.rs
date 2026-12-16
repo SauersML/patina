@@ -501,16 +501,16 @@ impl Oscillator {
         } else {
             3.0 - 4.0 * t
         };
-        naive - self.integrate_polyblep(t, dt) + self.integrate_polyblep((t + 0.5) % 1.0, dt)
+        naive + 4.0 * self.polyblamp(t, dt) - 4.0 * self.polyblamp((t + 0.5) % 1.0, dt)
     }
 
-    fn integrate_polyblep(&self, t: f32, dt: f32) -> f32 {
-        if t < dt {
-            let t = t / dt;
-            dt * (t * t * t / 3.0 - t * t / 2.0 - t + 1.0 / 3.0)
-        } else if t > 1.0 - dt {
-            let t = (t - 1.0) / dt;
-            dt * (-t * t * t / 3.0 + t * t + t + 1.0 / 3.0)
+    /// The integral of `polyblep`: what rounds off a corner at phase 0
+    /// whose slope rises by 2 per cycle (polyBLAMP; Esqueda, Valimaki and
+    /// Bilbao 2016).
+    fn polyblamp(&self, t: f32, dt: f32) -> f32 {
+        let from_corner = t.min(1.0 - t) / dt;
+        if from_corner < 1.0 {
+            dt * (1.0 - from_corner).powi(3) / 3.0
         } else {
             0.0
         }
@@ -663,6 +663,7 @@ mod tests {
             ("saw", Waveform::Sawtooth, 0.5, [32.0, 30.0, 26.0, 21.0]),
             ("pulse", Waveform::Square, 0.5, [34.0, 32.0, 29.0, 26.0]),
             ("narrow pulse", Waveform::Square, 0.2, [31.0, 30.0, 24.0, 21.0]),
+            ("triangle", Waveform::Triangle, 0.5, [67.0, 60.0, 51.0, 43.0]),
             ("sub", Waveform::Sawtooth, 0.5, [37.0, 34.0, 30.0, 29.0]),
         ];
         for (name, wave, width, limits) in cases {
