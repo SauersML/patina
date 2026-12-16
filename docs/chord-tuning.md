@@ -69,9 +69,6 @@ are moved by a semitone.
   three seconds each. In every one, a partial of the old note stays at 10 to
   25 dB under the chord where the chord really played has it 25 to 51 dB lower.
   In three of the four, another note has a partial within a few Hz of it.
-- No chord in the table has a second strum. That a muted note stays away through
-  later strums, and that a string struck again is left alone, is tested on
-  made-up strings only.
 - Octaves are the weak spot. Every partial of the upper note lies on one of
   the lower, and only its loudness can be guessed. Moving the upper note
   leaves some of it behind.
@@ -85,6 +82,30 @@ are moved by a semitone.
   chords added up from single notes, but 0.75 on the first 9 seconds of four
   GuitarSet takes (onset within 60 ms, pitch within 60 cents). So the chord is
   written down.
+
+### Several strums
+
+Seven takes for each instrument, added up from single notes as above. The high
+or the lowest note of a chord rings on under a new note (2 takes); a second
+chord ends the first after 2.2 or 1.1 s (2); a chord is struck three times and
+one or all of them are changed (2); six strums come half a second apart (1).
+
+| 7 takes of the | untouched | edited | best | one note muted |
+|---|---|---|---|---|
+| steel guitar | 3.4 | 2.0 | 1.7 | 0.7 |
+| nylon guitar | 2.9 | 1.0 | 0.7 | 0.6 |
+| grand piano | 2.8 | 1.2 | 1.0 | 0.6 |
+| felt piano | 2.6 | 1.3 | 1.1 | 0.6 |
+
+- A muted note that the next strum ends leaves nothing behind after it. Where the
+  note would ring on, or is struck again, the 0.3 s after a strum are off by 12 to
+  38 dB under what sounds there, worst with a steel guitar's lowest note.
+- The last 60 ms before the next strum are less clean than the rest: in the worst
+  20 ms of them the error is 4 to 29 dB under all that sounds, against 14 to 46 dB
+  0.4 s earlier. With the lowest note it is 3 to 7 dB, and on the grand piano as
+  loud as the rest.
+- Hardest with one note muted: the lowest note ringing on, 1.4 to 1.8 dB, and
+  strumming twice a second, 0.8 to 1.2. The other five takes: 0.2 to 0.7.
 
 ## Limits
 
