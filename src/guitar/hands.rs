@@ -36,8 +36,8 @@ pub enum Gesture {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Move {
     Pluck { fret: f32, vel: f32 },
-    Hammer { fret: f32 },
-    Pull { fret: f32 },
+    Hammer { fret: f32, vel: f32 },
+    Pull { fret: f32, vel: f32 },
     Slide { fret: f32 },
     /// The note ends.
     Lift,
@@ -49,6 +49,8 @@ struct Held {
     key: Option<u8>,
     /// The key it was hammered on from, while that one is still down.
     under: Option<u8>,
+    /// How hard `key` was struck.
+    vel: f32,
     /// `key` went up at this moment.
     up: bool,
     /// The grip it was last played in.
@@ -132,18 +134,19 @@ impl Hands {
         let mut keys = &mut keys[..self.count];
         (self.count, self.waiting) = (0, false);
 
-        if let ([(key, _)], true) = (&*keys, self.legato || self.slide) {
-            if let Some(to) = self.follow(*key, open) {
+        if let ([(key, vel)], true) = (&*keys, self.legato || self.slide) {
+            if let Some(to) = self.follow(*key, *vel, open) {
                 moves[self.last] = Some(to);
                 keys = &mut [];
             }
         }
         for s in 0..STRINGS {
             if std::mem::take(&mut self.strings[s].up) {
-                let was = self.strings[s].key;
+                let (was, vel) = (self.strings[s].key, self.strings[s].vel);
                 self.strings[s].key = self.strings[s].under.take();
                 moves[s] = Some(match (was, self.strings[s].key) {
-                    (Some(was), Some(back)) => finger(was, back, back as f32 - open[s]),
+                    // (as loud as the line it belongs to)
+                    (Some(was), Some(back)) => finger(was, back, back as f32 - open[s], vel),
                     _ => Move::Lift,
                 });
             }
@@ -169,7 +172,7 @@ impl Hands {
             taken |= 1 << on;
             let (key, vel) = keys[i];
             let fret = key as f32 - open[on];
-            self.strings[on] = Held { key: Some(key), under: None, up: false, grip: self.grips };
+            self.strings[on] = Held { key: Some(key), under: None, vel, up: false, grip: self.grips };
             self.last = on;
             self.reach_to(fret);
             moves[on] = Some(Move::Pluck { fret, vel });
@@ -179,7 +182,7 @@ impl Hands {
 
     /// `key` on the string played last, without the other hand, if that string
     /// still sounds and the finger gets there.
-    fn follow(&mut self, key: u8, open: &[f32; STRINGS]) -> Option<Move> {
+    fn follow(&mut self, key: u8, vel: f32, open: &[f32; STRINGS]) -> Option<Move> {
         let string = &mut self.strings[self.last];
         let (old, fret) = (string.key?, key as f32 - open[self.last]);
         let near = (key as f32 - old as f32).abs() <= REACH;
@@ -187,9 +190,9 @@ impl Hands {
             return None;
         }
         string.under = (!string.up).then_some(old);
-        (string.key, string.up) = (Some(key), false);
+        (string.key, string.vel, string.up) = (Some(key), vel, false);
         self.reach_to(fret);
-        Some(if self.slide { Move::Slide { fret } } else { finger(old, key, fret) })
+        Some(if self.slide { Move::Slide { fret } } else { finger(old, key, fret, vel) })
     }
 
     /// The strings on which the hand holds `keys` (rising) best, a bit each;
@@ -257,8 +260,15 @@ fn nth(grip: u8, i: usize) -> usize {
 }
 
 /// Up the neck a finger comes down, down the neck one leaves.
-fn finger(from: u8, to: u8, fret: f32) -> Move {
-    if to > from { Move::Hammer { fret } } else { Move::Pull { fret } }
+fn finger(from: u8, to: u8, fret: f32, vel: f32) -> Move {
+    if to > from { Move::Hammer { fret, vel } } else { Move::Pull { fret, vel } }
+}
+
+/// How hard a finger comes down or leaves, times the plain hammer-on. A
+/// pluck's force goes with the velocity to the power 1.5 as well, so both stay
+/// in proportion. (That 0.6 is the plain one is a choice, pluck-pixie's.)
+pub fn force(vel: f32) -> f32 {
+    (vel / 0.6).powf(1.5)
 }
 
 #[cfg(test)]
@@ -328,14 +338,14 @@ mod tests {
         let mut hands = Hands::default();
         hands.set(Gesture::Legato(true));
         assert_eq!(grip(&mut hands, &[60]), "x x x x 1 x");
-        hands.press(62, 0.8);
-        assert_eq!(hands.moves(&OPEN)[1], Some(Move::Hammer { fret: 3.0 }));
+        hands.press(62, 0.4);
+        assert_eq!(hands.moves(&OPEN)[1], Some(Move::Hammer { fret: 3.0, vel: 0.4 }));
         hands.lift(62);
-        assert_eq!(hands.moves(&OPEN)[1], Some(Move::Pull { fret: 1.0 }), "60 is still down");
+        assert_eq!(hands.moves(&OPEN)[1], Some(Move::Pull { fret: 1.0, vel: 0.4 }), "60 is still down");
         // (one key up and the next down at the same moment)
         hands.lift(60);
         hands.press(63, 0.8);
-        assert_eq!(hands.moves(&OPEN), [None, Some(Move::Hammer { fret: 4.0 }), None, None, None, None]);
+        assert_eq!(hands.moves(&OPEN), [None, Some(Move::Hammer { fret: 4.0, vel: 0.8 }), None, None, None, None]);
         hands.lift(63);
         assert_eq!(hands.moves(&OPEN)[1], Some(Move::Lift));
         assert!(!hands.waiting() && hands.key(1).is_none());
