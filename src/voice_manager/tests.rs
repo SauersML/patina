@@ -83,6 +83,21 @@ fn a_finished_note_leaves_silence_not_denormals() {
     }
 }
 
+/// The desk asks after a sampler slot once it has a strip or a reel, whichever
+/// comes first, and not before.
+#[test]
+fn an_empty_reel_is_not_asked() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    assert_eq!(vm.sampler.in_use(), 0);
+    vm.set_track_mix(crate::sampler::SAMPLER_CHANNEL_BASE + 3, crate::song::Param::ReverbSend, 0.5);
+    assert_eq!(vm.sampler.in_use(), 4);
+    let data = std::sync::Arc::new(crate::sampler::SampleData { left: vec![0.5; 100], right: vec![0.5; 100], rate: 48000 });
+    for (slot, in_use) in [(1, 4), (5, 6)] {
+        vm.set_sampler_slot(slot, crate::sampler::SamplerSlot { data: data.clone(), cfg: Default::default() });
+        assert_eq!(vm.sampler.in_use(), in_use, "slot {slot}");
+    }
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
