@@ -1,0 +1,32 @@
+name: hare night
+# A throwaway: what whole songs cost on Apple Silicon before the night of
+# 15 December and after it. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-night"]
+permissions: { contents: read }
+concurrency: { group: hare-night, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  BEFORE: 8b50c73d48b5b085050d172ba89f6c2937e1515c
+  AFTER: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+jobs:
+  night:
+    runs-on: macos-latest
+    timeout-minutes: 75
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Both builds
+        run: |
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          for t in before:$BEFORE after:$AFTER; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+            cp lab/whole.rs "../${t%%:*}/examples/"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole 2>&1 | tail -3; exit "${PIPESTATUS[0]}")
+          done
+      - name: Every song
+        run: cd ../before && python3 "$GITHUB_WORKSPACE/lab/night.py" "$PWD/target/release/examples/whole" "$PWD/../after/target/release/examples/whole"
