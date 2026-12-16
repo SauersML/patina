@@ -210,21 +210,21 @@ fn note_bends_ride_their_notes() {
 
 #[test]
 fn note_tokens() {
-    let (notes, dur, vel, _, _) = parse_note_token("C4:2@0.7", 0.8, 1.0, false).unwrap();
+    let (notes, dur, vel, _, _) = parse_note_token("C4:2@0.7", 0.8, 1.0, None).unwrap();
     assert_eq!(notes, vec![60]);
     assert_eq!(dur, 2.0);
     assert_eq!(vel, 0.7);
 
-    let (notes, dur, _, _, _) = parse_note_token("[C4 E4 G4]:0.5", 0.8, 1.0, false).unwrap();
+    let (notes, dur, _, _, _) = parse_note_token("[C4 E4 G4]:0.5", 0.8, 1.0, None).unwrap();
     assert_eq!(notes, vec![60, 64, 67]);
     assert_eq!(dur, 0.5);
 
-    let (notes, dur, _, _, _) = parse_note_token("R:4", 0.8, 1.0, false).unwrap();
+    let (notes, dur, _, _, _) = parse_note_token("R:4", 0.8, 1.0, None).unwrap();
     assert!(notes.is_empty());
     assert_eq!(dur, 4.0);
 
     // default duration comes from the track's len option
-    let (_, dur, _, _, _) = parse_note_token("C4", 0.8, 0.5, false).unwrap();
+    let (_, dur, _, _, _) = parse_note_token("C4", 0.8, 0.5, None).unwrap();
     assert_eq!(dur, 0.5);
 }
 
