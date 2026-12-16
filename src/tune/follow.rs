@@ -69,6 +69,11 @@ enum Held {
 /// How many written notes are over or begun, and whether the last may go on.
 type State = (usize, Held);
 
+/// (Lab only: a price from outside.)
+fn knob(name: &str, price: f64) -> f64 {
+    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(price)
+}
+
 /// Half the square up to 1, then straight on: far off is not absurd.
 fn rising(x: f64) -> f64 {
     let x = x.abs();
@@ -82,7 +87,7 @@ fn rising(x: f64) -> f64 {
 /// (Sung in another octave a melody is still the same.)
 fn off_pitch(cents: f64) -> f64 {
     let cents = (cents + 600.0).rem_euclid(1200.0) - 600.0;
-    rising(cents / OFF_CENTS).min(WRONG_PITCH)
+    rising(cents / knob("OFF_CENTS", OFF_CENTS)).min(knob("WRONG_PITCH", WRONG_PITCH))
 }
 
 struct Score<'a> {
@@ -98,7 +103,7 @@ impl Score<'_> {
 
     fn begins(&self, i: usize, j: usize) -> f64 {
         let (n, w) = (&self.notes[i], &self.melody[j]);
-        rising((n.start - w.start) / LATE_S) + self.shows(i) * off_pitch(n.center - w.cents)
+        rising((n.start - w.start) / knob("LATE_S", LATE_S)) + self.shows(i) * off_pitch(n.center - w.cents)
     }
 
     fn goes(&self, i: usize, j: usize, held: Held) -> f64 {
@@ -108,12 +113,12 @@ impl Score<'_> {
             // (pieces of one note have the same pitch, right or wrong)
             pitch = pitch.min(off_pitch(n.center - self.notes[i - 1].center));
         }
-        let over = rising((n.start - w.end).max(0.0) / LATE_S);
-        PIECE + if n.joined { 0.0 } else { APART } + over + self.shows(i) * pitch
+        let over = rising((n.start - w.end).max(0.0) / knob("LATE_S", LATE_S));
+        knob("PIECE", PIECE) + if n.joined { 0.0 } else { knob("APART", APART) } + over + self.shows(i) * pitch
     }
 
     fn unwritten(&self, i: usize) -> f64 {
-        0.5 * UNWRITTEN * (1.0 + self.shows(i))
+        0.5 * knob("UNWRITTEN", UNWRITTEN) * (1.0 + self.shows(i))
     }
 
     /// What sung note `i` can be in a state: its price, and the state after it.
@@ -176,7 +181,7 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
     for i in 0..=n {
         let row = &mut come[i];
         for state in row.states() {
-            let price = row.at(state) + UNSUNG;
+            let price = row.at(state) + knob("UNSUNG", UNSUNG);
             row.offer((state.0 + 1, Held::Over), price);
         }
         if i < n {
@@ -198,7 +203,7 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
             } else if state.0 == melody.len() {
                 rest[i].offer(state, 0.0);
             }
-            let price = UNSUNG + rest[i].at((state.0 + 1, Held::Over));
+            let price = knob("UNSUNG", UNSUNG) + rest[i].at((state.0 + 1, Held::Over));
             rest[i].offer(state, price);
         }
     }
@@ -223,7 +228,7 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
 /// The cheapest of a note's readings, and what is clear about it.
 fn judge(readings: &[(Part, f64)], melody: &[Written]) -> Found {
     let &(part, price) = readings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).expect("a note can be unwritten");
-    let near = || readings.iter().filter(move |r| r.1 < price + CLEAR).map(|r| r.0);
+    let near = || readings.iter().filter(move |r| r.1 < price + knob("CLEAR", CLEAR)).map(|r| r.0);
     // (a piece and an unwritten note have no place of their own)
     let place = |p: Part| match p {
         Part::Begins(j) => Some(j),
@@ -341,11 +346,11 @@ mod tests {
     ) {
         let i = so_far.len();
         if i == score.notes.len() {
-            all.push((so_far.clone(), price + UNSUNG * (score.melody.len() - state.0) as f64));
+            all.push((so_far.clone(), price + knob("UNSUNG", UNSUNG) * (score.melody.len() - state.0) as f64));
             return;
         }
         for j in state.0..=score.melody.len() {
-            let missed = UNSUNG * (j - state.0) as f64;
+            let missed = knob("UNSUNG", UNSUNG) * (j - state.0) as f64;
             let state = if j == state.0 { state } else { (j, Held::Over) };
             for (part, more, next) in score.choices(i, state) {
                 so_far.push(part);
