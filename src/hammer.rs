@@ -288,6 +288,8 @@ impl Blow {
         let ys = swing(&mut self.state, &self.step, self.owed);
         let u0 = self.y + self.v * dt - ys;
         let mut f = 0.0;
+        crate::piano::laps::add(7, 1);
+        let mut powers = 0;
         if u0 > 0.0 {
             // u + soft K((1 + lag) u^p - lag was) = u0, by Newton from where
             // the last two compressions point. A power is most of the work:
@@ -298,6 +300,7 @@ impl Blow {
             let mut felt = 0.0;
             for _ in 0..12 {
                 let up1 = u.powf(head.p - 1.0);
+                powers += 1;
                 let raw = head.k * ((1.0 + lag) * up1 * u - lag * self.felt_was);
                 let (fr, df) = if raw > 0.0 { (raw, head.k * (1.0 + lag) * head.p * up1) } else { (0.0, 0.0) };
                 let e = u + soft * fr - u0;
@@ -314,6 +317,7 @@ impl Blow {
         } else {
             (self.u_was, self.u, self.felt_was) = (0.0, 0.0, 0.0);
         }
+        crate::piano::laps::add(8, powers);
         self.owed = f;
         if f > 0.0 {
             self.peak = self.peak.max(f);

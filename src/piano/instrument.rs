@@ -325,6 +325,13 @@ impl PianoInstrument {
     }
 
     fn block(&mut self) {
+        let whole = std::time::Instant::now();
+        self.block_in_parts();
+        super::laps::lap(6, whole);
+    }
+
+    fn block_in_parts(&mut self) {
+        let t = std::time::Instant::now();
         let mut todo = std::mem::take(&mut self.todo);
         for &(at, what) in &todo {
             match what {
@@ -332,6 +339,7 @@ impl PianoInstrument {
                 Do::Off { key } => self.lift(at, key),
             }
         }
+        super::laps::lap(0, t);
         let woken = !todo.is_empty();
         todo.clear();
         self.todo = todo;
@@ -381,6 +389,7 @@ impl PianoInstrument {
                 }
             }
         }
+        let t = std::time::Instant::now();
         if !self.noises.is_empty() {
             busy = true;
             let mut heard = [[0.0f32; BLOCK]; ZONES];
@@ -396,6 +405,8 @@ impl PianoInstrument {
             }
         }
 
+        super::laps::lap(3, t);
+        let t = std::time::Instant::now();
         // the strings nobody struck
         let push = self.p.res * across(self.preset);
         let stirred = push > 0.0 && total.iter().any(|v| v.abs() > STILL);
@@ -407,6 +418,7 @@ impl PianoInstrument {
             if !(k.answering() || stirred && open) {
                 continue;
             }
+            super::laps::add(9, 1);
             let mut out = [0.0f32; BLOCK];
             if stirred && open {
                 if k.sounding {
@@ -432,6 +444,8 @@ impl PianoInstrument {
             }
         }
 
+        super::laps::lap(4, t);
+        let t = std::time::Instant::now();
         if busy {
             self.tail = (self.body.len + self.room.len) / BLOCK + 80;
         } else if self.tail > 0 {
@@ -466,6 +480,7 @@ impl PianoInstrument {
             self.out[1][i] = LEVEL * (m - s);
         }
         self.air = air;
+        super::laps::lap(5, t);
     }
 }
 
@@ -483,6 +498,51 @@ const _: () = assert!(KEYS == KEY_HI - KEY_LO + 1);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Lab only. key-kestrel's rounds: ten keys in one sample, nine times, a
+    /// second each, every second round a semitone up; pedal down or up. For
+    /// each round the slowest block, in parts (us; the least of seven runs).
+    #[test]
+    fn where_ten_keys_go() {
+        use crate::piano::laps;
+        const TEN: [u8; 10] = [40, 45, 52, 57, 60, 64, 67, 69, 72, 76];
+        for (preset, pedal) in [(Preset::Grand, 1.0), (Preset::Grand, 0.0), (Preset::Felt, 1.0)] {
+            let mut best = vec![[u64::MAX; laps::N]; 9 * 750];
+            for _ in 0..7 {
+                let mut p = PianoInstrument::new(&PianoSpec { preset, temper: None }, 48_000.0);
+                p.set_param(Param::PnoPedal, pedal);
+                (0..BLOCK).for_each(|_| _ = p.render());
+                laps::take();
+                for (n, best) in best.iter_mut().enumerate() {
+                    let up = (n / 750 % 2) as u8;
+                    if n % 750 == 0 {
+                        TEN.iter().for_each(|k| p.note_on(k + up, 0.0, 0.8));
+                    }
+                    if n % 750 == 749 {
+                        TEN.iter().for_each(|k| p.note_off(k + up));
+                    }
+                    (0..BLOCK).for_each(|_| _ = std::hint::black_box(p.render()));
+                    for (b, l) in best.iter_mut().zip(laps::take()) {
+                        *b = (*b).min(l);
+                    }
+                }
+            }
+            println!("\n{preset:?}, pedal {pedal}\nround block {}", laps::NAMES.map(|n| format!("{n:>9}")).join(" "));
+            let show = |round: usize, n: usize, b: &[u64; laps::N]| {
+                let us = std::array::from_fn::<_, { laps::N }, _>(|i| match i {
+                    7.. => format!("{:>9}", b[i]),
+                    _ => format!("{:>9.1}", b[i] as f64 / 1e3),
+                });
+                println!("{round:>5} {n:>5} {}", us.join(" "));
+            };
+            for (r, blocks) in best.chunks(750).enumerate() {
+                let (n, worst) = blocks.iter().enumerate().max_by_key(|b| b.1[6]).unwrap();
+                show(r + 1, n, worst);
+            }
+            println!("round 3, its first eight blocks and one much later:");
+            (0..8).chain([400]).for_each(|n| show(3, n, &best[2 * 750 + n]));
+        }
+    }
     use crate::{piano::is_piano_param, song::PARAM_DEFS};
 
     const SR: f32 = 48000.0;

@@ -854,10 +854,16 @@ impl Key {
                 x.copy_from_slice(&self.owed[self.owed_at..self.owed_at + BLOCK]);
                 self.owed_at += BLOCK;
             }
+            let t = std::time::Instant::now();
             self.blow.push(anvil, &mut x);
+            super::laps::lap(1, t);
+            let t = std::time::Instant::now();
             self.bank.run(Some(&x), damper, bend, dt, &mut self.own);
+            super::laps::lap(2, t);
         } else {
+            let t = std::time::Instant::now();
             self.bank.run(None, damper, bend, dt, &mut self.own);
+            super::laps::lap(2, t);
         }
         let mut humming = false;
         if self.long_on {

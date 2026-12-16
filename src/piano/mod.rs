@@ -22,6 +22,25 @@
 // Notes land on their exact sample; the whole sounds one block (1.3 ms) late,
 // the time sound takes to cross the instrument.
 
+/// Lab only: where the time of a block goes, ns, and what the hammers did.
+pub mod laps {
+    use std::cell::Cell;
+    use std::time::Instant;
+    pub const N: usize = 10;
+    pub const NAMES: [&str; N] =
+        ["land", "hammer", "strings", "noises", "answer", "board", "whole", "steps", "powers", "answering"];
+    thread_local!(pub static LAPS: [Cell<u64>; N] = const { [const { Cell::new(0) }; N] });
+    pub fn add(i: usize, n: u64) {
+        LAPS.with(|l| l[i].set(l[i].get() + n));
+    }
+    pub fn lap(i: usize, t: Instant) {
+        add(i, t.elapsed().as_nanos() as u64);
+    }
+    pub fn take() -> [u64; N] {
+        LAPS.with(|l| std::array::from_fn(|i| l[i].take()))
+    }
+}
+
 pub mod board;
 mod instrument;
 pub mod scale;

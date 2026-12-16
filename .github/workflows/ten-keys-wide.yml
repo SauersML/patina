@@ -1,0 +1,56 @@
+name: ten keys, wide
+# A throwaway: the hammers' solver before, with a better first guess, and with
+# wider lanes on top. Never merged.
+on:
+  push:
+    branches: ["pixie/ten-keys-wide"]
+permissions: { contents: read }
+concurrency: { group: ten-keys-wide, cancel-in-progress: true }
+jobs:
+  piano:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env:
+      BEFORE: 610b32428834cfcb34c626b258a387a25394faaf
+      GUESS: bae20fdeea0426dfbd25c317790d9e9a9052f850
+      PLAIN_BEFORE: bc093a8
+      PLAIN_AFTER: da1fe3913a6184d141e87585c34889b8b6edf1d1
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        run: |
+          cargo test --release --no-default-features --lib -- hammer:: piano:: physical::
+          cargo test --release --no-default-features --test live_budget
+      - name: Where ten keys go, three versions in turns
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          git worktree add -q ../before "$BEFORE"
+          git worktree add -q ../guess "$GUESS"
+          for d in ../before ../guess .; do (cd $d && cargo test --release --no-default-features --lib --no-run); done
+          grep -m1 "model name" /proc/cpuinfo | tee where.txt
+          for n in 1 2; do for d in ../before ../guess .; do
+            echo "=== $d, turn $n" | tee -a where.txt
+            (cd $d && cargo test --release --no-default-features --lib -- where_ten_keys_go --nocapture) | tee -a where.txt
+          done; done
+          { echo '```'; cat where.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: How far does the sound move?
+        if: success() || failure()
+        run: |
+          pip install -q --break-system-packages numpy
+          git worktree add -q ../a "$PLAIN_BEFORE"
+          git worktree add -q ../b "$PLAIN_AFTER"
+          for d in ../a ../b; do (cd $d && cargo build --release --no-default-features --example bounce); done
+          mkdir -p out/a out/b
+          bad=0
+          { echo "| song | samples | that differ | worst, dB under peak |"; echo "|---|--:|--:|--:|"; } | tee out/same.md
+          for s in songs/first-rain.song films/water/water.song $(grep -l "string=strike" songs/*.song films/*/*.song || true); do n=$(basename "$s" .song)
+            { (cd ../a && target/release/examples/bounce "$s" "$OLDPWD/out/a/$n.wav" > /dev/null) &&
+              (cd ../b && target/release/examples/bounce "$s" "$OLDPWD/out/b/$n.wav" > /dev/null) &&
+              python3 bench/same.py "$n" "out/a/$n.wav" "out/b/$n.wav" | tee -a out/same.md; } || { bad=1; echo "::error::$n did not get through"; }
+          done
+          cat out/same.md >> "$GITHUB_STEP_SUMMARY"
+          exit $bad
