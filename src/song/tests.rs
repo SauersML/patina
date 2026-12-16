@@ -378,6 +378,32 @@ fn phase_lane_warps_only_its_track() {
     assert_eq!(hits, [0.0, 0.25, 1.0, 1.25, 2.0, 2.25, 3.0, 3.25]);
 }
 
+/// A note ends after it starts, also when the lane pulls it ahead of the
+/// song's first beat or jumps back inside it: its end used to come first,
+/// and the note rang on.
+#[test]
+fn phase_lane_leaves_no_note_ringing() {
+    let held = |notes: &str, lane: &str| -> Vec<(f64, f64)> {
+        let text = format!("bpm 60\ngate 1\ntrack a\n{notes}\nautomate a.phase\n{lane}\n");
+        let song = parse_song(&text).unwrap();
+        let ends = |key: u8| {
+            song.events.iter().find(|e| matches!(e.kind, EventKind::NoteOff { note, .. } if note == key))
+        };
+        let on = |e: &SongEvent| match e.kind {
+            EventKind::NoteOn { note, .. } => Some((e.time, ends(note).unwrap().time)),
+            _ => None,
+        };
+        song.events.iter().filter_map(on).collect()
+    };
+    let near = |got: Vec<(f64, f64)>, want: &[(f64, f64)]| {
+        let close = |(g, w): (&(f64, f64), &(f64, f64))| (g.0 - w.0).abs() + (g.1 - w.1).abs() < 1e-6;
+        assert!(got.len() == want.len() && got.iter().zip(want).all(close), "{got:?}, not {want:?}");
+    };
+    near(held("C4:0.25 E4:1", "-0.5"), &[(0.0, 0.25), (0.0, 0.75)]);
+    let jump = held("C4:1 D4:0.5 E4:0.5 F4:1", "1 R:2 0");
+    near(jump, &[(1.0, 2.0), (2.0, 2.5), (2.0, 3.0), (2.5, 3.0)]);
+}
+
 /// A bend rides its warped note: it starts with the note-on and
 /// glides over the note's warped length.
 #[test]
