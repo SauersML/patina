@@ -51,6 +51,9 @@ pub(super) struct Alloy {
     /// How far each line is blurred when the plate is quiet. A plate has
     /// more modes than are modelled here; the blur stands for the rest.
     pub(super) blur: f32,
+    /// The same for the lines below about 2 kHz, which the blur hardly
+    /// reaches. A thin plate has more modes there, too, than are modelled.
+    pub(super) haze: f32,
     /// Low modes answer equal hits alike, high ones never do: the stick does
     /// not land in quite the same place. At this many kHz about a third of
     /// the pattern returns, and less and less above.
@@ -125,7 +128,7 @@ impl Bronze {
                 let gap = (2.75 + 0.012 * hz).max(28.0);
                 let khz = hz / 1000.0;
                 (m.khz[i], m.hz[i]) = (khz, hz);
-                m.blur[i] = (gap - 20.0) / 80.0;
+                m.blur[i] = (gap - 20.0) / 80.0 + alloy.haze * (28.0 / gap).powi(2);
                 m.habit[i] = white(&mut rng);
                 // Scattered between the speakers; left + right stays whole
                 let loud = at(alloy.voice, khz) * (gap / 14.0).sqrt();
