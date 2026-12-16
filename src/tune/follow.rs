@@ -84,6 +84,26 @@ enum Held {
 /// How many written notes are over or begun, and whether the last may go on.
 type State = (usize, Held);
 
+/// (Lab only: prices from outside, by number; NaN is the one in the code.
+/// 13: two in one, INFINITY is without that reading.)
+pub static KNOBS: [std::sync::atomic::AtomicU64; 14] = {
+    const UNSET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x7ff8_0000_0000_0000);
+    [UNSET; 14]
+};
+
+pub fn set(k: usize, price: f64) {
+    KNOBS[k].store(price.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn knob(k: usize, price: f64) -> f64 {
+    let v = f64::from_bits(KNOBS[k].load(std::sync::atomic::Ordering::Relaxed));
+    if v.is_nan() {
+        price
+    } else {
+        v
+    }
+}
+
 /// Half the square up to 1, then straight on: far off is not absurd.
 fn rising(x: f64) -> f64 {
     let x = x.abs();
@@ -147,7 +167,7 @@ impl Score<'_> {
         // (it has to go on well into the next, and nobody holds a rest)
         let both = first > 0.0 && second >= 0.5 * shorter && next.start - w.end < SHORT_S;
         let tone = if second > first { j + 1 } else { j };
-        both.then(|| (tone, 0.5 * TWO_IN_ONE * (1.0 + (shorter / SHORT_S).min(1.0))))
+        both.then(|| (tone, 0.5 * knob(13, TWO_IN_ONE) * (1.0 + (shorter / SHORT_S).min(1.0))))
     }
 
     fn unwritten(&self, i: usize) -> f64 {
