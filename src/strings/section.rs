@@ -1406,7 +1406,8 @@ impl Player {
         let db = (self.beta * period - tb).max(2.0);
         // Friction flattens a bowed note, more the harder it is pressed
         // (McIntyre & Woodhouse's hysteresis): 10-40 cents here. A player hears it
-        // and stops the string shorter
+        // and stops the string shorter, for as long as the bow holds it: a string
+        // that rings, or was plucked, is as long as it is written
         let (zr, zi, or, oi) = (b.z2[0][l], b.z2[1][l], b.z0[0][l], b.z0[1][l]);
         self.ear[0] += zr * or + zi * oi;
         self.ear[1] += zi * or - zr * oi;
@@ -1426,7 +1427,7 @@ impl Player {
         b.tc[l] = (TAU / period).cos();
         b.ts[l] = (TAU / period).sin();
         b.ear_k[l] = 0.17 * TAU / period;
-        let dn = (period * (1.0 - self.trim) - db - tb - tn).max(2.0);
+        let dn = (period * (1.0 - self.trim * grip) - db - tb - tn).max(2.0);
         goal.db[l] = db;
         goal.dn[l] = dn;
         goal.vb[l] = vb;
@@ -1539,6 +1540,36 @@ mod tests {
                     assert!(best.abs() <= 8.0, "{fam:?} {midi} vel {vel}: {best} cents");
                 }
             }
+        }
+    }
+
+    /// Cents the fundamental of `x` lies from `midi`.
+    fn cents(x: &[f64], midi: f32) -> f64 {
+        let hz = 440.0 * ((midi as f64 - 69.0) / 12.0).exp2();
+        let at = |c: &i32| power(x, hz * (*c as f64 / 1200.0).exp2());
+        (-60..=60).max_by(|a, b| at(a).total_cmp(&at(b))).unwrap() as f64
+    }
+
+    #[test]
+    fn a_string_rings_on_at_the_pitch_it_was_bowed_at_and_is_plucked_in_tune() {
+        for (fam, midi) in [(Family::Violin, 69.0), (Family::Viola, 62.0), (Family::Cello, 57.0)] {
+            for vel in [0.3, 0.9] {
+                let mut s = section(fam, 1);
+                hold(&mut s, midi, vel, 1.0, 0.0);
+                s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
+                let x: Vec<f64> = (0..(0.4 * SR) as usize).map(|_| s.render().0 as f64).collect();
+                let off = cents(&x[(0.1 * SR) as usize..], midi);
+                assert!(off.abs() <= 4.0, "{fam:?} {midi} vel {vel} rings {off} cents off");
+            }
+            let mut s = section(fam, 1);
+            let mut ev = note(&[midi], 0.7);
+            if let VlnEvent::Desks { pizz, .. } = &mut ev {
+                *pizz = true;
+            }
+            s.event_song(&ev, 0.0, 0.0);
+            let x: Vec<f64> = (0..(0.5 * SR) as usize).map(|_| s.render().0 as f64).collect();
+            let off = cents(&x[(0.1 * SR) as usize..], midi);
+            assert!(off.abs() <= 4.0, "{fam:?} {midi} plucked {off} cents off");
         }
     }
 
