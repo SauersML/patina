@@ -134,6 +134,7 @@ pub struct ParamValues {
     pub tape_flutter: f32,
     pub tape_drive: f32,
     pub tape_age: f32,
+    pub tape_azimuth: f32,
     // The mix-bus compressor (buscomp.rs). Switches hold their position
     // index: comp_in 0/1; comp_attack 0..5 = 0.1..30 ms; comp_release
     // 0..3 = 0.1..1.2 s, 4 = AUTO. comp_ratio is the ratio itself, N:1
@@ -367,6 +368,7 @@ impl Default for ParamValues {
             tape_flutter: 0.0,
             tape_drive: 0.0,
             tape_age: 0.0,
+            tape_azimuth: 0.0,
             // Out of the path; the rest is where the unit is usually left
             // on a mix bus (4:1, 10 ms, AUTO), ready for the IN switch
             comp_in: 0.0,
@@ -5021,6 +5023,11 @@ impl VoiceManager {
     pub fn set_tape_age(&mut self, age: f32) {
         self.params.tape_age = Param::TapeAge.clamp(age);
         self.tape.set_age(self.params.tape_age);
+    }
+
+    pub fn set_tape_azimuth(&mut self, us: f32) {
+        self.params.tape_azimuth = Param::TapeAzimuth.clamp(us);
+        self.tape.set_azimuth(self.params.tape_azimuth);
     }
 
     // --- The mix-bus compressor --------------------------------------------

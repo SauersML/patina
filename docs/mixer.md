@@ -37,6 +37,7 @@ track drums kit=909 gain=0.7
 - The part stays on the beat, because its notes go out early by as much as the tape is late (27 ms at most). Only a note on the song's very first beat comes late; a short rest at the start avoids that. What listens to the track ahead of its tape hears it early (`duck_from=`, `excite=`), and what modulates it (`fm_from=` and the others) arrives late.
 - Under your own hands (`--keys`) the track has no wow and no flutter, so that it answers at once; a tape on its bus stays.
 - `tape_wow`, `tape_age` and the other `tape_` knobs are the machine of the whole mix.
+  `tape_azimuth=30` there is a head that stands askew: the right channel plays 30 µs late (−100 to 100) and nothing else changes. Above a few kHz that alone makes the mix wide.
 
 ## Drive
 
