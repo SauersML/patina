@@ -1,0 +1,5 @@
+base f7606a9f8f640c2d512accde24f3eec84658beeb
+kit SD HT MT LT
+song songs/tom-fill.song
+song songs/tom-fill-standin.song
+beat HT MT LT
