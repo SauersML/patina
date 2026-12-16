@@ -4,11 +4,11 @@
 //
 // What the 909's analog voices actually are (service notes, sheets 2-4):
 //
-//   BASS DRUM   A bridged-T resonator (the "shell") kicked by the trigger
-//               pulse, with a transistor pulling the bridge to sweep the
-//               pitch down over the first tens of milliseconds, a separate
-//               ATTACK click path, and a diode/transistor waveshaper that
-//               clips the hottest early cycles into the "knock".
+//   BASS DRUM   An oscillator reset by the trigger, its pitch falling with
+//               a cap over the first tens of milliseconds, through diodes
+//               that clip the first cycles hardest (the "knock") and a VCA
+//               that holds and then lets go. ATTACK adds the trigger pulse
+//               and a burst of low-passed noise.
 //   SNARE       TWO triangle-core oscillators tuned a fixed ~1.47 apart
 //               (~180 Hz and ~265 Hz — the cap ratio C69 0.01µF : C71
 //               0.0068µF, a deliberate non-harmonic pair) plus a noise path
@@ -280,7 +280,7 @@ fn knob_in(current: f32, v: f32, lo: f32, hi: f32) -> f32 {
 }
 
 /// Maximum duration of the kick's continuous pitch glide, in seconds.
-/// Zero selects the stock 909 dual-RC discharge (4 ms / 45 ms).
+/// Zero selects the 909's own fall (time constant 13 ms).
 pub const SWEEP_TIME_MAX: f32 = 2.0;
 
 /// A voice LEVEL knob: a linear gain from silence to LEVEL_MAX. The panel
