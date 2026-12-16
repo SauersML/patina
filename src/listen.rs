@@ -1400,7 +1400,6 @@ mod tests {
         assert_eq!(gone.findings.iter().filter(of_the_harp).count(), 1, "{:?}", gone.findings);
     }
 
-    /// Never run.
     #[test]
     fn another_octave_is_for_one_or_two_tunes() {
         const TONES: [f32; 3] = [300.0, 800.0, 2000.0];
@@ -1578,7 +1577,6 @@ mod tests {
         assert!(!report.contains("no sound"), "{report}");
     }
 
-    /// Never run.
     #[test]
     fn a_very_quiet_song_may_be_mixed_elsewhere() {
         let says = |gain: &str, range: Option<&str>| {

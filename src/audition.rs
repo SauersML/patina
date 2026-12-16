@@ -42,7 +42,7 @@ use std::collections::{HashMap, HashSet};
 /// has the measurements it was chosen by.
 pub const PREROLL_S: f64 = 3.0;
 /// A pluck older than this is not struck again for the pre-roll.
-const RING_S: f64 = 6.0;
+pub(crate) const RING_S: f64 = 6.0;
 
 /// What part of a song to render, and how: the flags `patina --render` and
 /// the `bounce` example share.
@@ -190,7 +190,7 @@ fn channels(song: &Song, names: &[String]) -> Result<Vec<u16>, String> {
 }
 
 /// The channel an event plays on (0: the panel, the whole instrument).
-fn channel_of(kind: &EventKind) -> u16 {
+pub(crate) fn channel_of(kind: &EventKind) -> u16 {
     match *kind {
         EventKind::NoteOn { channel, .. }
         | EventKind::NoteOff { channel, .. }

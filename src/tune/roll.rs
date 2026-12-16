@@ -312,6 +312,9 @@ pub struct Page {
     shown: usize,
     booth: Arc<Booth>,
     splicer: Splicer,
+    /// The song that plays goes on with its file whenever that is saved
+    /// (`--watch`). It has the edits from there, and takes none from here.
+    follows: bool,
     /// The second at the left edge, how many are in view, the cents at the
     /// top, and the rows there are.
     from: f64,
@@ -330,9 +333,18 @@ pub struct Page {
 }
 
 impl Page {
-    /// The page for the song at `path`, if it has a vocal.
-    pub fn open(path: &str, vocals: Vec<Vocal>, booth: Arc<Booth>) -> Result<Option<Page>, String> {
-        let takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
+    /// The page for the song at `path`, if it has a vocal. Does the song that
+    /// plays follow its file?
+    pub fn open(
+        path: &str,
+        vocals: Vec<Vocal>,
+        booth: Arc<Booth>,
+        follows: bool,
+    ) -> Result<Option<Page>, String> {
+        let mut takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
+        if follows {
+            takes.iter_mut().for_each(|take| take.deck = None);
+        }
         if takes.is_empty() {
             return Ok(None);
         }
@@ -343,6 +355,7 @@ impl Page {
             shown: 0,
             splicer: Splicer::new(Arc::clone(booth.tray())),
             booth,
+            follows,
             from: 0.0,
             secs: OPEN_S,
             top: f64::MAX,
@@ -478,7 +491,9 @@ impl Page {
     fn save(&mut self) {
         match self.desk.save() {
             Ok(Saved::Yes) => {
-                let said = if self.takes.iter().any(|t| t.deck.is_none()) {
+                let said = if self.follows {
+                    "Saved."
+                } else if self.takes.iter().any(|t| t.deck.is_none()) {
                     "Saved. The song plays it when it is opened again."
                 } else if self.takes.iter().any(|t| t.vocal.bounced) {
                     "Saved. A bounce of it changes when the song is opened again."
@@ -496,6 +511,7 @@ impl Page {
     /// else changed in it, the take too, is read on a thread of its own.
     fn read_again(&mut self, done: Result<(), String>) {
         self.ask = false;
+        self.said.clear();
         if let Err(e) = done {
             self.said = e;
             return;
@@ -528,7 +544,7 @@ impl Page {
                 if takes.is_empty() {
                     self.said = "The song has no vocal any more.".to_string();
                 } else {
-                    if takes.iter().any(|t| t.deck.is_none()) {
+                    if !self.follows && takes.iter().any(|t| t.deck.is_none()) {
                         self.said = "The song plays on as it was. Open it again to hear the file.".to_string();
                     }
                     self.takes = takes;
@@ -1110,8 +1126,11 @@ pub(crate) mod tests {
             self.page_on(device())
         }
         fn page_on(&self, booth: Arc<Booth>) -> Page {
+            self.page_of(booth, false)
+        }
+        fn page_of(&self, booth: Arc<Booth>, follows: bool) -> Page {
             let vocals = load_song(&self.path()).unwrap().vocals;
-            let page = Page::open(&self.path(), vocals, booth).unwrap().unwrap();
+            let page = Page::open(&self.path(), vocals, booth, follows).unwrap().unwrap();
             assert_eq!(page.takes[0].plans.len(), 3, "{:?}", page.takes[0].an.notes);
             page
         }
@@ -1227,6 +1246,19 @@ pub(crate) mod tests {
             let found = texts.iter().find(|t| t.0 == word);
             let at = found.unwrap_or_else(|| panic!("no `{}` in {:?}", word, texts)).1.center();
             self.click(at);
+        }
+
+        /// Until the song is read again.
+        fn read(&mut self) {
+            assert!(self.page.reading.is_some());
+            for _ in 0..3000 {
+                if self.page.reading.is_none() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+                self.frame(vec![]);
+            }
+            panic!("the song is never read");
         }
 
         fn edits(&self) -> Vec<String> {
@@ -1459,6 +1491,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_song_that_follows_its_file_has_the_edits_from_there() {
+        let song = Song::new("follows");
+        std::fs::write(song.path(), song.text() + "bounce b from 0..4 tracks=lead\n").unwrap();
+        let as_read = Stage::new(&song.path()).play(5.0);
+        let tray: Arc<Tray> = Arc::default();
+        let open = || Player::new(song.page_of(device_for(Arc::clone(&tray)), true));
+        let mut player = open();
+        // (without `--watch` the song would have this edit in two seconds)
+        player.page.booth.song_is_at(1.5);
+        let (from, row) = (player.note(2), player.view().row);
+        player.drag(from, from - vec2(0.0, row), |_| {});
+        assert!(player.page.booth.has_clip(), "the phrase is not sung");
+        sung(&player.page);
+        // Not saved, the edit is there when the page opens the next time
+        player.page.leave().unwrap();
+        let mut player = open();
+        assert!(player.page.unsaved());
+        sung(&player.page);
+        let heard = Stage::on(&song.path(), Arc::clone(&tray)).play(5.0);
+        assert!(heard == as_read, "a take that nobody wants lies in the tray");
+        player.press(Modifiers::COMMAND, Key::S);
+        assert!(player.texts().iter().any(|t| t.0 == "Saved."), "{:?}", player.texts());
+
+        // Another hand moves the take: the song that plays does that too
+        std::fs::write(song.path(), song.text().replace("at=4", "at=8")).unwrap();
+        player.press(Modifiers::COMMAND, Key::S);
+        player.wait();
+        player.click_on("Take the file as it is");
+        player.read();
+        let take = &player.page.takes[0];
+        assert!(take.vocal.at_beat == 8.0 && take.deck.is_none());
+        assert_eq!(player.page.said, "");
+    }
+
+    #[test]
     fn a_page_where_nothing_moves_asks_for_no_frames() {
         let song = Song::new("rest");
         let mut player = Player::new(song.page());
@@ -1627,16 +1694,9 @@ pub(crate) mod tests {
 
             player.wait();
             player.click_on(answer);
-            assert!(player.page.reading.is_some());
-            for _ in 0..3000 {
-                if player.page.reading.is_none() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-                player.frame(vec![]);
-            }
+            player.read();
             let take = &player.page.takes[0];
-            assert!(player.page.reading.is_none() && take.vocal.at_beat == 8.0);
+            assert_eq!(take.vocal.at_beat, 8.0);
             assert!(!player.page.desk.unsaved());
             // the song that plays has the take elsewhere
             assert!(take.deck.is_none() && player.page.said.starts_with("The song plays on as it was"));

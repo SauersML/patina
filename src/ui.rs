@@ -609,6 +609,10 @@ impl SynthUI {
             let before = self.display.params;
             program = vm.program.take().map(|(place, set)| (place, set, before));
             self.display.capture(&vm);
+            // (`--watch` brings an engine whose tracks may have other numbers)
+            if vm.keys_offers() != self.offers {
+                self.offers = vm.keys_offers().to_vec();
+            }
             *self.engine.shown.lock() = vm.params;
         }
         if let Some((place, set, before)) = program {
