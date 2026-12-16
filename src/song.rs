@@ -1089,6 +1089,7 @@ impl SongEvent {
 
 /// A parsed song: the timed events plus each patch channel's parameter
 /// snapshot (channel N+1 = channels[N]; channel 0 is the live panel).
+#[derive(Clone)]
 pub struct Song {
     pub events: Vec<SongEvent>,
     /// Exact offline-render allowance after the last event.
@@ -1165,7 +1166,7 @@ pub struct Bounce {
 }
 
 /// The mixer-strip routing a song's track lines declare.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SongMix {
     /// `duck_from=`: (keyed strip's channel, one of its keys).
     pub duck_keys: Vec<(u16, crate::voice_manager::DuckKey)>,
@@ -1843,21 +1844,25 @@ struct TakeOn {
     slot: usize,
     channel: u16,
     /// When it is sent, seconds, and how much earlier than the take starts
-    /// (worn.rs).
+    /// (worn.rs). In a song that was cut (audition.rs) that may have been before
+    /// its first sample.
     at: f64,
     early: f64,
 }
 
 impl TakeOn {
     fn all(song: &Song) -> Vec<TakeOn> {
-        let of = |e: &SongEvent| {
-            let EventKind::NoteOn { channel, .. } = e.kind else { return None };
-            let slot = crate::sampler::slot_for_channel(channel)?;
-            song.samplers.get(slot)?.cfg.placed?;
-            let early = crate::worn::early(&song.mix, &e.kind);
-            Some(TakeOn { slot, channel, at: e.time, early })
+        let of = |(slot, reel): (usize, &crate::sampler::SamplerSlot)| {
+            reel.cfg.placed?;
+            let channel = crate::sampler::SAMPLER_CHANNEL_BASE + slot as u16;
+            let starts = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { channel: c, .. } if c == channel);
+            let waits = song.events.iter().find(starts);
+            // (a song that was cut may have it under way already, or be past it)
+            let on = waits.or_else(|| song.lead.iter().find(starts));
+            let early = on.map_or(0.0, |e| crate::worn::early(&song.mix, &e.kind));
+            Some(TakeOn { slot, channel, at: waits.map_or(f64::NEG_INFINITY, |e| e.time), early })
         };
-        song.events.iter().filter_map(of).collect()
+        song.samplers.iter().enumerate().filter_map(of).collect()
     }
 }
 
