@@ -1,0 +1,932 @@
+// `patina --play x.song --watch`: save the file, and the music goes on from
+// the place it is at, with the new text.
+//
+// A thread of its own looks at the song's file, not at the patches and
+// recordings it names. When the text has changed it builds a
+// second engine, starts it a few seconds before the place that is playing
+// (audition.rs, as `--range` does) and runs it, faster than time, until it is
+// AHEAD_S in front of the music. Then it hands engine and player to the audio
+// callback, with the first FADE_S already rendered. The callback plays the old
+// engine up to the very sample where the new one stands, crosses over and
+// swaps the two. So it never runs two engines at once, and asks for no memory
+// and waits for no lock; the old engine goes back to the thread to be freed.
+//
+// The place is a beat, not a second: a new tempo does not jump. A text that
+// does not parse is reported, and the song plays on as it was. What `--range`
+// approximates is approximate here too: a note held for longer than the
+// pre-roll is struck afresh, free-running oscillators start elsewhere. A knob
+// that neither text sets stays where the window has it.
+//
+// What a player holds goes on. The callback leaves word of the keys, the pedal
+// and the wheels; the thread presses each key on the new engine at the moment
+// it was really pressed, if that is in the pre-roll, else at its start. What
+// the hands do after that, in the last tenth of a second, the callback makes up
+// for as it swaps: such a key is heard twice. A key let go before the swap ends
+// with the old engine, its release too.
+
+use crate::audition::{channel_of, Audition, RING_S};
+use crate::drums::kit_for_channel;
+use crate::keys::{self, HeldKey, Offer, Wheels};
+use crate::physical::{instrument_for_channel, InstrumentKind};
+use crate::sampler::slot_for_channel;
+use crate::song::{end_seconds, load_song_with_patch, EventKind, Param, Player, Song, SongClock, PARAM_DEFS};
+use crate::voice_manager::{ParamValues, VoiceManager};
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+/// How often the file is looked at. A text counts once two looks agree.
+const LOOK_EVERY: Duration = Duration::from_millis(40);
+/// How far in front of the music a new engine is when it is handed over: more
+/// than a buffer of the sound card and the time FADE_S takes to render.
+const AHEAD_S: f64 = 0.12;
+const FADE_S: f64 = 0.03;
+/// An engine that has not caught up by then never will.
+const GIVE_UP: Duration = Duration::from_secs(20);
+/// How long after its key went down a hit on a drum may be made up for: a later
+/// one would be heard as a second hit. And the start of a recording, which has
+/// gone on since.
+const HIT_S: f64 = 0.005;
+const REEL_S: f64 = 0.3;
+
+/// What the player's hands do.
+struct Grip {
+    /// The keys held, the longest first, and when each went down: on which
+    /// sample since the sound was switched on.
+    keys: Vec<(i64, HeldKey)>,
+    wheels: Wheels,
+    /// Where the knobs in the window stand.
+    knobs: ParamValues,
+    /// What the next key plays.
+    channel: u16,
+    /// How far the song is ahead of those samples.
+    song: i64,
+}
+
+impl Default for Grip {
+    /// Idle hands, with room for every key there is.
+    fn default() -> Self {
+        Self {
+            keys: Vec::with_capacity(256),
+            wheels: Wheels::default(),
+            knobs: ParamValues::default(),
+            channel: 0,
+            song: 0,
+        }
+    }
+}
+
+impl Grip {
+    /// See what the hands do on `vm`, on sample `now`, when `played` samples of
+    /// the song have been played. Asks for no memory.
+    fn look(&mut self, vm: &VoiceManager, now: i64, played: u64) {
+        self.keys.clear();
+        self.keys.extend(vm.keys_held().map(|key| (now - key.age as i64, key)));
+        self.keys.sort_unstable_by_key(|k| k.0);
+        (self.wheels, self.knobs) = (vm.wheels(), vm.params);
+        (self.channel, self.song) = (vm.keys_channel(), played as i64 - now);
+    }
+}
+
+/// A sound the keyboard has: its channel on the old engine and on the new one,
+/// and how long after its key went down a note may still be struck, seconds.
+struct Reach {
+    old: u16,
+    new: u16,
+    late: f64,
+}
+
+/// The tracks the keyboard can play (`--keys`), and where they are; None: the
+/// text has no such track now.
+type Named = Vec<(String, Option<u16>)>;
+
+/// An engine at its place in a song.
+struct Take {
+    vm: VoiceManager,
+    player: Player,
+    /// The sample of the song now playing where this one comes in, and what it
+    /// plays from there while the other fades out.
+    at: u64,
+    fade: Vec<(f32, f32)>,
+    /// It arrived after that sample and has not been heard.
+    late: bool,
+    keys: Named,
+    reach: Vec<Reach>,
+    /// The knobs that neither text sets: they are the player's.
+    free: Vec<Param>,
+    /// What this engine knows of the hands.
+    told: Grip,
+}
+
+impl Take {
+    /// Do on this engine what the hands have done, up to the sample that `until`
+    /// says. The audio callback calls it too: it asks for no memory.
+    fn follow(&mut self, hands: &Grip, until: impl Fn() -> i64) {
+        let Self { vm, reach, free, told, .. } = self;
+        let rate = vm.sample_rate() as f64;
+        let up = |t: &(i64, HeldKey)| !hands.keys.iter().any(|h| h.1.note == t.1.note);
+        if told.keys.iter().any(up) {
+            // A key let go while the pedal was down would still be held, so the
+            // pedal has been up since, wherever it is now
+            vm.set_sustain_pedal(false);
+            told.wheels.pedal = false;
+            told.keys.iter().filter(|t| up(t)).for_each(|t| vm.note_off(t.1.note));
+            told.keys.retain(|t| !up(t));
+        }
+        if told.knobs != hands.knobs {
+            // (`waveform` turns osc2_wave and osc3_wave too, and comes before them)
+            for knob in free.iter() {
+                let to = knob.read(&hands.knobs);
+                if let Some(to) = to.filter(|_| to != knob.read(&vm.params)) {
+                    knob.apply(vm, to);
+                }
+            }
+            told.knobs = hands.knobs;
+        }
+        if told.wheels != hands.wheels {
+            vm.set_wheels(hands.wheels);
+            told.wheels = hands.wheels;
+        }
+        for &(at, key) in &hands.keys {
+            let known = told.keys.iter().position(|t| t.1.note == key.note);
+            if let Some(i) = known.filter(|&i| told.keys[i].0 == at) {
+                if key.on_pedal && !told.keys[i].1.on_pedal {
+                    vm.note_off(key.note);
+                }
+                told.keys[i].1 = key;
+                continue;
+            }
+            let now = until();
+            if at > now {
+                break;
+            }
+            match known {
+                Some(i) => told.keys[i] = (at, key),
+                None => told.keys.push((at, key)),
+            }
+            let sound = reach.iter().find(|r| r.old == key.channel);
+            if let Some(r) = sound.filter(|r| (now - at) as f64 <= r.late * rate) {
+                vm.play_keys_on(r.new);
+                vm.note_on(key.note, key.velocity);
+                if key.on_pedal {
+                    vm.note_off(key.note);
+                }
+            }
+        }
+        if let Some(r) = reach.iter().find(|r| r.old == hands.channel) {
+            vm.play_keys_on(r.new);
+        }
+    }
+}
+
+/// What the thread and the audio callback hand each other.
+#[derive(Default)]
+struct Handover {
+    /// How many samples of the song have been played.
+    played: AtomicU64,
+    /// Nobody plays any more.
+    over: AtomicBool,
+    grip: Mutex<Grip>,
+    to_callback: Mutex<Option<Box<Take>>>,
+    to_thread: Mutex<Option<Box<Take>>>,
+}
+
+/// The callback's side.
+pub struct Relay {
+    handover: Arc<Handover>,
+    coming: Option<Box<Take>>,
+    done: Option<Box<Take>>,
+    /// Samples since the sound was switched on, and what the hands do at the
+    /// moment of a change.
+    now: i64,
+    grip: Grip,
+}
+
+/// A file as it was at one moment.
+pub struct Seen {
+    stamp: Option<(SystemTime, u64)>,
+    text: Option<Vec<u8>>,
+}
+
+/// Look at the file before its song is loaded: what is saved while it loads is
+/// then news.
+pub fn look(path: &str) -> Seen {
+    // (the stamp first, for the same reason)
+    Seen { stamp: stamp(path), text: std::fs::read(path).ok() }
+}
+
+fn stamp(path: &str) -> Option<(SystemTime, u64)> {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
+}
+
+/// Follow the song at `path`, which was `seen`, then read as `song`, and is
+/// about to be played on an engine with `voices` voices and these sounds of it
+/// on the keyboard.
+pub fn follow(
+    path: &str,
+    seen: Seen,
+    patch: Option<&str>,
+    song: &Song,
+    keys: &[Offer],
+    sample_rate: f32,
+    voices: usize,
+) -> Relay {
+    let handover = Arc::new(Handover::default());
+    let watcher = Watcher {
+        path: path.to_string(),
+        patch: patch.map(str::to_string),
+        plays: Text::of(song),
+        keys: keys.iter().map(|o| (o.name.clone(), Some(o.channel))).collect(),
+        sample_rate,
+        voices,
+        handover: Arc::clone(&handover),
+        since: Instant::now(),
+    };
+    std::thread::spawn(move || watcher.run(seen));
+    Relay::new(handover)
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.handover.over.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Relay {
+    fn new(handover: Arc<Handover>) -> Self {
+        Self { handover, coming: None, done: None, now: 0, grip: Grip::default() }
+    }
+
+    /// What to play instead of `out`, the sample `player` and `vm` have just
+    /// made; in time, `player` and `vm` become the new ones.
+    #[inline]
+    pub fn cross(&mut self, player: &mut Player, vm: &mut VoiceManager, out: (f32, f32)) -> (f32, f32) {
+        let played = player.frame();
+        self.handover.played.store(played, Ordering::Relaxed);
+        self.now += 1;
+        if self.coming.is_none() {
+            if self.now % 64 == 0 {
+                self.trade(vm, played);
+            }
+            return out;
+        }
+        let Some(take) = &mut self.coming else { return out };
+        // (this sample is number `played - 1`)
+        let Some(k) = played.checked_sub(take.at + 1).map(|k| k as usize) else { return out };
+        let Some(new) = take.fade.get(k) else { return out };
+        let up = 0.5 - 0.5 * (std::f32::consts::PI * (k + 1) as f32 / take.fade.len() as f32).cos();
+        let mixed = (out.0 + up * (new.0 - out.0), out.1 + up * (new.1 - out.1));
+        if k + 1 == take.fade.len() {
+            let now = self.now;
+            self.grip.look(vm, now, played);
+            take.follow(&self.grip, || now);
+            std::mem::swap(vm, &mut take.vm);
+            std::mem::swap(player, &mut take.player);
+            self.done = self.coming.take();
+        }
+        mixed
+    }
+
+    /// Leave word of the hands, give back what is done with, and see whether
+    /// something has come.
+    fn trade(&mut self, vm: &VoiceManager, played: u64) {
+        if let Some(mut grip) = self.handover.grip.try_lock() {
+            grip.look(vm, self.now, played);
+        }
+        if self.done.is_some() {
+            if let Some(mut to) = self.handover.to_thread.try_lock().filter(|to| to.is_none()) {
+                *to = self.done.take();
+            }
+            return;
+        }
+        let Some(mut take) = self.handover.to_callback.try_lock().and_then(|mut from| from.take()) else { return };
+        take.late = take.at < played;
+        let place = if take.late { &mut self.done } else { &mut self.coming };
+        *place = Some(take);
+    }
+}
+
+/// What is remembered of a song.
+struct Text {
+    clock: SongClock,
+    score: Score,
+    /// `knobs_set`.
+    sets: HashSet<Param>,
+    /// When it is over, seconds.
+    ends: f64,
+}
+
+impl Text {
+    fn of(song: &Song) -> Self {
+        Self { clock: song.clock.clone(), score: score(song), sets: knobs_set(song), ends: end_seconds(song) }
+    }
+}
+
+/// The knobs of the window that `song` sets or moves: those of the whole song,
+/// and those a track can't have for itself (its drums, its voice), which
+/// `set_channel_param` turns there too.
+fn knobs_set(song: &Song) -> HashSet<Param> {
+    let mut card = ParamValues::default();
+    let mut knob = |kind: &EventKind| match *kind {
+        EventKind::Param { param, value, channel } => {
+            let its_own = param.is_strip_comp_knob() || param.apply_to_params(&mut card, value);
+            (channel == 0 || !its_own).then_some(param)
+        }
+        _ => None,
+    };
+    let mut sets: HashSet<Param> = song.events.iter().filter_map(|e| knob(&e.kind)).collect();
+    // one knob turns all three
+    let waves = [Param::WaveformSel, Param::Osc2Wave, Param::Osc3Wave];
+    if waves.iter().any(|w| sets.contains(w)) {
+        sets.extend(waves);
+    }
+    sets
+}
+
+struct Watcher {
+    path: String,
+    patch: Option<String>,
+    /// The song that plays.
+    plays: Text,
+    keys: Named,
+    sample_rate: f32,
+    voices: usize,
+    handover: Arc<Handover>,
+    /// When the instrument was switched on.
+    since: Instant,
+}
+
+impl Watcher {
+    fn run(mut self, first: Seen) {
+        let Seen { stamp: mut seen, text: mut known } = first;
+        let mut settled = true;
+        while !self.over() {
+            std::thread::sleep(LOOK_EVERY);
+            let stamp = stamp(&self.path);
+            if stamp != seen {
+                (seen, settled) = (stamp, false);
+                continue;
+            }
+            if settled {
+                continue;
+            }
+            // (an editor may be putting a new file in its place just now, or hold
+            // it locked: the next look tries again)
+            let Ok(text) = std::fs::read(&self.path) else { continue };
+            settled = true;
+            if known.as_ref() == Some(&text) {
+                continue;
+            }
+            known = Some(text);
+            let saved = Instant::now();
+            match self.change() {
+                Ok((beat, what)) => {
+                    println!("{what}. Plays from beat {beat:.0} on ({:.1} s)", saved.elapsed().as_secs_f32())
+                }
+                Err(e) if self.is_over() => eprintln!("{}: {e}", self.path),
+                Err(e) => eprintln!("{}: {e}\n(the song plays on as it was)", self.path),
+            }
+        }
+    }
+
+    fn over(&self) -> bool {
+        self.handover.over.load(Ordering::Relaxed)
+    }
+
+    /// Has the song played to its end?
+    fn is_over(&self) -> bool {
+        self.handover.played.load(Ordering::Relaxed) as f64 / self.sample_rate as f64 >= self.plays.ends
+    }
+
+    /// Put the file's song in the place of the one that plays. Says on which
+    /// beat, and what is new.
+    fn change(&mut self) -> Result<(f64, String), String> {
+        let song = load_song_with_patch(&self.path, self.patch.as_deref())?;
+        if self.is_over() {
+            return Err("the song is over; the new text is heard when it is played again".into());
+        }
+        let new = Text::of(&song);
+        let what = differences(&self.plays.score, &new.score, &new.clock);
+        let rate = self.sample_rate as f64;
+        let handover = Arc::clone(&self.handover);
+        let now = || handover.played.load(Ordering::Relaxed) as f64 / rate;
+        let mut take = self.start(song, now())?;
+        let mut ahead = AHEAD_S;
+        loop {
+            self.catch_up(&mut take, &new.clock, || now() + ahead)?;
+            let beat = beat_at(&new.clock, take.player.frame() as f64 / rate);
+            *handover.to_callback.lock() = Some(take);
+            let mut back = loop {
+                if self.over() {
+                    return Ok((beat, what));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                if let Some(back) = handover.to_thread.lock().take() {
+                    break back;
+                }
+            };
+            if !back.late {
+                (self.plays, self.keys) = (new, std::mem::take(&mut back.keys));
+                return Ok((beat, what));
+            }
+            (take, ahead) = (back, 2.0 * ahead);
+        }
+    }
+
+    /// An engine for `song`, a pre-roll before the place that is `now` seconds
+    /// into the song that plays.
+    fn start(&self, mut song: Song, now: f64) -> Result<Box<Take>, String> {
+        let from = same_place(&self.plays.clock, &song.clock, now);
+        let ends = end_seconds(&song);
+        if from >= ends {
+            return Err(format!("the new text is over after {ends:.1} s, before the place where the music is"));
+        }
+        let sets = knobs_set(&song);
+        let knobs = PARAM_DEFS.iter().map(|d| d.param);
+        let free = knobs.filter(|p| !sets.contains(p) && !self.plays.sets.contains(p)).collect();
+        let there = Audition { range: Some(format!("{from}s..")), ..Audition::default() };
+        let cut = there.cut(&mut song)?;
+        // (0 is the panel's own sound)
+        let mut reach = vec![Reach { old: 0, new: 0, late: f64::INFINITY }];
+        let (mut sounds, mut named) = (Vec::new(), Named::new());
+        for (name, old) in &self.keys {
+            let sound = keys::twin(&mut song, name).map_err(|e| eprintln!("--keys {e}")).ok();
+            let new = sound.as_ref().map(|s| s.offer.channel);
+            if let (&Some(old), Some(new)) = (old, new) {
+                reach.push(Reach { old, new, late: may_be_late(&song, new) });
+            }
+            named.push((name.clone(), new));
+            sounds.extend(sound);
+        }
+        let mut vm = VoiceManager::new(self.sample_rate, self.voices);
+        vm.on_for(self.since.elapsed().as_secs_f64());
+        let player = Player::cut_in(&mut vm, song, from - cut.preroll_s);
+        keys::open(sounds, &mut vm);
+        Ok(Box::new(Take {
+            vm,
+            player,
+            at: 0,
+            fade: Vec::new(),
+            late: false,
+            keys: named,
+            reach,
+            free,
+            told: Grip::default(),
+        }))
+    }
+
+    /// Run `take` to the place `until` seconds into the song that plays, which
+    /// moves, and let it play its first FADE_S there.
+    fn catch_up(&self, take: &mut Take, clock: &SongClock, until: impl Fn() -> f64) -> Result<(), String> {
+        let rate = self.sample_rate as f64;
+        let began = Instant::now();
+        // (the sample of the song now playing where the new one is)
+        let place = |take: &Take| rate * same_place(clock, &self.plays.clock, take.player.frame() as f64 / rate);
+        let step = |take: &mut Take| {
+            take.player.step(&mut take.vm);
+            take.vm.render_next()
+        };
+        while (take.player.frame() as f64) < rate * same_place(&self.plays.clock, clock, until()) {
+            let here = take.player.frame() as f64 / rate;
+            {
+                let hands = self.handover.grip.lock();
+                take.follow(&hands, || (rate * same_place(clock, &self.plays.clock, here)) as i64 - hands.song);
+            }
+            for _ in 0..64 {
+                step(take);
+            }
+            if began.elapsed() > GIVE_UP {
+                return Err("the new text takes too long to render to catch up with the music".into());
+            }
+        }
+        take.at = place(take).round() as u64;
+        take.fade = (0..(FADE_S * rate) as usize).map(|_| step(take)).collect();
+        Ok(())
+    }
+}
+
+/// How long after its key went down a note on `channel` may be struck, seconds.
+/// What sounds for as long as it is held, at any time. What dies away, as long
+/// as audition.rs does it with the song's plucks.
+fn may_be_late(song: &Song, channel: u16) -> f64 {
+    if kit_for_channel(channel).is_some() {
+        return HIT_S;
+    }
+    if let Some(reel) = slot_for_channel(channel).and_then(|i| song.samplers.get(i)) {
+        return if reel.cfg.loop_pts.is_some() { f64::INFINITY } else { REEL_S };
+    }
+    match instrument_for_channel(channel).map(|i| &song.instruments[i].kind) {
+        // (a synth of the song's own may hold or die away: it is heard again
+        // rather than missing)
+        None | Some(InstrumentKind::Additive(_) | InstrumentKind::Violin(_) | InstrumentKind::Synth(_)) => f64::INFINITY,
+        Some(_) => RING_S,
+    }
+}
+
+/// What every track plays: when, and a hash of what. Its notes, knobs, patch
+/// and instrument; not a recording's settings, nor how the buses are wired,
+/// nor the keyboard's copies.
+type Score = BTreeMap<String, Vec<(f64, u64)>>;
+
+fn score(song: &Song) -> Score {
+    let mut out = Score::new();
+    let hash = |text: &str| {
+        let mut h = DefaultHasher::new();
+        h.write(text.as_bytes());
+        h.finish()
+    };
+    let name = |channel: u16| song.tracks.iter().find(|t| t.1 == channel).map_or("the whole song", |t| t.0.as_str());
+    for (i, kind) in song.instruments.iter().enumerate() {
+        let channel = crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16;
+        out.entry(name(channel).into()).or_default().push((0.0, hash(&format!("{kind:?}"))));
+    }
+    for (i, patch) in song.channels.iter().enumerate() {
+        out.entry(name(i as u16 + 1).into()).or_default().push((0.0, hash(&format!("{patch:?}"))));
+    }
+    for e in &song.events {
+        let channel = channel_of(&e.kind);
+        // (a track may have another number now)
+        let what = format!("{:?}", e.kind).replace(&format!("channel: {channel}"), "");
+        out.entry(name(channel).into()).or_default().push((e.time, hash(&what)));
+    }
+    out.retain(|name, _| !name.ends_with(keys::TWIN));
+    out
+}
+
+/// `bass and lead changed from beat 32`, in words.
+fn differences(old: &Score, new: &Score, clock: &SongClock) -> String {
+    let none = Vec::new();
+    let mut tracks: Vec<&str> = Vec::new();
+    let mut first = f64::INFINITY;
+    for name in old.keys().chain(new.keys().filter(|k| !old.contains_key(*k))) {
+        let (a, b) = (old.get(name).unwrap_or(&none), new.get(name).unwrap_or(&none));
+        if a != b {
+            let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+            let at = |x: &Vec<(f64, u64)>| x.get(same).map_or(f64::INFINITY, |e| e.0);
+            first = first.min(at(a)).min(at(b));
+            tracks.push(name);
+        }
+    }
+    match tracks.as_slice() {
+        [] => "No track has new notes, knobs or patches".into(),
+        [some @ .., last] if some.len() < 5 => {
+            let some = if some.is_empty() { String::new() } else { format!("{} and ", some.join(", ")) };
+            format!("{some}{last} changed from beat {:.0} on", beat_at(clock, first))
+        }
+        all => format!("{} tracks changed from beat {:.0} on", all.len(), beat_at(clock, first)),
+    }
+}
+
+/// The beat of a song `seconds` in (of a MIDI file, the second).
+fn beat_at(clock: &SongClock, seconds: f64) -> f64 {
+    let Some(time_of) = &clock.time_of else { return seconds };
+    let (mut lo, mut hi) = (0.0, 16.0);
+    while time_of(hi) < seconds && hi < 1e6 {
+        (lo, hi) = (hi, 2.0 * hi);
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        *(if time_of(mid) < seconds { &mut lo } else { &mut hi }) = mid;
+    }
+    hi
+}
+
+/// Where in `to` the place `seconds` into `from` is.
+fn same_place(from: &SongClock, to: &SongClock, seconds: f64) -> f64 {
+    match &to.time_of {
+        Some(time_of) if from.time_of.is_some() => time_of(beat_at(from, seconds)),
+        _ => seconds,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: f32 = 48000.0;
+    /// Struck bars without reverb: a strike sounds the same in every engine.
+    /// (An oscillator's cards drift, and the reverb moves: equal notes in it
+    /// differ by 3 dB, depending on how long the engine has been running.)
+    const SONG: &str = "bpm 120\ntail 1\ntrack a modal=bar\n(A3:1.5 R:0.5)x8\ntrack b modal=bar gain=0.5\n(E4:4)x4\nautomate reverb_wet\n0\n";
+
+    fn song(text: &str) -> Song {
+        crate::song::parse_song_text(text).unwrap()
+    }
+
+    fn watcher(text: &str) -> Watcher {
+        Watcher {
+            path: String::new(),
+            patch: None,
+            plays: Text::of(&song(text)),
+            keys: Named::new(),
+            sample_rate: RATE,
+            voices: 10,
+            handover: Arc::default(),
+            since: Instant::now(),
+        }
+    }
+
+    /// `SONG` for `seconds`, with `new` handed over while second 5 plays.
+    fn play(new: Option<&str>, seconds: f64) -> (Vec<f32>, u64, Relay, Player) {
+        let p = perform(SONG, "", new, seconds, &[]);
+        (p.out, p.at, p.relay, p.player)
+    }
+
+    struct Played {
+        out: Vec<f32>,
+        at: u64,
+        relay: Relay,
+        player: Player,
+        vm: VoiceManager,
+    }
+
+    /// `text` for `seconds` with its tracks `keys` on the keyboard, `new` handed
+    /// over while second 5 plays, and hands that do something at some second.
+    fn perform(text: &str, keys: &str, new: Option<&str>, seconds: f64, hands: &[(f64, fn(&mut VoiceManager))]) -> Played {
+        let (mut watcher, mut first) = (watcher(text), song(text));
+        let sounds = if keys.is_empty() { Vec::new() } else { keys::twins(&mut first, keys).unwrap() };
+        watcher.keys = sounds.iter().map(|s| (s.offer.name.clone(), Some(s.offer.channel))).collect();
+        let mut relay = Relay::new(Arc::clone(&watcher.handover));
+        let mut vm = VoiceManager::new(RATE, 10);
+        let mut player = Player::cut_in(&mut vm, first, 0.0);
+        keys::open(sounds, &mut vm);
+        // (somebody has chosen a patch in the window)
+        crate::patch::load(&mut vm, crate::patch::FACTORY[0].1).unwrap();
+        let (mut out, mut at, mut hands) = (Vec::new(), 0, hands.iter().peekable());
+        for i in 0..(seconds * RATE as f64) as usize {
+            if let Some(new) = new.filter(|_| i == 5 * RATE as usize) {
+                let new = song(new);
+                let clock = new.clock.clone();
+                let mut take = watcher.start(new, 5.0).unwrap();
+                watcher.catch_up(&mut take, &clock, || 5.0 + AHEAD_S).unwrap();
+                at = take.at;
+                *watcher.handover.to_callback.lock() = Some(take);
+            }
+            while let Some((_, act)) = hands.next_if(|h| h.0 <= i as f64 / RATE as f64) {
+                act(&mut vm);
+            }
+            player.step(&mut vm);
+            let x = vm.render_next();
+            out.push(relay.cross(&mut player, &mut vm, x).0);
+        }
+        Played { out, at, relay, player, vm }
+    }
+
+    /// Nothing sounds but what hands play on it.
+    const STAGE: &str = "bpm 120\ntail 1\nautomate reverb_wet\n0\ntrack a modal=bar\nR:30 A3:1\n\
+                         track organ additive release=0.05\nR:30 A2:1\ntrack beat kit=909\nR:30 BD:1\n";
+
+    /// The level from one second to another, dB.
+    fn between(p: &Played, a: f64, b: f64) -> f32 {
+        let at = |s: f64| (s * RATE as f64) as usize;
+        level(&p.out[at(a)..at(b)])
+    }
+
+    fn held(vm: &VoiceManager) -> Vec<(u8, bool)> {
+        vm.keys_held().map(|k| (k.note, k.on_pedal)).collect()
+    }
+
+    /// One key a finger holds, one that only the pedal holds, and the pitch
+    /// wheel, from before the pre-roll: all of it goes on, until the player lets
+    /// go. The new text has a track more, so the organ has another number.
+    #[test]
+    fn what_a_player_holds_sounds_on() {
+        let new = STAGE.replace("track organ", "track bells additive\nR:30 C6:1\ntrack organ");
+        let hands: [(f64, fn(&mut VoiceManager)); 4] = [
+            (1.0, |vm| {
+                vm.set_pitch_bend(1.0);
+                vm.set_mod_wheel(0.2);
+                vm.set_sustain_pedal(true);
+                vm.note_on(45, 0.8);
+                vm.note_on(52, 0.8);
+            }),
+            (1.2, |vm| vm.note_off(52)),
+            (6.0, |vm| vm.set_sustain_pedal(false)),
+            (7.0, |vm| vm.note_off(45)),
+        ];
+        let plain = perform(STAGE, "organ", None, 8.0, &hands);
+        let crossed = perform(STAGE, "organ", Some(&new), 8.0, &hands);
+        for (a, b) in [(4.0, 5.0), (5.1, 5.2), (5.2, 6.0), (6.5, 7.0)] {
+            let (was, is) = (between(&plain, a, b), between(&crossed, a, b));
+            assert!((was - is).abs() < 1.5, "{a}..{b} s: {was} dB, then {is}");
+        }
+        assert!(between(&crossed, 7.5, 8.0) < between(&crossed, 6.5, 7.0) - 40.0, "it sounds on");
+        assert!(crossed.vm.keys_channel() == plain.vm.keys_channel() + 1, "{}", crossed.vm.keys_channel());
+        assert_eq!(crossed.vm.wheels(), plain.vm.wheels());
+        // the new engine sounded from its first sample on
+        let back = crossed.relay.handover.to_thread.lock();
+        let first: Vec<f32> = back.as_ref().unwrap().fade.iter().map(|x| x.0).collect();
+        assert!((level(&first) - between(&plain, 4.0, 5.0)).abs() < 3.0, "it came in at {} dB", level(&first));
+    }
+
+    /// Between the handover and the change (5.0 and 5.15 s): a key goes up, one
+    /// goes down, and the pedal goes up and down again.
+    #[test]
+    fn the_last_moment_counts_too() {
+        let hands: [(f64, fn(&mut VoiceManager)); 5] = [
+            (3.0, |vm| {
+                vm.set_sustain_pedal(true);
+                for note in [45, 47, 49] {
+                    vm.note_on(note, 0.8);
+                }
+                vm.note_off(47);
+            }),
+            (5.02, |vm| vm.set_sustain_pedal(false)),
+            (5.03, |vm| vm.note_off(45)),
+            (5.04, |vm| vm.set_sustain_pedal(true)),
+            (5.05, |vm| {
+                vm.note_on(57, 0.8);
+                vm.note_off(49);
+            }),
+        ];
+        let p = perform(STAGE, "organ", Some(STAGE), 5.5, &hands);
+        assert!(p.relay.handover.to_thread.lock().is_some());
+        assert_eq!(held(&p.vm), [(49, true), (57, false)]);
+        // before the change it is the other way round
+        let p = perform(STAGE, "organ", Some(STAGE), 5.01, &hands);
+        assert_eq!(held(&p.vm), [(45, false), (47, true), (49, false)]);
+    }
+
+    /// A drum hit just before the change is not hit again; and a track that is
+    /// gone takes its keys with it.
+    #[test]
+    fn some_keys_do_not_go_on() {
+        let hands: [(f64, fn(&mut VoiceManager)); 2] = [(4.0, |vm| vm.note_on(36, 0.9)), (5.05, |vm| vm.note_on(36, 0.9))];
+        let p = perform(STAGE, "beat", Some(STAGE), 5.6, &hands);
+        assert!(between(&p, 5.2, 5.4) < between(&p, 4.0, 4.2) - 20.0, "{}", between(&p, 5.2, 5.4));
+        let hold: [(f64, fn(&mut VoiceManager)); 1] = [(4.0, |vm| vm.note_on(45, 0.8))];
+        let p = perform(STAGE, "organ,a", Some(&STAGE.replace("track organ", "track harp")), 5.6, &hold);
+        assert!(held(&p.vm).is_empty() && between(&p, 5.2, 5.6) < between(&p, 4.5, 5.0) - 40.0);
+        assert_eq!(p.vm.keys_offers().iter().map(|o| o.name.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    /// A knob that no text sets is the player's, whenever it was turned; one that
+    /// a text sets goes where the new text has it.
+    #[test]
+    fn a_knob_that_no_text_sets_stays() {
+        use crate::oscillator::Waveform::{Sawtooth, Sine, Square};
+        let turned: [(f64, fn(&mut VoiceManager)); 2] = [
+            (1.0, |vm| {
+                vm.set_volume(0.3);
+                vm.set_waveform(Square);
+                vm.set_osc_wave(1, Sawtooth);
+            }),
+            (5.05, |vm| vm.set_width(0.6)),
+        ];
+        let after = |new: &str| {
+            let p = perform(SONG, "", Some(new), 5.5, &turned);
+            assert!(p.relay.handover.to_thread.lock().is_some(), "it never changed over");
+            p.vm.params
+        };
+        let same = after(SONG);
+        assert_eq!((same.volume, same.width), (0.3, 0.6));
+        assert!((same.waveform, same.osc2_wave, same.osc3_wave) == (Square, Sawtooth, Square));
+        let own = after(&SONG.replace("tail 1\n", "tail 1\nset volume=0.2 waveform=0\n"));
+        assert_eq!((own.volume, own.width), (0.2, 0.6));
+        assert!((own.waveform, own.osc2_wave, own.osc3_wave) == (Sine, Sine, Sine));
+    }
+
+    /// A drum kit's knobs show in the window too, and are still the text's: nobody
+    /// turned them.
+    #[test]
+    fn a_drum_knob_of_the_text_is_not_the_players() {
+        const DRUMS: &str = "bpm 120\ntail 1\ntrack beat kit=break\n(BD:4)x4\nautomate beat.bd_tune\n0.2\n";
+        let new = DRUMS.replace("kit=break", "kit=909").replace("0.2", "0.8");
+        let turned: [(f64, fn(&mut VoiceManager)); 1] = [(5.05, |vm| vm.set_volume(0.3))];
+        let p = perform(DRUMS, "", Some(&new), 5.5, &turned);
+        assert!(p.relay.handover.to_thread.lock().is_some(), "it never changed over");
+        let is = p.vm.params;
+        assert_eq!((is.volume, is.bd_tune, is.dr_kit), (0.3, 0.8, 0.0));
+    }
+
+    /// A song that has ended, and a text that is over before the place where the
+    /// music is.
+    #[test]
+    fn it_says_when_there_is_nothing_left_to_play() {
+        let path = std::env::temp_dir().join(format!("patina-watch-over-{}.song", std::process::id()));
+        let mut watcher = watcher(SONG);
+        watcher.path = path.to_str().unwrap().into();
+        let mut says = |text: &str, seconds: f64| {
+            std::fs::write(&path, text).unwrap();
+            watcher.handover.played.store((seconds * RATE as f64) as u64, Ordering::Relaxed);
+            watcher.change().unwrap_err()
+        };
+        assert!(says(SONG, 9.5).starts_with("the song is over"));
+        let short = SONG.replace("x8", "x2").replace("x4", "x1");
+        assert!(says(&short, 5.0).contains("before the place where the music is"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// However long its key has been down, a sound that may hold goes on. Never
+    /// run.
+    #[test]
+    fn a_sound_that_may_hold_is_never_too_old() {
+        let late = |track: &str| {
+            let song = song(&format!("bpm 120\nsynth hum\n  out = saw(pitch)\ntrack a {track}\nA3:1\n"));
+            may_be_late(&song, song.tracks[0].1)
+        };
+        assert_eq!(["synth=hum", "additive", "modal=bar"].map(late), [f64::INFINITY, f64::INFINITY, RING_S]);
+    }
+
+    fn level(x: &[f32]) -> f32 {
+        10.0 * (x.iter().map(|x| x * x).sum::<f32>() / x.len() as f32).log10()
+    }
+
+    fn steepest(x: &[f32]) -> f32 {
+        x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
+    }
+
+    /// The same text again: every half second is as loud as without it,
+    /// and the crossing has no step in it.
+    #[test]
+    fn the_same_text_plays_on() {
+        let ((plain, ..), (crossed, at, relay, player)) = (play(None, 8.0), play(Some(SONG), 8.0));
+        let at = at as usize;
+        assert!((5.1 * RATE as f64..5.2 * RATE as f64).contains(&(at as f64)), "{at}");
+        assert_eq!(plain[..at], crossed[..at]);
+        assert_eq!(player.frame(), 8 * RATE as u64);
+        for (k, (a, b)) in plain.chunks(24000).zip(crossed.chunks(24000)).enumerate() {
+            let (a, b) = (level(a), level(b));
+            assert!((a - b).abs() < 1.5 || a.max(b) < -60.0, "half second {k}: {a} dB, then {b}");
+        }
+        let around = |x: &[f32]| steepest(&x[at - 100..at + 2000]);
+        assert!(around(&crossed) < 1.3 * around(&plain), "{} {}", around(&crossed), around(&plain));
+        // it did change over: the old engine went back to be freed
+        assert!(relay.done.is_none() && relay.handover.to_thread.lock().as_ref().is_some_and(|t| !t.late));
+    }
+
+    /// A new tempo takes over on the same beat, and new notes are heard.
+    #[test]
+    fn a_new_tempo_keeps_its_beat() {
+        let new = SONG.replace("bpm 120", "bpm 60").replace("A3", "R");
+        let (_, at, _, player) = play(Some(&new), 6.0);
+        // beat 10.24 is second 5.12 at 120 and 10.24 at 60
+        let left = 6.0 - at as f64 / RATE as f64;
+        let place = player.frame() as f64 / RATE as f64;
+        assert!((place - (2.0 * at as f64 / RATE as f64 + left)).abs() < 1e-3, "{place}");
+    }
+
+    /// One that comes after its moment goes back unheard.
+    #[test]
+    fn a_late_take_goes_back() {
+        let watcher = watcher(SONG);
+        let clock = watcher.plays.clock.clone();
+        let mut take = watcher.start(song(SONG), 0.0).unwrap();
+        watcher.catch_up(&mut take, &clock, || 0.01).unwrap();
+        let mut relay = Relay::new(Arc::clone(&watcher.handover));
+        *watcher.handover.to_callback.lock() = Some(take);
+        let vm = VoiceManager::new(RATE, 10);
+        relay.trade(&vm, 48000);
+        relay.trade(&vm, 48064);
+        assert!(watcher.handover.to_thread.lock().as_ref().is_some_and(|t| t.late));
+    }
+
+    /// The window closes while a take waits: the thread ends too.
+    #[test]
+    fn it_ends_with_the_music() {
+        let path = std::env::temp_dir().join(format!("patina-watch-{}.song", std::process::id()));
+        std::fs::write(&path, SONG).unwrap();
+        let mut watcher = watcher(SONG);
+        watcher.path = path.to_str().unwrap().into();
+        let relay = Relay::new(Arc::clone(&watcher.handover));
+        let seen = look(&watcher.path);
+        std::fs::write(&path, SONG.replace("A3", "F#3")).unwrap();
+        let handover = Arc::clone(&watcher.handover);
+        let thread = std::thread::spawn(move || watcher.run(seen));
+        // what was saved after the first look has come
+        let began = Instant::now();
+        while handover.to_callback.lock().is_none() {
+            assert!(began.elapsed() < GIVE_UP, "nothing came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(relay);
+        thread.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn it_says_what_changed() {
+        let said = |new: &str| {
+            let (old, new) = (song(SONG), song(new));
+            differences(&score(&old), &score(&new), &new.clock)
+        };
+        assert_eq!(said(SONG), "No track has new notes, knobs or patches");
+        assert_eq!(said(&SONG.replace("(E4:4)x4", "(E4:4)x2 (F4:4)x2")), "b changed from beat 8 on");
+        assert_eq!(said(&SONG.replace("gain=0.5", "gain=0.6").replace("A3", "B3")), "a and b changed from beat 0 on");
+        // a track in front gives the others new numbers, no more
+        assert_eq!(said(&SONG.replace("track a", "track c modal=bar\nC5:4\ntrack a")), "c changed from beat 0 on");
+    }
+
+    #[test]
+    fn beats_and_seconds_go_both_ways() {
+        let clock = song("bpm 60\nautomate bpm\n60 120:8\ntrack a\n(C4:4)x8\n").clock;
+        let time_of = clock.time_of.clone().unwrap();
+        for beat in [0.0, 0.5, 7.0, 31.0, 100.0] {
+            assert!((beat_at(&clock, time_of(beat)) - beat).abs() < 1e-6, "{beat}");
+        }
+    }
+}
