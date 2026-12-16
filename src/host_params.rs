@@ -1083,8 +1083,8 @@ mod tests {
         assert_eq!(held(&vm), 0, "the key from before hangs");
         note_on(&mut vm, 0, 60, 1.0);
         assert!(held(&vm) == 0 && !hit(&vm), "no drum has this note");
-        // (the last one is a hand on the crash, which makes no sound)
-        for voice in &DrumVoice::ALL[..DrumVoice::COUNT - 1] {
+        // (a hand on the crash makes no sound)
+        for voice in DrumVoice::ALL.into_iter().filter(|&v| v != DrumVoice::CrashChoke) {
             let mut vm = VoiceManager::new(48_000.0, 2);
             Param::DrumKeys.apply(&mut vm, 1.0);
             note_on(&mut vm, 0, voice.gm_note(), 1.0);
