@@ -4150,14 +4150,14 @@ fn a_split_duck_goes_as_deep_as_its_deepest_key() {
     use crate::inserts::SplitDuck;
     let voice = (800.0, 5000.0);
     // dB, for a tone in the middle (side = 1) or in the difference (-1)
-    let gain = |hz: f32, side: f32, all: f32, band: f32| {
+    let gain = |range: (f32, f32), hz: f32, side: f32, all: f32, band: f32| {
         let mut split = SplitDuck::new(48000.0);
-        split.split(voice);
+        split.split(range);
         let (mut a, mut b) = (0.0f64, 0.0f64);
         for i in 0..24000 {
             let x = (i as f32 * hz / 48000.0 * std::f32::consts::TAU).sin();
             split.set_all(1.0 - all);
-            split.dip(voice, band);
+            split.dip(range, band);
             let (l, _) = split.process(x, side * x);
             if i >= 12000 {
                 (a, b) = (a + (l * l) as f64, b + (x * x) as f64);
@@ -4166,13 +4166,17 @@ fn a_split_duck_goes_as_deep_as_its_deepest_key() {
         10.0 * (a / b).log10() as f32
     };
     let near = |got: f32, want: f32, what: &str| assert!((got - want).abs() < 0.4, "{what}: {got:.2} dB, not {want}");
-    near(gain(2000.0, 1.0, 0.0, 1.0), -10.6, "all of it, in the middle of the band");
-    near(gain(100.0, 1.0, 0.0, 1.0), 0.0, "a bass under it");
-    near(gain(2000.0, -1.0, 0.0, 1.0), -3.8, "half as far at the sides");
+    near(gain(voice, 2000.0, 1.0, 0.0, 1.0), -10.6, "all of it, in the middle of the band");
+    near(gain(voice, 100.0, 1.0, 0.0, 1.0), 0.0, "a bass under it");
+    near(gain(voice, 2000.0, -1.0, 0.0, 1.0), -3.8, "half as far at the sides");
+    // open at the bottom: the sides all the way (60 Hz under a 200 Hz slope)
+    let kick = (0.0, 200.0);
+    near(gain(kick, 60.0, 1.0, 0.0, 1.0), -10.8, "the bottom, in the middle");
+    near(gain(kick, 60.0, -1.0, 0.0, 1.0), -10.8, "the bottom, at the sides");
     // not both on top of each other: 0.6 and 0.6 are 0.6, everywhere
     for hz in [100.0, 2000.0, 9000.0] {
-        near(gain(hz, 1.0, 0.6, 0.6), -7.96, "two keys as deep as each other");
-        near(gain(hz, 1.0, 0.6, 0.2), -7.96, "the band less deep");
+        near(gain(voice, hz, 1.0, 0.6, 0.6), -7.96, "two keys as deep as each other");
+        near(gain(voice, hz, 1.0, 0.6, 0.2), -7.96, "the band less deep");
     }
     // nothing down: the input, to the bit
     let mut split = SplitDuck::new(48000.0);
