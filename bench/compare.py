@@ -4,10 +4,12 @@
     python3 bench/compare.py BASE HEAD > report.md
 
 BASE and HEAD are two builds of the `bounce` example, run on one machine.
-Twelve seconds from the middle of every song in songs/ go through both: one
-line each, with the CPU seconds, the null test and the loudness. A song that
-changed is only reported; one that crashes, goes silent or puts out something
-that is not a number in HEAD, and did not in BASE, fails.
+Twelve seconds from the middle of every song in songs/ and films/ go through
+both: one line each, with the CPU seconds, the null test and the loudness. So
+do the test songs in bench/, which play recordings: most songs that do need a
+file that is not in the repo. BASE records bench/take.song for them. A song
+that changed is only reported; one that crashes, goes silent or puts out
+something that is not a number in HEAD, and did not in BASE, fails.
 
 The seconds are rough: songs render side by side, once each. bench/live.py is
 the measure of the engine's speed.
@@ -66,7 +68,7 @@ def null(b, h):
         return f"{len(b[0])} and {len(h[0])} samples", False
     worst = max(abs(x - y) for x, y in zip(b[0], h[0]))
     peak = max(max(map(abs, b[0])), max(map(abs, h[0])), 1e-30)
-    return f"differs, {20 * math.log10(max(worst, 1e-30) / peak):.0f} dB under the peak", False
+    return f"differs, {20 * math.log10(peak / max(worst, 1e-30)):.0f} dB under the peak", False
 
 
 def main():
@@ -74,8 +76,9 @@ def main():
     same, other, skipped, broke = [], [], [], 0
     with tempfile.TemporaryDirectory() as tmp:
         def both(song):
-            span, name = middle(base, song, tmp), os.path.basename(song)[:-5]
-            b, h = (bounce(exe, song, span, f"{tmp}/{name}.{k}.wav") for k, exe in enumerate((base, head)))
+            span, name = middle(base, song, tmp), song[:-5].removeprefix("songs/")
+            wav = f"{tmp}/{os.path.basename(song)}"
+            b, h = (bounce(exe, song, span, f"{wav}.{k}.wav") for k, exe in enumerate((base, head)))
             if isinstance(b, str):
                 return name, None, f"{name} ({b if isinstance(h, str) else 'renders now'})", False
             verdict, bad = null(b, h)
@@ -83,8 +86,11 @@ def main():
             row = f"| {name} | {b[3]:.2f} | {seconds} | {verdict} | {b[2]:.1f} | {lufs} |"
             return name, verdict, row, bad
 
+        os.makedirs("renders", exist_ok=True)
+        subprocess.run([base, "bench/take.song", "renders/bench-take.wav", "--no-normalize"], capture_output=True)
+        songs = sorted(sum(map(glob.glob, ("songs/*.song", "films/*/*.song", "bench/*.song")), []))
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-            for _, verdict, row, bad in pool.map(both, sorted(glob.glob("songs/*.song"))):
+            for _, verdict, row, bad in pool.map(both, songs):
                 (skipped if verdict is None else same if verdict == "bit-identical" else other).append(row)
                 broke += bad
 

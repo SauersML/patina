@@ -1,0 +1,15 @@
+# Take: the voice box sings four seconds alone. bench/compare.py records it
+# to renders/bench-take.wav, the recording that bench/parrot.song plays.
+
+bpm 120
+gate 0.95
+tail 0
+automate reverb_wet
+0
+
+track singer vox
+A2:2=HH-AA1-L-OW C3:2=AA1 B2:2=L-OW A2:2=AA1
+automate singer.vox_dry
+1
+automate singer.vox_level
+0
