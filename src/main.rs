@@ -463,7 +463,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
                 by_hand = by.device_type == wgpu::DeviceType::Cpu;
                 if by_hand {
                     // (it would keep the whole processor busy)
-                    println!("Window: no graphics card, so the sky stands still");
+                    println!("Window: no graphics card, so there is no moving sky");
                 } else {
                     patina::aurora_gpu::init(rs);
                     ui.set_gpu_available(true);
