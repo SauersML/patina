@@ -661,7 +661,7 @@ impl Desk {
         let again = |mine: &String| merge(mine, &self.saved, &text).ok().filter(|new| *new != text);
         let redo = self.redo.iter().filter_map(again).collect();
         self.start_from(text);
-        self.redo = redo;
+        drop::<Vec<String>>(redo);
     }
 
     /// The song is this text now, and nothing in it was edited here.
