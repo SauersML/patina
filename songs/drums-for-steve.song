@@ -2113,8 +2113,8 @@ automate sd_decay
 0.55
 
 automate sd_level
-0.6
->348 0.68:36@lin
+0.523
+>348 0.592:36@lin
 
 automate hh_level
 0
