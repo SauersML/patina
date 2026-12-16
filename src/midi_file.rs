@@ -558,7 +558,9 @@ mod tests {
         );
         std::fs::write(&path, bytes).unwrap();
         let song = crate::song::load_song(path.to_str().unwrap()).unwrap();
-        assert_eq!(song.events.len(), 2);
+        // the tempo, then the note's start and its end
+        assert!(matches!(song.events[0].kind, EventKind::Clock { .. }));
+        assert_eq!(song.events.len(), 3);
         assert_eq!(song.tail_seconds, crate::song::DEFAULT_TAIL_SECONDS);
         // A .song picks its voices per track; a patch override is refused
         let text = dir.join("t.song");
