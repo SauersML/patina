@@ -48,6 +48,10 @@ def cases():
     c["triad saw"] = o + DRY + "waveform 2\nwith 4,7\n"
     for p in (0.25, 0.5, 0.75, 1):
         c[f"triad yawn at {p}"] = o + DRY + f"wt yawn\nwt_pos {p}\nwith 4,7\n"
+    # Six at once over two octaves: at note 60 it is C4 E4 G4 C5 E5 G5
+    c["six saws"] = o + DRY + "waveform 2\nwith 4,7,12,16,19\n"
+    for p in (0.5, 0.75, 1):
+        c[f"six yawn at {p}"] = o + DRY + f"wt yawn\nwt_pos {p}\nwith 4,7,12,16,19\n"
     c["yawn moving"] = o + "wt yawn\nwobble 7\n"
     c["yawn through the ladder, drive 4"] = o + "wt yawn\nwt_pos 0.7\ndrive 4\nsaturation 1\ncircuit 0\n"
     c["saw through the ladder, drive 4"] = o + "waveform 2\ndrive 4\nsaturation 1\ncircuit 0\n"

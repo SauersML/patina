@@ -19,9 +19,9 @@ python3 lab/surf/noslew.py || exit 1
 make neither
 map() { python3 lab/surf/map.py "$out/whistle-$2" "$out/whistle-$3" patches "$out/$1" "$cpus" "$4"; echo "map $1: exit $?"; }
 echo "=== neither stage, against itself at 384 kHz: is the level right now?"
-map clean neither neither "dry|triad"
+map clean neither neither "dry|triad|six"
 echo "=== what the slew limiter adds (reference: neither)"
-map limiter nostage neither "dry|triad"
+map limiter nostage neither "dry|triad|six"
 echo "=== what both add (reference: neither)"
-map both as-it-is neither "triad"
+map both as-it-is neither "triad|six"
 echo done
