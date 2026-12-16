@@ -10,7 +10,7 @@
 //                                              (numbered for `tune` lines),
 //                                              before/after and the checks
 
-use super::{analyze, check, correct, mono_of, note_table, plan, NoteSettings, Request, Scale};
+use super::{analyze, check, correct, mono_of, note_table, plan, Corrected, NoteSettings, Request, Scale};
 
 pub const USAGE: &str = "\
 patina tune: read back and check vocal pitch and timing correction
@@ -63,6 +63,17 @@ pub fn write_wav(path: &str, left: &[f32], right: &[f32], rate: u32) -> Result<(
     }
     let mut f = std::fs::File::create(path).map_err(|e| format!("{}: {}", path, e))?;
     f.write_all(&b).map_err(|e| format!("{}: {}", path, e))
+}
+
+/// Say what was written, and where it starts if that is not where the take
+/// does.
+fn wrote(path: &str, cor: &Corrected, rate: u32) {
+    if cor.lead > 0 {
+        let lead = cor.lead as f64 / rate.max(1) as f64;
+        println!("wrote {} (it starts {:.3} s before the take)", path, lead);
+    } else {
+        println!("wrote {}", path);
+    }
 }
 
 pub fn cli(args: &[String]) -> Result<(), String> {
@@ -176,7 +187,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         }
         if let Some(path) = out {
             write_wav(&path, &cor.left, &cor.right, take.rate)?;
-            println!("wrote {}", path);
+            wrote(&path, &cor, take.rate);
         }
         return Ok(());
     }
@@ -204,16 +215,17 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 ));
             }
             let at = (v.at_s * rate as f64).round() as usize;
-            let need = at + res.corrected.left.len();
+            // the part before the song is not heard there either
+            let cut = res.corrected.lead.saturating_sub(at).min(res.corrected.left.len());
+            let at = at.saturating_sub(res.corrected.lead);
+            let need = at + res.corrected.left.len() - cut;
             if l.len() < need {
                 l.resize(need, 0.0);
                 r.resize(need, 0.0);
             }
-            for (i, (a, b)) in res
-                .corrected
-                .left
+            for (i, (a, b)) in res.corrected.left[cut..]
                 .iter()
-                .zip(&res.corrected.right)
+                .zip(&res.corrected.right[cut..])
                 .enumerate()
             {
                 l[at + i] += a;
@@ -255,7 +267,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         if let Some(prefix) = &out {
             let path = format!("{}-{}.wav", prefix.trim_end_matches(".wav"), v.track);
             write_wav(&path, &r.corrected.left, &r.corrected.right, r.take.rate)?;
-            println!("wrote {}", path);
+            wrote(&path, &r.corrected, r.take.rate);
         }
         println!();
     }
