@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,6 +13,7 @@ use std::time::Duration;
 use crate::aurora_gpu;
 use crate::chorus::ChorusMode;
 use crate::oscillator::{CircuitModel, Waveform};
+use crate::settings;
 use crate::song::{Curve, Param};
 use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
 
@@ -281,6 +282,8 @@ pub struct SynthUI {
     /// this window can draw it.
     sky: bool,
     can_draw_sky: bool,
+    /// Where the choice of the sky is kept.
+    settings: Option<PathBuf>,
     /// Slow-smoothed engine signals feeding the sky: loudness, filter
     /// openness, and an integrated cloud-drift phase.
     mood_energy: f32,
@@ -445,6 +448,7 @@ impl SynthUI {
             plate: None,
             sky: SKY_BY_DEFAULT,
             can_draw_sky: false,
+            settings: None,
             mood_energy: 0.0,
             mood_bright: 1.0,
             sky_phase: 0.0,
@@ -573,6 +577,14 @@ impl SynthUI {
 
     pub fn show_sky(&mut self, on: bool) {
         self.sky = on;
+    }
+
+    /// Start as `file` says, and keep later choices in it.
+    pub fn remember_in(&mut self, file: Option<PathBuf>) {
+        if let Some(on) = file.as_deref().and_then(settings::sky) {
+            self.sky = on;
+        }
+        self.settings = file;
     }
 
     /// Paint the plate at the window's size: at once the first time, and
@@ -1118,6 +1130,11 @@ impl SynthUI {
                         .clicked()
                     {
                         self.sky = !self.sky;
+                        if let Some(file) = &self.settings {
+                            // Where nothing can be written, the choice
+                            // lasts as long as the window
+                            let _ = settings::save_sky(file, self.sky);
+                        }
                     }
                 }
             });
