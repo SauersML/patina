@@ -5,6 +5,7 @@ use eframe::egui::{
 };
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::Arc;
 
@@ -106,6 +107,13 @@ impl DisplaySnapshot {
     }
 }
 
+struct Chosen {
+    name: String,
+    text: String,
+    /// The controls as the patch has them.
+    set: ParamValues,
+}
+
 pub struct SynthUI {
     current_octave: i32,
     volume: f32,
@@ -151,8 +159,11 @@ pub struct SynthUI {
     fenv_sustain: f32,
     fenv_release: f32,
     active_mouse_note: Option<u8>,
-    /// The factory patch last chosen, and the controls as it left them.
-    patch: Option<(usize, ParamValues)>,
+    /// The patch last chosen or saved.
+    patch: Option<Chosen>,
+    /// What the patch menu found in patches/ when it was opened.
+    saved: Vec<(String, String)>,
+    save_error: Option<String>,
     voice_manager: Arc<Mutex<VoiceManager>>,
     chorus_rate: f32,
     chorus_depth: f32,
@@ -326,6 +337,8 @@ impl SynthUI {
             fenv_release: 0.3,
             active_mouse_note: None,
             patch: None,
+            saved: Vec::new(),
+            save_error: None,
             chorus_rate: 0.5,
             chorus_depth: 0.3,
             chorus_mode: ChorusMode::Off,
@@ -386,28 +399,42 @@ impl SynthUI {
         // Hardware powers on IN a state — the Polymoog test sheet notes
         // "Preset 8 always comes on first". Patina comes on in Init.
         let mut ui = ui;
-        ui.select_patch(0);
+        let (name, text) = crate::patch::FACTORY[0];
+        ui.select_patch(name, text);
         ui
     }
 
-    fn select_patch(&mut self, index: usize) {
+    fn select_patch(&mut self, name: &str, text: &str) {
         let mut vm = self.voice_manager.lock();
-        if crate::patch::load(&mut vm, crate::patch::FACTORY[index].1).is_ok() {
-            self.patch = Some((index, vm.params));
+        if crate::patch::load(&mut vm, text).is_ok() {
+            self.patch = Some(Chosen {
+                name: name.to_string(),
+                text: text.to_string(),
+                set: vm.params,
+            });
             self.display.params = vm.params;
         }
     }
 
-    /// Is every control still where patch `index` put it? A knob, a song or a
-    /// MIDI controller may have moved one since. The octave is where the hands
-    /// are, not part of the sound.
-    fn patch_untouched(&self, index: usize) -> bool {
+    /// Is this the patch last chosen? The name alone does not say: an edited
+    /// patches/ember.patch is not the factory's.
+    fn is_chosen(&self, name: &str, text: &str) -> bool {
+        self.patch
+            .as_ref()
+            .is_some_and(|p| p.name == name && p.text == text)
+    }
+
+    /// Is every control still where the chosen patch has it? A knob, a song
+    /// or a MIDI controller may have moved one since. The octave is where the
+    /// hands are, not part of the sound.
+    fn patch_untouched(&self) -> bool {
         let level = |p: ParamValues| ParamValues {
             ui_octave: 0.0,
             ..p
         };
         self.patch
-            .is_some_and(|(i, set)| i == index && level(set) == level(self.display.params))
+            .as_ref()
+            .is_some_and(|p| level(p.set) == level(self.display.params))
     }
 
     fn apply_all_settings(&self) {
@@ -837,7 +864,7 @@ impl SynthUI {
     fn draw_preset_strip(&mut self, ui: &mut egui::Ui) {
         let height = 26.0;
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let painter = ui.painter();
+        let painter = ui.painter().clone();
         painter.rect_filled(bar, CornerRadius::same(8), INSET);
 
         painter.text(
@@ -848,17 +875,43 @@ impl SynthUI {
             TXT_LOW,
         );
 
+        // As many factory names as fit; the others are in the menu with the
+        // player's own patches, under the name of the current one if it is
+        // not on the strip
+        let cell_w = |name: &str| 22.0 + name.chars().count() as f32 * 7.2;
+        let save_w = 54.0;
+        let end = bar.right() - save_w - 11.0;
+        let fitting = |menu_w: f32| {
+            let mut x = bar.left() + 72.0;
+            let fits = |(name, _): &&(&str, &str)| {
+                x += cell_w(name) + 5.0;
+                x <= end - menu_w
+            };
+            crate::patch::FACTORY.iter().take_while(fits).count()
+        };
+        let mut menu_name = "more".to_string();
+        let mut shown = fitting(cell_w(&menu_name) + 14.0);
+        let on_strip = |n: usize| {
+            let mut names = crate::patch::FACTORY[..n].iter();
+            names.any(|(name, text)| self.is_chosen(name, text))
+        };
+        if let Some(patch) = self.patch.as_ref().filter(|_| !on_strip(shown)) {
+            menu_name = patch.name.chars().take(20).collect(); // a file name can be long
+            shown = fitting(cell_w(&menu_name) + 14.0);
+        }
+
         let mut x = bar.left() + 72.0;
-        for (i, (name, _)) in crate::patch::FACTORY.iter().enumerate() {
-            let w = 22.0 + name.len() as f32 * 7.2;
+        for (i, (name, text)) in crate::patch::FACTORY[..shown].iter().enumerate() {
+            let w = cell_w(name);
             let cell = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(w, height - 8.0));
             let response = ui.interact(cell, ui.id().with(("preset", i)), Sense::click());
             // Lit: what you hear is this patch. Outlined: it began as this
             // patch and something moved since; a click brings it back.
-            let selected = self.patch_untouched(i);
-            let changed = !selected && self.patch.is_some_and(|(chosen, _)| chosen == i);
+            let current = self.is_chosen(name, text);
+            let selected = current && self.patch_untouched();
+            let changed = current && !selected;
             if response.clicked() && !selected {
-                self.select_patch(i);
+                self.select_patch(name, text);
             }
             if selected {
                 gloss_fill(&painter, cell, 6.0);
@@ -892,19 +945,30 @@ impl SynthUI {
             x += w + 5.0;
         }
 
+        self.draw_patch_menu(ui, bar, end, &menu_name, shown);
+
         // SAVE: snapshot the current knobs to patches/user-N.patch
-        let w = 54.0;
         let cell = Rect::from_min_size(
-            pos2(bar.right() - w - 6.0, bar.top() + 4.0),
-            vec2(w, height - 8.0),
+            pos2(bar.right() - save_w - 6.0, bar.top() + 4.0),
+            vec2(save_w, height - 8.0),
         );
-        let response = ui.interact(cell, ui.id().with("preset-save"), Sense::click());
+        let mut response = ui.interact(cell, ui.id().with("preset-save"), Sense::click());
         if response.clicked() {
             let params = self.voice_manager.lock().params;
-            match crate::patch::save_user_patch(&params) {
-                Ok(path) => println!("Saved patch to {path}"),
-                Err(e) => eprintln!("Could not save patch: {e}"),
+            self.save_error = None;
+            match crate::patch::save_user_patch(Path::new(crate::patch::DIR), &params) {
+                Ok(name) => {
+                    self.patch = Some(Chosen {
+                        name,
+                        text: crate::patch::serialize(&params),
+                        set: params,
+                    })
+                }
+                Err(e) => self.save_error = Some(e.to_string()),
             }
+        }
+        if let Some(error) = &self.save_error {
+            response = response.on_hover_text(format!("not saved: {error}"));
         }
         let color = if response.hovered() { TOUCH_HI } else { TOUCH };
         painter.rect_stroke(
@@ -916,7 +980,11 @@ impl SynthUI {
         painter.text(
             cell.center(),
             Align2::CENTER_CENTER,
-            tracked("save"),
+            tracked(if self.save_error.is_some() {
+                "failed"
+            } else {
+                "save"
+            }),
             FontId::proportional(9.5),
             color,
         );
@@ -927,6 +995,86 @@ impl SynthUI {
             Stroke::new(1.0_f32, HAIRLINE),
             egui::StrokeKind::Inside,
         );
+    }
+
+    /// The patches that are not on the strip: factory names past the first
+    /// `shown`, then the player's own and whatever else is in patches/.
+    fn draw_patch_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        bar: Rect,
+        end: f32,
+        name: &str,
+        shown: usize,
+    ) {
+        let w = 36.0 + name.chars().count() as f32 * 7.2;
+        let cell = Rect::from_min_max(
+            pos2(end - w, bar.top() + 4.0),
+            pos2(end, bar.bottom() - 4.0),
+        );
+        let popup = ui.id().with("patch-menu");
+        let response = ui.interact(cell, popup.with("button"), Sense::click());
+        let on_strip = crate::patch::FACTORY[..shown]
+            .iter()
+            .any(|(name, text)| self.is_chosen(name, text));
+        let current = self.patch.is_some() && !on_strip;
+        let selected = current && self.patch_untouched();
+        let painter = ui.painter();
+        if selected {
+            gloss_fill(painter, cell, 6.0);
+        } else {
+            let edge = if current { TOUCH } else { WELL_LINE };
+            painter.rect_stroke(
+                cell,
+                CornerRadius::same(6),
+                Stroke::new(1.0_f32, edge),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let color = if selected { TOUCH_INK } else { WELL_TXT_HOVER };
+        painter.text(
+            pos2(cell.left() + 11.0, cell.center().y),
+            Align2::LEFT_CENTER,
+            name,
+            FontId::proportional(10.5),
+            color,
+        );
+        let tip = pos2(cell.right() - 13.0, cell.center().y + 2.0);
+        painter.add(Shape::convex_polygon(
+            vec![tip + vec2(-4.0, -4.0), tip + vec2(4.0, -4.0), tip],
+            color,
+            Stroke::NONE,
+        ));
+        if response.clicked() {
+            self.saved = crate::patch::saved_patches(Path::new(crate::patch::DIR));
+            ui.memory_mut(|m| m.toggle_popup(popup));
+        }
+
+        let mut pick = None;
+        let close = egui::PopupCloseBehavior::CloseOnClick;
+        egui::popup_below_widget(ui, popup, &response, close, |ui| {
+            ui.set_min_width(170.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    let factory = crate::patch::FACTORY[shown..].iter().copied();
+                    let saved = self.saved.iter().map(|(n, t)| (n.as_str(), t.as_str()));
+                    for (name, text) in factory.chain(saved) {
+                        let on = self.is_chosen(name, text);
+                        let ink = if on { CYAN_BRIGHT } else { TXT };
+                        if ui
+                            .selectable_label(on, RichText::new(name).color(ink))
+                            .clicked()
+                        {
+                            pick = Some((name.to_string(), text.to_string()));
+                        }
+                    }
+                });
+        });
+        if let Some((name, text)) = pick {
+            self.select_patch(&name, &text);
+        }
     }
 
     /// Wordmark on the walnut top rail, octave stepper right.
@@ -2540,20 +2688,30 @@ mod tests {
     fn the_strip_lights_a_patch_only_while_it_is_what_you_hear() {
         let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
         let mut ui = SynthUI::new(Arc::clone(&vm));
-        assert!(ui.patch_untouched(0), "the synth powers on in Init");
-        ui.select_patch(1);
-        assert!(ui.patch_untouched(1) && !ui.patch_untouched(0));
+        let (name, text) = crate::patch::FACTORY[1];
+        let (init, init_text) = crate::patch::FACTORY[0];
+        let lit = |ui: &SynthUI, name: &str, text: &str| {
+            ui.is_chosen(name, text) && ui.patch_untouched()
+        };
+        assert!(lit(&ui, init, init_text), "the synth powers on in Init");
+        ui.select_patch(name, text);
+        assert!(lit(&ui, name, text) && !lit(&ui, init, init_text));
 
         ui.shift_octave(1);
         ui.display.capture(&vm.lock());
-        assert!(ui.patch_untouched(1), "another octave is the same sound");
+        assert!(lit(&ui, name, text), "another octave is the same sound");
 
         Param::Cutoff.apply(&mut vm.lock(), 432.0); // as a song would
         ui.display.capture(&vm.lock());
-        assert!(!ui.patch_untouched(1), "it is not that patch any more");
+        assert!(!lit(&ui, name, text), "it is not that patch any more");
 
-        ui.select_patch(1);
-        assert!(ui.patch_untouched(1), "choosing it again brings it back");
+        ui.select_patch(name, text);
+        assert!(lit(&ui, name, text), "choosing it again brings it back");
+
+        // The player's own version of a factory patch, under the same name
+        let mine = format!("{text}\ncutoff 432\n");
+        ui.select_patch(name, &mine);
+        assert!(lit(&ui, name, &mine) && !lit(&ui, name, text));
     }
 
     #[test]
