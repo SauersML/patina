@@ -809,6 +809,17 @@ impl PlateInstrument {
         }
     }
 
+    /// Every key up, the bow off, and a hand on the metal, whatever
+    /// `plt_mute` says.
+    pub fn stop(&mut self) {
+        for q in self.plates.iter_mut().filter(|q| q.active) {
+            q.keys.clear();
+            q.bows.iter_mut().for_each(|b| b.held = false);
+            q.damper = 40.0;
+            q.dirty = true;
+        }
+    }
+
     pub fn bend(&mut self, key: u8, semitones: f32, seconds: f32, power: f32) {
         for q in self.plates.iter_mut().filter(|q| q.keys.contains(&key)) {
             let step = 1.0 / (seconds.max(1e-3) as f64 * self.sr);

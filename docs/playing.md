@@ -58,6 +58,9 @@ song has wheels and a pedal too (`automate bend`, `mod_wheel`, `pedal`), and the
 the song's notes only, as yours move only yours. Voices over OSC count as yours, singing
 too, unless the song has a singing track.
 
+All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
+only echoes and the room fade out by themselves. The song goes on with its next notes.
+
 `patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
 that patch.
 
@@ -75,7 +78,7 @@ that patch.
 | `/patina/say` | syllable note velocity seconds | the same, with a length |
 | `/patina/drum` | drum velocity | `BD` `SD` `RS` `CP` `CH` `OH`, or a GM note number |
 | `/patina/param` | name value ... | any control of the panel; also `/patina/param/cutoff 800` |
-| `/patina/panic` | | every note off, the pedal up, and whatever was waiting for its time forgotten |
+| `/patina/panic` | | silence: every note off, a playing song's too, the pedal up, and whatever was waiting for its time forgotten. Only echoes and the room fade out by themselves, and the song goes on with its next notes |
 
 - A **note** is a MIDI number with any fraction (`60.5`) or text as songs write it (`"A4"`, `"A4+13.7c"`, `"220hz"`). Velocity runs 0 to 1, or 2 to 127 as in MIDI, and is 0.8 when left out.
 - **`/patina/set`** takes `note` or `hz` (a slide, up to two octaves from where the voice started), `gain`, `pan`, the sends (`reverb_send`, `echo_send`, `chorus_send`, `spring_send`), and every oscillator, filter, envelope and LFO parameter in `patina --params`. The same pairs can follow the arguments of `on`, `play`, `sing` and `say`.

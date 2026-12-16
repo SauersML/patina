@@ -46,6 +46,9 @@ const STEAL_FLOOR: f32 = 1e-3;
 /// live sustain automation ramps the same way at every host rate.
 const SUSTAIN_TRACK_TAU_S: f32 = 0.0045;
 
+/// The longest release a panic leaves a note.
+pub const PANIC_SECONDS: f32 = 0.05;
+
 pub struct Envelope {
     attack: AtomicU32,
     decay: AtomicU32,
@@ -53,6 +56,8 @@ pub struct Envelope {
     decay_scale: f32,
     sustain: AtomicU32,
     release: AtomicU32,
+    /// This note's release takes `PANIC_SECONDS` at most.
+    hurried: bool,
     /// Attack charges toward this level but transitions to Decay at 1.0 —
     /// the analog "fast at first, then curving" shape. Per-circuit.
     overshoot: AtomicU32,
@@ -80,6 +85,7 @@ impl Envelope {
             decay_scale: 1.0,
             sustain: AtomicU32::new(0.7f32.to_bits()),
             release: AtomicU32::new(0.2f32.to_bits()),
+            hurried: false,
             overshoot: AtomicU32::new(1.25f32.to_bits()),
             stage: EnvelopeStage::Idle,
             current_level: 0.0,
@@ -156,9 +162,13 @@ impl Envelope {
                 self.current_level += (sustain_level - self.current_level) * self.sustain_track_k;
             }
             EnvelopeStage::Release => {
-                let release_bits = self.release.load(Ordering::Relaxed);
+                let mut release = f32::from_bits(self.release.load(Ordering::Relaxed));
+                if self.hurried {
+                    release = release.min(PANIC_SECONDS);
+                }
+                let release_bits = release.to_bits();
                 if self.release_k.0 != release_bits {
-                    self.release_k = (release_bits, self.coef(f32::from_bits(release_bits), 4.0));
+                    self.release_k = (release_bits, self.coef(release, 4.0));
                 }
                 let k = self.release_k.1;
                 self.current_level -= self.current_level * k;
@@ -185,6 +195,7 @@ impl Envelope {
     /// circuit event (one card, one ADSR, a new gate): the attack charges
     /// on from whatever the cap still holds, with no discharge first.
     pub fn note_on(&mut self) {
+        self.hurried = false;
         self.stage = EnvelopeStage::Attack;
     }
 
@@ -196,6 +207,7 @@ impl Envelope {
     /// and click, so the discharge is a short linear ramp; only when the
     /// cap is already near-empty does the attack begin immediately.
     pub fn note_on_stolen(&mut self) {
+        self.hurried = false;
         if self.current_level > STEAL_FLOOR {
             self.steal_step = self.current_level / (STEAL_SECONDS * self.sample_rate).max(1.0);
             self.stage = EnvelopeStage::Steal;
@@ -209,6 +221,13 @@ impl Envelope {
         if self.stage != EnvelopeStage::Idle {
             self.stage = EnvelopeStage::Release;
         }
+    }
+
+    /// A panic: let go, and gone soon, however long the release and also if
+    /// it is under way. The next note has the whole release again.
+    pub fn stop(&mut self) {
+        self.note_off();
+        self.hurried = true;
     }
 
     pub fn set_attack(&self, attack: f32) {

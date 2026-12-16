@@ -278,6 +278,8 @@ impl Shared {
 struct Voice {
     key: u8,
     held: bool,
+    /// let go by a panic: gone in `PANIC_SECONDS` at most
+    stopped: bool,
     active: bool,
     age: u64,
     vel: f64,
@@ -307,6 +309,7 @@ impl Voice {
         Voice {
             key: 0,
             held: false,
+            stopped: false,
             active: false,
             age: 0,
             vel: 0.0,
@@ -486,6 +489,7 @@ impl AdditiveInstrument {
         let fresh = !v.active;
         v.key = key;
         v.held = true;
+        v.stopped = false;
         v.active = true;
         v.age = self.counter;
         v.vel = vel.clamp(0.0, 1.0) as f64;
@@ -506,6 +510,14 @@ impl AdditiveInstrument {
     pub fn note_off(&mut self, key: u8) {
         for v in self.voices.iter_mut().filter(|v| v.held && v.key == key) {
             v.held = false;
+        }
+    }
+
+    /// Every key up, and no long release.
+    pub fn stop(&mut self) {
+        for v in &mut self.voices {
+            v.held = false;
+            v.stopped = true;
         }
     }
 
@@ -584,7 +596,11 @@ impl AdditiveInstrument {
             if v.held {
                 v.gate = (v.gate + up).min(1.0);
             } else {
-                v.gate -= down;
+                v.gate -= if v.stopped {
+                    down.max(1.0 / (crate::envelope::PANIC_SECONDS as f64 * sr))
+                } else {
+                    down
+                };
                 if v.gate <= 0.0 {
                     v.gate = 0.0;
                     v.active = false;

@@ -775,6 +775,13 @@ impl ViolinInstrument {
         }
     }
 
+    /// The bow up, a finger on every string, and no stroke that is under way.
+    pub fn stop(&mut self) {
+        self.pending.retain(|e| !matches!(e.1, VlnEvent::Bow { .. } | VlnEvent::Pizz { .. }));
+        self.keys = [None; VIOLIN_STRINGS];
+        self.event(&VlnEvent::Damp { s: 255 });
+    }
+
     pub fn bend_key(&mut self, key: u8, semitones: f32, seconds: f32) {
         for s in 0..VIOLIN_STRINGS {
             if self.keys[s] == Some(key) {

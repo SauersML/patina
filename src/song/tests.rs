@@ -4233,3 +4233,57 @@ fn violin_track_parses_slurs_lanes_and_refuses_guitar_opts() {
     let bad = parse_song("bpm 90\ntrack v violin=strad capo=2\nA4\n").err().unwrap_or_default();
     assert!(bad.contains("guitar track"), "got: {bad}");
 }
+
+/// A panic in the middle of a song's note: every kind of track falls silent,
+/// also one that would ring on (a pedal down, no damper, a one-shot, three
+/// seconds of release), and its next note is heard.
+#[test]
+fn a_panic_silences_every_kind_of_track() {
+    let hum: Vec<f32> = (0..48_000 * 5).map(|i| 0.5 * (i as f32 * 0.03).sin()).collect();
+    let tape = write_fixture_wav("patina-panic-test.wav", 48_000, true, &hum);
+    let sung = format!("vox wav={tape}");
+    let shot = format!("sample={tape} root=A3 mode=oneshot release=3");
+    let mut wrong = Vec::new();
+    for (kind, lanes) in [
+        ("", "automate pedal\n  1\nautomate x.release\n  3\n"),
+        ("vox", ""),
+        (sung.as_str(), "automate vox_dry\n  1\n"),
+        (shot.as_str(), ""),
+        ("additive release=3", ""),
+        ("string=bow", ""),
+        ("string=pluck str_mute=0 str_decay=10", ""),
+        ("modal=gong modal_mute=0", ""),
+        ("guitar=steel", ""),
+        ("violin=strad", ""),
+        ("cello players=2", ""),
+        ("piano", "automate x.pno_pedal\n  1\n"),
+        ("plate plt_mute=0", ""),
+    ] {
+        let notes = if kind == "vox" { "A3:3=AA1 A3:1=AA1" } else { "A3:3 A3:1" };
+        let song = format!("bpm 120\nautomate reverb_wet\n  0\ntrack x {kind}\n  {notes}\n{lanes}");
+        let mut vm = VoiceManager::new(48_000.0, 8);
+        let mut player = Player::new(&mut vm, parse_song(&song).unwrap_or_else(|e| panic!("{kind}: {e}")));
+        // Play on to `end` seconds into the song; the level of the last 0.1 s
+        let mut t = 0usize;
+        let mut play = |vm: &mut VoiceManager, end: f64| {
+            let end = ((LEAD_IN_S + end) * 48_000.0) as usize;
+            let mut sum = 0.0f64;
+            while t < end {
+                player.step(vm);
+                let (l, r) = vm.render_next();
+                if end - t <= 4800 {
+                    sum += (l * l + r * r) as f64;
+                }
+                t += 1;
+            }
+            (sum / 9600.0).sqrt()
+        };
+        let before = play(&mut vm, 0.5);
+        vm.panic();
+        let (after, next) = (play(&mut vm, 1.4), play(&mut vm, 2.0));
+        if !(before > 1e-4 && after < 0.03 * before && next > 0.2 * before) {
+            wrong.push(format!("`{kind}`: {before:.5}, after the panic {after:.5}, its next note {next:.5}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
