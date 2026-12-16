@@ -352,7 +352,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         "Patina",
         options,
         Box::new(|cc| {
-            // The WGSL sky/glass pipeline lives in egui's callback resources
+            // The WGSL sky pipeline lives in egui's callback resources
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 patina::aurora_gpu::init(rs);
                 ui.set_gpu_available(true);
