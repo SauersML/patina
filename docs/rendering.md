@@ -74,17 +74,17 @@ patina listen x.song --balance "lead over pads by 4"     # the gain= that gets y
 patina listen x.song --json                              # the same for a program
 ```
 
-- the whole: length, loudness and its range, true peak
-- **every track**: its loudness while it plays, how much of it is **heard** among the others, how many of its **attacks** get through, what it loses in mono (if it does), where most of it is, and how far its held notes sound from their written pitch
+- the whole: length, loudness and its range, true peak, what a limiter takes
+- **every track**: its loudness while it plays, how much of it is **heard** among the others, how many of its **attacks** get through, where most of it is, and how far its held notes sound from their written pitch
 - **every track in every section**, in LUFS
 - **the three things most worth changing**, each with its place and something to paste, then the rest in a line each (`--all`: all of them, with advice)
 
 It finds a track hidden behind another (under 15 % of its loudness gets through),
 attacks that drown, a bass that mostly starts under the kick, two tracks about equally
 strong in the same low band, sides that cancel in mono, a mix too hot for the output
-stage, a limiter that works hard, notes or tracks that make no sound, a track that
-sounds on after its last note, a song that stops while it still sounds, tracks out of
-tune with their score or with each other, and held notes lost to the voice cap.
+stage, notes or tracks that make no sound, a track that sounds on after its last note, a
+song that stops while it still sounds, tracks out of tune with their score or with each
+other, and held notes lost to the voice cap.
 
 For a hidden track or lost attacks it tries three moves on paper: that track up (at
 most 10 dB), a cut in the one that covers it where they meet, and that one down (at
