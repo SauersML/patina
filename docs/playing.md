@@ -60,11 +60,12 @@ in the code.
 
 | CC | From your keyboard | In a file |
 |----|--------------------|-----------|
-| 1 | mod wheel (vibrato) | the same |
+| 1 | mod wheel (vibrato, or a [macro](synth.md#macros)) | the same |
 | 5 | glide time | the same, while portamento (65) is on |
 | 7 | volume of everything | the instrument's: 100 is the level without any, 127 is 4 dB more |
 | 10 | sampler pan | the instrument's pan |
 | 11 | | expression, a second volume: 127 is full |
+| 44–51 | the patch's [macros](synth.md#macros) | nothing (the finer halves of others) |
 | 64 | sustain pedal | the same |
 | 71/74 | resonance / cutoff | from where the patch has them: 64 is no change, 0 and 127 are the knob's ends |
 | 72/73/75 | release / attack / decay | likewise |
