@@ -356,7 +356,7 @@ fn kick_beater_changes_grain_without_moving_the_sub() {
 #[test]
 fn every_pad_has_a_real_ghost_note() {
     let mut min_gap = f64::INFINITY;
-    for voice in DrumVoice::ALL.into_iter().filter(|v| v.has_sound()) {
+    for voice in DrumVoice::ALL {
         let measure = |vel| {
             let mut dm = DrumMachine::new(SR);
             dm.trigger(voice, vel);
@@ -627,12 +627,12 @@ fn drum_names_map() {
 
 /// The board is reachable by three routes — the GM map, the reserved
 /// low sliver, and the DSL names — and they must all name the same
-/// voices. Every derived table is checked against `DrumVoice`,
+/// six voices. Every derived table is checked against `DrumVoice`,
 /// which is the only place the mapping is written down.
 #[test]
 fn every_route_to_a_voice_agrees() {
     use DrumVoice::*;
-    // Both orderings are permutations of the same voices
+    // Both orderings are permutations of the same six voices
     for v in DrumVoice::ALL {
         assert_eq!(
             DrumVoice::ALL.iter().filter(|&&x| x == v).count(),
@@ -648,7 +648,7 @@ fn every_route_to_a_voice_agrees() {
     }
     // The low sliver: exactly notes 0..=LOW_DRUM_LAST, in its own
     // chromatic order, and the constant is read off the array
-    assert_eq!(LOW_DRUM_LAST, 10);
+    assert_eq!(LOW_DRUM_LAST, 5);
     for (i, v) in DrumVoice::LOW_SLIVER.iter().enumerate() {
         let note = i as u8;
         assert!(is_low_drum_note(note));
@@ -659,9 +659,8 @@ fn every_route_to_a_voice_agrees() {
     // The documented sliver layout, spelled out
     assert_eq!(
         DrumVoice::LOW_SLIVER,
-        [Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride],
-        "C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open · \
-         F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride"
+        [Kick, Rim, Snare, Clap, ClosedHat, OpenHat],
+        "C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open"
     );
     // Names resolve to notes that resolve back to the same voice
     for (name, want) in [
@@ -676,38 +675,18 @@ fn every_route_to_a_voice_agrees() {
         ("CH", ClosedHat),
         ("HH", ClosedHat),
         ("OH", OpenHat),
-        ("LT", LowTom),
-        ("LOWTOM", LowTom),
-        ("MT", MidTom),
-        ("MIDTOM", MidTom),
-        ("HT", HighTom),
-        ("HIGHTOM", HighTom),
-        ("CR", Crash),
-        ("CRASH", Crash),
-        ("RD", Ride),
-        ("RIDE", Ride),
     ] {
         assert_eq!(DrumVoice::from_name(name), Some(want), "name {name}");
         let note = note_from_name(name).unwrap();
         assert_eq!(DrumVoice::for_note(note), Some(want), "{name} -> {note}");
     }
     // The GM aliases the map accepts but no name emits
-    let aliases = [
-        (35u8, Kick),
-        (40, Snare),
-        (44, ClosedHat),
-        (41, LowTom),
-        (45, MidTom),
-        (48, HighTom),
-        (57, Crash),
-        (59, Ride),
-    ];
-    for (note, want) in aliases {
+    for (note, want) in [(35u8, Kick), (40, Snare), (44, ClosedHat)] {
         assert_eq!(DrumVoice::for_note(note), Some(want), "GM alias {note}");
     }
     // Nothing else on the keyboard belongs to the board
-    for note in 11u8..=127 {
-        let owned = matches!(note, 35..=51 | 57 | 59);
+    for note in 6u8..=127 {
+        let owned = matches!(note, 35 | 36 | 37 | 38 | 39 | 40 | 42 | 44 | 46);
         assert_eq!(DrumVoice::for_note(note).is_some(), owned, "note {note}");
     }
 }
@@ -717,7 +696,7 @@ fn every_route_to_a_voice_agrees() {
 /// class of split-brain bug as the duck missing the sliver kick.
 #[test]
 fn activity_is_indexed_by_pad_index() {
-    for v in DrumVoice::ALL.into_iter().filter(|v| v.has_sound()) {
+    for v in DrumVoice::ALL {
         let mut dm = DrumMachine::new(SR);
         dm.trigger(v, 1.0);
         dm.render_next();

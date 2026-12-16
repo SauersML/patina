@@ -19,7 +19,6 @@
 //
 // TIME glides to a new setting over ~120 ms (the read head moving, like a
 // varispeed tape echo) instead of jumping, so automating it never clicks.
-// Before the first sound goes in there is nothing to click: it starts there.
 // The read is 4-point Hermite, so a gliding head stays clean.
 //
 // No modulation in the loop on purpose: wow belongs to the tape stage,
@@ -114,11 +113,7 @@ pub struct Echo {
     feedback: f32,
     pingpong: f32,
     time_target: f32,
-    /// (f64: in f32 the last steps of a glide round to nothing, and it
-    /// stops up to 22 samples short)
-    time_samples: f64,
-    /// Whether any sound has gone into the lines yet
-    fed: bool,
+    time_samples: f32,
     k_time: f32,
     k_lp: f32,
     k_hp: f32,
@@ -135,8 +130,7 @@ impl Echo {
             feedback: 0.35,
             pingpong: 0.0,
             time_target: 0.5 * sample_rate,
-            time_samples: 0.5 * sample_rate as f64,
-            fed: false,
+            time_samples: 0.5 * sample_rate,
             k_time: approach(TIME_GLIDE_S, sample_rate),
             k_lp: 0.0,
             k_hp: one_pole(LOOP_HP_HZ, sample_rate),
@@ -151,13 +145,9 @@ impl Echo {
         self.wet = wet.clamp(0.0, 1.0);
     }
 
-    /// Delay time, seconds. The read head glides there (TIME_GLIDE_S), or
-    /// stands there at once while the lines are still empty.
+    /// Delay time, seconds. The read head glides there (TIME_GLIDE_S).
     pub fn set_time(&mut self, seconds: f32) {
         self.time_target = seconds.clamp(0.0, MAX_TIME_S) * self.sample_rate;
-        if !self.fed {
-            self.time_samples = self.time_target as f64;
-        }
     }
 
     /// Fraction of each repeat fed back into the line (before the loop
@@ -191,14 +181,13 @@ impl Echo {
         let (input_left, input_right) = (fin(input_left), fin(input_right));
         let (send_left, send_right) = (fin(send_left), fin(send_right));
 
-        self.time_samples += self.k_time as f64 * (self.time_target as f64 - self.time_samples);
+        self.time_samples += self.k_time * (self.time_target - self.time_samples);
         let idle = self.wet == 0.0 && send_left == 0.0 && send_right == 0.0;
         let feed_l = input_left * self.wet + send_left;
         let feed_r = input_right * self.wet + send_right;
-        self.fed |= feed_l != 0.0 || feed_r != 0.0;
 
-        let tap_l = self.lines[0].read(self.time_samples as f32);
-        let tap_r = self.lines[1].read(self.time_samples as f32);
+        let tap_l = self.lines[0].read(self.time_samples);
+        let tap_r = self.lines[1].read(self.time_samples);
         let y_l = self.filters[0].process(tap_l, self.k_lp, self.k_hp);
         let y_r = self.filters[1].process(tap_r, self.k_lp, self.k_hp);
 

@@ -12,7 +12,7 @@ use std::io::{BufWriter, Error, ErrorKind, Read, Result, Seek, SeekFrom, Write};
 /// A one-hour bounce needs ~288 KB of block history instead of 1.38 GB
 /// of weighted samples. Block energies retain exact two-stage gating.
 #[derive(Default)]
-pub(crate) struct Meter {
+struct Meter {
     filters: [[f64; 8]; 2],
     hop_energy: f64,
     hops: [f64; 4],
@@ -24,7 +24,7 @@ pub(crate) struct Meter {
 }
 
 impl Meter {
-    pub(crate) fn push(&mut self, (l, r): (f32, f32)) {
+    fn push(&mut self, (l, r): (f32, f32)) {
         const B1: [f64; 3] = [1.53512485958697, -2.69169618940638, 1.19839281085285];
         const A1: [f64; 2] = [-1.69065929318241, 0.73248077421585];
         const A2: [f64; 2] = [-1.99004745483398, 0.99007225036621];
@@ -51,8 +51,7 @@ impl Meter {
         }
     }
 
-    /// (peak dBFS, rms dBFS, LUFS) at `gain`.
-    pub(crate) fn levels(&self, gain: f32) -> (f32, f32, f32) {
+    fn levels(&self, gain: f32) -> (f32, f32, f32) {
         let gain_sq = gain as f64 * gain as f64;
         let peak = 20.0 * (self.peak * gain).max(1e-9).log10();
         let rms = 10.0
@@ -114,10 +113,6 @@ pub fn render_stems(song: &crate::song::Song, dir: &str, format: SampleFormat) -
 
 /// The same for part of a song (`--range`, `--solo`, `--mute`).
 pub fn render_stems_with(mut song: crate::song::Song, dir: &str, options: &RenderOptions) -> Result<()> {
-    if options.lufs.is_some() {
-        let why = "--lufs masters a whole mix (--render); stems keep the level the mix hears";
-        return Err(Error::new(ErrorKind::InvalidInput, why));
-    }
     let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
     render_stems_cut(&song, dir, options.format, &cut, options.threads)
 }
@@ -340,8 +335,6 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderOptions {
     pub normalize: bool,
-    /// Master the bounce to this loudness instead (mastering.rs).
-    pub lufs: Option<f32>,
     pub format: SampleFormat,
     /// Which part of the song and which tracks (audition.rs).
     pub audition: crate::audition::Audition,
@@ -357,22 +350,13 @@ pub fn default_threads() -> usize {
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self {
-            normalize: true,
-            lufs: None,
-            format: SampleFormat::Float32,
-            audition: Default::default(),
-            threads: default_threads(),
-        }
+        Self { normalize: true, format: SampleFormat::Float32, audition: Default::default(), threads: default_threads() }
     }
 }
 
 impl RenderOptions {
     pub const USAGE: &'static str = "\
     --no-normalize   keep the engine's exact gain (--render; stems never normalize)
-    --lufs <N>       a finished master: turn the mix up into a limiter until it
-                     reads N LUFS (-14 suits streaming), true peak -1 dBTP
-                     (--render, --say)
     --bits <16|32>   sample format of --render, --render-stems and --say:
                      32 = float (default, analysis-grade), 16 = PCM with
                      TPDF dither (half the size, plays anywhere)
@@ -385,19 +369,6 @@ impl RenderOptions {
         if let Some(i) = args.iter().position(|a| a == "--no-normalize") {
             args.remove(i);
             o.normalize = false;
-        }
-        if let Some(i) = args.iter().position(|a| a == "--lufs") {
-            args.remove(i);
-            let v = (i < args.len()).then(|| args.remove(i));
-            o.lufs = Some(
-                v.as_deref()
-                    .and_then(|v| v.parse().ok())
-                    .filter(|n| (-40.0..=-5.0).contains(n))
-                    .ok_or("--lufs takes a loudness from -40 to -5, e.g. --lufs -14")?,
-            );
-            if !o.normalize {
-                return Err("--lufs sets the level and --no-normalize keeps it: use one".into());
-            }
         }
         if let Some(i) = args.iter().position(|a| a == "--bits") {
             args.remove(i);
@@ -469,71 +440,37 @@ pub fn render_to_wav(
     normalize: bool,
     format: SampleFormat,
 ) -> Result<()> {
-    render_cut(song, path, &RenderOptions { normalize, format, ..Default::default() }, &Default::default())
+    render_cut(song, path, normalize, format, &Default::default(), default_threads())
 }
 
 /// Bounce `song` as `options` ask: the whole of it, or a range, or some of
 /// its tracks.
 pub fn render_with(mut song: crate::song::Song, path: &str, options: &RenderOptions) -> Result<()> {
     let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
-    render_cut(&song, path, options, &cut)
+    render_cut(&song, path, options.normalize, options.format, &cut, options.threads)
 }
 
 fn render_cut(
     song: &crate::song::Song,
     path: &str,
-    options: &RenderOptions,
+    normalize: bool,
+    format: SampleFormat,
     cut: &crate::audition::Cut,
+    threads: usize,
 ) -> Result<()> {
     crate::voice_manager::prefer_performance_cores();
     println!("Rendering {} events...", song.events.len());
     let start = std::time::Instant::now();
     let cpu = cpu_seconds();
-    let (frames, n) = frames_of(song, cut, options.threads);
+    let (frames, n) = frames_of(song, cut, threads);
     let mut frames = frames.with_card_lanes(crate::song::card_lanes());
-    let mut mastering = std::time::Duration::ZERO;
-    let (peak, rms, lufs) = match options.lufs {
-        None => write_wav(path, frames.by_ref().take(n), options.normalize, options.format)?,
-        Some(target) => {
-            // (the file first: a path that cannot be written fails now, not
-            // after the whole song)
-            let mut file = WavFile::create(path, n)?;
-            let mut mix: Vec<(f32, f32)> = frames.by_ref().take(n).collect();
-            let clock = std::time::Instant::now();
-            let done = crate::mastering::master(&mut mix, target);
-            mastering = clock.elapsed();
-            match done {
-                Ok(done) => {
-                    println!(
-                        "Mastered in {:.2}s: {:+.1} dB, the limiter taking at most {:.1} dB off a peak -> {:.1} LUFS, {:.1} dBTP",
-                        mastering.as_secs_f64(), done.gain, done.limited, done.lufs, done.true_peak
-                    );
-                    let most = crate::mastering::MOST_LIMITED;
-                    let missed = (done.lufs - target).abs() > 0.2;
-                    if missed && done.limited > most - 0.1 {
-                        eprintln!(
-                            "warning: {target} LUFS is out of reach for this mix: --lufs lets the limiter \
-                             take at most {most} dB off a peak. This is as near as it gets"
-                        );
-                    } else if missed {
-                        eprintln!("warning: no gain tried lands on {target} LUFS. This is the nearest");
-                    }
-                }
-                Err(why) => eprintln!("warning: --lufs {target}: {why}. Written as it is"),
-            }
-            for frame in mix {
-                file.push(frame)?;
-            }
-            file.finish(false, options.format)?
-        }
-    };
+    let (peak, rms, lufs) = write_wav(path, frames.by_ref().take(n), normalize, format)?;
     for w in frames.steal_warnings() {
         eprintln!("warning: {}", w);
     }
     println!("peak concurrent voices: {}/64", frames.peak_voices());
     println!("Levels: peak {peak:.1} dBFS, rms {rms:.1} dBFS, {lufs:.1} LUFS");
-    // (the song's speed, without the mastering, which runs on one thread)
-    print_speed("", n, start + mastering, cpu.map(|c| c + mastering.as_secs_f64()));
+    print_speed("", n, start, cpu);
     println!("Wrote {}", path);
     Ok(())
 }
@@ -801,18 +738,6 @@ mod tests {
             "a shared board bounces once"
         );
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn a_loudness_target_is_read_and_checked() {
-        let options = |line: &str| {
-            RenderOptions::from_args(&mut line.split_whitespace().map(str::to_string).collect())
-        };
-        assert_eq!(options("--lufs -14").unwrap().lufs, Some(-14.0));
-        assert_eq!(options("--bits 16").unwrap().lufs, None);
-        for bad in ["--lufs", "--lufs loud", "--lufs 3", "--lufs -14 --no-normalize"] {
-            assert!(options(bad).unwrap_err().contains("--lufs"), "{bad}");
-        }
     }
 
     #[test]

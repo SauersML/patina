@@ -101,7 +101,7 @@ pub fn kit_for_channel(channel: u16) -> Option<usize> {
     }
 }
 
-/// The voices on the board.
+/// The six voices on the board.
 ///
 /// EVERYTHING that has to know which voice a note, a name, or a panel pad
 /// refers to answers through this enum. It exists because the board is
@@ -121,56 +121,31 @@ pub enum DrumVoice {
     Clap,
     ClosedHat,
     OpenHat,
-    LowTom,
-    MidTom,
-    HighTom,
-    Crash,
-    Ride,
 }
 
 impl DrumVoice {
-    pub const COUNT: usize = 11;
-
-    /// Panel order: the LED row, and the index of `activity()`. The panel
-    /// shows the first six; new voices go at the end.
-    pub const ALL: [DrumVoice; Self::COUNT] = [
+    /// Panel order: the LED row, and the index of `activity()`.
+    pub const ALL: [DrumVoice; 6] = [
         DrumVoice::Kick,
         DrumVoice::Snare,
         DrumVoice::Rim,
         DrumVoice::Clap,
         DrumVoice::ClosedHat,
         DrumVoice::OpenHat,
-        DrumVoice::LowTom,
-        DrumVoice::MidTom,
-        DrumVoice::HighTom,
-        DrumVoice::Crash,
-        DrumVoice::Ride,
     ];
 
     /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
     /// the panel order — the sliver runs kick, rim, snare so the two
     /// hands fall where a player expects. `LOW_DRUM_LAST` and the low
     /// half of `for_note` are both read off this array.
-    const LOW_SLIVER: [DrumVoice; Self::COUNT] = [
+    const LOW_SLIVER: [DrumVoice; 6] = [
         DrumVoice::Kick,
         DrumVoice::Rim,
         DrumVoice::Snare,
         DrumVoice::Clap,
         DrumVoice::ClosedHat,
         DrumVoice::OpenHat,
-        DrumVoice::LowTom,
-        DrumVoice::MidTom,
-        DrumVoice::HighTom,
-        DrumVoice::Crash,
-        DrumVoice::Ride,
     ];
-
-    /// Named, but not built yet: a song that asks for one gets an error,
-    /// a MIDI note stays silent.
-    pub fn has_sound(self) -> bool {
-        use DrumVoice::*;
-        !matches!(self, LowTom | MidTom | HighTom | Crash | Ride)
-    }
 
     /// Which voice a note strikes, by either route. `None` = not ours.
     pub fn for_note(note: u8) -> Option<Self> {
@@ -185,11 +160,6 @@ impl DrumVoice {
             39 => DrumVoice::Clap,
             42 | 44 => DrumVoice::ClosedHat,
             46 => DrumVoice::OpenHat,
-            41 | 43 => DrumVoice::LowTom,
-            45 | 47 => DrumVoice::MidTom,
-            48 | 50 => DrumVoice::HighTom,
-            49 | 57 => DrumVoice::Crash,
-            51 | 59 => DrumVoice::Ride,
             _ => return None,
         })
     }
@@ -203,11 +173,6 @@ impl DrumVoice {
             "CP" | "CLAP" => DrumVoice::Clap,
             "CH" | "HH" => DrumVoice::ClosedHat,
             "OH" => DrumVoice::OpenHat,
-            "LT" | "LOWTOM" => DrumVoice::LowTom,
-            "MT" | "MIDTOM" => DrumVoice::MidTom,
-            "HT" | "HIGHTOM" => DrumVoice::HighTom,
-            "CR" | "CRASH" => DrumVoice::Crash,
-            "RD" | "RIDE" => DrumVoice::Ride,
             _ => return None,
         })
     }
@@ -222,11 +187,6 @@ impl DrumVoice {
             DrumVoice::Clap => 39,      // D#1
             DrumVoice::ClosedHat => 42, // F#1 (44 pedal hat accepted too)
             DrumVoice::OpenHat => 46,   // A#1
-            DrumVoice::LowTom => 43,    // G1  (41 accepted too)
-            DrumVoice::MidTom => 47,    // B1  (45 accepted too)
-            DrumVoice::HighTom => 50,   // D2  (48 accepted too)
-            DrumVoice::Crash => 49,     // C#2 (57 accepted too)
-            DrumVoice::Ride => 51,      // D#2 (59 accepted too)
         }
     }
 
@@ -240,23 +200,17 @@ impl DrumVoice {
             DrumVoice::Clap => 3,
             DrumVoice::ClosedHat => 4,
             DrumVoice::OpenHat => 5,
-            DrumVoice::LowTom => 6,
-            DrumVoice::MidTom => 7,
-            DrumVoice::HighTom => 8,
-            DrumVoice::Crash => 9,
-            DrumVoice::Ride => 10,
         }
     }
 }
 
-/// The board also owns a sliver at the very bottom of MIDI: eleven semitones
+/// The board also owns a sliver at the very bottom of MIDI: six semitones
 /// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
 /// all — hide MIDI channel selection entirely, so "put the drums on channel
 /// 10" is not something a user can actually do there. These notes sit below
 /// anything playable, so the board stays reachable on ANY channel without
 /// costing the keyboard a single usable key.
 ///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
-///     F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride
 pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
 
 /// Is this one of the reserved bottom-of-range drum notes?
@@ -264,8 +218,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
     note <= LOW_DRUM_LAST
 }
 
-/// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR RD.
+/// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -487,8 +440,6 @@ impl DrumMachine {
             DrumVoice::Clap => self.clap.trigger(velocity),
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),
-            // no sound yet (`has_sound`)
-            _ => {}
         }
     }
 
@@ -501,7 +452,6 @@ impl DrumMachine {
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
             DrumVoice::ClosedHat => self.hats.ch_env,
             DrumVoice::OpenHat => self.hats.oh_env,
-            _ => 0.0,
         }
     }
 
@@ -510,7 +460,7 @@ impl DrumMachine {
     /// panel report. Indexed by `DrumVoice::pad_index`, and BUILT from
     /// `DrumVoice::ALL`, so a caller cannot pair a pad with the wrong
     /// voice's envelope.
-    pub fn activity(&self) -> [f32; DrumVoice::COUNT] {
+    pub fn activity(&self) -> [f32; 6] {
         DrumVoice::ALL.map(|v| self.voice_env(v))
     }
 
