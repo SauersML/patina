@@ -350,6 +350,32 @@ fn tempo_lane_can_accelerate_continuously_into_audio_rate() {
     assert!(parse_song("track a\nC4\nautomate bpm\n120 24001:1\n").is_err());
 }
 
+/// A ritardando that goes on after the last note does not hurry to be done
+/// by then: a note far behind it changes nothing for the ones before.
+#[test]
+fn a_tempo_ramp_longer_than_the_song_keeps_its_pace() {
+    let ons = |more: &str| -> Vec<f64> {
+        let song = parse_song(&format!("bpm 120\ntrack a\nC4:1 D4:1 E4:1 F4:1\n{more}automate bpm\n120 60:64\n")).unwrap();
+        song.events.iter().filter(|e| matches!(e.kind, EventKind::NoteOn { .. })).map(|e| e.time).collect()
+    };
+    let (short, long) = (ons(""), ons("track b\nR:64 C4:1\n"));
+    assert_eq!((short.len(), long.len()), (4, 5));
+    assert_eq!(short, long[..4]);
+}
+
+/// The tempo's points count where they stand in the song, not in the file:
+/// for the notes, and for the clocks the engine is told.
+#[test]
+fn a_tempo_lane_may_be_written_in_any_order() {
+    let song = |lane: &str| parse_song(&format!("bpm 100\ntrack a\n(C4:1)x6\nautomate bpm\n{lane}\n")).unwrap();
+    let all = |song: &Song| -> Vec<(f64, String)> { song.events.iter().map(|e| (e.time, format!("{:?}", e.kind))).collect() };
+    let forwards = song(">0 120 >4 60");
+    let ons: Vec<f64> = forwards.events.iter().filter(|e| matches!(e.kind, EventKind::NoteOn { .. })).map(|e| e.time).collect();
+    assert!((ons[5] - ons[4] - 1.0).abs() < 1e-9);
+    assert!(forwards.events.iter().any(|e| matches!(e.kind, EventKind::Clock { .. })));
+    assert_eq!(all(&song(">4 60 >0 120")), all(&forwards));
+}
+
 /// `automate <track>.phase` warps exactly that track's notes by the
 /// lane's offset in beats, evaluated exactly at each note: a linear
 /// ramp is a constant-rate phase (Reich), a hold is a lock. Other
