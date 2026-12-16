@@ -1,0 +1,599 @@
+// The rhythm section: a TR-909 voice board, circuit-modeled, living INSIDE
+// the instrument — same volt conventions, same output bus, same effects,
+// same power supply as the keyboard voices.
+//
+// What the 909's analog voices actually are (service notes, sheets 2-4):
+//
+//   BASS DRUM   A bridged-T resonator (the "shell") kicked by the trigger
+//               pulse, with a transistor pulling the bridge to sweep the
+//               pitch down over the first tens of milliseconds, a separate
+//               ATTACK click path, and a diode/transistor waveshaper that
+//               clips the hottest early cycles into the "knock".
+//   SNARE       TWO triangle-core oscillators tuned a fixed ~1.47 apart
+//               (~180 Hz and ~265 Hz — the cap ratio C69 0.01µF : C71
+//               0.0068µF, a deliberate non-harmonic pair) plus a noise path
+//               with its own filter and envelope; TUNE moves both shells,
+//               SNAPPY is the noise VCA.
+//   RIM SHOT    A stack of bridged-T resonators rung hard for milliseconds
+//               and clipped — all attack, no body.
+//   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
+//               retrigger envelope (the "flam" of many palms) into a longer
+//               reverb-tail envelope.
+//   HI-HATS     On the hardware these are 6-bit ROM samples — the one part
+//               of the 909 everyone agrees sounds "mid". Per the brief we
+//               DON'T sample: the hats here are a six-oscillator metal bank
+//               (the 808/606 lineage) pushed through the 909's own analog
+//               post-processing — steep high-pass, VCA, and the shared
+//               choke between closed and open — with a METAL knob to blend
+//               the clangy bank against pure filtered noise.
+//   (Toms and the sequencer are deliberately omitted; songs and MIDI are
+//   the sequencer.)
+//
+// Modern extensions, added AFTER the stock circuit at each point where a
+// techno engineer actually mods or gains-stages the machine:
+//   - per-voice DRIVE on the kick (clean sine-wave sub through stock knock
+//     into full transistor overdrive — the 909's narrow middle ground
+//     widened in both directions)
+//   - SWEEP depth control on the kick's pitch envelope (stock at center)
+//   - DECAY ranges extended past the panel stops (rumble-length kicks,
+//     gated-short snares)
+//   - a bus DRIVE (the "mixer channel slammed into the red" that half of
+//     techno is built on), ADAA-antialiased
+//
+// Triggering: velocity IS the accent bus. On the hardware the accent line
+// adds voltage to the trigger pulse, which both raises the VCA peak and
+// excites the resonators harder (hotter first cycles -> more waveshaper
+// bite). Both effects are modeled. A continuous performance VCA extends
+// this beyond the original panel, so a quiet hit can be a ghost note.
+//
+// Epistemic status: topologies and signal flows are SCHEMATIC (TR-909
+// service notes); the resonator center frequencies, envelope time
+// constants, and sweep depths are the documented/measured values for the
+// circuit blocks, trimmed by ear inside their service tolerances; knob
+// range extensions and the hat metal bank are labeled CHOICE.
+
+mod clap;
+mod hats;
+mod kick;
+mod rim;
+mod snare;
+#[cfg(test)]
+mod tests;
+
+use clap::Clap;
+use hats::Hats;
+use kick::Kick;
+use rim::Rim;
+use snare::Snare;
+
+use crate::adaa::AdaaTanh;
+
+/// The reserved song/MIDI channel that routes notes to the drum board.
+/// It is board 0: the live board (panel pads, MIDI channel 10, the low
+/// sliver, the plugin) and the first `kit=` track in a song.
+pub const DRUM_CHANNEL: u16 = u16::MAX;
+
+/// Every `kit=909` track in a song gets a 909 board of its own, with its
+/// own knobs, its own desk strip and its own stem. Board 0 sits on
+/// DRUM_CHANNEL; boards 1.. sit on a reserved block just below the tape
+/// deck's (`kit_channel`).
+pub const MAX_KITS: usize = 16;
+pub const KIT_CHANNEL_BASE: u16 = crate::sampler::SAMPLER_CHANNEL_BASE - (MAX_KITS as u16 - 1);
+
+/// The channel kit board `index` plays on (0 = DRUM_CHANNEL).
+pub fn kit_channel(index: usize) -> u16 {
+    assert!(index < MAX_KITS, "kit board {index} out of range");
+    if index == 0 {
+        DRUM_CHANNEL
+    } else {
+        KIT_CHANNEL_BASE + (index - 1) as u16
+    }
+}
+
+/// Which kit board a song/MIDI channel plays, if it is one.
+pub fn kit_for_channel(channel: u16) -> Option<usize> {
+    if channel == DRUM_CHANNEL {
+        Some(0)
+    } else if (KIT_CHANNEL_BASE..crate::sampler::SAMPLER_CHANNEL_BASE).contains(&channel) {
+        Some((channel - KIT_CHANNEL_BASE) as usize + 1)
+    } else {
+        None
+    }
+}
+
+/// The six voices on the board.
+///
+/// EVERYTHING that has to know which voice a note, a name, or a panel pad
+/// refers to answers through this enum. It exists because the board is
+/// reachable by three different routes — the GM map, the reserved bottom
+/// sliver, and the DSL names — and anything downstream that special-cases
+/// one voice (the sidechain listens for the kick; the pad LEDs read one
+/// envelope each) used to re-derive that mapping for itself. It got it
+/// wrong: the duck fired on GM notes 35/36 but not on the sliver's note 0,
+/// so the same kick ducked or didn't depending on how it was played.
+/// Route through `for_note` / `from_name` / `pad_index` and the two
+/// answers cannot drift apart again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DrumVoice {
+    Kick,
+    Snare,
+    Rim,
+    Clap,
+    ClosedHat,
+    OpenHat,
+}
+
+impl DrumVoice {
+    /// Panel order: the LED row, and the index of `activity()`.
+    pub const ALL: [DrumVoice; 6] = [
+        DrumVoice::Kick,
+        DrumVoice::Snare,
+        DrumVoice::Rim,
+        DrumVoice::Clap,
+        DrumVoice::ClosedHat,
+        DrumVoice::OpenHat,
+    ];
+
+    /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
+    /// the panel order — the sliver runs kick, rim, snare so the two
+    /// hands fall where a player expects. `LOW_DRUM_LAST` and the low
+    /// half of `for_note` are both read off this array.
+    const LOW_SLIVER: [DrumVoice; 6] = [
+        DrumVoice::Kick,
+        DrumVoice::Rim,
+        DrumVoice::Snare,
+        DrumVoice::Clap,
+        DrumVoice::ClosedHat,
+        DrumVoice::OpenHat,
+    ];
+
+    /// Which voice a note strikes, by either route. `None` = not ours.
+    pub fn for_note(note: u8) -> Option<Self> {
+        if let Some(v) = Self::LOW_SLIVER.get(note as usize) {
+            return Some(*v);
+        }
+        // The GM map, for drum-mode controllers and channel-10 tracks
+        Some(match note {
+            35 | 36 => DrumVoice::Kick,
+            37 => DrumVoice::Rim,
+            38 | 40 => DrumVoice::Snare,
+            39 => DrumVoice::Clap,
+            42 | 44 => DrumVoice::ClosedHat,
+            46 => DrumVoice::OpenHat,
+            _ => return None,
+        })
+    }
+
+    /// Drum names for the song DSL (`track beat kit=909`) and the UI pads.
+    pub fn from_name(s: &str) -> Option<Self> {
+        Some(match s.to_ascii_uppercase().as_str() {
+            "BD" | "KICK" => DrumVoice::Kick,
+            "SD" | "SNARE" => DrumVoice::Snare,
+            "RS" | "RIM" => DrumVoice::Rim,
+            "CP" | "CLAP" => DrumVoice::Clap,
+            "CH" | "HH" => DrumVoice::ClosedHat,
+            "OH" => DrumVoice::OpenHat,
+            _ => return None,
+        })
+    }
+
+    /// The GM note this voice answers to — what a name resolves to when
+    /// something needs a note number to put on the trigger bus.
+    pub fn gm_note(self) -> u8 {
+        match self {
+            DrumVoice::Kick => 36,      // C1  (35 accepted too)
+            DrumVoice::Snare => 38,     // D1  (40 accepted too)
+            DrumVoice::Rim => 37,       // C#1
+            DrumVoice::Clap => 39,      // D#1
+            DrumVoice::ClosedHat => 42, // F#1 (44 pedal hat accepted too)
+            DrumVoice::OpenHat => 46,   // A#1
+        }
+    }
+
+    /// This voice's slot in `activity()` — what a panel pad reads to glow
+    /// with its own VCA rather than whichever one it was hand-numbered to.
+    pub fn pad_index(self) -> usize {
+        match self {
+            DrumVoice::Kick => 0,
+            DrumVoice::Snare => 1,
+            DrumVoice::Rim => 2,
+            DrumVoice::Clap => 3,
+            DrumVoice::ClosedHat => 4,
+            DrumVoice::OpenHat => 5,
+        }
+    }
+}
+
+/// The board also owns a sliver at the very bottom of MIDI: six semitones
+/// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
+/// all — hide MIDI channel selection entirely, so "put the drums on channel
+/// 10" is not something a user can actually do there. These notes sit below
+/// anything playable, so the board stays reachable on ANY channel without
+/// costing the keyboard a single usable key.
+///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
+pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
+
+/// Is this one of the reserved bottom-of-range drum notes?
+pub fn is_low_drum_note(note: u8) -> bool {
+    note <= LOW_DRUM_LAST
+}
+
+/// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH.
+pub fn note_from_name(s: &str) -> Option<u8> {
+    DrumVoice::from_name(s).map(DrumVoice::gm_note)
+}
+
+/// White noise in -1..1, full bandwidth. The 909's own noise generator is
+/// digital — cascaded 4006 shift registers XOR-clocked (IC31-33) — so a
+/// modern PRNG is the same instrument, not an approximation of one.
+#[inline]
+fn white(state: &mut u32) -> f32 {
+    crate::rng::bipolar(state)
+}
+
+/// The trigger pulse's accent voltage, 0..1. Velocity arrives unvalidated
+/// — the song parser accepts any float after `@`, and hosts are hosts —
+/// and `f32::clamp` returns NaN unchanged. A NaN accent LATCHES a voice:
+/// its envelope becomes NaN, the render early-out (`amp < 1e-5`) is false
+/// forever, `is_active` (`amp > 1e-4`) is false forever, and the board
+/// pours NaN onto the bus while reporting silence. One conversion, used
+/// by every trigger, so no voice can grow its own version of this.
+#[inline]
+fn accent_of(velocity: f32) -> f32 {
+    if velocity.is_nan() {
+        0.0
+    } else {
+        velocity.clamp(0.0, 1.0)
+    }
+}
+
+/// Split the dynamics between excitation and output. With accent alone,
+/// the old 55–70% minimum trigger and saturated stages made a 22% strike
+/// only 2–4 dB below full on the shells, rim and clap. Keep the accent
+/// coloration but give even a saturated hit room to retreat. Unity at 1.
+#[inline]
+fn performance_gain(accent: f32) -> f32 {
+    accent * (1.15 - 0.15 * accent)
+}
+
+/// A panel-knob write, 0..1. Every knob is also an automation lane, and
+/// automation values are parsed floats — `automate bd_tune NaN` is a
+/// song the parser accepts. `f32::clamp` returns NaN unchanged, and a NaN
+/// knob is permanent: it either poisons its voice (a NaN oscillator phase
+/// never comes back, and the voice's `amp < 1e-5` early-out is false
+/// forever) or silently kills a bus stage (NaN fails every `if`, so the
+/// drive and tone stages just stop existing). A non-finite write is
+/// dropped and the knob keeps the position it had; infinities still clamp
+/// to the stop, as they always did.
+#[inline]
+fn knob(current: f32, v: f32) -> f32 {
+    knob_in(current, v, 0.0, 1.0)
+}
+
+#[inline]
+fn knob_in(current: f32, v: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_nan() {
+        current
+    } else {
+        v.clamp(lo, hi)
+    }
+}
+
+/// Maximum duration of the kick's continuous pitch glide, in seconds.
+/// Zero selects the stock 909 dual-RC discharge (4 ms / 45 ms).
+pub const SWEEP_TIME_MAX: f32 = 2.0;
+
+/// A voice LEVEL knob: a linear gain from silence to LEVEL_MAX. The panel
+/// level of 1 is the stock board's full level; the range above it (to
+/// +12 dB) is the desk channel's trim, there so a rim or clap can be
+/// brought up against the kick. Same NaN rule as `knob`.
+pub const LEVEL_MAX: f32 = 4.0;
+
+/// The hats' level reaches four times further: +24 dB over the panel's
+/// full level of 1. A closed hat is a 20-50 ms burst above 6 kHz, so
+/// matching the kick's PEAK leaves it far quieter to the ear: at
+/// LEVEL_MAX it peaked 1 dB under a default kick but its hit carried
+/// 13 dB less K-weighted energy (the loudness measure, over the hit's
+/// first 100 ms). At 16 the closed hat is within about 1 dB of the kick
+/// and the open hat has room above it.
+pub const HH_LEVEL_MAX: f32 = 16.0;
+
+#[inline]
+fn level_knob(current: f32, v: f32) -> f32 {
+    level_knob_to(current, v, LEVEL_MAX)
+}
+
+#[inline]
+fn level_knob_to(current: f32, v: f32, max: f32) -> f32 {
+    if v.is_nan() {
+        current
+    } else {
+        v.clamp(0.0, max)
+    }
+}
+
+/// Per-sample decay coefficient for an RC discharge with time constant
+/// `tau` seconds. T60 = 6.91 * tau.
+#[inline]
+fn rc_coef(tau: f32, sample_rate: f32) -> f32 {
+    (-1.0 / (tau.max(1e-4) * sample_rate)).exp()
+}
+
+/// Short damped modes excited by a strike (or the changing wire contact).
+/// The poles are set once per hit, not per sample. Output of a unit impulse
+/// is r^n sin((n+1) omega). Coefficients are bounded for all supported rates.
+#[derive(Clone, Copy, Default)]
+struct Ring {
+    a: f32,
+    b: f32,
+    g: f32,
+    y: f32,
+    old: f32,
+}
+
+impl Ring {
+    fn new(sr: f32, hz: f32, t60: f32) -> Self {
+        let r = rc_coef(t60 / 6.91, sr);
+        let w = std::f32::consts::TAU * (hz / sr).min(0.43);
+        Self { a: 2.0 * r * w.cos(), b: -r * r, g: w.sin(), ..Self::default() }
+    }
+
+    #[inline]
+    fn step(&mut self, input: f32) -> f32 {
+        let y = self.a * self.y + self.b * self.old + input * self.g;
+        self.old = self.y;
+        self.y = y;
+        y
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The board
+// ---------------------------------------------------------------------------
+
+pub struct DrumMachine {
+    sample_rate: f32,
+    kick: Kick,
+    snare: Snare,
+    rim: Rim,
+    clap: Clap,
+    hats: Hats,
+    /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
+    /// registers cascaded (IC32+IC33), clocked by 4070 XORs (IC31) —
+    /// flat, bright pseudo-random noise, one source shared by snare and
+    /// clap (SCHEMATIC, docs/tr909-circuit-reference.md §1). Modeled as
+    /// a xorshift PRNG: same class of generator, four decades on.
+    noise_rng: u32,
+    /// Bus drive: the modern stage. 0 = wire. Smoothed so automation
+    /// can't zipper the gain.
+    drive: f32,
+    drive_target: f32,
+    /// Bus drive/tone de-zipper coefficient, derived from the rate so the
+    /// ride lasts the same time at every sample rate.
+    bus_smooth_k: f32,
+    bus_shaper_l: AdaaTanh,
+    bus_shaper_r: AdaaTanh,
+    /// Bus tone: a one-pole lowpass over the whole board — the "blanket
+    /// over the kit" a dusty mix needs, which no per-voice knob can do
+    /// (they shape sources; this darkens the summed kit like a desk EQ
+    /// or a worn cassette). 1.0 = wire (~18 kHz), 0.0 = ~900 Hz felt.
+    tone: f32,
+    tone_target: f32,
+    tone_lp_l: f32,
+    tone_lp_r: f32,
+}
+
+impl DrumMachine {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            sample_rate,
+            kick: Kick::new(sample_rate),
+            snare: Snare::new(sample_rate),
+            rim: Rim::new(sample_rate),
+            clap: Clap::new(sample_rate),
+            hats: Hats::new(sample_rate),
+            noise_rng: 0x6D2B_79F5,
+            drive: 0.0,
+            drive_target: 0.0,
+            bus_smooth_k: crate::smoothing::approach(crate::smoothing::GAIN_SMOOTH_S, sample_rate),
+            bus_shaper_l: AdaaTanh::new(),
+            bus_shaper_r: AdaaTanh::new(),
+            tone: 1.0,
+            tone_target: 1.0,
+            tone_lp_l: 0.0,
+            tone_lp_r: 0.0,
+        }
+    }
+
+    /// Kit board `index` (one per kit track). Board 0 is exactly `new`;
+    /// every further board draws its own noise, as a second machine's
+    /// shift registers would, so two kits striking together thicken
+    /// rather than stack one sample-identical hit.
+    pub fn board(sample_rate: f32, index: usize) -> Self {
+        let mut board = Self::new(sample_rate);
+        if index > 0 {
+            let n = index as u32;
+            board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
+            board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
+        }
+        board
+    }
+
+    /// Trigger by note number, either route; velocity is the accent
+    /// voltage. Notes the board doesn't own are ignored.
+    pub fn trigger_note(&mut self, note: u8, velocity: f32) {
+        if let Some(voice) = DrumVoice::for_note(note) {
+            self.trigger(voice, velocity);
+        }
+    }
+
+    /// Trigger a named voice directly — the trigger bus itself.
+    pub fn trigger(&mut self, voice: DrumVoice, velocity: f32) {
+        // A zero velocity event must not restart a decay or choke a hat.
+        if accent_of(velocity) == 0.0 {
+            return;
+        }
+        match voice {
+            DrumVoice::Kick => self.kick.trigger(velocity),
+            DrumVoice::Snare => self.snare.trigger(velocity),
+            DrumVoice::Rim => self.rim.trigger(velocity),
+            DrumVoice::Clap => self.clap.trigger(velocity),
+            DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
+            DrumVoice::OpenHat => self.hats.trigger_open(velocity),
+        }
+    }
+
+    /// This voice's momentary VCA level, 0..1 — the truth behind one pad.
+    pub fn voice_env(&self, voice: DrumVoice) -> f32 {
+        match voice {
+            DrumVoice::Kick => (self.kick.amp + self.kick.click).min(1.0),
+            DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
+            DrumVoice::Rim => self.rim.amps[0],
+            DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
+            DrumVoice::ClosedHat => self.hats.ch_env,
+            DrumVoice::OpenHat => self.hats.oh_env,
+        }
+    }
+
+    /// Momentary per-voice envelope levels for the panel pads — they glow
+    /// with the actual VCA state, the same truth the LEDs on a hardware
+    /// panel report. Indexed by `DrumVoice::pad_index`, and BUILT from
+    /// `DrumVoice::ALL`, so a caller cannot pair a pad with the wrong
+    /// voice's envelope.
+    pub fn activity(&self) -> [f32; 6] {
+        DrumVoice::ALL.map(|v| self.voice_env(v))
+    }
+
+    /// True while any voice is still audibly ringing.
+    pub fn is_active(&self) -> bool {
+        self.kick.amp > 1e-4
+            || self.kick.click > 1e-4
+            || self.snare.amp > 1e-4
+            || self.snare.noise_env > 1e-4
+            || self.rim.amps[0] > 1e-4
+            || self.clap.burst > 1e-4
+            || self.clap.tail > 1e-4
+            || self.hats.ch_env > 1e-4
+            || self.hats.oh_env > 1e-4
+    }
+
+    /// One sample of the whole board, in volts, placed on a narrow stereo
+    /// image (kick and snare dead center like every techno mix; the small
+    /// voices just off-axis, as if the board's individual outs were panned
+    /// at the desk).
+    pub fn render_next(&mut self) -> (f32, f32) {
+        let noise = white(&mut self.noise_rng);
+
+        let bd = self.kick.render();
+        let sd = self.snare.render(noise);
+        let rs = self.rim.render();
+        let cp = self.clap.render(noise);
+        let hh = self.hats.render();
+
+        // Equal-power-ish constant pans (CHOICE, desk layout)
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54;
+
+        // Bus drive: the mixer channel into the red. Unity when off.
+        self.drive += (self.drive_target - self.drive) * self.bus_smooth_k;
+        if self.drive > 1e-3 {
+            let g = 1.0 + 7.0 * self.drive;
+            let pv = crate::oscillator::PROGRAM_V;
+            let wet_l = pv * self.bus_shaper_l.process(l * g / pv) / g.sqrt();
+            let wet_r = pv * self.bus_shaper_r.process(r * g / pv) / g.sqrt();
+            let mix = (self.drive * 1.5).min(1.0);
+            l = l * (1.0 - mix) + wet_l * mix;
+            r = r * (1.0 - mix) + wet_r * mix;
+        }
+
+        // Bus tone: one pole over the summed kit, after the drive so a
+        // driven kit still darkens like a desk EQ post-insert. At 1.0 the
+        // corner sits near 18 kHz — audibly a wire.
+        self.tone += (self.tone_target - self.tone) * self.bus_smooth_k;
+        if self.tone < 0.999 {
+            let fc = 900.0 * (18000.0f32 / 900.0).powf(self.tone);
+            let k = 1.0 - (-std::f32::consts::TAU * fc / self.sample_rate).exp();
+            self.tone_lp_l += k * (l - self.tone_lp_l);
+            self.tone_lp_r += k * (r - self.tone_lp_r);
+            l = self.tone_lp_l;
+            r = self.tone_lp_r;
+        }
+        (l, r)
+    }
+
+    // --- Panel ---------------------------------------------------------
+
+    pub fn set_bd_level(&mut self, v: f32) {
+        self.kick.level = level_knob(self.kick.level, v);
+    }
+    pub fn set_bd_tune(&mut self, v: f32) {
+        self.kick.tune = knob(self.kick.tune, v);
+    }
+    pub fn set_bd_attack(&mut self, v: f32) {
+        self.kick.attack = knob(self.kick.attack, v);
+    }
+    pub fn set_bd_decay(&mut self, v: f32) {
+        self.kick.decay = knob(self.kick.decay, v);
+    }
+    pub fn set_bd_sweep(&mut self, v: f32) {
+        self.kick.sweep = knob(self.kick.sweep, v);
+    }
+    pub fn set_bd_sweep_time(&mut self, v: f32) {
+        self.kick.sweep_time = knob_in(self.kick.sweep_time, v, 0.0, SWEEP_TIME_MAX);
+    }
+    pub fn set_bd_sweep_curve(&mut self, v: f32) {
+        self.kick.sweep_curve = knob_in(self.kick.sweep_curve, v, -1.0, 1.0);
+        self.kick.sweep_power = crate::voice::curve_power(self.kick.sweep_curve);
+    }
+    pub fn set_bd_drive(&mut self, v: f32) {
+        self.kick.drive = knob(self.kick.drive, v);
+    }
+    pub fn set_sd_level(&mut self, v: f32) {
+        self.snare.level = level_knob(self.snare.level, v);
+    }
+    pub fn set_sd_tune(&mut self, v: f32) {
+        self.snare.tune = knob(self.snare.tune, v);
+    }
+    pub fn set_sd_tone(&mut self, v: f32) {
+        self.snare.tone = knob(self.snare.tone, v);
+    }
+    pub fn set_sd_snappy(&mut self, v: f32) {
+        self.snare.snappy = knob(self.snare.snappy, v);
+    }
+    pub fn set_sd_decay(&mut self, v: f32) {
+        self.snare.decay = knob(self.snare.decay, v);
+    }
+    pub fn set_rs_level(&mut self, v: f32) {
+        self.rim.level = level_knob(self.rim.level, v);
+    }
+    pub fn set_rs_tune(&mut self, v: f32) {
+        self.rim.tune = knob(self.rim.tune, v);
+    }
+    pub fn set_cp_level(&mut self, v: f32) {
+        self.clap.level = level_knob(self.clap.level, v);
+    }
+    pub fn set_cp_decay(&mut self, v: f32) {
+        self.clap.decay = knob(self.clap.decay, v);
+    }
+    pub fn set_hh_level(&mut self, v: f32) {
+        self.hats.level = level_knob_to(self.hats.level, v, HH_LEVEL_MAX);
+    }
+    pub fn set_hh_tune(&mut self, v: f32) {
+        self.hats.tune = knob(self.hats.tune, v);
+    }
+    pub fn set_hh_metal(&mut self, v: f32) {
+        self.hats.metal = knob(self.hats.metal, v);
+    }
+    pub fn set_ch_decay(&mut self, v: f32) {
+        self.hats.ch_decay = knob(self.hats.ch_decay, v);
+    }
+    pub fn set_oh_decay(&mut self, v: f32) {
+        self.hats.oh_decay = knob(self.hats.oh_decay, v);
+    }
+    pub fn set_drive(&mut self, v: f32) {
+        self.drive_target = knob(self.drive_target, v);
+    }
+    pub fn set_tone(&mut self, v: f32) {
+        self.tone_target = knob(self.tone_target, v);
+    }
+}
