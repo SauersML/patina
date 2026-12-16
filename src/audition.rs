@@ -382,6 +382,8 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
         let mut clock: Option<(f64, f64, f64)> = None;
+        // the syllable the voice is on, and whether its note has begun
+        let mut sung: Option<(EventKind, bool)> = None;
         for mut e in events {
             if e.time >= p {
                 if to.is_some_and(|t| e.at() >= t) {
@@ -412,6 +414,9 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
                 EventKind::Tune { .. } => tuned = Some(e),
                 EventKind::NoteOn { note, channel, .. } => {
+                    if let (VOX_CHANNEL, Some(s)) = (channel, &mut sung) {
+                        s.1 = true;
+                    }
                     held.retain(|h| h.0 != (channel, note));
                     let mut v: Vec<SongEvent> = tuned.take().into_iter().collect();
                     v.push(e);
@@ -431,16 +436,24 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                             return true;
                         }
                         !this
-                    })
+                    });
+                    // the last key up closes the syllable, unless it is the
+                    // next note's, begun early
+                    if channel == VOX_CHANNEL && !held.iter().any(|h| h.0 .0 == channel) {
+                        sung = sung.filter(|s| !s.1);
+                    }
                 }
                 EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut hands, e, p),
-                // hits, syllables and picks that have been and gone
-                EventKind::DuckHit { .. } | EventKind::VoxLead { .. } | EventKind::SliceOn { .. } => {}
+                EventKind::VoxLead { .. } => sung = Some((e.kind, false)),
+                // hits and picks that have been and gone
+                EventKind::DuckHit { .. } | EventKind::SliceOn { .. } => {}
             }
         }
         if let Some((t, beat, bpm)) = clock {
             now.insert(0, EventKind::Clock { beat: beat + (p - t) * bpm / 60.0, bpm });
         }
+        // (before the note-on that pitches and holds it)
+        now.extend(sung.map(|s| s.0));
         for (_, evs) in held {
             for mut e in evs {
                 // a glide that would be over by now is
