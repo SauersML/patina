@@ -139,6 +139,15 @@ impl DisplaySnapshot {
         self.scope_len = a.len() + b.len();
     }
 
+    /// Without a sound output the engine stands still, and so would its last
+    /// wave, its keys and its meter. None of that is heard.
+    fn hush(&mut self) {
+        self.scope_len = 0;
+        self.notes = [false; 128];
+        self.drums = [0.0; crate::drums::DrumVoice::COUNT];
+        self.comp_gr = 0.0;
+    }
+
     /// Is there anything to see on the scope or the drum pads?
     fn sounding(&self) -> bool {
         let scope = &self.scope[..self.scope_len];
@@ -591,6 +600,13 @@ impl SynthUI {
             }
             self.display.capture(&vm);
             *self.engine.shown.lock() = vm.params;
+        }
+        if self.no_sound.now {
+            self.display.hush();
+            // (a key that is held in this window still goes down)
+            for &note in self.pressed_keys.values().chain(&self.active_mouse_note) {
+                self.display.notes[note as usize] = true;
+            }
         }
         // Delayed repaints make egui's stable_dt use its 60 Hz prediction.
         // Use elapsed time so metering and fades keep their duration at 10/30 Hz.
@@ -1884,6 +1900,28 @@ mod tests {
             _ => false,
         });
         assert!(shown);
+    }
+
+    #[test]
+    fn without_a_sound_output_nothing_seems_to_play() {
+        let mut hand = Hand::new();
+        {
+            let mut vm = hand.ui.voice_manager.lock();
+            vm.note_on(60, 0.9);
+            for _ in 0..4800 {
+                vm.render_next();
+            }
+        }
+        hand.frame(vec![]);
+        assert!(hand.ui.display.sounding() && hand.ui.display.notes[60]);
+        // The output is gone, in the middle of a note
+        hand.ui.set_sound_missing(true);
+        for _ in 0..50 {
+            hand.frame(vec![]);
+        }
+        let wait = hand.frame(vec![]).viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(!hand.ui.display.sounding() && !hand.ui.display.notes[60]);
+        assert!(wait > Duration::from_secs(1), "the next frame in {wait:?}");
     }
 
     /// What is missing is said, the sound first, until a click or until it is
