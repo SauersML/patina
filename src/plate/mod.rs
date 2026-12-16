@@ -942,7 +942,7 @@ impl PlateInstrument {
         let q = &mut self.plates[i];
         let watched = q.watch > 0 && !q.stretching && bloom > 0.0;
         q.watch = q.watch.saturating_sub(1);
-        if n % 64 != 0 && !watched {
+        if n % 64 != 0 || watched && n % 64 != 0 {
             return;
         }
         let modes = self.modes.clone();
