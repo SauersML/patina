@@ -531,6 +531,40 @@ track tape sample=@reel root=A3
         }
     }
 
+    /// A track of a .mid file has wheels of its own, and what the file does to
+    /// them stays on the track. The twin's are the player's, to the bit.
+    #[test]
+    fn a_twin_leaves_the_files_wheels_to_its_track() {
+        const WHEELS: [Param; 2] = [Param::PitchBendSemis, Param::ModWheel];
+        let listen = |on_keys: bool, by_file: bool, by_player: bool| {
+            let mut song = parse_song_text("bpm 120\nautomate reverb_wet\n  0\ntrack lead\n  A3:1\n").unwrap();
+            let channel = find(&song, "lead").unwrap();
+            if by_file {
+                let turn = |param| SongEvent { time: 0.0, kind: EventKind::Param { param, value: 1.0, channel } };
+                song.events.splice(0..0, WHEELS.map(turn));
+            }
+            let twin = twin(&mut song, "lead").unwrap();
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            let _set_up = Player::new(&mut vm, song);
+            twin.open(&mut vm);
+            if by_player {
+                WHEELS.map(|param| param.apply(&mut vm, 1.0));
+            }
+            match on_keys {
+                true => vm.note_on(57, 0.8),
+                false => vm.note_on_channel(57, 0.8, channel),
+            }
+            hear(&mut vm, 0.3)
+        };
+        let still = listen(true, false, false);
+        assert!(peak(&still) > 1e-3, "the twin is silent");
+        assert!(listen(true, true, false) == still, "the file turns the twin");
+        let turned = listen(true, false, true);
+        assert!(turned != still, "the player's wheels do nothing");
+        assert!(listen(true, true, true) == turned, "the player's wheels are dead on the twin");
+        assert!(listen(false, true, false) != listen(false, false, false), "the file doesn't turn its track");
+    }
+
     /// Tracks that listen to themselves, and to each other.
     const CROSS: &str = "\
 bpm 120
