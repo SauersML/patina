@@ -116,20 +116,19 @@ def engraved(font):
     return "\n\n".join(words[k].strip() for k in sorted(words) if words[k].strip())
 
 
-def texts(package):
-    """The package's own licence texts, and those of the fonts in it."""
-    folder = pathlib.Path(package["manifest_path"]).parent
+def texts(name, folder, license_file=None):
+    """The licence texts in a package's folder, and those of the fonts in it."""
     files = [f for f in folder.rglob("*") if f.is_file() and f.suffix not in CODE]
     fonts = [f for f in files if f.suffix.lower() in (".ttf", ".otf")
              and not {"tests", "examples", "benches"} & set(f.relative_to(folder).parts)]
     cases = {f.parent for f in fonts}
     own = {f for f in files if TEXT.match(f.name) and f.parent not in cases}
-    if package["license_file"]:
-        own.add(folder / package["license_file"])
+    if license_file:
+        own.add(folder / license_file)
     beside = {f for f in files if f.parent in cases and (f.suffix == ".txt" or TEXT.match(f.name))}
     for f in fonts:
         if not engraved(f) and not any(b.parent == f.parent for b in beside):
-            sys.exit(f"thank_you_notes.py: {package['name']}: the font {f.name} says nothing of its licence")
+            sys.exit(f"thank_you_notes.py: {name}: the font {f.name} says nothing of its licence")
 
     def read(some):
         return [f.read_text(encoding="utf-8", errors="replace").strip() for f in sorted(some)]
@@ -151,11 +150,15 @@ def main(feature, folder, *targets):
         fine = [way for way in ways(terms) if way <= READ] if p["license"] else []
         if not fine:
             unread.append(f"{name}: {terms}")
-        own, of_fonts = texts(p)
+        own, of_fonts = texts(p["name"], pathlib.Path(p["manifest_path"]).parent, p["license_file"])
         if not own:
             bare.append((name, p, [way - {"OFL-1.1", "Ubuntu-font-1.0"} if of_fonts else way for way in fine]))
         for text in own + of_fonts:
             found.setdefault(" ".join(text.split()).lower(), (text, []))[1].append(name)
+
+    # The letters in Patina's own windows are somebody else's work too
+    for text in texts("Patina", pathlib.Path(__file__).resolve().parent.parent / "assets/fonts")[1]:
+        found.setdefault(" ".join(text.split()).lower(), (text, []))[1].append("Patina's own letters")
 
     # Some packages only name their licence. Its text is always the same, but for who wrote the package
     apache = next((text for key, (text, _) in found.items() if key.startswith("apache license version 2.0")), None)
