@@ -114,6 +114,8 @@ pub mod midi_write;
 pub mod panel;
 #[cfg(any(feature = "app", feature = "editor"))]
 mod metal;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod pages;
 #[cfg(feature = "app")]
 pub mod settings;
 #[cfg(feature = "app")]
