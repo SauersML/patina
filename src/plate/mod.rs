@@ -317,6 +317,8 @@ struct Plate {
     /// took, and the energy (`kept`) that is a share of
     given: f64,
     whole: f64,
+    /// for how many samples more a blow may bend the plate further
+    watch: usize,
     p: Vec<Lane>,
     y: Vec<Lane>,
     grad: Vec<Lane>,
@@ -383,6 +385,7 @@ impl Plate {
             most: 0.0,
             given: 0.0,
             whole: 0.0,
+            watch: 0,
             p: vec![Lane([0.0; 16]); nl / 16],
             y: vec![Lane([0.0; 16]); nl / 16],
             grad: vec![Lane([0.0; 16]); nl / 16],
@@ -718,6 +721,9 @@ impl PlateInstrument {
             .collect();
         // a big soft beater is a heavy one
         let momentum = BLOW * (1.0 - 0.65 * hard) * vel.powf(1.5) * 2.0 * PI * self.plates[i].hz;
+        // (it is bent the furthest a quarter of a swing after a short blow)
+        let bends = len + (self.sr / (4.0 * self.plates[i].hz)) as usize;
+        self.plates[i].watch = self.plates[i].watch.max(bends);
         self.plates[i].blows.push(Blow {
             shape,
             n: 0,
@@ -932,7 +938,12 @@ impl PlateInstrument {
                 self.configure(i);
             }
         }
-        if n % 64 != 0 {
+        // (a blow may stretch the plate within a few samples: noticed later, the
+        // stretching would start with a jump, whose energy nobody struck)
+        let q = &mut self.plates[i];
+        let watched = q.watch > 0 && !q.stretching && bloom > 0.0;
+        q.watch = q.watch.saturating_sub(1);
+        if n % 64 != 0 && !watched {
             return;
         }
         let modes = self.modes.clone();
@@ -986,6 +997,10 @@ impl PlateInstrument {
         // free motion
         swing(&mut q.next[..m], &q.b[..m], &q.q[..m], &q.a[..m], &q.q1[..m]);
         let k2 = k * k;
+        if q.stretching && !q.blows.is_empty() {
+            // (the energy is just coming in: see `given`)
+            q.whole = q.kept(k2);
+        }
         for blow in &mut q.blows {
             let s = (PI * (blow.n as f64 + 0.5) / blow.len as f64).sin();
             let f = k2 * blow.amp * s * s;
@@ -1203,6 +1218,41 @@ mod tests {
         let early = kept(&p);
         run(&mut p, 1.3);
         assert!(kept(&p) < 0.8 * early, "{:e} after {early:e}", kept(&p));
+    }
+
+    /// The mallet gives a plate its energy and the stretching adds none: soon
+    /// after the blow the plate holds the work the mallet did, whether it
+    /// stretches or not. Noticed up to 64 samples late, the stretching came on
+    /// top, and a plate held up to 2.7 times what it was given.
+    #[test]
+    fn a_plate_holds_what_the_mallet_gave_it() {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        let mut wrong = vec![];
+        for (key, hard, bloom) in [(33, 0.35, 0.0), (33, 0.35, 1.0), (45, 0.35, 0.0), (45, 0.35, 1.0), (60, 0.5, 0.0), (60, 0.5, 1.0), (81, 0.8, 0.0), (81, 0.8, 1.0)] {
+            let mut p = PlateInstrument::new(&spec, 48000.0);
+            p.p.hard = hard;
+            p.p.bloom = bloom;
+            p.note_on(key, semitones_up(key), 0.8);
+            let k2 = 1.0 / (p.sr * p.sr);
+            let mut work = 0.0;
+            while !p.plates[0].blows.is_empty() {
+                let q = &p.plates[0];
+                let blow = &q.blows[0];
+                let s = (PI * (blow.n as f64 + 0.5) / blow.len as f64).sin();
+                let (push, shape, old) = (k2 * blow.amp * s * s, blow.shape.clone(), q.q1.clone());
+                p.render(0.0);
+                let q = &p.plates[0];
+                work += 0.5 * push * (0..q.live).map(|m| shape[m] * (q.q[m] - old[m])).sum::<f64>();
+            }
+            // (after a short blow the late start came only now)
+            run(&mut p, 0.002);
+            assert_eq!(p.plates[0].stretching, bloom > 0.0);
+            let held = p.plates[0].kept(k2) / work;
+            if !(0.93..1.03).contains(&held) {
+                wrong.push(format!("key {key}, hard {hard}, bloom {bloom}: x{held:.3}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
