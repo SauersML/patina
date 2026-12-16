@@ -1,34 +1,33 @@
-// Hi-hats (the creative section: metal bank, 909 post-processing)
+// Hi-hats: one pair of cymbals, two ways to strike it.
+//
+// The 909's own hats are recordings of real ones, squeezed into 6-bit ROM.
+// No recordings ship here, so this is the thing they recorded: a bronze
+// plate (cymbal.rs), a stick, and a pedal. Closed and open are the same
+// plate with the pedal down or up, so the choke is not a rule but what
+// happens: the closing pair damps whatever still rings.
 
-use super::{accent_of, performance_gain, rc_coef, white};
-use crate::hpf::HighPassLadder;
+use super::cymbal::{Curve, Cymbal, Stick};
+use super::{accent_of, performance_gain, white};
 
-/// Six-oscillator metal bank -> steep high-pass -> two VCAs (closed/open)
-/// with the hardware's choke: a closed hit slams the open VCA shut.
-///
-/// The bank frequencies are inharmonic on purpose (no two share a small
-/// integer ratio), so their sum beats into the dense clangy spectrum that
-/// reads as "cymbal" once everything below ~5 kHz is thrown away. METAL
-/// blends the bank against plain white noise: 1.0 is all bank (606-like
-/// ping), 0.0 is all noise (softer, tape-ish), the default sits mostly
-/// metal. All CHOICE by design — this replaces the 909's ROMs.
+const BRONZE: &Curve = &[
+    (0.3, -14.0, -16.0),
+    (0.5, -8.0, -9.0),
+    (1.0, -3.0, -7.0),
+    (3.0, -1.0, -3.5),
+    (5.0, 1.5, 1.5),
+    (8.0, -1.0, -0.5),
+    (12.5, -3.0, -1.0),
+    (18.0, -5.0, -3.0),
+];
+
 pub(super) struct Hats {
-    sample_rate: f32,
-    phases: [f32; 6],
-    pub(super) rng: u32,
-    hpf: HighPassLadder,
-    /// Post one-pole high-pass (~2.5 kHz): the board's coupling caps into
-    /// the VCA add another corner on top of the swept ladder, and the
-    /// bank's fundamentals must be gone-gone, not just -60 dB.
-    post_hp: f32,
-    lp: f32, // gentle top rolloff so the bank doesn't saw at the ear
-    pub(super) ch_env: f32,
-    ch_coef: f32,
-    pub(super) oh_env: f32,
-    pub(super) oh_coef: f32,
-    oh_fast: f32, // the open hat's initial transient stage
-    accent_ch: f32,
-    pub(super) accent_oh: f32,
+    pub(super) plate: Cymbal,
+    stick: Stick,
+    rng: u32,
+    /// Where the foot wants the pedal and how far open the pair is: 0 shut,
+    /// 1 open.
+    pub(super) pedal: f32,
+    gap: f32,
     pub(super) level: f32,
     pub(super) tune: f32,
     pub(super) metal: f32,
@@ -36,28 +35,14 @@ pub(super) struct Hats {
     pub(super) oh_decay: f32,
 }
 
-/// The bank (Hz at TUNE center). Chosen inharmonic, dense above 300 Hz;
-/// the HPF keeps only their beating upper structure.
-const HAT_BANK: [f32; 6] = [325.7, 447.8, 615.6, 812.3, 1214.9, 1618.2];
-
 impl Hats {
-    pub(super) fn new(sample_rate: f32) -> Self {
-        let mut hpf = HighPassLadder::new(sample_rate);
-        hpf.set_cutoff(5200.0);
+    pub(super) fn new(sample_rate: f32, board: u32) -> Self {
         Self {
-            sample_rate,
-            phases: [0.13, 0.41, 0.71, 0.02, 0.55, 0.87],
-            rng: 0x9E37_79B1,
-            hpf,
-            post_hp: 0.0,
-            lp: 0.0,
-            ch_env: 0.0,
-            ch_coef: 0.0,
-            oh_env: 0.0,
-            oh_coef: 0.0,
-            oh_fast: 0.0,
-            accent_ch: 0.0,
-            accent_oh: 0.0,
+            plate: Cymbal::new(sample_rate, 330.0, BRONZE, 5 + board),
+            stick: Stick::new(sample_rate),
+            rng: crate::rng::seed(105 + board),
+            pedal: 0.0,
+            gap: 0.0,
             level: 0.7,
             tune: 0.5,
             metal: 0.65,
@@ -67,82 +52,115 @@ impl Hats {
     }
 
     pub(super) fn trigger_closed(&mut self, vel: f32) {
-        self.accent_ch = accent_of(vel);
-        self.ch_env = (0.6 + 0.4 * self.accent_ch) * performance_gain(self.accent_ch);
-        // CH T60 ~25..140 ms
-        let t60 = 0.025 + 0.115 * self.ch_decay;
-        self.ch_coef = rc_coef(t60 / 6.91, self.sample_rate);
-        // THE CHOKE: the closed stick chokes the open hat's VCA (shared
-        // envelope hardware on the board) — the disco "tss-t"
-        if self.oh_env > 1e-4 {
-            self.oh_coef = rc_coef(0.008 / 6.91, self.sample_rate);
-        }
+        self.pedal = 0.0;
+        self.strike(vel, 1.0, 1.0, 4.0);
     }
 
     pub(super) fn trigger_open(&mut self, vel: f32) {
-        self.accent_oh = accent_of(vel);
-        self.oh_env = (0.55 + 0.45 * self.accent_oh) * performance_gain(self.accent_oh);
-        self.oh_fast = 0.5;
-        // OH T60 ~0.15..1.0 s
-        let t60 = 0.15 + 0.85 * self.oh_decay;
-        self.oh_coef = rc_coef(t60 / 6.91, self.sample_rate);
+        self.pedal = 1.0;
+        self.strike(vel, 0.46, 0.88, 2.9);
+    }
+
+    fn strike(&mut self, vel: f32, ring: f32, bloom: f32, stick: f32) {
+        let hit = performance_gain(accent_of(vel));
+        self.plate.strike(ring * hit, bloom * hit * hit);
+        self.stick.hit(stick * hit);
     }
 
     #[inline]
-    pub(super) fn render(&mut self) -> f32 {
-        if self.ch_env < 1e-5 && self.oh_env < 1e-5 {
-            return 0.0;
+    pub(super) fn render(&mut self) -> (f32, f32) {
+        if !self.plate.is_awake() {
+            return (0.0, 0.0);
         }
-        // Band-limit each edge before the steep hat filter: a digital
-        // discontinuity otherwise folds into the very band we keep.
-        #[inline]
-        fn edge(t: f32, dt: f32) -> f32 {
-            if t < dt {
-                -(1.0 - t / dt).powi(2)
-            } else if t > 1.0 - dt {
-                (1.0 + (t - 1.0) / dt).powi(2)
-            } else {
-                0.0
-            }
+        if self.plate.turn_due() {
+            // The pair closes in about 4 ms
+            self.gap += (self.pedal - self.gap) * 0.153;
+            let gap = self.gap;
+            // 1/T60 at 5 kHz: shut 0.06..0.56 s, open 0.17..1.5 s by the
+            // knobs (0.85 s at noon, a 909's)
+            let shut = 1.0 / (0.06 + 0.5 * self.ch_decay);
+            // Bronze alone rings 3 s at 5 kHz and half that at 12; a hand
+            // or the stand takes the rest
+            let hand = (1.0 / (0.17 + 1.35 * self.oh_decay) - 0.325).max(0.0);
+            let slam = 50.0 * (gap - self.pedal).max(0.0);
+            self.plate.turn(
+                (0.75 + 0.6 * self.tune) / 1.05,
+                // METAL: ringing lines at 1, a wash at 0
+                1.3 * (1.0 - self.metal),
+                |khz| {
+                    let shut = shut * (0.93 + 0.0028 * khz * khz);
+                    let open = hand + 0.1 + 0.045 * khz;
+                    shut + (open - shut) * gap + slam
+                },
+            );
         }
-        let tune_mult = 0.75 + 0.6 * self.tune;
-        let mut bank = 0.0;
-        for (i, f) in HAT_BANK.iter().enumerate() {
-            let dt = f * tune_mult / self.sample_rate;
-            let t = (self.phases[i] + dt).fract();
-            self.phases[i] = t;
-            let square = if t < 0.5 { 1.0 } else { -1.0 };
-            bank += square + edge(t, dt) - edge((t + 0.5).fract(), dt);
+        let (left, right) = self.plate.step();
+        let stick = self.stick.step(white(&mut self.rng));
+        let level = 0.31 * self.level;
+        ((left + 0.46 * stick) * level, (right + 0.54 * stick) * level)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Ring;
+    use super::*;
+
+    const SR: f32 = 48000.0;
+
+    fn hats(open: bool, vel: f32, seconds: f32) -> Vec<f32> {
+        let mut h = Hats::new(SR, 0);
+        if open {
+            h.trigger_open(vel);
+        } else {
+            h.trigger_closed(vel);
         }
-        bank /= 6.0;
-        let noise = white(&mut self.rng);
-        let source = bank * self.metal + noise * (1.0 - self.metal);
+        let n = (seconds * SR) as usize;
+        (0..n).map(|_| h.render()).map(|(l, r)| l + r).collect()
+    }
 
-        // 909 post-processing: steep high-pass (TUNE rides the corner),
-        // then the two VCAs off the shared source
-        self.hpf.set_cutoff(5200.0 * (0.7 + 0.6 * self.tune));
-        let bright = self.hpf.process(source);
-        let hp_k = 1.0 - (-std::f32::consts::TAU * 2500.0 / self.sample_rate).exp();
-        self.post_hp += hp_k * (bright - self.post_hp);
-        let bright = bright - self.post_hp;
-        // Top rolloff rides the accent: soft hats are duller, not just
-        // quieter — same stick-energy physics as the snare coupling.
-        // A dead open hat must not keep a soft closed hat bright forever.
-        let acc = (self.ch_env * self.accent_ch + self.oh_env * self.accent_oh)
-            / (self.ch_env + self.oh_env).max(1e-9);
-        // After the stick transient the diffuse metal wash is darker.
-        let glint = (self.ch_env + self.oh_fast * 2.0).min(1.0);
-        let lp_fc = (8200.0 + 5000.0 * glint) * (0.43 + 0.57 * acc);
-        let lp_k = 1.0 - (-std::f32::consts::TAU * lp_fc / self.sample_rate).exp();
-        self.lp += lp_k * (bright - self.lp);
+    /// Energy around `hz` between two times in ms, in dB.
+    fn band(x: &[f32], hz: f32, ms: std::ops::Range<usize>) -> f32 {
+        let mut ring = Ring::new(SR, hz, 0.004);
+        let y: Vec<f32> = x.iter().map(|&v| ring.step(v)).collect();
+        let y = &y[ms.start * 48..ms.end * 48];
+        10.0 * (y.iter().map(|v| v * v).sum::<f32>() / y.len() as f32).log10()
+    }
 
-        self.ch_env *= self.ch_coef;
-        self.oh_env *= self.oh_coef;
-        // The open hat's two-stage decay: a fast sizzle settling into the
-        // long ring (audible on every 909 record's off-beat)
-        self.oh_fast *= rc_coef(0.030, self.sample_rate);
-        let env = self.ch_env + self.oh_env * (1.0 + self.oh_fast);
+    /// The old bank was gone below 4 kHz and had one spectrum from first
+    /// to last sample; bronze has a body, and its top dies first.
+    #[test]
+    fn a_hat_has_a_body_and_loses_its_top_first() {
+        let x = hats(true, 1.0, 0.6);
+        let body = band(&x, 1500.0, 10..60) - band(&x, 8000.0, 10..60);
+        assert!((-30.0..-5.0).contains(&body), "1.5 kHz against 8 kHz: {body:.1} dB");
+        let fall = |hz| band(&x, hz, 50..100) - band(&x, hz, 350..450);
+        let (low, high) = (fall(1500.0), fall(12500.0));
+        assert!(high > low + 3.0, "fell {low:.1} dB at 1.5 kHz, {high:.1} at 12.5 kHz");
+    }
 
-        self.lp * env * 6.65 * self.level
+    /// A hard hit is not a soft one turned up: its highs keep arriving
+    /// after the stick.
+    #[test]
+    fn highs_bloom_only_when_hit_hard() {
+        let late = |vel| {
+            let x = hats(true, vel, 0.1);
+            band(&x, 8000.0, 12..40) - band(&x, 8000.0, 0..5)
+        };
+        let (soft, hard) = (late(0.2), late(1.0));
+        assert!(hard > soft + 3.0, "late against early: soft {soft:.1} dB, hard {hard:.1} dB");
+    }
+
+    #[test]
+    fn it_falls_silent_exactly_and_wakes_again() {
+        let mut h = Hats::new(SR, 0);
+        h.trigger_open(1.0);
+        for _ in 0..(3.0 * SR) as usize {
+            h.render();
+        }
+        assert!(!h.plate.is_awake());
+        assert_eq!(h.render(), (0.0, 0.0));
+        h.trigger_closed(0.5);
+        assert!((0..480).any(|_| h.render().0.abs() > 0.01));
     }
 }

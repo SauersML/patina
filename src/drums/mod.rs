@@ -19,13 +19,10 @@
 //   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
 //               retrigger envelope (the "flam" of many palms) into a longer
 //               reverb-tail envelope.
-//   HI-HATS     On the hardware these are 6-bit ROM samples — the one part
-//               of the 909 everyone agrees sounds "mid". Per the brief we
-//               DON'T sample: the hats here are a six-oscillator metal bank
-//               (the 808/606 lineage) pushed through the 909's own analog
-//               post-processing — steep high-pass, VCA, and the shared
-//               choke between closed and open — with a METAL knob to blend
-//               the clangy bank against pure filtered noise.
+//   HI-HATS     On the hardware these are 6-bit recordings of real hats.
+//               No recordings here: a modelled pair of cymbals instead
+//               (cymbal.rs, hats.rs), with one pedal between closed and
+//               open. METAL goes from a wash to ringing lines.
 //   (Toms and the sequencer are deliberately omitted; songs and MIDI are
 //   the sequencer.)
 //
@@ -50,9 +47,10 @@
 // service notes); the resonator center frequencies, envelope time
 // constants, and sweep depths are the documented/measured values for the
 // circuit blocks, trimmed by ear inside their service tolerances; knob
-// range extensions and the hat metal bank are labeled CHOICE.
+// range extensions are labeled CHOICE.
 
 mod clap;
+mod cymbal;
 mod hats;
 mod kick;
 mod rim;
@@ -336,13 +334,8 @@ pub const SWEEP_TIME_MAX: f32 = 2.0;
 /// brought up against the kick. Same NaN rule as `knob`.
 pub const LEVEL_MAX: f32 = 4.0;
 
-/// The hats' level reaches four times further: +24 dB over the panel's
-/// full level of 1. A closed hat is a 20-50 ms burst above 6 kHz, so
-/// matching the kick's PEAK leaves it far quieter to the ear: at
-/// LEVEL_MAX it peaked 1 dB under a default kick but its hit carried
-/// 13 dB less K-weighted energy (the loudness measure, over the hit's
-/// first 100 ms). At 16 the closed hat is within about 1 dB of the kick
-/// and the open hat has room above it.
+/// The hats' level reaches four times further, to +24 dB: old songs were
+/// written against a much quieter hat.
 pub const HH_LEVEL_MAX: f32 = 16.0;
 
 #[inline]
@@ -438,7 +431,7 @@ impl DrumMachine {
             snare: Snare::new(sample_rate),
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
-            hats: Hats::new(sample_rate),
+            hats: Hats::new(sample_rate, 0),
             noise_rng: 0x6D2B_79F5,
             drive: 0.0,
             drive_target: 0.0,
@@ -461,7 +454,7 @@ impl DrumMachine {
         if index > 0 {
             let n = index as u32;
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
-            board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
+            board.hats = Hats::new(sample_rate, n);
         }
         board
     }
@@ -499,8 +492,8 @@ impl DrumMachine {
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Rim => self.rim.amps[0],
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
-            DrumVoice::ClosedHat => self.hats.ch_env,
-            DrumVoice::OpenHat => self.hats.oh_env,
+            DrumVoice::ClosedHat => self.hats.plate.level() * (1.0 - self.hats.pedal),
+            DrumVoice::OpenHat => self.hats.plate.level() * self.hats.pedal,
             _ => 0.0,
         }
     }
@@ -523,8 +516,7 @@ impl DrumMachine {
             || self.rim.amps[0] > 1e-4
             || self.clap.burst > 1e-4
             || self.clap.tail > 1e-4
-            || self.hats.ch_env > 1e-4
-            || self.hats.oh_env > 1e-4
+            || self.hats.plate.is_awake()
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -538,11 +530,11 @@ impl DrumMachine {
         let sd = self.snare.render(noise);
         let rs = self.rim.render();
         let cp = self.clap.render(noise);
-        let hh = self.hats.render();
+        let (hh_l, hh_r) = self.hats.render();
 
         // Equal-power-ish constant pans (CHOICE, desk layout)
-        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46;
-        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54;
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh_l;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh_r;
 
         // Bus drive: the mixer channel into the red. Unity when off.
         self.drive += (self.drive_target - self.drive) * self.bus_smooth_k;
