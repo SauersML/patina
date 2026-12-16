@@ -145,6 +145,9 @@ struct AuUnit {
     /// Current value of each table entry (f32 bits), indexed like `defs`.
     /// The entry index IS the AudioUnitParameterID.
     values: Vec<AtomicU32>,
+    /// The factory patches, numbered as in the bank. The host is handed
+    /// pointers to these.
+    presets: Vec<AUPreset>,
     state: Mutex<UnitState>,
     listeners: Mutex<Vec<Listener>>,
     notifies: Mutex<Vec<RenderNotify>>,
@@ -160,10 +163,19 @@ impl AuUnit {
             .iter()
             .map(|d| AtomicU32::new(d.default_value().to_bits()))
             .collect();
+        let presets = crate::patch::FACTORY
+            .iter()
+            .enumerate()
+            .map(|(i, (name, _))| AUPreset {
+                presetNumber: i as i32,
+                presetName: cfstring(name),
+            })
+            .collect();
         Self {
             comp_instance: comp_instance as usize,
             defs,
             values,
+            presets,
             state: Mutex::new(UnitState {
                 sample_rate: 44100.0,
                 max_frames: DEFAULT_MAX_FRAMES,
@@ -355,6 +367,14 @@ impl AuUnit {
     }
 }
 
+impl Drop for AuUnit {
+    fn drop(&mut self) {
+        for preset in &self.presets {
+            unsafe { CFRelease(preset.presetName) };
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Property plumbing
 // ---------------------------------------------------------------------------
@@ -498,6 +518,7 @@ fn property_info(
             let stored = unit.state.lock().host_callbacks.len();
             global_only(stored.max(32), true)
         }
+        kAudioUnitProperty_FactoryPresets => global_only(size_of::<CFArrayRef>(), false),
         kAudioUnitProperty_PresentPreset | kAudioUnitProperty_CurrentPreset => {
             global_only(size_of::<AUPreset>(), true)
         }
@@ -764,6 +785,19 @@ unsafe extern "C" fn au_get_property(
             stored.resize(stored.len().max(32), 0);
             write_out_bytes(&stored, out_data, io_size)
         }
+        kAudioUnitProperty_FactoryPresets => {
+            gate!(CFArrayRef);
+            // (no callbacks: the entries are plain pointers, not CF objects)
+            let entries: Vec<CFTypeRef> =
+                unit.presets.iter().map(|p| p as *const AUPreset as CFTypeRef).collect();
+            let array = CFArrayCreate(
+                kCFAllocatorDefault,
+                entries.as_ptr(),
+                entries.len() as CFIndex,
+                std::ptr::null(),
+            );
+            write_out(array, out_data, io_size)
+        }
         kAudioUnitProperty_PresentPreset | kAudioUnitProperty_CurrentPreset => {
             gate!(AUPreset);
             let (number, name) = {
@@ -948,15 +982,29 @@ unsafe extern "C" fn au_set_property(
                 return kAudioUnitErr_InvalidPropertyValue;
             }
             let preset = *(in_data as *const AUPreset);
-            // No factory presets, so only user presets (negative numbers)
-            // are addressable.
-            if preset.presetNumber >= 0 {
-                return kAudioUnitErr_InvalidPropertyValue;
-            }
+            // Numbers from 0 are the factory patches. A negative one is the
+            // user's own preset, whose values arrive through ClassInfo.
+            let factory = if preset.presetNumber < 0 {
+                None
+            } else {
+                let Some((name, patch)) = crate::patch::FACTORY.get(preset.presetNumber as usize)
+                else {
+                    return kAudioUnitErr_InvalidPropertyValue;
+                };
+                let Ok(values) = host_params::patch_values(&unit.defs, patch) else {
+                    return kAudioUnitErr_InvalidPropertyValue;
+                };
+                for (i, value) in values.into_iter().enumerate() {
+                    unit.set_value(i, value);
+                }
+                Some(name.to_string())
+            };
             {
                 let mut st = unit.state.lock();
                 st.preset_number = preset.presetNumber;
-                if !preset.presetName.is_null() {
+                if let Some(name) = factory {
+                    st.preset_name = name;
+                } else if !preset.presetName.is_null() {
                     st.preset_name = cfstring_to_string(preset.presetName);
                 }
             }
@@ -1876,6 +1924,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The host's preset menu lists the factory patches, and picking one sets
+    /// the knobs to it.
+    #[test]
+    fn factory_patches_are_the_hosts_presets() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        let pick = |number: i32| unsafe {
+            let preset = AUPreset { presetNumber: number, presetName: ptr::null() };
+            au_set_property(
+                u.0,
+                kAudioUnitProperty_PresentPreset,
+                kAudioUnitScope_Global,
+                0,
+                &preset as *const AUPreset as *const c_void,
+                size_of::<AUPreset>() as u32,
+            )
+        };
+        unsafe {
+            let mut array: CFArrayRef = ptr::null();
+            let mut size = size_of::<CFArrayRef>() as u32;
+            let status = au_get_property(
+                u.0,
+                kAudioUnitProperty_FactoryPresets,
+                kAudioUnitScope_Global,
+                0,
+                &mut array as *mut CFArrayRef as *mut c_void,
+                &mut size,
+            );
+            assert_eq!(status, noErr);
+            assert_eq!(CFArrayGetCount(array) as usize, crate::patch::FACTORY.len());
+            for (i, (name, _)) in crate::patch::FACTORY.iter().enumerate() {
+                let entry = &*(CFArrayGetValueAtIndex(array, i as CFIndex) as *const AUPreset);
+                assert_eq!(entry.presetNumber, i as i32);
+                assert_eq!(cfstring_to_string(entry.presetName), *name);
+            }
+            CFRelease(array);
+        }
+        for (i, (name, patch)) in crate::patch::FACTORY.iter().enumerate() {
+            assert_eq!(pick(i as i32), noErr);
+            let want = host_params::patch_values(&unit.defs, patch).unwrap();
+            for (id, want) in want.iter().enumerate() {
+                assert_eq!(unit.value(id), *want, "{name}: `{}`", unit.defs[id].id());
+            }
+            assert_eq!(unit.state.lock().preset_name, *name);
+        }
+        assert_eq!(pick(crate::patch::FACTORY.len() as i32), kAudioUnitErr_InvalidPropertyValue);
+        assert_eq!(pick(-1), noErr);
     }
 
     /// ClassInfo is what Logic writes into project files: every value has to
