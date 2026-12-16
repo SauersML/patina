@@ -19,6 +19,7 @@
 //
 // TIME glides to a new setting over ~120 ms (the read head moving, like a
 // varispeed tape echo) instead of jumping, so automating it never clicks.
+// Before the first sound goes in there is nothing to click: it starts there.
 // The read is 4-point Hermite, so a gliding head stays clean.
 //
 // No modulation in the loop on purpose: wow belongs to the tape stage,
@@ -113,7 +114,11 @@ pub struct Echo {
     feedback: f32,
     pingpong: f32,
     time_target: f32,
-    time_samples: f32,
+    /// (f64: in f32 the last steps of a glide round to nothing, and it
+    /// stops up to 22 samples short)
+    time_samples: f64,
+    /// Whether any sound has gone into the lines yet
+    fed: bool,
     k_time: f32,
     k_lp: f32,
     k_hp: f32,
@@ -130,7 +135,8 @@ impl Echo {
             feedback: 0.35,
             pingpong: 0.0,
             time_target: 0.5 * sample_rate,
-            time_samples: 0.5 * sample_rate,
+            time_samples: 0.5 * sample_rate as f64,
+            fed: false,
             k_time: approach(TIME_GLIDE_S, sample_rate),
             k_lp: 0.0,
             k_hp: one_pole(LOOP_HP_HZ, sample_rate),
@@ -145,9 +151,13 @@ impl Echo {
         self.wet = wet.clamp(0.0, 1.0);
     }
 
-    /// Delay time, seconds. The read head glides there (TIME_GLIDE_S).
+    /// Delay time, seconds. The read head glides there (TIME_GLIDE_S), or
+    /// stands there at once while the lines are still empty.
     pub fn set_time(&mut self, seconds: f32) {
         self.time_target = seconds.clamp(0.0, MAX_TIME_S) * self.sample_rate;
+        if !self.fed {
+            self.time_samples = self.time_target as f64;
+        }
     }
 
     /// Fraction of each repeat fed back into the line (before the loop
@@ -182,13 +192,14 @@ impl Echo {
         let (input_left, input_right) = (fin(input_left), fin(input_right));
         let (send_left, send_right) = (fin(send_left), fin(send_right));
 
-        self.time_samples += self.k_time * (self.time_target - self.time_samples);
+        self.time_samples += self.k_time as f64 * (self.time_target as f64 - self.time_samples);
         let idle = self.wet == 0.0 && send_left == 0.0 && send_right == 0.0;
         let feed_l = input_left * self.wet + send_left;
         let feed_r = input_right * self.wet + send_right;
+        self.fed |= feed_l != 0.0 || feed_r != 0.0;
 
-        let tap_l = self.lines[0].read(self.time_samples);
-        let tap_r = self.lines[1].read(self.time_samples);
+        let tap_l = self.lines[0].read(self.time_samples as f32);
+        let tap_r = self.lines[1].read(self.time_samples as f32);
         let y_l = self.filters[0].process(tap_l, self.k_lp, self.k_hp);
         let y_r = self.filters[1].process(tap_r, self.k_lp, self.k_hp);
 
@@ -270,7 +281,6 @@ mod tests {
         for &(t, sr) in &[(0.375f32, 48_000.0f32), (1.2, 44_100.0), (0.25, 96_000.0)] {
             let mut echo = Echo::new(sr);
             echo.set_time(t);
-            echo.time_samples = echo.time_target; // skip the glide-in
             echo.set_feedback(0.0);
             echo.set_tone(12_000.0);
             let n = ((t + 0.2) * sr) as usize;
@@ -292,11 +302,59 @@ mod tests {
         }
     }
 
+    /// The first repeats are as far apart as the notes were (a head on the
+    /// move squeezes them, which is sharp). A change after that glides.
+    #[test]
+    fn a_fresh_echo_is_in_tune_and_glides_later() {
+        let mut echo = Echo::new(SR);
+        echo.set_time(0.125);
+        echo.set_feedback(0.0);
+        echo.set_tone(12_000.0);
+        let (gap, half_way) = (480, 6_240);
+        let out: Vec<f32> = (0..9_600)
+            .map(|i| {
+                let x = (i == 0 || i == gap) as u8 as f32;
+                echo.process_with_send(0.0, 0.0, x, 0.0).0
+            })
+            .collect();
+        let (a, _) = peak_index(out[..half_way].iter().copied());
+        let (b, _) = peak_index(out[half_way..].iter().copied());
+        assert!((half_way + b - a).abs_diff(gap) <= 1, "{a} and {}", half_way + b);
+        echo.set_time(0.5);
+        echo.process(0.0, 0.0);
+        let moved = echo.time_samples - 6_000.0;
+        assert!(moved > 0.0 && moved < 10.0, "{moved} samples in one step");
+        for _ in 0..3 * 48_000 {
+            echo.process(0.0, 0.0);
+        }
+        assert_eq!(echo.time_samples as f32, 0.5 * SR, "it arrives");
+    }
+
+    /// In a song: the first hit's echo comes when the song says.
+    #[test]
+    fn a_songs_first_echo_is_on_time() {
+        let play = |send: f32| -> Vec<f32> {
+            let song = crate::song::parse_song_text(&format!(
+                "bpm 120\ntail 0.5\ntrack k kit=909 echo_send={send}\nRS\n\
+                 automate echo_time\n0.25\nautomate echo_feedback\n0\n"
+            ))
+            .unwrap();
+            crate::song::render_offline_solo(&song, SR, None).map(|(l, _)| l).collect()
+        };
+        let onset = |x: &[f32]| {
+            let (_, top) = peak_index(x.iter().copied());
+            x.iter().position(|v| v.abs() > 0.05 * top).unwrap()
+        };
+        let dry = play(0.0);
+        let echo: Vec<f32> = play(1.0).iter().zip(&dry).map(|(a, b)| a - b).collect();
+        let late = onset(&echo) as f32 - onset(&dry) as f32 - 0.25 * SR;
+        assert!(late.abs() < 0.002 * SR, "{late} samples late");
+    }
+
     #[test]
     fn repeats_decay_by_the_feedback_and_get_darker() {
         let mut echo = Echo::new(SR);
         echo.set_time(0.3);
-        echo.time_samples = echo.time_target;
         echo.set_feedback(0.6);
         echo.set_tone(2_000.0);
         let ir: Vec<f32> = impulse_response(&mut echo, 2.0, true)
@@ -337,7 +395,6 @@ mod tests {
     fn pingpong_alternates_sides() {
         let mut echo = Echo::new(SR);
         echo.set_time(0.25);
-        echo.time_samples = echo.time_target;
         echo.set_feedback(0.7);
         echo.set_tone(12_000.0);
         echo.set_pingpong(1.0);
@@ -364,7 +421,6 @@ mod tests {
         let tail_energy = |hz: f32| {
             let mut echo = Echo::new(SR);
             echo.set_time(0.1);
-            echo.time_samples = echo.time_target;
             echo.set_feedback(0.9);
             echo.set_tone(12_000.0);
             let burst = (0.08 * SR) as usize;
