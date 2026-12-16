@@ -245,7 +245,7 @@ impl DrumVoice {
             DrumVoice::Crash => 49,     // C#2 (52, 55, 57 accepted too)
             DrumVoice::Ride => 51,      // D#2 (59 accepted too)
             DrumVoice::RideBell => 53,  // F2
-            DrumVoice::CrashChoke => 34, // A#0, which GM leaves free
+            DrumVoice::CrashChoke => 34, // A#0, which GM 1 leaves free
         }
     }
 

@@ -454,7 +454,7 @@ fn board_goes_quiet_and_reports_it() {
 /// reports silence, and the board emits NaN until it is rebuilt.
 #[test]
 fn a_non_finite_velocity_cannot_latch_the_board() {
-    for note in [0u8, 1, 2, 3, 4, 5, 36, 38, 37, 39, 42, 46, 49, 51] {
+    for note in [0u8, 1, 2, 3, 4, 5, 36, 38, 37, 39, 42, 46, 49, 51, 53] {
         let mut dm = DrumMachine::new(SR);
         dm.trigger_note(note, f32::NAN);
         for _ in 0..(0.2 * SR) as usize {
@@ -485,7 +485,7 @@ fn a_non_finite_velocity_cannot_latch_the_board() {
 fn velocity_outside_zero_to_one_is_bounded() {
     for vel in [-3.0f32, 0.0, 1.0, 9.0, f32::INFINITY, f32::NEG_INFINITY] {
         let mut dm = DrumMachine::new(SR);
-        for note in [36u8, 38, 37, 39, 42, 46, 49, 51] {
+        for note in [36u8, 38, 37, 39, 42, 46, 49, 51, 53] {
             dm.trigger_note(note, vel);
         }
         let mut peak = 0.0f32;
@@ -567,7 +567,7 @@ fn a_non_finite_knob_cannot_poison_the_board() {
     for (name, set) in knobs {
         let mut dm = DrumMachine::new(SR);
         set(&mut dm, f32::NAN);
-        for note in [36u8, 38, 37, 39, 42, 46, 49, 51] {
+        for note in [36u8, 38, 37, 39, 42, 46, 49, 51, 53] {
             dm.trigger_note(note, 1.0);
         }
         let mut peak = 0.0f32;
@@ -599,7 +599,7 @@ fn every_voice_is_stable_across_the_supported_rate_band() {
         96000.0,
         192000.0,
     ] {
-        for note in [36u8, 38, 37, 39, 42, 46, 49, 51] {
+        for note in [36u8, 38, 37, 39, 42, 46, 49, 51, 53] {
             let mut dm = DrumMachine::new(sr);
             dm.trigger_note(note, 1.0);
             let mut peak = 0.0f32;

@@ -100,7 +100,8 @@
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
 //                                # (BD SD RS CP CH OH CR RD, RB = the
 //                                # ride's bell, CX = a hand that grabs
-//                                # the crash) or GM notes; velocity
+//                                # the crash: give a last CR `tail 7`)
+//                                # or GM notes; velocity
 //                                # is the accent bus (@1 = full accent).
 //                                # Every kit=909 track is a 909 board of
 //                                # its own: its knobs (`automate

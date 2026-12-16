@@ -2188,12 +2188,12 @@ mod tests {
         drop(unsafe { Box::from_raw(song) });
     }
 
-    /// A long echo is still going after the 4 s this always used to say.
+    /// A long echo is still going when everything else has rung out.
     #[test]
     fn the_tail_covers_the_echoes() {
         let u = TestUnit::open();
         let unit = u.unit();
-        assert_eq!(unit.tail_seconds(), 4.0);
+        assert_eq!(unit.tail_seconds(), 7.0);
         for (id, value) in [("echo", 0.5), ("echo_time", 1.0), ("echo_feedback", 0.8)] {
             let at = unit.defs.iter().position(|d| d.id() == id).unwrap();
             unit.set_value(at, value);
