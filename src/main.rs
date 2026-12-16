@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use patina::midi_handler::MidiHandler;
+use patina::osc;
 use patina::song;
 use patina::ui::SynthUI;
 use patina::voice_manager::VoiceManager;
@@ -41,6 +42,7 @@ fn run<T>(
     config: &cpal::StreamConfig,
     song_path: Option<&str>,
     patch: Option<&str>,
+    osc_address: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     T: Sample + SizedSample + FromSample<f32>,
@@ -57,6 +59,10 @@ where
         }
         None => None,
     };
+    let mut osc = match osc_address {
+        Some(address) => Some(osc::listen(address, &mut engine)?),
+        None => None,
+    };
 
     let voice_manager = Arc::new(Mutex::new(engine));
     let midi = MidiHandler::new(Arc::clone(&voice_manager))?;
@@ -65,7 +71,7 @@ where
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            write_data(data, channels, &vm_clone, player.as_mut())
+            write_data(data, channels, &vm_clone, player.as_mut(), osc.as_mut())
         },
         |err| eprintln!("an error occurred on stream: {}", err),
         None,
@@ -114,14 +120,21 @@ fn write_data<T>(
     channels: usize,
     voice_manager: &Mutex<VoiceManager>,
     mut player: Option<&mut song::Player>,
+    mut osc: Option<&mut osc::Player>,
 ) where
     T: Sample + FromSample<f32>,
 {
     // Lock once per callback, not once per frame
     let mut vm = voice_manager.lock();
+    if let Some(osc) = osc.as_mut() {
+        osc.start_block();
+    }
     for frame in output.chunks_mut(channels) {
         if let Some(player) = player.as_mut() {
             player.step(&mut vm);
+        }
+        if let Some(osc) = osc.as_mut() {
+            osc.step(&mut vm);
         }
         let (left, right) = vm.render_next();
         // A mono device hears both sides
@@ -214,6 +227,8 @@ USAGE:
     patina                                   open the synth (silent until played)
     patina --play <song>                     open the synth and play a song file
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
+    patina --osc <port | address:port>       ... and let other programs play it over
+                                             Open Sound Control (also with --play)
     patina --play <song> --render <out.wav>  bounce a song offline, no audio device
     patina --play <song> --render-stems <dir>
                                              one wav per track, soloed through the
@@ -329,6 +344,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|i| args.get(i + 1))
         .cloned();
     let patch = patch.as_deref();
+    // `--osc 9000`: this machine only; `--osc 0.0.0.0:9000`: the network too
+    let osc = match args.iter().position(|a| a == "--osc") {
+        Some(i) => Some(args.get(i + 1).ok_or("--osc takes a port or address:port")?.as_str()),
+        None => None,
+    };
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
     }
@@ -386,12 +406,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = supported_config.config();
     match supported_config.sample_format() {
-        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch),
-        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch),
-        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch),
-        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch),
-        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch),
-        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch),
+        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch, osc),
+        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch, osc),
+        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch, osc),
+        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch, osc),
+        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch, osc),
+        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch, osc),
         format => Err(format!("unsupported sample format {format:?}").into()),
     }
 }

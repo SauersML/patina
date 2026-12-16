@@ -13,7 +13,7 @@ use crate::echo::Echo;
 use crate::substrate::{SlewLimiter, Substrate, SubstrateState};
 use crate::tape::Tape;
 use crate::voice::Voice;
-use crate::vox::{Syllable, VoxBox, VOX_CHANNEL};
+use crate::vox::{Boundary, LyricPhone, VoxBox, VOX_CHANNEL};
 use std::collections::{HashMap, VecDeque};
 use std::cell::UnsafeCell;
 use std::hash::{BuildHasherDefault, Hasher};
@@ -1436,6 +1436,15 @@ pub const BUS_CHANNEL_BASE: u16 =
 /// whose duck and shaper (and fader) ride the finished two-track.
 pub const MIX_CHANNEL: u16 = BUS_CHANNEL_BASE + MAX_BUSES as u16;
 
+/// Voices played by id (osc.rs): each has a channel, so a patch, a strip and
+/// a pitch of its own. A reserved block below the buses'.
+pub const OSC_VOICES: usize = 16;
+pub const OSC_CHANNEL_BASE: u16 = BUS_CHANNEL_BASE - OSC_VOICES as u16;
+
+fn is_osc_channel(channel: u16) -> bool {
+    (OSC_CHANNEL_BASE..OSC_CHANNEL_BASE + OSC_VOICES as u16).contains(&channel)
+}
+
 /// Map a channel to its group bus, if it is one (the mix is not).
 pub fn bus_for_channel(channel: u16) -> Option<usize> {
     (BUS_CHANNEL_BASE..BUS_CHANNEL_BASE + MAX_BUSES as u16)
@@ -2409,6 +2418,29 @@ impl VoiceManager {
         self.master_peak.set_release(Param::LimitRelease.clamp(seconds));
     }
 
+    /// Make room for the voices played by id, and wake the voice box if the
+    /// song left it out, so that playing them never allocates.
+    pub fn open_osc_channels(&mut self) {
+        self.vox_absent = false;
+        let room = OSC_VOICES + 1;
+        self.sounded.reserve(room);
+        self.steals.reserve(room);
+        self.pending_tune.reserve(room);
+        self.held_tune.reserve(room);
+        self.held_keys.insert(VOX_CHANNEL, Vec::with_capacity(128));
+        for i in 0..OSC_VOICES as u16 {
+            self.held_keys.insert(OSC_CHANNEL_BASE + i, Vec::with_capacity(8));
+            self.reset_channel(OSC_CHANNEL_BASE + i);
+        }
+    }
+
+    /// Give `channel` the panel's patch and a strip at rest, for a new voice.
+    pub fn reset_channel(&mut self, channel: u16) {
+        self.set_channel_params(channel, self.params);
+        let strip = ChannelMix::new(self.sample_rate);
+        *self.strip_mut(channel) = strip;
+    }
+
     /// Update one parameter on a channel and re-assert it on that
     /// channel's sounding voices — per-track automation. Master effects
     /// and noise fall through to the global path; LFO routing is local.
@@ -2528,10 +2560,9 @@ impl VoiceManager {
         // A tuned note's cents (0 in 12-TET)
         let cents = self.take_tune(channel, note);
         // From its first note on, a channel's fader moves glide
-        if self.sounded.insert(channel, ()).is_none() {
-            if let Some(m) = self.channel_mix.get_mut(&channel) {
-                m.fresh = false;
-            }
+        self.sounded.insert(channel, ());
+        if let Some(m) = self.channel_mix.get_mut(&channel) {
+            m.fresh = false;
         }
         // `duck_from=` keys: any strip keyed off this channel's notes
         for m in self.channel_mix.values_mut() {
@@ -2929,7 +2960,8 @@ impl VoiceManager {
     /// note lets go on every channel holding it.
     pub fn note_off(&mut self, note: u8) {
         if !self.key_up(note, 0) {
-            self.release_note(note, |_| true);
+            // (a voice played by id answers to its id alone)
+            self.release_note(note, |ch| !is_osc_channel(ch));
         }
     }
 
@@ -3366,8 +3398,8 @@ impl VoiceManager {
     /// Speak a syllable ahead of its note (the vowel-on-the-beat lead):
     /// the onset consonants start now; the vox note-on that follows
     /// pitches and holds the nucleus.
-    pub fn vox_speak(&mut self, syl: &Syllable, note: u8, velocity: f32) {
-        self.vox.speak(syl, note, velocity);
+    pub fn vox_speak(&mut self, phones: &[LyricPhone], boundary: Boundary, note: u8, velocity: f32) {
+        self.vox.speak(phones, boundary, note, velocity);
     }
 
     /// Load a recorded modulator (any voice) for the vocoder.

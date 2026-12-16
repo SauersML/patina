@@ -2587,7 +2587,7 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             syl,
             note,
             velocity,
-        } => vm.vox_speak(syl, *note, *velocity),
+        } => vm.vox_speak(&syl.phones, syl.boundary, *note, *velocity),
         &EventKind::Bend {
             note,
             channel,
@@ -6837,6 +6837,13 @@ fn note_pitch(key: u8, fine: Fine, tuning: Option<&crate::tuning::Tuning>) -> Op
         Fine::Key => base(),
     };
     Some(hz)
+}
+
+/// A pitch as a fractional MIDI note, for a player outside a song.
+pub(crate) fn note_from_text(s: &str) -> Result<f64, String> {
+    let (key, fine) = parse_pitch(s)?;
+    let hz = note_pitch(key, fine, None).ok_or_else(|| format!("'{s}' has no pitch"))?;
+    Ok(69.0 + 12.0 * (hz / 440.0).log2())
 }
 
 /// Where a note bend goes: a note (`>G3`, `>55`) or a signed interval in
