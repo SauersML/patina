@@ -687,6 +687,25 @@ mod tests {
         assert!(part < full * 1.5 + 1e-4, "{part} in the range, {full} in the song");
     }
 
+    /// A chord let go over the synth's sustain pedal sounds until the pedal
+    /// lifts, in a range as in the song.
+    #[test]
+    fn a_range_keeps_what_the_pedal_holds() {
+        let both = |lane: &str| {
+            let text = format!("bpm 120\ntail 14\ntrack pad\n[C3 G3]:0.5\nautomate pedal\n{lane}\n");
+            let song = parse_song_text(&text).unwrap();
+            let full: Vec<_> =
+                render_offline_solo(&song, RATE, None).skip(8 * 48000).take(4 * 48000).collect();
+            (rms(&cut(&text, range("16..24"))), rms(&full))
+        };
+        let (part, full) = both("1");
+        assert!(full > 1e-2, "the song holds the chord ({full})");
+        assert!(db(part, full).abs() < 1.5, "{part} in the range, {full} in the song");
+        // lifted at beat 4, long before the range
+        let (part, full) = both("1 1:4 0:0.1");
+        assert!(part < 1e-3 && full < 1e-3, "{part} in the range, {full} in the song");
+    }
+
     /// A solo keeps what keys and drives it, and drops the rest; its level
     /// is its stem's.
     #[test]
