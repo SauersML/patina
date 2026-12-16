@@ -232,8 +232,91 @@ fn segment(y: &[f64], penalty: f64, min_len: usize, max_len: usize) -> Vec<usize
     cuts
 }
 
-/// Detect the notes of a pitch track.
-pub fn detect(track: &PitchTrack) -> (Vec<Note>, Curves) {
+/// Borders set by hand, in take seconds. Joins are done first, so a join
+/// and a cut together move a border.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cuts {
+    /// A border here.
+    pub cut: Vec<f64>,
+    /// What is sung from the first time to the second (`names`) is one note.
+    pub join: Vec<(f64, f64)>,
+}
+
+/// A cut this close to a legato border the tuner heard moves that border: a
+/// hand puts it at the bottom of a dip, the tuner where the voice is back.
+const NUDGE_S: f64 = 0.100;
+/// A note cut shorter than this is a slip of the hand.
+const SCRAP_S: f64 = 0.030;
+/// A cut between two notes closer than this is there already.
+const CONSONANT_S: f64 = 0.100;
+
+/// Apply hand-set borders to the finished spans (from, to, legato), and
+/// say what could not be done. `pitch` is NaN where nothing is sung.
+fn recut(
+    spans: &mut Vec<(usize, usize, bool)>,
+    cuts: &Cuts,
+    pitch: &[f64],
+    hop: f64,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for &(from, to) in &cuts.join {
+        let named = |s: &(usize, usize, bool)| names(from, to, s.0 as f64 * hop, s.1 as f64 * hop);
+        let first = spans.iter().position(named);
+        let last = spans.iter().rposition(named);
+        match (first, last) {
+            (Some(first), Some(last)) if first < last => {
+                spans[first].1 = spans[last].1;
+                spans.drain(first + 1..=last);
+            }
+            _ => warnings.push(format!(
+                "tune: join @{}s..{}s finds no two notes to join",
+                from, to
+            )),
+        }
+    }
+    let nudge = (NUDGE_S / hop).round() as usize;
+    let scrap = (SCRAP_S / hop).round() as usize;
+    let by_hand: Vec<usize> = cuts.cut.iter().map(|t| (t / hop).round() as usize).collect();
+    for (t, &at) in cuts.cut.iter().zip(&by_hand) {
+        if spans.iter().any(|s| s.0 == at) {
+            continue; // there is a border already
+        }
+        let Some(k) = spans.iter().position(|s| s.0 < at && at < s.1) else {
+            let parted = spans.windows(2).any(|w| {
+                w[0].1 <= at && at < w[1].0 && ((w[1].0 - w[0].1) as f64) * hop < CONSONANT_S
+            });
+            if !parted {
+                warnings.push(format!("tune: cut @{}s: no note sounds there", t));
+            }
+            continue;
+        };
+        let (a, b, legato) = spans[k];
+        let next_legato = spans.get(k + 1).map_or(false, |s| s.2);
+        // the nearer border moves here, but never one that was set by hand:
+        // cut at both its ends, a note can be shorter than NUDGE_S
+        let moves = |border: usize, legato: bool| {
+            legato && border.abs_diff(at) <= nudge && !by_hand.contains(&border)
+        };
+        let (left, right) = (moves(a, legato), moves(b, next_legato));
+        if left && (!right || at - a <= b - at) {
+            spans[k - 1].1 = at;
+            spans[k].0 = at;
+        } else if right {
+            spans[k].1 = at;
+            spans[k + 1].0 = at;
+        } else if at - a < scrap || b - at < scrap {
+            warnings.push(format!("tune: cut @{}s is too close to the note's end", t));
+        } else {
+            spans[k].1 = at;
+            spans.insert(k + 1, (at, b, !pitch[at].is_nan()));
+        }
+    }
+    warnings
+}
+
+/// Detect the notes of a pitch track, with the borders set by hand. The
+/// strings say which of those could not be set.
+pub fn detect(track: &PitchTrack, cuts: &Cuts) -> (Vec<Note>, Curves, Vec<String>) {
     let runs = voiced_runs(track);
     let mut cv = curves(track, &runs);
     let hop = track.hop;
@@ -336,6 +419,7 @@ pub fn detect(track: &PitchTrack) -> (Vec<Note>, Curves) {
             spans.push((ra + pa, ra + pb, k > 0));
         }
     }
+    let warnings = recut(&mut spans, cuts, &cv.pitch, hop);
     // The slow line, per note: smoothed inside the note only, so the step
     // into the next note is not counted as this one's drift or vibrato
     let ranges: Vec<(usize, usize)> = spans.iter().map(|s| (s.0, s.1)).collect();
@@ -344,7 +428,7 @@ pub fn detect(track: &PitchTrack) -> (Vec<Note>, Curves) {
         .iter()
         .map(|&(a, b, joined)| measure(track, &cv, a, b, joined))
         .collect();
-    (notes, cv)
+    (notes, cv, warnings)
 }
 
 /// Re-smooth the slow line inside each [a, b) alone.
@@ -513,7 +597,7 @@ mod tests {
         for _ in 0..120 {
             c.push(7100.0);
         }
-        let (notes, _) = detect(&track_of(&c));
+        let (notes, ..) = detect(&track_of(&c), &Cuts::default());
         assert_eq!(notes.len(), 2, "{:?}", notes);
         assert!(
             (notes[0].center - 6900.0).abs() < 12.0,
@@ -536,10 +620,68 @@ mod tests {
         let mut c = vec![6000.0; 100];
         c.extend(vec![f64::NAN; 30]);
         c.extend(vec![6412.0; 100]);
-        let (notes, _) = detect(&track_of(&c));
+        let (notes, ..) = detect(&track_of(&c), &Cuts::default());
         assert_eq!(notes.len(), 2);
         assert!(!notes[1].joined);
         assert_eq!(name_of(notes[0].center), "C4");
         assert_eq!(name_of(notes[1].center), "E4+12c");
+    }
+
+    #[test]
+    fn borders_go_where_a_hand_puts_them() {
+        // C4 for 0.5 s, straight into D4 for 0.5 s, a rest, then G4
+        let mut c = vec![6000.0; 100];
+        c.extend(vec![6200.0; 100]);
+        c.extend(vec![f64::NAN; 30]);
+        c.extend(vec![6700.0; 100]);
+        let track = track_of(&c);
+        let spans = |cut: &[f64], join: &[(f64, f64)]| {
+            let cuts = Cuts {
+                cut: cut.to_vec(),
+                join: join.to_vec(),
+            };
+            let (notes, _, warnings) = detect(&track, &cuts);
+            let spans: Vec<_> = notes.iter().map(|n| (n.a, n.b, n.joined)).collect();
+            (spans, warnings.len())
+        };
+        let (heard, _) = spans(&[], &[]);
+        assert_eq!(heard.len(), 3, "{:?}", heard);
+        let border = heard[1].0;
+        let (c4, d4, g4) = (heard[0], heard[1], heard[2]);
+        // a cut in a held note makes two, the second legato
+        let halves = vec![(0, 50, false), (50, border, true), d4, g4];
+        assert_eq!(spans(&[0.25], &[]), (halves, 0));
+        // up to 100 ms beside a legato border it moves the border and leaves
+        // no crumb
+        let moved = |at: usize| vec![(0, at, false), (at, d4.1, true), g4];
+        let secs = |at: usize| at as f64 * 0.005;
+        for at in [border - 20, border - 12, border - 4, border + 4, border + 20] {
+            assert_eq!(spans(&[secs(at)], &[]), (moved(at), 0));
+        }
+        // a shorter note is cut at both its ends, in any order, wherever the
+        // tuner hears the border
+        for (a, b) in [(border - 14, border), (border - 10, border + 4), (border + 3, border + 15)] {
+            let short = vec![(0, a, false), (a, b, true), (b, d4.1, true), g4];
+            assert_eq!(spans(&[secs(a), secs(b)], &[]), (short.clone(), 0));
+            assert_eq!(spans(&[secs(b), secs(a)], &[]), (short, 0));
+        }
+        // two cuts 10 ms apart are one
+        assert_eq!(spans(&[secs(50), secs(52)], &[]).1, 1);
+        // a join takes everything between the two notes, a rest too
+        assert_eq!(spans(&[], &[(0.0, 1.0)]), (vec![(0, d4.1, false), g4], 0));
+        assert_eq!(spans(&[], &[(0.0, 1.65)]), (vec![(0, g4.1, false)], 0));
+        // joined and cut again: the border has moved
+        assert_eq!(spans(&[0.3], &[(0.0, 1.0)]), (moved(60), 0));
+        // what cannot be done is said and changes nothing
+        assert_eq!(spans(&[1.07], &[]), (vec![c4, d4, g4], 1));
+        assert_eq!(spans(&[0.01], &[]), (vec![c4, d4, g4], 1));
+        assert_eq!(spans(&[], &[(0.1, 0.2)]), (vec![c4, d4, g4], 1));
+        // cut at the consonant between two notes: done already, nothing to say
+        let mut c = vec![6000.0; 100];
+        c.extend(vec![f64::NAN; 10]);
+        c.extend(vec![6000.0; 100]);
+        let cuts = Cuts { cut: vec![0.525], ..Default::default() };
+        let (notes, _, warnings) = detect(&track_of(&c), &cuts);
+        assert_eq!((notes.len(), warnings.len()), (2, 0));
     }
 }
