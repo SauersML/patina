@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The licences of everything built into a download, from Cargo.lock.
 
-    python3 -I scripts/thank_you_notes.py app|plugin|au FOLDER [TARGET...]
+    python3 -I scripts/thank_you_notes.py app|plugin|plugin,editor|au FOLDER [TARGET...]
 
 Writes FOLDER/packages.txt (every package and the fonts in it, each with its
 licence and the text of it) and FOLDER/rust-library.html (the same for Rust's
@@ -192,6 +192,6 @@ def main(feature, folder, *targets):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3 or sys.argv[1] not in ("app", "plugin", "au"):
+    if len(sys.argv) < 3 or sys.argv[1] not in ("app", "plugin", "plugin,editor", "au"):
         sys.exit(__doc__)
     main(*sys.argv[1:])
