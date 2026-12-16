@@ -67,20 +67,27 @@ impl Display {
         }
     }
 
-    /// The value a typed text means: a number in the unit it names, or else in
-    /// the one `text` shows it in.
-    pub fn parse(self, text: &str) -> Option<f32> {
-        let text = text.trim();
+    /// The value a typed text means, on a knob from `min` to `max`. A bare
+    /// number the knob cannot reach is in the other unit it reads in: 300 is
+    /// milliseconds on a 10 s knob, and 2.5 is kHz on the cutoff. None if there
+    /// is no number, or a unit that is not the knob's.
+    pub fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
+        let text = text.trim().replace(',', ".");
         let digits = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.');
         let end = text.find(|c| !digits(c)).unwrap_or(text.len());
         let number: f32 = text[..end].parse().ok()?;
         let unit = text[end..].trim().to_ascii_lowercase();
-        Some(match self {
-            Display::Percent => number / 100.0,
-            Display::Fraction if unit == "%" => number / 100.0,
-            Display::Seconds | Display::Plain(" s") if unit == "ms" => number / 1e3,
-            Display::Hertz if unit.starts_with('k') => number * 1e3,
-            _ => number,
+        let reaches = |v: f32| (min..=max).contains(&v);
+        let bare = |other: f32| if !reaches(number) && reaches(other) { other } else { number };
+        Some(match (self, unit.as_str()) {
+            (Display::Percent, "" | "%") | (Display::Fraction, "%") => number / 100.0,
+            (Display::Seconds | Display::Plain(" s"), "ms") => number / 1e3,
+            (Display::Seconds | Display::Plain(" s"), "") => bare(number / 1e3),
+            (Display::Hertz, "k" | "khz") => number * 1e3,
+            (Display::Hertz, "") => bare(number * 1e3),
+            (Display::Seconds, "s") | (Display::Hertz, "hz") | (Display::Fraction, "") => number,
+            (Display::Plain(own), unit) if unit.is_empty() || own.trim().eq_ignore_ascii_case(unit) => number,
+            _ => return None,
         })
     }
 }
@@ -149,7 +156,7 @@ impl ParamDef {
 
     pub fn parse(&self, text: &str) -> Option<f32> {
         match self {
-            ParamDef::Float(f) => f.display.parse(text).map(|v| v.clamp(f.min, f.max)),
+            ParamDef::Float(f) => f.display.parse(text, f.min, f.max).map(|v| v.clamp(f.min, f.max)),
             ParamDef::Choice(c) => c.variants.iter().position(|v| *v == text).map(|i| i as f32),
         }
     }
@@ -936,6 +943,13 @@ mod tests {
         assert_eq!(by_id("release").parse("250ms"), Some(0.25));
         assert_eq!(by_id("volume").parse("120 %"), Some(1.0));
         assert_eq!(by_id("volume").parse("loud"), None);
+        // (typed where the knob reads 250 ms, 2.0 kHz and 0.10 Hz)
+        assert_eq!(by_id("release").parse("300"), Some(0.3));
+        assert_eq!(by_id("release").parse("3"), Some(3.0));
+        assert_eq!(by_id("cutoff").parse("2.5"), Some(2500.0));
+        assert_eq!(by_id("cutoff").parse("2,5 kHz"), Some(2500.0));
+        assert_eq!(by_id("lfo_rate").parse("0.05"), Some(0.1));
+        assert_eq!(by_id("cutoff").parse("3 st"), None);
     }
 
     /// `Seconds` and `Hertz` mean "map this control logarithmically", and

@@ -47,10 +47,10 @@ fn build_float_param(def: &FloatDef) -> FloatParam {
             max: def.max,
         },
     };
-    let display = def.display;
+    let (display, min, max) = (def.display, def.min, def.max);
     FloatParam::new(def.name, def.default, range)
         .with_value_to_string(Arc::new(move |v| display.text(v)))
-        .with_string_to_value(Arc::new(move |s| display.parse(s)))
+        .with_string_to_value(Arc::new(move |s| display.parse(s, min, max)))
 }
 
 /// One host-facing selector: the shared definition plus the nice-plug
