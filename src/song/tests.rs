@@ -3488,7 +3488,7 @@ fn duck_at_dips_on_the_listed_beats() {
     let hits = |spec: &str| {
         let mut sections = std::collections::HashMap::new();
         sections.insert("DROP".to_string(), (8.0, 10.0));
-        parse_hit_list(spec, &sections)
+        parse_hit_list(spec, &sections, &Default::default())
     };
     assert_eq!(hits("4,1,2.5").unwrap(), vec![1.0, 2.5, 4.0]);
     assert_eq!(hits("0..2/0.5").unwrap(), vec![0.0, 0.5, 1.0, 1.5]);
