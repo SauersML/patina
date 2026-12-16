@@ -696,11 +696,12 @@ impl DuckEnv {
     }
 
     /// One sample behind a level instead of a trigger: down with it as fast
-    /// as the attack lets it, and up again after the hold, at the release.
+    /// as the attack lets it (`quickest` a sample if there is none), and up
+    /// again after the hold, at the release.
     #[inline]
-    fn follow(&mut self, to: f32, times: DuckTimes) {
+    fn follow(&mut self, to: f32, quickest: f32, times: DuckTimes) {
         if to >= self.level {
-            let step = if times.attack_step > 0.0 { times.attack_step } else { 1.0 };
+            let step = if times.attack_step > 0.0 { times.attack_step } else { quickest };
             self.level = (self.level + step).min(to);
             self.hold_left = times.hold;
         } else if self.hold_left > 0 {
@@ -985,7 +986,7 @@ impl ChannelMix {
         self.duck_env.advance(self.duck_times);
         for k in &mut self.duck_keys {
             match (&mut k.env, &k.ear) {
-                (Some(env), Ear::Level(source)) => env.follow(source.depth, self.duck_times),
+                (Some(env), Ear::Level(source)) => env.follow(source.depth, source.quickest, self.duck_times),
                 (Some(env), _) => env.advance(self.duck_times),
                 (None, _) => {}
             }

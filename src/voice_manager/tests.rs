@@ -1628,3 +1628,24 @@ fn an_lfo_in_hertz_runs_free() {
     let after = vm.channel_lfos.get(&3).unwrap().modulation.1;
     assert!((after - before).abs() < 0.001, "{before} to {after}");
 }
+
+/// A loud note out of silence takes a strip that follows its level all the
+/// way down within 10 ms, and never in a step that clicks.
+#[test]
+fn a_level_key_sets_in_without_a_step() {
+    let mut key = crate::inserts::LevelKey::new(48000.0);
+    let mut env = DuckEnv::new();
+    let times = DuckTimes { attack_step: 0.0, hold: 0, decay: duck_decay_for(0.15, 48000.0) };
+    let (mut most, mut down) = (0.0f32, None);
+    for i in 0..4800 {
+        key.step(0.5, 0.5, -33.0);
+        let was = env.level;
+        env.follow(key.depth, key.quickest, times);
+        most = most.max(env.level - was);
+        if env.level >= 1.0 && down.is_none() {
+            down = Some(i);
+        }
+    }
+    assert!(most < 0.005, "a step of {most}");
+    assert!(down.is_some_and(|i| i < 480), "all the way down at sample {down:?}");
+}
