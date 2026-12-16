@@ -8,8 +8,8 @@
 //   sounds/SONG TRACK.aupreset what Patina's Audio Unit would save as a preset
 //   audio/TRACK.wav            a track that no plug-in plays yet
 //
-// A track with a `patch=` is a voice of the synth, and the Audio Unit plays
-// it. A track owns its voice and its strip and nothing else: what a patch
+// A track that plays the synth, with a `patch=` or without, is for the Audio
+// Unit. It owns its voice and its strip and nothing else: what a patch
 // says about the reverb, the chorus or the tape is not heard in a song, so
 // its preset has them out, and the song's own stand in `room`, as the plug-in's
 // knobs in the plug-in's words. Nothing in Logic plays them yet.
@@ -49,6 +49,14 @@ fn is_over_all(p: Param) -> bool {
     use Param as P;
     let glitch = matches!(p, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve);
     is_room(p) || p.is_granular() || p.is_spectral() || p.is_body() || glitch
+}
+
+/// A knob of the kits, the voice box, the tape deck or an instrument. Whatever has one comes as a recording, and `dry`
+/// leaves the knob where the song has it: in Logic it would be turned twice.
+fn is_recorded(p: Param) -> bool {
+    let kits = ["bd_", "sd_", "rs_", "cp_", "hh_", "ch_", "oh_", "tm_", "lt_", "mt_", "ht_", "dr_", "br_"];
+    let others = ["vox_", "smp_", "str_", "gtr_", "vln_", "pno_", "modal_", "plt_", "add_", "excite_"];
+    kits.iter().chain(&others).any(|part| p.name().starts_with(part))
 }
 
 /// A track's way into the room.
@@ -683,7 +691,10 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
         // (the MIDI file has the pedal and the wheel, and a track on the
         // panel its own knobs)
         let elsewhere = matches!(p, Param::SustainPedal | Param::PitchBendSemis) || seen.contains(&0);
-        if !is_over_all(p) && elsewhere {
+        // (a voice's knob without a track is the panel's, which plays nothing here. But one that is turned later on also
+        // turns the notes that every track holds just then)
+        let idle = is_voice(p) && m.points.iter().all(|point| point.0 == 0);
+        if !is_over_all(p) && (elsewhere || idle || is_recorded(p)) {
             continue;
         }
         let before = p.read(&start).or_else(|| crate::patch::init_value(p)).unwrap_or(0.0);
@@ -945,6 +956,31 @@ automate pad.cutoff
         let v = voice(&Score::of(&song, 4 * 960), &defs, 1, false).unwrap();
         let glide = v.lanes.iter().find(|lane| lane.id == "glide").unwrap();
         assert!(glide.points.iter().all(|p| p.1 <= Param::Glide.range().1), "{:?}", glide.points);
+    }
+
+    /// The song's list is what somebody still has to do in Logic. A drum knob without a track is in the recording
+    /// already, and a voice's that stands still turns nothing; one that moves, and the mod wheel, are in no file.
+    #[test]
+    fn what_a_recording_has_is_not_left_out() {
+        let song = "bpm 120\nset hh_tune=0.2 drive=0.3\ntrack pad patch=init\nC4:4\ntrack drums kit=909\nBD:1 CH:1\n\
+                    automate sd_tune\n0.2 R:1 0.8:1\nautomate resonance\n1 R:1 2:1\nautomate mod_wheel\n0 R:1 1:1\n";
+        let mut song = crate::song::parse_song_text(song).unwrap();
+        let json = folder(&song, "test", None, None).unwrap().json;
+        let (_, left_out) = json.rsplit_once(r#""leftOut": "#).unwrap();
+        for (knob, named) in [
+            ("hh_tune", false),
+            ("sd_tune", false),
+            (r#""drive"#, false),
+            ("resonance 1, moves", true),
+            ("mod_wheel 0, moves", true),
+        ] {
+            assert_eq!(left_out.contains(knob), named, "{knob} in {left_out}");
+        }
+        dry(&mut song);
+        let kept = Score::of(&song, 4 * 960).moves(0);
+        for p in [Param::HhTune, Param::SdTune] {
+            assert!(kept.iter().any(|m| m.param == p), "the recordings have lost {}", p.name());
+        }
     }
 
     /// With `--solo` a track still says what it hangs on by name, and the strip over the whole mix is still left out.
