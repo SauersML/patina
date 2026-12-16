@@ -104,6 +104,7 @@ impl Part {
                 notes: notes[first..=last].iter().map(shifted).collect(),
                 curves: Curves { pitch: cut(&an.curves.pitch), slow: cut(&an.curves.slow) },
                 runs: runs.map(|(x, y)| (x - a, y - a)).collect(),
+                sung: an.sung,
                 warnings: Vec::new(),
             },
             plans: plans[first..=last].iter().map(moved).collect(),

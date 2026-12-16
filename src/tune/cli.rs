@@ -28,6 +28,8 @@ USAGE:
 
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
+    scale=auto     the key is found in the take and printed: a guess, better
+                   written down once you know it
     leave=CENTS    only move what stands out: a note this close to its
                    scale or melody note stays as sung, a short one has more
                    room (leave=20)

@@ -383,6 +383,13 @@ time. Where a melody is written, a wrong note always moves.
 
 It is not the default, and nobody has listened to it yet.
 
+### `scale=auto`: the key from the singing
+
+Each note adds its length to its pitch class, less the further it is from a
+semitone. The major key whose seven notes hold most of that is taken; its
+relative minor has the same notes, so for tuning they are one. A take can fit
+two keys almost equally well, a fifth apart: the tuner prints both shares.
+
 ## Not done yet
 
 - Several voices at once: PSOLA needs one. Struck strings have
