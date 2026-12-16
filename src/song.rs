@@ -1445,6 +1445,7 @@ impl Param {
                 ChorusMode::IV => 4.0,
             },
             Param::Volume => v.volume,
+            Param::Width => v.width,
             Param::Detune => v.detune,
             Param::Cutoff => v.cutoff,
             Param::Resonance => v.resonance,
