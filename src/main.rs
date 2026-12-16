@@ -138,6 +138,8 @@ where
             // The WGSL sky/glass pipeline lives in egui's callback resources
             let mut ui = ui;
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
+                let by = rs.adapter.get_info();
+                println!("Window: drawn by {} ({:?})", by.name, by.backend);
                 patina::aurora_gpu::init(rs);
                 ui.set_gpu_available(true);
             }
