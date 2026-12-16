@@ -1,23 +1,23 @@
 // The plugin editor: Patina's front panel inside a host-provided window.
 // Pure egui over the shared design system (crate::panel) — the same knobs,
-// glass, and glyphs as the standalone app, laid out for the host
+// metal, and glyphs as the standalone app, laid out for the host
 // parameters in src/host_params.rs. Everything a host format needs to show
 // this panel is the `ParamHost` trait; the AU front end (src/au/cocoa.rs)
 // implements it over its parameter atomics + AUEventListener notifications,
 // and a future CLAP/VST3 editor can implement it over nice-plug's
 // GuiContext without touching this file.
 
-use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Stroke};
+use egui::{pos2, vec2, Align2, Color32, FontId, Rect};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, ParamDef};
 use crate::panel::{
     self, card, fmt_hz, fmt_pct, fmt_time, knob_sized, rail_shapes, rotary_switch, segmented,
-    sublegend, tracked, waveform_selector, Textures, CYAN, TXT_LOW,
+    sublegend, waveform_selector, Plate, TOUCH_TXT,
 };
 
-/// Logical size of the editor window; the backdrop is baked at this size.
+/// Logical size of the editor window; the plate is painted at this size.
 /// The panel now lays out the full synth surface (oscillators 1-3, the
 /// source mixer, unison, routing, and the extended reverb), so it is taller
 /// than the original four-row layout.
@@ -39,7 +39,7 @@ pub struct EditorState {
     host: Arc<dyn ParamHost>,
     defs: Vec<ParamDef>,
     index_of: HashMap<&'static str, usize>,
-    textures: Option<Textures>,
+    plate: Option<Plate>,
     /// Parameter currently inside a begin/end gesture bracket.
     active_gesture: Option<usize>,
     /// Whether the active parameter moved this frame.
@@ -54,7 +54,7 @@ impl EditorState {
             host,
             defs,
             index_of,
-            textures: None,
+            plate: None,
             active_gesture: None,
             touched: false,
         }
@@ -149,7 +149,9 @@ impl EditorState {
         let (idx, cd) = self.choice(id);
         let variants = cd.variants;
         let current = (self.host.get(idx).round().max(0.0) as usize).min(variants.len() - 1);
-        if let Some(new_index) = rotary_switch(ui, label, current, variants, true) {
+        if let Some(new_index) =
+            rotary_switch(ui, label, current, variants, current != cd.default, true)
+        {
             self.touch(idx);
             self.host.set(idx, new_index as f32);
         }
@@ -171,12 +173,10 @@ impl EditorState {
     }
 
     pub fn update(&mut self, ctx: &egui::Context) {
-        if self.textures.is_none() {
-            self.textures = Some(Textures::bake(
-                ctx,
-                EDITOR_WIDTH as usize,
-                EDITOR_HEIGHT as usize,
-            ));
+        if self.plate.is_none() {
+            panel::dress(ctx);
+            let size = [EDITOR_WIDTH as usize, EDITOR_HEIGHT as usize];
+            self.plate = Some(Plate::paint(ctx, size));
         }
 
         egui::CentralPanel::default()
@@ -185,17 +185,15 @@ impl EditorState {
                 let screen = ui.max_rect();
                 let painter = ui.painter();
 
-                // Baked aurora backdrop, edge to edge
-                if let Some(t) = &self.textures {
+                if let Some(plate) = &self.plate {
                     painter.image(
-                        t.backdrop.id(),
+                        plate.texture.id(),
                         screen,
                         Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                         Color32::WHITE,
                     );
                 }
 
-                // Graphite header rail with the wordmark
                 let rail = Rect::from_min_size(screen.min, vec2(screen.width(), 40.0));
                 for shape in rail_shapes(rail) {
                     painter.add(shape);
@@ -203,24 +201,9 @@ impl EditorState {
                 painter.text(
                     pos2(rail.left() + 16.0, rail.center().y),
                     Align2::LEFT_CENTER,
-                    tracked("Patina"),
-                    FontId::proportional(17.0),
-                    Color32::from_rgb(0xee, 0xf4, 0xf6),
-                );
-                painter.circle_filled(pos2(rail.left() + 96.0, rail.center().y), 3.0, CYAN);
-                painter.text(
-                    pos2(rail.left() + 108.0, rail.center().y),
-                    Align2::LEFT_CENTER,
-                    tracked("circuit-modeled polyphonic synthesizer"),
-                    FontId::proportional(9.0),
-                    TXT_LOW,
-                );
-                painter.line_segment(
-                    [
-                        pos2(rail.left(), rail.bottom()),
-                        pos2(rail.right(), rail.bottom()),
-                    ],
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x35, 0xdf, 0xf5, 60)),
+                    "Patina",
+                    FontId::proportional(22.0),
+                    TOUCH_TXT,
                 );
 
                 let content = Rect::from_min_max(
@@ -255,9 +238,11 @@ impl EditorState {
     }
 
     fn panel_body(&mut self, ui: &mut egui::Ui) {
-        // Cards borrow the frost cache mutably one at a time; take the
-        // textures out for the frame.
-        let mut tex = self.textures.take();
+        /// How tall the trays of row 4 are inside, so that their edges line up.
+        const ROW_4: f32 = 135.0;
+
+        // The cards look at the plate while the controls borrow `self`
+        let plate = self.plate.take();
 
         // The panel cannot be resized by the host, so it has to fit on a
         // laptop screen inside Logic's window chrome: rows are packed to fill
@@ -266,7 +251,7 @@ impl EditorState {
         // Row 1 — the three oscillators
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                card(ui, "Oscillator", tex.as_mut(), None, |ui| {
+                card(ui, "Oscillator", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.add_space(6.0);
@@ -284,7 +269,7 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Oscillator 2", tex.as_mut(), None, |ui| {
+                card(ui, "Oscillator 2", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.add_space(14.0);
@@ -295,8 +280,9 @@ impl EditorState {
                     });
                 })
             });
+            let rest = Some(ui.available_width());
             ui.vertical(|ui| {
-                card(ui, "Oscillator 3", tex.as_mut(), None, |ui| {
+                card(ui, "Oscillator 3", plate.as_ref(), rest, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.add_space(14.0);
@@ -313,7 +299,7 @@ impl EditorState {
         // Row 2 — LFO, routing, the osc-1 source mixer, unison
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                card(ui, "LFO", tex.as_mut(), None, |ui| {
+                card(ui, "LFO", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "lfo_rate", Some("Rate"), false);
                         self.pknob(ui, "lfo_shape", Some("Shape"), false);
@@ -324,7 +310,7 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Routing", tex.as_mut(), None, |ui| {
+                card(ui, "Routing", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.add_space(14.0);
@@ -337,7 +323,7 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Osc 1 Mixer", tex.as_mut(), None, |ui| {
+                card(ui, "Osc 1 Mixer", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "mix_saw", Some("Saw"), false);
                         self.pknob(ui, "mix_pulse", Some("Pulse"), false);
@@ -346,8 +332,9 @@ impl EditorState {
                     });
                 })
             });
+            let rest = Some(ui.available_width());
             ui.vertical(|ui| {
-                card(ui, "Unison", tex.as_mut(), None, |ui| {
+                card(ui, "Unison", plate.as_ref(), rest, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "unison", Some("Voices"), false);
                         self.pknob(ui, "unison_detune", Some("Detune"), false);
@@ -360,7 +347,7 @@ impl EditorState {
         // Row 3 — amplitude envelope + filter + filter envelope + echo
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                card(ui, "Amp Envelope", tex.as_mut(), None, |ui| {
+                card(ui, "Amp Envelope", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "attack", Some("Attack"), false);
                         self.pknob(ui, "decay", Some("Decay"), false);
@@ -370,7 +357,7 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Filter", tex.as_mut(), None, |ui| {
+                card(ui, "Filter", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "cutoff", Some("Cutoff"), false);
                         self.pknob(ui, "resonance", Some("Reso"), false);
@@ -381,7 +368,7 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Filter Envelope", tex.as_mut(), None, |ui| {
+                card(ui, "Filter Envelope", plate.as_ref(), None, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "filter_env", Some("Amount"), false);
                         self.pknob(ui, "filter_attack", Some("Attack"), false);
@@ -391,8 +378,9 @@ impl EditorState {
                     });
                 })
             });
+            let rest = Some(ui.available_width());
             ui.vertical(|ui| {
-                card(ui, "Echo", tex.as_mut(), None, |ui| {
+                card(ui, "Echo", plate.as_ref(), rest, |ui| {
                     ui.horizontal(|ui| {
                         self.pknob(ui, "echo", Some("Mix"), false);
                         self.pknob(ui, "echo_time", Some("Time"), false);
@@ -408,7 +396,8 @@ impl EditorState {
         // Row 4 — space (fuzz/spring/reverb) + chorus + bus compressor + tape
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
-                card(ui, "Space", tex.as_mut(), None, |ui| {
+                card(ui, "Space", plate.as_ref(), None, |ui| {
+                    ui.set_min_height(ROW_4);
                     ui.horizontal(|ui| {
                         self.pknob(ui, "fuzz", Some("Fuzz"), false);
                         self.pknob(ui, "spring", Some("Spring"), false);
@@ -421,7 +410,8 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Chorus", tex.as_mut(), None, |ui| {
+                card(ui, "Chorus", plate.as_ref(), None, |ui| {
+                    ui.set_min_height(ROW_4);
                     ui.vertical(|ui| {
                         ui.add_space(4.0);
                         self.choice_selector(ui, "chorus_mode");
@@ -437,7 +427,8 @@ impl EditorState {
             // the effects, printing to the tape. No meter here — the AU view
             // may run in another process and sees only parameters.
             ui.vertical(|ui| {
-                card(ui, "Bus Compressor", tex.as_mut(), None, |ui| {
+                card(ui, "Bus Compressor", plate.as_ref(), None, |ui| {
+                    ui.set_min_height(ROW_4);
                     ui.vertical(|ui| {
                         ui.add_space(4.0);
                         self.choice_selector(ui, "comp_in");
@@ -455,8 +446,10 @@ impl EditorState {
                     });
                 })
             });
+            let rest = Some(ui.available_width());
             ui.vertical(|ui| {
-                card(ui, "Tape", tex.as_mut(), None, |ui| {
+                card(ui, "Tape", plate.as_ref(), rest, |ui| {
+                    ui.set_min_height(ROW_4);
                     ui.horizontal(|ui| {
                         self.pknob(ui, "tape_wow", Some("Wow"), false);
                         self.pknob(ui, "tape_flutter", Some("Flutter"), false);
@@ -471,9 +464,9 @@ impl EditorState {
         // Row 5 — the 909 board. At this width the whole kit fits one line.
         card(
             ui,
-            "Rhythm Section · 909 · C-2 upward, or MIDI CH 10",
-            tex.as_mut(),
-            None,
+            "Rhythm Section · 909 · C-2 upward, or MIDI channel 10",
+            plate.as_ref(),
+            Some(ui.available_width()),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.horizontal(|ui| {
@@ -530,7 +523,7 @@ impl EditorState {
             },
         );
 
-        self.textures = tex;
+        self.plate = plate;
     }
 }
 

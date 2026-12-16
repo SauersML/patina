@@ -92,7 +92,7 @@ where
         "Patina",
         options,
         Box::new(|cc| {
-            // The WGSL sky/glass pipeline lives in egui's callback resources
+            // The WGSL sky pipeline lives in egui's callback resources
             let mut ui = ui;
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 patina::aurora_gpu::init(rs);
