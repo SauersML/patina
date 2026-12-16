@@ -42,6 +42,15 @@ fn opening(screen: Vec2) -> Rect {
     Rect::from_min_size(pos2(8.0, 8.0) + spare, size)
 }
 
+/// Is a new window on the main screen? Places are counted from that one's
+/// corner, and nobody says where another screen begins. A new window stands
+/// near the corner of its screen, so only the first third counts: a second
+/// screen, larger than the main one, may begin further in.
+fn on_main_screen(window: Rect, screen: Vec2) -> bool {
+    let near = Rect::from_min_size(Pos2::ZERO, screen / 3.0).expand(40.0);
+    near.contains(window.min)
+}
+
 /// What a new window has behind its controls: the plate, or the sky.
 const SKY_BY_DEFAULT: bool = false;
 
@@ -558,12 +567,17 @@ impl SynthUI {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             // Windows opens it anywhere, also half under the taskbar. macOS
             // fits it in above the Dock by itself
-            let screen = ctx.input(|i| i.viewport().monitor_size);
+            let (screen, window) = ctx.input(|i| {
+                let seen = i.viewport();
+                (seen.monitor_size, seen.outer_rect)
+            });
             if let Some(screen) = screen.filter(|_| !cfg!(target_os = "macos")) {
                 let place = opening(screen);
                 if cfg!(windows) || place.size() != Vec2::from(WINDOW) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(place.size()));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(place.min));
+                    if window.is_some_and(|window| on_main_screen(window, screen)) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(place.min));
+                    }
                 }
             }
             self.theme_applied = true;
@@ -1592,16 +1606,45 @@ mod tests {
         assert_eq!(opening(vec2(1920.0, 1080.0)).size(), Vec2::from(WINDOW));
     }
 
+    /// Only on the main screen is a new window moved.
+    #[test]
+    fn a_window_on_another_screen_stays_there() {
+        let moves = |x: f32, y: f32, screen: [f32; 2]| {
+            let window = Rect::from_min_size(pos2(x, y), WINDOW.into());
+            on_main_screen(window, screen.into())
+        };
+        assert!(moves(26.0, 26.0, [1024.0, 768.0]));
+        assert!(moves(-7.0, 0.0, [1366.0, 768.0]));
+        // A larger one to the right of a main screen of 1280 x 720, under it,
+        // and to its left
+        for (x, y) in [(1306.0, 26.0), (26.0, 746.0), (-2534.0, 26.0)] {
+            assert!(!moves(x, y, [2560.0, 1440.0]), "{x}, {y}");
+        }
+    }
+
     /// Every word of every page is inside the window, also of the smallest,
-    /// where no word lies on another. (The last page is the tuner's.)
+    /// where no word lies on another, with the row of a song's sounds and
+    /// without. (The last page is the tuner's.)
     #[test]
     fn everything_fits_in_the_window() {
         let song = roll::tests::Song::new("fits");
         let mut wrong = Vec::new();
-        for size in [WINDOW, WINDOW_MIN, [1800.0, 1120.0]] {
+        let sounds = ["growl", "piano"].map(|name| crate::keys::Offer {
+            name: name.to_string(),
+            channel: 1,
+            caution: None,
+        });
+        let (with, without) = (&sounds[..], &sounds[..0]);
+        for (size, offers) in [
+            (WINDOW, without),
+            (WINDOW_MIN, without),
+            (WINDOW_MIN, with),
+            ([1800.0, 1120.0], without),
+        ] {
             for page in 0..=Panel::pages().count() {
                 let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
                 let mut ui = SynthUI::new(vm);
+                ui.offers = offers.to_vec();
                 if page < Panel::pages().count() {
                     ui.show_page(page);
                 } else {
@@ -1625,7 +1668,10 @@ mod tests {
                     let at = clipped.shape.visual_bounding_rect();
                     let word = text.galley.text();
                     if !clipped.clip_rect.contains_rect(at) {
-                        wrong.push(format!("page {page}, {size:?}: `{word}` is at {at:?}"));
+                        let sounds = offers.len();
+                        wrong.push(format!(
+                            "page {page}, {size:?}, {sounds} sounds: `{word}` is at {at:?}"
+                        ));
                     }
                     if size == WINDOW_MIN {
                         words.push((word, at.shrink(1.0)));
@@ -1633,7 +1679,10 @@ mod tests {
                 }
                 for (i, (word, at)) in words.iter().enumerate() {
                     if let Some(on) = words[..i].iter().find(|other| other.1.intersects(*at)) {
-                        wrong.push(format!("page {page}: `{word}` lies on {on:?}"));
+                        let sounds = offers.len();
+                        wrong.push(format!(
+                            "page {page}, {sounds} sounds: `{word}` lies on {on:?}"
+                        ));
                     }
                 }
             }
