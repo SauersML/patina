@@ -667,11 +667,11 @@ fn an_edited_take_comes_in_without_the_heap() {
     let vocal = song.vocals.remove(0);
     let result = vocal.result.unwrap();
     let mut vm = VoiceManager::new(48_000.0, 10);
-    let mut player = Player::new(&mut vm, song);
+    let mut player = Player::new(&mut vm, song.clone());
     player.cue().store(true, Ordering::Relaxed);
     let tray: Arc<Tray> = Arc::default();
     let (_booth, mut speaker) = booth::open(48_000.0, Arc::clone(&tray));
-    let mut splicer = Splicer::new(tray);
+    let mut splicer = Splicer::new(song, Some(tray));
     // Before it begins, and twice in the middle of its note
     let mut crossings = Vec::new();
     for (i, up) in [100.0, 1200.0, 300.0].into_iter().enumerate() {

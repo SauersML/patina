@@ -357,9 +357,9 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
     );
     std::fs::write(&song, &text).expect("write the song");
     let song = song.to_string_lossy();
-    let vocals = patina::song::load_song(&song).expect("a song that loads").vocals;
+    let read = patina::song::load_song(&song).expect("a song that loads");
     let booth = booth::open(RATE, Default::default()).0;
-    let page = roll::Page::open(&song, vocals, booth, None).expect("a song on disk");
+    let page = roll::Page::open(&song, read, booth, None).expect("a song on disk");
 
     let mut ui = SynthUI::new(Arc::new(Mutex::new(VoiceManager::new(RATE, 10))));
     ui.set_gpu_available(gpu);

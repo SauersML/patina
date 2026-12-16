@@ -30,7 +30,7 @@ const AROUND_S: f64 = 0.25;
 const FADE_S: f32 = 0.005;
 
 /// The notes sung in one breath with note `k`: the first and the last.
-fn phrase(notes: &[Note], k: usize) -> (usize, usize) {
+pub(super) fn phrase(notes: &[Note], k: usize) -> (usize, usize) {
     let rest = |i: usize| notes[i].start - notes[i - 1].end >= REST_S;
     let first = (1..=k).rev().find(|&i| rest(i)).unwrap_or(0);
     let last = (k + 1..notes.len()).find(|&i| rest(i)).unwrap_or(notes.len()) - 1;
