@@ -116,6 +116,9 @@ const LH_LEAD_S: f64 = 0.05;
 /// apart, the lowest first: no hand puts six fingers down in one sample, and
 /// each new fret is work for the processor. A key struck alone never waits.
 const ROLL_S: f64 = 0.0014;
+/// Keys let go at the same moment leave their strings one after the other, this
+/// many samples apart: each lift is work as well.
+const LIFT_GAP: u64 = 64;
 
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
@@ -758,13 +761,17 @@ impl GuitarInstrument {
         let open = std::array::from_fn(|s| (self.spec.tuning[s] + self.spec.capo as f32).round());
         let moves = self.hands.moves(&open);
         let chord = moves.iter().flatten().filter(|&&to| to != Move::Lift).count() > 1;
+        let mut lifts = 0;
         for (s, to) in moves.into_iter().enumerate() {
             let Some(to) = to else { continue };
             // (what this string still waits for comes first)
             if let Some(waiting) = self.fingers[s].take() {
                 self.make(s, waiting);
             }
-            if chord && to != Move::Lift {
+            if to == Move::Lift {
+                self.lift(s, self.clock + lifts * LIFT_GAP);
+                lifts += 1;
+            } else if chord {
                 self.fingers[s] = Some(to);
             } else {
                 self.make(s, to);
@@ -785,19 +792,29 @@ impl GuitarInstrument {
         }
     }
 
+    /// The note on string `s` ends at sample `at`, or once its pluck has let go:
+    /// a pluck still under way would take the damping finger off the string
+    /// again and leave it ringing.
+    fn lift(&mut self, s: usize, at: u64) {
+        self.stay(s);
+        match at.max(self.released[s]) {
+            at if at > self.clock => self.queue.push((at, Action::Lift { s })),
+            _ => self.damp(s, DampHow::Lift),
+        }
+    }
+
+    /// No lift waits for string `s` any more.
+    fn stay(&mut self, s: usize) {
+        self.queue.retain(|q| !matches!(q.1, Action::Lift { s: waiting } if waiting == s));
+    }
+
     /// One finger does what it has to.
     fn make(&mut self, s: usize, to: Move) {
-        // (a note that was still to end doesn't take the new one's finger away)
-        self.queue.retain(|q| !matches!(q.1, Action::Lift { s: waiting } if waiting == s));
         if to == Move::Lift {
-            // A pluck still under way would take the damping finger off the
-            // string again and leave it ringing.
-            match self.released[s] {
-                at if at > self.clock => self.queue.push((at, Action::Lift { s })),
-                _ => self.damp(s, DampHow::Lift),
-            }
-            return;
+            return self.lift(s, self.clock);
         }
+        // (a note that was still to end doesn't take the new one's finger away)
+        self.stay(s);
         // The string has the wheels' bend before the finger comes: no note
         // glides there, and it is worked out once.
         let (semis, depth) = self.hands.sway(s);
@@ -1206,8 +1223,42 @@ mod tests {
         assert!(db(dn, pn) < -80.0, "the later passage moved");
     }
 
-    /// D and D sharp, by the force of the low string alone: whatever rings along
-    /// with it is not in there.
+    /// Six keys go up at one moment: one string is let go at once, each next one
+    /// in a later buffer of 64.
+    #[test]
+    fn a_chord_is_let_go_string_by_string() {
+        let spec = GuitarSpec {
+            preset: crate::guitar::presets::Preset::Nylon,
+            tuning: [64.0, 59.0, 55.0, 50.0, 45.0, 40.0],
+            capo: 0,
+            gauge6: Default::default(),
+            mics: None,
+            body_size: 1.0,
+            human: Default::default(),
+        };
+        let mut guitar = GuitarInstrument::new(&spec, SR as f32);
+        // (F major, a finger on every string)
+        let chord = [41, 48, 53, 57, 60, 65];
+        chord.iter().for_each(|&key| guitar.note_on(key, 0.0, 0.8));
+        let open = |guitar: &GuitarInstrument| guitar.strings.iter().filter(|s| s.fret() == 0.0).count();
+        for _ in 0..4_800 {
+            guitar.render();
+        }
+        assert_eq!(open(&guitar), 0);
+        chord.iter().for_each(|&key| guitar.note_off(key));
+        let mut let_go = Vec::new();
+        for _ in 0..STRINGS {
+            guitar.render();
+            let_go.push(open(&guitar));
+            for _ in 0..63 {
+                guitar.render();
+            }
+        }
+        assert_eq!(let_go, [1, 2, 3, 4, 5, 6]);
+    }
+
+    /// D and D sharp, by the force of the low string alone, and by the sound of
+    /// the guitar while the other strings are held still: open ones ring along.
     #[test]
     fn the_low_string_alone_sounds_d() {
         use crate::guitar::presets::Preset;
@@ -1222,18 +1273,26 @@ mod tests {
                 body_size: 1.0,
                 human: Default::default(),
             };
-            let mut guitar = GuitarInstrument::new(&spec, SR as f32);
-            for key in [38, 40, 39, 43, 38] {
-                guitar.note_on(key, 0.0, 0.7);
-                let mut force = Vec::new();
-                for _ in 0..26_400 {
-                    guitar.render();
-                    force.push(guitar.strings[STRINGS - 1].bridge_force(0.0, 0.0).0);
+            for still in [false, true] {
+                let mut guitar = GuitarInstrument::new(&spec, SR as f32);
+                if still {
+                    (0..STRINGS - 1).for_each(|s| guitar.damp(s, DampHow::Palm));
                 }
-                guitar.note_off(key);
-                let off = crate::guitar::semitones_off(&force[7_200..], SR, key as f64);
-                if off.abs() >= 0.4 {
-                    wrong.push(format!("{preset:?}, key {key}: the string is {off} semitones off"));
+                for key in [38, 40, 39, 43, 38] {
+                    guitar.note_on(key, 0.0, 0.7);
+                    let (mut force, mut sound) = (Vec::new(), Vec::new());
+                    for _ in 0..26_400 {
+                        sound.push(guitar.render().0 as f64);
+                        force.push(guitar.strings[STRINGS - 1].bridge_force(0.0, 0.0).0);
+                    }
+                    guitar.note_off(key);
+                    let off = |x: &[f64]| crate::guitar::semitones_off(&x[7_200..], SR, key as f64);
+                    let (string, whole) = (off(&force), off(&sound));
+                    let line = format!("{preset:?}, key {key}, others still {still}: string {string}, guitar {whole} semitones off");
+                    println!("{line}");
+                    if string.abs() >= 0.4 || still && whole.abs() >= 0.4 {
+                        wrong.push(line);
+                    }
                 }
             }
         }
