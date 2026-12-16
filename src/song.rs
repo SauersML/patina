@@ -428,8 +428,9 @@
 // out), limit (look-ahead brickwall limiter threshold, dBFS, -30..0, 0 =
 // out: the mix comes up by -limit and is held under the ceiling),
 // limit_ceiling (dBFS, -12..0, default -1), limit_release (seconds, default
-// 0.08). Engaged, it replaces the engine's tanh soft limit (the ceiling is
-// the bounce's true peak), and a song that sets limit < 0 or clip > 0
+// 0.08). Engaged, it replaces the engine's tanh soft limit (limit's ceiling
+// is the bounce's true peak, the wave between the samples included; clip
+// alone holds the samples), and a song that sets limit < 0 or clip > 0
 // anywhere runs it from the downbeat. The threshold is absolute: the
 // loudest peak loses about (raw mix peak - limit - ceiling) dB.
 //

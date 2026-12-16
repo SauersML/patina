@@ -4509,7 +4509,7 @@ impl VoiceManager {
             // ceiling), and the tanh soft limit gives way to a plain
             // safety clamp (tanh took a -1 dBFS ceiling down to -3 dBFS
             // and saturated everything held near it). The trim is at most
-            // 1, so the ceiling is the output's true peak.
+            // 1, so the limiter's ceiling is the output's true peak.
             let (left, right) = self.master_peak.process(left, right);
             (
                 (left * self.output_gain).clamp(-1.0, 1.0),
