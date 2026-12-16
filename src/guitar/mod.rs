@@ -26,6 +26,7 @@
 
 pub mod body;
 pub mod check;
+pub mod hands;
 pub mod presets;
 pub mod score;
 pub mod string;
