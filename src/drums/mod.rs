@@ -52,6 +52,8 @@
 // circuit blocks, trimmed by ear inside their service tolerances; knob
 // range extensions and the hat metal bank are labeled CHOICE.
 
+#[allow(dead_code)] // the break kit will play through it
+mod break_room;
 mod clap;
 mod hats;
 mod kick;
