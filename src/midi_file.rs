@@ -135,8 +135,19 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
         });
     }
 
+    // The tempo goes to the engine too, before what is played on its tick.
+    // (A change after the last event would only make the file longer.)
+    let mut timed = Vec::with_capacity(events.len() + 1);
+    let mut clocks = clock.song_clocks().peekable();
+    for e in events {
+        while let Some(c) = clocks.next_if(|c| c.time <= e.time) {
+            timed.push(c);
+        }
+        timed.push(e);
+    }
+
     Ok(Song {
-        events,
+        events: timed,
         tail_seconds: crate::song::DEFAULT_TAIL_SECONDS,
         channels: map.channels,
         vox_wav: None,
@@ -189,6 +200,8 @@ impl ChannelMap {
 struct TickClock {
     /// (start tick, seconds at start, seconds per tick), ascending
     segments: Vec<(u64, f64, f64)>,
+    /// Ticks in a beat; timecode has no beats.
+    per_beat: Option<f64>,
 }
 
 impl TickClock {
@@ -200,6 +213,7 @@ impl TickClock {
                 let per_tick = 1.0 / (fps.as_f32() as f64 * sub as f64);
                 return Ok(Self {
                     segments: vec![(0, 0.0, per_tick)],
+                    per_beat: None,
                 });
             }
             Timing::Timecode(..) => return Err("the header declares 0 ticks per frame".into()),
@@ -216,13 +230,24 @@ impl TickClock {
                 segments.push((tick, s0 + (tick - t0) as f64 * rate, per_tick));
             }
         }
-        Ok(Self { segments })
+        Ok(Self { segments, per_beat: Some(per_beat) })
     }
 
     fn seconds(&self, tick: u64) -> f64 {
         let i = self.segments.partition_point(|s| s.0 <= tick) - 1;
         let (t0, s0, rate) = self.segments[i];
         s0 + (tick - t0) as f64 * rate
+    }
+
+    /// The tempo map as the events that tell the engine, for what counts in
+    /// beats there.
+    fn song_clocks(&self) -> impl Iterator<Item = SongEvent> + '_ {
+        self.per_beat.into_iter().flat_map(move |per_beat| {
+            self.segments.iter().filter(|s| s.2 > 0.0).map(move |&(tick, time, per_tick)| SongEvent {
+                time,
+                kind: EventKind::Clock { beat: tick as f64 / per_beat, bpm: 60.0 / (per_tick * per_beat) },
+            })
+        })
     }
 }
 
@@ -281,8 +306,12 @@ mod tests {
         TrackEventKind::Meta(MetaMessage::Tempo(us_per_beat.into()))
     }
 
+    /// What a file plays, without its tempo events (they have a test of
+    /// their own).
     fn parse(bytes: &[u8]) -> Song {
-        parse_midi(bytes, ParamValues::default()).unwrap()
+        let mut song = parse_midi(bytes, ParamValues::default()).unwrap();
+        song.events.retain(|e| !matches!(e.kind, EventKind::Clock { .. }));
+        song
     }
 
     fn times(song: &Song) -> Vec<f64> {
@@ -291,6 +320,37 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9
+    }
+
+    /// The engine hears the file's tempo, so a patch that counts in beats
+    /// keeps it: before the notes of its tick, and not after the last one.
+    #[test]
+    fn the_tempo_reaches_the_engine() {
+        let clocks = |bytes: &[u8]| -> Vec<(usize, f64, f64, f64)> {
+            let song = parse_midi(bytes, ParamValues::default()).unwrap();
+            let clock = |(i, e): (usize, &SongEvent)| match e.kind {
+                EventKind::Clock { beat, bpm } => Some((i, e.time, beat, bpm)),
+                _ => None,
+            };
+            song.events.iter().enumerate().filter_map(clock).collect()
+        };
+        let notes = || {
+            vec![(0, on(0, 60, 100)), (960, off(0, 60)), (0, on(0, 62, 100)), (480, off(0, 62))]
+        };
+        // two beats at 60 BPM, then 120, and a change long after the end
+        let tempos = vec![(0, tempo(1_000_000)), (960, tempo(500_000)), (9_600, tempo(250_000))];
+        let got = clocks(&smf(Format::Parallel, metrical(480), vec![tempos, notes()]));
+        // clock, on, clock, off, on, off
+        let want = [(0, 0.0, 0.0, 60.0), (2, 2.0, 2.0, 120.0)];
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!(g.0 == w.0 && close(g.1, w.1) && close(g.2, w.2) && close(g.3, w.3), "{got:?}");
+        }
+        // a file that names none plays at 120; timecode has no beats
+        let silent = clocks(&smf(Format::SingleTrack, metrical(480), vec![notes()]));
+        assert!(silent.len() == 1 && close(silent[0].3, 120.0), "{silent:?}");
+        let film = clocks(&smf(Format::SingleTrack, Timing::Timecode(Fps::Fps25, 40), vec![notes()]));
+        assert!(film.is_empty(), "{film:?}");
     }
 
     #[test]
