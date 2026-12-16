@@ -1,0 +1,285 @@
+//! The looking glass: photographs Patina's panels without opening a window,
+//! so a change to how they look comes with a picture.
+//!
+//!     cargo run --release --features editor --example looking_glass -- <out dir>
+//!
+//! The app is drawn as the window draws it, by egui's wgpu renderer into an
+//! offscreen texture (Mesa's lavapipe will do; without any adapter the app is
+//! drawn on its CPU fallback path). The plugin editor is drawn by
+//! `patina::raster`, the software rasteriser the Audio Unit uses. Each picture
+//! also prints what its last frame cost and when the panel asked to be drawn
+//! again, which is what an open window costs while nothing moves.
+
+use eframe::egui::{self, pos2, vec2, FullOutput, Rect};
+use eframe::egui_wgpu::{RenderState, ScreenDescriptor, WgpuConfiguration};
+use eframe::wgpu;
+use parking_lot::Mutex;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use patina::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
+use patina::raster::Raster;
+use patina::ui::SynthUI;
+use patina::voice_manager::VoiceManager;
+
+const RATE: f32 = 48_000.0;
+const FPS: f32 = 30.0;
+
+/// Draws one egui frame into RGBA8 pixels.
+trait Camera {
+    fn develop(&mut self, ctx: &egui::Context, frame: FullOutput, px: [u32; 2]) -> Vec<u8>;
+}
+
+impl Camera for Raster {
+    fn develop(&mut self, ctx: &egui::Context, frame: FullOutput, px: [u32; 2]) -> Vec<u8> {
+        self.update_textures(&frame.textures_delta);
+        let prims = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        self.resize(px[0] as usize, px[1] as usize);
+        self.clear([0x0a, 0x11, 0x14]);
+        self.paint(&prims, frame.pixels_per_point);
+        self.fb.clone()
+    }
+}
+
+struct Gpu(RenderState);
+
+impl Gpu {
+    fn new() -> Option<Self> {
+        let config = WgpuConfiguration::default();
+        let instance = pollster::block_on(config.wgpu_setup.new_instance());
+        let create = RenderState::create(&config, &instance, None, None, 1, true);
+        let rs = pollster::block_on(create).ok()?;
+        println!("adapter: {}", rs.adapter.get_info().name);
+        patina::aurora_gpu::init(&rs);
+        Some(Self(rs))
+    }
+}
+
+impl Camera for Gpu {
+    fn develop(&mut self, ctx: &egui::Context, frame: FullOutput, px: [u32; 2]) -> Vec<u8> {
+        let (device, queue) = (&self.0.device, &self.0.queue);
+        let mut renderer = self.0.renderer.write();
+        for (id, delta) in &frame.textures_delta.set {
+            renderer.update_texture(device, queue, *id, delta);
+        }
+        let prims = ctx.tessellate(frame.shapes, frame.pixels_per_point);
+        let screen = ScreenDescriptor {
+            size_in_pixels: px,
+            pixels_per_point: frame.pixels_per_point,
+        };
+        let size = wgpu::Extent3d {
+            width: px[0],
+            height: px[1],
+            depth_or_array_layers: 1,
+        };
+        let film = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.0.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let stride = (px[0] * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (stride * px[1]) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut commands = renderer.update_buffers(device, queue, &mut encoder, &prims, &screen);
+        {
+            let view = film.create_view(&Default::default());
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            renderer.render(&mut pass.forget_lifetime(), &prims, &screen);
+        }
+        encoder.copy_texture_to_buffer(
+            film.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        commands.push(encoder.finish());
+        queue.submit(commands);
+        for id in &frame.textures_delta.free {
+            renderer.free_texture(id);
+        }
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |mapped| mapped.expect("readback"));
+        device.poll(wgpu::Maintain::Wait);
+        let rows = buffer.slice(..).get_mapped_range();
+        rows.chunks_exact(stride as usize)
+            .flat_map(|row| &row[..px[0] as usize * 4])
+            .copied()
+            .collect()
+    }
+}
+
+/// Runs `frames` frames of `panel` at 30 Hz and keeps the last as
+/// `<dir>/<name>.png`. `events(n)` is what the player does before frame n.
+fn photograph(
+    out: &Path,
+    camera: &mut dyn Camera,
+    size: [f32; 2],
+    scale: f32,
+    frames: usize,
+    mut events: impl FnMut(usize) -> Vec<egui::Event>,
+    mut panel: impl FnMut(&egui::Context),
+) {
+    let ctx = egui::Context::default();
+    let px = size.map(|side| (side * scale).round() as u32);
+    for n in 0..frames {
+        let mut input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(size[0], size[1]))),
+            time: Some((n as f32 / FPS) as f64),
+            focused: true,
+            events: events(n),
+            ..Default::default()
+        };
+        let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        window.native_pixels_per_point = Some(scale);
+
+        let laid_out = Instant::now();
+        let frame = ctx.run(input, &mut panel);
+        let laid_out = laid_out.elapsed();
+        let again = frame.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        let drawn = Instant::now();
+        let rgba = camera.develop(&ctx, frame, px);
+        let drawn = drawn.elapsed();
+        if n + 1 == frames {
+            write_png(out, px, &rgba);
+            println!(
+                "{:<28} {:>4}x{:<4} layout {:>6.2} ms, draw {:>7.2} ms, next frame in {again:?}",
+                out.file_name().unwrap().to_string_lossy(),
+                px[0],
+                px[1],
+                laid_out.as_secs_f64() * 1e3,
+                drawn.as_secs_f64() * 1e3,
+            );
+        }
+    }
+}
+
+fn write_png(path: &Path, px: [u32; 2], rgba: &[u8]) {
+    let file = std::io::BufWriter::new(std::fs::File::create(path).expect("create picture"));
+    let mut png = png::Encoder::new(file, px[0], px[1]);
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    let mut png = png.write_header().expect("write picture");
+    png.write_image_data(rgba).expect("write picture");
+}
+
+/// The app's window. `playing` holds a chord over a kick with the filter
+/// down and the bus compressor in, so every meter has something to say.
+fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, playing: bool) {
+    let vm = Arc::new(Mutex::new(VoiceManager::new(RATE, 10)));
+    let mut ui = SynthUI::new(vm.clone());
+    ui.set_gpu_available(gpu);
+    if playing {
+        let mut vm = vm.lock();
+        let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
+                     comp_in 1\ncomp_threshold -30";
+        patina::patch::apply(&mut vm, knobs).expect("a patch the engine knows");
+        for note in [48, 55, 60, 64, 71] {
+            vm.note_on(note, 0.8);
+        }
+    }
+    let frames = if playing { 46 } else { 90 };
+    photograph(
+        out,
+        camera,
+        size,
+        scale,
+        frames,
+        |_| Vec::new(),
+        |ctx| {
+            {
+                let mut vm = vm.lock();
+                let beat = (ctx.input(|i| i.time) * 2.0).fract() < 1.0 / FPS as f64;
+                if playing && beat {
+                    let kick = patina::drums::note_from_name("BD").unwrap();
+                    vm.note_on_channel(kick, 0.9, patina::drums::DRUM_CHANNEL);
+                }
+                for _ in 0..(RATE / FPS) as usize {
+                    vm.render_next();
+                }
+            }
+            ui.update(ctx);
+        },
+    );
+}
+
+/// A plugin host that remembers what the panel sets.
+struct Shelf(Mutex<Vec<f32>>);
+
+impl ParamHost for Shelf {
+    fn get(&self, index: usize) -> f32 {
+        self.0.lock()[index]
+    }
+    fn set(&self, index: usize, value: f32) {
+        self.0.lock()[index] = value;
+    }
+    fn begin_gesture(&self, _index: usize) {}
+    fn end_gesture(&self, _index: usize) {}
+}
+
+fn plugin(out: &Path, scale: f32, pointer: Option<egui::Pos2>) {
+    let defs = patina::host_params::param_defs();
+    let values = defs.iter().map(|d| d.default_value()).collect();
+    let mut editor = EditorState::new(Arc::new(Shelf(Mutex::new(values))));
+    let size = [EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32];
+    let hover = |_| pointer.map(egui::Event::PointerMoved).into_iter().collect();
+    photograph(out, &mut Raster::new(), size, scale, 30, hover, |ctx| {
+        editor.update(ctx)
+    });
+}
+
+fn main() {
+    let dir = std::env::args().nth(1).unwrap_or("renders/pictures".into());
+    let dir = Path::new(&dir);
+    std::fs::create_dir_all(dir).expect("create the picture folder");
+
+    let mut camera: Box<dyn Camera> = Box::new(Raster::new());
+    let gpu = Gpu::new();
+    let live = gpu.is_some();
+    if let Some(gpu) = gpu {
+        camera = Box::new(gpu);
+    }
+    // The window as it opens, as small as it goes, and on a Retina display
+    for (name, size, scale, playing) in [
+        ("app-quiet", [1380.0, 980.0], 1.0, false),
+        ("app-small", [1180.0, 840.0], 1.0, true),
+        ("app-large", [1800.0, 1120.0], 1.0, true),
+        ("app-playing@2x", [1380.0, 980.0], 2.0, true),
+    ] {
+        let out = dir.join(format!("{name}.png"));
+        app(&out, camera.as_mut(), live, size, scale, playing);
+    }
+    plugin(&dir.join("plugin.png"), 1.0, None);
+    plugin(
+        &dir.join("plugin-hover@2x.png"),
+        2.0,
+        Some(pos2(255.0, 105.0)),
+    );
+}

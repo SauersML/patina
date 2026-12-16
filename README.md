@@ -77,7 +77,7 @@ driven by one shared parameter table (`src/host_params.rs`):
   **Sauers → Patina**; keyboard voices on any MIDI channel, the 909 board on
   channel 10, and every knob automatable with Logic's parameter curves. It
   carries the **same panel as the standalone app** — the exact knobs, glass,
-  and glyphs — software-rendered (`src/editor.rs`, `src/au/raster.rs`) and
+  and glyphs — software-rendered (`src/editor.rs`, `src/raster.rs`) and
   vended as a CocoaUI view (`src/au/cocoa.rs`) that survives Logic's
   out-of-process view host by drawing through AppKit's `drawRect:` cycle.
   Build with `--no-default-features --features au`.
