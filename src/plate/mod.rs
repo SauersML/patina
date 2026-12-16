@@ -74,6 +74,33 @@ const THIN: f64 = 6.0;
 /// gain (see `Plate::given`). A plate that rings as it should needs
 /// under a hundredth: the leading takes more than it gives.
 const LENT: f64 = 0.02;
+
+// (lab only) LATE: looked at every 64 samples, as in 6829f95. OPEN: during a blow the leading is free.
+pub static LATE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn on(x: &std::sync::atomic::AtomicBool) -> bool {
+    x.load(std::sync::atomic::Ordering::Relaxed)
+}
+#[derive(Default)]
+struct Look {
+    blows: u32,
+    starts: u32,
+    jump: f64,
+    refused: u64,
+    in_blow: u64,
+    broke: u32,
+}
+impl Drop for PlateInstrument {
+    fn drop(&mut self) {
+        let k = &self.look;
+        if k.blows > 0 && std::env::var("PLATE_LOOK").is_ok() {
+            eprintln!(
+                "LOOK {:?} root {:?} modes {} hard {}: {} blows, the stretching started {} times, the biggest jump x{:.3}; refused {} gifts, {} of them during a blow; {} broke",
+                self.spec.metal, self.spec.root, self.modes.len(), self.p.hard, k.blows, k.starts, k.jump, k.refused, k.in_blow, k.broke
+            );
+        }
+    }
+}
 /// Below this output (relative to a full blow's order of 1) a plate is still.
 const STILL: f64 = 1e-6;
 
@@ -350,6 +377,7 @@ pub struct PlateInstrument {
     /// fast
     cut: (f64, f64),
     fade: f64,
+    look: Look,
 }
 
 impl Plate {
@@ -482,6 +510,7 @@ impl PlateInstrument {
             counter: 0,
             cut: (0.0, 0.0),
             fade: (-1.0 / (0.004 * sr as f64)).exp(),
+            look: Look::default(),
         }
     }
 
@@ -723,6 +752,7 @@ impl PlateInstrument {
         let momentum = BLOW * (1.0 - 0.65 * hard) * vel.powf(1.5) * 2.0 * PI * self.plates[i].hz;
         // (it is bent the furthest a quarter of a swing after a short blow)
         self.plates[i].watch = len + (self.sr / (4.0 * self.plates[i].hz)) as usize;
+        self.look.blows += 1;
         self.plates[i].blows.push(Blow {
             shape,
             n: 0,
@@ -859,6 +889,7 @@ impl PlateInstrument {
                 let (a, b) = self.step(i, input);
                 if !(a.is_finite() && b.is_finite()) {
                     // (broken: free for the next note, and nothing of it gets out)
+                    self.look.broke += 1;
                     self.plates[i].active = false;
                     continue;
                 }
@@ -940,7 +971,7 @@ impl PlateInstrument {
         // (a blow may stretch the plate within a few samples: noticed later, the
         // stretching would start with a jump, whose energy nobody struck)
         let q = &mut self.plates[i];
-        let watched = q.watch > 0 && !q.stretching && bloom > 0.0;
+        let watched = q.watch > 0 && !q.stretching && bloom > 0.0 && !on(&LATE);
         q.watch = q.watch.saturating_sub(1);
         if n % 64 != 0 && !watched {
             return;
@@ -962,6 +993,8 @@ impl PlateInstrument {
                 q.most = 2.0 * v;
                 q.given = 0.0;
                 q.whole = q.kept(1.0 / (sr * sr));
+                self.look.starts += 1;
+                self.look.jump = self.look.jump.max(q.whole / (q.whole - v / (sr * sr)));
             }
         } else if q.stretching {
             // the most it has stretched lately: it passes through nothing
@@ -1000,6 +1033,7 @@ impl PlateInstrument {
             // (the energy is just coming in: see `given`)
             q.whole = q.kept(k2);
         }
+        let struck = !q.blows.is_empty();
         for blow in &mut q.blows {
             let s = (PI * (blow.n as f64 + 0.5) / blow.len as f64).sin();
             let f = k2 * blow.amp * s * s;
@@ -1073,7 +1107,14 @@ impl PlateInstrument {
             if q.last > 0.0 {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
-                if gift <= 0.0 || q.given + gift < LENT {
+                let fine = gift <= 0.0 || q.given + gift < LENT;
+                if !fine {
+                    self.look.refused += 1;
+                    self.look.in_blow += struck as u64;
+                }
+                if struck && on(&OPEN) {
+                    q.psi = led;
+                } else if fine {
                     q.psi = led;
                     q.given = (q.given + gift).max(0.0);
                 }
@@ -1242,6 +1283,70 @@ mod tests {
             let more = left(1.0) / left(0.0);
             assert!((0.8..1.25).contains(&more), "key {key}, hard {hard}: x{more:.2}");
         }
+    }
+
+    /// (lab only) What a blow leaves in a plate that stretches, against one that does not, and how loud that is.
+    #[test]
+    fn the_look_at_the_mallet() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        for key in [33, 45, 48, 60, 69, 81, 93] {
+            for (hard, vel) in [(0.1, 0.8), (0.2, 0.8), (0.35, 0.8), (0.5, 0.8), (0.8, 0.8), (1.0, 1.0), (0.2, 0.3), (0.35, 0.3), (0.8, 0.2)] {
+                let mut line = format!("STRUCK key {key} hard {hard} vel {vel}:");
+                let mut flat = (0.0, 0.0);
+                for (name, late, bloom) in [("flat", false, 0.0), ("before", true, 1.0), ("after", false, 1.0)] {
+                    LATE.store(late, Relaxed);
+                    let mut p = PlateInstrument::new(&spec, 48000.0);
+                    p.p.hard = hard;
+                    p.p.bloom = bloom;
+                    p.note_on(key, semitones_up(key), vel);
+                    let mut peak = 0f32;
+                    let mut hear = |p: &mut PlateInstrument, n: usize| {
+                        for _ in 0..n {
+                            let (l, r) = p.render(0.0);
+                            peak = peak.max(l.abs().max(r.abs()));
+                        }
+                    };
+                    while !p.plates[0].blows.is_empty() {
+                        hear(&mut p, 1);
+                    }
+                    hear(&mut p, 96);
+                    let kept = p.plates[0].kept(1.0 / (p.sr * p.sr));
+                    hear(&mut p, 9600);
+                    if bloom == 0.0 {
+                        flat = (kept, peak as f64);
+                    } else {
+                        let (more, louder) = (kept / flat.0, 20.0 * (peak as f64 / flat.1).log10());
+                        line += &format!(" {name} energy x{more:.2} peak {louder:+.1} dB jump x{:.3} refused {}/{};", p.look.jump, p.look.in_blow, p.look.refused);
+                    }
+                }
+                println!("{line}");
+            }
+        }
+        // (twenty blows, 50 ms apart, on the same plate)
+        for (key, hard, vel) in [(66, 0.35, 0.8), (60, 0.5, 0.8), (81, 0.65, 0.8), (67, 0.65, 1.0), (45, 0.35, 0.8)] {
+            let mut line = format!("ROLL key {key} hard {hard} vel {vel}:");
+            for (name, late, open, bloom) in [("flat", false, false, 0.0), ("late", true, false, 1.0), ("limit", false, false, 1.0), ("open", false, true, 1.0)] {
+                LATE.store(late, Relaxed);
+                OPEN.store(open, Relaxed);
+                let mut p = PlateInstrument::new(&spec, 48000.0);
+                p.p.hard = hard;
+                p.p.bloom = bloom;
+                let (mut peak, mut most) = (0f32, 0f64);
+                for _ in 0..20 {
+                    p.note_on(key, semitones_up(key), vel);
+                    for _ in 0..2400 {
+                        let (l, r) = p.render(0.0);
+                        peak = peak.max(l.abs().max(r.abs()));
+                    }
+                    most = most.max(p.plates[0].kept(1.0 / (p.sr * p.sr)));
+                }
+                line += &format!(" {name} energy {most:.3e} peak {:.1} dB refused {}/{} broke {};", 20.0 * (peak / PLATE_V as f32).log10(), p.look.in_blow, p.look.refused, p.look.broke);
+            }
+            println!("{line}");
+        }
+        LATE.store(false, Relaxed);
+        OPEN.store(false, Relaxed);
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
