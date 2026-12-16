@@ -105,8 +105,11 @@
 //
 //   track beat kit=909 len=0.5   # a drum track: kit= routes it to the
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
-//                                # (BD SD RS CP CH OH LT MT HT) or GM
-//                                # notes; velocity
+//                                # (BD SD RS CP CH OH LT MT HT CR RD, RB
+//                                # = the ride's bell, CX = a hand that
+//                                # grabs the crash: give a last CR
+//                                # `tail 7`)
+//                                # or GM notes; velocity
 //                                # is the accent bus (@1 = full accent).
 //                                # Every kit=909 track is a 909 board of
 //                                # its own: its knobs (`automate
@@ -4229,7 +4232,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     }
 
     // `duck_from=NAME` keys a strip off every note of track NAME;
-    // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH LT MT HT) or one
+    // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH LT MT HT CR RD RB) or one
     // note of it; `duck_from=A,B@0.6` off several, B at 0.6 of `duck=`
     for (line_no, channel, spec) in &duck_from {
         // a strip's later duck_from= stands in for its earlier one
@@ -5423,7 +5426,7 @@ fn parse_duck_key(
         Some("onset") => KeyFilter::Onset,
         Some(p) => {
             let kit = crate::drums::kit_for_channel(source);
-            let drum = kit.map_or(Ok(None), |_| drum_named(p))?;
+            let drum = kit.and_then(|_| crate::drums::DrumVoice::from_name(p));
             match drum {
                 Some(voice) => KeyFilter::Drum(voice),
                 None => KeyFilter::Note(parse_note(p)?),
@@ -5728,18 +5731,10 @@ fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
-/// A drum by its name, or None. A drum without a sound yet is an error.
-fn drum_named(s: &str) -> Result<Option<crate::drums::DrumVoice>, String> {
-    match crate::drums::DrumVoice::from_name(s) {
-        Some(voice) if !voice.has_sound() => Err(format!("the kit has no {voice:?} yet ('{s}')")),
-        voice => Ok(voice),
-    }
-}
-
 /// Parse one note-track token into
 /// (notes, duration-in-beats, velocity, timing-shift).
 /// An empty notes list is a rest. On drum tracks the instrument names
-/// (BD SD RS CP CH OH LT MT HT) are valid notes too.
+/// (BD SD RS CP CH OH LT MT HT CR RD RB CX) are valid notes too.
 fn parse_note_token(
     token: &str,
     default_vel: f32,
@@ -5785,7 +5780,7 @@ fn parse_note_token(
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
         if drums {
-            if let Some(voice) = drum_named(s)? {
+            if let Some(voice) = crate::drums::DrumVoice::from_name(s) {
                 return Ok((voice.gm_note(), Fine::Key));
             }
         }
