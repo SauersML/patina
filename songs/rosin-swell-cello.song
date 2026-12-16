@@ -1,0 +1,6 @@
+bpm 60
+tail 1.5
+automate reverb_wet
+0
+track it cello
+R:1 D3:6@0.05>0.95 D3:4L@0.95>0.05 R:1 D4:6@0.05>0.95 D4:4L@0.95>0.05 R:1 
