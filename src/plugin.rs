@@ -14,6 +14,7 @@
 // Bundle with:
 //   cargo xtask bundle patina --release --no-default-features --features plugin
 
+use nice_plug::midi::{Channel, Key};
 use nice_plug::prelude::*;
 use parking_lot::Mutex;
 use std::num::NonZeroU32;
@@ -231,6 +232,7 @@ impl Plugin for PatinaPlugin {
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type SysExMessage = ();
+    type Editor = ();
     /// Rebuild the spare engine at this sample rate.
     type BackgroundTask = f32;
 
@@ -240,7 +242,7 @@ impl Plugin for PatinaPlugin {
             // Built and freed outside the lock: a reset meanwhile must not wait
             let mut next = Spare::new(sample_rate);
             let mut spare = spare.lock();
-            // (an `initialize` at another rate since then has its own spare)
+            // (an `activate` at another rate since then has its own spare)
             if spare.sample_rate == sample_rate {
                 std::mem::swap(&mut *spare, &mut next);
             }
@@ -253,11 +255,11 @@ impl Plugin for PatinaPlugin {
         self.params.clone()
     }
 
-    fn initialize(
+    fn activate(
         &mut self,
         _audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        context: &mut impl InitContext<Self>,
+        context: &mut impl ActivateContext<Self>,
     ) -> bool {
         // Hosts may call this several times in a row at one rate while they
         // restore a project
@@ -274,7 +276,7 @@ impl Plugin for PatinaPlugin {
     }
 
     fn reset(&mut self) {
-        // The wrapper also resets right after `initialize`
+        // The wrapper also resets right after `activate`
         if !self.played {
             return;
         }
@@ -310,19 +312,21 @@ impl Plugin for PatinaPlugin {
                 if event.timing() > sample_id as u32 {
                     break;
                 }
+                // (a host that names no channel means the keyboard)
+                let on = |channel: Channel| channel.number().unwrap_or(0);
                 match event {
                     NoteEvent::NoteOn {
-                        note,
+                        key: Key::Number(note),
                         velocity,
                         channel,
                         ..
                     } => {
-                        host_params::note_on(&mut self.vm, channel, note, velocity);
+                        host_params::note_on(&mut self.vm, on(channel), note, velocity);
                         self.quiet = 0;
                     }
-                    NoteEvent::NoteOff { note, channel, .. }
-                    | NoteEvent::Choke { note, channel, .. } => {
-                        host_params::note_off(&mut self.vm, channel, note);
+                    NoteEvent::NoteOff { key: Key::Number(note), channel, .. }
+                    | NoteEvent::Choke { key: Key::Number(note), channel, .. } => {
+                        host_params::note_off(&mut self.vm, on(channel), note);
                     }
                     // 0.5 is center; a standard wheel spans +/-2 semitones
                     NoteEvent::MidiPitchBend { value, .. } => {
@@ -493,13 +497,12 @@ mod tests {
         }
     }
 
-    /// A saved project comes back value by value, through the CLAP's own functions. clap-validator's tests for this
-    /// stop before they compare the values (see build.yml).
-    #[test]
-    fn a_saved_state_loads_into_a_fresh_plugin() {
+    /// The plugin as a CLAP host has it: made, saved and loaded through the CLAP's own functions.
+    mod hosted {
+        use super::*;
         use nice_plug::plugin::ParamValue;
         use nice_plug::wrapper::clap::{clap_host, clap_plugin, Wrapper, CLAP_VERSION};
-        use std::collections::VecDeque;
+        use std::collections::BTreeMap;
         use std::ffi::{c_char, c_void};
 
         // clap/stream.h (both directions have this shape) and clap/ext/state.h
@@ -515,25 +518,24 @@ mod tests {
             load: Door,
         }
         unsafe extern "C" fn write(stream: *const Stream, bytes: *mut c_void, size: u64) -> i64 {
-            let file = &mut *((*stream).ctx as *mut VecDeque<u8>);
-            file.extend(std::slice::from_raw_parts(bytes as *const u8, size as usize));
+            let file = &mut *((*stream).ctx as *mut Vec<u8>);
+            file.extend_from_slice(std::slice::from_raw_parts(bytes as *const u8, size as usize));
             size as i64
         }
         // (a host may hand out a few bytes at a time)
         unsafe extern "C" fn read(stream: *const Stream, bytes: *mut c_void, size: u64) -> i64 {
-            let file = &mut *((*stream).ctx as *mut VecDeque<u8>);
-            let count = file.len().min(size as usize).min(17);
-            for (i, byte) in file.drain(..count).enumerate() {
-                *(bytes as *mut u8).add(i) = byte;
-            }
-            count as i64
+            let file = &mut *((*stream).ctx as *mut &[u8]);
+            let (now, later) = file.split_at(file.len().min(size as usize).min(17));
+            std::ptr::copy_nonoverlapping(now.as_ptr(), bytes as *mut u8, now.len());
+            *file = later;
+            now.len() as i64
         }
         unsafe extern "C" fn no_extension(_: *const clap_host, _: *const c_char) -> *const c_void {
             std::ptr::null()
         }
         unsafe extern "C" fn no_request(_: *const clap_host) {}
 
-        let host = clap_host {
+        static HOST: clap_host = clap_host {
             clap_version: CLAP_VERSION,
             host_data: std::ptr::null_mut(),
             name: c"test".as_ptr(),
@@ -545,39 +547,187 @@ mod tests {
             request_process: Some(no_request),
             request_callback: Some(no_request),
         };
-        let start = || unsafe {
-            let plugin = Wrapper::<PatinaPlugin>::new(&host);
-            let raw: *const clap_plugin = plugin.clap_plugin.as_ptr();
-            assert!((*raw).init.unwrap()(raw));
-            let state = (*raw).get_extension.unwrap()(raw, c"clap.state".as_ptr()) as *const State;
-            assert!(!state.is_null());
-            (plugin, raw, state)
-        };
-        let mut file: VecDeque<u8> = VecDeque::new();
-        let ctx = &mut file as *mut VecDeque<u8> as *mut c_void;
 
-        // Every knob somewhere else than where it starts
-        let (saved, raw, state) = start();
-        let mut turned = saved.get_state_object();
-        let defaults = turned.clone();
-        for def in host_params::param_defs() {
-            match (&def, turned.params.get_mut(def.id())) {
-                (ParamDef::Float(f), Some(ParamValue::F32(v))) => *v = f.min + 0.3719 * (f.max - f.min),
-                (ParamDef::Choice(c), Some(ParamValue::I32(v))) => *v = (*v + 1) % c.variants.len() as i32,
-                (_, other) => panic!("`{}` is saved as {other:?}", def.id()),
+        pub struct Hosted {
+            plugin: Arc<Wrapper<PatinaPlugin>>,
+            state: *const State,
+        }
+
+        impl Hosted {
+            pub fn new() -> Self {
+                unsafe {
+                    let plugin = Wrapper::<PatinaPlugin>::new(&HOST);
+                    let raw: *const clap_plugin = plugin.clap_plugin.as_ptr();
+                    assert!((*raw).init.unwrap()(raw));
+                    let state = (*raw).get_extension.unwrap()(raw, c"clap.state".as_ptr()) as *const State;
+                    assert!(!state.is_null());
+                    Self { plugin, state }
+                }
+            }
+
+            pub fn save(&self) -> Vec<u8> {
+                let mut file: Vec<u8> = Vec::new();
+                let stream = Stream { ctx: &mut file as *mut Vec<u8> as *mut c_void, run: write };
+                assert!(unsafe { ((*self.state).save)(self.plugin.clap_plugin.as_ptr(), &stream) });
+                file
+            }
+
+            pub fn load(&self, mut file: &[u8]) {
+                let stream = Stream { ctx: &mut file as *mut &[u8] as *mut c_void, run: read };
+                assert!(unsafe { ((*self.state).load)(self.plugin.clap_plugin.as_ptr(), &stream) });
+            }
+
+            pub fn values(&self) -> BTreeMap<String, f32> {
+                let value = |v| match v {
+                    ParamValue::F32(v) => v,
+                    ParamValue::I32(v) => v as f32,
+                    other => panic!("saved as {other:?}"),
+                };
+                self.plugin.get_state_object().params.into_iter().map(|(id, v)| (id, value(v))).collect()
+            }
+
+            /// Every knob somewhere else than where it starts
+            pub fn turn_every_knob(&self) {
+                let mut state = self.plugin.get_state_object();
+                for def in host_params::param_defs() {
+                    match (&def, state.params.get_mut(def.id())) {
+                        (ParamDef::Float(f), Some(ParamValue::F32(v))) => *v = f.min + 0.3719 * (f.max - f.min),
+                        (ParamDef::Choice(c), Some(ParamValue::I32(v))) => *v = (*v + 1) % c.variants.len() as i32,
+                        (_, other) => panic!("`{}` is saved as {other:?}", def.id()),
+                    }
+                }
+                self.plugin.set_state_object_from_gui(state);
             }
         }
-        saved.set_state_object_from_gui(turned);
-        assert!(unsafe { ((*state).save)(raw, &Stream { ctx, run: write }) });
+    }
 
-        let (loaded, raw, state) = start();
-        assert!(unsafe { ((*state).load)(raw, &Stream { ctx, run: read }) });
-        let (saved, loaded) = (saved.get_state_object().params, loaded.get_state_object().params);
+    /// A saved project comes back value by value.
+    #[test]
+    fn a_saved_state_loads_into_a_fresh_plugin() {
+        let (saved, loaded) = (hosted::Hosted::new(), hosted::Hosted::new());
+        let start = saved.values();
+        saved.turn_every_knob();
+        loaded.load(&saved.save());
+        let (saved, loaded) = (saved.values(), loaded.values());
         for def in host_params::param_defs() {
-            let read = |values: &std::collections::BTreeMap<String, ParamValue>| format!("{:?}", values[def.id()]);
-            assert_ne!(read(&saved), read(&defaults.params), "`{}` was not turned", def.id());
-            assert_eq!(read(&loaded), read(&saved), "`{}` came back changed", def.id());
+            let id = def.id();
+            assert_ne!(saved[id], start[id], "`{id}` was not turned");
+            assert_eq!(loaded[id], saved[id], "`{id}` came back changed");
         }
+    }
+
+    /// So does one that Patina saved with nice-plug 0.1.10, every knob turned.
+    #[test]
+    fn a_state_from_the_older_nice_plug_loads() {
+        let json = include_str!("../tests/data/saved_with_nice_plug_0_1_10.json");
+        // `"attack":{"f32":3.72},` (a knob that is newer than the file isn't in it)
+        let saved = |id: &str| {
+            let (_, value) = json.split_once(&format!("\"{id}\":{{\""))?;
+            let (_, value) = value.split_once(':')?;
+            value.split_once('}')?.0.trim().parse::<f32>().ok()
+        };
+        let plugin = hosted::Hosted::new();
+        let mut file = (json.len() as u64).to_le_bytes().to_vec();
+        file.extend_from_slice(json.as_bytes());
+        plugin.load(&file);
+        let loaded = plugin.values();
+        let mut found = 0;
+        for def in host_params::param_defs() {
+            if let Some(value) = saved(def.id()) {
+                assert_eq!(loaded[def.id()], value, "`{}`", def.id());
+                found += 1;
+            }
+        }
+        assert_eq!(found, 115, "knobs in the file");
+    }
+
+    /// What a host gives `process`: a song, and notes for the next block.
+    struct Desk {
+        song: Transport,
+        api: PluginApi,
+        latency: std::cell::Cell<u32>,
+        restarts: std::cell::Cell<u32>,
+        events: Vec<PluginNoteEvent<PatinaPlugin>>,
+    }
+
+    impl ProcessContext<PatinaPlugin> for Desk {
+        fn plugin_api(&self) -> PluginApi {
+            self.api
+        }
+        fn execute_background(&self, _: f32) {}
+        fn execute_gui(&self, _: f32) {}
+        fn transport(&self) -> &Transport {
+            &self.song
+        }
+        fn next_event(&mut self) -> Option<PluginNoteEvent<PatinaPlugin>> {
+            (!self.events.is_empty()).then(|| self.events.remove(0))
+        }
+        fn try_send_event(
+            &mut self,
+            _: PluginNoteEvent<PatinaPlugin>,
+        ) -> Result<(), (PluginNoteEvent<PatinaPlugin>, nice_plug::context::process::SendEventError)> {
+            Ok(())
+        }
+        fn set_latency_samples(&self, samples: u32) {
+            self.latency.set(samples);
+        }
+        fn request_restart(&self) {
+            self.restarts.set(self.restarts.get() + 1);
+        }
+        fn set_current_voice_capacity(&self, _: u32) {}
+    }
+
+    impl Desk {
+        fn new(sample_rate: f32, api: PluginApi) -> Self {
+            Self {
+                song: Transport::new(sample_rate),
+                api,
+                latency: Default::default(),
+                restarts: Default::default(),
+                events: Vec::new(),
+            }
+        }
+
+        /// The loudest sample of a block of 512
+        fn block(&mut self, plugin: &mut PatinaPlugin) -> f32 {
+            let (mut left, mut right) = (vec![0.0f32; 512], vec![0.0f32; 512]);
+            let mut buffer = Buffer::default();
+            unsafe { buffer.set_slices(512, |channels| *channels = vec![&mut left[..], &mut right[..]]) };
+            plugin.process(&mut buffer, &mut AuxiliaryBuffers { inputs: &mut [], outputs: &mut [] }, self);
+            drop(buffer);
+            left.iter().chain(&right).fold(0.0, |peak: f32, v| {
+                assert!(v.is_finite());
+                peak.max(v.abs())
+            })
+        }
+    }
+
+    /// Loading a preset doesn't start the plugin again (since nice-plug 0.4): under a held note its values arrive like
+    /// turned knobs, and the note rings on.
+    #[test]
+    fn a_preset_loaded_under_a_held_note() {
+        let mut plugin = PatinaPlugin::default();
+        let mut desk = Desk::new(plugin.sample_rate, PluginApi::Clap);
+        desk.song.playing = true;
+        plugin.vm.note_on(57, 0.8);
+        for _ in 0..10 {
+            desk.block(&mut plugin);
+        }
+
+        for (id, position) in [("tape_wow", 0.5), ("osc1_level", 0.6), ("resonance", 0.3)] {
+            let (_, knob, _) = plugin.params.param_map().into_iter().find(|(own, ..)| own == id).unwrap();
+            unsafe { knob._internal_set_normalized_value(position) };
+        }
+        for at in 0..20 {
+            assert!(desk.block(&mut plugin) > 0.01, "silent {at} blocks after the load");
+        }
+        for (i, def) in plugin.params.defs.iter().enumerate() {
+            if let ParamDef::Float(f) = def {
+                let held = f.param.read(&plugin.vm.params).unwrap();
+                assert!((held - plugin.params.value(i)).abs() <= 1e-4 * held.abs().max(1.0), "`{}` plays {held}", f.id);
+            }
+        }
+        assert_eq!((desk.latency.get(), desk.restarts.get()), (0, 0), "the host starts the plugin again in mid-note");
     }
 
     #[test]
