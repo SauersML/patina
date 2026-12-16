@@ -1735,6 +1735,9 @@ pub struct VoiceManager {
     song_pedal: bool,
     /// What the keyboard plays, and which of its keys are down.
     hands: crate::keys::Hands,
+    /// No sound output asks for blocks. Keys and pads that begin now would all
+    /// strike at once in the next one, so they don't begin. All else passes.
+    pub nobody_listens: bool,
     /// Every key down on each channel, oldest first. On a mono channel
     /// this is the SH-101's note stack: last-note priority, and lifting
     /// the sounding key falls back to the newest key still down.
@@ -1884,6 +1887,7 @@ impl VoiceManager {
             pedal_down: false,
             song_pedal: false,
             hands: crate::keys::Hands::default(),
+            nobody_listens: false,
             held_keys,
             note_counter: 0,
             samples_rendered: 0,
@@ -1956,6 +1960,9 @@ impl VoiceManager {
     /// A key of the keyboard goes down: the panel's sound, or the track's
     /// that `play_keys_on` chose.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
+        if self.nobody_listens {
+            return;
+        }
         let (channel, before) = self.hands.press(note);
         if before != channel {
             self.note_off_channel(note, before);
@@ -2807,6 +2814,9 @@ impl VoiceManager {
     }
 
     pub fn note_on_channel(&mut self, note: u8, velocity: f32, channel: u16) {
+        if self.nobody_listens && channel == DRUM_CHANNEL {
+            return;
+        }
         // A tuned note's cents (0 in 12-TET)
         let cents = self.take_tune(channel, note);
         // From its first note on, a channel's fader moves glide
