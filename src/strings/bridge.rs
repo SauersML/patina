@@ -29,6 +29,13 @@ pub enum BridgeCoupling<const N: usize> {
 }
 
 impl<const N: usize> BridgeCoupling<N> {
+    /// Let the body work out what this bridge's feet are to its modes.
+    pub(super) fn fit(&self, body: &mut AcousticBody<N>) {
+        if let BridgeCoupling::StandingBridge(sb) = self {
+            body.fit_rock(sb.spec.bass_foot_gain, sb.spec.treble_foot_gain);
+        }
+    }
+
     /// Default direct bridge with zero saddle height (bit-exact legacy pass-through).
     pub fn direct_flat(saddle_xi: [f64; N]) -> Self {
         BridgeCoupling::Direct {
