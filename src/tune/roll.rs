@@ -1952,6 +1952,16 @@ pub(crate) mod tests {
         song.samplers[song.vocals[0].slot].data.left.clone()
     }
 
+    /// What Space has sent, and the song as it would be if the page were saved.
+    fn sent_and_saved(song: &Song, page: &Page) -> [crate::song::Song; 2] {
+        let (sent, _) = page.line.as_ref().unwrap().wished().unwrap();
+        let edited = song.0.join("edited.song");
+        std::fs::write(&edited, page.desk.text()).unwrap();
+        let saved = load_song(edited.to_str().unwrap()).unwrap();
+        std::fs::remove_file(&edited).unwrap();
+        [sent, saved]
+    }
+
     #[test]
     fn space_plays_the_edits_that_are_not_saved() {
         let song = Song::new("unsaved-space");
@@ -1964,12 +1974,8 @@ pub(crate) mod tests {
             player.drag(from, from - vec2(0.0, row), |_| {});
             sung(&player.page);
             player.press(Modifiers::NONE, Key::Space);
-            let (sent, _) = player.page.line.as_ref().unwrap().wished().unwrap();
-            let edited = song.0.join("edited.song");
-            std::fs::write(&edited, player.page.desk.text()).unwrap();
-            let saved = load_song(edited.to_str().unwrap()).unwrap();
-            std::fs::remove_file(&edited).unwrap();
-            assert!(reel(&sent) == reel(&saved) && reel(&sent) != as_read, "follows: {follows}");
+            let [sent, saved] = sent_and_saved(&song, &player.page).map(|song| reel(&song));
+            assert!(sent == saved && sent != as_read, "follows: {follows}");
             // An edit that is sung on the way: the engine before has fetched it
             let (from, row) = (player.note(0), player.view().row);
             player.drag(from, from - vec2(0.0, row), |_| {});
@@ -1993,6 +1999,23 @@ pub(crate) mod tests {
         let (sent, from) = player.page.line.as_ref().unwrap().wished().unwrap();
         assert!(sent.vocals[0].at_beat == 8.0 && reel(&sent) == reel(&load_song(&song.path()).unwrap()));
         assert!((from.unwrap() - (2.0 - BEFORE_BAR_S)).abs() < 1e-6, "{from:?}");
+        // Saved here, and edited once more before the saved song is heard
+        for (k, save) in [(2, true), (0, false)] {
+            let (from, row) = (player.note(k), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            if save {
+                player.press(Modifiers::COMMAND, Key::S);
+            }
+        }
+        let on_disk = song.text();
+        saved_elsewhere(&song, &player.page, &on_disk);
+        player.frame(vec![]);
+        assert!(player.page.unsaved() && player.page.ask.is_none());
+        sung(&player.page);
+        became(&mut player, Ok(()));
+        player.press(Modifiers::NONE, Key::Space);
+        let [sent, saved] = sent_and_saved(&song, &player.page).map(|song| reel(&song));
+        assert!(sent == saved && sent != reel(&load_song(&song.path()).unwrap()));
     }
 
     #[test]
