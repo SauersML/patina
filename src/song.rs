@@ -301,6 +301,8 @@
 //                         # start 0.2. The macros of a patch= file have
 //                         # lanes by their names too. Without a track:
 //                         # macro room reverb_wet=0..0.5
+//                         # A lane on one of its knobs says where that
+//                         # stands, and the macro moves it on from there.
 //
 //   automate bpm          # the tempo itself is a lane: ritardando,
 //     170 90:16@smooth    # accelerando, half-time snaps — beats keep

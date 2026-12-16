@@ -138,6 +138,9 @@ fn the_wheel_turns_the_macro_that_asks_for_it() {
     assert!(sound(" wheel", 0.5, 0.0) == sound(" wheel", 0.0, 0.5));
     assert!(sound(" wheel", 0.0, 0.5) == sound("", 0.0, 0.5));
     assert!(sound("", 1.0, 0.5) != sound("", 0.0, 0.5), "the vibrato is gone");
+    // (the word may stand anywhere behind the name)
+    let read = |line: &str| Wiring::of_patch(line).unwrap();
+    assert!(read("macro a=0.5 wheel cutoff=300..900 drive=1..2") == read("macro a=0.5 cutoff=300..900 drive=1..2 wheel"));
 }
 
 /// The wheel's vibrato is 75 cents on top of the patch's own, to the bit, in
