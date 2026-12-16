@@ -1,0 +1,35 @@
+name: lab lacquer
+# The app's and the plug-in's window on a real Mac, photographed (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/lacquer-mac-look"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-lacquer-mac-look
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: mkdir -p "$RUNNER_TEMP/look"
+      - name: The app
+        run: cargo build --locked --profile fast --bin patina
+      - name: The app's window
+        timeout-minutes: 6
+        run: bash lab/look.sh target/fast/patina "$RUNNER_TEMP/look"
+      - name: The CLAP's window
+        if: "!cancelled()"
+        env:
+          PATINA_PICTURE: ${{ runner.temp }}/look/plugin.png
+        run: cargo test --locked --no-default-features --features plugin,editor --test window
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: look
+          path: ${{ runner.temp }}/look
