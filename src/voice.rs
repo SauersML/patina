@@ -503,8 +503,11 @@ impl Voice {
         self.channel
     }
 
+    /// Hand the card to a track. The sung line's pitch stays with the vox
+    /// track, which sets it anew for every sample.
     pub fn set_channel(&mut self, channel: u16) {
         self.channel = channel;
+        self.cv_override = None;
     }
 
     pub fn fan_slot(&self) -> u8 {
@@ -1259,6 +1262,28 @@ mod tests {
             .map(|_| v.render_next(0.0, 1.0, 0.0, 0.0, neutral, 0.0).0)
             .collect();
         track_f0(&samples, sr, 200.0, 900.0)
+    }
+
+    /// A card that comes from the vox track plays its new track's note, not
+    /// the last pitch that was sung.
+    #[test]
+    fn a_card_leaves_the_sung_pitch_behind() {
+        let mut v = Voice::new(48000.0, 0);
+        v.set_waveform(Waveform::Sine);
+        v.set_filter_cutoff(20000.0);
+        v.set_channel(crate::vox::VOX_CHANNEL);
+        v.set_cv_override(Some(7.0 / 12.0)); // an E is sung
+        v.set_channel(1);
+        v.trigger(69, 1.0, 0, None); // A4
+        let neutral = SubstrateState {
+            pitch_mult: 1.0,
+            cutoff_oct: 0.0,
+        };
+        let samples: Vec<f32> = (0..24_000)
+            .map(|_| v.render_next(0.0, 1.0, 0.0, 0.0, neutral, 0.0).0)
+            .collect();
+        let f0 = track_f0(&samples, 48000.0, 300.0, 900.0);
+        assert!((f0 - 440.0).abs() < 8.0, "A4 plays at {f0:.1} Hz");
     }
 
     /// FM must change timbre, not tuning. Modulator an OCTAVE up so the
