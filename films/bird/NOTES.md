@@ -39,6 +39,9 @@ invisible until that note; its light is the note's.
 | 4697 | the roost | one scale, every desk at its own speed; a rope into the reeds; empty by 5100 |
 | 5009 | empty | the question once more; the F# at 5455 lights the star |
 
+## The last G
+The bow leaves it the moment it is reached, so that it dies away by itself and the F# comes alone.
+
 ## Tuning of the last chord
 The solo violin model settles about 11 cents low on this F#. Kept and finished by hand (-3 cents) so that it is a pure
 major third (measured 384.6 cents, pure is 386.3) over the D that comes in beneath it.
