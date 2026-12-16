@@ -246,11 +246,13 @@ pub(crate) struct Hands {
     channel: u16,
     offers: Vec<Offer>,
     keys: [(u16, Key); 256],
+    /// The voice box sings the song's words, not the player's.
+    pub song_sings: bool,
 }
 
 impl Default for Hands {
     fn default() -> Self {
-        Self { channel: 0, offers: Vec::new(), keys: [(0, Key::Up); 256] }
+        Self { channel: 0, offers: Vec::new(), keys: [(0, Key::Up); 256], song_sings: false }
     }
 }
 
@@ -438,6 +440,49 @@ automate lead.release
                 assert!((a / b - 1.0).abs() < 0.1, "{name}: {a} and {b}");
             } else {
                 assert!(heard[0] == heard[1], "{name}: the keys sound different");
+            }
+        }
+    }
+
+    /// The wheels are the player's, `automate bend` and `automate mod_wheel`
+    /// the song's: each turns its own notes, to the bit, and no others.
+    #[test]
+    fn the_song_and_the_player_have_their_own_wheels() {
+        const WHEELS: &str = "\
+bpm 120
+automate reverb_wet
+  0
+track lead
+  A3:1
+bounce reel from 0..1 tracks=lead
+track tape sample=@reel root=A3
+  A3:1
+";
+        for name in ["lead", "tape"] {
+            for param in [Param::PitchBendSemis, Param::ModWheel] {
+                // Who turns the wheel, if anybody: the player, or the song?
+                let listen = |on_keys: bool, by_player: Option<bool>| {
+                    let (mut vm, _, track) = stage(WHEELS, name);
+                    match by_player {
+                        Some(true) => param.apply(&mut vm, 1.0),
+                        Some(false) => dispatch(&mut vm, &EventKind::Param { param, value: 1.0, channel: 0 }),
+                        None => {}
+                    }
+                    match on_keys {
+                        true => vm.note_on(57, 0.8),
+                        false => vm.note_on_channel(57, 0.8, track),
+                    }
+                    hear(&mut vm, 0.3)
+                };
+                for on_keys in [true, false] {
+                    let still = listen(on_keys, None);
+                    assert!(peak(&still) > 1e-3, "{name} is silent");
+                    for by_player in [true, false] {
+                        let turned = listen(on_keys, Some(by_player)) != still;
+                        let what = param.name();
+                        assert_eq!(turned, on_keys == by_player, "{name}, {what}: keys {on_keys}, player {by_player}");
+                    }
+                }
             }
         }
     }

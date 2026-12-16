@@ -150,8 +150,10 @@ its on-screen knob (log where the knob is log). One chart, defined once in
 
 Pitch bend is ±2 semitones; in a host it follows the range your controller sends (RPN 0). **Program change** switches factory patches.
 Songs speak the same language — `automate bend`, `automate mod_wheel`, and
-`automate pedal` work like any other parameter. The song's pedal is not the
-player's: each holds its own notes.
+`automate pedal` work like any other parameter. The song's wheels and pedal are
+not the player's: each works on its own notes, so the pitch wheel no longer
+bends a song that plays along. Voices over OSC are the player's, singing too,
+unless the song has a singing track.
 
 ### A track's sound on the keys
 
@@ -166,7 +168,7 @@ panel's own sound. A key that is down keeps the sound it began with.
 - **Tracks**: synth voices, `additive`, `modal=`, `sample=`, `kit=909`, `guitar`, `violin` and `piano`. A `string`, a string section, a `plate`, the voice box, slices and buses can't be played yet; patina says why.
 - **Velocity** reaches all of them. The **pedal** holds what you let go; a piano moves its dampers, and the song's piano has its own `pno_pedal` lane (one without a track's name moves every piano, the keys' too). The **pitch wheel** and the mod wheel reach synth voices, the pitch wheel samples too.
 - **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` and no `spec_from=`: those would be heard with no key down. A track that feeds itself does so on the keys as well.
-- What keys and song do share: the ten voice cards of the live synth, so on a synth track a busy song can take a held key's card, or a key the song's; and the two wheels, which bend the song's synth tracks and samples too.
+- What keys and song do share: the ten voice cards of the live synth, so on a synth track a busy song can take a held key's card, or a key the song's.
 - The keys are tuned to equal temperament, whatever the track's `tuning=`, and a guitar's `damp=` stays behind. The oscillator, filter and envelope knobs on the panel set the panel's own sound, not the track's; on a synth track they do move the notes that are sounding, until the next one.
 
 ## 📡 OSC
