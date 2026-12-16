@@ -1,0 +1,65 @@
+name: one bench for all
+on:
+  push:
+    branches: ["speed-hare/one-bench-for-all"]
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tools
+        run: |
+          mkdir -p bin
+          cat > build.sh <<'END'
+          set -e
+          cp examples/performance.rs ../$1/examples/
+          (cd ../$1 && cargo build --release --no-default-features --example performance)
+          cp ../$1/target/release/examples/performance bin/$1
+          # every version is a program of its own
+          sha256sum bin/*
+          test $(sha256sum bin/* | cut -d' ' -f1 | sort -u | wc -l) = $(ls bin | wc -l)
+          END
+          sudo apt-get update -q && sudo apt-get install -y -q valgrind
+          lscpu | head -30
+      - name: Build before and after 32, and before the lanes
+        run: |
+          git worktree add -q ../older f46ff15
+          git worktree add -q ../lanes 0cb3f0f
+          git worktree add -q ../after32 41e31d6
+          for t in older lanes after32; do bash build.sh $t; done
+      - name: What 32 costs
+        run: |
+          python3 bench/live.py bin/after32 bin/lanes | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 bench/live.py --count bin/after32 bin/lanes | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: What the lanes gave
+        if: ${{ !cancelled() }}
+        run: |
+          python3 bench/live.py bin/lanes bin/older | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the faster transform, and that with the piano's work shared out
+        if: ${{ !cancelled() }}
+        run: |
+          git worktree add -q ../fft 28b1ee1
+          git worktree add -q ../bags 28b1ee1
+          git -C ../bags checkout -q 6cb6721 -- src/piano/board.rs
+          for t in fft bags; do bash build.sh $t; done
+      - name: What they give
+        if: ${{ !cancelled() }}
+        run: |
+          python3 bench/live.py bin/fft bin/after32 | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 bench/live.py bin/bags bin/fft | tee -a "$GITHUB_STEP_SUMMARY"
+          for exe in after32 fft bags; do
+            echo "== $exe"; bin/$exe piano piano-held piano-hush piano-one guitar tape-knob spectral idle
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Their tests
+        if: ${{ !cancelled() }}
+        run: |
+          cd ../bags && cargo test --release --no-default-features --lib -- piano:: spectral:: body:: 2>&1 | tail -60
