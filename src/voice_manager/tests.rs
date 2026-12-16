@@ -534,6 +534,39 @@ fn the_deepest_key_ducks_the_strip() {
     assert!(deepest.iter().all(|&n| n > 1000), "each has its turn: {deepest:?}");
 }
 
+/// A duck turned up late, by automation, dips as far as if it had been up all
+/// along: its keys and its listed hits ran the envelope meanwhile.
+#[test]
+fn a_duck_turned_up_late_is_where_it_would_have_been() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let key = DuckKey { channel: 9, filter: KeyFilter::Any, depth: 0.7, band: None };
+    let (early, late) = ([1, 2], [3, 4]);
+    for channel in early.into_iter().chain(late) {
+        vm.set_channel_param(channel, Param::DuckRelease, 0.3);
+        vm.set_channel_param(channel, Param::DuckAmount, if channel < 3 { 0.8 } else { 0.0 });
+    }
+    for keyed in [early[0], late[0]] {
+        vm.add_duck_key(keyed, key);
+    }
+    let dips = |vm: &VoiceManager| [1, 2, 3, 4].map(|c| vm.channel_mix[&c].dip);
+    run(&mut vm, 0.01);
+    assert_eq!(dips(&vm), [0.0; 4], "nothing has fired");
+    vm.note_on_channel(60, 1.0, 9);
+    for listed in [early[1], late[1]] {
+        vm.duck_hit(listed);
+    }
+    run(&mut vm, 0.05);
+    let [keyed, hit, ..] = dips(&vm);
+    assert!(keyed > 0.3 && hit > 0.5, "{keyed} {hit}");
+    assert_eq!(dips(&vm)[2..], [0.0; 2], "no amount, no dip");
+    for channel in late {
+        vm.set_channel_param(channel, Param::DuckAmount, 0.8);
+    }
+    vm.render_next();
+    let [keyed, hit, keyed_late, hit_late] = dips(&vm);
+    assert_eq!([keyed_late, hit_late], [keyed, hit]);
+}
+
 /// With no attack and no hold the envelope is the original kick duck,
 /// sample for sample: snap to 1, then `env *= decay` from the very
 /// next render.
