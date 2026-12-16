@@ -248,7 +248,9 @@ fn full_song() {
     let events = parse_song("bpm 120\ntrack a vel=0.9\nC4 E4:1 | R:2 [C3 G3]:2\n")
         .unwrap()
         .events;
-    // 4 sounding notes -> 8 events (on + off each)
+    // the tempo, then 4 sounding notes -> 8 events (on + off each)
+    assert!(matches!(events[0].kind, EventKind::Clock { beat, bpm } if beat == 0.0 && bpm == 120.0));
+    let events = &events[1..];
     assert_eq!(events.len(), 8);
     assert_eq!(events[0].time, 0.0);
     assert!(matches!(events[0].kind, EventKind::NoteOn { note: 60, .. }));
@@ -3298,31 +3300,51 @@ fn a_muted_modulator_is_heard_only_through_the_track_it_drives() {
     assert!(diff > 0.1 * energy(&a), "the FM barely moved the lead: {diff}");
 }
 
+/// A song has a tempo and the engine is told: once if it holds, and at every
+/// step of the grid where it moves.
 #[test]
-fn shapers_bring_the_song_clock_and_others_do_not() {
-    let plain = parse_song("track a\nC4:4\n").unwrap();
-    assert!(!plain
-        .events
-        .iter()
-        .any(|e| matches!(e.kind, EventKind::Clock { .. })));
-    let gated = parse_song("bpm 100\ntrack a shape=x.\nC4:4\n").unwrap();
-    let clocks: Vec<(f64, f64)> = gated
-        .events
-        .iter()
-        .filter_map(|e| match e.kind {
+fn every_song_sends_its_tempo() {
+    let clocks = |text: &str| -> Vec<(f64, f64)> {
+        let song = parse_song(text).unwrap();
+        let clock = |e: &SongEvent| match e.kind {
             EventKind::Clock { beat, bpm } => Some((beat, bpm)),
             _ => None,
-        })
-        .collect();
-    assert_eq!(clocks, vec![(0.0, 100.0)], "a steady tempo needs one clock");
-    let ramp = parse_song("bpm 100\nautomate bpm\n100 R:1 140:1\ntrack a shape=pump\nC4:4\n")
-        .unwrap();
-    let n = ramp
-        .events
-        .iter()
-        .filter(|e| matches!(e.kind, EventKind::Clock { .. }))
-        .count();
-    assert!(n > 30, "a tempo ramp re-clocks every grid step: {n}");
+        };
+        song.events.iter().filter_map(clock).collect()
+    };
+    assert_eq!(clocks("bpm 100\ntrack a\nC4:4\n"), [(0.0, 100.0)]);
+    assert_eq!(clocks("bpm 100\ntrack a shape=x.\n>2 C4:4\n"), [(0.0, 100.0)]);
+    // a beat at 100, a beat up to 140 in 32 steps, and 140 from there
+    let ramp = clocks("bpm 100\nautomate bpm\n100 R:1 140:1\ntrack a\nC4:4\n");
+    assert_eq!(ramp.len(), 1 + 32 + 1, "{ramp:?}");
+    assert_eq!((ramp[0], ramp[33]), ((0.0, 100.0), (2.0, 140.0)));
+    assert!(ramp.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1));
+}
+
+/// The clock slips in between a song's events and moves none of them: an off
+/// that ends a key right before its re-strike stays behind the knobs of its
+/// beat, where a sort would not leave it.
+#[test]
+fn the_clock_moves_no_other_event() {
+    let off = EventKind::NoteOff { note: 60, channel: 1 };
+    let on = |note| EventKind::NoteOn { note, velocity: 0.5, channel: 1 };
+    let knob = EventKind::Param { param: Param::Cutoff, value: 900.0, channel: 1 };
+    let events: Vec<RawEvent> =
+        vec![(0.0, 2, on(60)), (1.0, 1, knob), (1.0, 2, on(64)), (1.0, 0, off), (1.0, 2, on(60)), (3.0, 0, on(1))];
+    // 120 for a beat, then up to 121
+    let grid: Vec<f32> = (0..200).map(|i| if i <= 32 { 120.0 } else { 121.0 }).collect();
+    let all = with_tempo(events.clone(), &grid, 3.0);
+    let is_clock = |e: &RawEvent| matches!(e.2, EventKind::Clock { .. });
+    let at: Vec<usize> = (0..all.len()).filter(|&i| is_clock(&all[i])).collect();
+    // at the downbeat, before the first note; at beat 1, behind the knob and
+    // before the notes; and a step later, where the tempo has arrived
+    assert_eq!(at, [0, 3, 7]);
+    let rest: Vec<RawEvent> = all.into_iter().filter(|e| !is_clock(e)).collect();
+    assert_eq!(format!("{rest:?}"), format!("{events:?}"));
+}
+
+#[test]
+fn a_shape_is_checked() {
     assert!(parse_song("track a shape=x?\nC4\n").is_err());
     assert!(parse_song("track a shape_beats=2\nC4\n").is_err());
 }
@@ -3344,13 +3366,40 @@ fn an_lfo_in_beats_keeps_the_tempo_of_the_song() {
     assert!(20.0 * (open / shut).log10() > 10.0, "open {open}, shut {shut}");
 }
 
-/// The knob may come from a track's patch instead of the song.
+/// A patch with an LFO in beats, on the keys over a song that has nothing of
+/// the kind, swings at the song's tempo.
 #[test]
-fn a_patch_with_an_lfo_in_beats_needs_the_clock() {
-    let in_hertz = ParamValues { lfo_rate: 6.0, lfo_filter: 1.0, ..Default::default() };
-    let in_beats = ParamValues { lfo_per_beat: 3.0, ..in_hertz };
-    assert!(!counts_in_beats(&[], &[in_hertz]));
-    assert!(counts_in_beats(&[], &[in_hertz, in_beats]));
+fn keys_over_a_song_keep_its_tempo() {
+    let mut vm = VoiceManager::new(48_000.0, 4);
+    let song = parse_song("bpm 140\ntrack a\n>12 C2:1\n").unwrap();
+    let mut player = Player::new(&mut vm, song);
+    for (param, value) in [
+        (Param::ReverbWet, 0.0),
+        (Param::Sustain, 1.0),
+        (Param::Cutoff, 300.0),
+        (Param::LfoFilter, 4.0),
+        (Param::LfoPerBeat, 1.0),
+    ] {
+        param.apply(&mut vm, value);
+    }
+    // the silence before the downbeat, then a key with it
+    for _ in 0..=(LEAD_IN_S * 48_000.0) as usize {
+        player.step(&mut vm);
+        vm.render_next();
+    }
+    vm.note_on(60, 0.8);
+    let frames: Vec<(f32, f32)> = (0..2 * 48_000)
+        .map(|_| {
+            player.step(&mut vm);
+            vm.render_next()
+        })
+        .collect();
+    let around = |beat: f64| {
+        let at = beat * 60.0 / 140.0;
+        frames_rms(&frames, at - 0.02, at + 0.02, 48_000.0)
+    };
+    let (open, shut) = (around(3.5), around(4.0));
+    assert!(20.0 * (open / shut).log10() > 10.0, "open {open}, shut {shut}");
 }
 
 /// A trance gate opens and shuts on the beat grid.

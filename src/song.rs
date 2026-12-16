@@ -4338,30 +4338,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
-    // Shapers ride the beat, and glitch lengths and an LFO in beats follow
-    // the tempo: give the engine the song's clock, once at the downbeat and
-    // again at every grid step where the tempo moves
-    if !mix.shapers.is_empty() || counts_in_beats(&events, &channels) {
-        let grid = bpm_grid(bpm, &tempo_lane, max_beat);
-        let mut last = f64::NAN;
-        for i in 0..grid.len() - 1 {
-            let beat = i as f64 / AUTOMATION_STEPS_PER_BEAT;
-            if beat > max_beat {
-                break;
-            }
-            // the tempo map advances each step at the mean of its ends
-            let mid = 0.5 * (grid[i] + grid[i + 1]) as f64;
-            if mid != last {
-                events.push((beat, 1, EventKind::Clock { beat, bpm: mid }));
-                last = mid;
-            }
-        }
-        events.sort_by(|a, b| {
-            a.0.partial_cmp(&b.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.1.cmp(&b.1))
-        });
-    }
+    // The engine keeps the song's tempo, for whatever counts in beats: its
+    // own tracks, or a patch on the keys while it plays
+    events = with_tempo(events, &bpm_grid(bpm, &tempo_lane, max_beat), max_beat);
 
     if gen.time_of.is_none() {
         gen.scouted = Some((bpm, tempo_lane.clone(), max_beat));
@@ -4756,13 +4735,31 @@ fn tempo_map(base_bpm: f64, lane: &[(f64, AutoToken)], max_beat: f64) -> impl Fn
     }
 }
 
-/// Whether a song needs its tempo in the engine: one of its events turns a
-/// control that counts in beats, or a track's patch has one turned up.
-fn counts_in_beats(events: &[RawEvent], patches: &[ParamValues]) -> bool {
-    events
-        .iter()
-        .any(|(_, _, k)| matches!(k, EventKind::Param { param, .. } if param.needs_tempo()))
-        || patches.iter().any(|p| p.lfo_per_beat > 0.0)
+/// `events` with the song's clock between them: at the downbeat, and again at
+/// every grid step where the tempo moves. A clock goes behind what else is
+/// set on its beat and before the beat's notes. Nothing else changes places:
+/// sorting instead would pull the offs `end_notes_at_restrike` puts right
+/// before their re-strike to the front of the beat.
+fn with_tempo(events: Vec<RawEvent>, grid: &[f32], max_beat: f64) -> Vec<RawEvent> {
+    let mut last = f64::NAN;
+    let mut clocks = (0..grid.len() - 1)
+        .map(|i| {
+            // the tempo map advances each step at the mean of its ends
+            (i as f64 / AUTOMATION_STEPS_PER_BEAT, 0.5 * (grid[i] + grid[i + 1]) as f64)
+        })
+        .take_while(|c| c.0 <= max_beat)
+        .filter(|c| std::mem::replace(&mut last, c.1) != c.1)
+        .map(|(beat, bpm)| (beat, 1, EventKind::Clock { beat, bpm }))
+        .peekable();
+    let mut out = Vec::with_capacity(events.len() + 1);
+    for e in events {
+        while let Some(clock) = clocks.next_if(|c| e.0 > c.0 || (e.0 == c.0 && e.1 > c.1)) {
+            out.push(clock);
+        }
+        out.push(e);
+    }
+    out.extend(clocks);
+    out
 }
 
 /// The tempo lane sampled at automation resolution: bpm at every 1/32
