@@ -41,7 +41,7 @@ impl Hats {
     pub(super) fn new(sample_rate: f32, board: u32) -> Self {
         Self {
             plate: Cymbal::new(sample_rate, 330.0, BRONZE, 5 + board),
-            stick: Stick::new(sample_rate),
+            stick: Stick::new(sample_rate).lasting(0.0015),
             rng: crate::rng::seed(105 + board),
             pedal: 0.0,
             gap: 0.0,
@@ -55,18 +55,18 @@ impl Hats {
 
     pub(super) fn trigger_closed(&mut self, vel: f32) {
         self.pedal = 0.0;
-        self.strike(vel, 1.0, 1.0, 4.0);
+        self.strike(vel, 1.0, 1.0, 18.0);
     }
 
     /// The foot alone: the pair claps shut, no stick.
     pub(super) fn trigger_pedal(&mut self, vel: f32) {
         self.pedal = 0.0;
-        self.strike(vel, 0.4, 0.7, 0.3);
+        self.strike(vel, 0.4, 0.7, 0.4);
     }
 
     pub(super) fn trigger_open(&mut self, vel: f32) {
         self.pedal = 1.0;
-        self.strike(vel, 0.46, 0.88, 2.9);
+        self.strike(vel, 0.46, 0.88, 11.6);
     }
 
     fn strike(&mut self, vel: f32, ring: f32, bloom: f32, stick: f32) {
@@ -77,7 +77,9 @@ impl Hats {
         self.plate.reach(20_000.0 * hit);
         self.stick.reach(13_000.0 * hit.sqrt());
         self.plate.strike(ring * hit, bloom * hit * hit);
-        self.stick.hit(stick * hit);
+        // Between the ring (hit) and the bloom (its square), so a hit starts
+        // about 6 dB over what follows at any strength, like a 909's
+        self.stick.hit(stick * hit.powf(1.6));
     }
 
     #[inline]
@@ -187,6 +189,32 @@ mod tests {
         };
         let (soft, hard) = (treble(0.2), treble(1.0));
         assert!(hard > soft + 1.0, "treble: soft {soft:.1} dB, hard {hard:.1} dB");
+    }
+
+    #[test]
+    fn every_hit_starts_with_the_stick() {
+        // The first 3 ms against 8 to 30 ms, over several plates
+        let start = |vel| {
+            let (mut first, mut later) = (0.0f32, 0.0f32);
+            for board in 0..4 {
+                let mut h = Hats::new(SR, board);
+                h.trigger_closed(vel);
+                for i in 0..1440 {
+                    let (l, r) = h.render();
+                    let power = (l + r) * (l + r);
+                    match i {
+                        0..=143 => first += power / 144.0,
+                        384.. => later += power / 1056.0,
+                        _ => {}
+                    }
+                }
+            }
+            10.0 * (first / later).log10()
+        };
+        for vel in [1.0, 0.6, 0.3] {
+            let db = start(vel);
+            assert!((3.0..7.5).contains(&db), "a hit at {vel} starts at {db:.1} dB");
+        }
     }
 
     #[test]

@@ -173,9 +173,10 @@ impl Cymbal {
         }
         // in units of a full hit's
         self.loudness = (energy.iter().sum::<f32>() / (LANES * GROUPS) as f32).sqrt() * 20.0;
-        // Stop at nothing before the arithmetic turns denormal
+        // 100 dB down the push is over, long before the ringing is: from
+        // here `step` leaves it out (and nothing turns denormal)
         for drive in [&mut self.ring, &mut self.feed, &mut self.bloom] {
-            if *drive < 1e-7 {
+            if *drive < 1e-5 {
                 *drive = 0.0;
             }
         }
@@ -194,16 +195,29 @@ impl Cymbal {
             return (0.0, 0.0);
         }
         self.until_turn = self.until_turn.saturating_sub(1);
+        if self.ring + self.feed + self.bloom == 0.0 {
+            return self.swing::<false>(0.0, 0.0);
+        }
         self.bloom += (self.feed - self.bloom) * (1.0 - self.bloom_k);
         self.reached += self.reach_k * (white(&mut self.rng) * self.push - self.reached);
         let (ring, bloom) = (self.reached * self.ring, self.reached * self.bloom);
         self.feed *= self.bloom_k;
         self.ring *= self.ring_k;
+        self.swing::<true>(ring, bloom)
+    }
+
+    /// Every mode one sample on. This loop is nearly all of a cymbal's
+    /// cost, so a plate that is only ringing skips the push.
+    #[inline]
+    fn swing<const PUSHED: bool>(&mut self, ring: f32, bloom: f32) -> (f32, f32) {
         let (mut left, mut right) = ([0.0f32; LANES], [0.0f32; LANES]);
         for m in &mut self.modes {
             for i in 0..LANES {
                 let (re, im) = (m.re[i], m.im[i]);
-                m.re[i] = re * m.c[i] - im * m.s[i] + ring * m.ring[i] + bloom * m.bloom[i];
+                m.re[i] = re * m.c[i] - im * m.s[i];
+                if PUSHED {
+                    m.re[i] += ring * m.ring[i] + bloom * m.bloom[i];
+                }
                 m.im[i] = re * m.s[i] + im * m.c[i];
                 left[i] += m.re[i] * m.left[i];
                 right[i] += m.re[i] * m.right[i];
@@ -252,6 +266,12 @@ impl Stick {
             lp: 0.0,
             density: (sample_rate / 48000.0).sqrt(),
         }
+    }
+
+    /// The same stick with another time constant; 3 ms to begin with.
+    pub(super) fn lasting(mut self, seconds: f32) -> Self {
+        self.env_k = rc_coef(seconds, self.sample_rate);
+        self
     }
 
     /// Set the corner above which the stick is dull; 13 kHz to begin with.
