@@ -47,6 +47,23 @@ pub fn delay_s(seconds: f32, beats: f32, bpm: f64) -> f32 {
     (t as f32).max(0.02)
 }
 
+/// The lengths a switch offers for the echo in beats: Off, then 1/32 to 1/1,
+/// straight, dotted and triplet (`host_params::ECHO_SYNC_NAMES`). Hosts save
+/// the position, so nothing can be added later without moving the others.
+pub const SYNC_BEATS: [f32; 16] = [
+    0.0, 0.125, 1.0 / 6.0, 0.25, 1.0 / 3.0, 0.375, 0.5, 2.0 / 3.0,
+    0.75, 1.0, 4.0 / 3.0, 1.5, 2.0, 8.0 / 3.0, 3.0, 4.0,
+];
+
+/// The position nearest to `beats`, by ratio. Only 0 is Off.
+pub fn sync_index(beats: f32) -> usize {
+    if beats.is_nan() || beats <= 0.0 {
+        return 0;
+    }
+    let off = |i: usize| (SYNC_BEATS[i] / beats).log2().abs();
+    (1..SYNC_BEATS.len()).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(0)
+}
+
 /// Unity-slope soft limiter for the feedback path: x for small x, bounded
 /// at +-2 so the loop cannot grow without limit.
 #[inline]

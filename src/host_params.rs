@@ -55,8 +55,6 @@ pub enum Display {
     Fraction,
     Seconds,
     Hertz,
-    /// A length in beats, 0 being off.
-    Beats,
     /// Linear, with a fixed unit suffix (" ct", " oct", ...).
     Plain(&'static str),
 }
@@ -73,11 +71,6 @@ impl Display {
             Display::Hertz if v < 10.0 => format!("{v:.2} Hz"),
             Display::Hertz if v < 1000.0 => format!("{v:.0} Hz"),
             Display::Hertz => format!("{:.1} kHz", v / 1e3),
-            Display::Beats => match (v * 1e3).round() / 1e3 {
-                0.0 => "Off".into(),
-                1.0 => "1 beat".into(),
-                v => format!("{v} beats"),
-            },
             Display::Plain(unit) => format!("{v:.1}{unit}"),
         }
     }
@@ -88,9 +81,6 @@ impl Display {
     /// is no number, or a unit that is not the knob's.
     pub fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
         let text = text.trim().replace(',', ".");
-        if self == Display::Beats {
-            return parse_beats(&text.to_ascii_lowercase());
-        }
         let digits = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.');
         let end = text.find(|c| !digits(c)).unwrap_or(text.len());
         let number: f32 = text[..end].parse().ok()?;
@@ -108,27 +98,6 @@ impl Display {
             _ => return None,
         })
     }
-}
-
-/// `0.75`, `0.75 beats`, `off`, or the note that is as long: `1/8`, `1/8.`
-/// (dotted) and `1/8t` (one of a triplet).
-fn parse_beats(text: &str) -> Option<f32> {
-    let text = text.trim_end_matches("beats").trim_end_matches("beat").trim_end();
-    if text == "off" {
-        return Some(0.0);
-    }
-    let beats = match text.split_once('/') {
-        None => text.parse().ok()?,
-        Some((n, d)) => {
-            let (d, longer) = match (d.strip_suffix('.'), d.strip_suffix('t')) {
-                (Some(d), _) => (d, 1.5),
-                (_, Some(d)) => (d, 2.0 / 3.0),
-                _ => (d, 1.0),
-            };
-            4.0 * n.trim().parse::<f32>().ok()? / d.trim().parse::<f32>().ok()? * longer
-        }
-    };
-    Some(beats).filter(|b: &f32| b.is_finite())
 }
 
 pub struct FloatDef {
@@ -391,6 +360,11 @@ pub const COMP_IN_NAMES: &[&str] = &["Out", "In"];
 pub const COMP_RATIO_NAMES: &[&str] = &["2:1", "4:1", "10:1"];
 pub const COMP_ATTACK_NAMES: &[&str] = &["0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms"];
 pub const COMP_RELEASE_NAMES: &[&str] = &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "Auto"];
+/// The echo's note lengths, `echo::SYNC_BEATS` by name.
+pub const ECHO_SYNC_NAMES: &[&str] = &[
+    "Off", "1/32", "1/16 triplet", "1/16", "1/8 triplet", "1/16 dotted", "1/8", "1/4 triplet",
+    "1/8 dotted", "1/4", "1/2 triplet", "1/4 dotted", "1/2", "1/1 triplet", "1/2 dotted", "1/1",
+];
 const KEY_SYNC_NAMES: &[&str] = &["Free", "Sync"];
 const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
 const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
@@ -424,7 +398,7 @@ const fn sel(param: Param, name: &'static str, variants: &'static [&'static str]
     }
 }
 
-use Display::{Beats, Fraction, Hertz, Percent, Plain, Seconds};
+use Display::{Fraction, Hertz, Percent, Plain, Seconds};
 
 /// THE host presentation table. Range/taper/setter for each row come from
 /// `Param`; only the human name and formatting live here. There is
@@ -563,7 +537,7 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
-    flt (Param::EchoBeats,      "Echo Time in Beats",    Beats),
+    sel (Param::EchoBeats,      "Echo Sync",             ECHO_SYNC_NAMES),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1235,8 +1209,6 @@ mod tests {
             ("attack", 0.0015, "1.5 ms"),
             ("osc2_pitch", -7.0, "-7.0 st"),
             ("waveform", 1.0, "Square"),
-            ("echo_beats", 0.0, "Off"),
-            ("echo_beats", 0.375, "0.375 beats"),
         ] {
             assert_eq!(by_id(id).text(value), text);
         }
@@ -1251,12 +1223,6 @@ mod tests {
         assert_eq!(by_id("cutoff").parse("2,5 kHz"), Some(2500.0));
         assert_eq!(by_id("lfo_rate").parse("0.05"), Some(0.1));
         assert_eq!(by_id("cutoff").parse("3 st"), None);
-        for (text, beats) in [("0,75", 0.75), ("1 beat", 1.0), ("1/8", 0.5), ("1/8.", 0.75), ("1/4T", 2.0 / 3.0), ("9", 4.0)] {
-            assert_eq!(by_id("echo_beats").parse(text), Some(beats), "{text}");
-        }
-        for text in ["1/0", "1/", "soon", "nan"] {
-            assert_eq!(by_id("echo_beats").parse(text), None, "{text}");
-        }
     }
 
     /// `Seconds` and `Hertz` mean "map this control logarithmically", and
@@ -1373,5 +1339,34 @@ mod tests {
         }
         // every other switch's positions are its values
         assert_eq!(Param::CompAttack.switch_value(3.0), 3.0);
+    }
+
+    /// The echo's switch holds the note lengths its names say, and shows the
+    /// nearest of them for any number of beats a song sets.
+    #[test]
+    fn the_echo_switch_holds_what_it_says() {
+        use crate::echo::SYNC_BEATS;
+        assert_eq!(ECHO_SYNC_NAMES.len(), SYNC_BEATS.len());
+        assert!(SYNC_BEATS.windows(2).all(|w| w[0] < w[1]), "shortest first");
+        assert_eq!((ECHO_SYNC_NAMES[0], SYNC_BEATS[0]), ("Off", 0.0));
+        for (name, beats) in ECHO_SYNC_NAMES.iter().zip(SYNC_BEATS).skip(1) {
+            let (note, kind) = name.split_once(' ').unwrap_or((*name, ""));
+            let part: f32 = note.strip_prefix("1/").unwrap().parse().unwrap();
+            let longer = match kind {
+                "" => 1.0,
+                "dotted" => 1.5,
+                "triplet" => 2.0 / 3.0,
+                _ => panic!("{name}"),
+            };
+            assert!((beats - 4.0 / part * longer).abs() < 1e-6, "{name} is {beats} beats");
+        }
+        let at = |beats| ECHO_SYNC_NAMES[Param::EchoBeats.switch_index(beats) as usize];
+        for (beats, name) in [(0.0, "Off"), (0.01, "1/32"), (0.75, "1/8 dotted"), (0.8, "1/8 dotted"), (4.0, "1/1")] {
+            assert_eq!(at(beats), name, "{beats}");
+        }
+        for i in 0..SYNC_BEATS.len() {
+            let i = i as f32;
+            assert_eq!(Param::EchoBeats.switch_index(Param::EchoBeats.switch_value(i)), i);
+        }
     }
 }

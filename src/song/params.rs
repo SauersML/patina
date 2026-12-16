@@ -579,18 +579,24 @@ impl Param {
             // The card's ratio switch: three positions (2, 4, 10:1); a
             // song or patch writes the ratio itself (see `switch_value`)
             Param::CompRatio => (0.0, (crate::buscomp::RATIOS.len() - 1) as f32, Curve::Step),
+            // Note lengths; a song or patch writes any number of beats
+            Param::EchoBeats => (0.0, (crate::echo::SYNC_BEATS.len() - 1) as f32, Curve::Step),
             _ => self.range(),
         }
     }
 
     /// The engine value a panel or host switch position stands for: the
     /// position itself, except the compressor's ratio switch, whose
-    /// positions are the ratios 2, 4 and 10.
+    /// positions are the ratios 2, 4 and 10, and the echo's note lengths.
     pub fn switch_value(self, index: f32) -> f32 {
         match self {
             Param::CompRatio => {
                 let i = (index.round().max(0.0) as usize).min(crate::buscomp::RATIOS.len() - 1);
                 crate::buscomp::RATIOS[i]
+            }
+            Param::EchoBeats => {
+                let i = (index.round().max(0.0) as usize).min(crate::echo::SYNC_BEATS.len() - 1);
+                crate::echo::SYNC_BEATS[i]
             }
             _ => index,
         }
@@ -601,6 +607,7 @@ impl Param {
     pub fn switch_index(self, value: f32) -> f32 {
         match self {
             Param::CompRatio => crate::buscomp::ratio_switch_index(value) as f32,
+            Param::EchoBeats => crate::echo::sync_index(value) as f32,
             _ => value,
         }
     }

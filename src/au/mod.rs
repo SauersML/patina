@@ -254,7 +254,8 @@ impl AuUnit {
         host_params::tail_seconds(
             |p| {
                 let at = self.defs.iter().position(|d| d.param() == p);
-                at.map_or(0.0, |i| self.value(i))
+                // (a switch's value is its position)
+                at.map_or(0.0, |i| p.switch_value(self.value(i)))
             },
             bpm,
         ) as f64
@@ -449,7 +450,7 @@ fn param_unit_and_flags(def: &ParamDef) -> (u32, u32) {
         ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, base),
         ParamDef::Float(fd) => match fd.display {
             // (the Percent unit runs to 100, and these knobs to 1)
-            Display::Percent | Display::Fraction | Display::Beats => (kAudioUnitParameterUnit_Generic, base),
+            Display::Percent | Display::Fraction => (kAudioUnitParameterUnit_Generic, base),
             Display::Seconds => (
                 kAudioUnitParameterUnit_Seconds,
                 base | kAudioUnitParameterFlag_DisplayLogarithmic,
@@ -2105,6 +2106,10 @@ mod tests {
             unit.set_value(at, value);
         }
         assert!(unit.tail_seconds() > 30.0);
+        // a dotted eighth, not the eighth position: 0.375 s at 120 bpm
+        let at = unit.defs.iter().position(|d| d.id() == "echo_beats").unwrap();
+        unit.set_value(at, crate::song::Param::EchoBeats.switch_index(0.75));
+        assert!((15.0..17.0).contains(&unit.tail_seconds()), "{}", unit.tail_seconds());
     }
 
     /// ClassInfo is what Logic writes into project files: every value has to
