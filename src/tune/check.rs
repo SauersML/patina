@@ -262,7 +262,9 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
         let a = ((p.out_start / hop).round() as usize).min(nf_out);
         let b = ((p.out_end / hop).round() as usize).min(nf_out);
         let voiced = (a..b).filter(|&j| !out_curves.slow[j].is_nan()).count();
-        let after = (b > a && voiced * 2 >= (b - a)).then(|| {
+        // a silenced note has no pitch of its own, only its neighbours' ends
+        let off = p.gain_db == f64::NEG_INFINITY;
+        let after = (!off && b > a && voiced * 2 >= (b - a)).then(|| {
             let mut m = notes::measure(&out_track, &out_curves, a, b, n.joined);
             if m.center.is_nan() {
                 m.center = f64::NAN;
@@ -281,7 +283,7 @@ pub fn run(an: &Analysis, cor: &Corrected, left_in: &[f32], right_in: &[f32]) ->
             onset,
             target: p.to,
             after,
-            off: p.gain_db == f64::NEG_INFINITY,
+            off,
             why: p.why,
         });
     }

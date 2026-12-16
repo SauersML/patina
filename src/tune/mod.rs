@@ -1323,6 +1323,29 @@ mod tests {
     }
 
     #[test]
+    fn a_short_silenced_note_does_not_report_its_neighbours() {
+        let x = sing(&|_| 6000.0, 1.0, 24000.0);
+        let mut an = analyze(&x, 24000);
+        assert_eq!(an.notes.len(), 1, "{}", note_table(&an, None));
+        // 60 ms in the middle become a tied note of their own
+        let (a, b) = (an.notes[0].a, an.notes[0].b);
+        let (m, e) = ((a + b) / 2, (a + b) / 2 + 12);
+        let piece = |a, b, tied| notes::measure(&an.track, &an.curves, a, b, tied);
+        let pieces = vec![piece(a, m, false), piece(m, e, true), piece(e, b, true)];
+        an.notes = pieces;
+        let mut quiet = NoteSettings::default();
+        assert!(quiet.parse_option("note_gain=off").unwrap());
+        let req = Request {
+            edits: vec![(Select::parse("2").unwrap(), quiet)],
+            ..Default::default()
+        };
+        let cor = correct(&x, &x, &an, &plan(&an, &req, &|_| 0.5).0);
+        let c = check::run(&an, &cor, &x, &x);
+        assert!(c.notes[1].off && c.notes[1].after.is_none());
+        assert!(c.notes[0].after.is_some() && c.notes[2].after.is_some());
+    }
+
+    #[test]
     fn tied_notes_with_the_same_setting_keep_it_across_their_border() {
         let x = sing(&|t| if t < 0.5 { 6000.0 } else { 6200.0 }, 1.0, 24000.0);
         let an = analyze(&x, 24000);
