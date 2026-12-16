@@ -1,0 +1,99 @@
+name: lab
+# rack-ranger: Patina's window for CLAP and VST3, and a preset from --export-logic in the Audio Unit (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/rack-ranger"]
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The CLAP's window, through its front door
+        env:
+          PATINA_PICTURE: ${{ runner.temp }}/face.png
+        run: "cargo test --locked --no-default-features --features plugin,editor --lib --test window -- plugin::"
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: face
+          path: ${{ runner.temp }}/face.png
+      - name: The Audio Unit's tests
+        if: "!cancelled()"
+        run: "cargo test --locked --no-default-features --features au --lib -- au:: aupreset:: editor:: host_params:: mac_view::"
+      - name: Apple's validator, as main's build runs it
+        if: "!cancelled()"
+        run: PROFILE=dev scripts/bundle-au.sh --validate
+      - name: The licences beside the Mac's plugins
+        if: "!cancelled()"
+        run: |
+          python3 -I scripts/thank_you_notes.py plugin,editor "$RUNNER_TEMP/licenses" aarch64-apple-darwin x86_64-apple-darwin
+          grep '^fragile 2.1.0: ' "$RUNNER_TEMP/licenses/packages.txt"
+          grep '^egui 0.31' "$RUNNER_TEMP/licenses/packages.txt"
+          grep '^The font ' "$RUNNER_TEMP/licenses/packages.txt"
+          python3 -I scripts/thank_you_notes.py plugin "$RUNNER_TEMP/before" aarch64-apple-darwin x86_64-apple-darwin
+          for f in before licenses; do grep -E '^[A-Za-z0-9_.-]+ [0-9][^ ,]*: ' "$RUNNER_TEMP/$f/packages.txt" | sort > "$RUNNER_TEMP/$f.txt"; done
+          wc -l "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/licenses.txt"
+          echo "new with the window:"; comm -13 "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/licenses.txt"
+          comm -23 "$RUNNER_TEMP/before.txt" "$RUNNER_TEMP/licenses.txt" > "$RUNNER_TEMP/gone.txt"
+          echo "gone from the list without it:"; cat "$RUNNER_TEMP/gone.txt"; test ! -s "$RUNNER_TEMP/gone.txt"
+      - name: Red without the fixes
+        if: "!cancelled()"
+        run: |
+          cat > "$RUNNER_TEMP/without.py" <<'PY'
+          import subprocess, sys
+          test = ["cargo", "test", "--locked", "--no-default-features", "--features", "plugin,editor"]
+          door, lib = test + ["--test", "window"], test + ["--lib", "--", "a_drag_keeps", "no_knob_stays"]
+          high = test + ["--lib", "--", "the_high_pass_comes_along"]
+          cases = [
+              ("src/mac_view.rs", "            state.face.let_go();\n", "", door),
+              ("src/mac_view.rs", 'let _: Id = send0(timer, sel("invalidate"));', "let _ = timer;", door),
+              ("src/mac_view.rs", 'let _: Id = send0(self.0, sel("release"));', "", door),
+              ("src/plugin/window.rs", "if sent.held || !sent.heard {", "if false {", lib),
+              ("src/plugin/window.rs", "if sent.held || !sent.heard {", "if false {", door),
+              ("src/editor.rs", "            self.host.end_gesture(knob);\n", "            let _ = knob;\n", lib),
+              ("src/host_params.rs", "        vm.note_on(note, velocity);\n", "        vm.note_on_channel(note, velocity, channel as u16);\n", high),
+              ("src/song/params.rs", "HpfCutoff => vm.set_hpf_cutoff(value),", "HpfCutoff => vm.set_hpf_cutoff(16.0),", high),
+          ]
+          bad = 0
+          for path, old, new, run in cases:
+              text = open(path).read()
+              assert text.count(old) == 1, (path, old, text.count(old))
+              open(path, "w").write(text.replace(old, new))
+              out = subprocess.run(run, capture_output=True, text=True)
+              said = out.stdout + out.stderr
+              open(path, "w").write(text)
+              built = "error[" not in said and "could not compile" not in said
+              red = out.returncode != 0 and built
+              why = [l for l in said.splitlines() if "panicked" in l or "... FAILED" in l or l.startswith("error") or "is still" in l or "in the hand" in l or "in one block" in l]
+              print("RED as it should be" if red else "NOT RED", "|", path, "|", old.strip(), "|", why[:4], flush=True)
+              bad += not red
+          sys.exit(bad)
+          PY
+          python3 "$RUNNER_TEMP/without.py"
+      - name: Bundle, and pluginval with its window tests
+        if: "!cancelled()"
+        run: |
+          cargo xtask bundle patina --release --no-default-features --features plugin,editor
+          du -sk target/bundled/*
+          codesign -dv target/bundled/Patina.vst3 2>&1 | head -3
+          cd "$RUNNER_TEMP"
+          curl -fsSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          shasum -a 256 pluginval.zip
+          unzip -q pluginval.zip
+          pluginval.app/Contents/MacOS/pluginval --random-seed 909 --strictness-level 10 --timeout-ms 120000 --validate "$GITHUB_WORKSPACE/target/bundled/Patina.vst3"
+      - name: Patina Test, a plug-in of its own for a look in Logic
+        if: "!cancelled()"
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          PATINA_TEST=1 scripts/bundle-au.sh --ship
+          shasum -a 256 target/bundled/Patina-Test-AudioUnit-macos.zip
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: patina-test
+          path: target/bundled/Patina-Test-AudioUnit-macos.zip
