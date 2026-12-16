@@ -111,6 +111,11 @@ const PRESS_SCATTER: f64 = 0.33;
 /// 84.63, 52.64-52.68 for 52.72), with no trace of the new note before it.
 /// A finger's push starts earlier than this and moves the hand with it.
 const LH_LEAD_S: f64 = 0.05;
+
+/// Keys struck at the same moment sound one string after the other, this far
+/// apart, the lowest first: no hand puts six fingers down in one sample, and
+/// each new fret is work for the processor.
+const ROLL_S: f64 = 0.0014;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
@@ -167,6 +172,9 @@ pub struct GuitarInstrument {
     edge_set: bool,
     /// who plays it from a keyboard
     hands: Hands,
+    /// what the keys' fingers have yet to do, and when the next one does it
+    fingers: [Option<Move>; STRINGS],
+    finger_at: Option<u64>,
     /// the hands' moves, by the sample they happen on
     queue: Vec<(u64, Action)>,
     /// events heard ahead of time (a song's), by the sample they are due
@@ -226,6 +234,8 @@ impl GuitarInstrument {
             pos_set: false,
             edge_set: false,
             hands: Hands::default(),
+            fingers: [None; STRINGS],
+            finger_at: None,
             queue: Vec::with_capacity(64),
             pending: Vec::with_capacity(64),
             released: [0; STRINGS],
@@ -741,28 +751,43 @@ impl GuitarInstrument {
 
     /// The keys that moved since the last sample take their strings.
     fn move_hands(&mut self) {
+        // (what the last ones have left to do comes first)
+        while self.finger_at.is_some() {
+            self.lay_finger();
+        }
         let open = std::array::from_fn(|s| (self.spec.tuning[s] + self.spec.capo as f32).round());
-        let moves = self.hands.moves(&open);
+        self.fingers = self.hands.moves(&open);
+        for s in 0..STRINGS {
+            if self.fingers[s] == Some(Move::Lift) {
+                self.fingers[s] = None;
+                self.damp(s, DampHow::Lift);
+            }
+        }
+        self.finger_at = Some(self.clock);
+    }
+
+    /// The next finger does what it has to.
+    fn lay_finger(&mut self) {
+        let Some(s) = (0..STRINGS).rev().find(|&s| self.fingers[s].is_some()) else {
+            self.finger_at = None;
+            return;
+        };
+        let Some(to) = self.fingers[s].take() else { return };
+        self.finger_at = Some(self.clock + (ROLL_S * self.sr).round() as u64);
+        let i = s as u8;
+        match to {
+            Move::Pluck { fret, .. } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Place }),
+            Move::Hammer { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::HammerForce(force(vel)) }),
+            Move::Pull { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::PullForce(force(vel)) }),
+            Move::Slide { fret } => self.apply(&GtrEvent::Slide { s: i, fret, secs: self.p.slide as f64 }),
+            Move::Lift => return self.damp(s, DampHow::Lift),
+        }
+        // (a new fret lets go of a bend; the wheels hold on to it)
         let (semis, depth) = self.hands.sway();
-        for (s, to) in moves.into_iter().enumerate().rev() {
-            let Some(to) = to else { continue };
-            let i = s as u8;
-            match to {
-                Move::Pluck { fret, .. } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Place }),
-                Move::Hammer { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::HammerForce(force(vel)) }),
-                Move::Pull { fret, vel } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::PullForce(force(vel)) }),
-                Move::Slide { fret } => self.apply(&GtrEvent::Slide { s: i, fret, secs: self.p.slide as f64 }),
-                Move::Lift => {
-                    self.damp(s, DampHow::Lift);
-                    continue;
-                }
-            }
-            // (a new fret lets go of a bend; the wheels hold on to it)
-            self.apply(&GtrEvent::Bend { s: i, semis, secs: WHEEL_S });
-            self.apply(&GtrEvent::Vibrato { s: i, depth });
-            if let Move::Pluck { vel, .. } = to {
-                self.event(&GtrEvent::pluck(i, vel));
-            }
+        self.apply(&GtrEvent::Bend { s: i, semis, secs: WHEEL_S });
+        self.apply(&GtrEvent::Vibrato { s: i, depth });
+        if let Move::Pluck { vel, .. } = to {
+            self.event(&GtrEvent::pluck(i, vel));
         }
     }
 
@@ -784,6 +809,9 @@ impl GuitarInstrument {
         }
         if self.hands.waiting() {
             self.move_hands();
+        }
+        if self.finger_at.is_some_and(|at| at <= self.clock) {
+            self.lay_finger();
         }
         // what the song said is due now, in the order it said it
         while let Some(i) = self.pending.iter().position(|e| e.0 <= self.clock) {
@@ -1146,5 +1174,41 @@ mod tests {
         println!("second passage, max |a-b| under its peak: {:.1} dB", db(dn, pn));
         assert!(pn > 1e-3, "the second passage sounds: {pn}");
         assert!(db(dn, pn) < -80.0, "the later passage moved");
+    }
+
+    /// Six keys at one moment: every string is plucked, the lowest at once,
+    /// each next one in a later buffer of 64, and a key let go before its
+    /// finger is down still had its note.
+    #[test]
+    fn a_chord_under_the_keys_is_rolled() {
+        let spec = GuitarSpec {
+            preset: crate::guitar::presets::Preset::Steel,
+            tuning: [64.0, 59.0, 55.0, 50.0, 45.0, 40.0],
+            capo: 0,
+            gauge6: Default::default(),
+            mics: None,
+            body_size: 1.0,
+            human: Default::default(),
+        };
+        let mut guitar = GuitarInstrument::new(&spec, SR);
+        for key in [65, 41, 48, 60, 53, 57] {
+            guitar.note_on(key, 0.0, 0.8);
+        }
+        for _ in 0..480 {
+            guitar.render();
+        }
+        let begun: Vec<(usize, u64)> = guitar.log.iter().map(|&(s, start, _)| (s, start)).collect();
+        assert_eq!(begun.iter().map(|b| b.0).collect::<Vec<_>>(), [5, 4, 3, 2, 1, 0]);
+        assert_eq!(begun[0].1, 0);
+        assert!(begun.windows(2).all(|w| w[1].1 >= w[0].1 + 64), "{begun:?}");
+        assert!(begun[5].1 < 480, "{begun:?}");
+
+        guitar.log.clear();
+        guitar.note_on(43, 0.0, 0.8);
+        guitar.note_on(67, 0.0, 0.8);
+        guitar.render();
+        guitar.note_off(67);
+        guitar.render();
+        assert_eq!(guitar.log.len(), 2);
     }
 }
