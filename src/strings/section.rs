@@ -496,10 +496,10 @@ impl Block {
         xb
     }
 
-    /// Render `n` host samples toward `goal`, calling `out` with each player's left and right.
+    /// Render a control block toward `goal`, calling `out` with each player's left and right.
     /// Only the first `W` lanes play.
-    fn run<const W: usize>(&mut self, goal: &Hands, n: usize, mut out: impl FnMut(usize, &V, &V)) {
-        let steps = (n * self.os) as f32;
+    fn run<const W: usize>(&mut self, goal: &Hands, mut out: impl FnMut(usize, &V, &V)) {
+        let steps = (CTL * self.os) as f32;
         let inc = Hands {
             db: each!(W, l => (goal.db[l] - self.now.db[l]) / steps),
             dn: each!(W, l => (goal.dn[l] - self.now.dn[l]) / steps),
@@ -507,7 +507,9 @@ impl Block {
             fb: each!(W, l => (goal.fb[l] - self.now.fb[l]) / steps),
         };
         let mut h = self.now;
-        for i in 0..n {
+        // What the bridges hand their bodies
+        let mut drive = [Z; CTL];
+        for u in &mut drive {
             let mut x = Z;
             for _ in 0..self.os {
                 for l in 0..W {
@@ -534,7 +536,6 @@ impl Block {
             }
             // The bow's steady pull is not sound, and when the bow turns the pull
             // changes sides: a thump that a box this small does not radiate
-            let mut u = Z;
             for l in 0..W {
                 self.gain[l] += 0.004 * (self.force_gain[l] - self.gain[l]);
                 let x = x[l] * self.gain[l];
@@ -550,18 +551,26 @@ impl Block {
                 self.s2[l] = 2.0 * v2 - self.s2[l];
                 u[l] = v2 + self.leak[l] * v1;
             }
-            let (mut ol, mut or) = (Z, Z);
-            for m in self.modes.iter_mut() {
+        }
+        // The bodies, one resonance after the other through the whole block, so
+        // that its state stays in registers. A sample still adds its resonances
+        // up in the same order.
+        let (mut left, mut right) = ([Z; CTL], [Z; CTL]);
+        for m in self.modes.iter_mut() {
+            let Mode { c, s, ar, ai, mut x, mut y, gl, gr } = *m;
+            for ((u, ol), or) in drive.iter().zip(&mut left).zip(&mut right) {
                 for l in 0..W {
-                    let (x, y) = (m.x[l], m.y[l]);
-                    let nx = m.c[l] * x - m.s[l] * y + m.ar[l] * u[l];
-                    m.y[l] = m.s[l] * x + m.c[l] * y + m.ai[l] * u[l];
-                    m.x[l] = nx;
-                    ol[l] += m.gl[l] * nx;
-                    or[l] += m.gr[l] * nx;
+                    let nx = c[l] * x[l] - s[l] * y[l] + ar[l] * u[l];
+                    y[l] = s[l] * x[l] + c[l] * y[l] + ai[l] * u[l];
+                    x[l] = nx;
+                    ol[l] += gl[l] * nx;
+                    or[l] += gr[l] * nx;
                 }
             }
-            out(i, &ol, &or);
+            (m.x, m.y) = (x, y);
+        }
+        for (i, (ol, or)) in left.iter().zip(&right).enumerate() {
+            out(i, ol, or);
         }
         self.now = *goal;
     }
@@ -1076,9 +1085,9 @@ impl Section {
             // (a soloist's four strings, or the last few players of a section,
             // fill half a block, and half a block is all they cost)
             if lanes <= L / 2 {
-                block.run::<{ L / 2 }>(&goal, CTL, out);
+                block.run::<{ L / 2 }>(&goal, out);
             } else {
-                block.run::<L>(&goal, CTL, out);
+                block.run::<L>(&goal, out);
             }
         }
         let mut peak = 0.0f32;
@@ -1577,9 +1586,9 @@ mod tests {
                     heard.extend(ol[..L / 2].iter().chain(&or[..L / 2]).map(|x| x.to_bits()));
                 };
                 if whole {
-                    b.run::<L>(&goal, CTL, out);
+                    b.run::<L>(&goal, out);
                 } else {
-                    b.run::<{ L / 2 }>(&goal, CTL, out);
+                    b.run::<{ L / 2 }>(&goal, out);
                 }
             }
             heard
