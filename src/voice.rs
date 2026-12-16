@@ -271,6 +271,12 @@ pub(crate) fn curve_power(curve: f32) -> f32 {
     (4.0 * curve.clamp(-1.0, 1.0)).exp2()
 }
 
+/// How loud a strike of `velocity` sounds, from `vel_amp`.
+#[inline]
+pub(crate) fn touch(vel_amp: f32, velocity: f32) -> f32 {
+    (1.0 - vel_amp) + vel_amp * velocity * velocity
+}
+
 /// A card stopped at its filter: the input, the octaves its cutoff is
 /// modulated by, and the amplitude envelope waiting on the other side.
 #[derive(Clone, Copy, Default)]
@@ -1064,7 +1070,7 @@ impl Voice {
         // Square-law velocity curve on amplitude, 1 - vel_amp * (1 - v^2),
         // written so the default 0.7 is the original 0.3 + 0.7 v^2 to the
         // last bit (1 - 0.7f32 is exactly 0.3f32)
-        let vel_gain = (1.0 - self.vel_amp) + self.vel_amp * self.velocity * self.velocity;
+        let vel_gain = touch(self.vel_amp, self.velocity);
         // The VCA never fully closes: the -60 dB floor keeps the
         // free-running oscillators faintly alive between notes
         let floor = if digital { 0.0 } else { VCA_FLOOR };
