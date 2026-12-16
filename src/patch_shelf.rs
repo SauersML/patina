@@ -109,7 +109,7 @@ pub fn row(
     }
     let close = egui::PopupCloseBehavior::CloseOnClick;
     egui::popup_below_widget(ui, popup, &response, close, |ui| {
-        let most = ui.ctx().screen_rect().height() - 150.0;
+        let most = ui.ctx().screen_rect().height() - 130.0;
         ui.set_max_height(most); // a popup has room for 400 otherwise
         egui::ScrollArea::vertical()
             .max_height(most)
@@ -319,7 +319,7 @@ mod tests {
     /// The app's smallest window.
     const SCREEN: Rect = Rect {
         min: pos2(0.0, 0.0),
-        max: pos2(1000.0, 700.0),
+        max: pos2(1000.0, 624.0),
     };
 
     /// Ninety sounds are all in view in the smallest window, and a click on
