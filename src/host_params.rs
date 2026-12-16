@@ -1708,6 +1708,42 @@ mod tests {
         );
     }
 
+    /// A sound's high-pass takes as much away in a host as on the panel, whatever channel the host plays on. (On a
+    /// song's track it once took nothing: a voice card that came from another channel kept the filter it had.)
+    #[test]
+    fn the_high_pass_comes_along_into_a_host() {
+        const SR: f32 = 44100.0;
+        // How loud the lowest tone of a held A2 is, in dB
+        let level = |vm: &mut VoiceManager| {
+            let heard: Vec<f32> = (0..17640).map(|_| vm.render_next().0).collect();
+            20.0 * goertzel(&heard[8820..], SR, 110.0).log10()
+        };
+        let on_the_panel = |patch: &str| {
+            let mut vm = engine(SR);
+            crate::patch::load(&mut vm, patch).unwrap();
+            vm.note_on(45, 1.0);
+            level(&mut vm)
+        };
+        let defs = param_defs();
+        let in_a_host = |patch: &str, channel: u8| {
+            let values = patch_values(&defs, patch).unwrap();
+            let mut vm = engine(SR);
+            Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| values[i]);
+            note_on(&mut vm, channel, 45, 1.0);
+            level(&mut vm)
+        };
+        let panel = on_the_panel("hpf 16") - on_the_panel("hpf 110");
+        // (four poles take 12 dB at their own number, and 0.4 at 110 Hz from 16 Hz on)
+        assert!((panel - 11.7).abs() < 2.0, "the panel's takes {panel} dB");
+        for channel in [0, 4] {
+            let host = in_a_host("hpf 16", channel) - in_a_host("hpf 110", channel);
+            assert!(
+                (host - panel).abs() < 0.5,
+                "on channel {channel} a host's takes {host} dB, the panel's {panel}"
+            );
+        }
+    }
+
     /// The ratio switch keeps its three positions for a host and the
     /// panel, while the engine and a song speak the ratio: position 1
     /// (Init) is 4:1, position 2 is 10:1, and the nearest position shows a
