@@ -109,6 +109,8 @@ automate bd_attack
 0.35
 automate bd_drive
 0.35
+automate sd_level
+0.589
 automate sd_tune
 0.35
 automate sd_tone
