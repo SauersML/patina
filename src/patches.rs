@@ -28,7 +28,8 @@ patina patches --page                   docs/patches.md";
 /// What a patch says about itself.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Card<'a> {
-    /// The name songs use: `patch=dew`.
+    /// The name songs use: `patch=dew`. (Two old ones have a longer file
+    /// name than menu name: Choir and Thunder.)
     pub id: String,
     pub name: &'a str,
     pub about: String,
@@ -253,6 +254,13 @@ mod tests {
         let c = card("Dew", "# Dew: round.\n# tags: pluck soft\n# keys: C4..F#7\n").unwrap();
         assert_eq!(c.range, Some((60, 102)));
         assert!(card("Bare", "# Bare: no tags\nwaveform 2\n").is_none());
+    }
+
+    #[test]
+    fn every_patch_in_the_bank_has_a_family() {
+        for (name, text) in FACTORY {
+            assert!(card(name, text).is_some(), "{name} has no `# tags:` line");
+        }
     }
 
     #[test]
