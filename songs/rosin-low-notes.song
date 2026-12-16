@@ -1,0 +1,9 @@
+# The cello's low C, then the bass's low E, in one short phrase each: listen to how the low notes begin.
+bpm 72
+tail 2
+automate reverb_wet
+0.12
+track vc cello vln_vib_rate=5
+R:1 C2:1.5@0.6 R:0.5 C2:0.5@0.6 D2:0.5@0.6 D#2:1@0.65v0.1 | G2:1.5@0.7v0.1 F2:0.5L D#2:1@0.65v0.1 D2:1@0.6 | C2:3@0.65 R:1 | R:14
+track cb contrabass
+R:1 R:12 | R:1 E1:1.5@0.6 R:0.5 E1:0.5@0.6 F#1:0.5@0.6 G1:1@0.65 | B1:1.5@0.7 A1:0.5L G1:1@0.65 F#1:1@0.6 | E1:3@0.65 R:1 |

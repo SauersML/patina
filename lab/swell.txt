@@ -10,3 +10,6 @@ song songs/strings.song
 exam cello
 exam violin
 song songs/rosin-long-violin.song
+song songs/rosin-low-notes.song
+song songs/rosin-slow-phrase-soft.song
+song songs/rosin-slow-phrase-loud.song
