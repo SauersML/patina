@@ -2389,7 +2389,12 @@ impl VoiceManager {
     /// The tempo alone: the beat runs on from where it is.
     pub fn set_tempo(&mut self, bpm: f64) {
         if bpm.is_finite() && bpm > 0.0 {
-            self.beat_step = bpm / 60.0 / self.sample_rate as f64;
+            let step = bpm / 60.0 / self.sample_rate as f64;
+            // (a host names it in every block; a new glitch is built with it)
+            if step == self.beat_step {
+                return;
+            }
+            self.beat_step = step;
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
                 if let Some(g) = m.glitch.as_mut() {
