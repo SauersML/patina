@@ -20,6 +20,7 @@
 //     instrument 0 --+
 //     instrument 1 --+--> desk --> effects --> tape and output
 //     ...          --+        \--> (stems) one whole master chain per strip
+//                              \--> (strips) the effects, and every strip beside them
 //
 // Each stage owns a VoiceManager of its own and is sent the song's events
 // that concern it, at the sample they are due, through the engine's ordinary
@@ -69,6 +70,20 @@ enum Kind {
     Output,
     /// Tapped strip k through a master chain of its own.
     Stem(usize),
+    /// The effects, with the dry sum and the tapped strips beside them.
+    Strips,
+}
+
+/// What a pipeline hands its caller.
+#[derive(Clone, Copy)]
+pub(crate) enum Outputs<'a> {
+    /// The finished mix.
+    Mix,
+    /// Each of these channels' own output through a master chain of its own.
+    Stems(&'a [u16]),
+    /// What the bus compressor hears, the dry sum in it, and each of these
+    /// channels' part of that sum, all at the mix's volume.
+    Strips(&'a [u16]),
 }
 
 struct Stage {
@@ -178,7 +193,7 @@ impl Graph {
                 let mine = match stage.kind {
                     Kind::Ahead(i, _) => kind.is_for_instrument(INSTRUMENT_CHANNEL_BASE + i as u16),
                     Kind::Desk => true,
-                    Kind::Effects | Kind::Output | Kind::Stem(_) => kind.is_for_master(),
+                    Kind::Effects | Kind::Output | Kind::Stem(_) | Kind::Strips => kind.is_for_master(),
                 };
                 if mine {
                     dispatch(vm, kind);
@@ -208,7 +223,8 @@ impl Graph {
                     .collect();
                 let mut out: Vec<_> = self.desk.iter().map(|r| r.at(b)).collect();
                 out.iter_mut().for_each(|o| o.clear());
-                let stems = matches!(self.stages[stage.readers[0]].kind, Kind::Stem(_));
+                // the mix comes first, unless only stems are wanted
+                let mixed = !matches!(self.stages[stage.readers[0]].kind, Kind::Stem(_)) as usize;
                 let mut peak = 0;
                 for (k, n) in frames.enumerate() {
                     if events(vm, n) {
@@ -218,12 +234,11 @@ impl Graph {
                         vm.feed_ahead(*i, a[k]);
                     }
                     let mix = vm.desk_next();
-                    if stems {
-                        for (o, f) in out.iter_mut().zip(vm.stem_frames()) {
-                            o.push(*f);
-                        }
-                    } else {
+                    if mixed == 1 {
                         out[0].push(mix);
+                    }
+                    for (o, f) in out[mixed..].iter_mut().zip(vm.stem_frames()) {
+                        o.push(*f);
                     }
                 }
                 let mut stats = self.stats.lock().unwrap();
@@ -256,6 +271,20 @@ impl Graph {
                     out.push(vm.master_out(m));
                 }
             }
+            Kind::Strips => {
+                let input: Vec<_> = self.desk.iter().map(|r| r.at(b)).collect();
+                let mut out: Vec<_> = self.out.iter().map(|r| r.at(b)).collect();
+                out.iter_mut().for_each(|o| o.clear());
+                for (k, n) in frames.enumerate() {
+                    events(vm, n);
+                    let heard = vm.master_effects(input[0][k]);
+                    out[0].push((heard.left, heard.right));
+                    let g = vm.bus_gain();
+                    for (o, f) in out[1..].iter_mut().zip(&input) {
+                        o.push((f[k].left * g, f[k].right * g));
+                    }
+                }
+            }
         }
     }
 
@@ -280,15 +309,14 @@ impl Graph {
 
 impl Pipeline {
     /// `total` frames of `song` on `threads` threads (the caller's is one).
-    /// `solo`: the channels heard. `stems`: instead of the mix, each of
-    /// these channels' own output through a master chain of its own.
+    /// `solo`: the channels heard.
     pub(crate) fn new(
         song: &Song,
         sample_rate: f32,
         total: usize,
         threads: usize,
         solo: Option<Vec<u16>>,
-        stems: Option<&[u16]>,
+        outputs: Outputs,
         card_lanes: usize,
     ) -> Self {
         let ahead: Vec<usize> =
@@ -307,7 +335,7 @@ impl Pipeline {
         desk.warm_up();
         register_part(&mut desk, song, Part::Desk { ahead: &ahead });
         lead_in(&mut desk, song, sample_rate as f64);
-        if let Some(channels) = stems {
+        if let Outputs::Stems(channels) | Outputs::Strips(channels) = outputs {
             desk.tap_stems(channels);
         }
         desk.set_card_lanes(card_lanes);
@@ -326,14 +354,19 @@ impl Pipeline {
                 }
             })
             .collect();
-        let after: Vec<Kind> = match stems {
-            None => vec![Kind::Effects, Kind::Output],
-            Some(c) => (0..c.len()).map(Kind::Stem).collect(),
+        // the stages behind the desk, the rings out of it, and those out of them
+        let (after, taps, outs): (Vec<Kind>, usize, usize) = match outputs {
+            Outputs::Mix => (vec![Kind::Effects, Kind::Output], 1, 1),
+            Outputs::Stems(c) => ((0..c.len()).map(Kind::Stem).collect(), c.len(), c.len()),
+            Outputs::Strips(c) => (vec![Kind::Strips], 1 + c.len(), 2 + c.len()),
         };
         stages.push(Stage {
             kind: Kind::Desk,
             inputs: (0..n).collect(),
-            readers: if stems.is_some() { (n + 1..n + 1 + after.len()).collect() } else { vec![n + 1] },
+            readers: match outputs {
+                Outputs::Stems(_) => (n + 1..n + 1 + after.len()).collect(),
+                _ => vec![n + 1],
+            },
             engine: Mutex::new(Engine { vm: desk, next_event: 0 }),
         });
         for kind in after {
@@ -345,7 +378,6 @@ impl Pipeline {
                 engine: engine(0, Part::Master),
             });
         }
-        let outs = stems.map_or(1, |s| s.len());
         let count = stages.len();
         let graph = Arc::new(Graph {
             events: song.events.clone(),
@@ -354,7 +386,7 @@ impl Pipeline {
             blocks: total.div_ceil(BLOCK),
             stages,
             ahead: ahead.iter().map(|_| Ring::new()).collect(),
-            desk: (0..outs).map(|_| Ring::new()).collect(),
+            desk: (0..taps).map(|_| Ring::new()).collect(),
             effects: Ring::new(),
             out: (0..outs).map(|_| Ring::new()).collect(),
             progress: Mutex::new(Progress {
@@ -501,7 +533,7 @@ mod tests {
         let ch: Vec<u16> =
             names.iter().map(|n| song.tracks.iter().find(|t| t.0 == *n).unwrap().1).collect();
         let total = offline_frames(&song, 48000.0);
-        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Some(&ch), 1);
+        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Outputs::Stems(&ch), 1);
         let (mut blocks, mut stems) = (vec![Vec::new(); 3], vec![Vec::new(); 3]);
         while p.next_block(&mut blocks) {
             stems.iter_mut().zip(&blocks).for_each(|(s, b)| s.extend_from_slice(b));
@@ -516,5 +548,46 @@ mod tests {
             assert!(power > 1e-3, "{name} sounds");
             assert!(diff < 1e-6 * power, "{name}: {:.1} dB", 10.0 * (diff / power).log10());
         }
+    }
+
+    /// The strips and the rooms are what the bus compressor hears: the first
+    /// output is the serial loop's to the bit, and the strips are its dry sum.
+    #[test]
+    fn the_strips_are_the_dry_sum() {
+        let song = parse_song_text(SONG).unwrap();
+        // (a bus stands for its tracks, and the mix is not a strip)
+        let heard = |c: u16| {
+            c != crate::voice_manager::MIX_CHANNEL && !song.mix.buses.iter().any(|(_, m)| m.contains(&c))
+        };
+        let mut channels: Vec<u16> = song.tracks.iter().map(|t| t.1).filter(|&c| heard(c)).collect();
+        channels.dedup();
+        let total = offline_frames(&song, 48000.0);
+        let mut p = Pipeline::new(&song, 48000.0, total, 3, None, Outputs::Strips(&channels), 1);
+        let mut blocks = vec![Vec::new(); channels.len() + 2];
+        let mut vm = VoiceManager::new(48000.0, crate::song::OFFLINE_CARDS);
+        vm.set_solo(None);
+        vm.warm_up();
+        register_part(&mut vm, &song, Part::Whole);
+        lead_in(&mut vm, &song, 48000.0);
+        let (mut n, mut next, mut off, mut power) = (0, 0, 0.0f64, 0.0f64);
+        while p.next_block(&mut blocks) {
+            for k in 0..blocks[0].len() {
+                while next < song.events.len() && song.events[next].time <= n as f64 / 48000.0 {
+                    dispatch(&mut vm, &song.events[next].kind);
+                    next += 1;
+                }
+                let desk = vm.desk_next();
+                let m = vm.master_effects(desk);
+                assert_eq!(blocks[0][k], (m.left, m.right), "sample {n}");
+                vm.master_out(m);
+                let dry = blocks[1][k].0 as f64;
+                off += (dry - blocks[2..].iter().map(|b| b[k].0 as f64).sum::<f64>()).powi(2);
+                power += dry * dry;
+                n += 1;
+            }
+        }
+        assert_eq!(n, total);
+        assert!(power > 1.0, "it sounds");
+        assert!(off < 1e-10 * power, "{:.1} dB", 10.0 * (off / power).log10());
     }
 }

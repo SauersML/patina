@@ -282,6 +282,8 @@ USAGE:
     patina --play <song> --render-stems <dir>
                                              one wav per track, soloed through the
                                              full engine, with a level table
+    patina --play <song> --multitrack <dir>  the tracks and the rooms as files that
+                                             add up, to mix somewhere else
     patina --play <song> --export-events <out.json>
                                              the parsed score as timed events
     patina --say \"HH-AH-L-OW\" [--out <out.wav>]
@@ -465,6 +467,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let song = song_path.ok_or("--render-stems requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::render_stems_with(song, dir, &options)?;
+        return Ok(());
+    }
+
+    // Files that add up to the mix: `--play x.song --multitrack <dir>`
+    if let Some(i) = args.iter().position(|a| a == "--multitrack") {
+        let dir = args.get(i + 1).ok_or("--multitrack takes a folder")?;
+        let song = song_path.ok_or("--multitrack requires --play <song.song>")?;
+        let song = song::load_song_with_patch(song, patch)?;
+        patina::multitrack::render_multitrack(song, dir, &options)?;
         return Ok(());
     }
 
