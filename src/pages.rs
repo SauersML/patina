@@ -1043,32 +1043,26 @@ impl Panel {
     }
 
     /// The pages' tabs, each a map of its page: a dot for every control where
-    /// it stands, gold if it has been moved. Returns how wide they all are.
-    pub fn tabs(&mut self, ui: &mut egui::Ui, corner: Pos2, width: f32) -> f32 {
-        let size = vec2(width - 6.0, 46.0);
+    /// it stands, gold if it has been moved. `elsewhere` says that the window
+    /// shows something else than one of these pages, until a tab is clicked.
+    /// Returns how wide they all are.
+    pub fn tabs(
+        &mut self,
+        ui: &mut egui::Ui,
+        corner: Pos2,
+        width: f32,
+        elsewhere: &mut bool,
+    ) -> f32 {
         let mut left = corner.x;
         for (i, page) in PAGES.iter().enumerate() {
-            let tab = Rect::from_min_size(pos2(left, corner.y), size);
-            left = tab.right() + 6.0;
-            let response = ui.interact(tab, ui.id().with(page.name), Sense::click());
+            let open = i == self.page && !*elsewhere;
+            let (response, map) = tab(ui, pos2(left, corner.y), width, page.name, open);
+            left += width;
             if response.clicked() {
                 self.page = i;
+                *elsewhere = false;
             }
-            let open = i == self.page;
             let painter = ui.painter();
-            if open {
-                let round = CornerRadius::same(9);
-                painter.rect_filled(tab, round, Color32::from_black_alpha(90));
-            }
-            let bright = open || response.hovered();
-            painter.text(
-                tab.center_top() + vec2(0.0, 5.0),
-                Align2::CENTER_TOP,
-                page.name,
-                FontId::proportional(14.5),
-                if bright { TXT } else { TXT_MID },
-            );
-            let map = Rect::from_min_max(tab.min + vec2(10.0, 25.0), tab.max - vec2(10.0, 6.0));
             // Moved ones last, so that nothing covers them
             for gold in [false, true] {
                 for &Place(id, _, x, y, _) in page.controls {
@@ -1107,6 +1101,34 @@ impl Panel {
             ParamDef::Choice(def) => def.name,
         }
     }
+}
+
+/// A tab that takes `width` of the rail, and the place for its map.
+pub fn tab(
+    ui: &egui::Ui,
+    corner: Pos2,
+    width: f32,
+    name: &str,
+    open: bool,
+) -> (egui::Response, Rect) {
+    let rect = Rect::from_min_size(corner, vec2(width - 6.0, 46.0));
+    let response = ui.interact(rect, ui.id().with(name), Sense::click());
+    let open = open || response.clicked();
+    let painter = ui.painter();
+    if open {
+        let round = CornerRadius::same(9);
+        painter.rect_filled(rect, round, Color32::from_black_alpha(90));
+    }
+    let bright = open || response.hovered();
+    painter.text(
+        rect.center_top() + vec2(0.0, 5.0),
+        Align2::CENTER_TOP,
+        name,
+        FontId::proportional(14.5),
+        if bright { TXT } else { TXT_MID },
+    );
+    let map = Rect::from_min_max(rect.min + vec2(10.0, 25.0), rect.max - vec2(10.0, 6.0));
+    (response, map)
 }
 
 /// Lights the rim of what a control of the Synth page works on. From the four
