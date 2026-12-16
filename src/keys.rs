@@ -185,6 +185,11 @@ impl Hands {
         self.channel
     }
 
+    /// Whether `channel` is the keyboard's: the panel's sound, or the twin.
+    pub fn own(&self, channel: u16) -> bool {
+        channel == 0 || channel == self.channel
+    }
+
     pub fn play_on(&mut self, channel: u16) {
         self.channel = channel;
     }
