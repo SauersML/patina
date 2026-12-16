@@ -1277,7 +1277,7 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
     }
     let text = std::fs::read_to_string(path)
         .map_err(|e| format!("could not read song file '{}': {}", path, e))?;
-    let song = parse_song(&text)?;
+    let song = parse_song_in(&text, std::path::Path::new(path).parent())?;
     // A generator's systematic slip can clamp thousands of values: the
     // first ones say what and where, the count says how many
     const SHOWN: usize = 20;
@@ -1291,12 +1291,6 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
         );
     }
     Ok(song)
-}
-
-/// The text of `patches/NAME.patch`.
-pub(crate) fn read_patch_file(name: &str) -> Result<String, String> {
-    let path = format!("patches/{}.patch", name);
-    std::fs::read_to_string(&path).map_err(|e| format!("patch '{}': {}", path, e))
 }
 
 /// Parse song text directly (the `--say` builder and tests use this).
@@ -2068,30 +2062,35 @@ pub(crate) fn moves_throat(song: &Song, channel: u16) -> bool {
 }
 
 fn parse_song(text: &str) -> Result<Song, String> {
+    parse_song_in(text, None)
+}
+
+/// `folder` is the song's own, where its patches are looked for first.
+fn parse_song_in(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
     // (some editors start a file with a byte order mark)
-    let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'))?;
+    let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'), folder)?;
     crate::tune::resolve(&mut song)?;
     crate::worn::even_out(&mut song);
     resolve_bounces(&mut song)?;
     Ok(song)
 }
 
-fn parse_song_gens(text: &str) -> Result<Song, String> {
+fn parse_song_gens(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
     if !text.contains('{') {
-        return parse_song_pass(text, &mut GenClock::default());
+        return parse_song_pass(text, folder, &mut GenClock::default());
     }
     let mut scout = GenClock::default();
-    parse_song_pass(text, &mut scout)?;
+    parse_song_pass(text, folder, &mut scout)?;
     let (bpm, lane, end) = scout.scouted.take().expect("the scouting pass keeps its clock");
     let mut clock = GenClock {
         time_of: Some(Box::new(tempo_map(bpm, &lane, end))),
         end_beat: end,
         scouted: None,
     };
-    parse_song_pass(text, &mut clock)
+    parse_song_pass(text, folder, &mut clock)
 }
 
-fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
+fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenClock) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut bpm_line: Option<usize> = None;
     let mut gate = 0.9_f64;
@@ -2800,7 +2799,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     .split_whitespace()
                     .skip(2)
                     .find_map(|o| o.strip_prefix("synth="))
-                    .map(|name| synths.find(name))
+                    .map(|name| synths.find(name, folder))
                     .transpose()
                     .map_err(&err)?;
                 // (on an instrument's line, attack= and release= shape its
@@ -3240,9 +3239,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     } else if let Some(v) = opt.strip_prefix("patch=") {
                         // A private patch for this track: the file's
                         // voice-level parameters become this channel
-                        let text = read_patch_file(v).map_err(err)?;
+                        let text = crate::patch::find(v, folder).map_err(err)?;
                         if crate::synth::is_block(&text) {
-                            return Err(err(format!("patches/{v}.patch is a synth block: a track plays it with synth={v}")));
+                            return Err(err(format!("{v}.patch is a synth block: a track plays it with synth={v}")));
                         }
                         let lines = patch_lines(&text).map_err(err)?;
                         // (a kit for the keys: on a track only the synth behind it would play)

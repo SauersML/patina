@@ -27,12 +27,12 @@ use crate::voice_manager::ParamValues;
 const GM_DRUMS: u8 = 9;
 
 /// Read a .mid file; every melodic MIDI channel plays `patch`
-/// (`patches/NAME.patch`), or Init when none is named.
+/// (`NAME.patch`, looked for as a song's is), or Init when none is named.
 pub fn load(path: &str, patch: Option<&str>) -> Result<Song, String> {
     let bytes =
         std::fs::read(path).map_err(|e| format!("could not read MIDI file '{}': {}", path, e))?;
     let text = match patch {
-        Some(name) => crate::song::read_patch_file(name)?,
+        Some(name) => crate::patch::find(name, std::path::Path::new(path).parent())?,
         None => crate::patch::FACTORY[0].1.to_string(),
     };
     let mut voice = crate::song::params_from_patch(&text)?;
