@@ -37,20 +37,35 @@ one of yours.
 
 ## MIDI
 
-Every knob answers to a controller, scaled like the knob on the screen. The chart is
-`Param::from_cc` in the code:
+Every knob answers to a controller, scaled like the knob on the screen. A MIDI file is
+read as General MIDI means it, and there each controller is for one instrument. The whole
+chart, the drums' and the voice box's too, is `Param::from_cc` in the code.
 
-| CC | Parameter | CC | Parameter |
-|----|-----------|----|-----------|
-| 1 | mod wheel (vibrato) | 85/86 | osc 2 level / pitch |
-| 5 | glide time | 87/88 | osc 3 level / pitch |
-| 7 | volume | 89/90 | FM / ring |
-| 64 | sustain pedal | 91/93/95 | reverb / chorus / spring |
-| 71/74 | resonance / cutoff | 92/94 | tape wow / flutter |
-| 72/73/75/79 | release / attack / decay / sustain | 102–111 | hpf, drive, saturation, key track, filter env (A/D/S/R), chorus rate |
-| 76/77/78 | LFO rate / pitch / filter | 112–119 | chorus mode, waveforms, circuit, sync, tape drive/age |
-| 8/9/10 | sampler gain / varispeed / pan | 17/18/19 | sampler start / attack / release |
-| 3/4 | sampler cutoff / resonance | | |
+| CC | From your keyboard | In a file |
+|----|--------------------|-----------|
+| 1 | mod wheel (vibrato) | the same |
+| 5 | glide time | the same, while portamento (65) is on |
+| 7 | volume of everything | the instrument's: 100 is the level without any, 127 is 4 dB more |
+| 10 | sampler pan | the instrument's pan |
+| 11 | | expression, a second volume: 127 is full |
+| 64 | sustain pedal | the same |
+| 71/74 | resonance / cutoff | from where the patch has them: 64 is no change, 0 and 127 are the knob's ends |
+| 72/73/75 | release / attack / decay | likewise |
+| 76/77 | LFO rate / pitch | likewise |
+| 78 | LFO to filter | nothing |
+| 79 | sustain | the same |
+| 85/86/87 | osc 2 level / pitch, osc 3 level | the same |
+| 88 | osc 3 pitch | nothing (a finer velocity for the next note) |
+| 89/90 | FM / ring | the same |
+| 91/93/95 | reverb / chorus / spring for everything | the instrument's sends |
+| 92/94 | tape wow / flutter | nothing |
+| 102–110 | hpf, drive, saturation, key track, filter env (amount, A/D/S/R) | the same |
+| 113–117 | waveforms, circuit, sync | the same |
+| 111/112/118/119 | chorus rate / mode, tape drive / age | the same, for everything |
+| 3/4/8/9/17/18/19 | sampler cutoff / resonance / gain / varispeed / start / attack / release | nothing, a file plays no samples |
+| 120 | everything goes silent | the instrument's notes end, whatever the pedal does |
+| 121 | your wheels and your pedal go back | the instrument's wheels, pedal, expression and portamento go back |
+| 123 | your notes end and your pedal goes up: a panic button | the instrument's keys go up, and a pedal that is down holds the notes |
 
 The pitch bend is ±2 semitones, or as far as your controller says (RPN 0), ±24 at most.
 A program change picks a factory sound, except on channel 10, which plays the drums. A
@@ -59,16 +74,10 @@ the song's notes only, as yours move only yours. Voices over OSC count as yours,
 too, unless the song has a singing track.
 
 `patina --play tune.mid --patch ember` plays a MIDI file, every melodic channel on
-that patch. The wheels, volume (7), expression (11), pan (10), the sends (91 reverb, 93
-chorus, 95 spring), the pedal and the resets (120, 121, 123) are for the instrument they
-are sent to. That is the channel if the file says which sounds it wants (program
+that patch. An instrument is a channel if the file says which sounds it wants (program
 changes). If it names none, or several for one channel, each track is an instrument of
 its own, because sequencers put all their tracks on channel 1. Channel 10 is the drum
 board.
-
-A volume of 100 in a file is the middle, the level without any; 127 is 4 dB more. All
-notes off (123) in a file leaves the notes a held pedal keeps, and 120 ends those too;
-from your keyboard 123 lifts the pedal as well, because there it is the panic button.
 
 ## OSC
 
