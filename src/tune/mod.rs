@@ -233,7 +233,12 @@ impl NoteSettings {
                 })
             }
             "formant" => self.formant = Some(num(v, -12.0, 12.0)?),
-            "note_gain" => self.gain = Some(num(v, -48.0, 24.0)?),
+            "note_gain" => {
+                self.gain = Some(match v {
+                    "off" => f64::NEG_INFINITY,
+                    _ => num(v, -48.0, 24.0)?,
+                })
+            }
             "shift" => self.shift = Some(num(v, -64.0, 64.0)?),
             "len" => self.len = Some(num(v, 0.01, 256.0)?),
             _ => return Ok(false),
@@ -947,9 +952,10 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
         let f = x - j as f64;
         v[j] * (1.0 - f) + v[j + 1] * f
     };
-    // formant and gain per frame, ramped 20 ms at note edges
+    // formant (semitones) and gain (a factor, so that a note can be off) per
+    // frame, ramped 20 ms at note edges
     let mut formant = vec![0.0f64; n];
-    let mut gain = vec![0.0f64; n];
+    let mut gain = vec![1.0f64; n];
     let ramp = (0.02 / hop).max(1.0);
     for (note, p) in an.notes.iter().zip(plans) {
         if p.formant == 0.0 && p.gain_db == 0.0 {
@@ -961,7 +967,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
             let jf = j as f64;
             let w = ((jf - a) / ramp).min((b - jf) / ramp).clamp(0.0, 1.0);
             formant[j] += w * p.formant;
-            gain[j] += w * p.gain_db;
+            gain[j] *= 1.0 + w * (10f64.powf(p.gain_db / 20.0) - 1.0);
         }
     }
     // analysis marks over the voiced runs (bridged gaps follow the filled line)
@@ -985,7 +991,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
     let out_len = map.to_out(left.len() as f64).round().max(0.0) as usize;
     let ratio = |pos: f64| 2f64.powf(frame_val(&filled, pos) / 1200.0);
     let fmt = |pos: f64| 2f64.powf(frame_val(&formant, pos) / 12.0);
-    let gn = |pos: f64| 10f64.powf(frame_val(&gain, pos) / 20.0);
+    let gn = |pos: f64| frame_val(&gain, pos);
     let ctl = resynth::Controls {
         ratio: &ratio,
         formant: &fmt,
@@ -1476,6 +1482,36 @@ mod tests {
         ] {
             assert!(Request::default().read_line(bad).is_err(), "{}", bad);
         }
+    }
+
+    #[test]
+    fn a_note_can_be_off_or_louder_without_its_neighbour() {
+        let rate = 24000.0;
+        let x = sing(&|t| if t < 0.5 { 6000.0 } else { 6200.0 }, 1.0, rate);
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let with = |gain: &str| {
+            let mut second = NoteSettings::default();
+            assert!(second.parse_option(gain).unwrap());
+            let req = Request {
+                edits: vec![(Select::parse("2").unwrap(), second)],
+                ..Default::default()
+            };
+            correct(&x, &x, &an, &plan(&an, &req, &|_| 0.5).0)
+        };
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let border = (an.notes[1].start * rate as f64) as usize;
+        // clear of the 20 ms ramps and one cycle of the voice
+        let (before, inside) = (border - 720, border + 720..x.len() - 1200);
+        let (plain, off, loud) = (with("note_gain=0"), with("note_gain=off"), with("note_gain=6"));
+        assert_eq!(peak(&off.left[inside.clone()]), 0.0);
+        assert_eq!(off.left[..before], plain.left[..before]);
+        assert_eq!(loud.left[..before], plain.left[..before]);
+        let times = peak(&loud.left[inside.clone()]) / peak(&plain.left[inside]);
+        assert!((times - 1.9953).abs() < 1e-3, "{} times as loud", times);
+        // the report calls it off, and its silence is no pitch error
+        let said = check::report(&check::run(&an, &off, &x, &x), None);
+        assert!(said.contains("(off)") && !said.contains("(unvoiced)"), "{}", said);
     }
 
     #[test]
