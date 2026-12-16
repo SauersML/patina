@@ -890,6 +890,7 @@
 // `body=`, or unscoped without a `body` line, is an error.
 
 mod params;
+pub mod places;
 pub use params::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -897,6 +898,7 @@ use std::sync::Arc;
 
 use crate::macros::Wiring;
 use crate::voice_manager::{ParamValues, VoiceManager};
+use places::{By, Piece, Place, Places};
 
 // Automation curves are sampled at this many points per beat
 const AUTOMATION_STEPS_PER_BEAT: f64 = 32.0;
@@ -2135,33 +2137,60 @@ fn parse_song(text: &str) -> Result<Song, String> {
 
 /// `folder` is the song's own, where the files it names are looked for first.
 fn parse_song_in(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
-    // (some editors start a file with a byte order mark)
-    let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'), folder)?;
-    if song.mix.limit_holds_samples && !song.events.iter().any(limits) {
-        return Err("limit_holds: nothing limits this song (e.g. automate limit, then -6 on the next line)".into());
-    }
+    let mut song = song_as_written(text, folder, &mut Places::default())?;
     crate::tune::resolve(&mut song)?;
     crate::worn::even_out(&mut song);
     resolve_bounces(&mut song)?;
     Ok(song)
 }
 
-fn parse_song_gens(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
+/// A song as its text says it: no vocal tuned yet, nothing bounced.
+fn song_as_written(text: &str, folder: Option<&std::path::Path>, places: &mut Places) -> Result<Song, String> {
+    // (some editors start a file with a byte order mark)
+    let song = parse_song_gens(text.trim_start_matches('\u{feff}'), folder, places)?;
+    if song.mix.limit_holds_samples && !song.events.iter().any(limits) {
+        return Err("limit_holds: nothing limits this song (e.g. automate limit, then -6 on the next line)".into());
+    }
+    Ok(song)
+}
+
+/// The same, and each of its tokens as it was played, with its place in
+/// `text`: for hand.rs.
+pub(crate) fn read_with_places(
+    text: &str,
+    folder: Option<&std::path::Path>,
+) -> Result<(Song, Vec<places::Step>), String> {
+    let mut places = Places { on: true, ..Places::default() };
+    let song = song_as_written(text, folder, &mut places)?;
+    let mark = text.len() - text.trim_start_matches('\u{feff}').len();
+    for step in &mut places.steps {
+        step.place.from += mark;
+        step.place.to += mark;
+    }
+    Ok((song, places.steps))
+}
+
+fn parse_song_gens(text: &str, folder: Option<&std::path::Path>, places: &mut Places) -> Result<Song, String> {
     if !text.contains('{') {
-        return parse_song_pass(text, folder, &mut GenClock::default());
+        return parse_song_pass(text, folder, &mut GenClock::default(), places);
     }
     let mut scout = GenClock::default();
-    parse_song_pass(text, folder, &mut scout)?;
+    parse_song_pass(text, folder, &mut scout, &mut Places::default())?;
     let (bpm, lane, end) = scout.scouted.take().expect("the scouting pass keeps its clock");
     let mut clock = GenClock {
         time_of: Some(Box::new(tempo_map(bpm, &lane, end))),
         end_beat: end,
         scouted: None,
     };
-    parse_song_pass(text, folder, &mut clock)
+    parse_song_pass(text, folder, &mut clock, places)
 }
 
-fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenClock) -> Result<Song, String> {
+fn parse_song_pass(
+    text: &str,
+    folder: Option<&std::path::Path>,
+    gen: &mut GenClock,
+    places: &mut Places,
+) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut bpm_line: Option<usize> = None;
     let mut gate = 0.9_f64;
@@ -2272,7 +2301,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
 
         // A generative segment's `{expr}` may hold spaces and parentheses:
         // lift each out of a lane's or a phrase's line, leaving `{K}` behind
-        let lifted;
+        let written = Piece::of(line, text, places);
         let lane_line = line.starts_with("automate")
             || matches!(
                 mode,
@@ -2281,13 +2310,16 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                     | TrackMode::Phase { .. }
                     | TrackMode::Phrase(_)
             );
-        let line = if lane_line && line.contains('{') {
-            lifted = lift_gens(line, &mut gens).map_err(&err)?;
-            lifted.as_str()
+        let written = if lane_line && line.contains('{') {
+            lift_gens(&written, &mut gens).map_err(&err)?
         } else {
-            line
+            written
         };
+        let line = written.text.as_str();
         let first = line.split_whitespace().next().unwrap();
+        if matches!(first, "track" | "automate") {
+            places.part = line_no + 1;
+        }
         match first {
             "bpm" => {
                 bpm = line[3..]
@@ -3952,7 +3984,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                     ));
                 }
                 TrackMode::Phrase(name) => {
-                    let line = expand_groups(line).map_err(err)?;
+                    let line = expand_groups(&written).map_err(err)?;
                     phrases.write(name, tokenize(&line).map_err(err)?, line_no + 1).map_err(err)?;
                 }
                 TrackMode::Notes {
@@ -3974,12 +4006,22 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                     let tuning = tuning.map(|i| &tunings[i].1);
                     let first_event = events.len();
                     let drums = kit_played(&kits, channel);
-                    let line = expand_groups(line).map_err(err)?;
+                    let by = match (guitar, violin, slices, drums) {
+                        (Some(_), ..) => By::Guitar,
+                        (_, Some(v), ..) if violins[v].2.fingers() => By::Violin,
+                        (_, Some(_), ..) => By::Section,
+                        (_, _, Some(_), _) => By::Slices,
+                        (.., Some(_)) => By::Drums,
+                        _ => By::Keys,
+                    };
+                    let line = expand_groups(&written).map_err(err)?;
                     let tokens = tokenize(&line).map_err(err)?;
                     for (token, played) in phrases.steps(tokens, bar).map_err(err)? {
                         // (a mistake in a phrase is on another line)
                         let err = |msg: String| err(written_on(played.line, msg));
+                        places.end(track_beat);
                         track_beat -= played.back * played.stretch;
+                        places.step(&token, &played, by, channel, track_beat);
                         if token == "|" {
                             // (once a track: every later one is off as well.
                             // A stretched phrase has bars of its own.)
@@ -4109,6 +4151,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                             0.0
                         };
                         let sound_beat = (track_beat + shift + lean).max(0.0);
+                        places.notes(sound_beat, vel, &notes, &fine);
                         // A `root=bass` tuning roots itself on this chord's
                         // lowest note (adaptive just intonation)
                         let rebased = tuning
@@ -4299,6 +4342,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         }
                         track_beat += dur;
                     }
+                    places.end(track_beat);
                     note_spans.push((first_event, events.len(), track));
                 }
                 TrackMode::Automation {
@@ -4307,10 +4351,11 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                     channel,
                 } => {
                     let (param, channel) = (*param, *channel);
-                    let tokens = lane_tokens(line, &mut phrases).map_err(err)?;
+                    let tokens = lane_tokens(&written, &mut phrases).map_err(err)?;
                     let last = tokens.len().saturating_sub(1);
-                    for (ti, (token, line)) in tokens.into_iter().enumerate() {
-                        let err = |msg: String| err(written_on(line, msg));
+                    for (ti, (token, played)) in tokens.into_iter().enumerate() {
+                        let err = |msg: String| err(written_on(played.line, msg));
+                        places.step(&token, &played, By::Lane, channel, track_beat);
                         if token == "|" {
                             continue;
                         }
@@ -4347,6 +4392,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         let seg = parse_automation_token(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                         warnings.extend(idle_shape(&token).map(&err));
+                        places.lane(&seg);
                         match seg {
                             AutoToken::Hold(dur) => track_beat += dur,
                             AutoToken::Set(value) => {
@@ -4385,10 +4431,12 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                             }
                         }
                     }
+                    places.end(track_beat);
                 }
                 TrackMode::Tempo { current } => {
-                    for (token, line) in lane_tokens(line, &mut phrases).map_err(err)? {
-                        let err = |msg: String| err(written_on(line, msg));
+                    for (token, played) in lane_tokens(&written, &mut phrases).map_err(err)? {
+                        let err = |msg: String| err(written_on(played.line, msg));
+                        places.step(&token, &played, By::Lane, 0, track_beat);
                         if token == "|" {
                             continue;
                         }
@@ -4423,6 +4471,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         let seg = parse_automation_token(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                         warnings.extend(idle_shape(&token).map(&err));
+                        places.lane(&seg);
                         match seg {
                             AutoToken::Hold(dur) => track_beat += dur,
                             AutoToken::Set(value) => {
@@ -4447,11 +4496,13 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                             }
                         }
                     }
+                    places.end(track_beat);
                 }
                 TrackMode::Phase { track, current } => {
                     let track = *track;
-                    for (token, line) in lane_tokens(line, &mut phrases).map_err(err)? {
-                        let err = |msg: String| err(written_on(line, msg));
+                    for (token, played) in lane_tokens(&written, &mut phrases).map_err(err)? {
+                        let err = |msg: String| err(written_on(played.line, msg));
+                        places.step(&token, &played, By::Lane, 0, track_beat);
                         if token == "|" {
                             continue;
                         }
@@ -4495,6 +4546,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         let seg = parse_automation_token(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                         warnings.extend(idle_shape(&token).map(&err));
+                        places.lane(&seg);
                         let lane = phase_lanes.entry(track).or_default();
                         match seg {
                             AutoToken::Hold(dur) => track_beat += dur,
@@ -4514,6 +4566,7 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                             }
                         }
                     }
+                    places.end(track_beat);
                 }
             },
         }
@@ -5703,28 +5756,31 @@ enum AutoToken {
 
 /// Lift every `{expr}` out of a lane line, compiled, leaving `{K}` (its
 /// index) in its place for the tokenizer and the repeat groups.
-fn lift_gens(line: &str, exprs: &mut Vec<crate::gen::Expr>) -> Result<String, String> {
-    let mut out = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let close = rest[open..]
+fn lift_gens(line: &Piece, exprs: &mut Vec<crate::gen::Expr>) -> Result<Piece, String> {
+    let mut out = line.like();
+    let mut done = 0;
+    while let Some(open) = line.text[done..].find('{') {
+        let open = done + open;
+        out.push(line, done..open);
+        let close = line.text[open..]
             .find('}')
             .ok_or_else(|| "unmatched '{' (an expression runs {like + this}:4)".to_string())?
             + open;
-        let src = &rest[open + 1..close];
+        let src = &line.text[open + 1..close];
         if src.contains('{') {
             return Err("an expression cannot hold another '{'".into());
         }
         let expr = crate::gen::Expr::parse(src).map_err(|m| format!("{{{}}}: {}", src.trim(), m))?;
-        out.push_str(&format!("{{{}}}", exprs.len()));
+        out.push(line, open..open + 1);
+        out.write(&exprs.len().to_string(), line, open);
+        out.push(line, close..close + 1);
         exprs.push(expr);
-        rest = &rest[close + 1..];
+        done = close + 1;
     }
-    if rest.contains('}') {
+    if line.text[done..].contains('}') {
         return Err("unmatched '}'".into());
     }
-    out.push_str(rest);
+    out.push(line, done..line.text.len());
     Ok(out)
 }
 
@@ -6379,20 +6435,23 @@ fn idle_shape(token: &str) -> Option<String> {
 /// Expand `( tokens )xN` repeat groups textually, innermost first, so
 /// loops read as loops instead of walls of copy-paste. `(...)` with no
 /// suffix is a plain grouping. Nesting works: `((C4)x2 D4)x2`.
-fn expand_groups(line: &str) -> Result<String, String> {
-    let mut s = line.to_string();
+fn expand_groups(line: &Piece) -> Result<Piece, String> {
+    let mut s = line.clone();
     let mut guard = 0;
-    while let Some(open) = s.rfind('(') {
+    while let Some(open) = s.text.rfind('(') {
         guard += 1;
         if guard > 64 {
             return Err("too many nested/expanded groups".into());
         }
-        let close = s[open..]
+        let close = s.text[open..]
             .find(')')
             .ok_or_else(|| "unmatched '('".to_string())?
             + open;
-        let content = s[open + 1..close].trim().to_string();
-        let rest = &s[close + 1..];
+        let content = s.text[open + 1..close].trim_start();
+        let from = close - content.len();
+        let content = content.trim_end();
+        let to = from + content.len();
+        let rest = &s.text[close + 1..];
         let (n, rest_start) = if let Some(r) = rest.strip_prefix('x') {
             let digits: String = r.chars().take_while(|c| c.is_ascii_digit()).collect();
             if digits.is_empty() {
@@ -6409,8 +6468,15 @@ fn expand_groups(line: &str) -> Result<String, String> {
         // (a drum grid's bar ends with its group, each time)
         let rows = content.split_whitespace().any(crate::grid::is_row);
         let gap = if rows { format!(" {} ", crate::grid::BREAK) } else { " ".into() };
-        let expanded = vec![content; n].join(gap.as_str());
-        s = format!("{}{gap}{}{gap}{}", &s[..open], expanded, &s[rest_start..]);
+        let mut spelled = s.like();
+        spelled.push(&s, 0..open);
+        for _ in 0..n {
+            spelled.write(&gap, &s, open);
+            spelled.push(&s, from..to);
+        }
+        spelled.write(&gap, &s, close);
+        spelled.push(&s, rest_start..s.text.len());
+        s = spelled;
     }
     Ok(s)
 }
@@ -6427,7 +6493,7 @@ fn in_quotes() -> impl FnMut(char) -> bool {
 }
 
 /// The words of a line that may name files: `sample="my break.wav"` is one.
-fn words(line: &str) -> impl Iterator<Item = &str> {
+pub(crate) fn words(line: &str) -> impl Iterator<Item = &str> {
     let mut quoted = in_quotes();
     line.split(move |c: char| !quoted(c) && c.is_whitespace()).filter(|w| !w.is_empty())
 }
@@ -6456,15 +6522,15 @@ pub(crate) fn strip_comment(raw: &str) -> &str {
     raw
 }
 
-/// A lane's tokens with every phrase spelled out, and the line each is
-/// written on, if that is in a phrase (else 0). `breathe*2` takes twice as long.
+/// A lane's tokens with every phrase spelled out, already as long as they are
+/// played. `breathe*2` takes twice as long.
 fn lane_tokens(
-    line: &str,
+    line: &Piece,
     phrases: &mut crate::compose::Phrases,
-) -> Result<Vec<(String, usize)>, String> {
+) -> Result<Vec<crate::compose::Step>, String> {
     let tokens = tokenize(&expand_groups(line)?)?;
     let is_length = |s: &str| s.strip_prefix('*').map_or(s.is_empty(), |x| x.parse::<f64>().is_ok());
-    if let Some(token) = tokens.iter().find(|t| phrases.suffix(t).map_or(false, |s| !is_length(s))) {
+    if let Some((token, _)) = tokens.iter().find(|t| phrases.suffix(&t.0).map_or(false, |s| !is_length(s))) {
         return Err(format!(
             "'{token}': a lane's phrase takes only a length, like *2 or *0.5; + - and @ are for notes"
         ));
@@ -6480,7 +6546,7 @@ fn lane_tokens(
             let beats = rest[..end].parse_finite::<f64>().ok()? * played.stretch;
             Some(format!("{value}:{beats}{}", &rest[end..]))
         });
-        Ok((longer.unwrap_or(token), played.line))
+        Ok((longer.unwrap_or(token), played))
     });
     spelled.collect()
 }
@@ -6494,38 +6560,31 @@ fn written_on(line: usize, msg: String) -> String {
 }
 
 /// Split a line into tokens, keeping bracketed chords together.
-fn tokenize(line: &str) -> Result<Vec<String>, String> {
+fn tokenize(line: &Piece) -> Result<Vec<(String, Place)>, String> {
     let mut tokens = Vec::new();
-    let mut current = String::new();
+    let mut from = None;
     let mut depth = 0i32;
+    let token = |range: std::ops::Range<usize>| (line.text[range.clone()].to_string(), line.place(range));
 
-    for c in line.chars() {
+    for (i, c) in line.text.char_indices() {
+        if c.is_whitespace() && depth == 0 {
+            tokens.extend(from.take().map(|from| token(from..i)));
+            continue;
+        }
+        from.get_or_insert(i);
         match c {
-            '[' => {
-                depth += 1;
-                current.push(c);
-            }
-            ']' => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err("unmatched ']'".into());
-                }
-                current.push(c);
-            }
-            c if c.is_whitespace() && depth == 0 => {
-                if !current.is_empty() {
-                    tokens.push(std::mem::take(&mut current));
-                }
-            }
-            _ => current.push(c),
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return Err("unmatched ']'".into());
         }
     }
     if depth != 0 {
         return Err("unmatched '['".into());
     }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
+    tokens.extend(from.map(|from| token(from..line.text.len())));
     Ok(tokens)
 }
 

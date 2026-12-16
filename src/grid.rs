@@ -15,6 +15,7 @@
 
 use crate::compose::{Played, Step};
 use crate::drums::DrumVoice;
+use crate::song::places::Place;
 
 /// The longest row of a bar, its repeats included.
 const MAX_STEPS: usize = 1024;
@@ -59,8 +60,11 @@ impl Bar {
 
     /// Add a row: the tokens that play it, and what earlier rows still have
     /// to play if this one makes the bar longer.
-    pub fn row(&mut self, token: &str) -> Result<Vec<Step>, String> {
-        let row = Row::parse(token, self.step)?;
+    pub fn row(&mut self, token: &str, place: Place) -> Result<Vec<Step>, String> {
+        let mut row = Row::parse(token, self.step)?;
+        for (_, played) in &mut row.steps {
+            played.place = place;
+        }
         let name = &row.name;
         if let Some(r) = self.rows.iter().find(|r| (r.drum, &r.pitch) == (row.drum, &row.pitch)) {
             return Err(format!("{name}= after {}= in one bar: put a | before it to start the next bar", r.name));
