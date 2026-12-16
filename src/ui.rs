@@ -83,7 +83,7 @@ impl DisplaySnapshot {
             scope: [0.0; SCOPE_LEN],
             scope_len: 0,
             notes: [false; 128],
-            drums: [0.0; 6],
+            drums: [0.0; crate::drums::DrumVoice::COUNT],
             voices_active: false,
             comp_gr: 0.0,
         }
