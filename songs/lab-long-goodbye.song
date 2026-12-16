@@ -1,0 +1,7 @@
+# One slow phrase, every note held: listen to how the notes end.
+bpm 66
+tail 4
+
+track pno piano pno_mic=0.4 vel=0.5
+B4:6@0.5 D5:6@0.55 E5:8@0.6 D5:4@0.5 A4:4@0.45 G4:10@0.5
+>6 [E3 B3]:14@0.35 [D3 F#3]:8@0.35 [G3 D4]:10@0.35
