@@ -108,6 +108,20 @@
 //                                # strip, one stem, and a closed hat on one
 //                                # track still chokes the other's open hat.
 //
+//   track beat kit=909           # the same kind of track as a grid
+//     BD=x...                    # (grid.rs): a row a drum, a character a
+//     SD=....6..2....6...        # sixteenth (`grid=0.5` on the track line
+//     HH@0.4=x5x5x5o.x5x5x5x5    # makes it an eighth). x a hit at vel=, X
+//     |                          # an accent, 1-9 ninths of full, . a gap
+//     BD:4=x..x..x..x..          # (an open hat rings on through it), o O an
+//     RS=5/16+2                  # open hat (HH= only), ' groups for the
+//                                # eye. @0.4 scales the row, :4 spreads it
+//                                # over 4 beats, 5/16+2 is five hits over 16
+//                                # steps, two steps later. Rows play together
+//                                # until a |; a shorter one repeats if it
+//                                # fits. A group or a phrase is a bar of its
+//                                # own each time: (BD=x... SD=..6.)x4.
+//
 //   track choir vox              # a vox track: notes play the CARRIER
 //     [A2 E3 A3]:2=HH-EH-L-OW    # (the synth chord) while the lyric drives
 //     [F2 C3 F3]:2=W-ER-L-D      # the formant voice through the vocoder.
@@ -271,9 +285,10 @@
 //     riff riff+5 (riff-12@0.6)x2 C5:2
 //   +5 / -5 moves its notes by semitones, *2 makes it twice as long, @0.6
 //   scales its velocities. `vel=` and `len=` are its own defaults (the
-//   track's without them). A phrase may play phrases above it. It holds no
-//   seek. Guitar, violin and slice tracks play it as written, without a
-//   suffix; on a kit it takes * and @.
+//   track's without them), and `grid=` its grid's step (a sixteenth
+//   without it, whatever the track says). A phrase may play phrases above
+//   it. It holds no seek. Guitar, violin and slice tracks play it as
+//   written, without a suffix; on a kit it takes * and @.
 //
 // Automation tracks ramp a synth parameter through breakpoints:
 //
@@ -1731,6 +1746,8 @@ enum TrackMode {
         guitar: Option<usize>,
         /// index into `violins`: a violin track's tokens go to its parser
         violin: Option<usize>,
+        /// the rows of a drum grid's bar so far (grid.rs)
+        bar: crate::grid::Bar,
     },
     Automation {
         param: Param,
@@ -2951,13 +2968,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     ));
                 } else if gtr_capo.is_some()
                     || raw_tune.is_some()
-                    || gtr_grid.is_some()
+                    || (gtr_grid.is_some() && crate::drums::kit_for_channel(channel).is_none())
                     || gtr_damp.is_some()
                     || gtr_gauge6.is_some()
                     || gtr_mics.is_some()
                     || gtr_body_size.is_some()
                 {
-                    return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar or violin track".into()));
+                    return Err(err("capo=, tune=, grid=, damp=, gauge6=, mics= and body_size= belong to a guitar or violin track (grid= also to a kit)".into()));
                 }
                 // a piano's unplayed strings stand in the track's tuning too
                 if let (Some(crate::physical::InstrumentKind::Piano(spec)), Some(t)) =
@@ -3201,6 +3218,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     tuning: track_tuning,
                     guitar,
                     violin,
+                    bar: gtr_grid.map(crate::grid::Bar::new).unwrap_or_default(),
                 };
             }
             "automate" => {
@@ -3362,6 +3380,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     tuning,
                     guitar,
                     violin,
+                    bar,
                 } => {
                     let swing = *swing;
                     let guitar = *guitar;
@@ -3372,12 +3391,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let drums = crate::drums::kit_for_channel(channel).is_some();
                     let line = expand_groups(line).map_err(err)?;
                     let tokens = tokenize(&line).map_err(err)?;
-                    for (token, played) in phrases.steps(tokens).map_err(err)? {
+                    for (token, played) in phrases.steps(tokens, bar).map_err(err)? {
                         // (a mistake in a phrase is on another line)
                         let err = |msg: String| match played.line {
                             0 => err(msg),
                             line => err(format!("{msg} (written on line {line})")),
                         };
+                        track_beat -= played.back * played.stretch;
                         if token == "|" {
                             // (once a track: every later one is off as well.
                             // A stretched phrase has bars of its own.)
@@ -5435,8 +5455,11 @@ fn expand_groups(line: &str) -> Result<String, String> {
         } else {
             (1, close + 1)
         };
-        let expanded = vec![content; n].join(" ");
-        s = format!("{} {} {}", &s[..open], expanded, &s[rest_start..]);
+        // (a drum grid's bar ends with its group, each time)
+        let rows = content.split_whitespace().any(crate::grid::is_row);
+        let gap = if rows { format!(" {} ", crate::grid::BREAK) } else { " ".into() };
+        let expanded = vec![content; n].join(gap.as_str());
+        s = format!("{}{gap}{}{gap}{}", &s[..open], expanded, &s[rest_start..]);
     }
     Ok(s)
 }
