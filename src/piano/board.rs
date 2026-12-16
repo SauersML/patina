@@ -50,11 +50,11 @@ fn mean_y(f: f64) -> f64 {
     1.05e-3 / (1.0 + (f / 700.0).powi(2)).powf(0.42)
 }
 
-/// The bass bridge and the short, thick end of the treble are the stiffer
-/// places to stand: their share of the above (fitted to the prompt decays of
-/// the recordings).
+/// How the bridge gives along its length, as a share of the above: least at
+/// the bass bridge, most under the short strings. Fitted to how fast 17
+/// keys of the Iowa grand fall in their first second (docs/piano-model.md).
 fn footing(x: f64) -> f64 {
-    0.5 + 0.5 * ((x - 0.2) / 0.2).clamp(0.0, 1.0) - 0.45 * ((x - 0.6) / 0.25).clamp(0.0, 1.0)
+    0.77 + 0.37 * ((x - 0.2) / 0.22).clamp(0.0, 1.0) + 0.46 * ((x - 0.6) / 0.26).clamp(0.0, 1.0)
 }
 
 /// The radiated level against frequency, dB: `(Hz, dB)` anchors.
@@ -116,10 +116,15 @@ impl Board {
         Board { modes, ymodal }
     }
 
+    /// What the bridge gives on average at `x` (0..1) and `f`, s/kg.
+    pub fn mean(x: f64, f: f64) -> f64 {
+        mean_y(f) * footing(x)
+    }
+
     /// Admittance at bridge position `x` (0..1) and frequency `f`: (re, im).
-    /// The real part is held between a quarter and 2.2 times its local mean:
-    /// a real bridge has two feet and a rim to share the load, so no single
-    /// mode swallows a string whole.
+    /// The real part is held between 0.4 and 1.8 times its local mean: a
+    /// real bridge has two feet and a rim to share the load, so no single
+    /// mode swallows a string whole and none leaves it hanging.
     pub fn admittance(&self, x: f64, f: f64) -> (f64, f64) {
         let (z, t) = zone_of(x);
         let w = 2.0 * PI * f;
@@ -133,10 +138,9 @@ impl Board {
             re += y * phi * phi * w * b / d;
             im += y * phi * phi * w * a / d;
         }
-        let foot = footing(x);
-        let mean = mean_y(f) * foot;
+        let (foot, mean) = (footing(x), Self::mean(x, f));
         let (re, im) = (re * foot, im * foot);
-        (re.clamp(0.25 * mean, 2.2 * mean), im.clamp(-1.5 * mean, 1.5 * mean))
+        (re.clamp(0.4 * mean, 1.8 * mean), im.clamp(-1.5 * mean, 1.5 * mean))
     }
 
     /// Impulse responses, `[zone][side]`, from bridge force to the mics.
