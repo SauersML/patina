@@ -249,18 +249,54 @@ pub fn fmt_x(v: f32) -> String {
 // Widgets
 // ---------------------------------------------------------------------------
 
-/// How far the wheel turned this frame, over the control that asks: the page
-/// under it must not scroll as well. With Shift held, egui and macOS both
-/// hand a vertical scroll over as a horizontal one.
-fn scroll_travel(ui: &egui::Ui) -> f32 {
-    ui.input_mut(|i| {
-        i.smooth_scroll_delta = Vec2::ZERO;
-        if i.modifiers.shift {
-            i.raw_scroll_delta.x
-        } else {
-            i.raw_scroll_delta.y
+/// Whose the wheel is. A swipe that scrolls the page brings knobs under the
+/// pointer, and a trackpad keeps scrolling after the fingers lift; so what
+/// the wheel starts on keeps it, until it rests and the pointer moves on.
+#[derive(Clone, Copy)]
+struct Wheel {
+    owner: Option<egui::Id>, // none: the page
+    began: f64,
+    turned: f64, // last, and where the pointer was on the screen then
+    at: Pos2,
+}
+
+/// How far the wheel turned `control` this frame; the page under it then
+/// stays where it is. With Shift held, egui and macOS both hand a vertical
+/// scroll over as a horizontal one.
+fn wheel_travel(ui: &egui::Ui, control: &egui::Response) -> f32 {
+    let (now, delta, shift, at) = ui.input(|i| {
+        let at = i.pointer.latest_pos().unwrap_or_default();
+        (i.time, i.raw_scroll_delta, i.modifiers.shift, at)
+    });
+    let id = egui::Id::new("wheel");
+    let before = ui.data(|d| d.get_temp::<Wheel>(id));
+    let mut wheel = before.unwrap_or(Wheel {
+        owner: None,
+        began: f64::NEG_INFINITY,
+        turned: f64::NEG_INFINITY,
+        at: pos2(f32::INFINITY, f32::INFINITY),
+    });
+    if delta != Vec2::ZERO {
+        if now - wheel.turned > 0.15 && wheel.at.distance(at) > 4.0 {
+            (wheel.owner, wheel.began) = (None, now);
         }
-    })
+        (wheel.turned, wheel.at) = (now, at);
+        // A sideways swipe is always the page's
+        let upright = shift || delta.y.abs() >= delta.x.abs();
+        if wheel.began == now && upright && control.hovered() {
+            wheel.owner = Some(control.id);
+        }
+        ui.data_mut(|d| d.insert_temp(id, wheel));
+    }
+    if wheel.owner != Some(control.id) {
+        return 0.0;
+    }
+    ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+    if shift {
+        delta.x
+    } else {
+        delta.y
+    }
 }
 
 /// Rotary control in the language of hardware panel legends: etched tick
@@ -332,14 +368,12 @@ pub fn knob_sized(
             changed = true;
         }
     }
-    if response.hovered() {
-        let scroll = scroll_travel(ui);
-        if scroll != 0.0 {
-            let fine = ui.input(|i| i.modifiers.shift);
-            let sensitivity = if fine { 0.0004 } else { 0.0015 };
-            *value = from_t((to_t(*value) + scroll * sensitivity).clamp(0.0, 1.0));
-            changed = true;
-        }
+    let scroll = wheel_travel(ui, &response);
+    if scroll != 0.0 {
+        let fine = ui.input(|i| i.modifiers.shift);
+        let sensitivity = if fine { 0.0004 } else { 0.0015 };
+        *value = from_t((to_t(*value) + scroll * sensitivity).clamp(0.0, 1.0));
+        changed = true;
     }
 
     let response = response
@@ -754,9 +788,7 @@ pub fn rotary_switch(
     if response.dragged() {
         travel -= response.drag_delta().y / 16.0;
     }
-    if response.hovered() {
-        travel += scroll_travel(ui) / 30.0;
-    }
+    travel += wheel_travel(ui, &response) / 30.0;
     let mut next = selected;
     while travel >= 1.0 && next + 1 < n {
         next += 1;
@@ -1092,14 +1124,14 @@ mod tests {
     use super::*;
     use egui::Event;
 
-    /// How far one 20-point scroll moves a 0..1 knob that sits at 0.5.
-    fn scrolled(modifiers: egui::Modifiers) -> f32 {
+    /// How far one scroll moves a 0..1 knob that sits at 0.5.
+    fn scrolled(modifiers: egui::Modifiers, delta: Vec2) -> f32 {
         let ctx = egui::Context::default();
         let mut value = 0.5;
         let over = Event::PointerMoved(pos2(40.0, 40.0));
         let wheel = Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, 20.0),
+            delta,
             modifiers,
         };
         // egui hit-tests against the frame before, so the wheel comes third
@@ -1121,9 +1153,67 @@ mod tests {
 
     #[test]
     fn shift_makes_the_wheel_finer_instead_of_dead() {
-        let coarse = scrolled(egui::Modifiers::NONE);
-        let fine = scrolled(egui::Modifiers::SHIFT);
+        let coarse = scrolled(egui::Modifiers::NONE, vec2(0.0, 20.0));
+        let fine = scrolled(egui::Modifiers::SHIFT, vec2(0.0, 20.0));
         assert!(coarse > 0.0);
         assert!(fine > 0.0 && fine < coarse * 0.5, "{fine} vs {coarse}");
+    }
+
+    #[test]
+    fn a_sideways_swipe_turns_no_knob() {
+        assert_eq!(scrolled(egui::Modifiers::NONE, vec2(-7.0, -1.0)), 0.0);
+    }
+
+    /// A page scrolled until a knob slides under the pointer scrolls on, and
+    /// the knob stays as it was: in one quick swipe, and in slow notches while
+    /// the hand drifts. Only a pointer that then moves away turns it.
+    #[test]
+    fn a_page_that_scrolls_leaves_the_knobs_alone() {
+        for wait in [0.016, 0.2] {
+            let ctx = egui::Context::default();
+            let (mut value, mut time) = (0.5, 0.0);
+            let mut frame = |wait: f64, events: Vec<Event>| {
+                time += wait;
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let mut scrolled = 0.0;
+                let _ = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let page = egui::ScrollArea::vertical().show(ui, |ui| {
+                            ui.add_space(100.0);
+                            knob(ui, "K", &mut value, 0.0, 1.0, 0.5, false, fmt_pct);
+                            ui.add_space(600.0);
+                        });
+                        scrolled = page.state.offset.y;
+                    });
+                });
+                (scrolled, value)
+            };
+            // Steps under 8 points pass through egui unsmoothed
+            let swipe = || Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -7.0),
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(0.1, vec![Event::PointerMoved(pos2(30.0, 40.0))]);
+            frame(0.1, vec![]);
+            for n in 0..16 {
+                let drift = Event::PointerMoved(pos2(30.0 + n as f32, 40.0));
+                frame(wait, vec![drift, swipe()]);
+            }
+            let (page, knob) = frame(1.0, vec![swipe()]);
+            assert!(page > 105.0, "the page stopped at {page}");
+            assert_eq!(knob, 0.5);
+
+            frame(1.0, vec![Event::PointerMoved(pos2(50.0, 46.0))]);
+            frame(0.016, vec![swipe()]);
+            let (after, knob) = frame(0.016, vec![swipe()]);
+            assert_eq!(after, page);
+            assert!(knob < 0.5);
+        }
     }
 }
