@@ -350,7 +350,7 @@ impl EditorState {
         });
         ui.add_space(6.0);
 
-        // Row 3 — amplitude envelope + filter + filter envelope
+        // Row 3 — amplitude envelope + filter + filter envelope + echo
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 card(ui, "Amp Envelope", tex.as_mut(), None, |ui| {
@@ -384,10 +384,21 @@ impl EditorState {
                     });
                 })
             });
+            ui.vertical(|ui| {
+                card(ui, "Echo", tex.as_mut(), None, |ui| {
+                    ui.horizontal(|ui| {
+                        self.pknob(ui, "echo", Some("Mix"), false);
+                        self.pknob(ui, "echo_time", Some("Time"), false);
+                        self.pknob(ui, "echo_feedback", Some("Fdbk"), false);
+                        self.pknob(ui, "echo_tone", Some("Tone"), false);
+                        self.pknob(ui, "echo_pingpong", Some("Ping"), false);
+                    });
+                })
+            });
         });
         ui.add_space(6.0);
 
-        // Row 4 — space (fuzz/spring/reverb) + echo + chorus + tape + bus compressor
+        // Row 4 — space (fuzz/spring/reverb) + chorus + bus compressor + tape
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 card(ui, "Space", tex.as_mut(), None, |ui| {
@@ -403,17 +414,6 @@ impl EditorState {
                 })
             });
             ui.vertical(|ui| {
-                card(ui, "Echo", tex.as_mut(), None, |ui| {
-                    ui.horizontal(|ui| {
-                        self.pknob(ui, "echo", Some("Mix"), false);
-                        self.pknob(ui, "echo_time", Some("Time"), false);
-                        self.pknob(ui, "echo_feedback", Some("Fdbk"), false);
-                        self.pknob(ui, "echo_tone", Some("Tone"), false);
-                        self.pknob(ui, "echo_pingpong", Some("Ping"), false);
-                    });
-                })
-            });
-            ui.vertical(|ui| {
                 card(ui, "Chorus", tex.as_mut(), None, |ui| {
                     ui.vertical(|ui| {
                         ui.add_space(4.0);
@@ -423,16 +423,6 @@ impl EditorState {
                             self.pknob(ui, "chorus_rate", Some("Rate"), false);
                             self.pknob(ui, "chorus_depth", Some("Depth"), false);
                         });
-                    });
-                })
-            });
-            ui.vertical(|ui| {
-                card(ui, "Tape", tex.as_mut(), None, |ui| {
-                    ui.horizontal(|ui| {
-                        self.pknob(ui, "tape_wow", Some("Wow"), false);
-                        self.pknob(ui, "tape_flutter", Some("Flutter"), false);
-                        self.pknob(ui, "tape_drive", Some("Drive"), false);
-                        self.pknob(ui, "tape_age", Some("Age"), false);
                     });
                 })
             });
@@ -455,6 +445,16 @@ impl EditorState {
                             self.pknob(ui, "comp_mix", Some("Mix"), true);
                             self.pknob(ui, "comp_sc_hpf", Some("S/C HPF"), true);
                         });
+                    });
+                })
+            });
+            ui.vertical(|ui| {
+                card(ui, "Tape", tex.as_mut(), None, |ui| {
+                    ui.horizontal(|ui| {
+                        self.pknob(ui, "tape_wow", Some("Wow"), false);
+                        self.pknob(ui, "tape_flutter", Some("Flutter"), false);
+                        self.pknob(ui, "tape_drive", Some("Drive"), false);
+                        self.pknob(ui, "tape_age", Some("Age"), false);
                     });
                 })
             });
@@ -552,6 +552,34 @@ mod tests {
         }
         fn begin_gesture(&self, _index: usize) {}
         fn end_gesture(&self, _index: usize) {}
+    }
+
+    /// No host can scroll or widen the panel, so what does not fit is lost.
+    #[test]
+    fn everything_fits_on_the_panel() {
+        let mut editor = EditorState::new(Arc::new(Recording {
+            defs: host_params::param_defs(),
+            writes: Mutex::new(Vec::new()),
+        }));
+        let screen = Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32),
+        );
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let output = egui::Context::default().run(input, |ctx| editor.update(ctx));
+        for clipped in &output.shapes {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                let at = clipped.shape.visual_bounding_rect();
+                assert!(
+                    screen.contains_rect(at),
+                    "`{}` is at {at:?}",
+                    text.galley.text()
+                );
+            }
+        }
     }
 
     /// Every widget in the panel looks its parameter up by string id and
