@@ -171,6 +171,13 @@ pub struct PlateParams {
     pub mute: f64,
 }
 
+impl PlateParams {
+    /// The pickups: one point with no spread, two parted by it.
+    fn pickups(&self) -> [(f64, f64); 2] {
+        [(0.37 - 0.22 * self.spread, 0.31), (0.37 + 0.38 * self.spread, 0.31 + 0.1 * self.spread)]
+    }
+}
+
 impl Default for PlateParams {
     fn default() -> Self {
         PlateParams {
@@ -471,7 +478,7 @@ impl PlateInstrument {
         let modes = PlateModes::get(spec.aspect, spec.modes);
         modes.edge();
         let first = modes.modes[0].lambda;
-        PlateInstrument {
+        let mut new = PlateInstrument {
             sr: sr as f64,
             spec: spec.clone(),
             ratios: modes.modes.iter().map(|m| m.lambda / first).collect(),
@@ -485,7 +492,14 @@ impl PlateInstrument {
             counter: 0,
             cut: (0.0, 0.0),
             fade: (-1.0 / (0.004 * sr as f64)).exp(),
+        };
+        // (played live, a note starts in the audio callback: too late to work
+        // out where it is struck and heard)
+        let [l, r] = new.p.pickups();
+        for (x, y) in [l, r, (new.p.x, new.p.y)] {
+            new.shape(x, y);
         }
+        new
     }
 
     pub fn set_gate(&mut self, gate: Gate) {
@@ -581,9 +595,7 @@ impl PlateInstrument {
     /// Place every pole and weigh every output, for the knobs as they are.
     fn configure(&mut self, i: usize) {
         let p = self.p;
-        // the pickups: one point with no spread, two parted by it
-        let l = self.shape(0.37 - 0.22 * p.spread, 0.31);
-        let r = self.shape(0.37 + 0.38 * p.spread, 0.31 + 0.1 * p.spread);
+        let [l, r] = p.pickups().map(|(x, y)| self.shape(x, y));
         let finger = (p.touch > 0.0 && p.touch_x >= 0.0 && p.touch_y >= 0.0)
             .then(|| self.shape(p.touch_x.min(1.0), p.touch_y.min(1.0)));
         self.plates[i].port = self.shape(p.x, p.y);
@@ -1183,6 +1195,16 @@ mod tests {
         p.note_on(45, 110.0, 0.8);
         run(&mut p, 0.1);
         assert!(p.amplitudes()[0] > 0.05 * p.amplitudes()[2]);
+    }
+
+    /// Where a track's first note is struck and heard is worked out before it.
+    #[test]
+    fn a_first_note_finds_its_shapes_ready() {
+        let mut p = plate(110.0);
+        let ready = p.shapes.len();
+        p.note_on(45, 110.0, 0.8);
+        p.render(0.0);
+        assert_eq!(p.shapes.len(), ready);
     }
 
     /// A hard blow on a thin plate: the energy climbs into the treble and
