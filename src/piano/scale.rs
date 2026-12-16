@@ -139,10 +139,13 @@ pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
     if felt {
         // the strip of felt: a second, much softer spring in series, broad
         // and lossy. Near-linear at first touch, so soft notes stay round.
-        kf *= 0.010;
+        // Up the keyboard the hammers are light and the strip matters less:
+        // were it as slow there as in the bass, the hammer would lie on the
+        // string for a whole period and take the fundamental away again.
+        kf *= at_log(&[(21.0, 0.012), (48.0, 0.020), (60.0, 0.045), (72.0, 0.085), (84.0, 0.20), (96.0, 0.30)], k.min(96.0));
         p -= 0.35;
-        relax *= 2.6;
-        width *= 1.7;
+        relax *= 1.8;
+        width *= 2.2;
         mass *= 1.05;
     }
     KeyScale {
