@@ -197,6 +197,7 @@ fn channel_of(kind: &EventKind) -> u16 {
         | EventKind::Param { channel, .. }
         | EventKind::Bend { channel, .. }
         | EventKind::Tune { channel, .. }
+        | EventKind::Length { channel, .. }
         | EventKind::DuckHit { channel }
         | EventKind::SliceOn { channel, .. }
         | EventKind::Guitar { channel, .. }
@@ -398,6 +399,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
             !deck(ch) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
         };
         let mut tuned: Option<SongEvent> = None;
+        let mut length: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
         let mut clock: Option<(f64, f64, f64)> = None;
@@ -444,6 +446,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
                 EventKind::Tune { .. } => tuned = Some(e),
+                EventKind::Length { .. } => length = Some(e),
                 // a drum is hit, not held (and a MIDI file never lets go of it)
                 EventKind::NoteOn { channel, .. } if kit_for_channel(channel).is_some() => tuned = None,
                 EventKind::NoteOn { note, channel, .. } => {
@@ -451,7 +454,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                         s.1 = true;
                     }
                     held.retain(|h| h.0 != (channel, note));
-                    let mut v: Vec<SongEvent> = tuned.take().into_iter().collect();
+                    let mut v: Vec<SongEvent> = tuned.take().into_iter().chain(length.take()).collect();
                     v.push(e);
                     held.push(((channel, note), v));
                 }
@@ -493,8 +496,9 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         now.extend(sung.map(|s| s.0));
         for (_, evs) in held {
             for mut e in evs {
-                // a glide that would be over by now is
-                if let EventKind::Bend { seconds, .. } = &mut e.kind {
+                // a glide that would be over by now is, and a note's
+                // length is what is left of it
+                if let EventKind::Bend { seconds, .. } | EventKind::Length { seconds, .. } = &mut e.kind {
                     *seconds = (*seconds - (p - e.time)).max(1e-3);
                 }
                 now.push(e.kind);

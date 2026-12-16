@@ -2798,6 +2798,9 @@ impl VoiceManager {
                 return;
             }
             self.beat_step = step;
+            for inst in self.instruments.iter_mut().flatten() {
+                inst.set_clock(self.song_beat, step);
+            }
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
                 if let Some(g) = m.glitch.as_mut() {
@@ -3024,6 +3027,7 @@ impl VoiceManager {
         // An instrument track's notes strike, pluck or bow its body
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
+                inst.set_clock(self.song_beat, self.beat_step);
                 inst.note_on(note, cents, velocity);
             }
             return;
@@ -3978,6 +3982,14 @@ impl VoiceManager {
 
     // --- The tape deck --------------------------------------------------
 
+    /// How long the next note on an instrument's channel is written, s.
+    pub fn set_note_length(&mut self, channel: u16, seconds: f64) {
+        let i = crate::physical::instrument_for_channel(channel);
+        if let Some(inst) = i.and_then(|i| self.instruments.get_mut(i)).and_then(|s| s.as_mut()) {
+            inst.set_length(seconds);
+        }
+    }
+
     /// Build instrument `index` (channel INSTRUMENT_CHANNEL_BASE + index)
     /// for a song's `string` / `modal=` track, and tap its excite source.
     pub fn set_instrument(&mut self, index: usize, spec: &crate::physical::InstrumentSpec) {
@@ -4119,6 +4131,8 @@ impl VoiceManager {
     /// it ahead of the desk; the same skip the desk itself makes.
     #[inline]
     pub(crate) fn instrument_next(&mut self, index: usize) -> Option<(f32, f32)> {
+        // (the desk's own clock, for a synth block that reads the beat)
+        self.song_beat += self.beat_step;
         let inst = self.instruments[index].as_mut()?;
         let ch = crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16;
         if inst.is_silent() && !self.channel_mix.get(&ch).map_or(false, |m| m.rings_on()) {
