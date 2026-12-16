@@ -181,17 +181,17 @@ pub struct Tape {
 
     // The oxide
     bias_table: [f32; OS],
-    up1: [Halfband; 2],
-    up2: [Halfband; 2],
-    up3: [Halfband; 2],
+    up1: StereoHalfband,
+    up2: StereoHalfband,
+    up3: StereoHalfband,
     /// Both channels' layers: hysteresis and spacing loss (oxide.rs).
     oxide: Oxide,
     barkhausen_level: f32,
     noise_rng: Rng,
     wallace_stale: bool,
-    down1: [Halfband; 2],
-    down2: [Halfband; 2],
-    down3: [Halfband; 2],
+    down1: StereoHalfband,
+    down2: StereoHalfband,
+    down3: StereoHalfband,
 
     // The reel
     /// The reel's own PRNG: dropout schedule and depth. Separate from the
@@ -322,16 +322,16 @@ impl Tape {
             field_scale: 0.0,
             makeup: 1.0,
             bias_table,
-            up1: [Halfband::new(); 2],
-            up2: [Halfband::new(); 2],
-            up3: [Halfband::new(); 2],
+            up1: StereoHalfband::default(),
+            up2: StereoHalfband::default(),
+            up3: StereoHalfband::default(),
             oxide: Oxide::new(DEPTH_FACTOR),
             barkhausen_level: 0.0,
             noise_rng: Rng::new(0x0DDB_1A5E),
             wallace_stale: true,
-            down1: [Halfband::new(); 2],
-            down2: [Halfband::new(); 2],
-            down3: [Halfband::new(); 2],
+            down1: StereoHalfband::default(),
+            down2: StereoHalfband::default(),
+            down3: StereoHalfband::default(),
             reel_rng: Rng::new(crate::rng::seed(0x2EE1_C0DE)),
             head_rng: Rng::new(crate::rng::seed(0x4EAD_0015)),
             dropout_k: crate::smoothing::approach(DROPOUT_RAMP_S, sample_rate),
@@ -680,59 +680,57 @@ impl Tape {
 
     /// One sample of both channels onto the tape and off it again.
     fn record_and_play(&mut self, x: [f32; 2], bias_sub: &[f32; OS]) -> [f32; 2] {
-        let mut field = [[0.0f32; OS]; 2];
-        for ch in 0..2 {
-            field[ch] = self.record_field(x[ch], ch, bias_sub);
-        }
+        let emphasized = [self.emphasize(x[0], 0), self.emphasize(x[1], 1)];
+        let field = self.record_field(emphasized, bias_sub);
         // --- The oxide: bias + program through depth-resolved hysteresis ---
         let gain = self.makeup / N_LAYERS as f32;
         let rng = &mut self.noise_rng;
         let mag = self.oxide.record(&field, self.barkhausen_level, gain, &mut || rng.bipolar());
-        [self.play(&mag[0], 0), self.play(&mag[1], 1)]
+        let [left, right] = self.decimate(&mag);
+        [self.play(left, 0), self.play(right, 1)]
     }
 
-    /// The record side: program in, the biased field at the head out, at
-    /// the oversampled rate.
+    /// The record amp: exact 120 us emphasis, then the alignment trims.
     #[inline]
-    fn record_field(&mut self, x: f32, ch: usize, bias_sub: &[f32; OS]) -> [f32; OS] {
-        // --- Record side: exact 120 us emphasis, then the alignment trims ---
+    fn emphasize(&mut self, x: f32, ch: usize) -> f32 {
         let shelved = self.record_eq[ch].process(x);
-        let emphasized = shelved
+        shelved
             + self.trim_gains.0 * self.trim_low[ch].process(shelved)
-            + self.trim_gains.1 * self.trim_high[ch].process(shelved);
-
-        // --- Upsample 8x (polyphase half-band allpass cascade) ---
-        let (a, b) = self.up1[ch].up(emphasized);
-        let (c, d) = self.up2[ch].up(a);
-        let (e, f) = self.up2[ch].up(b);
-        let mut sub = [0.0f32; OS];
-        for (i, s) in [c, d, e, f].into_iter().enumerate() {
-            let (p, q) = self.up3[ch].up(s);
-            sub[2 * i] = p;
-            sub[2 * i + 1] = q;
-        }
-        for (s, bias) in sub.iter_mut().zip(bias_sub) {
-            *s = *s * self.field_scale + bias;
-        }
-        sub
+            + self.trim_gains.1 * self.trim_high[ch].process(shelved)
     }
 
-    /// The playback side: the layers' summed flux in, the deck's output.
+    /// Both channels' program upsampled 8x (polyphase half-band allpass
+    /// cascade), as the biased field at the head.
     #[inline]
-    fn play(&mut self, mag: &[f32; OS], ch: usize) -> f32 {
-        // --- Decimate back to base rate (bias vanishes in the cascade) ---
-        let d4 = [
-            self.down3[ch].down(mag[0], mag[1]),
-            self.down3[ch].down(mag[2], mag[3]),
-            self.down3[ch].down(mag[4], mag[5]),
-            self.down3[ch].down(mag[6], mag[7]),
-        ];
-        let d2 = [
-            self.down2[ch].down(d4[0], d4[1]),
-            self.down2[ch].down(d4[2], d4[3]),
-        ];
-        let recorded = self.down1[ch].down(d2[0], d2[1]);
+    fn record_field(&mut self, x: [f32; 2], bias_sub: &[f32; OS]) -> [[f32; OS]; 2] {
+        let mut field = [[0.0f32; OS]; 2];
+        let mut n = 0;
+        for a in self.up1.up(x) {
+            for b in self.up2.up(a) {
+                for sub in self.up3.up(b) {
+                    for ch in 0..2 {
+                        field[ch][n] = sub[ch] * self.field_scale + bias_sub[n];
+                    }
+                    n += 1;
+                }
+            }
+        }
+        field
+    }
 
+    /// The layers' summed flux of both channels, decimated back to the base
+    /// rate (the bias vanishes in the cascade).
+    #[inline]
+    fn decimate(&mut self, mag: &[[f32; OS]; 2]) -> [f32; 2] {
+        let at = |n: usize| [mag[0][n], mag[1][n]];
+        let d4: [_; 4] = std::array::from_fn(|n| self.down3.down(at(2 * n), at(2 * n + 1)));
+        let d2: [_; 2] = std::array::from_fn(|n| self.down2.down(d4[2 * n], d4[2 * n + 1]));
+        self.down1.down(d2[0], d2[1])
+    }
+
+    /// The playback side: what was recorded in, the deck's output.
+    #[inline]
+    fn play(&mut self, recorded: f32, ch: usize) -> f32 {
         // The finiteness net in `process` restores the magnetic path, but it
         // runs AFTER this sample has already been laid down on the reel —
         // and it does not reach the print-through wind. A non-finite
@@ -781,12 +779,12 @@ impl Tape {
 
     fn reset_channel(&mut self, ch: usize) {
         self.oxide.erase(ch);
-        self.up1[ch] = Halfband::new();
-        self.up2[ch] = Halfband::new();
-        self.up3[ch] = Halfband::new();
-        self.down1[ch] = Halfband::new();
-        self.down2[ch] = Halfband::new();
-        self.down3[ch] = Halfband::new();
+        self.up1.reset(ch);
+        self.up2.reset(ch);
+        self.up3.reset(ch);
+        self.down1.reset(ch);
+        self.down2.reset(ch);
+        self.down3.reset(ch);
         self.gap_hist[ch] = [0.0; GAP_MAX_TAPS];
         self.head_bump[ch] = {
             let mut f = PeakingFilter::new();
@@ -1180,6 +1178,9 @@ impl ScrapeOscillator {
 // Polyphase half-band resampler (allpass cascade)
 // ---------------------------------------------------------------------------
 
+/// Per section, the coefficient of branch A and of branch B.
+const HALFBAND: [[f32; 2]; 2] = [[0.079_866_43, 0.283_829_34], [0.545_353_65, 0.834_411_89]];
+
 /// Classic elliptic half-band built from two allpass branches, two
 /// first-order (in the branch domain) sections each: ~69 dB stopband.
 /// The same structure serves as a 2x interpolator (`up`) and a 2x
@@ -1214,10 +1215,8 @@ impl Halfband {
             x1: 0.0,
             y1: 0.0,
         };
-        Self {
-            a: [mk(0.079_866_43), mk(0.545_353_65)],
-            b: [mk(0.283_829_34), mk(0.834_411_89)],
-        }
+        let [[a0, b0], [a1, b1]] = HALFBAND;
+        Self { a: [mk(a0), mk(a1)], b: [mk(b0), mk(b1)] }
     }
 
     /// One low-rate sample in, two high-rate samples out.
@@ -1257,6 +1256,53 @@ impl Halfband {
         for s in self.a.iter_mut().chain(self.b.iter_mut()) {
             s.x1 = v;
             s.y1 = v;
+        }
+    }
+}
+
+/// A `Halfband` for the left and one for the right. The four branches do the
+/// same sums at the same time: lanes A left, A right, B left, B right. Each
+/// gets the bits it would get alone.
+#[derive(Clone, Copy, Default)]
+struct StereoHalfband {
+    /// Per section
+    x1: [[f32; 4]; 2],
+    y1: [[f32; 4]; 2],
+}
+
+impl StereoHalfband {
+    #[inline]
+    fn branches(&mut self, mut p: [f32; 4]) -> [f32; 4] {
+        for (s, [a, b]) in HALFBAND.into_iter().enumerate() {
+            let c = [a, a, b, b];
+            let mut y = [0.0; 4];
+            for l in 0..4 {
+                y[l] = c[l] * (p[l] - self.y1[s][l]) + self.x1[s][l];
+            }
+            (self.x1[s], self.y1[s]) = (p, y);
+            p = y;
+        }
+        p
+    }
+
+    /// Left and right in, twice left and right out (see `Halfband::up`).
+    #[inline]
+    fn up(&mut self, [l, r]: [f32; 2]) -> [[f32; 2]; 2] {
+        let [al, ar, bl, br] = self.branches([l, r, l, r]);
+        [[al, ar], [bl, br]]
+    }
+
+    /// Two of left and right in, one out (see `Halfband::down`).
+    #[inline]
+    fn down(&mut self, x0: [f32; 2], x1: [f32; 2]) -> [f32; 2] {
+        let [al, ar, bl, br] = self.branches([x1[0], x1[1], x0[0], x0[1]]);
+        [0.5 * (al + bl), 0.5 * (ar + br)]
+    }
+
+    /// One channel starts over.
+    fn reset(&mut self, ch: usize) {
+        for state in self.x1.iter_mut().chain(&mut self.y1) {
+            (state[ch], state[ch + 2]) = (0.0, 0.0);
         }
     }
 }
@@ -1703,6 +1749,25 @@ mod tests {
         let image = tone_amplitude(&out[1024..], 47000.0, 96000.0);
         assert!((0.9..1.1).contains(&pass), "passband gain {}", pass);
         assert!(image < 0.01, "image must be rejected, leaked {}", image);
+    }
+
+    #[test]
+    fn a_stereo_halfband_is_two_halfbands() {
+        let bits = |x: [f32; 2]| x.map(f32::to_bits);
+        let (mut both, mut rng) = ([StereoHalfband::default(); 2], Rng::new(7));
+        let mut alone = [[Halfband::new(); 2]; 2];
+        for n in 0..5000 {
+            if n == 2500 {
+                // the right starts over, and the left doesn't notice
+                both.iter_mut().for_each(|h| h.reset(1));
+                alone.iter_mut().for_each(|h| h[1] = Halfband::new());
+            }
+            let (x, y) = ([rng.bipolar(), rng.bipolar()], [rng.bipolar(), rng.bipolar()]);
+            let [l, r] = [0, 1].map(|ch| alone[0][ch].up(x[ch]));
+            assert_eq!(both[0].up(x).map(bits), [bits([l.0, r.0]), bits([l.1, r.1])], "up, {n}");
+            let want = [0, 1].map(|ch| alone[1][ch].down(x[ch], y[ch]));
+            assert_eq!(bits(both[1].down(x, y)), bits(want), "down, {n}");
+        }
     }
 
     #[test]
