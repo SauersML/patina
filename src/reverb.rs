@@ -239,11 +239,16 @@ impl Reverb {
         r
     }
 
-    /// Map the panel's 0..1 to a T60 and set every line's gain so the
-    /// whole tank decays at exactly that rate.
-    pub fn set_decay(&mut self, decay: f32) {
+    /// The T60, in seconds, the panel's 0..1 stands for.
+    pub fn t60(decay: f32) -> f32 {
         let d = decay.clamp(0.0, 1.0);
-        let t60 = 0.25 + 5.0 * d * d; // 0.25 s .. 5.25 s
+        0.25 + 5.0 * d * d // 0.25 s .. 5.25 s
+    }
+
+    /// Set every line's gain so the whole tank decays at exactly the panel's
+    /// T60.
+    pub fn set_decay(&mut self, decay: f32) {
+        let t60 = Self::t60(decay);
         for i in 0..N {
             self.gains[i] = 10f32.powf(-3.0 * self.line_len[i] / (t60 * self.sample_rate));
         }

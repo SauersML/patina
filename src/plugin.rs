@@ -126,7 +126,13 @@ pub struct PatinaPlugin {
     played: bool,
     /// A reset used the spare up; the next `process` asks for another.
     refill: bool,
+    /// Samples since the last sound or note.
+    quiet: usize,
 }
+
+/// A host may put the plugin to sleep after this many seconds without a sound:
+/// longer than the longest gap between two echoes.
+const AWAKE_S: f32 = 3.0;
 
 /// A silent engine built ahead of time. Hosts reset a plugin from the audio
 /// thread on every start of the transport, and building (or freeing) an
@@ -160,6 +166,7 @@ impl Default for PatinaPlugin {
             spare: Arc::new(Mutex::new(Spare::new(44100.0))),
             played: false,
             refill: false,
+            quiet: usize::MAX,
         }
     }
 }
@@ -170,6 +177,18 @@ impl PatinaPlugin {
         self.knobs.engine_changed();
         self.apply_params();
         self.played = false;
+        self.quiet = usize::MAX;
+    }
+
+    /// What the host is told after a block. `Normal` would let it stop calling
+    /// as soon as a block is silent, with an echo still to come, and tells a
+    /// VST3 host there is no tail at all.
+    fn status(&self) -> ProcessStatus {
+        if self.quiet as f32 >= AWAKE_S * self.sample_rate {
+            return ProcessStatus::Normal;
+        }
+        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
+        ProcessStatus::Tail((tail * self.sample_rate) as u32)
     }
 
     /// Send the engine the host values that moved.
@@ -282,6 +301,7 @@ impl Plugin for PatinaPlugin {
                         ..
                     } => {
                         host_params::note_on(&mut self.vm, channel, note, velocity);
+                        self.quiet = 0;
                     }
                     NoteEvent::NoteOff { note, channel, .. }
                     | NoteEvent::Choke { note, channel, .. } => {
@@ -301,6 +321,8 @@ impl Plugin for PatinaPlugin {
             }
 
             let (left, right) = self.vm.render_next();
+            let sounds = left.abs().max(right.abs()) > 1e-5;
+            self.quiet = if sounds { 0 } else { self.quiet.saturating_add(1) };
             let mut channels = channel_samples.into_iter();
             if let Some(sample) = channels.next() {
                 *sample = left;
@@ -310,7 +332,7 @@ impl Plugin for PatinaPlugin {
             }
         }
 
-        ProcessStatus::Normal
+        self.status()
     }
 }
 
@@ -391,6 +413,15 @@ mod tests {
             plugin.played = true;
             plugin.reset();
         }
+    }
+
+    /// The gap before the next echo is no reason to put the plugin to sleep.
+    #[test]
+    fn the_host_waits_for_the_next_echo() {
+        let mut plugin = PatinaPlugin::default();
+        assert!(matches!(plugin.status(), ProcessStatus::Normal));
+        plugin.quiet = (crate::echo::MAX_TIME_S * plugin.sample_rate) as usize;
+        assert!(matches!(plugin.status(), ProcessStatus::Tail(1..)));
     }
 
     #[test]
