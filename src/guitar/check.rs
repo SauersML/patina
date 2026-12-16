@@ -307,7 +307,7 @@ pub fn render_note(preset: Preset, string: usize, fret: f32, vel: f32, seconds: 
             g.event(&GtrEvent::Fret { s: o, fret: f, how: super::FretMove::Place });
         }
     }
-    pluck_on_time(&mut g, &GtrEvent::Pluck { s, vel, up: false, dead: false, harm: None, palm: 0.0 });
+    pluck_on_time(&mut g, &GtrEvent::pluck(s, vel));
     (0..(seconds * SR) as usize).map(|_| g.render().0).collect()
 }
 
@@ -364,7 +364,7 @@ pub fn repluck_render(preset: Preset, finger: bool, s: usize, v1: f32, v2: f32, 
         let fret = if o == s - 1 { 0.0 } else { -1.0 };
         g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
     }
-    let ev = |v: f32| GtrEvent::Pluck { s: (s - 1) as u8, vel: v, up: false, dead: false, harm: None, palm: 0.0 };
+    let ev = |v: f32| GtrEvent::pluck((s - 1) as u8, v);
     let mut x = Vec::new();
     if v1 > 0.0 {
         pluck_on_time(&mut g, &ev(v1));
@@ -527,7 +527,7 @@ fn check_chain(preset: Preset) -> String {
             let fret = if o == s - 1 { 0.0 } else { -1.0 };
             g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
         }
-        pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.7, up: false, dead: false, harm: None, palm: 0.0 });
+        pluck_on_time(&mut g, &GtrEvent::pluck((s - 1) as u8, 0.7));
         let (mut f, mut p) = (Vec::new(), Vec::new());
         for _ in 0..crate::spectral::FFT_MAX {
             let (l, _) = g.render();
@@ -1201,7 +1201,7 @@ mod tests {
             let mut g = crate::guitar::GuitarInstrument::new(&spec, SR as f32);
             g.set_param(Param::GtrFinger, 0.6);
             g.set_param(Param::GtrPush, push);
-            g.event_ahead(&GtrEvent::Pluck { s: 3, vel: 0.7, up: false, dead: false, harm: None, palm: 0.0 }, super::super::LEAD_S);
+            g.event_ahead(&GtrEvent::pluck(3, 0.7), super::super::LEAD_S);
             for _ in 0..(0.2 * SR) as usize {
                 g.render();
             }
@@ -1465,7 +1465,7 @@ pub fn harmonic_case(
         g.event(&GtrEvent::Fret { s: o as u8, fret, how: super::FretMove::Place });
     }
     let h = (-12.0 * (1.0 - 1.0 / n as f64).log2()) as f32;
-    pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: 0.0 });
+    pluck_on_time(&mut g, &GtrEvent::Pluck { s: (s - 1) as u8, vel: 0.6, up: false, dead: false, harm: Some(h), palm: 0.0, stroke: Default::default() });
     let x: Vec<f64> = (0..(len * SR) as usize).map(|_| g.render().0 as f64).collect();
     let k = n as f64;
     let want = k * f1 * ((1.0 + b * k * k) / (1.0 + b)).sqrt();

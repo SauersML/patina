@@ -1776,6 +1776,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut instruments: Vec<crate::physical::InstrumentSpec> = Vec::new();
     // guitar tracks' parsers: (channel, track index, parser)
     let mut guitars: Vec<(u16, usize, crate::guitar::score::GuitarScore)> = Vec::new();
+    // `stroke NAME ...` lines: ways of plucking, for the guitars below them
+    let mut strokes: std::collections::HashMap<String, crate::guitar::Stroke> = std::collections::HashMap::new();
     // violin tracks' parsers: (channel, track index, parser)
     let mut violins: Vec<(u16, usize, crate::strings::violin_score::ViolinScore)> = Vec::new();
     let mut excite_from: Vec<(usize, usize, String)> = Vec::new();
@@ -1951,6 +1953,31 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         .map_err(|_| err(format!("set {opt}: invalid value '{v}'")))?;
                     warnings.extend(clamp_warning(param, value).map(&err));
                     events.push((0.0, 1, param_event(param, value, channel)));
+                }
+            }
+            "stroke" => {
+                let mut words = line.split_whitespace().skip(1);
+                let name = words
+                    .next()
+                    .filter(|n| n.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+                    .ok_or_else(|| err("stroke needs a name, e.g. stroke thumb finger=0.6 pos=0.25".into()))?;
+                let mut stroke = crate::guitar::Stroke::default();
+                for opt in words {
+                    let (knob, field, value) = opt
+                        .split_once('=')
+                        .and_then(|(k, v)| {
+                            let knob = Param::from_name(&format!("gtr_{k}"))?;
+                            Some((knob, stroke.field(knob)?, v.parse_finite::<f32>().ok()?))
+                        })
+                        .ok_or_else(|| {
+                            err(format!("stroke {name}: '{opt}' is not finger=, edge=, pos=, angle= or push= and a number"))
+                        })?;
+                    warnings.extend(clamp_warning(knob, value).map(&err));
+                    let (lo, hi) = knob.accepts();
+                    *field = Some(value.clamp(lo, hi));
+                }
+                if strokes.insert(name.to_string(), stroke).is_some() {
+                    return Err(err(format!("stroke '{name}' defined twice")));
                 }
             }
             "tail" => {
@@ -2748,6 +2775,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     if let Some(v) = &gtr_damp {
                         score.damp_strings(v, 0.0).map_err(err)?;
                     }
+                    score.strokes = strokes.clone();
                     gtr_score = Some(score);
                     inst_kind = Some(crate::physical::InstrumentKind::Guitar(
                         crate::guitar::GuitarSpec {
