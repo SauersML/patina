@@ -98,7 +98,9 @@
 //
 //   track beat kit=909 len=0.5   # a drum track: kit= routes it to the
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
-//                                # (BD SD RS CP CH OH) or GM notes; velocity
+//                                # (BD SD RS CP CH OH CR RD, RB = the
+//                                # ride's bell, CX = a hand that grabs
+//                                # the crash) or GM notes; velocity
 //                                # is the accent bus (@1 = full accent).
 //                                # Every kit=909 track is a 909 board of
 //                                # its own: its knobs (`automate
@@ -4168,7 +4170,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     }
 
     // `duck_from=NAME` keys a strip off every note of track NAME;
-    // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH) or one
+    // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH CR RD RB) or one
     // note of it
     for (line_no, channel, spec) in duck_from {
         let e = |m: String| format!("line {}: duck_from={}: {}", line_no + 1, spec, m);
@@ -5612,7 +5614,7 @@ fn drum_named(s: &str) -> Result<Option<crate::drums::DrumVoice>, String> {
 /// Parse one note-track token into
 /// (notes, duration-in-beats, velocity, timing-shift).
 /// An empty notes list is a rest. On drum tracks the instrument names
-/// (BD SD RS CP CH OH) are valid notes too.
+/// (BD SD RS CP CH OH CR RD RB CX) are valid notes too.
 fn parse_note_token(
     token: &str,
     default_vel: f32,

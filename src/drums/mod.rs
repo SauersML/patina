@@ -52,9 +52,13 @@
 // circuit blocks, trimmed by ear inside their service tolerances; knob
 // range extensions and the hat metal bank are labeled CHOICE.
 
+mod bronze;
 mod clap;
+#[allow(dead_code)] // the stick is used here; the modelled hats bring the rest to life
+mod cymbal;
 mod hats;
 mod kick;
+mod overheads;
 mod rim;
 mod snare;
 #[cfg(test)]
@@ -63,6 +67,7 @@ mod tests;
 use clap::Clap;
 use hats::Hats;
 use kick::Kick;
+use overheads::{Overhead, CRASH, RIDE};
 use rim::Rim;
 use snare::Snare;
 
@@ -126,10 +131,13 @@ pub enum DrumVoice {
     HighTom,
     Crash,
     Ride,
+    RideBell,
+    /// A hand on the crash: no sound of its own.
+    CrashChoke,
 }
 
 impl DrumVoice {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 13;
 
     /// Panel order: the LED row, and the index of `activity()`. The panel
     /// shows the first six; new voices go at the end.
@@ -145,6 +153,8 @@ impl DrumVoice {
         DrumVoice::HighTom,
         DrumVoice::Crash,
         DrumVoice::Ride,
+        DrumVoice::RideBell,
+        DrumVoice::CrashChoke,
     ];
 
     /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
@@ -163,13 +173,15 @@ impl DrumVoice {
         DrumVoice::HighTom,
         DrumVoice::Crash,
         DrumVoice::Ride,
+        DrumVoice::RideBell,
+        DrumVoice::CrashChoke,
     ];
 
     /// Named, but not built yet: a song that asks for one gets an error,
     /// a MIDI note stays silent.
     pub fn has_sound(self) -> bool {
         use DrumVoice::*;
-        !matches!(self, LowTom | MidTom | HighTom | Crash | Ride)
+        !matches!(self, LowTom | MidTom | HighTom)
     }
 
     /// Which voice a note strikes, by either route. `None` = not ours.
@@ -188,8 +200,11 @@ impl DrumVoice {
             41 | 43 => DrumVoice::LowTom,
             45 | 47 => DrumVoice::MidTom,
             48 | 50 => DrumVoice::HighTom,
-            49 | 57 => DrumVoice::Crash,
+            // with the nearest thing to GM's china and splash
+            49 | 52 | 55 | 57 => DrumVoice::Crash,
             51 | 59 => DrumVoice::Ride,
+            53 => DrumVoice::RideBell,
+            34 => DrumVoice::CrashChoke,
             _ => return None,
         })
     }
@@ -208,6 +223,8 @@ impl DrumVoice {
             "HT" | "HIGHTOM" => DrumVoice::HighTom,
             "CR" | "CRASH" => DrumVoice::Crash,
             "RD" | "RIDE" => DrumVoice::Ride,
+            "RB" | "BELL" => DrumVoice::RideBell,
+            "CX" | "CHOKE" => DrumVoice::CrashChoke,
             _ => return None,
         })
     }
@@ -225,8 +242,10 @@ impl DrumVoice {
             DrumVoice::LowTom => 43,    // G1  (41 accepted too)
             DrumVoice::MidTom => 47,    // B1  (45 accepted too)
             DrumVoice::HighTom => 50,   // D2  (48 accepted too)
-            DrumVoice::Crash => 49,     // C#2 (57 accepted too)
+            DrumVoice::Crash => 49,     // C#2 (52, 55, 57 accepted too)
             DrumVoice::Ride => 51,      // D#2 (59 accepted too)
+            DrumVoice::RideBell => 53,  // F2
+            DrumVoice::CrashChoke => 34, // A#0, which GM leaves free
         }
     }
 
@@ -245,11 +264,13 @@ impl DrumVoice {
             DrumVoice::HighTom => 8,
             DrumVoice::Crash => 9,
             DrumVoice::Ride => 10,
+            DrumVoice::RideBell => 11,
+            DrumVoice::CrashChoke => 12,
         }
     }
 }
 
-/// The board also owns a sliver at the very bottom of MIDI: eleven semitones
+/// The board also owns a sliver at the very bottom of MIDI: thirteen semitones
 /// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
 /// all — hide MIDI channel selection entirely, so "put the drums on channel
 /// 10" is not something a user can actually do there. These notes sit below
@@ -257,6 +278,7 @@ impl DrumVoice {
 /// costing the keyboard a single usable key.
 ///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
 ///     F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride
+///     B-2 ride bell · C-1 crash choke
 pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
 
 /// Is this one of the reserved bottom-of-range drum notes?
@@ -265,7 +287,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
 }
 
 /// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR RD.
+/// LT MT HT CR RD RB CX.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -405,6 +427,8 @@ pub struct DrumMachine {
     rim: Rim,
     clap: Clap,
     hats: Hats,
+    ride: Overhead,
+    crash: Overhead,
     /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
     /// registers cascaded (IC32+IC33), clocked by 4070 XORs (IC31) —
     /// flat, bright pseudo-random noise, one source shared by snare and
@@ -439,6 +463,8 @@ impl DrumMachine {
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
             hats: Hats::new(sample_rate),
+            ride: Overhead::new(sample_rate, &RIDE, 0),
+            crash: Overhead::new(sample_rate, &CRASH, 0),
             noise_rng: 0x6D2B_79F5,
             drive: 0.0,
             drive_target: 0.0,
@@ -462,6 +488,8 @@ impl DrumMachine {
             let n = index as u32;
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
             board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
+            board.ride = Overhead::new(sample_rate, &RIDE, n);
+            board.crash = Overhead::new(sample_rate, &CRASH, n);
         }
         board
     }
@@ -487,6 +515,10 @@ impl DrumMachine {
             DrumVoice::Clap => self.clap.trigger(velocity),
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),
+            DrumVoice::Crash => self.crash.trigger(velocity, 0.0),
+            DrumVoice::Ride => self.ride.trigger(velocity, 0.0),
+            DrumVoice::RideBell => self.ride.trigger(velocity, 1.0),
+            DrumVoice::CrashChoke => self.crash.choke(),
             // no sound yet (`has_sound`)
             _ => {}
         }
@@ -501,6 +533,8 @@ impl DrumMachine {
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
             DrumVoice::ClosedHat => self.hats.ch_env,
             DrumVoice::OpenHat => self.hats.oh_env,
+            DrumVoice::Crash => self.crash.plate.level(),
+            DrumVoice::Ride | DrumVoice::RideBell => self.ride.plate.level(),
             _ => 0.0,
         }
     }
@@ -525,6 +559,8 @@ impl DrumMachine {
             || self.clap.tail > 1e-4
             || self.hats.ch_env > 1e-4
             || self.hats.oh_env > 1e-4
+            || self.ride.plate.is_awake()
+            || self.crash.plate.is_awake()
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -539,10 +575,12 @@ impl DrumMachine {
         let rs = self.rim.render();
         let cp = self.clap.render(noise);
         let hh = self.hats.render();
+        let (rd_l, rd_r) = self.ride.render();
+        let (cr_l, cr_r) = self.crash.render();
 
         // Equal-power-ish constant pans (CHOICE, desk layout)
-        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46;
-        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54;
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46 + rd_l + cr_l;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54 + rd_r + cr_r;
 
         // Bus drive: the mixer channel into the red. Unity when off.
         self.drive += (self.drive_target - self.drive) * self.bus_smooth_k;
