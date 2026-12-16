@@ -808,6 +808,80 @@ fn without_brief(take: &Take) -> (Take, Vec<(f64, f64)>, usize) {
     (short, gone, lost)
 }
 
+/// Heard notes that are two marked ones or more (at least half of each): what
+/// main and this version make of them. Shown, not scored.
+fn show_pairs(name: &str, cases: &[Case]) {
+    println!("\n{name}: marked notes heard as one");
+    println!(
+        "  {:<72} {:<10} {:>5} | {:>6} {:>5} {:>5} {:>5} | {:>6} {:>5} {:>5} {:>5} | {:>6}",
+        "", "", "", "main:", "", "", "", "now:", "", "", "", ""
+    );
+    println!(
+        "  {:<72} {:<10} {:>5} | {:>6} {:>5} {:>5} {:>5} | {:>6} {:>5} {:>5} {:>5} | {:>6}",
+        "the singers are", "pitches", "notes", "longer", "other", "wrong", "sung", "longer", "other", "wrong", "sung", "begins"
+    );
+    for (w, way) in WAYS.iter().enumerate() {
+        for step in [false, true] {
+            // all; main and now: the longer part's pitch, another part's,
+            // elsewhere, as sung; begins where the first one is written
+            let mut n = [0usize; 10];
+            for case in cases.iter().filter(|c| c.way == w) {
+                let (marks, melody) = (&case.take.notes, &case.melody);
+                let (plans, _) = tune::plan(case.an, &case.req, &|_| 0.5);
+                for (h, plan) in case.an.notes.iter().zip(&plans) {
+                    let over = |m: usize| h.end.min(marks[m].end) - h.start.max(marks[m].start);
+                    let holds = |m: &usize| over(*m) >= 0.5 * (marks[*m].end - marks[*m].start) && melody.of[*m].is_some();
+                    let held: Vec<usize> = (0..marks.len()).filter(holds).collect();
+                    let steps = held.iter().any(|&m| melody.keys[m] != melody.keys[held[0]]);
+                    if held.len() < 2 || steps != step {
+                        continue;
+                    }
+                    let longer = held.iter().copied().max_by(|&a, &b| over(a).total_cmp(&over(b))).unwrap();
+                    let is = |to: f64, m: usize| (to - melody.keys[m]).abs() < 1.0;
+                    let kind = |to: Option<f64>| match to {
+                        None => 3,
+                        Some(to) if is(to, longer) => 0,
+                        Some(to) if held.iter().any(|&m| is(to, m)) => 1,
+                        Some(_) => 2,
+                    };
+                    n[0] += 1;
+                    n[1 + kind(mains(h, &melody.written).map(|i| melody.written[i].cents))] += 1;
+                    let sung = matches!(plan.why, "keep" | "glide");
+                    n[5 + kind((!sung).then_some(plan.to))] += 1;
+                    let first = melody.written[melody.of[held[0]].unwrap()].start;
+                    n[9] += ((plan.out_start - first).abs() <= 0.005) as usize;
+                }
+            }
+            let pitches = if step { "a step" } else { "the same" };
+            println!(
+                "  {:<72} {:<10} {:>5} | {:>6} {:>5} {:>5} {:>5} | {:>6} {:>5} {:>5} {:>5} | {:>6}",
+                way.0, pitches, n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8], n[9]
+            );
+        }
+    }
+}
+
+/// The pairs with the version in the code, and with it but without idea d.
+fn show_pairs_twice(cases: &[Case]) {
+    show_pairs("the final version", cases);
+    tune::follow::set(13, f64::INFINITY);
+    show_pairs("the final version without idea d", cases);
+    tune::follow::set(13, f64::NAN);
+}
+
+/// Singing that no round has used, on melodies without the short marks.
+fn unseen(takes: &[Take]) {
+    let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    let (takes, heard): (Vec<&Take>, Vec<&tune::Analysis>) = (takes.iter().collect(), heard.iter().collect());
+    println!("{} recordings that no round has used, melodies without the marks under 80 ms", takes.len());
+    println!("main: wrong pitch on main; wrong: now; gone: of main's, not wrong any more;");
+    println!("left: right on main and as sung now; kept: all as sung; vowels: with timing=1");
+    show_without_brief("the final version", &takes, &heard);
+    let all: Vec<(Take, Vec<(f64, f64)>, usize)> = takes.iter().map(|t| without_brief(t)).collect();
+    let short: Vec<&Take> = all.iter().map(|t| &t.0).collect();
+    show_pairs_twice(&cases(&short, &heard, &[]));
+}
+
 /// The other table: no short marks, and a heard note that lies at least half
 /// over them is not counted.
 fn show_without_brief(name: &str, takes: &[&Take], heard: &[&tune::Analysis]) {
@@ -1028,6 +1102,8 @@ fn show(name: &str, s: &Sum) {
     );
     let nowhere = (0..4).all(|w| s.after[w] <= s.before[w]) && most <= 3;
     println!("  nowhere worse than main (each kind of singer, and no take by more than 3): {}", say(nowhere));
+    let kinds = (0..4).all(|w| s.after[w] <= s.before[w]);
+    println!("  none of the four kinds of singer with more wrong pitches than on main: {}", say(kinds));
 }
 
 /// The version in the code on every take, the even ones by themselves, and
@@ -1041,12 +1117,15 @@ fn last_look(takes: &[Take]) {
     println!("main: wrong pitch on main; wrong: now; gone: of main's, not wrong any more;");
     println!("left: right on main and as sung now; kept: all as sung; vowels: with timing=1");
     println!("\n=== THE BAR: all takes, the melodies of every round so far");
-    show("all takes", &weigh(&cases(&all.0, &all.1, &[])));
+    let every = cases(&all.0, &all.1, &[]);
+    show("all takes", &weigh(&every));
     show("takes 1, 3, 5 ... (chosen on these)", &weigh(&cases(&odd.0, &odd.1, &[])));
     show("takes 2, 4, 6 ...", &weigh(&cases(&even.0, &even.1, &[])));
     println!("\n=== the other table: without the marks under 80 ms");
     show_without_brief("all takes", &all.0, &all.1);
     show_without_brief("takes 2, 4, 6 ...", &even.0, &even.1);
+    println!("\n=== shown, not scored: all takes, the melodies of the bar");
+    show_pairs_twice(&every);
 }
 
 /// A difference in cost of up to this share is none.
@@ -1389,6 +1468,7 @@ fn main() {
         Some("--notes") => return notes(&takes),
         Some("--search") => return search(&takes),
         Some("--final") => return last_look(&takes),
+        Some("--unseen") => return unseen(&takes),
         Some("--unheard") => return unheard(&takes),
         Some(other) => panic!("{other}?"),
         None => {}
