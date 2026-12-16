@@ -930,7 +930,8 @@ mod tests {
 
     #[test]
     fn a_song_without_notes_is_called_silent() {
-        let song = crate::song::parse_song_text("bpm 120\ntail 2\ntrack a\nR:4\n").unwrap();
+        // (a text with rests and nothing else is refused before it gets here)
+        let song = crate::song::parse_song_text("bpm 120\ntail 2\nautomate waveform\n1\ntrack a\nR:4\n").unwrap();
         assert!(hear(&song).report().contains("silent"));
     }
 }
