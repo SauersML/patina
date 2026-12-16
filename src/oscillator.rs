@@ -135,6 +135,8 @@ pub struct Oscillator {
     last_hz: f32,
     /// Under hard sync: the sample that still waits for its last edge.
     held: Held,
+    /// While the circuit changes: the old one, and how much of it is heard.
+    leaving: Option<(CircuitModel, f32)>,
 }
 
 /// One sample's saw and pulse, before gain and mixing. Under hard sync an
@@ -198,6 +200,7 @@ impl Oscillator {
             mix: [0.0; 4],
             last_hz: frequency,
             held: Held::default(),
+            leaving: None,
         }
     }
 
@@ -306,6 +309,9 @@ impl Oscillator {
 
         self.duty = self.threshold(pulse_width);
         let (t, hz) = (self.phase as f32, self.last_hz);
+        if self.leaving.is_some() {
+            return self.both_circuits(t, hz, None);
+        }
         self.convert(t, hz, |o| o.polyblep_saw(t, hz), |o| o.polyblep_pulse(t, hz))
     }
 
@@ -419,7 +425,36 @@ impl Oscillator {
         if !wave {
             return 0.0;
         }
+        if self.leaving.is_some() {
+            return self.both_circuits(last.t, last.hz, Some(last));
+        }
         self.convert(last.t, last.hz, |_| last.saw, |_| last.pulse)
+    }
+
+    /// `convert`, while the circuit changes: the one being left still sounds
+    /// with the new one. (Out of line: it is rare, and `step` is not.)
+    #[cold]
+    #[inline(never)]
+    fn both_circuits(&mut self, t: f32, hz: f32, held: Option<Held>) -> f32 {
+        let now = self.model;
+        let sound = |o: &Self| match held {
+            None => o.convert(t, hz, |o| o.polyblep_saw(t, hz), |o| o.polyblep_pulse(t, hz)),
+            Some(h) => o.convert(t, hz, |_| h.saw, |o| o.from_rails_of(now, h.pulse)),
+        };
+        let y = sound(self);
+        let Some((old, heard)) = self.leaving else {
+            return y;
+        };
+        self.model = old;
+        let was = sound(self);
+        self.model = now;
+        y + (was - y) * heard
+    }
+
+    /// A pulse that was drawn between another circuit's rails, between this
+    /// one's: up is 1 in all of them.
+    fn from_rails_of(&self, other: CircuitModel, pulse: f32) -> f32 {
+        1.0 + (pulse - 1.0) * (1.0 - Self::rails_of(self.model).1) / (1.0 - Self::rails_of(other).1)
     }
 
     /// The converters and the mixer behind the ramp at `t`, running at `hz`,
@@ -536,6 +571,16 @@ impl Oscillator {
         self.model = model;
     }
 
+    /// Change the circuit under a note: what waits under hard sync comes along.
+    pub fn go_on_as(&mut self, model: CircuitModel) {
+        let old = std::mem::replace(&mut self.model, model);
+        self.held.pulse = self.from_rails_of(old, self.held.pulse);
+    }
+
+    pub fn set_leaving(&mut self, leaving: Option<(CircuitModel, f32)>) {
+        self.leaving = leaving;
+    }
+
     /// What rounds off a jump of +2 at phase 0 (two-point polyBLEP,
     /// Valimaki and Huovilainen 2007): add it where a wave jumps up,
     /// subtract it where it jumps down.
@@ -554,7 +599,12 @@ impl Oscillator {
     /// Where the pulse stands, up and down, against the saw's 1.
     #[inline]
     fn rails(&self) -> (f32, f32) {
-        match self.model {
+        Self::rails_of(self.model)
+    }
+
+    #[inline]
+    fn rails_of(model: CircuitModel) -> (f32, f32) {
+        match model {
             CircuitModel::Moog => (1.0, -0.92),
             CircuitModel::Arp => (1.0, 0.0),
             CircuitModel::Digital => (1.0, -1.0),
