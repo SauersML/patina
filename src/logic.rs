@@ -27,7 +27,7 @@
 
 use crate::host_params::{self, Display, ParamDef};
 use crate::midi_write::{self, Ticks};
-use crate::song::{Curve, EventKind, Param, Song, PARAM_DEFS};
+use crate::song::{EventKind, Param, Song, PARAM_DEFS};
 use crate::voice_manager::{bus_for_channel, ParamValues, VoiceManager, MIX_CHANNEL};
 use std::fmt::Write;
 
@@ -84,11 +84,7 @@ fn is_voice(p: Param) -> bool {
 
 /// Where a value stands on its knob, 0..1.
 fn way(p: Param, value: f32) -> f32 {
-    let (lo, hi, curve) = p.knob_range();
-    match curve {
-        Curve::Log if lo > 0.0 => (value.max(lo) / lo).ln() / (hi / lo).ln(),
-        _ => (value - lo) / (hi - lo),
-    }
+    p.knob_place(value)
 }
 
 type Point = (i64, f32);
