@@ -3469,8 +3469,8 @@ fn parse_song_pass(
                 if long_ring && !matches!(bowed, Some(crate::strings::family::Family::Cello | crate::strings::family::Family::Bass)) {
                     return Err(err("vln_ring= belongs to a cello or contrabass track".into()));
                 }
-                if light_stroke && (vln_preset.is_some() || matches!(bowed, None | Some(crate::strings::family::Family::Bass))) {
-                    return Err(err("vln_stroke= belongs to a plain violin, viola or cello track (a contrabass always plays light)".into()));
+                if light_stroke && (vln_preset.is_some() || bowed.is_none()) {
+                    return Err(err("vln_stroke= belongs to a plain violin, viola, cello or contrabass track, not violin=".into()));
                 }
                 let mut gtr_score = None;
                 let mut vln_score = None;

@@ -4922,7 +4922,7 @@ fn a_long_ring_and_a_light_stroke_are_only_for_the_strings_they_change() {
     let plays = |track: &str| parse_song(&format!("track a {track}\nA3:1\n")).is_ok();
     for (track, ring, stroke) in [
         ("cello", true, true),
-        ("contrabass players=4", true, false),
+        ("contrabass players=4", true, true),
         ("violin", false, true),
         ("viola players=4", false, true),
         ("violin=strad", false, false),
