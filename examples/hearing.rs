@@ -742,6 +742,55 @@ fn pitch_table(takes: &[Take], heard: &[tune::Analysis]) {
     println!();
 }
 
+/// Every heard note and what becomes of its pitch, for `notes_join.py`.
+fn notes(takes: &[Take]) {
+    let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    println!("way\tscale\ttake\tround\tnote\tstart_s\twritten\twhat\tsung\tto\tkey");
+    for (w, way) in WAYS.iter().enumerate() {
+        for scale in [false, true] {
+            let (mut rng, mut dice) = (Rng::new(7), Rng::new(11));
+            for (take, an) in takes.iter().zip(&heard) {
+                for round in 0..3 {
+                    let melody = missed(take, way.1, way.2, &mut rng, &mut dice);
+                    let req = tune::Request {
+                        timing: Some(1.0),
+                        melody: melody.written.clone(),
+                        scale: scale.then(|| tune::Scale::parse("chromatic").unwrap()),
+                        ..Default::default()
+                    };
+                    let (plans, _) = tune::plan(an, &req, &|_| 0.5);
+                    for (k, (n, plan)) in an.notes.iter().zip(&plans).enumerate() {
+                        let over = |m: usize| n.end.min(take.notes[m].end) - n.start.max(take.notes[m].start);
+                        let most = (0..take.notes.len()).max_by(|&a, &b| over(a).total_cmp(&over(b)));
+                        let Some(m) = most.filter(|&m| over(m) >= 0.5 * n.len()) else {
+                            continue;
+                        };
+                        let what = match plan.why {
+                            "glide" | "keep" => plan.why,
+                            _ if (plan.to - melody.keys[m]).abs() < 1.0 => "right",
+                            _ => "wrong",
+                        };
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{:.0}\t{:.0}\t{:.0}",
+                            w,
+                            scale as u8,
+                            take.name,
+                            round,
+                            k + 1,
+                            n.start,
+                            melody.of[m].is_some() as u8,
+                            what,
+                            n.center,
+                            plan.to,
+                            melody.keys[m]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Vowels with no note start heard within 100 ms: where, and what was heard.
 fn unheard(takes: &[Take]) {
     println!("take\tvowel_s\tnearest_start_s\toff_ms\tinside_heard_from_s\tto_s\tcents_from_marked_before\tgap_before_ms");
@@ -893,6 +942,7 @@ fn main() {
     match asked.as_deref() {
         Some("--timing") => return timing(&takes),
         Some("--sweep") => return sweep(&takes),
+        Some("--notes") => return notes(&takes),
         Some("--unheard") => return unheard(&takes),
         Some(other) => panic!("{other}?"),
         None => {}
