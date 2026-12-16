@@ -128,6 +128,10 @@ pub struct PatinaPlugin {
     refill: bool,
     /// Samples since the last sound or note.
     quiet: usize,
+    /// Samples since the last note, or sound over -60 dB.
+    rest: usize,
+    /// Samples since a key was last down.
+    idle: usize,
 }
 
 /// A host may put the plugin to sleep after this many seconds without a sound:
@@ -167,6 +171,8 @@ impl Default for PatinaPlugin {
             played: false,
             refill: false,
             quiet: usize::MAX,
+            rest: usize::MAX,
+            idle: usize::MAX,
         }
     }
 }
@@ -178,6 +184,17 @@ impl PatinaPlugin {
         self.apply_params();
         self.played = false;
         self.quiet = usize::MAX;
+        self.rest = usize::MAX;
+        self.idle = usize::MAX;
+    }
+
+    fn latency_samples(&self) -> u32 {
+        let params = &self.params;
+        let seconds = host_params::latency_seconds(|p| {
+            let at = params.defs.iter().position(|d| d.param() == p);
+            at.map_or(0.0, |i| params.value(i))
+        });
+        (seconds * self.sample_rate).round() as u32
     }
 
     /// What the host is told after a block. `Normal` would let it stop calling
@@ -187,8 +204,26 @@ impl PatinaPlugin {
         if self.quiet as f32 >= AWAKE_S * self.sample_rate {
             return ProcessStatus::Normal;
         }
+        ProcessStatus::Tail(self.tail_samples() as u32)
+    }
+
+    fn tail_samples(&self) -> usize {
         let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
-        ProcessStatus::Tail((tail * self.sample_rate) as u32)
+        (tail * self.sample_rate) as usize
+    }
+
+    /// After a block of `frames`: how long has no key been down?
+    fn count_idle(&mut self, frames: usize) {
+        let held = self.vm.held_note_states().contains(&true);
+        self.idle = if held { 0 } else { self.idle.saturating_add(frames) };
+    }
+
+    /// Whether a restart now would cut nothing off: no key is down, and either
+    /// no echo is still to come, or the tail is over and only hiss is left (a
+    /// worn tape's alone is louder than -60 dB).
+    fn may_restart(&self) -> bool {
+        let still = self.rest as f32 >= AWAKE_S * self.sample_rate;
+        self.idle > 0 && (still || self.idle >= self.tail_samples())
     }
 
     /// Send the engine the host values that moved.
@@ -245,7 +280,7 @@ impl Plugin for PatinaPlugin {
         &mut self,
         _audio_io_layout: &AudioIOLayout,
         buffer_config: &BufferConfig,
-        _context: &mut impl InitContext<Self>,
+        context: &mut impl InitContext<Self>,
     ) -> bool {
         // Hosts may call this several times in a row at one rate while they
         // restore a project
@@ -255,6 +290,7 @@ impl Plugin for PatinaPlugin {
             *self.spare.lock() = Spare::new(self.sample_rate);
             self.engine_changed();
         }
+        context.set_latency_samples(self.latency_samples());
         true
     }
 
@@ -302,6 +338,8 @@ impl Plugin for PatinaPlugin {
                     } => {
                         host_params::note_on(&mut self.vm, channel, note, velocity);
                         self.quiet = 0;
+                        self.rest = 0;
+                        self.idle = 0;
                     }
                     NoteEvent::NoteOff { note, channel, .. }
                     | NoteEvent::Choke { note, channel, .. } => {
@@ -321,8 +359,9 @@ impl Plugin for PatinaPlugin {
             }
 
             let (left, right) = self.vm.render_next();
-            let sounds = left.abs().max(right.abs()) > 1e-5;
-            self.quiet = if sounds { 0 } else { self.quiet.saturating_add(1) };
+            let peak = left.abs().max(right.abs());
+            self.quiet = if peak > 1e-5 { 0 } else { self.quiet.saturating_add(1) };
+            self.rest = if peak > 1e-3 { 0 } else { self.rest.saturating_add(1) };
             let mut channels = channel_samples.into_iter();
             if let Some(sample) = channels.next() {
                 *sample = left;
@@ -332,6 +371,12 @@ impl Plugin for PatinaPlugin {
             }
         }
 
+        self.count_idle(buffer.samples());
+        // Most hosts restart the plugin for a new latency. (The same latency
+        // again does nothing.)
+        if !context.transport().playing && self.may_restart() {
+            context.set_latency_samples(self.latency_samples());
+        }
         self.status()
     }
 }
@@ -422,6 +467,32 @@ mod tests {
         assert!(matches!(plugin.status(), ProcessStatus::Normal));
         plugin.quiet = (crate::echo::MAX_TIME_S * plugin.sample_rate) as usize;
         assert!(matches!(plugin.status(), ProcessStatus::Tail(1..)));
+    }
+
+    /// A new latency restarts the plugin. That must not cut off a key held in
+    /// silence or the next echo, and a tape that never stops hissing must not
+    /// put it off for good.
+    #[test]
+    fn a_restart_cuts_nothing_off() {
+        let mut plugin = PatinaPlugin::default();
+        let seconds = |s: f32| (s * 44100.0) as usize;
+        assert!(plugin.may_restart(), "nothing has been played");
+
+        plugin.vm.note_on(60, 1.0);
+        plugin.count_idle(seconds(60.0));
+        assert!(!plugin.may_restart(), "a key is down");
+
+        plugin.vm.note_off(60);
+        plugin.rest = seconds(crate::echo::MAX_TIME_S);
+        plugin.count_idle(plugin.rest);
+        assert!(!plugin.may_restart(), "an echo may still come");
+        plugin.rest = seconds(AWAKE_S) + 1;
+        assert!(plugin.may_restart(), "no echo is that late");
+
+        plugin.rest = 0;
+        assert!(!plugin.may_restart(), "the note rings on");
+        plugin.count_idle(plugin.tail_samples());
+        assert!(plugin.may_restart(), "only hiss is left");
     }
 
     #[test]
