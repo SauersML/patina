@@ -43,11 +43,12 @@ pub struct Board {
     modes: Vec<Mode>,
     /// mobility scale: Re Y averages `mean_y` at each mode
     ymodal: Vec<f64>,
+    seed: u32,
 }
 
 /// Mean driving-point mobility of the bridge, s/kg, on the long bridge.
 fn mean_y(f: f64) -> f64 {
-    1.05e-3 / (1.0 + (f / 700.0).powi(2)).powf(0.42)
+    0.88e-3 / (1.0 + (f / 700.0).powi(2)).powf(0.42)
 }
 
 /// The bass bridge and the short, thick end of the treble are the stiffer
@@ -64,7 +65,7 @@ const TILT_GRAND: &[(f64, f64)] = &[
 ];
 const TILT_FELT: &[(f64, f64)] = &[
     (20.0, -24.0), (40.0, -18.0), (65.0, -12.0), (85.0, -6.0), (120.0, -1.0), (180.0, 1.5), (400.0, 1.0),
-    (1000.0, 0.0), (2000.0, -3.0), (4000.0, -10.0), (8000.0, -22.0), (16000.0, -38.0),
+    (1000.0, -4.0), (2000.0, -11.0), (4000.0, -21.0), (8000.0, -34.0), (16000.0, -50.0),
 ];
 
 pub fn tilt_db(f: f64, preset: Preset) -> f64 {
@@ -90,13 +91,21 @@ fn density(f: f64) -> f64 {
 
 impl Board {
     pub fn new(preset: Preset, top: f64) -> Self {
-        let mut r = Rng::new(rng::seed(if preset == Preset::Felt { 8803 } else { 8801 }));
+        Self::drawn(preset, top, if preset == Preset::Felt { 9902 } else { 8835 })
+    }
+
+    /// A board of this kind, its modes drawn from `seed`. Like a maker
+    /// tapping planks, `new` uses one picked from a few dozen for having no
+    /// dead or booming note among the fundamentals of the middle octaves.
+    pub fn drawn(preset: Preset, top: f64, seed: u32) -> Self {
+        let mut r = Rng::new(rng::seed(seed));
         let first = if preset == Preset::Felt { 74.0 } else { 52.0 };
         let mut modes = Vec::new();
         let mut ymodal = Vec::new();
         let mut f = first;
         while f < top {
-            let eta = 0.021 * (1.0 + 0.35 * r.bipolar() as f64) * if f < 140.0 { 1.35 } else { 1.0 };
+            let eta = 0.021 * (1.0 + 0.35 * r.bipolar() as f64) * (1.0 + 1.6 / (1.0 + (f / 150.0).powi(4)));
+            // (the lowest modes lose the most, through the rim)
             // a standing wave along the bridge: few half-waves for the low
             // modes, many for the high ones, crossed at a random angle
             let halves = 0.6 + (f / 110.0).sqrt() * 1.3 * r.unipolar() as f64;
@@ -113,11 +122,11 @@ impl Board {
             // modes repel: the spacing scatters by a third, not like dice
             f += (1.0 + 0.45 * r.bipolar() as f64) / density(f);
         }
-        Board { modes, ymodal }
+        Board { modes, ymodal, seed }
     }
 
     /// Admittance at bridge position `x` (0..1) and frequency `f`: (re, im).
-    /// The real part is held between a quarter and 2.2 times its local mean:
+    /// The real part is held between 0.35 and 1.6 times its local mean:
     /// a real bridge has two feet and a rim to share the load, so no single
     /// mode swallows a string whole.
     pub fn admittance(&self, x: f64, f: f64) -> (f64, f64) {
@@ -136,14 +145,14 @@ impl Board {
         let foot = footing(x);
         let mean = mean_y(f) * foot;
         let (re, im) = (re * foot, im * foot);
-        (re.clamp(0.25 * mean, 2.2 * mean), im.clamp(-1.5 * mean, 1.5 * mean))
+        (re.clamp(0.35 * mean, 1.6 * mean), im.clamp(-1.5 * mean, 1.5 * mean))
     }
 
     /// Impulse responses, `[zone][side]`, from bridge force to the mics.
     pub fn responses(&self, sr: f64, preset: Preset) -> Vec<[Vec<f32>; 2]> {
         let n = (0.75 * sr) as usize;
         let mut out: Vec<[Vec<f32>; 2]> = (0..ZONES).map(|_| [vec![0.0; n], vec![0.0; n]]).collect();
-        let mut r = Rng::new(rng::seed(if preset == Preset::Felt { 7703 } else { 7701 }));
+        let mut r = Rng::new(rng::seed(self.seed ^ 0x5a5a));
         for m in &self.modes {
             if m.f > 0.46 * sr {
                 break;
@@ -155,7 +164,7 @@ impl Board {
             // while the wavelength is long, on their own above
             let far = (m.f / 260.0).min(1.0);
             let ang = far * PI * 0.42 * r.bipolar() as f64;
-            let lean = 0.35 * r.bipolar() as f64;
+            let lean = 0.22 * r.bipolar() as f64;
             let gl = (0.25 * PI + lean).cos() * std::f64::consts::SQRT_2;
             let gr = (0.25 * PI + lean).sin() * std::f64::consts::SQRT_2;
             let (dl, dr) = (ang, -ang);
@@ -173,7 +182,7 @@ impl Board {
                 // the bass bridge drives the broad back of the board, which
                 // speaks best an octave or two above its strings
                 let low = ((3.4 - z as f64) / 1.8).clamp(0.0, 1.0);
-                let a = a * 10f64.powf(low * 6.0 * (-((m.f / 1150.0).ln() / 0.9).powi(2)).exp() / 20.0);
+                let a = a * 10f64.powf(low * 8.5 * (-((m.f / 950.0).ln() / 0.85).powi(2)).exp() / 20.0);
                 // ... though heavy strings on a stiff corner are no louder
                 let a = a * 10f64.powf(-8.0 * (1.0 - z as f64 / 2.5).clamp(0.0, 1.0) / 20.0);
                 *g = [(a * m.phi[z] * (1.0 - pan) / sr) as f32, (a * m.phi[z] * (1.0 + pan) / sr) as f32];
@@ -209,6 +218,65 @@ impl Board {
         }
         out
     }
+}
+
+/// How loud each key would come out through `h`, as the technician hears it
+/// before voicing: `keys` gives its bridge position, partial 1 and strike
+/// point. Returns a gain per key that brings it most of the way to the
+/// average of its neighbours, within 5 dB. A board's modes make one note
+/// boom and the next one shy; a tuned and voiced piano has had that evened
+/// out hammer by hammer, and what is left is character.
+pub fn voicing(h: &[[Vec<f32>; 2]], keys: &[(f64, f64, f64)], sr: f64) -> Vec<f32> {
+    // (the last few hundredths of a second are faded to nothing anyway)
+    let n = h[0][0].len().next_power_of_two().min(crate::spectral::FFT_MAX);
+    // left and right in one transform, split by its symmetry
+    let spec: Vec<(Vec<f32>, Vec<f32>)> = h
+        .iter()
+        .map(|h| {
+            let (mut re, mut im) = (h[0].clone(), h[1].clone());
+            re.resize(n, 0.0);
+            im.resize(n, 0.0);
+            fft(&mut re, &mut im, false);
+            (re, im)
+        })
+        .collect();
+    let level: Vec<f64> = keys
+        .iter()
+        .map(|&(x, hz, strike)| {
+            let (z, t) = zone_of(x);
+            let mix = |k: usize| {
+                let at = |v: usize| {
+                    (
+                        spec[z].0[v] as f64 * (1.0 - t) + spec[z + 1].0[v] as f64 * t,
+                        spec[z].1[v] as f64 * (1.0 - t) + spec[z + 1].1[v] as f64 * t,
+                    )
+                };
+                let (a, b) = (at(k), at(n - k));
+                // |L|^2 + |R|^2
+                0.5 * (a.0 * a.0 + a.1 * a.1 + b.0 * b.0 + b.1 * b.1)
+            };
+            let mut e = 0.0;
+            for m in 1..=8 {
+                let f = m as f64 * hz;
+                let k = (f / sr * n as f64).round() as usize;
+                if k < 1 || k + 1 >= n / 2 {
+                    break;
+                }
+                // the blow's spectrum and the ear's, roughly
+                let g = (m as f64 * PI * strike).sin() / (1.0 + (f / (350.0 + 1.2 * hz)).powi(2));
+                let ear = f * f / (f * f + 9e4);
+                e += g * g * ear * (mix(k - 1) + 2.0 * mix(k) + mix(k + 1)) * 0.25;
+            }
+            10.0 * (e + 1e-30).log10()
+        })
+        .collect();
+    (0..keys.len())
+        .map(|i| {
+            let (a, b) = (i.saturating_sub(5), (i + 6).min(keys.len()));
+            let mean = level[a..b].iter().sum::<f64>() / (b - a) as f64;
+            10f64.powf((0.8 * (mean - level[i])).clamp(-5.0, 5.0) / 20.0) as f32
+        })
+        .collect()
 }
 
 /// Fourth-order Butterworth high pass, in place.

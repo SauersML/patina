@@ -4,7 +4,7 @@
 // a real action makes, and the song's knobs. See mod.rs for the order of a
 // block.
 
-use super::board::{room, zone_of, Board, Convolver, BLOCK, ZONES};
+use super::board::{room, voicing, zone_of, Board, Convolver, BLOCK, ZONES};
 use super::scale::{hammer_speed, key_scale, stretch_cents, KEYS, KEY_HI, KEY_LO};
 use super::string::{Anvil, Key, Setup};
 use super::{PianoSpec, PnoParams, Preset};
@@ -17,7 +17,7 @@ use crate::song::Param;
 const LEVEL: f32 = 0.05 * PROGRAM_V;
 /// Share of the bridge's motion that reaches a string standing elsewhere on
 /// it (a transfer mobility is smaller than a driving-point one).
-const ACROSS: f32 = 0.6;
+const ACROSS: f32 = 0.45;
 /// Samples the noises are laid out ahead.
 const AHEAD: usize = 16384;
 /// Below this force, N, the bridge is still.
@@ -47,6 +47,8 @@ pub struct PianoInstrument {
     pub p: PnoParams,
     board: Board,
     keys: Vec<Key>,
+    /// gain of each key into the board (board.rs, `voicing`)
+    voiced: Vec<f32>,
     anvil: Anvil,
     stretch: [f32; 128],
     /// cents each key is tuned to now, from its last note or the temperament
@@ -80,10 +82,13 @@ impl PianoInstrument {
         let stretch = stretch_cents(spec.preset);
         let cents: Vec<f32> =
             (0..128).map(|k| spec.temper.as_ref().and_then(|t| t.get(k)).copied().unwrap_or(0.0)).collect();
-        let keys = (KEY_LO..=KEY_HI)
+        let h = board.responses(sr, spec.preset);
+        let keys: Vec<Key> = (KEY_LO..=KEY_HI)
             .map(|k| Key::new(k, key_scale(k, spec.preset), setup(k, cents[k], &stretch, &p), spec.preset, &board, sr))
             .collect();
+        let seat: Vec<_> = keys.iter().map(|k| (k.scale.bridge, k.setup.hz, k.scale.strike)).collect();
         PianoInstrument {
+            voiced: voicing(&h, &seat, sr),
             sr,
             preset: spec.preset,
             p,
@@ -94,7 +99,7 @@ impl PianoInstrument {
             todo: Vec::with_capacity(64),
             out: [[0.0; BLOCK]; 2],
             pos: 0,
-            body: Convolver::new(&board.responses(sr, spec.preset)),
+            body: Convolver::new(&h),
             room: Convolver::new(&room(sr, spec.preset)),
             board,
             bus: vec![[0.0; BLOCK]; ZONES],
@@ -320,7 +325,7 @@ impl PianoInstrument {
         }
         let mut total = [0.0f32; BLOCK];
         let mut busy = woken;
-        for k in &mut self.keys {
+        for (k, &voiced) in self.keys.iter_mut().zip(&self.voiced) {
             let want = if k.down || !k.has_damper() { 0.0 } else { rest };
             k.damper = if want < k.damper { want } else { (k.damper + settle).min(want) };
             if k.bend[0] != k.bend[1] {
@@ -335,8 +340,8 @@ impl PianoInstrument {
                 for i in 0..BLOCK {
                     let o = k.own[i];
                     total[i] += o;
-                    self.bus[z][i] += o * (1.0 - t);
-                    self.bus[z + 1][i] += o * t;
+                    self.bus[z][i] += voiced * o * (1.0 - t);
+                    self.bus[z + 1][i] += voiced * o * t;
                 }
             }
         }
@@ -504,16 +509,27 @@ mod tests {
         }
     }
 
-    /// The first second falls much faster than the fourth: strings together,
-    /// then strings against each other.
+    /// Early on a unison falls much faster than later: strings together,
+    /// then strings against each other. (Median of seven keys: any one note
+    /// also beats, and may be caught on a swell.)
     #[test]
     fn a_unison_decays_twice() {
-        let mut p = piano(Preset::Grand);
-        p.set_param(Param::PnoNoise, 0.0);
-        let x = play(&mut p, &[(60, 0.7, 0.0, 9.0)], 6.0);
-        let at = |t: f64| db(&x[(t * SR as f64) as usize..((t + 0.4) * SR as f64) as usize]);
-        let (early, late) = (at(0.1) - at(0.8), (at(3.6) - at(5.6)) * 0.35);
-        assert!(early > 2.0 * late && late > 0.05, "early {early} late {late}");
+        let mut rates: Vec<(f64, f64)> = (57..64)
+            .map(|key| {
+                let mut p = piano(Preset::Grand);
+                p.set_param(Param::PnoNoise, 0.0);
+                let x = play(&mut p, &[(key, 0.7, 0.0, 9.0)], 6.0);
+                let at = |t: f64| db(&x[(t * SR as f64) as usize..((t + 0.4) * SR as f64) as usize]);
+                // dB a second, over the first second and over the fourth to sixth
+                (at(0.05) - at(1.05), (at(3.1) - at(5.6)) / 2.5)
+            })
+            .collect();
+        rates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let early = rates[3].0;
+        rates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let late = rates[3].1;
+        println!("dB/s, early {early:.1} late {late:.1}: {rates:.1?}");
+        assert!(early > 2.0 * late && late > 0.5, "early {early} late {late}");
     }
 
     /// The pedal keeps a released note, half of it lets it down slowly,
