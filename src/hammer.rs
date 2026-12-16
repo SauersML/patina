@@ -80,6 +80,43 @@ impl Anvil {
     }
 }
 
+/// One step of what is struck: the last step's force `f` goes in, every mode
+/// turns. Returns where that leaves the point under the head.
+///
+/// Four modes abreast where the processor has AVX2, two elsewhere. No fused
+/// multiply-add, so it is the same blow to the bit on all of them.
+fn swing(state: &mut [[[f64; Q]; 2]], step: &[[[f64; Q]; 5]], f: f64) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        // SAFETY: the feature is there
+        return unsafe { swing_avx2(state, step, f) };
+    }
+    swing_plain(state, step, f)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn swing_avx2(state: &mut [[[f64; Q]; 2]], step: &[[[f64; Q]; 5]], f: f64) -> f64 {
+    swing_plain(state, step, f)
+}
+
+#[inline(always)]
+fn swing_plain(state: &mut [[[f64; Q]; 2]], step: &[[[f64; Q]; 5]], f: f64) -> f64 {
+    let mut free = [0.0f64; Q];
+    for (z, s) in state.iter_mut().zip(step) {
+        // (copied out: eight lanes for the compiler, not seven pointers that
+        // might meet)
+        let ([r, i], [wr, wi, sh, gr, gi]) = (*z, *s);
+        for q in 0..Q {
+            let (r, i) = (r[q] + f * gr[q], i[q] + f * gi[q]);
+            z[0][q] = r * wr[q] - i * wi[q];
+            z[1][q] = r * wi[q] + i * wr[q];
+            free[q] += (r * wr[q] - i * wi[q]) * sh[q];
+        }
+    }
+    free.iter().sum()
+}
+
 /// Forces a blow remembers for the low pass (81 at most), a power of two.
 const RECENT: usize = 128;
 
@@ -248,21 +285,7 @@ impl Blow {
         let head = self.head;
         let lag = head.relax / dt;
         let soft = self.give + 0.5 * dt * dt / head.mass;
-        let mut free = [0.0f64; Q];
-        let f = self.owed;
-        for (z, s) in self.state.iter_mut().zip(&self.step) {
-            // (copied out: eight lanes for the compiler, not seven pointers
-            // that might meet; and the last step's force goes in on the way,
-            // so all of it is fetched and put back once a step)
-            let ([r, i], [wr, wi, sh, gr, gi]) = (*z, *s);
-            for q in 0..Q {
-                let (r, i) = (r[q] + f * gr[q], i[q] + f * gi[q]);
-                z[0][q] = r * wr[q] - i * wi[q];
-                z[1][q] = r * wi[q] + i * wr[q];
-                free[q] += (r * wr[q] - i * wi[q]) * sh[q];
-            }
-        }
-        let ys: f64 = free.iter().sum();
+        let ys = swing(&mut self.state, &self.step, self.owed);
         let u0 = self.y + self.v * dt - ys;
         let mut f = 0.0;
         if u0 > 0.0 {
@@ -344,6 +367,22 @@ mod tests {
             assert!(touched > 50, "only {touched} steps in touch");
             assert!(off < 1e-6 * most, "k {k:e} at {speed} m/s: {off:e} N off, of {most:e}");
         }
+    }
+
+    /// Wide or narrow, the processor's lanes give the same bits.
+    #[test]
+    fn a_blow_does_not_depend_on_the_processor() {
+        let mut r = crate::rng::Rng::new(crate::rng::seed(5));
+        let mut any = || r.bipolar() as f64;
+        let mut one: Vec<[[f64; Q]; 2]> = (0..28).map(|_| [[0.0; Q]; 2].map(|v| v.map(|_| any()))).collect();
+        let step: Vec<[[f64; Q]; 5]> = (0..28).map(|_| [[0.0; Q]; 5].map(|v| v.map(|_| 0.7 * any()))).collect();
+        let mut two = one.clone();
+        for n in 0..200 {
+            let f = any();
+            let (a, b) = (swing(&mut one, &step, f), swing_plain(&mut two, &step, f));
+            assert_eq!(a.to_bits(), b.to_bits(), "step {n}");
+        }
+        assert!(one == two);
     }
 
     /// A blow is the same blow in any helpings, and it ends.
