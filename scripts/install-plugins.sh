@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] bundling plugins at $(git rev-parse --short HEAD 2>/dev/null || echo '?')"
 
-cargo xtask bundle patina --release --no-default-features --features plugin
+cargo xtask bundle patina --release --no-default-features --features plugin,editor
 
 case "$(uname -s)" in
     Darwin)
