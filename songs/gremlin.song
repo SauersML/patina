@@ -1,24 +1,25 @@
-# Gremlin — 92 bpm, E minor, fifty seconds. A demo of the growl (src/growl.rs):
+# Gremlin — 92 bpm, E minor, 45 seconds. A demo of the growl (src/growl.rs):
 # a throat that walks from letter to letter, and a second pair of folds in it
 # that shakes. Everything the beast says is written on its notes.
 #
-#   beats  0-16   WAKE    a mouth nearly shut opens over eight beats, then says
+#   beats  0-8    WAKE    a mouth nearly shut opens over four beats, then says
 #                         its name. The folds start slack, gather speed, and
 #                         change down where they can't keep up with the note
-#   beats 16-48   HUNT    the riff. Listen to one word at two speeds (wow*1,
+#   beats  8-40   HUNT    the riff. Listen to one word at two speeds (wow*1,
 #                         wow*3), and to the bends: they pull the folds from
 #                         one step with the note into the next
-#   beats 48-64   PACK    three throats of three sizes, one after the other
-#   beats 64-76   SLEEP   the beast alone, smaller and smaller, and it snores
+#   beats 40-56   PACK    three throats of three sizes, one after the other:
+#                         the mother on the left, the cub on the right
+#   beats 56-68   SLEEP   the beast alone, smaller and smaller, and it snores
 
 bpm 92
 gate 0.92
 tail 2
 
-section WAKE 0..16
-section HUNT 16..48
-section PACK 48..64
-section SLEEP 64..76
+section WAKE 0..8
+section HUNT 8..40
+section PACK 40..56
+section SLEEP 56..68
 
 automate reverb_wet
 0.14
@@ -31,25 +32,25 @@ phrase answer
 E1:1=ow E1:1=ow*2 B1:1=meow B1:1>E1=weo | D1:2=worm*0.5 E1:1=i E1:1=mi*-5
 
 track beast growl grl_size=22 attack=0.012 release=0.06 vel=0.9
-E1:8=mo E1:3=roar E1:1=wow G1:2=oar E1:2>B0=ro
+E1:4=mo E1:1.5=roar E1:0.5=wow E1:2>B0=ro
 >HUNT riff answer riff answer
 >PACK E1:2=roar R:4 E1:2=roar R:2 E1:2>E2=mia E1:4=roarrr
 >SLEEP E1:4=mo*0.5 E1:4@0.6=mo*0.5 E1:4@0.4=om
 automate beast.grl_open
-0.15 0.8:8@smooth 0.6 >HUNT 0.6 1:16 0.7 1:16 >PACK 1 >SLEEP 0.5 0.1:12
+0.15 0.9:4@smooth 0.8 >HUNT 0.75 1:16 0.8 1:16 >PACK 1 >SLEEP 0.5 0.1:12
 automate beast.grl_fold
-12 70:12@exp >HUNT 70 >SLEEP 70 9:10@exp
+12 70:6@exp >HUNT 70 >SLEEP 70 9:10@exp
 automate beast.grl_rough
 0.9 >HUNT 0.6 0.9:32 >SLEEP 0.9
 automate beast.grl_breath
-0.4 0.1:8 >SLEEP 0.1 0.8:12
+0.4 0.1:4 >SLEEP 0.1 0.8:12
 automate beast.grl_size
 22 >SLEEP 22 14:12
 
-track mother growl grl_size=38 grl_rough=1 attack=0.02 release=0.1 vel=0.9
+track mother growl grl_size=38 grl_rough=1 attack=0.02 release=0.1 vel=0.9 pan=-0.25
 >PACK R:2 E1:2=oar R:4 B0:2=wow*1 R:2 E1:4=roarrr
 
-track cub growl grl_size=12 grl_fold=90 attack=0.008 release=0.04 vel=0.7
+track cub growl grl_size=12 grl_fold=90 attack=0.008 release=0.04 vel=0.7 gain=0.45 pan=0.3
 >PACK R:4 E3:0.5=mia E3:0.5=mia E3:1>G3=meow R:4 E3:1=wow*3 E3:1>B2=ia R:2 [E3 B3]:2=mia
 
 track kit kit=909 vel=0.8
