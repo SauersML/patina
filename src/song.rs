@@ -3414,8 +3414,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     })?;
                     let (channel, pname) =
                         lane_target("set", name, &track_channels, &instruments).map_err(&err)?;
-                    let param = Param::from_name(pname)
-                        .ok_or_else(|| err(format!("set {opt}: unknown parameter '{pname}'")))?;
+                    let param = Param::from_name(pname).ok_or_else(|| {
+                        err(match pname {
+                            "bpm" => format!("set {opt}: the tempo has a line of its own, bpm {v}"),
+                            "phase" => format!("set {opt}: a phase is a lane, automate {name}"),
+                            _ => format!("set {opt}: unknown parameter '{pname}'"),
+                        })
+                    })?;
                     let value: f32 = v
                         .parse_finite()
                         .map_err(|_| err(format!("set {opt}: invalid value '{v}'")))?;
@@ -3429,12 +3434,19 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let Some((&name, options)) = words.split_first() else {
                     return Err(err("phrase needs a name: phrase riff".into()));
                 };
-                let taken = DIRECTIVES.contains(&name)
-                    || parse_note(name).is_ok()
-                    || crate::drums::note_from_name(name).is_some()
-                    || name.eq_ignore_ascii_case("r");
-                if taken {
-                    return Err(err(format!("phrase '{name}': the format already uses that word")));
+                let taken = if DIRECTIVES.contains(&name) {
+                    Some("the word a line of its own starts with")
+                } else if parse_note(name).is_ok() {
+                    Some("a note")
+                } else if crate::drums::note_from_name(name).is_some() {
+                    Some("a drum")
+                } else if name.eq_ignore_ascii_case("r") {
+                    Some("a rest")
+                } else {
+                    None
+                };
+                if let Some(what) = taken {
+                    return Err(err(format!("phrase '{name}': that is already {what}; pick another name")));
                 }
                 phrases.define(name, options).map_err(err)?;
                 mode = TrackMode::Phrase(name.to_string());
@@ -5774,7 +5786,7 @@ fn lane_target<'a>(
     instruments: &[crate::physical::InstrumentSpec],
 ) -> Result<(u16, &'a str), String> {
     let (channel, pname) = match name.split_once('.') {
-        // ...and `automate grains.gran_density` the granular send
+        // ...and `grains.gran_density` the granular send
         Some(("grains", pname)) => {
             if !Param::from_name(pname).map_or(false, |p| p.is_granular()) {
                 return Err(format!(
@@ -7561,6 +7573,11 @@ mod tests {
         for bad in ["set cutoff", "set cutoff=loud", "set wobble=1", "set a.cutoff=1", "set azimuth=9"] {
             let e = parse_song(bad).err().expect(bad);
             assert!(e.starts_with("line 1: set "), "{e}");
+        }
+        // what looks like a knob and is not says what to write
+        for (bad, instead) in [("set bpm=90", "bpm 90"), ("track a\nC4\nset a.phase=0.1", "automate a.phase")] {
+            let e = parse_song(bad).err().expect(bad);
+            assert!(e.ends_with(instead), "{e}");
         }
     }
 

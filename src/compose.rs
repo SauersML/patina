@@ -190,8 +190,10 @@ mod tests {
     fn phrases_refuse_what_they_cannot_mean() {
         for (song, said) in [
             ("phrase", "line 1: phrase needs a name"),
-            ("phrase C4\nD4", "line 1: phrase 'C4': the format already uses that word"),
-            ("phrase track", "line 1: phrase 'track': the format already uses that word"),
+            ("phrase C4\nD4", "line 1: phrase 'C4': that is already a note"),
+            ("phrase track", "line 1: phrase 'track': that is already the word a line"),
+            ("phrase SD", "line 1: phrase 'SD': that is already a drum"),
+            ("phrase r", "line 1: phrase 'r': that is already a rest"),
             ("phrase p-1", "line 1: phrase 'p-1': a name is"),
             ("phrase p loud=1", "line 1: phrase p: 'loud=1' is not"),
             ("phrase p\nC4\nphrase p", "line 3: phrase 'p' defined twice"),
