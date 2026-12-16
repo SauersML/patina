@@ -931,8 +931,15 @@ fn kick_glide_extreme_params_stay_finite_and_bounded() {
     }
 }
 
-const BREAK_PADS: [DrumVoice; 6] =
-    [DrumVoice::Kick, DrumVoice::Snare, DrumVoice::ClosedHat, DrumVoice::OpenHat, DrumVoice::Ride, DrumVoice::Crash];
+const BREAK_PADS: [DrumVoice; 7] = [
+    DrumVoice::Kick,
+    DrumVoice::Snare,
+    DrumVoice::ClosedHat,
+    DrumVoice::OpenHat,
+    DrumVoice::PedalHat,
+    DrumVoice::Ride,
+    DrumVoice::Crash,
+];
 
 /// A break kit as close and as clean as it gets: no room, no dirt.
 fn close_break_board(sr: f32) -> DrumMachine {
@@ -958,23 +965,14 @@ fn the_break_kit_leaves_the_909_alone() {
     assert!(play(&[]) != play(&[1.0]));
 }
 
-/// A drum the break kit doesn't have stays silent, from any note. Only the
-/// pedal hat plays, as the closed one, bit for bit.
+/// A drum the break kit doesn't have stays silent, from any note.
 #[test]
 fn a_break_board_plays_no_drum_it_lacks() {
-    let play = |note: u8| -> Vec<(u32, u32)> {
-        let mut dm = DrumMachine::new(SR);
-        dm.set_kit(1.0);
-        dm.trigger_note(note, 0.8);
-        (0..4800).map(|_| dm.render_next()).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
-    };
-    assert!(play(44) == play(42), "the pedal is not the closed hat");
-    assert!(play(44) != play(46), "the pedal is the open hat");
     for pad in DrumVoice::ALL {
         let mut dm = DrumMachine::new(SR);
         dm.set_kit(1.0);
         dm.trigger_note(pad.gm_note(), 1.0);
-        assert_eq!(dm.is_active(), Kit::Break.has(pad) || pad == DrumVoice::PedalHat, "{pad:?}");
+        assert_eq!(dm.is_active(), Kit::Break.has(pad), "{pad:?}");
     }
 }
 
