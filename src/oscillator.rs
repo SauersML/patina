@@ -301,7 +301,7 @@ impl Oscillator {
             let dts = (dt * 0.5) as f32;
             let naive = if ts < 0.5 { 1.0 } else { -1.0 };
             self.last_sub =
-                PROGRAM_V * (naive - self.polyblep(ts, dts) + self.polyblep((ts + 0.5) % 1.0, dts));
+                PROGRAM_V * (naive + self.polyblep(ts, dts) - self.polyblep((ts + 0.5) % 1.0, dts));
         }
         if !wave {
             return 0.0;
@@ -330,7 +330,7 @@ impl Oscillator {
                     CircuitModel::Arp => (1.0f32, 0.0f32),
                     CircuitModel::Digital => (1.0f32, -1.0f32),
                 };
-                (hi - lo) * 0.5 * self.polyblep(t, dtf)
+                -(hi - lo) * 0.5 * self.polyblep(t, dtf)
             }
             _ => 0.0,
         };
@@ -445,6 +445,9 @@ impl Oscillator {
         self.model = model;
     }
 
+    /// What rounds off a jump of +2 at phase 0 (two-point polyBLEP,
+    /// Valimaki and Huovilainen 2007): add it where a wave jumps up,
+    /// subtract it where it jumps down.
     fn polyblep(&self, t: f32, dt: f32) -> f32 {
         if t < dt {
             let t = t / dt;
@@ -475,7 +478,7 @@ impl Oscillator {
         let edge = (hi - lo) * 0.5;
         let dt = frequency / self.sample_rate;
         let naive = if t < self.duty { hi } else { lo };
-        naive - edge * self.polyblep(t, dt) + edge * self.polyblep((t + 1.0 - self.duty) % 1.0, dt)
+        naive + edge * self.polyblep(t, dt) - edge * self.polyblep((t + 1.0 - self.duty) % 1.0, dt)
     }
 
     fn polyblep_saw(&self, t: f32, frequency: f32) -> f32 {
@@ -491,16 +494,16 @@ impl Oscillator {
         } else {
             3.0 - 4.0 * t
         };
-        naive - self.integrate_polyblep(t, dt) + self.integrate_polyblep((t + 0.5) % 1.0, dt)
+        naive + 4.0 * self.polyblamp(t, dt) - 4.0 * self.polyblamp((t + 0.5) % 1.0, dt)
     }
 
-    fn integrate_polyblep(&self, t: f32, dt: f32) -> f32 {
-        if t < dt {
-            let t = t / dt;
-            dt * (t * t * t / 3.0 - t * t / 2.0 - t + 1.0 / 3.0)
-        } else if t > 1.0 - dt {
-            let t = (t - 1.0) / dt;
-            dt * (-t * t * t / 3.0 + t * t + t + 1.0 / 3.0)
+    /// The integral of `polyblep`: what rounds off a corner at phase 0
+    /// whose slope rises by 2 per cycle (two-point polyBLAMP, Esqueda,
+    /// Valimaki and Bilbao 2016).
+    fn polyblamp(&self, t: f32, dt: f32) -> f32 {
+        let from_corner = t.min(1.0 - t) / dt;
+        if from_corner < 1.0 {
+            dt * (1.0 - from_corner).powi(3) / 3.0
         } else {
             0.0
         }
@@ -610,6 +613,50 @@ mod tests {
             sine < saw,
             "sine should be slightly quieter: {sine} vs {saw}"
         );
+    }
+
+    /// What folds back off the Nyquist frequency lands between the
+    /// harmonics and whistles, the more the higher the note. A digital core
+    /// holds its pitch exactly, so with a whole number of cycles in the
+    /// window every harmonic sits on a multiple of `cycles` and everything
+    /// else has folded. Limits in dB under the harmonics, C5 to C8.
+    #[test]
+    fn high_notes_do_not_whistle() {
+        const N: usize = 8192;
+        let power = |x: &[f64], bin: usize| {
+            let (re, im) = x.iter().enumerate().fold((0.0, 0.0), |(re, im), (i, v)| {
+                let a = std::f64::consts::TAU * (i * bin % N) as f64 / N as f64;
+                (re + v * a.cos(), im + v * a.sin())
+            });
+            2.0 * (re * re + im * im) / (N * N) as f64
+        };
+        let cases = [
+            ("saw", Waveform::Sawtooth, 0.5, [32.0, 30.0, 26.0, 21.0]),
+            ("pulse", Waveform::Square, 0.5, [34.0, 32.0, 29.0, 26.0]),
+            ("narrow pulse", Waveform::Square, 0.2, [31.0, 30.0, 24.0, 21.0]),
+            ("triangle", Waveform::Triangle, 0.5, [67.0, 60.0, 51.0, 43.0]),
+            ("sub", Waveform::Sawtooth, 0.5, [37.0, 34.0, 30.0, 29.0]),
+        ];
+        for (name, wave, width, limits) in cases {
+            for (cycles, limit) in [90, 178, 358, 714].into_iter().zip(limits) {
+                let hz = 48000.0 * cycles as f32 / N as f32;
+                let mut osc = Oscillator::new(48000.0, hz, 11);
+                osc.set_model(CircuitModel::Digital);
+                osc.set_waveform(wave);
+                let x: Vec<f64> = (0..N)
+                    .map(|_| {
+                        let y = osc.next_sample(0.0, 1.0, width, None);
+                        (if name == "sub" { osc.sub() } else { y }) as f64
+                    })
+                    .collect();
+                let mean = x.iter().sum::<f64>() / N as f64;
+                let all = x.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / N as f64;
+                let first = if name == "sub" { cycles / 2 } else { cycles };
+                let harmonics: f64 = (first..N / 2).step_by(first).map(|b| power(&x, b)).sum();
+                let folded = 10.0 * ((all - harmonics).max(1e-12) / harmonics).log10();
+                assert!(folded < -limit, "{name} at {hz:.0} Hz folds at {folded:.1} dB, limit -{limit}");
+            }
+        }
     }
 
     /// The derived sine is a rounded triangle, not sin(): it must carry a
