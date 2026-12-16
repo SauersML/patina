@@ -47,9 +47,9 @@ fn strip_comment(raw: &str) -> &str {
 }
 
 /// Init's setting for `param`, if Init names it. Init is the power-on
-/// state and the reset position of every control, in the app panel and in
-/// every plugin host alike, so each of them reads its default here rather
-/// than keeping a list of its own.
+/// state and the reset position of every control, in the app panel (without
+/// a song) and in every plugin host alike, so each of them reads its default
+/// here rather than keeping a list of its own.
 pub fn init_value(param: Param) -> Option<f32> {
     let name = param.name();
     FACTORY[0]
