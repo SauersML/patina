@@ -86,42 +86,51 @@ impl Anvil {
     }
 }
 
-/// One step of what is struck: the last step's force `f` goes in, every mode
-/// turns. Returns where that leaves the point under the head.
+/// How a mode's share of the place under the head goes on: times its last,
+/// less times the one before, plus times the last force, and the one before.
+type Step = [[f64; Q]; 4];
+/// That share now, and a step ago.
+type Share = [[f64; Q]; 2];
+
+/// One step of what is struck, `f` being the last step's force and `before`
+/// the one before that. Returns where it leaves the point under the head.
+///
+/// The head feels nothing of a mode but what it adds at that point, and that
+/// follows from its last two values: half the work of turning the mode.
 ///
 /// `wide`: the processor has AVX2, so four modes go abreast and not two. No
 /// fused multiply-add, so the width changes no bit.
-fn swing(state: &mut [[[f64; Q]; 2]], step: &[[[f64; Q]; 5]], f: f64, wide: bool) -> f64 {
+fn swing(state: &mut [Share], step: &[Step], f: f64, before: f64, wide: bool) -> f64 {
     #[cfg(target_arch = "x86_64")]
     if wide {
         // SAFETY: `Anvil::new` found the feature
-        return unsafe { swing_avx2(state, step, f) };
+        return unsafe { swing_avx2(state, step, f, before) };
     }
     let _ = wide;
-    swing_plain(state, step, f)
+    swing_plain(state, step, f, before)
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn swing_avx2(state: &mut [[[f64; Q]; 2]], step: &[[[f64; Q]; 5]], f: f64) -> f64 {
-    swing_plain(state, step, f)
+fn swing_avx2(state: &mut [Share], step: &[Step], f: f64, before: f64) -> f64 {
+    swing_plain(state, step, f, before)
 }
 
 #[inline(always)]
-fn swing_plain(state: &mut [[[f64; Q]; 2]], step: &[[[f64; Q]; 5]], f: f64) -> f64 {
-    let mut free = [0.0f64; Q];
-    for (z, s) in state.iter_mut().zip(step) {
-        // (copied out: eight lanes for the compiler, not seven pointers that
+fn swing_plain(state: &mut [Share], step: &[Step], f: f64, before: f64) -> f64 {
+    let mut all = [0.0f64; Q];
+    for (y, s) in state.iter_mut().zip(step) {
+        // (copied out: eight lanes for the compiler, not six pointers that
         // might meet)
-        let ([r, i], [wr, wi, sh, gr, gi]) = (*z, *s);
+        let ([y1, y2], [a, b, c, d]) = (*y, *s);
         for q in 0..Q {
-            let (r, i) = (r[q] + f * gr[q], i[q] + f * gi[q]);
-            z[0][q] = r * wr[q] - i * wi[q];
-            z[1][q] = r * wi[q] + i * wr[q];
-            free[q] += (r * wr[q] - i * wi[q]) * sh[q];
+            let new = a[q] * y1[q] - b[q] * y2[q] + c[q] * f + d[q] * before;
+            y[0][q] = new;
+            y[1][q] = y1[q];
+            all[q] += new;
         }
     }
-    free.iter().sum()
+    all.iter().sum()
 }
 
 /// Forces a blow remembers for the low pass (81 at most), a power of two.
@@ -130,14 +139,15 @@ const RECENT: usize = 128;
 /// One hammer over its strings: `aim` it once, `land` it for every note, and
 /// `push` gives the force while it sounds.
 pub struct Blow {
-    /// what it meets, per mode: the turn of one step (re, im), the shape, and
-    /// what a newton held for the step adds (re, im)
-    step: Vec<[[f64; Q]; 5]>,
+    /// what it meets, per mode
+    step: Vec<Step>,
+    /// what a mode standing at (re, im) adds under the head: re times the
+    /// first now, re and im times the other two a step ago
+    lies: Vec<[[f64; Q]; 3]>,
     pub modes: usize,
     /// how far all of it gives in one step, m/N
     give: f64,
-    /// where each mode is now
-    state: Vec<[[f64; Q]; 2]>,
+    state: Vec<Share>,
     head: Head,
     /// the head's place and speed, the felt's compression, that of the step
     /// before, and its last power
@@ -146,8 +156,9 @@ pub struct Blow {
     u: f64,
     u_was: f64,
     felt_was: f64,
-    /// force of the last step, not yet in `state`
+    /// force of the last step, not yet in `state`, and of the one before
     owed: f64,
+    owed_was: f64,
     recent: [f64; RECENT],
     /// steps solved, the first of them that touched, and how many since one did
     t: usize,
@@ -168,6 +179,7 @@ impl Default for Blow {
     fn default() -> Self {
         Blow {
             step: Vec::new(),
+            lies: Vec::new(),
             modes: 0,
             give: 0.0,
             state: Vec::new(),
@@ -178,6 +190,7 @@ impl Default for Blow {
             u_was: 0.0,
             felt_was: 0.0,
             owed: 0.0,
+            owed_was: 0.0,
             recent: [0.0; RECENT],
             t: 0,
             first: None,
@@ -197,7 +210,12 @@ impl Blow {
     /// memory.
     pub fn with_room(modes: usize) -> Self {
         let n = modes.div_ceil(Q);
-        Blow { step: Vec::with_capacity(n), state: Vec::with_capacity(n), ..Default::default() }
+        Blow {
+            step: Vec::with_capacity(n),
+            lies: Vec::with_capacity(n),
+            state: Vec::with_capacity(n),
+            ..Default::default()
+        }
     }
 
     /// Set it over `modes`; `rest`: the give of all those left out, m/N.
@@ -208,10 +226,13 @@ impl Blow {
         // the audio thread may be the one to ask)
         if self.step.capacity() < n {
             self.step.reserve_exact(n + 1);
+            self.lies.reserve_exact(n + 1);
             self.state.reserve_exact(n + 1);
         }
         self.step.clear();
-        self.step.resize(n, [[0.0; Q]; 5]);
+        self.step.resize(n, [[0.0; Q]; 4]);
+        self.lies.clear();
+        self.lies.resize(n, [[0.0; Q]; 3]);
         self.modes = modes.len();
         self.give = rest;
         for (i, o) in modes.iter().enumerate() {
@@ -219,12 +240,13 @@ impl Blow {
             let (s, c) = (o.w * dt).sin_cos();
             let k = o.shape / (o.mass * o.w * o.w);
             let (a, q) = (i / Q, i % Q);
-            self.step[a][0][q] = e * c;
-            self.step[a][1][q] = e * s;
-            self.step[a][2][q] = o.shape;
-            // a force held through one step
-            self.step[a][3][q] = k * (1.0 - c);
-            self.step[a][4][q] = -k * s;
+            // the turn of one step, and what a newton held through it adds
+            let (wr, wi, ww) = (e * c, e * s, e * e);
+            let (gr, gi) = (k * (1.0 - c), -k * s);
+            let of = [2.0 * wr, ww, o.shape * (gr * wr - gi * wi), -ww * o.shape * gr];
+            let lies = [o.shape, o.shape * wr / ww, o.shape * wi / ww];
+            of.iter().zip(&mut self.step[a]).for_each(|(v, to)| to[q] = *v);
+            lies.iter().zip(&mut self.lies[a]).for_each(|(v, to)| to[q] = *v);
             self.give += o.shape * k * (1.0 - c);
         }
     }
@@ -237,13 +259,15 @@ impl Blow {
         self.y = 0.0;
         for i in 0..self.modes {
             let (a, q) = (i / Q, i % Q);
-            self.state[a][0][q] = anvil.start[0][i];
-            self.state[a][1][q] = anvil.start[1][i];
-            self.y += anvil.start[0][i] * self.step[a][2][q];
+            let ([now, was_re, was_im], re, im) = (self.lies[a], anvil.start[0][i], anvil.start[1][i]);
+            self.state[a][0][q] = re * now[q];
+            self.state[a][1][q] = re * was_re[q] + im * was_im[q];
+            self.y += re * now[q];
         }
         self.head = head;
         self.v = speed;
-        (self.u, self.u_was, self.felt_was, self.owed) = (0.0, 0.0, 0.0, 0.0);
+        (self.u, self.u_was, self.felt_was) = (0.0, 0.0, 0.0);
+        (self.owed, self.owed_was) = (0.0, 0.0);
         (self.peak, self.contact) = (0.0, 0.0);
         (self.t, self.first, self.apart, self.given) = (0, None, 0, 0);
         self.wait = wait;
@@ -253,7 +277,8 @@ impl Blow {
     /// Every number `aim` leaves behind, as bits.
     #[cfg(test)]
     pub fn aimed(&self) -> Vec<u64> {
-        let all = self.step.iter().flatten().flatten().chain([&self.give]);
+        let lies = self.lies.iter().flatten().flatten();
+        let all = self.step.iter().flatten().flatten().chain(lies).chain([&self.give]);
         all.map(|x| x.to_bits()).chain([self.modes as u64]).collect()
     }
 
@@ -292,7 +317,7 @@ impl Blow {
         let head = self.head;
         let lag = head.relax / dt;
         let soft = self.give + 0.5 * dt * dt / head.mass;
-        let ys = swing(&mut self.state, &self.step, self.owed, anvil.wide);
+        let ys = swing(&mut self.state, &self.step, self.owed, self.owed_was, anvil.wide);
         let u0 = self.y + self.v * dt - ys;
         let mut f = 0.0;
         if u0 > 0.0 {
@@ -321,7 +346,7 @@ impl Blow {
         } else {
             (self.u_was, self.u, self.felt_was) = (0.0, 0.0, 0.0);
         }
-        self.owed = f;
+        (self.owed_was, self.owed) = (self.owed, f);
         if f > 0.0 {
             self.peak = self.peak.max(f);
             let first = *self.first.get_or_insert(self.t);
@@ -376,17 +401,55 @@ mod tests {
         }
     }
 
+    /// What the modes add under the head is what they would if each were
+    /// turned as itself, from strings at rest or ringing.
+    #[test]
+    fn a_share_goes_on_as_its_mode_does() {
+        let mut r = crate::rng::Rng::new(crate::rng::seed(8));
+        let mut anvil = Anvil::new(48000.0);
+        let dt = 1.0 / anvil.rate();
+        let modes: Vec<Mode> = (1..=100)
+            .map(|n| Mode { w: 2.0 * PI * 55.0 * n as f64, shape: (0.4 * n as f64).sin(), loss: 0.5 + 0.3 * n as f64, mass: 0.02 })
+            .collect();
+        let mut b = Blow::with_room(modes.len());
+        b.aim(&anvil, &modes, 0.0);
+        for ringing in [0.0, 1e-3] {
+            for n in 0..modes.len() {
+                anvil.start[0][n] = ringing * r.bipolar() as f64 / (1.0 + n as f64);
+                anvil.start[1][n] = ringing * r.bipolar() as f64 / (1.0 + n as f64);
+            }
+            b.land(&anvil, Head { mass: 0.009, k: 4e9, p: 2.4, relax: 1.5e-4 }, 2.0, 0);
+            let mut z: Vec<_> = (0..modes.len()).map(|n| (anvil.start[0][n], anvil.start[1][n])).collect();
+            let (mut off, mut most, mut before, mut f) = (0.0f64, 0.0f64, 0.0, 0.0);
+            for _ in 0..4000 {
+                let got = swing(&mut b.state, &b.step, f, before, anvil.wide);
+                let mut want = 0.0;
+                for (o, z) in modes.iter().zip(&mut z) {
+                    let (e, (s, c)) = ((-o.loss * dt).exp(), (o.w * dt).sin_cos());
+                    let k = o.shape / (o.mass * o.w * o.w);
+                    let (re, im) = (z.0 + f * k * (1.0 - c), z.1 - f * k * s);
+                    *z = (e * (re * c - im * s), e * (re * s + im * c));
+                    want += o.shape * z.0;
+                }
+                off = off.max((got - want).abs());
+                most = most.max(want.abs());
+                (before, f) = (f, 20.0 * (1.0 + r.bipolar() as f64));
+            }
+            assert!(off < 1e-9 * most, "ringing {ringing}: {off:e} of {most:e}");
+        }
+    }
+
     /// Wide or narrow, the same bits.
     #[test]
     fn a_blow_does_not_depend_on_the_width() {
         let mut r = crate::rng::Rng::new(crate::rng::seed(5));
         let mut any = || r.bipolar() as f64;
-        let mut one: Vec<[[f64; Q]; 2]> = (0..28).map(|_| [[0.0; Q]; 2].map(|v| v.map(|_| any()))).collect();
-        let step: Vec<[[f64; Q]; 5]> = (0..28).map(|_| [[0.0; Q]; 5].map(|v| v.map(|_| 0.7 * any()))).collect();
+        let mut one: Vec<Share> = (0..28).map(|_| [[0.0; Q]; 2].map(|v| v.map(|_| any()))).collect();
+        let step: Vec<Step> = (0..28).map(|_| [[0.0; Q]; 4].map(|v| v.map(|_| 0.4 * any()))).collect();
         let (mut two, wide) = (one.clone(), Anvil::new(48000.0).wide);
         for n in 0..200 {
-            let f = any();
-            let (a, b) = (swing(&mut one, &step, f, wide), swing_plain(&mut two, &step, f));
+            let (f, before) = (any(), any());
+            let (a, b) = (swing(&mut one, &step, f, before, wide), swing_plain(&mut two, &step, f, before));
             assert_eq!(a.to_bits(), b.to_bits(), "step {n}, wide: {wide}");
         }
         assert!(one == two);
