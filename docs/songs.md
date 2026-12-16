@@ -79,7 +79,7 @@ automate beat.hh_level
 1.5
 ```
 
-- `x` is a hit at the track's `vel=`, `X` an accent at full velocity, `1`–`9` ninths of full, `.` a gap. In an `HH=` row, `o` and `O` are open hats, and the next hit closes them. `'` only groups a long row. `HH@0.6=` scales the row.
+- `x` is a hit at the track's `vel=`, `X` an accent at full velocity, `1`–`9` ninths of full, `.` a gap. In an `HH=` row, `o` and `O` are open hats, and the next hit closes them. `'` only groups a long row. `HH@0.6=` scales the row, and `SD@0.2>0.7=xxxx'xxxx'xxxx'xxxx` swells from its first step to its last: a roll. The other way round it fades.
 - `|` starts the next bar. A shorter row repeats if it fits a whole number of times, so `BD=x...` is four on the floor. A group or phrase is a bar of its own each time.
 - `grid=0.5` on the track (or phrase) makes a step an eighth. `SD:4=x..x..x..x..` spreads a row over 4 beats, for triplets. `RS=5/16+2` is five hits as evenly as they go over 16 steps, two steps later.
 - A grid mixes with notes and swings with `swing=`. What would play wrong is an error: a row twice in a bar, 15 steps against 16, a drum hit twice at once.
