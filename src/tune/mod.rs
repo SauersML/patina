@@ -922,6 +922,184 @@ pub fn plan(
     (plans, warnings)
 }
 
+/// (Lab only: `plan` as it is on main with the waiting fix, 81a40ced.)
+pub fn mains_plan(
+    an: &Analysis,
+    req: &Request,
+    secs_per_beat: &dyn Fn(f64) -> f64,
+) -> (Vec<Plan>, Vec<String>) {
+    let mut warnings = an.warnings.clone();
+    let notes = &an.notes;
+    for (sel, _) in &req.edits {
+        warnings.extend(sel.missing(notes));
+    }
+    // the written note each sung note sings: most overlap, else nearest onset within 250 ms
+    let written: Vec<Option<usize>> = notes
+        .iter()
+        .map(|n| {
+            let mut best = None;
+            let mut best_ov = 0.0;
+            for (i, w) in req.melody.iter().enumerate() {
+                let ov = n.end.min(w.end) - n.start.max(w.start);
+                if ov > best_ov {
+                    best_ov = ov;
+                    best = Some(i);
+                }
+            }
+            best.or_else(|| {
+                req.melody
+                    .iter()
+                    .enumerate()
+                    .map(|(i, w)| (i, (w.start - n.start).abs()))
+                    .filter(|x| x.1 < 0.25)
+                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+                    .map(|x| x.0)
+            })
+        })
+        .collect();
+    let timing = req.timing.unwrap_or(if req.grid.is_some() { 1.0 } else { 0.0 });
+    let on_grid = (!req.grid_lines.is_empty()).then(|| to_grid(notes, &req.grid_lines, timing));
+    if let Some((_, left)) = &on_grid {
+        // (a written note goes where it is written all the same)
+        let stay = |(n, w): &(&Note, &Option<usize>)| w.is_none() && left.contains(&n.start);
+        let count = notes.iter().zip(&written).filter(stay).count();
+        if count > 0 {
+            warnings.push(format!(
+                "tune: {} onsets stay where they were sung: the grid would stretch a note too far",
+                count
+            ));
+        }
+    }
+    let mut plans: Vec<Plan> = Vec::with_capacity(notes.len());
+    // what the hand asks of each note's time: later by, and how long, beats
+    let mut by_hand = Vec::with_capacity(notes.len());
+    for (k, n) in notes.iter().enumerate() {
+        let mut s = req.defaults.clone();
+        for (sel, e) in &req.edits {
+            if sel.has(k + 1, n) {
+                s = e.over(&s);
+            }
+        }
+        let (target, why) = match s.pitch {
+            Some(PitchSet::To(c)) => (c, "set"),
+            Some(PitchSet::By(d)) => (n.center + d, "set"),
+            Some(PitchSet::Keep) => (n.center, "keep"),
+            None => match (written[k], &req.scale) {
+                (Some(i), _) => (req.melody[i].cents, "melody"),
+                (None, Some(sc)) => (sc.snap(n.center), "scale"),
+                (None, None) => (n.center, "keep"),
+            },
+        };
+        // an explicit pitch is where the note goes; `correct` scales a
+        // snap (scale or melody)
+        let amount = match why {
+            "scale" | "melody" => s.correct.unwrap_or(1.0),
+            _ => 1.0,
+        };
+        let to = n.center + amount * (target - n.center);
+        plans.push(Plan {
+            from: n.center,
+            to,
+            why,
+            drift: s.drift.unwrap_or(1.0),
+            vibrato: s.vibrato.unwrap_or(1.0),
+            transition: s.transition.flatten(),
+            formant: s.formant.unwrap_or(0.0),
+            gain_db: s.gain.unwrap_or(0.0),
+            out_start: n.start,
+            out_end: n.end,
+        });
+        // timing: onsets toward the written melody (first sung note of a
+        // written one), or the grid where nothing is written
+        let first_of_written = written[k].is_some() && (k == 0 || written[k - 1] != written[k]);
+        let p = plans.last_mut().unwrap();
+        if written[k].is_none() {
+            if let Some((placed, _)) = &on_grid {
+                (p.out_start, p.out_end) = placed[k];
+            }
+        } else if timing > 0.0 && first_of_written {
+            let w = req.melody[written[k].unwrap()];
+            let d = timing * (w.start - n.start);
+            p.out_start += d;
+            p.out_end += d;
+        } else if timing > 0.0 && k > 0 {
+            // a later piece of the same written note rides with the first
+            let d = plans[k - 1].out_start - notes[k - 1].start;
+            plans[k].out_start += d;
+            plans[k].out_end += d;
+        }
+        by_hand.push((s.shift, s.len));
+    }
+    // A note that timing moved on to the next one ends sooner and leaves room
+    // for the consonant between them: every onset gets where it is asked to.
+    if timing > 0.0 {
+        for k in 1..plans.len() {
+            if !notes[k].joined {
+                let consonant = (notes[k].start - notes[k - 1].end).min(CONSONANT);
+                let room = (plans[k].out_start - consonant).max(plans[k - 1].out_start + SHORTEST);
+                plans[k - 1].out_end = plans[k - 1].out_end.min(room);
+            }
+        }
+    }
+    for ((p, n), (shift, len)) in plans.iter_mut().zip(notes).zip(by_hand) {
+        let spb = secs_per_beat(n.start);
+        if let Some(b) = shift {
+            p.out_start += b * spb;
+            p.out_end += b * spb;
+        }
+        if let Some(l) = len {
+            p.out_end = p.out_start + l * spb;
+        }
+    }
+    // A short note slurred between neighbours (under 100 ms) is part of
+    // the glide, not a note to land on: unless an edit names its pitch it
+    // moves with its neighbours, by the mean of their moves.
+    for k in 0..plans.len() {
+        let n = &notes[k];
+        let snapped = matches!(plans[k].why, "scale" | "melody");
+        let next_joined = k + 1 < notes.len() && notes[k + 1].joined;
+        if !snapped || n.len() >= 0.1 || !(n.joined || next_joined) {
+            continue;
+        }
+        let mut moves = Vec::new();
+        if n.joined && k > 0 && notes[k - 1].len() >= 0.1 {
+            moves.push(plans[k - 1].to - plans[k - 1].from);
+        }
+        if next_joined && notes[k + 1].len() >= 0.1 {
+            moves.push(plans[k + 1].to - plans[k + 1].from);
+        }
+        let d = if moves.is_empty() {
+            0.0
+        } else {
+            moves.iter().sum::<f64>() / moves.len() as f64
+        };
+        plans[k].to = plans[k].from + d;
+        plans[k].why = "glide";
+    }
+    // legato pairs stay joined: a moved onset moves the note before's end
+    for k in 1..plans.len() {
+        if notes[k].joined {
+            plans[k - 1].out_end = plans[k].out_start;
+        }
+    }
+    // keep order: no note too short, none before the end of the one before
+    for k in 0..plans.len() {
+        if k > 0 && plans[k].out_start < plans[k - 1].out_end - 1e-9 {
+            if !notes[k].joined {
+                warnings.push(format!(
+                    "tune: note {} would start before note {} ends; it starts as {} ends",
+                    k + 1,
+                    k,
+                    k
+                ));
+            }
+            plans[k].out_start = plans[k - 1].out_end;
+        }
+        plans[k].out_end = plans[k].out_end.max(plans[k].out_start + SHORTEST);
+    }
+    (plans, warnings)
+}
+
 /// The time map a plan asks for (seconds on both sides), as sample knots.
 pub fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
     let moved = notes

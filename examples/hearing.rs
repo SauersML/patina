@@ -1128,6 +1128,150 @@ fn last_look(takes: &[Take]) {
     show_pairs_twice(&every);
 }
 
+/// The prices that the last search chose, without b (e489b578).
+const CHOSEN: [f64; 11] = [0.1, 0.03, 35.0, 6.0, 4.25, 1.0, 0.9, 1.6, 1.4, 2.0, 0.5];
+
+/// What becomes of the notes that `timing=1` has to move.
+#[derive(Clone, Copy, Default)]
+struct Moved {
+    /// First heard notes of a written one, more than 5 ms from its start.
+    all: usize,
+    right: usize,
+    elsewhere: usize,
+    /// Left where they were sung: slurred to the note before or not, early or
+    /// late; and those more than 50 ms off.
+    alone: [[usize; 2]; 2],
+    far: usize,
+    /// Left alone, and main moves them to the right place; the slurred and
+    /// early ones of these; those more than 50 ms off.
+    missed: usize,
+    missed_early: usize,
+    missed_far: usize,
+}
+
+fn moved(cases: &[Case], mains: bool) -> [Moved; 4] {
+    let mut sum = [Moved::default(); 4];
+    for c in cases {
+        let (main, _) = tune::mains_plan(c.an, &c.req, &|_| 0.5);
+        let plans = if mains { main.clone() } else { tune::plan(c.an, &c.req, &|_| 0.5).0 };
+        let s = &mut sum[c.way];
+        for (k, n) in c.an.notes.iter().enumerate() {
+            let first = c.marked[k].filter(|_| !c.marked[..k].contains(&c.marked[k]));
+            let Some(i) = first.and_then(|m| c.melody.of[m]) else {
+                continue;
+            };
+            let to = c.melody.written[i].start;
+            let there = |t: f64| (t - to).abs() <= 0.005;
+            if there(n.start) {
+                continue;
+            }
+            s.all += 1;
+            if there(plans[k].out_start) {
+                s.right += 1;
+            } else if (plans[k].out_start - n.start).abs() > 1e-6 {
+                s.elsewhere += 1;
+            } else {
+                let (early, far) = (n.start < to, (n.start - to).abs() > 0.05);
+                s.alone[!n.joined as usize][!early as usize] += 1;
+                s.far += far as usize;
+                if there(main[k].out_start) {
+                    s.missed += 1;
+                    s.missed_early += (n.joined && early) as usize;
+                    s.missed_far += far as usize;
+                }
+            }
+        }
+    }
+    sum
+}
+
+fn show_moved(name: &str, sum: &[Moved; 4]) {
+    println!("\n{name}");
+    println!(
+        "  {:<72} {:>6} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6}",
+        "", "", "", "", "", "", "slur,", "slur,", "rest,", "rest,", "main", "slur,", ""
+    );
+    println!(
+        "  {:<72} {:>6} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6}",
+        "the singers are", "notes", "right", "else", "alone", ">50 ms", "early", "late", "early", "late", "right", "early", ">50 ms"
+    );
+    for (way, m) in WAYS.iter().zip(sum) {
+        let [[a, b], [c, d]] = m.alone;
+        println!(
+            "  {:<72} {:>6} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>6} {:>6}",
+            way.0, m.all, m.right, m.elsewhere, a + b + c + d, m.far, a, b, c, d, m.missed, m.missed_early, m.missed_far
+        );
+    }
+}
+
+/// Twelve made-up notes, all early or all late by as much: how many have a
+/// clear place.
+fn twelve(name: &str) {
+    const STEPS: [i32; 12] = [0, 2, 4, 5, 7, 5, 4, 2, 0, 4, 2, 0];
+    for gap in [0.0, 0.04] {
+        let line = |k: usize| (0.5 * k as f64, 0.5 * k as f64 + 0.5 - gap, 6000.0 + 100.0 * STEPS[k] as f64);
+        let melody: Vec<tune::Written> =
+            (0..12).map(line).map(|(start, end, cents)| tune::Written { start, end, cents }).collect();
+        let mut said = String::new();
+        for by in [-80, -40, -10, 0, 10, 40, 80] {
+            let off = by as f64 / 1000.0;
+            let notes: Vec<tune::notes::Note> = (0..12)
+                .map(|k| {
+                    let (start, end, center) = line(k);
+                    tune::notes::Note {
+                        a: (200.0 * start) as usize,
+                        b: (200.0 * end) as usize,
+                        start: start + off,
+                        end: end + off,
+                        center,
+                        drift: 0.0,
+                        vibrato: None,
+                        level_db: -20.0,
+                        joined: k > 0 && gap == 0.0,
+                    }
+                })
+                .collect();
+            let found = tune::follow::follow(&notes, &melody);
+            let clear = |k: &usize| found[*k].place && found[*k].part == tune::follow::Part::Begins(*k);
+            said += &format!(" {:>+4} ms {:>2}", by, (0..12).filter(clear).count());
+        }
+        println!("  {name}, {}: clear in time, of 12:{said}", if gap == 0.0 { "slurred" } else { "40 ms rests" });
+    }
+}
+
+/// How many notes `timing=1` leaves alone: main, 5b6e8fd1 and e489b578.
+/// Takes 1, 3, 5 ... only; the others are not analysed.
+fn alone(takes: &[Take]) {
+    let odd: Vec<&Take> = takes.iter().step_by(2).collect();
+    let heard: Vec<tune::Analysis> = odd.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    let heard: Vec<&tune::Analysis> = heard.iter().collect();
+    let old = cases(&odd, &heard, &[]);
+    let all: Vec<(Take, Vec<(f64, f64)>, usize)> = odd.iter().map(|t| without_brief(t)).collect();
+    let short: Vec<&Take> = all.iter().map(|t| &t.0).collect();
+    let gone: Vec<&[(f64, f64)]> = all.iter().map(|t| &t.1[..]).collect();
+    let short = cases(&short, &heard, &gone);
+    println!("takes 1, 3, 5 ... only, three melodies each, timing=1");
+    println!("notes: first heard notes of a written one, sung more than 5 ms from its start;");
+    println!("right: now within 5 ms of it; else: moved, but not there; alone: left where it was sung;");
+    println!("then the ones left alone, slurred to the note before or after a rest, early or late;");
+    println!("then the ones left alone that main (with the waiting fix) moves to the right place");
+    for (melodies, cases) in [("the old melodies", &old), ("without the marks under 80 ms", &short)] {
+        println!("\n=== {melodies}");
+        show_moved("main with the waiting fix, 81a40ced", &moved(cases, true));
+        put(&in_the_code(2.0), &[true; 5]);
+        show_moved("5b6e8fd1", &moved(cases, false));
+        put(&CHOSEN, &[true, false, true, true, true]);
+        show_moved("e489b578", &moved(cases, false));
+    }
+    println!("\n=== twelve made-up notes");
+    put(&in_the_code(2.0), &[true; 5]);
+    twelve("5b6e8fd1");
+    put(&CHOSEN, &[true, false, true, true, true]);
+    twelve("e489b578");
+    println!("\n=== check: this has to be the chosen one of search.txt, cost 313");
+    show("e489b578", &weigh(&old));
+}
+
 /// A difference in cost of up to this share is none.
 const SAME: f64 = 1.02;
 
@@ -1467,6 +1611,7 @@ fn main() {
         Some("--sweep") => return sweep(&takes),
         Some("--notes") => return notes(&takes),
         Some("--search") => return search(&takes),
+        Some("--alone") => return alone(&takes),
         Some("--final") => return last_look(&takes),
         Some("--unseen") => return unseen(&takes),
         Some("--unheard") => return unheard(&takes),
