@@ -253,8 +253,8 @@ struct Heard {
     /// What the output stage took off the highest peak of every HOP, dB
     /// (None: a clipper or limiter stands in its place, or a filter after it).
     shaved: Option<Vec<f32>>,
-    /// The fader of `bus mix`.
-    mix_gain: f32,
+    /// The song sets the mix's fader itself (`bus mix gain=`, or a lane).
+    mix_fader: bool,
     /// Where each place starts, seconds.
     places: Vec<f64>,
     /// They are beats: a song text, with lines to change (not a MIDI file).
@@ -295,10 +295,6 @@ fn hear(song: &Song) -> Heard {
             ear: Ear::new(),
         })
         .collect();
-    let mix_gain = song.events.iter().find_map(|e| match e.kind {
-        EventKind::Param { param: Param::TrackGain, value, channel: MIX_CHANNEL } => Some(value),
-        _ => None,
-    });
     let total = crate::song::offline_frames(song, RATE);
     let seconds = total as f64 / RATE as f64;
     let start = |k: usize| match &song.clock.time_of {
@@ -311,7 +307,7 @@ fn hear(song: &Song) -> Heard {
         dry: Ear::new(),
         meter: Meter::default(),
         shaved: (!limited && song.recording_chain.is_none()).then(Vec::new),
-        mix_gain: mix_gain.unwrap_or(1.0),
+        mix_fader: sets(|p, _| p == Param::TrackGain, Some(MIX_CHANNEL)),
         places: (0..).map(start).take_while(|&t| t < seconds).collect(),
         beats: song.clock.time_of.is_some(),
         samples: 0,
@@ -651,11 +647,11 @@ impl Heard {
             (places[worst] / 6.0).min(1.0) * many as f32 / places.len() as f32,
             format!(
                 "The mix is too hot for the output stage: it rounds {:.1} dB off the highest peak ({}), and more than \
-                 {SHAVED_DB:.0} dB in {many} of {} stretches this long.\n   Try: bus mix gain={}",
+                 {SHAVED_DB:.0} dB in {many} of {} stretches this long.\n   Try: {}",
                 places[worst],
                 self.say(&(worst..worst + 1), 1),
                 places.len(),
-                (70.0 * self.mix_gain).round() / 100.0,
+                if self.mix_fader { "mix.gain 3 dB lower there" } else { "bus mix gain=0.7" },
             ),
         ));
     }
@@ -743,7 +739,7 @@ mod tests {
             dry: Ear::new(),
             meter: Meter::default(),
             shaved: Some(Vec::new()),
-            mix_gain: 1.0,
+            mix_fader: false,
             places: (0..SECONDS / 2).map(|k| k as f64 * 2.0).collect(),
             beats: true,
             samples: 0,
@@ -881,6 +877,9 @@ mod tests {
         assert!(report.contains("it rounds 4.4 dB off the highest peak"), "{report}");
         assert!(report.contains("in 3 of 8 stretches"), "{report}");
         assert!(report.contains("Try: bus mix gain=0.7\n"), "{report}");
+        // a fader that is written already, and may move, gets no new value
+        heard.mix_fader = true;
+        assert!(heard.report().contains("Try: mix.gain 3 dB lower there\n"));
         // a MIDI file has no line to change
         heard.beats = false;
         assert!(!heard.report().contains("Try"));
@@ -917,6 +916,16 @@ mod tests {
         let level = |t: usize| db(heard.tracks[t].ear.level(&heard.bank));
         assert!(level(1) - level(2) > 10.0, "{} {}", level(1), level(2));
         assert!(heard.report().contains("LUFS"));
+    }
+
+    #[test]
+    fn it_knows_a_mix_fader_that_is_written() {
+        let fader = |line: &str| {
+            let text = format!("bpm 120\ntail 0\ntrack a\nC4:4\n{line}");
+            hear(&crate::song::parse_song_text(&text).unwrap()).mix_fader
+        };
+        assert!(!fader("") && !fader("bus mix duck=0.1\n"));
+        assert!(fader("bus mix gain=0.8\n") && fader("bus mix\nautomate mix.gain\n0.2 1:4\n"));
     }
 
     #[test]
