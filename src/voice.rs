@@ -1572,6 +1572,8 @@ mod tests {
         v.set_osc_waveform(1, Waveform::Sine);
         v.set_detune(0.0);
         v.set_osc_level(1, 1.0);
+        v.set_osc_level(2, 0.0);
+        v.set_sub_level(0.0);
         for osc in &mut v.oscs {
             osc.reset_phase(0.25);
             osc.set_frequency(100.0);
