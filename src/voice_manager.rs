@@ -3232,19 +3232,13 @@ impl VoiceManager {
         }
     }
 
-    /// Lift both pedals and every key, a playing song's too: MIDI's
-    /// all-notes-off.
+    /// Lift the player's pedal and every key of theirs: MIDI's all-notes-off.
+    /// A playing song goes on, because some keyboards may send this whenever
+    /// the last key goes up. (A voice played by id answers to its id alone.)
     pub fn all_notes_off(&mut self) {
         self.set_sustain_pedal(false);
-        self.set_song_pedal(false);
         for note in 0..128 {
-            if self.hands.holds(note) {
-                self.note_off(note);
-            }
-            if !self.key_up(note, 0) {
-                // (a voice played by id answers to its id alone)
-                self.release_note(note, |ch| !is_osc_channel(ch));
-            }
+            self.note_off(note);
         }
     }
 
