@@ -39,8 +39,6 @@ pub const AU_TYPE: u32 = fourcc(b"aumu");
 pub const AU_SUBTYPE: u32 = fourcc(b"Ptna");
 pub const AU_MANUFACTURER: u32 = fourcc(b"Saur");
 
-/// Spring + plate reverb decay; what we report for kAudioUnitProperty_TailTime.
-const TAIL_SECONDS: f64 = 4.0;
 /// CoreAudio's kAUDefaultMaxFramesPerSlice.
 const DEFAULT_MAX_FRAMES: u32 = 1156;
 
@@ -200,6 +198,13 @@ impl AuUnit {
             v.clamp(min, max)
         };
         self.values[id].store(clean.to_bits(), Ordering::Relaxed);
+    }
+
+    fn tail_seconds(&self) -> f64 {
+        host_params::tail_seconds(|p| {
+            let at = self.defs.iter().position(|d| d.param() == p);
+            at.map_or(0.0, |i| self.value(i))
+        }) as f64
     }
 
     /// Send the engine the parameter values that moved (render thread, or
@@ -753,7 +758,7 @@ unsafe extern "C" fn au_get_property(
         kAudioUnitProperty_MaximumFramesPerSlice => {
             write_out(unit.state.lock().max_frames, out_data, io_size)
         }
-        kAudioUnitProperty_TailTime => write_out(TAIL_SECONDS, out_data, io_size),
+        kAudioUnitProperty_TailTime => write_out(unit.tail_seconds(), out_data, io_size),
         kAudioUnitProperty_LastRenderError => {
             write_out(unit.state.lock().last_render_error, out_data, io_size)
         }
@@ -873,6 +878,7 @@ unsafe extern "C" fn au_set_property(
             let status = unit.restore_state(*(in_data as *const CFPropertyListRef));
             if status == noErr {
                 unit.notify_property(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
+                unit.notify_property(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
             }
             status
         }
@@ -1874,6 +1880,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A long echo is still going after the 4 s this always used to say.
+    #[test]
+    fn the_tail_covers_the_echoes() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        assert_eq!(unit.tail_seconds(), 4.0);
+        for (id, value) in [("echo", 0.5), ("echo_time", 1.0), ("echo_feedback", 0.8)] {
+            let at = unit.defs.iter().position(|d| d.id() == id).unwrap();
+            unit.set_value(at, value);
+        }
+        assert!(unit.tail_seconds() > 30.0);
     }
 
     /// ClassInfo is what Logic writes into project files: every value has to
