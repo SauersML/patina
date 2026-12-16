@@ -961,6 +961,10 @@ fn a_key_up_leaves_the_songs_note_alone() {
 #[test]
 fn the_song_and_the_player_have_a_pedal_each() {
     let mut vm = VoiceManager::new(48000.0, 8);
+    let song_pedal = |vm: &mut VoiceManager, value: f32| {
+        let kind = crate::song::EventKind::Param { param: Param::SustainPedal, value, channel: 0 };
+        crate::song::dispatch(vm, &kind);
+    };
     let both = |vm: &mut VoiceManager| {
         vm.note_on_channel(57, 0.8, 1);
         vm.note_on(57, 0.8);
@@ -970,15 +974,12 @@ fn the_song_and_the_player_have_a_pedal_each() {
     vm.set_sustain_pedal(true);
     both(&mut vm);
     assert_eq!(held_channels(&vm), [0], "the player's foot is down");
-    vm.set_song_pedal(false);
+    song_pedal(&mut vm, 0.0);
     assert_eq!(held_channels(&vm), [0], "the song lifts its own");
     vm.set_sustain_pedal(false);
     assert!(held_channels(&vm).is_empty());
 
-    crate::song::dispatch(
-        &mut vm,
-        &crate::song::EventKind::Param { param: Param::SustainPedal, value: 1.0, channel: 0 },
-    );
+    song_pedal(&mut vm, 1.0);
     both(&mut vm);
     assert_eq!(held_channels(&vm), [1], "the song's is down");
     vm.set_sustain_pedal(true);

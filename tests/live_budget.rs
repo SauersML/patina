@@ -316,10 +316,13 @@ track steel guitar
   E3:1
 track fiddle violin
   A4:1
-track grand piano
+track grand piano tuning=just
   A3:1
 ";
     let mut guilty = Vec::new();
+    // (Not covered: a piano whose pno_detune, pno_decay or pno_corda is off its
+    // preset strings each key anew at its first note, in a song too, and that
+    // does allocate.)
     let kinds = ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand"];
     // (the last: from one sound to the next while keys are down)
     for name in kinds.into_iter().chain(["growl,lead,tape,steel"]) {
