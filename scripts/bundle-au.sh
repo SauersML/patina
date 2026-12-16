@@ -141,6 +141,10 @@ if $validate; then
     auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
 fi
 if $ship; then
-    echo "And the Intel half, through Rosetta:"
-    arch -x86_64 auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
+    if [ "$(uname -m)" = arm64 ]; then
+        echo "And the Intel half, through Rosetta:"
+        arch -x86_64 auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
+    else
+        echo "NOT VALIDATED: the Apple Silicon half, which an Intel Mac cannot run"
+    fi
 fi
