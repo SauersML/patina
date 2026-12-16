@@ -48,6 +48,8 @@ automate bd_decay
 0.5
 automate bd_drive
 0.4
+automate sd_level
+0.638
 automate sd_tone
 0.32
 automate sd_snappy
