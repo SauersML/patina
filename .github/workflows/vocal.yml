@@ -21,6 +21,11 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# (named, bash runs with pipefail: a crash in front of `| tee` fails the step)
+defaults:
+  run:
+    shell: bash
+
 jobs:
   takes:
     runs-on: ubuntu-latest
