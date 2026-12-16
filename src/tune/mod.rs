@@ -16,8 +16,9 @@
 //               melody on the track, or an edit), how much of the drift
 //               and vibrato to keep, the transition into it, formant,
 //               gain, where it starts and ends in the output
-//   resynth.rs  TD-PSOLA on the take's own periods: new pitch curve and
-//               time map, the throat kept
+//   resynth.rs  the take sung again along the new pitch line and time map,
+//               the throat kept
+//   cycles.rs   how: glottal cycles as harmonics, breath left alone
 //   check.rs    the result re-tracked and measured against the plan
 //
 // The new pitch of a note is its old pitch line moved and reshaped, never
@@ -31,6 +32,7 @@
 
 pub mod check;
 pub mod cli;
+mod cycles;
 pub mod notes;
 pub mod pyin;
 pub mod resynth;
@@ -850,7 +852,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
         formant: &fmt,
         gain: &gn,
     };
-    let mut outs = resynth::render(&[left, right], &marks, &map, out_len, &ctl);
+    let mut outs = resynth::render(&[left, right], an.rate as f32, &marks, &map, out_len, &ctl);
     let right_out = outs.pop().unwrap_or_default();
     let left_out = outs.pop().unwrap_or_default();
     Corrected {

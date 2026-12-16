@@ -1,8 +1,8 @@
 // src/tune/resynth.rs
 //
-// TD-PSOLA (Moulines and Charpentier 1990) with the take's own glottal
-// periods as grains, so the throat (formants) stays where it was while
-// the pitch and the timing move.
+// From a take and a plan to the new take. The marks (one per glottal cycle)
+// are found here; cycles.rs sings the voiced runs again from them, and what
+// is no tone is left where the clock puts it.
 //
 // Analysis marks. In a voiced run the first mark is the run's largest
 // sample within its first period; each next mark is predicted one local
@@ -10,29 +10,16 @@
 // around it best matches the one around the mark before (normalized
 // cross-correlation over +/-25% of the period, parabolic refinement).
 // Marks are therefore exactly one waveform period apart and sit on the
-// same feature of every cycle, which is what PSOLA needs (a glottal
-// closure instant is one such feature; consistency is what matters). In
-// unvoiced stretches (breaths, s, t, k, silence) marks are evenly spaced
-// about 5 ms apart. Mark 0 is always sample 0.
+// same feature of every cycle; the whole run is then moved onto the pulse.
+// In unvoiced stretches (breaths, s, t, k, silence) marks are evenly
+// spaced about 5 ms apart. Mark 0 is always sample 0.
 //
-// Synthesis. An output clock t' walks the output; the time map gives the
-// take time tau(t'). On a voiced mark the grain is the take around the
-// analysis mark nearest tau, the next output mark comes one analysis
-// period divided by the pitch ratio later, and the grain's half-windows
-// are as long as the gap to each neighbouring output mark but never
-// longer than the analysis period on that side (a grain longer than its
-// period would carry its neighbour's pulse: an echo). In unvoiced
-// stretches the grain is read at tau itself (noise is not repeated
-// period by period, so a stretched breath does not buzz) and the marks
-// keep their analysis spacing. Half-windows are raised cosines whose
-// neighbours' halves sum to exactly one, so with no pitch or time change
-// the output is the take itself (to rounding): what nobody asked to
-// change is not touched.
-//
-// A formant factor k reads each grain k times as fast (formants up by k)
-// with its window shrunk by k; the reads are 12-tap windowed sinc.
+// With no pitch or time change the output is the take itself (to
+// rounding): what nobody asked to change is not touched.
 
+use super::cycles::{self, Run};
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mark {
@@ -146,7 +133,7 @@ pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64
             m = best;
             ms.push(m);
         }
-        align_to_closures(x, &mut ms, rate);
+        cycles::onto_the_pulse(x, &mut ms, rate);
         voiced_marks.push(ms);
     }
     // stitch: unvoiced marks fill the gaps
@@ -222,76 +209,6 @@ pub fn marks(x: &[f32], rate: f32, f0_at: &dyn Fn(f64) -> f64, runs: &[(f64, f64
     out
 }
 
-/// Move a run's marks, all by the same share of a period, onto the
-/// glottal closures: the sharpest change in each cycle (the largest
-/// squared derivative, lightly smoothed), where a cycle's energy starts.
-/// The marks keep their spacing, so the grains still match cycle to cycle;
-/// centered on the closure, a grain's window peaks on the pulse and its
-/// tapers fall on the quiet end of the period, which is where lowering
-/// leaves the gaps between grains. Left alone when the closures do not
-/// sit at one phase (circular mean resultant under 0.3).
-fn align_to_closures(x: &[f32], ms: &mut [f64], rate: f32) {
-    if ms.len() < 3 {
-        return;
-    }
-    let smooth = ((0.00025 * rate as f64).round() as isize).max(1);
-    let d2 = |i: isize| -> f64 {
-        let mut acc = 0.0;
-        for j in i - smooth..=i + smooth {
-            if j >= 1 && (j as usize) < x.len() {
-                let d = (x[j as usize] - x[j as usize - 1]) as f64;
-                acc += d * d;
-            }
-        }
-        acc
-    };
-    let (mut cs, mut sn) = (0.0f64, 0.0f64);
-    let mut count = 0usize;
-    for k in 0..ms.len() - 1 {
-        let p = ms[k + 1] - ms[k];
-        if p < 4.0 {
-            continue;
-        }
-        let m = ms[k].round() as isize;
-        let half = (p * 0.5) as isize;
-        let mut best = m;
-        let mut best_v = f64::MIN;
-        for i in m - half..m + half {
-            let v = d2(i);
-            if v > best_v {
-                best_v = v;
-                best = i;
-            }
-        }
-        let th = 2.0 * PI * (best - m) as f64 / p;
-        cs += th.cos();
-        sn += th.sin();
-        count += 1;
-    }
-    if count == 0 {
-        return;
-    }
-    let r = (cs * cs + sn * sn).sqrt() / count as f64;
-    if r < 0.3 {
-        return;
-    }
-    let phase = sn.atan2(cs) / (2.0 * PI);
-    let n = ms.len();
-    let mean_p = (ms[n - 1] - ms[0]) / (n - 1) as f64;
-    for m in ms.iter_mut() {
-        *m += phase * mean_p;
-    }
-    // keep them in order and in the take
-    for k in 1..n {
-        if ms[k] <= ms[k - 1] + 1.0 {
-            ms[k] = ms[k - 1] + 1.0;
-        }
-    }
-    for m in ms.iter_mut() {
-        *m = m.clamp(0.0, (x.len() - 1) as f64);
-    }
-}
-
 /// A monotone piecewise-linear map between output time and take time,
 /// in samples; slope 1 outside its knots.
 #[derive(Clone, Debug, Default)]
@@ -337,6 +254,13 @@ impl TimeMap {
     pub fn to_take(&self, out: f64) -> f64 {
         Self::interp(&self.knots, out, false)
     }
+    /// The same map with every knot on a whole sample, so that what is only
+    /// moved is copied and not resampled.
+    fn whole(&self) -> TimeMap {
+        TimeMap {
+            knots: self.knots.iter().map(|k| (k.0.round(), k.1.round())).collect(),
+        }
+    }
     /// Take sample -> output sample.
     pub fn to_out(&self, take: f64) -> f64 {
         Self::interp(&self.knots, take, true)
@@ -346,21 +270,11 @@ impl TimeMap {
 /// What changes where, as functions of the take position (samples).
 pub struct Controls<'a> {
     /// Pitch ratio (target f0 / take f0).
-    pub ratio: &'a dyn Fn(f64) -> f64,
+    pub ratio: &'a (dyn Fn(f64) -> f64 + Sync),
     /// Formant factor (1 = the take's own throat; 2^(semitones/12)).
-    pub formant: &'a dyn Fn(f64) -> f64,
+    pub formant: &'a (dyn Fn(f64) -> f64 + Sync),
     /// Linear gain.
-    pub gain: &'a dyn Fn(f64) -> f64,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Grain {
-    t: f64,
-    src: f64,
-    cap_l: f64,
-    cap_r: f64,
-    k: f64,
-    gain: f64,
+    pub gain: &'a (dyn Fn(f64) -> f64 + Sync),
 }
 
 const SINC_TAPS: usize = 12;
@@ -401,8 +315,9 @@ fn sinc_table() -> &'static [f32] {
     })
 }
 
+/// The signal between its samples.
 #[inline]
-fn read(x: &[f32], pos: f64) -> f32 {
+pub(super) fn read(x: &[f32], pos: f64) -> f32 {
     let k = pos.floor();
     let frac = pos - k;
     let k = k as isize;
@@ -434,107 +349,68 @@ fn read(x: &[f32], pos: f64) -> f32 {
     acc
 }
 
-/// Render every channel of the take through one grain plan.
+/// Sing every channel of the take again.
 pub fn render(
     channels: &[&[f32]],
+    rate: f32,
     marks: &[Mark],
     map: &TimeMap,
     out_len: usize,
     ctl: &Controls,
 ) -> Vec<Vec<f32>> {
-    let take_len = channels.first().map_or(0, |c| c.len()) as f64;
-    // plan the grains
-    let mut grains: Vec<Grain> = Vec::new();
-    if !marks.is_empty() {
-        let nearest = |tau: f64| -> usize {
-            let i = marks.partition_point(|m| m.pos < tau);
-            if i == 0 {
-                0
-            } else if i >= marks.len() {
-                marks.len() - 1
-            } else if (marks[i].pos - tau) < (tau - marks[i - 1].pos) {
-                i
-            } else {
-                i - 1
-            }
-        };
-        let spacing = |m: usize| -> f64 {
-            if m + 1 < marks.len() {
-                marks[m + 1].pos - marks[m].pos
-            } else if m > 0 {
-                marks[m].pos - marks[m - 1].pos
-            } else {
-                take_len.max(1.0)
-            }
-        };
-        let mut t = 0.0f64;
-        let end = out_len as f64;
-        while t < end + 1.0 {
-            let tau = map.to_take(t);
-            let m = nearest(tau);
-            let mk = marks[m];
-            let (src, cap_l, cap_r, step) = if mk.voiced {
-                let r = (ctl.ratio)(mk.pos).clamp(0.25, 4.0);
-                let right = spacing(m);
-                let left = if m > 0 {
-                    mk.pos - marks[m - 1].pos
-                } else {
-                    right
-                };
-                (mk.pos, left, right, right / r)
-            } else {
-                // unvoiced: read where the clock is, keep the analysis spacing
-                let s = spacing(m).min(2048.0);
-                (tau, f64::INFINITY, f64::INFINITY, s)
-            };
-            let k = (ctl.formant)(src).clamp(0.25, 4.0);
-            let gain = (ctl.gain)(src);
-            grains.push(Grain {
-                t,
-                src,
-                cap_l,
-                cap_r,
-                k,
-                gain,
-            });
-            t += step.max(1.0);
+    if let [left, right] = channels {
+        if left == right {
+            let one = render(&[*left], rate, marks, map, out_len, ctl);
+            return vec![one[0].clone(), one[0].clone()];
         }
     }
-    let mut outs: Vec<Vec<f32>> = channels.iter().map(|_| vec![0.0f32; out_len]).collect();
-    for (gi, g) in grains.iter().enumerate() {
-        let prev = if gi > 0 {
-            g.t - grains[gi - 1].t
-        } else {
-            f64::INFINITY
-        };
-        let next = if gi + 1 < grains.len() {
-            grains[gi + 1].t - g.t
-        } else {
-            f64::INFINITY
-        };
-        let prev = if prev.is_finite() { prev } else { next };
-        let next = if next.is_finite() { next } else { prev };
-        let l = prev.min(g.cap_l / g.k);
-        let r = next.min(g.cap_r / g.k);
-        if !(l.is_finite() && r.is_finite()) {
-            continue;
-        }
-        let a = ((g.t - l).ceil().max(0.0)) as usize;
-        let b = ((g.t + r).ceil().max(0.0) as usize).min(out_len);
-        for n in a..b {
-            let x = n as f64 - g.t;
-            let w = if x < 0.0 {
-                0.5 * (1.0 + (PI * x / l).cos())
-            } else {
-                0.5 * (1.0 + (PI * x / r).cos())
+    let map = &map.whole();
+    let runs: Vec<Run> = marks
+        .chunk_by(|a, b| a.voiced == b.voiced)
+        .filter(|run| run[0].voiced && run.len() >= 4)
+        .map(|run| Run::through(run.iter().map(|m| m.pos).collect(), channels[0].len()))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let worker = || {
+        let mut mine = Vec::new();
+        loop {
+            let job = next.fetch_add(1, Ordering::Relaxed);
+            let Some(run) = runs.get(job / channels.len()) else {
+                return mine;
             };
-            if w <= 0.0 {
-                continue;
-            }
-            let pos = g.src + x * g.k;
-            let wg = (w * g.gain) as f32;
-            for (c, ch) in channels.iter().enumerate() {
-                outs[c][n] += wg * read(ch, pos);
+            let c = job % channels.len();
+            mine.push((c, run.sing(channels[c], rate, map, out_len, ctl)));
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).min(16);
+    let sung: Vec<_> = std::thread::scope(|s| {
+        let hands: Vec<_> = (0..threads).map(|_| s.spawn(worker)).collect();
+        hands.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let mut airs: Vec<Vec<f32>> = channels.iter().map(|c| c.to_vec()).collect();
+    for (c, (was, _)) in &sung {
+        for (a, v) in airs[*c][was.at..].iter_mut().zip(&was.y) {
+            *a -= v;
+        }
+    }
+    let mut outs: Vec<Vec<f32>> = airs
+        .iter()
+        .map(|air| cycles::breathe(air, rate, map, out_len, ctl))
+        .collect();
+    for (c, (_, new)) in &sung {
+        for (o, v) in outs[*c][new.at..].iter_mut().zip(&new.y) {
+            *o += v;
+        }
+    }
+    const STEP: usize = 64;
+    let gain = |i: usize| (ctl.gain)(map.to_take((i * STEP) as f64)) as f32;
+    for out in &mut outs {
+        for (i, part) in out.chunks_mut(STEP).enumerate() {
+            let (a, b) = (gain(i), gain(i + 1));
+            if a != 1.0 || b != 1.0 {
+                for (j, v) in part.iter_mut().enumerate() {
+                    *v *= a + (b - a) * j as f32 / STEP as f32;
+                }
             }
         }
     }
@@ -599,7 +475,7 @@ mod tests {
             formant: &one,
             gain: &one,
         };
-        let out = render(&[&x], &m, &TimeMap::identity(), x.len(), &ctl);
+        let out = render(&[&x], rate, &m, &TimeMap::identity(), x.len(), &ctl);
         let worst = x
             .iter()
             .zip(&out[0])
@@ -626,5 +502,87 @@ mod tests {
             let p = w[1] - w[0];
             assert!((p - rate as f64 / 220.0).abs() < 1.0, "period {}", p);
         }
+    }
+
+    /// A throat's level at `f` Hz: two formants on a falling slope.
+    fn throat(f: f64) -> f64 {
+        let peak = |c: f64, b: f64| 1.0 / (1.0 + ((f - c) / b).powi(2));
+        (0.05 + peak(700.0, 150.0) + 0.6 * peak(1800.0, 200.0)) * 200.0 / f
+    }
+
+    /// Two seconds of that throat holding `f0`, and white breath.
+    fn hum(f0: f64, breath: f32, rate: f32) -> Vec<f32> {
+        let mut seed = 1u32;
+        (0..2 * rate as usize)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let t = i as f64 / rate as f64;
+                let tone: f64 = (1..=(5000.0 / f0) as usize)
+                    .map(|k| throat(k as f64 * f0) * (2.0 * PI * k as f64 * f0 * t).cos())
+                    .sum();
+                0.1 * tone as f32 + breath * (seed as f32 / u32::MAX as f32 - 0.5)
+            })
+            .collect()
+    }
+
+    /// The middle of a take that holds `f0`, sung again.
+    fn again(x: &[f32], f0: f64, rate: f32, ratio: f64, stretch: f64) -> Vec<f32> {
+        let end = x.len() as f64;
+        let m = marks(x, rate, &|_| f0, &[(1000.0, end - 1000.0)]);
+        let map = TimeMap {
+            knots: vec![(0.0, 0.0), (stretch * end, end)],
+        };
+        let ctl = Controls {
+            ratio: &|_| ratio,
+            formant: &|_| 1.0,
+            gain: &|_| 1.0,
+        };
+        render(&[x], rate, &m, &map, (stretch * end) as usize, &ctl).remove(0)
+    }
+
+    #[test]
+    fn a_new_pitch_comes_from_the_same_throat() {
+        let rate = 44100.0;
+        let f0 = 150.0;
+        let x = hum(f0, 0.0, rate);
+        for cents in [-500.0, -50.0, 50.0, 500.0] {
+            let ratio = 2f64.powf(cents / 1200.0);
+            let y = again(&x, f0, rate, ratio, 1.0);
+            // each harmonic's level over half a second, against the throat
+            let part = &y[y.len() / 2..y.len() / 2 + 22050];
+            let off: Vec<f64> = (1..=(4000.0 / (f0 * ratio)) as usize)
+                .map(|k| {
+                    let f = k as f64 * f0 * ratio;
+                    let (mut c, mut s) = (0.0, 0.0);
+                    for (i, &v) in part.iter().enumerate() {
+                        let a = 2.0 * PI * i as f64 / 22050.0;
+                        let w = v as f64 * (1.0 - a.cos());
+                        let p = 2.0 * PI * f * i as f64 / rate as f64;
+                        c += w * p.cos();
+                        s += w * p.sin();
+                    }
+                    20.0 * ((c * c + s * s).sqrt() / 11025.0 / (0.1 * throat(f))).log10()
+                })
+                .collect();
+            let mean = off.iter().sum::<f64>() / off.len() as f64;
+            let rms = (off.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / off.len() as f64).sqrt();
+            assert!(rms < 1.0, "{} cents: harmonics {:.2} dB off", cents, rms);
+        }
+    }
+
+    #[test]
+    fn stretched_breath_does_not_repeat_itself() {
+        let rate = 44100.0;
+        let f0 = 210.0; // 210 samples a cycle
+        let x = hum(f0, 0.2, rate);
+        let y = again(&x, f0, rate, 1.0, 1.6);
+        // what is left of each cycle without the mean of the nine around it
+        let t = 210;
+        let left: Vec<f32> = (20000..100000)
+            .map(|i| y[i] - (0..9).map(|k| y[i + k * t - 4 * t]).sum::<f32>() / 9.0)
+            .collect();
+        let dot = |lag: usize| left.iter().zip(&left[lag..]).map(|(a, b)| a * b).sum::<f32>();
+        let repeats = dot(t) / dot(0);
+        assert!(repeats < 0.05, "a cycle later the breath is {:.2} the same", repeats);
     }
 }
