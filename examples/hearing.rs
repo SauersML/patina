@@ -459,23 +459,11 @@ fn tuning(take: &Take) -> f64 {
 /// the piano's keys. `other`: they sang something else here and there: one in
 /// ten of their notes is not written, and one in ten was written as two.
 fn missed(take: &Take, spread: f64, other: bool, rng: &mut Rng, dice: &mut Rng) -> Melody {
-    missed_from(take, spread, other, 0.0, rng, dice)
-}
-
-/// The same, but what is marked shorter than `least` seconds isn't written.
-fn missed_from(take: &Take, spread: f64, other: bool, least: f64, rng: &mut Rng, dice: &mut Rng) -> Melody {
-    let brief = |k: usize| take.notes[k].end - take.notes[k].start < least;
     let mut starts: Vec<f64> = Vec::new();
-    let mut last = f64::NEG_INFINITY;
-    for (k, n) in take.notes.iter().enumerate() {
+    for n in &take.notes {
         let bell: f64 = (0..4).map(|_| rng.bipolar() as f64).sum::<f64>() / 1.155;
         let at = vowel(n) + spread * bell.clamp(-2.0, 2.0);
-        if brief(k) {
-            starts.push(at);
-            continue;
-        }
-        last = at.max(last + 0.08);
-        starts.push(last);
+        starts.push(starts.last().map_or(at, |last| at.max(last + 0.08)));
     }
     let end = |k: usize| match take.notes.get(k + 1) {
         Some(next) if next.start - take.notes[k].end < 0.15 => starts[k + 1],
@@ -487,7 +475,7 @@ fn missed_from(take: &Take, spread: f64, other: bool, least: f64, rng: &mut Rng,
         let cents = 100.0 * ((take.notes[k].cents - off) / 100.0).round();
         melody.keys.push(cents);
         let throw = if other { dice.unipolar() } else { 1.0 };
-        if throw < 0.1 || brief(k) {
+        if throw < 0.1 {
             melody.of.push(None);
             continue;
         }
@@ -783,17 +771,72 @@ fn mains(n: &tune::notes::Note, melody: &[tune::Written]) -> Option<usize> {
     })
 }
 
-fn cases<'a>(takes: &[&'a Take], heard: &[&'a tune::Analysis], least: f64) -> Vec<Case<'a>> {
+/// Marks shorter than this are not in the other table, seconds.
+const BRIEF_S: f64 = 0.08;
+
+/// The take without its shortest marks. Marks under `BRIEF_S` between two
+/// longer ones give their time to the longer of the two, if they touch it (a
+/// gap under 150 ms); else it is nobody's. Also where the short ones were, and
+/// how many found no neighbour.
+fn without_brief(take: &Take) -> (Take, Vec<(f64, f64)>, usize) {
+    let long = |n: &Sung| n.end - n.start;
+    let (mut notes, mut gone, mut lost): (Vec<Sung>, Vec<(f64, f64)>, usize) = (Vec::new(), Vec::new(), 0);
+    let copy = |n: &Sung| Sung { start: n.start, end: n.end, cents: n.cents, onset: n.onset };
+    let mut k = 0;
+    while k < take.notes.len() {
+        let from = k;
+        while k < take.notes.len() && long(&take.notes[k]) < BRIEF_S {
+            gone.push((take.notes[k].start, take.notes[k].end));
+            k += 1;
+        }
+        let mut next = take.notes.get(k).map(copy);
+        if k > from {
+            let (start, end) = (take.notes[from].start, take.notes[k - 1].end);
+            // (as marked, not as already made longer)
+            let before = from.checked_sub(1).map(|b| &take.notes[b]).filter(|b| start - b.end < 0.15).map(long);
+            let after = next.as_ref().filter(|n| n.start - end < 0.15).map(long);
+            match (before, after) {
+                (None, None) => lost += k - from,
+                (b, a) if b > a => notes.last_mut().unwrap().end = end,
+                _ => next.as_mut().unwrap().start = start,
+            }
+        }
+        notes.extend(next);
+        k += 1;
+    }
+    let short = Take { name: take.name.clone(), x: Vec::new(), rate: take.rate, f0: Vec::new(), notes };
+    (short, gone, lost)
+}
+
+/// The other table: no short marks, and a heard note that lies at least half
+/// over them is not counted.
+fn show_without_brief(name: &str, takes: &[&Take], heard: &[&tune::Analysis]) {
+    let all: Vec<(Take, Vec<(f64, f64)>, usize)> = takes.iter().map(|t| without_brief(t)).collect();
+    let short: Vec<&Take> = all.iter().map(|t| &t.0).collect();
+    let gone: Vec<&[(f64, f64)]> = all.iter().map(|t| &t.1[..]).collect();
+    let marks: usize = gone.iter().map(|g| g.len()).sum();
+    let lost: usize = all.iter().map(|t| t.2).sum();
+    // is anything stretched? two starts closer than what missed() allows
+    let close = |t: &&Take| t.notes.windows(2).filter(|w| vowel(&w[1]) - vowel(&w[0]) < 0.08).count();
+    let close: usize = short.iter().map(close).sum();
+    println!("\n{marks} marks under 80 ms left out, {lost} of them without a neighbour; {close} starts moved to make room");
+    show(name, &weigh(&cases(&short, heard, &gone)));
+}
+
+/// `gone`: per take, what lies at least half over it isn't counted.
+fn cases<'a>(takes: &[&'a Take], heard: &[&'a tune::Analysis], gone: &[&[(f64, f64)]]) -> Vec<Case<'a>> {
     let mut all = Vec::new();
     for (w, way) in WAYS.iter().enumerate() {
         let (mut rng, mut dice) = (Rng::new(7), Rng::new(11));
-        for (&take, &an) in takes.iter().zip(heard) {
+        for (t, (&take, &an)) in takes.iter().zip(heard).enumerate() {
+            let gone = gone.get(t).copied().unwrap_or(&[]);
             for _ in 0..3 {
-                let melody = missed_from(take, way.1, way.2, least, &mut rng, &mut dice);
+                let melody = missed(take, way.1, way.2, &mut rng, &mut dice);
                 let mark = |n: &tune::notes::Note| {
                     let over = |m: usize| n.end.min(take.notes[m].end) - n.start.max(take.notes[m].start);
                     let most = (0..take.notes.len()).max_by(|&a, &b| over(a).total_cmp(&over(b)));
-                    most.filter(|&m| over(m) >= 0.5 * n.len())
+                    let brief: f64 = gone.iter().map(|g| (n.end.min(g.1) - n.start.max(g.0)).max(0.0)).sum();
+                    most.filter(|&m| over(m) >= 0.5 * n.len() && brief < 0.5 * n.len())
                 };
                 let marked: Vec<Option<usize>> = an.notes.iter().map(mark).collect();
                 let main = an
@@ -917,9 +960,29 @@ const RANGES: [(f64, f64, f64); 11] = [
     (0.5, 3.0, 0.25),
 ];
 
-fn put(prices: &[f64; 11]) {
-    let knob = |k: usize| if k >= 9 { k + 3 } else { k };
-    prices.iter().enumerate().for_each(|(k, v)| tune::follow::set(knob(k), *v));
+/// The prices in the code, with this rule for an unclear note.
+fn in_the_code(rule: f64) -> [f64; 11] {
+    let mut p = [f64::NAN; 11];
+    p[9] = rule;
+    p
+}
+
+const IDEAS: [&str; 5] = [
+    "a: unclear goes to what is written there",
+    "b: a piece costs what it reaches into the next note",
+    "c1: the take read twice, for the singer's lateness",
+    "c2: the take read twice, for the singer's tuning",
+    "d: a sung note may be two written ones",
+];
+
+/// These prices, and only the ideas that are on.
+fn put(prices: &[f64; 11], on: &[bool; 5]) {
+    prices[..9].iter().enumerate().for_each(|(k, v)| tune::follow::set(k, *v));
+    tune::follow::set(9, on[2] as u8 as f64);
+    tune::follow::set(10, on[3] as u8 as f64);
+    tune::follow::set(11, on[1] as u8 as f64);
+    tune::follow::set(12, if on[0] { prices[9] } else { 0.0 });
+    tune::follow::set(13, if on[4] { prices[10] } else { f64::INFINITY });
 }
 
 fn show(name: &str, s: &Sum) {
@@ -963,36 +1026,78 @@ fn show(name: &str, s: &Sum) {
         gone,
         say(left < gone)
     );
+    let nowhere = (0..4).all(|w| s.after[w] <= s.before[w]) && most <= 3;
+    println!("  nowhere worse than main (each kind of singer, and no take by more than 3): {}", say(nowhere));
 }
 
-fn search(takes: &[Take]) {
+/// The version in the code on every take, the even ones by themselves, and
+/// the other table. This is the one look at the even takes.
+fn last_look(takes: &[Take]) {
     let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
-    let half = |first: usize| -> (Vec<&Take>, Vec<&tune::Analysis>) {
-        (takes.iter().skip(first).step_by(2).collect(), heard.iter().skip(first).step_by(2).collect())
+    let some = |first: usize, step: usize| -> (Vec<&Take>, Vec<&tune::Analysis>) {
+        (takes.iter().skip(first).step_by(step).collect(), heard.iter().skip(first).step_by(step).collect())
     };
-    let (odd, even) = (half(0), half(1));
-    let (odd, even) = (cases(&odd.0, &odd.1, 0.0), cases(&even.0, &even.1, 0.0));
+    let (all, odd, even) = (some(0, 1), some(0, 2), some(1, 2));
     println!("main: wrong pitch on main; wrong: now; gone: of main's, not wrong any more;");
     println!("left: right on main and as sung now; kept: all as sung; vowels: with timing=1");
-    println!("\n=== takes 1, 3, 5 ...: the prices in the code, and each new idea by itself");
-    let no = f64::INFINITY;
-    let ideas = |on: [f64; 5]| [9, 10, 11, 12, 13].iter().zip(on).for_each(|(k, v)| tune::follow::set(*k, v));
-    for (name, on) in [
-        ("none of them (087c6eb1)", [0.0, 0.0, 0.0, 0.0, no]),
-        ("a1: unclear goes to what is written there, always", [0.0, 0.0, 0.0, 1.0, no]),
-        ("a2: the same, but not what is best read as unwritten", [0.0, 0.0, 0.0, 2.0, no]),
-        ("b: a piece costs what it reaches into the next note", [0.0, 0.0, 1.0, 0.0, no]),
-        ("c1: the take read twice, for the singer's lateness", [1.0, 0.0, 0.0, 0.0, no]),
-        ("c2: the take read twice, for the singer's tuning", [0.0, 1.0, 0.0, 0.0, no]),
-        ("c: both", [1.0, 1.0, 0.0, 0.0, no]),
-        ("d: a sung note may be two written ones", [0.0, 0.0, 0.0, 0.0, f64::NAN]),
-        ("a1, b and c", [1.0, 1.0, 1.0, 1.0, no]),
-        ("a2, b and c", [1.0, 1.0, 1.0, 2.0, no]),
-        ("a1, b, c and d", [1.0, 1.0, 1.0, 1.0, f64::NAN]),
-        ("a2, b, c and d", [1.0, 1.0, 1.0, 2.0, f64::NAN]),
+    println!("\n=== THE BAR: all takes, the melodies of every round so far");
+    show("all takes", &weigh(&cases(&all.0, &all.1, &[])));
+    show("takes 1, 3, 5 ... (chosen on these)", &weigh(&cases(&odd.0, &odd.1, &[])));
+    show("takes 2, 4, 6 ...", &weigh(&cases(&even.0, &even.1, &[])));
+    println!("\n=== the other table: without the marks under 80 ms");
+    show_without_brief("all takes", &all.0, &all.1);
+    show_without_brief("takes 2, 4, 6 ...", &even.0, &even.1);
+}
+
+/// A difference in cost of up to this share is none.
+const SAME: f64 = 1.02;
+
+/// Prices and ideas, chosen on takes 1, 3, 5 ... The others are not analysed.
+fn search(takes: &[Take]) {
+    let odd: Vec<&Take> = takes.iter().step_by(2).collect();
+    let heard: Vec<tune::Analysis> = odd.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    let heard: Vec<&tune::Analysis> = heard.iter().collect();
+    let cases = cases(&odd, &heard, &[]);
+    let cost = |p: &[f64; 11], on: &[bool; 5]| {
+        put(p, on);
+        weigh(&cases).cost()
+    };
+    println!("takes 1, 3, 5 ... only");
+    println!("main: wrong pitch on main; wrong: now; gone: of main's, not wrong any more;");
+    println!("left: right on main and as sung now; kept: all as sung; vowels: with timing=1");
+    println!("\n=== the prices in the code, and each idea by itself");
+    const T: bool = true;
+    const F: bool = false;
+    for (name, rule, on) in [
+        ("none of them (087c6eb1)", 2.0, [F, F, F, F, F]),
+        ("a1: unclear goes to what is written there, always", 1.0, [T, F, F, F, F]),
+        ("a2: the same, but not what is best read as unwritten", 2.0, [T, F, F, F, F]),
+        ("b: a piece costs what it reaches into the next note", 2.0, [F, T, F, F, F]),
+        ("c1: the take read twice, for the singer's lateness", 2.0, [F, F, T, F, F]),
+        ("c2: the take read twice, for the singer's tuning", 2.0, [F, F, F, T, F]),
+        ("c: both", 2.0, [F, F, T, T, F]),
+        ("d: a sung note may be two written ones", 2.0, [F, F, F, F, T]),
+        ("a1, b and c", 1.0, [T, T, T, T, F]),
+        ("a2, b and c", 2.0, [T, T, T, T, F]),
+        ("a1, b, c and d", 1.0, [T, T, T, T, T]),
+        ("a2, b, c and d", 2.0, [T, T, T, T, T]),
     ] {
-        ideas(on);
-        show(name, &weigh(&odd));
+        put(&in_the_code(rule), &on);
+        show(name, &weigh(&cases));
+    }
+    println!("\n=== first rule: what brings nothing by itself goes out");
+    let none = cost(&in_the_code(2.0), &[F; 5]);
+    let mut on = [T; 5];
+    for k in 0..5 {
+        let mut only = [F; 5];
+        only[k] = T;
+        let by_itself = if k == 0 {
+            cost(&in_the_code(1.0), &only).min(cost(&in_the_code(2.0), &only))
+        } else {
+            cost(&in_the_code(2.0), &only)
+        };
+        on[k] = by_itself < none;
+        println!("  {:<52} {:>6.0} against {:.0}: {}", IDEAS[k], by_itself, none, if on[k] { "stays" } else { "OUT" });
     }
     let mut dice = Rng::new(3);
     let mut tried: Vec<(f64, [f64; 11])> = Vec::new();
@@ -1009,45 +1114,55 @@ fn search(takes: &[Take]) {
             };
             p[k] = from + step * at.clamp(0.0, steps);
         }
-        put(&p);
-        tried.push((weigh(&odd).cost(), p));
+        tried.push((cost(&p, &on), p));
         if round >= 799 {
             tried.sort_by(|a, b| a.0.total_cmp(&b.0));
         }
     }
-    println!("\n=== takes 1, 3, 5 ...: the best of 1600 tries, cost and prices");
+    println!("\n=== the best of 1600 tries, cost and prices");
     println!("  {:>6} {}", "cost", PRICES.map(|n| format!("{n:>12}")).join(""));
     let mut last = f64::NAN;
     for (cost, p) in tried.iter().filter(|t| std::mem::replace(&mut last, t.0) != t.0).take(25) {
         println!("  {:>6.0} {}", cost, p.map(|v| format!("{v:>12.2}")).join(""));
     }
-    let best = tried[0].1;
-    put(&best);
-    show("the best one, takes 1, 3, 5 ... (chosen on these)", &weigh(&odd));
-    println!("\n=== takes 1, 3, 5 ...: the best one without one idea");
-    let (rule, two) = (best[9], best[10]);
-    for (name, on) in [
-        ("without a", [1.0, 1.0, 1.0, 0.0, two]),
-        ("without b", [1.0, 1.0, 0.0, rule, two]),
-        ("without c1", [0.0, 1.0, 1.0, rule, two]),
-        ("without c2", [1.0, 0.0, 1.0, rule, two]),
-        ("without d", [1.0, 1.0, 1.0, rule, no]),
-    ] {
-        ideas(on);
-        show(name, &weigh(&odd));
+    // a2 is meant; a1 only if it is clearly better
+    let (least, mut best) = tried[0];
+    if on[0] && best[9] == 1.0 {
+        let a2 = tried.iter().find(|t| t.1[9] == 2.0);
+        println!("  the best a1 {:.0}, the best a2 {:.0}", least, a2.map_or(f64::NAN, |t| t.0));
+        best = a2.filter(|t| t.0 <= SAME * least).map_or(best, |t| t.1);
     }
-    ideas([1.0, 1.0, 1.0, rule, two]);
-    println!("\n=== takes 2, 4, 6 ...: looked at once, after the choice");
-    show("the same prices, takes 2, 4, 6 ...", &weigh(&even));
-    put(&[f64::NAN; 11]);
-    show("the prices in the code, takes 2, 4, 6 ...", &weigh(&even));
-    println!("\n=== for information, not the bar: all takes, without the notes marked shorter than 80 ms");
-    let all: (Vec<&Take>, Vec<&tune::Analysis>) = (takes.iter().collect(), heard.iter().collect());
-    let all = cases(&all.0, &all.1, 0.08);
-    show("the prices in the code", &weigh(&all));
-    put(&best);
-    show("the best one", &weigh(&all));
-    println!("\n=== takes 1, 3, 5 ...: from the best one, one price at a time");
+    let with_all = cost(&best, &on);
+    put(&best, &on);
+    show("the best one, with every idea that is left", &weigh(&cases));
+    println!("\n=== second rule: the idea that is missed least goes out, while the whole");
+    println!("    costs at most 2 % more than with all of them ({:.0})", with_all);
+    loop {
+        let mut without: Vec<(f64, usize)> = Vec::new();
+        for k in (0..5).filter(|&k| on[k]) {
+            let mut less = on;
+            less[k] = F;
+            without.push((cost(&best, &less), k));
+            println!("  without {:<52} {:>6.0}", IDEAS[k], without[without.len() - 1].0);
+        }
+        match without.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+            Some(&(c, k)) if c <= SAME * with_all => {
+                on[k] = F;
+                println!("  OUT: {}", IDEAS[k]);
+            }
+            _ => break,
+        }
+    }
+    println!("\n=== CHOSEN, on takes 1, 3, 5 ...");
+    for (k, name) in IDEAS.iter().enumerate().filter(|(k, _)| on[*k]) {
+        println!("  {}{}", name, if k == 0 { format!(", rule a{}", best[9]) } else { String::new() });
+    }
+    PRICES.iter().zip(&best).for_each(|(name, v)| println!("  {name:<12} {v:.2}"));
+    put(&best, &on);
+    show("the chosen one", &weigh(&cases));
+    println!("\n=== the other table, for the chosen one: without the marks under 80 ms");
+    show_without_brief("the chosen one", &odd, &heard);
+    println!("\n=== from the chosen one, one price at a time");
     for (k, name) in PRICES.iter().enumerate() {
         let (from, to, step) = RANGES[k];
         for by in [-4.0, -2.0, -1.0, 1.0, 2.0, 4.0] {
@@ -1057,8 +1172,8 @@ fn search(takes: &[Take]) {
             }
             let mut p = best;
             p[k] = v;
-            put(&p);
-            let s = weigh(&odd);
+            put(&p, &on);
+            let s = weigh(&cases);
             println!(
                 "  {name:<12} {v:>7.2} cost {:>5.0}  wrong {:?} of {:?}  left {:?}  far {:?}",
                 s.cost(),
@@ -1273,6 +1388,7 @@ fn main() {
         Some("--sweep") => return sweep(&takes),
         Some("--notes") => return notes(&takes),
         Some("--search") => return search(&takes),
+        Some("--final") => return last_look(&takes),
         Some("--unheard") => return unheard(&takes),
         Some(other) => panic!("{other}?"),
         None => {}
