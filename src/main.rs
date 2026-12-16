@@ -3,10 +3,11 @@ use cpal::{Sample, SampleFormat, SizedSample};
 use dasp_sample::FromSample;
 use eframe::egui;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use patina::ferry::Ferry;
 use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
@@ -123,12 +124,50 @@ struct Sound {
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
     stream: Option<cpal::Stream>,
+    pulse: Pulse,
+    /// The engine's own rate, and whether an output has played it yet.
+    rate: f32,
+    heard: bool,
+    /// It stays when the stream goes.
+    song: Option<Arc<Mutex<song::Player>>>,
     /// Starts the song (`--play`), once the window has drawn.
     cue: Option<Arc<AtomicBool>>,
     drawn: bool,
     /// Seconds without a sound output, and the reason last given.
     missed: u32,
     why: String,
+}
+
+/// A lost output may report errors for ever, one error, or nothing at all: on
+/// Windows cpal waits without end for a device that is gone. What they have in
+/// common is that nobody asks for the next block.
+#[derive(Default)]
+struct Pulse {
+    /// Goes up with every block.
+    blocks: Arc<AtomicU32>,
+    seen: u32,
+    still: i32,
+}
+
+impl Pulse {
+    /// So many looks without a block, a second apart, and it's gone. While a
+    /// computer sleeps nobody looks, so that alone doesn't count.
+    const PATIENCE: i32 = 3;
+    /// One that was just opened may take longer: Bluetooth headphones, or a
+    /// computer that wakes up.
+    const TO_START: i32 = 10;
+
+    fn begin(&mut self) {
+        self.still = Self::PATIENCE - Self::TO_START;
+    }
+
+    /// Once a second.
+    fn is_gone(&mut self) -> bool {
+        let blocks = self.blocks.load(Ordering::Relaxed);
+        let moved = std::mem::replace(&mut self.seen, blocks) != blocks;
+        self.still = if moved { 0 } else { self.still + 1 };
+        self.still >= Self::PATIENCE
+    }
 }
 
 impl Sound {
@@ -147,12 +186,17 @@ impl Sound {
         }
     }
 
-    /// Ask for a sound output if there is none: after 1, 2, 4 and 8 seconds,
-    /// then about every ten. (ALSA writes to the terminal each time.) One that
-    /// has come plays the phrases of this booth.
+    /// Once a second. Ask for a sound output if there is none: after 1, 2, 4
+    /// and 8 seconds, then about every ten. (ALSA writes to the terminal each
+    /// time.) One that asks for nothing any more is gone. A new one plays the
+    /// phrases of this booth.
     fn look(&mut self) -> Option<Arc<Booth>> {
         if self.stream.is_some() {
-            return None;
+            if !self.pulse.is_gone() {
+                return None;
+            }
+            println!("The sound output is gone.");
+            self.stream = None;
         }
         // What comes by OSC moves the panel all the same
         if let Some(osc) = &self.osc {
@@ -170,73 +214,92 @@ impl Sound {
         None
     }
 
-    /// The engine so far was never heard. It may have the wrong sample rate
-    /// and is full of notes nobody waits for any more, so there is a new one.
+    /// Play on after a gap: a song goes on where it was, at any sample rate.
+    /// But an engine that was never heard is full of notes nobody waits for any
+    /// more, so there is a new one.
     fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
-        let (mut engine, player, _) = self.order.set_up(output.rate())?;
-        let (booth, speaker) = booth::open(output.rate());
-        {
-            let osc = self.osc.as_ref().map(|osc| osc.lock());
-            let mut vm = self.voice_manager.lock();
-            keep_the_panel(&vm, &mut engine)?;
-            if let Some(mut osc) = osc {
-                osc.move_to(&mut engine);
+        if !self.heard {
+            let (mut engine, player, _) = self.order.set_up(output.rate())?;
+            {
+                let osc = self.osc.as_ref().map(|osc| osc.lock());
+                let mut vm = self.voice_manager.lock();
+                keep_the_panel(&vm, &mut engine)?;
+                if let Some(mut osc) = osc {
+                    osc.move_to(&mut engine);
+                }
+                *vm = engine;
+                self.rate = output.rate();
             }
-            *vm = engine;
+            self.put_on(player);
         }
-        self.open(output, player, speaker)?;
+        let (booth, speaker) = booth::open(output.rate());
+        self.open(output, speaker)?;
         Ok(booth)
     }
 
-    /// Play `player`'s song, the engine and the note page's phrases on `output`.
-    fn open(
-        &mut self,
-        output: Output,
-        player: Option<song::Player>,
-        speaker: Speaker,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    fn put_on(&mut self, player: Option<song::Player>) {
         self.cue = player.as_ref().map(song::Player::cue);
+        self.song = player.map(|player| Arc::new(Mutex::new(player)));
+    }
+
+    /// Play the song, the engine and the note page's phrases on `output`.
+    fn open(&mut self, output: Output, speaker: Speaker) -> Result<(), Box<dyn std::error::Error>> {
         if self.drawn {
             self.start_song();
         }
         let stream = match output.config.sample_format() {
-            SampleFormat::F32 => self.play_on::<f32>(&output, player, speaker),
-            SampleFormat::I32 => self.play_on::<i32>(&output, player, speaker),
-            SampleFormat::I16 => self.play_on::<i16>(&output, player, speaker),
-            SampleFormat::U16 => self.play_on::<u16>(&output, player, speaker),
-            SampleFormat::I8 => self.play_on::<i8>(&output, player, speaker),
-            SampleFormat::U8 => self.play_on::<u8>(&output, player, speaker),
+            SampleFormat::F32 => self.play_on::<f32>(&output, speaker),
+            SampleFormat::I32 => self.play_on::<i32>(&output, speaker),
+            SampleFormat::I16 => self.play_on::<i16>(&output, speaker),
+            SampleFormat::U16 => self.play_on::<u16>(&output, speaker),
+            SampleFormat::I8 => self.play_on::<i8>(&output, speaker),
+            SampleFormat::U8 => self.play_on::<u8>(&output, speaker),
             format => return Err(format!("unsupported sample format {format:?}").into()),
         }?;
         stream.play()?;
         println!("Output device: {}", output.device.name()?);
         println!("Selected output config: {:?}", output.config);
         self.stream = Some(stream);
+        self.pulse.begin();
+        self.heard = true;
+        self.missed = 0;
+        self.why.clear();
         Ok(())
     }
 
-    fn play_on<T>(
-        &self,
-        output: &Output,
-        mut player: Option<song::Player>,
-        mut speaker: Speaker,
-    ) -> Result<cpal::Stream, cpal::BuildStreamError>
+    fn play_on<T>(&self, output: &Output, mut speaker: Speaker) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + FromSample<f32>,
     {
         let config = output.config.config();
         let channels = config.channels as usize;
-        let (vm, osc, bell) = (Arc::clone(&self.voice_manager), self.osc.clone(), Arc::clone(&self.bell));
+        let (vm, song, osc) = (Arc::clone(&self.voice_manager), self.song.clone(), self.osc.clone());
+        let bell = Arc::clone(&self.bell);
+        let (blocks, blocks_so_far) = (Arc::clone(&self.pulse.blocks), Arc::clone(&self.pulse.blocks));
+        let mut said_at = None;
+        let mut ferry = Ferry::new(self.rate, output.rate());
+        if ferry.is_some() {
+            println!("The engine stays at {} Hz.", self.rate);
+        }
         let mut seen = None;
         output.device.build_output_stream(
             &config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-                // (nobody else has it while a stream runs)
+                // (nobody else has these two while a stream runs)
+                let mut song = song.as_ref().map(|song| song.lock());
                 let mut osc = osc.as_ref().map(|osc| osc.lock());
-                write_data(data, channels, &vm, player.as_mut(), osc.as_deref_mut(), &mut speaker, &bell, &mut seen)
+                let (song, osc) = (song.as_deref_mut(), osc.as_deref_mut());
+                write_data(data, channels, &vm, song, osc, ferry.as_mut(), &mut speaker, &bell, &mut seen);
+                blocks.fetch_add(1, Ordering::Relaxed);
             },
-            |err| eprintln!("an error occurred on stream: {}", err),
+            // (a lost device can fail thousands of times a second)
+            move |err| {
+                let now = Some(blocks_so_far.load(Ordering::Relaxed));
+                if std::mem::replace(&mut said_at, now) != now {
+                    eprintln!("an error occurred on stream: {err}");
+                }
+            },
             None,
         )
     }
@@ -322,12 +385,17 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
         bell: Arc::clone(&doorbell),
         stream: None,
+        pulse: Pulse::default(),
+        rate,
+        heard: false,
+        song: None,
         cue: None,
         drawn: false,
         missed: 0,
         why: String::new(),
     };
-    if let Err(e) = output.and_then(|output| sound.open(output, player, speaker)) {
+    sound.put_on(player);
+    if let Err(e) = output.and_then(|output| sound.open(output, speaker)) {
         sound.explain(e);
     }
 
@@ -377,6 +445,7 @@ fn write_data<T>(
     voice_manager: &Mutex<VoiceManager>,
     mut player: Option<&mut song::Player>,
     mut osc: Option<&mut osc::Player>,
+    mut ferry: Option<&mut Ferry>,
     speaker: &mut Speaker,
     bell: &Doorbell,
     seen: &mut Seen,
@@ -391,13 +460,19 @@ fn write_data<T>(
     speaker.start_block();
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
-        if let Some(player) = player.as_mut() {
-            player.step(&mut vm);
-        }
-        if let Some(osc) = osc.as_mut() {
-            osc.step(&mut vm);
-        }
-        let (left, right) = speaker.mix(vm.render_next());
+        let mut engine = || {
+            if let Some(player) = player.as_mut() {
+                player.step(&mut vm);
+            }
+            if let Some(osc) = osc.as_mut() {
+                osc.step(&mut vm);
+            }
+            vm.render_next()
+        };
+        let (left, right) = speaker.mix(match ferry.as_mut() {
+            Some(ferry) => ferry.next(engine),
+            None => engine(),
+        });
         peak = peak.max(left.abs()).max(right.abs());
         // A mono device hears both sides
         if let [mono] = frame {
@@ -736,6 +811,26 @@ mod tests {
         assert!(heard.params == silent.params, "a control has moved");
         assert_eq!(heard.sample_rate(), 44_100.0);
         assert!(!heard.held_note_states()[60], "a key pressed in silence sounds now");
+    }
+
+    #[test]
+    fn an_output_that_asks_for_nothing_is_gone() {
+        use std::sync::atomic::Ordering;
+        let mut pulse = super::Pulse::default();
+        for _ in 0..5 {
+            pulse.blocks.fetch_add(90, Ordering::Relaxed);
+            assert!(!pulse.is_gone());
+        }
+        assert!(!pulse.is_gone(), "one late block");
+        pulse.blocks.fetch_add(1, Ordering::Relaxed);
+        let looks: Vec<bool> = (0..4).map(|_| pulse.is_gone()).collect();
+        assert_eq!(looks, [false, false, false, true]);
+        // The next one takes nine seconds to start
+        pulse.begin();
+        assert!((0..9).all(|_| !pulse.is_gone()));
+        pulse.blocks.fetch_add(1, Ordering::Relaxed);
+        let looks: Vec<bool> = (0..4).map(|_| pulse.is_gone()).collect();
+        assert_eq!(looks, [false, false, false, true]);
     }
 
     #[test]
