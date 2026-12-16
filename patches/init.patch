@@ -112,6 +112,7 @@ tape_wow 0
 tape_flutter 0
 tape_drive 0
 tape_age 0
+tape_azimuth 0
 width 1
 
 # 909 panel at its factory-fresh detents

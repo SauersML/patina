@@ -184,6 +184,8 @@ param_table! {
     TapeFlutter:     "tape_flutter",   Some(94),  (0.0, 1.0, Lin);
     TapeDrive:       "tape_drive",     Some(118), (0.0, 1.0, Lin);
     TapeAge:         "tape_age",       Some(119), (0.0, 1.0, Lin);
+    // (microseconds the right channel is late: the head askew)
+    TapeAzimuth:     "tape_azimuth",   None,      (-100.0, 100.0, Lin);
     // The mix-bus compressor (buscomp.rs): the console's centre section,
     // printing to the tape. Attack and release are stepped like the card's
     // switches (0.1..30 ms, 0.1..1.2 s + AUTO); the ratio is N:1 itself,
@@ -830,6 +832,7 @@ impl Param {
             Param::TapeFlutter => v.tape_flutter,
             Param::TapeDrive => v.tape_drive,
             Param::TapeAge => v.tape_age,
+            Param::TapeAzimuth => v.tape_azimuth,
             Param::CompIn => v.comp_in,
             Param::CompThreshold => v.comp_threshold,
             Param::CompRatio => v.comp_ratio,
@@ -1101,6 +1104,7 @@ impl Param {
             Param::TapeFlutter => vm.set_tape_flutter(value),
             Param::TapeDrive => vm.set_tape_drive(value),
             Param::TapeAge => vm.set_tape_age(value),
+            Param::TapeAzimuth => vm.set_tape_azimuth(value),
             Param::CompIn => vm.set_comp_in(value),
             Param::CompThreshold => vm.set_comp_threshold(value),
             Param::CompRatio => vm.set_comp_ratio(value),

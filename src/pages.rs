@@ -272,10 +272,11 @@ const PAGES: &[Page] = &[
             Place("comp_mix", "Mix", 604.0, 360.0, M),
             Place("comp_sc_hpf", "Deaf below", 692.0, 360.0, M),
             Place("volume", "Volume", 1134.0, 440.0, HERO),
-            Place("tape_wow", "Wow", 110.0, 570.0, L),
-            Place("tape_flutter", "Flutter", 330.0, 570.0, L),
-            Place("tape_drive", "Drive", 550.0, 570.0, L),
-            Place("tape_age", "Age", 770.0, 570.0, L),
+            Place("tape_wow", "Wow", 88.0, 570.0, L),
+            Place("tape_flutter", "Flutter", 264.0, 570.0, L),
+            Place("tape_drive", "Drive", 440.0, 570.0, L),
+            Place("tape_age", "Age", 616.0, 570.0, L),
+            Place("tape_azimuth", "Azimuth", 792.0, 570.0, L),
         ],
     },
     // Last, because only a sound with macros has it. As many as it has share
@@ -1605,6 +1606,7 @@ fn help(id: &str) -> &'static str {
         "tape_flutter" => "Fast shaking of the pitch.",
         "tape_drive" => "How hot the tape is recorded: rounder and thicker.",
         "tape_age" => "How worn the tape is: duller, noisier, with small gaps.",
+        "tape_azimuth" => "How askew the tape's head stands: one side comes a hair late, and the treble goes wide.",
         "macro1" | "macro2" | "macro3" | "macro4" | "macro5" | "macro6" | "macro7" | "macro8" => "One knob that moves several others. The window beside it shows which, and how far.",
         _ => "",
     }
