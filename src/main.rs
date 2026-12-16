@@ -87,13 +87,16 @@ impl Order {
         let seen = self.watch.then(|| patina::watch::look(path));
         let mut song = song::load_song_with_patch(path, self.patch.as_deref())?;
         println!("Song: playing {} events", song.events.len());
-        let relay = seen.map(|seen| patina::watch::follow(path, seen, self.patch.as_deref(), &song, rate, VOICES));
         let sounds = self
             .keys
             .as_ref()
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
+        let relay = seen.map(|seen| {
+            let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
+            patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
+        });
         let vocals = std::mem::take(&mut song.vocals);
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
@@ -673,8 +676,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("--keys plays the sound of a song's track: --play <song> --keys TRACK".into());
     }
     let watch = args.iter().any(|a| a == "--watch");
-    if watch && (song_path.is_none() || osc.is_some() || keys.is_some()) {
-        return Err("--watch follows a song that plays, without --osc or --keys: --play <song> --watch".into());
+    if watch && (song_path.is_none() || osc.is_some()) {
+        return Err("--watch follows a song that plays, without --osc: --play <song> --watch".into());
     }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());

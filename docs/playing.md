@@ -35,6 +35,18 @@ one of yours.
 - **From other tracks** the keys take the duck, FM, filter FM and ring modulation, but no `feed_from=` or `spec_from=`, which would be heard with no key down.
 - **Shared with the song**: the ten voices of the live synth, so in a busy song one can take the other's. The keys are in equal temperament, whatever the track's `tuning=`. The panel's knobs set the panel's own sound; notes sounding on a synth track follow them until the next one.
 
+## Change the song while it plays
+
+`patina --play x.song --watch`, also with `--keys`: save the file in your editor, and the
+music goes on at the same beat with the new text, without a stop. The terminal says which
+tracks changed, from which beat, and where the music is. A text with a mistake in it is
+reported there too, and the song plays on as it was.
+
+- **What you hold goes on**: keys, pedal and wheels. Exceptions are a key pressed in the last tenth of a second, which is heard twice, and one whose sound has died away.
+- **Knobs in the window** go back to where the song has them.
+- **It takes a moment**: the new song is first played silently from a few seconds before, as `--range` does. A song too heavy to be played faster than time never catches up; Patina gives up after 20 seconds and says so.
+- Only the song's own file is watched, not its patches and recordings. Not together with `--osc`.
+
 ## MIDI
 
 Every knob answers to a controller, scaled like the knob on the screen. The chart is
