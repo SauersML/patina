@@ -378,7 +378,7 @@ mod tests {
     fn a_held_note_outlives_the_switch() {
         for plug in &PLUGS[1..] {
             let defs = plug.param_defs();
-            let mut play = |switch: bool, next: bool| {
+            let play = |switch: bool, next: bool| {
                 let mut vm = ready(plug, 0);
                 host_params::note_on(&mut vm, 0, 57, 0.8);
                 peak(&mut vm, 0.2);
