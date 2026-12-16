@@ -429,6 +429,8 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
                 EventKind::Tune { .. } => tuned = Some(e),
+                // a drum is hit, not held (and a MIDI file never lets go of it)
+                EventKind::NoteOn { channel, .. } if kit_for_channel(channel).is_some() => tuned = None,
                 EventKind::NoteOn { note, channel, .. } => {
                     if let (VOX_CHANNEL, Some(s)) = (channel, &mut sung) {
                         s.1 = true;
@@ -758,6 +760,39 @@ mod tests {
         let (played, over) = (rms(&full[4 * 48000..8 * 48000]), rms(&full[24 * 48000..28 * 48000]));
         assert!(played > 1e-2 && over < 1e-3, "the song: {played} at beat 8, {over} at beat 48");
         assert!(part < 1e-3, "{part} in the range");
+    }
+
+    /// Drums hit before the range are not hit again where it starts: not a
+    /// long note's, nor those of a MIDI file, whose drums have no note-off.
+    #[test]
+    fn a_range_does_not_hit_the_drums_again() {
+        let hits = |midi: bool| {
+            let mut song =
+                parse_song_text("bpm 120\ntail 1\ntrack k kit=909\nBD SD OH:14 BD\n").unwrap();
+            if midi {
+                song.events.retain(|e| !matches!(e.kind, EventKind::NoteOff { .. }));
+            }
+            range("8..18").cut(&mut song).unwrap();
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { .. });
+            song.events.iter().filter(on).map(|e| e.time).collect::<Vec<_>>()
+        };
+        // (beat 16, from the pre-roll's start at beat 6)
+        assert_eq!(hits(false), [5.0]);
+        assert_eq!(hits(true), [5.0]);
+
+        // A tuned hit takes its tuning with it: the next held note must not
+        // carry it into the range
+        let mut song =
+            parse_song_text("bpm 120\ntail 1\ntrack k kit=909\nBD\ntrack pad\n>1 C3:16\n").unwrap();
+        let hit = song.events.iter().position(|e| matches!(e.kind, EventKind::NoteOn { .. })).unwrap();
+        let (time, EventKind::NoteOn { note, channel, .. }) = (song.events[hit].time, &song.events[hit].kind)
+        else {
+            unreachable!()
+        };
+        let kind = EventKind::Tune { note: *note, channel: *channel, cents: 500.0 };
+        song.events.insert(hit, SongEvent { time, kind });
+        range("8..16").cut(&mut song).unwrap();
+        assert!(!song.events.iter().any(|e| matches!(e.kind, EventKind::Tune { .. })));
     }
 
     /// A solo keeps what keys and drives it, and drops the rest; its level
