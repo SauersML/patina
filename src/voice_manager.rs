@@ -1240,7 +1240,8 @@ fn onto_desk(
 /// A source's sample as the desk takes it, in volts. One that isn't a number,
 /// or lies 100 dB over anything a source plays, is silence: the filters behind
 /// it would keep it to the end of the song, and over the bleed it would break
-/// one voice card after the other.
+/// one voice card after the other. (An instrument looks at its own, where it
+/// is made: `physical::guard`.)
 #[inline(always)]
 fn sound((l, r): (f32, f32)) -> (f32, f32) {
     match l.abs() + r.abs() < 1e6 {
@@ -4806,12 +4807,16 @@ impl VoiceManager {
         // Each card's neighbor bleed (capacitive: the neighbor's
         // differentiated pre-filter node from last sample)
         let mut deltas = [0.0f32; 16];
+        let mut all = 0.0f32;
         let n = self.voices.len().min(16);
         for (i, voice) in self.voices.iter().enumerate().take(16) {
             deltas[i] = voice.prefilter_delta();
+            all += deltas[i];
         }
-        // (one look at all of them together: as a rule they are all numbers)
-        if !deltas.iter().fold(true, |all, d| all & (d.abs() < 1e6)) {
+        // (one look at their sum: as a rule they are all numbers, and one that
+        // isn't stays in it)
+        let numbers = all.abs() < 1e6;
+        if !numbers {
             deltas = deltas.map(|d| sound((d, 0.0)).0);
         }
 
@@ -4932,8 +4937,12 @@ impl VoiceManager {
         // did: the strips (their compressors, the sends) and the bus see
         // exactly the same sequence of additions.
         for i in 0..count {
-            let Some((l, r)) = self.card_out[i].map(sound) else {
-                continue;
+            // (`sound` in one look: both sides are one signal, panned, and
+            // can't cancel. A broken card is left out, as one that sleeps is:
+            // writing silence in its place costs up to 0.9 % of a song)
+            let (l, r) = match self.card_out[i] {
+                Some((l, r)) if (l + r).abs() < 1e6 => (l, r),
+                _ => continue,
             };
             let ch = self.voices[i].channel();
             // (the vox carrier is never heard: the vox channel taps its
@@ -5225,7 +5234,6 @@ impl VoiceManager {
         left: &mut f32,
         right: &mut f32,
     ) {
-        let (il, ir) = sound((il, ir));
         if !self.taps.is_empty() {
             tap_add(&mut self.taps, ch, il, ir);
         }

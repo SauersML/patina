@@ -219,30 +219,13 @@ fn a_broken_recording_plays_on() {
     assert!(whole > 0.01 && (broken / whole - 1.0).abs() < 0.1, "{broken}, and without it {whole}");
 }
 
-/// One sample that isn't a number is silence for that sample. The song goes on
-/// to the same bits, through the strip's filter, the room and the master.
+/// What isn't a number, or is far too large, is silence. Everything else
+/// passes as it is, to the bit.
 #[test]
-fn a_broken_sample_stops_at_the_desk() {
-    use crate::song::Param;
-    const BODY: u16 = crate::physical::INSTRUMENT_CHANNEL_BASE;
-    let take = |broken: (f32, f32)| {
-        let mut vm = VoiceManager::new(48000.0, 8);
-        vm.set_ahead(0);
-        vm.set_track_mix(BODY, Param::EqLow, 6.0);
-        vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
-        vm.note_on(57, 1.0);
-        let play = |i| {
-            vm.feed_ahead(0, Some(if i == 4800 { broken } else { (0.5, -0.4) }));
-            vm.render_next()
-        };
-        (0..9600).map(play).collect::<Vec<_>>()
-    };
-    let silent = take((0.0, 0.0));
-    assert!(silent[4801..].iter().any(|s| s.0.abs() > 0.01));
+fn a_broken_sample_is_silence() {
     for broken in [(f32::NAN, 0.1), (0.1, f32::INFINITY), (f32::INFINITY, f32::NEG_INFINITY), (-1e38, 0.0)] {
-        assert!(take(broken) == silent, "{broken:?} gets through");
+        assert_eq!(sound(broken), (0.0, 0.0), "{broken:?} gets through");
     }
-    // everything else passes as it is, to the bit
     for x in [0.0f32, -0.0, 1e-42, -30.0, 9e5] {
         let (l, r) = sound((x, -0.5));
         assert_eq!((l.to_bits(), r), (x.to_bits(), -0.5));
@@ -352,6 +335,36 @@ fn a_send_thrown_on_a_note_lands_with_it() {
             }
         }
     }
+}
+
+/// An instrument that breaks falls silent, and a note beside it plays on,
+/// behind the instrument's own filter, in the room and in the master.
+#[test]
+fn a_broken_instrument_falls_silent() {
+    use crate::physical::{InstrumentKind, InstrumentSpec, ModeSet, INSTRUMENT_CHANNEL_BASE};
+    use crate::song::Param;
+    const BODY: u16 = INSTRUMENT_CHANNEL_BASE;
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let kind = InstrumentKind::Modal(ModeSet::preset("glass").unwrap());
+    vm.set_instrument(0, &InstrumentSpec { kind, excite: None });
+    vm.set_track_mix(BODY, Param::EqLow, 6.0);
+    vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
+    vm.set_sustain(1.0);
+    vm.note_on(57, 1.0);
+    vm.note_on_channel(60, 1.0, BODY);
+    run(&mut vm, 0.1);
+    let body = vm.instruments[0].as_mut().unwrap();
+    assert!((0..100).any(|_| body.render(0.0).0.abs() > 1e-3), "it doesn't sound");
+    // (one broken sample into it stays in its modes)
+    body.render(f32::NAN);
+    assert!((0..100).all(|_| body.render(0.0) == (0.0, 0.0)), "it plays on, or lets out what isn't a number");
+    let mut heard = 0.0f32;
+    for i in 0..9600 {
+        let (l, r) = vm.render_next();
+        assert!(l.is_finite() && r.is_finite(), "it got out, sample {i}");
+        heard = heard.max(l.abs());
+    }
+    assert!(heard > 0.01, "the note beside it isn't heard: {heard}");
 }
 
 /// A fader moved together with a track's first sound is there with it, and

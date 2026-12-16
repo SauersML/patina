@@ -1836,6 +1836,10 @@ mod tests {
             v.set_sub_level(0.0);
             assert!(v.late.is_some_and(|l| l[2].is_nan()), "nothing broke");
             v.trigger(60, 1.0, 1, None);
+            // (one last NaN is swallowed by this filter, which is at rest; in
+            // a batch, or behind the drive stage, it would stay)
+            let to = v.to_filter(0.0, 1.0, 0.0, 0.0, NEUTRAL, 0.0);
+            assert!(to.input.is_finite(), "it still waits after {samples} samples of NaN");
             let next = play(&mut v, 14_400);
             assert!(next.iter().all(|y| y.is_finite()), "still broken after {samples} samples of NaN");
             assert!(rms(&next) > 0.01, "the next note is silent");
