@@ -21,6 +21,11 @@ const SEMITONE: f32 = 0.05;
 const MONO_LOSS_DB: f32 = -6.0;
 const LOW_MONO_LOSS_DB: f32 = -2.0;
 const SHAVED_DB: f32 = 1.0;
+/// That much is told when it is so for this share of the places, or when one
+/// peak loses this much more. (A steady sine with such a peak gets 3 % of
+/// distortion at 1 dB and 6 % at 2; of 71 songs in the repo, 6 are told.)
+const SHAVED_SHARE: f32 = 0.25;
+const SHAVED_ONCE_DB: f32 = 2.0;
 /// A limiter may do more before it is heard: this much, for this share of
 /// the song.
 const LIMITED_DB: f32 = 3.0;
@@ -273,7 +278,7 @@ impl Heard {
                             format!("{} ({:.0} % left in {at})", name(h.track), 100.0 * h.left)
                         })),
                     ),
-                    self.free_many(by, many),
+                    Some(self.free_many(by, many)),
                 ),
             };
             out.push(Finding {
@@ -287,21 +292,19 @@ impl Heard {
         }
     }
 
-    /// A hidden track's own fader, up until it is heard.
-    fn raise(&self, h: &Hidden) -> Option<String> {
-        let up = |db: f32| self.share_if(h.track, &h.worst, &[(h.track, [10f32.powf(db / 10.0); BANDS])]);
-        let steps: Vec<(f32, f32)> = self.steps(h.track).map(|db| (db, up(db))).collect();
-        let (db, left) = *steps.iter().find(|s| s.1 >= HEARD_WELL).or(steps.last())?;
-        let turn = self.turn(&self.tracks[h.track], db);
-        Some(match left {
-            l if l >= HEARD_LEAST => format!("{turn}: {:.0} % left", 100.0 * l),
-            l => format!("another octave for {}: even {turn} leaves only {:.0} %", self.tracks[h.track].name, 100.0 * l),
-        })
-    }
-
     /// One track up until it is heard, or the other out of its way.
     fn free_one(&self, h: &Hidden) -> Option<String> {
-        let mut tries: Vec<String> = self.raise(h).into_iter().collect();
+        let up = |db: f32| self.share_if(h.track, &h.worst, &[(h.track, [10f32.powf(db / 10.0); BANDS])]);
+        let steps: Vec<(f32, f32)> = self.steps(h.track).map(|db| (db, up(db))).collect();
+        let louder = steps.iter().find(|s| s.1 >= HEARD_WELL).or(steps.last());
+        let mut tries: Vec<String> = Vec::new();
+        if let Some((db, left)) = louder {
+            let turn = self.turn(&self.tracks[h.track], *db);
+            tries.push(match *left {
+                l if l >= HEARD_LEAST => format!("{turn}: {:.0} % left", 100.0 * l),
+                l => format!("another octave for {}: even {turn} leaves only {:.0} %", self.tracks[h.track].name, 100.0 * l),
+            });
+        }
         let by = &self.tracks[h.by];
         if !by.eq {
             // (the bell goes no lower than 100 Hz)
@@ -323,25 +326,37 @@ impl Heard {
         (!tries.is_empty()).then(|| tries.join(". Or "))
     }
 
-    /// The one that covers the others down, until they are heard, and what that
-    /// leaves of itself; or theirs up, if it would go under.
-    fn free_many(&self, by: usize, under: &[&Hidden]) -> Option<String> {
+    /// The one that covers the others down, until half of them are heard, and
+    /// itself still. All of their faders up would be the same thing.
+    fn free_many(&self, by: usize, under: &[&Hidden]) -> String {
         let down = |db: f32| {
             let less = [(by, [10f32.powf(-db / 10.0); BANDS])];
             let left: Vec<f32> = under.iter().map(|h| self.share_if(h.track, &h.worst, &less)).collect();
             let own = under.iter().map(|h| self.share_if(by, &h.worst, &less)).fold(1.0, f32::min);
             (left, own)
         };
-        let heard = |left: &[f32]| left.iter().filter(|l| **l >= HEARD_WELL).count() * 2 >= left.len();
-        let db = STEPS_DB.into_iter().take_while(|db| *db <= 8.0).find(|db| heard(&down(*db).0)).unwrap_or(6.0);
-        let (left, own) = down(db);
-        if own < HEARD_WELL {
-            let up: Vec<String> = under.iter().take(3).filter_map(|h| self.raise(h)).collect();
-            return (!up.is_empty()).then(|| up.join(". And "));
+        let good = |(left, own): &(Vec<f32>, f32)| {
+            let mut left = left.clone();
+            left.sort_by(|a, b| b.total_cmp(a));
+            own.min(left[(left.len() - 1) / 2])
+        };
+        let mut best = (0.0, down(0.0));
+        for db in STEPS_DB.into_iter().take_while(|db| *db <= 8.0) {
+            let then = down(db);
+            if good(&best.1) < HEARD_WELL && good(&then) > good(&best.1) {
+                best = (db, then);
+            }
         }
+        if good(&best.1) < HEARD_LEAST {
+            return format!(
+                "another octave for one of them: they share the place around {}, and no fader frees them all",
+                hz(under[0].at_hz)
+            );
+        }
+        let (db, (left, own)) = best;
         let left = under.iter().zip(left).map(|(h, l)| format!("{} {:.0} %", self.tracks[h.track].name, 100.0 * l));
         let by = &self.tracks[by];
-        Some(format!("{} leaves {}, and {:.0} % of {} itself", self.turn(by, -db), and(left), 100.0 * own, by.name))
+        format!("{} leaves {}, and {:.0} % of {} itself", self.turn(by, -db), and(left), 100.0 * own, by.name)
     }
 
     /// How every attack of every track fares.
@@ -553,7 +568,7 @@ impl Heard {
         match self.mix.stage {
             Stage::Tanh => {
                 let many = places.iter().filter(|s| **s > SHAVED_DB).count();
-                if many > 0 {
+                if most >= SHAVED_ONCE_DB || many as f32 >= SHAVED_SHARE * places.len() as f32 {
                     out.push(finding(
                         TOO_HOT * (most / 6.0).min(1.0) * many as f32 / places.len() as f32,
                         format!(

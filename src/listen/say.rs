@@ -80,6 +80,10 @@ impl Heard {
         if lufs <= -70.0 {
             return "silent: no track makes a sound\n".into();
         }
+        // (a tape hisses all the same)
+        if self.notes.is_empty() && lufs < -50.0 {
+            return "silent: no track plays a note\n".into();
+        }
         let account = self.account();
         let seconds = self.mix.samples as f32 / RATE;
         let mut s = format!("{}:{:02}, {lufs:.1} LUFS", seconds as usize / 60, seconds as usize % 60);
@@ -197,10 +201,11 @@ impl Heard {
         let (_, _, lufs) = self.mix.meter.levels(1.0);
         let (_, most) = self.stage();
         let mut s = format!(
-            "{{\n  \"song\": {},\n  \"seconds\": {:.2},\n  \"lufs\": {lufs:.2},\n  \"range\": {},\n  \
+            "{{\n  \"song\": {},\n  \"seconds\": {:.2},\n  \"notes\": {},\n  \"lufs\": {lufs:.2},\n  \"range\": {},\n  \
              \"true_peak\": {:.2},\n  \"stage\": \"{}\",\n  \"taken_db\": {most:.2},\n  \"low_end_mono_db\": {:.2},\n",
             quote(path),
             self.mix.samples as f32 / RATE,
+            self.notes.len(),
             number(self.range()),
             2.0 * db(self.mix.peak.peak),
             match self.mix.stage {

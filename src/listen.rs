@@ -1077,9 +1077,9 @@ mod tests {
         let one = report([850.0, 1176.0], 0.02);
         assert!(one.contains("1. pad covers a (") || one.contains("1. pad covers b ("), "{one}");
         assert!(one.contains("Try: pad gain=0.") && one.contains(" % of pad itself"), "{one}");
-        // so near that the pad would be hidden itself: their faders instead
+        // so near each other that no fader helps
         let near = report([960.0, 1040.0], 0.05);
-        assert!(!near.contains("Try: pad") && near.contains("a gain=") && near.contains(". And "), "{near}");
+        assert!(near.contains("Try: another octave for one of them") && !near.contains("gain="), "{near}");
     }
 
     /// A track with notes and no sound comes first, unless another listens to it.
@@ -1139,6 +1139,11 @@ mod tests {
         assert!(report.contains("it rounds 4.4 dB off the highest peak"), "{report}");
         assert!(report.contains("in 3 of 8 stretches"), "{report}");
         assert!(report.contains("Try: bus mix gain=0.41: it rounds 1 dB off then\n"), "{report}");
+        // the way it is after that advice, and one peak of 1.9 dB, are fine
+        for (peak, told) in [(0.612, false), (0.88, false), (0.95, true)] {
+            let once = song(&[("loud", 1, &|t: f32| both(if t < 2.0 { peak } else { 0.2 } * sine(440.0, t)))]);
+            assert_eq!(once.report(false, &[]).contains("too hot"), told, "{peak}");
+        }
         // a fader that moves gets no new value
         heard.mix_gain = (0.8, true);
         assert!(heard.report(false, &[]).contains("Try: mix.gain times 0.41 there: it rounds 1 dB off then\n"));
