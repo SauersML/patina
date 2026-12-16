@@ -282,13 +282,15 @@ struct BodyData {
     /// the bridge admittance's strongest low peak, dB re 1 m/s/N, measured
     /// with the Qs in `low` (they go together: mass = Q / (peak omega))
     top_peak_db: f64,
-    /// top plate radiating area (m^2), perimeter (m), braced top mass (kg),
+    /// top plate radiating area (m^2), perimeter (m), length of all its
+    /// braces (m), braced top mass (kg),
     /// coupled structural (back/ribs/neck) mass below `loc_hz` (kg),
     /// plate-localization crossover frequency (Hz), and along-grain acoustic
     /// coincidence frequency f_{c,L} (Hz) at body_size = 1: of the bare plate
     /// between its braces, `c^2 sqrt(12 (1 - nu_LT nu_TL)) / (2 pi c_L h)`
     plate_area: f64,
     plate_perim: f64,
+    brace_len: f64,
     plate_mass_top: f64,
     plate_mass_struct: f64,
     loc_hz: f64,
@@ -359,6 +361,9 @@ const STEEL: BodyData = BodyData {
     top_peak_db: -19.3,
     plate_area: 0.125,
     plate_perim: 1.45,
+    // an X of two 0.49 m, a transverse 0.29, two tone bars 0.48 together,
+    // four finger braces 0.4, two beside the hole 0.15 (estimates)
+    brace_len: 2.3,
     plate_mass_top: 0.62,
     plate_mass_struct: 0.78,
     loc_hz: 1_500.0,
@@ -421,11 +426,14 @@ const NYLON: BodyData = BodyData {
     top_peak_db: -17.0,
     plate_area: 0.105,
     plate_perim: 1.32,
+    // seven fans 1.7 m together, two closing bars 0.3, two transverse 0.5
+    // (estimates)
+    brace_len: 2.5,
     plate_mass_top: 0.52,
     plate_mass_struct: 0.65,
     loc_hz: 1_600.0,
-    // 2.4 mm of European spruce, c_L 5300 m/s
-    coinc_hz: 5_050.0,
+    // 2.5 mm of European spruce, c_L 5300 m/s
+    coinc_hz: 4_850.0,
 };
 
 /// The low model as solved: everything a caller may want to print.
@@ -1386,7 +1394,9 @@ fn build_modes(data: &BodyData, sr: f64, s: f64) -> (Vec<BodyMode>, LowSolved) {
     // Scaled plate constants for finite-baffle orthotropic radiation and
     // structural mass partition (exact Schelleng similarity under body_size=s)
     let a_plate = data.plate_area * s * s;
-    let p_plate = data.plate_perim * s;
+    // a brace is an edge on either side (Maidanik 1962, ribbed panels): below
+    // coincidence the sound comes from the edges, so the braces carry most of it
+    let p_plate = (data.plate_perim + 2.0 * data.brace_len) * s;
     let m_top = data.plate_mass_top * s * s * s;
     let m_struct = data.plate_mass_struct * s * s * s;
     let f_loc = data.loc_hz / s;
@@ -1897,6 +1907,50 @@ mod tests {
             let coinc = lvl(2500.0, 6000.0);
             assert!(coinc > dip + 1.0, "{p:?}: 2.5-6 kHz ({coinc:.1} dB) should rise above 400-550 Hz dip ({dip:.1} dB)");
         }
+    }
+
+    /// Sound at 1 m per newton at the bridge, 500 Hz to 6 kHz, against 18
+    /// steel-string guitars (Freour et al., ISMA 2014, Fig. 3b: microphone at
+    /// the height of the neck joint, hammer between the low strings, levels in
+    /// a 500 Hz window). The shape is compared, not the level: their guitars
+    /// have ripples of their own, but no rise toward 5 kHz.
+    #[test]
+    fn sounds_per_newton_like_measured_guitars() {
+        const MEASURED: [(f64, f64); 15] = [
+            (550.0, -15.0), (700.0, -13.3), (850.0, -12.4), (1000.0, -12.6), (1250.0, -15.2),
+            (1600.0, -16.9), (2000.0, -11.6), (2300.0, -9.2), (2800.0, -12.3), (3150.0, -14.7),
+            (3600.0, -13.6), (4000.0, -13.4), (4500.0, -17.8), (5000.0, -15.7), (5600.0, -18.5),
+        ];
+        let mic = [0.508, 0.0, 1.0];
+        let mut b = GuitarBody::with_mics(Preset::Steel, SR, Some([mic, mic]));
+        let mut f = [(0.0, 0.0); STRINGS];
+        let p: Vec<f64> = (0..12_000)
+            .map(|i| {
+                let g = if i == 0 { 0.5 * SR } else { 0.0 };
+                (f[4].0, f[5].0) = (g, g);
+                b.step(&f);
+                b.out().0 / SR
+            })
+            .collect();
+        let level = |hz: f64| {
+            let power = |hz: f64| {
+                let w = 2.0 * PI * hz / SR;
+                let (c, s) = p.iter().enumerate().fold((0.0, 0.0), |(c, s), (i, x)| {
+                    let (sn, cs) = (w * i as f64).sin_cos();
+                    (c + x * cs, s + x * sn)
+                });
+                c * c + s * s
+            };
+            10.0 * ((0..25).map(|i| power(hz + 20.0 * (i as f64 - 12.0))).sum::<f64>() / 25.0).log10()
+        };
+        let off: Vec<(f64, f64)> = MEASURED.iter().map(|&(hz, db)| (hz.log2(), level(hz) - db)).collect();
+        let n = off.len() as f64;
+        let (mx, my) = off.iter().fold((0.0, 0.0), |(a, b), (x, y)| (a + x / n, b + y / n));
+        let (sxy, sxx) = off.iter().fold((0.0, 0.0), |(a, b), (x, y)| (a + (x - mx) * (y - my), b + (x - mx).powi(2)));
+        let slope = sxy / sxx;
+        let shape: Vec<f64> = off.iter().map(|(_, y)| y - my).collect();
+        eprintln!("ours minus measured: level {my:.1} dB, slope {slope:.1} dB/octave, shape {shape:.1?}");
+        assert!(slope.abs() < 2.5, "{slope:.1} dB per octave");
     }
 
     /// A spaced pair (one ~10 cm past the tail end, 35 cm out; one ~4 cm
