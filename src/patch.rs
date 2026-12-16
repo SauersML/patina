@@ -8,6 +8,7 @@
 
 use crate::song::{Param, ParseFinite, PARAM_DEFS};
 use crate::voice_manager::{ParamValues, VoiceManager};
+use std::path::Path;
 
 /// The factory bank, embedded so the binary is self-contained.
 pub const FACTORY: &[(&str, &str)] = &[
@@ -106,20 +107,43 @@ pub fn serialize(p: &ParamValues) -> String {
     out
 }
 
-/// Save the current sound to patches/user-N.patch, N = first free slot.
-/// Returns the path written.
-pub fn save_user_patch(p: &ParamValues) -> std::io::Result<String> {
-    std::fs::create_dir_all("patches")?;
-    let mut n = 1;
-    let path = loop {
-        let candidate = format!("patches/user-{n}.patch");
-        if !std::path::Path::new(&candidate).exists() {
-            break candidate;
-        }
-        n += 1;
-    };
-    std::fs::write(&path, serialize(p))?;
-    Ok(path)
+/// Where patches are saved, and where songs look for them.
+pub const DIR: &str = "patches";
+
+/// Save the current sound to `dir`/user-N.patch, N = first free slot.
+/// Returns its name, user-N.
+pub fn save_user_patch(dir: &Path, p: &ParamValues) -> std::io::Result<String> {
+    std::fs::create_dir_all(dir)?;
+    let file = |n: &u32| dir.join(format!("user-{n}.patch"));
+    let n = (1..).find(|n| !file(n).exists()).unwrap();
+    std::fs::write(file(&n), serialize(p))?;
+    Ok(format!("user-{n}"))
+}
+
+/// The patches in `dir` that the factory bank does not hold, as (name,
+/// text): the player's own user-N first, then the others by name.
+pub fn saved_patches(dir: &Path) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".patch")?
+                .to_string();
+            let text = std::fs::read_to_string(&path).ok()?;
+            (!FACTORY.iter().any(|(_, t)| *t == text)).then_some((name, text))
+        })
+        .collect();
+    found.sort_by_key(|(name, _)| {
+        let n = name
+            .strip_prefix("user-")
+            .and_then(|n| n.parse::<u32>().ok());
+        (n.is_none(), n, name.clone())
+    });
+    found
 }
 
 #[cfg(test)]
@@ -192,6 +216,27 @@ mod tests {
             let param = Param::from_name(name).unwrap();
             assert_eq!(param.read(&power_on), Some(value), "`{name}`");
         }
+    }
+
+    #[test]
+    fn a_saved_patch_is_found_again() {
+        let dir = std::env::temp_dir().join(format!("patina-patches-{}", std::process::id()));
+        let mut vm = VoiceManager::new(44100.0, 8);
+        assert!(saved_patches(&dir).is_empty(), "no folder is no patches");
+        for _ in 0..11 {
+            save_user_patch(&dir, &vm.params).unwrap();
+        }
+        std::fs::write(dir.join("ember.patch"), FACTORY[1].1).unwrap();
+        std::fs::write(dir.join("aardvark.patch"), "cutoff 432\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a patch").unwrap();
+
+        let found = saved_patches(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names[..2], ["user-1", "user-2"]);
+        assert_eq!(names[9..], ["user-10", "user-11", "aardvark"]);
+        load(&mut vm, &found[11].1).unwrap();
+        assert_eq!(vm.params.cutoff, 432.0);
     }
 
     /// serialize -> apply must round-trip the parameter block.
