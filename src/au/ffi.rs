@@ -415,6 +415,8 @@ extern "C" {
         num_values: CFIndex,
         callbacks: *const c_void,
     ) -> CFArrayRef;
+    pub fn CFArrayGetCount(array: CFArrayRef) -> CFIndex;
+    pub fn CFArrayGetValueAtIndex(array: CFArrayRef, index: CFIndex) -> CFTypeRef;
 }
 
 /// Owned CFString built from a Rust str.
