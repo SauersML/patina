@@ -177,38 +177,115 @@ impl ParamDef {
     }
 }
 
+/// Whether a jump of this knob is heard as a click or a stair: the engine
+/// multiplies the sound by it, or tunes by it, as it stands. The other knobs
+/// are smoothed in the engine, or take hold at the next note.
+fn glides(param: Param) -> bool {
+    use Param::*;
+    matches!(
+        param,
+        SubLevel | Osc1Level | Osc2Level | Osc3Level | MixSaw | MixPulse | MixTri | MixSine
+            | PulseWidth | RingAmount | OscFm | Detune | Osc2Pitch | Osc3Pitch
+            | Supersaw | SupersawDetune | SupersawMix | NoiseOsc | NoiseCutoff | NoiseRes
+            | KeyTrack | FilterEnvAmount | VelAmp | LfoPitch | LfoFilter | LfoPwm
+            | EchoWet | EchoFeedback | EchoPingPong | ReverbWet
+            | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
+    )
+}
+
+/// The shortest glide, in seconds.
+const GLIDE_S: f32 = 0.01;
+/// Samples between two steps of a glide.
+const GLIDE_STRIDE: u32 = 8;
+
 /// A front end's knobs, as its engine last heard them. A value is sent when it
 /// moves and only then: some setters swap voice banks, re-roll the chorus's
 /// detune or recalibrate the tape.
+///
+/// Hosts move a knob once a block at best, so automation arrives as stairs.
+/// The knobs that would let them be heard glide (`glides`).
 pub struct Knobs {
-    /// What each table entry last sent; NaN sends it whatever it is.
-    sent: Vec<f32>,
+    /// Where the engine has each table entry; NaN if it has not heard any.
+    now: Vec<f32>,
+    /// Where the host has it.
+    to: Vec<f32>,
+    /// The entries on their way, each with the steps it has left.
+    moving: Vec<(usize, u32)>,
+    /// Samples since the last step.
+    waited: u32,
 }
 
 impl Knobs {
     pub fn new(defs: &[ParamDef]) -> Self {
-        Self { sent: vec![f32::NAN; defs.len()] }
+        Self {
+            now: vec![f32::NAN; defs.len()],
+            to: vec![f32::NAN; defs.len()],
+            // (room for all of them: the audio thread must not allocate)
+            moving: Vec::with_capacity(defs.len()),
+            waited: 0,
+        }
     }
 
-    /// A new engine has heard nothing yet.
+    /// A new engine has heard nothing yet, and starts with every knob in place.
     pub fn engine_changed(&mut self) {
-        self.sent.fill(f32::NAN);
+        self.now.fill(f32::NAN);
+        self.to.fill(f32::NAN);
+        self.moving.clear();
     }
 
-    /// Send `vm` every entry of `defs` whose `value` moved.
-    pub fn turn(&mut self, defs: &[ParamDef], vm: &mut VoiceManager, value: impl Fn(usize) -> f32) {
+    /// Send `vm` every entry of `defs` whose `value` moved, at the start of a
+    /// block of `frames` samples. A glide lasts the block, so that it meets the
+    /// next one, or `GLIDE_S` if that is longer.
+    pub fn turn(
+        &mut self,
+        defs: &[ParamDef],
+        vm: &mut VoiceManager,
+        frames: usize,
+        value: impl Fn(usize) -> f32,
+    ) {
+        let shortest = (GLIDE_S * vm.sample_rate()) as u32;
+        let steps = (shortest.max(frames as u32) / GLIDE_STRIDE).max(1);
         let mut all_waves = false;
         for (i, def) in defs.iter().enumerate() {
             let v = value(i);
             // The engine's `waveform` turns all three oscillators. A host has a
             // knob for each, so 2 and 3 are put back where theirs stand.
             let undone = all_waves && matches!(def.param(), Param::Osc2Wave | Param::Osc3Wave);
-            if v != self.sent[i] || undone {
+            if v == self.to[i] && !undone {
+                continue;
+            }
+            self.to[i] = v;
+            if self.now[i].is_nan() || !glides(def.param()) {
                 def.apply(vm, v);
-                self.sent[i] = v;
+                self.now[i] = v;
                 all_waves |= def.param() == Param::WaveformSel;
+            } else if let Some(glide) = self.moving.iter_mut().find(|m| m.0 == i) {
+                glide.1 = steps;
+            } else {
+                self.moving.push((i, steps));
             }
         }
+    }
+
+    /// Before every sample: move the gliding knobs on.
+    #[inline]
+    pub fn glide(&mut self, defs: &[ParamDef], vm: &mut VoiceManager) {
+        if self.moving.is_empty() {
+            return;
+        }
+        self.waited += 1;
+        if self.waited < GLIDE_STRIDE {
+            return;
+        }
+        self.waited = 0;
+        let (now, to) = (&mut self.now, &self.to);
+        self.moving.retain_mut(|(i, left)| {
+            let i = *i;
+            now[i] = if *left > 1 { now[i] + (to[i] - now[i]) / *left as f32 } else { to[i] };
+            defs[i].apply(vm, now[i]);
+            *left -= 1;
+            *left > 0
+        });
     }
 }
 
@@ -856,8 +933,11 @@ mod tests {
         let mut vm = VoiceManager::new(44100.0, 1);
         let mut knobs = Knobs::new(&defs);
         for turned in 0..defs.len() {
-            knobs.turn(&defs, &mut vm, |i| setting(&defs[i], false));
-            knobs.turn(&defs, &mut vm, |i| setting(&defs[i], i == turned));
+            knobs.turn(&defs, &mut vm, 0, |i| setting(&defs[i], false));
+            knobs.turn(&defs, &mut vm, 0, |i| setting(&defs[i], i == turned));
+            for _ in 0..441 {
+                knobs.glide(&defs, &mut vm);
+            }
             for (i, def) in defs.iter().enumerate() {
                 let shown = setting(def, i == turned);
                 let shown = match def {
@@ -872,6 +952,39 @@ mod tests {
                     def.id()
                 );
             }
+        }
+    }
+
+    /// A knob the host moves in stairs reaches the engine as a ramp as long as
+    /// the block, in steps too small to hear, and ends where the host has it.
+    /// A new engine starts with its knobs in place.
+    #[test]
+    fn automation_glides() {
+        let defs = param_defs();
+        const BLOCK: usize = 1024;
+        for (turned, def) in defs.iter().enumerate().filter(|(_, d)| glides(d.param())) {
+            let ParamDef::Float(f) = def else { panic!("`{}` has no in-between", def.id()) };
+            let (from, to) = (f.min + (f.max - f.min) * 0.25, f.min + (f.max - f.min) * 0.75);
+            let mut vm = VoiceManager::new(44100.0, 1);
+            let mut knobs = Knobs::new(&defs);
+            let set = |v: f32| {
+                let defs = &defs;
+                move |i: usize| if i == turned { v } else { defs[i].default_value() }
+            };
+            let held = |vm: &VoiceManager| def.param().read(&vm.params).unwrap();
+            knobs.turn(&defs, &mut vm, BLOCK, set(from));
+            assert_eq!(held(&vm), from, "`{}` starts elsewhere", def.id());
+
+            knobs.turn(&defs, &mut vm, BLOCK, set(to));
+            let mut last = from;
+            for _ in 0..BLOCK {
+                knobs.glide(&defs, &mut vm);
+                let v = held(&vm);
+                let step = (v - last) / (to - from);
+                assert!((-1e-4..0.01).contains(&step), "`{}` jumps from {last} to {v}", def.id());
+                last = v;
+            }
+            assert_eq!(last, to, "`{}` never arrives", def.id());
         }
     }
 
