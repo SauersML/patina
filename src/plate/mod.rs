@@ -317,6 +317,8 @@ struct Plate {
     /// took, and the energy (`kept`) that is a share of
     given: f64,
     whole: f64,
+    /// for how many samples more a blow may bend the plate further
+    watch: usize,
     p: Vec<Lane>,
     y: Vec<Lane>,
     grad: Vec<Lane>,
@@ -383,6 +385,7 @@ impl Plate {
             most: 0.0,
             given: 0.0,
             whole: 0.0,
+            watch: 0,
             p: vec![Lane([0.0; 16]); nl / 16],
             y: vec![Lane([0.0; 16]); nl / 16],
             grad: vec![Lane([0.0; 16]); nl / 16],
@@ -718,6 +721,8 @@ impl PlateInstrument {
             .collect();
         // a big soft beater is a heavy one
         let momentum = BLOW * (1.0 - 0.65 * hard) * vel.powf(1.5) * 2.0 * PI * self.plates[i].hz;
+        // (it is bent the furthest a quarter of a swing after a short blow)
+        self.plates[i].watch = len + (self.sr / (4.0 * self.plates[i].hz)) as usize;
         self.plates[i].blows.push(Blow {
             shape,
             n: 0,
@@ -932,7 +937,12 @@ impl PlateInstrument {
                 self.configure(i);
             }
         }
-        if n % 64 != 0 {
+        // (a blow may stretch the plate within a few samples: noticed later, the
+        // stretching would start with a jump, whose energy nobody struck)
+        let q = &mut self.plates[i];
+        let watched = q.watch > 0 && !q.stretching && bloom > 0.0;
+        q.watch = q.watch.saturating_sub(1);
+        if n % 64 != 0 && !watched {
             return;
         }
         let modes = self.modes.clone();
@@ -986,6 +996,10 @@ impl PlateInstrument {
         // free motion
         swing(&mut q.next[..m], &q.b[..m], &q.q[..m], &q.a[..m], &q.q1[..m]);
         let k2 = k * k;
+        if q.stretching && !q.blows.is_empty() {
+            // (the energy is just coming in: see `given`)
+            q.whole = q.kept(k2);
+        }
         for blow in &mut q.blows {
             let s = (PI * (blow.n as f64 + 0.5) / blow.len as f64).sin();
             let f = k2 * blow.amp * s * s;
@@ -1203,6 +1217,31 @@ mod tests {
         let early = kept(&p);
         run(&mut p, 1.3);
         assert!(kept(&p) < 0.8 * early, "{:e} after {early:e}", kept(&p));
+    }
+
+    /// The mallet gives a plate its energy and the stretching adds none: a
+    /// short blow leaves about as much in a plate that stretches as in one
+    /// that does not. Noticed up to 64 samples late, the stretching came on
+    /// top, with several times as much.
+    #[test]
+    fn a_plate_is_as_loud_as_it_was_struck() {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        for (key, hard) in [(45, 0.35), (60, 0.5), (81, 0.8)] {
+            let left = |bloom: f64| {
+                let mut p = PlateInstrument::new(&spec, 48000.0);
+                p.p.hard = hard;
+                p.p.bloom = bloom;
+                p.note_on(key, semitones_up(key), 0.8);
+                while !p.plates[0].blows.is_empty() {
+                    p.render(0.0);
+                }
+                run(&mut p, 0.002);
+                assert_eq!(p.plates[0].stretching, bloom > 0.0);
+                p.plates[0].kept(1.0 / (p.sr * p.sr))
+            };
+            let more = left(1.0) / left(0.0);
+            assert!((0.8..1.25).contains(&more), "key {key}, hard {hard}: x{more:.2}");
+        }
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
