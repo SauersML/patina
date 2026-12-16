@@ -572,6 +572,7 @@ const EXCLUDED: &[Param] = &[
     Param::Dist,
     Param::DistMode,
     Param::DistMix,
+    Param::Ott,
     Param::EqLow,
     Param::EqLowFreq,
     Param::EqMid,

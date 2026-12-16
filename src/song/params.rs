@@ -278,6 +278,9 @@ param_table! {
     Dist:            "dist",           None,      (0.0, 1.0, Lin);
     DistMode:        "dist_mode",      None,      (0.0, 4.0, Step);
     DistMix:         "dist_mix",       None,      (0.0, 1.0, Lin);
+    // Three bands behind the drive, each pulled towards the same level
+    // (inserts::Ott): how far, 0 = out
+    Ott:             "ott",            None,      (0.0, 1.0, Lin);
     // The strip's three-band EQ, before the drive: gains in dB (0 = the
     // band is out), corners in Hz, the mid band's Q
     EqLow:           "eq_low",         None,      (-24.0, 24.0, Lin);
@@ -834,6 +837,7 @@ impl Param {
             | Param::Dist
             | Param::DistMode
             | Param::DistMix
+            | Param::Ott
             | Param::EqLow
             | Param::EqLowFreq
             | Param::EqMid
@@ -1249,6 +1253,7 @@ impl Param {
                 | P::Dist
                 | P::DistMode
                 | P::DistMix
+                | P::Ott
                 | P::EqLow
                 | P::EqLowFreq
                 | P::EqMid
