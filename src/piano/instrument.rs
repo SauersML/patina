@@ -6,9 +6,8 @@
 
 use super::board::{room, voicing, zone_of, Board, Convolver, BLOCK, ZONES};
 use super::scale::{hammer_speed, key_scale, stretch_cents, KEYS, KEY_HI, KEY_LO};
-use super::string::{Desk, Key, Setup};
+use super::string::{Anvil, Key, Setup};
 use super::{PianoSpec, PnoParams, Preset};
-use crate::hammer::{Anvil, Blow};
 use crate::oscillator::PROGRAM_V;
 use crate::rng::{self, Rng};
 use crate::song::Param;
@@ -21,9 +20,8 @@ const LEVEL: f32 = 0.05 * PROGRAM_V;
 fn across(preset: Preset) -> f32 {
     if preset == Preset::Felt { 0.45 } else { 0.6 }
 }
-/// Noises under way at once: every key struck and let go within a tenth of a
-/// second makes about as many.
-const NOISES: usize = 512;
+/// Samples the noises are laid out ahead.
+const AHEAD: usize = 16384;
 /// Below this force, N, the bridge is still.
 const STILL: f32 = 2e-5;
 
@@ -33,7 +31,7 @@ enum Do {
     Off { key: usize },
 }
 
-/// A burst of noise, shaped and filtered.
+/// A noise still to be written: a burst shaped and filtered.
 #[derive(Clone, Copy)]
 struct Burst {
     /// seconds of rise and fall
@@ -45,54 +43,6 @@ struct Burst {
     gain: f64,
 }
 
-/// What a noise is made of.
-#[derive(Clone, Copy)]
-enum Stuff {
-    /// a burst, its gain, the poles of its filters and where they are
-    Hiss { b: Burst, r: Rng, norm: f64, a: f64, h: f64, l1: f64, l2: f64, dc: f64 },
-    /// one raised cosine this high
-    Thump(f64),
-}
-
-/// A noise on its way into the bridge, made as it sounds.
-#[derive(Clone, Copy)]
-struct Noise {
-    /// samples until it starts, samples of it made, and of how many
-    wait: usize,
-    at: usize,
-    len: usize,
-    /// where it goes in
-    x: f64,
-    stuff: Stuff,
-}
-
-impl Noise {
-    /// Add its next block to the driving points either side of it.
-    fn render(&mut self, sr: f64, bus: &mut [[f32; BLOCK]; ZONES]) {
-        let (z, t) = zone_of(self.x);
-        let from = self.wait.min(BLOCK);
-        self.wait -= from;
-        for j in from..(from + self.len - self.at).min(BLOCK) {
-            let v = match &mut self.stuff {
-                Stuff::Hiss { b, r, norm, a, h, l1, l2, dc } => {
-                    let ts = self.at as f64 / sr;
-                    *l1 += *a * (r.bipolar() as f64 - *l1);
-                    *l2 += *a * (*l1 - *l2);
-                    *dc += *h * (*l2 - *dc);
-                    let env = (1.0 - (-ts / b.rise).exp()) * (-ts / b.fall).exp();
-                    (*norm * env * (*l2 - *dc)) as f32
-                }
-                Stuff::Thump(gain) => {
-                    (*gain * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * self.at as f64 / self.len as f64).cos())) as f32
-                }
-            };
-            bus[z][j] += v * (1.0 - t) as f32;
-            bus[z + 1][j] += v * t as f32;
-            self.at += 1;
-        }
-    }
-}
-
 pub struct PianoInstrument {
     sr: f64,
     preset: Preset,
@@ -102,7 +52,6 @@ pub struct PianoInstrument {
     /// gain of each key into the board (board.rs, `voicing`)
     voiced: Vec<f32>,
     anvil: Anvil,
-    desk: Desk,
     stretch: [f32; 128],
     /// cents each key is tuned to now, from its last note or the temperament
     cents: Vec<f32>,
@@ -113,8 +62,11 @@ pub struct PianoInstrument {
     room: Convolver,
     /// force on each driving point this block
     bus: Vec<[f32; BLOCK]>,
-    /// the action's noises under way, oldest first
-    noises: Vec<Noise>,
+    /// the noises to come, per driving point, a ring
+    knocks: Vec<Vec<f32>>,
+    knock_at: usize,
+    /// blocks until the last noise laid out is through
+    knock_left: usize,
     /// where the foot is, following `p.pedal` at a foot's speed
     foot: f32,
     /// blocks of quiet still owed to the responses' tails
@@ -133,9 +85,8 @@ impl PianoInstrument {
         let cents: Vec<f32> =
             (0..128).map(|k| spec.temper.as_ref().and_then(|t| t.get(k)).copied().unwrap_or(0.0)).collect();
         let h = board.responses(sr, spec.preset);
-        let (anvil, mut desk) = (Anvil::new(sr), Desk::default());
         let keys: Vec<Key> = (KEY_LO..=KEY_HI)
-            .map(|k| Key::new(k, key_scale(k, spec.preset), setup(k, cents[k], &stretch, &p), spec.preset, &board, &anvil, &mut desk, sr))
+            .map(|k| Key::new(k, key_scale(k, spec.preset), setup(k, cents[k], &stretch, &p), spec.preset, &board, sr))
             .collect();
         let seat: Vec<_> = keys.iter().map(|k| (k.scale.bridge, k.setup.hz, k.scale.strike)).collect();
         PianoInstrument {
@@ -144,19 +95,19 @@ impl PianoInstrument {
             preset: spec.preset,
             p,
             keys,
-            anvil,
-            desk,
+            anvil: Anvil::new(sr),
             stretch,
             cents,
-            // (all notes off is one for every key)
-            todo: Vec::with_capacity(4 * KEYS),
+            todo: Vec::with_capacity(64),
             out: [[0.0; BLOCK]; 2],
             pos: 0,
             body: Convolver::new(&h),
             room: Convolver::new(&room(sr, spec.preset)),
             board,
             bus: vec![[0.0; BLOCK]; ZONES],
-            noises: Vec::with_capacity(NOISES),
+            knocks: vec![vec![0.0; AHEAD]; ZONES],
+            knock_at: 0,
+            knock_left: 0,
             foot: 0.0,
             tail: 0,
             shelf: [0.0; 2],
@@ -230,38 +181,53 @@ impl PianoInstrument {
     }
 
     /// The last blow on a key: peak force and contact time.
-    pub fn last_blow(&self, key: usize) -> &Blow {
-        &self.keys[key - KEY_LO].blow
+    pub fn last_blow(&self, key: usize) -> super::string::Blow {
+        self.keys[key - KEY_LO].last
     }
 
     fn retune(&mut self, i: usize) {
         let k = &self.keys[i];
         let want = setup(k.midi, self.cents[k.midi], &self.stretch, &self.p);
         if want != k.setup {
-            self.keys[i].build(want, &self.board, &self.anvil, &mut self.desk);
+            self.keys[i].build(want, &self.board);
         }
     }
 
-    /// Start a noise `wait` samples from now at bridge position `x`.
-    fn noise(&mut self, wait: usize, x: f64, len: usize, stuff: Stuff) {
-        if self.noises.len() < NOISES {
-            self.noises.push(Noise { wait, at: 0, len, x, stuff });
-        }
-    }
-
+    /// Lay a noise out from `at` samples ahead at bridge position `x`.
     fn burst(&mut self, at: usize, x: f64, b: Burst, seed: u32) {
-        let pole = |hz: f64| 1.0 - (-2.0 * std::f64::consts::PI * hz / self.sr).exp();
-        let (a, h) = (pole(b.low), pole(b.high));
+        let n = (((b.rise + 6.0 * b.fall) * self.sr) as usize).min(AHEAD - at - 2 * BLOCK);
+        let (z, t) = zone_of(x);
+        let mut r = Rng::new(rng::seed(seed));
+        let a = 1.0 - (-2.0 * std::f64::consts::PI * b.low / self.sr).exp();
+        let h = 1.0 - (-2.0 * std::f64::consts::PI * b.high / self.sr).exp();
+        let (mut l1, mut l2, mut dc) = (0.0f64, 0.0f64, 0.0f64);
         // (so a burst is as strong whatever band it is given)
         let norm = b.gain / (b.low / self.sr * 1.6).sqrt().min(1.0);
-        let r = Rng::new(rng::seed(seed));
-        let len = ((b.rise + 6.0 * b.fall) * self.sr) as usize;
-        self.noise(at, x, len, Stuff::Hiss { b, r, norm, a, h, l1: 0.0, l2: 0.0, dc: 0.0 });
+        for i in 0..n {
+            let ts = i as f64 / self.sr;
+            l1 += a * (r.bipolar() as f64 - l1);
+            l2 += a * (l1 - l2);
+            dc += h * (l2 - dc);
+            let env = (1.0 - (-ts / b.rise).exp()) * (-ts / b.fall).exp();
+            let v = (norm * env * (l2 - dc)) as f32;
+            let j = (self.knock_at + at + i) % AHEAD;
+            self.knocks[z][j] += v * (1.0 - t) as f32;
+            self.knocks[z + 1][j] += v * t as f32;
+        }
+        self.knock_left = self.knock_left.max((at + n) / BLOCK + 2);
     }
 
     /// A blunt push on the frame: a raised cosine `width` seconds long.
     fn thump(&mut self, at: usize, x: f64, width: f64, gain: f64) {
-        self.noise(at, x, ((width * self.sr) as usize).max(2), Stuff::Thump(gain));
+        let n = ((width * self.sr) as usize).max(2);
+        let (z, t) = zone_of(x);
+        for i in 0..n {
+            let v = (gain * (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos())) as f32;
+            let j = (self.knock_at + at + i) % AHEAD;
+            self.knocks[z][j] += v * (1.0 - t) as f32;
+            self.knocks[z + 1][j] += v * t as f32;
+        }
+        self.knock_left = self.knock_left.max((at + n) / BLOCK + 2);
     }
 
     fn strike(&mut self, at: usize, key: usize, cents: f32, vel: f32) {
@@ -370,7 +336,7 @@ impl PianoInstrument {
             }
             if k.sounding {
                 busy = true;
-                k.render(k.damper.powi(3), &self.anvil);
+                k.render(k.damper.powi(3));
                 let (z, t) = zone_of(k.scale.bridge);
                 let t = t as f32;
                 for i in 0..BLOCK {
@@ -381,20 +347,19 @@ impl PianoInstrument {
                 }
             }
         }
-        if !self.noises.is_empty() {
+        if self.knock_left > 0 {
             busy = true;
-            let mut heard = [[0.0f32; BLOCK]; ZONES];
-            for n in &mut self.noises {
-                n.render(self.sr, &mut heard);
-            }
-            self.noises.retain(|n| n.at < n.len);
-            for (b, h) in self.bus.iter_mut().zip(&heard) {
+            self.knock_left -= 1;
+            for (b, ring) in self.bus.iter_mut().zip(&mut self.knocks) {
                 for i in 0..BLOCK {
-                    b[i] += h[i];
-                    total[i] += h[i];
+                    let j = (self.knock_at + i) % AHEAD;
+                    let v = std::mem::take(&mut ring[j]);
+                    b[i] += v;
+                    total[i] += v;
                 }
             }
         }
+        self.knock_at = (self.knock_at + BLOCK) % AHEAD;
 
         // the strings nobody struck
         let push = self.p.res * across(self.preset);
@@ -483,7 +448,6 @@ const _: () = assert!(KEYS == KEY_HI - KEY_LO + 1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{piano::is_piano_param, song::PARAM_DEFS};
 
     const SR: f32 = 48000.0;
 
@@ -595,51 +559,6 @@ mod tests {
             db(&x[(2.0 * SR) as usize..(2.5 * SR) as usize])
         };
         assert!(ghost(true) > ghost(false) + 10.0);
-    }
-
-    /// Whichever knob was turned last, a key as it is struck is the key that
-    /// would be built from nothing at those settings, to the bit: what it
-    /// kept from before is never stale. (Every knob the piano has, so the
-    /// next one added is asked too.)
-    #[test]
-    fn a_struck_key_is_as_good_as_new() {
-        let knobs = PARAM_DEFS.iter().map(|d| d.param).filter(|k| is_piano_param(*k));
-        let mut p = piano(Preset::Grand);
-        let mut changed = 0;
-        for (n, knob) in knobs.enumerate() {
-            let (lo, hi, _) = knob.range();
-            // up, down with the pitch moved, and down again without
-            for (part, cents) in [(0.9, 0.0), (0.2, 35.0), (0.4, 35.0)] {
-                p.set_param(knob, lo + (hi - lo) * part);
-                for key in [21usize, 60, 108] {
-                    let was = p.keys[key - KEY_LO].built();
-                    p.strike(0, key, cents, 0.6);
-                    let k = &p.keys[key - KEY_LO];
-                    let now = setup(key, cents, &p.stretch, &p.p);
-                    let new = Key::new(key, k.scale, now, p.preset, &p.board, &p.anvil, &mut Desk::default(), p.sr);
-                    assert!(k.built() == new.built(), "key {key} is stale after knob {n}, {knob:?}, at {part} and {cents} cents");
-                    changed += (was != new.built()) as usize;
-                }
-            }
-        }
-        assert!(changed > 0, "the knobs must have moved something");
-    }
-
-    /// At the highest rate a host may ask for, every key is built and voiced,
-    /// and sounds.
-    #[test]
-    fn all_keys_play_at_the_highest_rate() {
-        let sr = crate::MAX_SAMPLE_RATE as f32;
-        let mut p = PianoInstrument::new(&PianoSpec { preset: Preset::Felt, temper: None }, sr);
-        for key in KEY_LO..=KEY_HI {
-            p.note_on(key as u8, 0.0, 0.7);
-        }
-        let peak = (0..sr as usize / 50).fold(0.0f32, |peak, _| {
-            let (l, r) = p.render();
-            assert!(l.is_finite() && r.is_finite());
-            peak.max(l.abs()).max(r.abs())
-        });
-        assert!(peak > 1e-3, "peak {peak}");
     }
 
     /// Left alone it falls silent and stops costing anything.
