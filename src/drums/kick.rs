@@ -139,7 +139,8 @@ impl Kick {
         self.since = 0.0;
         self.carry = self.last;
         self.amp = 0.55 + 0.45 * self.accent;
-        // Decay: the panel's range, stretched at the top to 2.5 s (CHOICE)
+        // DECAY: C8 0.33 µF through R58 47 k and VR5 0 to 1 M makes a T60 of
+        // 0.11 to 2.4 s (DERIVED).
         let t60 = 0.10 * 25.0f32.powf(self.decay);
         self.amp_coef = rc_coef(t60 / 6.91, self.sample_rate);
         self.sweep_env = 1.0;
@@ -148,6 +149,8 @@ impl Kick {
         self.click = self.attack * (0.12 + 0.88 * hard);
         self.pulse = self.click;
         self.bias_stage();
+        // The old drum fades in `carry`; the shaper must not average it in too.
+        self.shaper.seed(self.bias);
     }
 
     /// The oscillator's pitch now, in Hz.
@@ -263,20 +266,23 @@ mod tests {
         assert!(held(&soft) < 0.8 * held(&hard));
     }
 
-    /// Restarting under a ringing drum must not step.
+    /// Restarting under a ringing drum must not step, wherever in its cycle
+    /// the new hit falls.
     #[test]
     fn a_retriggered_kick_does_not_step() {
-        let mut dm = DrumMachine::new(SR);
-        dm.set_bd_attack(0.0);
-        dm.trigger(DrumVoice::Kick, 1.0);
-        let mut last = 0.0;
-        for n in 0..4800 {
-            if n == 2000 {
-                dm.trigger(DrumVoice::Kick, 1.0);
+        for again in (1500..3000).step_by(50) {
+            let mut dm = DrumMachine::new(SR);
+            dm.set_bd_attack(0.0);
+            dm.trigger(DrumVoice::Kick, 1.0);
+            let mut last = 0.0;
+            for n in 0..again + 100 {
+                if n == again {
+                    dm.trigger(DrumVoice::Kick, 1.0);
+                }
+                let x = dm.render_next().0;
+                assert!((x - last).abs() < 0.35, "a step of {} V at sample {n}, hit again at {again}", x - last);
+                last = x;
             }
-            let x = dm.render_next().0;
-            assert!((x - last).abs() < 0.35, "a step of {} V at sample {n}", x - last);
-            last = x;
         }
     }
 }
