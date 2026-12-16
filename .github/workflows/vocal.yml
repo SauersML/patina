@@ -44,7 +44,7 @@ jobs:
         run: |
           command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
           mkdir -p vox out
-          ua="patina-ci/1.0 (https://github.com/SauersML/patina)"
+          ua="audio-study/1.0"
           get() { curl -sSfL --retry 3 --retry-delay 5 -A "$ua" -e "$3" -o "$1" "$2" || echo "could not fetch $1"; }
           get vox/cit.wav "https://commons.wikimedia.org/wiki/Special:FilePath/Citation_sound_effect_-_the_English_word_citation_sung_by_a_soprano_singer.wav"
           get vox/twinkle.ogg "https://commons.wikimedia.org/wiki/Special:FilePath/Twinkle_Twinkle_Little_Star_-_sung_with_full_lyrics.ogg"
