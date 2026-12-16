@@ -212,6 +212,13 @@ impl Knobs {
     }
 }
 
+/// Seconds from a note to its sound, as `value` has the knobs set. A host that
+/// is told plays the track that much earlier, in time with the others.
+pub fn latency_seconds(value: impl Fn(Param) -> f32) -> f32 {
+    use Param::{TapeAge, TapeDrive, TapeFlutter, TapeWow};
+    crate::tape::Tape::delay_s([TapeWow, TapeFlutter, TapeDrive, TapeAge].map(value).iter().sum())
+}
+
 /// Seconds until the sound is 60 dB down after the last key is up, as `value`
 /// has the knobs set: the note rings out, then its echoes, then the room after
 /// the last of those. A host that asks keeps the plugin running, or a bounce
@@ -845,6 +852,40 @@ mod tests {
                     def.id()
                 );
             }
+        }
+    }
+
+    /// Whichever tape knob is up, a pulse comes out as late as hosts are told.
+    #[test]
+    fn the_tape_is_as_late_as_hosts_are_told() {
+        const SR: f32 = 48000.0;
+        const PULSE: usize = 24;
+        type Turn = fn(&mut crate::tape::Tape, f32);
+        let knobs: [(Param, Turn); 4] = [
+            (Param::TapeWow, |t, v| t.set_wow(v)),
+            (Param::TapeFlutter, |t, v| t.set_flutter(v)),
+            (Param::TapeDrive, |t, v| t.set_drive(v)),
+            (Param::TapeAge, |t, v| t.set_age(v)),
+        ];
+        assert_eq!(latency_seconds(|_| 0.0), 0.0);
+        for (knob, turn) in knobs {
+            let mut tape = crate::tape::Tape::new(SR);
+            turn(&mut tape, 0.2);
+            for _ in 0..9600 {
+                tape.process(0.0, 0.0);
+            }
+            let mut loudest = (0, 0.0f32);
+            for n in 0..960 {
+                let phase = (n as f32 + 0.5) / PULSE as f32;
+                let x = if n < PULSE { 0.5 * (std::f32::consts::PI * phase).sin() } else { 0.0 };
+                let y = tape.process(x, x).0.abs();
+                if y > loudest.1 {
+                    loudest = (n, y);
+                }
+            }
+            let late = (loudest.0 as f32 - PULSE as f32 / 2.0) / SR;
+            let told = latency_seconds(|p| if p == knob { 0.2 } else { 0.0 });
+            assert!((late - told).abs() < 5e-4, "{}: {late} s late, told {told} s", knob.name());
         }
     }
 

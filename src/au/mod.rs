@@ -31,6 +31,7 @@ use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::host_params::{self, ChoiceDef, Display, Knobs, ParamDef, PITCH_BEND_SEMITONES};
+use crate::song::Param;
 use crate::voice_manager::VoiceManager;
 
 /// Built with PATINA_TEST=1: "Patina Test", a plugin of its own that can sit
@@ -139,6 +140,8 @@ struct UnitState {
     offline_render: u32,
     should_allocate: u32,
     host_callbacks: Vec<u8>,
+    /// Seconds (see `tell_latency`).
+    told_latency: f64,
 }
 
 struct AuUnit {
@@ -189,6 +192,7 @@ impl AuUnit {
                 offline_render: 0,
                 should_allocate: 1,
                 host_callbacks: Vec::new(),
+                told_latency: 0.0,
             }),
             listeners: Mutex::new(Vec::new()),
             notifies: Mutex::new(Vec::new()),
@@ -220,10 +224,26 @@ impl AuUnit {
     }
 
     fn tail_seconds(&self) -> f64 {
-        host_params::tail_seconds(|p| {
-            let at = self.defs.iter().position(|d| d.param() == p);
-            at.map_or(0.0, |i| self.value(i))
-        }) as f64
+        host_params::tail_seconds(|p| self.value_of(p)) as f64
+    }
+
+    fn latency_seconds(&self) -> f64 {
+        host_params::latency_seconds(|p| self.value_of(p)) as f64
+    }
+
+    fn value_of(&self, param: Param) -> f32 {
+        let at = self.defs.iter().position(|d| d.param() == param);
+        at.map_or(0.0, |i| self.value(i))
+    }
+
+    /// Tell the host if the latency is not what it was last told. Not from the
+    /// render thread, and with no lock held: the host asks right back.
+    fn tell_latency(&self) {
+        let now = self.latency_seconds();
+        let told = std::mem::replace(&mut self.state.lock().told_latency, now);
+        if told != now {
+            self.notify_property(kAudioUnitProperty_Latency, kAudioUnitScope_Global, 0);
+        }
     }
 
     /// Send the engine the parameter values that moved (render thread, or
@@ -653,6 +673,8 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     };
     unit.apply_params(&mut engine);
     st.engine = Some(engine);
+    drop(st);
+    unit.tell_latency();
     noErr
 }
 
@@ -772,7 +794,7 @@ unsafe extern "C" fn au_get_property(
             };
             write_out(count, out_data, io_size)
         }
-        kAudioUnitProperty_Latency => write_out(0.0f64, out_data, io_size),
+        kAudioUnitProperty_Latency => write_out(unit.latency_seconds(), out_data, io_size),
         kAudioUnitProperty_SupportedNumChannels => write_out(
             AUChannelInfo {
                 inChannels: 0,
@@ -916,6 +938,7 @@ unsafe extern "C" fn au_set_property(
             if status == noErr {
                 unit.notify_property(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
                 unit.notify_property(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
+                unit.tell_latency();
             }
             status
         }
@@ -1017,6 +1040,7 @@ unsafe extern "C" fn au_set_property(
             }
             unit.notify_property(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
             unit.notify_property(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
+            unit.tell_latency();
             noErr
         }
         kAudioUnitProperty_HostCallbacks => {
@@ -1204,6 +1228,10 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
         }
     }
     drop(retired);
+    // A tape knob turned while the song played is told here, at the stop. The
+    // listeners may be called: Apple tells hosts to keep AudioUnitReset off
+    // the realtime thread (AUComponent.h).
+    unit.tell_latency();
     noErr
 }
 
@@ -1996,6 +2024,54 @@ mod tests {
         }
         assert_eq!(pick(crate::patch::FACTORY.len() as i32), kAudioUnitErr_InvalidPropertyValue);
         assert_eq!(pick(-1), noErr);
+    }
+
+    /// The tape plays 6 ms behind. The next reset tells the host, once, and
+    /// the host may ask how late from inside that call.
+    #[test]
+    fn the_host_is_told_how_late_the_tape_is() {
+        struct Host {
+            unit: *mut c_void,
+            heard: std::cell::RefCell<Vec<f64>>,
+        }
+        unsafe fn ask(unit: *mut c_void) -> f64 {
+            let (mut seconds, mut size) = (-1.0f64, size_of::<f64>() as u32);
+            let status = au_get_property(
+                unit,
+                kAudioUnitProperty_Latency,
+                kAudioUnitScope_Global,
+                0,
+                &mut seconds as *mut f64 as *mut c_void,
+                &mut size,
+            );
+            assert_eq!(status, noErr);
+            seconds
+        }
+        unsafe extern "C" fn listen(
+            host: *mut c_void,
+            _unit: AudioComponentInstance,
+            _prop: AudioUnitPropertyID,
+            _scope: AudioUnitScope,
+            _elem: AudioUnitElement,
+        ) {
+            let host = &*(host as *const Host);
+            host.heard.borrow_mut().push(ask(host.unit));
+        }
+        let u = TestUnit::initialized();
+        let host = Host { unit: u.0, heard: Default::default() };
+        let data = &host as *const Host as *mut c_void;
+        unsafe {
+            au_add_property_listener(u.0, kAudioUnitProperty_Latency, listen, data);
+            assert_eq!(ask(u.0), 0.0);
+            let at = u.unit().defs.iter().position(|d| d.id() == "tape_wow").unwrap();
+            u.unit().set_value(at, 0.5);
+            assert!((ask(u.0) - 0.006).abs() < 1e-6);
+            assert!(host.heard.borrow().is_empty());
+            for _ in 0..2 {
+                assert_eq!(au_reset(u.0, kAudioUnitScope_Global, 0), noErr);
+                assert_eq!(*host.heard.borrow(), [ask(u.0)]);
+            }
+        }
     }
 
     /// A long echo is still going after the 4 s this always used to say.
