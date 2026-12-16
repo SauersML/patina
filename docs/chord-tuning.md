@@ -45,7 +45,7 @@ Only chords that are written down are touched. The code is
 
 The test adds up single notes of patina's own guitars and pianos, so the chord
 with one note really played differently is known. Real recordings can't be
-checked that way. Distance: the mean difference in level over all
+checked that way, and none is measured with these settings yet. Distance: the mean difference in level over all
 time-frequency cells that can be heard, in dB. "Best" is the same edit made on
 the lone note before the notes were added up: what separation without a fault
 would give. "One note muted" is the distance to the chord really played
@@ -55,18 +55,18 @@ are moved by a semitone.
 
 | 16 chords of the | untouched | edited | best | one note muted |
 |---|---|---|---|---|
-| steel guitar | 5.4 | 2.4 | 2.0 | 1.1 |
-| nylon guitar | 4.5 | 2.1 | 1.8 | 1.2 |
+| steel guitar | 5.4 | 2.4 | 1.9 | 1.1 |
+| nylon guitar | 4.5 | 2.1 | 1.8 | 1.1 |
 | grand piano | 4.8 | 2.8 | 2.5 | 1.1 |
-| felt piano | 4.7 | 2.6 | 2.2 | 0.9 |
-| all four: octaves only | 6.9 | 4.1 | 2.8 | 3.3 |
+| felt piano | 4.7 | 2.6 | 2.2 | 0.8 |
+| all four: octaves only | 6.9 | 4.1 | 2.7 | 3.3 |
 
 - The partials of the notes nobody asked to change, where no changed one lies
-  within 12 Hz, moved by 0.01 to 0.04 dB (r.m.s.) and by 1.2 dB at worst, in one
-  piano chord with a lot of room. A chord with no edit comes out sample for
+  within 12 Hz, moved by 0.02 dB or less (r.m.s., mean of 16 chords) and by
+  0.7 dB at worst, in one piano chord with a lot of room. A chord with no edit comes out sample for
   sample as it went in.
 - What stays behind: four of these chords were looked at partial by partial,
-  three seconds each. In every one, a partial of the old note stays at 10 to
+  three seconds each, before the last change to the prior. In every one, a partial of the old note stays at 10 to
   25 dB under the chord where the chord really played has it 25 to 51 dB lower.
   In three of the four, another note has a partial within a few Hz of it.
 - Octaves are the weak spot. Every partial of the upper note lies on one of
@@ -92,20 +92,20 @@ one or all of them are changed (2); six strums come half a second apart (1).
 
 | 7 takes of the | untouched | edited | best | one note muted |
 |---|---|---|---|---|
-| steel guitar | 3.4 | 2.0 | 1.7 | 0.7 |
-| nylon guitar | 2.9 | 1.0 | 0.7 | 0.6 |
+| steel guitar | 3.4 | 1.9 | 1.7 | 0.6 |
+| nylon guitar | 2.9 | 0.9 | 0.7 | 0.5 |
 | grand piano | 2.8 | 1.2 | 1.0 | 0.6 |
-| felt piano | 2.6 | 1.3 | 1.1 | 0.6 |
+| felt piano | 2.6 | 1.3 | 1.1 | 0.5 |
 
 - A muted note that the next strum ends leaves nothing behind after it. Where the
-  note would ring on, or is struck again, the 0.3 s after a strum are off by 12 to
-  38 dB under what sounds there, worst with a steel guitar's lowest note.
+  note would ring on, or is struck again, the error in the 0.3 s after a strum
+  is 12 to 41 dB under what sounds there, worst with a steel guitar's lowest note.
 - The last 60 ms before the next strum are less clean than the rest: in the worst
-  20 ms of them the error is 4 to 29 dB under all that sounds, against 14 to 46 dB
-  0.4 s earlier. With the lowest note it is 3 to 7 dB, and on the grand piano as
-  loud as the rest.
-- Hardest with one note muted: the lowest note ringing on, 1.4 to 1.8 dB, and
-  strumming twice a second, 0.8 to 1.2. The other five takes: 0.2 to 0.7.
+  20 ms of them the error is 3 to 27 dB under all that sounds, against 13 to 45 dB
+  0.4 s earlier. With the lowest note it is 2 to 7 dB under, and on the grand
+  piano 2 dB louder than all that sounds. Why is not known.
+- Hardest with one note muted: the lowest note ringing on, 1.3 to 1.7 dB, and
+  strumming twice a second, 0.8 to 1.0. The other five takes: 0.1 to 0.6.
 
 ## Limits
 
