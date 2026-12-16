@@ -307,6 +307,14 @@ pub const LARGE_DIAL: Dial = Dial {
     cap: 27.0,
     words: 13.5,
 };
+/// For the bar at the top, without words of its own.
+pub const BAR_DIAL: Dial = Dial {
+    cell: vec2(44.0, 44.0),
+    center: 22.0,
+    groove: 18.5,
+    cap: 13.0,
+    words: 12.0,
+};
 /// The one knob a part of the page is about.
 pub const HERO_DIAL: Dial = Dial {
     cell: vec2(160.0, 191.0),
