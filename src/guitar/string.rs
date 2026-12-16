@@ -895,7 +895,7 @@ impl GString {
             let mut raised = false;
             // Every fret reads the same string until one of them pushes it:
             // `FRETS` at a time, each its own sum
-            let (mut sums, mut fresh) = ([(0.0, 0.0); FRETS], 0..0);
+            let (mut sums, mut fresh) = ([0.0; FRETS], 0..0);
             for j in 0..self.nbuzz {
                 let b = self.buzz[j];
                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
@@ -907,10 +907,9 @@ impl GString {
                         let j = (j + f).min(BUZZ_FRETS - 1);
                         &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k]
                     });
-                    sums = dot2_rows(rows, &self.qz[..k], &self.qz1[..k]);
+                    sums = dot_rows(rows, &self.qz[..k]);
                 }
-                let (zn, zo) = sums[j - fresh.start];
-                let (zn, zo) = (wend + zn, wend + zo);
+                let zn = wend + sums[j - fresh.start];
                 // a fret moved up under the string rises only as far as
                 // the string has left it room (see the header)
                 let mut clear = b.clear;
@@ -923,6 +922,8 @@ impl GString {
                 if pen <= 0.0 {
                     continue;
                 }
+                // (where it was a sample ago: only a fret it touches asks)
+                let zo = wend + dot_rows([sv], &self.qz1[..k])[0];
                 let f = (self.kc * pen - self.rc * (zn - zo) / dt)
                     / (1.0 + self.kc * b.compliance + self.rc * b.compliance / dt);
                 if f <= 0.0 {
@@ -1488,41 +1489,35 @@ const LANES: usize = 4;
 /// Frets measured against the string at once.
 const FRETS: usize = 4;
 
-/// (sum w a, sum w b) for each row of weights w, in LANES interleaved
-/// partial sums, added pairwise, then the tail: a fixed order, SIMD. A sum
-/// waits on its own last addition, so four rows take little longer than one.
+/// sum w a for each row of weights w, in LANES interleaved partial sums,
+/// added pairwise, then the tail: a fixed order, SIMD. A sum waits on its
+/// own last addition, so four rows take little longer than one.
 #[inline(always)]
-fn dot2_rows(w: [&[f64]; FRETS], a: &[f64], b: &[f64]) -> [(f64, f64); FRETS] {
+fn dot_rows<const N: usize>(w: [&[f64]; N], a: &[f64]) -> [f64; N] {
     let k = a.len();
     let whole = k - k % LANES;
-    let (b, w) = (&b[..k], w.map(|w| &w[..k]));
+    let w = w.map(|w| &w[..k]);
     let at = |v: &[f64], i: usize| -> [f64; LANES] { v[i..i + LANES].try_into().unwrap() };
-    let mut s = [[0.0f64; LANES]; 2 * FRETS];
+    let mut s = [[0.0f64; LANES]; N];
     for i in (0..whole).step_by(LANES) {
-        let (a4, b4) = (at(a, i), at(b, i));
-        for f in 0..FRETS {
+        let a4 = at(a, i);
+        for f in 0..N {
             let w4 = at(w[f], i);
             for l in 0..LANES {
                 s[f][l] += a4[l] * w4[l];
             }
-            for l in 0..LANES {
-                s[FRETS + f][l] += b4[l] * w4[l];
-            }
         }
     }
-    let r = pairwise(&s);
-    let mut out = [(0.0, 0.0); FRETS];
-    for (f, o) in out.iter_mut().enumerate() {
-        *o = (r[f], r[FRETS + f]);
+    let mut r = pairwise(&s);
+    for f in 0..N {
         for i in whole..k {
-            o.0 += a[i] * w[f][i];
-            o.1 += b[i] * w[f][i];
+            r[f] += a[i] * w[f][i];
         }
     }
-    out
+    r
 }
 
-/// sum w (a - b), as `dot2_rows`.
+/// sum w (a - b), as `dot_rows`.
 #[inline(always)]
 fn dot_diff(w: &[f64], a: &[f64], b: &[f64]) -> f64 {
     let k = w.len();
@@ -2021,6 +2016,20 @@ mod tests {
         let p2 = level_at(&z, SR as f32, s.partial_hz(2), 0.5);
         println!("harmonic: partial 2 over 1 by {:.1} dB (f1 {f1:.1})", 20.0 * (p2 / p1).log10());
         assert!(p2 > 10.0 * p1, "{p1} {p2}");
+    }
+
+    /// A row's sum has the same bits alone and beside others.
+    #[test]
+    fn a_row_is_summed_the_same_in_any_company() {
+        let mut r = crate::rng::Rng::new(9);
+        for k in 0..40 {
+            let mut v = || (0..k).map(|_| r.bipolar() as f64).collect::<Vec<f64>>();
+            let (a, w) = (v(), [v(), v(), v(), v()]);
+            let together = dot_rows([&w[0], &w[1], &w[2], &w[3]], &a);
+            for (w, sum) in w.iter().zip(together) {
+                assert_eq!(dot_rows([w], &a)[0].to_bits(), sum.to_bits(), "{k} modes");
+            }
+        }
     }
 
     /// What `recompute_geom` keeps while a contact's damping moves is what it
