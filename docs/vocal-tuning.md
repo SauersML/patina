@@ -84,6 +84,18 @@ Here c is the sung center and C the new one.
 - **Defaults.** Drift and vibrato default to 1. A tuned note keeps every
   scoop and wobble and is only re-centered. This is what keeps it from
   sounding like auto-tune.
+- **Good notes stay, bad notes land.** `correct=` below 1 does not move every
+  note part of the way: that shifts good notes for nothing and leaves bad ones
+  bad. A note further off than `50 (1 - correct) / correct` cents goes all the
+  way to its target, one less than half as far off stays as sung, and those
+  between go part of the way. At 0.7 that is 21 and 11 cents. For scale:
+  - the median note error of 24 singers of varying ability was 19 cents
+    (Mauch et al. 2014);
+  - most listeners do not notice a tuning error in a voice until about 50
+    cents, against 20 to 30 for an instrument (Hutchins et al. 2014, on their
+    2012 study).
+
+  The curve itself is our choice, not taken from a study.
 - **Legato steps.** Between legato notes the sung slide is kept and its
   ends move to the new centers. Inside the slide each note's own line is
   blended (its center, drift and vibrato settings), so a note asked to
@@ -277,6 +289,12 @@ with 14 notes each (`--voicing` in `examples/tune.rs` shows this).
 - Celemony, Melodyne 5 manual: pitch center, modulation, drift,
   Correct Pitch.
 - US patent 8,022,286.
+- M. Mauch, K. Frieler and S. Dixon, "Intonation in unaccompanied singing:
+  accuracy, drift, and a model of reference pitch memory", JASA 136(1), 2014.
+- S. Hutchins, P. Larrouy-Maestri and I. Peretz, "Singing ability is rooted in
+  vocal-motor control of pitch", Attention, Perception, & Psychophysics 76,
+  2014; it reports S. Hutchins, C. Roquet and I. Peretz, "The vocal generosity
+  effect: how bad can your singing be?", Music Perception 30, 2012.
 - Apple, Logic Pro Flex Pitch help: per-note drift, fine pitch, vibrato,
   gain and formant; sibilants and plosives are retained.
 - T. Saitou, M. Unoki and M. Akagi, "Development of an F0 control model
