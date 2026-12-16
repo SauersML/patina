@@ -122,7 +122,11 @@ struct Take {
 }
 
 impl Take {
+    /// (The page draws one voice: a `chords=` track is edited in the text.)
     fn new(mut vocal: Vocal) -> Option<Take> {
+        if vocal.request.chords {
+            return None;
+        }
         let result = vocal.result.take()?;
         let an = result.analysis;
         let level: Vec<f64> = an.track.level_db.iter().map(|db| db.max(-100.0)).collect();
@@ -1151,6 +1155,16 @@ pub(crate) mod tests {
             }
             let _ = std::fs::remove_dir(&self.0);
         }
+    }
+
+    #[test]
+    fn a_chord_track_has_no_page() {
+        let song = Song::new("chords");
+        let mut vocals = crate::song::load_song(&song.path()).unwrap().vocals;
+        vocals[0].request.chords = true;
+        assert!(Page::open(&song.path(), vocals, device(), false)
+            .unwrap()
+            .is_none());
     }
 
     /// The page in a window, and a hand on the mouse.

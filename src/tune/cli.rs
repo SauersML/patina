@@ -11,8 +11,8 @@
 //                                              before/after and the checks
 
 use super::{
-    analyze, check, correct, mono_of, note_table, parse_grid, plan, Corrected, NoteSettings, Request,
-    Scale,
+    analyze, check, chords, correct, mono_of, note_table, parse_grid, plan, Corrected, NoteSettings,
+    Request, Scale,
 };
 
 pub const USAGE: &str = "\
@@ -22,14 +22,17 @@ USAGE:
     patina tune <take.wav> [options...]      list the notes the tuner hears; with
                                              any correction option, tune the take
                                              and print before/after and checks
-    patina tune <song.song> [--track NAME]   every vocal= track of a song: its
-                                             notes, before/after, checks
+    patina tune <song.song> [--track NAME]   every vocal= or chords= track of
+                                             a song: its notes, before/after,
+                                             checks
 
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
     vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB|off
     --edit \"LINE\"       a song's `tune` line without the track (repeatable):
                         --edit \"cut @1.42s\" --edit \"@1.6s pitch=E4\"
+    --chords            several notes at once (a song's `chords=` track):
+                        --edit \"chord @1.42s E2,B2,E3,G#3\" --edit \"@1.42s:G#3 pitch=G3\"
     --bpm N --at BEAT   print note starts as beats of a song at N bpm
     grid=BEATS timing=0..1   move onsets to the grid (needs --bpm)
 
@@ -97,7 +100,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let mut checks = true;
     let mut bpm: Option<f64> = None;
     let mut at = 0.0f64;
-    let mut req = Request::default();
+    let mut req = Request {
+        chords: args.iter().any(|a| a == "--chords"),
+        ..Default::default()
+    };
     let mut asked = false;
     let mut i = 1;
     while i < args.len() {
@@ -139,6 +145,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 asked = true;
                 i += 1;
             }
+            "--chords" => {}
             "--curve" => curve = true,
             "--no-check" => checks = false,
             _ => {
@@ -162,6 +169,18 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     }
     if input.ends_with(".wav") {
         let take = crate::sampler::load_wav_stereo(input)?;
+        if req.chords {
+            let (an, cor) = chords::take::tune(&take, &req)?;
+            for w in &cor.warnings {
+                eprintln!("warning: {}", w);
+            }
+            print!("{}", chords::take::report(&an, &cor));
+            if let Some(path) = out {
+                write_wav(&path, &cor.left, &cor.right, take.rate)?;
+                wrote(&path, &cor, take.rate);
+            }
+            return Ok(());
+        }
         let mono = mono_of(&take.left, &take.right);
         let mut an = analyze(&mono, take.rate);
         an.cut(&req.cuts);
@@ -208,7 +227,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     }
     let song = crate::song::load_song(input)?;
     if song.vocals.is_empty() {
-        return Err(format!("{}: no `track NAME vocal=take.wav` lines", input));
+        return Err(format!("{}: no `track NAME vocal=take.wav` (or chords=) lines", input));
     }
     if let Some(path) = &dry {
         // every tuned take laid on the song's clock at its own rate and level
@@ -225,8 +244,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             let Some(res) = &v.result else { continue };
             if res.take.rate != rate {
                 return Err(format!(
-                    "--render: vocal {} is at {} Hz, another at {} Hz",
-                    v.track, res.take.rate, rate
+                    "--render: {} {} is at {} Hz, another at {} Hz",
+                    v.kind(), v.track, res.take.rate, rate
                 ));
             }
             let at = (v.at_s * rate as f64).round() as usize;
@@ -248,7 +267,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             }
         }
         write_wav(path, &l, &r, rate)?;
-        println!("wrote {} (the tuned vocals alone, dry)", path);
+        println!("wrote {} (the tuned takes alone, dry)", path);
     }
     for v in &song.vocals {
         if track.as_ref().map_or(false, |t| t != &v.track) {
@@ -257,7 +276,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         let Some(r) = &v.result else { continue };
         let an = &r.analysis;
         println!(
-            "vocal {}: {} at beat {} ({:.3} s), {} notes{}",
+            "{} {}: {} at beat {} ({:.3} s), {} notes{}",
+            v.kind(),
             v.track,
             v.path,
             v.at_beat,
@@ -270,8 +290,12 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             }
         );
         let beat = |t: f64| v.beat_of(v.at_s + t);
-        print!("{}", note_table(an, Some(&beat)));
-        if checks {
+        if v.request.chords {
+            print!("{}", chords::take::report(an, &r.corrected));
+        } else {
+            print!("{}", note_table(an, Some(&beat)));
+        }
+        if checks && !v.request.chords {
             let c = check::run(an, &r.corrected, &r.take.left, &r.take.right);
             println!();
             print!("{}", check::report(&c, Some(&beat)));
