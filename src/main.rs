@@ -129,9 +129,8 @@ struct Sound {
     /// The output it plays on.
     on: String,
     pulse: Pulse,
-    /// The engine's own rate, and whether an output has played it yet.
+    /// The engine's own rate.
     rate: f32,
-    heard: bool,
     /// It stays when the stream goes.
     song: Option<Arc<Mutex<song::Player>>>,
     /// Starts the song (`--play`), once the window has drawn.
@@ -160,6 +159,11 @@ impl Pulse {
     /// One that was just opened may take longer: Bluetooth headphones, or a
     /// computer that wakes up.
     const TO_START: i32 = 10;
+
+    /// Has any output played the engine yet? (One can open and never ask.)
+    fn was_heard(&self) -> bool {
+        self.blocks.load(Ordering::Relaxed) > 0
+    }
 
     fn begin(&mut self) {
         self.still = Self::PATIENCE - Self::TO_START;
@@ -243,7 +247,7 @@ impl Sound {
     /// more, so there is a new one.
     fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
-        if !self.heard {
+        if !self.pulse.was_heard() {
             let (mut engine, player, _) = self.order.set_up(output.rate())?;
             {
                 let osc = self.osc.as_ref().map(|osc| osc.lock());
@@ -287,7 +291,6 @@ impl Sound {
         println!("Selected output config: {:?}", output.config);
         self.stream = Some(stream);
         self.pulse.begin();
-        self.heard = true;
         self.missed = 0;
         self.why.clear();
         Ok(())
@@ -413,7 +416,6 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         on: String::new(),
         pulse: Pulse::default(),
         rate,
-        heard: false,
         song: None,
         cue: None,
         drawn: false,
@@ -929,9 +931,11 @@ mod tests {
     fn an_output_that_asks_for_nothing_is_gone() {
         use std::sync::atomic::Ordering;
         let mut pulse = super::Pulse::default();
+        pulse.begin();
+        assert!(!pulse.was_heard(), "it has only opened");
         for _ in 0..5 {
             pulse.blocks.fetch_add(90, Ordering::Relaxed);
-            assert!(!pulse.is_gone());
+            assert!(!pulse.is_gone() && pulse.was_heard());
         }
         assert!(!pulse.is_gone(), "one late block");
         pulse.blocks.fetch_add(1, Ordering::Relaxed);
