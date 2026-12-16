@@ -342,11 +342,14 @@ fn one_track<'a>(
             EventKind::Param { param: Param::PnoPedal, value, channel: c } if piano && (c == channel || c == 0) => {
                 pedal.push((at, (value * 127.0).round().clamp(0.0, 127.0) as u8));
             }
-            // (one pedal and one `bend` under every track)
+            // (one pedal under every track, and one `bend`, but for an imported
+            // file's instruments: each has its own)
             EventKind::Param { param: Param::SustainPedal, value, .. } if patch.is_some() => {
                 pedal.push((at, if value >= 0.5 { 127 } else { 0 }));
             }
-            EventKind::Param { param: Param::PitchBendSemis, value, .. } if patch.is_some() => {
+            EventKind::Param { param: Param::PitchBendSemis, value, channel: c }
+                if patch.is_some() && (c == channel || c == 0) =>
+            {
                 lean.push((at, value));
             }
             EventKind::Param { param, value, channel: c } if c == channel && patch.is_some() => match param {
