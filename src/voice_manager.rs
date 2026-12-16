@@ -2653,6 +2653,9 @@ impl VoiceManager {
     fn strip_mut(&mut self, channel: u16) -> &mut ChannelMix {
         let sr = self.sample_rate;
         let fresh = !self.sounded.contains_key(&channel);
+        if let Some(slot) = slot_for_channel(channel) {
+            self.sampler.use_slot(slot);
+        }
         self.channel_mix.entry(channel).or_insert_with(|| {
             let mut m = ChannelMix::new(sr);
             m.fresh = fresh;
@@ -4432,7 +4435,7 @@ impl VoiceManager {
             |slot| pitch_mults[by_hand(hands, SAMPLER_CHANNEL_BASE + slot as u16) as usize],
             &mut slot_out,
         );
-        for (i, &(sl, sr)) in slot_out.iter().enumerate() {
+        for (i, &(sl, sr)) in slot_out.iter().enumerate().take(self.sampler.in_use()) {
             let ch = crate::sampler::SAMPLER_CHANNEL_BASE + i as u16;
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, ch, sl, sr);
