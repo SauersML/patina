@@ -41,7 +41,7 @@ decay 1.7
 sustain 0.05
 release 0.13
 vel_amp 0.7
-volume 0.500
+volume 1.000
 octave 3
 
 # Effects
@@ -49,3 +49,7 @@ spring 0.07
 reverb_wet 0.08
 reverb_decay 0.4
 tape_drive 0.2
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 3.3

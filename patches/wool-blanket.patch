@@ -43,7 +43,7 @@ decay 1
 sustain 0.95
 release 1.7
 vel_amp 0.65
-volume 0.500
+volume 0.355
 octave 3
 
 # Effects

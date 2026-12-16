@@ -27,7 +27,7 @@ lfo_rate 5
 # Filter
 cutoff 900
 resonance 0
-key_track 0.6
+key_track 0.75
 hpf 60
 filter_env 2.6
 filter_attack 0.001
@@ -42,7 +42,7 @@ decay 2.8
 sustain 0.05
 release 0.35
 vel_amp 0.75
-volume 0.500
+volume 0.767
 octave 4
 
 # Effects

@@ -11,7 +11,7 @@ circuit 2
 waveform 2
 sub 0.12
 supersaw 1
-supersaw_detune 0.3
+supersaw_detune 0.25
 supersaw_mix 0.72
 spread 0.8
 
@@ -36,7 +36,7 @@ decay 0.8
 sustain 0.95
 release 0.8
 vel_amp 0.5
-volume 0.500
+volume 0.320
 octave 4
 
 # Effects

@@ -3,7 +3,7 @@
 #
 # for: chords and fills; play it like you're tired and happy
 # tags: keys tine warm velocity decay
-# keys: E1..E6
+# keys: A1..E6
 # wheel: vibrato
 # play: 82 | [F3 A3 C4 E4]:1.5@0.6 [F3 A3 C4 E4]:0.5@0.4 G4:0.5@0.7 E4:0.5@0.5 C4:1@0.6 | [E3 G3 B3 D4]:1.5@0.65 B4:0.5@0.8 A4:0.5@0.6 G4:0.5@0.5 E4:1@0.5 | [D3 F3 A3 C4]:2@0.95 [G2 F3 B3 E4]:2@0.7 | [C3 G3 B3 E4]:3@0.55
 
@@ -20,14 +20,17 @@ key_sync 1
 spread 0.6
 spread_mode 1
 
+# Drive and pitch envelope
+shaper 5
+
 # LFO (the wheel uses its rate)
 lfo_rate 5.2
 
 # Filter
-cutoff 1050
+cutoff 1100
 resonance 0.15
-key_track 0.65
-drive 2.1
+key_track 0.5
+drive 2.3
 saturation 0.6
 hpf 40
 filter_env 1.5
@@ -35,7 +38,7 @@ filter_attack 0.001
 filter_decay 0.5
 filter_sustain 0.2
 filter_release 0.3
-vel_filter 3
+vel_filter 3.8
 
 # Amplifier
 attack 0.002
@@ -43,7 +46,7 @@ decay 2.6
 sustain 0.06
 release 0.24
 vel_amp 0.75
-volume 0.500
+volume 0.944
 octave 3
 
 # Effects

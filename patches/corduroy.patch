@@ -23,7 +23,7 @@ glide 0.015
 lfo_rate 5
 
 # Filter
-cutoff 430
+cutoff 600
 resonance 0.8
 key_track 0.5
 drive 1.9
@@ -32,7 +32,7 @@ hpf 22
 filter_env 2
 filter_attack 0.004
 filter_decay 0.26
-filter_sustain 0.22
+filter_sustain 0.3
 filter_release 0.12
 vel_filter 2
 
@@ -42,8 +42,12 @@ decay 0.6
 sustain 0.7
 release 0.08
 vel_amp 0.6
-volume 0.500
+volume 1.000
 octave 2
 
 # Effects
 tape_drive 0.2
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 4.4

@@ -21,11 +21,11 @@ spread_mode 1
 lfo_rate 5
 
 # Filter
-cutoff 1900
+cutoff 3800
 resonance 0
 key_track 0.35
 hpf 140
-filter_env 1.6
+filter_env 1.4
 filter_attack 0.001
 filter_decay 0.5
 filter_sustain 0.05
@@ -38,7 +38,7 @@ decay 2.4
 sustain 0
 release 1.6
 vel_amp 0.75
-volume 0.500
+volume 0.832
 octave 5
 
 # Effects

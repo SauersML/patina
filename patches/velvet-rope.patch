@@ -10,7 +10,7 @@
 # Oscillators
 circuit 0
 waveform 3
-sub 0.4
+sub 0.5
 key_sync 1
 mono 1
 
@@ -18,23 +18,29 @@ mono 1
 lfo_rate 5
 
 # Filter
-cutoff 380
+cutoff 480
 resonance 0.4
 key_track 0.5
-drive 1.4
+drive 1.8
 saturation 0.5
-filter_env 1.7
+filter_env 2.2
 filter_attack 0.001
 filter_decay 0.22
-filter_sustain 0.12
+filter_sustain 0.2
 filter_release 0.1
 vel_filter 1.4
 
 # Amplifier
 attack 0.003
-decay 0.5
+decay 0.8
 sustain 0.6
 release 0.09
 vel_amp 0.5
-volume 0.500
+volume 1.000
 octave 2
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 6.8

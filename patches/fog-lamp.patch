@@ -12,7 +12,7 @@ waveform 3
 osc2_wave 0
 osc2_pitch 0
 osc2_level 0.5
-sub 0.25
+sub 0.4
 mono 1
 glide 0.03
 
@@ -20,14 +20,14 @@ glide 0.03
 lfo_rate 4.5
 
 # Filter
-cutoff 230
+cutoff 320
 resonance 0.15
 key_track 0.4
-drive 1.6
+drive 2.4
 saturation 0.6
 filter_env 0.8
 filter_attack 0.002
-filter_decay 0.12
+filter_decay 0.3
 filter_sustain 0
 filter_release 0.1
 vel_filter 1.2
@@ -38,8 +38,12 @@ decay 0.6
 sustain 0.95
 release 0.14
 vel_amp 0.4
-volume 0.500
+volume 1.000
 octave 2
 
 # Effects
 tape_drive 0.25
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 4.0

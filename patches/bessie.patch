@@ -34,5 +34,11 @@ decay 0.45
 sustain 0
 release 0.3
 vel_amp 0.7
-volume 0.500
+volume 1.000
 octave 5
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 0.3

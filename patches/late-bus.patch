@@ -14,7 +14,7 @@ osc2_wave 0
 osc2_pitch 0
 osc3_wave 0
 osc3_pitch -12
-osc3_level 0.55
+osc3_level 0.75
 osc_fm 0.62
 key_sync 1
 mono 1
@@ -26,7 +26,7 @@ shaper 5
 lfo_rate 5
 
 # Filter
-cutoff 420
+cutoff 600
 resonance 0.3
 key_track 0.6
 hpf 20
@@ -39,9 +39,15 @@ vel_filter 2.4
 
 # Amplifier
 attack 0.001
-decay 0.55
-sustain 0.4
+decay 0.9
+sustain 0.5
 release 0.07
 vel_amp 0.5
-volume 0.500
+volume 1.000
 octave 2
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 3.7

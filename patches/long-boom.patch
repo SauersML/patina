@@ -12,34 +12,40 @@ circuit 2
 waveform 0
 key_sync 1
 mono 1
-glide 0.05
+glide 0.07
 
 # Drive and pitch envelope
-shaper 9
-pitch_env 15
-pitch_env_time 0.05
+shaper 18
+pitch_env 12
+pitch_env_time 0.06
 pitch_env_curve 0.6
 
 # LFO (the wheel uses its rate)
 lfo_rate 5
 
 # Filter
-cutoff 1300
+cutoff 800
 resonance 0
 key_track 0.4
 hpf 20
-filter_env 1
+filter_env 1.6
 filter_attack 0.001
-filter_decay 0.1
+filter_decay 1.2
 filter_sustain 0
 filter_release 0.2
-vel_filter 1
+vel_filter 2.6
 
 # Amplifier
 attack 0.001
-decay 3
+decay 5
 sustain 0
-release 0.25
-vel_amp 0.4
-volume 0.500
+release 0.3
+vel_amp 0.5
+volume 1.000
 octave 2
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 4.5

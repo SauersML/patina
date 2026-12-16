@@ -35,10 +35,14 @@ decay 1
 sustain 1
 release 2.5
 vel_amp 0.6
-volume 0.500
+volume 1.000
 octave 3
 
 # Effects
 reverb_wet 0.3
 reverb_decay 0.7
 reverb_tone 6000
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 4.2

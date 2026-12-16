@@ -36,8 +36,12 @@ decay 1.2
 sustain 0.35
 release 0.03
 vel_amp 0.45
-volume 0.500
+volume 1.000
 octave 2
 
 # Effects
 tape_drive 0.3
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 0.4

@@ -15,27 +15,36 @@ mix_pulse 0.45
 sub 0.35
 key_sync 1
 
+# Drive and pitch envelope
+shaper 4
+
 # LFO (the wheel uses its rate)
 lfo_rate 5
 
 # Filter
-cutoff 240
-resonance 1
+cutoff 300
+resonance 0.8
 key_track 0.5
-drive 1.2
+drive 1.8
 hpf 24
-filter_env 3.4
+filter_env 3.2
 filter_attack 0.001
-filter_decay 0.2
+filter_decay 0.35
 filter_sustain 0
 filter_release 0.12
 vel_filter 1.8
 
 # Amplifier
 attack 0.002
-decay 0.42
-sustain 0
+decay 0.9
+sustain 0.12
 release 0.1
 vel_amp 0.5
-volume 0.500
+volume 1.000
 octave 2
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 7.7

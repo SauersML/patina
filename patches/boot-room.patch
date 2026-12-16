@@ -13,7 +13,7 @@ key_sync 1
 mono 1
 
 # Drive and pitch envelope
-shaper 8
+shaper 14
 pitch_env 40
 pitch_env_time 0.11
 pitch_env_curve 0.8
@@ -28,7 +28,7 @@ filter_attack 0.001
 filter_decay 0.03
 filter_sustain 0
 filter_release 0.05
-vel_filter 1.5
+vel_filter 2.2
 
 # Amplifier
 attack 0.0005
@@ -36,5 +36,11 @@ decay 0.55
 sustain 0
 release 0.12
 vel_amp 0.5
-volume 0.500
+volume 1.000
 octave 1
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 6.3

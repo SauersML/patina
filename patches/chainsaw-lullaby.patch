@@ -21,7 +21,7 @@ mono 1
 glide 0.03
 
 # Drive and pitch envelope
-shaper 13
+shaper 10
 shaper_mode 2
 
 # LFO (the wheel uses its rate)
@@ -29,10 +29,10 @@ lfo_rate 7
 lfo_filter 1.5
 
 # Filter
-cutoff 520
-resonance 1.5
+cutoff 800
+resonance 0.9
 key_track 0.4
-drive 1.6
+drive 2.2
 saturation 0.6
 hpf 26
 filter_env 0.8
@@ -48,5 +48,11 @@ decay 0.4
 sustain 0.95
 release 0.05
 vel_amp 0.3
-volume 0.500
+volume 1.000
 octave 2
+
+# Effects
+comp_in 1
+comp_threshold 0
+comp_ratio 1
+comp_makeup 6.5

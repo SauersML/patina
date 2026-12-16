@@ -11,13 +11,13 @@
 circuit 2
 waveform 0
 osc2_wave 3
-osc2_level 0.14
+osc2_level 0.24
 key_sync 1
 mono 1
 glide 0.04
 
 # Drive and pitch envelope
-shaper 4
+shaper 6
 
 # LFO (the wheel uses its rate)
 lfo_rate 5
@@ -34,5 +34,5 @@ decay 0.5
 sustain 0.9
 release 0.09
 vel_amp 0.35
-volume 0.500
+volume 0.977
 octave 2
