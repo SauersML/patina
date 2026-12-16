@@ -656,6 +656,78 @@ const PRESENTATION: &[Row] = &[
     flt (Param::TapeAzimuth,    "Tape Azimuth",          Plain(" us")),
 ];
 
+/// Headings for the knobs, in an Audio Unit that is asked for them. A group is
+/// for the eye only: what a project saves is a knob's place in the table above, so
+/// that order stays, and here everything may move.
+#[rustfmt::skip]
+pub const GROUPS: &[(&str, &[Param])] = &[
+    ("Macros", &[
+        Param::Macro1, Param::Macro2, Param::Macro3, Param::Macro4,
+        Param::Macro5, Param::Macro6, Param::Macro7, Param::Macro8,
+    ]),
+    ("Oscillators", &[
+        Param::WaveformSel, Param::CircuitSel, Param::Osc1Level, Param::PulseWidth, Param::Detune,
+        Param::MixSaw, Param::MixPulse, Param::MixTri, Param::MixSine,
+        Param::Osc2Wave, Param::Osc2Pitch, Param::Osc2Level,
+        Param::Osc3Wave, Param::Osc3Pitch, Param::Osc3Level,
+        Param::SubLevel, Param::SyncSel, Param::RingAmount, Param::OscFm, Param::KeySync,
+        Param::Supersaw, Param::SupersawDetune, Param::SupersawMix,
+    ]),
+    ("Noise", &[
+        Param::NoiseLevel, Param::NoiseOsc, Param::NoiseCutoff, Param::NoiseRes, Param::NoiseModeSel,
+    ]),
+    ("Filter", &[
+        Param::Cutoff, Param::Resonance, Param::Drive, Param::Saturation, Param::HpfCutoff, Param::KeyTrack,
+        Param::FilterEnvAmount, Param::FilterAttack, Param::FilterDecay, Param::FilterSustain, Param::FilterRelease,
+    ]),
+    ("Amp and Pitch Envelopes", &[
+        Param::Attack, Param::Decay, Param::Sustain, Param::Release,
+        Param::PitchEnv, Param::PitchEnvTime, Param::PitchEnvCurve,
+    ]),
+    ("LFO", &[
+        Param::LfoRate, Param::LfoPerBeat, Param::LfoShape, Param::LfoPitch, Param::LfoFilter, Param::LfoPwm,
+    ]),
+    ("Voices", &[
+        Param::Volume, Param::MonoSel, Param::Glide, Param::Unison, Param::UnisonDetune,
+        Param::Spread, Param::SpreadMode, Param::Width, Param::VelAmp, Param::VelFilter, Param::VelEnv,
+    ]),
+    ("Drive and Tape", &[
+        Param::ShaperDrive, Param::ShaperModeSel, Param::FuzzAmount,
+        Param::TapeWow, Param::TapeFlutter, Param::TapeDrive, Param::TapeAge, Param::TapeAzimuth,
+    ]),
+    ("Chorus", &[Param::ChorusModeSel, Param::ChorusRate, Param::ChorusDepth, Param::ChorusHiss]),
+    ("Echo", &[
+        Param::EchoWet, Param::EchoTime, Param::EchoBeats, Param::EchoFeedback, Param::EchoTone, Param::EchoPingPong,
+    ]),
+    ("Reverb", &[
+        Param::ReverbWet, Param::ReverbDecay, Param::ReverbTone, Param::ReverbPre, Param::ReverbLowcut,
+        Param::SpringWet,
+    ]),
+    ("Bus Compressor", &[
+        Param::CompIn, Param::CompThreshold, Param::CompRatio, Param::CompAttack, Param::CompRelease,
+        Param::CompMakeup, Param::CompMix, Param::CompScHpf,
+    ]),
+    ("Kick", &[
+        Param::BdLevel, Param::BdTune, Param::BdAttack, Param::BdDecay,
+        Param::BdSweep, Param::BdSweepTime, Param::BdSweepCurve, Param::BdDrive,
+    ]),
+    ("Snare and Clap", &[
+        Param::SdLevel, Param::SdTune, Param::SdTone, Param::SdSnappy, Param::SdDecay,
+        Param::RsLevel, Param::RsTune, Param::CpLevel, Param::CpDecay,
+    ]),
+    ("Hats and Cymbals", &[
+        Param::HhLevel, Param::HhTune, Param::HhMetal, Param::ChDecay, Param::OhDecay,
+        Param::CrashLevel, Param::CrashTune, Param::CrashDecay,
+        Param::RideLevel, Param::RideTune, Param::RideDecay,
+    ]),
+    ("Toms", &[
+        Param::TomLevel, Param::TomDecay, Param::LowTomTune, Param::MidTomTune, Param::HighTomTune,
+    ]),
+    ("Whole Drum Kit", &[
+        Param::DrumKit, Param::DrumKeys, Param::BreakRoom, Param::BreakDust, Param::DrumDrive, Param::DrumTone,
+    ]),
+];
+
 /// Parameters that are NOT host-automation knobs and are deliberately kept
 /// off the surface. They still exist in the engine and reach it by their own
 /// route; exposing them as static Logic knobs would be meaningless.
@@ -1260,6 +1332,17 @@ mod tests {
                 def.name
             );
         }
+    }
+
+    /// Every knob stands under one heading, and nothing else does.
+    #[test]
+    fn every_knob_is_in_one_group() {
+        let grouped: Vec<Param> = GROUPS.iter().flat_map(|(_, knobs)| knobs.iter().copied()).collect();
+        for row in PRESENTATION {
+            let times = grouped.iter().filter(|&&p| p == row.param).count();
+            assert_eq!(times, 1, "`{}` is in {times} groups", row.param.name());
+        }
+        assert_eq!(grouped.len(), PRESENTATION.len());
     }
 
     /// The engine holds what the host shows, whichever knob was turned last.

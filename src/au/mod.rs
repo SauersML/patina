@@ -572,6 +572,12 @@ fn param_range(def: &ParamDef) -> (f32, f32) {
     }
 }
 
+/// The number a host knows a knob's group by: from 1 on, as Apple keeps 0.
+fn clump(def: &ParamDef) -> Option<u32> {
+    let group = host_params::GROUPS.iter().position(|(_, knobs)| knobs.contains(&def.param()));
+    group.map(|i| i as u32 + 1)
+}
+
 fn fill_parameter_info(def: &ParamDef, name: &str, info: &mut AudioUnitParameterInfo) {
     let (min, max) = hosts_range(def);
     let bytes = name.as_bytes();
@@ -587,6 +593,10 @@ fn fill_parameter_info(def: &ParamDef, name: &str, info: &mut AudioUnitParameter
     info.maxValue = max;
     info.defaultValue = to_host(def, def.default_value());
     info.flags = flags;
+    if let Some(clump) = clump(def) {
+        info.clumpID = clump;
+        info.flags |= kAudioUnitParameterFlag_HasClump;
+    }
 }
 
 /// (byte size, writable) for every property we implement.
@@ -631,6 +641,9 @@ fn property_info(
             }
             _ => Err(kAudioUnitErr_InvalidProperty),
         },
+        kAudioUnitProperty_ParameterClumpName => {
+            global_only(size_of::<AudioUnitParameterNameInfo>(), false)
+        }
         kAudioUnitProperty_ParameterStringFromValue => {
             global_only(size_of::<AudioUnitParameterStringFromValue>(), false)
         }
@@ -982,6 +995,16 @@ unsafe extern "C" fn au_get_property(
         }
         // In/out queries: the host passes the struct in outData with its
         // input fields filled and we complete the out field in place.
+        kAudioUnitProperty_ParameterClumpName => {
+            gate!(AudioUnitParameterNameInfo);
+            let query = &mut *(out_data as *mut AudioUnitParameterNameInfo);
+            let group = (query.inID as usize).checked_sub(1).and_then(|i| host_params::GROUPS.get(i));
+            let Some((name, _)) = group else {
+                return kAudioUnitErr_InvalidPropertyValue;
+            };
+            query.outName = cfstring(name);
+            noErr
+        }
         kAudioUnitProperty_ParameterStringFromValue => {
             gate!(AudioUnitParameterStringFromValue);
             let query = &mut *(out_data as *mut AudioUnitParameterStringFromValue);
@@ -1972,7 +1995,12 @@ mod tests {
     #[test]
     fn owned_properties_survive_size_queries_and_short_buffers() {
         let u = TestUnit::open();
-        let owned: [(u32, u32, usize); 5] = [
+        let owned: [(u32, u32, usize); 6] = [
+            (
+                kAudioUnitProperty_ParameterClumpName,
+                0,
+                size_of::<AudioUnitParameterNameInfo>(),
+            ),
             (
                 kAudioUnitProperty_ClassInfo,
                 0,
@@ -2116,6 +2144,39 @@ mod tests {
                 au_set_parameter(u.0, 0, kAudioUnitScope_Output, 0, 0.5, 0),
                 kAudioUnitErr_InvalidScope
             );
+        }
+    }
+
+    /// A host finds every knob's heading, and there is none before the first or
+    /// behind the last.
+    #[test]
+    fn every_knob_has_a_heading() {
+        let u = TestUnit::open();
+        unsafe {
+            let get = |prop: u32, elem: u32, out: *mut c_void, size: usize| {
+                let mut size = size as u32;
+                au_get_property(u.0, prop, kAudioUnitScope_Global, elem, out, &mut size)
+            };
+            let heading = |id: u32| {
+                let mut query = AudioUnitParameterNameInfo { inID: id, inDesiredLength: -1, outName: ptr::null() };
+                let (out, size) = (&mut query as *mut _ as *mut c_void, size_of::<AudioUnitParameterNameInfo>());
+                let status = get(kAudioUnitProperty_ParameterClumpName, 0, out, size);
+                (status == noErr).then(|| {
+                    let name = cfstring_to_string(query.outName);
+                    CFRelease(query.outName);
+                    name
+                })
+            };
+            for (i, def) in u.unit().defs.iter().enumerate() {
+                let mut info: AudioUnitParameterInfo = std::mem::zeroed();
+                let (out, size) = (&mut info as *mut _ as *mut c_void, size_of::<AudioUnitParameterInfo>());
+                assert_eq!(get(kAudioUnitProperty_ParameterInfo, i as u32, out, size), noErr);
+                CFRelease(info.cfNameString);
+                assert!(info.flags & kAudioUnitParameterFlag_HasClump != 0, "`{}`", def.id());
+                let want = host_params::GROUPS.iter().find(|(_, knobs)| knobs.contains(&def.param())).unwrap().0;
+                assert_eq!(heading(info.clumpID).as_deref(), Some(want), "`{}`", def.id());
+            }
+            assert_eq!([0, host_params::GROUPS.len() as u32 + 1, u32::MAX].map(heading), [None, None, None]);
         }
     }
 
