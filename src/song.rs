@@ -103,7 +103,11 @@
 //                                # Every kit=909 track is a 909 board of
 //                                # its own: its knobs (`automate
 //                                # beat.hh_tune`), strip and stem are its
-//                                # alone. kit=<track> plays an earlier kit
+//                                # alone. kit=break is such a board with a
+//                                # small acoustic kit in a room (BD SD CH
+//                                # OH RD CR), whose quiet hits are ghost
+//                                # notes.
+//                                # kit=<track> plays an earlier kit
 //                                # track's board instead: one machine, one
 //                                # strip, one stem, and a closed hat on one
 //                                # track still chokes the other's open hat.
@@ -435,7 +439,9 @@
 // bd_sweep_curve (-1..1; 0 = linear in octaves), bd_drive, sd_level, sd_tune, sd_tone,
 // sd_snappy, sd_decay, rs_level, rs_tune, cp_level, cp_decay, hh_level,
 // hh_tune, hh_metal, ch_decay, oh_decay, dr_drive, dr_tone (bus lowpass:
-// 1 = wire, 0 = felt blanket — the dusty-kit knob). Per kit track via
+// 1 = wire, 0 = felt blanket — the dusty-kit knob), dr_kit (0 = 909,
+// 1 = break, as kit= sets it; from the next hit on), br_room and
+// br_dust (the break kit's air and dirt). Per kit track via
 // `automate <track>.<knob>` (that track's board alone), or unscoped to
 // turn every kit's board at once, as the panel does.
 //
@@ -1833,6 +1839,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut samplers: Vec<crate::sampler::SamplerSlot> = Vec::new();
     // `kit=909` tracks so far: each one is a 909 board of its own
     let mut kit_boards = 0usize;
+    let mut kits: Vec<(u16, crate::drums::Kit)> = Vec::new();
     // Named beat ranges (`section CH1 144..180`), for seeks and `during`
     let mut sections: std::collections::HashMap<String, (f64, f64)> =
         std::collections::HashMap::new();
@@ -2759,16 +2766,21 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // chokes the open one across the two tracks. Any
                         // other name used to play the 909 too, so
                         // `kit=808` sounded like it had been honored.
-                        channel = if kit == "909" {
+                        channel = if let Some(own) = crate::drums::Kit::from_name(kit) {
                             if kit_boards == crate::drums::MAX_KITS {
                                 return Err(err(format!(
-                                    "too many kit=909 tracks (max {}); kit=<track> \
+                                    "too many kit=909 tracks (max {}, kit=break included); kit=<track> \
                                      shares an earlier kit track's board",
                                     crate::drums::MAX_KITS
                                 )));
                             }
                             kit_boards += 1;
-                            crate::drums::kit_channel(kit_boards - 1)
+                            if own != crate::drums::Kit::Tr909 {
+                                mix_opts.push((Param::DrumKit, own as u8 as f32));
+                            }
+                            let board = crate::drums::kit_channel(kit_boards - 1);
+                            kits.push((board, own));
+                            board
                         } else {
                             track_channels
                                 .iter()
@@ -2778,8 +2790,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 .map(|(_, c)| *c)
                                 .ok_or_else(|| {
                                     err(format!(
-                                        "unknown kit '{}': kit=909 gives the track its own \
-                                         909 board, kit=<track> shares the board of a kit \
+                                        "unknown kit '{}': kit=909 and kit=break give the \
+                                         track its own board, kit=<track> shares the board of a kit \
                                          track defined above",
                                         kit
                                     ))
@@ -3427,7 +3439,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let (vel, len, channel, track, slices) = (*vel, *len, *channel, *track, *slices);
                     let tuning = tuning.map(|i| &tunings[i].1);
                     let first_event = events.len();
-                    let drums = crate::drums::kit_for_channel(channel).is_some();
+                    let drums = kit_played(&kits, channel);
                     let line = expand_groups(line).map_err(err)?;
                     let tokens = tokenize(&line).map_err(err)?;
                     for (token, played) in phrases.steps(tokens, bar).map_err(err)? {
@@ -3526,7 +3538,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                         let (dur, vel, shift) = (dur * played.stretch, vel * played.vel, shift * played.stretch);
                         if played.semitones != 0 {
-                            if drums {
+                            if drums.is_some() {
                                 return Err(err(format!("token '{token}': a drum hit has no pitch to move")));
                             }
                             transpose(&mut notes, &mut fine, &mut bends, played.semitones)
@@ -3539,7 +3551,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                     token
                                 )));
                             }
-                            if drums {
+                            if drums.is_some() {
                                 return Err(err(format!(
                                     "token '{}': a drum hit has no pitch to bend",
                                     token
@@ -3617,7 +3629,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // track is not holding at another pitch, and tells
                         // the engine the cents from that key's 12-TET pitch
                         let tuned = tuning.is_some() || fine.iter().any(|f| *f != Fine::Key);
-                        if drums && fine.iter().any(|f| *f != Fine::Key) {
+                        if drums.is_some() && fine.iter().any(|f| *f != Fine::Key) {
                             return Err(err(format!(
                                 "token '{}': a drum hit has no pitch to tune",
                                 token
@@ -3627,7 +3639,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         let mut tunes: Vec<Option<f32>> = vec![None; notes.len()];
                         let mut pitches: Vec<f64> = Vec::with_capacity(notes.len());
                         for (k, &note) in notes.iter().enumerate() {
-                            if drums {
+                            if drums.is_some() {
                                 break;
                             }
                             let hz = note_pitch(note, fine[k], tuning).unwrap_or(0.0);
@@ -4200,8 +4212,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             None => KeyFilter::Any,
             Some("onset") => KeyFilter::Onset,
             Some(p) => {
-                let kit = crate::drums::kit_for_channel(source);
-                let drum = kit.map_or(Ok(None), |_| drum_named(p)).map_err(&e)?;
+                let kit = kit_played(&kits, source);
+                let drum = kit.map_or(Ok(None), |k| drum_named(p, k)).map_err(&e)?;
                 match drum {
                     Some(voice) => KeyFilter::Drum(voice),
                     None => KeyFilter::Note(parse_note(p).map_err(&e)?),
@@ -5148,7 +5160,7 @@ fn parse_slice_token(
     };
     // the timing suffixes are the note tokens' own
     let rest = heads.len() == 1 && (heads[0] == "." || heads[0].eq_ignore_ascii_case("r"));
-    let (_, dur, vel, shift, _) = parse_note_token(&format!("C4{}", tail), default_vel, f64::NAN, false)?;
+    let (_, dur, vel, shift, _) = parse_note_token(&format!("C4{}", tail), default_vel, f64::NAN, None)?;
     if rest {
         return Ok((Vec::new(), dur, vel, 0.0));
     }
@@ -5601,10 +5613,18 @@ fn tokenize(line: &str) -> Result<Vec<String>, String> {
     Ok(tokens)
 }
 
+/// The kit that sounds on `channel`, if it is a drum board's. A board no
+/// `kit=` line named is a 909.
+fn kit_played(kits: &[(u16, crate::drums::Kit)], channel: u16) -> Option<crate::drums::Kit> {
+    crate::drums::kit_for_channel(channel)?;
+    let named = kits.iter().find(|(c, _)| *c == channel);
+    Some(named.map_or(crate::drums::Kit::Tr909, |(_, kit)| *kit))
+}
+
 /// A drum by its name, or None. A drum without a sound yet is an error.
-fn drum_named(s: &str) -> Result<Option<crate::drums::DrumVoice>, String> {
+fn drum_named(s: &str, kit: crate::drums::Kit) -> Result<Option<crate::drums::DrumVoice>, String> {
     match crate::drums::DrumVoice::from_name(s) {
-        Some(voice) if !voice.has_sound() => Err(format!("the kit has no {voice:?} yet ('{s}')")),
+        Some(voice) if !kit.has(voice) => Err(format!("the kit has no {voice:?} yet ('{s}')")),
         voice => Ok(voice),
     }
 }
@@ -5617,7 +5637,7 @@ fn parse_note_token(
     token: &str,
     default_vel: f32,
     default_len: f64,
-    drums: bool,
+    drums: Option<crate::drums::Kit>,
 ) -> Result<(Vec<u8>, f64, f32, f64, Vec<Fine>), String> {
     let mut s = token;
     let mut vel = default_vel;
@@ -5657,8 +5677,8 @@ fn parse_note_token(
     }
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
-        if drums {
-            if let Some(voice) = drum_named(s)? {
+        if let Some(kit) = drums {
+            if let Some(voice) = drum_named(s, kit)? {
                 return Ok((voice.gm_note(), Fine::Key));
             }
         }

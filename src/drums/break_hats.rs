@@ -76,11 +76,12 @@ impl BreakHats {
         (self.pedal, self.press) = if open { (1.0, 0.0) } else { (0.0, 1.0) };
         self.tune = (1.17 * (tune - 0.5)).exp2();
         self.length = 4.0f32.powf(decay - 0.5);
-        // No hand hits twice alike: a little louder or softer, more so when
-        // it plays quietly, and nearer to the edge or to the bell
-        let hand = 1.0 + (0.12 - 0.06 * strength) * white(&mut self.rng);
+        // Each hit lands nearer to the edge or to the bell. How hard it lands
+        // is the caller's to vary. A dark hit would also change its level
+        // with its colour, so that is taken out again
         let place = (0.25 * white(&mut self.rng)).exp2();
-        let hit = strength.powf(1.1) * hand;
+        let hit = strength.powf(1.1);
+        let even = place.powf(hit - 1.0);
         // Softer is darker. (A floor, or the faintest hit would freeze the
         // filters on what they hold)
         let bright = hit.max(0.01);
@@ -89,8 +90,9 @@ impl BreakHats {
         self.stick.reach(corner);
         self.tip_k = one_pole(corner, self.sample_rate);
         let (ring, bloom) = if open { (0.66, 0.8) } else { (1.0, 0.8) };
-        self.plate.strike(ring * hit, bloom * hit.powf(1.3));
-        self.stick.hit(30.0 * hit.powf(0.8));
+        self.plate
+            .strike(ring * hit * even, bloom * hit.powf(1.3) * even);
+        self.stick.hit(30.0 * hit.powf(0.8) * even);
     }
 
     /// How far this voice's sound is up, 0..1.
@@ -205,7 +207,7 @@ mod tests {
             let alike = same / (power(pair[0]) * power(pair[1])).sqrt();
             assert!(alike.abs() < 0.5, "two hits correlate at {alike:.2}");
             let apart = (db(pair[0]) - db(pair[1])).abs();
-            assert!(apart < 6.0, "two equal digits lie {apart:.1} dB apart");
+            assert!(apart < 4.0, "two equal digits lie {apart:.1} dB apart");
         }
     }
 

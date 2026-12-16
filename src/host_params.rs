@@ -301,6 +301,7 @@ const KEY_SYNC_NAMES: &[&str] = &["Free", "Sync"];
 const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
 const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
 const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
+const DRUM_KIT_NAMES: &[&str] = &["909", "Break"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
@@ -469,6 +470,9 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
+    sel (Param::DrumKit,        "Drum Kit",              DRUM_KIT_NAMES),
+    flt (Param::BreakRoom,      "Break Kit Room",        Fraction),
+    flt (Param::BreakDust,      "Break Kit Dust",        Fraction),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept

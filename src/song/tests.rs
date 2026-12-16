@@ -1667,6 +1667,24 @@ fn drum_params_automate_globally() {
     );
 }
 
+/// `kit=break` plays its six drums from a grid, with 1 to 9 as strengths and
+/// CC as the crash's other name, beside a 909 that keeps every bit. The 909
+/// still refuses a ride, and says so.
+#[test]
+fn a_break_kit_plays_its_own_drums() {
+    let song = |tracks: &str| parse_song(&format!("bpm 156\ntail 0.5\n{tracks}")).unwrap();
+    let grid = "BD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nOH=......5.\nRD=3...3...\nCC=9.......\n";
+    let stem = |s: &Song, track: &str| stem_bits(s, channel_of(s, track));
+    let alone = song("track a kit=909\nBD SD CH\n");
+    let both = song(&format!("track a kit=909\nBD SD CH\ntrack b kit=break\n{grid}"));
+    let (a, b) = (stem(&alone, "a"), stem(&both, "a"));
+    let n = a.len().min(b.len());
+    assert!(a[..n] == b[..n], "the 909 beside a break kit changed");
+    assert!(energy_of(&stem_of(&both, "b")) > 1.0, "the break kit is silent");
+    assert!(parse_song("track a kit=909\nRD\n").is_err());
+    assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
+}
+
 /// Kick glide controls (`bd_sweep_time`, `bd_sweep_curve`) automate both
 /// globally and scoped per kit track without leaking across boards.
 #[test]

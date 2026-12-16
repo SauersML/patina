@@ -79,15 +79,21 @@ impl BreakRoom {
         }
     }
 
-    /// ROOM and DUST, 0..1. Both glide, so a lane may write every sample.
+    /// ROOM and DUST, 0..1. Both glide, so a lane may write every sample. With
+    /// nothing ringing they are there at once: a song's first hit is in the room.
     pub(super) fn set(&mut self, room: f32, dust: f32) {
         self.room.to = knob(self.room.to, room);
         self.dust.to = knob(self.dust.to, dust);
+        if self.awake == 0 {
+            (self.room.now, self.dust.now) = (self.room.to, self.dust.to);
+        }
     }
 
-    /// Something can still be heard after the drums themselves are done.
+    /// Something may still be heard after the drums themselves are done. True
+    /// of a wire as well: `awake` must run out, or `set` takes the next hit
+    /// for one that still rings.
     pub(super) fn is_ringing(&self) -> bool {
-        self.awake > 0 && (self.room.now > 0.0 || self.dust.now > 0.0)
+        self.awake > 0
     }
 
     /// One sample of every drum's close microphone, in volts, to one of the kit.
@@ -504,6 +510,19 @@ mod tests {
         it.step(0.0, 1e-3, (0.0, 0.0), (0.0, 0.0));
         assert_eq!(it.dirt.drive, 3.5, "dust came up in silence");
         assert!(wait(&mut it, 9600) < 0.02, "an old echo");
+    }
+
+    /// The kit only calls `step` while something rings.
+    #[test]
+    fn the_first_hit_after_a_dry_one_is_in_the_room() {
+        let mut it = BreakRoom::new(48000.0, 0);
+        it.step(5.0, 0.0, (0.0, 0.0), (0.0, 0.0));
+        while it.is_ringing() {
+            it.step(0.0, 0.0, (0.0, 0.0), (0.0, 0.0));
+        }
+        it.set(1.0, 1.0);
+        it.step(5.0, 0.0, (0.0, 0.0), (0.0, 0.0));
+        assert_eq!((it.room.now, it.dirt.dust), (1.0, 1.0));
     }
 
     #[test]

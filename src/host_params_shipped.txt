@@ -113,3 +113,6 @@ noise_mode: Lowpass, Bandpass, Highpass
 spread_mode: Rotate, Fan
 bd_sweep_time 0 to 2
 bd_sweep_curve -1 to 1
+dr_kit: 909, Break
+br_room 0 to 1
+br_dust 0 to 1
