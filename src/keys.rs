@@ -258,19 +258,46 @@ enum Key {
     OnPedal,
 }
 
+/// A key that sounds because a player holds it, for an engine that goes on
+/// where this one stops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldKey {
+    pub note: u8,
+    /// What it plays: 0, the panel's sound, or an offer's.
+    pub channel: u16,
+    pub velocity: f32,
+    /// Samples since it was pressed.
+    pub age: u64,
+    /// The key is up, and only the pedal holds its note.
+    pub on_pedal: bool,
+}
+
+/// How a key was last pressed.
+#[derive(Clone, Copy, Default)]
+struct Strike {
+    velocity: f32,
+    /// The engine's sample.
+    at: u64,
+    /// Let go since, while the pedal was down, and that is down still. (Also
+    /// where the sound has the pedal to itself, as a piano does.)
+    on_pedal: bool,
+}
+
 /// The keyboard's hands: the channel they play (0, the panel's own sound),
 /// the others they could, and for each key the channel it was last pressed on.
 pub(crate) struct Hands {
     channel: u16,
     offers: Vec<Offer>,
     keys: [(u16, Key); 256],
+    strikes: [Strike; 256],
     /// The voice box sings the song's words, not the player's.
     pub song_sings: bool,
 }
 
 impl Default for Hands {
     fn default() -> Self {
-        Self { channel: 0, offers: Vec::new(), keys: [(0, Key::Up); 256], song_sings: false }
+        let (keys, strikes) = ([(0, Key::Up); 256], [Strike::default(); 256]);
+        Self { channel: 0, offers: Vec::new(), keys, strikes, song_sings: false }
     }
 }
 
@@ -301,19 +328,22 @@ impl Hands {
         }
     }
 
-    /// `note` goes down: the channel it plays, and the one it played before.
-    pub fn press(&mut self, note: u8) -> (u16, u16) {
+    /// `note` goes down at sample `now`: the channel it plays, and the one it
+    /// played before.
+    pub fn press(&mut self, note: u8, velocity: f32, now: u64) -> (u16, u16) {
+        self.strikes[note as usize] = Strike { velocity, at: now, on_pedal: false };
         let key = &mut self.keys[note as usize];
         let before = key.0;
         *key = (self.channel, Key::Down);
         (self.channel, before)
     }
 
-    /// `note` goes up, onto the pedal if that is down and `waits` says its
+    /// `note` goes up, onto the pedal if that is `down` and `waits` says its
     /// channel needs it: the channel whose note ends now.
-    pub fn lift(&mut self, note: u8, waits: impl Fn(u16) -> bool) -> Option<u16> {
+    pub fn lift(&mut self, note: u8, down: bool, waits: impl Fn(u16) -> bool) -> Option<u16> {
         let key = &mut self.keys[note as usize];
-        if waits(key.0) {
+        self.strikes[note as usize].on_pedal |= down && key.1 == Key::Down;
+        if down && waits(key.0) {
             if key.1 == Key::Down {
                 key.1 = Key::OnPedal;
             }
@@ -325,6 +355,7 @@ impl Hands {
 
     /// The pedal goes up: the channel whose `note` it held until now.
     pub fn off_pedal(&mut self, note: u8) -> Option<u16> {
+        self.strikes[note as usize].on_pedal = false;
         let key = &mut self.keys[note as usize];
         (key.1 == Key::OnPedal).then(|| {
             key.1 = Key::Up;
@@ -337,6 +368,19 @@ impl Hands {
     pub fn holds(&self, note: u8) -> bool {
         let (channel, key) = self.keys[note as usize];
         channel != 0 && key != Key::Up
+    }
+
+    /// `note`, if a finger or the pedal holds it at sample `now`.
+    pub fn held(&self, note: u8, now: u64) -> Option<HeldKey> {
+        let (channel, key) = self.keys[note as usize];
+        let Strike { velocity, at, on_pedal } = self.strikes[note as usize];
+        (key == Key::Down || on_pedal).then(|| HeldKey { note, channel, velocity, age: now - at, on_pedal })
+    }
+
+    /// No key is down any more.
+    pub fn let_go(&mut self) {
+        self.keys.iter_mut().for_each(|key| key.1 = Key::Up);
+        self.strikes = [Strike::default(); 256];
     }
 }
 
@@ -520,6 +564,35 @@ track tape sample=@reel root=A3
                     }
                 }
             }
+        }
+    }
+
+    /// What another engine has to know to go on where this one stops: the keys
+    /// under a finger and those on the pedal, on the panel's sound and on any
+    /// other, and none of the song's notes.
+    #[test]
+    fn the_engine_tells_what_the_hands_hold() {
+        let key = |note, channel, velocity, age, on_pedal| HeldKey { note, channel, velocity, age, on_pedal };
+        for name in ["growl", "lead", "tape", "grand"] {
+            let (mut vm, _player, track) = stage(SONG, name);
+            let twin = vm.keys_channel();
+            let held = |vm: &VoiceManager| vm.keys_held().collect::<Vec<_>>();
+            vm.note_on_channel(50, 0.9, track);
+            vm.note_on(57, 0.3);
+            hear(&mut vm, 0.1);
+            vm.play_keys_on(0);
+            vm.note_on(60, 0.7);
+            vm.set_sustain_pedal(true);
+            vm.note_off(57);
+            vm.note_off(60);
+            vm.note_on(64, 0.5);
+            hear(&mut vm, 0.1);
+            let finger = key(64, 0, 0.5, 4_800, false);
+            assert_eq!(held(&vm), [key(57, twin, 0.3, 9_600, true), key(60, 0, 0.7, 4_800, true), finger], "{name}");
+            vm.set_sustain_pedal(false);
+            assert_eq!(held(&vm), [finger], "{name}");
+            vm.all_notes_off();
+            assert!(held(&vm).is_empty(), "{name}");
         }
     }
 
