@@ -27,7 +27,7 @@ if [ -x "$PY" ]; then
         --model mlx-community/Kokoro-82M-bf16 \
         --voice "$VOICE" --text "$TEXT" --file_prefix "$TMP/say" >/dev/null
     mv "$TMP/say_000.wav" "$OUT"
-    python3 -I "$REPO/scripts/remove.py" "$TMP"
+    "$PY" -I "$REPO/scripts/remove.py" "$TMP"
 elif [ "$(uname)" = "Darwin" ]; then
     say ${3:+-v "$3"} -o "$OUT" --data-format=LEI16@22050 "$TEXT"
 else

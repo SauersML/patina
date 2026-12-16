@@ -136,8 +136,8 @@ class Remove(unittest.TestCase):
         self.refused(self.home / "patina-voice.a1B2c3")
         # It holds sound files and no folders: one in there is somebody else's
         (voice / "a folder").mkdir(parents=True)
-        self.assertNotEqual(self.remove(voice).returncode, 0)
-        self.assertTrue((voice / "a folder").exists())
+        (voice / "say_001.wav").write_text("x")
+        self.refused(voice)
 
 
 class NoRm(unittest.TestCase):
