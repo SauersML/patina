@@ -16,7 +16,7 @@ import numpy as np
 MAIN, FIX, PATCHES, OUT = sys.argv[1:5]
 THREADS = int(sys.argv[5]) if len(sys.argv) > 5 else os.cpu_count()
 ONLY = sys.argv[6] if len(sys.argv) > 6 else ""
-NOTES = list(range(36, 109, 6))
+NOTES = list(range(24, 109, 6))
 REF, WIN = 384000, 0.4
 QUIET = "noise 0\nnoise_osc 0\nchorus_hiss 0\n"
 DRY = QUIET + "chorus_mode 0\ntape_wow 0\ntape_flutter 0\ntape_drive 0\ntape_age 0\nspring 0\nreverb_wet 0\necho 0\nfuzz 0\ncomp_in 0\n"
