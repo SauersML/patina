@@ -2068,6 +2068,11 @@ impl VoiceManager {
         self.substrate.force_warm();
     }
 
+    /// The chassis is as warm as after so many seconds.
+    pub(crate) fn on_for(&mut self, seconds: f64) {
+        self.substrate.on_for(seconds);
+    }
+
     /// Sample rate the engine runs at, for UI time-axis labeling.
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
