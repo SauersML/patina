@@ -98,6 +98,38 @@ fn an_empty_reel_is_not_asked() {
     }
 }
 
+/// Fader, pan, sends, duck and shaper leave a strip bare, so no sample asks it
+/// after inserts. Whatever builds one says so: `stateful` fails here if not.
+#[test]
+fn a_bare_strip_is_not_asked_and_an_insert_always_is() {
+    use crate::song::{Param as P, PARAM_DEFS};
+    let mut vm = VoiceManager::new(48000.0, 1);
+    let bare = [
+        P::TrackGain, P::TrackPan, P::SpringSend, P::EchoSend, P::ReverbSend, P::ChorusSend, P::GranSend,
+        P::DuckAmount, P::DuckRelease, P::DuckAttack, P::DuckHold, P::DuckLevel, P::ShapeDepth, P::ShapeSmooth,
+    ];
+    for def in PARAM_DEFS {
+        let (lo, hi, _) = def.param.range();
+        vm.reset_channel(1);
+        for value in [lo, hi] {
+            vm.set_channel_param(1, def.param, value);
+            vm.channel_mix[&1].stateful();
+        }
+        assert!(!vm.channel_mix[&1].inserts || !bare.contains(&def.param), "{} is no insert", def.name);
+    }
+    let key = |band| DuckKey { channel: 2, filter: KeyFilter::Any, depth: 1.0, band };
+    vm.reset_channel(1);
+    vm.add_duck_key(1, key(None));
+    vm.set_duck_listed(1);
+    assert!(!vm.channel_mix[&1].stateful() && !vm.channel_mix[&1].inserts);
+    vm.add_duck_key(1, key(Some((0.0, 200.0))));
+    assert!(vm.channel_mix[&1].stateful());
+    vm.reset_channel(1);
+    assert!(!vm.channel_mix[&1].inserts);
+    vm.hold_strip_open(1);
+    assert!(vm.channel_mix[&1].rings_on());
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)

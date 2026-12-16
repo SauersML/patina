@@ -618,6 +618,9 @@ pub struct ChannelMix {
     /// Runs through silence like a strip with a ringing insert, for an
     /// engine that stands in for the desk (`hold_strip_open`).
     held_open: bool,
+    /// Someone has fetched the strip to put an insert on it (`strip_mut`).
+    /// Until then it has none, and no sample asks after them one by one.
+    inserts: bool,
 }
 
 /// The duck envelope's stage. Release is where it rests (decaying toward
@@ -882,7 +885,16 @@ impl ChannelMix {
             image: None,
             mono_below: crate::inserts::MonoBelow::new(sample_rate),
             held_open: false,
+            inserts: false,
         }
+    }
+
+    /// False: nothing that `stateful` or `rings_on` asks after is there.
+    #[inline]
+    fn may_have_inserts(&self) -> bool {
+        #[cfg(test)]
+        assert!(self.inserts || self.comp.is_none() && !self.any_that_ring(), "an insert came in by `plain_strip`");
+        self.inserts
     }
 
     /// Put the strip's compressor in at `threshold` dBFS (0 = out).
@@ -935,13 +947,17 @@ impl ChannelMix {
     /// for all of them, +2.5 dB), and its nonlinearity would distort each
     /// note alone instead of the chord.
     fn stateful(&self) -> bool {
-        self.comp.is_some() || self.rings_on()
+        self.may_have_inserts() && (self.comp.is_some() || self.any_that_ring())
     }
 
     /// The inserts that keep sounding after their input stops (filters
     /// ringing, a recorded slice, a grain cloud, a routed feedback loop):
     /// a sampler slot's strip with one runs on through the slot's silence.
     fn rings_on(&self) -> bool {
+        self.may_have_inserts() && self.any_that_ring()
+    }
+
+    fn any_that_ring(&self) -> bool {
         self.held_open
             || self.duck_split.is_some()
             || self.eq.is_some()
@@ -1188,18 +1204,13 @@ fn card_channel(ch: u16) -> bool {
         && ch != MIX_CHANNEL
 }
 
-/// One strip, one stereo sample (see `strip`).
-#[inline]
-fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f32) {
-    // Strips run in volts; thresholds and drive are dBFS at the bus (after
-    // the summing amp converts volts to sample units at unity volume).
-    // Detecting in volts read every part ~20 dB hot.
-    const TO_BUS: f32 = 0.7 / PROGRAM_V;
-    let (mut l, mut r) = (l, r);
-    // Not every track plays notes: a guitar and a violin send events, ahead
-    // of their beat, and the voice box speaks. They have entered once they
-    // are heard.
-    m.fresh &= l == 0.0 && r == 0.0;
+/// Strips run in volts; thresholds and drive are dBFS at the bus (after the
+/// summing amp converts volts to sample units at unity volume). Detecting in
+/// volts read every part ~20 dB hot.
+const TO_BUS: f32 = 0.7 / PROGRAM_V;
+
+/// The inserts a strip's fader comes after.
+fn ahead_of_the_fader(m: &mut ChannelMix, mut l: f32, mut r: f32) -> (f32, f32) {
     // A routed feed comes in and the ring modulator multiplies, ahead of
     // every insert (xmod.rs)
     if let Some(x) = m.xmod.as_mut() {
@@ -1257,15 +1268,11 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(x) = m.xmod.as_mut() {
         x.tap = (l, r);
     }
-    let mut g = m.cur_gain;
-    match m.duck_split.as_mut() {
-        Some(split) => (l, r) = split.process(l, r),
-        None => g *= 1.0 - m.dip,
-    }
-    if let Some(sh) = m.shaper.as_ref() {
-        g *= sh.1;
-    }
-    let (mut l, mut r) = (l * g, r * g);
+    (l, r)
+}
+
+/// The inserts between a strip's fader and its pan.
+fn behind_the_fader(m: &mut ChannelMix, mut l: f32, mut r: f32) -> (f32, f32) {
     // the strip's compressor sits after the fader and before pan and sends,
     // so the rooms hear the compressed part
     if let Some(c) = m.comp.as_mut() {
@@ -1279,6 +1286,32 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     }
     if m.mono_below.is_active() {
         (l, r) = m.mono_below.process(l, r);
+    }
+    (l, r)
+}
+
+/// One strip, one stereo sample (see `strip`).
+#[inline]
+fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f32) {
+    let (mut l, mut r) = (l, r);
+    // Not every track plays notes: a guitar and a violin send events, ahead
+    // of their beat, and the voice box speaks. They have entered once they
+    // are heard.
+    m.fresh &= l == 0.0 && r == 0.0;
+    if m.may_have_inserts() {
+        (l, r) = ahead_of_the_fader(m, l, r);
+    }
+    let mut g = m.cur_gain;
+    match m.duck_split.as_mut() {
+        Some(split) => (l, r) = split.process(l, r),
+        None => g *= 1.0 - m.dip,
+    }
+    if let Some(sh) = m.shaper.as_ref() {
+        g *= sh.1;
+    }
+    let (mut l, mut r) = (l * g, r * g);
+    if m.may_have_inserts() {
+        (l, r) = behind_the_fader(m, l, r);
     }
     // A placed track goes to its point around the head instead of the
     // pan, and its sends hear the source at a constant level (the room
@@ -2117,7 +2150,7 @@ impl VoiceManager {
     /// of the dry mix; `MIX_CHANNEL` (no members) puts a strip across the
     /// finished mix. A member already on a bus moves.
     pub fn set_bus(&mut self, bus: u16, members: &[u16]) {
-        self.strip_mut(bus);
+        self.plain_strip(bus);
         if bus == MIX_CHANNEL {
             self.mix_strip = true;
             return;
@@ -2194,7 +2227,28 @@ impl VoiceManager {
             eq.set(knob, value);
             return;
         }
-        let m = self.strip_mut(channel);
+        // (these build nothing; one missing here only has its strip asked)
+        let plain = matches!(
+            param,
+            P::TrackGain
+                | P::TrackPan
+                | P::SpringSend
+                | P::EchoSend
+                | P::ReverbSend
+                | P::ChorusSend
+                | P::GranSend
+                | P::DuckAmount
+                | P::DuckRelease
+                | P::DuckAttack
+                | P::DuckHold
+                | P::DuckLevel
+                | P::ShapeDepth
+                | P::ShapeSmooth
+        );
+        let m = match plain {
+            true => self.plain_strip(channel),
+            false => self.strip_mut(channel),
+        };
         fn dist(m: &mut ChannelMix, sr: f32) -> &mut crate::inserts::Dist {
             m.dist
                 .get_or_insert_with(|| Box::new(crate::inserts::Dist::new(sr)))
@@ -2649,8 +2703,16 @@ impl VoiceManager {
         }
     }
 
-    /// A channel's strip, set up at unity on first use.
+    /// A channel's strip, to put an insert on it.
     fn strip_mut(&mut self, channel: u16) -> &mut ChannelMix {
+        let m = self.plain_strip(channel);
+        m.inserts = true;
+        m
+    }
+
+    /// A channel's strip, set up at unity on first use, for what is not an
+    /// insert: fader, pan, sends, duck and shaper.
+    fn plain_strip(&mut self, channel: u16) -> &mut ChannelMix {
         let sr = self.sample_rate;
         let fresh = !self.sounded.contains_key(&channel);
         if let Some(slot) = slot_for_channel(channel) {
@@ -2681,8 +2743,9 @@ impl VoiceManager {
         let whole = key.depth == 1.0 && key.band.is_none() && key.filter != KeyFilter::Level;
         let env = (!whole).then(DuckEnv::new);
         let sr = self.sample_rate;
-        let m = self.strip_mut(channel);
+        let m = self.plain_strip(channel);
         if let Some(band) = key.band {
+            m.inserts = true;
             m.duck_split
                 .get_or_insert_with(|| Box::new(crate::inserts::SplitDuck::new(sr)))
                 .split(band);
@@ -2694,7 +2757,7 @@ impl VoiceManager {
     /// The strip's duck fires on the song's listed hits (`duck_at=`), not
     /// on every kick.
     pub fn set_duck_listed(&mut self, channel: u16) {
-        self.strip_mut(channel).duck_listed = true;
+        self.plain_strip(channel).duck_listed = true;
     }
 
     /// One listed hit (`duck_at=`): the strip's duck fires now.
@@ -2707,7 +2770,7 @@ impl VoiceManager {
     /// Give a strip a tempo-synced volume shaper (`shape=`).
     pub fn set_shaper(&mut self, channel: u16, shaper: crate::inserts::Shaper) {
         let beat = self.song_beat;
-        let m = self.strip_mut(channel);
+        let m = self.plain_strip(channel);
         let start = 1.0 - m.shape_depth * (1.0 - shaper.level(beat));
         m.shaper = Some(Box::new((shaper, start)));
     }
@@ -2792,7 +2855,7 @@ impl VoiceManager {
     pub fn reset_channel(&mut self, channel: u16) {
         self.set_channel_params(channel, self.params);
         let strip = ChannelMix::new(self.sample_rate);
-        *self.strip_mut(channel) = strip;
+        *self.plain_strip(channel) = strip;
     }
 
     /// Update one parameter on a channel and re-assert it on that
@@ -4204,7 +4267,6 @@ impl VoiceManager {
             let taps = &self.taps;
             let full = m.duck_level;
             m.key_duck(|k| {
-                const TO_BUS: f32 = 0.7 / PROGRAM_V;
                 if matches!(k.ear, Ear::Notes) {
                     return false;
                 }
