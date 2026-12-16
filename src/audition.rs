@@ -393,8 +393,11 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
             }
             let ch = channel_of(&e.kind);
             if lead && ch != 0 && deck(ch) {
-                e.time = (e.time - lead_from).max(0.0);
-                deck_events.push(e);
+                // (a head from before that is done: only its knobs stand)
+                if e.time >= lead_from || matches!(e.kind, EventKind::Param { .. }) {
+                    e.time = (e.time - lead_from).max(0.0);
+                    deck_events.push(e);
+                }
                 continue;
             }
             match e.kind {
