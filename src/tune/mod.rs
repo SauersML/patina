@@ -1343,6 +1343,9 @@ mod tests {
         let c = check::run(&an, &cor, &x, &x);
         assert!(c.notes[1].off && c.notes[1].after.is_none());
         assert!(c.notes[0].after.is_some() && c.notes[2].after.is_some());
+        // no slide into it or out of it either
+        assert_eq!(c.transitions.len(), 2);
+        assert!(c.transitions.iter().all(|t| t.2.is_none()));
     }
 
     #[test]
