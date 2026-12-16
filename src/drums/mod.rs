@@ -132,11 +132,10 @@ impl Kit {
     }
 
     /// Whether this kit has the drum. A song that asks for one it hasn't
-    /// gets an error, a MIDI note stays silent (but see `trigger` for the
-    /// pedal hat).
+    /// gets an error, a MIDI note stays silent.
     pub fn has(self, voice: DrumVoice) -> bool {
         use DrumVoice::*;
-        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke | PedalHat)
+        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke)
     }
 }
 
@@ -622,12 +621,6 @@ impl DrumMachine {
         if accent_of(velocity) == 0.0 {
             return;
         }
-        // Many MIDI parts write the pedal in between their hats. The break
-        // kit has none, and a closed hat there is better than a hole
-        let voice = match (self.kit, voice) {
-            (Kit::Break, DrumVoice::PedalHat) => DrumVoice::ClosedHat,
-            _ => voice,
-        };
         if !self.kit.has(voice)
             || self.kit == Kit::Break
                 && self.breaks.trigger(voice, velocity, &self.kick, &self.snare, &self.hats)

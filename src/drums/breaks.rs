@@ -345,7 +345,9 @@ impl BreakKit {
                 self.snare.buzz(0.03 * strength, sd, sr);
             }
             DrumVoice::Snare => self.snare.trigger(strength, sd, rng, sr),
-            DrumVoice::ClosedHat => self.hats.strike(voice, strength, hh.tune, (hh.ch_decay + 0.15).min(1.0)),
+            DrumVoice::ClosedHat | DrumVoice::PedalHat => {
+                self.hats.strike(voice, strength, hh.tune, (hh.ch_decay + 0.15).min(1.0))
+            }
             DrumVoice::OpenHat => self.hats.strike(voice, strength, hh.tune, hh.oh_decay),
             DrumVoice::Ride | DrumVoice::Crash => self.cymbals.strike(voice, strength),
             _ => return false,
@@ -369,7 +371,7 @@ impl BreakKit {
                 let wires = self.snare.wires[0].now;
                 self.snare.drum.skin.re.hypot(self.snare.drum.skin.im).max(wires).min(1.0)
             }
-            DrumVoice::ClosedHat | DrumVoice::OpenHat => self.hats.level(voice),
+            DrumVoice::ClosedHat | DrumVoice::OpenHat | DrumVoice::PedalHat => self.hats.level(voice),
             DrumVoice::Ride | DrumVoice::Crash => self.cymbals.level(voice),
             _ => 0.0,
         }
