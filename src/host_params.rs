@@ -1622,9 +1622,8 @@ mod tests {
 
     /// `Seconds` and `Hertz` mean "map this control logarithmically", and
     /// every front end acts on that: the editor knob converts with
-    /// `(v/min).ln() / (max/min).ln()`, the AU sets
-    /// kAudioUnitParameterFlag_DisplayLogarithmic, and the CLAP/VST3 build
-    /// uses a skewed range. A minimum of zero turns the knob's conversion
+    /// `(v/min).ln() / (max/min).ln()`, the AU hands the host that same place
+    /// (`Param::knob_place`), and the CLAP/VST3 build uses a skewed range. A minimum of zero turns the knob's conversion
     /// into inf/inf = NaN, and that NaN is written straight back to the host
     /// as the parameter's new value — which then reaches the engine. Pin the
     /// precondition here so a future log-displayed parameter cannot open
@@ -1644,6 +1643,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host may keep such a knob in thousandths of its way, as Logic's own
+    /// list does. That has to be fine enough: half a thousandth of the longest
+    /// one, 0.1 ms to 10 s, is 0.6 %.
+    #[test]
+    fn a_time_or_a_frequency_survives_a_thousandth_of_its_way() {
+        let mut seen = 0;
+        for def in param_defs() {
+            let ParamDef::Float(f) = &def else { continue };
+            if !matches!(f.display, Display::Seconds | Display::Hertz) {
+                continue;
+            }
+            seen += 1;
+            assert_eq!((f.param.knob_place(f.min), f.param.knob_place(f.max)), (0.0, 1.0), "{}", f.id);
+            for place in (0..=1000).map(|n| n as f32 / 1000.0) {
+                let there = f.param.knob_place(f.param.midi_value(place));
+                assert!((there - place).abs() < 1e-5, "{}: {place} comes back as {there}", f.id);
+            }
+            let kept = f.param.midi_value((f.param.knob_place(f.default) * 1000.0).round() / 1000.0);
+            assert!((kept / f.default).ln().abs() < 0.006, "{}: {} becomes {kept}", f.id, f.default);
+        }
+        assert!(seen > 10, "only {seen}");
     }
 
     /// Single-frequency magnitude via Goertzel — enough to weigh a partial.

@@ -28,7 +28,7 @@ use ffi::*;
 use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, Wheels};
 use crate::song::Param;
@@ -166,9 +166,10 @@ struct AuUnit {
     /// The host-side AudioComponentInstance, passed back to property listeners.
     comp_instance: usize,
     defs: Vec<ParamDef>,
-    /// Current value of each table entry (f32 bits), indexed like `defs`.
-    /// The entry index IS the AudioUnitParameterID.
-    values: Vec<AtomicU32>,
+    /// Current value of each table entry, indexed like `defs`: two f32s in one,
+    /// the upper as the host has it (`to_host`), bit for bit what it set, the
+    /// lower as the engine does. The entry index IS the AudioUnitParameterID.
+    values: Vec<AtomicU64>,
     /// The factory patches, numbered as in the bank. The host is handed
     /// pointers to these.
     presets: Vec<AUPreset>,
@@ -185,7 +186,7 @@ impl AuUnit {
         let defs = host_params::param_defs();
         let values = defs
             .iter()
-            .map(|d| AtomicU32::new(d.default_value().to_bits()))
+            .map(|d| AtomicU64::new(both(to_host(d, d.default_value()), d.default_value())))
             .collect();
         let presets = crate::patch::FACTORY
             .iter()
@@ -219,27 +220,40 @@ impl AuUnit {
     }
 
     fn value(&self, id: usize) -> f32 {
-        f32::from_bits(self.values[id].load(Ordering::Relaxed))
+        f32::from_bits(self.values[id].load(Ordering::Relaxed) as u32)
     }
 
-    /// Store a host-supplied value, forced into the range we advertise.
+    /// The same as the host has it.
+    fn hosts_value(&self, id: usize) -> f32 {
+        f32::from_bits((self.values[id].load(Ordering::Relaxed) >> 32) as u32)
+    }
+
+    /// Store a value of ours (a preset, ClassInfo restore), forced into the
+    /// knob's range.
     ///
-    /// This is the ONLY door values come in through (SetParameter,
-    /// ScheduleParameters, ClassInfo restore), and a host can push anything
-    /// down it: an out-of-range automation curve, or a NaN parsed out of a
-    /// corrupted preset blob. NaN reaching a recursive filter's state makes
-    /// every later sample NaN for the life of the instance — the plugin
-    /// goes permanently silent and the host looks broken — so it never gets
-    /// stored in the first place.
+    /// This and `set_hosts_value` are the ONLY doors values come in through,
+    /// and a host can push anything down them: an out-of-range automation
+    /// curve, or a NaN parsed out of a corrupted preset blob. NaN reaching a
+    /// recursive filter's state makes every later sample NaN for the life of
+    /// the instance — the plugin goes permanently silent and the host looks
+    /// broken — so it never gets stored in the first place.
     fn set_value(&self, id: usize, v: f32) {
         let def = &self.defs[id];
-        let clean = if v.is_nan() {
-            def.default_value()
-        } else {
-            let (min, max) = param_range(def);
-            v.clamp(min, max)
-        };
-        self.values[id].store(clean.to_bits(), Ordering::Relaxed);
+        let v = if v.is_nan() { def.default_value() } else { v };
+        let (min, max) = param_range(def);
+        let v = v.clamp(min, max);
+        self.values[id].store(both(to_host(def, v), v), Ordering::Relaxed);
+    }
+
+    /// Store a value the host set (SetParameter, ScheduleParameters).
+    fn set_hosts_value(&self, id: usize, v: f32) {
+        let def = &self.defs[id];
+        if v.is_nan() {
+            return self.set_value(id, v);
+        }
+        let (min, max) = hosts_range(def);
+        let v = v.clamp(min, max);
+        self.values[id].store(both(v, from_host(def, v)), Ordering::Relaxed);
     }
 
     /// Whether the host plays, its song position in beats and its tempo, as far
@@ -451,37 +465,63 @@ fn check_element(scope: AudioUnitScope, elem: u32) -> OSStatus {
     }
 }
 
+/// Every knob says its value in our own words, the unit among them. Logic writes
+/// the unit named here behind that ("9.0 kHz Hz"), so none is.
 fn param_unit_and_flags(def: &ParamDef) -> (u32, u32) {
-    let base = kAudioUnitParameterFlag_IsReadable
+    let flags = kAudioUnitParameterFlag_IsReadable
         | kAudioUnitParameterFlag_IsWritable
         | kAudioUnitParameterFlag_HasCFNameString
         | kAudioUnitParameterFlag_CFNameRelease
         | kAudioUnitParameterFlag_ValuesHaveStrings;
     match def {
-        ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, base),
-        ParamDef::Float(fd) => match fd.display {
-            // (the Percent unit runs to 100, and these knobs to 1)
-            Display::Percent | Display::Fraction => (kAudioUnitParameterUnit_Generic, base),
-            Display::Seconds => (
-                kAudioUnitParameterUnit_Seconds,
-                base | kAudioUnitParameterFlag_DisplayLogarithmic,
-            ),
-            Display::Hertz => (
-                kAudioUnitParameterUnit_Hertz,
-                base | kAudioUnitParameterFlag_DisplayLogarithmic,
-            ),
-            Display::Plain(unit) => match unit.trim() {
-                "ct" => (kAudioUnitParameterUnit_Cents, base),
-                "oct" => (kAudioUnitParameterUnit_Octaves, base),
-                _ => (kAudioUnitParameterUnit_Generic, base),
-            },
-        },
+        ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, flags),
+        ParamDef::Float(_) => (kAudioUnitParameterUnit_Generic, flags),
     }
 }
 
-/// The range we advertise to the host for a table entry — selectors span
-/// their variant indices. Used both to fill AudioUnitParameterInfo and to
-/// clamp what comes back in, so the two can't disagree.
+/// Whether the host has this knob as a place on its way, 0 to 1, and not in our
+/// unit: times and frequencies, which run logarithmically.
+///
+/// An Audio Unit can say so with `DisplayLogarithmic` instead, and Logic's own
+/// list of knobs gets that wrong: it places the slider evenly and reads the place
+/// back logarithmically. A cutoff of 9 kHz read as 446 Hz, and an attack of 5 ms
+/// was 0.1 ms once it had been put back where it stood. Without the flag, one
+/// step of that list, a thousandth, is 10 ms on a knob that reaches 10 s.
+fn runs_evenly_for_the_host(def: &ParamDef) -> bool {
+    matches!(def, ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz))
+}
+
+/// A value of ours as the host has it.
+fn to_host(def: &ParamDef, value: f32) -> f32 {
+    match runs_evenly_for_the_host(def) {
+        true => def.param().knob_place(value),
+        false => value,
+    }
+}
+
+/// A value of the host's as we have it.
+fn from_host(def: &ParamDef, value: f32) -> f32 {
+    let (min, max) = param_range(def);
+    match runs_evenly_for_the_host(def) {
+        true => def.param().midi_value(value).clamp(min, max),
+        false => value,
+    }
+}
+
+/// The two in one, for `AuUnit::values`.
+fn both(hosts: f32, ours: f32) -> u64 {
+    (hosts.to_bits() as u64) << 32 | ours.to_bits() as u64
+}
+
+/// The range we advertise to the host. Used both to fill AudioUnitParameterInfo
+/// and to clamp what comes back in, so the two can't disagree.
+fn hosts_range(def: &ParamDef) -> (f32, f32) {
+    let (min, max) = param_range(def);
+    (to_host(def, min), to_host(def, max))
+}
+
+/// A table entry's range in our own units — selectors span their variant
+/// indices.
 fn param_range(def: &ParamDef) -> (f32, f32) {
     match def {
         ParamDef::Float(fd) => (fd.min, fd.max),
@@ -490,10 +530,10 @@ fn param_range(def: &ParamDef) -> (f32, f32) {
 }
 
 fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
-    let (min, max) = param_range(def);
-    let (name, default) = match def {
-        ParamDef::Float(fd) => (fd.name, fd.default),
-        ParamDef::Choice(cd) => (cd.name, cd.default as f32),
+    let (min, max) = hosts_range(def);
+    let name = match def {
+        ParamDef::Float(fd) => fd.name,
+        ParamDef::Choice(cd) => cd.name,
     };
     let bytes = name.as_bytes();
     let n = bytes.len().min(51);
@@ -506,7 +546,7 @@ fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
     info.unit = unit;
     info.minValue = min;
     info.maxValue = max;
-    info.defaultValue = default;
+    info.defaultValue = to_host(def, def.default_value());
     info.flags = flags;
 }
 
@@ -912,7 +952,7 @@ unsafe extern "C" fn au_get_property(
             let value = if query.inValue.is_null() {
                 unit.value(query.inParamID as usize)
             } else {
-                *query.inValue
+                from_host(def, *query.inValue)
             };
             query.outString = cfstring(&def.text(value));
             noErr
@@ -925,7 +965,7 @@ unsafe extern "C" fn au_get_property(
             };
             match def.parse(&cfstring_to_string(query.inString)) {
                 Some(value) => {
-                    query.outValue = value;
+                    query.outValue = to_host(def, value);
                     noErr
                 }
                 None => kAudioUnitErr_InvalidPropertyValue,
@@ -1201,7 +1241,7 @@ unsafe extern "C" fn au_get_parameter(
     if (param as usize) >= unit.defs.len() || out_value.is_null() {
         return kAudioUnitErr_InvalidParameter;
     }
-    *out_value = unit.value(param as usize);
+    *out_value = unit.hosts_value(param as usize);
     noErr
 }
 
@@ -1223,7 +1263,7 @@ unsafe extern "C" fn au_set_parameter(
     if (param as usize) >= unit.defs.len() {
         return kAudioUnitErr_InvalidParameter;
     }
-    unit.set_value(param as usize, value);
+    unit.set_hosts_value(param as usize, value);
     noErr
 }
 
@@ -1244,7 +1284,7 @@ unsafe extern "C" fn au_schedule_parameters(
             return kAudioUnitErr_InvalidParameter;
         }
         // A ramp lands on its end value: the knob glides there over the block
-        unit.set_value(event.parameter as usize, event.target_value());
+        unit.set_hosts_value(event.parameter as usize, event.target_value());
     }
     noErr
 }
@@ -2048,6 +2088,107 @@ mod tests {
                         def.id()
                     );
                 }
+            }
+        }
+    }
+
+    fn info(u: &TestUnit, id: usize) -> AudioUnitParameterInfo {
+        unsafe {
+            let mut info: AudioUnitParameterInfo = std::mem::zeroed();
+            let mut size = size_of::<AudioUnitParameterInfo>() as u32;
+            let out = &mut info as *mut _ as *mut c_void;
+            let prop = kAudioUnitProperty_ParameterInfo;
+            assert_eq!(au_get_property(u.0, prop, kAudioUnitScope_Global, id as u32, out, &mut size), noErr);
+            CFRelease(info.cfNameString);
+            info
+        }
+    }
+
+    fn get(u: &TestUnit, id: usize) -> f32 {
+        let mut value = f32::NAN;
+        assert_eq!(unsafe { au_get_parameter(u.0, id as u32, kAudioUnitScope_Global, 0, &mut value) }, noErr);
+        value
+    }
+
+    fn set(u: &TestUnit, id: usize, value: f32) {
+        assert_eq!(unsafe { au_set_parameter(u.0, id as u32, kAudioUnitScope_Global, 0, value, 0) }, noErr);
+    }
+
+    /// Logic's plain list of knobs (View > Controls) places a slider evenly
+    /// between the knob's ends and keeps the place in thousandths. It reads it
+    /// back evenly too, or logarithmically if the knob says `DisplayLogarithmic`.
+    /// A slider put back where it stood must leave the sound as it was, whatever
+    /// patch is on. (Measured in Logic 13.0.1: an attack of 5 ms became 0.1 ms.)
+    #[test]
+    fn a_knob_put_back_where_it_stood_stays_there() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for (name, patch) in crate::patch::FACTORY.iter() {
+            let values = host_params::patch_values(&unit.defs, patch).unwrap();
+            for (id, value) in values.into_iter().enumerate() {
+                let def = &unit.defs[id];
+                unit.set_value(id, value);
+                let (want, info) = (unit.value(id), info(&u, id));
+                let (lo, hi) = (info.minValue, info.maxValue);
+                let place = ((get(&u, id) - lo) / (hi - lo) * 1000.0).round() / 1000.0;
+                let back = match info.flags & kAudioUnitParameterFlag_DisplayLogarithmic {
+                    0 => lo + (hi - lo) * place,
+                    _ => lo * (hi / lo).powf(place),
+                };
+                set(&u, id, back);
+                let (now, (min, max)) = (unit.value(id), param_range(def));
+                // half a thousandth of the way: 0.6 % of a time or a frequency at the most
+                let off = match runs_evenly_for_the_host(def) {
+                    true => (now / want).ln().abs() / (max / min).ln(),
+                    false => (now - want).abs() / (max - min),
+                };
+                assert!(off < 5.1e-4, "{name}: `{}` stood at {want}, was put back there, and is {now}", def.id());
+            }
+        }
+    }
+
+    /// A time or a frequency reads in its own unit, once, can be typed, and the
+    /// host finds every knob exactly where it set it.
+    #[test]
+    fn the_host_reads_and_types_times_and_frequencies() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for (id, value, text) in [("cutoff", 9000.0, "9.0 kHz"), ("attack", 0.005, "5.0 ms"), ("echo_time", 0.5, "500 ms")] {
+            let id = unit.defs.iter().position(|d| d.id() == id).unwrap();
+            unit.set_value(id, value);
+            assert_eq!(info(&u, id).unit, kAudioUnitParameterUnit_Generic);
+            let stands = get(&u, id);
+            let ask = |prop: u32, query: *mut c_void, size: usize| unsafe {
+                let mut size = size as u32;
+                assert_eq!(au_get_property(u.0, prop, kAudioUnitScope_Global, 0, query, &mut size), noErr);
+            };
+            for at in [&stands as *const f32, ptr::null()] {
+                let mut query = AudioUnitParameterStringFromValue { inParamID: id as u32, inValue: at, outString: ptr::null() };
+                let size = size_of::<AudioUnitParameterStringFromValue>();
+                ask(kAudioUnitProperty_ParameterStringFromValue, &mut query as *mut _ as *mut c_void, size);
+                unsafe {
+                    assert_eq!(cfstring_to_string(query.outString), text);
+                    CFRelease(query.outString);
+                }
+            }
+            let typed = cfstring(text);
+            let mut query = AudioUnitParameterValueFromString { inParamID: id as u32, inString: typed, outValue: f32::NAN };
+            let size = size_of::<AudioUnitParameterValueFromString>();
+            ask(kAudioUnitProperty_ParameterValueFromString, &mut query as *mut _ as *mut c_void, size);
+            unsafe { CFRelease(typed) };
+            assert_eq!(query.outValue, stands, "{text}");
+            set(&u, id, query.outValue);
+            assert!((unit.value(id) / value - 1.0).abs() < 1e-5, "{text} is {}", unit.value(id));
+        }
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for id in 0..unit.defs.len() {
+            let info = info(&u, id);
+            assert_eq!(get(&u, id), info.defaultValue, "`{}`", unit.defs[id].id());
+            for part in [0.0, 0.123_456, 0.7, 1.0] {
+                let value = info.minValue + (info.maxValue - info.minValue) * part;
+                set(&u, id, value);
+                assert_eq!(get(&u, id), value, "`{}`", unit.defs[id].id());
             }
         }
     }

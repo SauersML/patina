@@ -680,6 +680,16 @@ impl Param {
             Curve::Step => self.switch_value((lo + (hi - lo) * t).round()),
         }
     }
+
+    /// Where `value` stands on this parameter's knob, 0..1: `midi_value` the
+    /// other way round (a switch by its position).
+    pub fn knob_place(self, value: f32) -> f32 {
+        let (lo, hi, curve) = self.knob_range();
+        match curve {
+            Curve::Log => (value.max(lo) / lo).ln() / (hi / lo).ln(),
+            _ => (value - lo) / (hi - lo),
+        }
+    }
 }
 
 impl Param {
