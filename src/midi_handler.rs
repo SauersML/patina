@@ -242,11 +242,11 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
             }
         }
         // Program change flips the whole instrument to a factory patch,
-        // keyboard register included.
+        // keyboard register included, as a click on the panel does.
         MidiMessage::ProgramChange { program } => {
             let bank = crate::patch::FACTORY;
             if let Some((name, text)) = bank.get(program.as_int() as usize) {
-                match crate::patch::apply(&mut vm.lock(), text) {
+                match crate::patch::load(&mut vm.lock(), text) {
                     Ok(()) => println!("Program change: {}", name),
                     Err(e) => eprintln!("Program change to '{}' failed: {}", name, e),
                 }
@@ -351,6 +351,39 @@ mod tests {
             handle_message(&vm, &state, &[status, note, 0]);
             assert!(!vm.lock().held_note_states()[note as usize]);
             assert!(!state.lock().keys.iter().any(|&down| down));
+        }
+    }
+
+    /// Whatever sound was on before, a program change puts every knob where
+    /// a click on that patch would.
+    #[test]
+    fn a_program_change_leaves_nothing_of_the_last_sound() {
+        let knobs_after = |programs: &[usize]| {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 1)));
+            let state = Arc::new(Mutex::new(PortState::default()));
+            for &program in programs {
+                handle_message(&vm, &state, &[0xc0, program as u8]);
+            }
+            let params = vm.lock().params;
+            crate::patch::serialize(&params)
+        };
+        let bank = crate::patch::FACTORY;
+        for (b, (name, text)) in bank.iter().enumerate() {
+            let alone = knobs_after(&[b]);
+            for (a, (before, _)) in bank.iter().enumerate() {
+                assert_eq!(
+                    knobs_after(&[a, b]),
+                    alone,
+                    "'{name}' after '{before}' differs from '{name}' alone"
+                );
+            }
+            let mut panel = VoiceManager::new(48000.0, 1);
+            crate::patch::load(&mut panel, text).unwrap();
+            assert_eq!(
+                alone,
+                crate::patch::serialize(&panel.params),
+                "'{name}' differs from a click on it"
+            );
         }
     }
 
