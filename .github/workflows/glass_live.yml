@@ -1,0 +1,38 @@
+name: glass-live
+# glass-gnome: the live pitch wheel's range, red on the old handler, then green. (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/glass-gnome-live"]
+permissions:
+  contents: read
+concurrency:
+  group: glass-live-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 3 }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with: { key: test, save-if: false }
+      - name: Red, the new test on the old handler
+        run: |
+          cp src/midi_handler.rs new.rs; git show HEAD~2:src/midi_handler.rs > old.rs
+          python3 -c "m='#[cfg(test)]\nmod tests {'; o,n=open('old.rs').read(),open('new.rs').read(); assert o.count(m)==n.count(m)==1; open('src/midi_handler.rs','w').write(o.split(m)[0]+m+n.split(m)[1])"
+          set +e; cargo test --lib -- midi_handler:: > red.txt 2>&1; set -e
+          grep -E '^error|^test |panicked|assertion|^test result' red.txt || tail -40 red.txt
+          cp new.rs src/midi_handler.rs; touch src/midi_handler.rs
+          [ "$(grep -E '^test .* [.]{3} FAILED$' red.txt)" = "test midi_handler::tests::the_wheel_bends_as_far_as_the_keyboard_says ... FAILED" ]
+      - name: Green, live, from a file and there and back
+        if: ${{ !cancelled() }}
+        run: |
+          git diff --exit-code -- src
+          cargo test --lib --test midi_there_and_back --no-fail-fast -- midi_ comes_back > green.txt 2>&1 || true
+          grep -E '^warning|^error|^test |panicked|assertion|^test result' green.txt | tail -90
+          [ "$(grep -c '^test result: ok' green.txt)" = 2 ]
