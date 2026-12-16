@@ -1893,6 +1893,50 @@ mod tests {
         }
     }
 
+    /// Sound at 1 m per newton at the bridge, 500 Hz to 6 kHz, against 18
+    /// steel-string guitars (Freour et al., ISMA 2014, Fig. 3b: microphone at
+    /// the height of the neck joint, hammer between the low strings, levels in
+    /// a 500 Hz window). The shape is compared, not the level: their guitars
+    /// have ripples of their own, but no rise toward 5 kHz.
+    #[test]
+    fn sounds_per_newton_like_measured_guitars() {
+        const MEASURED: [(f64, f64); 15] = [
+            (550.0, -15.0), (700.0, -13.3), (850.0, -12.4), (1000.0, -12.6), (1250.0, -15.2),
+            (1600.0, -16.9), (2000.0, -11.6), (2300.0, -9.2), (2800.0, -12.3), (3150.0, -14.7),
+            (3600.0, -13.6), (4000.0, -13.4), (4500.0, -17.8), (5000.0, -15.7), (5600.0, -18.5),
+        ];
+        let mic = [0.508, 0.0, 1.0];
+        let mut b = GuitarBody::with_mics(Preset::Steel, SR, Some([mic, mic]));
+        let mut f = [(0.0, 0.0); STRINGS];
+        let p: Vec<f64> = (0..12_000)
+            .map(|i| {
+                let g = if i == 0 { 0.5 * SR } else { 0.0 };
+                (f[4].0, f[5].0) = (g, g);
+                b.step(&f);
+                b.out().0 / SR
+            })
+            .collect();
+        let level = |hz: f64| {
+            let power = |hz: f64| {
+                let w = 2.0 * PI * hz / SR;
+                let (c, s) = p.iter().enumerate().fold((0.0, 0.0), |(c, s), (i, x)| {
+                    let (sn, cs) = (w * i as f64).sin_cos();
+                    (c + x * cs, s + x * sn)
+                });
+                c * c + s * s
+            };
+            10.0 * ((0..25).map(|i| power(hz + 20.0 * (i as f64 - 12.0))).sum::<f64>() / 25.0).log10()
+        };
+        let off: Vec<(f64, f64)> = MEASURED.iter().map(|&(hz, db)| (hz.log2(), level(hz) - db)).collect();
+        let n = off.len() as f64;
+        let (mx, my) = off.iter().fold((0.0, 0.0), |(a, b), (x, y)| (a + x / n, b + y / n));
+        let (sxy, sxx) = off.iter().fold((0.0, 0.0), |(a, b), (x, y)| (a + (x - mx) * (y - my), b + (x - mx).powi(2)));
+        let slope = sxy / sxx;
+        let shape: Vec<f64> = off.iter().map(|(_, y)| y - my).collect();
+        eprintln!("ours minus measured: level {my:.1} dB, slope {slope:.1} dB/octave, shape {shape:.1?}");
+        assert!(slope.abs() < 2.5, "{slope:.1} dB per octave");
+    }
+
     /// A spaced pair (one ~10 cm past the tail end, 35 cm out; one ~4 cm
     /// past the neck joint, 10 cm out) opens the bass: the low top/back/air
     /// sources sit at different distances from each microphone, so side/mid
