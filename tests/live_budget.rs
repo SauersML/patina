@@ -163,6 +163,7 @@ fn playing_over_osc_never_allocates() {
         }
     }
     assert!(peak > 0.001, "workload must produce audio");
+    let mut guilty = Vec::new();
     for def in PARAM_DEFS {
         let (lo, hi, _) = def.param.range();
         for value in [hi, lo, 0.5 * (lo + hi)] {
@@ -171,8 +172,11 @@ fn playing_over_osc_never_allocates() {
                 ("/patina/set", vec![I(59), S(def.name), F(value)]),
             ] {
                 let (allocations, _) = play(&message(address, &args), 1);
-                assert_eq!(allocations, 0, "{address} {} {value} allocated", def.name);
+                if allocations > 0 {
+                    guilty.push(format!("{address} {} {value}", def.name));
+                }
             }
         }
     }
+    assert!(guilty.is_empty(), "allocated: {guilty:?}");
 }

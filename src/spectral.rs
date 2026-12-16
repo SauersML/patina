@@ -177,6 +177,7 @@ pub struct Spectral {
 
 impl Spectral {
     pub fn new(sample_rate: f32) -> Self {
+        twiddles(); // (built here, not by the first frame in the audio callback)
         let mut window = [0.0f32; N];
         for (i, w) in window.iter_mut().enumerate() {
             *w = 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos();
