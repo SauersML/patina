@@ -318,6 +318,9 @@ impl PianoInstrument {
         for b in &mut self.bus {
             *b = [0.0; BLOCK];
         }
+        // what the keys sound like, taken for their push on the bridge: an
+        // aftersound drives the open strings somewhat harder than it really
+        // would, though by then it is some 25 dB under the blow
         let mut total = [0.0f32; BLOCK];
         let mut busy = woken;
         for k in &mut self.keys {
@@ -505,15 +508,19 @@ mod tests {
     }
 
     /// The first second falls much faster than the fourth: strings together,
-    /// then strings against each other.
+    /// then what swings along the board. A real grand's middle keys are 23
+    /// to 38 dB down after four seconds.
     #[test]
     fn a_unison_decays_twice() {
-        let mut p = piano(Preset::Grand);
-        p.set_param(Param::PnoNoise, 0.0);
-        let x = play(&mut p, &[(60, 0.7, 0.0, 9.0)], 6.0);
-        let at = |t: f64| db(&x[(t * SR as f64) as usize..((t + 0.4) * SR as f64) as usize]);
-        let (early, late) = (at(0.1) - at(0.8), (at(3.6) - at(5.6)) * 0.35);
-        assert!(early > 2.0 * late && late > 0.05, "early {early} late {late}");
+        for key in [53u8, 60, 65, 72] {
+            let mut p = piano(Preset::Grand);
+            p.set_param(Param::PnoNoise, 0.0);
+            let x = play(&mut p, &[(key, 0.7, 0.0, 9.0)], 6.0);
+            let at = |t: f64| db(&x[(t * SR as f64) as usize..((t + 0.4) * SR as f64) as usize]);
+            let (early, late) = (at(0.1) - at(0.8), (at(3.6) - at(5.6)) * 0.35);
+            assert!(early > 2.0 * late && late > 0.05, "key {key}: early {early} late {late}");
+            assert!((15.0..42.0).contains(&(at(0.0) - at(3.8))), "key {key}: {} dB after 4 s", at(0.0) - at(3.8));
+        }
     }
 
     /// The pedal keeps a released note, half of it lets it down slowly,
