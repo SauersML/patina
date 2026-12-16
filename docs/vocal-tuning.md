@@ -69,7 +69,14 @@ harmonics lie so far apart that an open vowel can lift every second one, and
 a clean note looks raspy. In 40 marked takes nearly all the right moves
 (10,717 of 10,912 frames) lie below 196 Hz, but only 39 of the 411 wrong
 ones. The limit was chosen on half of the singers and counted on the other
-half, both ways: 196 and 220 Hz, and we took the lower.
+half, both ways: 196 and 220 Hz, and we took the lower. The finished rule
+was then checked on the same 40 takes, so no fresh voice has tested it.
+
+There it moves ten stretches up an octave, 1.6 s in two takes, and both
+annotators agree with all ten. The price is in the raspiest take, number 34.
+Two short marked notes, at 1.99 s (35 ms) and 6.68 s (111 ms), are no longer
+listed. Each was marked by only one annotator, and both had been heard an
+octave low. The note at 2.11 s now has the right pitch but starts 0.1 s late.
 
 ### Notes: the Melodyne decomposition
 
@@ -228,8 +235,8 @@ vocadito: 40 solo takes marked by hand (Bittner et al. 2021, CC BY 4.0).
 
 | takes | frames within 50 cents | octave errors | note starts, F1 at 50 ms | with pitch |
 |---|---|---|---|---|
-| vocadito | 98.7% | 0.4% | 77.2 | 66.6 |
-| made-up singers and the voice box | 93.2% | 1.6% | 93.3 | 90.0 |
+| vocadito | 98.8% | 0.1% | 78.9 | 68.8 |
+| made-up singers and the voice box | 94.2% | 0.5% | 93.4 | 91.6 |
 
 vocadito's two annotators agree with each other to 80.5 and 72.8. That is
 the ceiling there, not 100. Its pitch and its notes were first estimated by
@@ -237,7 +244,7 @@ Tony, which uses pYIN as we do, and then corrected by hand, so both scores
 may be a little kind to us. The weak spots:
 
 - **Fry bass:** 40% of its frames go unheard. It sings below the 60 Hz floor.
-- **Raspy tenor:** 10% octave errors, when every second pulse is weaker.
+- **A raspy voice above 196 Hz:** can still be heard an octave low.
 - **Top soprano:** 5% octave errors, on notes above the 1100 Hz ceiling.
 - **A room or headphone bleed:** heard as voice between the notes.
 
