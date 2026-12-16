@@ -1277,6 +1277,12 @@ impl Param {
         )
     }
 
+    /// The controls that count in beats: a song that turns one of them sends
+    /// the engine its clock. (A patch can bring one too: `counts_in_beats` in song.rs.)
+    pub(crate) fn needs_tempo(self) -> bool {
+        matches!(self, Param::Stutter | Param::Reverse | Param::TapeStop | Param::LfoPerBeat)
+    }
+
     /// The granular engine's knobs (granular.rs).
     pub(crate) fn is_granular(self) -> bool {
         use Param as P;
