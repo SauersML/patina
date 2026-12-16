@@ -235,6 +235,16 @@ fn run_up(hz: f32, dynamic: f32) -> f32 {
     (8.0 / hz).max(0.020 + 0.030 * (1.0 - dynamic))
 }
 
+/// How a note played from rest comes up: the share of it held back at first, and
+/// the seconds in which that arrives. Fitted to the University of Iowa's single
+/// notes, whose soft ones take 0.1 to 0.3 s from -20 to -6 dB and whose loud ones
+/// are there within 0.1 s (the viola lies between its neighbours: not measured).
+fn swell(fam: Family, vel: f32, secs: f32) -> (f32, f32) {
+    let (held, tau): (f32, f32) = [(0.75, 0.20), (0.80, 0.25), (0.90, 0.32), (0.90, 0.22)][fam as usize];
+    // (nobody spends a short note arriving)
+    (held, (tau * ((1.0 - vel) / 0.6).clamp(0.0, 1.0) * secs.clamp(0.1, 1.0)).max(1e-3))
+}
+
 /// A unit normal, limited to 2.5 sigma (nobody in a section is that far off).
 fn gauss(r: &mut Rng) -> f32 {
     let mut s = 0.0;
@@ -680,6 +690,9 @@ struct Player {
     even: f32,
     /// Since this stroke began from rest, s.
     age: f32,
+    /// Since the last note that began from rest, s, and how that one swells in.
+    since: f32,
+    swell: (f32, f32),
     off: bool,
     damp: bool,
     /// How much shorter than its nominal length the ear asks the string to be.
@@ -871,6 +884,9 @@ impl Section {
                 // From rest a note is half as loud as it will be after not quite half
                 // its run-up; a bow change has to stop the old stroke first
                 let (start, change) = (0.012 + 0.45 * run_up(hz, *vel), 0.025 + 0.030 * (1.0 - *vel) + (5.0 / hz).min(0.085));
+                // (one that swells in has a quarter of its sound on the beat)
+                let (held, tau) = swell(self.spec.family, *vel, *secs as f32);
+                let start = if trem.is_none() { start + tau * (held / 0.75).ln() } else { start };
                 let on = self.players.iter().any(Player::will_be_bowing);
                 let spread = if *pizz || *spiccato { 0.8 } else { 1.0 + 0.8 * (1.0 - *vel) };
                 for i in 0..n {
@@ -1107,6 +1123,8 @@ impl Player {
             usual: 0.0,
             even: 1.0,
             age: 1.0,
+            since: 1.0,
+            swell: (0.0, 1e-3),
             off: false,
             damp: false,
             trim: 0.012,
@@ -1216,6 +1234,8 @@ impl Player {
                     self.bowing = false;
                     self.dynamic = *vel;
                     self.bounce = Some((0.0, 0.055 + 0.035 * (1.0 - *vel)));
+                    // (whatever the note before had come to)
+                    b.force_gain[l] = self.even;
                     return;
                 }
                 self.bounce = None;
@@ -1228,6 +1248,8 @@ impl Player {
                         self.vel = 0.0;
                         self.turn = None;
                         self.age = 0.0;
+                        self.since = 0.0;
+                        self.swell = if trem.is_none() { swell(c.fam, *vel, *secs) } else { (0.0, 1e-3) };
                         self.dynamic = *vel;
                     }
                     self.hair = 0.12 * self.rng.unipolar() * self.hair_len;
@@ -1362,6 +1384,7 @@ impl Player {
             }
         }
         self.age += dt;
+        self.since += dt;
         // More weight until the bow is up to speed, then let down over a few periods
         let bite = 1.0 + 0.5 * (-(self.age - run_up(hz, d)).max(0.0) * hz / 6.0).exp();
         let on = self.bowing as u8 as f32;
@@ -1454,7 +1477,8 @@ impl Player {
         b.noise_amt[l] = 0.06;
         // Below the softest bow that still speaks, the sound is faded: from nothing
         let n = (d / 0.05).min(1.0);
-        b.force_gain[l] = if self.bowing && self.finger.is_none() && !c.bow_lane { n * n * (3.0 - 2.0 * n) * self.even } else { b.force_gain[l].max(1e-3) };
+        let come = 1.0 - self.swell.0 * (-self.since / self.swell.1).exp();
+        b.force_gain[l] = if self.bowing && self.finger.is_none() && !c.bow_lane { n * n * (3.0 - 2.0 * n) * self.even * come } else { b.force_gain[l].max(1e-3) };
         if self.finger.is_some() || c.bow_lane {
             b.force_gain[l] = self.even;
         }
@@ -1583,6 +1607,25 @@ mod tests {
                     assert!(n <= 18, "{fam:?} {midi} vel {vel}: {n} periods");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_soft_note_swells_in_and_a_loud_one_or_a_new_bow_does_not() {
+        let rms = |x: &[f64], a: f32, b: f32| {
+            let x = &x[(a * SR) as usize..(b * SR) as usize];
+            (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt()
+        };
+        for (fam, midi) in [(Family::Violin, 69.0), (Family::Cello, 50.0)] {
+            let mut s = section(fam, 1);
+            let soft = hold(&mut s, midi, 0.3, 0.0, 1.9);
+            let again = hold(&mut s, midi, 0.3, 0.0, 1.9);
+            let loud = hold(&mut section(fam, 1), midi, 0.9, 0.0, 1.9);
+            let early = |x: &[f64]| rms(x, 0.06, 0.10) / rms(x, 1.4, 1.8);
+            assert!((0.12..0.65).contains(&early(&soft)), "{fam:?} soft: {:.2}", early(&soft));
+            assert!(early(&loud) > 0.55, "{fam:?} loud: {:.2}", early(&loud));
+            let turned = rms(&again, 0.12, 0.20) / rms(&again, 1.4, 1.8);
+            assert!(turned > 0.7, "{fam:?} new bow: {turned:.2}");
         }
     }
 
