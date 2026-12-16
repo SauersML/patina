@@ -7,7 +7,8 @@
 //
 // `rewrite` is the edit, text in and text out. `Desk` is the file around
 // it. Edits, undo and redo stay in memory; only `save` writes, in one step,
-// so a crash leaves the old song or the new one and never half of one.
+// so a crash leaves the old song or the new one and never half of one. What
+// was not saved when the window closes waits in a file beside the song.
 
 use super::notes::{self, Cuts, Note};
 use super::{Analysis, NoteSettings, Pick, Request, Select};
@@ -112,15 +113,16 @@ fn name_of_notes(all: &[Note], wanted: &[usize]) -> String {
     picks.join(",")
 }
 
+/// The track that this line gives a vocal.
+fn vocal_of(line: &str) -> Option<&str> {
+    let w = words(line);
+    let sings = w.len() > 2 && w[0].1 == "track" && w[2..].iter().any(|w| w.1.starts_with("vocal="));
+    sings.then(|| w[1].1)
+}
+
 /// The vocal's `track` line.
 fn track_line(lines: &[String], track: &str) -> Result<usize, String> {
-    let mut found = (0..lines.len()).filter(|&i| {
-        let w = words(&lines[i]);
-        w.len() > 2
-            && w[0].1 == "track"
-            && w[1].1 == track
-            && w[2..].iter().any(|w| w.1.starts_with("vocal="))
-    });
+    let mut found = (0..lines.len()).filter(|&i| vocal_of(&lines[i]) == Some(track));
     match (found.next(), found.next()) {
         (Some(i), None) => Ok(i),
         (None, _) => Err(format!("no `track {} vocal=take.wav` line", track)),
@@ -375,6 +377,35 @@ fn tunes_track(line: &str, track: &str) -> bool {
     w.len() > 1 && w[0].1 == "tune" && w[1].1 == track
 }
 
+/// What the song asks of this track's take. `base` has what no edit touches:
+/// the track's own line and the melody written on it.
+pub fn request(text: &str, track: &str, base: &Request) -> Result<Request, String> {
+    let mut req = Request { edits: Vec::new(), cuts: Cuts::default(), ..base.clone() };
+    for (at, line) in text.lines().enumerate() {
+        if tunes_track(line, track) {
+            let rest: Vec<&str> = words(line)[2..].iter().map(|w| w.1).collect();
+            req.read_line(&rest.join(" ")).map_err(|e| format!("line {}: {}", at + 1, e))?;
+        }
+    }
+    Ok(req)
+}
+
+/// The vocals of `mine` whose `tune` lines are not what they are in `base`.
+fn edited<'a>(mine: &'a str, base: &str) -> Vec<&'a str> {
+    let changed = |track: &&str| {
+        let edits = |l: &&str| tunes_track(l, track);
+        !mine.lines().filter(edits).eq(base.lines().filter(edits))
+    };
+    mine.lines().filter_map(vocal_of).filter(changed).collect()
+}
+
+/// `theirs` with the `tune` lines of `mine` for the vocals edited since
+/// `base`.
+fn merge(mine: &str, base: &str, theirs: &str) -> Result<String, String> {
+    let graft_one = |song: String, track: &str| graft(mine, &song, track);
+    edited(mine, base).into_iter().try_fold(theirs.to_string(), graft_one)
+}
+
 /// `theirs` with this track's `tune` lines as they are in `mine`.
 fn graft(mine: &str, theirs: &str, track: &str) -> Result<String, String> {
     let edits = |line: &str| tunes_track(line, track);
@@ -418,21 +449,111 @@ pub struct Desk {
     text: String,
     undo: Vec<String>,
     redo: Vec<String>,
-    /// The tracks edited since the song was read.
-    tracks: Vec<String>,
+    /// It began with edits that were not saved the last time.
+    found: bool,
+    /// Such edits, when the song was changed after them: nobody has said yet
+    /// what becomes of them.
+    older: Option<String>,
+    /// A file with unsaved edits lies beside the song.
+    beside: bool,
 }
 
 impl Desk {
+    /// Read a song. Edits that `leave` put beside it are there again, not
+    /// saved, and one undo takes them away. If the song was changed after
+    /// them they only wait: ask, then `bring_back` or `drop_older`.
     pub fn open(path: &Path) -> Result<Desk, String> {
-        let text = read(path)?;
-        Ok(Desk {
+        let saved = read(path)?;
+        let mut desk = Desk {
             path: path.to_path_buf(),
-            saved: text.clone(),
-            text,
+            text: saved.clone(),
+            saved,
             undo: Vec::new(),
             redo: Vec::new(),
-            tracks: Vec::new(),
-        })
+            found: false,
+            older: None,
+            beside: false,
+        };
+        if let Some((left, newer)) = left_behind(path) {
+            desk.beside = true;
+            match merge(&left, &desk.saved, &desk.saved) {
+                Ok(text) if text == desk.saved => {} // the song has them all
+                Ok(text) if !newer => {
+                    desk.undo.push(std::mem::replace(&mut desk.text, text));
+                    desk.found = true;
+                }
+                // (also where the song has lost the vocal)
+                _ => desk.older = Some(left),
+            }
+            let _ = desk.tidy();
+        }
+        Ok(desk)
+    }
+
+    /// Did it begin with edits that were not saved the last time?
+    pub fn found(&self) -> bool {
+        self.found
+    }
+
+    /// Do unsaved edits wait that are older than the song?
+    pub fn older(&self) -> bool {
+        self.older.is_some()
+    }
+
+    /// The older edits after all: the `tune` lines of the vocals that were
+    /// edited take the place of the song's. Nothing is saved, and one undo
+    /// takes them away.
+    pub fn bring_back(&mut self) -> Result<(), String> {
+        let Some(left) = &self.older else { return Ok(()) };
+        let new = merge(left, &self.saved, &self.saved)?;
+        self.older = None;
+        self.undo.push(std::mem::replace(&mut self.text, new));
+        self.redo.clear();
+        Ok(())
+    }
+
+    /// The older edits are not wanted any more.
+    pub fn drop_older(&mut self) -> Result<(), String> {
+        self.older = None;
+        self.tidy()
+    }
+
+    /// Saved or taken back, no edit waits beside the song any more. (Where
+    /// this fails `leave` tries again, and says so.)
+    fn tidy(&mut self) -> Result<(), String> {
+        if self.beside && !self.older() && !self.unsaved() {
+            let beside = beside(&self.path);
+            std::fs::remove_file(&beside).map_err(|e| format!("{}: {}", beside.display(), e))?;
+            self.beside = false;
+        }
+        Ok(())
+    }
+
+    /// The window closes. Edits that are not saved wait beside the song: the
+    /// `track` and `tune` lines of the vocals that were edited, and no other.
+    /// (Nobody can be asked: Cmd-Q on a Mac ends the program at once.)
+    pub fn leave(&mut self) -> Result<(), String> {
+        // (older ones that nobody has decided on stay as they are)
+        if self.older() || !self.unsaved() {
+            return self.tidy();
+        }
+        let beside = beside(&self.path);
+        let tracks = edited(&self.text, &self.saved);
+        let theirs = |l: &&str| tracks.iter().any(|t| vocal_of(l) == Some(*t) || tunes_track(l, t));
+        let edits: String = self.text.split_inclusive('\n').filter(theirs).collect();
+        let put = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&beside)?;
+            f.write_all(edits.as_bytes())?;
+            // somebody else changed the song while it was open here: what
+            // waits has to be older than that, so that `open` asks
+            if read(&self.path).as_ref() != Ok(&self.saved) {
+                f.set_modified(std::time::UNIX_EPOCH)?;
+            }
+            Ok(())
+        };
+        put().map_err(|e| format!("{}: {}", beside.display(), e))?;
+        self.beside = true;
+        Ok(())
     }
 
     /// The song with every edit so far.
@@ -453,20 +574,22 @@ impl Desk {
         }
         self.undo.push(std::mem::replace(&mut self.text, new));
         self.redo.clear();
-        if !self.tracks.iter().any(|t| t == track) {
-            self.tracks.push(track.to_string());
-        }
+        let _ = self.tidy();
         Ok(true)
     }
 
     /// One change back. False when there is none.
     pub fn undo(&mut self) -> bool {
-        step(&mut self.text, &mut self.undo, &mut self.redo)
+        let done = step(&mut self.text, &mut self.undo, &mut self.redo);
+        let _ = self.tidy();
+        done
     }
 
     /// One undone change forward again. False when there is none.
     pub fn redo(&mut self) -> bool {
-        step(&mut self.text, &mut self.redo, &mut self.undo)
+        let done = step(&mut self.text, &mut self.redo, &mut self.undo);
+        let _ = self.tidy();
+        done
     }
 
     /// Where a cut at this second of the take would land, and the border
@@ -485,21 +608,21 @@ impl Desk {
         if self.unsaved() {
             write(&self.path, &self.text)?;
             self.saved = self.text.clone();
+            let _ = self.tidy();
         }
         Ok(Saved::Yes)
     }
 
-    /// The file changed, and the edits made here are to be kept: the edited
-    /// tracks' `tune` lines go into it, and the rest stays theirs.
+    /// The file as it is now, with the edits made here: the edited tracks'
+    /// `tune` lines go into it, and the rest stays theirs.
+    fn merged(&self) -> Result<String, String> {
+        // (saved or undone, it is no edit any more)
+        merge(&self.text, &self.saved, &read(&self.path)?)
+    }
+
+    /// The file changed, and the edits made here are to be kept.
     pub fn save_into_theirs(&mut self) -> Result<(), String> {
-        let mut new = read(&self.path)?;
-        for track in &self.tracks {
-            // (saved or undone, it is no edit any more)
-            let edits = |l: &&str| tunes_track(l, track);
-            if !self.text.lines().filter(edits).eq(self.saved.lines().filter(edits)) {
-                new = graft(&self.text, &new, track)?;
-            }
-        }
+        let new = self.merged()?;
         write(&self.path, &new)?;
         self.start_from(new);
         Ok(())
@@ -517,7 +640,7 @@ impl Desk {
         self.text = text;
         self.undo.clear();
         self.redo.clear();
-        self.tracks.clear();
+        let _ = self.tidy();
     }
 }
 
@@ -525,6 +648,21 @@ fn step(text: &mut String, from: &mut Vec<String>, to: &mut Vec<String>) -> bool
     let Some(new) = from.pop() else { return false };
     to.push(std::mem::replace(text, new));
     true
+}
+
+/// Where edits wait that were not saved.
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".unsaved");
+    PathBuf::from(name)
+}
+
+/// What waits there, and whether the song was changed after it.
+fn left_behind(path: &Path) -> Option<(String, bool)> {
+    let changed = |path: &Path| std::fs::metadata(path).ok()?.modified().ok();
+    let beside = beside(path);
+    let newer = changed(path)? > changed(&beside)?;
+    Some((read(&beside).ok()?, newer))
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -588,12 +726,7 @@ mod tests {
 
     /// Cut the take as the song says, and list what it asks of each note.
     fn asks(text: &str, an: &mut Analysis) -> Vec<NoteSettings> {
-        let mut req = Request::default();
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("tune lead ") {
-                req.read_line(strip_comment(rest)).unwrap();
-            }
-        }
+        let req = request(text, "lead", &Request::default()).unwrap();
         an.cut(&req.cuts);
         assert!(an.warnings.is_empty(), "{:?}\n{}", an.warnings, text);
         let missing: Vec<String> = req.edits.iter().flat_map(|e| e.0.missing(&an.notes)).collect();
@@ -793,6 +926,7 @@ mod tests {
 
     impl Drop for File {
         fn drop(&mut self) {
+            let _ = std::fs::remove_file(beside(&self.path()));
             let _ = std::fs::remove_file(self.path());
             let _ = std::fs::remove_dir(&self.0);
         }
@@ -820,6 +954,107 @@ mod tests {
         // a step back over the save is an edit again
         assert!(desk.undo() && desk.unsaved());
         assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1, "a file was left behind");
+    }
+
+    #[test]
+    fn edits_that_were_not_saved_wait_beside_the_song() {
+        let file = File::new("left", SONG);
+        let beside = beside(&file.path());
+        let an = take();
+        let mut desk = Desk::open(&file.path()).unwrap();
+        desk.leave().unwrap();
+        assert!(!beside.exists(), "there was nothing to leave");
+        assert!(desk.change("lead", &an, &Change::Set(0, &["pitch=G4"])).unwrap());
+        let edited = desk.text().to_string();
+        desk.leave().unwrap();
+        assert_eq!(file.text(), SONG, "the song was written");
+
+        // they are there again, still not saved, and can be undone
+        let mut desk = Desk::open(&file.path()).unwrap();
+        assert!(desk.found() && desk.unsaved() && desk.text() == edited);
+        assert!(desk.undo() && !desk.unsaved() && desk.text() == SONG);
+        assert!(!beside.exists(), "taken back, and still waiting");
+        assert!(desk.redo());
+        desk.leave().unwrap();
+        assert!(beside.exists());
+        assert_eq!(desk.save(), Ok(Saved::Yes));
+        assert_eq!(file.text(), edited);
+        assert!(!beside.exists(), "saved, and still waiting");
+        assert!(!Desk::open(&file.path()).unwrap().found());
+    }
+
+    #[test]
+    fn only_the_vocals_that_were_edited_wait_and_come_back() {
+        let song = "track lead vocal=a.wav\nA4:2\ntrack back vocal=b.wav\ntune back 1 pitch=E3\n";
+        let file = File::new("two", song);
+        let open = || Desk::open(&file.path()).unwrap();
+        let (an, edit) = (take(), Change::Set(0, &["pitch=G4"]));
+        let mut desk = open();
+        assert!(desk.change("lead", &an, &edit).unwrap());
+        let mine = desk.text().lines().find(|l| l.starts_with("tune lead")).unwrap().to_string();
+        // somebody else works on the other vocal while it is open here
+        let theirs = song.replace("E3", "F3");
+        std::fs::write(file.path(), &theirs).unwrap();
+        desk.leave().unwrap();
+        let waits = std::fs::read_to_string(beside(&file.path())).unwrap();
+        assert_eq!(waits, format!("track lead vocal=a.wav\n{}\n", mine));
+
+        let mut desk = open();
+        assert!(desk.older(), "the song was changed, and nobody is asked");
+        assert_eq!(desk.text(), theirs);
+        desk.bring_back().unwrap();
+        assert_eq!(desk.text(), theirs.replace("a.wav\n", &format!("a.wav\n{}\n", mine)));
+        // both edited: both wait
+        assert!(desk.change("back", &an, &edit).unwrap());
+        let both = desk.text().to_string();
+        desk.leave().unwrap();
+        let desk = open();
+        assert!(desk.found() && !desk.older());
+        assert_eq!(desk.text(), both);
+        // every edit put back is an edit too
+        let mut desk = open();
+        assert_eq!(desk.save(), Ok(Saved::Yes));
+        assert!(desk.change("lead", &an, &Change::PutBack(0)).unwrap());
+        desk.leave().unwrap();
+        assert!(!open().text().contains("tune lead"));
+    }
+
+    #[test]
+    fn a_song_newer_than_the_unsaved_edits_is_not_covered_up() {
+        let file = File::new("older", SONG);
+        let beside = beside(&file.path());
+        let mut desk = Desk::open(&file.path()).unwrap();
+        assert!(desk.change("lead", &take(), &Change::Set(0, &["pitch=G4"])).unwrap());
+        let mine = desk.text().lines().find(|l| l.starts_with("tune")).unwrap().to_string();
+        desk.leave().unwrap();
+        let old = || std::fs::File::options().write(true).open(&beside).unwrap();
+        old().set_modified(std::time::UNIX_EPOCH).unwrap();
+        let theirs = SONG.replace("120", "90").replace("A2:4\n", "A2:4\ntune lead 2 drift=0\nC3:4");
+        std::fs::write(file.path(), &theirs).unwrap();
+        let open = || Desk::open(&file.path()).unwrap();
+
+        // the song as it is, and closing the window decides nothing
+        let mut desk = open();
+        assert!(desk.older() && !desk.found() && !desk.unsaved());
+        assert_eq!(desk.text(), theirs);
+        desk.leave().unwrap();
+        // brought back: only the edits, not saved, and one undo from gone
+        let mut desk = open();
+        assert!(desk.older());
+        desk.bring_back().unwrap();
+        assert!(!desk.older() && desk.unsaved());
+        assert_eq!(desk.text(), theirs.replace("tune lead 2 drift=0", &mine));
+        assert_eq!(file.text(), theirs);
+        assert!(beside.exists(), "not saved, and gone");
+        // or not wanted
+        let mut desk = open();
+        desk.drop_older().unwrap();
+        assert!(!desk.older() && !desk.unsaved() && !beside.exists());
+        assert_eq!((desk.text(), file.text()), (theirs.as_str(), theirs.clone()));
+        // edits that the newer song has are no question
+        std::fs::write(&beside, SONG.replace("A2:4\n", "A2:4\ntune lead 2 drift=0\n")).unwrap();
+        old().set_modified(std::time::UNIX_EPOCH).unwrap();
+        assert!(!open().older() && !beside.exists());
     }
 
     #[test]

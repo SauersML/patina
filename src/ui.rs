@@ -171,6 +171,10 @@ struct Chosen {
 pub struct SynthUI {
     /// The tracks the keyboard can play (`--keys`).
     offers: Vec<crate::keys::Offer>,
+    /// The notes of the song's vocal, and whether they are shown in place of
+    /// the knobs.
+    tuner: Option<crate::tune::roll::Page>,
+    tuner_open: bool,
     current_octave: i32,
     volume: f32,
     waveform: Waveform,
@@ -347,12 +351,42 @@ fn param_knob_sm(
     }
 }
 
+/// The way to the notes of the song's vocal, and back to the knobs.
+fn tuner_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+    let (cell, response) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(cell, CornerRadius::same(6), INSET);
+    painter.rect_stroke(
+        cell,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, WELL_LINE),
+        egui::StrokeKind::Inside,
+    );
+    if open {
+        gloss_fill(painter, cell.shrink(3.0), 5.0);
+    }
+    let color = match (open, response.hovered()) {
+        (true, _) => TOUCH_INK,
+        (false, true) => WELL_TXT_HOVER,
+        (false, false) => WELL_TXT,
+    };
+    let font = FontId::proportional(10.5);
+    painter.text(cell.center(), Align2::CENTER_CENTER, "Tuner", font, color);
+    response.on_hover_text(if open {
+        "back to the knobs"
+    } else {
+        "the notes of the song's vocal, to be moved by hand"
+    })
+}
+
 impl SynthUI {
     pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
         let offers = voice_manager.lock().keys_offers().to_vec();
         let ui = Self {
             voice_manager,
             offers,
+            tuner: None,
+            tuner_open: false,
             current_octave: 4,
             volume: 0.5,
             waveform: Waveform::Sawtooth,
@@ -589,6 +623,19 @@ impl SynthUI {
         v.selection.stroke = Stroke::new(1.0_f32, TOUCH);
 
         ctx.set_style(style);
+    }
+
+    /// The song has a vocal, and this page edits its notes.
+    pub fn set_tuner(&mut self, page: crate::tune::roll::Page, open: bool) {
+        self.tuner = Some(page);
+        self.tuner_open = open;
+    }
+
+    /// The window closes: see to it that no edit is lost.
+    pub fn leave(&mut self) {
+        if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
+            eprintln!("the tuner's unsaved edits: {e}");
+        }
     }
 
     /// Announce that the WGSL sky/glass pipeline is installed; the CPU
@@ -893,6 +940,10 @@ impl SynthUI {
                 bottom: 8,
             }))
             .show(ctx, |ui| {
+                if let Some(page) = self.tuner.as_mut().filter(|_| self.tuner_open) {
+                    page.show(ui);
+                    return;
+                }
                 let room = ui.available_height();
                 let page = egui::ScrollArea::both().drag_to_scroll(false);
                 page.show(ui, |ui| {
@@ -1202,6 +1253,12 @@ impl SynthUI {
                     .clicked()
                 {
                     self.shift_octave(-1);
+                }
+                if self.tuner.is_some() {
+                    ui.add_space(6.0);
+                    if tuner_button(ui, self.tuner_open).clicked() {
+                        self.tuner_open = !self.tuner_open;
+                    }
                 }
                 if !self.offers.is_empty() {
                     if let Some(channel) = sounds::row(ui, &self.offers, self.display.keys) {
@@ -2825,6 +2882,54 @@ mod tests {
             run_window(&mut ui, &ctx, 12.0) > hour,
             "it redraws after the sound is gone"
         );
+    }
+
+    #[test]
+    fn a_song_with_a_vocal_has_its_notes_behind_a_button() {
+        let ctx = egui::Context::default();
+        let mut ui = SynthUI::new(Arc::new(Mutex::new(VoiceManager::new(48000.0, 10))));
+        let mut time = 0.0;
+        let mut frame = |ui: &mut SynthUI, events: Vec<egui::Event>| -> Vec<(String, Rect)> {
+            time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into())),
+                time: Some(time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let output = ctx.run(input, |ctx| ui.update(ctx));
+            let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+                Shape::Text(t) => Some((t.galley.text().to_string(), s.shape.visual_bounding_rect())),
+                _ => None,
+            };
+            output.shapes.iter().filter_map(text).collect()
+        };
+        let find = |texts: &[(String, Rect)], word: &str| texts.iter().find(|t| t.0 == word).map(|t| t.1);
+        frame(&mut ui, vec![]);
+        assert!(find(&frame(&mut ui, vec![]), "Tuner").is_none(), "a tuner without a vocal");
+
+        let song = crate::tune::roll::tests::Song::new("window");
+        ui.set_tuner(song.page(), false);
+        frame(&mut ui, vec![]);
+        let (oscillator, beat) = (tracked("osc 1"), "beat");
+        for open in [true, false] {
+            let texts = frame(&mut ui, vec![]);
+            let pos = find(&texts, "Tuner").expect("no way to the tuner").center();
+            assert!(find(&texts, beat).is_some() != open);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&mut ui, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut ui, vec![button(true)]);
+            frame(&mut ui, vec![button(false)]);
+            let texts = frame(&mut ui, vec![]);
+            assert_eq!(find(&texts, beat).is_some(), open, "the notes");
+            assert_eq!(find(&texts, &oscillator).is_some(), !open, "the knobs");
+        }
     }
 
     #[test]

@@ -405,7 +405,7 @@ fn sinc_table() -> &'static [f32] {
 }
 
 #[inline]
-fn read(x: &[f32], pos: f64) -> f32 {
+pub(super) fn read(x: &[f32], pos: f64) -> f32 {
     let k = pos.floor();
     let frac = pos - k;
     let k = k as isize;
