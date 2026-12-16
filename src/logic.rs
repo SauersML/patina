@@ -23,14 +23,15 @@
 // (`volume`, dB) or its `pan` (-64 to 63) and no knob.
 //
 // A track's macros are in its preset, by their names, with what they move of its
-// voice, and a macro's lane is a knob's lane. The fader, the pan and the rest of
-// the strip are Logic's here, so what a macro moves there is left out.
+// voice, and a macro's lane is a knob's lane. The fader and the pan are Logic's
+// here: their lanes say where they are heard, macro and all. What one moves on
+// the rest of the strip is left out.
 //
 // What Patina does and Logic will not do by itself is in `leftOut`, in words:
 // a track's with the track, and what lies over the whole mix with the song.
 
 use crate::host_params::{self, Display, ParamDef};
-use crate::macros::{in_a_patch, of_channel, Wiring};
+use crate::macros::{in_a_patch, of_channel, Wiring, MACROS};
 use crate::midi_write::{self, Ticks};
 use crate::song::{EventKind, Param, Song, PARAM_DEFS};
 use crate::voice_manager::{bus_for_channel, ParamValues, VoiceManager, MIX_CHANNEL};
@@ -115,6 +116,16 @@ struct Moves {
 impl Moves {
     fn moves(&self) -> bool {
         self.points.iter().any(|(_, v)| *v != self.start)
+    }
+
+    /// Where it is at `tick`, on the straight lines between its points.
+    fn at(&self, tick: i64) -> f32 {
+        let next = self.points.partition_point(|p| p.0 <= tick);
+        let Some(&(t0, v0)) = self.points[..next].last() else {
+            return self.start;
+        };
+        let line = |&(t1, v1): &Point| v0 + (v1 - v0) * (tick - t0) as f32 / (t1 - t0) as f32;
+        self.points.get(next).map_or(v0, line)
     }
 
     fn to(&mut self, tick: i64, value: f32) {
@@ -282,6 +293,30 @@ fn from_the_start(mut m: Moves, before: f32) -> Moves {
         later.into_iter().for_each(|(tick, value)| m.to(tick, value));
     }
     m
+}
+
+/// What of a track is Logic's own fader and pan knob.
+const ON_THE_FADER: [Param; 2] = [Param::TrackGain, Param::TrackPan];
+
+/// Where `p` is heard, if one of the macros moves it: with what the song's `controls` do to both, and with its mod
+/// `wheel`.
+fn carried(wiring: &Wiring, p: Param, controls: &[Moves], wheel: Option<&Moves>) -> Option<Moves> {
+    let (hand, _, start) = wiring.macros().find(|(hand, ..)| wiring.moves(*hand).any(|w| w.param == p))?;
+    let slot = hand.macro_slot()?;
+    let of = |param: Param| controls.iter().find(|m| m.param == param);
+    let (own, turned) = (of(p), of(hand));
+    let begins = wiring.begins(p)?;
+    let heard = |tick: i64| {
+        let mut at = [0.0; MACROS];
+        let set = turned.map_or(start, |m| m.at(tick));
+        at[slot] = wiring.with_wheel(slot, set, wheel.map_or(0.0, |m| m.at(tick)));
+        wiring.carry(p, own.map_or(begins, |m| m.at(tick)), &at)
+    };
+    let moves = [own, turned, wheel].into_iter().flatten();
+    let mut ticks: Vec<i64> = moves.flat_map(|m| &m.points).map(|point| point.0).chain([0]).collect();
+    ticks.sort_unstable();
+    ticks.dedup();
+    Some(Moves { param: p, start: heard(0), points: ticks.into_iter().map(|tick| (tick, heard(tick))).collect() })
 }
 
 /// A knob in words, where it stands and whether it stays there. None: it does nothing.
@@ -463,6 +498,18 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
     let twice = wheel && macros.begins(Param::PitchShift).is_some_and(|pitch| pitch != 0.0);
     let there = |p: Param| moves_there(p, channel) && !(twice && p == Param::PitchShift);
     let wiring = macros.only(there);
+    // (the song's mod wheel is every track's that has none of its own)
+    let mod_wheel = |channel| score.moves(channel).into_iter().find(|m| m.param == Param::ModWheel);
+    let mod_wheel = mod_wheel(channel).or_else(|| mod_wheel(0)).map(|m| from_the_start(m, 0.0));
+    for p in ON_THE_FADER {
+        let Some(heard) = carried(&macros, p, &controls, mod_wheel.as_ref()) else {
+            continue;
+        };
+        match controls.iter_mut().find(|m| m.param == p) {
+            Some(own) => *own = heard,
+            None => controls.push(heard),
+        }
+    }
 
     let (mut gain_db, mut pan) = (0.0, 0);
     let mut lanes = Vec::new();
@@ -523,7 +570,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
             lanes.push(lane);
         }
     }
-    left_out.extend(score.unmoved(channel, |p| !there(p) && !is_recorded(p)));
+    left_out.extend(score.unmoved(channel, |p| !there(p) && !is_recorded(p) && !ON_THE_FADER.contains(&p)));
     // (a macro that moves the pitch starts there in the plug-in too)
     if values.pitch_shift != wiring.begins(Param::PitchShift).unwrap_or(0.0) && !wheel {
         left_out.push(format!("pitch_shift {}: the plug-in has no knob for it", values.pitch_shift));
@@ -1002,11 +1049,10 @@ automate pad.cutoff
         let defs = host_params::param_defs();
         let v = voice(&Score::of(&song, 4 * 960), &defs, 1, false).unwrap();
         let lanes: Vec<_> = v.lanes.iter().map(|lane| (lane.knob.as_str(), lane.id, lane.start)).collect();
-        assert_eq!(lanes, [("Growl", "macro2", 25.0)]);
+        assert!(lanes.contains(&("Growl", "macro2", 25.0)) && lanes.len() == 2, "{lanes:?}");
+        assert!(lanes.iter().any(|lane| lane.1 == "gain" && round2(lane.2) == -6.02), "{lanes:?}");
         // (the strip's knobs stand where the macros have them at the start)
-        let moved = ["loud moves gain in the song and not here", "growl moves dist in the song and not here"];
-        assert_eq!(v.left_out[..1], ["dist 0.125"]);
-        assert_eq!(v.left_out[1..], moved);
+        assert_eq!(v.left_out, ["dist 0.125", "growl moves dist in the song and not here"]);
         let json = folder(&song, "test", None, None).unwrap().json;
         assert!(json.contains(r#""Loud": "50%", "Growl": "25%""#), "{json}");
 
@@ -1023,8 +1069,49 @@ automate pad.cutoff
         let song = "bpm 120\ntrack pad patch=init\nC4:4\nmacro pad.swell gain=0..1\nautomate pad.swell\n0 1:4\n";
         let f = folder(&crate::song::parse_song_text(song).unwrap(), "test", None, None).unwrap();
         assert_eq!(f.presets.len(), 1, "{}", f.json);
-        assert!(f.json.contains("swell moves gain in the song and not here"), "{}", f.json);
+        assert!(f.json.contains(r#""on": "strip", "knob": "volume""#) && !f.json.contains("swell moves"), "{}", f.json);
         assert_eq!(midly::Smf::parse(&f.midi).unwrap().tracks.len(), 2, "the tempo's track and the pad's");
+    }
+
+    /// Where the fader and the pan knob are on every beat and at the end, for a song that moves them with `lines`.
+    fn on_the_fader(lines: &str) -> Vec<(String, [f32; 5])> {
+        let song = crate::song::parse_song_text(&format!("bpm 120\ntrack pad patch=init\nC4:4\n{lines}")).unwrap();
+        let v = voice(&Score::of(&song, 4 * 960), &host_params::param_defs(), 1, false).unwrap();
+        assert!(v.left_out.is_empty(), "{lines}: {:?}", v.left_out);
+        let on_beats = |lane: &Lane| {
+            let m = Moves { param: Param::TrackGain, start: lane.start, points: lane.points.clone() };
+            [0, 960, 1920, 2880, 3839].map(|tick| m.at(tick))
+        };
+        let mut lanes: Vec<_> = v.lanes.iter().filter(|l| l.strip).map(|l| (l.knob.clone(), on_beats(l))).collect();
+        lanes.sort_by(|a, b| a.0.cmp(&b.0));
+        lanes
+    }
+
+    /// What a macro does to a track's gain and pan is on Logic's fader and its pan knob as if the song moved them
+    /// itself, also when the mod wheel turns the macro.
+    #[test]
+    fn a_macro_moves_the_fader() {
+        let near = |a: &[(String, [f32; 5])], b: &[(String, [f32; 5])]| {
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.iter().zip(b.1).all(|(a, b)| (a - b).abs() < 1.5))
+        };
+        let own = on_the_fader("automate pad.gain\n0.25 1:4@lin\nautomate pad.pan\n-1 1:4@lin\n");
+        assert_eq!(own.iter().map(|lane| lane.0.as_str()).collect::<Vec<_>>(), ["pan", "volume"]);
+        let ways = "gain=0.25..1@lin pan=-1..1@lin";
+        let by_macro = on_the_fader(&format!("macro pad.swell {ways}\nautomate pad.swell\n0 1:4@lin\n"));
+        assert!(near(&own, &by_macro), "{own:?}\n{by_macro:?}");
+        let by_wheel = on_the_fader(&format!("macro pad.swell wheel {ways}\nautomate mod_wheel\n0 1:4@lin\n"));
+        assert!(near(&own, &by_wheel), "{own:?}\n{by_wheel:?}");
+    }
+
+    /// A lane says where the fader stands, and a macro moves it on from there.
+    #[test]
+    fn a_macro_and_a_lane_share_the_fader() {
+        let both = on_the_fader(
+            "macro pad.loud=0.5 gain=0..1@lin\nautomate pad.gain\n0.25 0.5:4@lin\nautomate pad.loud\n0.5 R:2 1:0.5@lin\n",
+        );
+        let [start, .., end] = both[0].1;
+        assert!((start - db(0.25)).abs() < 0.7 && (end - db(1.0)).abs() < 0.7, "{both:?}");
     }
 
     /// Where a macro starts a track's pitch is on the pitch wheel, if the MIDI file has one for the track, or in the

@@ -494,6 +494,12 @@ impl Wiring {
     fn start(&self, wire: &Wire) -> f32 {
         self.macros[wire.slot as usize].start
     }
+
+    /// Where macro `slot`, turned to `set`, is with the mod wheel at `wheel`.
+    pub(crate) fn with_wheel(&self, slot: usize, set: f32, wheel: f32) -> f32 {
+        let wheel = if self.macros[slot].wheel { wheel } else { 0.0 };
+        set + (1.0 - set) * wheel
+    }
 }
 
 /// The macros of `channel` in `song`: a patch's, or the song's own.
@@ -622,9 +628,8 @@ impl Gang {
     }
 
     fn aim(&mut self) {
-        for (i, m) in self.wiring.macros.iter().enumerate() {
-            let wheel = if m.wheel { self.wheel } else { 0.0 };
-            self.want[i] = self.set[i] + (1.0 - self.set[i]) * wheel;
+        for i in 0..self.wiring.macros.len() {
+            self.want[i] = self.wiring.with_wheel(i, self.set[i], self.wheel);
         }
         self.gliding = true;
         if self.fresh {
