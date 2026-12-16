@@ -49,6 +49,8 @@ const SUSTAIN_TRACK_TAU_S: f32 = 0.0045;
 pub struct Envelope {
     attack: AtomicU32,
     decay: AtomicU32,
+    /// How many times as long this note's decay runs (an accent's).
+    decay_scale: f32,
     sustain: AtomicU32,
     release: AtomicU32,
     /// Attack charges toward this level but transitions to Decay at 1.0 —
@@ -75,6 +77,7 @@ impl Envelope {
         Self {
             attack: AtomicU32::new(0.1f32.to_bits()),
             decay: AtomicU32::new(0.1f32.to_bits()),
+            decay_scale: 1.0,
             sustain: AtomicU32::new(0.7f32.to_bits()),
             release: AtomicU32::new(0.2f32.to_bits()),
             overshoot: AtomicU32::new(1.25f32.to_bits()),
@@ -134,7 +137,8 @@ impl Envelope {
                 }
             }
             EnvelopeStage::Decay => {
-                let decay_bits = self.decay.load(Ordering::Relaxed);
+                let decay = f32::from_bits(self.decay.load(Ordering::Relaxed)) * self.decay_scale;
+                let decay_bits = decay.to_bits();
                 let sustain_level = f32::from_bits(self.sustain.load(Ordering::Relaxed));
                 if self.decay_k.0 != decay_bits {
                     self.decay_k = (decay_bits, self.coef(f32::from_bits(decay_bits), 4.0));
@@ -213,6 +217,10 @@ impl Envelope {
 
     pub fn set_decay(&self, decay: f32) {
         self.decay.store(decay.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_decay_scale(&mut self, scale: f32) {
+        self.decay_scale = scale;
     }
 
     pub fn set_sustain(&self, sustain: f32) {

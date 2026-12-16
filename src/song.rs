@@ -384,7 +384,9 @@
 // last-note priority, overlapping notes slur legato; plain sets),
 // vel_amp (0..1 how far a soft strike drops the level, default 0.7),
 // vel_filter (octaves the velocity swing moves the cutoff, default
-// 0.8), pitch_shift (channel-local
+// 0.8), vel_env (0..4, an accent: octaves the velocity swing stretches
+// the filter envelope's decay, and a third of that in height, 0 = out),
+// pitch_shift (channel-local
 // semitones -24..24 for independently gliding chord-voice tracks),
 // sub (0..1 octave-down square),
 // osc2_wave/osc3_wave (0-3), osc2_pitch/osc3_pitch (semitones -24..24),
