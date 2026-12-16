@@ -439,12 +439,10 @@ impl PlateModes {
         self.modes.len()
     }
 
-    /// How a player bows mode `m`: the bow on the edge, along the side
-    /// nearest (x, y), where the mode moves most, and two fingers on the
-    /// edge where it does not move at all, at the pair of its nodes where its
-    /// neighbours in pitch move most.
-    pub fn bowing(&self, m: usize, x: f64, y: f64) -> ((f64, f64), Vec<(f64, f64)>) {
-        let edge = self.edge.get_or_init(|| {
+    /// Every mode along the edge. Worked out once, and slowly: a plate asks
+    /// for it when it is made, not in the middle of its first bowed note.
+    pub fn edge(&self) -> &[((f64, f64), Vec<f64>)] {
+        self.edge.get_or_init(|| {
             (0..4 * EDGE)
                 .map(|k| {
                     let t = (k % EDGE) as f64 / (EDGE - 1) as f64;
@@ -452,7 +450,15 @@ impl PlateModes {
                     (at, self.at(at.0, at.1))
                 })
                 .collect()
-        });
+        })
+    }
+
+    /// How a player bows mode `m`: the bow on the edge, along the side
+    /// nearest (x, y), where the mode moves most, and two fingers on the
+    /// edge where it does not move at all, at the pair of its nodes where its
+    /// neighbours in pitch move most.
+    pub fn bowing(&self, m: usize, x: f64, y: f64) -> ((f64, f64), Vec<(f64, f64)>) {
+        let edge = self.edge();
         let gaps = [y, 1.0 - x, 1.0 - y, x];
         let side = (0..4).min_by(|&a, &b| gaps[a].total_cmp(&gaps[b])).unwrap();
         // (not the very corner: a bow would slip off)
@@ -1029,6 +1035,17 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    /// Played live, a note starts in the audio callback: too late to work out
+    /// the edge there.
+    #[test]
+    fn the_edge_is_ready_before_the_first_note() {
+        use crate::plate::{Metal, PlateInstrument, PlateSpec};
+        // (24 modes: no other test asks for those)
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: 24 };
+        let p = PlateInstrument::new(&spec, 48000.0);
+        assert!(p.modes.edge.get().is_some());
     }
 
     /// Weyl: a plate's modes number about lambda / 4 pi, plus an edge term.
