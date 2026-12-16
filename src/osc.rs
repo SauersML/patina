@@ -1,5 +1,5 @@
 //! Open Sound Control: play Patina from SuperCollider, TidalCycles, Max,
-//! Pure Data, TouchOSC or a script (`patina --osc 9000`). The README lists
+//! Pure Data, TouchOSC or a script (`patina --osc 9000`). docs/playing.md lists
 //! the addresses.
 //!
 //! Two halves. The `Reader` runs on the network thread: it parses packets,

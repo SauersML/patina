@@ -18,7 +18,7 @@ automate tape_stop_curve           # ...front-loaded: speed (1 - t/T)^1.6
 - **Beat repeat**: `stutter N` catches the next 1/N note from the moment it reaches N ≥ 1 (8 an eighth, 16 a sixteenth, 64 a 64th, 12 an eighth-note triplet) and repeats it until it returns to 0. The first pass is live, so the repeat keeps the downbeat it caught. Raising N while it runs shortens the repeat on the caught audio.
 - **Reverse**: `reverse N` plays the track backwards in 1/N-note slices, one slice behind, so it sounds the moment it engages. (The tape deck's `reverse` option flips a reel; this flips whatever the strip hears.)
 - **Tape stop**: `tape_stop B` winds the tape down to a halt over B beats at a constant rate, pitch and level falling together, then holds silence until it returns to 0 and the music comes back live.
-- Every seam (each repeat, each reversed slice, switching in and out) is declicked. A song that never touches them renders exactly as before. `songs/glitch.song` is the demo; `songs/buses.song` rolls and curves them on buses and the mix.
+- Every seam (each repeat, each reversed slice, switching in and out) is declicked. `songs/glitch.song` is the demo; `songs/buses.song` rolls and curves them on buses and the mix.
 
 ## Granular
 
@@ -36,10 +36,10 @@ automate pad.gran_freeze           # catch the chord at beat 16 and hold it
 - `gran` is the wet/dry blend (0 is out, 1 is grains only). `gran_size` (ms, 2 to 2000) and `gran_density` (grains a second, 0.5 to 500) set the texture: density x size grains overlap at once.
 - `gran_pos` is how far behind the live input a grain reads (seconds, 0 to 10), and `gran_spray` spreads it at random. Frozen (`gran_freeze 1`), the buffer stops recording, and `gran_pos` scrubs through what it caught.
 - `gran_pitch` (semitones) sets each grain's playback speed: a grain an octave up reads twice as much of the recording in the same `gran_size`, so the pitch moves while the cloud keeps the music's tempo. `gran_pitch_scatter` spreads it at random, `gran_pan_scatter` (0 to 1) spreads the grains across the field, `gran_reverse` is the chance a grain plays backwards, and `gran_jitter` moves the onsets from a steady clock (0) to a random Poisson stream (1).
-- A pitch set, `gran_pitches=0,7,12` on the track line (or a `gran_pitches 0,7,12` line for the bus engine), gives each grain one of its intervals at random, on top of `gran_pitch`: a cloud that sounds a chord of its input. Semitones, -24 to 24, up to 16 of them. A set with no engine to draw it (no `gran` knob or lane on its track, no unscoped gran lane for the line, no track with `gran_send=` for the `grains` line) is an error.
+- A pitch set, `gran_pitches=0,7,12` on the track line (or a `gran_pitches 0,7,12` line for the bus engine), gives each grain one of its intervals at random, on top of `gran_pitch`: a cloud that sounds a chord of its input. Semitones, -24 to 24, up to 16 of them. A set with no engine to draw it is an error.
 - Level: at density x size = 2 with no scatter, the windows sum to exactly one and the cloud is the input itself, `gran_pos` late. Denser clouds scale by sqrt(2/N), so a thick cloud stays near the input's loudness. A grain never reads past the recording head: pitched-up grains start far enough back not to overtake it.
 - Clean at any setting: a grain read faster than the recording reads a copy filtered and kept at half the rate (or a quarter, down to a sixteenth), so a cloud pitched up two octaves does not fold its treble back down as aliases. `gran_freeze` can switch every sixteenth note without a click: a grain that would run into the stopped head, or into audio the restarted head overwrites, fades out over 5 ms, and the seam in the recording is faded too.
-- A song that never touches the engine builds none and renders exactly as before; at `gran 0` it is a wire that keeps recording.
+- At `gran 0` it is a wire that keeps recording.
 
 ### Granular send
 
@@ -98,7 +98,7 @@ automate car.pos_x               # passes 3 m ahead, left to right
 - Paths: `orbit` keeps the azimuth turning (degrees a second). `pos_x`, `pos_y` and `pos_z` add a straight-line offset in metres (x right, y ahead, z up), for fly-bys. `doppler` (0 to 1, default 1) is how much of the travel time is heard: 1 is physical, so a source closing at 30 m/s rises about 10%; 0 keeps only the head's own time differences.
 - Sizes, as measured on real heads: at 90 degrees the far ear hears the sound 0.65 ms late, and up to 16 dB quieter at 6 kHz (under 2 dB at 300 Hz). Straight ahead both ears hear the track at unity.
 - The reverb, spring, echo and chorus sends hear the source at one level at any distance, as a room fills the same however far back a source stands, so pulling a track back makes it wetter: the strongest distance cue there is.
-- A placement belongs to one track, so an unscoped `automate azimuth` is an error. A song that never places a track renders exactly as before. `songs/binaural.song` is the demo.
+- A placement belongs to one track, so an unscoped `automate azimuth` is an error. `songs/binaural.song` is the demo.
 
 ## Bodies
 
@@ -117,4 +117,4 @@ automate body_mix
 - The bodies: `glass` (a wine glass: the ring modes of a thin shell at 760 Hz and 2.83, 5.42, 8.77... times it, each a split pair that beats slowly), `metal` (a box of 1.2 mm steel panels: their bending modes and the box's cavity), `wood` (a plywood crate with a port), `tube` (a 2 m steel tube's axial resonances), `room`, `hall` and `cathedral`.
 - Each response is built from three parts: the body's modes (a frequency, decay time and level each); the cavity's early reflections, traced off its walls by the image-source method; and a diffuse tail at the level the room's absorption gives, with every frequency decaying at its own reverberation time (a cathedral holds 8 s in the bass, 6.5 s in the middle and 3.5 s in the treble). Every response is scaled to unit energy, so a broadband track keeps its loudness inside any body. A steady tone right on a long-ringing mode builds up far louder, as it does in a real glass (a 4-second glass mode is half a hertz wide); the glass's modes sit between the equal-tempered notes.
 - `body=room..cathedral` morphs: `body_morph` (0 to 1) runs through 17 bodies, the two ends and 15 interpolated between them, dimensions and decay times moving geometrically and the modes moving in pairs, so halfway between a room and a cathedral is a plausible mid-sized hall, not a crossfade of the two. All of them share the track's input history, so each rings with everything already played into it.
-- `body_mix` is the wet share (default 1, all inside the body). The convolution adds no latency. A body lane on a track without `body=`, or an unscoped one without a `body` line, is an error. A song that names no body renders exactly as before. `songs/bodies.song` is the demo.
+- `body_mix` is the wet share (default 1, all inside the body). The convolution adds no latency. A body lane on a track without `body=`, or an unscoped one without a `body` line, is an error. `songs/bodies.song` is the demo.

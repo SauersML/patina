@@ -313,7 +313,7 @@ RENDER OPTIONS (also the `bounce` example's):
 ENVIRONMENT:
     PATINA_LANES=N   --render runs its voice cards on N threads (bit-identical)
 
-Song format reference: the header of src/song.rs, and the README.";
+Song format reference: the header of src/song.rs, and docs/songs.md.";
 
 fn usage() -> String {
     USAGE

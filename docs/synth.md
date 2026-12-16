@@ -1,16 +1,63 @@
 # The synth voice
 
-The strip at the top of the panel holds the factory bank (US 3,981,218 style — one click retunes every block at once, live, even under held notes, and every patch lands over Init so nothing leaks from the last one): **Init · Ember · Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern · Tears · Fathom · Warehouse** — sustained, dimensional voices, level-matched to −20 LUFS, each with its own keyboard register. Init is one dry sawtooth with every effect out, and it is also every control's reset position and every plugin parameter's default. `SAVE` snapshots every control to `patches/user-N.patch` (a Mac app opened from the Finder: to `patches` in the `Patina` folder it makes in your Music folder) — plain text, same parameter names as song automation, edit at will.
+Three oscillators, sub and noise go through a ladder filter with its own envelope
+into an amplifier with another, as on a Minimoog. What the circuits are modelled
+on is in [How it works inside](inside.md).
+
+## Patches
+
+The strip at the top of the window holds the factory sounds: **Init · Ember ·
+Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern ·
+Tears · Fathom · Warehouse**. A click turns every knob at once, under held notes
+too, and nothing is left of the sound before it. All are level-matched to
+−20 LUFS, and each has its own range of the keyboard. Init is one dry sawtooth
+with every effect out; it is also what each knob resets to.
+
+`SAVE` writes every knob to `patches/user-N.patch` (a Mac app opened from the
+Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plain
+text, a knob and its value on each line, with the names that songs use. In a song,
+`track bass patch=sunbass` plays `patches/sunbass.patch`.
+
+Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
+or move in a lane (`automate bass.cutoff`).
+
+## Accents
+
+`vel_env` (0–4, 0 is out) lets velocity shape the filter envelope, as the accent of
+an acid line does. At 2, a note at full velocity decays twice as long as one at 0.5
+and opens 1.26 times as far. `vel_filter` only shifts the cutoff.
+
+```song
+bpm 132
+track acid patch=acidline len=0.25 vel=0.5
+(A1@1 A1 A2 A1 C2@1 A1 G1 A2@1)x8
+set acid.vel_env=2
+```
+
+## An LFO in beats
+
+`lfo_per_beat` (cycles a beat, 0–16, 0 is out) takes the LFO's speed from the tempo
+instead of `lfo_rate`. With `lfo_filter` or `lfo_pwm` that is a wobble you can play
+on the keys.
+
+```song
+bpm 140
+track wub patch=init
+F1:4 G#1:2 C2:2
+set wub.cutoff=250 wub.resonance=1.5 wub.lfo_filter=2
+automate wub.lfo_per_beat
+2 >4 3 >6 4
+```
+
+- It starts at its low end with every note struck while no other key is down (a chord still fading jumps there too). A slurred note leaves it running.
+- So with `lfo_pitch` such a note starts that many cents flat, and with the mod wheel up, whose vibrato rides on the same LFO, up to 75 more.
+- The tempo is the song's or the host's; with neither, 120.
 
 ## Kick-bass, walls and risers
 
-Every voice card has a pitch envelope, a drive stage, a supersaw bank and
-its own noise oscillator. All of them are knobs like `cutoff`: set them in
-a patch, or automate them per track (`automate kick.pitch_env_time`).
-
 ```
 track kick patch=hardkick          # dives 4 octaves onto each note, driven, filtered
-(F1 F1 G#1 F1 | C2 C2 G#1 D#1)     # ...and the tail is the bassline
+(F1 F1 G#1 F1 | C2 C2 G#1 D#1)     # ... and the tail is the bassline
 
 automate wall.supersaw_detune      # open a supersaw wall
 0.2 0.55:32@smooth
@@ -18,10 +65,20 @@ automate riser.noise_cutoff        # sweep a track's own noise
 300 9000:16@exp
 ```
 
-- **Pitch envelope**: `pitch_env` (semitones above the note where each gated note starts, −48..96, 0 = off), `pitch_env_time` (seconds to land, 0.001..4), `pitch_env_curve` (−1..1: 0 is straight in octaves, positive drops fast and settles long). The tail sits on the note's own pitch, so the dive and the tail shape separately. Legato moves glide without re-diving. `key_sync 1` restarts the oscillators at one phase on every gate so every hit clicks the same.
-- **Drive stage**: `shaper` (0..48 dB) into `shaper_mode` 0 tanh, 1 hard clip, 2 sine wavefolder, between the mixer and the ladder, so the ladder is the post-filter. All three curves are antialiased (ADAA); 0 dB is out and costs nothing.
-- **Supersaw**: `supersaw` (0..1) crossfades oscillator 1 into seven polyBLEP saws riding its exact pitch (glide, vibrato, the pitch envelope and bends move all seven), `supersaw_detune` spreads them, `supersaw_mix` brings the six side saws up against the centre at constant loudness. `osc1_level` sets oscillator 1's level in the mixer.
-- **Accent**: `vel_env` (0..4, 0 = out) lets velocity shape the filter envelope. At 2, a note at full velocity decays twice as long as one at 0.5 and opens 1.26 times as far; `vel_filter` only shifts the cutoff.
-- **LFO in beats**: `lfo_per_beat` (cycles a beat, 0..16, 0 = out) takes the LFO's speed from the tempo instead of `lfo_rate`, and starts it at its low end with every note struck while no other key is down (a chord still fading jumps there too); a slurred note leaves it running. So with `lfo_pitch` such a note starts that many cents flat, and with the mod wheel up, whose vibrato rides on the same LFO, up to 75 more. With `lfo_filter` or `lfo_pwm` that is a wobble you can play on keys. The tempo is the song's or the host's; with neither, 120.
-- **Noise oscillator**: `noise_osc` (0..1) is the card's own white noise through its own resonant filter, `noise_cutoff` (Hz), `noise_res`, `noise_mode` (0 lowpass, 1 bandpass, 2 highpass). Unlike `noise` (one shared source into every voice), each card's noise is its own.
-- Patches: `hardkick` (hardstyle kick-bass), `rawkick` (wavefolded screech), `kick808` (long 808), `superwall`, `riser`. `songs/kick-bass.song` is the demo.
+- **Pitch envelope**: `pitch_env` (semitones above the note where it starts, −48 to 96, 0 is off), `pitch_env_time` (seconds to land, 0.001–4), `pitch_env_curve` (−1 to 1: 0 is straight in octaves, positive drops fast and settles long). A slurred note glides without diving again. `key_sync 1` starts the oscillators at one phase on every note, so every hit clicks the same.
+- **Drive**: `shaper` (0–48 dB, 0 is out) into `shaper_mode` 0 tanh, 1 hard clip, 2 sine wavefolder, all antialiased, ahead of the filter.
+- **Supersaw**: `supersaw` (0–1) crossfades oscillator 1 into seven saws on its pitch, `supersaw_detune` spreads them, `supersaw_mix` brings up the six at the sides at constant loudness. `osc1_level` is oscillator 1's level.
+- **Noise of its own**: `noise_osc` (0–1) is white noise for each voice through its own filter: `noise_cutoff` (Hz), `noise_res`, `noise_mode` (0 low-pass, 1 band-pass, 2 high-pass). `noise` is one source that all voices share.
+- **Patches**: `hardkick`, `rawkick` (a wavefolded screech), `kick808`, `superwall`, `riser`. Demo: `songs/kick-bass.song`.
+
+## Width
+
+`spread` fans successive notes across the field, as an Oberheim does, so chords
+spread and a held note never moves. `spread_mode 1` sets the places from the middle
+out: a chord struck low to high spreads from its bass, its upper notes widest, the
+same way every time. `spread_card` starts a part further out.
+
+## The compressor of the whole mix
+
+Modelled on the SSL 4000 G's, ahead of the tape: `comp_in 1` puts it in, then
+`comp_threshold`, and the same knobs as [on a track](mixer.md#compressor).

@@ -1,78 +1,206 @@
 # The mixer
 
-Every track owns a desk channel. On the track line or as a lane (`automate bass.gain`): `gain=` (linear 0–4: 0 mutes, 2 is +6 dB, 4 is +12 dB), `pan=`, the sends (`reverb_send=` `spring_send=` `chorus_send=` `echo_send=`), and in signal order:
+Every track has a strip of its own. Each option below goes on the track line
+(`bass gain=0.8`) or in a lane that moves it (`automate bass.gain`); 0 means out,
+unless it says otherwise. This is also the order the sound passes through them.
+
+| | |
+|---|---|
+| **Worn tape** | `wow=` `flutter=` `age=` `hiss=` (0–1) |
+| **EQ** | `eq_low=` `eq_mid=` `eq_high=` (dB): a low shelf at `eq_low_freq=` (100 Hz), a peak at `eq_mid_freq=` (1 kHz, `eq_mid_q=` 0.7), a high shelf at `eq_high_freq=` (8 kHz) |
+| **Drive** | `dist=` (0–1), its kind `dist_mode=`, its share `dist_mix=` |
+| **Three bands** | `ott=` (0–1) |
+| **Filter** | `flt_cutoff=` (Hz) puts it in |
+| **Fader** | `gain=` (0–4: 1 is as it is, 2 is +6 dB, 4 is +12), times `duck=` and `shape=` |
+| **Compressor** | `comp=` (threshold, dBFS) |
+| **Stereo** | `stereo=` (0–2, 1 is as it is), `mono_below=` (Hz) |
+| **Pan** | `pan=` (−1 to 1) |
+| **Sends** | `reverb_send=` `spring_send=` `chorus_send=` `echo_send=` (0–1) |
+
+EQ, drive and compressor hear the whole track, a chord and not each of its notes.
 
 ## Worn tape
 
-`wow=` `flutter=` `age=` `hiss=` (0–1, 0 = out): the cheap cassette this one part was recorded on, while the rest of the song stays steady. `wow` is a slow, irregular drift of the pitch (15 cents rms at 1, and in proportion below) with a small slip every ten seconds or so, `flutter` the fast shiver, `age` takes the treble first (8 kHz is down 6 dB at 0.4 and 15 dB at 1) and drops out for a moment now and then, `hiss` rises and falls with the part and stops when it does. Every track has a machine of its own and no two drift alike; `bus old tracks=pad,piano wow=0.4 age=0.3 reverb_send=0.3` puts both on the same one (give the bus the sends: a track's own leave before its bus's tape). It comes before the track's EQ and drive; for a tape after them, put it on a bus. The part stays on the beat: its notes go out early by as much as the tape is late (13 ms at `wow=0.4 flutter=0.3`, 27 at most), so only a note on the song's very first beat comes late, and a short rest at the start avoids that. Played by hand (`--keys`), the track comes without its wow and flutter, so that it answers at once (unless its bus has a tape: that one stays). What hears the track before its tape hears it early by the same amount: a track ducked by a taped drum (`duck_from=`), a string it excites (`excite=`). And what modulates a taped track (`fm_from=`, `filter_fm_from=`, `ringmod_from=`, `feed_from=`) reaches it that much late. The master's `tape_*` is the whole mix's machine.
+The cheap cassette that this one part was recorded on, while the rest of the song
+stays steady.
 
-## EQ
+```song
+bpm 84
+track keys patch=feltkeys wow=0.4 flutter=0.3 age=0.4 hiss=0.2
+R:1 [A3 C4 E4]:3 [F3 A3 C4]:4
+track drums kit=909 gain=0.7
+(BD=x... SD=....x...)x4
+```
 
-`eq_low=` `eq_mid=` `eq_high=` (dB, 0 = out) at `eq_low_freq=` (100 Hz) `eq_mid_freq=` (1 kHz, `eq_mid_q=` 0.7) `eq_high_freq=` (8 kHz) — low shelf, peak, high shelf.
+- `wow` is a slow, irregular drift of the pitch (15 cents rms at 1) with a small slip every ten seconds or so, `flutter` a fast shiver. `age` takes the treble first (8 kHz is down 6 dB at 0.4, 15 dB at 1) and drops out now and then. `hiss` comes and goes with the part.
+- Every track has a machine of its own, and no two drift alike. A bus puts several on one: `bus old tracks=pad,piano wow=0.4 reverb_send=0.3` (give the bus the sends; a track's own leave before its bus's tape). It is also the way to have the tape after a track's EQ and drive.
+- The part stays on the beat, because its notes go out early by as much as the tape is late (27 ms at most). Only a note on the song's very first beat comes late; a short rest at the start avoids that. What listens to the track ahead of its tape hears it early (`duck_from=`, `excite=`), and what modulates it (`fm_from=` and the others) arrives late.
+- Under your own hands (`--keys`) the track has no wow and no flutter, so that it answers at once; a tape on its bus stays.
+- `tape_wow`, `tape_age` and the other `tape_` knobs are the machine of the whole mix.
 
 ## Drive
 
-`dist=` (0–1, 0 = out) through `dist_mode=` 0 tanh · 1 hard clip · 2 foldback (all three antialiased) · 3 bitcrush (16 → 2 bits) · 4 sample-rate reduce (down 7 octaves), blended by `dist_mix=`. The shapers drive up to +36 dB and give half of it back, so they thicken rather than just get louder: a −9 dBFS supersaw chord at `dist=0.5` (tanh) loses 2.3 dB of peak, gains 4.4 dB of RMS, and its crest goes from 14.4 to 7.7 dB. The two lo-fi modes keep the level. The EQ, drive and compressor hear the whole track (a chord, not each note), once a sample.
+`dist_mode=` is 0 tanh, 1 hard clip, 2 foldback (these three antialiased), 3
+bitcrush (16 down to 2 bits) or 4 a lower sample rate (down 7 octaves). The first
+three drive by up to 36 dB and give half of it back, so they thicken more than
+they get louder: a supersaw chord at −9 dBFS with `dist=0.5` loses 2.3 dB of peak
+and gains 4.4 dB of RMS. The last two keep the level.
 
 ## Three bands
 
-`ott=` (0–1, 0 = out), what producers call OTT, makes a sound dense and bright. It splits the track into lows, mids and highs (at 240 Hz and 1.9 kHz) and pulls each of them towards the same level: what is loud comes down, what is soft comes up, by 12 dB at most. At 0.5 the distance between loud and soft is halved. A soft track gets much louder this way, so set its `gain=` once `ott=` is in; hiss over about −70 dBFS comes up too. The start of a sound is through before its band has come down, so drums get sharper: at 0.5 the peaks of kicks, snares and toms come up by 2 to 3 dB and those of hats by about 6. A saw starts at most 3 dB over the level it settles at, but up to 10 dB over it, for up to 20 ms, when it follows a note 20 dB softer. It sits after `dist=` and ahead of the fader and the duck.
+`ott=`, what producers call OTT, makes a sound dense and bright. It splits the
+track at 240 Hz and 1.9 kHz and pulls lows, mids and highs towards one level: what
+is loud comes down, what is soft comes up, by 12 dB at most. At 0.5 the distance
+between loud and soft is halved.
+
+```song
+bpm 140
+track chord patch=superwall ott=0.5 gain=0.4
+[F3 G#3 C4]:4 [C#3 F3 G#3]:4
+```
+
+- A soft track gets much louder, so set `gain=` once `ott=` is in. Hiss over about −70 dBFS comes up too.
+- The start of a sound is through before its band has come down, so drums get sharper: at 0.5 the peaks of kicks, snares and toms rise by 2 to 3 dB, those of hats by about 6. A saw starts at most 3 dB over the level it settles at, but up to 10 dB over it, for up to 20 ms, when it follows a note 20 dB softer.
 
 ## Filter
 
-`flt_cutoff=` (Hz) puts it in, with `flt_mode=` 0 low-pass · 1 band-pass · 2 high-pass, or 3 · 4 · 5 for the same three at half the slope, `flt_q=` (0.5–20: 0.707 is flat, more rings at the cutoff), `flt_drive=` (0–1, saturates what goes in) and `flt_mix=` (0 = out). A patch's `cutoff` filters each note, this one the whole track after its drive, drums and recordings too: `automate drums.flt_cutoff`.
-
-## Fader
-
-Times the **duck** and the **shaper**. `duck=` (depth 0–1: 0.5 = −6 dB) dips the strip on every kick, or on the notes of one track with `duck_from=kick` (`duck_from=beat.BD` keys off one drum voice, or one note, of a track), on several of them at once, each with its share of `duck=` (`duck_from=kick.BD,kick.SD@0.6`: the snare dips 0.6 as far as the kick, however hard either is struck, and the deeper dip counts at every moment), on the audio of one track with `duck_from=loop.onset` (an onset detector on its raw output: a fast peak follower jumping 6 dB over a 100 ms one, above −50 dBFS, at most one per 40 ms; a `gain=0` track or a bus keys it too), or on a list of beats with `duck_at=4,8,12.5,16..32/0.5,DROP..DROP.end` (beats, sections, and `A..B/step` ranges up to B; a listed strip skips the kick unless `duck_from=` asks), shaped by `duck_attack=` `duck_hold=` `duck_release=` (seconds). `shape=` is a tempo-synced volume shaper: a curve (`pump` `saw` `ramp` `sine` `square` `tri`, one beat per cycle) or a trance gate (`shape=x.x.xx.x`: `x` open, `.` shut, `0`–`9` ninths, a sixteenth per step), with `shape_beats=` (cycle length), `shape_depth=` and `shape_smooth=` (step edges, seconds).
-
-## Stereo image
-
-`stereo=` (0–2, 1 = as it is): under 1 narrows the track toward mono (0 = mono), over 1 widens it, a mono source too: the side gains the track's own mid through a chain of all-passes, so at 2 the speakers are uncorrelated and equally loud while the mono sum stays exactly the mid. It sits after the compressor and before the pan and the sends. `mono_below=` (Hz, 0 = out) keeps everything under a frequency in the middle: the difference between the speakers falls off there by 12 dB an octave, and the mono sum stays as it was. `stereo=1.5 mono_below=150` widens a bass and leaves its lowest octaves mono.
+`flt_mode=` is 0 low-pass, 1 band-pass, 2 high-pass, or 3, 4, 5 for the same at
+half the slope. `flt_q=` (0.5–20; 0.707 is flat) rings at the cutoff, `flt_drive=`
+(0–1) saturates what goes in, `flt_mix=` blends (0 is out). A patch's `cutoff`
+filters each note; this one filters the whole track after its drive, drums and
+recordings too (`automate drums.flt_cutoff`).
 
 ## Compressor
 
-`comp=` (threshold dBFS, 0 = out; 4:1, 0.1 ms, auto release, auto make-up), voiced by the bus compressor's own knobs on the strip: `comp_ratio=` `comp_attack=` `comp_release=` `comp_makeup=` `comp_mix=` `comp_sc_hpf=` (`automate drums.comp_ratio`; unscoped they turn the bus compressor). `comp_ratio` is the ratio itself, N:1 from 1 to 20 (`comp_ratio=6` is 6:1; the panel's switch has 2, 4 and 10). Before dd3d1c8 (11-05) it was the switch's position: 0 = 2:1, 1 = 4:1, 2 or more = 10:1. To convert an old song or patch, write 2 for 0, 4 for 1 and 10 for 2 or more, in `comp_ratio=` options and `automate comp_ratio` lanes alike; unconverted, an old 1 plays 1:1, a 2 plays 2:1, a 4 plays 4:1, and a 0 clamps to 1 with a warning.
-```
-track kick kit=909
-track bass patch=deepsine gain=1.6 duck=0.7 duck_from=kick duck_hold=0.05 duck_release=0.12
-track pad patch=aurora shape=x.x.xx.x. shape_depth=0.9 eq_low=-6 eq_high=3
-track drums kit=909 dist=0.4 dist_mode=1 comp=-18 comp_ratio=6
+4:1, 0.1 ms attack, automatic release and make-up, until you say otherwise:
+`comp_ratio=` (1–20, N:1), `comp_makeup=` (dB), `comp_mix=`, `comp_sc_hpf=` (Hz), and
+two switches that take a position, not a time: `comp_attack=` 0 to 5 is 0.1, 0.3, 1,
+3, 10, 30 ms, `comp_release=` 0 to 3 is 0.1, 0.3, 0.6, 1.2 s, and 4 is automatic. So
+`comp_attack=0.01` is the fastest, not 10 ms. In a lane
+without a track's name they turn the compressor of the whole mix. Before dd3d1c8
+`comp_ratio` was a switch: in older songs and patches write 2 for 0, 4 for 1 and
+10 for 2 or more.
+
+## Stereo
+
+Under 1, `stereo=` narrows the track, down to mono at 0. Over 1 it widens it, a
+mono source too: at 2 the two speakers are uncorrelated and equally loud, and
+their sum is still exactly what it was. `mono_below=` keeps everything under a
+frequency in the middle (the difference between the speakers falls off there by
+12 dB an octave), again with the sum unchanged.
+
+```song
+bpm 120
+track bass patch=sunbass stereo=1.5 mono_below=150   # wide, but not its lowest octaves
+(A1:0.5 A1:0.5 A2:0.5 G1:0.5)x4
 ```
 
-## Cross-modulation
+## Ducking
 
-One track's signal drives another at audio rate. The route sits on the track it drives and names its source (any track, anywhere in the song, itself included); every depth is a lane (`automate lead.fm`):
-- `fm_from=SRC fm=` linear FM: the track's oscillators run at f0·(1 + fm·m), m being SRC's signal (1 = 0 dBFS). A sine of level A at f_m puts sidebands at f0 ± k·f_m with Bessel amplitudes J_k(fm·A·f0/f_m); the frequency stops at 0 Hz (no through-zero).
-- `filter_fm_from=SRC filter_fm=` the cutoff moves `filter_fm` octaves (−8..8) per unit of m.
-- `ringmod_from=SRC ringmod=` the track times (1 − d + d·m): 1 is a ring modulator (the carrier is gone, f ± f_m are left), 0.5 is AM.
-- `feed_from=SRC feed=` routed feedback: SRC's signal comes into this track's strip ahead of its glitch, EQ and drive, through `feed_time=` (delay, 0–2 s), `feed_tone=` (lowpass Hz, 20000 = open), a DC blocker, the gain `feed=` (0–2) and a safety limiter at `feed_limit=` (dBFS, default −6). The limiter is a saturator, as a real feedback loop's amplifier is: untouched below its knee (4.4 dB under the ceiling), a smooth shoulder above it, run 2x oversampled so a saturated loop's harmonics don't fold back and circulate, behind a gain rider that keeps it from being driven past the ceiling however high `feed=` goes. A loop (a track feeding itself, or two tracks each other) with gain over 1 settles into a steady tone just under the ceiling and never passes it; tune a loop to a note's period and only that note's harmonics ring (the loop runs a sample or two longer than its `feed_time`: the route reads a sample late and the tone filter lags).
+`duck=` (0.5 is −6 dB, 1 is silence) dips the strip on every kick, or on what
+`duck_from=` names:
 
-Sound: an FM'd synth card runs its oscillators 4x oversampled and the ring modulator multiplies at 2x, so neither folds its sidebands back off Nyquist (a sawtooth swept 0–2x by FM: the folded lines about 65 dB under the true ones, against about 40 at the base rate; a ring modulator's sum tones above 29 kHz filtered instead of folding); every depth, the feed's tone and its ceiling glide over 20 ms, and `feed_time` glides like tape. FM and filter FM need a synth, vox (its carrier) or sampler track; ring and feed work on every track. The source is SRC's strip after its inserts and before its fader, so `gain=0` silences a modulator you only want to hear through the track it drives, and a track with no notes can take a feed as an effects bus. Routes read their sources one sample late, so any graph runs in one pass whatever the track order, and stems keep every route.
+- `duck_from=lead`, the notes of a track; `duck_from=beat.BD`, one drum or one note of it
+- `duck_from=beat.BD,beat.SD@0.6`, several, each with its share of `duck=`: here the snare dips 0.6 as far, however hard either is struck. The deeper dip counts
+- `duck_from=loop.onset`, the sound of a track or a bus (also at `gain=0`): each time it jumps by 6 dB, over −50 dBFS and at most every 40 ms
+- `duck_at=4,8,12.5,16..32/0.5,DROP..DROP.end`, beats, sections, and `A..B/step` ranges up to B. Such a strip skips the kick unless `duck_from=` asks for it
+
+`duck_attack=` `duck_hold=` `duck_release=` (seconds) shape the dip.
+
+```song
+bpm 126
+track beat kit=909
+(BD=x... SD=....x... HH=..x.)x8
+track pad patch=aurora duck=0.8 duck_from=beat.BD,beat.SD@0.6 duck_release=0.2
+[A2 E3 C4]:16
 ```
-track mod patch=deepsine gain=0                  # heard only through lead
-track lead fm_from=mod fm=3 ringmod_from=mod ringmod=0.2
-track loop feed_from=loop feed=1.2 feed_time=0.0023 feed_tone=3000 dist=0.3
+
+## Shape
+
+`shape=` turns the volume in time with the song: a curve (`pump` `saw` `ramp`
+`sine` `square` `tri`, a beat long) or a gate, `shape=x.x.xx.x` with a sixteenth to
+each step (`x` open, `.` shut, `0`–`9` ninths). `shape_beats=` is the length of a
+cycle, `shape_depth=` how deep it goes, `shape_smooth=` the seconds an edge takes.
+
+## Sends and the room
+
+A send adds some of a track, after its fader, to an effect that all tracks share.
+**The reverb has a second way in:** `reverb_wet` sends the whole mix into it, and it is
+0.5 in a song that doesn't mention it. It sets how much goes in, not how loud the room
+comes back: at 1 the room can be louder than the sound itself. To choose the room
+track by track, turn it off:
+
+```song
+bpm 90
+set reverb_wet=0                         # no room for the whole mix
+track drums kit=909
+(BD=x... SD=....x...)x4
+track pad patch=aurora reverb_send=0.4   # only for the pad
+[D3 A3 F4]:8
 ```
-Demo: `songs/cross-mod.song` (a wire ringing on its own feedback, a bass filter driven by the kick, an FM bell, a ring-modulated pad, two leads feeding each other).
 
 ## Buses
 
-`bus NAME tracks=a,b,c` mixes those tracks' strips, after their faders and pans, into one strip of its own. The bus takes every strip option and lane a track takes: `gain=` `pan=` the sends, `duck=` and `duck_from=`, `shape=` (so `shape=xx.x.xx.x.xx....` is a sixteenth-step gate on the group), the EQ, the drive, `comp=`, and the glitch lanes (`automate music.stutter`). The members' own sends still reach the rooms around the bus, as on a console's group, so a gated bus leaves its reverb tails ungated. A track sits on one bus at most; a bus takes tracks, not other buses, and plays no notes. Its stem (`--render-stems`) is the group through it, and a member's stem goes through its bus.
+`bus NAME tracks=a,b,c` mixes tracks, after their faders and pans, into a strip of
+its own, which takes everything a track's strip takes, and the
+[glitch lanes](effects.md#glitch).
 
-`bus mix` is the whole mix, after the tape and the bus glitch: it takes `gain=`, the duck (`duck=` `duck_from=` `duck_at=` and its times), the EQ and the shape, so `bus mix shape=xx.x.xx.x.xx.... shape_depth=0` with an `automate mix.shape_depth` lane gates the finished two-track, rooms and all, for one bar. `automate mix.stutter` is the same insert as unscoped `automate stutter`. `bus mix eq_low=-2 eq_high=1.5` is the tone control for the whole song: a track's EQ, after every effect and just ahead of the limiter, and `automate mix.eq_low` rides it.
+```song
+bpm 124
+track kick kit=909
+(BD:1)x16
+track pad patch=dreampad vel=0.6 reverb_send=0.3
+[D3 A3 F4]:16
+track bass patch=deepsine
+D1:8 A1:8
+bus music tracks=pad,bass duck=0.7 duck_from=kick.BD duck_release=0.07
+bus mix eq_low=-2 eq_high=1.5 shape=xx.x.xx.x.xx.x.x. shape_depth=0
+automate mix.shape_depth           # gate the whole mix for the last bar
+0 >12 1 >16 0
+automate music.stutter             # roll the group into it
+0 >11 16 >12 0
+```
 
+- The members' own sends still reach the rooms around the bus, so a gated bus leaves its reverb ringing.
+- A track sits on one bus at most. A bus takes tracks, not other buses, and plays no notes. Its stem is the group through it, and a member's stem goes through its bus.
+- `bus mix` is the whole mix, after every effect and just ahead of the limiter. It takes `gain=`, the duck, the EQ and the shape. `automate mix.stutter` is the same as `automate stutter`.
+- Demo: `songs/buses.song`.
+
+## Cross-modulation
+
+One track's sound can drive another. The option goes on the track that is driven
+and names its source: any track, itself included. Every depth is a lane.
+
+```song
+bpm 100
+track mod patch=deepsine gain=0                  # heard only through lead
+A3:8
+track lead patch=init fm_from=mod fm=3 ringmod_from=mod ringmod=0.2
+A2:4 E3:4
+track loop patch=init gain=0.5 feed_from=loop feed=1.2 feed_time=0.0023 feed_tone=3000
+A2:1 R:7
 ```
-bus music tracks=pad,bass,lead duck=0.7 duck_from=kick.BD duck_release=0.07
-bus mix shape=xx.x.xx.x.xx.x.x. shape_depth=0
-automate mix.shape_depth           # gate the whole mix for bar 8
-0 >28 1 >32 0
-automate music.stutter             # roll the group into the drop
-0 >31 16 >32 0
-automate music.stutter_halve
-0.25
-```
+
+- **`fm_from=SRC fm=`**, linear FM: the oscillators run at f0·(1 + fm·m), m being the source's signal (1 is 0 dBFS). A sine of level A at f_m puts sidebands at f0 ± k·f_m with amplitudes J_k(fm·A·f0/f_m). The frequency stops at 0 Hz.
+- **`filter_fm_from=SRC filter_fm=`** moves the cutoff by that many octaves (−8 to 8) per unit of m.
+- **`ringmod_from=SRC ringmod=`**, the track times (1 − d + d·m): 1 is a ring modulator, 0.5 is AM.
+- **`feed_from=SRC feed=`** brings the source into this strip ahead of its glitch, EQ and drive, through a delay (`feed_time=`, 0–2 s), a low-pass (`feed_tone=`, Hz, 20000 is open), the gain `feed=` (0–2) and a limiter at `feed_limit=` (dBFS, −6). The limiter saturates, as the amplifier of a real feedback loop does, so a loop with a gain over 1 settles into a steady tone just under the ceiling and never passes it. Tune a loop to a note's period and only that note's harmonics ring (it runs a sample or two longer than its `feed_time`).
+
+FM and filter FM need a synth, vox or sampler track; the other two work on every
+track. The source is heard after its inserts and before its fader, so `gain=0`
+mutes a modulator that you only want to hear through another track. A track
+without notes can take a feed, as a bus for effects. Sources are read one sample
+late, so the order of the tracks doesn't matter, and stems keep every route. FM
+runs at 4x oversampling and the ring modulator at 2x. Demo: `songs/cross-mod.song`.
 
 ## Master
 
-`automate limit` sets a look-ahead brickwall limiter's threshold (dBFS, 0 = out — the mix comes up by −threshold and is held under `limit_ceiling`, default −1 dBFS, released over `limit_release` seconds); `automate clip` drives a soft-knee clipper into the same ceiling first (dB, 0 = out). Engaged, this stage replaces the engine's tanh soft limit, so the ceiling is the bounce's true peak, and a song that limits or clips anywhere runs it from the downbeat. The threshold is absolute, so how much it takes off depends on how hot the raw mix runs (a normalized bounce prints it: `Normalized: peak 0.447`, about −7 dBFS): the loudest peak loses about raw peak − threshold − ceiling dB. On a dense 128 bpm loop with a −7 dBFS raw peak and 15.6 dB crest: `limit -12` gives 11.9 dB crest, `limit -16` 9.6, `limit -20` 8.3, and `clip 8` with `limit -12` 8.2 (−7.8 LUFS).
+`automate limit` sets the threshold of a look-ahead limiter (dBFS): the mix comes
+up by as much and is held under `limit_ceiling` (−1 dBFS), let go over
+`limit_release` seconds. `automate clip` (dB) drives a soft clipper into the same
+ceiling first. A song that uses either runs this stage from its first beat, in
+place of the engine's soft limit. How much it takes off depends on how hot the raw
+mix is, about raw peak − threshold − ceiling (a render prints it:
+`Normalized: peak 0.447` is −7 dBFS). On a dense loop with that peak and a crest of
+15.6 dB, `limit -12` leaves 11.9 dB of crest, `-16` 9.6, `-20` 8.3. For a loudness
+in LUFS, use [`--lufs`](rendering.md#bounces).
