@@ -10,3 +10,4 @@ automate reverb_tone
 14000
 automate limit
 -2.5
+limit_holds samples

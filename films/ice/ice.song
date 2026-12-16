@@ -913,6 +913,7 @@ track rime modal=frost modal_hard=0.5 modal_spread=0.9 stereo=1.6 gain=0.14 reve
 
 automate limit
 -4.1
+limit_holds samples
 
 automate aur.add_partials
 6 >84 6 60:4@smooth 60:3 8:7@smooth
