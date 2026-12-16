@@ -1901,6 +1901,30 @@ fn an_excite_track_drives_the_body_while_its_notes_hold() {
     assert!(b < 1e-3 * a, "kept ringing with the gate shut: {a} then {b}");
 }
 
+/// A body excited by a bus hears it, unless it is on that bus itself.
+#[test]
+fn a_bus_excites_a_body_that_is_not_on_it() {
+    let take = |excite: &str, on: &str| {
+        parse_song(&format!(
+            "automate reverb_wet\n0\ntail 0.2\n\
+                 track src vel=1\nC3:8\n\
+                 track body modal=string excite={excite}\nC3:8\n\
+                 bus group tracks={on}\nbus mix gain=1\n"
+        ))
+        .unwrap()
+    };
+    let song = take("group", "src");
+    assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+    let e = energy_of(&stem_of(&song, "body"));
+    assert!(e > 1.0, "the bus does not reach the body: {e}");
+    for (excite, on) in [("group", "src,body"), ("mix", "src")] {
+        let song = take(excite, on);
+        assert!(song.warnings.iter().any(|w| w.contains("cannot excite itself")), "{:?}", song.warnings);
+        let e = energy_of(&stem_of(&song, "body"));
+        assert!(e < 1e-12, "excite={excite}: it rings itself: {e}");
+    }
+}
+
 fn tunes_of(song: &Song) -> Vec<(u8, f32)> {
     song.events
         .iter()
