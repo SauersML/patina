@@ -115,8 +115,6 @@ pub struct Voice {
     vel_filter: f32,
     age: u64,
     held: bool,
-    /// The key is up and the sustain pedal holds the gate.
-    on_pedal: bool,
     /// Position and energy compensation assigned by the unison stack.
     /// Card index is deliberately irrelevant: allocation order must never
     /// collapse a stack onto one side of the stereo field.
@@ -332,7 +330,6 @@ impl Voice {
             vel_filter: VEL_TRACK,
             age: 0,
             held: false,
-            on_pedal: false,
             pan_l: std::f32::consts::FRAC_1_SQRT_2,
             pan_r: std::f32::consts::FRAC_1_SQRT_2,
             unison_gain: 1.0,
@@ -714,7 +711,6 @@ impl Voice {
         self.tune(note, glide_from_cv);
         self.age = age;
         self.held = true;
-        self.on_pedal = false;
     }
 
     /// Gate the card onto `note`. `reassign` = the card is handed a note
@@ -755,7 +751,6 @@ impl Voice {
         self.velocity = velocity.clamp(0.0, 1.0);
         self.age = age;
         self.held = true;
-        self.on_pedal = false;
     }
 
     /// Set the keyboard CV to `note`: the glide distance from the source
@@ -801,19 +796,6 @@ impl Voice {
         self.envelope.note_off();
         self.filter_env.note_off();
         self.held = false;
-        self.on_pedal = false;
-    }
-
-    /// The key is up with the sustain pedal down: ring until `lift_pedal`,
-    /// or until a key takes the card.
-    pub fn leave_to_pedal(&mut self) {
-        self.on_pedal = self.held;
-    }
-
-    pub fn lift_pedal(&mut self) {
-        if self.on_pedal {
-            self.release();
-        }
     }
 
     pub fn is_held(&self) -> bool {

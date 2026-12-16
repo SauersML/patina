@@ -1052,57 +1052,25 @@ mod tests {
         assert!(high > 6.0, "a nail kept the upper partials only {high:+.1} dB over flesh");
     }
 
-    /// Modes 2-7 on all six strings: each harmonic's strongest sound is its
-    /// partial, within 20 c.
-    fn harmonics_sound(preset: Preset, finger: bool, open: bool) {
+    /// Modes 2-7 on all six strings, steel and nylon, plectrum and finger:
+    /// each harmonic's strongest sound is its partial, within 20 c.
+    #[test]
+    fn harmonics_sound_at_their_nodes() {
         let mut bad = Vec::new();
-        for (s, n, want, got, raw, weighted) in harmonic_table(preset, finger, open).unwrap() {
-            let c = cents(got, want);
-            println!("{s}*{n}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
-            if c.abs() >= 20.0 {
-                bad.push(format!("{s}*{n}: {got:.1} Hz, want {want:.1} ({raw:+.1} dB raw, {weighted:+.1} at 60 phon)"));
+        for open in [false, true] {
+            for (preset, finger) in [(Preset::Steel, false), (Preset::Steel, true), (Preset::Nylon, false), (Preset::Nylon, true)] {
+                for (s, n, want, got, raw, weighted) in harmonic_table(preset, finger, open).unwrap() {
+                    let c = cents(got, want);
+                    println!("{preset:?} finger {finger} others open {open} {s}*{n}: want {want:.1} Hz, got {got:.1} Hz ({c:+.1} c)");
+                    if c.abs() >= 20.0 {
+                        bad.push(format!(
+                            "{preset:?} finger {finger} others open {open} {s}*{n}: {got:.1} Hz, want {want:.1} ({raw:+.1} dB raw, {weighted:+.1} at 60 phon)"
+                        ));
+                    }
+                }
             }
         }
         assert!(bad.is_empty(), "harmonics off their partial:\n{}", bad.join("\n"));
-    }
-
-    /// Steel and nylon, plectrum and finger, the other strings damped and
-    /// open. (Eight tests, so that they run side by side: 36 plucks each.)
-    mod harmonics_sound_at_their_nodes {
-        use super::{harmonics_sound, Preset::*};
-
-        #[test]
-        fn steel_pick() {
-            harmonics_sound(Steel, false, false);
-        }
-        #[test]
-        fn steel_pick_others_open() {
-            harmonics_sound(Steel, false, true);
-        }
-        #[test]
-        fn steel_finger() {
-            harmonics_sound(Steel, true, false);
-        }
-        #[test]
-        fn steel_finger_others_open() {
-            harmonics_sound(Steel, true, true);
-        }
-        #[test]
-        fn nylon_pick() {
-            harmonics_sound(Nylon, false, false);
-        }
-        #[test]
-        fn nylon_pick_others_open() {
-            harmonics_sound(Nylon, false, true);
-        }
-        #[test]
-        fn nylon_finger() {
-            harmonics_sound(Nylon, true, false);
-        }
-        #[test]
-        fn nylon_finger_others_open() {
-            harmonics_sound(Nylon, true, true);
-        }
     }
 
     /// The harmonics that lose to an open string left ringing still do,

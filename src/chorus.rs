@@ -382,9 +382,7 @@ impl Chorus {
         let left = (1.0 - m) * input_left + left_output;
         let right = (1.0 - m) * input_right + right_output;
 
-        // (No clamp: this is the mix bus on its way to the compressor and the
-        // tape. Peaks are the output stage's business, chorus on or off.)
-        (left, right)
+        (left.clamp(-1.0, 1.0), right.clamp(-1.0, 1.0))
     }
 
     fn calculate_delay_samples(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {

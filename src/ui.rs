@@ -70,7 +70,7 @@ struct DisplaySnapshot {
     scope: [f32; SCOPE_LEN],
     scope_len: usize,
     notes: [bool; 128],
-    drums: [f32; crate::drums::DrumVoice::COUNT],
+    drums: [f32; 6],
     voices_active: bool,
     /// The bus compressor's control voltage: what its meter reads.
     comp_gr: f32,
@@ -83,7 +83,7 @@ impl DisplaySnapshot {
             scope: [0.0; SCOPE_LEN],
             scope_len: 0,
             notes: [false; 128],
-            drums: [0.0; crate::drums::DrumVoice::COUNT],
+            drums: [0.0; 6],
             voices_active: false,
             comp_gr: 0.0,
         }
