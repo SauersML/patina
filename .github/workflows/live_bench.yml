@@ -41,6 +41,10 @@ jobs:
   bench:
     runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
     timeout-minutes: 60
+    # (this shell fails a step when anything in its pipe fails)
+    defaults:
+      run:
+        shell: bash
     env:
       BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only

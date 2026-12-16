@@ -1,6 +1,6 @@
 //! What the live engine costs, case by case, in 64-frame buffers.
 //!
-//!     cargo run --release --no-default-features --example performance [case ...]
+//!     cargo run --release --no-default-features --example performance [case ... | --list]
 //!
 //! Every case is a short song played one sample at a time by one thread, as
 //! the audio callback plays it, so every run does exactly the same work. (It
@@ -29,7 +29,7 @@ const CASES: &[(&str, &str)] = &[
     ),
     ("arp-8", "automate circuit\n1\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
     ("digital-8", "automate circuit\n2\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
-    ("hot-8", "automate resonance\n3.6\nautomate drive\n8\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
+    ("hot-8", "automate resonance\n3.6\nautomate drive\n5\ntrack t\n[C2 G2 C3 E3 G3 B3 D4 G4]:4"),
     ("supersaw", "track t patch=superwall\n[C3 G3 C4 E4]:4"),
     ("vocoder", "track t vox\n[A2 E3 A3 C4]:4=AA"),
     ("violin", "track t violin\nA4:4"),
@@ -82,6 +82,10 @@ fn play(engine: &mut song::OfflineRender, frames: usize) -> Vec<f64> {
 
 fn main() {
     let mut wanted: Vec<String> = std::env::args().skip(1).collect();
+    if wanted == ["--list"] {
+        CASES.iter().for_each(|(name, _)| println!("{name}"));
+        return;
+    }
     let mut number = |flag: &str, default: usize| match wanted.iter().position(|a| a == flag) {
         Some(i) => {
             wanted.remove(i);

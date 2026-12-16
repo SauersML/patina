@@ -3,26 +3,31 @@
 
     bench/live.py [--count] HEAD [BASE]      (builds of examples/performance.rs)
 
-Times come from running the builds in turn, base head head base, and keeping
-the lowest of each number. --count adds, through callgrind, the instructions a
-frame takes, which are the same on every run, and which source files they are
-spent in (give the build line tables: CARGO_PROFILE_RELEASE_DEBUG=line-tables-only).
+Times come from running the builds in turn on each case, base head head base,
+and keeping the lowest of each number. --count gives instead, through callgrind,
+the instructions a frame takes, which are the same on every run, and which source
+files they are spent in (give the build line tables:
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only). A case BASE cannot play has a dash
+there; one HEAD cannot play fails, and its reason is on stderr.
 """
 import collections, concurrent.futures, os, re, subprocess, sys, tempfile
 
 
-def times(exe):
-    rows = subprocess.run([exe], check=True, capture_output=True, text=True).stdout.splitlines()[1:]
-    return {name: [float(v) for v in values] for name, *values in map(str.split, rows)}
+def times(exe, case):
+    """[ns a frame, worst 64, worst 128] of a case, None if it crashes."""
+    done = subprocess.run([exe, case], stdout=subprocess.PIPE, text=True)
+    return None if done.returncode else [float(v) for v in done.stdout.split()[-3:]]
 
 
 def count(exe, case, frames=4800):
     """Instructions a frame, by source file. Library code counts for the file that uses it."""
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "out")
-        subprocess.run(["valgrind", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=performance::play*",
+        done = subprocess.run(["valgrind", "-q", "--tool=callgrind", "--collect-atstart=no", "--toggle-collect=performance::play*",
                         f"--callgrind-out-file={out}", exe, "--runs", "1", "--frames", str(frames), case],
-                       check=True, capture_output=True)
+                       stdout=subprocess.DEVNULL)
+        if done.returncode:
+            return None
         lines = open(out).read().splitlines()
     names, spent = {}, collections.Counter()
     obj = called = where = ""
@@ -66,28 +71,45 @@ def count(exe, case, frames=4800):
     return {k: v / frames for k, v in spent.items()}
 
 
+def cell(values):
+    return " -> ".join("-" if v is None else f"{v:,.0f}" for v in reversed(values))
+
+
+def change(values):
+    return "" if len(values) < 2 or None in values else f"{100 * (values[0] / values[1] - 1):+.1f}%"
+
+
 def main():
     exes = [a for a in sys.argv[1:] if a != "--count"]
-    best = [{} for _ in exes]
-    for i in [*reversed(range(len(exes))), *range(len(exes))]:
-        for case, values in times(exes[i]).items():
-            best[i][case] = [min(p) for p in zip(values, best[i].get(case, values))]
-    cell = lambda values: " -> ".join(f"{v:,.0f}" for v in reversed(values))
-    change = lambda values: f"{100 * (values[0] / values[1] - 1):+.1f}%" if len(values) > 1 else ""
-    print("| case | ns/frame | | worst 64 frames, us | worst 128, us |\n|---|--:|--:|--:|--:|")
-    for case in best[0]:
-        ns, w64, w128 = zip(*(b[case] for b in best))
-        print(f"| {case} | {cell(ns)} | {change(ns)} | {cell(w64)} | {cell(w128)} |")
-    if "--count" not in sys.argv:
-        return
-    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
-        jobs = {case: [pool.submit(count, exe, case) for exe in exes] for case in best[0]}
-    print("\n| case | instructions/frame | | spent in |\n|---|--:|--:|---|")
-    for case, runs in jobs.items():
-        spent = [r.result() for r in runs]
-        total = [sum(s.values()) for s in spent]
-        share = ", ".join(f"{k} {100 * v / total[0]:.0f}%" for k, v in collections.Counter(spent[0]).most_common(6))
-        print(f"| {case} | {cell(total)} | {change(total)} | {share} |")
+    cases = subprocess.run([exes[0], "--list"], check=True, stdout=subprocess.PIPE, text=True).stdout.split()
+    crashed = []
+    if "--count" in sys.argv:
+        print("| case | instructions/frame | | spent in |\n|---|--:|--:|---|")
+        with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+            jobs = {case: [pool.submit(count, exe, case) for exe in exes] for case in cases}
+        for case, runs in jobs.items():
+            spent = [r.result() for r in runs]
+            if spent[0] is None:
+                crashed.append(case)
+                continue
+            total = [s and sum(s.values()) for s in spent]
+            top = collections.Counter(spent[0]).most_common(6)
+            share = ", ".join(f"{k} {100 * v / total[0]:.0f}%" for k, v in top)
+            print(f"| {case} | {cell(total)} | {change(total)} | {share} |")
+    else:
+        print("| case | ns/frame | | worst 64 frames, us | worst 128, us |\n|---|--:|--:|--:|--:|")
+        for case in cases:
+            there = [times(exe, case) for exe in reversed(exes)]
+            back = [times(exe, case) for exe in exes]
+            best = [a and b and [min(p) for p in zip(a, b)] for a, b in zip(reversed(there), back)]
+            if best[0] is None:
+                crashed.append(case)
+                continue
+            ns, w64, w128 = zip(*(b or [None] * 3 for b in best))
+            print(f"| {case} | {cell(ns)} | {change(ns)} | {cell(w64)} | {cell(w128)} |")
+    if crashed:
+        print(f"\n**Crashed:** {', '.join(crashed)}")
+        sys.exit(1)
 
 
 main()
