@@ -42,4 +42,5 @@ volume 1.000
 octave 2
 
 # Effects
+reverb_wet 0
 tape_drive 0.25

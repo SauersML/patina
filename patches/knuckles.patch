@@ -45,3 +45,6 @@ release 0.06
 vel_amp 0.35
 volume 0.822
 octave 2
+
+# Effects
+reverb_wet 0

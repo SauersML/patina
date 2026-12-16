@@ -47,6 +47,7 @@ volume 1.000
 octave 2
 
 # Effects
+reverb_wet 0
 comp_in 1
 comp_threshold 0
 comp_ratio 1

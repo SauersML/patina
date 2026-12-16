@@ -44,6 +44,7 @@ octave 3
 echo 0.14
 echo_time 0.234
 echo_feedback 0.3
+reverb_wet 0
 comp_in 1
 comp_threshold 0
 comp_ratio 1

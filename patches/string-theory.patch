@@ -24,6 +24,7 @@ cutoff 2300
 resonance 0
 key_track 0.65
 hpf 240
+filter_sustain 0.5
 vel_filter 1
 
 # Amplifier

@@ -26,6 +26,7 @@ lfo_rate 5
 cutoff 900
 resonance 0
 key_track 0.6
+filter_sustain 0.5
 vel_filter 1.6
 
 # Amplifier
@@ -36,3 +37,6 @@ release 0.09
 vel_amp 0.35
 volume 0.617
 octave 2
+
+# Effects
+reverb_wet 0

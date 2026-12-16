@@ -26,6 +26,7 @@ cutoff 5200
 resonance 0
 key_track 0.4
 hpf 120
+filter_sustain 0.5
 vel_filter 1.4
 
 # Amplifier
@@ -42,3 +43,4 @@ echo 0.14
 echo_time 0.2
 echo_feedback 0.3
 echo_tone 3500
+reverb_wet 0

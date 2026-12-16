@@ -303,6 +303,20 @@ mod tests {
         assert_eq!(built_in("nobody"), None);
     }
 
+    /// A song's track starts from other values than the panel, which starts
+    /// from Init: a patch names every knob where the two differ.
+    #[test]
+    fn a_patch_is_the_same_in_a_song_as_on_the_panel() {
+        let init = built_in("init").unwrap();
+        for (c, text) in library() {
+            let song = params_from_patch(text).unwrap();
+            let panel = params_from_patch(&format!("{init}\n{text}")).unwrap();
+            for def in crate::song::PARAM_DEFS {
+                assert_eq!(def.param.read(&song), def.param.read(&panel), "{}: {}", c.id, def.name);
+            }
+        }
+    }
+
     #[test]
     fn every_family_is_one_of_ours() {
         for (c, _) in library() {
