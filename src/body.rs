@@ -1068,7 +1068,9 @@ pub struct Body {
     mix: f32,
     mix_now: f32,
     morph: f32,
-    morph_now: f32,
+    /// (in single precision the glide would stop 7e-5 short of 1, and two
+    /// bodies would play on where one is meant)
+    morph_now: f64,
     k: f32,
     fresh: bool,
 }
@@ -1137,7 +1139,7 @@ impl Body {
     pub fn set_morph(&mut self, v: f32) {
         self.morph = v.clamp(0.0, 1.0);
         if self.fresh {
-            self.morph_now = self.morph;
+            self.morph_now = self.morph as f64;
         }
     }
 
@@ -1145,13 +1147,14 @@ impl Body {
         self.fresh = false;
         self.mix_now += (self.mix - self.mix_now) * self.k;
         let (lo, frac) = if self.morphs {
-            self.morph_now += (self.morph - self.morph_now) * self.k;
-            if (self.morph - self.morph_now).abs() < 1e-6 {
-                self.morph_now = self.morph;
+            let to = self.morph as f64;
+            self.morph_now += (to - self.morph_now) * self.k as f64;
+            if (to - self.morph_now).abs() < 1e-9 {
+                self.morph_now = to;
             }
-            let s = self.morph_now * MORPH_STEPS as f32;
+            let s = self.morph_now * MORPH_STEPS as f64;
             let lo = (s.floor() as usize).min(MORPH_STEPS - 1);
-            (lo, (s - lo as f32).clamp(0.0, 1.0))
+            (lo, (s - lo as f64).clamp(0.0, 1.0) as f32)
         } else {
             (0, 0.0)
         };
@@ -1537,6 +1540,20 @@ mod tests {
                 let want = 0.5 * h.get(n).copied().unwrap_or(0.0);
                 assert!((v - want).abs() < 1e-5, "morph {m} at {n}: {v} against {want}");
             }
+        }
+    }
+
+    /// A morph arrives: a moment after the knob has stopped at an end, or on
+    /// one of the bodies between, that one plays alone.
+    #[test]
+    fn the_pilgrim_gets_there() {
+        let mut body = Body::new(SR, BodyKind::Glass, Some(BodyKind::Metal));
+        for (morph, alone) in [(0.0, 0), (1.0, 16), (0.25, 4), (0.75, 12), (0.0, 0)] {
+            body.set_morph(morph);
+            for _ in 0..2 * 48_000 {
+                body.process(0.1, 0.1);
+            }
+            assert_eq!(body.conv.playing, (alone, 1), "morph {morph} rests at {}", body.morph_now);
         }
     }
 
