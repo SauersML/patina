@@ -49,6 +49,7 @@
 // circuit blocks, trimmed by ear inside their service tolerances; knob
 // range extensions are labeled CHOICE.
 
+mod bronze;
 mod clap;
 mod cymbal;
 mod hats;
@@ -127,10 +128,13 @@ pub enum DrumVoice {
     Crash,
     Ride,
     PedalHat,
+    RideBell,
+    /// A hand on the crash: no sound of its own.
+    CrashChoke,
 }
 
 impl DrumVoice {
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 14;
 
     /// Panel order: the LED row, and the index of `activity()`. The panel
     /// shows the first six; new voices go at the end.
@@ -147,6 +151,8 @@ impl DrumVoice {
         DrumVoice::Crash,
         DrumVoice::Ride,
         DrumVoice::PedalHat,
+        DrumVoice::RideBell,
+        DrumVoice::CrashChoke,
     ];
 
     /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
@@ -166,6 +172,8 @@ impl DrumVoice {
         DrumVoice::Crash,
         DrumVoice::Ride,
         DrumVoice::PedalHat,
+        DrumVoice::RideBell,
+        DrumVoice::CrashChoke,
     ];
 
     /// Named, but not built yet: a song that asks for one gets an error,
@@ -192,9 +200,11 @@ impl DrumVoice {
             41 | 43 => DrumVoice::LowTom,
             45 | 47 => DrumVoice::MidTom,
             48 | 50 => DrumVoice::HighTom,
-            // with the nearest thing to GM's china, splash and ride bell
+            // with the nearest thing to GM's china and splash
             49 | 52 | 55 | 57 => DrumVoice::Crash,
-            51 | 53 | 59 => DrumVoice::Ride,
+            51 | 59 => DrumVoice::Ride,
+            53 => DrumVoice::RideBell,
+            34 => DrumVoice::CrashChoke,
             _ => return None,
         })
     }
@@ -214,6 +224,8 @@ impl DrumVoice {
             "CR" | "CRASH" => DrumVoice::Crash,
             "RD" | "RIDE" => DrumVoice::Ride,
             "PH" | "PEDAL" => DrumVoice::PedalHat,
+            "RB" | "BELL" => DrumVoice::RideBell,
+            "CX" | "CHOKE" => DrumVoice::CrashChoke,
             _ => return None,
         })
     }
@@ -233,7 +245,9 @@ impl DrumVoice {
             DrumVoice::MidTom => 47,    // B1  (45 accepted too)
             DrumVoice::HighTom => 50,   // D2  (48 accepted too)
             DrumVoice::Crash => 49,     // C#2 (52, 55, 57 accepted too)
-            DrumVoice::Ride => 51,      // D#2 (53, 59 accepted too)
+            DrumVoice::Ride => 51,      // D#2 (59 accepted too)
+            DrumVoice::RideBell => 53,  // F2
+            DrumVoice::CrashChoke => 34, // A#0, which GM leaves free
         }
     }
 
@@ -253,11 +267,13 @@ impl DrumVoice {
             DrumVoice::Crash => 9,
             DrumVoice::Ride => 10,
             DrumVoice::PedalHat => 11,
+            DrumVoice::RideBell => 12,
+            DrumVoice::CrashChoke => 13,
         }
     }
 }
 
-/// The board also owns a sliver at the very bottom of MIDI: twelve semitones
+/// The board also owns a sliver at the very bottom of MIDI: fourteen semitones
 /// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
 /// all — hide MIDI channel selection entirely, so "put the drums on channel
 /// 10" is not something a user can actually do there. These notes sit below
@@ -265,7 +281,7 @@ impl DrumVoice {
 /// costing the keyboard a single usable key.
 ///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
 ///     F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride
-///     B-2 pedal hat
+///     B-2 pedal hat · C-1 ride bell · C#-1 crash choke
 pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
 
 /// Is this one of the reserved bottom-of-range drum notes?
@@ -274,7 +290,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
 }
 
 /// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR RD PH.
+/// LT MT HT CR RD PH RB CX.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -500,6 +516,8 @@ impl DrumMachine {
             DrumVoice::PedalHat => self.hats.trigger_pedal(velocity),
             DrumVoice::Ride => self.ride.trigger(velocity),
             DrumVoice::Crash => self.crash.trigger(velocity),
+            DrumVoice::RideBell => self.ride.trigger_bell(velocity),
+            DrumVoice::CrashChoke => self.crash.choke(),
             // no sound yet (`has_sound`)
             _ => {}
         }
@@ -516,7 +534,7 @@ impl DrumMachine {
                 self.hats.plate.level() * (1.0 - self.hats.pedal)
             }
             DrumVoice::OpenHat => self.hats.plate.level() * self.hats.pedal,
-            DrumVoice::Ride => self.ride.plate.level(),
+            DrumVoice::Ride | DrumVoice::RideBell => self.ride.plate.level(),
             DrumVoice::Crash => self.crash.plate.level(),
             _ => 0.0,
         }

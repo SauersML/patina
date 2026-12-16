@@ -347,7 +347,7 @@ fn kick_beater_changes_grain_without_moving_the_sub() {
 #[test]
 fn every_pad_has_a_real_ghost_note() {
     let mut min_gap = f64::INFINITY;
-    for voice in DrumVoice::ALL.into_iter().filter(|v| v.has_sound()) {
+    for voice in DrumVoice::ALL.into_iter().filter(|&v| v.has_sound() && v != DrumVoice::CrashChoke) {
         let measure = |vel| {
             let mut dm = DrumMachine::new(SR);
             dm.trigger(voice, vel);
@@ -620,7 +620,7 @@ fn every_route_to_a_voice_agrees() {
     }
     // The low sliver: exactly notes 0..=LOW_DRUM_LAST, in its own
     // chromatic order, and the constant is read off the array
-    assert_eq!(LOW_DRUM_LAST, 11);
+    assert_eq!(LOW_DRUM_LAST, 13);
     for (i, v) in DrumVoice::LOW_SLIVER.iter().enumerate() {
         let note = i as u8;
         assert!(is_low_drum_note(note));
@@ -631,9 +631,13 @@ fn every_route_to_a_voice_agrees() {
     // The documented sliver layout, spelled out
     assert_eq!(
         DrumVoice::LOW_SLIVER,
-        [Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride, PedalHat],
+        [
+            Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride, PedalHat, RideBell,
+            CrashChoke
+        ],
         "C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open · \
-         F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride · B-2 pedal hat"
+         F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride · B-2 pedal hat · \
+         C-1 ride bell · C#-1 crash choke"
     );
     // Names resolve to notes that resolve back to the same voice
     for (name, want) in [
@@ -660,6 +664,10 @@ fn every_route_to_a_voice_agrees() {
         ("RIDE", Ride),
         ("PH", PedalHat),
         ("PEDAL", PedalHat),
+        ("RB", RideBell),
+        ("BELL", RideBell),
+        ("CX", CrashChoke),
+        ("CHOKE", CrashChoke),
     ] {
         assert_eq!(DrumVoice::from_name(name), Some(want), "name {name}");
         let note = note_from_name(name).unwrap();
@@ -675,15 +683,14 @@ fn every_route_to_a_voice_agrees() {
         (52, Crash),
         (55, Crash),
         (57, Crash),
-        (53, Ride),
         (59, Ride),
     ];
     for (note, want) in aliases {
         assert_eq!(DrumVoice::for_note(note), Some(want), "GM alias {note}");
     }
     // Nothing else on the keyboard belongs to the board
-    for note in 12u8..=127 {
-        let owned = matches!(note, 35..=53 | 55 | 57 | 59);
+    for note in 14u8..=127 {
+        let owned = matches!(note, 34..=53 | 55 | 57 | 59);
         assert_eq!(DrumVoice::for_note(note).is_some(), owned, "note {note}");
     }
 }
@@ -693,16 +700,20 @@ fn every_route_to_a_voice_agrees() {
 /// class of split-brain bug as the duck missing the sliver kick.
 #[test]
 fn activity_is_indexed_by_pad_index() {
-    for v in DrumVoice::ALL.into_iter().filter(|v| v.has_sound()) {
+    for v in DrumVoice::ALL.into_iter().filter(|&v| v.has_sound() && v != DrumVoice::CrashChoke) {
         let mut dm = DrumMachine::new(SR);
         dm.trigger(v, 1.0);
         dm.render_next();
         let act = dm.activity();
         assert!(act[v.pad_index()] > 0.1, "{v:?} pad did not light");
         for other in DrumVoice::ALL {
-            // The three hats are one pair of cymbals
-            let hats = |x: DrumVoice| matches!(x, DrumVoice::ClosedHat | DrumVoice::OpenHat | DrumVoice::PedalHat);
-            if other != v && !(hats(v) && hats(other)) {
+            // The three hats are one pair of cymbals, ride and bell one more
+            let metal = |x: DrumVoice| match x {
+                DrumVoice::ClosedHat | DrumVoice::OpenHat | DrumVoice::PedalHat => 1,
+                DrumVoice::Ride | DrumVoice::RideBell => 2,
+                _ => 0,
+            };
+            if other != v && (metal(v) == 0 || metal(v) != metal(other)) {
                 assert!(
                     act[other.pad_index()] < 0.05,
                     "triggering {v:?} lit {other:?}'s pad"

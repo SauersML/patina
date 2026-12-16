@@ -1,96 +1,145 @@
-// Ride and crash: the cymbals on stands (cymbal.rs), free to ring out.
+// Ride and crash: the cymbals on stands (bronze.rs), free to ring out.
 //
-// Levels over frequency and decay are fitted to three takes each of a
-// played kit (Virtuosity Drums, CC0), soft and hard. From 1.6 to 12.5 kHz
-// and 15 ms to 1 s the ride stays within 2.6 dB rms of them, the crash
-// within 2.6 (medium) and 4.2 dB (hard).
+// Both are fitted to recordings of a played jazz kit (Virtuosity Drums,
+// CC0), each at three strengths with only the hit changed. The ride stays
+// within 2.1 to 2.7 dB rms of them, the crash within 2.4 to 3.2, over 0 to
+// 2 s and 400 Hz to 17 kHz.
 
-use super::cymbal::{Curve, Cymbal, Stick};
+use super::bronze::{at, Alloy, Bronze, Spot};
+use super::cymbal::Stick;
 use super::{accent_of, performance_gain, white};
 
 pub(super) struct Sound {
-    lowest_hz: f32,
-    curve: &'static Curve,
-    /// How long the highs take to arrive, in seconds.
-    bloom_s: f32,
+    alloy: Alloy,
+    /// How far a full hit bends the plate; a full crash is 1. Little for a
+    /// heavy ride, so its energy hardly climbs, unless hits pile up.
+    bend: f32,
+    /// Wood on bronze, before the plate has answered.
     stick: f32,
-    chaos: f32,
-    /// 1/T60 = a + b f + c f^2, f in kHz.
-    loss: [f32; 3],
+    /// How well the usual spot wakes a mode, by its kHz.
+    spot: fn(f32) -> f32,
     level: f32,
     /// -1 left .. 1 right.
     pan: f32,
-    seed: u32,
 }
 
-/// Mostly stick, over a quiet wash that hardly blooms.
 pub(super) const RIDE: Sound = Sound {
-    lowest_hz: 200.0,
-    curve: &[
-        (0.2, -14.0, -22.0),
-        (0.4, 1.0, -10.0),
-        (0.8, -8.0, -14.0),
-        (1.6, -6.0, -10.0),
-        (3.2, 0.0, -12.0),
-        (5.0, -4.0, -11.0),
-        (8.0, -7.0, -17.0),
-        (12.5, -2.0, -16.0),
-        (18.0, -8.0, -22.0),
-    ],
-    bloom_s: 0.01,
-    stick: 36.0,
-    chaos: 0.25,
-    loss: [0.10, 0.038, 0.0012],
-    level: 0.13,
+    alloy: Alloy {
+        lowest_hz: 200.0,
+        voice: &[
+            (0.2, -31.4),
+            (0.4, -24.1),
+            (0.8, -10.8),
+            (1.6, -6.7),
+            (3.15, 4.5),
+            (5.0, 6.7),
+            (8.0, 6.8),
+            (12.5, 14.6),
+            (17.5, 12.6),
+        ],
+        loss: [0.085, 0.048, 0.001],
+        blur: 0.15,
+        steady: 3.0,
+        seed: 21,
+    },
+    bend: 0.093,
+    stick: 5.4,
+    spot: |_| 1.0,
+    level: 0.4,
     pan: 0.3,
-    seed: 21,
 };
 
-/// Thin: the edge gives way under the stick and 3-5 kHz swell for 100 ms.
+/// The cup in the middle of the ride: against the bow it wakes the middle
+/// modes, and a few of them far more than the rest (kHz, dB).
+const BELL: &[(f32, f32)] = &[
+    (0.2, -17.0),
+    (0.4, -12.0),
+    (0.8, -1.8),
+    (1.6, 7.0),
+    (3.15, 2.5),
+    (5.0, 6.0),
+    (8.0, 2.1),
+    (12.5, -0.6),
+    (17.5, -4.3),
+];
+const BELL_RINGS: [f32; 8] = [0.284, 1.194, 1.579, 2.061, 2.341, 2.965, 3.171, 4.121];
+/// The bell takes the shoulder of the stick, not its tip: less tick.
+const BELL_STICK: f32 = 0.55;
+
 pub(super) const CRASH: Sound = Sound {
-    lowest_hz: 170.0,
-    curve: &[
-        (0.2, -14.0, -18.0),
-        (0.4, -4.0, -12.0),
-        (0.8, -5.0, -13.0),
-        (1.6, -9.0, -12.0),
-        (3.2, -7.0, -3.0),
-        (5.0, -8.0, -7.0),
-        (8.0, -14.0, -20.0),
-        (12.5, -16.0, -28.0),
-        (18.0, -16.0, -30.0),
-    ],
-    bloom_s: 0.035,
-    stick: 5.0,
-    chaos: 0.6,
-    loss: [0.11, 0.02, 0.002],
-    level: 0.43,
+    alloy: Alloy {
+        lowest_hz: 170.0,
+        voice: &[
+            (0.2, -25.9),
+            (0.4, -7.7),
+            (0.8, -10.0),
+            (1.6, -14.0),
+            (3.15, 3.7),
+            (5.0, 6.0),
+            (8.0, 3.8),
+            (12.5, 6.8),
+            (17.5, 6.8),
+        ],
+        loss: [0.09, 0.036, 0.0012],
+        blur: 0.06,
+        steady: 1.0,
+        seed: 22,
+    },
+    bend: 1.0,
+    stick: 0.5,
+    // The thin edge gives way under the stick: a rounder push
+    spot: |khz| (1.0 + (khz / 0.3) * (khz / 0.3)).powf(-0.25),
+    level: 0.24,
     pan: -0.3,
-    seed: 22,
 };
 
 pub(super) struct Overhead {
     sound: &'static Sound,
-    pub(super) plate: Cymbal,
+    pub(super) plate: Bronze,
+    spot: Spot,
+    bell: Spot,
     stick: Stick,
     rng: u32,
 }
 
 impl Overhead {
     pub(super) fn new(sample_rate: f32, sound: &'static Sound, board: u32) -> Self {
-        let seed = sound.seed + 10 * board;
+        let plate = Bronze::new(sample_rate, &sound.alloy, board);
+        let mut bell = plate.spot(|khz| at(BELL, khz));
+        for khz in BELL_RINGS {
+            let (group, lane) = plate.nearest(khz);
+            bell[group][lane] *= 4.0;
+        }
         Self {
             sound,
-            plate: Cymbal::new(sample_rate, sound.lowest_hz, sound.curve, sound.bloom_s, seed),
+            spot: plate.spot(sound.spot),
+            bell,
+            plate,
             stick: Stick::new(sample_rate),
-            rng: crate::rng::seed(seed + 100),
+            rng: crate::rng::seed(sound.alloy.seed + 10 * board + 100),
         }
     }
 
     pub(super) fn trigger(&mut self, vel: f32) {
         let hit = performance_gain(accent_of(vel));
-        self.plate.strike(hit, hit * hit);
-        self.stick.hit(self.sound.stick * hit);
+        self.plate.strike(self.sound.bend * hit, &self.spot);
+        self.tick(hit);
+    }
+
+    pub(super) fn trigger_bell(&mut self, vel: f32) {
+        let hit = performance_gain(accent_of(vel));
+        self.plate.strike(self.sound.bend * hit, &self.bell);
+        self.tick(BELL_STICK * hit);
+    }
+
+    /// A soft tip stays on longer, so it ticks less than it hits.
+    fn tick(&mut self, hit: f32) {
+        self.stick.hit(self.sound.stick * hit.powf(1.25));
+    }
+
+    /// Grab it: 30 dB in a tenth of a second.
+    pub(super) fn choke(&mut self) {
+        self.plate.hand = 5.0;
     }
 
     #[inline]
@@ -98,49 +147,161 @@ impl Overhead {
         if !self.plate.is_awake() {
             return (0.0, 0.0);
         }
-        if self.plate.turn_due() {
-            let [a, b, c] = self.sound.loss;
-            self.plate.turn(1.0, self.sound.chaos, |khz| a + khz * (b + khz * c));
-        }
         let (left, right) = self.plate.step();
         let stick = 0.5 * self.stick.step(white(&mut self.rng));
         let (level, pan) = (self.sound.level, self.sound.pan);
-        ((left + stick) * level * (1.0 - pan), (right + stick) * level * (1.0 + pan))
+        (
+            (left + stick) * level * (1.0 - pan),
+            (right + stick) * level * (1.0 + pan),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Ring;
     use super::*;
 
-    /// Mean power between two times after a hit, in dB.
-    fn energy(sound: &'static Sound, vel: f32, from: f32, to: f32) -> f32 {
-        let sr = 48000.0;
-        let mut o = Overhead::new(sr, sound, 0);
-        o.trigger(vel);
-        let (from, to) = ((from * sr) as usize, (to * sr) as usize);
-        let sum = (0..to).map(|_| o.render()).skip(from).map(|(l, r)| (l + r) * (l + r)).sum::<f32>();
-        10.0 * (sum / (to - from) as f32).log10()
+    const SR: f32 = 48000.0;
+
+    /// What the hits (seconds, velocity; 0 grabs the cymbal) sound like.
+    fn play(sound: &'static Sound, hits: &[(f32, f32)], seconds: f32) -> Vec<f32> {
+        let mut o = Overhead::new(SR, sound, 0);
+        let mut hits = hits.iter().peekable();
+        (0..(seconds * SR) as usize)
+            .map(|i| {
+                while let Some(&&(_, vel)) = hits.peek().filter(|h| h.0 * SR <= i as f32) {
+                    if vel > 0.0 {
+                        o.trigger(vel)
+                    } else {
+                        o.choke()
+                    }
+                    hits.next();
+                }
+                let (l, r) = o.render();
+                l + r
+            })
+            .collect()
+    }
+
+    /// Mean power around `hz` between two times in seconds, in dB.
+    fn band(x: &[f32], hz: f32, from: f32, to: f32) -> f32 {
+        let mut ring = Ring::new(SR, hz, 0.004);
+        let y: Vec<f32> = x.iter().map(|&v| ring.step(v)).collect();
+        power(&y, from, to)
+    }
+
+    fn power(x: &[f32], from: f32, to: f32) -> f32 {
+        let x = &x[(from * SR) as usize..(to * SR) as usize];
+        10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32)
+            .max(1e-30)
+            .log10()
     }
 
     #[test]
-    fn a_ride_is_stick_and_a_crash_is_wash() {
-        let ride = energy(&RIDE, 1.0, 0.0, 0.01) - energy(&RIDE, 1.0, 0.06, 0.12);
-        let crash = energy(&CRASH, 1.0, 0.0, 0.01) - energy(&CRASH, 1.0, 0.06, 0.12);
-        assert!(ride > 8.0, "ride: stick {ride:.1} dB over the wash");
-        assert!(crash < 4.0, "crash: stick {crash:.1} dB over the wash");
+    fn a_ride_is_stick_and_a_crash_swells() {
+        let (ride, crash) = (
+            play(&RIDE, &[(0.0, 1.0)], 0.4),
+            play(&CRASH, &[(0.0, 1.0)], 0.4),
+        );
+        let late = |x: &[f32]| power(x, 0.1, 0.3) - power(x, 0.0, 0.01);
+        assert!(
+            late(&ride) < -8.0,
+            "ride: {:.1} dB after the stick",
+            late(&ride)
+        );
+        assert!(
+            late(&crash) > -3.0,
+            "crash: {:.1} dB after the hit",
+            late(&crash)
+        );
+    }
+
+    /// The point of the model: hit harder, and the highs keep coming.
+    #[test]
+    fn energy_climbs_when_hit_hard() {
+        let climb = |vel| {
+            let x = play(&CRASH, &[(0.0, vel)], 0.4);
+            band(&x, 5000.0, 0.15, 0.3) - band(&x, 5000.0, 0.003, 0.02)
+        };
+        let (soft, hard) = (climb(0.3), climb(1.0));
+        assert!(
+            hard > 3.0 && hard > soft + 6.0,
+            "5 kHz after 0.2 s: soft {soft:.1} dB, hard {hard:.1}"
+        );
+    }
+
+    /// Hits on a ringing crash add up, so a roll opens: its highs grow
+    /// more than its lows.
+    #[test]
+    fn a_roll_opens_up() {
+        let roll: Vec<(f32, f32)> = (0..34).map(|i| (i as f32 * 0.06, 0.3)).collect();
+        let x = play(&CRASH, &roll, 2.1);
+        let grows = |hz| band(&x, hz, 1.8, 2.0) - band(&x, hz, 0.0, 0.2);
+        let (low, high) = (grows(1000.0), grows(6000.0));
+        assert!(
+            low > 3.0 && high > low + 4.0,
+            "grew {low:.1} dB at 1 kHz, {high:.1} at 6 kHz"
+        );
+    }
+
+    /// Equal hits are equally strong and never the same.
+    #[test]
+    fn no_two_hits_are_the_same() {
+        for sound in [&RIDE, &CRASH] {
+            let mut o = Overhead::new(SR, sound, 0);
+            let mut hit = || {
+                o.trigger(0.8);
+                let x: Vec<f32> = (0..(0.4 * SR) as usize).map(|_| o.render().0).collect();
+                o.choke();
+                while o.plate.is_awake() {
+                    o.render();
+                }
+                x
+            };
+            let (a, b) = (hit(), hit());
+            let apart: Vec<f32> = a.iter().zip(&b).map(|(a, b)| a - b).collect();
+            assert!((power(&a, 0.0, 0.4) - power(&b, 0.0, 0.4)).abs() < 2.0);
+            assert!(power(&apart, 0.0, 0.4) > power(&a, 0.0, 0.4) - 6.0);
+        }
+    }
+
+    #[test]
+    fn a_grabbed_crash_stops() {
+        let x = play(&CRASH, &[(0.0, 1.0), (0.5, 0.0)], 0.8);
+        let fall = power(&x, 0.45, 0.5) - power(&x, 0.65, 0.7);
+        assert!(fall > 25.0, "fell {fall:.1} dB");
     }
 
     /// Both ring for seconds, and then they are exactly silent.
     #[test]
     fn they_ring_for_seconds_and_stop() {
         for sound in [&RIDE, &CRASH] {
-            assert!(energy(sound, 1.0, 0.0, 0.1) - energy(sound, 1.0, 1.0, 1.1) < 45.0);
-            let mut o = Overhead::new(48000.0, sound, 0);
+            let mut o = Overhead::new(SR, sound, 0);
             o.trigger(1.0);
-            let last = (0..48000 * 20).rposition(|_| o.render() != (0.0, 0.0));
-            assert!(!o.plate.is_awake(), "still ringing after 20 s");
-            assert!(last.is_some());
+            let x: Vec<f32> = (0..(30.0 * SR) as usize).map(|_| o.render().0).collect();
+            assert!(power(&x, 0.0, 0.1) - power(&x, 1.0, 1.1) < 30.0);
+            assert!(!o.plate.is_awake(), "still ringing after 30 s");
+            assert_eq!(o.render(), (0.0, 0.0));
+        }
+    }
+
+    /// The same cymbal at every sample rate.
+    #[test]
+    fn level_does_not_depend_on_the_sample_rate() {
+        for sound in [&RIDE, &CRASH] {
+            let level = |sr: f32| {
+                let mut o = Overhead::new(sr, sound, 0);
+                o.trigger(1.0);
+                let n = (0.5 * sr) as usize;
+                let sum: f32 = (0..n)
+                    .map(|_| o.render())
+                    .map(|(l, r)| (l + r) * (l + r))
+                    .sum();
+                10.0 * (sum / n as f32).log10()
+            };
+            let (a, b) = (level(44100.0), level(96000.0));
+            assert!((a - b).abs() < 2.0, "44.1 kHz {a:.1} dB, 96 kHz {b:.1} dB");
         }
     }
 }
