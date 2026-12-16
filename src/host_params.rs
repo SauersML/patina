@@ -1092,6 +1092,39 @@ mod tests {
         }
     }
 
+    /// A project from before its patch had macros holds no such lines. Its
+    /// knobs stay where it has them, also in a plugin that has just played a
+    /// patch with macros.
+    #[test]
+    fn a_project_without_macros_stays_without() {
+        let defs = param_defs();
+        let growler = crate::patch::FACTORY.iter().find(|(name, _)| *name == "Growler").unwrap().1;
+        // the patch as it was: the same knobs, no macro lines
+        let before: String = growler.lines().filter(|l| !crate::macros::is_line(l)).map(|l| format!("{l}\n")).collect();
+        let values = patch_values(&defs, &before).unwrap();
+        let play = |vm: &mut VoiceManager| -> Vec<(f32, f32)> {
+            vm.note_on(36, 0.8);
+            (0..4000).map(|_| vm.render_next()).collect()
+        };
+        let mut app = engine(48000.0);
+        for (def, &value) in defs.iter().zip(&values) {
+            def.apply(&mut app, value);
+        }
+        let mut host = engine(48000.0);
+        let mut knobs = Knobs::new(&defs);
+        knobs.wire(&mut host, &Wiring::default());
+        knobs.turn(&defs, &mut host, |i| values[i]);
+        assert!(play(&mut app) == play(&mut host));
+
+        let (mut used, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+        let with = patch_values(&defs, growler).unwrap();
+        knobs.wire(&mut used, &Wiring::of_patch(growler).unwrap());
+        knobs.turn(&defs, &mut used, |i| with[i]);
+        knobs.wire(&mut used, &Wiring::default());
+        knobs.turn(&defs, &mut used, |i| values[i]);
+        assert!(used.params == host.params);
+    }
+
     /// A project keeps its knobs, its macros and what they move. Opened again,
     /// it plays what it played, with a macro and one of its knobs turned.
     #[test]

@@ -298,17 +298,9 @@ impl AuUnit {
         }
     }
 
-    /// The parameters a host lists: the preset's macros, then the knobs. (The
-    /// other macros move nothing.)
-    fn listed(&self) -> Vec<u32> {
-        let wiring = self.wiring();
-        let named = wiring.macros().filter_map(|(param, ..)| self.id_of(param));
-        let knobs = (0..self.defs.len()).filter(|&i| self.defs[i].param().macro_slot().is_none());
-        named.chain(knobs).map(|id| id as u32).collect()
-    }
-
     /// What a host calls parameter `id`: a macro goes by the name its preset
-    /// gives it.
+    /// gives it. (Its place in the list never moves: hosts store automation
+    /// by it.)
     fn title(&self, id: usize) -> String {
         let def = &self.defs[id];
         let wiring = self.wiring();
@@ -590,7 +582,7 @@ fn property_info(
             err => Err(err),
         },
         kAudioUnitProperty_ParameterList => match scope {
-            kAudioUnitScope_Global => Ok((unit.listed().len() * 4, false)),
+            kAudioUnitScope_Global => Ok((unit.defs.len() * 4, false)),
             kAudioUnitScope_Input | kAudioUnitScope_Output => Ok((0, false)),
             _ => Err(kAudioUnitErr_InvalidScope),
         },
@@ -833,7 +825,7 @@ unsafe extern "C" fn au_get_property(
         }
         kAudioUnitProperty_ParameterList => {
             let ids: Vec<u32> = if scope == kAudioUnitScope_Global {
-                unit.listed()
+                (0..unit.defs.len() as u32).collect()
             } else {
                 Vec::new()
             };
@@ -2132,27 +2124,26 @@ mod tests {
         assert_eq!(pick(-1), noErr);
     }
 
-    /// A preset's macros stand first in the host's list, by their own names,
-    /// and a project brings them back.
+    /// A host reads a preset's macros by their own names, where they always
+    /// stand, and a project brings them back.
     #[test]
     fn a_presets_macros_are_named_parameters() {
         let u = TestUnit::initialized();
         let unit = u.unit();
-        let first = |n: usize| -> Vec<String> {
-            unit.listed()[..n].iter().map(|&id| unit.title(id as usize)).collect()
-        };
-        assert_eq!(first(1), ["Waveform"]);
+        let names = || macros::PARAMS[..3].iter().map(|&p| unit.title(unit.id_of(p).unwrap())).collect::<Vec<_>>();
+        let named = ["Growl", "Hi mid", "Macro 3"];
+        assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
         let patch = "macro growl 0.4: cutoff 200..6000\nmacro hi_mid: eq_mid 0..6\n";
         unit.set_wiring(Wiring::of_patch(patch).unwrap());
-        assert_eq!(first(3), ["Growl", "Hi mid", "Waveform"]);
+        assert_eq!(names(), named);
         unsafe {
             let saved = unit.save_state();
             unit.set_wiring(Wiring::default());
-            assert_eq!(first(1), ["Waveform"]);
+            assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
             assert_eq!(unit.restore_state(saved), noErr);
             CFRelease(saved);
         }
-        assert_eq!(first(3), ["Growl", "Hi mid", "Waveform"]);
+        assert_eq!(names(), named);
     }
 
     /// The tape plays 6 ms behind. The next reset tells the host, once, and

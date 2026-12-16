@@ -121,6 +121,25 @@ fn a_turn_makes_no_click() {
     assert!(turned < 1.3 * still, "{turned} against {still}");
 }
 
+/// The wheel takes a macro that asks for it from where it is turned to its
+/// end, instead of the vibrato. A saved patch holds the knob and not the wheel.
+#[test]
+fn the_wheel_turns_the_macro_that_asks_for_it() {
+    let sound = |word: &str, wheel: f32, knob: f32| {
+        let mut vm = engine(&format!("lfo_rate 5\nmacro open 0.5{word}: cutoff 300..4800\n"));
+        Param::Macro1.apply(&mut vm, knob);
+        vm.set_mod_wheel(wheel);
+        let text = crate::patch::serialize(&vm.params);
+        assert!(text.contains(&format!("macro open {knob}{word}: cutoff 300..4800\n")), "{text}");
+        vm.note_on(40, 0.8);
+        run(&mut vm, 6000)
+    };
+    assert!(sound(" wheel", 1.0, 0.5) == sound(" wheel", 0.0, 1.0));
+    assert!(sound(" wheel", 0.5, 0.0) == sound(" wheel", 0.0, 0.5));
+    assert!(sound(" wheel", 0.0, 0.5) == sound("", 0.0, 0.5));
+    assert!(sound("", 1.0, 0.5) != sound("", 0.0, 0.5), "the vibrato is gone");
+}
+
 /// A patch without macros is untouched by all this, and one whose macros stay
 /// at their start sounds as if its knobs were written out.
 #[test]

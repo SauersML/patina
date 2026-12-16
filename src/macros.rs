@@ -5,7 +5,9 @@
 //
 // The number is where the macro starts, 0 if there is none; a range holds the
 // knob's places at 0 and at 1, and a curve word is a lane's (without one, the
-// knob's own taper).
+// knob's own taper). `macro growl 0.4 wheel: ...` puts it on the mod wheel as
+// well, which takes it from where it is turned to 1, and which then no longer
+// does vibrato.
 //
 // A macro doesn't take its knobs away. It moves them from where they stand,
 // and they can still be turned, by hand or by a lane: what is heard is where
@@ -119,6 +121,8 @@ impl Name {
 struct Macro {
     name: Name,
     start: f32,
+    /// The mod wheel turns it too.
+    wheel: bool,
 }
 
 /// `cutoff 200..6000 exp`: one knob on one macro.
@@ -254,7 +258,7 @@ impl Default for Wiring {
     fn default() -> Self {
         let wire = Wire { slot: 0, param: Param::Cutoff, from: 0.0, to: 0.0, curve: None };
         Self {
-            macros: Few::new(Macro { name: Name([0; 16]), start: 0.0 }),
+            macros: Few::new(Macro { name: Name([0; 16]), start: 0.0, wheel: false }),
             wires: Few::new(wire),
         }
     }
@@ -302,20 +306,26 @@ impl Wiring {
         self.macros().find(|(_, n, _)| n.as_str() == name).map(|(param, ..)| param)
     }
 
-    /// Read `macro NAME [START]: KNOB FROM..TO [CURVE], ...`.
+    /// Whether the mod wheel turns a macro, and so does no vibrato.
+    pub fn takes_wheel(&self) -> bool {
+        self.macros.iter().any(|m| m.wheel)
+    }
+
+    /// Read `macro NAME [START] [wheel]: KNOB FROM..TO [CURVE], ...`.
     pub fn add(&mut self, line: &str) -> Result<(), String> {
         let usage = "a macro reads `macro growl 0.4: cutoff 200..6000, shaper 0..24`";
         let (head, list) = line.split_once(':').ok_or(usage)?;
         let mut words = head.split_whitespace().skip(1);
         let name = words.next().ok_or(usage)?;
-        let start = match words.next() {
-            Some(word) => number(word)
+        let (mut start, mut wheel) = (0.0, false);
+        for word in words {
+            if word == "wheel" {
+                wheel = true;
+                continue;
+            }
+            start = number(word)
                 .filter(|x| (0.0..=1.0).contains(x))
-                .ok_or_else(|| format!("'{word}': a macro starts at a number from 0 to 1"))?,
-            None => 0.0,
-        };
-        if words.next().is_some() {
-            return Err(usage.into());
+                .ok_or_else(|| format!("'{word}': a macro starts at a number from 0 to 1"))?;
         }
         if self.find(name).is_some() {
             return Err(format!("there is a macro '{name}' already"));
@@ -324,7 +334,7 @@ impl Wiring {
             return Err(format!("'{name}' is the name of a knob"));
         }
         let slot = self.macros.len() as u8;
-        self.macros.push(Macro { name: Name::new(name)?, start }, "macros in one patch")?;
+        self.macros.push(Macro { name: Name::new(name)?, start, wheel }, "macros in one patch")?;
         for item in list.split(',').map(str::trim) {
             let wire = read_wire(slot, item).map_err(|e| format!("macro {name}, `{item}`: {e}"))?;
             if self.wires.iter().any(|w| w.param == wire.param) {
@@ -362,7 +372,8 @@ impl Wiring {
     /// The lines again, with the macros starting where they are: at `at`.
     pub fn text(&self, at: &[f32; MACROS]) -> String {
         let mut text = String::new();
-        for ((param, name, _), at) in self.macros().zip(at) {
+        for (((param, name, _), m), at) in self.macros().zip(self.macros.iter()).zip(at) {
+            let wheel = if m.wheel { " wheel" } else { "" };
             let knobs: Vec<String> = self
                 .moves(param)
                 .map(|w| {
@@ -370,7 +381,7 @@ impl Wiring {
                     format!("{} {}..{}{curve}", w.param.name(), w.from, w.to)
                 })
                 .collect();
-            text.push_str(&format!("macro {} {at}: {}\n", name.as_str(), knobs.join(", ")));
+            text.push_str(&format!("macro {} {at}{wheel}: {}\n", name.as_str(), knobs.join(", ")));
         }
         text
     }
@@ -429,7 +440,10 @@ pub fn heard(p: &ParamValues, param: Param) -> Option<f32> {
 pub(crate) struct Gang {
     pub channel: u16,
     wiring: Wiring,
-    /// Where the macros are turned to, and where they are on the way there.
+    /// Where the macros and the mod wheel are turned to; what comes of both,
+    /// and where the macros are on the way there.
+    set: [f32; MACROS],
+    wheel: f32,
     want: [f32; MACROS],
     now: [f32; MACROS],
     ways: [f32; WIRES],
@@ -445,11 +459,13 @@ pub(crate) struct Gang {
 }
 
 impl Gang {
-    pub fn new(channel: u16, p: &ParamValues, sample_rate: f32) -> Self {
+    pub fn new(channel: u16, p: &ParamValues, wheel: f32, sample_rate: f32) -> Self {
         let wiring = p.wiring.only(|param| channel == 0 || param.reaches_track(channel));
         let mut gang = Self {
             channel,
             wiring,
+            set: p.macros,
+            wheel,
             want: p.macros,
             now: p.macros,
             ways: [0.0; WIRES],
@@ -463,16 +479,31 @@ impl Gang {
         for (stands, wire) in gang.stands.iter_mut().zip(wiring.wires.iter()) {
             *stands = wire.place(wiring.start(wire));
         }
-        gang.measure();
+        gang.aim(true);
         gang
     }
 
     /// A macro is turned; `at_once` if nothing has sounded yet.
     pub fn turn(&mut self, slot: usize, value: f32, at_once: bool) {
-        self.want[slot] = value;
+        self.set[slot] = value;
+        self.aim(at_once);
+    }
+
+    pub fn turn_wheel(&mut self, value: f32, at_once: bool) {
+        self.wheel = value;
+        if self.wiring.takes_wheel() {
+            self.aim(at_once);
+        }
+    }
+
+    fn aim(&mut self, at_once: bool) {
+        for (i, m) in self.wiring.macros.iter().enumerate() {
+            let wheel = if m.wheel { self.wheel } else { 0.0 };
+            self.want[i] = self.set[i] + (1.0 - self.set[i]) * wheel;
+        }
         self.gliding = true;
         if at_once {
-            self.now[slot] = value;
+            self.now = self.want;
             self.measure();
         }
     }

@@ -669,6 +669,8 @@ struct StripCompKnobs {
 struct ChannelLfo {
     generator: Lfo,
     depths: (f32, f32, f32),
+    /// The full mod wheel's vibrato, cents.
+    wheel_cents: f32,
     modulation: (f32, f32, f32),
 }
 
@@ -680,6 +682,7 @@ impl ChannelLfo {
         Self {
             generator,
             depths: (params.lfo_pitch, params.lfo_filter, params.lfo_pwm),
+            wheel_cents: WHEEL_CENTS,
             modulation: (1.0, 0.0, 0.0),
         }
     }
@@ -1507,6 +1510,10 @@ fn tap_add(taps: &mut [Tap], channel: u16, l: f32, r: f32) {
 /// 48 kHz.
 const BEND_SLEW: f32 = 96.0;
 
+/// What the full mod wheel adds to the vibrato, cents, unless the patch gives
+/// the wheel to a macro.
+const WHEEL_CENTS: f32 = 75.0;
+
 /// The channels a live engine sounds without a song (the panel and its 909
 /// board), with room to spare.
 const LIVE_CHANNELS: usize = 4;
@@ -1565,6 +1572,8 @@ pub struct VoiceManager {
     bend_ratio: f32,
     bend_smooth_k: f32,
     mod_wheel: f32,
+    /// `WHEEL_CENTS` for the panel's voices, or 0.
+    wheel_cents: f32,
     pedal_down: bool,
     /// Every key down on each channel, oldest first. On a mono channel
     /// this is the SH-101's note stack: last-note priority, and lifting
@@ -1709,6 +1718,7 @@ impl VoiceManager {
             bend_ratio: 1.0,
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
+            wheel_cents: WHEEL_CENTS,
             pedal_down: false,
             held_keys,
             note_counter: 0,
@@ -3073,9 +3083,13 @@ impl VoiceManager {
     }
 
     /// Mod wheel (CC1, 0..1): performance vibrato on top of the LFO>Pitch
-    /// knob — full wheel adds 75 cents of swing.
+    /// knob — full wheel adds 75 cents of swing — or the macros of a patch
+    /// that wants them there.
     pub fn set_mod_wheel(&mut self, value: f32) {
         self.mod_wheel = Param::ModWheel.clamp(value);
+        for gang in self.macros.iter_mut() {
+            gang.turn_wheel(self.mod_wheel, !self.sounded.contains_key(&gang.channel));
+        }
     }
 
     /// Sustain pedal (CC64). On lift, every note released under the pedal
@@ -3421,7 +3435,13 @@ impl VoiceManager {
     fn set_gang(&mut self, channel: u16, p: &ParamValues) {
         self.take_gang(channel);
         if !p.wiring.is_empty() {
-            self.macros.push(Gang::new(channel, p, self.sample_rate));
+            self.macros.push(Gang::new(channel, p, self.mod_wheel, self.sample_rate));
+        }
+        let cents = if p.wiring.takes_wheel() { 0.0 } else { WHEEL_CENTS };
+        if channel == 0 {
+            self.wheel_cents = cents;
+        } else if let Some(lfo) = self.channel_lfos.get_mut(&channel) {
+            lfo.wheel_cents = cents;
         }
     }
 
@@ -3789,14 +3809,14 @@ impl VoiceManager {
         // voices. Keep advancing generators even while their cards sleep.
         for channel in self.channel_lfos.values_mut() {
             let sample = channel.generator.next();
-            let cents = channel.depths.0 + self.mod_wheel * 75.0;
+            let cents = channel.depths.0 + self.mod_wheel * channel.wheel_cents;
             channel.modulation = (
                 (sample * cents / 1200.0).exp2() * self.bend_ratio,
                 sample * channel.depths.1,
                 sample * channel.depths.2,
             );
         }
-        let vibrato_cents = self.params.lfo_pitch + self.mod_wheel * 75.0;
+        let vibrato_cents = self.params.lfo_pitch + self.mod_wheel * self.wheel_cents;
         let panel_pitch_mult = if vibrato_cents > 0.01 {
             (lfo * vibrato_cents / 1200.0).exp2() * self.bend_ratio
         } else {
