@@ -505,8 +505,8 @@
 // not other buses, and plays no notes. Its stem is the group through it;
 // a member's stem goes through its bus.
 //   bus mix [gain= duck= duck_from= duck_at= duck_attack= duck_hold= duck_release=
-//            shape= shape_beats= shape_depth= shape_smooth=]
-// is the whole mix after the tape and the bus glitch: its fader, duck
+//            shape= shape_beats= shape_depth= shape_smooth= eq_low= eq_mid= eq_high= ...]
+// is the whole mix after the tape and the bus glitch: its fader, EQ, duck
 // and gate ride the finished two-track, and `automate mix.stutter` is the
 // same insert as unscoped `automate stutter`.
 //
@@ -2297,7 +2297,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         let param = Param::from_name(k).unwrap();
                         if is_mix && !param.reaches_track(MIX_CHANNEL) {
                             return Err(err(format!(
-                                "bus mix takes gain, the duck and the shape; {}= belongs on \
+                                "bus mix takes gain, the EQ, the duck and the shape; {}= belongs on \
                                  a bus with tracks= or the master's own knobs",
                                 k
                             )));
@@ -4582,7 +4582,7 @@ fn lane_target<'a>(
                         name,
                         track,
                         if ch == crate::voice_manager::MIX_CHANNEL {
-                            "is the whole mix: it takes gain, the duck, the shape \
+                            "is the whole mix: it takes gain, the EQ, the duck, the shape \
                              and the glitch lanes (other mix knobs are unscoped)"
                         } else {
                             "is a bus: it takes its strip's controls and the \

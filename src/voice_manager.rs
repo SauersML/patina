@@ -1589,6 +1589,8 @@ pub struct VoiceManager {
     /// `bus mix` set a strip on MIX_CHANNEL: its fader, duck and shaper
     /// ride the finished mix.
     mix_strip: bool,
+    /// `bus mix`'s EQ, out until a song turns one of its gains.
+    mix_eq: crate::inserts::Eq3,
     /// Cross-track routes (xmod.rs); None until a song routes one track
     /// into another.
     routes: Option<Box<crate::xmod::RouteTable>>,
@@ -1715,6 +1717,7 @@ impl VoiceManager {
             bus_glitch: None,
             buses: None,
             mix_strip: false,
+            mix_eq: crate::inserts::Eq3::new(sample_rate),
             routes: None,
             bus_gran: None,
             send_gran: None,
@@ -1883,20 +1886,26 @@ impl VoiceManager {
     }
 
     pub fn set_track_mix(&mut self, channel: u16, param: crate::song::Param, value: f32) {
-        use crate::inserts::EqKnob;
         use crate::song::Param as P;
         if value.is_nan() {
             return;
         }
         let sr = self.sample_rate;
-        let m = self.strip_mut(channel);
         // one clamp, from the table row of whichever strip control this is
         let value = param.clamp(value);
-        let eq = |m: &mut ChannelMix, knob: EqKnob| {
-            m.eq
-                .get_or_insert_with(|| Box::new(crate::inserts::Eq3::new(sr)))
-                .set(knob, value)
-        };
+        if let Some(knob) = crate::inserts::EqKnob::of_param(param) {
+            // (the mix's own sits in the master chain, not on the desk)
+            let eq: &mut crate::inserts::Eq3 = match channel {
+                MIX_CHANNEL => &mut self.mix_eq,
+                _ => {
+                    let strip = self.strip_mut(channel);
+                    strip.eq.get_or_insert_with(|| Box::new(crate::inserts::Eq3::new(sr)))
+                }
+            };
+            eq.set(knob, value);
+            return;
+        }
+        let m = self.strip_mut(channel);
         fn dist(m: &mut ChannelMix, sr: f32) -> &mut crate::inserts::Dist {
             m.dist
                 .get_or_insert_with(|| Box::new(crate::inserts::Dist::new(sr)))
@@ -1976,13 +1985,6 @@ impl VoiceManager {
             P::FltQ => flt(m, sr).set_q(value),
             P::FltDrive => flt(m, sr).set_drive(value),
             P::FltMix => flt(m, sr).set_mix(value),
-            P::EqLow => eq(m, EqKnob::LowGain),
-            P::EqLowFreq => eq(m, EqKnob::LowFreq),
-            P::EqMid => eq(m, EqKnob::MidGain),
-            P::EqMidFreq => eq(m, EqKnob::MidFreq),
-            P::EqMidQ => eq(m, EqKnob::MidQ),
-            P::EqHigh => eq(m, EqKnob::HighGain),
-            P::EqHighFreq => eq(m, EqKnob::HighFreq),
             P::XFm
             | P::XFilterFm
             | P::XRing
@@ -4177,6 +4179,12 @@ impl VoiceManager {
         let left = self.dc_left.process(left);
         let right = self.dc_right.process(right);
 
+        // `bus mix`'s EQ, ahead of its gate, so that a shut gate is silent
+        // and no filter rings on behind it
+        let (left, right) = match self.mix_eq.is_active() {
+            true => self.mix_eq.process(left, right),
+            false => (left, right),
+        };
         // `bus mix`: the finished mix's own fader, duck and step gate
         let (left, right) = match mix_gain {
             Some(g) => (left * g, right * g),

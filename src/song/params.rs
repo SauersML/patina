@@ -1144,10 +1144,11 @@ impl Param {
             self,
             P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve
         );
-        // `bus mix` rides the finished mix: its fader, duck, shaper and
+        // `bus mix` rides the finished mix: its fader, EQ, duck, shaper and
         // the bus glitch; a group bus is a strip and nothing else
         if channel == crate::voice_manager::MIX_CHANNEL {
             return glitch
+                || crate::inserts::EqKnob::of_param(self).is_some()
                 || matches!(
                     self,
                     P::TrackGain

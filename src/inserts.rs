@@ -382,6 +382,23 @@ pub enum EqKnob {
     HighFreq,
 }
 
+impl EqKnob {
+    /// The knob a song's parameter turns, if it is one of the EQ's.
+    pub fn of_param(p: crate::song::Param) -> Option<EqKnob> {
+        use crate::song::Param as P;
+        match p {
+            P::EqLow => Some(EqKnob::LowGain),
+            P::EqLowFreq => Some(EqKnob::LowFreq),
+            P::EqMid => Some(EqKnob::MidGain),
+            P::EqMidFreq => Some(EqKnob::MidFreq),
+            P::EqMidQ => Some(EqKnob::MidQ),
+            P::EqHigh => Some(EqKnob::HighGain),
+            P::EqHighFreq => Some(EqKnob::HighFreq),
+            _ => None,
+        }
+    }
+}
+
 /// A channel EQ: low shelf (default corner 100 Hz), peaking mid (1 kHz,
 /// Q 0.7), high shelf (8 kHz); every gain in dB, every band out at 0 dB.
 #[derive(Clone)]
