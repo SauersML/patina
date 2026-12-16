@@ -1874,6 +1874,79 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// Notes sung from, to, at so many cents; slurred if they touch.
+    fn sung(notes: &[(f64, f64, f64)]) -> Analysis {
+        let mut an = analyze(&close_pair(24000.0), 24000);
+        let one = an.notes[0].clone();
+        let note = |k: usize| {
+            let (start, end, center) = notes[k];
+            Note { start, end, center, joined: k > 0 && notes[k - 1].1 == start, ..one.clone() }
+        };
+        an.notes = (0..notes.len()).map(note).collect();
+        an
+    }
+
+    fn with_melody(notes: &[(f64, f64, f64)], timing: Option<f64>) -> Request {
+        let melody = notes.iter().map(|&(start, end, cents)| Written { start, end, cents }).collect();
+        Request { melody, timing, ..Default::default() }
+    }
+
+    #[test]
+    fn a_late_singer_goes_to_their_own_notes() {
+        // 130 ms late, so that each note is sung over the next one's place
+        let melody = [(0.0, 0.2, 6000.0), (0.2, 0.4, 6200.0), (0.4, 0.6, 6400.0), (0.6, 0.8, 6500.0)];
+        let an = sung(&melody.map(|(from, to, cents)| (from + 0.13, to + 0.13, cents + 20.0)));
+        for timing in [None, Some(1.0)] {
+            let (plans, warnings) = plan(&an, &with_melody(&melody, timing), &|_| 0.5);
+            assert!(warnings.is_empty(), "{:?}", warnings);
+            for (p, w) in plans.iter().zip(&melody) {
+                assert_eq!(p.to, w.2, "{:?}", plans);
+                let start = if timing.is_some() { w.0 } else { w.0 + 0.13 };
+                assert!((p.out_start - start).abs() < 1e-9, "{:?}", plans);
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_that_could_be_either_stays_and_is_named() {
+        // the first is as far from one written note as from the other
+        let melody = [(0.0, 0.2, 6000.0), (0.4, 0.6, 6000.0), (1.1, 1.3, 6200.0)];
+        let an = sung(&[(0.2, 0.4, 6000.0), (1.0, 1.2, 6200.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!((plans[0].out_start - 0.2).abs() < 1e-9 && (plans[1].out_start - 1.1).abs() < 1e-9, "{:?}", plans);
+        assert_eq!(warnings, ["tune: note 1 stays where it was sung: no written note is clearly its own"]);
+        // without timing= there is nothing to say
+        assert!(plan(&an, &with_melody(&melody, None), &|_| 0.5).1.is_empty());
+    }
+
+    #[test]
+    fn pieces_of_a_note_move_along_between_the_notes_around_them() {
+        let melody = [(0.1, 0.5, 6000.0), (0.6, 1.0, 6300.0)];
+        let an = sung(&[(0.0, 0.4, 6000.0), (0.4, 0.48, 6050.0), (0.48, 0.9, 6300.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        let want = [0.1, 0.1 + 0.4 * 0.5 / 0.48, 0.6];
+        for (p, want) in plans.iter().zip(want) {
+            assert!((p.out_start - want).abs() < 1e-9, "{:?}", plans);
+        }
+        // a verse that nobody wrote down stays, whatever happens before it
+        let an = sung(&[(0.0, 0.4, 6000.0), (0.5, 0.9, 6300.0), (9.0, 9.3, 6500.0), (9.3, 9.8, 6400.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!(plans[2].out_start == 9.0 && (plans[3].out_start - 9.3).abs() < 1e-9, "{:?}", plans);
+        assert_eq!(warnings, ["tune: notes 3, 4 stay where they were sung: no written note is clearly theirs"]);
+    }
+
+    #[test]
+    fn a_written_chord_squashes_no_note() {
+        let melody = [(0.0, 0.5, 6000.0), (0.0, 0.5, 6400.0), (1.0, 1.5, 6000.0)];
+        let an = sung(&[(0.02, 0.4, 6000.0), (0.4, 0.8, 6400.0), (1.0, 1.4, 6000.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        for (p, want) in plans.iter().zip([0.0, 0.38 / 0.98, 1.0]) {
+            assert!((p.out_start - want).abs() < 1e-9, "{:?}", plans);
+        }
+    }
+
     #[test]
     fn a_note_moved_on_to_the_next_makes_room_for_it() {
         // two notes with a 60 ms consonant between them, written closer
