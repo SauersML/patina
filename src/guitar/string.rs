@@ -109,6 +109,10 @@ const RAMP_S: f64 = 0.003;
 /// of the fingerboard reaches the frets under it first).
 const BUZZ_FRETS: usize = 8;
 
+/// Plucks one string has at once, as a rule: a pick, a harmonic's finger, a
+/// hammer-on, a slide's click (a further one is allocated).
+const PLUCKS: usize = 6;
+
 /// Share of the tension change that rocks the bridge vertically (the
 /// string pulls over a saddle the height of the bridge above the top, so
 /// a stretch also presses on it). An assumption, not a measured number:
@@ -260,16 +264,53 @@ struct Damper {
     rate: f64,
 }
 
-/// A pluck in flight: its spec, time since it began, and its force's
-/// projection on each mode (sin(kappa x) times the Gaussian's transform).
+/// What a contact takes from each mode for each N s/m of its resistance,
+/// kept while it and the string stay where they are.
+struct Pad {
+    /// where it was worked out: centre and deviation, m
+    at: Option<(f64, f64)>,
+    share: Vec<f64>,
+}
+
+impl Pad {
+    fn new() -> Self {
+        Pad { at: None, share: vec![0.0; MAX_MODES] }
+    }
+
+    /// Add a dashpot R spread as a Gaussian about x to the modes' losses: it
+    /// damps mode k by R <sin^2(kappa x)> / (mu L), its share of the modal
+    /// mass `m` = mu L.
+    fn press(&mut self, x: f64, sw: f64, r: f64, kap: &[f64], m: f64, sigma: &mut [f64]) {
+        if self.at != Some((x, sw)) {
+            self.at = Some((x, sw));
+            for (o, &kap) in self.share.iter_mut().zip(kap) {
+                let k2 = kap * kap;
+                *o = 0.5 * (1.0 - (2.0 * kap * x).cos() * (-2.0 * k2 * sw * sw).exp());
+            }
+        }
+        for (s, share) in sigma.iter_mut().zip(&self.share) {
+            *s += r * share / m;
+        }
+    }
+}
+
+/// A pluck in flight: its spec, time since it began, its force's projection
+/// on each mode (sin(kappa x) times the Gaussian's transform), and what the
+/// contact that holds the string takes.
 struct Pluck {
     spec: PluckSpec,
     t: f64,
     resistance: f64,
     shape: Vec<f64>,
+    pad: Pad,
 }
 
 impl Pluck {
+    fn new() -> Self {
+        let spec = PluckSpec { x: 0.0, force: 0.0, angle: 0.0, width: 0.0, t_stick: 0.0, t_release: 0.0, r_contact: 0.0 };
+        Pluck { spec, t: 0.0, resistance: 0.0, shape: vec![0.0; MAX_MODES], pad: Pad::new() }
+    }
+
     /// The force now, N.
     fn force(&self) -> f64 {
         let s = &self.spec;
@@ -359,6 +400,9 @@ pub struct GString {
     kap3: Vec<f64>,
     end: Vec<f64>,
     w0: Vec<f64>,
+    /// the string's own loss, and with everything that touches it, 1/s
+    own: Vec<f64>,
+    sigma: Vec<f64>,
     wd: Vec<f64>,
     cs: Vec<f64>,
     sn: Vec<f64>,
@@ -382,13 +426,17 @@ pub struct GString {
     lw: Vec<f64>,
     tmp: Vec<f64>,
     touches: [Damper; 4],
+    pads: [Pad; 4],
     plucks: Vec<Pluck>,
+    /// plucks over and done, to be used again: a note allocates nothing
+    spare: Vec<Pluck>,
     buzz: [BuzzFret; BUZZ_FRETS],
     nbuzz: usize,
     buzz_sin: Vec<f64>,
     /// the harmonic finger's projection on each mode, and the string's
     /// compliance there over one sample (sum of g b0 p^2)
     tip: Vec<f64>,
+    tip_at: Option<(f64, f64)>,
     tip_c: f64,
     min_clear: f64,
     /// where the last pluck held the string, m from the saddle (0: none)
@@ -407,6 +455,9 @@ pub struct GString {
     tick: u32,
     dirty_geom: bool,
     dirty_damp: bool,
+    /// the string's own loss, or which frets are nearest, may have changed
+    dirty_loss: bool,
+    dirty_frets: bool,
     /// a slide crossed a fret this block
     click: bool,
     /// the length the coefficients were made for
@@ -449,6 +500,8 @@ impl GString {
             kap3: z(),
             end,
             w0: z(),
+            own: z(),
+            sigma: z(),
             wd: z(),
             cs: z(),
             sn: z(),
@@ -471,11 +524,14 @@ impl GString {
             lw: z(),
             tmp: z(),
             touches: [Damper::default(); 4],
-            plucks: Vec::with_capacity(4),
+            pads: std::array::from_fn(|_| Pad::new()),
+            plucks: Vec::with_capacity(PLUCKS),
+            spare: (0..PLUCKS).map(|_| Pluck::new()).collect(),
             buzz: [BuzzFret::default(); BUZZ_FRETS],
             nbuzz: 0,
             buzz_sin: vec![0.0; BUZZ_FRETS * MAX_MODES],
             tip: vec![0.0; MAX_MODES],
+            tip_at: None,
             tip_c: 0.0,
             min_clear: 0.0,
             pluck_x: 0.0,
@@ -489,8 +545,10 @@ impl GString {
             sy3: 0.0,
             contact: 0.0,
             tick: 0,
-            dirty_geom: false,
+            dirty_geom: true,
             dirty_damp: false,
+            dirty_loss: false,
+            dirty_frets: false,
             click: false,
             len_at_last: open_len,
         };
@@ -617,6 +675,7 @@ impl GString {
         if loss != self.extra_loss {
             self.extra_loss = loss;
             self.dirty_damp = true;
+            self.dirty_loss = true;
         }
     }
 
@@ -624,6 +683,7 @@ impl GString {
     pub fn set_action(&mut self, scale: f64) {
         self.action = scale.max(0.0);
         self.dirty_damp = true;
+        self.dirty_frets = true;
         // a higher string is pressed further: fretted notes go sharper
         // (the saddle keeps its factory setback)
         if !self.muted {
@@ -656,11 +716,13 @@ impl GString {
         assert!(spec.x > 0.0 && spec.x < self.len, "pluck at {} m on a {} m string", spec.x, self.len);
         spec.t_stick = spec.t_stick.max(2.0 * self.dt);
         spec.t_release = spec.t_release.max(self.dt);
-        let mut shape = vec![0.0; MAX_MODES];
-        pluck_shape(&spec, &self.kap[..self.k], &mut shape);
+        let mut p = self.spare.pop().unwrap_or_else(Pluck::new);
+        (p.spec, p.t, p.resistance, p.pad.at) = (spec, 0.0, 0.0, None);
+        pluck_shape(&spec, &self.kap[..self.k], &mut p.shape);
+        self.plucks.push(p);
         let moved = (spec.x - self.pluck_x).abs() > 0.005;
         self.pluck_x = spec.x;
-        self.plucks.push(Pluck { spec, t: 0.0, resistance: 0.0, shape });
+        self.dirty_frets = true;
         if moved {
             self.frets_under();
         }
@@ -1000,7 +1062,15 @@ impl GString {
                 self.dirty_damp = true;
             }
         }
-        self.plucks.retain(|p| !p.done());
+        let mut i = 0;
+        while i < self.plucks.len() {
+            if self.plucks[i].done() {
+                let p = self.plucks.remove(i);
+                self.spare.push(p);
+            } else {
+                i += 1;
+            }
+        }
         if self.dirty_geom {
             self.retune();
         } else if self.dirty_damp {
@@ -1107,68 +1177,37 @@ impl GString {
     }
 
     /// Every coefficient from the length, tension, dampers and setup now.
-    /// `geom`: the length or tension changed (plucks' shapes follow).
+    /// `geom`: the length or tension changed (plucks' shapes follow). While
+    /// a pick loads the string its damping moves every sample and nothing
+    /// else does, so what hangs on the geometry is kept until that changes.
     fn recompute_geom(&mut self, geom: bool) {
         self.dirty_geom = false;
         self.dirty_damp = false;
-        self.len_at_last = self.len;
-        let (l, t, mu, ei, dt) = (self.len, self.tension + self.press_dt, self.mu, self.ei, self.dt);
-        let f_max = F_TOP.min(0.45 / dt);
-        let b = PI * PI * ei / (t * l * l);
-        let f0 = (t / mu).sqrt() / (2.0 * l);
-        let mut k = 0;
-        while k < MAX_MODES {
-            let n = (k + 1) as f64;
-            if n * f0 * (1.0 + b * n * n).sqrt() > f_max {
-                break;
-            }
-            k += 1;
+        if geom | std::mem::take(&mut self.dirty_loss) {
+            self.lay_modes();
         }
-        self.k = k.max(1);
-        let k = self.k;
+        if geom {
+            self.tip_at = None;
+            let pads = self.plucks.iter_mut().map(|p| &mut p.pad).chain(&mut self.pads);
+            pads.for_each(|p| p.at = None);
+        }
+        let (l, mu, dt, k) = (self.len, self.mu, self.dt, self.k);
 
         // the dampers: touches and the plucks' holding contacts
-        let mut damp = [(0.0f64, 0.0f64, 0.0f64); 8];
-        let mut nd = 0;
-        for (who, d) in self.touches.iter().enumerate() {
+        let (kap, sigma) = (&self.kap[..k], &mut self.sigma[..k]);
+        sigma.copy_from_slice(&self.own[..k]);
+        for (who, (d, pad)) in self.touches.iter().zip(&mut self.pads).enumerate() {
             if d.r > 0.0 && who != Touch::Harmonic as usize {
-                damp[nd] = (d.x, d.sw, d.r);
-                nd += 1;
+                pad.press(d.x, d.sw, d.r, kap, mu * l, sigma);
             }
         }
-        for p in &self.plucks {
-            let r = p.resistance;
-            if r > 0.0 && nd < damp.len() {
-                damp[nd] = (p.spec.x, 0.25 * p.spec.width.max(4e-4), r);
-                nd += 1;
+        for p in &mut self.plucks {
+            if p.resistance > 0.0 {
+                p.pad.press(p.spec.x, 0.25 * p.spec.width.max(4e-4), p.resistance, kap, mu * l, sigma);
             }
         }
-        let p = self.p;
         for i in 0..k {
-            let kap = (i + 1) as f64 * PI / l;
-            let k2 = kap * kap;
-            let w0 = ((t * k2 + ei * k2 * k2) / mu).sqrt();
-            // Woodhouse 2012 eq. 4
-            let eta = (t * (p.eta_f + p.eta_a / w0) + ei * p.eta_b * k2) / (t + ei * k2);
-            let mut sigma = 0.5 * w0 * eta;
-            // An optional smooth high-frequency loss shelf. As with the
-            // preset loss, sigma = omega * eta / 2, not an output filter:
-            // the bridge and sympathetic strings hear the shorter decay.
-            if self.extra_loss > 0.0 {
-                const WC: f64 = 2.0 * PI * 600.0;
-                let w2 = w0 * w0;
-                sigma += 0.5 * w0 * self.extra_loss * w2 / (w2 + WC * WC);
-            }
-            // a dashpot R spread as a Gaussian about x damps mode k by
-            // R <sin^2(kappa x)> / (mu L) (its share of the modal mass)
-            for &(x, sw, r) in &damp[..nd] {
-                let avg = 0.5 * (1.0 - (2.0 * kap * x).cos() * (-2.0 * k2 * sw * sw).exp());
-                sigma += r * avg / (mu * l);
-            }
-            self.kap[i] = kap;
-            self.kap2[i] = kap * kap;
-            self.kap3[i] = kap * k2;
-            self.w0[i] = w0;
+            let (w0, sigma, k2) = (self.w0[i], self.sigma[i], self.kap2[i]);
             let w2 = w0 * w0;
             if sigma < w0 * (1.0 - 1e-9) {
                 let wd = (w2 - sigma * sigma).sqrt();
@@ -1212,12 +1251,17 @@ impl GString {
         // the harmonic finger: a Gaussian pad of the touch's width moving
         // as one, so its projection is the pluck's
         let h = self.touches[Touch::Harmonic as usize];
+        if self.tip_at != Some((h.x, h.sw)) {
+            self.tip_at = Some((h.x, h.sw));
+            for i in 0..k {
+                let kap = self.kap[i];
+                self.tip[i] = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
+            }
+        }
         let g = 2.0 / (mu * l);
         self.tip_c = 0.0;
         for i in 0..k {
-            let kap = self.kap[i];
-            let p = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
-            self.tip[i] = p;
+            let p = self.tip[i];
             self.tip_c += g * self.b0[i] * p * p;
         }
         if geom {
@@ -1226,7 +1270,52 @@ impl GString {
                 pluck_shape(&pl.spec, &self.kap[..k], &mut pl.shape);
             }
         }
-        self.frets_under();
+        if geom | std::mem::take(&mut self.dirty_frets) {
+            self.frets_under();
+        } else {
+            self.frets_give();
+        }
+    }
+
+    /// The modes the string has at this length and tension, and what it
+    /// loses by itself.
+    fn lay_modes(&mut self) {
+        self.len_at_last = self.len;
+        let (l, t, mu, ei, dt) = (self.len, self.tension + self.press_dt, self.mu, self.ei, self.dt);
+        let f_max = F_TOP.min(0.45 / dt);
+        let b = PI * PI * ei / (t * l * l);
+        let f0 = (t / mu).sqrt() / (2.0 * l);
+        let mut k = 0;
+        while k < MAX_MODES {
+            let n = (k + 1) as f64;
+            if n * f0 * (1.0 + b * n * n).sqrt() > f_max {
+                break;
+            }
+            k += 1;
+        }
+        self.k = k.max(1);
+        let p = self.p;
+        for i in 0..self.k {
+            let kap = (i + 1) as f64 * PI / l;
+            let k2 = kap * kap;
+            let w0 = ((t * k2 + ei * k2 * k2) / mu).sqrt();
+            // Woodhouse 2012 eq. 4
+            let eta = (t * (p.eta_f + p.eta_a / w0) + ei * p.eta_b * k2) / (t + ei * k2);
+            let mut sigma = 0.5 * w0 * eta;
+            // An optional smooth high-frequency loss shelf. As with the
+            // preset loss, sigma = omega * eta / 2, not an output filter:
+            // the bridge and sympathetic strings hear the shorter decay.
+            if self.extra_loss > 0.0 {
+                const WC: f64 = 2.0 * PI * 600.0;
+                let w2 = w0 * w0;
+                sigma += 0.5 * w0 * self.extra_loss * w2 / (w2 + WC * WC);
+            }
+            self.kap[i] = kap;
+            self.kap2[i] = kap * kap;
+            self.kap3[i] = kap * k2;
+            self.w0[i] = w0;
+            self.own[i] = sigma;
+        }
     }
 
     /// The frets the string may hit, their clearances, and the contact
@@ -1292,7 +1381,6 @@ impl GString {
         }
         cand[..nc].sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
         let k = self.k;
-        let g = 2.0 / (self.mu * l);
         // where the frets stand now: a fret the string was watching keeps
         // its clearance if the new one is closer (it waits for the string,
         // see the header); one new to the watch waits wherever it stands
@@ -1304,14 +1392,11 @@ impl GString {
         for j in 0..self.nbuzz {
             let (_, x, target) = cand[j];
             let sv = &mut self.buzz_sin[j * MAX_MODES..(j + 1) * MAX_MODES];
-            let mut comp = 0.0;
-            for i in 0..k {
-                let s = (self.kap[i] * x).sin();
-                sv[i] = s;
-                comp += g * self.b0[i] * s * s;
+            for (s, kap) in sv.iter_mut().zip(&self.kap[..k]) {
+                *s = (kap * x).sin();
             }
             let clear = target.max(now(x));
-            self.buzz[j] = BuzzFret { x, target, clear, compliance: comp };
+            self.buzz[j] = BuzzFret { x, target, clear, compliance: 0.0 };
             self.min_clear = self.min_clear.min(target);
             self.raised |= clear > target;
         }
@@ -1320,6 +1405,18 @@ impl GString {
         let m_eff = self.mu * l / k as f64;
         self.kc = 0.5 * m_eff / (self.dt * self.dt);
         self.rc = 2.0 * 0.05 * (self.kc * m_eff).sqrt();
+        self.frets_give();
+    }
+
+    /// How far the string gives at each of those frets in one step.
+    fn frets_give(&mut self) {
+        let g = 2.0 / (self.mu * self.len);
+        for (b, sv) in self.buzz[..self.nbuzz].iter_mut().zip(self.buzz_sin.chunks_exact(MAX_MODES)) {
+            b.compliance = 0.0;
+            for (s, b0) in sv.iter().zip(&self.b0[..self.k]) {
+                b.compliance += g * b0 * s * s;
+            }
+        }
     }
 
     /// The state's sums: the stretch dT and the bridge-end slopes.
