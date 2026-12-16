@@ -54,8 +54,18 @@ impl Note {
     pub fn len(&self) -> f64 {
         self.end - self.start
     }
-    pub fn middle(&self) -> f64 {
-        0.5 * (self.start + self.end)
+}
+
+/// Does `from..to` (take seconds, or one moment) name the note sung from
+/// `start` to `end`? It does when the shorter of the two has its middle
+/// inside the longer. So a note's own start and end still name it when its
+/// borders are heard elsewhere, both halves of it when it is heard as two,
+/// and the whole when it is heard as one with its neighbour.
+pub fn names(from: f64, to: f64, start: f64, end: f64) -> bool {
+    if end - start <= to - from {
+        (from..=to).contains(&(0.5 * (start + end)))
+    } else {
+        (start..end).contains(&(0.5 * (from + to)))
     }
 }
 

@@ -299,10 +299,9 @@ pub enum Pick {
     /// First to last note number, as `patina tune` lists them, from 1.
     /// A number means another note once the take is cut differently.
     Numbers(usize, usize),
-    /// The note sounding at this second of the take, however it is cut.
-    At(f64),
-    /// The notes whose middle lies between these seconds of the take.
-    Between(f64, f64),
+    /// What is sung between these seconds of the take, or at one moment
+    /// when they are equal (`notes::names`).
+    Time(f64, f64),
 }
 
 impl Pick {
@@ -316,9 +315,9 @@ impl Pick {
                     .ok_or_else(wrong)
             };
             return match times.split_once("..") {
-                None => Ok(Pick::At(secs(times)?)),
+                None => secs(times).map(|t| Pick::Time(t, t)),
                 Some((a, b)) => match (secs(a)?, secs(b)?) {
-                    (a, b) if a < b => Ok(Pick::Between(a, b)),
+                    (a, b) if a < b => Ok(Pick::Time(a, b)),
                     _ => Err(format!("tune: '{}': ranges run up", s)),
                 },
             };
@@ -336,8 +335,7 @@ impl Pick {
     fn has(&self, k: usize, n: &Note) -> bool {
         match *self {
             Pick::Numbers(a, b) => (a..=b).contains(&k),
-            Pick::At(t) => n.start <= t && t < n.end,
-            Pick::Between(a, b) => (a..=b).contains(&n.middle()),
+            Pick::Time(a, b) => notes::names(a, b, n.start, n.end),
         }
     }
 
@@ -356,8 +354,10 @@ impl Pick {
                 b,
                 notes.len()
             ),
-            Pick::At(t) => format!("tune: no note sounds at @{}s (`patina tune` lists them)", t),
-            Pick::Between(a, b) => {
+            Pick::Time(a, b) if a == b => {
+                format!("tune: no note sounds at @{}s (`patina tune` lists them)", a)
+            }
+            Pick::Time(a, b) => {
                 format!("tune: no note in @{}s..{}s (`patina tune` lists them)", a, b)
             }
         })
@@ -1073,12 +1073,13 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
     Ok(())
 }
 
-/// The note table an agent reads: one line per note.
+/// The note table an agent reads: one line per note, each with the name
+/// (`@start..end`) that finds it however the take is cut.
 pub fn note_table(an: &Analysis, beat_of: Option<&dyn Fn(f64) -> f64>) -> String {
     let mut s = String::new();
     s.push_str(&format!(
-        "{:>3}  {:<9} {:>7} {:>7} {:>6}  {:<10} {:>7} {:>6} {:>12} {:>6}  {}\n",
-        "#", "name", "start", "end", "beat", "note", "cents", "drift", "vibrato", "dB", "legato"
+        "{:>3}  {:<17} {:>6}  {:<10} {:>7} {:>6} {:>12} {:>6}  {}\n",
+        "#", "from..to", "beat", "note", "cents", "drift", "vibrato", "dB", "legato"
     ));
     for (k, n) in an.notes.iter().enumerate() {
         let beat = beat_of.map_or("-".to_string(), |f| format!("{:.2}", f(n.start)));
@@ -1086,11 +1087,9 @@ pub fn note_table(an: &Analysis, beat_of: Option<&dyn Fn(f64) -> f64>) -> String
             .vibrato
             .map_or("-".to_string(), |(r, e)| format!("{:.1}Hz ±{:.0}c", r, e));
         s.push_str(&format!(
-            "{:>3}  {:<9} {:>7.3} {:>7.3} {:>6}  {:<10} {:>7.1} {:>6.0} {:>12} {:>6.1}  {}\n",
+            "{:>3}  {:<17} {:>6}  {:<10} {:>7.1} {:>6.0} {:>12} {:>6.1}  {}\n",
             k + 1,
-            format!("@{:.2}s", n.middle()),
-            n.start,
-            n.end,
+            format!("@{:.2}s..{:.2}s", n.start, n.end),
             beat,
             notes::name_of(n.center),
             n.center / 100.0,
@@ -1416,8 +1415,8 @@ mod tests {
             Select::parse("3..5,@1.42s,@1.2s..3.4s").unwrap(),
             Select::Some(vec![
                 Pick::Numbers(3, 5),
-                Pick::At(1.42),
-                Pick::Between(1.2, 3.4)
+                Pick::Time(1.42, 1.42),
+                Pick::Time(1.2, 3.4)
             ])
         );
         for bad in ["0", "5..3", "@1.42", "@-1s", "@nans", "@3s..1s", "@", "3,"] {
@@ -1426,31 +1425,46 @@ mod tests {
     }
 
     #[test]
-    fn a_time_names_the_same_note_however_the_take_is_cut() {
+    fn the_printed_name_finds_its_note_however_the_take_is_cut() {
         let rate = 24000.0;
         let x = close_pair(rate);
         let an = analyze(&x, rate as u32);
-        // the same take, its first note cut in two
-        let mut recut = an.clone();
-        let mut early = recut.notes[0].clone();
-        early.end = 0.1;
-        recut.notes[0].start = 0.1;
-        recut.notes.insert(0, early);
-        let named = |an: &Analysis, sel: &str| -> Vec<f64> {
+        let named = |an: &Analysis, sel: &str| -> Vec<usize> {
             let sel = Select::parse(sel).unwrap();
-            let notes = an.notes.iter().enumerate();
-            notes.filter(|(k, n)| sel.has(k + 1, n)).map(|(_, n)| n.center).collect()
+            (0..an.notes.len()).filter(|&k| sel.has(k + 1, &an.notes[k])).collect()
         };
-        assert_ne!(named(&an, "2"), named(&recut, "2"));
-        let second = vec![an.notes[1].center];
-        for sel in ["@0.45s", "@0.4s..0.6s"] {
-            assert_eq!(named(&an, sel), second);
-            assert_eq!(named(&recut, sel), second);
+        let table = note_table(&an, None);
+        let printed: Vec<&str> =
+            table.lines().skip(1).map(|l| l.split_whitespace().nth(1).unwrap()).collect();
+        for (k, name) in printed.iter().enumerate() {
+            assert_eq!(named(&an, name), vec![k], "{}", table);
         }
-        // the table prints a name that finds its own note
-        for n in &an.notes {
-            assert_eq!(named(&an, &format!("@{:.2}s", n.middle())), vec![n.center]);
+        // note 1 heard as two, touching or with a consonant between: its
+        // name finds both halves, note 2's name still finds note 2
+        let first = an.notes[0].clone();
+        let middle = 0.5 * (first.start + first.end);
+        for gap in [0.0, 0.04] {
+            let mut two = an.clone();
+            two.notes[0].end = middle - 0.5 * gap;
+            two.notes.insert(1, first.clone());
+            two.notes[1].start = middle + 0.5 * gap;
+            assert_eq!(named(&two, printed[0]), vec![0, 1], "gap {}", gap);
+            assert_eq!(named(&two, printed[1]), vec![2], "gap {}", gap);
+            assert_eq!(named(&two, "2"), vec![1]);
         }
+        // the border between them heard 40 ms away
+        for late in [-0.04, 0.04] {
+            let mut moved = an.clone();
+            moved.notes[0].end += late;
+            moved.notes[1].start += late;
+            assert_eq!(named(&moved, printed[0]), vec![0]);
+            assert_eq!(named(&moved, printed[1]), vec![1]);
+        }
+        // both heard as one: either name finds it
+        let mut one = an.clone();
+        one.notes[0].end = one.notes.pop().unwrap().end;
+        assert_eq!(named(&one, printed[0]), vec![0]);
+        assert_eq!(named(&one, printed[1]), vec![0]);
         // a name that finds nothing is said, not skipped
         let req = Request {
             edits: vec![(Select::parse("@0.7s,9").unwrap(), NoteSettings::default())],
