@@ -399,15 +399,13 @@ fn param_unit_and_flags(def: &ParamDef) -> (u32, u32) {
     let base = kAudioUnitParameterFlag_IsReadable
         | kAudioUnitParameterFlag_IsWritable
         | kAudioUnitParameterFlag_HasCFNameString
-        | kAudioUnitParameterFlag_CFNameRelease;
+        | kAudioUnitParameterFlag_CFNameRelease
+        | kAudioUnitParameterFlag_ValuesHaveStrings;
     match def {
-        ParamDef::Choice(_) => (
-            kAudioUnitParameterUnit_Indexed,
-            base | kAudioUnitParameterFlag_ValuesHaveStrings,
-        ),
+        ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, base),
         ParamDef::Float(fd) => match fd.display {
-            Display::Percent => (kAudioUnitParameterUnit_Percent, base),
-            Display::Fraction => (kAudioUnitParameterUnit_Generic, base),
+            // (the Percent unit runs to 100, and these knobs to 1)
+            Display::Percent | Display::Fraction => (kAudioUnitParameterUnit_Generic, base),
             Display::Seconds => (
                 kAudioUnitParameterUnit_Seconds,
                 base | kAudioUnitParameterFlag_DisplayLogarithmic,
@@ -848,7 +846,7 @@ unsafe extern "C" fn au_get_property(
         kAudioUnitProperty_ParameterStringFromValue => {
             gate!(AudioUnitParameterStringFromValue);
             let query = &mut *(out_data as *mut AudioUnitParameterStringFromValue);
-            let Some(ParamDef::Choice(cd)) = unit.defs.get(query.inParamID as usize) else {
+            let Some(def) = unit.defs.get(query.inParamID as usize) else {
                 return kAudioUnitErr_InvalidParameter;
             };
             let value = if query.inValue.is_null() {
@@ -856,20 +854,18 @@ unsafe extern "C" fn au_get_property(
             } else {
                 *query.inValue
             };
-            let idx = (value.round().max(0.0) as usize).min(cd.variants.len() - 1);
-            query.outString = cfstring(cd.variants[idx]);
+            query.outString = cfstring(&def.text(value));
             noErr
         }
         kAudioUnitProperty_ParameterValueFromString => {
             gate!(AudioUnitParameterValueFromString);
             let query = &mut *(out_data as *mut AudioUnitParameterValueFromString);
-            let Some(ParamDef::Choice(cd)) = unit.defs.get(query.inParamID as usize) else {
+            let Some(def) = unit.defs.get(query.inParamID as usize) else {
                 return kAudioUnitErr_InvalidParameter;
             };
-            let wanted = cfstring_to_string(query.inString);
-            match cd.variants.iter().position(|v| *v == wanted) {
-                Some(idx) => {
-                    query.outValue = idx as f32;
+            match def.parse(&cfstring_to_string(query.inString)) {
+                Some(value) => {
+                    query.outValue = value;
                     noErr
                 }
                 None => kAudioUnitErr_InvalidPropertyValue,
@@ -2170,6 +2166,9 @@ mod tests {
                 assert!(info.minValue.is_finite() && info.maxValue.is_finite());
                 assert!(info.minValue <= info.defaultValue && info.defaultValue <= info.maxValue);
                 assert!(info.flags & kAudioUnitParameterFlag_IsReadable != 0);
+                assert!(info.flags & kAudioUnitParameterFlag_ValuesHaveStrings != 0);
+                // (its range is 0 to 100, so half volume would read 0.5 %)
+                assert!(info.unit != kAudioUnitParameterUnit_Percent, "parameter {id}");
             }
             let mut size = 0u32;
             assert_eq!(
