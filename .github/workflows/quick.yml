@@ -1,0 +1,16 @@
+name: chord tuner, a stroke is what nobody could predict
+on:
+  push:
+    branches: [lab/chord-surgeon-surprise]
+permissions:
+  contents: read
+jobs:
+  table:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev python3-numpy python3-scipy
+      - run: cargo build --release --bin patina 2>&1 | tail -2
+      - run: cd chordlab && python3 -B last_notes.py ../target/release/patina && OMP_NUM_THREADS=2 python3 -B surprise.py ps pn pg pf 2>&1
