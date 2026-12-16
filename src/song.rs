@@ -1422,9 +1422,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for (i, slot) in song.samplers.iter().enumerate() {
         let mut slot = slot.clone();
         let ch = crate::sampler::SAMPLER_CHANNEL_BASE + i as u16;
-        slot.cfg.formant |= throat_lane(&|p, c| {
-            matches!(p, Param::SmpFormant | Param::SmpFormantKeep) && (c == ch || c == 0)
-        });
+        slot.cfg.formant |= moves_throat(song, ch);
         vm.set_sampler_slot(i, slot);
     }
     for (i, spec) in song.instruments.iter().enumerate() {
@@ -1745,6 +1743,7 @@ const WAKE_S: f64 = 0.4;
 pub struct Player {
     events: Vec<SongEvent>,
     next_event: usize,
+    takes: Vec<TakeOn>,
     /// Samples of silence left, and how many when the cue begins to count.
     lead_in: u64,
     cue_from: u64,
@@ -1753,6 +1752,29 @@ pub struct Player {
     sample_rate: f64,
     /// When the song and its tail are over, seconds; never, once they were.
     end: f64,
+}
+
+/// The one note that starts a tuned take.
+struct TakeOn {
+    slot: usize,
+    channel: u16,
+    /// When it is sent, seconds, and how much earlier than the take starts
+    /// (worn.rs).
+    at: f64,
+    early: f64,
+}
+
+impl TakeOn {
+    fn all(song: &Song) -> Vec<TakeOn> {
+        let of = |e: &SongEvent| {
+            let EventKind::NoteOn { channel, .. } = e.kind else { return None };
+            let slot = crate::sampler::slot_for_channel(channel)?;
+            song.samplers.get(slot)?.cfg.placed?;
+            let early = crate::worn::early(&song.mix, &e.kind);
+            Some(TakeOn { slot, channel, at: e.time, early })
+        };
+        song.events.iter().filter_map(of).collect()
+    }
 }
 
 impl Player {
@@ -1764,6 +1786,7 @@ impl Player {
         let lead_in = (LEAD_IN_S * sample_rate) as u64;
         let end = end_seconds(&song);
         Player {
+            takes: TakeOn::all(&song),
             events: song.events,
             next_event: 0,
             lead_in,
@@ -1779,6 +1802,44 @@ impl Player {
     /// has been on for `WAKE_S`.
     pub fn cue(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.cue)
+    }
+
+    /// The song's second that comes next, below zero in the silence before it.
+    pub fn place(&self) -> f64 {
+        (self.frame as f64 - self.lead_in as f64) / self.sample_rate
+    }
+
+    /// Play an edited take from here on. One that hasn't begun starts when the
+    /// song would start it if it were read again. The audio callback calls this,
+    /// and it neither makes nor frees anything. The reel comes back when it isn't
+    /// time yet: ask again at the next block.
+    pub fn change_reel(&mut self, vm: &mut VoiceManager, reel: crate::sampler::Reel) -> Result<(), crate::sampler::Reel> {
+        let Some(take) = self.takes.iter_mut().find(|t| t.slot == reel.slot) else {
+            return Err(reel);
+        };
+        let at = (reel.placed.start - take.early).max(0.0);
+        let first = self.events.partition_point(|e| e.time < take.at);
+        let starts = |e: &SongEvent| matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == take.channel);
+        let on = self.events[first..].iter().position(starts).map(|i| first + i);
+        let on = on.filter(|&i| i >= self.next_event);
+        if on.is_some() && at < self.frame as f64 / self.sample_rate {
+            // It should be sounding already. Let the old one begin: the new
+            // one then comes in at the right place.
+            return Err(reel);
+        }
+        vm.sampler.change_reel(reel)?;
+        if let Some(from) = on {
+            // (after what is sent at the same time, where reading puts it)
+            let to = self.events.partition_point(|e| e.time <= at);
+            self.events[from].time = at;
+            if to > from {
+                self.events[from..to].rotate_left(1);
+            } else {
+                self.events[to..=from].rotate_right(1);
+            }
+        }
+        take.at = at;
+        Ok(())
     }
 
     /// Send `vm` what is due before its next sample.
@@ -1869,6 +1930,14 @@ struct GenClock {
     end_beat: f64,
     /// The scouting pass leaves (base bpm, tempo lane, last beat) here.
     scouted: Option<(f64, Vec<(f64, AutoToken)>, f64)>,
+}
+
+/// Does the song move the throat of the sampler track on `channel`?
+pub(crate) fn moves_throat(song: &Song, channel: u16) -> bool {
+    song.events.iter().any(|e| match e.kind {
+        EventKind::Param { param: Param::SmpFormant | Param::SmpFormantKeep, channel: c, .. } => c == channel || c == 0,
+        _ => false,
+    })
 }
 
 fn parse_song(text: &str) -> Result<Song, String> {
@@ -4495,6 +4564,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
             request,
             beat_secs,
             result: None,
+            bounced: false,
+            in_grains: false,
         });
     }
     for (line_no, track, _) in &tune_lines {
@@ -5391,6 +5462,10 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
         state[k] = 2;
         order.push(k);
         Ok(())
+    }
+    let bounced: Vec<bool> = song.vocals.iter().map(|v| (0..n).any(|k| hears(k, v.channel))).collect();
+    for (vocal, bounced) in song.vocals.iter_mut().zip(bounced) {
+        vocal.bounced = bounced;
     }
     let names: Vec<String> = song.bounces.iter().map(|b| b.name.clone()).collect();
     for k in 0..n {

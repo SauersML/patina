@@ -639,10 +639,15 @@ impl SynthUI {
         self.tuner_open = open;
     }
 
-    /// The note editor's phrases go to this booth from now on.
-    pub fn move_tuner_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+    /// The note editor's phrases go to this booth from now on. `read` is there
+    /// if a new engine has read the song (`Page::move_to`).
+    pub fn move_tuner_to(
+        &mut self,
+        booth: std::sync::Arc<crate::tune::booth::Booth>,
+        read: Option<Vec<crate::tune::Vocal>>,
+    ) {
         if let Some(page) = &mut self.tuner {
-            page.move_to(booth);
+            page.move_to(booth, read);
         }
     }
 

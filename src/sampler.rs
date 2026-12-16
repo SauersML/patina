@@ -87,6 +87,9 @@ const EDGE_DECLICK_SECS: f32 = 0.003;
 /// enough not to snap.
 const CHOKE_RELEASE_SECS: f32 = 0.004;
 
+/// An edited take comes in over this long, and the one before it goes.
+const SEAM_SECS: f32 = 0.01;
+
 /// Grains one head can overlap. Plain `psola` keeps its original four;
 /// a moved throat stretches grains (formants down) while the pitch packs
 /// them closer (notes up), so a formant head may need 2 x pitch / throat
@@ -106,6 +109,21 @@ impl SampleData {
     pub fn frames(&self) -> usize {
         self.left.len()
     }
+}
+
+/// Where the reel of a tuned take lies: the song's second it starts at, and
+/// the reel's frame that is the take's own first sample.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub start: f64,
+    pub zero: f64,
+}
+
+/// A take that was edited while the song plays, for the slot that has it.
+pub struct Reel {
+    pub slot: usize,
+    pub data: Arc<SampleData>,
+    pub placed: Placed,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -185,6 +203,8 @@ pub struct SlotConfig {
     /// `stretch`: a slice pick's transposition re-pitches grains read at
     /// the slice's own time (its length kept) instead of varispeeding it.
     pub stretch: bool,
+    /// A `vocal=` track's take, and nothing else, has a place in the song.
+    pub placed: Option<Placed>,
 }
 
 /// One pick on a slice track (`7r+3g-6p0.5`): which slice, reversed or
@@ -238,6 +258,7 @@ impl Default for SlotConfig {
             formant_keep: 0.0,
             slices: 0,
             stretch: false,
+            placed: None,
         }
     }
 }
@@ -311,6 +332,11 @@ struct Head {
     st_live: [bool; STRETCH_GRAINS],
     /// A tuned note's offset from its key, in semitones (0 in 12-TET)
     tune_semis: f32,
+    /// How much of the reel before the last edit is still heard (1 to 0),
+    /// how far ahead of it this one is, and where it ends (source frames).
+    seam: f32,
+    seam_by: f64,
+    seam_end: f64,
 }
 
 impl Head {
@@ -349,7 +375,30 @@ impl Head {
             st_grains: [(0.0, 0.0); STRETCH_GRAINS],
             st_live: [false; STRETCH_GRAINS],
             tune_semis: 0.0,
+            seam: 0.0,
+            seam_by: 0.0,
+            seam_end: 0.0,
         }
+    }
+
+    fn sounds_on(&self, slot: usize) -> bool {
+        self.slot == slot && self.stage != Stage::Off
+    }
+
+    /// From the old reel's sample to the new one's, `(l, r)`: a straight line,
+    /// because most of the two is the same recording, and where they agree it
+    /// changes no bit. Each ends where it ends.
+    #[cold]
+    fn splice(&mut self, old: &SampleData, (l, r): (f32, f32), stretch: f32, out_rate: f64) -> (f32, f32) {
+        let declick = (EDGE_DECLICK_SECS as f64 * old.rate as f64).max(1.0);
+        let edge = |left: f64| (left / declick).clamp(0.0, 1.0) as f32;
+        let at = self.pos - self.seam_by;
+        let (a, b) = sinc_read(&old.left, &old.right, at, stretch);
+        let (before, after) = (edge(self.seam_end - at), edge(self.region.1 - self.pos));
+        let new = 1.0 - self.seam;
+        let go = |a: f32, l: f32| a * before + (l * after - a * before) * new;
+        self.seam = (self.seam - 1.0 / (SEAM_SECS * out_rate as f32)).max(0.0);
+        (go(a, l), go(b, r))
     }
 }
 
@@ -790,6 +839,8 @@ pub struct SamplerBank {
     /// Per slot, this sample's FM ratio and filter-FM cutoff factor from
     /// another track (xmod.rs); exactly 1 when nothing drives the slot.
     xmod: [(f32, f32); MAX_SLOTS],
+    /// The reels that edited ones took the place of, until `take_back`.
+    replaced: [Option<Arc<SampleData>>; MAX_SLOTS],
 }
 
 impl SamplerBank {
@@ -804,6 +855,7 @@ impl SamplerBank {
             filt: (0..MAX_SLOTS).map(|_| FiltCoeffs::stale()).collect(),
             counter: 0,
             xmod: [(1.0, 1.0); MAX_SLOTS],
+            replaced: std::array::from_fn(|_| None),
         }
     }
 
@@ -829,6 +881,51 @@ impl SamplerBank {
             None
         };
         self.slots[index] = Some(slot);
+    }
+
+    /// Play an edited take in place of the one on its slot: what sounds goes on
+    /// at the same place of the take. The audio callback may call this; it
+    /// neither makes nor frees anything. The reel comes back while the last one
+    /// it replaced is still here (`take_back`).
+    pub fn change_reel(&mut self, reel: Reel) -> Result<(), Reel> {
+        let index = reel.slot;
+        let Some(slot) = self.slots.get_mut(index).and_then(|s| s.as_mut()) else {
+            return Err(reel);
+        };
+        // (grains are cut at marks that were found when the slot was loaded, and
+        // another recording would be read past its end)
+        let grains = slot.cfg.psola || slot.cfg.formant;
+        let alike = reel.data.rate == slot.data.rate && reel.data.left.len() == reel.data.right.len();
+        if self.replaced[index].is_some() || grains || !alike {
+            return Err(reel);
+        }
+        let by = reel.placed.zero - slot.cfg.placed.map_or(0.0, |p| p.zero);
+        let frames = reel.data.frames() as f64;
+        let end = match slot.cfg.end as f64 * reel.data.rate as f64 {
+            end if end > 0.0 => end.min(frames),
+            _ => frames,
+        };
+        for h in self.heads.iter_mut().filter(|h| h.sounds_on(index)) {
+            (h.seam, h.seam_by, h.seam_end) = (1.0, by, h.region.1);
+            h.pos += by;
+            h.region.1 = end;
+        }
+        slot.cfg.placed = Some(reel.placed);
+        self.replaced[index] = Some(std::mem::replace(&mut slot.data, reel.data));
+        Ok(())
+    }
+
+    /// A reel that was replaced and isn't heard any more.
+    pub fn take_back(&mut self) -> Option<Arc<SampleData>> {
+        let heads = &self.heads;
+        let heard = |slot: usize| heads.iter().any(|h| h.sounds_on(slot) && h.seam > 0.0);
+        let mut old = self.replaced.iter_mut().enumerate();
+        old.find(|(slot, old)| old.is_some() && !heard(*slot))?.1.take()
+    }
+
+    /// Is there still one to take back, now or later?
+    pub fn has_replaced(&self) -> bool {
+        self.replaced.iter().any(Option::is_some)
     }
 
     /// Live per-slot automation. Returns false for non-sampler params so
@@ -1064,6 +1161,9 @@ impl SamplerBank {
             st_grains: [(0.0, 0.0); STRETCH_GRAINS],
             st_live: [false; STRETCH_GRAINS],
             tune_semis: cents / 100.0,
+            seam: 0.0,
+            seam_by: 0.0,
+            seam_end: 0.0,
         };
         cut
     }
@@ -1498,6 +1598,10 @@ impl SamplerBank {
                 }
                 _ => read(h.pos, 1.0),
             }
+            let seam = h.seam > 0.0;
+            if let (true, Some(old)) = (seam, &self.replaced[h.slot]) {
+                (l, r) = h.splice(old, (l, r), stretch, out_rate);
+            }
 
             // The slot's lowpass (coefficients cached per slot, state per
             // head). Bypassed wide-open; the integrator tracks the input
@@ -1521,7 +1625,8 @@ impl SamplerBank {
             // its crossfade makes the seam), so it takes none: a loop
             // ending at the region end -- `loop` alone, or `loop=a:b` up
             // to `end=` -- used to fade to -17 dB on every pass.
-            let edge = if h.looping.is_some() && !h.reverse {
+            // (A seam has both reels' edges in it.)
+            let edge = if h.looping.is_some() && !h.reverse || seam {
                 1.0
             } else {
                 let declick = EDGE_DECLICK_SECS as f64 * src_rate;
@@ -1565,7 +1670,7 @@ impl SamplerBank {
             } else {
                 h.pos >= r1 - 1.0
             };
-            if out_of_tape && h.looping.is_none() {
+            if out_of_tape && h.looping.is_none() && h.seam <= 0.0 {
                 h.stage = Stage::Off;
             }
         }
@@ -1621,6 +1726,58 @@ mod tests {
             },
         );
         bank
+    }
+
+    /// A take of the test's: `ahead` frames of silence, then `sine_reel`'s sine
+    /// from a quarter turn times `turns` on.
+    fn take(ahead: usize, secs: f32, turns: f32) -> Reel {
+        let w = std::f32::consts::TAU * 440.0 / 48000.0;
+        let on = |i: usize| (i as f32 * w + turns * std::f32::consts::FRAC_PI_2).sin() * 0.5;
+        let mut x = vec![0.0; ahead];
+        x.extend((0..(48000.0 * secs) as usize).map(on));
+        let data = Arc::new(SampleData { left: x.clone(), right: x, rate: 48000 });
+        Reel { slot: 0, data, placed: Placed { start: 0.0, zero: ahead as f64 } }
+    }
+
+    #[test]
+    fn an_edited_take_comes_in_without_a_step() {
+        let cfg = || SlotConfig { mode: PlayMode::OneShot, vel_amt: 0.0, gain: 1.0, ..Default::default() };
+        let play = |change: Option<Reel>, n: usize| -> Vec<f32> {
+            let mut bank = bank_with(cfg());
+            bank.note_on(0, 60, 1.0);
+            let mut out: Vec<f32> = (0..9_627).map(|_| bank.render_next(1.0).0).collect();
+            if let Some(reel) = change {
+                assert!(bank.change_reel(reel).is_ok());
+                // (the last one is still being heard)
+                assert!(bank.take_back().is_none() && bank.has_replaced());
+                assert!(bank.change_reel(take(0, 1.0, 0.0)).is_err());
+            }
+            out.extend((0..n).map(|_| bank.render_next(1.0).0));
+            if bank.has_replaced() {
+                assert!(bank.take_back().is_some() && bank.take_back().is_none());
+            }
+            out
+        };
+        let step = |x: &[f32]| x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let plain = play(None, 40_000);
+        // The same take again: the same bits
+        assert!(play(Some(Reel { data: sine_reel(48000, 1.0, 440.0), ..take(0, 1.0, 0.0) }), 40_000) == plain);
+        // and with something put before it: nothing to hear
+        let moved = play(Some(take(700, 1.0, 0.0)), 40_000);
+        let off = plain.iter().zip(&moved).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(off < 1e-3 * PROGRAM_V, "the seam is heard: {off}");
+        // The worst there is, the sine upside down: it swings no faster
+        let turned = play(Some(take(0, 1.0, 2.0)), 40_000);
+        assert!(step(&turned) < 1.1 * step(&plain), "{} after {}", step(&turned), step(&plain));
+        assert!((turned[20_000] + plain[20_000]).abs() < 1e-3 * PROGRAM_V);
+        // Longer and shorter: each to its own end, and then silence
+        let loud = |x: &[f32]| x.iter().any(|x| x.abs() > 0.1 * PROGRAM_V);
+        let long = play(Some(take(0, 1.5, 0.0)), 65_000);
+        assert!(loud(&long[70_000..71_000]) && !loud(&play(None, 65_000)[48_000..]));
+        assert_eq!(long[72_001..].iter().fold(0.0f32, |m, x| m.max(x.abs())), 0.0);
+        let short = play(Some(take(0, 0.1, 0.0)), 40_000);
+        assert!(step(&short) < 1.1 * step(&plain));
+        assert_eq!(short[9_627 + 482..].iter().fold(0.0f32, |m, x| m.max(x.abs())), 0.0);
     }
 
     /// Count rising zero crossings over n samples of the left channel.

@@ -393,6 +393,71 @@ track five fm_from=four fm=2
     assert!(guilty.is_empty(), "allocated: {guilty:?}");
 }
 
+/// An edited take comes into the song that plays: the callback fetches it, goes
+/// over to it and gives the old one back.
+#[cfg(feature = "app")]
+#[test]
+fn an_edited_take_comes_in_without_the_heap() {
+    use patina::tune::splice::{Edit, Splicer, Tray};
+    use patina::tune::{booth, cli::write_wav, plan, PitchSet, Request};
+    use std::sync::{atomic::Ordering, Arc};
+    let name = format!("patina-live-budget-{}.wav", std::process::id());
+    let file = std::env::temp_dir().join(name);
+    let path = file.to_str().unwrap();
+    // A3 with ten overtones, for three seconds
+    let wave = |i: usize| {
+        let turn = std::f32::consts::TAU * 220.0 * i as f32 / 24_000.0;
+        (1..=10).map(|k| (turn * k as f32).sin() / k as f32).sum::<f32>() * 0.2
+    };
+    let sung: Vec<f32> = (0..72_000).map(wave).collect();
+    write_wav(path, &sung, &sung, 24_000).unwrap();
+    let text = format!("set reverb_wet=0\ntrack lead vocal={path}\n");
+    let mut song = parse_song_text(&text).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let vocal = song.vocals.remove(0);
+    let result = vocal.result.unwrap();
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    let mut player = Player::new(&mut vm, song);
+    player.cue().store(true, Ordering::Relaxed);
+    let tray: Arc<Tray> = Arc::default();
+    let (_booth, mut speaker) = booth::open(48_000.0, Arc::clone(&tray));
+    let mut splicer = Splicer::new(tray);
+    // Before it begins, and twice in the middle of its note
+    let mut levels = Vec::new();
+    for (i, up) in [100.0, 1200.0, 300.0].into_iter().enumerate() {
+        let mut req = Request::default();
+        req.defaults.pitch = Some(PitchSet::By(up));
+        let (plans, _) = plan(&result.analysis, &req, &|_| 0.5);
+        assert!(!plans.is_empty(), "no note in the take");
+        let (take, an) = (Arc::clone(&result.take), result.analysis.clone());
+        splicer.ask(Edit { slot: vocal.slot, take, an, plans, at_s: vocal.at_s });
+        while splicer.busy() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!splicer.failed());
+        let (allocations, bytes) = (ALLOCATIONS.get(), LIVE_BYTES.get());
+        let (mut peak, mut crossings, mut last) = (0.0f32, 0, 0.0f32);
+        for _ in 0..600 {
+            speaker.start_block();
+            speaker.meet(&mut vm, &mut player);
+            for _ in 0..64 {
+                player.step(&mut vm);
+                let (l, _) = black_box(speaker.mix(vm.render_next()));
+                peak = peak.max(l.abs());
+                crossings += (last < 0.0 && l >= 0.0) as usize;
+                last = l;
+            }
+        }
+        assert_eq!(ALLOCATIONS.get() - allocations, 0, "edit {i}: the callback allocated");
+        assert_eq!(LIVE_BYTES.get() - bytes, 0, "edit {i}: the callback freed something");
+        assert!(peak > 0.001, "edit {i}: silence");
+        assert!(!vm.sampler.has_replaced(), "edit {i}: the old reel is still there");
+        levels.push(crossings);
+    }
+    // (0.4 s of the first 0.8 are silent, so it is counted by the second and third)
+    assert!(levels[1] > levels[2] * 3 / 2, "the edits are not heard: {levels:?}");
+}
+
 /// A host may send all-sound-off on each of the sixteen channels when it
 /// stops: as many panics between two samples, on every kind of track.
 #[test]

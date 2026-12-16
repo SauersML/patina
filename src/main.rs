@@ -12,6 +12,7 @@ use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
 use patina::tune::booth::{self, Booth, Speaker};
+use patina::tune::splice::Tray;
 use patina::tune::{roll, Vocal};
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
@@ -24,8 +25,8 @@ impl eframe::App for SynthApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
-            if let Some(booth) = self.sound.look() {
-                self.ui.move_tuner_to(booth);
+            if let Some((booth, read)) = self.sound.look() {
+                self.ui.move_tuner_to(booth, read);
             }
             self.ui.set_sound_missing(self.sound.stream.is_none());
             self.scanned_at = Instant::now();
@@ -71,7 +72,7 @@ struct Order {
 impl Order {
     /// An engine for `rate` with everything on it, and the song's vocals. The
     /// window edits their notes; the song plays them as they are in its file
-    /// now.
+    /// now, until an edit comes through the tray.
     fn set_up(&self, rate: f32) -> Result<(VoiceManager, Option<song::Player>, Vec<Vocal>), Box<dyn std::error::Error>> {
         let mut engine = VoiceManager::new(rate, 10); // 10 voices
         let Some(path) = &self.song else {
@@ -129,6 +130,8 @@ struct Sound {
     pulse: Pulse,
     /// The engine's own rate.
     rate: f32,
+    /// Edited takes for the song on this engine.
+    tray: Arc<Tray>,
     /// It stays when the stream goes.
     song: Option<Arc<Mutex<song::Player>>>,
     /// Starts the song (`--play`), once the window has drawn.
@@ -195,8 +198,9 @@ impl Sound {
     /// Once a second. Ask for a sound output if there is none: after 1, 2, 4
     /// and 8 seconds, then about every ten. (ALSA writes to the terminal each
     /// time.) One that asks for nothing any more is gone. A new one plays the
-    /// phrases of this booth.
-    fn look(&mut self) -> Option<Arc<Booth>> {
+    /// phrases of this booth, and if there had to be a new engine too, here are
+    /// the vocals it has read.
+    fn look(&mut self) -> Option<(Arc<Booth>, Option<Vec<Vocal>>)> {
         if self.stream.is_some() {
             if self.pulse.is_gone() {
                 println!("The sound output is gone.");
@@ -217,7 +221,7 @@ impl Sound {
         self.missed += 1;
         if self.missed.is_power_of_two() || self.missed % 10 == 0 {
             match self.come_late() {
-                Ok(booth) => return Some(booth),
+                Ok(found) => return Some(found),
                 Err(e) => self.explain(e),
             }
         }
@@ -246,10 +250,11 @@ impl Sound {
     /// Play on after a gap: a song goes on where it was, at any sample rate.
     /// But an engine that was never heard is full of notes nobody waits for any
     /// more, so there is a new one.
-    fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
+    fn come_late(&mut self) -> Result<(Arc<Booth>, Option<Vec<Vocal>>), Box<dyn std::error::Error>> {
         let output = Output::find()?;
+        let mut read = None;
         if !self.pulse.was_heard() {
-            let (mut engine, player, _) = self.order.set_up(output.rate())?;
+            let (mut engine, player, vocals) = self.order.set_up(output.rate())?;
             {
                 let osc = self.osc.as_ref().map(|osc| osc.lock());
                 let mut vm = self.voice_manager.lock();
@@ -261,10 +266,11 @@ impl Sound {
                 self.rate = output.rate();
             }
             self.put_on(player);
+            (self.tray, read) = (Arc::default(), Some(vocals));
         }
-        let (booth, speaker) = booth::open(output.rate());
+        let (booth, speaker) = booth::open(output.rate(), Arc::clone(&self.tray));
         self.open(output, speaker)?;
-        Ok(booth)
+        Ok((booth, read))
     }
 
     fn put_on(&mut self, player: Option<song::Player>) {
@@ -396,7 +402,8 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
     let (mut engine, player, vocals) = order.set_up(rate)?;
     // (without an output the speaker goes, and the note page is silent)
-    let (booth, speaker) = booth::open(rate);
+    let tray: Arc<Tray> = Arc::default();
+    let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
     let tuner = order.song.as_deref().and_then(|path| {
         roll::Page::open(path, vocals, booth).unwrap_or_else(|e| {
             eprintln!("the tuner stays closed: {e}");
@@ -417,6 +424,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         on: String::new(),
         pulse: Pulse::default(),
         rate,
+        tray,
         song: None,
         cue: None,
         drawn: false,
@@ -493,6 +501,9 @@ fn write_data<T>(
     // (before the song goes on: its drums are pads too)
     vm.nobody_listens = false;
     speaker.start_block();
+    if let Some(player) = player.as_mut() {
+        speaker.meet(&mut vm, player);
+    }
     let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
         let mut engine = || {
@@ -884,7 +895,7 @@ mod tests {
         assert!(!vm.held_note_states().contains(&true), "a key let go in the gap hangs");
         // The next output asks for its first block
         let vm = parking_lot::Mutex::new(vm);
-        let (mut speaker, bell) = (super::booth::open(48_000.0).1, super::Doorbell::default());
+        let (mut speaker, bell) = (super::booth::open(48_000.0, Default::default()).1, super::Doorbell::default());
         super::write_data(&mut [0.0f32; 64], 2, &vm, None, None, None, &mut speaker, &bell, &mut None);
         let mut vm = vm.into_inner();
         vm.note_on(67, 0.8);
@@ -910,12 +921,17 @@ mod tests {
             let song = song::parse_song_text("bpm 120\ntrack beat kit=909\nBD SD BD SD\n").unwrap();
             let mut player = song::Player::new(&mut vm, song);
             player.cue().store(true, Ordering::Relaxed);
-            let (vm, mut speaker, bell) = (Mutex::new(vm), booth::open(48_000.0).1, Doorbell::default());
+            let (vm, bell) = (Mutex::new(vm), Doorbell::default());
+            let (booth, mut speaker) = booth::open(48_000.0, Arc::default());
             let (mut seen, mut heard) = (None, vec![0.0f32; 2 * 48_000 * 3]);
             for block in heard.chunks_mut(2 * 480) {
                 vm.lock().nobody_listens = silence;
                 write_data(block, 2, &vm, Some(&mut player), None, None, &mut speaker, &bell, &mut seen);
             }
+            // (the last block began 10 ms ago, and the song after 0.4 s)
+            assert!((booth.song().unwrap() - 2.59).abs() < 1e-3, "{:?}", booth.song());
+            drop(speaker);
+            assert!(booth.song().is_none(), "a song that nobody plays");
             heard
         };
         let heard = play(true);

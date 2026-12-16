@@ -25,6 +25,7 @@
 //   desk.rs     edits by hand, written into the song's text
 //   roll.rs     the page in the window where the hand makes them
 //   booth.rs    one phrase sung again and played alone, after an edit
+//   splice.rs   the edited take, for the song that is playing
 //
 // The new pitch of a note is its old pitch line moved and reshaped, never
 // a flat line drawn from scratch: target(t) = C + drift x (slow(t) - c)
@@ -45,7 +46,10 @@ pub mod pyin;
 pub mod resynth;
 #[cfg(feature = "app")]
 pub mod roll;
+#[cfg(feature = "app")]
+pub mod splice;
 
+use crate::sampler::{Placed, SampleData};
 use notes::{Curves, Cuts, Note};
 use pyin::PitchTrack;
 use resynth::{Mark, TimeMap};
@@ -1200,6 +1204,11 @@ pub struct Vocal {
     /// Filled once the song has parsed: the take, its analysis and the
     /// corrected reel.
     pub result: Option<VocalResult>,
+    /// A `bounce` of the song hears it, as it was when the song was read.
+    pub bounced: bool,
+    /// Its throat is moved by the deck, in grains cut when the song is read: no
+    /// edited take can come in while it plays.
+    pub in_grains: bool,
 }
 
 pub struct VocalResult {
@@ -1234,6 +1243,22 @@ impl Vocal {
         let b = self.beat_of(secs);
         self.secs_of(b + 1.0 / 16.0) * 16.0 - self.secs_of(b) * 16.0
     }
+}
+
+/// What the song plays of a corrected take that starts at `at_s`, and how much of
+/// it falls before the song (frames). What a first onset moved back pushes before
+/// the take's beat is played before it, but not before the song.
+fn reel_of(corrected: &Corrected, rate: u32, at_s: f64) -> (SampleData, Placed, usize) {
+    let per_s = rate.max(1) as f64;
+    let early = at_s - corrected.lead as f64 / per_s;
+    let start = early.max(0.0);
+    let cut = (((start - early) * per_s).round() as usize).min(corrected.left.len());
+    let reel = SampleData {
+        left: corrected.left[cut..].to_vec(),
+        right: corrected.right[cut..].to_vec(),
+        rate,
+    };
+    (reel, Placed { start, zero: corrected.lead as f64 - cut as f64 }, cut)
 }
 
 /// Tune every vocal track of a parsed song: read the melody written on
@@ -1306,29 +1331,23 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         let (plans, warnings) = plan(&analysis, &v.request, &spb);
         let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
         corrected.warnings = warnings;
-        // what a first onset moved back pushes before the take's beat is
-        // played before it, but not before the song
-        let rate = take.rate.max(1) as f64;
-        let early = at_s - corrected.lead as f64 / rate;
-        let start = early.max(0.0);
-        let cut = (((start - early) * rate).round() as usize).min(corrected.left.len());
+        let (reel, placed, cut) = reel_of(&corrected, take.rate, at_s);
+        let start = placed.start;
         let lost = corrected.left[..cut].iter().chain(&corrected.right[..cut]);
         if lost.fold(0.0f32, |m, x| m.max(x.abs())) > 0.001 {
             corrected.warnings.push(format!(
                 "tune: the first {:.0} ms fall before the song starts and are cut off; a later at= keeps them",
-                1000.0 * cut as f64 / rate
+                1000.0 * cut as f64 / take.rate.max(1) as f64
             ));
         }
         for w in &corrected.warnings {
             song.warnings.push(format!("vocal {}: {}", v.track, w));
         }
-        let reel = crate::sampler::SampleData {
-            left: corrected.left[cut..].to_vec(),
-            right: corrected.right[cut..].to_vec(),
-            rate: take.rate,
-        };
         let secs = reel.frames() as f64 / reel.rate.max(1) as f64;
         song.samplers[v.slot].data = std::sync::Arc::new(reel);
+        song.samplers[v.slot].cfg.placed = Some(placed);
+        let cfg = &song.samplers[v.slot].cfg;
+        v.in_grains = cfg.psola || cfg.formant || crate::song::moves_throat(song, ch);
         let root = song.samplers[v.slot].cfg.root;
         let on = SongEvent {
             time: start,

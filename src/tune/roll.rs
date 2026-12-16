@@ -7,8 +7,10 @@
 //
 // Three things can be done to a note: drag it to another pitch (Shift: in
 // cents), double-click to put it back, Alt-click to cut it. When the hand
-// lets go, the phrase is sung again and played alone. All of it is `tune`
-// lines (desk.rs), and the song file is written by Cmd-S only.
+// lets go, the song that plays gets the edited take (splice.rs). If it comes to
+// the note in a moment, the edit is heard there, and otherwise the phrase is
+// sung again and played alone. All of it is `tune` lines (desk.rs), and the
+// song file is written by Cmd-S only.
 //
 // Seconds here are those of the tuned take, where a note may start earlier
 // or later than it was sung (`Take::map` leads from one to the other).
@@ -17,6 +19,7 @@ use super::booth::{Booth, Part};
 use super::desk::{self, Change, Desk, Saved};
 use super::notes::{self, Note};
 use super::resynth::TimeMap;
+use super::splice::{Edit, Splicer};
 use super::{plan, target_curve, time_map, Analysis, NoteSettings, Pick, PitchSet, Plan};
 use super::{Request, Select, Vocal};
 use crate::panel::{INSET, WELL_TXT, WELL_TXT_HOVER};
@@ -59,6 +62,10 @@ const OPEN_S: f64 = 8.0;
 const MIN_S: f64 = 0.5;
 /// A hand that holds a note still doesn't mean to move it.
 const STILL: f32 = 3.0;
+/// A note that the song comes to within this time is heard there after an
+/// edit, seconds, if it is over no sooner than the take can be sung again.
+const SOON_S: f64 = 3.0;
+const READY_S: f64 = 0.5;
 /// The lowest and the highest pitch a note can be dragged to: C0 and C9.
 const LOWEST: f64 = 1200.0;
 const HIGHEST: f64 = 12000.0;
@@ -95,6 +102,10 @@ struct Take {
     /// The level, smoothed, per frame, and the loudest of it, dB.
     level: Vec<f64>,
     loudest: f64,
+    /// Its slot in the song that is playing, if that can take an edit, and the
+    /// plans the slot got last.
+    deck: Option<usize>,
+    given: Vec<Plan>,
 }
 
 impl Take {
@@ -113,7 +124,38 @@ impl Take {
             map: TimeMap::identity(),
             own: Vec::new(),
             an,
+            deck: (!vocal.in_grains).then_some(vocal.slot),
+            given: result.corrected.plans,
             vocal,
+        })
+    }
+
+    /// The same recording at the same place in the song? Then an edit of the
+    /// one can be played for the other.
+    fn is(&self, other: &Take) -> bool {
+        let (a, b) = (&self.vocal, &other.vocal);
+        (&a.track, a.at_s, &a.beat_secs) == (&b.track, b.at_s, &b.beat_secs)
+            && self.take.rate == other.take.rate
+            && self.take.left == other.take.left
+            && self.take.right == other.take.right
+    }
+
+    /// The song that plays is the one `takes` belong to.
+    fn plays_among(&mut self, takes: &[Take]) {
+        let same = takes.iter().find(|t| t.is(self));
+        (self.deck, self.given) = same.map_or((None, Vec::new()), |t| (t.deck, t.given.clone()));
+    }
+
+    /// What the song that plays doesn't have yet.
+    fn edit(&mut self) -> Option<Edit> {
+        let slot = self.deck.filter(|_| self.plans != self.given)?;
+        self.given = self.plans.clone();
+        Some(Edit {
+            slot,
+            take: Arc::clone(&self.take),
+            an: self.an.clone(),
+            plans: self.plans.clone(),
+            at_s: self.vocal.at_s,
         })
     }
 
@@ -256,6 +298,7 @@ pub struct Page {
     takes: Vec<Take>,
     shown: usize,
     booth: Arc<Booth>,
+    splicer: Splicer,
     /// The second at the left edge, how many are in view, the cents at the
     /// top, and the rows there are.
     from: f64,
@@ -285,6 +328,7 @@ impl Page {
             desk: Desk::open(Path::new(path))?,
             takes,
             shown: 0,
+            splicer: Splicer::new(Arc::clone(booth.tray())),
             booth,
             from: 0.0,
             secs: OPEN_S,
@@ -305,9 +349,17 @@ impl Page {
     }
 
     /// The sound comes from another device now, at a rate of its own. Every
-    /// edit stays as it is; a phrase that was being sung is not heard.
-    pub fn move_to(&mut self, booth: Arc<Booth>) {
+    /// edit stays as it is; a phrase that was being sung is not heard. If a new
+    /// engine plays there, `read` is what it has read in the song file, and it
+    /// gets the edits that aren't in it.
+    pub fn move_to(&mut self, booth: Arc<Booth>, read: Option<Vec<Vocal>>) {
         self.booth = booth;
+        if let Some(vocals) = read {
+            self.splicer = Splicer::new(Arc::clone(self.booth.tray()));
+            let read: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
+            self.takes.iter_mut().for_each(|take| take.plays_among(&read));
+            self.give();
+        }
     }
 
     /// Is there an edit that isn't in the song file?
@@ -342,39 +394,79 @@ impl Page {
                 Err(e) => self.said = e,
             }
         }
+        self.give();
         // the rows only grow, so that nothing moves under the hand
         let span = self.takes[self.shown].span();
         self.span = (self.span.0.min(span.0), self.span.1.max(span.1));
         changed
     }
 
-    fn change(&mut self, change: &Change) {
+    /// Give the song that plays every take it hasn't got as it is now.
+    fn give(&mut self) {
+        for take in &mut self.takes {
+            if let Some(edit) = take.edit() {
+                self.splicer.ask(edit);
+            }
+        }
+    }
+
+    /// True when it was made.
+    fn change(&mut self, change: &Change) -> bool {
         let take = &self.takes[self.shown];
         match self.desk.change(&take.vocal.track, &take.an, change) {
             Ok(true) => {
                 self.follow();
+                return true;
             }
             Ok(false) => {}
             Err(e) => self.said = e,
         }
+        false
+    }
+
+    /// The note around this second of the take, or the nearest one.
+    fn near(&self, secs: f64) -> Option<usize> {
+        let off = |n: &Note| (n.start - secs).max(secs - n.end).max(0.0);
+        let notes = self.takes[self.shown].an.notes.iter().enumerate();
+        Some(notes.min_by(|a, b| off(a.1).total_cmp(&off(b.1)))?.0)
     }
 
     /// Sing the phrase around this second of the take.
     fn sing(&self, secs: f64) {
         let take = &self.takes[self.shown];
-        let off = |n: &Note| (n.start - secs).max(secs - n.end).max(0.0);
-        let notes = take.an.notes.iter().enumerate();
-        let near = notes.min_by(|a, b| off(a.1).total_cmp(&off(b.1)));
-        let part = near.and_then(|(k, _)| Part::of(&take.take, &take.an, &take.plans, k));
+        let part = self.near(secs).and_then(|k| Part::of(&take.take, &take.an, &take.plans, k));
         if let Some(part) = part {
             self.booth.sing(part);
+        }
+    }
+
+    /// The note around this second was edited: hear it in the song, if the song
+    /// comes to it in a moment, or else its phrase alone.
+    fn hear(&self, secs: f64) {
+        let take = &self.takes[self.shown];
+        let soon = |k: usize| {
+            let song = self.booth.song().filter(|_| take.deck.is_some())?;
+            let (now, p) = (song - take.vocal.at_s, &take.plans[k]);
+            Some(p.out_start - now <= SOON_S && p.out_end - now >= READY_S)
+        };
+        if self.near(secs).and_then(soon) == Some(true) {
+            self.booth.stop();
+        } else {
+            self.sing(secs);
         }
     }
 
     fn save(&mut self) {
         match self.desk.save() {
             Ok(Saved::Yes) => {
-                self.said = "Saved. The song plays it when it is opened again.".to_string();
+                let said = if self.takes.iter().any(|t| t.deck.is_none()) {
+                    "Saved. The song plays it when it is opened again."
+                } else if self.takes.iter().any(|t| t.vocal.bounced) {
+                    "Saved. A bounce of it changes when the song is opened again."
+                } else {
+                    "Saved."
+                };
+                self.said = said.to_string();
             }
             Ok(Saved::Changed) => self.ask = true,
             Err(e) => self.said = e,
@@ -412,10 +504,14 @@ impl Page {
         let track = self.takes[self.shown].vocal.track.clone();
         match read {
             Ok(vocals) => {
-                let takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
+                let mut takes: Vec<Take> = vocals.into_iter().filter_map(Take::new).collect();
+                takes.iter_mut().for_each(|take| take.plays_among(&self.takes));
                 if takes.is_empty() {
                     self.said = "The song has no vocal any more.".to_string();
                 } else {
+                    if takes.iter().any(|t| t.deck.is_none()) {
+                        self.said = "The song plays on as it was. Open it again to hear the file.".to_string();
+                    }
                     self.takes = takes;
                 }
             }
@@ -442,6 +538,9 @@ impl Page {
 
     pub fn show(&mut self, ui: &mut egui::Ui) {
         self.finish_reading(ui.ctx());
+        if self.splicer.failed() {
+            self.said = "This take could not be sung. The song goes on as it was.".to_string();
+        }
         let well = ui.available_rect_before_wrap();
         ui.allocate_rect(well, Sense::hover());
         let round = CornerRadius::same(10);
@@ -463,6 +562,8 @@ impl Page {
         self.strip(ui, Rect::from_min_max(pos2(well.left(), well.bottom() - STRIP_H), well.max));
         if self.booth.busy() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
+        } else if self.splicer.busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -568,7 +669,10 @@ impl Page {
         let middle = 0.5 * (n.start + n.end);
         if let Some(to) = drag.to.filter(|to| (to - now).abs() >= 0.5) {
             let pitch = format!("pitch={}", notes::name_of(to));
-            self.change(&Change::Set(drag.note, &[pitch.as_str()]));
+            if self.change(&Change::Set(drag.note, &[pitch.as_str()])) {
+                self.hear(middle);
+                return;
+            }
         }
         self.sing(middle);
     }
@@ -592,11 +696,13 @@ impl Page {
             return;
         };
         let middle = 0.5 * (take.an.notes[k].start + take.an.notes[k].end);
-        if double && before == Some(k) {
-            self.change(&Change::PutBack(k));
-        }
+        let edited = double && before == Some(k) && self.change(&Change::PutBack(k));
         self.clicked = Some(k);
-        self.sing(middle);
+        if edited {
+            self.hear(middle);
+        } else {
+            self.sing(middle);
+        }
     }
 
     /// The second of the take under the pointer, if a cut can be made there.
@@ -909,8 +1015,10 @@ fn draw_label(painter: &Painter, view: &View, p: &Plan) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::super::tests::sing;
+    use super::super::splice::{tests::Stage, Tray};
     use super::super::{booth, cli};
     use super::*;
+    use crate::song::load_song;
     use eframe::egui::{Event, FullOutput, PointerButton, RawInput};
     use std::path::PathBuf;
 
@@ -918,7 +1026,12 @@ pub(crate) mod tests {
 
     /// A booth for a device that never asks for sound.
     fn device() -> Arc<Booth> {
-        let (booth, speaker) = booth::open(24000.0);
+        device_for(Arc::default())
+    }
+
+    /// And one for the engine that this tray belongs to.
+    fn device_for(tray: Arc<Tray>) -> Arc<Booth> {
+        let (booth, speaker) = booth::open(24000.0, tray);
         std::mem::forget(speaker);
         booth
     }
@@ -950,9 +1063,18 @@ pub(crate) mod tests {
         fn text(&self) -> String {
             std::fs::read_to_string(self.path()).unwrap()
         }
+        /// The song with these options, on this beat, with these lines.
+        pub(crate) fn write(&self, options: &str, at: f64, lines: &str) {
+            let take = self.0.join("take.wav");
+            let track = format!("track lead vocal={} at={} {}", take.display(), at, options);
+            std::fs::write(self.path(), format!("bpm 120\nset reverb_wet=0\n{}\n{}", track, lines)).unwrap();
+        }
         pub(crate) fn page(&self) -> Page {
-            let vocals = crate::song::load_song(&self.path()).unwrap().vocals;
-            let page = Page::open(&self.path(), vocals, device()).unwrap().unwrap();
+            self.page_on(device())
+        }
+        fn page_on(&self, booth: Arc<Booth>) -> Page {
+            let vocals = load_song(&self.path()).unwrap().vocals;
+            let page = Page::open(&self.path(), vocals, booth).unwrap().unwrap();
             assert_eq!(page.takes[0].plans.len(), 3, "{:?}", page.takes[0].an.notes);
             page
         }
@@ -1119,7 +1241,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_page_says_whether_it_saved() {
-        const SAVED: &str = "Saved. The song plays it when it is opened again.";
+        const SAVED: &str = "Saved.";
         for by_key in [true, false] {
             let song = Song::new(if by_key { "said-key" } else { "said-button" });
             let mut player = Player::new(song.page());
@@ -1177,7 +1299,7 @@ pub(crate) mod tests {
         player.drag(from, from - vec2(0.0, 2.0 * row), |_| {});
         let (edits, old) = (player.edits(), Arc::clone(&player.page.booth));
         let new = device();
-        player.page.move_to(Arc::clone(&new));
+        player.page.move_to(Arc::clone(&new), None);
         assert!(player.edits() == edits && player.page.unsaved());
         assert!(old.busy() && !new.busy());
         player.wait();
@@ -1186,6 +1308,107 @@ pub(crate) mod tests {
         assert!(new.busy(), "the phrase is not sung for the new device");
         player.press(Modifiers::COMMAND, Key::Z);
         assert!(player.edits().is_empty());
+    }
+
+    /// The splicer is through.
+    fn sung(page: &Page) {
+        for _ in 0..3000 {
+            if !page.splicer.busy() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the splicer is stuck");
+    }
+
+    #[test]
+    fn an_edit_in_the_song_is_what_the_saved_song_plays() {
+        let song = Song::new("splice");
+        let before = song.text();
+        let as_read = Stage::new(&song.path()).play(5.0);
+        for undone in [false, true] {
+            std::fs::write(song.path(), &before).unwrap();
+            let mut stage = Stage::new(&song.path());
+            let mut player = Player::new(song.page_on(device_for(Arc::clone(&stage.tray))));
+            assert!(!player.page.splicer.busy(), "a song that nobody edits gets a take");
+            let (from, row) = (player.note(2), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            if undone {
+                player.press(Modifiers::COMMAND, Key::Z);
+            }
+            sung(&player.page);
+            let heard = stage.play(5.0);
+            assert_eq!(heard == as_read, undone, "undone: {}", undone);
+            player.press(Modifiers::COMMAND, Key::S);
+            assert!(heard == Stage::new(&song.path()).play(5.0), "not what the saved song plays");
+        }
+    }
+
+    #[test]
+    fn an_edit_is_heard_in_the_song_if_that_comes_to_it_soon() {
+        // note 3 is sung from 3.7 s to 4.5 s of the song
+        for (place, alone) in [(f64::NAN, true), (0.0, true), (1.5, false), (3.9, false), (4.2, true), (9.0, true)] {
+            let song = Song::new("soon");
+            let mut player = Player::new(song.page());
+            player.page.booth.song_is_at(place);
+            let (from, row) = (player.note(2), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            assert_eq!(player.page.booth.has_clip(), alone, "the song is at {}", place);
+            // a click asks for the phrase alone, wherever the song is
+            player.wait();
+            let at = player.note(2);
+            player.click(at);
+            assert!(player.page.booth.has_clip());
+            // and the second one, which puts the note back, is an edit
+            player.click(at);
+            assert!(player.edits().is_empty(), "{:?}", player.edits());
+            assert_eq!(player.page.booth.has_clip(), alone, "put back, the song is at {}", place);
+        }
+    }
+
+    #[test]
+    fn a_new_engine_gets_the_edits_that_are_not_in_the_file() {
+        let song = Song::new("engine");
+        let tray: Arc<Tray> = Arc::default();
+        let mut player = Player::new(song.page_on(device_for(Arc::clone(&tray))));
+        let (from, row) = (player.note(2), player.view().row);
+        player.drag(from, from - vec2(0.0, row), |_| {});
+        sung(&player.page);
+        // The output goes before anybody has fetched the take. The next one
+        // plays the same engine, and the take still lies there.
+        player.page.move_to(device_for(Arc::clone(&tray)), None);
+        assert!(!player.page.splicer.busy(), "sung again for nothing");
+        let same = Stage::on(&song.path(), tray).play(5.0);
+        // An engine that was never heard gives way to one that reads the file
+        let read = || Some(load_song(&song.path()).unwrap().vocals);
+        let tray: Arc<Tray> = Arc::default();
+        player.page.move_to(device_for(Arc::clone(&tray)), read());
+        sung(&player.page);
+        let new = Stage::on(&song.path(), tray).play(5.0);
+        player.press(Modifiers::COMMAND, Key::S);
+        let saved = Stage::new(&song.path()).play(5.0);
+        assert!(same == saved, "the take is lost with the output");
+        assert!(new == saved, "the new engine plays the file without the edit");
+        // Now it is in the file, and there is nothing to add
+        player.page.move_to(device(), read());
+        assert!(!player.page.splicer.busy());
+    }
+
+    #[test]
+    fn the_page_says_what_only_the_next_opening_changes() {
+        for (more, said) in [
+            ("bounce b from 0..4 tracks=lead\n", "Saved. A bounce of it changes when the song is opened again."),
+            ("automate lead.smp_formant\n  2\n", "Saved. The song plays it when it is opened again."),
+        ] {
+            let song = Song::new("says");
+            std::fs::write(song.path(), song.text() + more).unwrap();
+            let mut player = Player::new(song.page());
+            let (from, row) = (player.note(2), player.view().row);
+            player.drag(from, from - vec2(0.0, row), |_| {});
+            assert_eq!(player.page.takes[0].deck.is_some(), more.starts_with("bounce"));
+            player.press(Modifiers::COMMAND, Key::S);
+            assert!(player.texts().iter().any(|t| t.0 == said), "{:?}", player.texts());
+        }
     }
 
     #[test]
@@ -1353,6 +1576,8 @@ pub(crate) mod tests {
             let take = &player.page.takes[0];
             assert!(player.page.reading.is_none() && take.vocal.at_beat == 8.0);
             assert!(!player.page.desk.unsaved());
+            // the song that plays has the take elsewhere
+            assert!(take.deck.is_none() && player.page.said.starts_with("The song plays on as it was"));
             if kept {
                 assert_eq!(song.text(), format!("{}{}\n", theirs, mine[0]));
                 assert!(take.own[2]);
