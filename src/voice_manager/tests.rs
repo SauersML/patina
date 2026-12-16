@@ -83,6 +83,53 @@ fn a_finished_note_leaves_silence_not_denormals() {
     }
 }
 
+/// A voice card that breaks falls silent, and the one beside it plays on.
+#[test]
+fn a_broken_card_leaves_its_neighbour_alone() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_sustain(1.0);
+    vm.note_on(45, 1.0);
+    vm.note_on(57, 1.0);
+    run(&mut vm, 0.1);
+    let level = vm.params.osc2_level;
+    vm.voices[0].set_osc_level(1, f32::NAN);
+    vm.render_next();
+    vm.voices[0].set_osc_level(1, level);
+    let after: Vec<_> = (0..9600).map(|_| vm.render_next()).collect();
+    assert!(after.iter().all(|s| s.0.is_finite() && s.1.is_finite()), "it got out");
+    assert!(after[4800..].iter().any(|s| s.0.abs() > 0.01), "the neighbour fell silent too");
+}
+
+/// One sample that isn't a number is silence for that sample. The song goes on
+/// to the same bits, through the strip's filter, the room and the master.
+#[test]
+fn a_broken_sample_stops_at_the_desk() {
+    use crate::song::Param;
+    const BODY: u16 = crate::physical::INSTRUMENT_CHANNEL_BASE;
+    let take = |broken: (f32, f32)| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.set_ahead(0);
+        vm.set_track_mix(BODY, Param::EqLow, 6.0);
+        vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
+        vm.note_on(57, 1.0);
+        let play = |i| {
+            vm.feed_ahead(0, Some(if i == 4800 { broken } else { (0.5, -0.4) }));
+            vm.render_next()
+        };
+        (0..9600).map(play).collect::<Vec<_>>()
+    };
+    let silent = take((0.0, 0.0));
+    assert!(silent[4801..].iter().any(|s| s.0.abs() > 0.01));
+    for broken in [(f32::NAN, 0.1), (0.1, f32::INFINITY), (f32::INFINITY, f32::NEG_INFINITY), (-1e38, 0.0)] {
+        assert!(take(broken) == silent, "{broken:?} gets through");
+    }
+    // everything else passes as it is, to the bit
+    for x in [0.0f32, -0.0, 1e-42, -30.0, 9e5] {
+        let (l, r) = sound((x, -0.5));
+        assert_eq!((l.to_bits(), r), (x.to_bits(), -0.5));
+    }
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
