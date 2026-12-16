@@ -6,8 +6,9 @@
 
 use super::board::{room, zone_of, Board, Convolver, BLOCK, ZONES};
 use super::scale::{hammer_speed, key_scale, stretch_cents, KEYS, KEY_HI, KEY_LO};
-use super::string::{Anvil, Key, Setup};
+use super::string::{Key, Setup};
 use super::{PianoSpec, PnoParams, Preset};
+use crate::hammer::{Anvil, Blow};
 use crate::oscillator::PROGRAM_V;
 use crate::rng::{self, Rng};
 use crate::song::Param;
@@ -174,7 +175,7 @@ impl PianoInstrument {
     }
 
     /// The last blow on a key: peak force and contact time.
-    pub fn last_blow(&self, key: usize) -> super::string::Blow {
+    pub fn last_blow(&self, key: usize) -> Blow {
         self.keys[key - KEY_LO].last
     }
 
