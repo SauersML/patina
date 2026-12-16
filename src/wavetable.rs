@@ -39,7 +39,7 @@ const HARMONICS: usize = 512;
 const LONGEST: usize = 8 * HARMONICS;
 
 /// Where a band starts to fade into the next, as a share of its limit.
-const FADE_FROM: f32 = 0.93;
+const FADE_FROM: f32 = 0.97;
 /// How fast a voice follows `wt_pos`: two poles of this many seconds. A
 /// lane's steps leave no stairs, and a sweep in a sixteenth keeps its shape.
 const GLIDE_S: f32 = 0.003;
@@ -115,7 +115,17 @@ impl Table {
     fn new(shape: Shape) -> Self {
         let sines: Vec<f64> = (0..LONGEST).map(|i| sine(i as f64 / LONGEST as f64)).collect();
         let cycles: Vec<Vec<f64>> = (0..CYCLES)
-            .map(|c| (1..=HARMONICS).map(|k| shape(k as f64, c as f64 / (CYCLES - 1) as f64)).collect())
+            .map(|c| {
+                let place = c as f64 / (CYCLES - 1) as f64;
+                let cycle: Vec<f64> = (1..=HARMONICS).map(|k| shape(k as f64, place)).collect();
+                // As loud as a saw at every place, all harmonics together.
+                // One gain for all bands: a harmonic keeps its level when
+                // its neighbours no longer fit, so a note sounds the same at
+                // every sample rate, and FM doesn't pump it
+                let power: f64 = cycle.iter().map(|a| a * a).sum();
+                let half = 0.5 * (2.0 / (3.0 * power)).sqrt();
+                cycle.iter().map(|a| half * a).collect()
+            })
             .collect();
         let mut bands = Vec::new();
         let (mut top, mut last) = (HARMONICS as f64, usize::MAX);
@@ -133,8 +143,9 @@ impl Table {
     /// The table at `phase` (0..1, a cycle starts at zero and rises) and
     /// `pos` (held to 0..1, not smoothed), for a note that moves on by
     /// `step` cycles a sample, either way. `band` is the caller's note of
-    /// where it read last, 0 to begin with. Every place has the power of a
-    /// saw of -1..1; the peaks of a bright one reach about 4.
+    /// where it read last, 0 to begin with. A low note has the power of a
+    /// saw of -1..1 at every place, with peaks of about 4 at a bright one; a
+    /// high note loses what lies above half the sample rate.
     #[inline]
     pub fn read(&self, band: &mut usize, phase: f64, step: f32, pos: f32) -> f32 {
         // (max first: what is no number reads the first cycle)
@@ -148,7 +159,7 @@ impl Table {
         // (above half the sample rate there is no band left, and no sound)
         let Some(b) = self.bands.get(*band) else { return 0.0 };
         let y = b.read(phase, pos);
-        let fade = (b.limit * step - FADE_FROM) / (1.0 - FADE_FROM);
+        let fade = (b.limit * step - FADE_FROM) * (1.0 / (1.0 - FADE_FROM));
         if fade <= 0.0 {
             return y;
         }
@@ -169,16 +180,12 @@ impl Band {
         for pair in cycles.chunks(2) {
             let mut z = vec![[0.0f64; 2]; len];
             for (part, cycle) in pair.iter().enumerate() {
-                let cycle = &cycle[..harmonics];
-                // As loud as a saw at every place and every pitch
-                let power: f64 = cycle.iter().map(|a| a * a).sum();
-                let half = 0.5 * (2.0 / (3.0 * power)).sqrt();
-                for (i, a) in cycle.iter().enumerate() {
+                for (i, a) in cycle[..harmonics].iter().enumerate() {
                     let (k, turned) = (i + 1, 1 - part);
                     // What the curve takes off a harmonic, given back here
                     let x = k as f64 / len as f64;
                     let curve = sine(0.5 * x) / (std::f64::consts::PI * x);
-                    let a = half * a / (curve * curve * curve * curve);
+                    let a = a / (curve * curve * curve * curve);
                     // Every second one upside down: what is steep in the
                     // cycle lies in its middle, and its ends are calm
                     let a = if i % 2 == 0 { a } else { -a };
@@ -202,10 +209,11 @@ impl Band {
     #[inline]
     fn read(&self, phase: f64, pos: f32) -> f32 {
         let place = pos * (CYCLES - 1) as f32;
-        let cycle = (place as usize).min(CYCLES - 2);
+        // (by way of u32: plain x86-64 has no one instruction to usize)
+        let cycle = (place as u32 as usize).min(CYCLES - 2);
         let between = place - cycle as f32;
         let at = phase * self.len as f64;
-        let i = (at as usize).min(self.len - 1);
+        let i = (at as u32 as usize).min(self.len - 1);
         let x = (at - i as f64) as f32;
         // The cubic B-spline over four points
         let (x2, x3) = (x * x, x * x * x);
@@ -314,7 +322,7 @@ impl Reader {
     #[inline]
     pub fn next(&mut self, own: f32, phase: f64, hz: f32, rate: f32) -> f32 {
         let dt = 1.0 / rate;
-        let k = (dt / GLIDE_S).min(1.0);
+        let k = (dt * (1.0 / GLIDE_S)).min(1.0);
         // (arrived for good, or it would creep down among the denormals)
         let follow = |at: f32, to: f32| if (to - at).abs() < 1e-6 { to } else { at + (to - at) * k };
         self.mid = follow(self.mid, self.target);
@@ -331,7 +339,7 @@ impl Reader {
             return new;
         }
         let old = read(self.was);
-        self.fade += dt / SWAP_S;
+        self.fade += dt * (1.0 / SWAP_S);
         self.out = self.fade < 1.0;
         old + (new - old) * self.fade.min(1.0)
     }
@@ -407,13 +415,31 @@ mod tests {
         }
     }
 
+    /// The same note at four times the rate, as under FM or in a song at
+    /// 192 kHz, has the same harmonics.
+    #[test]
+    fn a_note_sounds_the_same_at_every_rate() {
+        for (name, _) in TABLES {
+            let t = table(name).unwrap();
+            for (note, pos) in [(60, 0.4), (60, 1.0), (84, 0.4), (84, 1.0), (100, 0.7), (100, 1.0)] {
+                let turns = turns(note) / 4;
+                let once = spectrum(&play(t, 4 * turns, |_| pos));
+                let four = spectrum(&play(t, turns, |_| pos));
+                for k in (1..).take_while(|k| k * 4 * turns < N * 7 / 20) {
+                    let db = 10.0 * (once[k * 4 * turns] / four[k * turns]).log10();
+                    assert!(db.abs() < 0.1, "{name}, note {note}, {pos}, harmonic {k}: {db:.2} dB");
+                }
+            }
+        }
+    }
+
     /// A note gliding up four octaves through all the bands stays free of
     /// clicks: no sample is further from its neighbours' line than in held notes.
     #[test]
     fn a_glide_crosses_the_bands_without_a_click() {
         let bend = |x: &[f32]| x.windows(3).map(|w| (w[0] - 2.0 * w[1] + w[2]).abs()).fold(0.0f32, f32::max);
         let t = table("yawn").unwrap();
-        let held = [48, 60, 72, 84, 96].map(|n| bend(&play(t, turns(n), |_| 1.0))).into_iter().fold(0.0, f32::max);
+        let held = (48..=96).map(|n| bend(&play(t, turns(n), |_| 1.0))).fold(0.0, f32::max);
         let (mut phase, mut band) = (0.0f64, 0);
         let glide: Vec<f32> = (0..2 * N)
             .map(|i| {

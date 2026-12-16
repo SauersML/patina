@@ -65,7 +65,7 @@ track bass
 E1:1.5 E1:0.5 G1:0.5 E1:0.5 B1:1 | C2:1.5 C2:0.5 B1:0.5 G1:0.5 A1:1
 set bass.wt=yawn bass.mono=1 bass.cutoff=6000
 automate bass.wt_pos
-0.05 (0.85:0.5@smooth 0.05:1@smooth 0.6:0.25 0.05:0.25 0.9:1@smooth 0.05:0.5@smooth)x2
+0.05 (0.85:0.5@smooth 0.05:1@smooth 0.6:0.25 0.05:0.25 0.9:1@smooth 0.05:1@smooth)x2
 ```
 
 - `yawn`, the only table so far, is hollow and shut at 0 and wide open at 1. It is made from a formula, in `src/wavetable.rs`.
