@@ -326,14 +326,15 @@ track three
   A3:1
 track four
   A3:1
-track five
+track five fm_from=four fm=2
   A3:1
 ";
     // (with those five it's fourteen tracks: as many as the engine's list of
     // sounding tracks holds before it grows, which a key must not make it do)
     let mut guilty = Vec::new();
     // (the piano is off its preset, so it strings each key anew at its first note)
-    let kinds = ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand"];
+    // (five is under another track's FM, which its cards run oversampled for)
+    let kinds = ["beat", "growl", "bells", "lead", "bass", "tape", "steel", "fiddle", "grand", "five"];
     // (the last: from one sound to the next while keys are down)
     for name in kinds.into_iter().chain(["growl,lead,tape,steel"]) {
         let mut song = parse_song_text(SONG).unwrap();

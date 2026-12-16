@@ -83,7 +83,7 @@ struct FmOversample {
 impl FmOversample {
     fn new(fm_mean_k: f32) -> Self {
         Self {
-            on: true,
+            on: false,
             prev_pitch: f32::NAN,
             fm_mean_k: 1.0 - (1.0 - fm_mean_k).powf(1.0 / FM_OS as f32),
             down1: crate::tape::Halfband::new(),
@@ -1170,10 +1170,20 @@ impl Voice {
         os.down2.down(a, b)
     }
 
+    /// Make what `set_fm_oversample` turns on. A song does it as it loads,
+    /// for every card, because the turning on happens on the audio thread.
+    pub fn ready_for_fm(&mut self) {
+        let mean_k = self.fm_mean_k;
+        self.fm_os.get_or_insert_with(|| Box::new(FmOversample::new(mean_k)));
+    }
+
     /// Whether this card plays a track another track FMs (xmod.rs): its
     /// oscillators then run oversampled. The decimators start settled on
     /// the card's last output, so turning it on does not click.
     pub fn set_fm_oversample(&mut self, on: bool) {
+        if on {
+            self.ready_for_fm();
+        }
         let last = self.prev_prefilter;
         match self.fm_os.as_mut() {
             Some(os) if os.on != on => {
@@ -1182,13 +1192,7 @@ impl Voice {
                     os.prime(last);
                 }
             }
-            Some(_) => return,
-            None if on => {
-                let mut os = Box::new(FmOversample::new(self.fm_mean_k));
-                os.prime(last);
-                self.fm_os = Some(os);
-            }
-            None => return,
+            _ => return,
         }
         for o in &mut self.oscs {
             o.set_oversample(if on { FM_OS as u32 } else { 1 });
