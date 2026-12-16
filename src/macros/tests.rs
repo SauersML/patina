@@ -4,8 +4,8 @@ use crate::voice_manager::VoiceManager;
 
 const PATCH: &str = "\
 detune 0
-macro growl 0.25: cutoff 200..3200, shaper 0..24, gain 1..0.5
-macro air: reverb_wet 0.1..0.5 smooth, resonance 0.4..0.1
+macro growl=0.25 cutoff=200..3200 shaper=0..24 gain=1..0.5
+macro air reverb_wet=0.1..0.5@smooth resonance=0.4..0.1
 decay 0.3
 ";
 
@@ -31,8 +31,8 @@ fn a_saved_patch_keeps_its_macros() {
     near(vm.params.cutoff, 400.0);
     near(vm.params.shaper, 6.0);
     let text = crate::patch::serialize(&vm.params);
-    assert!(text.contains("macro growl 0.25: cutoff 200..3200, shaper 0..24, gain 1..0.5\n"), "{text}");
-    assert!(text.contains("macro air 0: reverb_wet 0.1..0.5 smooth, resonance 0.4..0.1\n"), "{text}");
+    assert!(text.contains("macro growl=0.25 cutoff=200..3200 shaper=0..24 gain=1..0.5\n"), "{text}");
+    assert!(text.contains("macro air=0 reverb_wet=0.1..0.5@smooth resonance=0.4..0.1\n"), "{text}");
 
     Param::Macro1.apply(&mut vm, 0.75);
     let text = crate::patch::serialize(&vm.params);
@@ -90,7 +90,7 @@ fn a_macro_on_the_keys_is_its_knobs_turned() {
         (x.iter().map(|s| s.0 * s.0).sum::<f32>() / 4800.0).sqrt()
     };
     let still = "detune 0\nsustain 1\nfilter_sustain 0\nlfo_filter 0\nlfo_pitch 0\n";
-    let mut turned = engine(&format!("{still}macro growl: cutoff 200..3200, gain 1..0.5\n"));
+    let mut turned = engine(&format!("{still}macro growl cutoff=200..3200 gain=1..0.5\n"));
     turned.note_on(40, 0.8);
     let before = settled(&mut turned);
     Param::Macro1.apply(&mut turned, 0.5);
@@ -108,7 +108,7 @@ fn a_macro_on_the_keys_is_its_knobs_turned() {
 #[test]
 fn a_turn_makes_no_click() {
     let jump = |turn: bool| {
-        let mut vm = engine("waveform 0\ndetune 0\nosc2_level 0\nosc3_level 0\nsub 0\nsustain 1\nmacro m 1: osc1_level 0.3..1\n");
+        let mut vm = engine("waveform 0\ndetune 0\nosc2_level 0\nosc3_level 0\nsub 0\nsustain 1\nmacro m=1 osc1_level=0.3..1\n");
         vm.note_on(48, 0.8);
         run(&mut vm, 24000);
         if turn {
@@ -126,11 +126,11 @@ fn a_turn_makes_no_click() {
 #[test]
 fn the_wheel_turns_the_macro_that_asks_for_it() {
     let sound = |word: &str, wheel: f32, knob: f32| {
-        let mut vm = engine(&format!("lfo_rate 5\nmacro open 0.5{word}: cutoff 300..4800\n"));
+        let mut vm = engine(&format!("lfo_rate 5\nmacro open=0.5{word} cutoff=300..4800\n"));
         Param::Macro1.apply(&mut vm, knob);
         vm.set_mod_wheel(wheel);
         let text = crate::patch::serialize(&vm.params);
-        assert!(text.contains(&format!("macro open {knob}{word}: cutoff 300..4800\n")), "{text}");
+        assert!(text.contains(&format!("macro open={knob}{word} cutoff=300..4800\n")), "{text}");
         vm.note_on(40, 0.8);
         run(&mut vm, 6000)
     };
@@ -138,6 +138,37 @@ fn the_wheel_turns_the_macro_that_asks_for_it() {
     assert!(sound(" wheel", 0.5, 0.0) == sound(" wheel", 0.0, 0.5));
     assert!(sound(" wheel", 0.0, 0.5) == sound("", 0.0, 0.5));
     assert!(sound("", 1.0, 0.5) != sound("", 0.0, 0.5), "the vibrato is gone");
+}
+
+/// The wheel's vibrato is 75 cents on top of the patch's own, to the bit, in
+/// every patch that doesn't put a macro there: on the panel, on a track, and
+/// after a patch that does.
+#[test]
+fn a_patch_without_the_word_keeps_its_vibrato() {
+    let sound = |channel: u16, before: &str, patch: &str, wheel: f32, cents: f32| {
+        let mut vm = engine(before);
+        let text = format!("lfo_rate 5\n{patch}lfo_pitch {cents}\n");
+        crate::patch::load(&mut vm, &text).unwrap();
+        if channel > 0 {
+            vm.set_channel_params(channel, crate::song::params_from_patch(before).unwrap());
+            vm.set_channel_params(channel, crate::song::params_from_patch(&text).unwrap());
+        }
+        vm.set_mod_wheel(wheel);
+        vm.note_on_channel(40, 0.8, channel);
+        run(&mut vm, 6000)
+    };
+    let (none, some, wheel) = ("", "macro a cutoff=400..900\n", "macro a wheel cutoff=400..900\n");
+    for channel in [0, 1] {
+        for before in [none, wheel] {
+            for patch in [none, some] {
+                assert!(sound(channel, before, patch, 1.0, 0.0) == sound(channel, before, patch, 0.0, 75.0));
+                assert!(sound(channel, before, patch, 1.0, 0.0) != sound(channel, before, patch, 0.0, 0.0));
+            }
+        }
+        // (and the word takes it away: how fast the LFO runs is not heard)
+        let slow = format!("{wheel}lfo_rate 2\n");
+        assert!(sound(channel, none, wheel, 1.0, 0.0) == sound(channel, none, &slow, 1.0, 0.0));
+    }
 }
 
 /// A patch without macros is untouched by all this, and one whose macros stay
@@ -153,8 +184,8 @@ fn a_macro_at_rest_is_the_plain_patch() {
         run(&mut vm, 2000)
     };
     let plain = sound("cutoff 400\nshaper 6\nresonance 0.4\n");
-    assert!(plain == sound("macro growl 0.5: cutoff 100..1600, shaper 0..12\nresonance 0.4\n"));
-    assert!(plain == sound("macro a 1: cutoff 9000..400 lin, resonance 0.1..0.4\nshaper 6\n"));
+    assert!(plain == sound("macro growl=0.5 cutoff=100..1600 shaper=0..12\nresonance 0.4\n"));
+    assert!(plain == sound("macro a=1 cutoff=9000..400@lin resonance=0.1..0.4\nshaper 6\n"));
 }
 
 /// In a song the macro of a track's patch has a lane by its name, and a
@@ -162,8 +193,8 @@ fn a_macro_at_rest_is_the_plain_patch() {
 #[test]
 fn a_song_turns_a_macro_by_its_name() {
     let song = crate::song::parse_song_text(
-        "bpm 120\ntrack bass vel=0.8\nC2:4 C2:4\nmacro bass.growl 0.2: cutoff 200..3200, gain 1..0.5\n\
-         macro room: reverb_wet 0..0.6\nautomate bass.growl\n0.2 1:4\nautomate room\n0 1:8\n",
+        "bpm 120\ntrack bass vel=0.8\nC2:4 C2:4\nmacro bass.growl=0.2 cutoff=200..3200 gain=1..0.5\n\
+         macro room reverb_wet=0..0.6\nautomate bass.growl\n0.2 1:4\nautomate room\n0 1:8\n",
     );
     let song = song.unwrap();
     let channel = song.tracks[0].1;
@@ -180,9 +211,27 @@ fn a_song_turns_a_macro_by_its_name() {
     assert_eq!(last(Param::Macro1, 0), Some(1.0));
     near(last(Param::Cutoff, channel).unwrap(), 200.0 * 16f32.powf(0.2));
     let err = |line: &str| crate::song::parse_song_text(&format!("track bass\nC2:4\n{line}\n")).err().unwrap();
-    assert!(err("macro bass.growl: reverb_wet 0..1").contains("shared by every track"));
-    assert!(err("macro lead.growl: cutoff 200..900").contains("no track named 'lead'"));
+    assert!(err("macro bass.growl reverb_wet=0..1").contains("shared by every track"));
+    assert!(err("macro lead.growl cutoff=200..900").contains("no track named 'lead'"));
     assert!(err("automate bass.growl").contains("growl"));
+}
+
+/// A patch made for the keys may move the reverb. In a song that is every
+/// track's: the macro leaves it alone there, and a song that turns it is told.
+#[test]
+fn a_tracks_macro_leaves_alone_what_all_share() {
+    let mut wiring = Wiring::default();
+    wiring.add("macro far=0.5 reverb_wet=0..1 cutoff=300..900").unwrap();
+    let kept: Vec<Param> = wiring.only(|p| p.reaches_track(1)).moves(Param::Macro1).map(|w| w.param).collect();
+    assert!(kept == [Param::Cutoff]);
+    let warned = |more: &str| {
+        let text = format!("track bass patch=growler\nC2:4\n{more}");
+        let song = crate::song::parse_song_text(&text).unwrap();
+        song.warnings.iter().filter(|w| w.contains("bass.room doesn't move reverb_wet")).count()
+    };
+    assert_eq!(warned(""), 0);
+    assert_eq!(warned("automate bass.growl\n0 1:4\n"), 0);
+    assert_eq!(warned("automate bass.room\n0 1:4\n"), 1);
 }
 
 /// A lane on a macro and one on a knob it moves: neither wins. The knob's lane
@@ -192,7 +241,7 @@ fn a_song_turns_a_macro_by_its_name() {
 fn a_lane_on_a_macro_and_one_on_its_knob_share_it() {
     let lanes = ["automate cutoff\n400 1000:0.5\n", "automate growl\n0.25 0.5:0.5\n"];
     let play = |first: usize| {
-        let text = format!("bpm 120\ntrack a\nC4:1\nmacro growl 0.25: cutoff 200..3200\n{}{}", lanes[first], lanes[1 - first]);
+        let text = format!("bpm 120\ntrack a\nC4:1\nmacro growl=0.25 cutoff=200..3200\n{}{}", lanes[first], lanes[1 - first]);
         let mut vm = engine("sustain 1\n");
         let mut player = crate::song::Player::new(&mut vm, crate::song::parse_song_text(&text).unwrap());
         vm.note_on(40, 0.8);
@@ -226,9 +275,9 @@ fn a_lane_on_a_macro_and_one_on_its_knob_share_it() {
 #[test]
 fn a_song_with_macros_is_the_same_on_every_number_of_threads() {
     let song = crate::song::parse_song_text(
-        "bpm 140\ntrack bass\nC2:4 C2:4\nmacro bass.growl: cutoff 200..3200, gain 1..0.5\n\
-         track pluck string\n(C4:0.5)x16\nmacro pluck.dull: str_damp 0.1..0.8, release 0.05..0.5, reverb_send 0..0.7\n\
-         macro room 0.3: reverb_wet 0..0.6\nautomate bass.growl\n0 1:6\nautomate pluck.dull\n0 1:7\n\
+        "bpm 140\ntrack bass\nC2:4 C2:4\nmacro bass.growl cutoff=200..3200 gain=1..0.5\n\
+         track pluck string\n(C4:0.5)x16\nmacro pluck.dull str_damp=0.1..0.8 release=0.05..0.5 reverb_send=0..0.7\n\
+         macro room=0.3 reverb_wet=0..0.6\nautomate bass.growl\n0 1:6\nautomate pluck.dull\n0 1:7\n\
          automate room\n0.3 1:8\n",
     )
     .unwrap();
@@ -274,7 +323,7 @@ fn every_card_knob_turns() {
             x.extend(run(&mut vm, 3000));
             x
         };
-        let macro_line = format!("macro m: {} {from}..{to}", def.name);
+        let macro_line = format!("macro m {}={from}..{to}", def.name);
         let far = |a: &[(f32, f32)], b: &[(f32, f32)]| {
             a.iter().zip(b).map(|(a, b)| (a.0 - b.0).abs()).fold(0.0, f32::max)
         };
@@ -290,30 +339,31 @@ fn every_card_knob_turns() {
 fn a_wrong_line_says_what_is_wrong() {
     let said = |line: &str| {
         let mut wiring = Wiring::default();
-        wiring.add("macro first: cutoff 200..900").unwrap();
+        wiring.add("macro first cutoff=200..900").unwrap();
         wiring.add(line).expect_err(line)
     };
     for (line, word) in [
         ("macro", "a macro reads"),
         ("macro growl", "a macro reads"),
-        ("macro growl 2: drive 1..2", "0 to 1"),
-        ("macro first: drive 1..2", "already"),
-        ("macro drive: drive 1..2", "name of a knob"),
-        ("macro Growl: drive 1..2", "small letters"),
-        ("macro growl: wobble 1..2", "no knob 'wobble'"),
-        ("macro growl: drive 3", "from where to where"),
-        ("macro growl: resonance 0..99", "goes from"),
-        ("macro growl: cutoff 300..400", "on a macro already"),
-        ("macro growl: waveform 0..3", "switch"),
-        ("macro growl: unison 1..4", "when a note starts"),
-        ("macro growl: volume 0..1", "gain"),
-        ("macro growl: drive 1..2 wavy", "no curve"),
-        ("macro growl: drive 1..2 exp shaper 0..3", "comma"),
-        ("macro growl:", "knob is missing"),
+        ("macro growl=2 drive=1..2", "0 to 1"),
+        ("macro first drive=1..2", "already"),
+        ("macro drive drive=1..2", "name of a knob"),
+        ("macro Growl drive=1..2", "small letters"),
+        ("macro growl wobble=1..2", "no knob 'wobble'"),
+        ("macro growl drive=3", "from where to where"),
+        ("macro growl resonance=0..99", "goes from"),
+        ("macro growl cutoff=300..400", "on a macro already"),
+        ("macro growl waveform=0..3", "switch"),
+        ("macro growl unison=1..4", "when a note starts"),
+        ("macro growl volume=0..1", "gain"),
+        ("macro growl drive=1..2@wavy", "no curve"),
+        ("macro growl drive=1..2 shaper 0..3", "cutoff=200..6000"),
+        ("macro growl=0.2 wheel", "a macro reads"),
+        ("macro growl: drive=1..2", "small letters"),
     ] {
         let text = said(line);
         assert!(text.contains(word), "`{line}` says: {text}");
     }
-    let err = crate::song::params_from_patch("cutoff 300\n\nmacro x: nothing 0..1\n").err().unwrap();
+    let err = crate::song::params_from_patch("cutoff 300\n\nmacro x nothing=0..1\n").err().unwrap();
     assert!(err.contains("line 3"), "{err}");
 }

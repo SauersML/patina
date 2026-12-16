@@ -1,11 +1,11 @@
 // Macros: one knob that moves the whole sound. A patch (or a song, with the
 // track's name in front) says what it moves, from where to where:
 //
-//   macro growl 0.4: cutoff 200..6000 exp, shaper 0..24, resonance 0.5..0.1
+//   macro growl=0.4 cutoff=200..6000@exp shaper=0..24 resonance=0.5..0.1
 //
 // The number is where the macro starts, 0 if there is none; a range holds the
 // knob's places at 0 and at 1, and a curve word is a lane's (without one, the
-// knob's own taper). `macro growl 0.4 wheel: ...` puts it on the mod wheel as
+// knob's own taper). `macro growl=0.4 wheel ...` puts it on the mod wheel as
 // well, which takes it from where it is turned to 1, and which then no longer
 // does vibrato.
 //
@@ -55,9 +55,9 @@ pub fn is_line(line: &str) -> bool {
 }
 
 /// The name in a macro's line.
-fn name_in(line: &str) -> &str {
-    let head = line.split(':').next().unwrap_or("");
-    head.split_whitespace().nth(1).unwrap_or("")
+pub fn name_in(line: &str) -> &str {
+    let head = line.split_whitespace().nth(1).unwrap_or("");
+    head.split('=').next().unwrap_or("")
 }
 
 /// A list of fixed size: a patch is copied on the audio thread.
@@ -311,21 +311,19 @@ impl Wiring {
         self.macros.iter().any(|m| m.wheel)
     }
 
-    /// Read `macro NAME [START] [wheel]: KNOB FROM..TO [CURVE], ...`.
+    /// Read `macro NAME[=START] [wheel] KNOB=FROM..TO[@CURVE] ...`.
     pub fn add(&mut self, line: &str) -> Result<(), String> {
-        let usage = "a macro reads `macro growl 0.4: cutoff 200..6000, shaper 0..24`";
-        let (head, list) = line.split_once(':').ok_or(usage)?;
-        let mut words = head.split_whitespace().skip(1);
-        let name = words.next().ok_or(usage)?;
-        let (mut start, mut wheel) = (0.0, false);
-        for word in words {
-            if word == "wheel" {
-                wheel = true;
-                continue;
-            }
-            start = number(word)
-                .filter(|x| (0.0..=1.0).contains(x))
-                .ok_or_else(|| format!("'{word}': a macro starts at a number from 0 to 1"))?;
+        let usage = "a macro reads `macro growl=0.4 cutoff=200..6000 shaper=0..24`";
+        let mut words = line.split_whitespace().skip(1);
+        let head = words.next().ok_or(usage)?;
+        let (name, start) = head.split_once('=').unwrap_or((head, "0"));
+        let start = number(start)
+            .filter(|x| (0.0..=1.0).contains(x))
+            .ok_or_else(|| format!("{head}: a macro starts at a number from 0 to 1"))?;
+        let (wheel, knobs): (Vec<&str>, Vec<&str>) = words.partition(|&w| w == "wheel");
+        let wheel = !wheel.is_empty();
+        if knobs.is_empty() {
+            return Err(usage.into());
         }
         if self.find(name).is_some() {
             return Err(format!("there is a macro '{name}' already"));
@@ -335,7 +333,7 @@ impl Wiring {
         }
         let slot = self.macros.len() as u8;
         self.macros.push(Macro { name: Name::new(name)?, start, wheel }, "macros in one patch")?;
-        for item in list.split(',').map(str::trim) {
+        for item in knobs {
             let wire = read_wire(slot, item).map_err(|e| format!("macro {name}, `{item}`: {e}"))?;
             if self.wires.iter().any(|w| w.param == wire.param) {
                 return Err(format!("macro {name}: {} is on a macro already", wire.param.name()));
@@ -377,11 +375,11 @@ impl Wiring {
             let knobs: Vec<String> = self
                 .moves(param)
                 .map(|w| {
-                    let curve = w.curve.map_or(String::new(), |c| format!(" {}", c.name()));
-                    format!("{} {}..{}{curve}", w.param.name(), w.from, w.to)
+                    let curve = w.curve.map_or(String::new(), |c| format!("@{}", c.name()));
+                    format!("{}={}..{}{curve}", w.param.name(), w.from, w.to)
                 })
                 .collect();
-            text.push_str(&format!("macro {} {at}{wheel}: {}\n", name.as_str(), knobs.join(", ")));
+            text.push_str(&format!("macro {}={at}{wheel} {}\n", name.as_str(), knobs.join(" ")));
         }
         text
     }
@@ -402,32 +400,28 @@ fn number(text: &str) -> Option<f32> {
 }
 
 fn read_wire(slot: u8, item: &str) -> Result<Wire, String> {
-    let mut words = item.split_whitespace();
-    let knob = words.next().ok_or("a knob is missing")?;
+    let (knob, way) = item.split_once('=').ok_or("a knob and its range read `cutoff=200..6000`")?;
     let param = Param::from_name(knob).ok_or_else(|| format!("there is no knob '{knob}'"))?;
     if let Some(why) = fixed(param) {
         return Err(format!("{knob} {why}"));
     }
-    let range = words.next().unwrap_or("");
+    let (range, curve) = way.split_once('@').map_or((way, None), |(range, curve)| (range, Some(curve)));
     let (from, to) = range
         .split_once("..")
         .and_then(|(from, to)| Some((number(from)?, number(to)?)))
-        .ok_or_else(|| format!("from where to where? `{knob} {}..{}`", param.range().0, param.range().1))?;
+        .ok_or_else(|| format!("from where to where? `{knob}={}..{}`", param.range().0, param.range().1))?;
     let (lo, hi) = param.accepts();
     if !(lo..=hi).contains(&from) || !(lo..=hi).contains(&to) {
         return Err(format!("{knob} goes from {lo} to {hi}"));
     }
-    let curve = match words.next() {
+    let curve = match curve {
         Some(word) => {
             let curve = Shape::from_name(word);
             Some(curve.ok_or_else(|| format!("'{word}' is no curve: lin, exp, log, smooth or step"))?)
         }
         None => None,
     };
-    match words.next() {
-        Some(word) => Err(format!("what is '{word}'? Between two knobs there is a comma")),
-        None => Ok(Wire { slot, param, from, to, curve }),
-    }
+    Ok(Wire { slot, param, from, to, curve })
 }
 
 /// Where `param` is heard: where it stands in `p`, moved by the macro it is

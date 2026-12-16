@@ -2133,7 +2133,7 @@ mod tests {
         let names = || macros::PARAMS[..3].iter().map(|&p| unit.title(unit.id_of(p).unwrap())).collect::<Vec<_>>();
         let named = ["Growl", "Hi mid", "Macro 3"];
         assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
-        let patch = "macro growl 0.4: cutoff 200..6000\nmacro hi_mid: eq_mid 0..6\n";
+        let patch = "macro growl=0.4 cutoff=200..6000\nmacro hi_mid eq_mid=0..6\n";
         unit.set_wiring(Wiring::of_patch(patch).unwrap());
         assert_eq!(names(), named);
         unsafe {

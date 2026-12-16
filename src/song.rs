@@ -295,12 +295,12 @@
 //   automate cutoff
 //     400 8000:16@exp R:8 400:4@smooth
 //
-//   macro bass.growl 0.2: cutoff 200..3200 exp, gain 1..0.6
+//   macro bass.growl=0.2 cutoff=200..3200@exp gain=1..0.6
 //   automate bass.growl   # one knob that moves many (macros.rs): each
 //     0.2 1:16            # from its place at 0 to its place at 1, the
 //                         # start 0.2. The macros of a patch= file have
 //                         # lanes by their names too. Without a track:
-//                         # macro room: reverb_wet 0..0.5
+//                         # macro room reverb_wet=0..0.5
 //
 //   automate bpm          # the tempo itself is a lane: ritardando,
 //     170 90:16@smooth    # accelerando, half-time snaps — beats keep
@@ -2080,8 +2080,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 }
             }
             "macro" => {
-                // `macro bass.growl 0.3: cutoff 200..6000, gain 1..0.7`
-                let name = line.split([' ', '\t', ':']).filter(|w| !w.is_empty()).nth(1).unwrap_or("");
+                // `macro bass.growl=0.3 cutoff=200..6000 gain=1..0.7`
+                let name = crate::macros::name_in(line);
                 let track = name.split_once('.').map(|(track, _)| track);
                 let on = |knob: &str| track.map_or(knob.to_string(), |t| format!("{t}.{knob}"));
                 let channel = match track {
@@ -4550,6 +4550,23 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
     for (channel, wiring) in macros {
+        // (a patch played on the keys may turn what in a song is everybody's)
+        let turned = |m: Param, start: f32| {
+            let on_it = |e: &SongEvent| matches!(e.kind, EventKind::Param { param, value, channel: c } if (param, c) == (m, channel) && value != start);
+            events.iter().any(on_it)
+        };
+        for (m, name, start) in wiring.macros().filter(|_| channel != 0) {
+            let shared: Vec<&str> = wiring.moves(m).map(|w| w.param).filter(|p| !p.reaches_track(channel)).map(Param::name).collect();
+            if !shared.is_empty() && turned(m, start) {
+                let track = track_channels.iter().find(|t| t.1 == channel).map_or("", |t| &t.0);
+                warnings.push(format!(
+                    "{track}.{0} doesn't move {1}, which every track shares; a macro without a track's name can: `macro all_{0} {2}=...`",
+                    name.as_str(),
+                    shared.join(" and "),
+                    shared[0]
+                ));
+            }
+        }
         match channels.get_mut((channel as usize).wrapping_sub(1)) {
             Some(p) => (p.wiring, p.macros) = (wiring, wiring.starts()),
             None => mix.macros.push((channel, wiring)),
