@@ -333,6 +333,9 @@ struct Track {
     /// Where its fader stands at the start, and whether the song moves it.
     fader: f32,
     rides: bool,
+    /// When the song has it at less than 1/50 of its highest: a fade from or
+    /// to nothing.
+    down: Vec<Range<f64>>,
     /// Its `stereo=`, and whether the song sets its EQ.
     stereo: f32,
     eq: bool,
@@ -505,6 +508,16 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         (at, later.into_iter().chain(set).any(|(_, v)| v != at))
     };
     let fader = |channel: u16| knob(Param::TrackGain, channel);
+    let down = |channel: u16| -> Vec<Range<f64>> {
+        let set = song.events.iter().filter_map(|e| match e.kind {
+            EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.time - zero, value)),
+            _ => None,
+        });
+        let set: Vec<(f64, f32)> = set.collect();
+        let top = set.iter().map(|s| s.1).fold(0.0, f32::max);
+        let until = |k: usize| set.get(k + 1).map_or(f64::INFINITY, |s| s.0);
+        set.iter().enumerate().filter(|(_, s)| s.1 < 0.02 * top).map(|(k, s)| s.0..until(k)).collect()
+    };
     // Those that something else listens to: a duck's key, an exciter, a route
     let mix = &song.mix;
     let mut feeds: Vec<u16> = mix.duck_keys.iter().map(|k| k.1.channel).collect();
@@ -529,6 +542,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
                 }),
             fader: fader(*channel).0,
             rides: fader(*channel).1,
+            down: down(*channel),
             stereo: knob(Param::TrackStereo, *channel).0,
             eq: sets(|p, _| matches!(p, Param::EqLow | Param::EqMid), Some(*channel)),
             feeds: feeds.contains(channel),
@@ -940,6 +954,7 @@ mod tests {
             kick: kit_for_channel(t.1).is_some(),
             fader: 1.0,
             rides: false,
+            down: Vec::new(),
             stereo: 1.0,
             eq: false,
             feeds: false,
@@ -1287,6 +1302,19 @@ mod tests {
         assert_eq!([fader(""), fader("bus mix duck=0.1\n")], [(1.0, false); 2]);
         assert_eq!(fader("bus mix gain=0.8\n"), (0.8, false));
         assert_eq!(fader("bus mix\nautomate mix.gain\n0.2 1:4\n"), (0.2, true));
+    }
+
+    /// A track that fades in from nothing is meant to begin without a sound.
+    #[test]
+    fn a_fade_from_nothing_has_no_silent_notes() {
+        let silent = |lane: &str| {
+            let text = format!("bpm 120\ntail 1\ntrack a\n(A4:0.5)x32\nautomate a.gain\n{lane}\n");
+            let heard = hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default(), None);
+            heard.account().silent[0].len()
+        };
+        assert_eq!(silent("0 1:16@smooth"), 0);
+        // nor has one that is taken out for a while
+        assert_eq!([silent("1 R:4 0 R:4 1"), silent("1")], [0, 0]);
     }
 
     #[test]

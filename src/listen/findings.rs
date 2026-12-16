@@ -380,10 +380,11 @@ impl Heard {
             .collect()
     }
 
-    /// When track `t` starts something.
+    /// When track `t` starts something, its own fader being up.
     fn starts(&self, t: usize) -> impl Iterator<Item = f64> + '_ {
-        let channel = self.tracks[t].channel;
-        self.onsets.iter().filter(move |o| o.0 == channel).map(|o| o.1)
+        let t = &self.tracks[t];
+        let up = move |at: &f64| !t.down.iter().any(|r| r.contains(at));
+        self.onsets.iter().filter(move |o| o.0 == t.channel).map(|o| o.1).filter(up)
     }
 
     fn drowned_attacks(&self, attacks: &[Vec<(f64, Attack)>], hidden: &[Hidden], out: &mut Vec<Finding>) {
