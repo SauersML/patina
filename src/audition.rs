@@ -382,7 +382,9 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         // the synth's own pedal, one for every keyboard track: a key lifted
         // over it is still held
         let mut foot = false;
-        let keyboard = |ch: u16| instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none();
+        let keyboard = |ch: u16| {
+            !deck(ch) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
+        };
         let mut tuned: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
