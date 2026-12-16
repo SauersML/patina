@@ -1,0 +1,62 @@
+name: lab-plug-otter
+# plug-otter: four small commits for Logic, each tested by itself, then the Audio Unit with Apple's validator (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-5"]
+jobs:
+  each:
+    strategy:
+      fail-fast: false
+      matrix:
+        back: [1, 2, 3, 4]
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The commit
+        run: |
+          git checkout -q --detach HEAD~${{ matrix.back }}
+          git log --oneline -1
+      - name: The Audio Unit
+        run: cargo test --no-default-features --features au --lib -- au:: editor:: mac_view:: pages:: panel:: host_params:: aupreset::
+      - name: The plug-in
+        run: cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params::
+      - name: The app
+        run: cargo test --lib --bins -- host_params:: logic:: sounds:: aupreset:: macros::
+      - name: The bank as files
+        if: matrix.back <= 2
+        run: |
+          cargo run --bin patina -- --sounds "$RUNNER_TEMP/bank"
+          python3 -m json.tool "$RUNNER_TEMP/bank/patina.json" > /dev/null
+          for f in "$RUNNER_TEMP"/bank/*.aupreset; do plutil -lint -s "$f" || exit 1; done
+          ls -l "$RUNNER_TEMP/bank"
+          if cargo run --bin patina -- --sounds "$RUNNER_TEMP/bank"; then echo "it wrote over a full folder"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        if: matrix.back == 2
+        with:
+          name: bank
+          path: ${{ runner.temp }}/bank
+  unit:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Patina Test with groups, both halves, with Apple's validator
+        run: |
+          git log --oneline -6
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          PATINA_TEST=1 scripts/bundle-au.sh --ship
+      - name: Fingerprints
+        run: |
+          shasum -a 256 target/bundled/Patina-Test-AudioUnit-macos.zip
+          shasum -a 256 "$HOME/Library/Audio/Plug-Ins/Components/Patina Test.component/Contents/MacOS/Patina"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-test
+          path: target/bundled/Patina-Test-AudioUnit-macos.zip
