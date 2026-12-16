@@ -1010,7 +1010,8 @@ automate pad.cutoff
         assert_eq!(lanes, [("Growl", "macro2", 25.0)]);
         // (the strip's knobs stand where the macros have them at the start)
         let moved = ["loud moves gain in the song and not here", "growl moves dist in the song and not here"];
-        assert_eq!(v.left_out, [&["dist 0.125"], &moved[..]].concat());
+        assert_eq!(v.left_out[..1], ["dist 0.125"]);
+        assert_eq!(v.left_out[1..], moved);
         let json = folder(&song, "test", None, None).unwrap().json;
         assert!(json.contains(r#""Loud": "50%", "Growl": "25%""#), "{json}");
 
