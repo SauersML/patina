@@ -37,6 +37,9 @@ pub(super) struct Snare {
     low_k: f32,
     snap: TwoPole,
     top: TwoPole,
+    /// Noise has the same power at every rate, so at a high one less of it
+    /// falls where the wires are.
+    noise_gain: f32,
     accent: f32,
     shaper: AdaaTanh,
     carry: Carry,
@@ -71,6 +74,7 @@ impl Snare {
             snap: TwoPole::new(sample_rate, 4000.0, 1.0),
             // Recorded 909 snares have little above 11 kHz
             top: TwoPole::new(sample_rate, 9000.0, 1.0),
+            noise_gain: (sample_rate / 48000.0).sqrt(),
             accent: 0.0,
             shaper: AdaaTanh::new(),
             carry: Carry::new(sample_rate),
@@ -89,19 +93,35 @@ impl Snare {
 
     /// TUNE moves both shells, 150 to 225 Hz for the lower one.
     pub(super) fn set_tune(&mut self, v: f32) {
-        self.tune = knob(self.tune, v);
+        let v = knob(self.tune, v);
+        if v == self.tune {
+            return;
+        }
+        self.tune = v;
         self.f0 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune);
     }
 
     /// TONE darkens the wires: a low-pass from 1.8 to 12 kHz.
     pub(super) fn set_tone(&mut self, v: f32) {
-        self.tone = knob(self.tone, v);
-        let hz = 1800.0 * (12000.0f32 / 1800.0).powf(self.tone);
+        let v = knob(self.tone, v);
+        if v == self.tone {
+            return;
+        }
+        self.tone = v;
+        self.open_the_wires();
+    }
+
+    /// Strength rides the tone: a ghost note's wires are darker, not only
+    /// quieter, so a fading roll reads as a drummer and not as a fader (CHOICE).
+    fn open_the_wires(&mut self) {
+        let tone = self.tone * (0.5 + 0.5 * self.accent);
+        let hz = 1800.0 * (12000.0f32 / 1800.0).powf(tone);
         self.tone_k = 1.0 - (-TAU * hz / self.sample_rate).exp();
     }
 
     pub(super) fn trigger(&mut self, vel: f32) {
         self.accent = accent_of(vel);
+        self.open_the_wires();
         self.carry.catch();
         // The trigger resets both oscillators, so their attacks stay in step.
         self.phase1 = 0.0;
@@ -131,7 +151,7 @@ impl Snare {
         let drum = shells * vca(self.amp) * (1.0 + self.bite);
 
         fade(&mut self.noise_env, self.noise_coef);
-        self.noise_lp += self.tone_k * (self.top.process(noise).0 - self.noise_lp);
+        self.noise_lp += self.tone_k * (self.top.process(noise * self.noise_gain).0 - self.noise_lp);
         self.noise_low += self.low_k * (self.noise_lp - self.noise_low);
         let rattle = 1.2 * (self.noise_lp - self.noise_low) + 2.0 * self.snap.process(self.noise_lp).1;
 
@@ -148,14 +168,27 @@ mod tests {
     const SR: f32 = 48000.0;
 
     fn hit(vel: f32) -> Vec<f32> {
-        let mut dm = DrumMachine::new(SR);
-        dm.trigger(DrumVoice::Snare, vel);
-        (0..SR as usize / 2).map(|_| dm.render_next().0).collect()
+        roll(SR, vel, 1)
+    }
+
+    /// So many hits, half a second each.
+    fn roll(sr: f32, vel: f32, hits: usize) -> Vec<f32> {
+        let mut dm = DrumMachine::new(sr);
+        let mut x = Vec::new();
+        for _ in 0..hits {
+            dm.trigger(DrumVoice::Snare, vel);
+            x.extend((0..sr as usize / 2).map(|_| dm.render_next().0));
+        }
+        x
     }
 
     /// Energy in the octave around `hz`, in dB (a two-pole band-pass).
     fn octave(x: &[f32], hz: f32) -> f32 {
-        let g = (std::f32::consts::PI * hz / SR).tan();
+        octave_at(SR, x, hz)
+    }
+
+    fn octave_at(sr: f32, x: &[f32], hz: f32) -> f32 {
+        let g = (std::f32::consts::PI * hz / sr).tan();
         let k = std::f32::consts::FRAC_1_SQRT_2;
         let a = 1.0 / (1.0 + g * (g + k));
         let (mut band, mut low, mut sum) = (0.0f32, 0.0f32, 0.0f32);
@@ -178,6 +211,26 @@ mod tests {
         let (hole, wires) = (octave(&x, 1400.0), octave(&x, 7000.0));
         assert!(wires > hole + 1.5, "1.4 kHz at {hole:.1} dB, 7 kHz at {wires:.1} dB");
         assert!(octave(&x, 200.0) > wires, "and the drum is still the loudest");
+    }
+
+    /// White noise spreads thinner at a high rate; the wires must not.
+    #[test]
+    fn the_wires_are_as_loud_at_every_rate() {
+        // Twice the samples in the same time is 3 dB more sum
+        let wires = |sr: f32| octave_at(sr, &roll(sr, 1.0, 8), 6000.0) - 10.0 * (sr / SR).log10();
+        let (now, twice) = (wires(SR), wires(2.0 * SR));
+        assert!((twice - now).abs() < 1.5, "{now:.1} dB at 48 kHz, {twice:.1} at 96");
+    }
+
+    /// The same noise in both, so only the strength differs.
+    #[test]
+    fn a_soft_hit_has_darker_wires() {
+        let slope = |vel| {
+            let x = hit(vel);
+            octave(&x[2400..], 9000.0) - octave(&x[2400..], 3000.0)
+        };
+        let (soft, hard) = (slope(0.3), slope(1.0));
+        assert!(hard > soft + 0.5, "9 against 3 kHz: soft {soft:.1} dB, hard {hard:.1}");
     }
 
     /// The drum stops well before its wires do.
