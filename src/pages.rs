@@ -1142,8 +1142,9 @@ impl Panel {
     }
 
     /// The echo's repeats over two and a half seconds: when each comes and how
-    /// loud it is. An echo by the beat stands as it is at 120, since the panel
-    /// isn't told the tempo.
+    /// loud it is. An echo by the beat stands among five beats, whatever the
+    /// tempo. (Only the song knows when it is slow enough to halve a long one,
+    /// `echo::delay_s`.)
     fn repeats(&mut self, ui: &mut egui::Ui, stage: Stage) {
         let window = stage.boxed(940.0, 64.0, 392.0, 140.0);
         let painter = ui.painter();
@@ -1157,6 +1158,14 @@ impl Panel {
         let color = if worn.contains(&true) { TOUCH } else { DULL };
         let ground = [inner.left_bottom(), inner.right_bottom()];
         painter.line_segment(ground, Stroke::new(1.0_f32, WELL_LINE));
+        if beats > 0.0 {
+            // (two and a half seconds are five beats at 120)
+            for beat in 1..5 {
+                let x = inner.left() + beat as f32 / 5.0 * inner.width();
+                let line = [pos2(x, inner.top()), pos2(x, inner.bottom())];
+                painter.line_segment(line, Stroke::new(1.0_f32, WELL_LINE));
+            }
+        }
         let stroke = |at: f32, level: f32, color: Color32| {
             let foot = inner.left_bottom() + vec2(at / 2.5 * inner.width(), 0.0);
             let head = foot - vec2(0.0, level * inner.height());
