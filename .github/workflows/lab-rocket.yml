@@ -95,10 +95,10 @@ jobs:
       fail-fast: false
       matrix: { os: [ubuntu-24.04, windows-latest] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-        with: { ref: 0db8e29292b9cc83b6c4647fc5782bc75a3cce0b }
+        with: { ref: d430f645982246187c40a7713be91846c98fe359 }
       - uses: dtolnay/rust-toolchain@stable
       - run: |
           py=python3; [ "$RUNNER_OS" = Windows ] && py=python
@@ -115,6 +115,32 @@ jobs:
             echo "== all terms"; cat out/*/packages.txt | grep -oE '^[^ ]+ [0-9][^ ]*: [^,]+' | sed 's/^[^:]*: //' | sort | uniq -c | sort -rn
           fi
           wc -c out/*/*; exit $failed
+      # The app as build.yml packs it, with its own words: is the folder in the download, and does it name all
+      # that was compiled?
+      - name: the app, packed for real
+        if: always()
+        run: |
+          mkdir -p target/bundled out/real
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q > /dev/null; sudo apt-get install -y -q libasound2-dev python3-yaml > /dev/null
+            job=test-linux step="The app" py=python3
+          else
+            python -m pip install -q pyyaml
+            export PYTHONUTF8=1 job=bundle step="The app (Windows)" py=python
+          fi
+          $py -c 'import sys, yaml; print(next(x["run"] for x in yaml.safe_load(open(".github/workflows/build.yml", encoding="utf-8"))["jobs"][sys.argv[1]]["steps"] if x.get("name") == sys.argv[2]))' "$job" "$step" | tr -d '\r' > app.sh
+          cat app.sh
+          bash -eo pipefail app.sh > out/real/log.txt 2>&1 && echo "packed" || { failed=$?; tail -30 out/real/log.txt; exit $failed; }
+          tail -4 out/real/log.txt
+          cp target/bundled/Patina-app-* out/real/
+          if [ "$RUNNER_OS" = Linux ]; then tar -tzvf out/real/Patina-app-linux.tar.gz; else 7z l out/real/Patina-app-windows.zip; fi
+          export LC_ALL=C
+          sed -nE 's/^ *Compiling ([^ ]+) v([^ ]+).*/\1 \2/p' out/real/log.txt | sort -u > out/real/compiled.txt
+          tr -d '\r' < target/release/licenses/packages.txt | sed '/^=====/,$d' | sed -nE 's/^([^ ]+ [0-9][^ ]*): .*/\1/p' | sort -u > out/real/listed.txt
+          wc -l out/real/compiled.txt out/real/listed.txt
+          echo "== compiled, not in the list"; comm -23 out/real/compiled.txt out/real/listed.txt | paste -sd, -
+          echo "== in the list, not compiled"; comm -13 out/real/compiled.txt out/real/listed.txt | paste -sd, -
+          echo "== fonts"; grep -h -E '^The font ' target/release/licenses/packages.txt; grep -c 'SIL OPEN FONT LICENSE Version 1.1 - 26' target/release/licenses/packages.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "licences-${{ matrix.os }}", path: out }
