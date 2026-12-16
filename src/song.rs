@@ -5639,9 +5639,9 @@ fn parse_note(s: &str) -> Result<u8, String> {
     }
 
     let octave = rest
-        .parse::<i32>()
+        .parse::<i8>()
         .map_err(|_| format!("invalid octave '{}'", rest))?;
-    let midi = (octave + 1) * 12 + semitone;
+    let midi = (octave as i32 + 1) * 12 + semitone;
     if !(0..=127).contains(&midi) {
         return Err(format!("note '{}' out of MIDI range", s));
     }

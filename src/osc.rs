@@ -1034,6 +1034,7 @@ mod tests {
             packet("/patina/on", &[I(1), F(f32::NAN)]),
             packet("/patina/on", &[I(1), I(200)]),
             packet("/patina/on", &[I(1), S("H9")]),
+            packet("/patina/on", &[I(1), S("A2147483647")]),
             packet("/patina/on", &[I(1), I(60), F(0.8), S("cutoff")]),
             packet("/patina/on", &[I(1), I(60), F(0.8), S("reverb_wet"), F(0.5)]),
             packet("/patina/play", &[I(60), F(0.8), F(-1.0)]),
