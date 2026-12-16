@@ -50,9 +50,7 @@ impl Face for EditorState {
     }
 
     fn let_go(&mut self) {
-        if let Some(knob) = self.active_gesture.take() {
-            self.host.end_gesture(knob);
-        }
+        self.panel.let_go();
     }
 }
 
