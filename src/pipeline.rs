@@ -458,7 +458,8 @@ mod tests {
         track beat kit=909\n(BD CH SD CH)x1\n\
         track hats kit=909\n(CH:0.5 CH:0.5)x4\n\
         bus keys tracks=pad,lead gain=0.8 eq_high=2\n\
-        bus mix shape=xxx.\n";
+        bus mix shape=xxx. eq_low=2\n\
+        automate mix.eq_high\n0 3:4\n";
 
     #[test]
     fn threads_are_bit_identical() {

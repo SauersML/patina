@@ -3406,6 +3406,41 @@ fn the_mix_bus_takes_the_glitch_lanes() {
     assert!(ra == rb);
 }
 
+/// `bus mix eq_low=` is a track's own EQ across the finished mix: after
+/// every effect, ahead of the output stage and of the mix's own gate. At
+/// 0 dB it is out.
+#[test]
+fn the_mix_bus_has_an_eq() {
+    // (with the tape driven: the last effect that bends the sound)
+    let base = "bpm 120\ntail 0\nautomate tape_drive\n0.5\n\
+                track bass gain=0.5\nC2:4\ntrack lead gain=0.5\nC6:4\n";
+    let render = |tail: &str| -> Vec<(f32, f32)> {
+        let song = parse_song(&format!("{base}{tail}")).unwrap();
+        render_offline(&song, 48000.0).take(96000).collect()
+    };
+    let plain = render("");
+    assert!(plain == render("bus mix eq_low=0 eq_high=0\n"), "at 0 dB it is out");
+    // the finished mix, taken back from the output stage's tanh, through
+    // the same EQ by hand
+    let mut eq = crate::inserts::Eq3::new(48000.0);
+    eq.set(crate::inserts::EqKnob::LowGain, -9.0);
+    eq.set(crate::inserts::EqKnob::HighGain, 4.0);
+    let set = render("bus mix eq_low=-9 eq_high=4\n");
+    let ridden = render("bus mix\nautomate mix.eq_low\n-9\nautomate mix.eq_high\n4\n");
+    let mut moved = 0.0f32;
+    for (i, (p, s)) in plain.iter().zip(&set).enumerate() {
+        let (l, r) = eq.process(p.0.atanh(), p.1.atanh());
+        let off = (l.tanh() - s.0).abs().max((r.tanh() - s.1).abs());
+        assert!(off < 1e-5, "sample {i}: off by {off}");
+        moved = moved.max((p.0 - s.0).abs());
+    }
+    assert!(moved > 0.01, "and it does something: {moved}");
+    assert!(set == ridden, "a lane turns the same knob");
+    // a shut gate stays shut: at 30 Hz the EQ would ring on behind it
+    let gated = render("bus mix eq_low=9 eq_low_freq=30 shape=x.x.x.x.\n");
+    assert!(frames_rms(&gated, 0.40, 0.48, 48000.0) < 1e-4);
+}
+
 /// What a bus line refuses, each with a reason.
 #[test]
 fn bus_lines_say_what_is_wrong() {
@@ -3417,10 +3452,10 @@ fn bus_lines_say_what_is_wrong() {
         ("bus music tracks=pad\nC4\n", "a bus plays no notes"),
         ("bus music\n", "bus music needs its tracks"),
         ("bus mix tracks=pad\n", "takes no tracks="),
-        ("bus mix eq_low=3\n", "bus mix takes gain, the duck and the shape"),
+        ("bus mix pan=0.3\n", "bus mix takes gain, the EQ, the duck and the shape"),
         ("bus music tracks=pad cutoff=300\n", "unknown bus option 'cutoff=300'"),
         ("bus music tracks=pad\nautomate music.cutoff\n300\n", "is a bus"),
-        ("bus mix\nautomate mix.eq_low\n3\n", "is the whole mix"),
+        ("bus mix\nautomate mix.pan\n0.3\n", "is the whole mix"),
         ("bus music tracks=pad duck=0.5 duck_from=music\n", "'music' is a bus"),
         ("bus pad tracks=kick\n", "already names a track"),
     ] {
