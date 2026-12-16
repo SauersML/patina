@@ -1011,18 +1011,25 @@ pub struct LevelKey {
     n: u32,
     /// 0 to 1.
     pub depth: f32,
+    /// The most a dip may deepen in one sample when no `duck_attack=` is set:
+    /// 5 ms for all of it. A loud note out of silence is read as loud within a
+    /// sample, and nothing covers the click that would make in a held pad.
+    pub quickest: f32,
 }
 
 impl LevelKey {
-    /// From none to all of the dip. Wide enough that a soft note still pulls
-    /// and that the depth doesn't flutter with every syllable, narrow enough
-    /// that breath and room, some 30 dB under a sung note, pull nothing.
+    /// From none to all of the dip. In recordings of 40 solo singers
+    /// (vocadito) the soft notes lie some 11 dB under the loud ones, and the
+    /// loudest tenth of the rests some 27: wide enough for the first, narrow
+    /// enough to leave out most of the second.
     pub const SPAN_DB: f32 = 24.0;
-    /// `duck_level=` when nobody says.
-    pub const FULL_DB: f32 = -24.0;
+    /// `duck_level=` when nobody says. From the same 40 takes: here each of
+    /// them gets at least 0.6 of the dip on average while it is sung, and 0.18
+    /// is left in the rests; at -24 eight of them got less than half.
+    pub const FULL_DB: f32 = -33.0;
 
     pub fn new(sample_rate: f32) -> Self {
-        Self { square: 0.0, k: crate::smoothing::approach(0.02, sample_rate), n: 0, depth: 0.0 }
+        Self { square: 0.0, k: crate::smoothing::approach(0.02, sample_rate), n: 0, depth: 0.0, quickest: 1.0 / (0.005 * sample_rate) }
     }
 
     /// One sample of the source, at bus scale.
