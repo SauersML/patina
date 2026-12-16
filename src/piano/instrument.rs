@@ -625,6 +625,23 @@ mod tests {
         assert!(changed > 0, "the knobs must have moved something");
     }
 
+    /// At the highest rate a host may ask for, every key is built and voiced,
+    /// and sounds.
+    #[test]
+    fn all_keys_play_at_the_highest_rate() {
+        let sr = crate::MAX_SAMPLE_RATE as f32;
+        let mut p = PianoInstrument::new(&PianoSpec { preset: Preset::Felt, temper: None }, sr);
+        for key in KEY_LO..=KEY_HI {
+            p.note_on(key as u8, 0.0, 0.7);
+        }
+        let peak = (0..sr as usize / 50).fold(0.0f32, |peak, _| {
+            let (l, r) = p.render();
+            assert!(l.is_finite() && r.is_finite());
+            peak.max(l.abs()).max(r.abs())
+        });
+        assert!(peak > 1e-3, "peak {peak}");
+    }
+
     /// Left alone it falls silent and stops costing anything.
     #[test]
     fn it_comes_to_rest() {
