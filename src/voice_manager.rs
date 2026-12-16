@@ -1827,6 +1827,8 @@ struct LastNote {
     cv: f32,
     /// When it was struck, on the clock of `samples_rendered`.
     at: u64,
+    /// The age of its cards.
+    age: u64,
 }
 
 /// Whose last note a note on `channel` glides from: its own track's. The voices
@@ -3274,14 +3276,19 @@ impl VoiceManager {
         // Glide starts from the track's most recently played note, mono-synth
         // style — EXCEPT within a chord: notes struck together (within
         // ~25 ms) must not swoop in formation from one pitch, which was
-        // the old glissando-comedy bug. Chord members start in tune.
+        // the old glissando-comedy bug. Chord members start in tune, and
+        // the first one, which couldn't know, lands when the second comes.
         let chord_window = (self.sample_rate * 0.025) as u64;
-        let struck = LastNote { cv: crate::voice::note_cv(note) + cents / 1200.0, at: self.samples_rendered };
-        let glide_from = self
-            .last_notes
-            .insert(glide_hand(channel), struck)
-            .filter(|last| self.samples_rendered.wrapping_sub(last.at) >= chord_window)
-            .map(|last| last.cv);
+        let struck = LastNote { cv: crate::voice::note_cv(note) + cents / 1200.0, at: self.samples_rendered, age };
+        let glide_from = match self.last_notes.insert(glide_hand(channel), struck) {
+            Some(last) if self.samples_rendered.wrapping_sub(last.at) < chord_window => {
+                for voice in self.voices.iter_mut().filter(|v| v.age() == last.age) {
+                    voice.end_glide();
+                }
+                None
+            }
+            last => last.map(|last| last.cv),
+        };
 
         let chan_params = self.channel_patch(channel);
 
