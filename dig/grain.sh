@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Grain changes with the bursting-plate fix. By how much, and would a looser limit leave it alone and still stop the bursts?
+# Does the leading line take energy a small plate should keep (the hard A5)? Then: by how much does Grain change with the
+# bursting-plate fix, and would a looser limit leave it alone and still stop the bursts?
 #   JOBS=4 bash dig/grain.sh WORKDIR     in a full clone; one release build, one debug test build; writes WORKDIR/result.txt
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -10,13 +11,13 @@ export CARGO_BUILD_JOBS=$J CARGO_TARGET_DIR="$W/target"
 OUT="$W/result.txt"; : > "$OUT"
 say() { echo "$*" | tee -a "$OUT"; }
 cd "$REPO" || exit 1
-for t in the_look_at_every_note the_look_at_the_long_ring; do
+for t in the_look_at_the_leading the_look_at_every_note the_look_at_the_long_ring; do
   cargo test --no-default-features --lib -- "$t" --nocapture > "$W/$t.log" 2>&1
   say "=== $t: $(grep '^test result' "$W/$t.log" || echo 'DID NOT RUN')"
   grep '^SUM' "$W/$t.log" | tee -a "$OUT"
   grep -A2 'panicked at' "$W/$t.log" | tee -a "$OUT"
   grep -A12 '^error' "$W/$t.log" | head -60 | tee -a "$OUT"
-  grep 'GRID\|RING' "$W/$t.log" | tee -a "$OUT"
+  grep 'GRID\|RING\|LEAD' "$W/$t.log" | tee -a "$OUT"
 done
 cargo build --release --no-default-features --example bounce > "$W/build.log" 2>&1 \
   || { say "DID NOT RUN: bounce did not build"; grep -A12 '^error' "$W/build.log" | head -60 | tee -a "$OUT"; exit 1; }

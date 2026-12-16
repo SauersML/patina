@@ -80,6 +80,9 @@ pub static OLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
 // (FAST: the gifts forgotten as fast as in the first version. NONE: no gifts.)
 pub static FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static NONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// (FREE: no leading at all. SLOW: the housekeeping of every 64 samples comes this many times later.)
+pub static FREE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub static SLOW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 // (LIMIT, or PLATE_LENT=0.1: another limit than LENT)
 pub static LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 fn lent() -> f64 {
@@ -102,6 +105,9 @@ struct Look {
     broke: u32,
     refused: u64,
     most_given: f64,
+    /// what the leading took and gave, all of it, in shares of the energy at that moment
+    taken: f64,
+    gave: f64,
 }
 impl Drop for PlateInstrument {
     fn drop(&mut self) {
@@ -112,8 +118,8 @@ impl Drop for PlateInstrument {
         k.starts.sort_by(f64::total_cmp);
         let at = |x: f64| k.starts.get(((k.starts.len() as f64 - 1.0) * x) as usize).copied().unwrap_or(0.0);
         eprintln!(
-            "LOOK {:?} root {:?} modes {} hard {}: {} blows; {} fed themselves (by up to x{:.1}), {} broke; the stretching started {} times, with a jump in energy of x{:.2} (median), x{:.2} (most); refused {}; share of the gifts up to {:.4}",
-            self.spec.metal, self.spec.root, self.modes.len(), self.p.hard, k.blows, k.fed, k.most_fed, k.broke, k.starts.len(), at(0.5), at(1.0), k.refused, k.most_given
+            "LOOK {:?} root {:?} modes {} hard {}: {} blows; {} fed themselves (by up to x{:.1}), {} broke; the stretching started {} times, with a jump in energy of x{:.2} (median), x{:.2} (most); refused {}; share of the gifts up to {:.4}; in all, the leading took {:.3} and gave {:.3}",
+            self.spec.metal, self.spec.root, self.modes.len(), self.p.hard, k.blows, k.fed, k.most_fed, k.broke, k.starts.len(), at(0.5), at(1.0), k.refused, k.most_given, k.taken, k.gave
         );
     }
 }
@@ -985,7 +991,7 @@ impl PlateInstrument {
                 self.configure(i);
             }
         }
-        if n % 64 != 0 {
+        if n as usize % (64 * SLOW.load(std::sync::atomic::Ordering::Relaxed)) != 0 {
             return;
         }
         let modes = self.modes.clone();
@@ -1129,7 +1135,7 @@ impl PlateInstrument {
             // hard swings too fast for psi to follow: sqrt(2 V) stays above
             // it, and led after it without end psi fed the plate until it
             // burst. So the leading may take energy, and give only a little.
-            if q.last > 0.0 {
+            if q.last > 0.0 && !FREE.load(std::sync::atomic::Ordering::Relaxed) {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
                 if !(gift <= 0.0 || q.given + gift < lent()) {
@@ -1137,6 +1143,11 @@ impl PlateInstrument {
                 }
                 if old() || !(gift > 0.0 && NONE.load(std::sync::atomic::Ordering::Relaxed)) && (gift <= 0.0 || q.given + gift < lent()) {
                     q.psi = led;
+                    if gift > 0.0 {
+                        self.look.gave += gift;
+                    } else {
+                        self.look.taken -= gift;
+                    }
                     q.given = (q.given + gift).max(0.0);
                     self.look.most_given = self.look.most_given.max(q.given);
                 }
@@ -1299,6 +1310,57 @@ mod tests {
         }
         LIMIT.store(0, Relaxed);
         NONE.store(false, Relaxed);
+    }
+
+    /// (lab only) glass-gnome's question: does the leading take what the plate should keep? Each blow at 48 kHz, and at
+    /// four times that with the same modes, where psi can follow: what is left at 1.5 s of the energy at 0.2 s.
+    #[test]
+    fn the_look_at_the_leading() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut blows = vec![(60, 0.5, 4.0, 0.8), (64, 0.5, 4.0, 0.8), (64, 0.5, 10.0, 0.8), (70, 0.5, 10.0, 0.8), (60, 0.2, 10.0, 0.8)];
+        blows.extend([0.79f32, 0.8, 0.81].map(|vel| (81u8, 0.65, 10.0, vel)));
+        for (key, hard, decay, vel) in blows {
+            let strike = |modes: usize, sr: f32| {
+                let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes };
+                let mut p = PlateInstrument::new(&spec, sr);
+                p.p.hard = hard;
+                p.p.decay = decay;
+                p.note_on(key, pitch(key), vel);
+                p.render(0.0);
+                p
+            };
+            // (the modes that sound at 48 kHz, and no others at either rate)
+            let p = strike(ritz::PLATE_MODES, 48000.0);
+            let modes = (0..p.plates[0].live).rev().find(|&m| p.plates[0].a[m] > 0.0).unwrap() + 1;
+            println!("LEAD key {key} hard {hard} decay {decay} velocity {vel}, {modes} modes");
+            for sr in [48000usize, 192000] {
+                SLOW.store(sr / 48000, Relaxed);
+                for (name, free, none, was) in [
+                    ("no leading    ", true, false, false),
+                    ("it only takes ", false, true, false),
+                    ("limit 0.02    ", false, false, false),
+                    ("as it was     ", false, false, true),
+                ] {
+                    FREE.store(free, Relaxed);
+                    NONE.store(none, Relaxed);
+                    OLD.store(was, Relaxed);
+                    let mut p = strike(modes, sr as f32);
+                    // (in units that don't depend on the rate)
+                    let kept = |p: &PlateInstrument| p.plates[0].kept(1.0 / (p.sr * p.sr)) * p.sr * p.sr;
+                    (1..sr / 5).for_each(|_| { p.render(0.0); });
+                    let (early, taken, gave, refused) = (kept(&p), p.look.taken, p.look.gave, p.look.refused);
+                    (0..sr / 10 * 13).for_each(|_| { p.render(0.0); });
+                    println!(
+                        "LEAD   {sr} {name} at 0.2 s {early:.3e}; left at 1.5 s {:.3}; meanwhile took {:.3}, gave {:.3}, refused {}",
+                        kept(&p) / early, p.look.taken - taken, p.look.gave - gave, p.look.refused - refused
+                    );
+                }
+            }
+        }
+        SLOW.store(1, Relaxed);
+        FREE.store(false, Relaxed);
+        NONE.store(false, Relaxed);
+        OLD.store(false, Relaxed);
     }
 
     /// (lab only) glass-gnome's grid: with no stretching, as it was, and under each limit.
