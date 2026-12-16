@@ -3,7 +3,6 @@
 use super::attack::{self, Attack};
 use super::score::name;
 use super::*;
-use crate::inserts::{Eq3, EqKnob};
 use crate::physical::instrument_for_channel;
 
 /// What is told first: how bad a kind of finding is, times the share of the
@@ -33,14 +32,14 @@ const SHAVED_ONCE_DB: f32 = 2.0;
 /// lost attacks it has to bring out.
 const HEARD_WELL: f32 = 0.3;
 const MOST: f32 = 0.66;
-/// How far a suggested fader goes up, dB, and the end of its way; what is
-/// taken from the one that covers goes no further than LESS_DB. (What needs
+/// How far a suggested fader goes up, dB, and the end of its way. (What needs
 /// more needs something else.)
 const STEPS_DB: [f32; 6] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0];
-const LESS_DB: f32 = 6.0;
 const FADER_TOP: f32 = 4.0;
-/// Two that fight in the low end for less of the song than this may.
+/// Two that fight in the low end for less of the song than this may; one of
+/// them is told to have so much less there.
 const LOW_END_SHARE: f32 = 0.1;
+const LESS_LOW_DB: f32 = 6.0;
 /// A kick that covers more of a bass's attacks than this is told, if they are
 /// that many. A bass has most of its loudness below BASS_HZ.
 const UNDER_THE_KICK: f32 = 0.4;
@@ -87,64 +86,9 @@ impl From<String> for Advice {
     }
 }
 
-/// One change to try.
-#[derive(Clone, Copy)]
-enum Move {
-    /// A fader, by so many dB.
-    Turn(f32),
-    /// The EQ's low shelf or its bell, from the gain it `was` at, if the song
-    /// uses it, to another.
-    Cut { low: bool, hz: f32, q: f32, was: Option<f32>, to: f32 },
-}
-
-/// As good as silent.
-const RESTS: Move = Move::Turn(-100.0);
-
-impl Move {
-    /// What it does to the power at each of these frequencies.
-    fn power<const B: usize>(self, centre: &[f32; B]) -> [f32; B] {
-        let (low, hz, q, was, to) = match self {
-            Move::Turn(db) => return [10f32.powf(db / 10.0); B],
-            Move::Cut { low, hz, q, was, to } => (low, hz, q, was.unwrap_or(0.0), to),
-        };
-        let response = |gain: f32| -> [f32; B] {
-            let mut eq = Eq3::new(RATE);
-            let knobs = match low {
-                true => vec![(EqKnob::LowFreq, hz), (EqKnob::LowGain, gain)],
-                false => vec![(EqKnob::MidFreq, hz), (EqKnob::MidQ, q), (EqKnob::MidGain, gain)],
-            };
-            knobs.into_iter().for_each(|(knob, v)| eq.set(knob, v));
-            let mut re: Vec<f32> = (0..N).map(|i| eq.process(if i == 0 { 1.0 } else { 0.0 }, 0.0).0).collect();
-            let mut im = vec![0.0; N];
-            crate::spectral::fft(&mut re, &mut im, false);
-            centre.map(|f| {
-                let k = (f * N as f32 / RATE).round() as usize;
-                re[k] * re[k] + im[k] * im[k]
-            })
-        };
-        let (before, after) = (response(was), response(to));
-        std::array::from_fn(|b| after[b] / before[b].max(1e-12))
-    }
-
-    /// How a song writes a cut.
-    fn knobs(self) -> String {
-        match self {
-            Move::Turn(_) => String::new(),
-            Move::Cut { low, hz, was, to, .. } => {
-                let band = if low { "eq_low" } else { "eq_mid" };
-                match was {
-                    Some(was) => format!("{band}={to} (now {was})"),
-                    None => format!("{band}={to} {band}_freq={hz}"),
-                }
-            }
-        }
-    }
-}
-
-/// A move, the same for each of these tracks, and how it turned out.
-struct Tried {
-    who: Vec<usize>,
-    what: Move,
+/// Faders up by `db`, and how that turned out.
+struct Raised {
+    db: f32,
     /// How much is heard then, 0 to 1, and whether that will do.
     heard: f32,
     enough: bool,
@@ -308,136 +252,83 @@ impl Heard {
         }
     }
 
-    /// The lines that make a move.
-    fn line(&self, who: &[usize], what: Move) -> String {
-        and(who.iter().map(|t| match what {
-            Move::Turn(db) => self.turn(&self.tracks[*t], db),
-            cut => format!("{} with {}", self.tracks[*t].name, cut.knobs()),
-        }))
+    /// The lines that turn all of these up.
+    fn turn_all(&self, who: &[usize], db: f32) -> String {
+        and(who.iter().map(|t| self.turn(&self.tracks[*t], db)))
     }
 
-    /// Track `t` with so many dB less around `hz`: in the shelf or the bell,
-    /// with the frequency the song has there, if it uses it; None where an
-    /// automation moves it or the knob ends. (The bell goes no lower than
-    /// 100 Hz.)
-    fn cut(&self, t: usize, hz: f32, db: f32) -> Option<Move> {
-        let low = hz < 150.0;
-        match self.tracks[t].eq[usize::from(!low)] {
-            Band::Rides => None,
-            Band::Set { gain, hz, q } => {
+    /// Track `t` with less low end: its EQ's low shelf, from where the song has
+    /// it, if it uses it.
+    fn less_low_end(&self, t: usize) -> String {
+        let Track { name, eq_low, .. } = &self.tracks[t];
+        match *eq_low {
+            None => format!("{name} with eq_low={} eq_low_freq=150", -LESS_LOW_DB),
+            Some((now, false)) if now - LESS_LOW_DB >= Param::EqLow.range().0 => {
                 // (divided, not times 0.01: that would leave a tail of digits)
-                let to = ((gain - db) * 100.0).round() / 100.0 + 0.0;
-                let least = if low { Param::EqLow } else { Param::EqMid }.range().0;
-                (to >= least).then_some(Move::Cut { low, hz, q, was: Some(gain), to })
+                let to = ((now - LESS_LOW_DB) * 100.0).round() / 100.0 + 0.0;
+                format!("{name} with eq_low={to} (now {now})")
             }
-            Band::Free => {
-                let hz = if low { 150.0 } else { hz.min(10_000.0).round() };
-                Some(Move::Cut { low, hz, q: 0.7, was: None, to: -db })
-            }
+            // an automation moves it, or the knob ends
+            _ => format!("a lower eq_low on {name}"),
         }
     }
 
-    /// Three ways to bring the tracks `under` out from `by`, which covers them
-    /// around `hz`: their faders up, a cut in `by` there, its fader down. Of
-    /// those that are enough and hide nobody else, the one that moves the least
-    /// loudness; if there is none, the one that does most. `heard` says how
-    /// much a move brings out, and whether that will do.
-    fn way_out(
-        &self,
-        left: &[Vec<Left>],
-        (under, by, hz): (&[usize], usize, f32),
-        at: &[Range<usize>],
-        heard: impl Fn(&[usize], Move) -> (f32, bool),
-    ) -> Option<Tried> {
-        let room = |t: &usize, up: f32| {
-            let t = &self.tracks[*t];
-            t.rides || t.fader * 10f32.powf(up / 20.0) <= FADER_TOP
-        };
-        let covers = [by];
-        let up = |db: f32| under.iter().all(|t| room(t, db)).then_some(Move::Turn(db));
-        let cut = |db: f32| self.cut(by, hz, db).filter(|_| db <= LESS_DB);
-        let down = |db: f32| (db <= LESS_DB).then_some(Move::Turn(-db));
-        let ways: [(&[usize], &dyn Fn(f32) -> Option<Move>); 3] = [(under, &up), (&covers, &cut), (&covers, &down)];
-        let (mut out, mut most): (Option<(f32, Tried)>, Option<Tried>) = (None, None);
-        for (who, way) in ways {
-            for what in STEPS_DB.into_iter().filter_map(way) {
-                let (heard, enough) = heard(who, what);
-                let hides = if enough { self.hides(left, under, who, what, at) } else { None };
-                let tried = Tried { who: who.to_vec(), what, heard, enough: enough && hides.is_none(), hides };
-                if tried.enough {
-                    let size = self.loudness_moved(who, what, at);
-                    if !out.as_ref().is_some_and(|o| o.0 <= size) {
-                        out = Some((size, tried));
-                    }
-                } else if !most.as_ref().is_some_and(|m| m.heard >= tried.heard) {
-                    most = Some(tried);
-                }
-                // (further the same way is only more of it)
-                if enough {
-                    break;
-                }
-            }
-        }
-        out.map(|o| o.1).or(most)
-    }
-
-    /// A track, not one of `under`, that is heard in these places and would
-    /// not be after this move.
-    fn hides(
+    /// The smallest step up that brings the tracks `under` out and hides nobody
+    /// else; if there is none, the one that does most. None: there is no room
+    /// above their faders. `heard` says how much a change brings out, and
+    /// whether that will do.
+    fn way_up(
         &self,
         left: &[Vec<Left>],
         under: &[usize],
-        who: &[usize],
-        what: Move,
         at: &[Range<usize>],
-    ) -> Option<usize> {
-        let turned = self.turned(who, what);
+        heard: impl Fn(Turned) -> (f32, bool),
+    ) -> Option<Raised> {
+        let room = |db: &f32| {
+            let fits = |t: &Track| t.rides || t.fader * 10f32.powf(db / 20.0) <= FADER_TOP;
+            under.iter().all(|t| fits(&self.tracks[*t]))
+        };
+        let mut most: Option<Raised> = None;
+        for db in STEPS_DB.into_iter().filter(room) {
+            let up = (under, 10f32.powf(db / 10.0));
+            let (heard, enough) = heard(up);
+            if enough {
+                // (further up is only more of it)
+                let hides = self.hides(left, up, at);
+                return Some(Raised { db, heard, enough: hides.is_none(), hides });
+            }
+            if !most.as_ref().is_some_and(|m| m.heard >= heard) {
+                most = Some(Raised { db, heard, enough, hides: None });
+            }
+        }
+        most
+    }
+
+    /// Another track that is heard in these places and would not be then.
+    fn hides(&self, left: &[Vec<Left>], turned: Turned, at: &[Range<usize>]) -> Option<usize> {
         let gone = |t: usize, at: &Range<usize>| {
-            share(&left[t][at.clone()]) >= HEARD_LEAST && self.share_if(t, at, &turned) < HEARD_LEAST
+            share(&left[t][at.clone()]) >= HEARD_LEAST && self.share_if(t, at, turned) < HEARD_LEAST
         };
-        (0..self.tracks.len()).filter(|t| !under.contains(t)).find(|t| at.iter().any(|at| gone(*t, at)))
+        (0..self.tracks.len()).filter(|t| !turned.0.contains(t)).find(|t| at.iter().any(|at| gone(*t, at)))
     }
 
-    fn turned(&self, who: &[usize], what: Move) -> Vec<(usize, Spectrum)> {
-        let power = what.power(&self.bank.centre);
-        who.iter().map(|t| (*t, power)).collect()
-    }
-
-    /// How much louder and softer a move makes its tracks in these places, all
-    /// bands added up: a quiet track up is a smaller step than a loud one down.
-    fn loudness_moved(&self, who: &[usize], what: Move, at: &[Range<usize>]) -> f32 {
-        let by = what.power(&self.bank.centre);
-        let moved = |e: &Spectrum| -> f32 {
-            let one = |(e, by): (&f32, &f32)| (partial_loudness(e * by, 0.0) - partial_loudness(*e, 0.0)).abs();
-            e.iter().zip(&by).map(one).sum()
-        };
-        let frames = at.iter().flat_map(|at| &self.excited()[self.frames(at.clone())]);
-        frames.map(|tracks| who.iter().map(|t| moved(&tracks[*t])).sum::<f32>()).sum()
-    }
-
-    /// The last word when no move is enough: the most that one does, and what
-    /// is heard of `them` where `by` rests, and whether that is enough. (What
-    /// another octave does is not worked out.)
-    fn nothing_helps(&self, tried: &Tried, brings: &str, them: &str, by: usize, rest: (bool, String)) -> Advice {
-        let who = match tried.who.as_slice() {
-            [one] => self.tracks[*one].name.as_str(),
-            _ => "all of them",
-        };
-        let what = match tried.what {
-            Move::Turn(db) => format!("{who} {} dB {}", db.abs(), if db > 0.0 { "up" } else { "down" }),
-            Move::Cut { hz: f, was, to, .. } => format!("{} dB less of {who} around {}", was.unwrap_or(0.0) - to, hz(f)),
-        };
-        let most = match tried.hides {
-            Some(t) => format!(": {what} would do, but then {} is hidden", self.tracks[t].name),
-            None if tried.heard < 0.01 => String::new(),
-            None => format!(": the most is {brings}, with {what}"),
+    /// The last word when turning `them` up is not enough: the most that it
+    /// does, and what is heard of them where `by` rests, and whether that is
+    /// enough. (What another octave does is not worked out.)
+    fn nothing_helps(&self, up: Option<&Raised>, brings: &str, them: &str, by: usize, rest: (bool, String)) -> Advice {
+        let up = match up {
+            None => format!("There is no room to turn {them} up."),
+            Some(Raised { db, hides: Some(t), .. }) => {
+                format!("Turning {them} up {db} dB would do, but then {} is hidden.", self.tracks[*t].name)
+            }
+            Some(up) if up.heard < 0.01 => format!("Turning {them} up does not help."),
+            Some(up) => format!("Turning {them} up is not enough: {} dB bring out {brings}.", up.db),
         };
         let by = &self.tracks[by].name;
-        let instead = match rest {
-            (true, heard) => format!("Let {by} rest there (then {heard}), or try {them} in another octave."),
-            (false, heard) => format!("Even without {by} only {heard}. Try {them} in another octave."),
-        };
-        Advice::Tried(format!("No fader and no cut is enough{most}. {instead}"))
+        Advice::Tried(match rest {
+            (true, heard) => format!("{up} Let {by} rest there (then {heard}), or try {them} in another octave."),
+            (false, heard) => format!("{up} Even without {by} only {heard}. Try {them} in another octave."),
+        })
     }
 
     /// The tracks that others hide for two places or more.
@@ -453,7 +344,7 @@ impl Heard {
                 continue;
             };
             let (by, at_hz) = self.who_hides(track, worst.clone());
-            let left = self.share_if(track, &worst, &[]);
+            let left = self.share_if(track, &worst, NOTHING);
             out.push(Hidden { track, runs, worst, left, by, at_hz });
         }
         out
@@ -492,47 +383,41 @@ impl Heard {
                 tracks: under.iter().map(|h| name(h.track)).chain([name(by)]).collect(),
                 at: Some(under[0].worst.clone()),
                 text,
-                advice: self.free(left, by, &under),
+                advice: Some(self.free(left, by, &under)),
             });
         }
     }
 
     /// What brings these out from under `by`: enough is when each of them is
     /// heard, and at least half of them well.
-    fn free(&self, left: &[Vec<Left>], by: usize, under: &[&Hidden]) -> Option<Advice> {
+    fn free(&self, left: &[Vec<Left>], by: usize, under: &[&Hidden]) -> Advice {
         let tracks: Vec<usize> = under.iter().map(|h| h.track).collect();
         let at: Vec<Range<usize>> = under.iter().map(|h| h.worst.clone()).collect();
-        let shares = |who: &[usize], what: Move| -> Vec<f32> {
-            let turned = self.turned(who, what);
-            under.iter().map(|h| self.share_if(h.track, &h.worst, &turned)).collect()
+        let shares = |turned: Turned| -> Vec<f32> {
+            under.iter().map(|h| self.share_if(h.track, &h.worst, turned)).collect()
         };
         let judge = |shares: &[f32]| {
             let least = shares.iter().copied().fold(1.0, f32::min);
             let well = shares.iter().filter(|s| **s >= HEARD_WELL).count();
             (least, least >= HEARD_LEAST && 2 * well >= shares.len())
         };
-        let tried =
-            self.way_out(left, (&tracks, by, under[0].at_hz), &at, |who, what| judge(&shares(who, what)))?;
         let each = |shares: &[f32]| {
             let one = |(h, s): (&&Hidden, &f32)| format!("{:.0} % of {}", 100.0 * s, self.tracks[h.track].name);
             and(under.iter().zip(shares).map(one))
         };
-        let brings = each(&shares(&tried.who, tried.what));
-        Some(match tried.enough {
-            true => {
-                let lets = if tried.who.len() > 1 { "let" } else { "lets" };
-                Advice::Try(format!("{} {lets} {brings} through", self.line(&tried.who, tried.what)))
-            }
-            false => {
-                let rest = shares(&[by], RESTS);
-                let (them, gets) = match tracks.as_slice() {
-                    [one] => (self.tracks[*one].name.as_str(), "gets"),
-                    _ => ("them", "get"),
-                };
-                let rest = (judge(&rest).1, format!("{} {gets} through", each(&rest)));
-                self.nothing_helps(&tried, &brings, them, by, rest)
-            }
-        })
+        let up = self.way_up(left, &tracks, &at, |turned| judge(&shares(turned)));
+        let brings = up.as_ref().map_or(String::new(), |up| each(&shares((&tracks, 10f32.powf(up.db / 10.0)))));
+        if let Some(up) = up.as_ref().filter(|up| up.enough) {
+            let lets = if tracks.len() > 1 { "let" } else { "lets" };
+            return Advice::Try(format!("{} {lets} {brings} through", self.turn_all(&tracks, up.db)));
+        }
+        let rest = shares((&[by], 0.0));
+        let (them, gets) = match tracks.as_slice() {
+            [one] => (self.tracks[*one].name.as_str(), "gets"),
+            _ => ("them", "get"),
+        };
+        let rest = (judge(&rest).1, format!("{} {gets} through", each(&rest)));
+        self.nothing_helps(up.as_ref(), &brings, them, by, rest)
     }
 
     /// How every attack of every track fares.
@@ -542,7 +427,7 @@ impl Heard {
         (0..self.tracks.len())
             .map(|t| {
                 self.starts(t)
-                    .filter_map(|at| Some((at, attack::judge(&near, t, at, attack::NOTHING, &self.near, &gain)?)))
+                    .filter_map(|at| Some((at, attack::judge(&near, t, at, NOTHING, &self.near, &gain)?)))
                     .collect()
             })
             .collect()
@@ -586,15 +471,12 @@ impl Heard {
             let at_hz = self.near.centre[most(lost.iter().filter(|a| a.1.by == by).map(|a| a.1.band).collect())];
             // (sixty of them are enough to try a move on)
             let some: Vec<f64> = lost.iter().step_by(lost.len().div_ceil(60)).map(|a| a.0).collect();
-            let try_it = |who: &[usize], what: Move| {
-                let power = what.power(&self.near.centre);
-                let heard = |at: &&f64| {
-                    attack::judge(&near, t, **at, (who, &power), &self.near, &gain).is_some_and(|a| a.heard)
-                };
+            let try_it = |turned: Turned| {
+                let heard = |at: &&f64| attack::judge(&near, t, **at, turned, &self.near, &gain).is_some_and(|a| a.heard);
                 let heard = some.iter().filter(heard).count() as f32 / some.len() as f32;
                 (heard, heard >= MOST)
             };
-            let tried = self.way_out(left, (&[t], by, at_hz), std::slice::from_ref(&worst), try_it);
+            let up = self.way_up(left, &[t], std::slice::from_ref(&worst), try_it);
             let name = &self.tracks[t].name;
             let weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
             // Where nothing is enough for the track as a whole, that and what
@@ -604,28 +486,26 @@ impl Heard {
                 let under = &f.tracks[..f.tracks.len() - 1];
                 under.contains(name)
             });
-            if let (Some(tried), Some(Finding { advice: Some(Advice::Tried(said)), weight: whole, .. })) =
-                (tried.as_ref().filter(|t| t.enough), whole)
+            if let (Some(up), Some(Finding { advice: Some(Advice::Tried(said)), weight: whole, .. })) =
+                (up.as_ref().filter(|up| up.enough), whole)
             {
-                let line = self.line(&tried.who, tried.what);
+                let line = self.turn_all(&[t], up.db);
                 said.push_str(&format!(
                     " {line} brings out {:.0} % of the lost attacks of {name}, but the rest of its notes stays covered.",
-                    100.0 * tried.heard
+                    100.0 * up.heard
                 ));
                 *whole = whole.max(weight);
                 continue;
             }
-            let advice = tried.map(|tried| {
-                let brings = format!("{:.0} % of them", 100.0 * tried.heard);
-                match tried.enough {
-                    true => Advice::Try(format!("{} brings {brings} out", self.line(&tried.who, tried.what))),
-                    false => {
-                        let (heard, enough) = try_it(&[by], RESTS);
-                        let heard = format!("{:.0} % of them are heard", 100.0 * heard);
-                        self.nothing_helps(&tried, &brings, name, by, (enough, heard))
-                    }
+            let brings = up.as_ref().map_or(String::new(), |up| format!("{:.0} % of them", 100.0 * up.heard));
+            let advice = match &up {
+                Some(up) if up.enough => Advice::Try(format!("{} brings {brings} out", self.turn_all(&[t], up.db))),
+                up => {
+                    let (heard, enough) = try_it((&[by], 0.0));
+                    let heard = format!("{:.0} % of them are heard", 100.0 * heard);
+                    self.nothing_helps(up.as_ref(), &brings, name, by, (enough, heard))
                 }
-            });
+            };
             let by = &self.tracks[by].name;
             out.push(Finding {
                 weight,
@@ -639,7 +519,7 @@ impl Heard {
                     self.say(&worst, runs.len()),
                     band(at_hz, 2.0),
                 ),
-                advice,
+                advice: Some(advice),
             });
         }
     }
@@ -786,10 +666,7 @@ impl Heard {
                     };
                     let most = who.iter().copied().max_by(|a, b| share(*a).total_cmp(&share(*b)));
                     let less: Vec<usize> = who.iter().copied().filter(|t| Some(*t) != most).collect();
-                    and(less.iter().map(|t| match self.cut(*t, 0.0, 6.0) {
-                        Some(cut) => self.line(&[*t], cut),
-                        None => format!("a lower eq_low on {}", self.tracks[*t].name),
-                    }))
+                    and(less.iter().map(|t| self.less_low_end(*t)))
                 }
             };
             out.push(Finding {

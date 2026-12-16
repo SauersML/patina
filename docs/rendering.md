@@ -86,12 +86,10 @@ stage, notes or tracks that make no sound, a track that sounds on after its last
 song that stops while it still sounds, tracks out of tune with their score or with each
 other, and held notes lost to the voice cap.
 
-For a hidden track or lost attacks it tries three moves on paper: that track up (at
-most 10 dB), a cut in the one that covers it where they meet, and that one down (at
-most 6 dB each; an EQ the song has there is turned, not written twice). It names the
-one that moves the least loudness of those that let at least 30 % of the track (or two
-thirds of the lost attacks) through and hide nobody else. When none does, it says so, and how much would be heard
-if the one that covers it rested there.
+For a hidden track or lost attacks it turns that track up on paper, by at most 10 dB, and
+names the smallest step that lets at least 30 % of the track (or two thirds of the lost
+attacks) through and hides nobody else. When none does, it says so, and how much would be
+heard if the one that covers it rested there.
 
 The second time is quicker: a guitar, piano, bowed string or plate whose notes and
 patch have not changed is read from disk, bit for bit the same. Synth voices and drums
