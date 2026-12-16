@@ -84,10 +84,6 @@ fn at_rest(p: Param) -> Option<f32> {
     }
 }
 
-fn is_voice(p: Param) -> bool {
-    p.apply_to_params(&mut ParamValues::neutral(), p.range().0)
-}
-
 /// Whether a macro moves `p` in the plug-in that plays `channel` too.
 fn moves_there(p: Param, channel: u16) -> bool {
     let own = match channel {
@@ -95,7 +91,7 @@ fn moves_there(p: Param, channel: u16) -> bool {
         0 => !is_over_all(p) && !is_recorded(p),
         _ => p.reaches_track(channel),
     };
-    own && is_voice(p) && in_a_patch(p)
+    own && p.is_voice() && in_a_patch(p)
 }
 
 /// Where a value stands on its knob, 0..1.
@@ -481,7 +477,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
         if channel == 0 && is_over_all(m.param) {
             continue;
         }
-        let before = match is_voice(m.param) {
+        let before = match m.param.is_voice() {
             true => m.param.read(&values).unwrap_or(0.0),
             false => at_rest(m.param).unwrap_or(f32::NAN),
         };
@@ -491,7 +487,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
     }
     let knobs = defs.iter().map(|def| {
         let p = def.param();
-        let value = is_voice(p).then(|| p.read(&values)).flatten();
+        let value = p.is_voice().then(|| p.read(&values)).flatten();
         value.map_or(def.default_value(), |v| p.switch_index(v))
     });
     let knobs: Vec<f32> = knobs.collect();
@@ -519,7 +515,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
     let mut left_out = Vec::new();
     for m in &controls {
         let p = m.param;
-        let row = defs.iter().position(|d| d.param() == p && is_voice(p));
+        let row = defs.iter().position(|d| d.param() == p && p.is_voice());
         let lane = match (p, row) {
             (Param::TrackGain, _) => {
                 let most = m.points.iter().fold(m.start, |most, p| most.max(p.1));
@@ -562,7 +558,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
             }
             (_, None) => {
                 // (a setting of the voice that stands still is found below)
-                if m.moves() || !is_voice(p) {
+                if m.moves() || !p.is_voice() {
                     left_out.extend(in_short(m));
                 }
                 None
@@ -589,7 +585,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
     // The voice's settings that the plug-in has no knob for (the curve of a
     // note's bend is in the MIDI file)
     let plain = ParamValues::neutral();
-    for def in PARAM_DEFS.iter().filter(|d| d.param != Param::BendCurve && is_voice(d.param)) {
+    for def in PARAM_DEFS.iter().filter(|d| d.param != Param::BendCurve && d.param.is_voice()) {
         let (value, usual) = (def.param.read(&values), def.param.read(&plain));
         let moves = controls.iter().any(|m| m.param == def.param && m.moves());
         if value != usual && !moves && defs.iter().all(|d| d.param() != def.param) {
@@ -772,7 +768,7 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
     over_all.retain(|m| m.param.macro_slot().is_none());
     if !seen.contains(&0) {
         // (a voice's knobs it moves on the tracks that have no patch: they have that macro themselves)
-        left_out.extend(score.unmoved(0, |p| !is_recorded(p) && !is_voice(p)).iter().map(|s| text(s)));
+        left_out.extend(score.unmoved(0, |p| !is_recorded(p) && !p.is_voice()).iter().map(|s| text(s)));
     }
     for p in PARAM_DEFS.iter().map(|d| d.param).filter(|p| is_room(*p)) {
         let untouched = over_all.iter().all(|m| m.param != p);
@@ -789,10 +785,8 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
         // (the MIDI file has the pedal and the wheel, and a track on the
         // panel its own knobs)
         let elsewhere = matches!(p, Param::SustainPedal | Param::PitchBendSemis) || seen.contains(&0);
-        // (a voice's knob without a track is the panel's, which plays nothing here. But one that is turned later on also
-        // turns the notes that every track holds just then)
-        let idle = is_voice(p) && m.points.iter().all(|point| point.0 == 0);
-        if !is_over_all(p) && (elsewhere || idle || is_recorded(p)) {
+        // (a voice's knob without a track is a lane or a setting of each track that plays it, and turns no other)
+        if !is_over_all(p) && (elsewhere || p.is_voice() || is_recorded(p)) {
             continue;
         }
         let before = p.read(&start).or_else(|| crate::patch::init_value(p)).unwrap_or(0.0);
@@ -1175,7 +1169,7 @@ automate pad.cutoff
     }
 
     /// The song's list is what somebody still has to do in Logic. A drum knob without a track is in the recording
-    /// already, and a voice's that stands still turns nothing; one that moves, and the mod wheel, are in no file.
+    /// already, and a voice's turns no track that has a patch; the mod wheel is in no file.
     #[test]
     fn what_a_recording_has_is_not_left_out() {
         let song = "bpm 120\nset hh_tune=0.2 drive=0.3\ntrack pad patch=init\nC4:4\ntrack drums kit=909\nBD:1 CH:1\n\
@@ -1187,7 +1181,7 @@ automate pad.cutoff
             ("hh_tune", false),
             ("sd_tune", false),
             (r#""drive"#, false),
-            ("resonance 1, moves", true),
+            ("resonance", false),
             ("mod_wheel 0, moves", true),
         ] {
             assert_eq!(left_out.contains(knob), named, "{knob} in {left_out}");
@@ -1197,6 +1191,28 @@ automate pad.cutoff
         for p in [Param::HhTune, Param::SdTune] {
             assert!(kept.iter().any(|m| m.param == p), "the recordings have lost {}", p.name());
         }
+    }
+
+    /// A voice's knob without a track is on every track that plays it, as a lane or in its sound, and so the song's list
+    /// has nothing to say of it. A track with a patch, or with a lane of its own for the knob, keeps its own.
+    #[test]
+    fn a_lane_for_everybody_is_on_every_track_that_plays_it() {
+        let song = "bpm 120\nset drive=0.3\ntrack pad\nC4:4\ntrack bell patch=init\nC5:4\ntrack lead\nE4:4\n\
+                    automate cutoff\n400 R:1 1200:2@exp\nautomate lead.cutoff\n900\n";
+        let song = crate::song::parse_song_text(song).unwrap();
+        let (score, defs) = (Score::of(&song, 4 * 960), host_params::param_defs());
+        let [pad, bell, lead] = [1, 2, 3].map(|channel| voice(&score, &defs, channel, false).unwrap());
+        let end = |l: &Lane| l.points.last().unwrap().1.round();
+        let ends = |v: &Voice| v.lanes.iter().map(|l| (l.id, l.start, end(l))).collect::<Vec<_>>();
+        assert_eq!(ends(&pad), [("cutoff", 400.0, 1200.0)]);
+        assert_eq!((ends(&bell), ends(&lead)), (vec![], vec![]));
+        assert_eq!((knob(&pad, "cutoff"), knob(&lead, "cutoff")), (400.0, 900.0));
+        assert_eq!((knob(&pad, "drive"), knob(&lead, "drive")), (0.3, 0.3));
+        let plain = crate::song::parse_song_text("track bell patch=init\nC5:4\n").unwrap();
+        assert_eq!(bell.knobs, voice(&Score::of(&plain, 4 * 960), &defs, 1, false).unwrap().knobs);
+        let json = folder(&song, "test", None, None).unwrap().json;
+        let (_, left_out) = json.rsplit_once(r#""leftOut": "#).unwrap();
+        assert!(!left_out.contains("cutoff") && !left_out.contains("drive"), "{left_out}");
     }
 
     /// With `--solo` a track still says what it hangs on by name, and the strip over the whole mix is still left out.
