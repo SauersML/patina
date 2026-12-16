@@ -170,7 +170,15 @@ pub struct StripXmod {
     /// This sample's routed feed, volts.
     feed_in: (f32, f32),
     feed: Option<Box<FeedPath>>,
+    /// A panic has shut the feed (`stop`), and `left` of it comes through
+    /// still, 1 to 0.
+    shut: bool,
+    left: f32,
 }
+
+/// How long a panic takes to shut a feed: too short to hear as a fade, long
+/// enough not to click.
+const SHUT_S: f32 = 0.005;
 
 impl Default for StripXmod {
     fn default() -> Self {
@@ -188,6 +196,8 @@ impl Default for StripXmod {
             ring_os: None,
             feed_in: (0.0, 0.0),
             feed: None,
+            shut: false,
+            left: 0.0,
         }
     }
 }
@@ -210,6 +220,25 @@ impl StripXmod {
             Dest::Fm => self.fm_routed = true,
             Dest::FilterFm => {}
         }
+    }
+
+    /// A panic: a loop with a gain over 1 would sing on by itself, so the feed
+    /// is shut and what goes around in it forgotten, until `open`.
+    pub fn stop(&mut self) {
+        if !self.shut {
+            self.shut = true;
+            self.left = 1.0;
+        }
+    }
+
+    /// One of the routed tracks plays again.
+    pub fn open(&mut self) {
+        if self.shut && self.left > 0.0 {
+            if let Some(path) = self.feed.as_mut() {
+                path.reset();
+            }
+        }
+        self.shut = false;
     }
 
     /// Turn one of the strip's routing knobs (already clamped).
@@ -263,9 +292,17 @@ impl StripXmod {
             Dest::Fm => self.pitch_ratio = fm_ratio(self.fm.cur, m),
             Dest::FilterFm => self.cutoff_oct = self.filter_fm.cur * m,
             Dest::Ring => self.ring_m = Some(m),
+            Dest::Feed if self.shut && self.left <= 0.0 => {}
             Dest::Feed => {
                 if let Some(path) = self.feed.as_mut() {
-                    let (l, r) = path.process((src.0 * TO_BUS, src.1 * TO_BUS), self.feed_gain.cur);
+                    let (mut l, mut r) = path.process((src.0 * TO_BUS, src.1 * TO_BUS), self.feed_gain.cur);
+                    if self.shut {
+                        self.left = (self.left - 1.0 / (SHUT_S * path.sample_rate)).max(0.0);
+                        (l, r) = (l * self.left, r * self.left);
+                        if self.left <= 0.0 {
+                            path.reset();
+                        }
+                    }
                     self.feed_in = (l / TO_BUS, r / TO_BUS);
                 }
             }
@@ -1027,6 +1064,46 @@ mod tests {
         // the card's own -60 dB floor rides on top of the limited feed
         assert!(peak <= ceiling * 1.01, "loop peak {peak} over the {ceiling} ceiling");
         assert!(rms > 0.3 * ceiling as f64, "the loop should keep ringing, rms {rms}");
+    }
+
+    /// A panic ends a loop that would ring for ever, for good: a note on a
+    /// track outside the loop leaves it silent, one of its own starts it again.
+    #[test]
+    fn a_panic_shuts_a_runaway_feed_loop_until_its_next_note() {
+        const OTHER: u16 = 9;
+        let mut vm = VoiceManager::new(SR, 8);
+        vm.warm_up();
+        for ch in [CARRIER, OTHER] {
+            vm.set_channel_params(ch, ParamValues { release: 0.001, ..sine_patch() });
+        }
+        vm.add_route(Route { dest: Dest::Feed, src: CARRIER, dst: CARRIER });
+        vm.set_channel_param(CARRIER, Param::Feed, 2.0);
+        vm.set_channel_param(CARRIER, Param::FeedTime, 0.003);
+        vm.set_channel_param(CARRIER, Param::FeedLimit, -12.0);
+        // the loop's peak over the last tenth of these seconds
+        let hear = |vm: &mut VoiceManager, secs: f32| {
+            let n = (secs * SR) as usize;
+            (0..n).fold(0.0f32, |peak, i| {
+                vm.render_next();
+                let x = vm.route_tap(CARRIER).map_or(0.0, |(l, r)| 0.5 * (l + r) * TO_BUS);
+                if i >= n - n / 10 { peak.max(x.abs()) } else { peak }
+            })
+        };
+        vm.note_on_channel(81, 1.0, CARRIER);
+        hear(&mut vm, 0.02);
+        vm.note_off_channel(81, CARRIER);
+        let ringing = hear(&mut vm, 1.0);
+        assert!(ringing > 0.1, "the loop should ring, {ringing}");
+        (0..16).for_each(|_| vm.panic());
+        let stopped = hear(&mut vm, 1.0);
+        vm.note_on_channel(60, 1.0, OTHER);
+        let other = hear(&mut vm, 1.0);
+        assert!(stopped < 1e-4 && other < 1e-4, "it rings on: {stopped}, {other}");
+        vm.note_on_channel(81, 1.0, CARRIER);
+        hear(&mut vm, 0.02);
+        vm.note_off_channel(81, CARRIER);
+        let again = hear(&mut vm, 1.0);
+        assert!(again > 0.5 * ringing, "it does not come back: {again}");
     }
 
     #[test]

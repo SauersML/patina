@@ -1769,6 +1769,8 @@ pub struct VoiceManager {
     /// Cross-track routes (xmod.rs); None until a song routes one track
     /// into another.
     routes: Option<Box<crate::xmod::RouteTable>>,
+    /// A panic has shut every feed; the next note of a routed track opens them.
+    feeds_shut: bool,
     /// The granular engine across the mix bus (unscoped `gran`), after the
     /// bus glitch; None until a song uses it.
     bus_gran: Option<Box<crate::granular::Granular>>,
@@ -1899,6 +1901,7 @@ impl VoiceManager {
             mix_strip: false,
             mix_eq: crate::inserts::Eq3::new(sample_rate),
             routes: None,
+            feeds_shut: false,
             bus_gran: None,
             send_gran: None,
             bus_spec: None,
@@ -2295,6 +2298,16 @@ impl VoiceManager {
             if let Some(x) = self.channel_mix.get(&ch).and_then(|m| m.xmod.as_ref()) {
                 self.sampler.set_xmod(slot, x.pitch_ratio, x.cutoff_oct.exp2());
             }
+        }
+    }
+
+    /// A note begins on `channel`: after a panic, the feeds between tracks
+    /// open again if it is one of theirs.
+    #[inline]
+    fn open_feeds(&mut self, channel: u16) {
+        if self.feeds_shut && self.routes.as_ref().is_some_and(|t| t.chans.contains(&channel)) {
+            self.feeds_shut = false;
+            self.channel_mix.values_mut().filter_map(|m| m.xmod.as_mut()).for_each(|x| x.open());
         }
     }
 
@@ -2793,6 +2806,7 @@ impl VoiceManager {
     /// One pick on a slice track (`slice=N`): a tape head on that slice,
     /// keying any strip ducked off this track as a note-on would.
     pub fn slice_on(&mut self, channel: u16, hit: &crate::sampler::SliceHit) {
+        self.open_feeds(channel);
         if self.sounded.insert(channel, ()).is_none() {
             if let Some(m) = self.channel_mix.get_mut(&channel) {
                 m.fresh = false;
@@ -2810,6 +2824,7 @@ impl VoiceManager {
     }
 
     pub fn note_on_channel(&mut self, note: u8, velocity: f32, channel: u16) {
+        self.open_feeds(channel);
         // A tuned note's cents (0 in 12-TET)
         let cents = self.take_tune(channel, note);
         // From its first note on, a channel's fader moves glide
@@ -3129,6 +3144,9 @@ impl VoiceManager {
     /// `ahead`: seconds until it is due (a song sends them early); `at`:
     /// the song time it is due, s (part of a note's identity).
     pub fn guitar_event(&mut self, channel: u16, ev: &crate::guitar::GtrEvent, ahead: f64, at: f64) {
+        if matches!(ev, crate::guitar::GtrEvent::Pluck { .. } | crate::guitar::GtrEvent::Strum { .. }) {
+            self.open_feeds(channel);
+        }
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 inst.guitar_event(ev, ahead, at);
@@ -3144,6 +3162,10 @@ impl VoiceManager {
 
     /// A violin track's event (src/strings/violin.rs): bowing, fingers, pizz, vibrato.
     pub fn violin_event(&mut self, channel: u16, ev: &crate::strings::violin::VlnEvent, ahead: f64, at: f64) {
+        use crate::strings::violin::VlnEvent;
+        if matches!(ev, VlnEvent::Bow { .. } | VlnEvent::Pizz { .. } | VlnEvent::Desks { .. }) {
+            self.open_feeds(channel);
+        }
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 inst.violin_event(ev, ahead, at);
@@ -3263,6 +3285,9 @@ impl VoiceManager {
         for instrument in self.instruments.iter_mut().flatten() {
             instrument.stop();
         }
+        // (nothing of a loop that sings by itself may stay)
+        self.feeds_shut = true;
+        self.channel_mix.values_mut().filter_map(|m| m.xmod.as_mut()).for_each(|x| x.stop());
     }
 
     /// Let go of every gated card sounding `note` on the channels `on`
