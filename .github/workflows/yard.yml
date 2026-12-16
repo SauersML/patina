@@ -1,0 +1,20 @@
+name: yardstick
+# Real notes, measured. Lives on yardstick/** branches only.
+on:
+  push:
+    branches: ["yardstick/**"]
+permissions: { contents: read }
+concurrency: { group: "yardstick-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          pip install -q numpy scipy
+          mkdir -p out tmp
+          YARD_JSON=out/yard.jsonl python yardstick/keyboard.py tmp | tee out/yard.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: yard, path: out/, retention-days: 30 }
