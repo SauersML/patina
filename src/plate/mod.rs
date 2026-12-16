@@ -757,6 +757,10 @@ impl PlateInstrument {
         q.filing = true;
         q.keys.retain(|k| *k != key);
         q.keys.push(key);
+        // (another bow on this mode stops listening: with its own note in mind
+        // it would pull the mode back. A pitch infinitely far off is out of the
+        // ear's reach, see `step`)
+        q.bows.iter_mut().filter(|b| b.target == m).for_each(|b| b.want = f64::INFINITY);
         // (a bow drawn again on its own mode keeps the hair's grip)
         let gate = q.bows.iter().find(|b| b.key == key && b.target == m).map_or(0.0, |b| b.gate);
         q.bows.retain(|b| b.key != key);
@@ -982,7 +986,8 @@ impl PlateInstrument {
                     bow.heard.1 += 1;
                 } else {
                     let flat = 1.0 - swings as f64 * self.sr / (at - since) / bow.want;
-                    // (the first count, or one from before a gap, is no pitch)
+                    // (the first count, or one from before a gap, is no pitch;
+                    // and a bow that has stopped listening wants an infinite one)
                     if swings > 0 && flat.abs() < 0.1 {
                         if let Some(t) = q.tuned.iter_mut().find(|t| t.0 == bow.target) {
                             t.3 = (t.3 + EAR * flat).clamp(-0.1, 0.1);
@@ -1168,6 +1173,23 @@ mod tests {
         p.bend(50, 1.0, 0.5, 1.0);
         run(&mut p, 2.5);
         assert!(p.plates[0].stretching);
+        let off = cents_from(&mut p, 1.0, 155.56);
+        assert!(off.abs() < 10.0, "{off} cents");
+    }
+
+    /// Two notes on one mode: the one let go does not pull the new one back,
+    /// however slowly its bow leaves the plate.
+    #[test]
+    fn a_note_let_go_does_not_pull_the_next_one() {
+        let mut p = plate(17.0);
+        (p.p.excite, p.p.mode) = (1, 13);
+        p.set_gate(Gate { attack: 0.05, release: 5.0 });
+        p.note_on(50, 146.83, 0.7);
+        run(&mut p, 2.0);
+        p.note_off(50);
+        p.note_on(51, 155.56, 0.7);
+        run(&mut p, 1.5);
+        assert!(p.plates[0].stretching && p.plates[0].bows.len() == 2);
         let off = cents_from(&mut p, 1.0, 155.56);
         assert!(off.abs() < 10.0, "{off} cents");
     }
