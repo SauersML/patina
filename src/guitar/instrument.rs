@@ -1224,7 +1224,7 @@ mod tests {
     }
 
     /// Six keys go up at one moment: one string is let go at once, each next one
-    /// in a later buffer of 64.
+    /// in a later buffer of 64. The same chord again meanwhile rings whole.
     #[test]
     fn a_chord_is_let_go_string_by_string() {
         let spec = GuitarSpec {
@@ -1255,6 +1255,25 @@ mod tests {
             }
         }
         assert_eq!(let_go, [1, 2, 3, 4, 5, 6]);
+
+        // (100 samples after the keys went up, four lifts still wait)
+        let mut guitar = GuitarInstrument::new(&spec, SR as f32);
+        let mut rings = Vec::new();
+        for _ in 0..2 {
+            chord.iter().for_each(|&key| guitar.note_on(key, 0.0, 0.8));
+            for _ in 0..2_400 {
+                guitar.render();
+            }
+            assert_eq!(open(&guitar), 0, "a lift took a finger of the new chord away");
+            rings.push(guitar.strings.iter().map(|s| s.energy()).collect::<Vec<_>>());
+            chord.iter().for_each(|&key| guitar.note_off(key));
+            for _ in 0..100 {
+                guitar.render();
+            }
+        }
+        for (s, (first, again)) in rings[0].iter().zip(&rings[1]).enumerate() {
+            assert!(*again > 0.1 * first, "string {s}: {again} J, {first} J the first time");
+        }
     }
 
     /// D and D sharp, by the force of the low string alone, and by the sound of
