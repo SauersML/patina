@@ -21,7 +21,9 @@ can act:
 
 - **String** (`string.rs`): modes of the vibrating length (bridge to the
   fret), each stepped exactly under a zero-order-hold force, in **two
-  polarizations** (normal to the top and parallel to it). Frequencies
+  polarizations** (normal to the top and parallel to it; along the top the
+  string rolls on fret and saddle and swings as if one diameter longer, so
+  the two beat, Woodhouse 2004). Frequencies
   k f0 sqrt(1 + B k^2) with B from the string's measured bending stiffness
   (Woodhouse et al. 2012, Table I); per-mode losses from Woodhouse et al.
   2012's fitted loss law (friction, air and bending terms measured per string).

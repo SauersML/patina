@@ -6,10 +6,12 @@
 //   u(x, t) = w(t) (1 - x/L) + sum_k q_k(t) sin(k pi x / L)
 //
 // with w the bridge's displacement at this string: z normal to the top
-// (+ away from it, toward the player), y along the top. Both polarizations
-// share the mode frequencies (Woodhouse 2004a: the splitting a real bridge
-// adds is a fraction of a hertz; the body model's own in-plane admittance
-// gives what there is).
+// (+ away from it, toward the player), y along the top. Sideways the string
+// rolls on the fret and the saddle, so it swings as if a little longer, "of
+// the order of the string diameter" (Woodhouse 2004, Acta Acust. 90 945,
+// 4.3: 0.8 mm on a nylon B string; 0.6 +- 0.3 mm on a 0.43 mm steel string,
+// Brauchler et al., DAGA 2019 275). Here: one diameter. The two directions'
+// partials beat, a few times a second above 1 kHz.
 //
 // Mode k of a stiff string under tension T (linear density mu, bending
 // stiffness EI): f_k = k c / (2L) sqrt(1 + B k^2), c = sqrt(T/mu),
@@ -830,6 +832,8 @@ impl GString {
         // stiffness fed back as a force would). The new state's sums ride
         // along in LANES interleaved partial sums (see `state_sums`).
         let dtm = self.dtm;
+        // sideways: one diameter longer, as a tension this much lower
+        let roll = -2.0 * self.tension * self.p.d_out / self.len;
         {
             let (a1v, a2, b0, b1, da1, lim) = (
                 &self.a1[..k],
@@ -849,7 +853,7 @@ impl GString {
                         let (ezi, eyi) = if $forced { (uz[i], uy[i]) } else { (-az * end[i], -ay * end[i]) };
                         let a1 = clamp(a1v[i] + dtm * da1[i], lim[i]);
                         let z = a1 * qz[i] - a2[i] * qz1[i] + b0[i] * ezi + b1[i] * uz1[i];
-                        let y = a1 * qy[i] - a2[i] * qy1[i] + b0[i] * eyi + b1[i] * uy1[i];
+                        let y = (a1 + roll * da1[i]) * qy[i] - a2[i] * qy1[i] + b0[i] * eyi + b1[i] * uy1[i];
                         qz1[i] = qz[i];
                         qz[i] = z;
                         uz1[i] = ezi;
@@ -1741,6 +1745,23 @@ mod tests {
             let harm = cents(want, kf * f1);
             println!("partial {k}: {:.2} cents off B's, stretch {harm:.2} cents", cents(got, want));
             assert!(cents(got, want).abs() < 1.5, "partial {k}: {got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn sideways_the_string_is_a_diameter_longer() {
+        for (preset, i, fret) in [(Preset::Steel, 5, 0.0f32), (Preset::Steel, 2, 7.0), (Preset::Nylon, 1, 0.0)] {
+            let mut s = string(preset, i);
+            s.set_fret(fret, FretMove::Place);
+            s.pluck(pluck_at(0.11 * s.length(), 0.05, 0.25 * PI));
+            let (z, y) = run(&mut s, 1.6);
+            for k in [1, 6] {
+                let hz = s.partial_hz(k);
+                let [down, side] = [&z, &y].map(|x| measure_hz(x, SR as f32, hz, 0.2, 1.2));
+                let (got, want) = (cents(side, down), cents(s.length(), s.length() + s.p.d_out));
+                println!("{preset:?} string {} fret {fret} partial {k}: {got:.2} cents, a diameter {want:.2}", i + 1);
+                assert!((got - want).abs() < 0.1 * want.abs(), "{preset:?} {i} k{k}: {got} vs {want}");
+            }
         }
     }
 
