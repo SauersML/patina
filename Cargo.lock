@@ -1419,6 +1419,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fragile"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8878864ba14bb86e818a412bfd6f18f9eabd4ec0f008a28e8f7eb61db532fcf9"
+
+[[package]]
 name = "futures-core"
 version = "0.3.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2287,6 +2293,7 @@ dependencies = [
  "clap-sys",
  "core-foundation 0.10.1",
  "crossbeam",
+ "fragile",
  "libc",
  "nice-log",
  "nice-plug-core",
@@ -2314,6 +2321,7 @@ dependencies = [
  "atomic_refcell",
  "bitflags 2.13.1",
  "crossbeam-utils",
+ "dpi",
  "midi-consts",
  "nice-plug-derive",
  "parking_lot",

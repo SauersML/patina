@@ -30,7 +30,9 @@ has the same files under "Artifacts", for anybody signed in to GitHub.
 
 The same engine, with the same knobs (`src/host_params.rs`), in a host:
 
-- **CLAP / VST3** — `cargo xtask bundle patina --release --no-default-features --features plugin`
+- **CLAP / VST3** — `cargo xtask bundle patina --release --no-default-features --features plugin,editor`.
+  On macOS they open the same panel as the Audio Unit. On Windows and Linux they
+  have no window yet, and the host shows its own list of knobs.
 - **Audio Unit (Logic Pro, GarageBand)** — `scripts/bundle-au.sh --validate` builds `Patina.component`, installs it to
   `~/Library/Audio/Plug-Ins/Components`, and runs Apple's `auval` suite
   against it. In Logic, it appears as an instrument under
