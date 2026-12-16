@@ -189,6 +189,12 @@ impl Phrases {
         Ok(out)
     }
 
+    /// What stands behind the name in a token that plays a phrase.
+    pub fn suffix<'a>(&self, token: &'a str) -> Option<&'a str> {
+        let name = word(token);
+        self.0.contains_key(name).then(|| &token[name.len()..])
+    }
+
     /// The phrases nothing plays: (line, name), first to last.
     pub fn unplayed(&self) -> Vec<(usize, &str)> {
         let mut left: Vec<_> =
@@ -199,7 +205,7 @@ impl Phrases {
 }
 
 /// The name a token starts with. (`A#3` is one word, not the phrase A.)
-fn word(token: &str) -> &str {
+pub(crate) fn word(token: &str) -> &str {
     let end = token.find(|c: char| !c.is_ascii_alphanumeric() && !"_#".contains(c)).unwrap_or(token.len());
     &token[..end]
 }
@@ -266,6 +272,36 @@ mod tests {
             song += &format!("phrase p{i}\n(p{})x256\n", i - 1);
         }
         assert!(parse_song_text(&song).err().unwrap().contains("over 100000 tokens"));
+    }
+
+    /// A lane plays a phrase as if its breakpoints were written out: a knob,
+    /// the tempo and the phase, inside groups, longer, and with expressions.
+    #[test]
+    fn lanes_play_phrases_as_if_written_out() {
+        let events = |s: &str| {
+            let song = format!("track a\nC4:16\n{s}\ntrack b\nR C4:16\n");
+            format!("{:?}", parse_song_text(&song).unwrap_or_else(|e| panic!("{e}")).events)
+        };
+        for (phrase, lane, played, written) in [
+            ("400 900:1@exp R:0.5 400:0.5", "a.cutoff", "p >4 (p)x2 p*2", "400 900:1@exp R:0.5 400:0.5 >4 (400 900:1@exp R:0.5 400:0.5)x2 400 900:2@exp R:1 400:1"),
+            ("{500 + 100 * sine(b)}:2@16 900", "a.cutoff", "300 R:1 p {b * 9 + 50}:1 p*0.5", "300 R:1 {500 + 100 * sine(b)}:2@16 900 {b * 9 + 50}:1 {500 + 100 * sine(b)}:1@16 900"),
+            ("120 90:2", "bpm", "p p*2", "120 90:2 120 90:4"),
+            ("0 0.5:4", "a.phase", "p R:1 p*2", "0 0.5:4 R:1 0 0.5:8"),
+        ] {
+            let by_name = events(&format!("phrase p\n{phrase}\nautomate {lane}\n{played}"));
+            assert_eq!(by_name, events(&format!("automate {lane}\n{written}")), "{lane}: {played}");
+        }
+        for (song, said) in [
+            ("phrase p\n400 x\nautomate cutoff\np", "line 4: token 'x': 'x' is not a number, and no phrase above this line has that name (written on line 2)"),
+            ("automate cutoff\n400 brethe*2", "line 2: token 'brethe*2': 'brethe' is not a number, and no phrase above"),
+            ("phrase p\n400\nautomate cutoff\np+200", "line 4: 'p+200': a lane's phrase takes only a length, like *2 or *0.5"),
+            ("phrase p\n400\nautomate cutoff\np:4", "line 4: 'p:4': a lane's phrase takes only a length"),
+            ("phrase p\n400\nphrase q\np+2\nautomate cutoff\nq", "line 6: this phrase plays another one with + - or @"),
+            ("phrase p\n{b}:1\ntrack a\np", "line 4: an {expression} is for lanes, not for notes (written on line 2)"),
+        ] {
+            let e = parse_song_text(song).err().unwrap_or_else(|| panic!("{song:?} was accepted"));
+            assert!(e.starts_with(said), "{song:?}: {e}");
+        }
     }
 
     #[test]
