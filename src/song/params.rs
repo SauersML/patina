@@ -1362,6 +1362,14 @@ impl Param {
         self.is_granular() || self.is_spectral() || self.is_binaural() || self.is_body()
     }
 
+    /// Whatever a track's own strip keeps, behind the instrument: scoped to a
+    /// track, none of these reaches what the track plays.
+    pub(crate) fn is_on_the_strip(self) -> bool {
+        use Param as P;
+        let glitch = matches!(self, P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve);
+        glitch || self.is_strip() || self.is_strip_insert() || self.is_strip_comp_knob()
+    }
+
     /// A body's controls (body.rs): on a track with `body=`, or unscoped
     /// on the bus's `body` line.
     pub(crate) fn is_body(self) -> bool {

@@ -176,6 +176,12 @@ impl MasterPeak {
         self.delay.len()
     }
 
+    /// The gain the limiter holds the sample it last handed on at (1: it
+    /// takes nothing off).
+    pub fn holding(&self) -> f32 {
+        (self.held_sum / self.held.len() as f64) as f32
+    }
+
     pub fn is_active(&self) -> bool {
         self.clip_on || self.limit_on
     }

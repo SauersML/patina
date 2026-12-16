@@ -990,17 +990,7 @@ impl EventKind {
             EventKind::Clock { .. } => true,
             EventKind::Param { param, channel, .. } => {
                 matches!(channel, 0 | MIX_CHANNEL | crate::granular::GRAN_SEND_CHANNEL)
-                    || !(param.is_strip()
-                        || param.is_strip_insert()
-                        || param.is_strip_comp_knob()
-                        || matches!(
-                            param,
-                            Param::Stutter
-                                | Param::Reverse
-                                | Param::TapeStop
-                                | Param::StutterHalve
-                                | Param::TapeStopCurve
-                        ))
+                    || !param.is_on_the_strip()
             }
             _ => false,
         }
