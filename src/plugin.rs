@@ -20,20 +20,13 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::host_params::{
-    self, ChoiceDef, Display, FloatDef, ParamDef, NUM_VOICES, PITCH_BEND_SEMITONES,
+    self, ChoiceDef, Display, FloatDef, Knobs, ParamDef, NUM_VOICES, PITCH_BEND_SEMITONES,
 };
 use crate::voice_manager::VoiceManager;
 
 // ---------------------------------------------------------------------------
 // nice-plug params derived from the shared table
 // ---------------------------------------------------------------------------
-
-/// One host-facing float parameter: the shared definition plus the
-/// nice-plug control built from it.
-struct FloatSlot {
-    def: FloatDef,
-    param: FloatParam,
-}
 
 fn build_float_param(def: &FloatDef) -> FloatParam {
     let range = match def.display {
@@ -68,14 +61,6 @@ fn build_float_param(def: &FloatDef) -> FloatParam {
     }
 }
 
-/// One host-facing selector: the shared definition plus the nice-plug
-/// control built from it, whose value is the position the engine takes
-/// through `Param::switch_value`.
-struct ChoiceSlot {
-    def: ChoiceDef,
-    param: IntParam,
-}
-
 fn build_choice_param(def: &ChoiceDef) -> IntParam {
     let variants = def.variants;
     let range = IntRange::Linear {
@@ -89,30 +74,38 @@ fn build_choice_param(def: &ChoiceDef) -> IntParam {
         }))
 }
 
+/// The nice-plug control built from one table entry.
+enum Control {
+    Float(FloatParam),
+    Choice(IntParam),
+}
+
 struct PatinaParams {
-    floats: Vec<FloatSlot>,
-    choices: Vec<ChoiceSlot>,
+    defs: Vec<ParamDef>,
+    /// Indexed like `defs`.
+    controls: Vec<Control>,
+}
+
+impl PatinaParams {
+    fn value(&self, index: usize) -> f32 {
+        match &self.controls[index] {
+            Control::Float(p) => p.value(),
+            Control::Choice(p) => p.value() as f32,
+        }
+    }
 }
 
 impl Default for PatinaParams {
     fn default() -> Self {
-        let mut floats = Vec::new();
-        let mut choices = Vec::new();
-        // Both vecs are filled in table-encounter order, so a per-type
-        // running iterator in `param_map` re-interleaves them correctly.
-        for def in host_params::param_defs() {
-            match def {
-                ParamDef::Float(fd) => floats.push(FloatSlot {
-                    param: build_float_param(&fd),
-                    def: fd,
-                }),
-                ParamDef::Choice(cd) => choices.push(ChoiceSlot {
-                    param: build_choice_param(&cd),
-                    def: cd,
-                }),
-            }
-        }
-        Self { floats, choices }
+        let defs = host_params::param_defs();
+        let controls = defs
+            .iter()
+            .map(|def| match def {
+                ParamDef::Float(fd) => Control::Float(build_float_param(fd)),
+                ParamDef::Choice(cd) => Control::Choice(build_choice_param(cd)),
+            })
+            .collect();
+        Self { defs, controls }
     }
 }
 
@@ -121,23 +114,13 @@ impl Default for PatinaParams {
 // same Arc the plugin returns from `params()`.
 unsafe impl Params for PatinaParams {
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
-        // Emit in the table's canonical order so every format agrees.
-        let mut floats = self.floats.iter();
-        let mut choices = self.choices.iter();
-        host_params::param_defs()
+        self.defs
             .iter()
-            .map(|def| {
-                let ptr = match def {
-                    ParamDef::Choice(_) => choices
-                        .next()
-                        .expect("one ChoiceSlot per choice def")
-                        .param
-                        .as_ptr(),
-                    ParamDef::Float(_) => floats
-                        .next()
-                        .expect("one FloatSlot per float def")
-                        .param
-                        .as_ptr(),
+            .zip(&self.controls)
+            .map(|(def, control)| {
+                let ptr = match control {
+                    Control::Float(p) => p.as_ptr(),
+                    Control::Choice(p) => p.as_ptr(),
                 };
                 (def.id().to_string(), ptr, String::new())
             })
@@ -153,11 +136,7 @@ pub struct PatinaPlugin {
     params: Arc<PatinaParams>,
     vm: VoiceManager,
     sample_rate: f32,
-    /// Last value pushed through each guarded setter (indexed like
-    /// `params.floats`); NaN forces the first application.
-    applied_floats: Vec<f32>,
-    /// Last index applied for each selector (indexed like `params.choices`).
-    applied_choices: Vec<Option<usize>>,
+    knobs: Knobs,
     /// The engine the next `reset` swaps in.
     spare: Arc<Mutex<Spare>>,
     /// `vm` has rendered since it was built, so a reset has something to clear.
@@ -190,14 +169,11 @@ impl Spare {
 impl Default for PatinaPlugin {
     fn default() -> Self {
         let params = Arc::new(PatinaParams::default());
-        let applied_floats = vec![f32::NAN; params.floats.len()];
-        let applied_choices = vec![None; params.choices.len()];
         Self {
+            knobs: Knobs::new(&params.defs),
             params,
             vm: VoiceManager::new(44100.0, NUM_VOICES),
             sample_rate: 44100.0,
-            applied_floats,
-            applied_choices,
             spare: Arc::new(Mutex::new(Spare::new(44100.0))),
             played: false,
             refill: false,
@@ -206,36 +182,17 @@ impl Default for PatinaPlugin {
 }
 
 impl PatinaPlugin {
-    /// Point the parameter caches at the engine just put in `vm`.
+    /// Set the engine just put in `vm` to the host's values.
     fn engine_changed(&mut self) {
-        self.applied_floats.fill(f32::NAN);
-        self.applied_choices.fill(None);
+        self.knobs.engine_changed();
         self.apply_params();
         self.played = false;
     }
 
-    /// Push host parameter values into the engine, straight from the table.
+    /// Send the engine the host values that moved.
     fn apply_params(&mut self) {
-        let params = Arc::clone(&self.params);
-
-        for (slot, last) in params.floats.iter().zip(self.applied_floats.iter_mut()) {
-            let value = slot.param.value();
-            if !slot.def.guarded || value != *last {
-                slot.def.param.apply(&mut self.vm, value);
-                *last = value;
-            }
-        }
-
-        // The selectors swap voice banks / circuit models — strictly
-        // change-only. The index feeds Param::apply, which maps it to the
-        // engine enum position.
-        for (slot, last) in params.choices.iter().zip(self.applied_choices.iter_mut()) {
-            let index = slot.param.value() as usize;
-            if *last != Some(index) {
-                slot.def.param.apply(&mut self.vm, slot.def.param.switch_value(index as f32));
-                *last = Some(index);
-            }
-        }
+        let params = &self.params;
+        self.knobs.turn(&params.defs, &mut self.vm, |i| params.value(i));
     }
 }
 
@@ -433,12 +390,16 @@ mod tests {
 
     #[test]
     fn selector_positions_read_as_the_tables_names() {
-        for slot in &PatinaParams::default().choices {
-            assert_eq!(slot.param.value() as usize, slot.def.default, "{}", slot.def.id);
-            for (i, name) in slot.def.variants.iter().enumerate() {
-                let position = slot.param.preview_normalized(i as i32);
-                assert_eq!(slot.param.normalized_value_to_string(position, true), *name);
-                assert_eq!(slot.param.string_to_normalized_value(name), Some(position));
+        let params = PatinaParams::default();
+        for (def, control) in params.defs.iter().zip(&params.controls) {
+            let (ParamDef::Choice(def), Control::Choice(param)) = (def, control) else {
+                continue;
+            };
+            assert_eq!(param.value() as usize, def.default, "{}", def.id);
+            for (i, name) in def.variants.iter().enumerate() {
+                let position = param.preview_normalized(i as i32);
+                assert_eq!(param.normalized_value_to_string(position, true), *name);
+                assert_eq!(param.string_to_normalized_value(name), Some(position));
             }
         }
     }

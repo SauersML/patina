@@ -9,8 +9,7 @@
 // canonical table the standalone app, the song player, and MIDI CCs use
 // (song.rs). A host parameter is nothing but a `Param` plus the cosmetics a
 // host needs that the engine table does not carry: a human display name, a
-// unit/formatting hint, a default value, and (for a handful of setters) the
-// "only fire on change" guard flag. Because every host parameter APPLIES
+// unit/formatting hint and a default value. Because every host parameter APPLIES
 // through `Param::apply`, the old class of bug — a host selector that never
 // reached the engine, or a hand-copied range that disagreed with the real
 // clamp — is unrepresentable: if the engine can set it, the host sets it the
@@ -60,13 +59,9 @@ pub struct FloatDef {
     pub max: f32,
     pub default: f32,
     pub display: Display,
-    /// Guarded setters are only called when the value changes — they swap
-    /// voice banks, re-randomize offsets, or re-run self-calibration.
-    pub guarded: bool,
 }
 
-/// A selector parameter: a small set of named positions. Always applied
-/// change-only (its setter swaps voice banks / circuit models).
+/// A selector parameter: a small set of named positions.
 pub struct ChoiceDef {
     pub id: &'static str,
     pub name: &'static str,
@@ -114,6 +109,41 @@ impl ParamDef {
     }
 }
 
+/// A front end's knobs, as its engine last heard them. A value is sent when it
+/// moves and only then: some setters swap voice banks, re-roll the chorus's
+/// detune or recalibrate the tape.
+pub struct Knobs {
+    /// What each table entry last sent; NaN sends it whatever it is.
+    sent: Vec<f32>,
+}
+
+impl Knobs {
+    pub fn new(defs: &[ParamDef]) -> Self {
+        Self { sent: vec![f32::NAN; defs.len()] }
+    }
+
+    /// A new engine has heard nothing yet.
+    pub fn engine_changed(&mut self) {
+        self.sent.fill(f32::NAN);
+    }
+
+    /// Send `vm` every entry of `defs` whose `value` moved.
+    pub fn turn(&mut self, defs: &[ParamDef], vm: &mut VoiceManager, value: impl Fn(usize) -> f32) {
+        let mut all_waves = false;
+        for (i, def) in defs.iter().enumerate() {
+            let v = value(i);
+            // The engine's `waveform` turns all three oscillators. A host has a
+            // knob for each, so 2 and 3 are put back where theirs stand.
+            let undone = all_waves && matches!(def.param(), Param::Osc2Wave | Param::Osc3Wave);
+            if v != self.sent[i] || undone {
+                def.apply(vm, v);
+                self.sent[i] = v;
+                all_waves |= def.param() == Param::WaveformSel;
+            }
+        }
+    }
+}
+
 /// Engine order for the waveform selector — the order of `Waveform as u8`,
 /// which is also the order `song::waveform_from_value` inverts. A host
 /// selector index is therefore the exact value `Param::apply` expects, and
@@ -150,7 +180,7 @@ struct Row {
 }
 
 enum Kind {
-    Float { display: Display, guarded: bool },
+    Float { display: Display },
     Choice { variants: &'static [&'static str] },
 }
 
@@ -158,21 +188,7 @@ const fn flt(param: Param, name: &'static str, display: Display) -> Row {
     Row {
         param,
         name,
-        kind: Kind::Float {
-            display,
-            guarded: false,
-        },
-    }
-}
-
-const fn gflt(param: Param, name: &'static str, display: Display) -> Row {
-    Row {
-        param,
-        name,
-        kind: Kind::Float {
-            display,
-            guarded: true,
-        },
+        kind: Kind::Float { display },
     }
 }
 
@@ -187,7 +203,7 @@ const fn sel(param: Param, name: &'static str, variants: &'static [&'static str]
 use Display::{Fraction, Hertz, Percent, Plain, Seconds};
 
 /// THE host presentation table. Range/taper/setter for each row come from
-/// `Param`; only the human name, formatting, and guard live here. There is
+/// `Param`; only the human name and formatting live here. There is
 /// no default column: every default is the Init patch's value (see
 /// `init_value`), so the plugin a host instantiates and the app that powers
 /// on are the same sound by construction.
@@ -235,12 +251,12 @@ const PRESENTATION: &[Row] = &[
     flt (Param::ReverbDecay, "Reverb Decay",    Fraction),
     flt (Param::ReverbWet,   "Reverb Mix",      Percent),
     sel (Param::ChorusModeSel, "Chorus Mode",   CHORUS_NAMES),
-    gflt(Param::ChorusRate,  "Chorus Rate",     Hertz),
-    gflt(Param::ChorusDepth, "Chorus Depth",    Percent),
+    flt (Param::ChorusRate,  "Chorus Rate",     Hertz),
+    flt (Param::ChorusDepth, "Chorus Depth",    Percent),
     flt (Param::TapeWow,     "Tape Wow",        Percent),
     flt (Param::TapeFlutter, "Tape Flutter",    Percent),
-    gflt(Param::TapeDrive,   "Tape Drive",      Percent),
-    gflt(Param::TapeAge,     "Tape Age",        Percent),
+    flt (Param::TapeDrive,   "Tape Drive",      Percent),
+    flt (Param::TapeAge,     "Tape Age",        Percent),
     flt (Param::BdLevel,   "Kick Level",      Percent),
     flt (Param::BdTune,    "Kick Tune",       Fraction),
     flt (Param::BdAttack,  "Kick Attack",     Fraction),
@@ -292,7 +308,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::VelAmp,    "Velocity to Level",  Percent),
     flt (Param::VelFilter, "Velocity to Filter", Plain(" oct")),
     sel (Param::MonoSel,   "Voice Mode", MONO_NAMES),
-    gflt(Param::ChorusHiss,  "Chorus Hiss",     Percent),
+    flt (Param::ChorusHiss,  "Chorus Hiss",     Percent),
     sel (Param::CompIn,        "Bus Compressor",           COMP_IN_NAMES),
     flt (Param::CompThreshold, "Bus Compressor Threshold", Plain(" dB")),
     sel (Param::CompRatio,     "Bus Compressor Ratio",     COMP_RATIO_NAMES),
@@ -536,7 +552,7 @@ pub fn param_defs() -> Vec<ParamDef> {
             let id = row.param.name();
             let default = init_value(row.param);
             match row.kind {
-                Kind::Float { display, guarded } => ParamDef::Float(FloatDef {
+                Kind::Float { display } => ParamDef::Float(FloatDef {
                     id,
                     name: row.name,
                     param: row.param,
@@ -544,7 +560,6 @@ pub fn param_defs() -> Vec<ParamDef> {
                     max,
                     default,
                     display,
-                    guarded,
                 }),
                 Kind::Choice { variants } => ParamDef::Choice(ChoiceDef {
                     id,
@@ -723,6 +738,40 @@ mod tests {
                 "{} must be in exactly one of PRESENTATION / EXCLUDED (presented={presented}, excluded={excluded})",
                 def.name
             );
+        }
+    }
+
+    /// The engine holds what the host shows, whichever knob was turned last.
+    /// Where it does not, a project sounds different after it is reopened,
+    /// because that sends every value again. (Waveform used to turn
+    /// oscillators 2 and 3 along behind the host's back.)
+    #[test]
+    fn a_reopened_project_sounds_like_the_one_saved() {
+        let defs = param_defs();
+        // Two settings for every knob, away from its default
+        let setting = |def: &ParamDef, second: bool| match def {
+            ParamDef::Float(f) => f.min + (f.max - f.min) * if second { 0.6 } else { 0.3 },
+            ParamDef::Choice(c) => ((c.default + 1 + second as usize) % c.variants.len()) as f32,
+        };
+        let mut vm = VoiceManager::new(44100.0, 1);
+        let mut knobs = Knobs::new(&defs);
+        for turned in 0..defs.len() {
+            knobs.turn(&defs, &mut vm, |i| setting(&defs[i], false));
+            knobs.turn(&defs, &mut vm, |i| setting(&defs[i], i == turned));
+            for (i, def) in defs.iter().enumerate() {
+                let shown = setting(def, i == turned);
+                let shown = match def {
+                    ParamDef::Float(_) => shown,
+                    ParamDef::Choice(c) => c.param.switch_value(shown),
+                };
+                let held = def.param().read(&vm.params).expect("the engine can be read back");
+                assert!(
+                    (held - shown).abs() <= 1e-4 * shown.abs().max(1.0),
+                    "after `{}` was turned, `{}` shows {shown} and plays {held}",
+                    defs[turned].id(),
+                    def.id()
+                );
+            }
         }
     }
 

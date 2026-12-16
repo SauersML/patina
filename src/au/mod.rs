@@ -32,7 +32,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::host_params::{self, ChoiceDef, Display, ParamDef, NUM_VOICES, PITCH_BEND_SEMITONES};
+use crate::host_params::{
+    self, ChoiceDef, Display, Knobs, ParamDef, NUM_VOICES, PITCH_BEND_SEMITONES,
+};
 use crate::voice_manager::VoiceManager;
 
 pub const AU_TYPE: u32 = fourcc(b"aumu");
@@ -64,9 +66,7 @@ unsafe impl Send for RenderNotify {}
 /// Everything the render thread owns once the unit is initialized.
 struct Engine {
     vm: VoiceManager,
-    /// Last value pushed through each table entry; NaN forces the first
-    /// application (same guarded-setter scheme as the CLAP front end).
-    applied: Vec<f32>,
+    knobs: Knobs,
     /// Backing storage handed to hosts that pass null mData pointers.
     out_l: Vec<f32>,
     out_r: Vec<f32>,
@@ -204,29 +204,10 @@ impl AuUnit {
         self.values[id].store(clean.to_bits(), Ordering::Relaxed);
     }
 
-    /// Push current parameter values into the engine (render thread, or
+    /// Send the engine the parameter values that moved (render thread, or
     /// Initialize while the state lock is held).
-    fn apply_params(defs: &[ParamDef], values: &[AtomicU32], engine: &mut Engine) {
-        for (i, def) in defs.iter().enumerate() {
-            let value = f32::from_bits(values[i].load(Ordering::Relaxed));
-            match def {
-                ParamDef::Float(fd) => {
-                    if !fd.guarded || value != engine.applied[i] {
-                        fd.param.apply(&mut engine.vm, value);
-                        engine.applied[i] = value;
-                    }
-                }
-                // Selectors swap voice banks / circuit models — strictly
-                // change-only. Param::apply maps the raw value (the selector
-                // index as an f32) to the engine enum position.
-                ParamDef::Choice(cd) => {
-                    if value != engine.applied[i] {
-                        cd.param.apply(&mut engine.vm, cd.param.switch_value(value));
-                        engine.applied[i] = value;
-                    }
-                }
-            }
-        }
+    fn apply_params(&self, engine: &mut Engine) {
+        engine.knobs.turn(&self.defs, &mut engine.vm, |i| self.value(i));
     }
 
     /// Notify property listeners registered for `prop`. Never called with
@@ -634,14 +615,14 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     let max_frames = st.max_frames as usize;
     let mut engine = Engine {
         vm: VoiceManager::new(st.sample_rate as f32, NUM_VOICES),
-        applied: vec![f32::NAN; unit.defs.len()],
+        knobs: Knobs::new(&unit.defs),
         out_l: vec![0.0; max_frames],
         out_r: vec![0.0; max_frames],
         silence: vec![0.0; max_frames],
         interleaved: vec![0.0; max_frames * 2],
         pending: Vec::with_capacity(PENDING_EVENTS),
     };
-    AuUnit::apply_params(&unit.defs, &unit.values, &mut engine);
+    unit.apply_params(&mut engine);
     st.engine = Some(engine);
     noErr
 }
@@ -1162,8 +1143,8 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
         if let Some(engine) = st.engine.as_mut() {
             retired = Some(std::mem::replace(&mut engine.vm, fresh));
             engine.pending.clear();
-            engine.applied.fill(f32::NAN);
-            AuUnit::apply_params(&unit.defs, &unit.values, engine);
+            engine.knobs.engine_changed();
+            unit.apply_params(engine);
         }
     }
     drop(retired);
@@ -1208,7 +1189,7 @@ unsafe extern "C" fn au_render(
             None => Err(kAudioUnitErr_Uninitialized),
             Some(_) if in_frames > max_frames => Err(kAudioUnitErr_TooManyFramesToProcess),
             Some(engine) => {
-                AuUnit::apply_params(&unit.defs, &unit.values, engine);
+                unit.apply_params(engine);
 
                 let frames = in_frames as usize;
                 let mut sent = 0;
