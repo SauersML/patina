@@ -19,7 +19,7 @@ use midly::{
 };
 
 use crate::audition::Audition;
-use crate::song::{EventKind, Param, Song};
+use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice::curve_power;
 
 /// Ticks in a beat, as many as Logic counts.
@@ -72,7 +72,7 @@ pub struct Ticks {
 
 impl Ticks {
     pub fn of(song: &Song) -> Self {
-        let clock = |e: &crate::song::SongEvent| match e.kind {
+        let clock = |e: &SongEvent| match e.kind {
             EventKind::Clock { beat, bpm } => Some((e.time, beat, bpm)),
             _ => None,
         };
@@ -193,13 +193,15 @@ pub fn write_tracks(
     to: Option<f64>,
 ) -> Result<Written, String> {
     let ticks = Ticks::of(song);
+    // (a track with a worn tape is sent its notes early)
+    let events = crate::worn::as_written(song);
     let bars = &song.clock.bars;
     let is_note = |k: &EventKind| matches!(k, EventKind::NoteOn { .. } | EventKind::NoteOff { .. });
     let end = match to {
         Some(second) => ticks.beat(second),
         None => {
-            let last = song.events.iter().rfind(|e| is_note(&e.kind)).ok_or("the song has no notes")?;
-            bars.line_after(ticks.beat(last.time)).1
+            let last = events.iter().rfind(|e| is_note(&e.1.kind)).ok_or("the song has no notes")?;
+            bars.line_after(ticks.beat(last.0)).1
         }
     };
     let bar_count = bars.line_after(end).0 - 1;
@@ -234,9 +236,9 @@ pub fn write_tracks(
             tracks.push(Track::absent(name, *channel, why));
             continue;
         }
-        let (events, track) = one_track(song, &ticks, end, name, *channel);
+        let (placed, track) = one_track(song, &events, &ticks, end, name, *channel);
         if track.notes > 0 {
-            file.tracks.push(chunk(events));
+            file.tracks.push(chunk(placed));
         }
         tracks.push(track);
     }
@@ -265,6 +267,7 @@ struct Bend {
 
 fn one_track<'a>(
     song: &Song,
+    song_events: &[(f64, &SongEvent)],
     ticks: &Ticks,
     end: u32,
     name: &'a str,
@@ -275,8 +278,8 @@ fn one_track<'a>(
         return absent("recordings, audio only");
     }
     // A fader that is down all along: a track that only keys a duck, say
-    let mut fader = song.events.iter().take_while(|e| ticks.at(e.time) < end).filter_map(|e| match e.kind {
-        EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.time, value)),
+    let mut fader = song_events.iter().take_while(|e| ticks.at(e.0) < end).filter_map(|e| match e.1.kind {
+        EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.0, value)),
         _ => None,
     });
     if fader.next() == Some((0.0, 0.0)) && fader.all(|f| f.1 == 0.0) {
@@ -295,8 +298,8 @@ fn one_track<'a>(
     let mut shift = vec![(0u32, patch.map_or(0.0, |p| p.pitch_shift))];
     let mut lean = vec![(0u32, 0f32)];
     let mut power = curve_power(patch.map_or(0.0, |p| p.bend_curve));
-    for e in &song.events {
-        let at = ticks.at(e.time);
+    for &(time, e) in song_events {
+        let at = ticks.at(time);
         // (what begins on the last tick has no room to end)
         if at + 1 >= end {
             break;
@@ -327,7 +330,7 @@ fn one_track<'a>(
             EventKind::Bend { note, channel: c, semitones, seconds } if c == channel => {
                 let (i, held) = last[note as usize & 127];
                 if held {
-                    let by = ticks.at(e.time + seconds).max(at + 1);
+                    let by = ticks.at(time + seconds).max(at + 1);
                     notes[i].bend = Some(Bend { semitones, by, power });
                 }
             }
@@ -356,7 +359,7 @@ fn one_track<'a>(
     }
 
     if notes.is_empty() {
-        let by_hand = |e: &crate::song::SongEvent| match e.kind {
+        let by_hand = |e: &SongEvent| match e.kind {
             EventKind::Guitar { channel: c, .. } | EventKind::Violin { channel: c, .. } => c == channel,
             _ => false,
         };
@@ -710,6 +713,30 @@ mod tests {
         // a pitch that stands still belongs to the knob, not to the wheel
         let still = midi_of("track lead\nC4:4\nset lead.pitch_shift=0.3\n");
         assert_eq!(still.tracks[0].wheel, None);
+    }
+
+    /// A worn tape plays late, so the song sends its notes and its pedal early.
+    /// The file has them where they are written, and as many bars.
+    #[test]
+    fn a_worn_tape_moves_no_note() {
+        let song = |knobs: &str, bus: &str| {
+            midi_of(&format!(
+                "bpm 97\ngate 1\ntrack pno piano=felt {knobs}\n[C4 E4]:1 C4:1 C5:2 | R:3 G4:1\n\
+                 automate pno.pno_pedal\n0 R:1 1 R:1 0.5\n\
+                 track lead {knobs}\nC4:2 D4:2>G4 | E4:0.3333 R:0.6667 F4:3\n{bus}"
+            ))
+        };
+        let plain = song("", "");
+        assert_eq!(plain.bars, 2);
+        for (knobs, bus) in [("wow=0.8", ""), ("", "bus old tracks=pno,lead wow=0.8 flutter=0.3\n")] {
+            let taped = song(knobs, bus);
+            assert_eq!(taped.bars, 2, "{knobs}{bus}");
+            let (a, b) = (read(&plain.bytes), read(&taped.bytes));
+            for (a, b) in a.iter().zip(&b) {
+                assert_eq!(notes(&a.1), notes(&b.1), "{}: {knobs}{bus}", a.0);
+            }
+            assert!(a == b, "something else moved: {knobs}{bus}");
+        }
     }
 
     /// The pedal goes down and up where the song says, half-way on a piano,

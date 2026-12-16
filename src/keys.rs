@@ -106,8 +106,9 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     // it, nor what it morphs into: that would be heard with no key down.
     let feeds_itself = song.mix.routes.iter().any(|r| (r.dest, r.src, r.dst) == (Dest::Feed, track, track));
     let left_out = |param: Param| {
-        // (on the keys, the piano's pedal is the player's foot)
-        matches!(param, Param::PnoPedal | Param::SpecMorph)
+        // (on the keys, the piano's pedal is the player's foot; and a tape that
+        // wanders plays late, which a song makes up for and a hand can't)
+        matches!(param, Param::PnoPedal | Param::SpecMorph | Param::TrackWow | Param::TrackFlutter)
             || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
     };
     let mut events = Vec::with_capacity(song.events.len());
@@ -131,6 +132,10 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     also(&mut mix.routes, track, channel, |r| &mut r.dst);
     also(&mut mix.gran_pitches, track, channel, |g| &mut g.0);
     also(&mut mix.bodies, track, channel, |b| &mut b.0);
+    also(&mut mix.worn, track, channel, |w| &mut w.0);
+    if let Some(worn) = mix.worn.iter_mut().find(|w| w.0 == channel) {
+        worn.1 = 0;
+    }
     // Where the track listens to itself, the twin listens to itself
     for (_, key) in mix.duck_keys.iter_mut().filter(|k| k.0 == channel && k.1.channel == track) {
         key.channel = channel;
@@ -457,6 +462,22 @@ automate lead.release
                 assert!(heard[0] == heard[1], "{name}: the keys sound different");
             }
         }
+    }
+
+    /// Off a worn tape it has the hiss and the lost treble, but plays at once.
+    #[test]
+    fn a_twin_off_a_worn_tape_is_not_late() {
+        let taped = DUET.replace("growl additive", "growl additive wow=0.8 flutter=0.3 age=0.4 hiss=0.3");
+        let mut song = parse_song_text(&taped).unwrap();
+        let channel = twin(&mut song, "growl").unwrap().offer.channel;
+        assert!(song.mix.worn.iter().any(|w| w.0 != channel && w.1 > 0));
+        assert!(song.mix.worn.contains(&(channel, 0)));
+        let first = |song: &str| {
+            let (mut vm, ..) = stage(song, "growl");
+            vm.note_on(45, 0.8);
+            hear(&mut vm, 0.1).iter().position(|x| x.0.abs() > 1e-3).unwrap()
+        };
+        assert!(first(&taped) < first(DUET) + 240, "{} against {} samples", first(&taped), first(DUET));
     }
 
     /// The wheels are the player's, `automate bend` and `automate mod_wheel`

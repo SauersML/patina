@@ -267,7 +267,7 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
     writeln!(w, "  }},")?;
     writeln!(w, "  \"events\": [")?;
     let n = song.events.len();
-    for (i, e) in song.events.iter().enumerate() {
+    for (i, (at, e)) in crate::worn::as_written(song).into_iter().enumerate() {
         let body = match &e.kind {
             crate::song::EventKind::NoteOn {
                 note,
@@ -327,7 +327,7 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
             ),
         };
         let comma = if i + 1 < n { "," } else { "" };
-        writeln!(w, "    {{\"t\":{:.6},{}}}{}", e.time, body, comma)?;
+        writeln!(w, "    {{\"t\":{:.6},{}}}{}", at, body, comma)?;
     }
     writeln!(w, "  ]")?;
     writeln!(w, "}}")?;
