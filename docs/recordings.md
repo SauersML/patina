@@ -119,3 +119,18 @@ track lead vocal=take.wav at=8 scale=A:minor reverb_send=0.12
 ```
 - Natural by default: drift and vibrato are kept, slides are kept and re-aimed, a short slurred note rides its neighbours, consonants, attacks and breaths keep their own time and samples, and a note nobody asked to change comes out as it went in. A first note moved back starts the take that much before its `at=`, so the consonant before it is kept.
 - The track is a tape-deck track: it takes the mixer strip (`gain=`, `pan=`, sends, inserts) and renders as its own stem.
+
+## Chord tuning
+
+One note inside a strummed guitar's or a piano's chord, on a track of its own:
+
+```
+track gtr chords=strum.wav at=4
+tune gtr chord @1.42s E2,B2,E3,G#3             # what sounds after the strum at 1.42 s
+tune gtr @1.42s:G#3 pitch=G3                   # E major turns into E minor
+tune gtr @1.42s:E2 note_gain=-6                # its bass note, softer
+```
+
+- Only chords you write down are touched, two to four notes each, on guitar and piano. `patina tune strum.wav --chords --edit "chord @1.42s E2,B2,E3,G#3"` lists their notes with their pitch and level.
+- A `chords=` track takes `scale=`, `pitch=`, `correct=` and `note_gain=`. The notes must hold their pitch: no bends, no vibrato.
+- A note with its octave in the same chord is changed with a warning: it is the weak spot.

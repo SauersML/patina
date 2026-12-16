@@ -6,6 +6,7 @@
 //              ends, its pitch and its stiffness
 //   fit.rs     every partial of every note, fitted together
 //   share.rs   partials that lie on top of each other, shared out
+//   take.rs    a song's `chords=` track and its `tune` lines
 //   (here)     the edit: a changed note's partials are taken out of the
 //              recording and put back where they should be
 //
@@ -16,6 +17,7 @@
 mod fit;
 pub mod hear;
 mod share;
+pub mod take;
 
 use fit::{add, Fit, Line, C};
 use std::f64::consts::TAU;
