@@ -172,7 +172,8 @@ pub(super) fn judge(
         }
         Some(e)
     };
-    let before = excite(t, at.saturating_sub(BEFORE))?;
+    // (on the first sample nothing came before, and spectrum 0 is the note's own)
+    let before = if at < 2 { [0.0; BANDS] } else { excite(t, at.saturating_sub(BEFORE))? };
     let (mut alone, mut left, mut new) = (0.0f32, 0.0f32, false);
     let mut lost = vec![[0.0f32; BANDS]; tracks.len()];
     for f in at.saturating_sub(1)..=at + AFTER {
@@ -258,5 +259,7 @@ mod tests {
         // struck again while it still rings
         assert!(hears(&[&|t: f32| pluck(440.0, 0.5, t) + pluck(440.0, 1.0, t)], 1.0).is_some());
         assert!(hears(&[&|_| 0.0], 1.0).is_none());
+        // on the very first sample, at once
+        assert!(hears(&[&|t: f32| tone(t + 0.0005) * (-t * 8.0).exp()], 0.0).is_some());
     }
 }

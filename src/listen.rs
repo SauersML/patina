@@ -1177,6 +1177,14 @@ mod tests {
         before.tracks[1].eq[0] = Band::Set { gain: 1.0, hz: 140.0, q: 0.7 };
         let report = before.report(false, &[]);
         assert!(report.contains("Try: pad with eq_low=-") && report.contains(" (now 1) lets"), "{report}");
+        // to a value that is short, and that the knob has
+        before.tracks[1].eq[0] = Band::Set { gain: 0.3, hz: 140.0, q: 0.7 };
+        let report = before.report(false, &[]);
+        let to = report.split("eq_low=").nth(1).and_then(|r| r.split(" (now 0.3)").next());
+        assert!(to.is_some_and(|to| to.len() <= 4), "{report}");
+        before.tracks[1].eq[0] = Band::Set { gain: -23.0, hz: 140.0, q: 0.7 };
+        let report = before.report(false, &[]);
+        assert!(!report.contains("eq_low="), "{report}");
     }
 
     #[test]
