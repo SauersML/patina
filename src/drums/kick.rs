@@ -1,6 +1,6 @@
 // Bass drum
 
-use super::{accent_of, fade, knob, performance_gain, rc_coef, white};
+use super::{accent_of, fade, knob, performance_gain, rc_coef, vca, white, Carry};
 use crate::adaa::AdaaTanh;
 use std::f32::consts::TAU;
 
@@ -32,9 +32,7 @@ pub(super) struct Kick {
     click_k: f32,
     seed: u32,
     accent: f32, // trigger voltage this hit, 0..1
-    last: f32,
-    carry: f32, // what the previous hit was still playing
-    carry_coef: f32,
+    carry: Carry,
     shaper: AdaaTanh,
     // What the knobs and the accent come to, computed when they change
     f0: f32,
@@ -83,9 +81,7 @@ impl Kick {
             click_k: 1.0 - (-TAU * 6000.0 / sample_rate).exp(),
             seed: 0x4daf_7183,
             accent: 0.0,
-            last: 0.0,
-            carry: 0.0,
-            carry_coef: rc_coef(0.0005, sample_rate),
+            carry: Carry::new(sample_rate),
             shaper: AdaaTanh::new(),
             f0: 0.0,
             gain: 0.0,
@@ -133,11 +129,10 @@ impl Kick {
     pub(super) fn trigger(&mut self, vel: f32) {
         self.accent = accent_of(vel);
         let hard = self.accent * self.accent;
-        // The trigger resets the oscillator, so every hit starts alike. What
-        // was still ringing fades within a millisecond instead of stepping.
+        // The trigger resets the oscillator, so every hit starts alike.
+        self.carry.catch();
         self.phase = 0.0;
         self.since = 0.0;
-        self.carry = self.last;
         self.amp = 0.55 + 0.45 * self.accent;
         // DECAY: C8 0.33 µF through R58 47 k and VR5 0 to 1 M makes a T60 of
         // 0.11 to 2.4 s (DERIVED).
@@ -181,19 +176,14 @@ impl Kick {
     pub(super) fn render(&mut self) -> f32 {
         if self.amp < SHUT {
             self.amp = 0.0;
-            self.last = 0.0;
-            return 0.0;
+            return self.carry.step(0.0);
         }
         self.phase = (self.phase + self.pitch() / self.sample_rate).fract();
         self.since += 1.0 / self.sample_rate;
 
-        // The VCA is a saturated transistor: wide open while its cap is
-        // full, then closing fast as the cap nears the base-emitter drop.
         self.amp *= self.amp_coef;
-        let base = 4.5 * self.amp * self.amp / (self.amp + 0.08);
-        let vca = base / (1.0 + base * base).sqrt();
         fade(&mut self.bite, self.bite_coef);
-        let shell = (self.phase * TAU).sin() * vca * (1.0 + self.bite);
+        let shell = (self.phase * TAU).sin() * vca(self.amp) * (1.0 + self.bite);
 
         let mut click = 0.0;
         if self.click > 0.0 {
@@ -207,9 +197,7 @@ impl Kick {
 
         let driven = (shell + click) * self.gain + self.bias;
         let shaped = self.shaper.process(driven) - self.bias_out;
-        fade(&mut self.carry, self.carry_coef);
-        self.last = shaped * self.makeup * self.level * performance_gain(self.accent) + self.carry;
-        self.last
+        self.carry.step(shaped * self.makeup * self.level * performance_gain(self.accent))
     }
 }
 

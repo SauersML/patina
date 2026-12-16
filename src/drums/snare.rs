@@ -1,7 +1,8 @@
 // Snare drum
 
-use super::{accent_of, performance_gain, rc_coef, Ring};
+use super::{accent_of, fade, knob, performance_gain, rc_coef, vca, Carry, TwoPole};
 use crate::adaa::AdaaTanh;
+use std::f32::consts::TAU;
 
 /// Snare shell frequency ratio. The two triangle-core VCOs (IC37/IC38 on
 /// the voicing board) run at f2/f1 = C69/C71 = 0.01 µF / 0.0068 µF = 1.47,
@@ -10,157 +11,200 @@ use crate::adaa::AdaaTanh;
 /// voicing board PCB 2291084903). VCO-1 (larger cap) is the lower tone.
 pub(super) const SNARE_SHELL_RATIO: f32 = 0.01 / 0.0068; // = 1.4706…
 
-/// Lower-shell frequency at panel-center TUNE (DERIVED: within the service
-/// tolerance of the documented ~180 Hz VCO-1 fundamental; the upper shell
-/// then lands at ~265 Hz via SNARE_SHELL_RATIO).
+/// Lower-shell frequency with TUNE all the way down (DERIVED: 180 Hz at
+/// the default knob, the documented VCO-1 fundamental).
 pub(super) const SNARE_SHELL_BASE_HZ: f32 = 150.0;
 
-/// Two detuned shells plus a filtered, enveloped noise path.
+/// The 909 snare: two oscillators reset by the trigger, their pitch bending
+/// down onto the shell's, and the wires as noise in two bands with a hole
+/// between them where a snare has little. Levels per octave and decays are
+/// fitted to recordings of a 909 (docs/tr909-circuit-reference.md,
+/// section 3): the drum is gone in 0.15 s, the wires ring twice as long.
 pub(super) struct Snare {
     sample_rate: f32,
     phase1: f32,
     phase2: f32,
-    head: [Ring; 3],
-    wires: [Ring; 3],
-    wire_rise: f32,
-    pub(super) amp: f32,
+    bend: f32,
+    bend_coef: f32,
+    bite: f32,
+    bite_coef: f32,
+    pub(super) amp: f32, // the shells' VCA cap
     amp_coef: f32,
-    rise: f32,
-    stroke: usize,
-    bend: f32, // onset pitch bend cap
     pub(super) noise_env: f32,
     noise_coef: f32,
     noise_lp: f32,
-    noise_hp: f32,
+    noise_low: f32,
+    low_k: f32,
+    snap: TwoPole,
+    top: TwoPole,
     accent: f32,
     shaper: AdaaTanh,
+    carry: Carry,
+    // What TUNE and TONE come to
+    f0: f32,
+    tone_k: f32,
+    // Panel
     pub(super) level: f32,
-    pub(super) tune: f32,
-    pub(super) tone: f32,
+    tune: f32,
+    tone: f32,
     pub(super) snappy: f32,
     pub(super) decay: f32,
 }
 
 impl Snare {
     pub(super) fn new(sample_rate: f32) -> Self {
-        Self {
+        let mut snare = Self {
             sample_rate,
             phase1: 0.0,
-            rise: 0.0,
-            stroke: 0,
-            phase2: 0.31,
-            head: [Ring::default(); 3],
-            wires: [Ring::default(); 3],
-            wire_rise: 0.0,
+            phase2: 0.0,
+            bend: 0.0,
+            bend_coef: rc_coef(0.009, sample_rate),
+            bite: 0.0,
+            bite_coef: rc_coef(0.004, sample_rate),
             amp: 0.0,
             amp_coef: 0.0,
-            bend: 0.0,
             noise_env: 0.0,
             noise_coef: 0.0,
             noise_lp: 0.0,
-            noise_hp: 0.0,
+            noise_low: 0.0,
+            low_k: 1.0 - (-TAU * 500.0 / sample_rate).exp(),
+            snap: TwoPole::new(sample_rate, 4000.0, 1.0),
+            // Recorded 909 snares have little above 11 kHz
+            top: TwoPole::new(sample_rate, 9000.0, 1.0),
             accent: 0.0,
             shaper: AdaaTanh::new(),
+            carry: Carry::new(sample_rate),
+            f0: 0.0,
+            tone_k: 0.0,
             level: 0.75,
-            tune: 0.4,
-            tone: 0.5,
+            tune: 0.0,
+            tone: 0.0,
             snappy: 0.6,
             decay: 0.5,
-        }
+        };
+        snare.set_tune(0.4);
+        snare.set_tone(0.5);
+        snare
+    }
+
+    /// TUNE moves both shells, 150 to 225 Hz for the lower one.
+    pub(super) fn set_tune(&mut self, v: f32) {
+        self.tune = knob(self.tune, v);
+        self.f0 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune);
+    }
+
+    /// TONE darkens the wires: a low-pass from 1.8 to 12 kHz.
+    pub(super) fn set_tone(&mut self, v: f32) {
+        self.tone = knob(self.tone, v);
+        let hz = 1800.0 * (12000.0f32 / 1800.0).powf(self.tone);
+        self.tone_k = 1.0 - (-TAU * hz / self.sample_rate).exp();
     }
 
     pub(super) fn trigger(&mut self, vel: f32) {
         self.accent = accent_of(vel);
+        self.carry.catch();
+        // The trigger resets both oscillators, so their attacks stay in step.
         self.phase1 = 0.0;
-        // Small, repeatable strike-position differences on rolls; keep
-        // the shell frequencies fixed and the first hit at nominal phase.
-        self.phase2 = [0.31, 0.277, 0.339, 0.294, 0.322][self.stroke];
-        self.stroke = (self.stroke + 1) % 5;
-        self.rise = 0.0;
-        self.wire_rise = 0.0;
-        let sr = self.sample_rate;
-        let f0 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune);
-        let decay = 0.75 + 0.50 * self.decay;
-        self.head = [
-            Ring::new(sr, 2.14 * f0, 0.087 * decay),
-            Ring::new(sr, 2.65 * f0, 0.060 * decay),
-            Ring::new(sr, 3.60 * f0, 0.038 * decay),
-        ];
-        let contact = self.phase2 - 0.31;
-        for (mode, weight) in self.head.iter_mut().zip([0.40 + contact, 0.31, 0.24 - contact]) {
-            mode.step(weight * (0.36 + self.accent * 0.64));
-        }
-        self.wires = [
-            Ring::new(sr, 1180.0, 0.011),
-            Ring::new(sr, 2190.0, 0.007),
-            Ring::new(sr, 3670.0, 0.005),
-        ];
+        self.phase2 = 0.0;
+        self.bend = 0.25 + 0.25 * self.accent;
+        self.bite = 1.5 * self.accent * self.accent;
         self.amp = 0.55 + 0.45 * self.accent;
-        // Shell T60 ~60..180 ms across the extended decay knob
-        let t60 = 0.06 + 0.12 * self.decay;
-        self.amp_coef = rc_coef(t60 / 6.91, self.sample_rate);
-        self.bend = 0.50 + 0.50 * self.accent;
+        self.amp_coef = rc_coef((0.09 + 0.18 * self.decay) / 6.91, self.sample_rate);
         self.noise_env = (0.5 + 0.5 * self.accent) * self.snappy;
-        // Noise T60 ~90..420 ms
-        let noise_t60 = 0.09 + 0.33 * self.decay;
-        self.noise_coef = rc_coef(noise_t60 / 6.91, self.sample_rate);
+        self.noise_coef = rc_coef((0.10 + 0.40 * self.decay) / 6.91, self.sample_rate);
+        self.shaper.seed(0.0);
     }
 
     #[inline]
     pub(super) fn render(&mut self, noise: f32) -> f32 {
-        if self.amp < 1e-5 && self.noise_env < 1e-5 {
-            return 0.0;
+        if self.amp < 1e-4 && self.noise_env < 1e-4 {
+            (self.amp, self.noise_env) = (0.0, 0.0);
+            return self.carry.step(0.0);
         }
-        // Shells: two triangle-core VCOs whose ratio is fixed by the timing
-        // caps (SNARE_SHELL_RATIO = C69/C71 = 1.47, SCHEMATIC). Lower shell
-        // ~180 Hz at panel center, upper ~265 Hz; TUNE (VR6 10 kΩ(B)) moves
-        // both together. The CV generator (IC35/IC36) bends the charge rate
-        // of C69 for ~20 ms after the trigger — the IC36 pitch pulse is a
-        // 2 ms spike decaying over ~20 ms (SCHEMATIC, sheet 3) — which is
-        // the 909 snare's onset "doip".
-        self.bend *= rc_coef(0.006, self.sample_rate); // τ≈6 ms -> ~20 ms bend
-        let f1 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune) * (1.0 + 0.34 * self.bend);
-        let f2 = f1 * SNARE_SHELL_RATIO;
-        self.phase1 += f1 / self.sample_rate;
-        self.phase1 -= self.phase1.floor();
-        self.phase2 += f2 / self.sample_rate;
-        self.phase2 -= self.phase2.floor();
-        self.amp *= self.amp_coef;
-        let shell = ((self.phase1 * std::f32::consts::TAU).sin()
-            + 0.6 * (self.phase2 * std::f32::consts::TAU).sin())
-            * self.amp;
+        fade(&mut self.bend, self.bend_coef);
+        let f = self.f0 * (1.0 + self.bend) / self.sample_rate;
+        self.phase1 = (self.phase1 + f).fract();
+        self.phase2 = (self.phase2 + f * SNARE_SHELL_RATIO).fract();
+        fade(&mut self.amp, self.amp_coef);
+        fade(&mut self.bite, self.bite_coef);
+        let shells = 0.72 * (self.phase1 * TAU).sin() + 0.5 * (self.phase2 * TAU).sin();
+        let drum = shells * vca(self.amp) * (1.0 + self.bite);
 
-        // Noise path: fixed ~400 Hz high-pass, TONE sets the low-pass
-        // (dark 1.8 kHz .. open 10 kHz, log taper like the pot).
-        // The accent rides the effective tone: a ghost hit carries less
-        // stick energy, so its crack is darker as well as quieter. This
-        // velocity->brightness coupling is what makes fading rolls and
-        // ghost notes read as a drummer instead of a level knob.
-        self.noise_env *= self.noise_coef;
-        let tone_eff = self.tone * (0.5 + 0.5 * self.accent);
-        let lp_fc = 1800.0 * (10000.0f32 / 1800.0).powf(tone_eff);
-        let lp_k = 1.0 - (-std::f32::consts::TAU * lp_fc / self.sample_rate).exp();
-        self.noise_lp += lp_k * (noise - self.noise_lp);
-        let hp_k = 1.0 - (-std::f32::consts::TAU * 400.0 / self.sample_rate).exp();
-        self.noise_hp += hp_k * (self.noise_lp - self.noise_hp);
-        // The loose wires respond to head motion after the initial wood
-        // attack. Weight their ringing separately from broadband rattle.
-        self.wire_rise += (1.0 - self.wire_rise) * (1.0 - rc_coef(0.0018, self.sample_rate));
-        let body = self.head[0].step(0.0) + self.head[1].step(0.0) + self.head[2].step(0.0);
-        let brush = self.noise_lp - self.noise_hp;
-        let feed = brush * (0.38 + 0.62 * shell.abs().min(1.0)) * (48000.0 / self.sample_rate).sqrt();
-        let shimmer = self.wires[0].step(feed) + self.wires[1].step(feed) + self.wires[2].step(feed);
-        let snap = (brush * 0.82 + shimmer * 0.092) * self.noise_env * self.wire_rise;
+        fade(&mut self.noise_env, self.noise_coef);
+        self.noise_lp += self.tone_k * (self.top.process(noise).0 - self.noise_lp);
+        self.noise_low += self.low_k * (self.noise_lp - self.noise_low);
+        let rattle = 1.2 * (self.noise_lp - self.noise_low) + 2.0 * self.snap.process(self.noise_lp).1;
 
-        // TONE also sets how hard the shells hit the shaper (the knob
-        // feeds both dividers on the board): dark = round, up = crack.
-        // Uses the accent-scaled tone so soft hits stay round.
-        let gain = 0.91 + 1.12 * tone_eff + 0.30 * self.accent;
-        // The upper shell starts off phase. A finite stick contact avoids
-        // stepping straight to that displacement, particularly on flams.
-        let contact = 0.0011 - 0.00065 * self.accent;
-        self.rise = (self.rise + 1.0 / (contact * self.sample_rate)).min(1.0);
-        let shaped = self.shaper.process((shell * 0.72 + body + snap * 1.35) * gain * self.rise);
-        shaped * 6.0 / gain.sqrt() * self.level * performance_gain(self.accent)
+        let gain = 0.9 + 0.5 * self.accent;
+        let shaped = self.shaper.process((drum + rattle * self.noise_env) * gain);
+        self.carry.step(shaped * 3.5 / gain.sqrt() * self.level * performance_gain(self.accent))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::drums::{DrumMachine, DrumVoice};
+
+    const SR: f32 = 48000.0;
+
+    fn hit(vel: f32) -> Vec<f32> {
+        let mut dm = DrumMachine::new(SR);
+        dm.trigger(DrumVoice::Snare, vel);
+        (0..SR as usize / 2).map(|_| dm.render_next().0).collect()
+    }
+
+    /// Energy in the octave around `hz`, in dB (a two-pole band-pass).
+    fn octave(x: &[f32], hz: f32) -> f32 {
+        let g = (std::f32::consts::PI * hz / SR).tan();
+        let k = std::f32::consts::FRAC_1_SQRT_2;
+        let a = 1.0 / (1.0 + g * (g + k));
+        let (mut band, mut low, mut sum) = (0.0f32, 0.0f32, 0.0f32);
+        for &v in x {
+            let high = (v - low - (g + k) * band) * a;
+            let b = band + g * high;
+            let l = low + g * b;
+            sum += (b * k).powi(2);
+            band = b + g * high;
+            low = l + g * b;
+        }
+        10.0 * sum.log10()
+    }
+
+    /// A recorded 909 has its wires at 4 to 8 kHz and a hole at 1 to 2 kHz.
+    /// Noise that peaks in the hole is what a cardboard box sounds like.
+    #[test]
+    fn the_wires_sit_above_the_hole() {
+        let x = hit(1.0);
+        let (hole, wires) = (octave(&x, 1400.0), octave(&x, 7000.0));
+        assert!(wires > hole + 1.5, "1.4 kHz at {hole:.1} dB, 7 kHz at {wires:.1} dB");
+        assert!(octave(&x, 200.0) > wires, "and the drum is still the loudest");
+    }
+
+    /// The drum stops well before its wires do.
+    #[test]
+    fn the_wires_outlast_the_drum() {
+        let x = hit(1.0);
+        let (early, late) = (&x[960..2880], &x[7200..9120]); // 20..60 ms, 150..190 ms
+        let fall = |hz| octave(early, hz) - octave(late, hz);
+        assert!(fall(200.0) > fall(7000.0) + 20.0, "drum {:.1} dB, wires {:.1} dB", fall(200.0), fall(7000.0));
+    }
+
+    /// A roll restarts the drum while it rings, and must not step.
+    #[test]
+    fn a_roll_does_not_step() {
+        for again in (1200..1800).step_by(20) {
+            let mut dm = DrumMachine::new(SR);
+            dm.set_sd_snappy(0.0);
+            dm.trigger(DrumVoice::Snare, 1.0);
+            let mut last = 0.0;
+            for n in 0..again + 100 {
+                if n == again {
+                    dm.trigger(DrumVoice::Snare, 1.0);
+                }
+                let x = dm.render_next().0;
+                assert!((x - last).abs() < 0.6, "a step of {} V at sample {n}, hit again at {again}", x - last);
+                last = x;
+            }
+        }
     }
 }
