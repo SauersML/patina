@@ -92,6 +92,7 @@ reverb_pre 0.012
 reverb_lowcut 20
 echo 0
 echo_time 0.5
+echo_beats 0
 echo_feedback 0.35
 echo_tone 3000
 echo_pingpong 0

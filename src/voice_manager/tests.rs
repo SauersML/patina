@@ -2038,6 +2038,65 @@ fn the_tape_deck_running_out_of_heads_is_recorded() {
     assert!(s[0].head && s[0].victim == ch && s[0].held == 1, "{s:?}");
 }
 
+/// An echo in beats is the echo in seconds that the tempo makes of it, and
+/// moves with the tempo. Back at 0 beats, the seconds count again.
+#[test]
+fn an_echo_in_beats_keeps_time() {
+    let mut beats = VoiceManager::new(48000.0, 1);
+    let mut seconds = VoiceManager::new(48000.0, 1);
+    for vm in [&mut beats, &mut seconds] {
+        vm.set_echo(0.5);
+        vm.set_echo_time(0.3);
+        vm.note_on(69, 0.8);
+    }
+    let same_for_a_second = |beats: &mut VoiceManager, seconds: &mut VoiceManager, what: &str| {
+        for i in 0..48000 {
+            assert_eq!(beats.render_next(), seconds.render_next(), "{what}, sample {i}");
+        }
+    };
+    beats.set_echo_beats(0.625);
+    beats.set_tempo(50.0);
+    seconds.set_echo_time(0.75);
+    same_for_a_second(&mut beats, &mut seconds, "at 50");
+    beats.set_tempo(100.0);
+    seconds.set_echo_time(0.375);
+    same_for_a_second(&mut beats, &mut seconds, "at 100");
+    beats.set_echo_beats(0.0);
+    seconds.set_echo_time(0.3);
+    same_for_a_second(&mut beats, &mut seconds, "back in seconds");
+}
+
+/// A macro has the echo's time away from where the knob stands. A new tempo
+/// leaves it there, and so does an echo in beats that is switched off again.
+#[test]
+fn a_new_tempo_leaves_a_macros_echo_alone() {
+    let [mut moved, mut still] = [(); 2].map(|_| {
+        let mut vm = VoiceManager::new(48000.0, 1);
+        vm.set_echo(0.5);
+        vm.set_echo_time(0.15);
+        vm.set_macros(0, Wiring::of_patch("macro far echo_time=0.15..0.6").unwrap());
+        vm.set_channel_param(0, Param::Macro1, 1.0);
+        vm.note_on(69, 0.8);
+        // (the macro glides there)
+        for _ in 0..48000 {
+            vm.render_next();
+        }
+        assert!((vm.echo_time - 0.6).abs() < 0.001, "the macro has it: {}", vm.echo_time);
+        assert_eq!(vm.params.echo_time, 0.15, "the knob stands where it stood");
+        vm
+    });
+    let mut same_for_a_second = |moved: &mut VoiceManager, what: &str| {
+        for i in 0..48000 {
+            assert_eq!(moved.render_next(), still.render_next(), "{what}, sample {i}");
+        }
+    };
+    moved.set_tempo(50.0);
+    same_for_a_second(&mut moved, "a new tempo");
+    moved.set_echo_beats(0.625);
+    moved.set_echo_beats(0.0);
+    same_for_a_second(&mut moved, "in beats and back");
+}
+
 /// `lfo_per_beat 3` turns three times a beat at any tempo, begins at its low
 /// end with a note struck from silence, and runs on through a slurred one.
 #[test]

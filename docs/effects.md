@@ -1,5 +1,21 @@
 # Effects
 
+## Echo
+
+`echo` (the whole mix) or a track's `echo_send=` feeds a clean stereo delay in front of the reverb.
+
+```song
+bpm 96
+set echo_beats=0.75 echo_feedback=0.5 echo_pingpong=0.8
+track bell patch=musicbox echo_send=0.6
+C5 G5 R:6
+```
+
+- **Time**: `echo_time` in seconds, or `echo_beats` in beats: 0.5 is an eighth, 0.75 a dotted one, 0 is out. The beats follow the tempo lane, or the host's tempo in the plugin, where the knob is Echo Sync, a list of note lengths from 1/32 to 1/1. A time over 2.5 s is halved until it fits, so it stays on the beat.
+- While the tempo moves the repeats bend in pitch, as on a tape echo that changes speed. At a steady tempo they are in tune.
+- **Sound**: `echo_feedback` (0 to 0.95), `echo_tone` (Hz, each repeat a little darker), `echo_pingpong` (0 to 1).
+- `songs/skipping-stone.song` slows from 108 to 54 with a dotted eighth all the way.
+
 ## Glitch
 
 Three glitch inserts: a beat repeat, a reverser and a tape stop. Automate them on one track (`automate kick.stutter`, on that track's strip), on a bus (`automate music.stutter`) or with no track across the whole mix bus (`automate stutter` or `automate mix.stutter`, after the tape, so the finished mix catches and stops). Lengths are in notes and beats and follow the tempo lane. `stutter_halve H` halves a running repeat every H beats, down to a 1/256 note (`stutter 16` with `stutter_halve 0.5` is two 16ths, four 32nds and eight 64ths, an eighth note each). `tape_stop_curve C` shapes the next stop: the speed falls as (1 − t/T)^C, so 1 is the constant rate and 2 drops fast and drags a long tail (0.25 to 4).

@@ -35,6 +35,36 @@ const LOOP_HP_HZ: f32 = 120.0;
 /// How long the read head takes to settle on a new TIME (1 - 1/e), s.
 const TIME_GLIDE_S: f32 = 0.12;
 
+/// The delay in seconds: `beats` at the tempo `bpm`, or `seconds` if `beats` is
+/// 0. One too long for the line is halved until it fits, so it stays on the beat.
+pub fn delay_s(seconds: f32, beats: f32, bpm: f64) -> f32 {
+    if beats <= 0.0 {
+        return seconds;
+    }
+    let mut t = beats as f64 * 60.0 / bpm.max(1.0);
+    while t > MAX_TIME_S as f64 {
+        t *= 0.5;
+    }
+    (t as f32).max(0.02)
+}
+
+/// The lengths a switch offers for the echo in beats: Off, then 1/32 to 1/1,
+/// straight, dotted and triplet (`host_params::ECHO_SYNC_NAMES`). Hosts save
+/// the position, so nothing can be added later without moving the others.
+pub const SYNC_BEATS: [f32; 18] = [
+    0.0, 1.0 / 12.0, 0.125, 1.0 / 6.0, 0.1875, 0.25, 1.0 / 3.0, 0.375, 0.5,
+    2.0 / 3.0, 0.75, 1.0, 4.0 / 3.0, 1.5, 2.0, 8.0 / 3.0, 3.0, 4.0,
+];
+
+/// The position nearest to `beats`, by ratio. Only 0 is Off.
+pub fn sync_index(beats: f32) -> usize {
+    if beats.is_nan() || beats <= 0.0 {
+        return 0;
+    }
+    let off = |i: usize| (SYNC_BEATS[i] / beats).log2().abs();
+    (1..SYNC_BEATS.len()).min_by(|&a, &b| off(a).total_cmp(&off(b))).unwrap_or(0)
+}
+
 /// Unity-slope soft limiter for the feedback path: x for small x, bounded
 /// at +-2 so the loop cannot grow without limit.
 #[inline]
@@ -349,6 +379,17 @@ mod tests {
         let echo: Vec<f32> = play(1.0).iter().zip(&dry).map(|(a, b)| a - b).collect();
         let late = onset(&echo) as f32 - onset(&dry) as f32 - 0.25 * SR;
         assert!(late.abs() < 0.002 * SR, "{late} samples late");
+    }
+
+    #[test]
+    fn beats_become_seconds() {
+        assert_eq!(delay_s(0.3, 0.0, 90.0), 0.3);
+        assert_eq!(delay_s(0.3, 0.75, 90.0), 0.5);
+        // four beats at 60 are 4 s: half of that is still on the beat
+        assert_eq!(delay_s(0.3, 4.0, 60.0), 2.0);
+        for bpm in [0.0, f64::MIN_POSITIVE, f64::NAN, 1e9] {
+            assert!((0.02..=MAX_TIME_S).contains(&delay_s(0.3, 4.0, bpm)), "{bpm}");
+        }
     }
 
     #[test]
