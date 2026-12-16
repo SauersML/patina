@@ -1,0 +1,437 @@
+// The keyboard plays a track's sound: `patina --play x.song --keys growl`.
+//
+// On the track itself, the song and the hands would steal from each other: the
+// song's note-off ends a held key of the same pitch, and a mono, guitar or
+// violin track has one voice (or one pair of hands) for both. So the track gets
+// a twin: the same sound on a channel of its own, through a strip with the same
+// settings, bus, duck and lanes, and none of the song's notes. The twin is
+// built with the song, before the audio starts. A bounce never has one.
+
+use crate::drums::{kit_channel, kit_for_channel, MAX_KITS};
+use crate::physical::{instrument_for_channel, InstrumentKind, INSTRUMENT_CHANNEL_BASE, MAX_INSTRUMENTS};
+use crate::sampler::{slot_for_channel, MAX_SLOTS, SAMPLER_CHANNEL_BASE};
+use crate::song::{dispatch, EventKind, Param, Song, SongEvent};
+use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
+use crate::vox::VOX_CHANNEL;
+
+/// A track's twin, waiting for the song to be set up on the engine.
+pub struct Twin {
+    channel: u16,
+    /// What the song sets at its downbeat. A key may come sooner.
+    downbeat: Vec<EventKind>,
+    /// What a player should know about this sound.
+    pub caution: Option<&'static str>,
+}
+
+/// Give track `name` of `song` its twin. Before `Player::new`, which takes the
+/// song; `Twin::open` comes after it.
+pub fn twin(song: &mut Song, name: &str) -> Result<Twin, String> {
+    let Some(&(_, track)) = song.tracks.iter().find(|t| t.0 == name) else {
+        let names: Vec<&str> = song.tracks.iter().map(|t| t.0.as_str()).collect();
+        return Err(format!("--keys {name}: the song has no such track, only {}", names.join(", ")));
+    };
+    if let Some(why) = refusal(song, track) {
+        return Err(format!("--keys {name}: {why}"));
+    }
+    let full = |what: &str, max: usize| Err(format!("--keys {name}: the song has all {max} {what} there can be"));
+    let mut caution = None;
+    let channel = if let Some(i) = instrument_for_channel(track) {
+        if song.instruments.len() >= MAX_INSTRUMENTS {
+            return full("instrument tracks", MAX_INSTRUMENTS);
+        }
+        let spec = song.instruments[i].clone();
+        if matches!(spec.kind, InstrumentKind::Piano(_)) {
+            caution = Some("a chord on the piano can take longer than the sound can wait: it may crackle");
+        }
+        song.instruments.push(spec);
+        INSTRUMENT_CHANNEL_BASE + (song.instruments.len() - 1) as u16
+    } else if let Some(i) = slot_for_channel(track) {
+        if song.samplers.len() >= MAX_SLOTS {
+            return full("sampler tracks", MAX_SLOTS);
+        }
+        song.samplers.push(song.samplers[i].clone());
+        SAMPLER_CHANNEL_BASE + (song.samplers.len() - 1) as u16
+    } else if kit_for_channel(track).is_some() {
+        let last = song.tracks.iter().filter_map(|t| kit_for_channel(t.1)).max().unwrap_or(0);
+        if last + 1 >= MAX_KITS {
+            return full("drum kits", MAX_KITS);
+        }
+        kit_channel(last + 1)
+    } else {
+        song.channels.push(song.channels[track as usize - 1]);
+        song.channels.len() as u16
+    };
+    song.tracks.push((format!("{name} (keys)"), channel));
+
+    // Its lanes and its place on the desk
+    let mut events = Vec::with_capacity(song.events.len());
+    for event in std::mem::take(&mut song.events) {
+        let twins = match event.kind {
+            // (on the keys, the pedal is the player's foot)
+            EventKind::Param { param: Param::PnoPedal, .. } => None,
+            EventKind::Param { param, value, channel: c } if c == track => {
+                Some(EventKind::Param { param, value, channel })
+            }
+            EventKind::DuckHit { channel: c } if c == track => Some(EventKind::DuckHit { channel }),
+            _ => None,
+        };
+        let time = event.time;
+        events.push(event);
+        events.extend(twins.map(|kind| SongEvent { time, kind }));
+    }
+    song.events = events;
+    let mix = &mut song.mix;
+    also(&mut mix.duck_keys, track, channel, |k| &mut k.0);
+    also(&mut mix.duck_lists, track, channel, |c| c);
+    also(&mut mix.shapers, track, channel, |s| &mut s.0);
+    also(&mut mix.routes, track, channel, |r| &mut r.dst);
+    also(&mut mix.spec_sources, track, channel, |s| &mut s.0);
+    also(&mut mix.gran_pitches, track, channel, |g| &mut g.0);
+    also(&mut mix.bodies, track, channel, |b| &mut b.0);
+    for (_, members) in mix.buses.iter_mut().filter(|b| b.1.contains(&track)) {
+        members.push(channel);
+    }
+
+    let downbeat = song
+        .events
+        .iter()
+        .take_while(|e| e.time <= 0.0)
+        .filter(|e| match e.kind {
+            // (a stutter or a tape stop is a move, not a setting)
+            EventKind::Param { param, .. } => {
+                !matches!(param, Param::Stutter | Param::Reverse | Param::TapeStop)
+            }
+            EventKind::Clock { .. } => true,
+            _ => false,
+        })
+        .map(|e| e.kind.clone())
+        .collect();
+    Ok(Twin { channel, downbeat, caution })
+}
+
+impl Twin {
+    /// Put the keyboard on the twin, sounding as the song sets it at its
+    /// downbeat. After `Player::new`, before the audio starts.
+    pub fn open(self, vm: &mut VoiceManager) {
+        for kind in &self.downbeat {
+            dispatch(vm, kind);
+        }
+        vm.play_keys_on(self.channel);
+    }
+}
+
+/// Why the keyboard can't play a track.
+fn refusal(song: &Song, track: u16) -> Option<&'static str> {
+    if bus_for_channel(track).is_some() || track == MIX_CHANNEL {
+        return Some("a bus has no sound of its own; name one of its tracks");
+    }
+    if track == VOX_CHANNEL {
+        return Some("the voice box sings words, which keys don't have");
+    }
+    if song.vocals.iter().any(|v| v.channel == track) {
+        return Some("a tuned recording runs along with the song; no notes play it");
+    }
+    if song.events.iter().any(|e| matches!(e.kind, EventKind::SliceOn { channel, .. } if channel == track)) {
+        return Some("a slice track is played by slice numbers, not by notes");
+    }
+    let spec = &song.instruments[instrument_for_channel(track)?];
+    if spec.excite.is_some() {
+        return Some("another track's sound plays it, not notes");
+    }
+    match spec.kind {
+        InstrumentKind::String => Some("a string can't be played live yet: a new pitch takes too much work at once"),
+        InstrumentKind::Section(_) => Some("a string section can't be played live yet: one key let go stops every bow"),
+        InstrumentKind::Plate(_) => Some("the metal plate can't be played live yet: each blow takes too much work at once"),
+        _ => None,
+    }
+}
+
+/// Whatever in `list` is said of `track` is said of its twin too.
+fn also<T: Clone>(list: &mut Vec<T>, track: u16, twin: u16, channel: fn(&mut T) -> &mut u16) {
+    for i in 0..list.len() {
+        let mut copy = list[i].clone();
+        if *channel(&mut copy) == track {
+            *channel(&mut copy) = twin;
+            list.push(copy);
+        }
+    }
+}
+
+/// Where one key of the keyboard is.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Key {
+    #[default]
+    Up,
+    Down,
+    /// Let go, and held by the pedal.
+    OnPedal,
+}
+
+/// The keyboard's hands: the channel they play (0, the panel's own sound),
+/// and for each key the channel it was last pressed on.
+pub(crate) struct Hands {
+    channel: u16,
+    keys: [(u16, Key); 256],
+}
+
+impl Default for Hands {
+    fn default() -> Self {
+        Self { channel: 0, keys: [(0, Key::Up); 256] }
+    }
+}
+
+impl Hands {
+    pub fn channel(&self) -> u16 {
+        self.channel
+    }
+
+    pub fn play_on(&mut self, channel: u16) {
+        self.channel = channel;
+    }
+
+    /// `note` goes down: the channel it plays, and the one it played before.
+    pub fn press(&mut self, note: u8) -> (u16, u16) {
+        let key = &mut self.keys[note as usize];
+        let before = key.0;
+        *key = (self.channel, Key::Down);
+        (self.channel, before)
+    }
+
+    /// `note` goes up, onto the pedal if that is down and `waits` says its
+    /// channel needs it: the channel whose note ends now.
+    pub fn lift(&mut self, note: u8, waits: impl Fn(u16) -> bool) -> Option<u16> {
+        let key = &mut self.keys[note as usize];
+        if waits(key.0) {
+            if key.1 == Key::Down {
+                key.1 = Key::OnPedal;
+            }
+            return None;
+        }
+        key.1 = Key::Up;
+        Some(key.0)
+    }
+
+    /// The pedal goes up: the channel whose `note` it held until now.
+    pub fn off_pedal(&mut self, note: u8) -> Option<u16> {
+        let key = &mut self.keys[note as usize];
+        (key.1 == Key::OnPedal).then(|| {
+            key.1 = Key::Up;
+            key.0
+        })
+    }
+
+    /// Whether `note` is down, or held by the pedal, on a track's sound. (The
+    /// panel's own notes are the voice cards' to tell.)
+    pub fn holds(&self, note: u8) -> bool {
+        let (channel, key) = self.keys[note as usize];
+        channel != 0 && key != Key::Up
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::song::{parse_song_text, Player};
+
+    /// One track of every kind the keys can play, dressed on the desk in
+    /// different ways.
+    const SONG: &str = "\
+bpm 120
+automate reverb_wet
+  0
+track beat kit=909
+  BD:1
+bounce boom from 0..1 tracks=beat
+track growl additive add_tilt=1.2 release=0.05 dist=0.2 pan=-0.3 duck=0.6 duck_from=beat
+  A2:1
+automate growl.add_comb_depth
+  0.8
+track bells modal=bell shape=x.x. pan=0.4
+  A4:1
+track lead stereo=1.5
+  A3:1
+automate lead.mono
+  1
+automate lead.release
+  0.05
+track tape sample=@boom root=A3 release=0.05
+  A3:1
+track steel guitar
+  E4:1
+track fiddle violin
+  A4:1
+track grand piano
+  A3:1
+bus band tracks=growl,lead gain=0.5
+";
+    /// One of every kind they can't.
+    const CANT: &str = "\
+bpm 120
+track beat kit=909
+  BD:1
+bounce boom from 0..1 tracks=beat
+track wire string
+  A2:1
+track celli cello players=2
+  A2:1
+track gong plate
+  A2:1
+track wet modal=plate excite=beat
+  A2:1
+track cuts sample=@boom slice=4
+  >4 0
+track robot vox
+  A2:1=AA1
+bus band tracks=wire
+";
+    const DUET: &str = "\
+bpm 120
+automate reverb_wet
+  0
+track growl additive release=0.05
+  A2:1
+track lead
+  A3:1
+automate lead.mono
+  1
+automate lead.release
+  0.05
+";
+    const KINDS: [(&str, u8); 8] = [
+        ("growl", 45),
+        ("bells", 69),
+        ("lead", 57),
+        ("tape", 57),
+        ("steel", 64),
+        ("fiddle", 69),
+        ("grand", 57),
+        ("beat", 36),
+    ];
+
+    fn stage(song: &str, name: &str) -> (VoiceManager, Player, u16) {
+        let mut song = parse_song_text(song).unwrap();
+        let track = song.tracks.iter().find(|t| t.0 == name).unwrap().1;
+        let twin = twin(&mut song, name).unwrap();
+        let mut vm = VoiceManager::new(48_000.0, 10);
+        let player = Player::new(&mut vm, song);
+        twin.open(&mut vm);
+        (vm, player, track)
+    }
+
+    fn hear(vm: &mut VoiceManager, seconds: f32) -> Vec<(f32, f32)> {
+        (0..(seconds * 48_000.0) as usize).map(|_| vm.render_next()).collect()
+    }
+
+    fn peak(x: &[(f32, f32)]) -> f32 {
+        x.iter().fold(0.0, |p, s| p.max(s.0.abs()).max(s.1.abs()))
+    }
+
+    #[test]
+    fn a_twin_sounds_like_its_track() {
+        for (name, note) in KINDS {
+            let (mut on_track, _, track) = stage(SONG, name);
+            let (mut on_keys, ..) = stage(SONG, name);
+            on_track.note_on_channel(note, 0.8, track);
+            on_keys.note_on(note, 0.8);
+            let mut heard = [hear(&mut on_track, 0.2), hear(&mut on_keys, 0.2)];
+            for (vm, x) in [&mut on_track, &mut on_keys].into_iter().zip(&mut heard) {
+                // (the kick ducks the growl)
+                vm.note_on_channel(36, 1.0, crate::drums::DRUM_CHANNEL);
+                x.extend(hear(vm, 0.3));
+            }
+            assert!(peak(&heard[0]) > 1e-3, "{name} is silent");
+            if name == "beat" {
+                // (every 909 board has parts of its own)
+                let [a, b] = heard.each_ref().map(|x| peak(&x[..9_600]));
+                assert!((a / b - 1.0).abs() < 0.1, "{name}: {a} and {b}");
+            } else {
+                assert!(heard[0] == heard[1], "{name}: the keys sound different");
+            }
+        }
+    }
+
+    /// The song plays the held key's pitch on the same track, ends its note,
+    /// and ends itself; then a key goes up while the song's note sounds.
+    #[test]
+    fn the_song_and_the_hands_leave_each_other_alone() {
+        for (name, note) in [("growl", 45), ("lead", 57)] {
+            let (mut vm, mut player, _) = stage(DUET, name);
+            let mut play = |vm: &mut VoiceManager, seconds: f32| -> Vec<(f32, f32)> {
+                (0..(seconds * 48_000.0) as usize)
+                    .map(|_| {
+                        player.step(vm);
+                        vm.render_next()
+                    })
+                    .collect()
+            };
+            vm.note_on(note, 0.8);
+            // (at most 1.2 s of silence, then half a second of song)
+            play(&mut vm, 8.0);
+            assert!(vm.held_note_states()[note as usize]);
+            let held = peak(&play(&mut vm, 0.2));
+            assert!(held > 1e-3, "{name}: the song ended the held key ({held})");
+            vm.note_off(note);
+            play(&mut vm, 2.0);
+            let after = peak(&play(&mut vm, 0.2));
+            assert!(after < 1e-2 * held, "{name}: the key rings on ({after} after {held})");
+
+            let (mut vm, _, track) = stage(DUET, name);
+            vm.note_on_channel(note, 0.8, track);
+            vm.note_on(note, 0.8);
+            hear(&mut vm, 0.2);
+            vm.note_off(note);
+            hear(&mut vm, 1.0);
+            let song = peak(&hear(&mut vm, 0.2));
+            assert!(song > 1e-3, "{name}: the key ended the song's note ({song})");
+        }
+    }
+
+    #[test]
+    fn the_pedal_holds_what_the_keys_let_go() {
+        for (name, note) in [("growl", 45), ("lead", 57), ("grand", 57)] {
+            let (mut vm, ..) = stage(SONG, name);
+            vm.set_sustain_pedal(true);
+            vm.note_on(note, 0.8);
+            hear(&mut vm, 0.1);
+            vm.note_off(note);
+            hear(&mut vm, 0.5);
+            let held = peak(&hear(&mut vm, 0.2));
+            assert!(held > 1e-3, "{name}: let go under the pedal, it stopped ({held})");
+            vm.set_sustain_pedal(false);
+            hear(&mut vm, 2.0);
+            let after = peak(&hear(&mut vm, 0.2));
+            assert!(after < 0.03 * held, "{name}: the pedal is up, it rings on ({after} after {held})");
+        }
+        // Pressed again under the pedal, a key is down when the pedal goes up
+        let (mut vm, ..) = stage(SONG, "growl");
+        vm.set_sustain_pedal(true);
+        vm.note_on(45, 0.8);
+        vm.note_off(45);
+        vm.note_on(45, 0.8);
+        vm.set_sustain_pedal(false);
+        hear(&mut vm, 0.5);
+        assert!(peak(&hear(&mut vm, 0.2)) > 1e-3);
+        vm.all_notes_off();
+        hear(&mut vm, 1.0);
+        assert!(peak(&hear(&mut vm, 0.2)) < 1e-4);
+        assert!(!vm.held_note_states()[45]);
+    }
+
+    #[test]
+    fn what_cant_be_played_says_why() {
+        let why = |name: &str| twin(&mut parse_song_text(CANT).unwrap(), name).err().unwrap();
+        for (name, word) in [
+            ("wire", "string"),
+            ("celli", "bow"),
+            ("gong", "plate"),
+            ("wet", "another track"),
+            ("cuts", "slice"),
+            ("robot", "words"),
+            ("band", "bus"),
+        ] {
+            assert!(why(name).contains(word), "{}", why(name));
+        }
+        let none = why("wier");
+        assert!(none.contains("wire") && none.contains("gong"), "{none}");
+    }
+}

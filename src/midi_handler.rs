@@ -143,7 +143,7 @@ fn release_port(vm: &mut VoiceManager, state: &mut PortState) {
     }
     for (note, down) in state.keys.iter().copied().enumerate() {
         if down {
-            vm.note_off_channel(note as u8, 0);
+            vm.note_off(note as u8);
         }
     }
     *state = PortState::default();
