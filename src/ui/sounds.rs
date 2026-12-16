@@ -151,6 +151,6 @@ mod tests {
         window(&ctx, &mut ui, WINDOW[0], vec![]);
         let output = window(&ctx, &mut ui, WINDOW[0], vec![]);
         assert!(find(&output, &tracked("Patina")).is_some());
-        assert!(find(&output, &tracked("keys")).is_none());
+        assert!(find(&output, "panel").is_none());
     }
 }
