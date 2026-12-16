@@ -181,7 +181,10 @@ fn a_guitar_never_allocates_while_it_plays() {
             }
             _ => guitar.event(&GtrEvent::Bend { s, semis: 1.0, secs: 0.03 }),
         }
-        guitar.note_on(52 + (beat * 7 % 24) as u8, 0.6);
+        // (not over a harmonic: the finger would come down under it)
+        if beat % 5 != 3 {
+            guitar.note_on(52 + (beat * 7 % 24) as u8, 0.6);
+        }
         if beat % 6 == 5 {
             guitar.event(&GtrEvent::Damp { s: 255, how: DampHow::Palm });
         }
