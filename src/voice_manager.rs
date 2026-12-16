@@ -3085,6 +3085,12 @@ impl VoiceManager {
         self.update_channel_pitch_shift(0, self.params.pitch_shift);
     }
 
+    /// Where the pitch wheel has the sound now, in semitones.
+    #[cfg(all(test, feature = "au", target_os = "macos"))]
+    pub(crate) fn pitch_bend(&self) -> f32 {
+        self.bend_ratio.log2() * 12.0
+    }
+
     /// Mod wheel (CC1, 0..1): performance vibrato on top of the LFO>Pitch
     /// knob — full wheel adds 75 cents of swing.
     pub fn set_mod_wheel(&mut self, value: f32) {

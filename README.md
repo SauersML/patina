@@ -174,7 +174,7 @@ its on-screen knob (log where the knob is log). One chart, defined once in
 | 8/9/10 | sampler gain / varispeed / pan | 17/18/19 | sampler start / attack / release |
 | 3/4 | sampler cutoff / resonance | | |
 
-Pitch bend is ±2 semitones. **Program change** switches factory patches.
+Pitch bend is ±2 semitones; in a host it follows the range your controller sends (RPN 0). **Program change** switches factory patches.
 Songs speak the same language — `automate bend`, `automate mod_wheel`, and
 `automate pedal` work like any other parameter.
 

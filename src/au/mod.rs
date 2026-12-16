@@ -30,7 +30,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, PITCH_BEND_SEMITONES};
+use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, Wheels};
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
 
@@ -71,6 +71,7 @@ unsafe impl Send for RenderNotify {}
 struct Engine {
     vm: VoiceManager,
     knobs: Knobs,
+    wheels: Wheels,
     clock: HostClock,
     /// Backing storage handed to hosts that pass null mData pointers.
     out_l: Vec<f32>,
@@ -92,12 +93,12 @@ enum MidiEvent {
     On { channel: u8, note: u8, velocity: f32 },
     Off { channel: u8, note: u8 },
     Control { cc: u8, value: f32 },
-    /// Semitones.
+    /// -1..1.
     Bend(f32),
 }
 
 impl MidiEvent {
-    fn send(self, vm: &mut VoiceManager) {
+    fn send(self, vm: &mut VoiceManager, wheels: &mut Wheels) {
         match self {
             MidiEvent::On {
                 channel,
@@ -105,8 +106,8 @@ impl MidiEvent {
                 velocity,
             } => host_params::note_on(vm, channel, note, velocity),
             MidiEvent::Off { channel, note } => host_params::note_off(vm, channel, note),
-            MidiEvent::Control { cc, value } => host_params::control_change(vm, cc, value),
-            MidiEvent::Bend(semitones) => vm.set_pitch_bend(semitones),
+            MidiEvent::Control { cc, value } => wheels.control(vm, cc, value),
+            MidiEvent::Bend(to) => wheels.bend(vm, to),
         }
     }
 }
@@ -119,7 +120,7 @@ impl Engine {
             // More than a block's worth: send it early, as the render thread
             // may be the caller and must not grow the queue
             for (_, event) in self.pending.drain(..) {
-                event.send(&mut self.vm);
+                event.send(&mut self.vm, &mut self.wheels);
             }
         }
         let at = self.pending.partition_point(|&(f, _)| f <= frame);
@@ -702,6 +703,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     let mut engine = Engine {
         vm: host_params::engine(st.sample_rate as f32),
         knobs: Knobs::new(&unit.defs),
+        wheels: Wheels::default(),
         clock: HostClock::default(),
         out_l: vec![0.0; max_frames],
         out_r: vec![0.0; max_frames],
@@ -1278,6 +1280,7 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
             retired = Some(std::mem::replace(&mut engine.vm, fresh));
             engine.pending.clear();
             engine.knobs.engine_changed();
+            engine.wheels.engine_changed();
             engine.clock = HostClock::default();
             unit.apply_params(engine, 0);
         }
@@ -1339,7 +1342,7 @@ unsafe extern "C" fn au_render(
                         if frame as usize > i {
                             break;
                         }
-                        event.send(&mut engine.vm);
+                        event.send(&mut engine.vm, &mut engine.wheels);
                         sent += 1;
                     }
                     engine.knobs.glide(&unit.defs, &mut engine.vm);
@@ -1350,7 +1353,7 @@ unsafe extern "C" fn au_render(
                 // (an offset past the block's end still counts: dropping a
                 // note-off would leave the note hanging)
                 for &(_, event) in &engine.pending[sent..] {
-                    event.send(&mut engine.vm);
+                    event.send(&mut engine.vm, &mut engine.wheels);
                 }
                 engine.pending.clear();
 
@@ -1504,9 +1507,9 @@ unsafe extern "C" fn au_midi_event(
         },
         0xB0 => MidiEvent::Control { cc: data1, value },
         0xE0 => {
-            // 14-bit wheel; 0.5 is center, spanning +/-2 semitones
-            let raw = ((data2 as u32) << 7 | data1 as u32) as f32 / 16383.0;
-            MidiEvent::Bend((raw - 0.5) * 2.0 * PITCH_BEND_SEMITONES)
+            // 14-bit wheel; 8192 is center
+            let raw = ((data2 as u32) << 7 | data1 as u32) as f32;
+            MidiEvent::Bend(((raw - 8192.0) / 8191.0).max(-1.0))
         }
         _ => return noErr,
     };
@@ -1753,6 +1756,32 @@ mod tests {
         let engine = st.engine.as_ref().unwrap();
         assert!(engine.pending.is_empty());
         assert!(!engine.vm.voices.iter().any(|v| v.is_held()), "a hung note");
+    }
+
+    /// The wheel's range reaches the unit as MIDI, is kept over a reset, and the wheel itself starts in the middle again.
+    #[test]
+    fn the_wheel_bends_as_far_as_the_controller_says() {
+        let u = TestUnit::initialized();
+        let bend = |sent: &[(u32, u32, u32)]| {
+            for &(status, data1, data2) in sent {
+                assert_eq!(unsafe { au_midi_event(u.0, status, data1, data2, 0) }, noErr);
+            }
+            // (the wheel is slewed)
+            for _ in 0..10 {
+                render_left(&u, 512);
+            }
+            let st = u.unit().state.lock();
+            st.engine.as_ref().unwrap().vm.pitch_bend()
+        };
+        let near = |got: f32, want: f32| assert!((got - want).abs() < 0.01, "{got} semitones, not {want}");
+        near(bend(&[(0xE0, 127, 127)]), 2.0);
+        near(bend(&[(0xB0, 101, 0), (0xB0, 100, 0), (0xB0, 6, 12)]), 12.0);
+        near(bend(&[(0xE0, 0, 0)]), -12.0);
+        near(bend(&[(0xE0, 0, 64)]), 0.0);
+        near(bend(&[(0xE0, 127, 127)]), 12.0);
+        assert_eq!(unsafe { au_reset(u.0, kAudioUnitScope_Global, 0) }, noErr);
+        near(bend(&[]), 0.0);
+        near(bend(&[(0xE0, 127, 127)]), 12.0);
     }
 
     /// One interleaved-stereo buffer whose storage the unit has to supply.
