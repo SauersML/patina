@@ -129,6 +129,8 @@ unsafe impl Params for PatinaParams {
 /// Which of the plug-ins it is.
 pub trait Which: Send + Sync + 'static {
     const PLUG: &'static Plug;
+    /// Where a VST3 host lists it.
+    const SHELF: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
 }
 
 pub struct Synth;
@@ -142,6 +144,7 @@ impl Which for Guitar {
 pub struct Piano;
 impl Which for Piano {
     const PLUG: &'static Plug = stage::PIANO;
+    const SHELF: &'static [Vst3SubCategory] = &[Vst3SubCategory::Instrument, Vst3SubCategory::Piano];
 }
 
 pub type PatinaPlugin = InHost<Synth>;
@@ -470,8 +473,7 @@ impl<W: Which> ClapPlugin for InHost<W> {
 
 impl<W: Which> Vst3Plugin for InHost<W> {
     const VST3_CLASS_ID: [u8; 16] = W::PLUG.vst3_id;
-    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] =
-        &[Vst3SubCategory::Instrument, Vst3SubCategory::Synth];
+    const VST3_SUBCATEGORIES: &'static [Vst3SubCategory] = W::SHELF;
 }
 
 nice_export_clap!(PatinaPlugin, InHost<Guitar>, InHost<Piano>);
