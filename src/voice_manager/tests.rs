@@ -1033,6 +1033,47 @@ fn glide_slews_linearly_and_chords_stay_in_tune() {
     assert!(v60.glide_remaining().abs() > 0.0);
 }
 
+/// A track glides from its own last note, whatever another track struck since,
+/// and also when another track strikes on the same beat.
+#[test]
+fn a_track_glides_from_its_own_last_note() {
+    let (bass, pad) = (1, 2);
+    let mut vm = VoiceManager::new(44100.0, 8);
+    let mut patch = ParamValues::neutral();
+    vm.set_channel_params(pad, patch);
+    patch.glide = 0.2;
+    vm.set_channel_params(bass, patch);
+    let wait = |vm: &mut VoiceManager| {
+        for _ in 0..4410 {
+            vm.render_next();
+        }
+    };
+    let slide = |vm: &VoiceManager, note: u8, channel: u16| {
+        let voice = vm.voices.iter().find(|v| v.channel() == channel && v.note == Some(note)).unwrap();
+        voice.glide_remaining()
+    };
+
+    vm.note_on_channel(33, 0.8, bass);
+    assert_eq!(slide(&vm, 33, bass), 0.0, "the first note has nothing to glide from");
+    wait(&mut vm);
+    vm.note_on_channel(81, 0.8, pad);
+    wait(&mut vm);
+    vm.note_on_channel(45, 0.8, bass);
+    assert_eq!(slide(&vm, 45, bass), -1.0, "an octave up, from the bass's own note and not from the pad's");
+    wait(&mut vm);
+    vm.note_on_channel(76, 0.8, pad);
+    vm.note_on_channel(57, 0.8, bass);
+    assert_eq!(slide(&vm, 57, bass), -1.0, "the pad's note on the same beat is no chord with the bass's");
+
+    let (first, second) = (OSC_CHANNEL_BASE, OSC_CHANNEL_BASE + 1);
+    vm.set_channel_params(first, patch);
+    vm.set_channel_params(second, patch);
+    vm.note_on_channel(45, 0.8, first);
+    wait(&mut vm);
+    vm.note_on_channel(57, 0.8, second);
+    assert_eq!(slide(&vm, 57, second), -1.0, "the voices played by id are one player");
+}
+
 /// Channel isolation: a dark channel patch and the bright panel must
 /// coexist — the channel's voice keeps its own filter while panel
 /// voices follow the global params.
