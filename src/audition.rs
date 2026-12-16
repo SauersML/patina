@@ -78,6 +78,16 @@ pub struct Cut {
     pub length_s: Option<f64>,
 }
 
+impl Cut {
+    /// Of a render of `total` frames at 48 kHz: how many to throw away, and
+    /// how many to keep after them.
+    pub fn frames(&self, total: usize) -> (usize, usize) {
+        let at = |s: f64| (s * 48000.0).round() as usize;
+        let skip = at(self.preroll_s).min(total);
+        (skip, (total - skip).min(self.length_s.map_or(usize::MAX, at)))
+    }
+}
+
 impl Audition {
     /// Take this struct's flags out of `args`, leaving the rest.
     pub fn from_args(args: &mut Vec<String>) -> Result<Self, String> {
@@ -366,6 +376,8 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         // notes down at p: (channel, note) -> their note-on and its
         // tuning and bend
         let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
+        // pianos with the pedal down, whose lifted keys ring on
+        let mut pedal: HashSet<u16> = HashSet::new();
         let mut tuned: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
@@ -386,7 +398,17 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 continue;
             }
             match e.kind {
-                EventKind::Param { .. } => now.push(e.kind),
+                EventKind::Param { param, value, channel } => {
+                    if param == Param::PnoPedal {
+                        if value > 0.5 {
+                            pedal.insert(channel);
+                        } else if pedal.remove(&channel) {
+                            // the dampers come down on the lifted keys
+                            held.retain(|h| h.0 .0 != channel || h.1.last().is_some_and(|e| !is_off(e)));
+                        }
+                    }
+                    now.push(e.kind)
+                }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
                 EventKind::Tune { .. } => tuned = Some(e),
                 EventKind::NoteOn { note, channel, .. } => {
@@ -400,7 +422,17 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                         h.1.push(e);
                     }
                 }
-                EventKind::NoteOff { note, channel } => held.retain(|h| h.0 != (channel, note)),
+                EventKind::NoteOff { note, channel } => {
+                    let rings = pedal.contains(&channel);
+                    held.retain_mut(|h| {
+                        let this = h.0 == (channel, note);
+                        if this && rings && p - h.1[0].time < RING_S {
+                            h.1.push(e.clone());
+                            return true;
+                        }
+                        !this
+                    })
+                }
                 EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut hands, e, p),
                 // hits, syllables and picks that have been and gone
                 EventKind::DuckHit { .. } | EventKind::VoxLead { .. } | EventKind::SliceOn { .. } => {}
@@ -430,6 +462,10 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
     }
     let last = song.events.iter().map(SongEvent::at).fold(0.0, f64::max);
     song.tail_seconds = (total - last).max(0.0);
+}
+
+fn is_off(e: &SongEvent) -> bool {
+    matches!(e.kind, EventKind::NoteOff { .. })
 }
 
 /// What a hand last did to a string; one of each kind survives a seek.

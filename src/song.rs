@@ -2308,6 +2308,48 @@ pub enum EventKind {
     },
 }
 
+impl EventKind {
+    /// Whether the instrument on `channel` could answer to this event: its
+    /// own events, and whatever is said to the whole engine.
+    pub(crate) fn is_for_instrument(&self, channel: u16) -> bool {
+        match *self {
+            EventKind::NoteOn { channel: c, .. }
+            | EventKind::NoteOff { channel: c, .. }
+            | EventKind::Bend { channel: c, .. }
+            | EventKind::Tune { channel: c, .. }
+            | EventKind::Guitar { channel: c, .. }
+            | EventKind::Violin { channel: c, .. } => c == channel,
+            EventKind::Param { channel: c, .. } => c == channel || c == 0,
+            EventKind::Clock { .. } => true,
+            EventKind::VoxLead { .. } | EventKind::DuckHit { .. } | EventKind::SliceOn { .. } => false,
+        }
+    }
+
+    /// Whether the master chain could answer to this event: the clock, and
+    /// every parameter but the ones a track's own strip keeps.
+    pub(crate) fn is_for_master(&self) -> bool {
+        use crate::voice_manager::MIX_CHANNEL;
+        match *self {
+            EventKind::Clock { .. } => true,
+            EventKind::Param { param, channel, .. } => {
+                matches!(channel, 0 | MIX_CHANNEL | crate::granular::GRAN_SEND_CHANNEL)
+                    || !(param.is_strip()
+                        || param.is_strip_insert()
+                        || param.is_strip_comp_knob()
+                        || matches!(
+                            param,
+                            Param::Stutter
+                                | Param::Reverse
+                                | Param::TapeStop
+                                | Param::StutterHalve
+                                | Param::TapeStopCurve
+                        ))
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SongEvent {
     pub time: f64, // seconds from song start, when it is sent
@@ -2525,7 +2567,7 @@ pub fn parse_song_text(text: &str) -> Result<Song, String> {
     parse_song(text)
 }
 
-fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
+pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
     match kind {
         &EventKind::NoteOn {
             note,
@@ -2562,14 +2604,46 @@ fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
     }
 }
 
+/// Which of the engine's stages a song is being set up on (pipeline.rs).
+#[derive(Clone, Copy)]
+pub(crate) enum Part<'a> {
+    Whole,
+    /// Every source but the instruments in `ahead`, and the strips.
+    Desk { ahead: &'a [usize] },
+    /// One instrument; `open`: its strip on the desk runs through silence.
+    Ahead { index: usize, open: bool },
+    Master,
+}
+
 fn register_channels(vm: &mut VoiceManager, song: &Song) {
+    register_part(vm, song, Part::Whole)
+}
+
+pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
+    use crate::granular::GRAN_SEND_CHANNEL;
     for (i, p) in song.channels.iter().enumerate() {
         vm.set_channel_params((i + 1) as u16, *p);
     }
+    if let Part::Ahead { index, open } = part {
+        vm.set_instrument(index, &song.instruments[index]);
+        if open {
+            vm.hold_strip_open(crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16);
+        }
+        return;
+    }
+    // Which inserts are this part's: the master chain has the bus's (channel
+    // 0) and the send engine, the desk has every strip's
+    let ours = |channel: u16| match part {
+        Part::Whole => true,
+        Part::Master => matches!(channel, 0 | GRAN_SEND_CHANNEL),
+        _ => !matches!(channel, 0 | GRAN_SEND_CHANNEL),
+    };
     // Every kit track's board exists from the first sample, as board 0
     // always has, so unscoped drum automation at beat 0 reaches them all
-    for &(_, channel) in &song.tracks {
-        vm.add_kit(channel);
+    if !matches!(part, Part::Master) {
+        for &(_, channel) in &song.tracks {
+            vm.add_kit(channel);
+        }
     }
     // A throat lane on the voice box or a slot needs its recording's
     // glottal epochs, found once here rather than mid-song
@@ -2579,9 +2653,6 @@ fn register_channels(vm: &mut VoiceManager, song: &Song) {
             _ => false,
         })
     };
-    if throat_lane(&|p, _| p == Param::VoxFormant) {
-        vm.vox.prepare_formant();
-    }
     // A granular strip (or the bus engine) records from the downbeat, so
     // its buffer already holds the track when the first grain starts
     let mut gran_channels: Vec<u16> = song
@@ -2600,10 +2671,10 @@ fn register_channels(vm: &mut VoiceManager, song: &Song) {
     }
     gran_channels.sort_unstable();
     gran_channels.dedup();
-    for channel in gran_channels {
+    for channel in gran_channels.into_iter().filter(|&c| ours(c)) {
         vm.arm_granular(channel);
     }
-    for (channel, set) in &song.mix.gran_pitches {
+    for (channel, set) in song.mix.gran_pitches.iter().filter(|g| ours(g.0)) {
         vm.set_gran_pitches(*channel, set);
     }
     // A spectral insert delays its track by a frame: built at the
@@ -2618,16 +2689,33 @@ fn register_channels(vm: &mut VoiceManager, song: &Song) {
         .collect();
     spec_channels.sort_unstable();
     spec_channels.dedup();
-    for channel in spec_channels {
+    for channel in spec_channels.into_iter().filter(|&c| ours(c)) {
         vm.arm_spectral(channel);
     }
-    for &(channel, source) in &song.mix.spec_sources {
-        vm.set_spec_source(channel, source);
+    if !matches!(part, Part::Master) {
+        for &(channel, source) in &song.mix.spec_sources {
+            vm.set_spec_source(channel, source);
+        }
     }
     // Every body (and every body a morph passes through) is generated
     // here, before the first sample
-    for &(channel, a, b) in &song.mix.bodies {
+    for &(channel, a, b) in song.mix.bodies.iter().filter(|b| ours(b.0)) {
         vm.arm_body(channel, a, b);
+    }
+    // A song that limits or clips anywhere runs the master peak control
+    // from its downbeat (see VoiceManager::arm_master_peak)
+    if song.events.iter().any(|e| {
+        matches!(e.kind, EventKind::Param { param: Param::Limit, value, .. } if value < 0.0)
+            || matches!(e.kind, EventKind::Param { param: Param::Clip, value, .. } if value > 0.0)
+    }) {
+        vm.arm_master_peak();
+    }
+    if matches!(part, Part::Master) {
+        return;
+    }
+    // (needs its recording's glottal epochs, as a slot does below)
+    if throat_lane(&|p, _| p == Param::VoxFormant) {
+        vm.vox.prepare_formant();
     }
     // A placed track is binaural from the downbeat: its pan never gives
     // way to the head mid-song
@@ -2659,7 +2747,10 @@ fn register_channels(vm: &mut VoiceManager, song: &Song) {
         vm.set_sampler_slot(i, slot);
     }
     for (i, spec) in song.instruments.iter().enumerate() {
-        vm.set_instrument(i, spec);
+        match part {
+            Part::Desk { ahead } if ahead.contains(&i) => vm.set_ahead(i),
+            _ => vm.set_instrument(i, spec),
+        }
     }
     for (bus, members) in &song.mix.buses {
         vm.set_bus(*bus, members);
@@ -2676,19 +2767,11 @@ fn register_channels(vm: &mut VoiceManager, song: &Song) {
     for &route in &song.mix.routes {
         vm.add_route(route);
     }
-    // A song that limits or clips anywhere runs the master peak control
-    // from its downbeat (see VoiceManager::arm_master_peak)
-    if song.events.iter().any(|e| {
-        matches!(e.kind, EventKind::Param { param: Param::Limit, value, .. } if value < 0.0)
-            || matches!(e.kind, EventKind::Param { param: Param::Clip, value, .. } if value > 0.0)
-    }) {
-        vm.arm_master_peak();
-    }
 }
 
 /// Run the recordings (tape deck, voice box) alone through a cut song's
 /// lead (`Song::lead`), so each is where it would be when the song starts.
-fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64) {
+pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64) {
     let mut next = 0;
     for frame in 0..(song.lead_s * sample_rate).round() as usize {
         let t = frame as f64 / sample_rate;
@@ -2706,23 +2789,42 @@ fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64) {
 /// A sample-accurate offline bounce. Audio is generated on demand; keeping
 /// a long song in memory is the caller's explicit choice via `collect()`.
 pub struct OfflineRender<'a> {
-    vm: VoiceManager,
-    events: &'a [SongEvent],
+    engine: OfflineEngine<'a>,
     tracks: &'a [(String, u16)],
-    next_event: usize,
     frame: usize,
     total: usize,
-    sample_rate: f64,
-    peak_voices: usize,
     /// the song's `recording_chain`, on the finished mix
     chain: Option<crate::recchain::ChainFilter>,
 }
 
+enum OfflineEngine<'a> {
+    /// The engine as it is played live, one sample at a time.
+    Serial(Box<Serial<'a>>),
+    /// The same samples from several threads (pipeline.rs), a block at a
+    /// time: the block being handed out, and how far into it we are.
+    Threads(crate::pipeline::Pipeline, [Vec<(f32, f32)>; 1], usize),
+}
+
+struct Serial<'a> {
+    vm: VoiceManager,
+    events: &'a [SongEvent],
+    next_event: usize,
+    sample_rate: f64,
+    peak_voices: usize,
+}
+
+/// Voice cards an offline bounce runs. Unison multiplies voice demand, and
+/// 64 distinct boards keep busy arrangements from stealing held notes.
+pub(crate) const OFFLINE_CARDS: usize = 64;
+
 impl OfflineRender<'_> {
     /// Render this bounce's voice cards on `lanes` threads (see
     /// `VoiceManager::set_card_lanes`). Bit-identical to the serial loop.
+    /// (A threaded render takes its lanes when it is built.)
     pub fn with_card_lanes(mut self, lanes: usize) -> Self {
-        self.vm.set_card_lanes(lanes);
+        if let OfflineEngine::Serial(s) = &mut self.engine {
+            s.vm.set_card_lanes(lanes);
+        }
         self
     }
 
@@ -2730,19 +2832,27 @@ impl OfflineRender<'_> {
     /// cards render on one thread, then the lanes resume (tests).
     #[cfg(test)]
     fn with_stalled_lanes(mut self, rounds: usize) -> Self {
-        self.vm.stall_card_lanes(rounds);
+        if let OfflineEngine::Serial(s) = &mut self.engine {
+            s.vm.stall_card_lanes(rounds);
+        }
         self
     }
 
     pub fn peak_voices(&self) -> usize {
-        self.peak_voices
+        match &self.engine {
+            OfflineEngine::Serial(s) => s.peak_voices,
+            OfflineEngine::Threads(p, ..) => p.stats().0,
+        }
     }
 
     /// One warning per track that lost sound to the voice cap so far: a
     /// new note found all 64 voice cards (or the tape deck's heads)
     /// sounding and cut one of that track's, with when it first happened.
     pub fn steal_warnings(&self) -> Vec<String> {
-        steal_warnings(self.vm.voice_steals(), self.tracks, self.vm.voices.len())
+        match &self.engine {
+            OfflineEngine::Serial(s) => steal_warnings(s.vm.voice_steals(), self.tracks, OFFLINE_CARDS),
+            OfflineEngine::Threads(p, ..) => steal_warnings(&p.stats().1, self.tracks, OFFLINE_CARDS),
+        }
     }
 }
 
@@ -2804,14 +2914,10 @@ pub fn steal_warnings(
         .collect()
 }
 
-impl Iterator for OfflineRender<'_> {
-    type Item = (f32, f32);
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.frame == self.total {
-            return None;
-        }
-        let t = self.frame as f64 / self.sample_rate;
+impl Serial<'_> {
+    #[inline]
+    fn next(&mut self, frame: usize) -> (f32, f32) {
+        let t = frame as f64 / self.sample_rate;
         let mut fired = false;
         while self.next_event < self.events.len() && self.events[self.next_event].time <= t {
             dispatch(&mut self.vm, &self.events[self.next_event].kind);
@@ -2823,8 +2929,29 @@ impl Iterator for OfflineRender<'_> {
                 .peak_voices
                 .max(self.vm.voices.iter().filter(|v| v.is_active()).count());
         }
+        self.vm.render_next()
+    }
+}
+
+impl Iterator for OfflineRender<'_> {
+    type Item = (f32, f32);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.frame == self.total {
+            return None;
+        }
+        let out = match &mut self.engine {
+            OfflineEngine::Serial(s) => s.next(self.frame),
+            OfflineEngine::Threads(pipe, block, at) => {
+                if *at == block[0].len() {
+                    pipe.next_block(block);
+                    *at = 0;
+                }
+                *at += 1;
+                block[0][*at - 1]
+            }
+        };
         self.frame += 1;
-        let out = self.vm.render_next();
         Some(match self.chain.as_mut() {
             Some(c) => c.process(out.0, out.1),
             None => out,
@@ -2871,26 +2998,49 @@ pub fn render_offline_set(
     sample_rate: f32,
     solo: Option<Vec<u16>>,
 ) -> OfflineRender<'_> {
-    // Unison multiplies voice demand. Offline bounces use 64 distinct
-    // voice boards to keep busy arrangements from stealing held notes.
-    let mut vm = VoiceManager::new(sample_rate, 64);
-    match solo {
-        Some(set) => vm.set_solo_set(set),
-        None => vm.set_solo(None),
-    }
-    vm.warm_up();
-    register_channels(&mut vm, song);
-    lead_in(&mut vm, song, sample_rate as f64);
+    render_offline_threads(song, sample_rate, solo, 1)
+}
+
+/// How many frames `song` plays, tail included.
+pub(crate) fn offline_frames(song: &Song, sample_rate: f32) -> usize {
     let end = song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds;
+    (end * sample_rate as f64) as usize
+}
+
+/// The same on `threads` threads (pipeline.rs): the same samples, sooner.
+/// One thread is the plain serial loop.
+pub fn render_offline_threads(
+    song: &Song,
+    sample_rate: f32,
+    solo: Option<Vec<u16>>,
+    threads: usize,
+) -> OfflineRender<'_> {
+    let total = offline_frames(song, sample_rate);
+    let engine = if threads > 1 {
+        let pipe = crate::pipeline::Pipeline::new(song, sample_rate, total, threads, solo, None, card_lanes());
+        OfflineEngine::Threads(pipe, [Vec::new()], 0)
+    } else {
+        let mut vm = VoiceManager::new(sample_rate, OFFLINE_CARDS);
+        match solo {
+            Some(set) => vm.set_solo_set(set),
+            None => vm.set_solo(None),
+        }
+        vm.warm_up();
+        register_channels(&mut vm, song);
+        lead_in(&mut vm, song, sample_rate as f64);
+        OfflineEngine::Serial(Box::new(Serial {
+            vm,
+            events: &song.events,
+            next_event: 0,
+            sample_rate: sample_rate as f64,
+            peak_voices: 0,
+        }))
+    };
     OfflineRender {
-        vm,
-        events: &song.events,
+        engine,
         tracks: &song.tracks,
-        next_event: 0,
         frame: 0,
-        total: (end * sample_rate as f64) as usize,
-        sample_rate: sample_rate as f64,
-        peak_voices: 0,
+        total,
         chain: song.recording_chain.as_ref().map(|c| crate::recchain::ChainFilter::new(c, sample_rate as f64)),
     }
 }
@@ -6165,7 +6315,7 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
         let a = (from * RATE as f64).round() as usize;
         let b = (to * RATE as f64).round() as usize;
         let (mut left, mut right) = (Vec::with_capacity(b - a), Vec::with_capacity(b - a));
-        for (i, (l, r)) in render_offline_set(song, RATE, song.bounces[k].tracks.clone())
+        for (i, (l, r)) in render_offline_threads(song, RATE, song.bounces[k].tracks.clone(), crate::render::default_threads())
             .take(b)
             .enumerate()
         {

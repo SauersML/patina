@@ -579,6 +579,9 @@ pub struct ChannelMix {
     body: Option<Box<crate::body::Body>>,
     /// The stereo image (`stereo=`), before the pan; out until set.
     image: Option<Box<crate::inserts::Imager>>,
+    /// Runs through silence like a strip with a ringing insert, for an
+    /// engine that stands in for the desk (`hold_strip_open`).
+    held_open: bool,
 }
 
 /// The duck envelope's stage. Release is where it rests (decaying toward
@@ -724,6 +727,7 @@ impl ChannelMix {
             bin: None,
             body: None,
             image: None,
+            held_open: false,
         }
     }
 
@@ -784,7 +788,8 @@ impl ChannelMix {
     /// ringing, a recorded slice, a grain cloud, a routed feedback loop):
     /// a sampler slot's strip with one runs on through the slot's silence.
     fn rings_on(&self) -> bool {
-        self.eq.is_some()
+        self.held_open
+            || self.eq.is_some()
             || self.dist.is_some()
             || self.filter.is_some()
             || self.glitch.is_some()
@@ -861,6 +866,85 @@ struct SendBus {
     chorus: (f32, f32),
     /// The granular send engine's input (read only when a song builds it)
     gran: (f32, f32),
+}
+
+impl SendBus {
+    fn add(&mut self, o: &SendBus) {
+        for (a, b) in [
+            (&mut self.spring, o.spring),
+            (&mut self.echo, o.echo),
+            (&mut self.reverb, o.reverb),
+            (&mut self.chorus, o.chorus),
+            (&mut self.gran, o.gran),
+        ] {
+            a.0 += b.0;
+            a.1 += b.1;
+        }
+    }
+}
+
+/// What the desk hands the master chain each sample: the dry sum in volts,
+/// the effect sends, and the finished mix's own fader (`bus mix`). The
+/// signal only ever flows this way: nothing after the summing amp feeds back
+/// into a source (the rail sags with the dry sum, `prev_current`), which is
+/// what lets an offline render run the two halves on different cores
+/// (pipeline.rs) or run several master chains off one desk (stems).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BusFrame {
+    left: f32,
+    right: f32,
+    sends: SendBus,
+    /// `bus mix`'s fader, duck and shaper this sample; None without one.
+    mix_gain: Option<f32>,
+}
+
+/// One sample between the master chain's two halves.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MasterFrame {
+    left: f32,
+    right: f32,
+    mix_gain: Option<f32>,
+}
+
+/// Per-strip outputs of one desk (`VoiceManager::tap_stems`): each tapped
+/// channel's share of the dry sum and of the sends.
+#[derive(Default)]
+struct Stems {
+    of: ChannelMap<usize>,
+    frames: Vec<BusFrame>,
+}
+
+/// One channel's stereo sample through its strip and onto the desk: into
+/// the dry mix (or its bus), the sends, and its stem if it is tapped.
+#[inline]
+fn onto_desk(
+    mixes: &mut ChannelMap<ChannelMix>,
+    buses: &mut Option<Box<Buses>>,
+    stems: &mut Option<Box<Stems>>,
+    ch: u16,
+    (l, r): (f32, f32),
+    sends: &mut SendBus,
+    left: &mut f32,
+    right: &mut f32,
+) {
+    let (l, r) = match stems.as_mut() {
+        None => strip(mixes, ch, l, r, sends),
+        Some(t) => {
+            // (one strip's taps are single additions, so summing them apart
+            // and then onto the sends adds the same numbers)
+            let mut own = SendBus::default();
+            let (l, r) = strip(mixes, ch, l, r, &mut own);
+            sends.add(&own);
+            if let Some(&i) = t.of.get(&ch) {
+                let f = &mut t.frames[i];
+                f.left += l;
+                f.right += r;
+                f.sends.add(&own);
+            }
+            (l, r)
+        }
+    };
+    mix_out(buses, ch, l, r, left, right);
 }
 
 /// Pass one channel's contribution through its mixer strip: ducked gain,
@@ -1432,6 +1516,12 @@ pub struct VoiceManager {
     /// The master clipper and look-ahead limiter (limiter.rs), between
     /// the stereo width and the arrangement trim.
     master_peak: crate::limiter::MasterPeak,
+    /// Instruments another thread renders ahead of this engine
+    /// (pipeline.rs): slot i's sample, set before every `desk_next`.
+    /// Outer None: rendered here. Inner None: silent, its strip skipped.
+    ahead: Vec<Option<Option<(f32, f32)>>>,
+    /// Channels tapped after their strips, for one-pass stems.
+    stems: Option<Box<Stems>>,
     /// Solo channels (a stem bounce solos one, a song's `bounce` the
     /// tracks it names): every other channel still renders — oscillators
     /// free-run — but never reaches the bus.
@@ -1532,6 +1622,8 @@ impl VoiceManager {
             bus_body: None,
             spec_links: Vec::new(),
             master_peak: crate::limiter::MasterPeak::new(sample_rate),
+            ahead: Vec::new(),
+            stems: None,
             solo: None,
             solo_asked: Vec::new(),
             steals: Vec::new(),
@@ -2274,6 +2366,11 @@ impl VoiceManager {
         }
         // An instrument track's own knobs turn its body
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
+            // (one rendered ahead has turned it already, on its own engine)
+            let elsewhere = self.ahead.get(i).map_or(false, |a| a.is_some());
+            if elsewhere && crate::physical::is_instrument_param(param) {
+                return;
+            }
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 if inst.set_param(param, value) {
                     return;
@@ -3321,7 +3418,71 @@ impl VoiceManager {
         self.vox.process(0.0);
     }
 
+    /// Render instrument `index` elsewhere: `desk_next` takes its samples
+    /// from `feed_ahead` from now on.
+    pub(crate) fn set_ahead(&mut self, index: usize) {
+        if self.ahead.len() <= index {
+            self.ahead.resize(index + 1, None);
+        }
+        self.ahead[index] = Some(None);
+    }
+
+    /// The sample instrument `index` plays next (None: it is silent).
+    #[inline]
+    pub(crate) fn feed_ahead(&mut self, index: usize, sample: Option<(f32, f32)>) {
+        self.ahead[index] = Some(sample);
+    }
+
+    /// One sample of instrument `index` alone, for an engine that renders
+    /// it ahead of the desk; the same skip the desk itself makes.
+    #[inline]
+    pub(crate) fn instrument_next(&mut self, index: usize) -> Option<(f32, f32)> {
+        let inst = self.instruments[index].as_mut()?;
+        let ch = crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16;
+        if inst.is_silent() && !self.channel_mix.get(&ch).map_or(false, |m| m.rings_on()) {
+            return None;
+        }
+        Some(inst.render(0.0))
+    }
+
+    /// Whether a channel's strip runs on through silence.
+    pub(crate) fn strip_rings(&self, channel: u16) -> bool {
+        self.channel_mix.get(&channel).map_or(false, |m| m.rings_on())
+    }
+
+    /// Run a strip through silence whatever is in it: an engine rendering
+    /// an instrument ahead does not build the desk's inserts, but must skip
+    /// the same samples the desk would.
+    pub(crate) fn hold_strip_open(&mut self, channel: u16) {
+        self.strip_mut(channel).held_open = true;
+    }
+
+    /// Tap these channels after their strips from now on.
+    pub(crate) fn tap_stems(&mut self, channels: &[u16]) {
+        self.stems = Some(Box::new(Stems {
+            of: channels.iter().enumerate().map(|(i, &c)| (c, i)).collect(),
+            frames: vec![BusFrame::default(); channels.len()],
+        }));
+    }
+
+    /// Each tapped channel's part of the last `desk_next`.
+    pub(crate) fn stem_frames(&self) -> &[BusFrame] {
+        self.stems.as_ref().map_or(&[], |s| &s.frames)
+    }
+
     pub fn render_next(&mut self) -> (f32, f32) {
+        let desk = self.desk_next();
+        let master = self.master_effects(desk);
+        self.master_out(master)
+    }
+
+    /// Every source and its strip, summed: all of the engine that listens
+    /// to itself (the rail, the bleed, the cross-track routes).
+    #[inline]
+    pub(crate) fn desk_next(&mut self) -> BusFrame {
+        if let Some(t) = self.stems.as_mut() {
+            t.frames.fill(BusFrame::default());
+        }
         self.samples_rendered = self.samples_rendered.wrapping_add(1);
         for t in self.taps.iter_mut() {
             t.prev = t.cur;
@@ -3502,13 +3663,16 @@ impl VoiceManager {
                         m.voice_sum.1 += r;
                         m.voice_fed = true;
                     }
-                    Some(m) => {
-                        let (l, r) = strip_one(m, l, r, &mut sends);
-                        mix_out(&mut self.buses, ch, l, r, &mut left, &mut right);
-                    }
-                    None => {
-                        mix_out(&mut self.buses, ch, l, r, &mut left, &mut right);
-                    }
+                    _ => onto_desk(
+                        &mut self.channel_mix,
+                        &mut self.buses,
+                        &mut self.stems,
+                        ch,
+                        (l, r),
+                        &mut sends,
+                        &mut left,
+                        &mut right,
+                    ),
                 }
             }
         }
@@ -3520,7 +3684,14 @@ impl VoiceManager {
             if m.voice_fed && m.stateful() && (heard || m.xmod.is_some()) {
                 let (l, r) = std::mem::take(&mut m.voice_sum);
                 if heard {
-                    let (l, r) = strip_one(m, l, r, &mut sends);
+                    let mut own = SendBus::default();
+                    let (l, r) = strip_one(m, l, r, &mut own);
+                    sends.add(&own);
+                    if let Some(t) = self.stems.as_mut() {
+                        if let Some(&i) = t.of.get(&ch) {
+                            t.frames[i] = BusFrame { left: l, right: r, sends: own, mix_gain: None };
+                        }
+                    }
                     mix_out(&mut self.buses, ch, l, r, &mut left, &mut right);
                 } else {
                     strip_one(m, l, r, &mut SendBus::default());
@@ -3536,14 +3707,16 @@ impl VoiceManager {
             tap_add(&mut self.taps, VOX_CHANNEL, vox_out, vox_out);
         }
         if self.solo.as_ref().map_or(true, |s| s.contains(&VOX_CHANNEL)) {
-            let (vl, vr) = strip(
+            onto_desk(
                 &mut self.channel_mix,
+                &mut self.buses,
+                &mut self.stems,
                 VOX_CHANNEL,
-                vox_out,
-                vox_out,
+                (vox_out, vox_out),
                 &mut sends,
+                &mut left,
+                &mut right,
             );
-            mix_out(&mut self.buses, VOX_CHANNEL, vl, vr, &mut left, &mut right);
         } else {
             strip_unheard(&mut self.channel_mix, VOX_CHANNEL, vox_out, vox_out);
         }
@@ -3558,14 +3731,16 @@ impl VoiceManager {
             tap_add(&mut self.taps, DRUM_CHANNEL, dl, dr);
         }
         if self.solo.as_ref().map_or(true, |s| s.contains(&DRUM_CHANNEL)) {
-            let (dl, dr) = strip(
+            onto_desk(
                 &mut self.channel_mix,
+                &mut self.buses,
+                &mut self.stems,
                 DRUM_CHANNEL,
-                dl,
-                dr,
+                (dl, dr),
                 &mut sends,
+                &mut left,
+                &mut right,
             );
-            mix_out(&mut self.buses, DRUM_CHANNEL, dl, dr, &mut left, &mut right);
         } else {
             strip_unheard(&mut self.channel_mix, DRUM_CHANNEL, dl, dr);
         }
@@ -3576,8 +3751,16 @@ impl VoiceManager {
                 tap_add(&mut self.taps, *ch, dl, dr);
             }
             if self.solo.as_ref().map_or(true, |s| s.contains(ch)) {
-                let (dl, dr) = strip(&mut self.channel_mix, *ch, dl, dr, &mut sends);
-                mix_out(&mut self.buses, *ch, dl, dr, &mut left, &mut right);
+                onto_desk(
+                    &mut self.channel_mix,
+                    &mut self.buses,
+                    &mut self.stems,
+                    *ch,
+                    (dl, dr),
+                    &mut sends,
+                    &mut left,
+                    &mut right,
+                );
             } else {
                 strip_unheard(&mut self.channel_mix, *ch, dl, dr);
             }
@@ -3610,14 +3793,16 @@ impl VoiceManager {
                 continue;
             }
             if self.solo.as_ref().map_or(true, |s| s.contains(&ch)) {
-                let (sl, sr) = strip(
+                onto_desk(
                     &mut self.channel_mix,
+                    &mut self.buses,
+                    &mut self.stems,
                     ch,
-                    sl,
-                    sr,
+                    (sl, sr),
                     &mut sends,
+                    &mut left,
+                    &mut right,
                 );
-                mix_out(&mut self.buses, ch, sl, sr, &mut left, &mut right);
             } else {
                 strip_unheard(&mut self.channel_mix, ch, sl, sr);
             }
@@ -3626,11 +3811,17 @@ impl VoiceManager {
         // The instruments: each body hears its excite track (this sample's,
         // or the last sample's for an instrument further down the list),
         // then rings through its own strip
-        for i in 0..self.instruments.len() {
-            let Some(inst) = self.instruments[i].as_mut() else {
+        for i in 0..self.instruments.len().max(self.ahead.len()) {
+            let ch = crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16;
+            // (one rendered ahead has already decided whether it is silent)
+            if let Some(Some(sample)) = self.ahead.get(i) {
+                let Some((il, ir)) = *sample else { continue };
+                self.instrument_out(ch, il, ir, &mut sends, &mut left, &mut right);
+                continue;
+            }
+            let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) else {
                 continue;
             };
-            let ch = crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16;
             let input = match inst.excite {
                 Some(src) => self.taps.iter().find(|t| t.channel == src).map_or(0.0, |t| {
                     let later = crate::physical::instrument_for_channel(src).map_or(false, |j| j >= i);
@@ -3648,15 +3839,7 @@ impl VoiceManager {
                 continue;
             }
             let (il, ir) = inst.render(input);
-            if !self.taps.is_empty() {
-                tap_add(&mut self.taps, ch, il, ir);
-            }
-            if self.solo.as_ref().map_or(true, |s| s.contains(&ch)) {
-                let (il, ir) = strip(&mut self.channel_mix, ch, il, ir, &mut sends);
-                mix_out(&mut self.buses, ch, il, ir, &mut left, &mut right);
-            } else {
-                strip_unheard(&mut self.channel_mix, ch, il, ir);
-            }
+            self.instrument_out(ch, il, ir, &mut sends, &mut left, &mut right);
         }
 
         // The group buses: each member's strip output summed, through the
@@ -3674,7 +3857,14 @@ impl VoiceManager {
                     m.fresh = false;
                 }
                 if self.solo.as_ref().map_or(true, |s| s.contains(&ch)) {
-                    let (l, r) = strip(&mut self.channel_mix, ch, l, r, &mut sends);
+                    let mut own = SendBus::default();
+                    let (l, r) = strip(&mut self.channel_mix, ch, l, r, &mut own);
+                    sends.add(&own);
+                    if let Some(t) = self.stems.as_mut() {
+                        if let Some(&i) = t.of.get(&ch) {
+                            t.frames[i] = BusFrame { left: l, right: r, sends: own, mix_gain: None };
+                        }
+                    }
                     left += l;
                     right += r;
                 } else {
@@ -3687,6 +3877,61 @@ impl VoiceManager {
         // (normalized back from volts so the substrate scale is unchanged)
         self.prev_current = (left.abs() + right.abs()) / PROGRAM_V;
 
+        // `bus mix`: the finished mix's own fader, duck and step gate, read
+        // with every other strip's and applied at the end of the chain
+        let mix_gain = match self.mix_strip {
+            true => self.channel_mix.get_mut(&MIX_CHANNEL).map(|m| {
+                m.fresh = false;
+                let mut g = m.cur_gain * (1.0 - m.duck * m.duck_env);
+                if let Some(sh) = m.shaper.as_ref() {
+                    g *= sh.1;
+                }
+                g
+            }),
+            false => None,
+        };
+        if let Some(t) = self.stems.as_mut() {
+            for f in &mut t.frames {
+                f.mix_gain = mix_gain;
+            }
+        }
+        BusFrame { left, right, sends, mix_gain }
+    }
+
+    /// An instrument's sample: its tap, its strip, the mix.
+    #[inline]
+    fn instrument_out(
+        &mut self,
+        ch: u16,
+        il: f32,
+        ir: f32,
+        sends: &mut SendBus,
+        left: &mut f32,
+        right: &mut f32,
+    ) {
+        if !self.taps.is_empty() {
+            tap_add(&mut self.taps, ch, il, ir);
+        }
+        if self.solo.as_ref().map_or(true, |s| s.contains(&ch)) {
+            onto_desk(
+                &mut self.channel_mix,
+                &mut self.buses,
+                &mut self.stems,
+                ch,
+                (il, ir),
+                sends,
+                left,
+                right,
+            );
+        } else {
+            strip_unheard(&mut self.channel_mix, ch, il, ir);
+        }
+    }
+
+    /// The summing amp and the effects: the master chain's first half.
+    #[inline]
+    pub(crate) fn master_effects(&mut self, desk: BusFrame) -> MasterFrame {
+        let BusFrame { mut left, mut right, sends, mix_gain } = desk;
         // Smoothed master gain: fixed headroom, no zipper on volume automation
         // The summing amp sees the full multi-voice swing IN VOLTS; its
         // finite slew rate shaves only the hottest, fastest edges
@@ -3728,6 +3973,14 @@ impl VoiceManager {
         let (left, right) =
             self.chorus
                 .process_with_send(left, right, s.chorus.0 * g, s.chorus.1 * g);
+        MasterFrame { left, right, mix_gain }
+    }
+
+    /// The bus compressor, the tape and the output stage: the master
+    /// chain's second half.
+    #[inline]
+    pub(crate) fn master_out(&mut self, frame: MasterFrame) -> (f32, f32) {
+        let MasterFrame { left, right, mix_gain } = frame;
         // The bus compressor sits where the console's does: across the mix
         // bus AFTER the effect returns have come back onto it and BEFORE
         // the two-track — here, the cassette. So it glues the whole mix,
@@ -3766,19 +4019,9 @@ impl VoiceManager {
         let right = self.dc_right.process(right);
 
         // `bus mix`: the finished mix's own fader, duck and step gate
-        let (left, right) = match self.mix_strip {
-            true => match self.channel_mix.get_mut(&MIX_CHANNEL) {
-                Some(m) => {
-                    m.fresh = false;
-                    let mut g = m.cur_gain * (1.0 - m.duck * m.duck_env);
-                    if let Some(sh) = m.shaper.as_ref() {
-                        g *= sh.1;
-                    }
-                    (left * g, right * g)
-                }
-                None => (left, right),
-            },
-            false => (left, right),
+        let (left, right) = match mix_gain {
+            Some(g) => (left * g, right * g),
+            None => (left, right),
         };
 
         // Master width: scale the side signal of the finished mix, smoothed

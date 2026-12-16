@@ -72,6 +72,20 @@ fused iterator. Callers that need random access must explicitly collect it.
 RIFF bounces exceeding the format's size limit are rejected before opening
 the output file.
 
+One render runs on `--threads N` threads (default: every core), bit-identical
+to the serial loop (`src/pipeline.rs`). What the engine's feedback allows:
+physical instruments (guitar, violin, string, modal, additive) that no
+`excite=` drives are rendered ahead of the desk, one stage each; the desk
+(voice cards, voice box, drums, tape deck, strips, buses) is serial, because
+every card reads the rail that last sample's mix pulled down; the effects,
+then the compressor, tape and output stage, run behind it. Stages hand over
+512-frame blocks and sleep when starved, so a busy machine costs them nothing
+but their share. `PATINA_LANES` additionally splits the cards inside the desk
+with a spin barrier every sample; it pays only on idle cores.
+
+`--render-stems` plays the song once on one desk and runs one master chain per
+strip behind it.
+
 The audio engine avoids channel routing for idle voice cards and computes
 modulation once per channel. The transistor filters use an 11/10 rational
 approximation of `tanh`, with absolute f32 error below 1e-6. The tape oxide

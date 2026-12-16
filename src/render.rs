@@ -108,13 +108,13 @@ pub enum SampleFormat {
 /// exact gain the mix hears, and each is reported as a level-table row
 /// (peak / RMS / LUFS) so measured mixing needs no hand math.
 pub fn render_stems(song: &crate::song::Song, dir: &str, format: SampleFormat) -> Result<()> {
-    render_stems_cut(song, dir, format, &Default::default())
+    render_stems_cut(song, dir, format, &Default::default(), default_threads())
 }
 
 /// The same for part of a song (`--range`, `--solo`, `--mute`).
 pub fn render_stems_with(mut song: crate::song::Song, dir: &str, options: &RenderOptions) -> Result<()> {
     let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
-    render_stems_cut(&song, dir, options.format, &cut)
+    render_stems_cut(&song, dir, options.format, &cut, options.threads)
 }
 
 fn render_stems_cut(
@@ -122,7 +122,10 @@ fn render_stems_cut(
     dir: &str,
     format: SampleFormat,
     cut: &crate::audition::Cut,
+    threads: usize,
 ) -> Result<()> {
+    let start = std::time::Instant::now();
+    let cpu = cpu_seconds();
     std::fs::create_dir_all(dir)?;
     // One job per strip: every track is its own strip, sample tracks and
     // kit tracks included (each tape slot and each 909 board mixes on its
@@ -142,60 +145,95 @@ fn render_stems_cut(
         }
         jobs.push((name.clone(), *channel));
     }
-    // Each stem is a whole independent bounce, so they run side by side,
-    // one per core (each renders its cards serially); results are reported
-    // in track order whatever order they finish in.
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(jobs.len())
-        .max(1);
+    // One pass: every track plays once, on one desk, and each strip's output
+    // (with its own share of the sends) goes through a master chain of its
+    // own (pipeline.rs). A track on a group bus is the exception: its stem
+    // goes through the bus's strip alone, a compressor hearing that member
+    // and no other, so it is a whole soloed bounce, side by side with the
+    // rest.
+    let bussed = |c: u16| song.mix.buses.iter().any(|(_, m)| m.contains(&c));
+    let tapped: Vec<usize> = (0..jobs.len()).filter(|&i| !bussed(jobs[i].1)).collect();
+    let alone: Vec<usize> = (0..jobs.len()).filter(|&i| bussed(jobs[i].1)).collect();
+    let path = |name: &str| format!("{}/{}.wav", dir.trim_end_matches('/'), name);
+    let mut levels: Vec<(f32, f32, f32)> = vec![Default::default(); jobs.len()];
+    let mut song_voices = 0;
+    if !tapped.is_empty() {
+        let channels: Vec<u16> = tapped.iter().map(|&i| jobs[i].1).collect();
+        let total = crate::song::offline_frames(song, 48000.0);
+        let (skip, n) = cut.frames(total);
+        let mut pass = crate::pipeline::Pipeline::new(
+            song,
+            48000.0,
+            total,
+            threads,
+            None,
+            Some(&channels),
+            crate::song::card_lanes(),
+        );
+        let mut files = tapped
+            .iter()
+            .map(|&i| WavFile::create(&path(&jobs[i].0), n))
+            .collect::<Result<Vec<_>>>()?;
+        let mut blocks = vec![Vec::new(); channels.len()];
+        let mut at = 0;
+        while at < skip + n && pass.next_block(&mut blocks) {
+            for (file, block) in files.iter_mut().zip(&blocks) {
+                let from = skip.saturating_sub(at).min(block.len());
+                let to = (skip + n - at).min(block.len());
+                for &frame in &block[from..to] {
+                    file.push(frame)?;
+                }
+            }
+            at += blocks[0].len();
+        }
+        for (&i, file) in tapped.iter().zip(files) {
+            levels[i] = file.finish(false, format)?;
+        }
+        let (voices, steals) = pass.stats();
+        song_voices = voices;
+        for w in crate::song::steal_warnings(&steals, &song.tracks, crate::song::OFFLINE_CARDS) {
+            eprintln!("warning: {}", w);
+        }
+    }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<std::sync::Mutex<Option<Result<(f32, f32, f32, usize)>>>> =
-        jobs.iter().map(|_| std::sync::Mutex::new(None)).collect();
+        alone.iter().map(|_| std::sync::Mutex::new(None)).collect();
     std::thread::scope(|scope| {
-        for _ in 0..threads {
+        for _ in 0..threads.min(alone.len()) {
             scope.spawn(|| {
                 crate::voice_manager::prefer_performance_cores();
                 loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((name, key)) = jobs.get(i) else {
+                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&i) = alone.get(k) else {
                         break;
                     };
-                    let path = format!("{}/{}.wav", dir.trim_end_matches('/'), name);
-                    let one = crate::audition::Cut { heard: Some(vec![*key]), ..cut.clone() };
-                    let (mut frames, n) = frames_of(song, &one);
-                    let out = write_wav(&path, frames.by_ref().take(n), false, format)
+                    let one = crate::audition::Cut { heard: Some(vec![jobs[i].1]), ..cut.clone() };
+                    let (mut frames, n) = frames_of(song, &one, 1);
+                    let out = write_wav(&path(&jobs[i].0), frames.by_ref().take(n), false, format)
                         .map(|(peak, rms, lufs)| (peak, rms, lufs, frames.peak_voices()));
-                    // every stem plays every note, so every stem loses the
-                    // same voices: the first stem says so for the song
-                    if i == 0 {
+                    // (every pass plays every note and loses the same
+                    // voices: one of them says so for the song)
+                    if k == 0 && tapped.is_empty() {
                         for w in frames.steal_warnings() {
                             eprintln!("warning: {}", w);
                         }
                     }
-                    *results[i].lock().unwrap() = Some(out);
+                    *results[k].lock().unwrap() = Some(out);
                 }
             });
         }
     });
-    // A solo bounce mutes the other strips but still plays every voice
-    // (the 64-board pool and its stealing must match the mix), so the
-    // voice peak is the whole song's, identical for every stem: report
-    // it once, not as if it were each stem's own.
-    let mut table: Vec<(String, f32, f32, f32)> = Vec::new();
-    let mut song_voices = 0;
-    for ((name, key), result) in jobs.iter().zip(results) {
+    for (&i, result) in alone.iter().zip(results) {
         let (peak, rms, lufs, voices) = result.into_inner().unwrap().expect("every stem ran")?;
-        println!(
-            "stem: {}/{}.wav (channel {})",
-            dir.trim_end_matches('/'),
-            name,
-            key
-        );
+        levels[i] = (peak, rms, lufs);
         song_voices = song_voices.max(voices);
+    }
+    let mut table: Vec<(String, f32, f32, f32)> = Vec::new();
+    for ((name, key), (peak, rms, lufs)) in jobs.iter().zip(levels) {
+        println!("stem: {} (channel {})", path(name), key);
         table.push((name.clone(), peak, rms, lufs));
     }
+    // (every stem's voices are the whole song's: all of them play)
     println!("peak concurrent voices (whole song): {}/64", song_voices);
     println!(
         "\n{:<16} {:>10} {:>10} {:>10}",
@@ -204,6 +242,8 @@ fn render_stems_cut(
     for (name, peak, rms, lufs) in &table {
         println!("{:<16} {:>10.1} {:>10.1} {:>10.1}", name, peak, rms, lufs);
     }
+    let (_, n) = cut.frames(crate::song::offline_frames(song, 48000.0));
+    print_speed(&format!("{} stems of ", table.len()), n, start, cpu);
     Ok(())
 }
 
@@ -298,11 +338,19 @@ pub struct RenderOptions {
     pub format: SampleFormat,
     /// Which part of the song and which tracks (audition.rs).
     pub audition: crate::audition::Audition,
+    /// Threads one render runs on (pipeline.rs).
+    pub threads: usize,
+}
+
+/// Every core, unless `--threads` says otherwise: the threads sleep when
+/// there is nothing for them to do, and the samples are the same.
+pub fn default_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { normalize: true, format: SampleFormat::Float32, audition: Default::default() }
+        Self { normalize: true, format: SampleFormat::Float32, audition: Default::default(), threads: default_threads() }
     }
 }
 
@@ -311,7 +359,9 @@ impl RenderOptions {
     --no-normalize   keep the engine's exact gain (--render; stems never normalize)
     --bits <16|32>   sample format of --render, --render-stems and --say:
                      32 = float (default, analysis-grade), 16 = PCM with
-                     TPDF dither (half the size, plays anywhere)";
+                     TPDF dither (half the size, plays anywhere)
+    --threads <N>    threads one render runs on (default: every core; the
+                     samples are the same on any number)";
 
     /// Take the render flags out of `args`, leaving the rest.
     pub fn from_args(args: &mut Vec<String>) -> std::result::Result<Self, String> {
@@ -330,8 +380,29 @@ impl RenderOptions {
                 }
             };
         }
+        if let Some(i) = args.iter().position(|a| a == "--threads") {
+            args.remove(i);
+            let v = (i < args.len()).then(|| args.remove(i));
+            o.threads = v
+                .as_deref()
+                .and_then(|v| v.parse().ok())
+                .filter(|&n| n >= 1)
+                .ok_or("--threads takes a number of threads, 1 or more")?;
+        }
         Ok(o)
     }
+}
+
+/// How fast `n` frames were rendered. On a shared machine the wall clock
+/// measures the neighbours, so the CPU time, this render's own, is beside it.
+fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>) {
+    let seconds = n as f64 / 48000.0;
+    let elapsed = start.elapsed().as_secs_f64();
+    let cpu = cpu_seconds().zip(cpu).map_or(String::new(), |(b, a)| format!(", {:.2}s of CPU", b - a));
+    println!(
+        "Rendered {what}{seconds:.1}s of audio in {elapsed:.2}s ({:.1}x realtime{cpu})",
+        seconds / elapsed.max(1e-6)
+    );
 }
 
 /// CPU seconds this process has used, on every thread.
@@ -353,13 +424,13 @@ fn cpu_seconds() -> Option<f64> {
 fn frames_of<'a>(
     song: &'a crate::song::Song,
     cut: &crate::audition::Cut,
+    threads: usize,
 ) -> (crate::song::OfflineRender<'a>, usize) {
-    let mut frames = crate::song::render_offline_set(song, 48000.0, cut.heard.clone());
-    for _ in 0..(cut.preroll_s * 48000.0).round() as usize {
+    let mut frames = crate::song::render_offline_threads(song, 48000.0, cut.heard.clone(), threads);
+    let (skip, n) = cut.frames(frames.len());
+    for _ in 0..skip {
         frames.next();
     }
-    let want = cut.length_s.map_or(usize::MAX, |s| (s * 48000.0).round() as usize);
-    let n = frames.len().min(want);
     (frames, n)
 }
 
@@ -369,14 +440,14 @@ pub fn render_to_wav(
     normalize: bool,
     format: SampleFormat,
 ) -> Result<()> {
-    render_cut(song, path, normalize, format, &Default::default())
+    render_cut(song, path, normalize, format, &Default::default(), default_threads())
 }
 
 /// Bounce `song` as `options` ask: the whole of it, or a range, or some of
 /// its tracks.
 pub fn render_with(mut song: crate::song::Song, path: &str, options: &RenderOptions) -> Result<()> {
     let cut = options.audition.cut(&mut song).map_err(|e| Error::new(ErrorKind::InvalidInput, e))?;
-    render_cut(&song, path, options.normalize, options.format, &cut)
+    render_cut(&song, path, options.normalize, options.format, &cut, options.threads)
 }
 
 fn render_cut(
@@ -385,70 +456,93 @@ fn render_cut(
     normalize: bool,
     format: SampleFormat,
     cut: &crate::audition::Cut,
+    threads: usize,
 ) -> Result<()> {
     crate::voice_manager::prefer_performance_cores();
     println!("Rendering {} events...", song.events.len());
     let start = std::time::Instant::now();
     let cpu = cpu_seconds();
-    let (frames, n) = frames_of(song, cut);
+    let (frames, n) = frames_of(song, cut, threads);
     let mut frames = frames.with_card_lanes(crate::song::card_lanes());
-    let seconds = n as f64 / 48000.0;
     let (peak, rms, lufs) = write_wav(path, frames.by_ref().take(n), normalize, format)?;
     for w in frames.steal_warnings() {
         eprintln!("warning: {}", w);
     }
     println!("peak concurrent voices: {}/64", frames.peak_voices());
     println!("Levels: peak {peak:.1} dBFS, rms {rms:.1} dBFS, {lufs:.1} LUFS");
-    let elapsed = start.elapsed().as_secs_f64();
-    // (on a shared machine the wall clock measures the neighbours: the CPU
-    // time is this render's own)
-    let cpu = cpu_seconds().zip(cpu).map_or(String::new(), |(b, a)| format!(", {:.2}s of CPU", b - a));
-    println!(
-        "Rendered {seconds:.1}s of audio in {elapsed:.2}s ({:.1}x realtime{cpu})",
-        seconds / elapsed.max(1e-6)
-    );
+    print_speed("", n, start, cpu);
     println!("Wrote {}", path);
     Ok(())
 }
 
-/// Write the raw bounce once, as float. Peak normalization then scales the
-/// file in bounded chunks, preserving the single stochastic engine
-/// performance; a 16-bit file is converted from it in place, the gain
-/// folded into that one pass.
+/// Write the raw bounce once, as float (`WavFile`).
 fn write_wav(
     path: &str,
     frames: impl ExactSizeIterator<Item = (f32, f32)>,
     normalize: bool,
     format: SampleFormat,
 ) -> Result<(f32, f32, f32)> {
-    let data_len = frames
-        .len()
-        .checked_mul(8)
-        .and_then(|n| u32::try_from(n).ok())
-        .filter(|&n| n <= u32::MAX - 36)
-        .ok_or_else(|| {
-            Error::new(
-                ErrorKind::InvalidInput,
-                "bounce exceeds the RIFF WAV size limit",
-            )
-        })?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
-    let mut meter = Meter::default();
-    {
-        let mut w = BufWriter::with_capacity(64 * 1024, &mut file);
-        write_header(&mut w, data_len, SampleFormat::Float32)?;
-        for frame in frames {
-            meter.push(frame);
-            w.write_all(&frame.0.to_le_bytes())?;
-            w.write_all(&frame.1.to_le_bytes())?;
-        }
-        w.flush()?;
+    let mut file = WavFile::create(path, frames.len())?;
+    for frame in frames {
+        file.push(frame)?;
     }
+    file.finish(normalize, format)
+}
+
+/// A bounce on its way to disk: written once, as float, and metered as it
+/// goes. Peak normalization then scales the file in bounded chunks,
+/// preserving the single stochastic engine performance; a 16-bit file is
+/// converted from it in place, the gain folded into that one pass.
+struct WavFile {
+    file: BufWriter<std::fs::File>,
+    data_len: u32,
+    meter: Meter,
+}
+
+impl WavFile {
+    fn create(path: &str, frames: usize) -> Result<Self> {
+        let data_len = frames
+            .checked_mul(8)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n <= u32::MAX - 36)
+            .ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidInput,
+                    "bounce exceeds the RIFF WAV size limit",
+                )
+            })?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        let mut file = BufWriter::with_capacity(64 * 1024, file);
+        write_header(&mut file, data_len, SampleFormat::Float32)?;
+        Ok(Self { file, data_len, meter: Meter::default() })
+    }
+
+    #[inline]
+    fn push(&mut self, frame: (f32, f32)) -> Result<()> {
+        self.meter.push(frame);
+        self.file.write_all(&frame.0.to_le_bytes())?;
+        self.file.write_all(&frame.1.to_le_bytes())
+    }
+
+    fn finish(self, normalize: bool, format: SampleFormat) -> Result<(f32, f32, f32)> {
+        let Self { file, data_len, meter } = self;
+        let file = file.into_inner().map_err(|e| e.into_error())?;
+        finish_wav(file, data_len, meter, normalize, format)
+    }
+}
+
+fn finish_wav(
+    mut file: std::fs::File,
+    data_len: u32,
+    meter: Meter,
+    normalize: bool,
+    format: SampleFormat,
+) -> Result<(f32, f32, f32)> {
     let gain = if normalize && meter.peak > 1e-6 {
         let gain = 0.891 / meter.peak;
         if format == SampleFormat::Float32 {
