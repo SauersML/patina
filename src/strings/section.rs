@@ -96,6 +96,8 @@ pub struct SectionSpec {
     pub body_size: f64,
     /// How wide the players sit: 0 all in one chair, 1 across the stage.
     pub width: f32,
+    /// A cello or contrabass whose strings ring longer than real ones (`vln_ring=long`).
+    pub long_ring: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -108,13 +110,16 @@ const ENV_HZ: [f32; 15] = [
     12000.0, 17000.0,
 ];
 
-/// Radiated pressure per unit bridge force, dB, before the bridge filter.
-fn envelope(f: Family) -> [f32; 15] {
+/// Radiated pressure per unit bridge force, dB, before the bridge filter. Strings
+/// that ring `long` keep more of their top, so the body gives less of it.
+fn envelope(f: Family, long: bool) -> [f32; 15] {
     match f {
         Family::Violin => [-35.5, -29.5, -24.0, -3.6, 0.0, -1.8, -3.2, -4.6, -0.3, 6.1, 5.1, 6.1, 9.1, 7.0, 7.0],
         Family::Viola => [-44.8, -34.8, -24.0, 0.0, -2.9, -5.8, -11.8, -11.8, -9.0, -5.7, -5.6, -1.9, 4.2, 3.3, 1.5],
-        Family::Cello => [-37.4, -5.4, 0.0, -1.8, -3.9, -9.2, -12.2, -8.1, 2.1, 3.9, 3.6, 6.5, 9.0, 6.8, 2.6],
-        Family::Bass => [-22.7, 0.0, -4.6, -17.5, -18.5, -21.0, -17.7, -8.0, -8.1, -9.1, -5.1, -3.8, -5.7, -9.7, -14.1],
+        Family::Cello if !long => [-37.4, -5.4, 0.0, -1.8, -3.9, -9.2, -12.2, -8.1, 2.1, 3.9, 3.6, 6.5, 9.0, 6.8, 2.6],
+        Family::Cello => [-37.4, -5.4, 0.0, -1.8, -3.9, -9.2, -12.3, -8.3, 1.7, 3.3, 2.8, 5.6, 8.2, 6.0, 1.8],
+        Family::Bass if !long => [-22.7, 0.0, -4.6, -17.5, -18.5, -21.0, -17.7, -8.0, -8.1, -9.1, -5.1, -3.8, -5.7, -9.7, -14.1],
+        Family::Bass => [-22.7, 0.0, -4.6, -17.7, -18.8, -21.8, -18.7, -9.3, -9.8, -11.0, -7.1, -5.2, -7.1, -11.1, -15.5],
     }
 }
 
@@ -189,8 +194,9 @@ impl Mode {
 }
 
 /// Fit player `l`'s body into a block's modes.
-fn build_body(modes: &mut [Mode], l: usize, fam: Family, size: f32, rng: &mut Rng, sr: f32) {
-    let env = envelope(fam);
+fn build_body(modes: &mut [Mode], l: usize, spec: &SectionSpec, rng: &mut Rng, sr: f32) {
+    let (fam, size) = (spec.family, spec.body_size as f32);
+    let env = envelope(fam, spec.long_ring);
     let sig = signature(fam);
     // one instrument is a few percent bigger, another a few percent brighter
     let scale = size * (1.0 + 0.035 * gauss(rng));
@@ -734,7 +740,7 @@ impl Section {
             let h = HumanSeed::mix(HumanSeed::mix(spec.human.track, 0x5EC7_1035), who);
             let mut rng = Rng::new(crate::rng::seed((h >> 16) as u32));
             let (b, l) = (i / L, i % L);
-            build_body(&mut blocks[b].modes, l, fam, spec.body_size as f32, &mut rng, sr);
+            build_body(&mut blocks[b].modes, l, spec, &mut rng, sr);
             blocks[b].rng[l] = rng.next_u32().wrapping_add(0x9E37_79B9u32.wrapping_mul(i as u32)) | 1;
             let place = Self::chair(who as usize, n, spec.width, &mut rng, sr);
             let mut pl = Player::new(rng, place);
@@ -975,6 +981,7 @@ impl Section {
             dt,
             fam: self.spec.family,
             tuning: self.spec.tuning,
+            long_ring: self.spec.long_ring,
             solo,
             bow_lane: self.bow_lane,
             hand: self.hand,
@@ -1048,6 +1055,7 @@ struct Ctx {
     dt: f32,
     fam: Family,
     tuning: [f32; 4],
+    long_ring: bool,
     solo: bool,
     bow_lane: bool,
     hand: Hand,
@@ -1251,6 +1259,7 @@ impl Player {
         // both ends stopped at 40 times the note's pitch, open or stopped, and even
         // their fundamentals ring no longer than this many seconds
         let (top, secs): (f32, f32) = match (fam, open) {
+            _ if c.long_ring => (f32::INFINITY, f32::INFINITY),
             (Family::Cello, true) => (40.0 * hz, 5.0),
             (Family::Bass, true) => (40.0 * hz, 10.0),
             (Family::Cello | Family::Bass, false) => (40.0 * hz, 3.0),
@@ -1481,6 +1490,7 @@ mod tests {
                 human: HumanSeed::for_track("test"),
                 body_size: 1.0,
                 width: 0.5,
+                long_ring: false,
             },
             SR,
         )
@@ -1624,10 +1634,18 @@ mod tests {
     }
 
     #[test]
-    fn cello_and_bass_strings_ring_as_long_as_recorded_ones() {
+    fn cello_and_bass_strings_ring_as_long_as_recorded_ones_or_as_they_used_to() {
         // seconds to fall 60 dB, first and eighth partial: open C, open E, stopped F
-        for (fam, midi, low, high) in [(Family::Cello, 36.0, 4.8, 1.8), (Family::Bass, 28.0, 9.6, 3.0), (Family::Bass, 29.0, 3.0, 1.7)] {
-            let mut s = section(fam, 1);
+        // (the film Bird is mixed with the long ones: they stay as they are)
+        for (fam, midi, long_ring, low, high) in [
+            (Family::Cello, 36.0, false, 4.8, 1.8),
+            (Family::Bass, 28.0, false, 9.6, 3.0),
+            (Family::Bass, 29.0, false, 3.0, 1.7),
+            (Family::Cello, 36.0, true, 14.2, 11.5),
+            (Family::Bass, 28.0, true, 22.4, 19.6),
+            (Family::Bass, 29.0, true, 8.6, 7.7),
+        ] {
+            let mut s = Section::new(&SectionSpec { long_ring, ..section(fam, 1).spec }, SR);
             hold(&mut s, midi, 0.6, 1.5, 0.0);
             s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
             let x: Vec<f64> = (0..(1.8 * SR) as usize).map(|_| s.render().0 as f64).collect();
@@ -1638,7 +1656,7 @@ mod tests {
                     10.0 * power(&x[n(t)..n(t + 0.6)], hz).log10()
                 };
                 let secs = 60.0 / (at(0.2) - at(1.2));
-                assert!((secs / want).ln().abs() < 0.2, "{fam:?} {midi}, partial {partial}: {secs:.1} s, not {want}");
+                assert!((secs / want).ln().abs() < 0.2, "{fam:?} {midi}, long {long_ring}, partial {partial}: {secs:.1} s, not {want}");
             }
         }
     }
