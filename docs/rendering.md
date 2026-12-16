@@ -66,9 +66,9 @@ automate bpm
 folder by itself yet:
 
 - `song.mid`: the notes of the tracks that play the synth, for Patina's Audio Unit.
-- `sounds/`: a preset of the Audio Unit for each of them.
+- `sounds/`: a preset of the Audio Unit for each of them. A track's [macros](synth.md) are in it by their names, with what they move of the voice.
 - `audio/`: every other track as a recording, without the song's reverb, echo, tape and master.
-- `song.json`: the tracks with their faders, pan and automation, in the names and units that the plug-in shows. Whatever Logic won't do by itself is in `leftOut`, in words: sends, buses, equalizers, silent tracks, and all that lies over the whole mix.
+- `song.json`: the tracks with their faders, pan and automation, in the names and units that the plug-in shows. Whatever Logic won't do by itself is in `leftOut`, in words: sends, buses, equalizers, silent tracks, what a macro moves on a track's strip, and all that lies over the whole mix.
 
 ## Listen
 

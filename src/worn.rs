@@ -557,10 +557,27 @@ pub(crate) fn as_written(song: &Song) -> Vec<(f64, &SongEvent)> {
 /// (A strip without notes of its own, a body rung by another track, keeps them all
 /// on the beat.)
 pub(crate) fn even_out(song: &mut Song) {
+    let turned = |e: &SongEvent| match e.kind {
+        EventKind::Param { param, value, channel } if is_worn(param) => Some((channel, param, value)),
+        _ => None,
+    };
+    let mut turns: Vec<(u16, Param, f32)> = song.events.iter().filter_map(turned).collect();
+    // (a macro takes its knob on from where the events have it, and no event
+    // says how far)
+    let tracks = song.channels.iter().enumerate().map(|(i, p)| (i as u16 + 1, &p.wiring));
+    let others = song.mix.macros.iter().map(|(channel, wiring)| (*channel, wiring));
+    for (channel, wiring) in tracks.chain(others) {
+        for param in [Param::TrackWow, Param::TrackFlutter, Param::TrackAge, Param::TrackHiss] {
+            if wiring.has(param) {
+                let own = turns.iter().filter(|t| (t.0, t.1) == (channel, param));
+                let stands = own.map(|t| t.2).fold(0.0, f32::max);
+                turns.push((channel, param, wiring.highest(param, stands)));
+            }
+        }
+    }
     let mut most: BTreeMap<u16, [f32; 2]> = BTreeMap::new();
-    for e in &song.events {
-        let EventKind::Param { param, value, channel } = e.kind else { continue };
-        if channel == 0 || !is_worn(param) || value <= 0.0 {
+    for (channel, param, value) in turns {
+        if channel == 0 || value <= 0.0 {
             continue;
         }
         let m = most.entry(channel).or_default();
