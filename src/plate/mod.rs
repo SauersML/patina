@@ -319,6 +319,8 @@ struct Plate {
     n: u64,
     dirty: bool,
     rng: Rng,
+    /// what it gave last
+    out: (f64, f64),
 }
 
 pub struct PlateInstrument {
@@ -334,6 +336,10 @@ pub struct PlateInstrument {
     steps: (f64, f64),
     plates: Vec<Plate>,
     counter: u64,
+    /// what plates taken for another pitch were ringing, dying away, and how
+    /// fast
+    cut: (f64, f64),
+    fade: f64,
 }
 
 impl Plate {
@@ -376,6 +382,7 @@ impl Plate {
             n: 0,
             dirty: true,
             rng: Rng::new(crate::rng::seed(0x91a7e + index as u32)),
+            out: (0.0, 0.0),
         }
     }
 
@@ -448,6 +455,8 @@ impl PlateInstrument {
             steps: Gate::default().steps(sr as f64),
             plates: Vec::new(),
             counter: 0,
+            cut: (0.0, 0.0),
+            fade: (-1.0 / (0.004 * sr as f64)).exp(),
         }
     }
 
@@ -632,6 +641,10 @@ impl PlateInstrument {
         };
         let p = &mut self.plates[i];
         if !same(p) {
+            if p.active {
+                let out = std::mem::take(&mut p.out);
+                self.cut = (self.cut.0 + out.0, self.cut.1 + out.1);
+            }
             p.active = true;
             p.hz = hz;
             for v in [&mut p.q, &mut p.q1] {
@@ -809,11 +822,14 @@ impl PlateInstrument {
     /// a note's level.
     pub fn render(&mut self, input: f64) -> (f32, f32) {
         self.speed += (self.p.speed - self.speed) * (1.0 - (-1.0 / (0.01 * self.sr)).exp());
-        let (mut l, mut r) = (0.0, 0.0);
+        let (mut l, mut r) = self.cut;
+        let gone = l.abs().max(r.abs()) < 1e-9;
+        self.cut = if gone { (0.0, 0.0) } else { (l * self.fade, r * self.fade) };
         for i in 0..self.plates.len() {
             if self.plates[i].active {
                 self.housekeeping(i);
                 let (a, b) = self.step(i, input);
+                self.plates[i].out = (a, b);
                 l += a;
                 r += b;
             }
@@ -1133,6 +1149,36 @@ mod tests {
         let mut p = eight_plates();
         p.note_on(53, semitones_up(53), 0.8);
         assert!(p.plates.len() == PLATES && p.plates.iter().any(|q| q.hz == semitones_up(53)));
+    }
+
+    /// The plate it takes was ringing. That dies away in a few milliseconds:
+    /// stopped dead, it clicks.
+    #[test]
+    fn a_plate_taken_while_it_rings_does_not_click() {
+        // the largest step from one sample to the next
+        let step = |p: &mut PlateInstrument, was: &mut f32, frames: usize| {
+            (0..frames).fold(0.0f32, |most, _| {
+                let l = p.render(0.0).0;
+                let step = (l - *was).abs();
+                *was = l;
+                most.max(step)
+            })
+        };
+        // (taken at eight moments of its swing: some are near its middle)
+        for later in 0..8 {
+            let mut p = eight_plates();
+            let mut was = 0.0;
+            step(&mut p, &mut was, 1 + 30 * later);
+            let before = step(&mut p, &mut was, 960);
+            // (takes a plate, strikes nothing; and the same one again at once,
+            // the quietest now)
+            for key in [53, 54] {
+                p.note_on(key, semitones_up(key), 0.0);
+                p.note_off(key);
+            }
+            let after = step(&mut p, &mut was, 480);
+            assert!(after < 1.5 * before, "a step of {after} after {before}");
+        }
     }
 
     /// The bow makes its mode sing, that one, from nothing, on the note.
