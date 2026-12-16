@@ -842,22 +842,30 @@ mod tests {
         });
         assert!(on(at("kick")) && on(at("stab")) && !on(at("pad")));
 
-        // Beats 8 and 9: a kick, then a stab. How much of the bass each
-        // leaves, next to the moment before the next hit
-        let left = |x: &[(f32, f32)], beat: f64| {
-            let span = |a: f64, b: f64| {
-                let i = |s: f64| ((beat * 0.5 + s) * RATE as f64) as usize;
-                rms(&x[i(a)..i(b)])
-            };
-            db(span(0.005, 0.195), span(0.4, 0.495))
+        // Beats 8 and 9: a kick, then a stab. How far each dips the bass,
+        // next to the same moment of the same bass undipped: its detuned
+        // oscillators beat, so its level moves by several dB on its own
+        let flat = TWO.replace("duck=1", "duck=0");
+        let whole = |song: &Song| -> Vec<(f32, f32)> {
+            render_offline_solo(song, RATE, Some(at("bass"))).collect()
         };
-        let full: Vec<_> = render_offline_solo(&song, RATE, Some(at("bass"))).collect();
+        let (full, full_flat) = (whole(&song), whole(&parse_song_text(&flat).unwrap()));
         let part = cut(TWO, solo(Some("8..12")));
-        for (beat, what) in [(0.0, "kick"), (1.0, "stab")] {
-            let (whole, ranged) = (left(&full, 8.0 + beat), left(&part, beat));
-            assert!((whole - ranged).abs() < 3.0, "{what}: {whole:.1} dB, in the range {ranged:.1}");
+        let part_flat = cut(&flat, solo(Some("8..12")));
+        let dip = |ducked: &[(f32, f32)], plain: &[(f32, f32)], beat: f64| {
+            let i = |s: f64| ((beat * 0.5 + s) * RATE as f64) as usize;
+            let held = i(0.005)..i(0.195);
+            db(rms(&ducked[held.clone()]), rms(&plain[held]))
+        };
+        for (beat, what, share) in [(0.0, "kick", 0.95), (1.0, "stab", 0.6)] {
+            let asked = db(1.0 - share, 1.0);
+            let in_song = dip(&full, &full_flat, 8.0 + beat);
+            let in_range = dip(&part, &part_flat, beat);
+            assert!(
+                (in_song - asked).abs() < 1.0 && (in_range - asked).abs() < 1.0,
+                "{what}: {asked:.1} dB asked, {in_song:.1} in the song, {in_range:.1} in the range"
+            );
         }
-        assert!(left(&part, 0.0) < left(&part, 1.0) - 12.0, "the kick is the deeper one");
     }
 
     /// A member of one bus, soloed in a song with two, does not bring its
