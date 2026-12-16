@@ -88,6 +88,12 @@ impl MidiHandler {
         handler
     }
 
+    /// The system's MIDI service has been asked twice and doesn't answer. (Once
+    /// may only mean that it is slow; no keyboard plugged in is not this.)
+    pub fn missing(&self) -> bool {
+        self.scanner.is_none() && self.missed >= 2
+    }
+
     /// Re-scans the MIDI inputs: opens ports that appeared, closes ports that
     /// vanished (releasing any notes they were holding), leaves the rest alone.
     /// Cheap enough to call every second from the UI thread.
@@ -265,7 +271,10 @@ mod tests {
             Err(InitError)
         });
         assert_eq!(ASKED.load(Ordering::Relaxed), 1);
-        for _ in 0..9 {
+        assert!(!midi.missing(), "it may only be slow");
+        midi.refresh();
+        assert!(midi.missing());
+        for _ in 0..8 {
             midi.refresh();
         }
         assert_eq!(ASKED.load(Ordering::Relaxed), 4, "at scans 1, 2, 4 and 8 of 10");
