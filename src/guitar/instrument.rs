@@ -1200,7 +1200,7 @@ mod tests {
             body_size: 1.0,
             human: Default::default(),
         };
-        let mut guitar = GuitarInstrument::new(&spec, SR);
+        let mut guitar = GuitarInstrument::new(&spec, SR as f32);
         for key in [65, 41, 48, 60, 53, 57] {
             guitar.note_on(key, 0.0, 0.8);
         }
@@ -1215,7 +1215,7 @@ mod tests {
         assert!(begun.windows(2).all(|w| w[1].1 >= w[0].1 + 64), "{begun:?}");
         assert!(begun[5].1 < 480, "{begun:?}");
 
-        let mut guitar = GuitarInstrument::new(&spec, SR);
+        let mut guitar = GuitarInstrument::new(&spec, SR as f32);
         guitar.note_on(43, 0.0, 0.8);
         guitar.note_on(67, 0.0, 0.8);
         guitar.render();
