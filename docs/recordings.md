@@ -3,7 +3,10 @@
 ## The tape deck
 
 A `sample=` track puts a recording on the keys. Everything is optional but
-the file, a WAV (8 to 32 bit or float); times are seconds on the source recording:
+the file, a WAV (8 to 32 bit or float); times are seconds on the source recording.
+The file is looked for next to the song, then where you started Patina, and a
+name with spaces goes in quotes: `sample="my break.wav"`. The same goes for every
+file a song names (`vocal=`, `wav=`, `scl=`).
 
 ```
 track keys sample=renders/hold-on.wav root=A3 loop=46.5:52.5 xfade=1.5 attack=0.9
