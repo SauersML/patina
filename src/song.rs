@@ -6729,8 +6729,11 @@ fn parse_note_token(
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
         if drums {
-            if let Some(n) = crate::drums::note_from_name(s) {
-                return Ok((n, Fine::Key));
+            if let Some(voice) = crate::drums::DrumVoice::from_name(s) {
+                if !voice.has_sound() {
+                    return Err(format!("the kit has no {voice:?} yet ('{s}')"));
+                }
+                return Ok((voice.gm_note(), Fine::Key));
             }
         }
         parse_pitch(s)
@@ -8455,6 +8458,12 @@ mod tests {
         assert!(all_drum, "kit= tracks must route every note to the board");
         // Drum names outside a kit= track stay errors
         assert!(parse_song("bpm 120\ntrack a\nBD\n").is_err());
+        // A drum with a name but no sound yet says so, rather than resting
+        for voice in crate::drums::DrumVoice::ALL.into_iter().filter(|v| !v.has_sound()) {
+            let name = format!("{voice:?}");
+            let err = parse_song(&format!("track beat kit=909\n{name}\n")).unwrap_err();
+            assert!(err.contains("has no") && err.contains(&name), "{err}");
+        }
         // Another kit name is refused, not ignored
         assert!(parse_song("bpm 120\ntrack beat kit=808\nBD\n").is_err());
 
