@@ -1,0 +1,8 @@
+tune twinkle pitch=+3
+tune twinkle pitch=-4
+tune twinkle pitch=-7
+tune twinkle scale=chromatic
+tune twinkle scale=chromatic drift=0 vibrato=0 transition=0
+tune imissyou pitch=+3
+tune imissyou pitch=-4
+tune citation pitch=-4
