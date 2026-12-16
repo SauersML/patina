@@ -759,12 +759,12 @@ impl GuitarInstrument {
             let Some(to) = to else { continue };
             // (what this string still waits for comes first)
             if let Some(waiting) = self.fingers[s].take() {
-                self.finger(s, waiting);
+                self.make(s, waiting);
             }
             if chord && to != Move::Lift {
                 self.fingers[s] = Some(to);
             } else {
-                self.finger(s, to);
+                self.make(s, to);
             }
         }
         if chord && self.finger_at.is_none() {
@@ -777,12 +777,12 @@ impl GuitarInstrument {
         let next = (0..STRINGS).rev().find_map(|s| Some((s, self.fingers[s].take()?)));
         self.finger_at = next.map(|_| self.clock + (ROLL_S * self.sr).round() as u64);
         if let Some((s, to)) = next {
-            self.finger(s, to);
+            self.make(s, to);
         }
     }
 
     /// One finger does what it has to.
-    fn finger(&mut self, s: usize, to: Move) {
+    fn make(&mut self, s: usize, to: Move) {
         let i = s as u8;
         match to {
             Move::Pluck { fret, .. } => self.apply(&GtrEvent::Fret { s: i, fret, how: FretMove::Place }),
