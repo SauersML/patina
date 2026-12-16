@@ -1,0 +1,6 @@
+bpm 104
+gate 0.92
+tail 3
+set volume=0.5 reverb_wet=0
+track it patch=tessera-bass vel=0.8
+D2:1 F2:1 A2:1 C3:1 | B2:1 G2:1 D2:0.66 B1:0.34 G1:1 | C2:1 E2:1 G2:1 A2:0.66 G2:0.34 | C2:2

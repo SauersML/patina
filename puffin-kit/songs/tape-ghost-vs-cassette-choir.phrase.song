@@ -1,0 +1,6 @@
+bpm 84
+gate 0.92
+tail 3
+set volume=0.468 noise=0.07 fuzz=0 spring=0.15 reverb_decay=0.65 reverb_wet=0.5 chorus_mode=1 chorus_rate=0.5 chorus_depth=0.5 tape_wow=0.45 tape_flutter=0.3 tape_drive=0.2 tape_age=0.85
+track it patch=cassette-choir vel=0.8
+[E4 G4]:2 [D4 F#4]:2 | [C4 E4 A4]:3 G4:1 | [B3 E4 G4]:4 | [A3 C#4 E4]:4

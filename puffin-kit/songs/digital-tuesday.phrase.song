@@ -1,0 +1,6 @@
+bpm 70
+gate 0.92
+tail 3
+set chorus_mode=2 chorus_depth=0.3 reverb_wet=0.22 reverb_decay=0.65 volume=0.767
+track it patch=digital-tuesday vel=0.8
+[Eb3 Bb3 D4 G4]:2@0.7 Bb4:1@0.6 G4:1@0.5 | [C3 G3 Bb3 Eb4]:2@0.7 D5:1@0.7 C5:1@0.5 | [Ab2 Eb3 G3 C4]:2@0.8 [Bb2 F3 Ab3 D4]:2@0.7 | [Eb3 Bb3 D4 G4]:3@0.6

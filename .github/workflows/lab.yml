@@ -1,0 +1,54 @@
+name: lab
+
+# preset-puffin's lab: builds the patches command, tests it, renders and weighs every patch. lab/** only, never merged.
+on:
+  push:
+    branches: ["lab/preset-puffin"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  puffin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy scipy
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: cargo build --release --no-default-features --example bounce --example patches
+      - name: Weigh
+        run: |
+          mkdir -p out && target/release/examples/patches --page > out/patches.md
+          target/release/examples/patches > out/list.txt; target/release/examples/patches dew >> out/list.txt
+          bash puffin-kit/go.sh out/weighed 4 $(cat puffin-kit/names.txt) | tee out/said.txt
+          target/release/examples/patches dew --render out/dew-by-name.wav --no-normalize && target/release/examples/patches dew --song > out/dew.song
+      - name: The command's tests
+        if: always()
+        run: |
+          cp out/patches.md docs/patches.md
+          set -o pipefail
+          cargo test --release --no-default-features --lib patch 2>&1 | tail -60 | tee out/tests.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: puffin, path: out, retention-days: 7 }
+  after92:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: lab }
+      - uses: actions/checkout@v4
+        with: { ref: 4ed641c3cfebdd206f4b2b2ed33eb1b6fb836e2b, path: patina }
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy scipy
+          echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: Weigh with the oscillators of the next engine
+        run: |
+          cd patina && bash ../lab/puffin-kit/go.sh ../weighed92 4 $(cat ../lab/puffin-kit/recheck.txt)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: puffin92, path: weighed92, retention-days: 7 }

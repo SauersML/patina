@@ -1,0 +1,6 @@
+bpm 120
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=quartz vel=0.8
+R:0.75 [A3 C4 E4 G4]:0.25 R:3 | R:0.75 [A3 C4 E4 G4]:0.25 R:1.25 [G3 B3 D4 F4]:0.25 R:1.5 | R:0.75 [F3 A3 C4 E4]:0.25 R:3 | R:4

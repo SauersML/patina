@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set echo=0.42 echo_time=0.6 echo_feedback=0.6 echo_tone=1800 echo_pingpong=1 reverb_wet=0.5 reverb_decay=0.88 reverb_tone=3800 reverb_pre=0.04 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=1 comp_makeup=1.5
+track it patch=sonar vel=0.8
+A5:3 | E5:3 | A5:2

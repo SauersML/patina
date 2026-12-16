@@ -1,0 +1,6 @@
+bpm 128
+gate 0.92
+tail 3
+set noise_osc=0.08 noise_mode=2 noise_cutoff=3000 reverb_wet=0
+track it patch=superwall vel=0.8
+[A3 E4 A4 C5]:4 | [F3 C4 A4 C5]:4 | [C4 G4 C5 E5]:4 | [G3 D4 B4 D5]:4

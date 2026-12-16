@@ -1,0 +1,6 @@
+bpm 112
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=slowkit vel=0.8
+G3:0.25 G3:0.25 E3:0.25 E3:0.25 C3:0.5 C3:0.5 | A2:0.25 A2:0.25 G2:0.5 E2:0.5 C2:1.5

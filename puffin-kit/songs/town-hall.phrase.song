@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set reverb_wet=0.42 reverb_decay=0.85 reverb_tone=3800 reverb_pre=0.05 volume=0.955
+track it patch=town-hall vel=0.8
+G3:4 | D4:2 Bb3:2 | G3:6

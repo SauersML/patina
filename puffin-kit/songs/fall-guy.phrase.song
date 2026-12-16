@@ -1,0 +1,6 @@
+bpm 120
+gate 0.92
+tail 3
+set noise_osc=0.8 noise_mode=0 noise_cutoff=9000 reverb_wet=0.34 reverb_decay=0.8 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=1 comp_makeup=0.2
+track it patch=fall-guy vel=0.8
+C3:8 | R:2

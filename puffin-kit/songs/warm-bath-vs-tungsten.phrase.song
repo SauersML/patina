@@ -1,0 +1,6 @@
+bpm 72
+gate 0.92
+tail 3
+set volume=0.5 noise=0 fuzz=0 spring=0.1 reverb_wet=0
+track it patch=tungsten vel=0.8
+[C3 G3 Bb3 Eb4]:4 | [Ab2 Eb3 G3 C4]:4 | [F2 C3 Ab3 Eb4]:4 | [G2 D3 F3 C4]:2 [G2 D3 F3 B3]:2

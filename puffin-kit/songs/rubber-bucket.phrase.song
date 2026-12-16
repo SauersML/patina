@@ -1,0 +1,6 @@
+bpm 112
+gate 0.92
+tail 3
+set noise_osc=0.25 noise_mode=1 noise_cutoff=1100 noise_res=0.2 reverb_wet=0.14 reverb_decay=0.4 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=1 comp_makeup=2.8
+track it patch=rubber-bucket vel=0.8
+G3:0.25 G3:0.25 E3:0.25 E3:0.25 C3:0.5 C3:0.5 | A2:0.25 A2:0.25 G2:0.5 E2:0.5 C2:1.5

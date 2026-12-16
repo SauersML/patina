@@ -1,0 +1,6 @@
+bpm 84
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=deepsine vel=0.8
+F1:3 F1:1 | Ab1:2 C2:2 | Db1:3 Db1:0.5 Eb1:0.5 | F1:4

@@ -1,0 +1,6 @@
+bpm 120
+gate 0.92
+tail 3
+set noise_osc=0.55 noise_mode=2 noise_cutoff=900 noise_res=0.1 echo=0.12 echo_time=0.375 echo_feedback=0.4 reverb_wet=0.3 reverb_decay=0.75 reverb_tone=7000 volume=0.582
+track it patch=kettle vel=0.8
+A3:8 | R:2

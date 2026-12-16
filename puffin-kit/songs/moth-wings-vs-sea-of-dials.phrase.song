@@ -1,0 +1,6 @@
+bpm 88
+gate 0.92
+tail 3
+set volume=0.26 noise=0 fuzz=0 spring=0 reverb_decay=0.75 reverb_wet=0.4 chorus_mode=1 chorus_rate=0.4 chorus_depth=0.3 tape_wow=0.3 tape_flutter=0.08 tape_drive=0.15 tape_age=0.3 reverb_pre=0.025
+track it patch=sea-of-dials vel=0.8
+[D4 F#4 A4]:4 | [B3 F#4 D5]:4 | [G3 D4 B4]:4 | [A3 E4 C#5]:4

@@ -1,0 +1,6 @@
+bpm 100
+gate 0.92
+tail 3
+set noise_osc=1 noise_mode=2 noise_cutoff=1500 noise_res=0.1 reverb_wet=0.08 reverb_decay=0.35 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=1 comp_makeup=7.2
+track it patch=wet-newspaper vel=0.8
+R:1 G3:1 R:1 G3:1 | R:1 G3:1 R:0.5 G3:0.25@0.4 G3:0.25@0.5 G3:1 | (G3:0.125@0.35)x2 (G3:0.125@0.5)x2 (G3:0.125@0.7)x4 G3:1@1

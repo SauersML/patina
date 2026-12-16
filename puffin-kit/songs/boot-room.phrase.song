@@ -1,0 +1,6 @@
+bpm 124
+gate 0.92
+tail 3
+set volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=1 comp_makeup=6.3 reverb_wet=0
+track it patch=boot-room vel=0.8
+F1:1 F1:1 F1:1 F1:1 | F1:1 F1:1 F1:0.75 F1:0.25@0.6 F1:1 | F1:1

@@ -1,0 +1,6 @@
+bpm 100
+gate 0.92
+tail 3
+set reverb_wet=0.14 reverb_decay=0.45 volume=1.000 comp_in=1 comp_threshold=0 comp_ratio=1 comp_makeup=0.2
+track it patch=cat-gut vel=0.8
+D4:0.25 A4:0.25 D5:0.25 E5:0.25 F5:0.5 E5:0.25 D5:0.25 A4:0.5 G4:0.25 A4:0.25 F4:0.5 E4:0.5 | D4:0.25 F4:0.25 A4:0.25 D5:0.25 C5:0.5 A4:0.25 G4:0.25 A4:2

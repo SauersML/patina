@@ -1,0 +1,6 @@
+bpm 126
+gate 0.92
+tail 3
+set  reverb_wet=0
+track it patch=slapbass vel=0.8
+D1:0.5 D1:0.5 D1:0.25 D2:0.25 D1:0.5 F1:0.5 D1:0.5 G1:0.5 A1:0.5 | D1:0.5 D1:0.5 D1:0.25 D2:0.25 D1:0.5 C2:0.5 A1:0.5 G1:0.5 F1:0.5 | D1:2

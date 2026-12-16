@@ -1,0 +1,6 @@
+bpm 88
+gate 0.92
+tail 3
+set volume=0.084 noise=0.02 fuzz=0.22 spring=0.55 reverb_decay=0.5 reverb_wet=0.3 chorus_mode=2 chorus_rate=0.6 chorus_depth=0.35 tape_wow=0.05 tape_flutter=0.08 tape_drive=0.3 tape_age=0.3
+track it patch=thunder-organ vel=0.8
+[G3 B3 D4]:2 [C4 E4 G4]:2 | [G3 B3 D4]:1 [F#3 A3 D4]:1 [E3 G3 C4]:2 | [D3 G3 B3]:2 [D3 F#3 C4]:2 | [D3 G3 B3]:4

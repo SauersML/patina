@@ -1,0 +1,6 @@
+bpm 76
+gate 0.92
+tail 3
+set echo=0.16 echo_time=0.395 echo_feedback=0.35 echo_tone=2400 reverb_wet=0.24 reverb_decay=0.62 reverb_tone=4500 volume=0.750
+track it patch=kite-string vel=0.8
+E6:1.5 G6:0.5 B6:2 | A6:1 G6:0.5 D6:0.5 E6:2 | C7:1.5 B6:0.5 G6:1 A6:1 | E6:3

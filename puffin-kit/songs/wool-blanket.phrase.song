@@ -1,0 +1,6 @@
+bpm 68
+gate 0.92
+tail 3
+set noise_osc=0.02 noise_mode=0 noise_cutoff=2500 tape_drive=0.2 tape_wow=0.06 reverb_wet=0.24 reverb_decay=0.65 reverb_tone=3200 volume=0.355
+track it patch=wool-blanket vel=0.8
+[F2 C3 E3 A3]:4 | [D2 A2 C3 F3]:4 | [Bb2 F3 A3 D4]:4 | [C3 G3 Bb3 E4]:4

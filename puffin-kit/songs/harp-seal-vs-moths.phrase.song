@@ -1,0 +1,6 @@
+bpm 84
+gate 0.92
+tail 3
+set volume=0.417 noise=0 fuzz=0 spring=0.1 reverb_decay=0.85 reverb_wet=0.5 chorus_mode=2 chorus_rate=0.4 chorus_depth=0.25 tape_wow=0.2 tape_flutter=0.06 tape_drive=0.1 tape_age=0.3
+track it patch=moths vel=0.8
+C3:0.25 G3:0.25 C4:0.25 E4:0.25 G4:0.25 B4:0.25 D5:0.25 G5:0.25 E5:2 | A2:0.25 E3:0.25 A3:0.25 C4:0.25 E4:0.25 G4:0.25 B4:0.25 E5:0.25 C5:2 | F3:0.25 C4:0.25 A4:0.25 E5:2.25

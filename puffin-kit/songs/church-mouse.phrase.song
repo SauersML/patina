@@ -1,0 +1,6 @@
+bpm 88
+gate 0.92
+tail 3
+set noise_osc=0.12 noise_mode=1 noise_cutoff=3400 noise_res=0.3 tape_wow=0.3 tape_flutter=0.2 tape_age=0.35 reverb_wet=0.16 volume=0.966
+track it patch=church-mouse vel=0.8
+E6:0.5 G6:0.5 C7:1 B6:0.5 G6:0.5 A6:1 | F6:0.5 A6:0.5 D7:1 C7:0.5 A6:0.5 G6:1 | E6:0.5 D6:0.5 C6:2

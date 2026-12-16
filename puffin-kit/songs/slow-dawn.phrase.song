@@ -1,0 +1,6 @@
+bpm 60
+gate 0.92
+tail 3
+set noise_osc=0.03 noise_mode=0 noise_cutoff=6000 chorus_mode=1 chorus_depth=0.3 chorus_rate=0.3 reverb_wet=0.42 reverb_decay=0.82 reverb_tone=4500 volume=0.531
+track it patch=slow-dawn vel=0.8
+[D2 A2 F3 C4]:9 | [Bb2 F3 D4]:7

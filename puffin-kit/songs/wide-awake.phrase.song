@@ -1,0 +1,6 @@
+bpm 128
+gate 0.92
+tail 3
+set reverb_wet=0.28 reverb_decay=0.7 reverb_tone=6000 volume=0.320
+track it patch=wide-awake vel=0.8
+[A3 E4 A4 C5]:4 | [F3 C4 A4 C5]:4 | [C4 G4 C5 E5]:4 | [G3 D4 B4 D5]:4

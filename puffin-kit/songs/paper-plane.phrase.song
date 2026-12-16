@@ -1,0 +1,6 @@
+bpm 108
+gate 0.92
+tail 3
+set echo=0.12 echo_time=0.278 echo_feedback=0.25 echo_tone=2600 reverb_wet=0.16 volume=0.468
+track it patch=paper-plane vel=0.8
+G4:0.5 C5:0.5 E5:1 D5:0.5 C5:0.5 D5:1 | E5:0.5 G5:0.5 C6:1.5 B5:0.5 G5:1 | A5:0.5 G5:0.5 E5:1 F5:0.5 D5:0.5 B4:1 | C5:3
