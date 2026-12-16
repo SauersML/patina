@@ -244,10 +244,9 @@ pub struct SynthUI {
     /// closes: the patch it began as, and its text.
     kept: Vec<(String, String)>,
     save_error: Option<String>,
-    /// Whether the system's MIDI service is missing, and whether the window
-    /// still says so.
-    midi_missing: bool,
-    says_no_midi: bool,
+    /// A sound output, and the system's MIDI service.
+    no_sound: Missing,
+    no_midi: Missing,
     voice_manager: Arc<Mutex<VoiceManager>>,
     /// Where the gain-reduction meter's needle is, and how fast it swings.
     comp_needle: f32,
@@ -285,6 +284,24 @@ pub struct SynthUI {
     size_stable_frames: u32,
 }
 
+/// Something the computer lacks, and whether the window still says so: until
+/// the note is clicked, or the thing is there.
+#[derive(Default)]
+struct Missing {
+    now: bool,
+    said: bool,
+}
+
+impl Missing {
+    fn set(&mut self, missing: bool) {
+        if missing != self.now {
+            self.now = missing;
+            self.said = missing;
+        }
+    }
+}
+
+const NO_SOUND: &str = "No sound output. Patina plays as soon as there is one.";
 const NO_MIDI: &str = "No MIDI yet: this computer's MIDI service doesn't answer. \
      The keys in this window play.";
 
@@ -348,8 +365,8 @@ impl SynthUI {
             saved: Vec::new(),
             kept: Vec::new(),
             save_error: None,
-            midi_missing: false,
-            says_no_midi: false,
+            no_sound: Missing::default(),
+            no_midi: Missing::default(),
             comp_needle: 0.0,
             comp_needle_vel: 0.0,
             pressed_keys: HashMap::new(),
@@ -451,13 +468,14 @@ impl SynthUI {
         self.can_draw_sky = on;
     }
 
-    /// `MidiHandler::missing`. A note says so until it is clicked or the
-    /// service answers.
+    /// Whether there is no sound output.
+    pub fn set_sound_missing(&mut self, missing: bool) {
+        self.no_sound.set(missing);
+    }
+
+    /// `MidiHandler::missing`.
     pub fn set_midi_missing(&mut self, missing: bool) {
-        if missing != self.midi_missing {
-            self.midi_missing = missing;
-            self.says_no_midi = missing;
-        }
+        self.no_midi.set(missing);
     }
 
     /// The song has a vocal, and this page edits its notes.
@@ -774,8 +792,10 @@ impl SynthUI {
             if note(ui, at, error) {
                 self.save_error = None;
             }
-        } else if self.says_no_midi && note(ui, at, NO_MIDI) {
-            self.says_no_midi = false;
+        } else if self.no_sound.said {
+            self.no_sound.said = !note(ui, at, NO_SOUND);
+        } else if self.no_midi.said {
+            self.no_midi.said = !note(ui, at, NO_MIDI);
         }
         ui.add_space(4.0);
         let end = ui.cursor().right();
@@ -1808,42 +1828,30 @@ mod tests {
         assert!(shown);
     }
 
+    /// What is missing is said, the sound first, until a click or until it is
+    /// there.
     #[test]
-    fn missing_midi_is_said_until_a_click() {
-        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
-        let mut ui = SynthUI::new(vm);
-        let ctx = egui::Context::default();
-        let mut frame = |missing, events| {
-            ui.set_midi_missing(missing);
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
-                events,
-                ..Default::default()
-            };
-            let output = ctx.run(input, |ctx| ui.update(ctx));
-            output.shapes.iter().find_map(|s| match &s.shape {
-                Shape::Text(t) if t.galley.text() == NO_MIDI => {
-                    Some(s.shape.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-        };
-        frame(false, vec![]);
-        assert_eq!(frame(false, vec![]), None);
+    fn what_is_missing_is_said_until_a_click() {
+        let mut hand = Hand::new();
+        assert_eq!(hand.find(NO_SOUND), None);
+        assert_eq!(hand.find(NO_MIDI), None);
+        hand.ui.set_sound_missing(true);
+        hand.ui.set_midi_missing(true);
         // (a new area is only measured in its first frame)
-        frame(true, vec![]);
-        frame(true, vec![]);
-        let pos = frame(true, vec![]).expect("a note");
-        let button = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(true, vec![egui::Event::PointerMoved(pos)]);
-        frame(true, vec![button(true)]);
-        frame(true, vec![button(false)]);
-        assert_eq!(frame(true, vec![]), None, "a click puts it away");
+        hand.frame(vec![]);
+        assert_eq!(hand.find(NO_MIDI), None, "two notes on one spot");
+        hand.click_on(NO_SOUND);
+        hand.ui.set_sound_missing(true); // the app says it in every frame
+        hand.frame(vec![]);
+        assert_eq!(hand.find(NO_SOUND), None, "a click puts it away");
+        assert!(hand.find(NO_MIDI).is_some());
+        hand.ui.set_midi_missing(false);
+        assert_eq!(hand.find(NO_MIDI), None, "it is there now");
+        // Gone again, it is said again
+        hand.ui.set_sound_missing(false);
+        hand.ui.set_sound_missing(true);
+        hand.frame(vec![]);
+        assert!(hand.find(NO_SOUND).is_some());
     }
 
     #[test]
