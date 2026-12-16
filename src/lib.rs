@@ -116,8 +116,10 @@ pub mod panel_render;
 #[cfg(feature = "app")]
 pub mod ui;
 
-#[cfg(any(feature = "plugin", feature = "editor", feature = "au"))]
+#[cfg(any(feature = "app", feature = "plugin", feature = "editor", feature = "au"))]
 pub mod host_params;
+#[cfg(feature = "app")]
+pub mod logic;
 
 #[cfg(feature = "editor")]
 pub mod editor;
@@ -129,3 +131,6 @@ mod plugin;
 
 #[cfg(all(feature = "au", target_os = "macos"))]
 pub mod au;
+#[cfg(any(feature = "app", feature = "au"))]
+#[path = "au/preset.rs"]
+pub mod aupreset;
