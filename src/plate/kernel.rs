@@ -280,6 +280,173 @@ mod tests {
         }
     }
 
+    /// Lab only. The tile turned by shuffling its products, no second copy.
+    #[inline(always)]
+    fn shuffled(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>) {
+        by_tiles::<false>(b, xb, xa, ya, yb)
+    }
+
+    /// Lab only. Fused, each row summed four abreast in whatever order: other
+    /// bits, the least arithmetic there is.
+    #[inline(always)]
+    fn free(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>) {
+        by_tiles::<true>(b, xb, xa, ya, yb)
+    }
+
+    #[inline(always)]
+    fn by_tiles<const FREE: bool>(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], mut yb: Option<&mut [Lane]>) {
+        let mut from = 0;
+        for (e, &end) in b.ends.iter().enumerate() {
+            let at = 8 * (e % 2);
+            let x: [f32; 8] = std::array::from_fn(|r| xa[e / 2].0[at + r]);
+            let mut along: [f32; 8] = std::array::from_fn(|r| ya[e / 2].0[at + r]);
+            let mut acc = [[0.0f32; 4]; 8];
+            for (&l, tile) in b.lanes[from..end].iter().zip(b.tiles[8 * from..8 * end].chunks_exact(8)) {
+                let y = match &mut yb {
+                    Some(yb) => &mut yb[l],
+                    None => &mut ya[l],
+                };
+                let mut down = *y;
+                for (c, &x) in tile.iter().zip(&x) {
+                    for t in 0..16 {
+                        down.0[t] = c.0[t].mul_add(x, down.0[t]);
+                    }
+                }
+                *y = down;
+                if yb.is_none() {
+                    continue;
+                }
+                let p = xb[l].0;
+                if FREE {
+                    for (acc, c) in acc.iter_mut().zip(tile) {
+                        for k in 0..4 {
+                            for j in 0..4 {
+                                acc[j] = c.0[4 * k + j].mul_add(p[4 * k + j], acc[j]);
+                            }
+                        }
+                    }
+                } else {
+                    for half in 0..2 {
+                        let mut s = [-0.0f32; 4];
+                        for k in 0..4 {
+                            let m: [[f32; 4]; 4] = std::array::from_fn(|r| std::array::from_fn(|j| tile[4 * half + r].0[4 * k + j] * p[4 * k + j]));
+                            for j in 0..4 {
+                                let column = [m[0][j], m[1][j], m[2][j], m[3][j]];
+                                for r in 0..4 {
+                                    s[r] += column[r];
+                                }
+                            }
+                        }
+                        for r in 0..4 {
+                            along[4 * half + r] += s[r];
+                        }
+                    }
+                }
+            }
+            if yb.is_some() {
+                if FREE {
+                    for (a, s) in along.iter_mut().zip(&acc) {
+                        *a += (s[0] + s[1]) + (s[2] + s[3]);
+                    }
+                }
+                ya[e / 2].0[at..at + 8].copy_from_slice(&along);
+            }
+            from = end;
+        }
+    }
+
+    macro_rules! ways {
+        ($($name:ident $wide:ident: $f:expr;)*) => {$(
+            #[inline(never)]
+            fn $name(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>) { $f(b, xb, xa, ya, yb) }
+            #[inline(never)]
+            fn $wide(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>) {
+                #[cfg(target_arch = "x86_64")]
+                {
+                    #[target_feature(enable = "avx2,fma")]
+                    fn on(b: &Block, xb: &[Lane], xa: &[Lane], ya: &mut [Lane], yb: Option<&mut [Lane]>) { $f(b, xb, xa, ya, yb) }
+                    // SAFETY: only called where the features are
+                    unsafe { on(b, xb, xa, ya, yb) }
+                }
+                #[cfg(not(target_arch = "x86_64"))]
+                $name(b, xb, xa, ya, yb)
+            }
+        )*};
+    }
+    ways! {
+        was was_wide: spelled_out::<true>;
+        both_ways both_ways_wide: plain::<true>;
+        shuffle shuffle_wide: shuffled;
+        any_order any_order_wide: free;
+    }
+
+    #[test]
+    fn where_the_plate_goes() {
+        use crate::plate::{Metal, PlateInstrument, PlateSpec};
+        type Way = fn(&Block, &[Lane], &[Lane], &mut [Lane], Option<&mut [Lane]>);
+        #[cfg(target_arch = "x86_64")]
+        let wide = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
+        #[cfg(not(target_arch = "x86_64"))]
+        let wide = false;
+        let ways: [(&str, Way); 4] = if wide {
+            [("as it was", was_wide), ("both ways", both_ways_wide), ("shuffled", shuffle_wide), ("any order", any_order_wide)]
+        } else {
+            [("as it was", was), ("both ways", both_ways), ("shuffled", shuffle), ("any order", any_order)]
+        };
+        println!("AVX2 with fused multiply-add: {wide}");
+        for modes in [60, 120, 150, 200] {
+            let made = std::time::Instant::now();
+            let plate = PlateInstrument::new(&PlateSpec { metal: Metal::Steel, aspect: 1.0, root: Some(17.0), modes }, 48_000.0);
+            let made = made.elapsed().as_secs_f64();
+            let k = &plate.modes.coupling;
+            let st = k.class_start.map(|s| s / 16);
+            let mut rng = crate::rng::Rng::new(3);
+            let p: Vec<Lane> = (0..k.gather.len() / 16).map(|_| Lane(std::array::from_fn(|_| 0.1 * rng.bipolar()))).collect();
+            let blocks = || k.stresses.iter().flat_map(|h| &h.blocks);
+            let (tiles, two): (usize, usize) = (blocks().map(|b| b.lanes.len()).sum(), blocks().filter(|b| b.row != b.col).map(|b| b.lanes.len()).sum());
+            println!("{modes} modes: {} stresses, {tiles} tiles, {two} of them used twice, {} coefficients, built in {made:.2} s", k.stresses.len(), 128 * tiles);
+            // one sample's couplings, as `Plate::stretch` asks for them
+            let pass = |way: Way, y: &mut Vec<Lane>, seen: &mut dyn FnMut(&[Lane])| {
+                for h in &k.stresses {
+                    y.iter_mut().for_each(|y| y.0 = [0.0; 16]);
+                    for b in &h.blocks {
+                        let (ra, rb) = (st[b.row]..st[b.row + 1], st[b.col]..st[b.col + 1]);
+                        let (pa, pb) = (&p[ra.clone()], &p[rb.clone()]);
+                        if b.row == b.col {
+                            way(b, pb, pa, &mut y[ra], None);
+                        } else {
+                            let (lo, hi) = y.split_at_mut(rb.start);
+                            way(b, pb, pa, &mut lo[ra], Some(&mut hi[..rb.len()]));
+                        }
+                    }
+                    seen(y);
+                }
+            };
+            let bits = |way: Way| {
+                let (mut y, mut all) = (vec![Lane([0.0; 16]); p.len()], Vec::new());
+                pass(way, &mut y, &mut |y| all.extend(y.iter().flat_map(|l| l.0.map(f32::to_bits))));
+                all
+            };
+            let truth = bits(ways[0].1);
+            let mut best = [f64::MAX; 4];
+            let mut y = vec![Lane([0.0; 16]); p.len()];
+            for round in 0..200 {
+                for n in 0..4 {
+                    let n = if round % 2 == 0 { n } else { 3 - n };
+                    let t = std::time::Instant::now();
+                    for _ in 0..8 {
+                        pass(std::hint::black_box(ways[n].1), &mut y, &mut |y| _ = std::hint::black_box(y[0].0[0]));
+                    }
+                    best[n] = best[n].min(t.elapsed().as_secs_f64() / 8.0);
+                }
+            }
+            for ((name, way), t) in ways.iter().zip(best) {
+                let same = if bits(*way) == truth { "same bits" } else { "other bits" };
+                println!("  {name:<10} {:7.2} us a sample, {:6.0} us per 64 frames, {:.2} of before, {same}", 1e6 * t, 64e6 * t, t / best[0]);
+            }
+        }
+    }
+
     /// A block of two lanes by three, its two vectors, and something of two
     /// lanes to add onto.
     fn example() -> (Block, Vec<Lane>, Vec<Lane>, Vec<Lane>) {

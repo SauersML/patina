@@ -1,0 +1,78 @@
+name: hare plate
+# A throwaway: the plate's kernel with each tile laid both ways. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-plate"]
+permissions: { contents: read }
+concurrency: { group: hare-plate, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  BEFORE: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+  AFTER: b6b09aa8392351bd7bc5c526a768bc6b8dc1d751
+  EVENING: 8b50c73d48b5b085050d172ba89f6c2937e1515c
+  SONGS: "films/grain/grain.song songs/singing-plate.song songs/wire-and-bell.song"
+jobs:
+  plate:
+    strategy:
+      fail-fast: false
+      matrix: { on: [ubuntu-24.04-arm, macos-latest, ubuntu-24.04] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 120
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          sudo apt-get install -y -q linux-tools-generic "linux-tools-$(uname -r)" > ../apt.txt 2>&1 || tail -3 ../apt.txt
+          echo "PERF=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1)" >> "$GITHUB_ENV"
+      - name: The kernel by itself, on real plates
+        run: |
+          sysctl -n machdep.cpu.brand_string 2>/dev/null || { lscpu | grep 'Model name'; grep -o -w -m1 avx512f /proc/cpuinfo || echo "no AVX-512"; }
+          cargo test --release --no-default-features --lib -- plate::kernel --nocapture --test-threads 1 > ../plate.txt 2>&1 || { tail -40 ../plate.txt; exit 1; }
+          sed -n '/^running/,$p' ../plate.txt
+      - name: Both builds
+        env: { CARGO_PROFILE_RELEASE_DEBUG: line-tables-only }
+        run: |
+          for t in before:$BEFORE after:$AFTER; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+            cp lab/whole.rs "../${t%%:*}/examples/"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole --example bounce 2>&1 | tail -3; exit "${PIPESTATUS[0]}")
+          done
+      - name: The plate's songs from start to end, in both orders
+        run: |
+          cd ../before
+          for t in before after after before; do
+            for s in $SONGS; do
+              ../$t/target/release/examples/whole $s 1 | awk -v n="$t $s" '
+                $1 ~ /^(mean|half|p99|p999|over1000|over1333|blocks)$/ { line = line " " $1 " " $2 }
+                $1 == "slow" { line = line " | " $2 " us at " $3 " s" } END { print n ":" line }' &
+            done
+            wait
+          done
+      - name: Where bodies.song is late
+        if: runner.arch == 'ARM64' && !cancelled()
+        run: cd ../before && LATE=1 target/release/examples/whole songs/bodies.song 3 | grep -E '^(late|mean|half|p99|over)'
+      - name: The same samples?
+        run: |
+          cd ../before
+          for s in $SONGS; do
+            for t in before after; do ../$t/target/release/examples/bounce $s ../$t.wav --no-normalize | grep -E 'peak|LUFS'; done
+            cmp ../before.wav ../after.wav && echo "$s: bit-identical, $(wc -c < ../after.wav) bytes"
+          done
+      - name: Every song, last evening's main against the next push
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          git worktree add -q --detach ../evening $EVENING
+          cp lab/whole.rs ../evening/examples/
+          cd ../evening
+          cargo build --release --no-default-features --example whole 2>&1 | tail -3
+          python3 "$GITHUB_WORKSPACE/lab/night.py" "$PWD/target/release/examples/whole" "$PWD/../before/target/release/examples/whole"
+      - name: What is left
+        if: runner.os == 'Linux' && !cancelled()
+        run: cd ../after && ONLY="$SONGS" python3 "$GITHUB_WORKSPACE/lab/whole.py" target/release/examples/whole $PERF
