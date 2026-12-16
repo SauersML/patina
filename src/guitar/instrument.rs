@@ -7,6 +7,7 @@
 // fretting hand moves, bends and damps strings.
 
 use super::body::GuitarBody;
+use super::presets::Preset;
 use super::string::{GString, PluckSpec, Touch};
 use super::{DampHow, FretMove, GtrEvent, GtrParams, GuitarSpec, Stroke, STRINGS};
 use crate::rng::Rng;
@@ -827,8 +828,16 @@ impl GuitarInstrument {
                         b.vib_phase = 0.0;
                     }
                     b.vib_phase = b.vib_phase.fract();
-                    // a steel-string vibrato is a small repeated bend: up only
-                    semis += b.vib_depth * (0.5 - 0.5 * (std::f64::consts::TAU * b.vib_phase).cos());
+                    let turn = std::f64::consts::TAU * b.vib_phase;
+                    semis += b.vib_depth
+                        * match self.spec.preset {
+                            // a steel-string vibrato is a small repeated bend: up only
+                            Preset::Steel => 0.5 - 0.5 * turn.cos(),
+                            // a classical player rocks the finger along the string,
+                            // which slackens it as much as it tightens it: both
+                            // ways round the note, as wide in all
+                            Preset::Nylon => 0.5 * turn.sin(),
+                        };
                 }
                 if (semis - b.sent).abs() > 1e-5 {
                     b.sent = semis;
@@ -958,6 +967,29 @@ mod tests {
             g.render();
         }
         (g.human_log, g.draws)
+    }
+
+    /// Vibrato on steel only bends up from the note; on nylon it starts on
+    /// the note and swings as far below it as above, as wide in all.
+    #[test]
+    fn vibrato_bends_steel_up_and_rocks_nylon_both_ways() {
+        for (guitar, low, high) in [("steel", 0.0, 0.3), ("nylon", -0.15, 0.15)] {
+            let song = parse_song_text(&format!("bpm 60\ntrack g guitar={guitar}\n2/5:1\n")).unwrap();
+            let crate::physical::InstrumentKind::Guitar(spec) = &song.instruments[0].kind else {
+                panic!("not a guitar")
+            };
+            let mut g = GuitarInstrument::new(spec, SR as f32);
+            g.event(&GtrEvent::pluck(1, 0.5));
+            g.event(&GtrEvent::Vibrato { s: 1, depth: 0.3 });
+            let mut seen = Vec::new();
+            for _ in 0..SR as usize {
+                g.render();
+                seen.push(g.bends[1].sent);
+            }
+            let (lo, hi) = seen.iter().fold((0.0f64, 0.0f64), |(l, h), &x| (l.min(x), h.max(x)));
+            assert!(seen[0].abs() < 0.01, "{guitar} starts {} semitones off the note", seen[0]);
+            assert!((lo - low).abs() < 0.005 && (hi - high).abs() < 0.005, "{guitar}: {lo} to {hi}");
+        }
     }
 
     /// Each note's scatter by its identity (kind, string, time, fret, k-th
