@@ -1,0 +1,67 @@
+name: hare zeros
+# A throwaway: what a new bow note costs, before, with its search repaired, and
+# with the modes' zeros left out as well. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-zeros"]
+permissions: { contents: read }
+concurrency: { group: hare-zeros, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  TURNED: b6b09aa8392351bd7bc5c526a768bc6b8dc1d751
+  PATHS: a8830f2fa070e7d06f5da491b220e76600794253
+  BOW: a6a741e6ae89c1ef4626e5a730a5883b3bed42a2
+  ZEROS: 577f7c0611c740ad1e06ae560fd7b277bc97f1fc
+  SONGS: "songs/singing-plate.song songs/wire-and-bell.song films/grain/grain.song"
+jobs:
+  bow:
+    strategy:
+      fail-fast: false
+      matrix: { on: [ubuntu-24.04-arm] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - name: The plate's tests, and the kernel's with their new reference
+        run: |
+          sysctl -n machdep.cpu.brand_string 2>/dev/null || lscpu | grep -E 'Model name|L2'
+          git worktree add -q --detach ../paths $PATHS
+          for t in "$PWD plate::" "$PWD/../paths plate::kernel"; do
+            (cd "${t% *}" && cargo test --release --no-default-features --lib -- "${t#* }" > ../tests.txt 2>&1 || { tail -60 ../tests.txt; exit 1; })
+            sed -n '/^running/,$p' ../tests.txt
+          done
+      - name: Three builds
+        run: |
+          for t in turned:$TURNED bow:$BOW zeros:$ZEROS; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"
+            cp lab/whole.rs "../${t%%:*}/examples/"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole --example bounce 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+      - name: The plate's songs one at a time, the faster of two rounds, in both orders
+        run: |
+          cd ../turned
+          for t in turned bow zeros zeros bow turned; do
+            for s in songs/singing-plate.song songs/wire-and-bell.song; do
+              ../$t/target/release/examples/whole $s 2 | awk -v n="$t $s" '
+                $1 ~ /^(load|mean|half|p99|p999|over1000|over1333|blocks)$/ { line = line " " $1 " " $2 }
+                $1 == "slow" { line = line " | " $2 " us at " $3 " s" } END { print n ":" line }'
+            done
+          done
+      - name: The same samples?
+        run: |
+          cd ../turned
+          for s in $SONGS; do
+            for t in turned bow zeros; do ../$t/target/release/examples/bounce $s ../$t.wav --no-normalize > /dev/null; done
+            for t in bow zeros; do
+              if cmp ../turned.wav ../$t.wav; then echo "$s, $t: bit-identical, $(wc -c < ../$t.wav | tr -d ' ') bytes"; else echo "$s, $t: NOT the same"; fi
+            done
+          done
