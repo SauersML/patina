@@ -142,8 +142,9 @@ pub(super) struct Wish {
 pub(super) struct Granted {
     /// How far `a` stands over `b` now, while both play, dB.
     pub now: f32,
-    /// The one fader or the other: track, where it is, where it should be.
-    pub either: [(String, f32, f32); 2],
+    /// The one fader or the other, if it goes that far: track, where it is,
+    /// where it should be.
+    pub either: Vec<(String, f32, f32)>,
     pub text: String,
 }
 
@@ -197,6 +198,11 @@ fn cooler(db: f32) -> f32 {
         hi
     };
     (into(SHAVED_DB) / into(db)).min(1.0)
+}
+
+/// Track `t` can be turned up by `db`, wherever its fader is in the song.
+fn has_room(t: &Track, db: f32) -> bool {
+    t.top * 10f32.powf(db / 20.0) <= FADER_TOP
 }
 
 /// A fader value, short.
@@ -289,9 +295,7 @@ impl Heard {
         under: &[usize],
         heard: impl Fn(Turned) -> (f32, bool),
     ) -> Option<Raised> {
-        let room = |db: &f32| {
-            under.iter().all(|t| self.tracks[*t].top * 10f32.powf(db / 20.0) <= FADER_TOP)
-        };
+        let room = |db: &f32| under.iter().all(|t| has_room(&self.tracks[*t], *db));
         let mut most: Option<Raised> = None;
         for db in STEPS_DB.into_iter().filter(room) {
             let up = (under, 10f32.powf(db / 10.0));
@@ -1075,20 +1079,21 @@ impl Heard {
         let together = n >= 10;
         let now = if together { db(sum.0 / sum.1) } else { db(la / lb) };
         let need = wish.db - now;
-        let moved = |t: &Track, by: f32| (t.name.clone(), t.fader, t.fader * 10f32.powf(by / 20.0));
+        // (the one that goes down always fits)
+        let ways: Vec<(&Track, f32)> = [(a, need), (b, -need)].into_iter().filter(|w| has_room(w.0, w.1)).collect();
+        let moved = |(t, by): &(&Track, f32)| (t.name.clone(), t.fader, t.fader * 10f32.powf(by / 20.0));
         Ok(Granted {
             text: format!(
-                "{} is {:+.1} dB over {}{}. For {:+.1}: {}, or {}",
+                "{} is {:+.1} dB over {}{}. For {:+.1}: {}",
                 a.name,
                 tidy(now, 0.1),
                 b.name,
                 if together { " while both play" } else { " (they never play together)" },
                 wish.db,
-                self.turn(a, need),
-                self.turn(b, -need),
+                ways.iter().map(|(t, by)| self.turn(t, *by)).collect::<Vec<_>>().join(", or "),
             ),
             now,
-            either: [moved(a, need), moved(b, -need)],
+            either: ways.iter().map(moved).collect(),
         })
     }
 }
