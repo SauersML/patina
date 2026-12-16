@@ -974,6 +974,19 @@ fn strip_unheard(mixes: &mut ChannelMap<ChannelMix>, ch: u16, l: f32, r: f32) {
     }
 }
 
+fn is_piano(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
+    crate::physical::instrument_for_channel(channel)
+        .and_then(|i| instruments.get(i)?.as_ref())
+        .is_some_and(|inst| matches!(inst.body, crate::physical::Body::Piano(_)))
+}
+
+/// Whether a key let go on `channel` waits for the pedal to go up. The voice
+/// cards hold their own notes, a piano has its dampers, a drum just rings.
+fn waits_for_pedal(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
+    slot_for_channel(channel).is_some()
+        || (crate::physical::instrument_for_channel(channel).is_some() && !is_piano(instruments, channel))
+}
+
 /// A channel the voice cards play (a synth track or the panel), as
 /// opposed to the voice box, a kit board, a tape slot or an instrument,
 /// which reach their strips by their own paths.
@@ -1560,6 +1573,8 @@ pub struct VoiceManager {
     bend_smooth_k: f32,
     mod_wheel: f32,
     pedal_down: bool,
+    /// What the keyboard plays, and which of its keys are down.
+    hands: crate::keys::Hands,
     /// Every key down on each channel, oldest first. On a mono channel
     /// this is the SH-101's note stack: last-note priority, and lifting
     /// the sounding key falls back to the newest key still down.
@@ -1704,6 +1719,7 @@ impl VoiceManager {
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
             pedal_down: false,
+            hands: crate::keys::Hands::default(),
             held_keys,
             note_counter: 0,
             samples_rendered: 0,
@@ -1767,11 +1783,30 @@ impl VoiceManager {
                 }
             }
         }
+        for (note, down) in states.iter_mut().enumerate() {
+            *down |= self.hands.holds(note as u8);
+        }
         states
     }
 
+    /// A key of the keyboard goes down: the panel's sound, or the track's
+    /// that `play_keys_on` chose.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
-        self.note_on_channel(note, velocity, 0);
+        let (channel, before) = self.hands.press(note);
+        if before != channel {
+            self.note_off_channel(note, before);
+        }
+        self.note_on_channel(note, velocity, channel);
+    }
+
+    /// The keyboard plays `channel`'s sound from its next key on (0: the
+    /// panel's). Makes the room that the first key would otherwise have to
+    /// ask for, so call it before the audio starts.
+    pub fn play_keys_on(&mut self, channel: u16) {
+        self.held_keys.entry(channel).or_insert_with(|| Vec::with_capacity(128));
+        self.sounded.reserve(1);
+        self.steals.reserve(64);
+        self.hands.play_on(channel);
     }
 
     /// Store a per-channel parameter snapshot; voices triggered on that
@@ -2979,7 +3014,10 @@ impl VoiceManager {
     /// The panel keyboard's key-up: it ends what `note_on` started, and no
     /// note of a song playing along.
     pub fn note_off(&mut self, note: u8) {
-        self.note_off_channel(note, 0);
+        let (down, instruments) = (self.pedal_down, &self.instruments);
+        if let Some(channel) = self.hands.lift(note, |c| down && waits_for_pedal(instruments, c)) {
+            self.note_off_channel(note, channel);
+        }
     }
 
     /// Lift the pedal and every key, a playing song's too: MIDI's
@@ -2987,6 +3025,9 @@ impl VoiceManager {
     pub fn all_notes_off(&mut self) {
         self.set_sustain_pedal(false);
         for note in 0..128 {
+            if self.hands.holds(note) {
+                self.note_off(note);
+            }
             if !self.key_up(note, 0) {
                 // (a voice played by id answers to its id alone)
                 self.release_note(note, |ch| !is_osc_channel(ch));
@@ -3070,9 +3111,18 @@ impl VoiceManager {
     /// is let go at once.
     pub fn set_sustain_pedal(&mut self, down: bool) {
         self.pedal_down = down;
+        // (a piano on the keys has the pedal itself, and its dampers)
+        if is_piano(&self.instruments, self.hands.channel()) {
+            self.set_channel_param(self.hands.channel(), Param::PnoPedal, down as u8 as f32);
+        }
         if !down {
             for voice in self.voices.iter_mut() {
                 voice.lift_pedal();
+            }
+            for note in 0..=u8::MAX {
+                if let Some(channel) = self.hands.off_pedal(note) {
+                    self.note_off_channel(note, channel);
+                }
             }
         }
     }
