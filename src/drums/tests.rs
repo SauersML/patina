@@ -538,7 +538,7 @@ fn voice_levels_reach_twelve_db_over_full() {
 #[test]
 fn a_non_finite_knob_cannot_poison_the_board() {
     type Knob = fn(&mut DrumMachine, f32);
-    let knobs: [(&str, Knob); 29] = [
+    let knobs: [(&str, Knob); 32] = [
         ("bd_level", DrumMachine::set_bd_level),
         ("bd_tune", DrumMachine::set_bd_tune),
         ("bd_attack", DrumMachine::set_bd_attack),
@@ -568,6 +568,9 @@ fn a_non_finite_knob_cannot_poison_the_board() {
         ("ht_tune", |dm, v| dm.set_tom_tune(2, v)),
         ("drive", DrumMachine::set_drive),
         ("tone", DrumMachine::set_tone),
+        ("kit", DrumMachine::set_kit),
+        ("br_room", DrumMachine::set_br_room),
+        ("br_dust", DrumMachine::set_br_dust),
     ];
     for (name, set) in knobs {
         let mut dm = DrumMachine::new(SR);
@@ -959,6 +962,122 @@ fn kick_glide_extreme_params_stay_finite_and_bounded() {
                     "sr={sr} tune={tune} sweep={sweep} time={time} curve={curve} drive={drive} n={n}: ({l}, {r})"
                 );
             }
+        }
+    }
+}
+
+const BREAK_PADS: [DrumVoice; 6] =
+    [DrumVoice::Kick, DrumVoice::Snare, DrumVoice::ClosedHat, DrumVoice::OpenHat, DrumVoice::Ride, DrumVoice::Crash];
+
+/// A break kit as close and as clean as it gets: no room, no dirt.
+fn close_break_board(sr: f32) -> DrumMachine {
+    let mut dm = DrumMachine::new(sr);
+    dm.set_kit(1.0);
+    dm.set_br_room(0.0);
+    dm.set_br_dust(0.0);
+    dm
+}
+
+/// Turning to the break kit and back leaves a 909 as it was, bit for bit.
+#[test]
+fn the_break_kit_leaves_the_909_alone() {
+    let play = |kits: &[f32]| -> Vec<(u32, u32)> {
+        let mut dm = DrumMachine::new(SR);
+        kits.iter().for_each(|&kit| dm.set_kit(kit));
+        for pad in [DrumVoice::Kick, DrumVoice::Snare, DrumVoice::OpenHat] {
+            dm.trigger(pad, 0.9);
+        }
+        (0..9600).map(|_| dm.render_next()).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    assert!(play(&[]) == play(&[1.0, 0.0]));
+    assert!(play(&[]) != play(&[1.0]));
+}
+
+/// A drum the break kit doesn't have stays silent, from any note.
+#[test]
+fn a_break_board_plays_no_drum_it_lacks() {
+    for pad in DrumVoice::ALL {
+        let mut dm = DrumMachine::new(SR);
+        dm.set_kit(1.0);
+        dm.trigger_note(pad.gm_note(), 1.0);
+        assert_eq!(dm.is_active(), Kit::Break.has(pad), "{pad:?}");
+    }
+}
+
+/// A ghost note is another sound, not a smaller one: against the head's own
+/// note it has more of the wires after the hit, and less of the stick in it.
+#[test]
+fn a_ghost_note_is_wires_and_no_stick() {
+    let band = |x: &[f32], from: usize, to: usize| -> f32 {
+        (from..to).step_by(100).map(|hz| goertzel(x, hz as f32).powi(2)).sum()
+    };
+    // over a few hits, since no two are alike
+    let (mut wires, mut stick) = ([0.0f32; 2], [0.0f32; 2]);
+    for (i, vel) in [2.0 / 9.0, 1.0].into_iter().enumerate() {
+        let mut dm = close_break_board(SR);
+        for _ in 0..6 {
+            dm.trigger(DrumVoice::Snare, vel);
+            let x = render(&mut dm, 28800);
+            let head = band(&x[..2400], 150, 300);
+            wires[i] += band(&x[960..3840], 2000, 8000) / head;
+            stick[i] += band(&x[..240], 2000, 8000) / head;
+        }
+    }
+    let db = |x: [f32; 2]| 10.0 * (x[0] / x[1]).log10();
+    assert!(db(wires) > 1.5, "a ghost's wires are only {:.1} dB up", db(wires));
+    assert!(db(stick) < -1.5, "a ghost's stick is only {:.1} dB down", -db(stick));
+}
+
+/// No two hits are alike, and two bounces are.
+#[test]
+fn a_break_never_repeats_itself_but_a_bounce_does() {
+    let play = || {
+        let mut dm = close_break_board(SR);
+        [0; 2].map(|_| {
+            dm.trigger(DrumVoice::Snare, 0.7);
+            render(&mut dm, 96000)
+        })
+    };
+    let ([a, b], [c, d]) = (play(), play());
+    assert!(a[..4800] != b[..4800], "two hits are the same");
+    assert!(a == c && b == d, "two bounces differ");
+}
+
+/// Every drum of the break kit, at every rate and strength and with every
+/// knob at its ends, is finite and bounded, louder when hit harder, and over
+/// in time.
+#[test]
+fn break_hits_stay_bounded_and_end() {
+    for pad in BREAK_PADS {
+        let loudness = |vel: f32| {
+            let mut dm = close_break_board(SR);
+            dm.trigger(pad, vel);
+            hit_db(&render(&mut dm, 4800))
+        };
+        let (ghost, mid, full) = (loudness(0.22), loudness(0.6), loudness(1.0));
+        assert!(ghost < mid && mid < full && full - ghost > 10.0, "{pad:?} {ghost} {mid} {full}");
+        for (sr, knob) in [(crate::MIN_SAMPLE_RATE as f32, 0.0), (48000.0, 1.0), (192000.0, 1.0)] {
+            let mut dm = DrumMachine::new(sr);
+            for def in crate::song::PARAM_DEFS {
+                let (lo, hi, _) = def.param.range();
+                let to = if def.name.ends_with("level") { 1.0 } else { lo + knob * (hi - lo) };
+                crate::voice_manager::turn_knob(&mut dm, def.param, to);
+            }
+            dm.set_kit(1.0);
+            // a roll, and then until it is quiet
+            let (roll, step, longest) = ((0.2 * sr) as usize, (0.05 * sr) as usize, (12.0 * sr) as usize);
+            let (mut peak, mut i) = (0f32, 0);
+            while i < roll || dm.is_active() {
+                if i < roll && i % step == 0 {
+                    dm.trigger(pad, 1.0);
+                }
+                let (l, r) = dm.render_next();
+                assert!(l.is_finite() && r.is_finite(), "{pad:?} at {sr} Hz, knobs at {knob}");
+                peak = peak.max(l.abs()).max(r.abs());
+                i += 1;
+                assert!(i < longest, "{pad:?} at {sr} Hz, knobs at {knob}, rings on");
+            }
+            assert!((0.05..30.0).contains(&peak), "{pad:?} at {sr} Hz, knobs at {knob}: {peak} V");
         }
     }
 }

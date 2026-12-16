@@ -180,6 +180,9 @@ pub struct ParamValues {
     pub ht_tune: f32,
     pub dr_drive: f32,
     pub dr_tone: f32,
+    pub dr_kit: f32,
+    pub br_room: f32,
+    pub br_dust: f32,
     // The voice box's panel (bus-level, like the effects)
     pub vox_level: f32,
     pub vox_dry: f32,
@@ -278,6 +281,9 @@ impl ParamValues {
             Param::HighTomTune => &mut self.ht_tune,
             Param::DrumDrive => &mut self.dr_drive,
             Param::DrumTone => &mut self.dr_tone,
+            Param::DrumKit => &mut self.dr_kit,
+            Param::BreakRoom => &mut self.br_room,
+            Param::BreakDust => &mut self.br_dust,
             _ => return None,
         })
     }
@@ -402,6 +408,9 @@ impl Default for ParamValues {
             ht_tune: 0.0,
             dr_drive: 0.0,
             dr_tone: 1.0,
+            dr_kit: 0.0,
+            br_room: crate::drums::BR_ROOM,
+            br_dust: crate::drums::BR_DUST,
             vox_level: 0.8,
             vox_dry: 0.0,
             vox_breath: 0.12,
@@ -4797,7 +4806,7 @@ impl VoiceManager {
 
 /// Turn one of a 909 board's panel knobs. Anything not a 909 knob is
 /// left alone.
-fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
+pub(crate) fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
     match param {
         Param::BdLevel => board.set_bd_level(v),
         Param::BdTune => board.set_bd_tune(v),
@@ -4828,6 +4837,9 @@ fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
         Param::HighTomTune => board.set_tom_tune(2, v),
         Param::DrumDrive => board.set_drive(v),
         Param::DrumTone => board.set_tone(v),
+        Param::DrumKit => board.set_kit(v),
+        Param::BreakRoom => board.set_br_room(v),
+        Param::BreakDust => board.set_br_dust(v),
         _ => {}
     }
 }

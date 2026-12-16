@@ -264,6 +264,7 @@ pub struct SynthUI {
     ch_decay: f32,
     oh_decay: f32,
     dr_drive: f32,
+    dr_kit: f32,
     /// QWERTY keys currently sounding, mapped to the MIDI note each one
     /// started (so note-off always matches, even if the octave changed).
     pressed_keys: HashMap<Key, u8>,
@@ -440,6 +441,7 @@ impl SynthUI {
             ch_decay: 0.35,
             oh_decay: 0.5,
             dr_drive: 0.0,
+            dr_kit: 0.0,
             pressed_keys: HashMap::new(),
             pressed_drum_keys: HashSet::new(),
             mouse_pad_down: None,
@@ -774,6 +776,7 @@ impl SynthUI {
             self.ch_decay = p.ch_decay;
             self.oh_decay = p.oh_decay;
             self.dr_drive = p.dr_drive;
+            self.dr_kit = p.dr_kit;
             self.current_octave = p.ui_octave.round() as i32;
             self.notes_active = self.display.notes.iter().any(|&held| held);
 
@@ -1932,6 +1935,10 @@ impl SynthUI {
                     ui.label(sublegend("Bus"));
                     param_knob_sm(ui, &vm, "Drive", Param::DrumDrive, &mut self.dr_drive);
                 });
+                if let Some(i) = rotary_switch(ui, "Kit", self.dr_kit as usize, &["909", "BREAK"], true) {
+                    self.dr_kit = i as f32;
+                    Param::DrumKit.apply(&mut vm.lock(), self.dr_kit);
+                }
             });
         });
     }
