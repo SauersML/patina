@@ -76,6 +76,11 @@ impl Bars {
         Ok(())
     }
 
+    /// Whether the song has a `meter` line.
+    pub fn written(&self) -> bool {
+        self.written
+    }
+
     /// The beat bar `m17` starts on (None: not a bar's name).
     pub fn beat(&self, place: &str) -> Option<f64> {
         let bar: u32 = place.strip_prefix('m')?.parse().ok()?;
