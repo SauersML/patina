@@ -4680,11 +4680,25 @@ fn a_synth_track_says_what_it_cannot_do() {
         ("track a synth=groan\nC2\nautomate a.pish\n0:1\n", 7, "knobs are push"),
         ("track a synth=groan\nC2\nautomate a.cutoff\n0:900\n", 7, "panel's synth"),
         ("track a synth=groan\nC2\nset a.pish=1\n", 7, "knobs are push"),
+        ("track a synth=groan\nC2\nmacro a.far cutoff=200..900\n", 7, "panel's synth"),
+        // (a knob of the block's own that has the name of one of the panel's)
+        (
+            "synth moan\nresonance = 0.3 0..0.9\nout = saw(pitch) | lowpass(900hz, resonance)\n\
+             track a synth=moan\nC2\nmacro a.far resonance=0..0.9\n",
+            10,
+            "can't move that yet",
+        ),
+        ("track a synth=groan\nC2\nmacro a.far reverb_send=0..1\nautomate a.fur\n0:1\n", 8, "unknown parameter 'fur'"),
         ("synth groan\nout = saw(pitch)\n", 5, "there is a synth groan above"),
     ] {
         let Err(m) = parse_song(&format!("{GROAN}{tail}")) else { panic!("this should not parse: {tail}") };
         assert!(m.starts_with(&format!("line {line}: ")) && m.contains(says), "{tail}gave: {m}");
     }
+    // (a macro moves the track's strip and its gate, by lane and by `set`)
+    let far = "track a synth=groan\nC2\nmacro a.far=0.2 reverb_send=0..0.5 attack=0.01..0.1 release=0.1..0.4\nset a.far=0.4\nautomate a.far\n0.4 1:4\n";
+    let song = parse_song(&format!("{GROAN}{far}")).unwrap();
+    let sent = |kind: &EventKind| matches!(kind, EventKind::Param { param: Param::Macro1, value, .. } if *value == 1.0);
+    assert!(song.events.iter().any(|e| sent(&e.kind)), "the lane sends nothing");
     let song = parse_song(&format!("{GROAN}track a synth=groan push=99\nC2\n")).unwrap();
     assert!(song.warnings[0].contains("push goes from 0 to 16"), "{:?}", song.warnings);
 }

@@ -173,13 +173,19 @@ fn name(song: &Song, index: usize, open: bool, rate: f32) -> Option<String> {
     say(format!("{} {built:?} {} {open} {rate}", program.len(), processor()));
     say(format!("{:?}", song.instruments[index]));
     let channel = crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16;
+    // What a macro moves is not among the events. (With one of its own, the
+    // strip may be part of that, so all that is said to it counts.)
+    for (on, wiring) in song.mix.macros.iter().filter(|m| m.0 == channel || m.0 == 0) {
+        say(format!("{} {}", *on == 0, wiring.text(&wiring.starts())));
+    }
+    let moved = song.mix.macros.iter().any(|m| m.0 == channel);
     // Its strip is not heard here, but one with an insert has the instrument
     // go on through its silences: from when to when counts, not the settings
     let mut strip = VoiceManager::new(rate, 0);
     let mut rings = false;
     for e in song.events.iter().filter(|e| e.kind.is_for_instrument(channel)) {
         match e.kind {
-            EventKind::Param { param, channel: c, .. } if c == channel && param.is_on_the_strip() => {
+            EventKind::Param { param, channel: c, .. } if !moved && c == channel && param.is_on_the_strip() => {
                 dispatch(&mut strip, &e.kind);
                 if strip.strip_rings(channel) != rings {
                     rings = !rings;
@@ -263,6 +269,15 @@ mod tests {
         // and they serve the short one
         let (_, four) = play(&SONG.replace("tail 0.5", "tail 0.8"), &shelf);
         assert!(four == more && bits(&play(SONG, &shelf).0) == bits(&plain));
+        // a macro that takes the guitar elsewhere is another guitar, though its
+        // lane is the same
+        let far = |wire: &str| format!("{SONG}macro gtr.far {wire}\nautomate gtr.far\n0 1:4\n");
+        for (n, wire) in ["gtr_edge=0..1", "gtr_edge=0..0.5", "dist=0..0.5"].into_iter().enumerate() {
+            let (heard, names) = play(&far(wire), &shelf);
+            assert_eq!(names.len(), four.len() + n + 1, "{wire}");
+            let fresh = crate::song::parse_song_text(&far(wire)).unwrap();
+            assert!(bits(&heard) == bits(&crate::song::render_offline(&fresh, 48000.0).collect::<Vec<_>>()), "{wire}");
+        }
         // what is on the shelf is what is played: a guitar put to sleep there
         // is silent
         for name in &one {

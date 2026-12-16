@@ -22,10 +22,15 @@
 // the last value stays. With `"on": "strip"` it moves the track's fader
 // (`volume`, dB) or its `pan` (-64 to 63) and no knob.
 //
+// A track's macros are in its preset, by their names, with what they move of its
+// voice, and a macro's lane is a knob's lane. The fader, the pan and the rest of
+// the strip are Logic's here, so what a macro moves there is left out.
+//
 // What Patina does and Logic will not do by itself is in `leftOut`, in words:
 // a track's with the track, and what lies over the whole mix with the song.
 
 use crate::host_params::{self, Display, ParamDef};
+use crate::macros::{in_a_patch, of_channel, Wiring};
 use crate::midi_write::{self, Ticks};
 use crate::song::{Curve, EventKind, Param, Song, PARAM_DEFS};
 use crate::voice_manager::{bus_for_channel, ParamValues, VoiceManager, MIX_CHANNEL};
@@ -76,6 +81,16 @@ fn at_rest(p: Param) -> Option<f32> {
         p if is_send(p) => Some(0.0),
         _ => None,
     }
+}
+
+/// Whether a macro moves `p` in the plug-in that plays `channel` too.
+fn moves_there(p: Param, channel: u16) -> bool {
+    let own = match channel {
+        // (the panel has the whole mix's knobs and the kits' too)
+        0 => !is_over_all(p) && !is_recorded(p),
+        _ => p.reaches_track(channel),
+    };
+    own && p.is_voice() && in_a_patch(p)
 }
 
 /// Where a value stands on its knob, 0..1.
@@ -207,9 +222,24 @@ impl<'a> Score<'a> {
         on_it.map(|(bus, _)| self.called(*bus)).collect()
     }
 
-    /// The strip's knobs that do something, in words.
+    /// What the song's macros on `channel` move of all that is `gone` here, in words. One that stays at its start moves
+    /// nothing.
+    fn unmoved(&self, channel: u16, gone: impl Fn(Param) -> bool) -> Vec<String> {
+        let (wiring, sent) = (of_channel(self.song, channel), self.moves(channel));
+        let mut out = Vec::new();
+        for (param, name, start) in wiring.macros() {
+            let leaves = sent.iter().any(|m| m.param == param && m.points.iter().any(|p| p.1 != start));
+            let lost: Vec<&str> = wiring.moves(param).map(|w| w.param).filter(|p| gone(*p)).map(Param::name).collect();
+            if leaves && !lost.is_empty() {
+                out.push(format!("{} moves {} in the song and not here", name.as_str(), lost.join(", ")));
+            }
+        }
+        out
+    }
+
+    /// The strip's knobs that do something, in words. (Its macros: `unmoved`.)
     fn strip(&self, channel: u16, which: impl Fn(Param) -> bool) -> Vec<String> {
-        let moves = self.moves(channel).into_iter().filter(|m| which(m.param));
+        let moves = self.moves(channel).into_iter().filter(|m| which(m.param) && m.param.macro_slot().is_none());
         let from_rest = |m: Moves| {
             let before = at_rest(m.param).unwrap_or(f32::NAN);
             from_the_start(m, before)
@@ -306,8 +336,9 @@ fn too_much(id: &str, off: f32) -> Option<String> {
     (off > NEAR).then(|| format!("{id} moves too much for {POINTS} points: up to {off_by:.0}% off"))
 }
 
-/// A knob's lane, and what it can't follow in words. (A song may turn `detune` and `glide` further than the knob goes.)
-fn turned(f: &host_params::FloatDef, m: &Moves) -> (Lane, Vec<String>) {
+/// A knob's lane under the name `knob`, and what it can't follow in words. (A song may turn `detune` and `glide` further
+/// than the knob goes.)
+fn turned(knob: &str, f: &host_params::FloatDef, m: &Moves) -> (Lane, Vec<String>) {
     let mut said = Vec::new();
     let ends = |(lo, hi): (f32, f32), p: &Point| (lo.min(p.1), hi.max(p.1));
     let (lo, hi) = m.points.iter().fold((m.start, m.start), ends);
@@ -316,7 +347,7 @@ fn turned(f: &host_params::FloatDef, m: &Moves) -> (Lane, Vec<String>) {
     }
     let points = m.points.iter().map(|(t, v)| (*t, v.clamp(f.min, f.max))).collect();
     let m = Moves { param: m.param, start: m.start.clamp(f.min, f.max), points };
-    let (lane, off) = Lane::new(false, f.name, f.id, unit(f.display), &m, |v| way(m.param, v));
+    let (lane, off) = Lane::new(false, knob, f.id, unit(f.display), &m, |v| way(m.param, v));
     said.extend(too_much(f.id, off));
     (lane, said)
 }
@@ -325,6 +356,8 @@ fn turned(f: &host_params::FloatDef, m: &Moves) -> (Lane, Vec<String>) {
 struct Voice {
     /// The plug-in's knobs, in the table's order.
     knobs: Vec<f32>,
+    /// Its macros, with the knobs that the plug-in has.
+    wiring: Wiring,
     gain_db: f32,
     pan: i32,
     lanes: Vec<Lane>,
@@ -348,8 +381,9 @@ fn pan_knob(pan: f32) -> f32 {
 }
 
 /// Every knob by the name that a host shows, and its value in the plug-in's own words.
-fn in_words(defs: &[ParamDef], knobs: &[f32]) -> String {
-    defs.iter().zip(knobs).map(|(def, v)| word(def, *v)).collect::<Vec<_>>().join(", ")
+fn in_words(defs: &[ParamDef], knobs: &[f32], wiring: &Wiring) -> String {
+    let named = |i: usize| format!("{}: {}", text(&host_params::title(defs, i, wiring)), text(&defs[i].text(knobs[i])));
+    (0..defs.len()).map(named).collect::<Vec<_>>().join(", ")
 }
 
 fn word(def: &ParamDef, value: f32) -> String {
@@ -423,6 +457,12 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
         value.map_or(def.default_value(), |v| p.switch_index(v))
     });
     let knobs: Vec<f32> = knobs.collect();
+    // Once the MIDI file turns the pitch wheel, the pitch that a macro starts at
+    // is in there. The plug-in would add it again
+    let macros = of_channel(score.song, channel);
+    let twice = wheel && macros.begins(Param::PitchShift).is_some_and(|pitch| pitch != 0.0);
+    let there = |p: Param| moves_there(p, channel) && !(twice && p == Param::PitchShift);
+    let wiring = macros.only(there);
 
     let (mut gain_db, mut pan) = (0.0, 0);
     let mut lanes = Vec::new();
@@ -455,8 +495,10 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
                     return Err(format!("{name} starts at {} and its preset has {}: this is a bug", m.start, knobs[row]));
                 }
                 match def {
+                    // (all that it moves is left out: `unmoved`)
+                    _ if p.macro_slot().is_some() && wiring.moves(p).next().is_none() => None,
                     ParamDef::Float(f) if m.moves() => {
-                        let (lane, said) = turned(f, m);
+                        let (lane, said) = turned(&host_params::title(defs, row, &wiring), f, m);
                         left_out.extend(said);
                         Some((lane, 0.0))
                     }
@@ -481,7 +523,9 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
             lanes.push(lane);
         }
     }
-    if values.pitch_shift != 0.0 && !wheel {
+    left_out.extend(score.unmoved(channel, |p| !there(p) && !is_recorded(p)));
+    // (a macro that moves the pitch starts there in the plug-in too)
+    if values.pitch_shift != wiring.begins(Param::PitchShift).unwrap_or(0.0) && !wheel {
         left_out.push(format!("pitch_shift {}: the plug-in has no knob for it", values.pitch_shift));
     }
     for (def, value) in defs.iter().zip(&knobs) {
@@ -503,7 +547,7 @@ fn voice(score: &Score, defs: &[ParamDef], channel: u16, wheel: bool) -> Result<
         }
     }
     left_out.extend(score.wired(channel));
-    Ok(Voice { knobs, gain_db, pan, lanes, left_out })
+    Ok(Voice { knobs, wiring, gain_db, pan, lanes, left_out })
 }
 
 /// Why a track goes as audio.
@@ -522,6 +566,7 @@ fn why(channel: u16) -> &'static str {
 /// What a track's recording doesn't have, and how it was made.
 fn not_recorded(score: &Score, channel: u16) -> Vec<String> {
     let mut out = score.strip(channel, is_send);
+    out.extend(score.unmoved(channel, is_send));
     out.extend(score.buses(channel).iter().map(|bus| {
         format!("went through the bus {bus} by itself: a compressor there hears all its tracks together in the song")
     }));
@@ -607,6 +652,7 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
             if channel == MIX_CHANNEL || members.copied().any(is_heard) {
                 let mut words = vec![format!("{track}: a bus")];
                 words.extend(score.strip(channel, |_| true));
+                words.extend(score.unmoved(channel, |_| true));
                 words.extend(score.wired(channel));
                 left_out.push(text(&words.join(", ")));
             }
@@ -617,6 +663,7 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
         }
         let notes = if is_synth(channel) { voices.next() } else { None };
         let fader = score.moves(channel).into_iter().find(|m| m.param == Param::TrackGain);
+        let fader = fader.filter(|_| !of_channel(song, channel).has(Param::TrackGain));
         let missing = if let Some(t) = notes {
             t.absent.as_deref()
         } else if seen.contains(&channel) {
@@ -661,17 +708,22 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
             text(&sound),
             round2(v.gain_db),
             v.pan,
-            in_words(&defs, &v.knobs),
+            in_words(&defs, &v.knobs, &v.wiring),
             list(v.lanes.iter().map(Lane::json)),
             list(v.left_out.iter().chain(&t.left_out).map(|s| text(s)))
         ));
-        let knobs = host_params::state_text(&defs, |i| v.knobs[i]);
+        let knobs = host_params::state_text(&defs, |i| v.knobs[i], &v.wiring);
         presets.push((sound, crate::aupreset::preset(subtype, &title, &knobs)));
     }
 
     // What lies over every track. A song that never names its reverb has it on: Patina starts there, and Init doesn't
     let start = ParamValues::default();
     let mut over_all = score.moves(0);
+    over_all.retain(|m| m.param.macro_slot().is_none());
+    if !seen.contains(&0) {
+        // (a voice's knobs it moves on the tracks that have no patch: they have that macro themselves)
+        left_out.extend(score.unmoved(0, |p| !is_recorded(p) && !p.is_voice()).iter().map(|s| text(s)));
+    }
     for p in PARAM_DEFS.iter().map(|d| d.param).filter(|p| is_room(*p)) {
         let untouched = over_all.iter().all(|m| m.param != p);
         if let (true, Some(here), Some(init)) = (untouched, p.read(&start), crate::patch::init_value(p)) {
@@ -702,7 +754,7 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
             };
             room.push(word(def, p.switch_index(m.start)));
             if let (ParamDef::Float(f), true) = (def, m.moves()) {
-                let (lane, said) = turned(f, &m);
+                let (lane, said) = turned(f.name, f, &m);
                 lanes.push(lane);
                 left_out.extend(said.iter().map(|s| text(s)));
             }
@@ -744,6 +796,10 @@ fn dry(song: &mut Song) {
     mix.shapers.retain(|s| s.0 != MIX_CHANNEL);
     mix.duck_keys.retain(|d| d.0 != MIX_CHANNEL);
     mix.duck_lists.retain(|c| *c != MIX_CHANNEL);
+    mix.macros.retain(|m| m.0 != MIX_CHANNEL);
+    for (channel, wiring) in &mut mix.macros {
+        *wiring = wiring.only(|p| !is_send(p) && !(*channel == 0 && is_over_all(p)));
+    }
     let out = PARAM_DEFS.iter().map(|d| d.param).filter(|p| is_room(*p));
     let out = out.filter_map(|param| Some((param, crate::patch::init_value(param)?)));
     let events = out.map(|(param, value)| crate::song::SongEvent {
@@ -909,6 +965,80 @@ automate pad.cutoff
         let first = without.iter().zip(&with).position(|(a, b)| a != b);
         assert_eq!(first, None, "the room is still in it from this sample on");
         assert_ne!(play(&song(wet)), with, "the song has no room to leave");
+    }
+
+    /// Nor does a macro bring it back.
+    #[test]
+    fn a_recording_leaves_its_macros_room_behind() {
+        let bare = "bpm 120\nset reverb_wet=0.4\ntrack drums kit=909\nBD:1 SD:1\n";
+        let far = "macro drums.far reverb_send=0..1 echo_send=0..0.6\nautomate drums.far\n0 1:1\n\
+                   macro room reverb_wet=0..0.8 echo=0..0.5\nautomate room\n0 1:1\n";
+        let play = |text: &str, dried: bool| {
+            let mut song = crate::song::parse_song_text(text).unwrap();
+            if dried {
+                dry(&mut song);
+            }
+            crate::song::render_offline(&song, 48000.0).collect::<Vec<_>>()
+        };
+        let with = format!("{bare}{far}");
+        assert!(play(bare, true) == play(&with, true), "the room is still in it");
+        assert!(play(bare, false) != play(&with, false), "the macros do nothing");
+        let json = folder(&crate::song::parse_song_text(&with).unwrap(), "test", None, None).unwrap().json;
+        for part in ["far moves reverb_send, echo_send in the song and not here", "room moves reverb_wet, echo in the song and not here"] {
+            assert!(json.contains(part), "{part} is not in\n{json}");
+        }
+    }
+
+    /// A track's macro is a knob of its preset, by its name and with its lane, and moves the voice there as in the song.
+    /// One that only moves the strip keeps its place in the list.
+    #[test]
+    fn a_macro_comes_along() {
+        let song = "bpm 120\ntrack pad patch=init\nset pad.cutoff=400\nC3:4\nmacro pad.loud=0.5 gain=0..1\n\
+                    macro pad.growl=0.25 cutoff=400..6400 dist=0..0.5 pitch_shift=0..4\n\
+                    automate pad.loud\n0.5 1:2\nautomate pad.growl\n0.25 R:1 1:2\n";
+        let song = crate::song::parse_song_text(song).unwrap();
+        let defs = host_params::param_defs();
+        let v = voice(&Score::of(&song, 4 * 960), &defs, 1, false).unwrap();
+        let lanes: Vec<_> = v.lanes.iter().map(|lane| (lane.knob.as_str(), lane.id, lane.start)).collect();
+        assert_eq!(lanes, [("Growl", "macro2", 25.0)]);
+        // (the strip's knobs stand where the macros have them at the start)
+        let moved = ["loud moves gain in the song and not here", "growl moves dist in the song and not here"];
+        assert_eq!(v.left_out[..1], ["dist 0.125"]);
+        assert_eq!(v.left_out[1..], moved);
+        let json = folder(&song, "test", None, None).unwrap().json;
+        assert!(json.contains(r#""Loud": "50%", "Growl": "25%""#), "{json}");
+
+        // The preset read back, as the Audio Unit reads it
+        let state = host_params::state_text(&defs, |i| v.knobs[i], &v.wiring);
+        assert!(Wiring::of_patch(&state).is_err() && Wiring::of_state(&state).unwrap() == v.wiring);
+        let moved = |param| v.wiring.moves(param).map(|w| w.param).collect::<Vec<_>>();
+        assert_eq!((moved(Param::Macro1), moved(Param::Macro2)), (vec![], vec![Param::Cutoff, Param::PitchShift]));
+    }
+
+    /// A track that starts at gain 0 is not silent if a macro fades it in: it has its preset and its notes.
+    #[test]
+    fn a_macro_fades_a_track_in() {
+        let song = "bpm 120\ntrack pad patch=init\nC4:4\nmacro pad.swell gain=0..1\nautomate pad.swell\n0 1:4\n";
+        let f = folder(&crate::song::parse_song_text(song).unwrap(), "test", None, None).unwrap();
+        assert_eq!(f.presets.len(), 1, "{}", f.json);
+        assert!(f.json.contains("swell moves gain in the song and not here"), "{}", f.json);
+        assert_eq!(midly::Smf::parse(&f.midi).unwrap().tracks.len(), 2, "the tempo's track and the pad's");
+    }
+
+    /// Where a macro starts a track's pitch is on the pitch wheel, if the MIDI file has one for the track, or in the
+    /// preset. Never in both.
+    #[test]
+    fn a_macros_pitch_is_there_once() {
+        let there = |notes: &str| {
+            let text = format!("bpm 120\ntrack pad patch=init\n{notes}\nmacro pad.growl=0.25 pitch_shift=0..4\nautomate pad.growl\n0.25 1:2\n");
+            let song = crate::song::parse_song_text(&text).unwrap();
+            let wheel = folder(&song, "test", None, None).unwrap().json.contains(r#""wheel": "#);
+            let v = voice(&Score::of(&song, 4 * 960), &host_params::param_defs(), 1, wheel).unwrap();
+            let said = v.left_out.iter().any(|s| s == "growl moves pitch_shift in the song and not here");
+            (wheel, v.wiring.has(Param::PitchShift), said)
+        };
+        assert_eq!(there("D4:2>E4 R:2"), (true, false, true));
+        assert_eq!(there("D4:4"), (false, true, false));
     }
 
     /// Two knobs of one name would be one in `song.json`, and nobody could tell them apart in a host's list.
