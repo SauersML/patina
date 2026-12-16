@@ -406,9 +406,8 @@ pub fn knob(
     logarithmic: bool,
     fmt: impl Fn(f32) -> String,
     dial: &Dial,
-) -> bool {
-    let (rect, response) = ui.allocate_exact_size(dial.cell, Sense::click_and_drag());
-    let mut changed = false;
+) -> egui::Response {
+    let (rect, mut response) = ui.allocate_exact_size(dial.cell, Sense::click_and_drag());
 
     let travel = Travel {
         min,
@@ -420,14 +419,14 @@ pub fn knob(
 
     if response.double_clicked() {
         *value = default;
-        changed = true;
+        response.mark_changed();
     } else if response.dragged() {
         let fine = ui.input(|i| i.modifiers.shift);
         let sensitivity = if fine { 0.0015 } else { 0.006 };
         let dy = response.drag_delta().y;
         if dy != 0.0 {
             *value = from_t((to_t(*value) - dy * sensitivity).clamp(0.0, 1.0));
-            changed = true;
+            response.mark_changed();
         }
     }
     let scroll = wheel_travel(ui, &response);
@@ -435,12 +434,10 @@ pub fn knob(
         let fine = ui.input(|i| i.modifiers.shift);
         let sensitivity = if fine { 0.0004 } else { 0.0015 };
         *value = from_t((to_t(*value) + scroll * sensitivity).clamp(0.0, 1.0));
-        changed = true;
+        response.mark_changed();
     }
 
-    let response = response
-        .on_hover_cursor(CursorIcon::ResizeVertical)
-        .on_hover_text("drag or scroll · shift for fine · double-click resets");
+    let response = response.on_hover_cursor(CursorIcon::ResizeVertical);
     let engaged = response.hovered() || response.dragged();
 
     let painter = ui.painter();
@@ -472,7 +469,7 @@ pub fn knob(
     pointer(painter, center, dial.cap, angle(t), worn);
     dial.letter(painter, rect, label, &fmt(*value), worn, engaged);
 
-    changed
+    response
 }
 
 /// An envelope as its curve, with points to drag: the attack's end, the
@@ -759,7 +756,8 @@ pub fn wave_glyph(painter: &egui::Painter, rect: Rect, waveform: Waveform, color
 }
 
 /// A row of `count` keys in a well, of which one is in: polished brass.
-/// `picture` draws what stands on each. Returns the key that was pushed in.
+/// `picture` draws what stands on each. Returns the key that was pushed in,
+/// and the response of all of them together.
 pub fn keys(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -767,12 +765,13 @@ pub fn keys(
     now: Option<usize>,
     worn: bool,
     picture: impl Fn(&egui::Painter, Rect, usize, Color32),
-) -> Option<usize> {
+) -> (Option<usize>, egui::Response) {
     let painter = ui.painter();
     well(painter, rect);
     let row = rect.shrink(2.0);
     let width = row.width() / count as f32;
     let mut pushed = None;
+    let mut row_response = ui.interact(rect, ui.id().with("row"), Sense::hover());
     for i in 0..count {
         let corner = row.min + vec2(width * i as f32, 0.0);
         let key = Rect::from_min_size(corner, vec2(width, row.height()));
@@ -791,8 +790,9 @@ pub fn keys(
             (false, false) => WELL_TXT,
         };
         picture(painter, key, i, color);
+        row_response |= response;
     }
-    pushed
+    (pushed, row_response)
 }
 
 /// Rotary switch in the knob's hand, for the controls the hardware steps
@@ -809,7 +809,7 @@ pub fn rotary_switch(
     positions: &[&str],
     worn: bool,
     dial: &Dial,
-) -> Option<usize> {
+) -> (Option<usize>, egui::Response) {
     let n = positions.len().max(1);
     let selected = selected.min(n - 1);
     let (rect, response) = ui.allocate_exact_size(dial.cell, Sense::click_and_drag());
@@ -843,9 +843,7 @@ pub fn rotary_switch(
     }
     ui.data_mut(|d| d.insert_temp(travel_id, travel));
 
-    let response = response
-        .on_hover_cursor(CursorIcon::ResizeVertical)
-        .on_hover_text("drag, scroll or click · a switch: it steps");
+    let response = response.on_hover_cursor(CursorIcon::ResizeVertical);
     let engaged = response.hovered() || response.dragged();
     let painter = ui.painter();
     let center = pos2(rect.center().x, rect.top() + dial.center);
@@ -878,7 +876,7 @@ pub fn rotary_switch(
     pointer(painter, center, dial.cap, angle(next), worn);
     dial.letter(painter, rect, label, positions[next], worn, engaged);
 
-    (next != selected).then_some(next)
+    ((next != selected).then_some(next), response)
 }
 
 /// Full scale of the gain-reduction meter, dB.
