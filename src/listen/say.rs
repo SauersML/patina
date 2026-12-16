@@ -156,13 +156,10 @@ impl Heard {
     }
 
     fn findings(&self, s: &mut String, found: &[Finding], all: bool) {
-        s.push('\n');
-        if found.is_empty() {
-            s.push_str("Nothing stands out.\n");
-            return;
-        }
-        let first = if all { found.len() } else { FIRST.min(found.len()) };
-        s.push_str("Most worth changing:\n");
+        // (what weighs nothing is a question)
+        let weighs = found.iter().filter(|f| f.weight > 0.0).count();
+        let first = if all { weighs } else { FIRST.min(weighs) };
+        s.push_str(if first == 0 { "\nNothing stands out.\n" } else { "\nMost worth changing:\n" });
         for (i, f) in found[..first].iter().enumerate() {
             let _ = writeln!(s, "{}. {}", i + 1, f.text);
             // (a MIDI file has no line to change)
