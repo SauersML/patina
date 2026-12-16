@@ -32,6 +32,15 @@ use crate::voice_manager::VoiceManager;
 
 /// Voice count every plugin front end allocates.
 pub const NUM_VOICES: usize = 8;
+
+/// The engine every plugin plays, warmed up as a bounce's is. A cold one
+/// starts 4 cents flat and its filters low, and hosts start a new one with
+/// every play, so it never got warm.
+pub fn engine(sample_rate: f32) -> VoiceManager {
+    let mut vm = VoiceManager::new(sample_rate, NUM_VOICES);
+    vm.warm_up();
+    vm
+}
 /// Standard pitch-wheel range, in semitones each direction.
 pub const PITCH_BEND_SEMITONES: f32 = 2.0;
 
