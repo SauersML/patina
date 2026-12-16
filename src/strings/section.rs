@@ -1230,16 +1230,26 @@ impl Player {
     /// Set the reflections for the string being played.
     fn set_ends(&mut self, c: &Ctx, b: &mut Block, l: usize) {
         let fam = c.fam;
+        let pitch = |midi: f32| 440.0 * ((midi - 69.0) / 12.0).exp2();
         // How dull each end is: the finger's flesh takes the top off at the nut
-        // end, wood and winding at the bridge
+        // end, wood and winding at the bridge. A thick string also loses its top
+        // to its own bending: the four cello strings that were measured (Mansour,
+        // Woodhouse & Scavone 2016) fade as if both ends stopped at 50 times the
+        // open string's pitch
+        let bends = if fam == Family::Violin { f32::INFINITY } else { 50.0 * pitch(c.tuning[self.string]) };
         // (a section stops its strings, open ones included: with the hand)
         let open = c.solo && (self.to - c.tuning[self.string]).abs() < 0.05;
-        let hz_b = [13_000.0, 12_000.0, 11_000.0, 9_000.0][fam as usize];
-        let hz_n = [11_000.0, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open || self.harmonic { 1.7 } else { 1.0 };
-        // Open strings ring about ten seconds on a bass and on a cello's C, five to
-        // eight above it (Meyer 2009, 3.3), so low ones lose more in every period
-        let free = (4.5 * 440.0 * ((self.to - 69.0) / 12.0).exp2()).min(420.0);
-        let q = if self.damp { 6.0 } else if open || self.harmonic { free } else { [90.0, 100.0, 140.0, 170.0][fam as usize] };
+        let hz_b = [13_000.0, 12_000.0, 11_000.0, 9_000.0][fam as usize].min(bends);
+        let hz_n = ([11_000.0, 10_000.0, 9_000.0, 7_000.0][fam as usize] * if open || self.harmonic { 1.7 } else { 1.0 }).min(bends);
+        // What is left rings, open, about ten seconds on a bass and on a cello's
+        // C, five to eight above it; stopped, three on a bass and two on a cello
+        // (Meyer 2009, 3.3). So low notes lose more in every period
+        let (q, secs) = if open || self.harmonic {
+            (420.0, 10.0)
+        } else {
+            ([90.0, 100.0, 140.0, 170.0][fam as usize], if fam == Family::Bass { 3.0 } else { 2.2 })
+        };
+        let q = if self.damp { 6.0 } else { q.min(secs * pitch(self.to) / 2.2) };
         let loss = 1.0 - 0.85 * c.p.loss.clamp(0.0, 1.0);
         let sr = b.os as f32 / (c.dt / CTL as f32);
         b.pole_b[l] = (-TAU * hz_b * loss / sr).exp();
@@ -1566,14 +1576,24 @@ mod tests {
     }
 
     #[test]
-    fn a_bass_rings_about_ten_seconds_on_its_open_e() {
-        let mut s = section(Family::Bass, 1);
-        hold(&mut s, 28.0, 0.6, 1.5, 0.0);
-        s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
-        let x: Vec<f64> = (0..(4.3 * SR) as usize).map(|_| s.render().0 as f64).collect();
-        let at = |t: f64| 10.0 * power(&x[(t * SR as f64) as usize..((t + 1.0) * SR as f64) as usize], 41.203).log10();
-        let secs = 60.0 * 3.0 / (at(0.3) - at(3.3));
-        assert!((8.0..12.5).contains(&secs), "falls 60 dB in {secs:.1} s");
+    fn low_strings_ring_ten_seconds_and_lose_their_top_first() {
+        // open cello C: the sixteenth partial of the bare string takes 1.6 s
+        for (fam, midi) in [(Family::Bass, 28.0), (Family::Cello, 36.0)] {
+            let mut s = section(fam, 1);
+            hold(&mut s, midi, 0.6, 1.5, 0.0);
+            s.event_song(&VlnEvent::BowLift, 0.0, 0.0);
+            let x: Vec<f64> = (0..(4.3 * SR) as usize).map(|_| s.render().0 as f64).collect();
+            // seconds to fall 60 dB, from how far it falls between `t` and `t + by`
+            let secs = |partial: f64, t: f64, by: f64, long: f64| {
+                let hz = partial * 440.0 * ((midi as f64 - 69.0) / 12.0).exp2();
+                let n = |t: f64| (t * SR as f64) as usize;
+                let at = |t: f64| 10.0 * power(&x[n(t)..n(t + long)], hz).log10();
+                60.0 * by / (at(t) - at(t + by))
+            };
+            let (low, high) = (secs(1.0, 0.3, 3.0, 1.0), secs(16.0, 0.1, 0.4, 0.2));
+            assert!((8.0..12.5).contains(&low), "{fam:?}: the fundamental takes {low:.1} s");
+            assert!((0.3..2.2).contains(&high), "{fam:?}: the sixteenth takes {high:.1} s");
+        }
     }
 
     #[test]
