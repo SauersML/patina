@@ -483,6 +483,7 @@ const _: () = assert!(KEYS == KEY_HI - KEY_LO + 1);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{piano::is_piano_param, song::PARAM_DEFS};
 
     const SR: f32 = 48000.0;
 
@@ -594,6 +595,34 @@ mod tests {
             db(&x[(2.0 * SR) as usize..(2.5 * SR) as usize])
         };
         assert!(ghost(true) > ghost(false) + 10.0);
+    }
+
+    /// Whichever knob was turned last, a key as it is struck is the key that
+    /// would be built from nothing at those settings, to the bit: what it
+    /// kept from before is never stale. (Every knob the piano has, so the
+    /// next one added is asked too.)
+    #[test]
+    fn a_struck_key_is_as_good_as_new() {
+        let knobs = PARAM_DEFS.iter().map(|d| d.param).filter(|k| is_piano_param(*k));
+        let mut p = piano(Preset::Grand);
+        let mut changed = 0;
+        for (n, knob) in knobs.enumerate() {
+            let (lo, hi, _) = knob.range();
+            // up, down with the pitch moved, and down again without
+            for (part, cents) in [(0.9, 0.0), (0.2, 35.0), (0.4, 35.0)] {
+                p.set_param(knob, lo + (hi - lo) * part);
+                for key in [21usize, 60, 108] {
+                    let was = p.keys[key - KEY_LO].built();
+                    p.strike(0, key, cents, 0.6);
+                    let k = &p.keys[key - KEY_LO];
+                    let now = setup(key, cents, &p.stretch, &p.p);
+                    let new = Key::new(key, k.scale, now, p.preset, &p.board, &p.anvil, &mut Desk::default(), p.sr);
+                    assert!(k.built() == new.built(), "key {key} is stale after knob {n}, {knob:?}, at {part} and {cents} cents");
+                    changed += (was != new.built()) as usize;
+                }
+            }
+        }
+        assert!(changed > 0, "the knobs must have moved something");
     }
 
     /// Left alone it falls silent and stops costing anything.
