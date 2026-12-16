@@ -1954,6 +1954,13 @@ impl Instrument {
         }
     }
 
+    /// The player's wheels and switches, on a body that has a use for them.
+    pub fn gesture(&mut self, gesture: crate::guitar::hands::Gesture) {
+        if let Body::Guitar(g) = &mut self.body {
+            g.gesture(gesture);
+        }
+    }
+
     /// One stereo sample in volts. `input` is the excite track's raw
     /// output (volts, mono).
     pub fn render(&mut self, input: f32) -> (f32, f32) {
