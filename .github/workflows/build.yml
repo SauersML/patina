@@ -19,7 +19,7 @@ jobs:
   # What this run needs. A pull request that only touches docs skips everything (jobs report "skipped", which
   # satisfies a required check). Pull requests test on Linux: the suite is DSP and has no macOS-only paths; the
   # macOS suite runs on a pull request only when it touches what is built differently on macOS (build.rs, the AU,
-  # Cargo files, xtask, workflows). main and tags run everything.
+  # Cargo files, xtask, workflows) or stands in for its C library (lanes.rs). main and tags run everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -46,7 +46,7 @@ jobs:
                 *) code=true ;;
               esac
               case "$f" in
-                build.rs | Cargo.toml | Cargo.lock | .cargo/* | src/au/* | xtask/* | .github/workflows/*) macos=true ;;
+                build.rs | Cargo.toml | Cargo.lock | .cargo/* | src/au/* | src/lanes.rs | xtask/* | .github/workflows/*) macos=true ;;
               esac
             done <<< "$files"
           fi

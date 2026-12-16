@@ -1146,7 +1146,7 @@ fn run_cards(
         // (one or two filters are quicker on their own)
         if cards.len() < 3 {
             for &(i, to) in cards {
-                let y = voices[i].filter.process(to.input, to.octaves.exp2());
+                let y = voices[i].filter.process(to.input, to.cutoff_mult());
                 outputs[i] = Some(voices[i].from_filter(y, to.amp_env));
             }
             return;
@@ -1184,7 +1184,7 @@ fn run_cards(
             CircuitModel::Moog => 0,
             CircuitModel::Arp => 1,
             CircuitModel::Digital => {
-                let y = voice.filter.process(to.input, to.octaves.exp2());
+                let y = voice.filter.process(to.input, to.cutoff_mult());
                 outputs[i] = Some(voice.from_filter(y, to.amp_env));
                 continue;
             }
