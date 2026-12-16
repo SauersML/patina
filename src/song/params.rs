@@ -295,6 +295,13 @@ param_table! {
     FltQ:            "flt_q",          None,      (0.5, 20.0, Log);
     FltDrive:        "flt_drive",      None,      (0.0, 1.0, Lin);
     FltMix:          "flt_mix",        None,      (0.0, 1.0, Lin);
+    // The worn cassette the track (or bus) was recorded on (worn.rs), first
+    // on the strip: slow pitch drift with a rare slip, fast flutter, treble
+    // loss with drop-outs, and noise that follows the signal; 0 = out
+    TrackWow:        "wow",            None,      (0.0, 1.0, Lin);
+    TrackFlutter:    "flutter",        None,      (0.0, 1.0, Lin);
+    TrackAge:        "age",            None,      (0.0, 1.0, Lin);
+    TrackHiss:       "hiss",           None,      (0.0, 1.0, Lin);
     // Cross-track modulation (xmod.rs), on the strip of the track a
     // route drives, from the track its `fm_from=` (`filter_fm_from=`,
     // `ringmod_from=`, `feed_from=`) names: linear FM depth (the
@@ -846,6 +853,10 @@ impl Param {
             | Param::FltQ
             | Param::FltDrive
             | Param::FltMix
+            | Param::TrackWow
+            | Param::TrackFlutter
+            | Param::TrackAge
+            | Param::TrackHiss
             | Param::XFm
             | Param::XFilterFm
             | Param::XRing
@@ -1261,6 +1272,10 @@ impl Param {
                 | P::FltQ
                 | P::FltDrive
                 | P::FltMix
+                | P::TrackWow
+                | P::TrackFlutter
+                | P::TrackAge
+                | P::TrackHiss
                 | P::XFm
                 | P::XFilterFm
                 | P::XRing

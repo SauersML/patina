@@ -554,6 +554,8 @@ pub struct ChannelMix {
     /// so it runs on through silence and lets its tails ring out.
     voice_sum: (f32, f32),
     voice_fed: bool,
+    /// The worn cassette the part comes off (worn.rs), ahead of every insert.
+    worn: Option<Box<crate::worn::Worn>>,
     /// The glitch insert (glitch.rs: beat repeat, reverse, tape stop),
     /// first on the strip; None until a song touches it.
     glitch: Option<Box<crate::glitch::Glitch>>,
@@ -795,6 +797,7 @@ impl ChannelMix {
             shape_k: crate::smoothing::approach(0.002, sample_rate),
             voice_sum: (0.0, 0.0),
             voice_fed: false,
+            worn: None,
             glitch: None,
             xmod: None,
             gran: None,
@@ -877,6 +880,7 @@ impl ChannelMix {
             || self.eq.is_some()
             || self.dist.is_some()
             || self.filter.is_some()
+            || self.worn.is_some()
             || self.glitch.is_some()
             || self.xmod.is_some()
             || self.gran.is_some()
@@ -1078,6 +1082,10 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     // every insert (xmod.rs)
     if let Some(x) = m.xmod.as_mut() {
         (l, r) = x.input(l, r);
+    }
+    // The tape the part was recorded on, before anything the desk does
+    if let Some(w) = m.worn.as_mut() {
+        (l, r) = w.process(l, r);
     }
     // The glitch insert comes first, so everything on the strip (EQ,
     // drive, fader, compressor, sends) hears the repeat, the reversal or
@@ -2070,6 +2078,16 @@ impl VoiceManager {
             P::FltQ => flt(m, sr).set_q(value),
             P::FltDrive => flt(m, sr).set_drive(value),
             P::FltMix => flt(m, sr).set_mix(value),
+            P::TrackWow | P::TrackFlutter | P::TrackAge | P::TrackHiss => {
+                // out (bit-identical) until a song turns one up; a song's
+                // machines are there from its start (`arm_worn`)
+                if m.worn.is_none() && value > 0.0 {
+                    self.arm_worn(channel, crate::worn::steps(1.0, 1.0));
+                }
+                if let Some(w) = &mut self.strip_mut(channel).worn {
+                    w.set(param, value);
+                }
+            }
             P::XFm
             | P::XFilterFm
             | P::XRing
@@ -2201,6 +2219,16 @@ impl VoiceManager {
             P::TapeStop => g.set_tape_stop(value),
             _ => {}
         }
+    }
+
+    /// Put a track's (or a bus's) worn cassette on its strip, playing `steps`
+    /// late (worn.rs). The song player does it before the first sample.
+    pub fn arm_worn(&mut self, channel: u16, steps: u32) {
+        let sr = self.sample_rate;
+        let full = PROGRAM_V / 0.7;
+        self.strip_mut(channel)
+            .worn
+            .get_or_insert_with(|| Box::new(crate::worn::Worn::new(sr, channel, steps, full)));
     }
 
     /// Build a channel's granular engine (channel 0: the bus engine;
