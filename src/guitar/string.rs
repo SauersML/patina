@@ -560,6 +560,10 @@ impl GString {
             len_at_last: open_len,
         };
         s.recompute();
+        // (asked here once, since the first answer takes the longest and
+        // `step` runs in the callback)
+        #[cfg(target_arch = "x86_64")]
+        let _ = std::is_x86_feature_detected!("avx2");
         s
     }
 
@@ -778,6 +782,24 @@ impl GString {
 
     /// One sample: the bridge at this string is at (wz, wy) and accelerates at (az, ay).
     pub fn step(&mut self, wz: f64, wy: f64, az: f64, ay: f64) {
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: the feature is there
+            return unsafe { self.step_avx2(wz, wy, az, ay) };
+        }
+        self.step_plain(wz, wy, az, ay)
+    }
+
+    /// `step` with four modes in a register instead of two. The sums keep
+    /// their LANES and nothing is fused, so the bits are the same.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn step_avx2(&mut self, wz: f64, wy: f64, az: f64, ay: f64) {
+        self.step_plain(wz, wy, az, ay)
+    }
+
+    #[inline(always)]
+    fn step_plain(&mut self, wz: f64, wy: f64, az: f64, ay: f64) {
         // Contact follows the pluck, not the phase of the control block.
         // The force can let go in just four samples. Keep its damper in
         // sync, including the first zero after release. No coefficient
@@ -1450,6 +1472,7 @@ impl GString {
     }
 
     /// The state's sums: the stretch dT and the bridge-end slopes.
+    #[inline(always)]
     fn sums(&mut self) {
         let (_, s2, z1, z3, y1, y3) = self.state_sums();
         self.dtm = 0.25 * self.ea * s2;
@@ -2240,6 +2263,37 @@ mod tests {
             for (w, sum) in w.iter().zip(together) {
                 assert_eq!(dot_rows([w], &a)[0].to_bits(), sum.to_bits(), "{k} modes");
             }
+        }
+    }
+
+    /// Whatever the machine has, a string that is plucked, buzzes on its
+    /// frets, is held to a harmonic and slides moves as the plain code says.
+    #[test]
+    fn a_wider_machine_plays_the_same_string() {
+        for (preset, index) in [(Preset::Steel, 5), (Preset::Nylon, 0)] {
+            let play = |step: fn(&mut GString, f64, f64, f64, f64)| -> Vec<u64> {
+                let mut s = string(preset, index);
+                s.set_action(0.3);
+                s.pluck(PluckSpec { r_contact: 2.0, ..pluck_at(0.12, 6.0, 1.2) });
+                let mut heard = Vec::new();
+                let mut buzzed = false;
+                for n in 0..12_000 {
+                    match n {
+                        3_000 => s.touch(Touch::Harmonic, 0.5 * s.length(), 0.01, 1.0),
+                        5_000 => s.lift_now(Touch::Harmonic),
+                        6_000 => s.slide_to(3.0, 0.05),
+                        _ => {}
+                    }
+                    let push = 1e-6 * (0.05 * n as f64).sin();
+                    step(&mut s, push, 0.0, 0.3 * push, -0.2 * push);
+                    buzzed |= s.contact_force() > 0.0;
+                    let (z, y) = s.bridge_force(0.0, 0.0);
+                    heard.extend([z.to_bits(), y.to_bits()]);
+                }
+                assert!(buzzed, "string {index} met no fret");
+                heard
+            };
+            assert!(play(GString::step) == play(GString::step_plain), "string {index}");
         }
     }
 
