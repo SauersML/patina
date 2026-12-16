@@ -175,8 +175,21 @@ fn sound(song: &Song, name: &str, channel: u16) -> Sound {
         .collect();
     let piano = instrument_for_channel(channel)
         .is_some_and(|i| matches!(song.instruments[i].kind, InstrumentKind::Piano(_)));
-    let caution =
-        piano.then_some("a chord on the piano can take longer than the sound can wait: it may crackle");
+    // On its preset a piano is strung before the audio starts. With one of these
+    // knobs turned, each key is strung again at its first note.
+    let restrung = song.events.iter().any(|e| {
+        matches!(
+            e.kind,
+            EventKind::Param {
+                param: Param::PnoDetune | Param::PnoCorda | Param::PnoDecay | Param::PnoStretch,
+                channel: c,
+                ..
+            } if c == channel || c == 0
+        )
+    });
+    let caution = (piano && restrung).then_some(
+        "off its preset, this piano strings each key at its first note: a chord of new ones may crackle",
+    );
     Sound { offer: Offer { name: name.to_string(), channel, caution }, downbeat }
 }
 
@@ -674,6 +687,24 @@ track glass fm_from=hum fm=2
             vm.note_on(note, 0.8);
             let peak = peak(&hear(&mut vm, 0.3));
             assert!(peak > 1e-3, "{line}: {peak}");
+        }
+    }
+
+    #[test]
+    fn only_a_restrung_piano_comes_with_a_warning() {
+        for (line, lane, warned) in [
+            ("piano", "", false),
+            ("piano=felt pno_tone=0.3", "", false),
+            ("piano pno_detune=1.7", "", true),
+            ("piano", "automate grand.pno_decay\n  0.5\n", true),
+            // (without a track's name it moves every piano)
+            ("piano", "automate pno_stretch\n  0.5\n", true),
+            ("additive", "automate pno_stretch\n  0.5\n", false),
+        ] {
+            let song = format!("track grand {line}\n  A3:1\ntrack other piano pno_corda=1\n  A3:1\n{lane}");
+            let mut song = parse_song_text(&song).unwrap();
+            let caution = twin(&mut song, "grand").unwrap().offer.caution;
+            assert_eq!(caution.is_some(), warned, "{line}, {lane:?}: {caution:?}");
         }
     }
 
