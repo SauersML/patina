@@ -718,6 +718,9 @@ struct Player {
     /// Since the last note that began from rest, s, and how that one swells in.
     since: f32,
     swell: (f32, f32),
+    /// How much the string still sounded when the stroke began, 0..1 (lab).
+    still: f32,
+    lab: [f32; 2],
     off: bool,
     damp: bool,
     /// How much shorter than its nominal length the ear asks the string to be.
@@ -1176,6 +1179,8 @@ impl Player {
             age: 1.0,
             since: 1.0,
             swell: (0.0, 1e-3),
+            still: 0.0,
+            lab: ["LAB_FOLLOW", "LAB_SWELL"].map(|k| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)),
             off: false,
             damp: false,
             trim: 0.012,
@@ -1311,6 +1316,13 @@ impl Player {
                         self.since = 0.0;
                         let loud = if c.fam == Family::Bass { *vel } else { under(c.dynamic, *vel) };
                         self.swell = if trem.is_none() { swell(c.fam, loud, *secs) } else { (0.0, 1e-3) };
+                        // The fundamental on the string now, against a bowed one's:
+                        // the ear holds half its amplitude, a bow at speed v and
+                        // place beta makes v / (pi beta) of it
+                        let full = [0.46, 0.44, 0.40, 0.36][c.fam as usize] * (0.10 + 0.90 * loud) / (std::f32::consts::PI * self.beta);
+                        let now = 2.0 * b.z2[0][l].hypot(b.z2[1][l]) / full;
+                        self.still = if self.lab[0] > 0.0 { (now / self.lab[0]).min(1.0) } else { 0.0 };
+                        self.swell.0 *= 1.0 - self.lab[1] * self.still;
                         self.dynamic = loud;
                     }
                     self.hair = 0.12 * self.rng.unipolar() * self.hair_len;
@@ -1502,7 +1514,8 @@ impl Player {
         let weight = if bass { 0.75 + 0.5 * d } else { 1.0 };
         let frac = press * near * (c.p.force / 0.68) * weight * if c.solo { 1.0 } else { self.press };
         let drawn = self.bowing && !bass && !c.bow_lane && self.turn.is_none() && self.trem.is_none();
-        let vf = if drawn { speed } else { vb.abs().max(0.25 * speed) };
+        let follows = vb.abs().max(0.25 * speed);
+        let vf = if drawn { speed + (follows - speed) * self.still } else { follows };
         // (a drawn lane holds its force whatever the speed: that is what it is for)
         let vf = if c.bow_lane { 0.25 * (vf / 0.25).clamp(0.4, 1.0 / press) } else { vf };
         let fb = frac * vf / (self.beta * (MU_S - MU_D)) * grip * lighten * bite;
