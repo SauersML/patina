@@ -3,7 +3,7 @@
 ## The window
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
-- **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard.
+- **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard. "Keys play" on the Drums page puts them on the keyboard, each on its usual MIDI note.
 - **With a song** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well.
 - Knobs, waveforms and the list of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
