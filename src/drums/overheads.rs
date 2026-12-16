@@ -22,8 +22,11 @@ pub(super) struct Sound {
     /// How much sooner soft hits fall away in the treble: a power of the
     /// hit. A crash darkens by itself, as less energy climbs.
     pub(super) dull: f32,
-    /// How much of the bell a full hit takes with it.
-    pub(super) lean: f32,
+    /// How far hits lean from the usual spot to the bell, 0..1: the softest
+    /// and a full one.
+    pub(super) lean: [f32; 2],
+    /// How many times stronger the bell's own lines ring than its rest.
+    pub(super) rings: f32,
     /// How well the usual spot wakes a mode, by its kHz.
     pub(super) spot: fn(f32) -> f32,
     pub(super) level: f32,
@@ -54,7 +57,8 @@ pub(super) const RIDE: Sound = Sound {
     stick: 5.4,
     stick_s: 0.003,
     dull: 0.3,
-    lean: 0.0,
+    lean: [0.0, 0.0],
+    rings: 4.0,
     spot: |_| 1.0,
     level: 0.44,
     pan: 0.3,
@@ -100,7 +104,8 @@ pub(super) const CRASH: Sound = Sound {
     stick: 0.5,
     stick_s: 0.003,
     dull: 0.0,
-    lean: 0.0,
+    lean: [0.0, 0.0],
+    rings: 4.0,
     // The thin edge gives way under the stick: a rounder push
     spot: |khz| 0.457 * khz.powf(-0.2),
     level: 0.5,
@@ -122,7 +127,7 @@ impl Overhead {
         let mut bell = plate.spot(|khz| at(BELL, khz));
         for khz in BELL_RINGS {
             let (group, lane) = plate.nearest(khz);
-            bell[group][lane] *= 4.0;
+            bell[group][lane] *= sound.rings;
         }
         Self {
             sound,
@@ -138,7 +143,8 @@ impl Overhead {
     pub(super) fn trigger(&mut self, vel: f32, bell: f32) {
         let hit = performance_gain(accent_of(vel));
         let reach = hit.max(0.01).powf(self.sound.dull);
-        let lean = bell.max(self.sound.lean * hit * hit);
+        let [soft, full] = self.sound.lean;
+        let lean = bell.max(soft + (full - soft) * hit * hit);
         let spot: Spot = std::array::from_fn(|g| {
             std::array::from_fn(|i| {
                 let bow = self.spot[g][i];
