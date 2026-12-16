@@ -13,6 +13,7 @@ mkdir -p "$app/Contents/MacOS"
 lipo -create -output "$app/Contents/MacOS/Patina" \
     target/aarch64-apple-darwin/release/patina target/x86_64-apple-darwin/release/patina
 printf 'APPL????' > "$app/Contents/PkgInfo"
+python3 -I scripts/thank_you_notes.py app "$app/Contents/Resources/licenses" aarch64-apple-darwin x86_64-apple-darwin
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

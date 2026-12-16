@@ -55,6 +55,7 @@ mkdir -p "$bundle/Contents/MacOS"
 if $ship; then
     lipo -create -output "$bundle/Contents/MacOS/Patina" \
         "target/aarch64-apple-darwin/$out/libpatina.dylib" "target/x86_64-apple-darwin/$out/libpatina.dylib"
+    python3 -I scripts/thank_you_notes.py au "$bundle/Contents/Resources/licenses" aarch64-apple-darwin x86_64-apple-darwin
 else
     cp "target/$out/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
 fi

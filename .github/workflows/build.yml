@@ -48,7 +48,7 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 build.rs | Cargo.toml | Cargo.lock | .cargo/* | bundler.toml | xtask/* | .github/workflows/build.yml) elsewhere=true ;;
-                src/au/* | src/editor.rs | src/raster.rs | src/plugin.rs | src/host_params.rs | src/song/params.rs | scripts/bundle-au.sh | scripts/remove.py) elsewhere=true ;;
+                src/au/* | src/editor.rs | src/raster.rs | src/plugin.rs | src/host_params.rs | src/song/params.rs | scripts/bundle-au.sh | scripts/remove.py | scripts/thank_you_notes.py) elsewhere=true ;;
                 src/lanes.rs | src/plate/kernel.rs) elsewhere=true ;;
               esac
             done <<< "$files"
@@ -92,6 +92,9 @@ jobs:
           ./clap-validator validate "$bundled/Patina.clap" --only-failed || failed=1
           xvfb-run -a ./pluginval --random-seed 909 --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" || failed=1
           exit $failed
+      # Everything built in, with the text of its licence: every download carries it
+      - run: python3 -I scripts/thank_you_notes.py plugin target/bundled/licenses
+        if: github.event_name != 'pull_request'
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'
         with:
@@ -99,6 +102,7 @@ jobs:
           path: |
             target/bundled/Patina.clap
             target/bundled/Patina.vst3
+            target/bundled/licenses
       # Patina without a DAW, one download per system on every build of main. Each is unpacked again and has to
       # play eight beats into a file (no window and no sound card here)
       - name: The app
@@ -106,7 +110,8 @@ jobs:
         run: |
           cargo build --release --bin patina
           scripts/oldest-linux.sh target/release/patina
-          tar -czf target/bundled/Patina-app-linux.tar.gz -C target/release patina
+          python3 -I scripts/thank_you_notes.py app target/release/licenses
+          tar -czf target/bundled/Patina-app-linux.tar.gz -C target/release patina licenses
           tar -xzf target/bundled/Patina-app-linux.tar.gz -C "$RUNNER_TEMP"
           scripts/plays.sh "$RUNNER_TEMP/patina"
       - uses: actions/upload-artifact@v4
@@ -158,9 +163,12 @@ jobs:
         run: |
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
           cargo xtask bundle-universal patina --release --no-default-features --features plugin
+          python3 -I scripts/thank_you_notes.py plugin target/bundled/licenses aarch64-apple-darwin x86_64-apple-darwin
       - name: Bundle
         if: matrix.name == 'windows'
-        run: cargo xtask bundle patina --release --no-default-features --features plugin
+        run: |
+          cargo xtask bundle patina --release --no-default-features --features plugin
+          python -I scripts/thank_you_notes.py plugin target/bundled/licenses
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
@@ -168,6 +176,7 @@ jobs:
           path: |
             target/bundled/Patina.clap
             target/bundled/Patina.vst3
+            target/bundled/licenses
       # Logic and GarageBand load nothing else. auval checks the plugin unpacked from this very zip; if it fails, no
       # release gets any file
       - name: Audio Unit (universal, zipped, then validated)
@@ -191,7 +200,8 @@ jobs:
         shell: bash
         run: |
           cargo build --release --bin patina
-          (cd target/release && 7z a -tzip ../bundled/Patina-app-windows.zip patina.exe)
+          python -I scripts/thank_you_notes.py app target/release/licenses
+          (cd target/release && 7z a -tzip ../bundled/Patina-app-windows.zip patina.exe licenses)
           7z x "-o$RUNNER_TEMP" target/bundled/Patina-app-windows.zip
           scripts/plays.sh "$RUNNER_TEMP/patina.exe"
       - uses: actions/upload-artifact@v4
