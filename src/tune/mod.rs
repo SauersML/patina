@@ -19,6 +19,7 @@
 //               melody on the track, or an edit), how much of the drift
 //               and vibrato to keep, the transition into it, formant,
 //               gain, where it starts and ends in the output
+//   follow.rs   which written note each sung one is
 //   resynth.rs  TD-PSOLA on the take's own periods: new pitch curve and
 //               time map, the throat kept
 //   check.rs    the result re-tracked and measured against the plan
@@ -34,10 +35,12 @@
 
 pub mod check;
 pub mod cli;
+pub mod follow;
 pub mod notes;
 pub mod pyin;
 pub mod resynth;
 
+use follow::{Found, Part};
 use notes::{Curves, Cuts, Note};
 use pyin::PitchTrack;
 use resynth::{Mark, TimeMap};
@@ -676,6 +679,77 @@ fn to_grid(notes: &[Note], lines: &[f64], amount: f64) -> (Vec<(f64, f64)>, Vec<
     }
 }
 
+/// The first few of these notes, for a message.
+fn some_of(notes: &[usize]) -> String {
+    let named: Vec<String> = notes.iter().take(8).map(|k| k.to_string()).collect();
+    match notes.len() {
+        0..=8 => named.join(", "),
+        n => format!("{} and {} more", named.join(", "), n - 8),
+    }
+}
+
+/// Say which notes (from 1) have no written one to go to, and which of two
+/// reasons it is: nobody wrote it (`nowhere`), or that isn't clear.
+fn left_alone(what: &str, which: &[usize], nowhere: impl Fn(usize) -> bool, warnings: &mut Vec<String>) {
+    let (new, unclear): (Vec<usize>, Vec<usize>) = which.iter().partition(|&&k| nowhere(k));
+    for (notes, why) in [(unclear, "no written note is clearly its own"), (new, "written nowhere")] {
+        if !notes.is_empty() {
+            warnings.push(format!("tune: {} for {}: {}", what, some_of(&notes), why));
+        }
+    }
+}
+
+/// Where every onset goes with a written melody, `amount` of the way, and the
+/// notes (from 1) that stay because no written one is clearly theirs.
+///
+/// A note that begins a written one goes to it. Its further pieces move along
+/// between the notes around them, and so does what nobody wrote if it is
+/// slurred to them. Any other note stays where it was sung, or goes to its
+/// place on the grid (`placed`), unless a neighbour has moved past that.
+fn to_melody(
+    notes: &[Note],
+    found: &[Found],
+    melody: &[Written],
+    amount: f64,
+    placed: Option<&[(f64, f64)]>,
+) -> (Vec<f64>, Vec<usize>) {
+    // sung in one breath with something written
+    let slurred = |k: usize| {
+        let from = (1..=k).rev().find(|&i| !notes[i].joined).unwrap_or(0);
+        let to = (k + 1..notes.len()).find(|&i| !notes[i].joined).unwrap_or(notes.len());
+        found[from..to].iter().any(|f| f.part != Part::Unwritten)
+    };
+    let mut goes: Vec<Option<f64>> = notes
+        .iter()
+        .zip(found)
+        .map(|(n, f)| match f.part {
+            Part::Begins(i) if f.place => Some(n.start + amount * (melody[i].start - n.start)),
+            _ => None,
+        })
+        .collect();
+    let mut lost = Vec::new();
+    let mut before = f64::NEG_INFINITY;
+    for (k, n) in notes.iter().enumerate() {
+        // (nobody can sing two written notes that begin together)
+        goes[k] = goes[k].filter(|at| before + SHORTEST <= *at);
+        let along = found[k].place && (matches!(found[k].part, Part::Goes(_)) || slurred(k));
+        if goes[k].is_none() && !along {
+            let at = placed.map_or(n.start, |p| p[k].0);
+            let after = goes[k + 1..].iter().flatten().next().copied().unwrap_or(f64::INFINITY);
+            if before + SHORTEST <= at && at + SHORTEST <= after {
+                goes[k] = Some(at);
+            }
+            if placed.is_none() {
+                lost.push(k + 1);
+            }
+        }
+        before = goes[k].unwrap_or(before);
+    }
+    let knots = goes.iter().zip(notes).filter_map(|(at, n)| at.map(|at| (at, n.start))).collect();
+    let map = TimeMap { knots };
+    (notes.iter().map(|n| map.to_out(n.start)).collect(), lost)
+}
+
 /// Decide every note's plan. `secs_per_beat(take_secs)` is the song's
 /// beat length where the take is at that moment.
 pub fn plan(
@@ -688,36 +762,13 @@ pub fn plan(
     for (sel, _) in &req.edits {
         warnings.extend(sel.missing(notes));
     }
-    // the written note each sung note sings: most overlap, else nearest onset within 250 ms
-    let written: Vec<Option<usize>> = notes
-        .iter()
-        .map(|n| {
-            let mut best = None;
-            let mut best_ov = 0.0;
-            for (i, w) in req.melody.iter().enumerate() {
-                let ov = n.end.min(w.end) - n.start.max(w.start);
-                if ov > best_ov {
-                    best_ov = ov;
-                    best = Some(i);
-                }
-            }
-            best.or_else(|| {
-                req.melody
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| (i, (w.start - n.start).abs()))
-                    .filter(|x| x.1 < 0.25)
-                    .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-                    .map(|x| x.0)
-            })
-        })
-        .collect();
+    let found = follow::follow(notes, &req.melody);
     let timing = req.timing.unwrap_or(if req.grid.is_some() { 1.0 } else { 0.0 });
     let on_grid = (!req.grid_lines.is_empty()).then(|| to_grid(notes, &req.grid_lines, timing));
     if let Some((_, left)) = &on_grid {
         // (a written note goes where it is written all the same)
-        let stay = |(n, w): &(&Note, &Option<usize>)| w.is_none() && left.contains(&n.start);
-        let count = notes.iter().zip(&written).filter(stay).count();
+        let stay = |(n, f): &(&Note, &Found)| f.part == Part::Unwritten && left.contains(&n.start);
+        let count = notes.iter().zip(&found).filter(stay).count();
         if count > 0 {
             warnings.push(format!(
                 "tune: {} onsets stay where they were sung: the grid would stretch a note too far",
@@ -725,9 +776,18 @@ pub fn plan(
             ));
         }
     }
+    let placed = on_grid.map(|(placed, _)| placed);
+    let mut onsets = None;
+    if timing > 0.0 && !req.melody.is_empty() {
+        let (starts, lost) = to_melody(notes, &found, &req.melody, timing, placed.as_deref());
+        onsets = Some(starts);
+        left_alone("time as sung", &lost, |k| found[k - 1].place, &mut warnings);
+    }
     let mut plans: Vec<Plan> = Vec::with_capacity(notes.len());
     // what the hand asks of each note's time: later by, and how long, beats
     let mut by_hand = Vec::with_capacity(notes.len());
+    // notes whose pitch no written one says
+    let mut alone = Vec::with_capacity(notes.len());
     for (k, n) in notes.iter().enumerate() {
         let mut s = req.defaults.clone();
         for (sel, e) in &req.edits {
@@ -735,16 +795,22 @@ pub fn plan(
                 s = e.over(&s);
             }
         }
+        // the written note that is clearly its own
+        let own = match found[k].part {
+            Part::Begins(i) | Part::Goes(i) if found[k].pitch => Some(i),
+            _ => None,
+        };
         let (target, why) = match s.pitch {
             Some(PitchSet::To(c)) => (c, "set"),
             Some(PitchSet::By(d)) => (n.center + d, "set"),
             Some(PitchSet::Keep) => (n.center, "keep"),
-            None => match (written[k], &req.scale) {
+            None => match (own, &req.scale) {
                 (Some(i), _) => (req.melody[i].cents, "melody"),
                 (None, Some(sc)) => (sc.snap(n.center), "scale"),
                 (None, None) => (n.center, "keep"),
             },
         };
+        alone.push(!req.melody.is_empty() && s.pitch.is_none() && own.is_none());
         // an explicit pitch is where the note goes; `correct` scales a
         // snap (scale or melody)
         let amount = match why {
@@ -764,24 +830,11 @@ pub fn plan(
             out_start: n.start,
             out_end: n.end,
         });
-        // timing: onsets toward the written melody (first sung note of a
-        // written one), or the grid where nothing is written
-        let first_of_written = written[k].is_some() && (k == 0 || written[k - 1] != written[k]);
-        let p = plans.last_mut().unwrap();
-        if written[k].is_none() {
-            if let Some((placed, _)) = &on_grid {
-                (p.out_start, p.out_end) = placed[k];
-            }
-        } else if timing > 0.0 && first_of_written {
-            let w = req.melody[written[k].unwrap()];
-            let d = timing * (w.start - n.start);
-            p.out_start += d;
-            p.out_end += d;
-        } else if timing > 0.0 && k > 0 {
-            // a later piece of the same written note rides with the first
-            let d = plans[k - 1].out_start - notes[k - 1].start;
-            plans[k].out_start += d;
-            plans[k].out_end += d;
+        let p = &mut plans[k];
+        if let Some(starts) = &onsets {
+            (p.out_start, p.out_end) = (starts[k], starts[k] + n.len());
+        } else if let Some(placed) = &placed {
+            (p.out_start, p.out_end) = placed[k];
         }
         by_hand.push((s.shift, s.len));
     }
@@ -811,7 +864,7 @@ pub fn plan(
     // moves with its neighbours, by the mean of their moves.
     for k in 0..plans.len() {
         let n = &notes[k];
-        let snapped = matches!(plans[k].why, "scale" | "melody");
+        let snapped = matches!(plans[k].why, "scale" | "melody") || alone[k];
         let next_joined = k + 1 < notes.len() && notes[k + 1].joined;
         if !snapped || n.len() >= 0.1 || !(n.joined || next_joined) {
             continue;
@@ -830,7 +883,11 @@ pub fn plan(
         };
         plans[k].to = plans[k].from + d;
         plans[k].why = "glide";
+        alone[k] = false;
     }
+    let alone: Vec<usize> = (0..notes.len()).filter(|&k| alone[k]).map(|k| k + 1).collect();
+    let pitch = if req.scale.is_some() { "pitch by the scale" } else { "pitch as sung" };
+    left_alone(pitch, &alone, |k| found[k - 1].pitch, &mut warnings);
     // legato pairs stay joined: a moved onset moves the note before's end
     for k in 1..plans.len() {
         if notes[k].joined {
@@ -1855,8 +1912,8 @@ mod tests {
         assert!(near(plans[0].out_start, 0.28) && near(plans[1].out_start, 1.0), "{:?}", plans);
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
         // both written: they go there, and no onset stays
-        let written = |(start, end)| Written { start, end, cents: 6000.0 };
-        req.melody = vec![written((0.0, 1.0)), written((1.0, 2.0))];
+        let written = |start, end| Written { start, end, cents: held.notes[0].center };
+        req.melody = vec![written(0.0, 1.0), written(1.0, 2.0)];
         let (plans, warnings) = plan(&held, &req, &|_| 0.5);
         assert!(near(plans[0].out_start, 0.0) && near(plans[1].out_start, 1.0), "{:?}", plans);
         assert!(warnings.is_empty(), "{:?}", warnings);
@@ -1872,6 +1929,165 @@ mod tests {
         let plans = &song.vocals[0].result.as_ref().unwrap().corrected.plans;
         assert!(near(plans[0].out_start, 0.25), "{:?}", plans);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Notes sung from, to, at so many cents; slurred if they touch.
+    fn sung(notes: &[(f64, f64, f64)]) -> Analysis {
+        let mut an = analyze(&close_pair(24000.0), 24000);
+        let one = an.notes[0].clone();
+        let note = |k: usize| {
+            let (start, end, center) = notes[k];
+            Note { start, end, center, joined: k > 0 && notes[k - 1].1 == start, ..one.clone() }
+        };
+        an.notes = (0..notes.len()).map(note).collect();
+        an
+    }
+
+    fn with_melody(notes: &[(f64, f64, f64)], timing: Option<f64>) -> Request {
+        let melody = notes.iter().map(|&(start, end, cents)| Written { start, end, cents }).collect();
+        Request { melody, timing, ..Default::default() }
+    }
+
+    #[test]
+    fn a_late_singer_goes_to_their_own_notes() {
+        // 130 ms late, so that each note is sung over the next one's place
+        let melody = [(0.0, 0.2, 6000.0), (0.2, 0.4, 6200.0), (0.4, 0.6, 6400.0), (0.6, 0.8, 6500.0)];
+        let an = sung(&melody.map(|(from, to, cents)| (from + 0.13, to + 0.13, cents + 20.0)));
+        for timing in [None, Some(1.0)] {
+            let (plans, warnings) = plan(&an, &with_melody(&melody, timing), &|_| 0.5);
+            assert!(warnings.is_empty(), "{:?}", warnings);
+            for (p, w) in plans.iter().zip(&melody) {
+                assert_eq!(p.to, w.2, "{:?}", plans);
+                let start = if timing.is_some() { w.0 } else { w.0 + 0.13 };
+                assert!((p.out_start - start).abs() < 1e-9, "{:?}", plans);
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_that_could_be_either_stays_and_is_named() {
+        // the first is as far from one written note as from the other
+        let melody = [(0.0, 0.2, 6000.0), (0.4, 0.6, 6000.0), (1.1, 1.3, 6200.0)];
+        let an = sung(&[(0.2, 0.4, 6000.0), (1.0, 1.2, 6200.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!((plans[0].out_start - 0.2).abs() < 1e-9 && (plans[1].out_start - 1.1).abs() < 1e-9, "{:?}", plans);
+        assert_eq!(warnings, ["tune: time as sung for 1: no written note is clearly its own"]);
+        assert!(plans[0].to == 6000.0 && plans[1].to == 6200.0, "{:?}", plans);
+        // without timing= there is nothing to say
+        assert!(plan(&an, &with_melody(&melody, None), &|_| 0.5).1.is_empty());
+        // between two pitches it keeps its own, goes to the scale if there is
+        // one, and where a hand puts it
+        let melody = [(0.0, 0.2, 6000.0), (0.4, 0.6, 6200.0)];
+        let an = sung(&[(0.2, 0.4, 6104.0)]);
+        let mut req = with_melody(&melody, Some(1.0));
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(plans[0].to == 6104.0 && plans[0].out_start == 0.2, "{:?}", plans);
+        assert_eq!(warnings[1..], ["tune: pitch as sung for 1: no written note is clearly its own"]);
+        req.scale = Some(Scale::parse("chromatic").unwrap());
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(plans[0].to == 6100.0 && plans[0].out_start == 0.2, "{:?}", plans);
+        assert_eq!(warnings[1..], ["tune: pitch by the scale for 1: no written note is clearly its own"]);
+        req.read_line("1 pitch=D4").unwrap();
+        let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+        assert!(plans[0].to == 6200.0 && warnings.len() == 1, "{:?} {:?}", plans, warnings);
+    }
+
+    /// Four written notes; sung 60 ms late and 20 cents flat.
+    const PHRASE: [(f64, f64, f64); 4] = [(0.0, 0.5, 6000.0), (0.5, 1.0, 6400.0), (1.0, 1.5, 6700.0), (1.5, 2.0, 6500.0)];
+
+    /// Of `plans`, these sing the written notes: at their pitch and time.
+    fn sing_the_phrase(plans: &[Plan], which: &[(usize, usize)]) {
+        for &(k, i) in which {
+            assert_eq!(plans[k].to, PHRASE[i].2, "note {}: {:?}", k + 1, plans);
+            assert!((plans[k].out_start - PHRASE[i].0).abs() < 1e-9, "note {}: {:?}", k + 1, plans);
+        }
+    }
+
+    #[test]
+    fn a_run_that_nobody_wrote_stays_a_run() {
+        // from the second note down to the third, slurred
+        let an = sung(&[
+            (0.06, 0.56, 5980.0),
+            (0.56, 0.72, 6380.0),
+            (0.72, 0.88, 6180.0),
+            (0.88, 1.06, 5880.0),
+            (1.06, 1.56, 6680.0),
+            (1.56, 2.0, 6480.0),
+        ]);
+        let mut req = with_melody(&PHRASE, Some(1.0));
+        for (scale, run) in [(None, [6180.0, 5880.0]), (Some("C:major"), [6200.0, 5900.0])] {
+            req.scale = scale.map(|s| Scale::parse(s).unwrap());
+            let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+            sing_the_phrase(&plans, &[(0, 0), (1, 1), (4, 2), (5, 3)]);
+            assert_eq!([plans[2].to, plans[3].to], run, "{:?}", plans);
+            assert!(plans.windows(2).all(|p| p[0].out_start + 0.1 < p[1].out_start), "{:?}", plans);
+            assert!(warnings.len() == 1 && warnings[0].contains(" for 3, 4: "), "{:?}", warnings);
+        }
+    }
+
+    #[test]
+    fn a_note_sung_twice_shifts_nobody() {
+        // two syllables on the third written note
+        let an = sung(&[
+            (0.06, 0.56, 5980.0),
+            (0.56, 1.06, 6380.0),
+            (1.06, 1.25, 6680.0),
+            (1.31, 1.5, 6690.0),
+            (1.56, 2.0, 6480.0),
+        ]);
+        let (plans, warnings) = plan(&an, &with_melody(&PHRASE, Some(1.0)), &|_| 0.5);
+        sing_the_phrase(&plans, &[(0, 0), (1, 1), (2, 2), (4, 3)]);
+        assert!(plans[3].to == 6700.0 && (plans[3].out_start - 1.25).abs() < 1e-9, "{:?}", plans);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+    }
+
+    #[test]
+    fn what_is_left_out_shifts_nobody() {
+        // the second note, and then a whole line two seconds later
+        let line = |at: f64| PHRASE.map(|(from, to, cents)| (from + at, to + at, cents));
+        let melody = [PHRASE, line(2.0), line(4.0)].concat();
+        let an = sung(&[
+            (0.06, 0.9, 5980.0),
+            (1.06, 1.56, 6680.0),
+            (1.56, 2.0, 6480.0),
+            (4.06, 4.56, 5980.0),
+            (4.56, 5.06, 6380.0),
+        ]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        sing_the_phrase(&plans[..3], &[(0, 0), (1, 2), (2, 3)]);
+        for (p, w) in plans[3..].iter().zip(&melody[8..]) {
+            assert!(p.to == w.2 && (p.out_start - w.0).abs() < 1e-9, "{:?}", plans);
+        }
+        assert!(warnings.is_empty(), "{:?}", warnings);
+    }
+
+    #[test]
+    fn pieces_of_a_note_move_along_between_the_notes_around_them() {
+        let melody = [(0.1, 0.5, 6000.0), (0.6, 1.0, 6300.0)];
+        let an = sung(&[(0.0, 0.4, 6000.0), (0.4, 0.48, 6050.0), (0.48, 0.9, 6300.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        let want = [0.1, 0.1 + 0.4 * 0.5 / 0.48, 0.6];
+        for (p, want) in plans.iter().zip(want) {
+            assert!((p.out_start - want).abs() < 1e-9, "{:?}", plans);
+        }
+        // a verse that nobody wrote down stays, whatever happens before it
+        let an = sung(&[(0.0, 0.4, 6000.0), (0.5, 0.9, 6300.0), (9.0, 9.3, 6500.0), (9.3, 9.8, 6400.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!(plans[2].out_start == 9.0 && (plans[3].out_start - 9.3).abs() < 1e-9, "{:?}", plans);
+        assert!(plans[2].to == 6500.0 && plans[3].to == 6400.0, "{:?}", plans);
+        assert_eq!(warnings, ["tune: time as sung for 3, 4: written nowhere", "tune: pitch as sung for 3, 4: written nowhere"]);
+    }
+
+    #[test]
+    fn a_written_chord_squashes_no_note() {
+        let melody = [(0.0, 0.5, 6000.0), (0.0, 0.5, 6400.0), (1.0, 1.5, 6000.0)];
+        let an = sung(&[(0.02, 0.4, 6000.0), (0.4, 0.8, 6400.0), (1.0, 1.4, 6000.0)]);
+        let (plans, warnings) = plan(&an, &with_melody(&melody, Some(1.0)), &|_| 0.5);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        for (p, want) in plans.iter().zip([0.0, 0.38 / 0.98, 1.0]) {
+            assert!((p.out_start - want).abs() < 1e-9, "{:?}", plans);
+        }
     }
 
     #[test]

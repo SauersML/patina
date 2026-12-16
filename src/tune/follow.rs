@@ -1,0 +1,398 @@
+// src/tune/follow.rs
+//
+// Which written note is each sung one? One by one that can't be told: a singer
+// who is late by half a short note overlaps the next one more than their own.
+// So all notes are read together and in order, the way one follows a singer in
+// the score (dynamic programming, as in Dannenberg, "An On-Line Algorithm for
+// Real-Time Accompaniment", ICMC 1984). A written note is begun once at most.
+// It may be sung in several pieces, nobody may have sung it, and a sung note
+// may be written nowhere: each has its price, and the cheapest reading of the
+// whole take counts.
+//
+// The prices are natural logarithms of odds: a reading that costs 1 more is
+// about three times less likely. What every other reading costs for a note
+// says how clear its own is.
+
+use super::notes::Note;
+use super::Written;
+
+/// A singer is about this far from the beat, seconds, ...
+const LATE_S: f64 = 0.1;
+/// ... and this far from the pitch, cents.
+const OFF_CENTS: f64 = 50.0;
+/// A wrong pitch costs no more than this: the tuner is there to correct it.
+const WRONG_PITCH: f64 = 3.0;
+/// A shorter note hardly shows its pitch, seconds.
+const SHORT_S: f64 = 0.15;
+/// A sung note that is written nowhere; one shorter than `SHORT_S` is cheaper,
+/// down to half.
+const UNWRITTEN: f64 = 3.5;
+/// A written note that nobody sang, or that the tuner didn't hear.
+const UNSUNG: f64 = 3.0;
+/// One more piece of a written note, and one that doesn't follow it legato.
+const PIECE: f64 = 1.2;
+const APART: f64 = 0.4;
+/// Something is clear if every reading that says otherwise costs so much more.
+const CLEAR: f64 = 1.0;
+/// Nobody is this far off, seconds.
+const REACH_S: f64 = 1.0;
+
+/// What a sung note is in the written melody.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// It begins this written note.
+    Begins(usize),
+    /// It is one more piece of this one.
+    Goes(usize),
+    Unwritten,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Found {
+    pub part: Part,
+    /// No reading that would put it elsewhere is nearly as good, ...
+    pub place: bool,
+    /// ... and none that would give it another pitch.
+    pub pitch: bool,
+}
+
+/// Whether the written note begun last may go on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Over,
+    /// The last sung note was part of it.
+    Sung,
+    /// Something unwritten came since.
+    Paused,
+}
+
+/// How many written notes are over or begun, and whether the last may go on.
+type State = (usize, Held);
+
+/// Half the square up to 1, then straight on: far off is not absurd.
+fn rising(x: f64) -> f64 {
+    let x = x.abs();
+    if x <= 1.0 {
+        0.5 * x * x
+    } else {
+        x - 0.5
+    }
+}
+
+/// (Sung in another octave a melody is still the same.)
+fn off_pitch(cents: f64) -> f64 {
+    let cents = (cents + 600.0).rem_euclid(1200.0) - 600.0;
+    rising(cents / OFF_CENTS).min(WRONG_PITCH)
+}
+
+struct Score<'a> {
+    notes: &'a [Note],
+    melody: &'a [Written],
+}
+
+impl Score<'_> {
+    /// How much of its pitch a sung note shows, 0..1.
+    fn shows(&self, i: usize) -> f64 {
+        (self.notes[i].len() / SHORT_S).min(1.0)
+    }
+
+    fn begins(&self, i: usize, j: usize) -> f64 {
+        let (n, w) = (&self.notes[i], &self.melody[j]);
+        rising((n.start - w.start) / LATE_S) + self.shows(i) * off_pitch(n.center - w.cents)
+    }
+
+    fn goes(&self, i: usize, j: usize, held: Held) -> f64 {
+        let (n, w) = (&self.notes[i], &self.melody[j]);
+        let mut pitch = off_pitch(n.center - w.cents);
+        if held == Held::Sung {
+            // (pieces of one note have the same pitch, right or wrong)
+            pitch = pitch.min(off_pitch(n.center - self.notes[i - 1].center));
+        }
+        let over = rising((n.start - w.end).max(0.0) / LATE_S);
+        PIECE + if n.joined { 0.0 } else { APART } + over + self.shows(i) * pitch
+    }
+
+    fn unwritten(&self, i: usize) -> f64 {
+        0.5 * UNWRITTEN * (1.0 + self.shows(i))
+    }
+
+    /// What sung note `i` can be in a state: its price, and the state after it.
+    fn choices(&self, i: usize, (j, held): State) -> impl Iterator<Item = (Part, f64, State)> {
+        let begins = (j < self.melody.len()).then(|| (Part::Begins(j), self.begins(i, j), (j + 1, Held::Sung)));
+        let goes = (held != Held::Over && i > 0 && j > 0)
+            .then(|| (Part::Goes(j - 1), self.goes(i, j - 1, held), (j, Held::Sung)));
+        let after = if held == Held::Over { Held::Over } else { Held::Paused };
+        let unwritten = (Part::Unwritten, self.unwritten(i), (j, after));
+        [begins, goes, Some(unwritten)].into_iter().flatten()
+    }
+
+    /// The states between sung note `i - 1` and `i`, all at an infinite price:
+    /// only written notes within `REACH_S` of the two can be begun or missed.
+    fn row(&self, i: usize) -> Row {
+        let from = match i {
+            0 => 0,
+            _ => self.melody.partition_point(|w| w.start < self.notes[i - 1].start - REACH_S),
+        };
+        let to = match self.notes.get(i) {
+            None => self.melody.len(),
+            Some(n) => self.melody.partition_point(|w| w.start <= n.start + REACH_S),
+        };
+        Row { from, prices: vec![[f64::INFINITY; 3]; to - from + 1] }
+    }
+}
+
+/// The best price for every state.
+struct Row {
+    from: usize,
+    prices: Vec<[f64; 3]>,
+}
+
+impl Row {
+    fn states(&self) -> impl DoubleEndedIterator<Item = State> {
+        let from = self.from;
+        let held = [Held::Over, Held::Sung, Held::Paused];
+        (0..3 * self.prices.len()).map(move |k| (from + k / 3, held[k % 3]))
+    }
+
+    fn at(&self, (j, held): State) -> f64 {
+        self.prices.get(j.wrapping_sub(self.from)).map_or(f64::INFINITY, |p| p[held as usize])
+    }
+
+    fn offer(&mut self, (j, held): State, price: f64) {
+        if let Some(p) = self.prices.get_mut(j.wrapping_sub(self.from)) {
+            p[held as usize] = p[held as usize].min(price);
+        }
+    }
+}
+
+/// Read `notes` in `melody`; both are in order of their starts.
+pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
+    let score = Score { notes, melody };
+    let n = notes.len();
+    // up to every state from the beginning, and from there to the end
+    let mut come: Vec<Row> = (0..=n).map(|i| score.row(i)).collect();
+    let mut rest: Vec<Row> = (0..=n).map(|i| score.row(i)).collect();
+    come[0].offer((0, Held::Over), 0.0);
+    for i in 0..=n {
+        let row = &mut come[i];
+        for state in row.states() {
+            let price = row.at(state) + UNSUNG;
+            row.offer((state.0 + 1, Held::Over), price);
+        }
+        if i < n {
+            for state in come[i].states() {
+                let price = come[i].at(state);
+                for (_, more, next) in score.choices(i, state) {
+                    come[i + 1].offer(next, price + more);
+                }
+            }
+        }
+    }
+    for i in (0..=n).rev() {
+        for state in rest[i].states().rev() {
+            if i < n {
+                for (_, more, next) in score.choices(i, state) {
+                    let price = more + rest[i + 1].at(next);
+                    rest[i].offer(state, price);
+                }
+            } else if state.0 == melody.len() {
+                rest[i].offer(state, 0.0);
+            }
+            let price = UNSUNG + rest[i].at((state.0 + 1, Held::Over));
+            rest[i].offer(state, price);
+        }
+    }
+    (0..n)
+        .map(|i| {
+            // the cheapest reading of the take for each thing this note can be
+            let mut readings: Vec<(Part, f64)> = Vec::new();
+            for state in come[i].states() {
+                for (part, more, next) in score.choices(i, state) {
+                    let price = come[i].at(state) + more + rest[i + 1].at(next);
+                    match readings.iter_mut().find(|r| r.0 == part) {
+                        Some(r) => r.1 = r.1.min(price),
+                        None => readings.push((part, price)),
+                    }
+                }
+            }
+            judge(&readings, melody)
+        })
+        .collect()
+}
+
+/// The cheapest of a note's readings, and what is clear about it.
+fn judge(readings: &[(Part, f64)], melody: &[Written]) -> Found {
+    let &(part, price) = readings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).expect("a note can be unwritten");
+    let near = || readings.iter().filter(move |r| r.1 < price + CLEAR).map(|r| r.0);
+    // (a piece and an unwritten note have no place of their own)
+    let place = |p: Part| match p {
+        Part::Begins(j) => Some(j),
+        _ => None,
+    };
+    let pitch = |p: Part| match p {
+        Part::Begins(j) | Part::Goes(j) => Some(melody[j].cents),
+        Part::Unwritten => None,
+    };
+    Found {
+        part,
+        place: near().all(|p| place(p) == place(part)),
+        pitch: near().all(|p| pitch(p) == pitch(part)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::Rng;
+    use Part::*;
+
+    /// A sung note: from, to, cents; joined to the one before if they touch.
+    fn sung(notes: &[(f64, f64, f64)]) -> Vec<Note> {
+        let note = |k: usize| {
+            let (start, end, center) = notes[k];
+            Note {
+                a: (200.0 * start) as usize,
+                b: (200.0 * end) as usize,
+                start,
+                end,
+                center,
+                drift: 0.0,
+                vibrato: None,
+                level_db: -20.0,
+                joined: k > 0 && start - notes[k - 1].1 < 1e-9,
+            }
+        };
+        (0..notes.len()).map(note).collect()
+    }
+
+    fn written(notes: &[(f64, f64, f64)]) -> Vec<Written> {
+        notes.iter().map(|&(start, end, cents)| Written { start, end, cents }).collect()
+    }
+
+    fn parts(found: &[Found]) -> Vec<Part> {
+        assert!(found.iter().all(|f| f.place), "{:?}", found);
+        found.iter().map(|f| f.part).collect()
+    }
+
+    #[test]
+    fn a_late_run_is_read_note_for_note() {
+        // each of them overlaps the written note after its own the most
+        let melody = [(0.0, 0.2, 6000.0), (0.2, 0.4, 6200.0), (0.4, 0.6, 6400.0), (0.6, 0.8, 6500.0)];
+        let late = melody.map(|(a, b, c)| (a + 0.13, b + 0.13, c - 20.0));
+        let all = vec![Begins(0), Begins(1), Begins(2), Begins(3)];
+        assert_eq!(parts(&follow(&sung(&late), &written(&melody))), all);
+        // an octave lower, too
+        let low = late.map(|(a, b, c)| (a, b, c - 1200.0));
+        assert_eq!(parts(&follow(&sung(&low), &written(&melody))), all);
+        // and on one pitch, where only the order can tell
+        let flat = melody.map(|(a, b, _)| (a, b, 6000.0));
+        let late = late.map(|(a, b, _)| (a, b, 6000.0));
+        assert_eq!(parts(&follow(&sung(&late), &written(&flat))), all);
+    }
+
+    #[test]
+    fn a_note_in_two_pieces_is_one_and_a_ghost_is_none() {
+        let melody = written(&[(0.0, 1.0, 6000.0), (1.0, 2.0, 6300.0)]);
+        // the first is heard as two, and between them and the second squeaks
+        // something short
+        let notes = sung(&[(0.05, 0.4, 6010.0), (0.4, 0.7, 5985.0), (0.78, 0.82, 7600.0), (1.06, 1.9, 6290.0)]);
+        assert_eq!(parts(&follow(&notes, &melody)), vec![Begins(0), Goes(0), Unwritten, Begins(1)]);
+        // a wrong pitch held in two pieces is one wrong note, but a semitone
+        // up from the right one can be meant
+        let wrong = follow(&sung(&[(0.05, 0.4, 6310.0), (0.4, 0.9, 6300.0)]), &melody[..1]);
+        assert!(parts(&wrong) == [Begins(0), Goes(0)] && wrong.iter().all(|f| f.pitch), "{:?}", wrong);
+        let up = follow(&sung(&[(0.05, 0.4, 6000.0), (0.4, 0.9, 6100.0)]), &melody[..1]);
+        assert!(up[0].pitch && !up[1].pitch, "{:?}", up);
+    }
+
+    #[test]
+    fn a_missing_note_shifts_nobody() {
+        let melody = [(0.0, 0.25, 6000.0), (0.25, 0.5, 6000.0), (0.5, 0.75, 6200.0), (0.75, 1.0, 6000.0)];
+        // the tuner heard the first two as one
+        let notes = sung(&[(0.04, 0.55, 6000.0), (0.55, 0.8, 6190.0), (0.8, 1.05, 6005.0)]);
+        assert_eq!(parts(&follow(&notes, &written(&melody))), vec![Begins(0), Begins(2), Begins(3)]);
+        // nothing sung, nothing written, and a verse that nobody wrote down
+        assert!(follow(&[], &written(&melody)).is_empty());
+        assert_eq!(parts(&follow(&notes, &[])), vec![Unwritten; 3]);
+        let later = melody.map(|(a, b, c)| (a + 60.0, b + 60.0, c));
+        assert_eq!(parts(&follow(&notes, &written(&later))), vec![Unwritten; 3]);
+    }
+
+    #[test]
+    fn a_note_between_two_is_not_clear() {
+        let melody = written(&[(0.0, 0.2, 6000.0), (0.4, 0.6, 6000.0)]);
+        let one = |start: f64| follow(&sung(&[(start, start + 0.2, 6000.0)]), &melody)[0];
+        // (both have the same pitch)
+        assert!(!one(0.2).place && one(0.2).pitch);
+        assert_eq!(one(0.05), Found { part: Begins(0), place: true, pitch: true });
+        assert_eq!(one(0.35), Found { part: Begins(1), place: true, pitch: true });
+        let melody = written(&[(0.0, 0.2, 6000.0), (0.4, 0.6, 6200.0)]);
+        let between = follow(&sung(&[(0.2, 0.4, 6100.0)]), &melody)[0];
+        assert!(!between.place && !between.pitch, "{:?}", between);
+    }
+
+    /// Every reading there is, tried one after another.
+    fn try_all(
+        score: &Score,
+        state: State,
+        price: f64,
+        so_far: &mut Vec<Part>,
+        all: &mut Vec<(Vec<Part>, f64)>,
+    ) {
+        let i = so_far.len();
+        if i == score.notes.len() {
+            all.push((so_far.clone(), price + UNSUNG * (score.melody.len() - state.0) as f64));
+            return;
+        }
+        for j in state.0..=score.melody.len() {
+            let missed = UNSUNG * (j - state.0) as f64;
+            let state = if j == state.0 { state } else { (j, Held::Over) };
+            for (part, more, next) in score.choices(i, state) {
+                so_far.push(part);
+                try_all(score, next, price + missed + more, so_far, all);
+                so_far.pop();
+            }
+        }
+    }
+
+    #[test]
+    fn no_reading_is_better_than_the_one_found() {
+        let mut rng = Rng::new(5);
+        let mut unclear = 0;
+        for _ in 0..200 {
+            let mut some = |most: f64| -> Vec<(f64, f64, f64)> {
+                let mut at = 0.0;
+                let count = (most * (0.5 + 0.5 * rng.bipolar() as f64)).round() as usize;
+                (0..count)
+                    .map(|_| {
+                        // (half of them slurred)
+                        let start = at + 0.1 * (rng.bipolar() as f64).max(0.0);
+                        at = start + 0.17 + 0.13 * rng.bipolar() as f64;
+                        (start, at, 6000.0 + 100.0 * (3.0 * rng.bipolar() as f64).round())
+                    })
+                    .collect()
+            };
+            let (notes, melody) = (sung(&some(4.0)), written(&some(4.0)));
+            let score = Score { notes: &notes, melody: &melody };
+            let mut all = Vec::new();
+            try_all(&score, (0, Held::Over), 0.0, &mut Vec::new(), &mut all);
+            for (i, found) in follow(&notes, &melody).iter().enumerate() {
+                let mut readings: Vec<(Part, f64)> = Vec::new();
+                for (parts, price) in &all {
+                    match readings.iter_mut().find(|r| r.0 == parts[i]) {
+                        Some(r) => r.1 = r.1.min(*price),
+                        None => readings.push((parts[i], *price)),
+                    }
+                }
+                let price = |part: Part| readings.iter().find(|r| r.0 == part).unwrap().1;
+                let best = judge(&readings, &melody);
+                // (two readings can cost the same)
+                assert!((price(found.part) - price(best.part)).abs() < 1e-9, "{:?} {:?}", notes, melody);
+                let same = (found.place, found.pitch) == (best.place, best.pitch);
+                assert!(same, "{:?} {:?} {:?}", found, best, readings);
+                unclear += !(found.place && found.pitch) as usize;
+            }
+        }
+        assert!(unclear > 10, "only clear ones");
+    }
+}

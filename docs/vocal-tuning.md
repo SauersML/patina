@@ -134,6 +134,22 @@ We chose TD-PSOLA, built as follows:
 - **No change is no change.** With nothing asked, the output is the take
   to rounding (`no_change_gives_back_the_take`). Breaths between notes
   correlate 1.000 with the take.
+- **Which written note.** With a melody on the track, all sung notes are read
+  together and in order, the way one follows a singer in the score (dynamic
+  programming, as in Dannenberg, "An On-Line Algorithm for Real-Time
+  Accompaniment", ICMC 1984; `src/tune/follow.rs`). A written note is begun
+  once at most, may be sung in several pieces or not at all, and a sung note
+  may be written nowhere. Each has a price in natural logarithms of odds:
+  distance in time (by 100 ms) and in pitch (by 50 cents, octaves aside, and
+  never more than 3, since a wrong pitch is what the tuner is there for), 3.5
+  for a note written nowhere, 3 for one not sung, 1.2 for a further piece and
+  0.4 more if it isn't slurred. The cheapest reading of the whole take
+  counts. These prices are set by judgement, not fitted. If a reading that
+  costs less than 1 more would give a note another pitch, or if it is written
+  nowhere, it is tuned as if nothing were written: to the nearest tone of
+  `scale=`, or not at all without one. If such a reading would put it
+  elsewhere, `timing=` leaves it where it was sung. The tuner names these
+  notes and says which of the two it is.
 - **Timing.** A piecewise-linear time map. Each note's first 40 ms (the
   consonant and attack) and the last 120 ms before an onset keep their own
   speed. Only the sustained vowel stretches.
