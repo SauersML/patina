@@ -1028,6 +1028,25 @@ fn a_ghost_note_is_wires_and_no_stick() {
     assert!(db(stick) < -1.5, "a ghost's stick is only {:.1} dB down", -db(stick));
 }
 
+/// A kick under a long snare leaves the wires their length.
+#[test]
+fn a_kick_does_not_cut_the_wires_off() {
+    let wires = |kick: bool| -> f64 {
+        let mut dm = close_break_board(SR);
+        dm.set_sd_decay(1.0);
+        dm.trigger(DrumVoice::Snare, 1.0);
+        render(&mut dm, 4800);
+        if kick {
+            dm.trigger(DrumVoice::Kick, 1.0);
+        }
+        let late = render(&mut dm, 14400).split_off(9600);
+        let band = (2000..5000).step_by(100).map(|hz| goertzel(&late, hz as f32).powi(2));
+        10.0 * (band.sum::<f32>() as f64).log10()
+    };
+    let (alone, under) = (wires(false), wires(true));
+    assert!((alone - under).abs() < 4.0, "{alone:.1} dB alone, {under:.1} with a kick");
+}
+
 /// No two hits are alike, and two bounces are.
 #[test]
 fn a_break_never_repeats_itself_but_a_bounce_does() {

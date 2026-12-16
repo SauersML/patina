@@ -10,7 +10,7 @@
 
 use super::cymbal::{Curve, Cymbal, Stick};
 use super::{white, DrumVoice};
-use crate::smoothing::one_pole;
+use crate::smoothing::{flush, one_pole};
 
 /// The pair's colour: kHz, dB at the hit, dB of what blooms after it.
 const BRONZE: &Curve = &[
@@ -114,7 +114,7 @@ impl BreakHats {
         if self.plate.turn_due() {
             // The pair closes in about 4 ms, and the stick's press on it is
             // gone after 35
-            self.gap += (self.pedal - self.gap) * 0.153;
+            self.gap = flush(self.gap + (self.pedal - self.gap) * 0.153);
             self.press *= 0.981;
             let (gap, long) = (self.gap, self.length);
             // 1/T60: shut 0.13 s under the stick and 0.3 s after it, open

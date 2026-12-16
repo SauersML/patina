@@ -428,12 +428,17 @@ impl BreakSnare {
         self.rattle(strength, 0.42 * strength * knobs.snappy / 0.6, long, sr);
     }
 
-    /// The kick goes through the wires too.
+    /// The kick goes through the wires too. Wires that ring already get a
+    /// push and go on for as long as they would have.
     fn buzz(&mut self, level: f32, knobs: &Snare, sr: f32) {
-        if !self.awake {
+        let level = level * knobs.snappy / 0.6;
+        if self.awake {
+            self.wires[0].now += 0.9 * level;
+            self.wires[1].now += 0.1 * level;
+        } else {
             self.wire_band.top(3500.0, sr);
+            self.rattle(0.5, level, 1.0, sr);
         }
-        self.rattle(0.5, level * knobs.snappy / 0.6, 1.0, sr);
     }
 
     fn rattle(&mut self, strength: f32, level: f32, long: f32, sr: f32) {
