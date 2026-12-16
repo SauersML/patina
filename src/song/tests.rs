@@ -311,7 +311,7 @@ fn automation() {
             EventKind::Param {
                 param: Param::Cutoff,
                 value,
-                ..
+                channel: 0,
             } => Some((e.time, value)),
             _ => None,
         })
@@ -2772,6 +2772,42 @@ fn bare_tracks_get_private_channels() {
         "no bare track may sit on the live panel"
     );
     assert_eq!(song.channels.len(), 2);
+}
+
+/// A song's every sample, to compare to the bit.
+fn samples(text: &str) -> Vec<(u32, u32)> {
+    let song = parse_song(text).unwrap_or_else(|e| panic!("{e}"));
+    render_offline(&song, 48000.0).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+}
+
+/// A voice knob's lane with no track name plays every track without a
+/// patch, as if it had been written out for each. Such a lane used to be
+/// undone by the next note.
+#[test]
+fn a_lane_without_a_track_plays_the_tracks_without_a_patch() {
+    let song = parse_song("track lead\nC4:8\nautomate cutoff\n500 7000:4@exp\n").unwrap();
+    let opens = lane(&song, Param::Cutoff, channel_of(&song, "lead"));
+    assert_eq!(opens[0], (0.0, 500.0));
+    assert!(opens.iter().any(|&(_, v)| (v - 7000.0).abs() < 1.0));
+
+    let notes = "bpm 120\ntail 0.2\ntrack lead\n(C4:0.5 G4:0.5)x4\ntrack pad\n[C3 E3]:2 [D3 F3]:2\n";
+    let lanes = [
+        ("waveform", "0"),
+        ("cutoff", "300 4000:3@exp"),
+        ("attack", "0.2"),
+        ("lfo_rate", "6"),
+        ("lfo_filter", "0 2:3"),
+    ];
+    let (mut once, mut each) = (notes.to_string(), notes.to_string());
+    for (knob, values) in lanes {
+        once += &format!("automate {knob}\n{values}\n");
+        for track in ["lead", "pad"] {
+            each += &format!("automate {track}.{knob}\n{values}\n");
+        }
+    }
+    let heard = samples(&once);
+    assert!(heard == samples(&each), "not the lanes written out");
+    assert!(heard != samples(notes), "the lanes do nothing");
 }
 
 #[test]
