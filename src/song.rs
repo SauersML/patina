@@ -5549,8 +5549,11 @@ fn parse_note_token(
 
     let one = |s: &str| -> Result<(u8, Fine), String> {
         if drums {
-            if let Some(n) = crate::drums::note_from_name(s) {
-                return Ok((n, Fine::Key));
+            if let Some(voice) = crate::drums::DrumVoice::from_name(s) {
+                if !voice.has_sound() {
+                    return Err(format!("the kit has no {voice:?} yet ('{s}')"));
+                }
+                return Ok((voice.gm_note(), Fine::Key));
             }
         }
         parse_pitch(s)
