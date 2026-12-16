@@ -1830,7 +1830,15 @@ pub fn render_offline_threads(
 ) -> OfflineRender<'_> {
     let total = offline_frames(song, sample_rate);
     let engine = if threads > 1 {
-        let pipe = crate::pipeline::Pipeline::new(song, sample_rate, total, threads, solo, None, card_lanes());
+        let pipe = crate::pipeline::Pipeline::new(
+            song,
+            sample_rate,
+            total,
+            threads,
+            solo,
+            crate::pipeline::Outputs::Mix,
+            card_lanes(),
+        );
         OfflineEngine::Threads(pipe, [Vec::new()], 0)
     } else {
         let mut vm = VoiceManager::new(sample_rate, OFFLINE_CARDS);

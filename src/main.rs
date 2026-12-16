@@ -800,6 +800,8 @@ USAGE:
     patina --play <song> --render-stems <dir>
                                              one wav per track, soloed through the
                                              full engine, with a level table
+    patina --play <song> --multitrack <dir>  the tracks and the rooms as files that
+                                             add up, to mix somewhere else
     patina --play <song> --export-events <out.json>
                                              the parsed score as timed events
     patina --play <song> --export-midi <out.mid>
@@ -852,6 +854,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--osc", "a port or address:port"),
     ("--render", "a file"),
     ("--render-stems", "a folder"),
+    ("--multitrack", "a folder"),
     ("--export-events", "a file"),
     ("--export-midi", "a file"),
     ("--export-logic", "a folder"),
@@ -1033,6 +1036,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let song = song_path.ok_or("--render-stems requires --play <song.song>")?;
         let song = song::load_song_with_patch(song, patch)?;
         patina::render::render_stems_with(song, dir, &options)?;
+        return Ok(());
+    }
+
+    // Files that add up to the mix: `--play x.song --multitrack <dir>`
+    if let Some(dir) = behind(&args, "--multitrack") {
+        let song = song_path.ok_or("--multitrack requires --play <song.song>")?;
+        let song = song::load_song_with_patch(song, patch)?;
+        patina::multitrack::render_multitrack(song, dir, &options)?;
         return Ok(());
     }
 
@@ -1231,6 +1242,7 @@ mod tests {
             ("patina tune.mid --patch ember", "patina --play tune.mid --patch ember"),
             ("patina x.song --render x.wav", "patina --play x.song --render x.wav"),
             ("patina --play x.song --export-midi x.mid", "patina --play x.song --export-midi x.mid"),
+            ("patina x.song --multitrack parts", "patina --play x.song --multitrack parts"),
             ("patina --osc 9000", "patina --osc 9000"),
             ("patina -psn_0_12345", "patina"),
         ] {
