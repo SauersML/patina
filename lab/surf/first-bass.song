@@ -1,0 +1,12 @@
+# First bass on a wavetable: four bars alone, four with drums. The lane is the whole tune.
+bpm 145
+gate 0.95
+tail 1
+
+track bass patch=yawner vel=0.9
+(D1:1.5 D1:0.5 R:0.5 F1:0.5 D1:1 | D1:1.5 C2:0.5 A1:1 G#1:0.5 F1:0.5)x4
+automate bass.wt_pos
+0.05 (0.95:0.5@smooth 0.05:0.5@smooth 0.8:0.25 0.05:0.25 0.8:0.25 0.05:0.25 1:1@exp 0.3:0.25 1:0.25 0.05:0.5@smooth)x8
+
+track drums kit=909 vel=0.9
+R:16 ([BD CH]:0.5 CH:0.5 [SD CH]:0.5 CH:0.5 CH:0.5 [BD CH]:0.5 [SD CH]:0.5 OH:0.5)x4
