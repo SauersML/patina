@@ -409,7 +409,6 @@ impl BreakKick {
 
 impl BreakSnare {
     fn trigger(&mut self, strength: f32, knobs: &Snare, rng: &mut u32, sr: f32) {
-        // The wires hold on to a head that hardly moves
         let hit = Strike {
             level: strength.powf(1.4),
             contact: 0.0009 + 0.0013 * (1.0 - strength),
@@ -420,6 +419,7 @@ impl BreakSnare {
             tight: 0.03,
         };
         let (long, bright) = (hit.long, 4.0f32.powf(knobs.tone - 0.5));
+        // the wires hold on to a head that hardly moves
         let head = (SNARE_HEAD.0, SNARE_HEAD.1, SNARE_HEAD.2 + 0.03 * strength, SNARE_HEAD.3);
         self.drum.strike(head, &SNARE_MODES, hit, rng, sr);
         self.crack_band.top(4200.0 * bright, sr);
