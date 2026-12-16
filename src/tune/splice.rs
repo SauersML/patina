@@ -219,6 +219,7 @@ pub(crate) mod tests {
     use super::super::tests::sing;
     use super::super::{analyze, plan, PitchSet, Request};
     use super::*;
+    use crate::audition::Audition;
     use crate::song::load_song;
 
     const RATE: f32 = 24000.0;
@@ -242,6 +243,17 @@ pub(crate) mod tests {
             let song = Player::new(&mut vm, load_song(path).unwrap());
             song.cue().store(true, Ordering::Relaxed);
             Stage { vm, song, tray }
+        }
+
+        /// The song sent to this second, as `Line::play` does it (watch.rs), but
+        /// with half a second before it.
+        fn sent(path: &str, secs: f64) -> Stage {
+            let mut song = load_song(path).unwrap();
+            let there = Audition { range: Some(format!("{secs}s..")), preroll: 0.5, ..Audition::default() };
+            let start = secs - there.cut(&mut song).unwrap().preroll_s;
+            let mut vm = VoiceManager::new(OUT as f32, 10);
+            let song = Player::cut_in(&mut vm, song, start);
+            Stage { vm, song, tray: Arc::default() }
         }
 
         /// Play this long, in blocks of 64.
@@ -348,6 +360,39 @@ pub(crate) mod tests {
             stage.play(0.1);
             assert_eq!(wait_for(&stage.tray.reels).old.len(), 2);
         }
+    }
+
+    /// Never run.
+    #[test]
+    fn an_edit_arrives_after_a_jump_too() {
+        let song = Song::new("jump");
+        // The take plays from 2.0 s to 4.8 s. The song is sent to a place before
+        // it, and into the middle of C4
+        for place in [2.0, 3.3] {
+            song.write("", 4.0, "");
+            let mut stage = Stage::sent(&song.path(), place);
+            let old = Stage::sent(&song.path(), place).play(2.0);
+            song.write("", 4.0, UP);
+            stage.tray.put(read(&song.path()));
+            let heard = stage.play(2.0);
+            assert_eq!(stage.waiting(), 0, "sent to {place} s: nobody takes the edit");
+            // (a song begins after 0.4 s, and this one half a second early)
+            let from = ((place - 0.5 + 0.4) * OUT).round() as usize;
+            let all = Stage::new(&song.path()).play(6.0);
+            let settled = (0.7 * OUT) as usize;
+            let saved = &all[from + settled..from + heard.len()];
+            let db = apart(&heard[settled..], saved);
+            assert!(db < -50.0, "sent to {place} s: {db:.1} dB from the saved song");
+            assert!(apart(&old[settled..], saved) > -20.0, "sent to {place} s: nothing is changed");
+        }
+        // And past it, where nobody will hear it: it doesn't wait for ever
+        let long = "track b modal=bar\n(A3:4)x16\n";
+        song.write("", 4.0, long);
+        let mut stage = Stage::sent(&song.path(), 20.0);
+        song.write("", 4.0, &format!("{UP}{long}"));
+        stage.tray.put(read(&song.path()));
+        stage.play(0.1);
+        assert_eq!(stage.waiting(), 0, "the edit of a take that is over waits for ever");
     }
 
     #[test]
