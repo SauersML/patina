@@ -78,9 +78,9 @@ automate rs_level
 automate rs_tune
 0.46
 automate cp_level
-0.55
+0.61
 automate cp_decay
-0.42
+0.17
 automate hh_level
 0.5
 automate hh_tune
