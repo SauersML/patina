@@ -13,17 +13,18 @@ use std::time::Duration;
 
 use crate::aurora_gpu;
 use crate::host_params::param_defs;
-use crate::pages::{Panel, ParamHost, Sound};
+use crate::pages::{tab, Panel, ParamHost, Sound};
 use crate::patch_shelf as shelf;
 use crate::settings;
 use crate::song::Param;
+use crate::tune::roll;
 use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
 
 // The materials and the widgets, shared with the plugin (src/editor.rs)
 use crate::panel::{
     drum_glyph, gr_needle_step, gradient_quad, rail_shapes, step_button, well, Plate, EBONY,
-    EBONY_EDGE, INSET, IVORY, IVORY_SHADE, LAMPLIGHT, PHOSPHOR, TOUCH, TOUCH_DEEP, TOUCH_INK,
-    TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
+    EBONY_EDGE, INSET, IVORY, IVORY_SHADE, LAMPLIGHT, PHOSPHOR, TOUCH, TOUCH_DEEP, TOUCH_HI,
+    TOUCH_INK, TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
 };
 
 mod sounds;
@@ -216,7 +217,7 @@ pub struct SynthUI {
     offers: Vec<crate::keys::Offer>,
     /// The notes of the song's vocal, and whether they are shown in place of
     /// the knobs.
-    tuner: Option<crate::tune::roll::Page>,
+    tuner: Option<roll::Page>,
     tuner_open: bool,
     current_octave: i32,
     engine: Arc<Engine>,
@@ -291,6 +292,27 @@ fn note(ui: &egui::Ui, at: Pos2, words: &str) -> bool {
         })
         .inner
         .clicked()
+}
+
+/// The tab of the vocal's notes, with the notes themselves as its map, gold
+/// where a hand has moved them. A dot by its name: some of it isn't saved.
+/// Returns whether it was clicked.
+fn tuner_tab(ui: &egui::Ui, corner: Pos2, width: f32, notes: &roll::Page, open: bool) -> bool {
+    let (response, map) = tab(ui, corner, width, "Tuner", open);
+    let painter = ui.painter();
+    let plain = Stroke::new(1.4_f32, TXT.gamma_multiply(0.35));
+    for (moved, stroke) in [(false, plain), (true, Stroke::new(2.4_f32, TOUCH_HI))] {
+        for (ends, _) in notes.map().filter(|note| note.1 == moved) {
+            let ends = ends.map(|at| map.min + at.to_vec2() * map.size());
+            painter.line_segment(ends, stroke);
+        }
+    }
+    let mut hint = "the notes of the song's vocal, to be moved by hand".to_string();
+    if notes.unsaved() {
+        painter.circle_filled(corner + vec2(width - 14.0, 9.0), 2.4, TOUCH);
+        hint += "\nedits not saved yet";
+    }
+    response.on_hover_text(hint).clicked()
 }
 
 impl SynthUI {
@@ -420,7 +442,7 @@ impl SynthUI {
     }
 
     /// The song has a vocal, and this page edits its notes.
-    pub fn set_tuner(&mut self, page: crate::tune::roll::Page, open: bool) {
+    pub fn set_tuner(&mut self, page: roll::Page, open: bool) {
         self.tuner = Some(page);
         self.tuner_open = open;
     }
@@ -437,7 +459,8 @@ impl SynthUI {
         }
     }
 
-    /// The window closes: see to it that no edit is lost.
+    /// The window closes: see to it that no edit is lost, whichever tab is
+    /// open.
     pub fn leave(&mut self) {
         if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
             eprintln!("the tuner's unsaved edits: {e}");
@@ -685,9 +708,16 @@ impl SynthUI {
             FontId::proportional(24.0),
             TOUCH_TXT,
         );
-        let tabs = pos2(name.right() + 16.0, rail.top() + 6.0);
-        let room = (rail.width() - 750.0) / Panel::pages().count() as f32;
-        let tabs = tabs.x + self.panel.tabs(ui, tabs, room.clamp(80.0, 110.0));
+        let mut corner = pos2(name.right() + 16.0, rail.top() + 6.0);
+        // In the smallest window six tabs take no more than five do
+        let count = (Panel::pages().count() + self.tuner.is_some() as usize) as f32;
+        let width = ((rail.width() - 750.0) / count).clamp(400.0 / count, 110.0);
+        corner.x += self.panel.tabs(ui, corner, width, &mut self.tuner_open);
+        if let Some(notes) = &self.tuner {
+            self.tuner_open |= tuner_tab(ui, corner, width, notes, self.tuner_open);
+            corner.x += width;
+        }
+        let tabs = corner.x;
 
         let layout = egui::Layout::right_to_left(egui::Align::Center);
         let right = Rect::from_min_max(pos2(tabs, rail.top()), rail.max - vec2(24.0, 0.0));
@@ -728,14 +758,6 @@ impl SynthUI {
                 // the window
                 let _ = settings::save_sky(file, self.sky);
             }
-        }
-        if self.tuner.is_some()
-            && ui
-                .add(word("Tuner", self.tuner_open))
-                .on_hover_text("the notes of the song's vocal, to be moved by hand")
-                .clicked()
-        {
-            self.tuner_open = !self.tuner_open;
         }
         let failed = self.save_error.is_some();
         let save = ui.add(word(if failed { "Not saved" } else { "Save" }, failed));
@@ -1498,13 +1520,19 @@ mod tests {
     use super::*;
 
     /// Every word of every page is inside the window, also of the smallest.
+    /// (The last page is the tuner's.)
     #[test]
     fn everything_fits_in_the_window() {
+        let song = roll::tests::Song::new("fits");
         for size in [WINDOW, WINDOW_MIN, [1800.0, 1120.0]] {
-            for page in 0..Panel::pages().count() {
+            for page in 0..=Panel::pages().count() {
                 let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
                 let mut ui = SynthUI::new(vm);
-                ui.show_page(page);
+                if page < Panel::pages().count() {
+                    ui.show_page(page);
+                } else {
+                    ui.set_tuner(song.page(), true);
+                }
                 let input = egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size.into())),
                     ..Default::default()
@@ -1526,6 +1554,61 @@ mod tests {
                         text.galley.text()
                     );
                 }
+            }
+        }
+    }
+
+    /// The smallest window, with a mouse that clicks on words.
+    struct Hand {
+        ui: SynthUI,
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Hand {
+        fn new() -> Self {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+            Self {
+                ui: SynthUI::new(vm),
+                ctx: egui::Context::default(),
+                time: 0.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into())),
+                time: Some(self.time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            self.ctx.run(input, |ctx| self.ui.update(ctx))
+        }
+
+        /// Where the window says `word`.
+        fn find(&mut self, word: &str) -> Option<Pos2> {
+            self.frame(vec![]);
+            let shapes = self.frame(vec![]).shapes;
+            shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == word => {
+                    Some(s.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        }
+
+        fn click_on(&mut self, word: &str) {
+            let pos = self.find(word).unwrap_or_else(|| panic!("no `{word}`"));
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
             }
         }
     }
@@ -1615,51 +1698,29 @@ mod tests {
     }
 
     #[test]
-    fn a_song_with_a_vocal_has_its_notes_behind_a_button() {
-        let ctx = egui::Context::default();
-        let mut ui = SynthUI::new(Arc::new(Mutex::new(VoiceManager::new(48000.0, 10))));
-        let mut time = 0.0;
-        let mut frame = |ui: &mut SynthUI, events: Vec<egui::Event>| -> Vec<(String, Rect)> {
-            time += 0.02;
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into())),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            };
-            let output = ctx.run(input, |ctx| ui.update(ctx));
-            let text = |s: &egui::epaint::ClippedShape| match &s.shape {
-                Shape::Text(t) => Some((t.galley.text().to_string(), s.shape.visual_bounding_rect())),
-                _ => None,
-            };
-            output.shapes.iter().filter_map(text).collect()
-        };
-        let find = |texts: &[(String, Rect)], word: &str| texts.iter().find(|t| t.0 == word).map(|t| t.1);
-        frame(&mut ui, vec![]);
-        assert!(find(&frame(&mut ui, vec![]), "Tuner").is_none(), "a tuner without a vocal");
-
-        let song = crate::tune::roll::tests::Song::new("window");
-        ui.set_tuner(song.page(), false);
-        frame(&mut ui, vec![]);
-        let (knob, beat) = ("Cutoff", "beat");
-        for open in [true, false] {
-            let texts = frame(&mut ui, vec![]);
-            let pos = find(&texts, "Tuner").expect("no way to the tuner").center();
-            assert!(find(&texts, beat).is_some() != open);
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            frame(&mut ui, vec![egui::Event::PointerMoved(pos)]);
-            frame(&mut ui, vec![button(true)]);
-            frame(&mut ui, vec![button(false)]);
-            let texts = frame(&mut ui, vec![]);
-            assert_eq!(find(&texts, beat).is_some(), open, "the notes");
-            assert_eq!(find(&texts, knob).is_some(), !open, "the knobs");
+    fn a_song_with_a_vocal_has_its_notes_on_a_tab() {
+        let mut hand = Hand::new();
+        assert_eq!(hand.find("Tuner"), None, "a tuner without a vocal");
+        let song = roll::tests::Song::new("window");
+        hand.ui.set_tuner(song.page(), false);
+        // "beat" stands under the notes, "Loudness" on the first page
+        for (tab, notes) in [("Tuner", true), ("Synth", false), ("Tuner", true)] {
+            hand.click_on(tab);
+            assert_eq!(hand.find("beat").is_some(), notes, "{tab}: the notes");
+            assert_eq!(hand.find("Loudness").is_some(), !notes, "{tab}: the knobs");
         }
+    }
+
+    #[test]
+    fn edits_outlive_a_window_that_closes_on_another_tab() {
+        let song = roll::tests::Song::new("leave");
+        assert!(!song.page().unsaved());
+        let mut hand = Hand::new();
+        hand.ui.set_tuner(song.edited(), true);
+        hand.click_on("Mix");
+        assert_eq!(hand.find("beat"), None);
+        hand.ui.leave();
+        assert!(song.page().unsaved(), "the edit is gone");
     }
 
     #[test]
