@@ -32,6 +32,7 @@ use parking_lot::Mutex;
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
 
 use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, Wheels};
 use crate::song::Param;
@@ -181,6 +182,9 @@ struct AuUnit {
     /// pointers to these.
     presets: Vec<AUPreset>,
     state: Mutex<UnitState>,
+    /// The engine for the next reset, while the unit is initialized and only
+    /// for a plug-in that is slow to build one (`Plug::slow`).
+    spare: Mutex<Option<JoinHandle<VoiceManager>>>,
     listeners: Mutex<Vec<Listener>>,
     notifies: Mutex<Vec<RenderNotify>>,
 }
@@ -223,9 +227,31 @@ impl AuUnit {
                 told_latency: 0.0,
                 song_calls: SongCalls::default(),
             }),
+            spare: Mutex::new(None),
             listeners: Mutex::new(Vec::new()),
             notifies: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Free the `used` engine and build the one for the next reset, on a thread
+    /// of their own: a piano takes a quarter of a second, and Logic resets on
+    /// the main thread at every stop.
+    fn renew_spare(&self, used: Option<VoiceManager>, sample_rate: f32) {
+        if !self.plug.slow {
+            return;
+        }
+        let plug = self.plug;
+        let build = move || {
+            drop(used);
+            plug.engine(sample_rate)
+        };
+        *self.spare.lock() = std::thread::Builder::new().spawn(build).ok();
+    }
+
+    /// The spare engine. If it isn't finished, this waits for the rest.
+    fn take_spare(&self) -> Option<VoiceManager> {
+        let spare = self.spare.lock().take();
+        spare?.join().ok()
     }
 
     fn value(&self, id: usize) -> f32 {
@@ -447,6 +473,8 @@ impl AuUnit {
 
 impl Drop for AuUnit {
     fn drop(&mut self) {
+        // (no thread of ours outlives the unit)
+        self.take_spare();
         for preset in &self.presets {
             unsafe { CFRelease(preset.presetName) };
         }
@@ -732,7 +760,9 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     };
     unit.apply_params(&mut engine, 0);
     st.engine = Some(engine);
+    let sample_rate = st.sample_rate as f32;
     drop(st);
+    unit.renew_spare(None, sample_rate);
     unit.tell_latency();
     noErr
 }
@@ -743,6 +773,7 @@ unsafe extern "C" fn au_uninitialize(this: *mut c_void) -> OSStatus {
     // reverb tails is not something the render thread should ever wait on.
     let engine = unit.state.lock().engine.take();
     drop(engine);
+    unit.take_spare();
     noErr
 }
 
@@ -1287,8 +1318,11 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
     // contending for this very lock. Building the replacement voice bank and
     // freeing the old one are both allocator work, so they happen OUTSIDE
     // the lock; only the swap is done under it.
-    let sample_rate = unit.state.lock().sample_rate;
-    let fresh = unit.plug.engine(sample_rate as f32);
+    let sample_rate = unit.state.lock().sample_rate as f32;
+    let fresh = unit
+        .take_spare()
+        .filter(|vm| vm.sample_rate() == sample_rate)
+        .unwrap_or_else(|| unit.plug.engine(sample_rate));
     let mut retired = None;
     {
         let mut st = unit.state.lock();
@@ -1301,7 +1335,9 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
             unit.apply_params(engine, 0);
         }
     }
-    drop(retired);
+    if retired.is_some() {
+        unit.renew_spare(retired, sample_rate);
+    }
     // A tape knob turned while the song played is told here, at the stop. The
     // listeners may be called: Apple tells hosts to keep AudioUnitReset off
     // the realtime thread (AUComponent.h).
@@ -2126,6 +2162,34 @@ mod tests {
                 unsafe { assert_eq!(au_uninitialize(u.0), noErr) };
             }
         }
+    }
+
+    /// Every reset takes the spare engine and starts on the next, for the piano
+    /// only, and nothing of it is left once the unit is uninitialized.
+    #[test]
+    fn a_piano_has_its_next_engine_ready() {
+        for plug in stage::PLUGS {
+            let u = TestUnit::open_plug(plug);
+            let spare = || u.unit().spare.lock().as_ref().map(|s| s.thread().id());
+            let reset = || unsafe { assert_eq!(au_reset(u.0, kAudioUnitScope_Global, 0), noErr) };
+            reset();
+            assert_eq!(spare(), None, "{}: a spare for no engine", plug.name);
+            unsafe { assert_eq!(au_initialize(u.0), noErr) };
+            for _ in 0..3 {
+                let before = spare();
+                assert_eq!(before.is_some(), plug.slow, "{}", plug.name);
+                reset();
+                assert!(!plug.slow || spare() != before, "{}: the spare wasn't used", plug.name);
+            }
+            unsafe { assert_eq!(au_uninitialize(u.0), noErr) };
+            assert_eq!(spare(), None, "{}: a spare is left", plug.name);
+        }
+        // one for another sample rate isn't used
+        let u = TestUnit::open_plug(stage::PIANO);
+        unsafe { assert_eq!(au_initialize(u.0), noErr) };
+        *u.unit().spare.lock() = Some(std::thread::spawn(|| stage::PIANO.engine(96_000.0)));
+        unsafe { assert_eq!(au_reset(u.0, kAudioUnitScope_Global, 0), noErr) };
+        assert_eq!(u.unit().state.lock().engine.as_ref().unwrap().vm.sample_rate(), 44_100.0);
     }
 
     /// The host's preset menu lists the plug-in's presets, and picking one sets
