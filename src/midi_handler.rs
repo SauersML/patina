@@ -216,7 +216,9 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
         MidiMessage::ProgramChange { program } => {
             let bank = crate::patch::FACTORY;
             if let Some((name, text)) = bank.get(program.as_int() as usize) {
-                match crate::patch::load(&mut vm.lock(), text) {
+                // Print after the lock: the audio callback waits for it.
+                let loaded = crate::patch::load(&mut vm.lock(), text);
+                match loaded {
                     Ok(()) => println!("Program change: {}", name),
                     Err(e) => eprintln!("Program change to '{}' failed: {}", name, e),
                 }
