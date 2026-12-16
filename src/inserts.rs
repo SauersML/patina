@@ -1130,7 +1130,11 @@ impl SplitDuck {
         let mut less = [(top[0] - self.all) * x[0], (top[1] - self.all) * x[1]];
         for (edge, part) in self.edges.iter_mut().zip(self.gain.windows(2)) {
             for c in 0..2 {
-                edge.low[c] = crate::smoothing::flush(edge.low[c] + edge.k * (x[c] - edge.low[c]));
+                let low = edge.low[c] + edge.k * (x[c] - edge.low[c]);
+                // (one broken sample may not break the band for good)
+                if low.is_finite() {
+                    edge.low[c] = crate::smoothing::flush(low);
+                }
                 less[c] += (part[0][c] - part[1][c]) * edge.low[c];
             }
         }

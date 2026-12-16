@@ -4188,6 +4188,11 @@ fn a_split_duck_goes_as_deep_as_its_deepest_key() {
         split.dip(voice, 0.0);
         assert_eq!(split.process(x, 0.3 - x), (x, 0.3 - x));
     }
+    // a sample that isn't a number is gone with the next one
+    split.process(f32::NAN, f32::INFINITY);
+    split.dip(voice, 1.0);
+    let (l, r) = split.process(0.5, 0.5);
+    assert!(l.is_finite() && r.is_finite(), "{l} {r}");
 }
 
 /// A level key on tones of a known level: all of the dip from `duck_level=`
