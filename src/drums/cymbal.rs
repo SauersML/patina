@@ -27,6 +27,12 @@ use std::f32::consts::TAU;
 const LANES: usize = 8;
 const GROUPS: usize = 30;
 
+/// Where each lane's modes sit, -1 left to 1 right, a little to the right on
+/// the whole. Neighbours in pitch sit apart, so every octave is spread out.
+const SIDES: [f32; LANES] = [
+    -0.3575, 0.2675, -0.1075, 0.5175, 0.1425, -0.2325, 0.3925, 0.0175,
+];
+
 /// Decay, chaos and pitch move at this pace; the modes run every sample.
 const TURNS_PER_S: f32 = 1500.0;
 
@@ -46,8 +52,9 @@ struct Modes {
     im: [f32; LANES],
     ring: [f32; LANES],
     bloom: [f32; LANES],
-    left: [f32; LANES],
-    right: [f32; LANES],
+    /// 1 / the square of a mode's share, which is in `ring` and `bloom`:
+    /// how much of its energy counts towards the plate's loudness.
+    count: [f32; LANES],
 }
 
 pub(super) struct Cymbal {
@@ -85,12 +92,11 @@ impl Cymbal {
                 let share = (gap / 28.0).sqrt() * if rng & 0x100 == 0 { 1.0 } else { -1.0 };
                 let (ring, bloom) = at(curve, hz / 1000.0);
                 m.hz[i] = hz;
-                m.ring[i] = ring;
-                m.bloom[i] = bloom;
-                // Scattered between the speakers; left + right stays whole
-                let side = 0.08 + 0.5 * white(&mut rng);
-                m.left[i] = share * 0.5 * (1.0 - side);
-                m.right[i] = share * 0.5 * (1.0 + side);
+                m.ring[i] = share * ring;
+                m.bloom[i] = share * bloom;
+                m.count[i] = 1.0 / (share * share);
+                // (a draw left over: without it every plate would be another)
+                white(&mut rng);
                 hz += gap * (1.0 + 0.8 * white(&mut rng));
             }
         }
@@ -163,7 +169,7 @@ impl Cymbal {
             let decay = (-6.91 * loss(m.hz[LANES / 2] * tune / 1000.0) / self.sample_rate).exp();
             let stray: [f32; LANES] = std::array::from_fn(|_| jitter * white(&mut self.rng));
             for i in 0..LANES {
-                energy[i] += m.re[i] * m.re[i] + m.im[i] * m.im[i];
+                energy[i] += m.count[i] * (m.re[i] * m.re[i] + m.im[i] * m.im[i]);
                 // A little further round or less far, kept on the circle
                 let a = stray[i];
                 let r = decay * (1.0 - 0.5 * a * a);
@@ -208,11 +214,11 @@ impl Cymbal {
 
     /// Every mode one sample on. This loop is nearly all of a cymbal's
     /// cost: each line fills one array from copies, which the compiler
-    /// turns into vector instructions, and a plate that is only ringing
-    /// skips the push.
+    /// turns into vector instructions, a plate that is only ringing skips
+    /// the push, and the lanes are panned once, after the modes are summed.
     #[inline]
     fn swing<const PUSHED: bool>(&mut self, ring: f32, bloom: f32) -> (f32, f32) {
-        let (mut left, mut right) = ([0.0f32; LANES], [0.0f32; LANES]);
+        let mut sum = [0.0f32; LANES];
         for m in &mut self.modes {
             let (re, im, c, s) = (m.re, m.im, m.c, m.s);
             let mut x: [f32; LANES] = std::array::from_fn(|i| re[i] * c[i] - im[i] * s[i]);
@@ -223,16 +229,18 @@ impl Cymbal {
                     x[i] += ring * r[i] + bloom * b[i];
                 }
             }
-            let (l, r) = (m.left, m.right);
             for i in 0..LANES {
-                left[i] += x[i] * l[i];
-            }
-            for i in 0..LANES {
-                right[i] += x[i] * r[i];
+                sum[i] += x[i];
             }
             (m.re, m.im) = (x, y);
         }
-        (left.iter().sum(), right.iter().sum())
+        // left + right stays whole
+        let (mut left, mut right) = (0.0, 0.0);
+        for (x, side) in sum.iter().zip(SIDES) {
+            left += 0.5 * (1.0 - side) * x;
+            right += 0.5 * (1.0 + side) * x;
+        }
+        (left, right)
     }
 }
 
