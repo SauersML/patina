@@ -65,6 +65,7 @@ pub(super) type Spot = [[f32; LANES]; GROUPS];
 #[derive(Clone, Copy, Default)]
 struct Modes {
     khz: [f32; LANES],
+    hz: [f32; LANES],
     // One sample's rotation: at rest, and with this turn's decay and wander
     cos: [f32; LANES],
     sin: [f32; LANES],
@@ -76,11 +77,14 @@ struct Modes {
     push: [f32; LANES],
     left: [f32; LANES],
     right: [f32; LANES],
+    /// The two before the modes too high for the sample rate are taken out.
+    sides: [[f32; LANES]; 2],
     /// This cymbal's own pattern of a hit, and how much of it returns.
     habit: [f32; LANES],
     same: f32,
     blur: [f32; LANES],
-    /// Energy lost in one turn: what is kept of it.
+    /// 1/T60, and what is kept of the energy in one turn.
+    loss: f32,
     fade: f32,
     /// The energy each mode should have, and the band it stands for, kHz.
     book: f32,
@@ -90,6 +94,7 @@ struct Modes {
 }
 
 pub(super) struct Bronze {
+    sample_rate: f32,
     modes: Vec<Modes>,
     /// The groups still ringing. The top ones fall silent first.
     live: usize,
@@ -119,25 +124,19 @@ impl Bronze {
                 // then nine to a critical band, each standing for more
                 let gap = (2.75 + 0.012 * hz).max(28.0);
                 let khz = hz / 1000.0;
-                m.khz[i] = khz;
-                (m.sin[i], m.cos[i]) = (TAU * hz / sample_rate).sin_cos();
+                (m.khz[i], m.hz[i]) = (khz, hz);
                 m.blur[i] = (gap - 20.0) / 80.0;
                 m.habit[i] = white(&mut rng);
                 // Scattered between the speakers; left + right stays whole
-                let heard = if hz < 0.45 * sample_rate {
-                    at(alloy.voice, khz)
-                } else {
-                    0.0
-                };
-                let loud = heard * (gap / 14.0).sqrt();
+                let loud = at(alloy.voice, khz) * (gap / 14.0).sqrt();
                 let side = 0.08 + 0.5 * white(&mut rng);
-                m.left[i] = 0.5 * loud * (1.0 - side);
-                m.right[i] = 0.5 * loud * (1.0 + side);
+                m.sides[0][i] = 0.5 * loud * (1.0 - side);
+                m.sides[1][i] = 0.5 * loud * (1.0 + side);
                 hz += gap * (1.0 + 0.8 * white(&mut rng));
             }
             let khz = m.khz.iter().sum::<f32>() / LANES as f32;
             let [a, b] = alloy.loss;
-            m.fade = (-13.8 * (a + khz * b) * turn_s).exp();
+            m.loss = a + khz * b;
             m.same = (-khz / alloy.steady).exp();
             m.band = (hz - from) / 1000.0;
         }
@@ -146,7 +145,8 @@ impl Bronze {
             let between = 0.5 * (low + high);
             modes[g - 1].climb = 0.5 * CLIMB * between * between / (high - low) * turn_s;
         }
-        Self {
+        let mut plate = Self {
+            sample_rate,
             modes,
             live: 0,
             blur: alloy.blur,
@@ -158,6 +158,28 @@ impl Bronze {
             until_turn: 0,
             level: 0.0,
             hand: 0.0,
+        };
+        plate.tune(1.0);
+        plate.damp(1.0);
+        plate
+    }
+
+    /// Every mode at `ratio` times its own pitch. It rings as long as before.
+    pub(super) fn tune(&mut self, ratio: f32) {
+        for m in &mut self.modes {
+            for i in 0..LANES {
+                let hz = m.hz[i] * ratio;
+                (m.sin[i], m.cos[i]) = (TAU * hz / self.sample_rate).sin_cos();
+                let heard = hz < 0.45 * self.sample_rate;
+                (m.left[i], m.right[i]) = if heard { (m.sides[0][i], m.sides[1][i]) } else { (0.0, 0.0) };
+            }
+        }
+    }
+
+    /// `by` times its own losses: at 2 it rings half as long.
+    pub(super) fn damp(&mut self, by: f32) {
+        for m in &mut self.modes {
+            m.fade = (-13.8 * by * m.loss * self.turn_s).exp();
         }
     }
 

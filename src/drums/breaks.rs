@@ -286,7 +286,7 @@ pub(super) struct BreakKit {
     kick: BreakKick,
     snare: BreakSnare,
     hats: BreakHats,
-    cymbals: BreakCymbals,
+    pub(super) cymbals: BreakCymbals,
     pub(super) room: BreakRoom,
 }
 
