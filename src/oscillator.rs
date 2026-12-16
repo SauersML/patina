@@ -69,6 +69,16 @@ const AMP_SINE: f32 = 0.82 * PROGRAM_V;
 const AMP_TRI: f32 = 1.3 * PROGRAM_V;
 const AMP_PULSE: f32 = 1.38 * PROGRAM_V;
 
+/// What a step does about the core's sub square.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sub {
+    /// Nobody ever asks this core for one: its phase stands still.
+    Unused,
+    /// Turned down for now: its phase keeps up.
+    Muted,
+    Heard,
+}
+
 pub struct Oscillator {
     phase: f64,
     frequency: AtomicU32,
@@ -223,15 +233,15 @@ impl Oscillator {
         pulse_width: f32,
         sync: Option<f32>,
     ) -> f32 {
-        self.step(common_drift, pitch_mult, pulse_width, sync, true, true)
+        self.step(common_drift, pitch_mult, pulse_width, sync, true, Sub::Heard)
     }
 
-    /// One sample of the core. The ramp, drift walk, duty and sync state
-    /// always advance, exactly as in `next_sample`, so a silent converter
-    /// stays phase- and drift-identical to an audible one; `wave` and
-    /// `sub` only decide whether the (costly, stateless) output stages are
-    /// evaluated. With `wave` false the return value is 0; with `sub`
-    /// false `sub()` keeps its previous value.
+    /// One sample of the core. The ramp, drift walk and sync state always
+    /// advance, exactly as in `next_sample`, so a silent converter stays
+    /// phase- and drift-identical to an audible one; `wave` and `sub` only
+    /// decide whether the (costly, stateless) output stages are evaluated.
+    /// With `wave` false the return value is 0; unless `sub` is heard,
+    /// `sub()` keeps its previous value.
     pub fn step(
         &mut self,
         common_drift: f32,
@@ -239,7 +249,7 @@ impl Oscillator {
         pulse_width: f32,
         sync: Option<f32>,
         wave: bool,
-        sub: bool,
+        sub: Sub,
     ) -> f32 {
         let frequency = f32::from_bits(self.frequency.load(Ordering::Relaxed));
 
@@ -263,7 +273,6 @@ impl Oscillator {
         let detuned_frequency =
             (frequency * self.freq_mult * (1.0 + self.drift + common_drift) * pitch_mult + f_off)
                 .max(0.01);
-        self.duty = (pulse_width + self.duty_error * self.trim()).clamp(0.03, 0.97);
         self.last_hz = detuned_frequency;
 
         let dt = detuned_frequency as f64 / self.sample_rate as f64;
@@ -294,9 +303,13 @@ impl Oscillator {
 
         // Sub square at half rate, sharing the core's increment so it can
         // never drift against it; bandlimited with its own polyBLEP
-        self.sub_phase += dt * 0.5;
-        self.sub_phase %= 1.0;
-        if sub {
+        if sub != Sub::Unused {
+            self.sub_phase += dt * 0.5;
+            if self.sub_phase >= 1.0 {
+                self.sub_phase %= 1.0;
+            }
+        }
+        if sub == Sub::Heard {
             let ts = self.sub_phase as f32;
             let dts = (dt * 0.5) as f32;
             // (level and distance from the falling edge from one comparison:
@@ -309,6 +322,7 @@ impl Oscillator {
             return 0.0;
         }
 
+        self.duty = (pulse_width + self.duty_error * self.trim()).clamp(0.03, 0.97);
         let t = self.phase as f32;
         // Sync corrections: the standard wrap polyBLEP assumes a full-height
         // jump; a sync reset from mid-ramp p_d jumps only part way, so the
@@ -930,6 +944,43 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(sel, mix_off);
+    }
+
+    /// A core that was silent for a while goes on exactly where one that was
+    /// heard all along is: turning a level up must not depend on the past.
+    #[test]
+    fn a_silent_core_keeps_up() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital] {
+            for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle, Waveform::Sine] {
+                for (sub, synced) in [(Sub::Muted, false), (Sub::Muted, true), (Sub::Unused, true)] {
+                    let core = |hz, seed| {
+                        let mut o = Oscillator::new(48000.0, hz, seed);
+                        o.set_model(model);
+                        o.set_waveform(wave);
+                        o
+                    };
+                    // (the last pitch steps by more than a cycle a sample)
+                    for hz in [55.0f32, 4186.0, 60000.0] {
+                        let (mut master, mut heard, mut silent) = (core(0.7 * hz, 5), core(hz, 9), core(hz, 9));
+                        for n in 0..6000 {
+                            master.next_sample(0.0, 1.0, 0.5, None);
+                            let sync = if synced { master.wrap_frac() } else { None };
+                            let (bend, width) = (1.0 + 0.1 * (n as f32 * 0.01).sin(), 0.5 + 0.3 * (n as f32 * 0.003).sin());
+                            let y = heard.step(1e-4, bend, width, sync, true, Sub::Heard);
+                            let up = n % 2000 >= 1500;
+                            let s = if up && sub == Sub::Muted { Sub::Heard } else { sub };
+                            let z = silent.step(1e-4, bend, width, sync, up, s);
+                            assert_eq!(z.to_bits(), if up { y.to_bits() } else { 0 }, "{model:?} {wave:?} {hz} Hz, sample {n}");
+                            assert_eq!(silent.last_hz(), heard.last_hz());
+                            assert_eq!(silent.wrap_frac(), heard.wrap_frac());
+                            if s == Sub::Heard {
+                                assert_eq!(silent.sub().to_bits(), heard.sub().to_bits(), "the sub, {hz} Hz, sample {n}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Hard sync locks the slave's periodicity to the master: with sync,
