@@ -251,7 +251,7 @@ def song(path):
     for k,L in tracks().items():
         solo=k.startswith('s_'); d=k.split('_')[-1]; fam=FAM[d if d=='cb' else d[0]]; one=solo or k.startswith('q_')
         if solo and d[0]=='v': o.append(f"track {k} violin=strad vln_human=0.6 pan={SPAN[d]} eq_high=3 eq_high_freq=7000")
-        else: o.append(f"track {k} {fam} players={1 if one else PLAYERS[d]} stage={0 if one else .5} vln_human=0.45 pan={(SPAN if one else PAN)[d]}"+(' eq_high=5 eq_high_freq=6500' if d[0]=='v' else ' eq_high=3 eq_high_freq=6000' if d[0]=='a' else ''))
+        else: o.append(f"track {k} {fam} players={1 if one else PLAYERS[d]} stage={0 if one else .5} vln_human=0.45 pan={(SPAN if one else PAN)[d]}"+(' vln_ring=long' if fam in ('cello','contrabass') else '')+(' eq_high=5 eq_high_freq=6500' if d[0]=='v' else ' eq_high=3 eq_high_freq=6000' if d[0]=='a' else ''))
         w=[]; prev=None
         for x in L: w.append(tok(x,prev,solo and d[0]=='v',fam)); prev=x['e']
         for i in range(0,len(w),6): o.append(' '.join(w[i:i+6]))

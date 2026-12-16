@@ -2763,6 +2763,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut bowed: Option<crate::strings::family::Family> = None;
                 let mut players: Option<usize> = None;
                 let mut stage: Option<f32> = None;
+                let mut long_ring = false;
                 let mut gtr_capo: Option<u8> = None;
                 let mut raw_tune: Option<String> = None;
                 let mut gtr_grid: Option<f64> = None;
@@ -3049,6 +3050,11 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         stage = Some(v.parse().ok().filter(|w| (0.0..=1.0).contains(w)).ok_or_else(|| {
                             err(format!("stage={}: how wide the players sit, 0 to 1", v))
                         })?);
+                    } else if let Some(v) = opt.strip_prefix("vln_ring=") {
+                        if v != "long" {
+                            return Err(err(format!("vln_ring={v}: `long`, or leave it out")));
+                        }
+                        long_ring = true;
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
                             err(format!("capo={}: a fret 0-12", v))
@@ -3283,6 +3289,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if bowed.is_none() && (players.is_some() || stage.is_some()) {
                     return Err(err("players= and stage= belong to a violin, viola, cello or contrabass track".into()));
                 }
+                if long_ring && !matches!(bowed, Some(crate::strings::family::Family::Cello | crate::strings::family::Family::Bass)) {
+                    return Err(err("vln_ring= belongs to a cello or contrabass track".into()));
+                }
                 let mut gtr_score = None;
                 let mut vln_score = None;
                 if let Some(preset) = gtr_preset {
@@ -3357,6 +3366,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         human: crate::strings::HumanSeed::for_track(&name),
                         body_size,
                         width: stage.unwrap_or(0.5),
+                        long_ring,
                     }));
                 } else if let Some(preset) = vln_preset {
                     if inst_kind.is_some() {

@@ -4706,3 +4706,20 @@ fn a_synth_keeps_the_beat_on_any_thread() {
     assert!(one.len() > 48000);
     assert!(one == render(4), "threads change the sound");
 }
+
+#[test]
+fn a_long_ring_is_only_for_the_strings_it_changes() {
+    let plays = |track: &str| parse_song(&format!("track a {track}\nA3:1\n")).is_ok();
+    for (track, fine) in [
+        ("cello", true),
+        ("contrabass players=4", true),
+        ("violin", false),
+        ("viola players=4", false),
+        ("violin=strad", false),
+        ("modal=bell", false),
+    ] {
+        assert!(plays(track), "{track}");
+        assert_eq!(plays(&format!("{track} vln_ring=long")), fine, "{track} vln_ring=long");
+    }
+    assert!(!plays("cello vln_ring=short"));
+}
