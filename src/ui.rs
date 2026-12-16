@@ -29,6 +29,10 @@ use crate::panel::{
 // Frame time for the WGSL sky (seconds, as f32 bits); slot 0 = sky.
 static TIME_BITS: AtomicU64 = AtomicU64::new(0);
 
+/// The size the window opens with, and the smallest it can be made.
+pub const WINDOW: [f32; 2] = [1380.0, 980.0];
+pub const WINDOW_MIN: [f32; 2] = [1350.0, 640.0];
+
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
 const BLACK_KEY_INDICES: [usize; 5] = [1, 3, 6, 8, 10];
@@ -776,28 +780,33 @@ impl SynthUI {
                 bottom: 8,
             }))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = vec2(11.0, 7.0);
-                self.draw_preset_strip(ui);
-                let top = egui::Layout::left_to_right(egui::Align::TOP);
-                let full = ui.available_width();
-                self.draw_oscillator_card(ui, tex.as_mut(), Some(full + 28.0));
-                ui.with_layout(top, |ui| {
-                    self.draw_envelope_card(ui, tex.as_mut(), None);
-                    self.draw_filter_card(ui, tex.as_mut(), None);
-                    let rest = ui.available_width();
-                    self.draw_filter_env_card(ui, tex.as_mut(), Some(rest));
-                });
-                ui.with_layout(top, |ui| {
-                    self.draw_lfo_card(ui, tex.as_mut(), None);
-                    let rest = ui.available_width();
-                    self.draw_effects_card(ui, tex.as_mut(), Some(rest));
-                });
-                self.draw_rhythm_card(ui, tex.as_mut(), Some(full + 28.0));
-                // The master section: the bus compressor beside the output
-                // it feeds, as on the console's centre section
-                ui.with_layout(top, |ui| {
-                    self.draw_mix_bus_card(ui, tex.as_mut(), None);
-                    self.draw_scope(ui);
+                let room = ui.available_height();
+                let page = egui::ScrollArea::vertical().drag_to_scroll(false);
+                page.show(ui, |ui| {
+                    let bottom = ui.cursor().top() + room;
+                    ui.spacing_mut().item_spacing = vec2(11.0, 7.0);
+                    self.draw_preset_strip(ui);
+                    let top = egui::Layout::left_to_right(egui::Align::TOP);
+                    let full = ui.available_width();
+                    self.draw_oscillator_card(ui, tex.as_mut(), Some(full));
+                    ui.with_layout(top, |ui| {
+                        self.draw_envelope_card(ui, tex.as_mut(), None);
+                        self.draw_filter_card(ui, tex.as_mut(), None);
+                        let rest = ui.available_width();
+                        self.draw_filter_env_card(ui, tex.as_mut(), Some(rest));
+                    });
+                    ui.with_layout(top, |ui| {
+                        self.draw_lfo_card(ui, tex.as_mut(), None);
+                        let rest = ui.available_width();
+                        self.draw_effects_card(ui, tex.as_mut(), Some(rest));
+                    });
+                    self.draw_rhythm_card(ui, tex.as_mut(), Some(full));
+                    // The master section: the bus compressor beside the output
+                    // it feeds, as on the console's centre section
+                    ui.with_layout(top, |ui| {
+                        self.draw_mix_bus_card(ui, tex.as_mut(), None);
+                        self.draw_scope(ui, bottom);
+                    });
                 });
             });
         self.textures = tex;
@@ -1403,8 +1412,8 @@ impl SynthUI {
                 });
                 vseparator(ui, 150.0);
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
                     ui.label(sublegend("Reverb"));
-                    ui.add_space(34.0);
                     ui.horizontal(|ui| {
                         param_knob(
                             ui,
@@ -1455,58 +1464,57 @@ impl SynthUI {
                             fmt_pct,
                         );
                     });
-                });
-                vseparator(ui, 150.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Tape"));
-                    ui.add_space(34.0);
-                    ui.horizontal(|ui| {
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Wow",
-                            Param::TapeWow,
-                            &mut self.tape_wow,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Flutter",
-                            Param::TapeFlutter,
-                            &mut self.tape_flutter,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Drive",
-                            Param::TapeDrive,
-                            &mut self.tape_drive,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Age",
-                            Param::TapeAge,
-                            &mut self.tape_age,
-                            fmt_pct,
-                        );
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(sublegend("Tape"));
+                            ui.horizontal(|ui| {
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Wow",
+                                    Param::TapeWow,
+                                    &mut self.tape_wow,
+                                    fmt_pct,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Flutter",
+                                    Param::TapeFlutter,
+                                    &mut self.tape_flutter,
+                                    fmt_pct,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Drive",
+                                    Param::TapeDrive,
+                                    &mut self.tape_drive,
+                                    fmt_pct,
+                                );
+                                param_knob(
+                                    ui,
+                                    &self.voice_manager,
+                                    "Age",
+                                    Param::TapeAge,
+                                    &mut self.tape_age,
+                                    fmt_pct,
+                                );
+                            });
+                        });
+                        vseparator(ui, 90.0);
+                        ui.vertical(|ui| {
+                            ui.label(sublegend("Fuzz"));
+                            param_knob(
+                                ui,
+                                &self.voice_manager,
+                                "Germanium",
+                                Param::FuzzAmount,
+                                &mut self.fuzz,
+                                fmt_pct,
+                            );
+                        });
                     });
-                });
-                vseparator(ui, 150.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Fuzz"));
-                    ui.add_space(34.0);
-                    param_knob(
-                        ui,
-                        &self.voice_manager,
-                        "Germanium",
-                        Param::FuzzAmount,
-                        &mut self.fuzz,
-                        fmt_pct,
-                    );
                 });
             });
         });
@@ -1668,9 +1676,9 @@ impl SynthUI {
 
     /// Output oscilloscope. The one place the interface goes cyan: the
     /// signal itself, trigger-stabilized on a rising zero crossing.
-    fn draw_scope(&self, ui: &mut egui::Ui) {
+    fn draw_scope(&self, ui: &mut egui::Ui, bottom: f32) {
         let width = ui.available_width();
-        let height = ui.available_height().clamp(48.0, 170.0);
+        let height = (bottom - ui.cursor().top()).clamp(90.0, 170.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(10), INSET);
@@ -2468,6 +2476,39 @@ impl SynthUI {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At the size the window opens with, and at its smallest: nothing past
+    /// the right edge, and nothing below that the page cannot scroll to.
+    #[test]
+    fn everything_fits_in_the_window() {
+        for size in [WINDOW, WINDOW_MIN] {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+            let mut ui = SynthUI::new(vm);
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), size.into());
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            // egui only learns in the first frame how high the keyboard is
+            let ctx = egui::Context::default();
+            let mut frame = || ctx.run(input.clone(), |ctx| ui.update(ctx));
+            frame();
+            frame();
+            let output = frame();
+            for clipped in &output.shapes {
+                let Shape::Text(text) = &clipped.shape else {
+                    continue;
+                };
+                let at = clipped.shape.visual_bounding_rect();
+                let fits = if size == WINDOW {
+                    clipped.clip_rect.contains_rect(at)
+                } else {
+                    at.right() <= screen.right()
+                };
+                assert!(fits, "{size:?}: `{}` is at {at:?}", text.galley.text());
+            }
+        }
+    }
 
     #[test]
     fn focus_loss_releases_window_notes_without_key_up_events() {

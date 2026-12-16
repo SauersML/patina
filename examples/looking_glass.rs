@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use patina::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
 use patina::raster::Raster;
-use patina::ui::SynthUI;
+use patina::ui::{SynthUI, WINDOW, WINDOW_MIN};
 use patina::voice_manager::VoiceManager;
 
 const RATE: f32 = 48_000.0;
@@ -268,10 +268,10 @@ fn main() {
     }
     // The window as it opens, as small as it goes, and on a Retina display
     for (name, size, scale, playing) in [
-        ("app-quiet", [1380.0, 980.0], 1.0, false),
-        ("app-small", [1180.0, 840.0], 1.0, true),
+        ("app-quiet", WINDOW, 1.0, false),
+        ("app-small", WINDOW_MIN, 1.0, true),
         ("app-large", [1800.0, 1120.0], 1.0, true),
-        ("app-playing@2x", [1380.0, 980.0], 2.0, true),
+        ("app-playing@2x", WINDOW, 2.0, true),
     ] {
         let out = dir.join(format!("{name}.png"));
         app(&out, camera.as_mut(), live, size, scale, playing);
