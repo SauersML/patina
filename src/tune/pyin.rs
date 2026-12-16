@@ -15,6 +15,11 @@
 // sharpened to the nearest candidate's parabolic dip, so the track is
 // not quantized to 10 cents.
 //
+// That path calls almost anything with a trace of pitch voiced: breath,
+// consonants, a room, headphone bleed. So a frame is sung only if it is also
+// loud enough next to what is around it, and the rougher, the louder. A clean
+// end on the same pitch stays with its note, however faint it gets.
+//
 // Frames: a 5 ms hop (200 a second, fine enough to follow vibrato), a
 // window at least one longest period (fmin) long. Analysis runs at the
 // source rate decimated by an integer factor to about 20-24 kHz (a
@@ -64,6 +69,19 @@ const RESOLUTION: f64 = 0.1; // semitones per HMM bin
 const MAX_TRANSITION_RATE: f64 = 35.92; // octaves a second
 const SWITCH_PROB: f64 = 0.01;
 const HOP_SECONDS: f64 = 0.005;
+
+/// How far a sung frame may lie under the loudest within half a second
+/// either way: this far if it is perfectly periodic, a soft ending;
+const CLEAN_DB: f64 = 28.0;
+/// this far if d' (the middle one of seven frames) is at ROUGH, a breath or
+/// a consonant; and above ROUGH nothing is sung.
+const ROUGH_DB: f64 = 10.0;
+const ROUGH: f64 = 0.4;
+const NEARBY_S: f64 = 0.5;
+/// What follows a sung frame is sung too while d' is under this and the
+/// pitch moves less than half a semitone a frame: the end of a note, or its
+/// tail in a room, which has to move with it.
+const TAIL: f64 = 0.15;
 
 /// The Beta(2, 18) CDF in closed form: ∫0^x t (1-t)^17 dt / B(2, 18).
 fn beta_2_18_cdf(x: f64) -> f64 {
@@ -128,6 +146,11 @@ struct Trough {
     lag: f64,
     depth: f64,
     raw: f64,
+}
+
+/// `v` from `reach` before `j` to `reach` after it.
+fn around(v: &[f64], j: usize, reach: usize) -> &[f64] {
+    &v[j.saturating_sub(reach)..(j + reach + 1).min(v.len())]
 }
 
 /// Track the pitch of a mono signal at `rate`.
@@ -502,6 +525,25 @@ pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
             }
         }
     }
+    let nearby = (NEARBY_S / hop).round() as usize;
+    let mut sung: Vec<bool> = (0..n_frames)
+        .map(|j| {
+            let top = around(&level_db, j, nearby).iter().cloned().fold(f64::MIN, f64::max);
+            let mut rough = around(&aper, j, 3).to_vec();
+            rough.sort_by(f64::total_cmp);
+            let rough = rough[rough.len() / 2] / ROUGH;
+            let floor = top - CLEAN_DB + rough * (CLEAN_DB - ROUGH_DB);
+            f0[j] > 0.0 && rough < 1.0 && level_db[j] > floor
+        })
+        .collect();
+    for j in 1..n_frames {
+        let step = 12.0 * (f0[j] / f0[j - 1]).log2();
+        sung[j] |= sung[j - 1] && aper[j] < TAIL && step.abs() < 0.5;
+    }
+    for j in (0..n_frames).filter(|&j| !sung[j]) {
+        f0[j] = 0.0;
+        aper[j] = 1.0;
+    }
     PitchTrack {
         hop,
         f0,
@@ -608,5 +650,34 @@ mod tests {
         assert!(worst < 8.0, "vibrato followed within {:.1} cents", worst);
         let unvoiced = (215..290).filter(|&j| !tr.voiced(j)).count();
         assert!(unvoiced > 65, "noise unvoiced in {} of 75 frames", unvoiced);
+    }
+
+    #[test]
+    fn a_note_keeps_its_tail_and_bleed_is_not_sung() {
+        let rate = 44100.0;
+        // a note that dies away by 40 dB, faint bleed on another pitch, a
+        // note; and after a rest a soft one, as faint as the bleed was
+        let pitch = |t: f64| if t < 0.65 || (0.9..1.3).contains(&t) { 220.0 } else { 330.0 };
+        let mut x = tone(pitch, 2.4, rate);
+        for (i, s) in x.iter_mut().enumerate() {
+            *s *= match i as f32 / rate {
+                t if t < 0.4 => 1.0,
+                t if t < 0.65 => 10f32.powf(-8.0 * (t - 0.4)),
+                t if t < 0.9 => 0.02,
+                t if t < 1.3 => 1.0,
+                t if t < 1.9 => 0.0,
+                _ => 0.02,
+            };
+        }
+        let tr = track(&x, rate);
+        let voiced = |from: f64, to: f64| {
+            let frames = (from / tr.hop) as usize..(to / tr.hop) as usize;
+            (frames.clone().filter(|&j| tr.voiced(j)).count(), frames.len())
+        };
+        assert_eq!(voiced(0.7, 0.85).0, 0, "the bleed");
+        for (from, to) in [(0.05, 0.6), (0.95, 1.25), (1.95, 2.35)] {
+            let (heard, all) = voiced(from, to);
+            assert_eq!(heard, all, "sung from {} to {} s", from, to);
+        }
     }
 }
