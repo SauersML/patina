@@ -31,7 +31,7 @@ pub(crate) const SCOPE_LEN: usize = 2048;
 /// Canonical values of every automatable parameter, updated by the setters
 /// below. The UI reads this each frame so sliders follow song automation,
 /// and song automation and slider moves stay in sync.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParamValues {
     pub volume: f32,
     /// Post-effects output trim. Unlike volume, this also closes the

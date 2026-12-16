@@ -273,7 +273,8 @@ impl Watcher {
     }
 }
 
-/// What every track does: when, and a hash of what.
+/// What every track plays: when, and a hash of what. Its notes, knobs, patch
+/// and instrument; not a recording's settings, nor how the buses are wired.
 type Score = BTreeMap<String, Vec<(f64, u64)>>;
 
 fn score(song: &Song) -> Score {
@@ -287,6 +288,9 @@ fn score(song: &Song) -> Score {
     for (i, kind) in song.instruments.iter().enumerate() {
         let channel = crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16;
         out.entry(name(channel).into()).or_default().push((0.0, hash(&format!("{kind:?}"))));
+    }
+    for (i, patch) in song.channels.iter().enumerate() {
+        out.entry(name(i as u16 + 1).into()).or_default().push((0.0, hash(&format!("{patch:?}"))));
     }
     for e in &song.events {
         let channel = channel_of(&e.kind);
@@ -312,7 +316,7 @@ fn differences(old: &Score, new: &Score, clock: &SongClock) -> String {
         }
     }
     match tracks.as_slice() {
-        [] => "Nothing you could hear changed".into(),
+        [] => "No track has new notes, knobs or patches".into(),
         [some @ .., last] if some.len() < 5 => {
             let some = if some.is_empty() { String::new() } else { format!("{} and ", some.join(", ")) };
             format!("{some}{last} changed from beat {:.0} on", beat_at(clock, first))
@@ -348,7 +352,8 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 48000.0;
-    const SONG: &str = "bpm 120\ntail 1\ntrack a attack=0.05\n(A3:1.5 R:0.5)x8\ntrack b gain=0.5\n(E4:4)x4\n";
+    const SONG: &str = "bpm 120\ntail 1\nautomate waveform\n0\nautomate attack\n0.05\n\
+                        track a\n(A3:1.5 R:0.5)x8\ntrack b gain=0.5\n(E4:4)x4\n";
 
     fn song(text: &str) -> Song {
         crate::song::parse_song_text(text).unwrap()
@@ -474,7 +479,7 @@ mod tests {
             let (old, new) = (song(SONG), song(new));
             differences(&score(&old), &score(&new), &new.clock)
         };
-        assert_eq!(said(SONG), "Nothing you could hear changed");
+        assert_eq!(said(SONG), "No track has new notes, knobs or patches");
         assert_eq!(said(&SONG.replace("(E4:4)x4", "(E4:4)x2 (F4:4)x2")), "b changed from beat 8 on");
         assert_eq!(said(&SONG.replace("gain=0.5", "gain=0.6").replace("A3", "B3")), "a and b changed from beat 0 on");
         // a track in front gives the others new numbers, no more
