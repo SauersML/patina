@@ -146,3 +146,22 @@ automate pad.add_comb_phase                       # sweep the comb through the p
 - Its amplitude is its table amp × r^−`add_tilt` (0 flat, 1 saw, 2 dark), with even partials × (1 − `add_odd`) (1 is square-like), × a comb 1 − `add_comb_depth`·(0.5 + 0.5·cos(2π·r·`add_comb_freq` + `add_comb_phase`)). `add_width` fans the partials alternately left and right.
 - `add_partials` (default 64) sound; partials past 0.95 Nyquist drop out, and the total power stays constant as the count, tilt and comb move. Every knob glides toward its lane (about 15 ms), is read every 64 samples and glides across them, and each partial keeps its phase, so fast lanes never click or zipper. `attack=`/`release=` on the track line are the note's gate; 8 voices; notes bend and take tunings.
 - Demo: `songs/partials.song`.
+
+## The growl
+
+`track NAME growl` is a throat with nobody around it (`src/growl.rs`): a bass that walks from vowel to vowel and is rough because something in it shakes.
+
+```
+track beast growl                                  # says roar on every note
+track beast growl=roar,wow grl_size=24 attack=0.01 # two words to choose from, and a bigger beast
+E1:2 G1:1=wow*2 A1:2>E1=mia E1:1=worm*-5           # or a word on the note itself
+automate beast.grl_open                            # the mouth, from shut to wide open
+0.2 1:4
+```
+
+- **The glottis** gives a pulse of air for every period: it swells and snaps shut (Klatt and Klatt's pulse of 1990). It is read from tables that hold only the partials there is room for, so high notes don't alias.
+- **The upper folds** are where the growl is. Singers who growl swing a second pair of folds above the vocal ones. Here it has a rate of its own (`grl_fold`, 70 Hz), and every pulse knocks it about. Near a half or a third of the note the two fall into step; elsewhere they drift, and a bend takes them from one to the next. A note that is no faster than they are leaves them behind: then they take every second pulse, or every fourth, so a low bass growls at 17 or 35 Hz. Over a note much higher than their own rate they stand still, open, so high notes are clean. `grl_rough` is how far they shut, and how unsteady the glottis is. It is a multiplication at the source, not a distortion of the result, and the fundamental goes round it, so the bottom holds.
+- **The mouth** walks by letters: `a e i o u`, `r l w` and `m`, up to 16 in a word. `=roar` after a note is said once over the note, `=wow*2` twice a beat there and back, `=mia*-5` five times a beat from the first letter each time. A note without letters does what the one before it did. `grl_path` (1 is the track's first word) and `grl_walk` do the same from a lane.
+- `grl_open` runs from an `m` to wide open, and a harder note opens the lips further. On the keys the **mod wheel** opens what the knob leaves shut, unless a [macro](synth.md#macros) has it, and the pitch wheel bends. `grl_size` is the throat's length in cm (17.5 is a man's, 60 something you don't want to meet), `grl_breath` the air in it.
+- No two notes are alike, and still every render of a song is the same. `attack=`/`release=` are the note's gate; 8 voices; notes bend and take tunings.
+- Demo: `songs/gremlin.song`.

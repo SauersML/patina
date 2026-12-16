@@ -90,6 +90,7 @@ pub fn is_instrument_param(p: Param) -> bool {
     is_string_param(p)
         || is_modal_param(p)
         || crate::additive::is_additive_param(p)
+        || crate::growl::is_growl_param(p)
         || crate::guitar::is_guitar_param(p)
         || crate::strings::violin::is_violin_param(p)
         || crate::piano::is_piano_param(p)
@@ -105,6 +106,8 @@ pub fn param_owner(p: Param) -> &'static str {
         "modal="
     } else if crate::additive::is_additive_param(p) {
         "additive"
+    } else if crate::growl::is_growl_param(p) {
+        "growl"
     } else if crate::guitar::is_guitar_param(p) {
         "guitar"
     } else if crate::strings::violin::is_violin_param(p) {
@@ -300,6 +303,7 @@ pub enum InstrumentKind {
     String,
     Modal(ModeSet),
     Additive(crate::additive::PartialSet),
+    Growl(crate::growl::GrowlSpec),
     Guitar(crate::guitar::GuitarSpec),
     Violin(crate::strings::violin::ViolinSpec),
     Piano(crate::piano::PianoSpec),
@@ -317,6 +321,7 @@ impl InstrumentKind {
             InstrumentKind::String => is_string_param(p) || p == Param::ExciteGain,
             InstrumentKind::Modal(_) => is_modal_param(p) || p == Param::ExciteGain,
             InstrumentKind::Additive(_) => crate::additive::is_additive_param(p),
+            InstrumentKind::Growl(_) => crate::growl::is_growl_param(p),
             InstrumentKind::Guitar(_) => crate::guitar::is_guitar_param(p),
             InstrumentKind::Violin(_) | InstrumentKind::Section(_) => crate::strings::violin::is_violin_param(p),
             InstrumentKind::Piano(_) => crate::piano::is_piano_param(p),
@@ -329,7 +334,7 @@ impl InstrumentKind {
     pub fn excitable(&self) -> bool {
         !matches!(
             self,
-            InstrumentKind::Additive(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_) | InstrumentKind::Synth(_)
+            InstrumentKind::Additive(_) | InstrumentKind::Growl(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_) | InstrumentKind::Synth(_)
         )
     }
 }
@@ -1813,6 +1818,7 @@ pub enum Body {
     String(StringInstrument),
     Modal(ModalInstrument),
     Additive(crate::additive::AdditiveInstrument),
+    Growl(Box<crate::growl::GrowlInstrument>),
     Guitar(Box<crate::guitar::GuitarInstrument>),
     Violin(Box<crate::strings::violin::ViolinInstrument>),
     Piano(Box<crate::piano::PianoInstrument>),
@@ -1835,6 +1841,9 @@ impl Instrument {
             InstrumentKind::Modal(set) => Body::Modal(ModalInstrument::new(sr, set.clone())),
             InstrumentKind::Additive(set) => {
                 Body::Additive(crate::additive::AdditiveInstrument::new(sr, set.clone()))
+            }
+            InstrumentKind::Growl(spec) => {
+                Body::Growl(Box::new(crate::growl::GrowlInstrument::new(sr, spec.clone())))
             }
             InstrumentKind::Guitar(spec) => {
                 Body::Guitar(Box::new(crate::guitar::GuitarInstrument::new(spec, sr)))
@@ -1862,7 +1871,7 @@ impl Instrument {
                 Body::String(s) => s.p.excite = 3,
                 Body::Modal(m) => m.p.excite = 3,
                 Body::Plate(p) => p.p.excite = 2,
-                Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) | Body::Synth(_) => {}
+                Body::Additive(_) | Body::Growl(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) | Body::Synth(_) => {}
             }
         }
         inst
@@ -1874,6 +1883,7 @@ impl Instrument {
             Body::String(s) => s.note_on(key, hz, vel),
             Body::Modal(m) => m.note_on(key, hz, vel),
             Body::Additive(a) => a.note_on(key, hz, vel),
+            Body::Growl(g) => g.note_on(key, hz, vel),
             Body::Guitar(g) => g.note_on(key, hz, vel),
             Body::Violin(v) => v.note_on(key, hz, vel),
             Body::Piano(p) => p.note_on(key, cents, vel),
@@ -1888,6 +1898,7 @@ impl Instrument {
             Body::String(s) => s.note_off(key),
             Body::Modal(m) => m.note_off(key),
             Body::Additive(a) => a.note_off(key),
+            Body::Growl(g) => g.note_off(key),
             Body::Guitar(g) => g.note_off(key),
             Body::Violin(v) => v.note_off(key),
             Body::Piano(p) => p.note_off(key),
@@ -1903,6 +1914,7 @@ impl Instrument {
             Body::String(s) => s.stop(),
             Body::Modal(m) => m.stop(),
             Body::Additive(a) => a.stop(),
+            Body::Growl(g) => g.stop(),
             Body::Guitar(g) => g.stop(),
             Body::Violin(v) => v.stop(),
             Body::Piano(p) => p.stop(),
@@ -1917,6 +1929,7 @@ impl Instrument {
             Body::String(s) => s.bend(key, semitones, seconds, power),
             Body::Modal(m) => m.bend(key, semitones, seconds, power),
             Body::Additive(a) => a.bend(key, semitones, seconds, power),
+            Body::Growl(g) => g.bend(key, semitones, seconds, power),
             Body::Guitar(g) => g.bend_key(key, semitones, seconds),
             Body::Violin(v) => v.bend_key(key, semitones, seconds),
             Body::Piano(p) => p.bend_key(key, semitones, seconds),
@@ -1932,17 +1945,21 @@ impl Instrument {
             Body::String(s) => s.set_gate(gate),
             Body::Modal(m) => m.set_gate(gate),
             Body::Additive(a) => a.set_gate(gate),
+            Body::Growl(g) => g.set_gate(gate),
             Body::Plate(p) => p.set_gate(gate),
             Body::Synth(s) => s.set_gate(gate),
             Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
         }
     }
 
-    /// The player's pitch wheel, a ratio on every note's pitch, 1 at rest.
-    /// Only the additive voice follows it so far.
-    pub fn set_wheel(&mut self, ratio: f64) {
-        if let Body::Additive(a) = &mut self.body {
-            a.set_wheel(ratio);
+    /// The player's wheels: pitch, a ratio on every note (1 at rest), which
+    /// the additive voice and the growl follow, and mod, 0..1, which opens the
+    /// growl's mouth.
+    pub fn set_wheels(&mut self, pitch: f64, modulation: f64) {
+        match &mut self.body {
+            Body::Additive(a) => a.set_wheel(pitch),
+            Body::Growl(g) => g.set_wheels(pitch, modulation),
+            _ => {}
         }
     }
 
@@ -2007,6 +2024,7 @@ impl Instrument {
                 true
             }
             Body::Additive(a) => a.set_param(param, v),
+            Body::Growl(g) => g.set_param(param, v),
             Body::Guitar(g) => g.set_param(param, v),
             Body::Violin(vln) => vln.set_param(param, v),
             Body::Piano(p) => p.set_param(param, v),
@@ -2030,6 +2048,7 @@ impl Instrument {
                 (l as f32 * MODAL_V, r as f32 * MODAL_V)
             }
             Body::Additive(a) => a.render(),
+            Body::Growl(g) => g.render(),
             Body::Guitar(g) => g.render(),
             Body::Violin(v) => v.render(),
             Body::Piano(p) => p.render(),
@@ -2058,17 +2077,21 @@ impl Instrument {
     }
 
     /// The song's beat at this sample, and how many beats a sample is: what
-    /// a synth block's `b`, `s` and `beat` count.
+    /// a synth block's `b`, `s` and `beat` count, and a growl's mouth walks by.
     pub fn set_clock(&mut self, beat: f64, step: f64) {
-        if let Body::Synth(s) = &mut self.body {
-            s.set_clock(beat, step);
+        match &mut self.body {
+            Body::Synth(s) => s.set_clock(beat, step),
+            Body::Growl(g) => g.set_clock(step),
+            _ => {}
         }
     }
 
     /// How long the next note is written, s (song.rs EventKind::Length).
     pub fn set_length(&mut self, seconds: f64) {
-        if let Body::Synth(s) = &mut self.body {
-            s.set_length(seconds);
+        match &mut self.body {
+            Body::Synth(s) => s.set_length(seconds),
+            Body::Growl(g) => g.set_length(seconds),
+            _ => {}
         }
     }
 
@@ -2085,6 +2108,7 @@ impl Instrument {
             Body::String(s) => s.active_voices() == 0,
             Body::Modal(m) => m.active_voices() == 0,
             Body::Additive(a) => a.active_voices() == 0,
+            Body::Growl(g) => g.active_voices() == 0,
             Body::Guitar(g) => g.is_silent(),
             Body::Violin(v) => v.is_silent(),
             Body::Piano(p) => p.is_silent(),
@@ -2523,6 +2547,7 @@ pub(crate) mod tests {
         let string = InstrumentKind::String;
         let bow = [(Param::StrExcite, 2.0), (Param::StrDecay, 8.0)];
         let add = InstrumentKind::Additive(crate::additive::PartialSet::harmonic());
+        let growl = InstrumentKind::Growl(crate::growl::GrowlSpec::parse("a").unwrap());
         let cases: Vec<(&str, &InstrumentKind, &[(Param, f32)], (Param, f32), u8)> = vec![
             ("bell spread", &bell, &bowed, (Param::ModalSpread, 1.0), 60),
             ("bell modes", &bell, &bowed, (Param::ModalModes, 2.0), 60),
@@ -2540,6 +2565,11 @@ pub(crate) mod tests {
             ("additive comb", &add, &[], (Param::AddCombDepth, 1.0), 45),
             ("additive width", &add, &[], (Param::AddWidth, 1.0), 45),
             ("additive stretch", &add, &[], (Param::AddStretch, 0.05), 45),
+            ("growl shut", &growl, &[], (Param::GrlOpen, 0.0), 45),
+            ("growl rough", &growl, &[], (Param::GrlRough, 1.0), 45),
+            ("growl folds", &growl, &[], (Param::GrlFold, 200.0), 45),
+            ("growl size", &growl, &[], (Param::GrlSize, 60.0), 45),
+            ("growl breath", &growl, &[], (Param::GrlBreath, 1.0), 45),
         ];
         for (name, kind, knobs, turn, key) in cases {
             let j = jump(kind, knobs, turn, key);
@@ -2557,6 +2587,7 @@ pub(crate) mod tests {
             InstrumentKind::Modal(ModeSet::preset("cymbal").unwrap()),
             InstrumentKind::Modal(ModeSet::preset("bar").unwrap()),
             InstrumentKind::Additive(crate::additive::PartialSet::harmonic()),
+            InstrumentKind::Growl(crate::growl::GrowlSpec::parse("roar").unwrap()),
         ];
         let params: Vec<Param> = crate::song::PARAM_DEFS
             .iter()

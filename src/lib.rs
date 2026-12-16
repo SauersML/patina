@@ -55,6 +55,7 @@ pub mod gen;
 pub mod glitch;
 pub mod granular;
 mod grid;
+pub mod growl;
 pub mod guitar;
 pub mod hammer;
 pub mod hpf;

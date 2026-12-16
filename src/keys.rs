@@ -704,6 +704,31 @@ track tape sample=@reel root=A3
         }
     }
 
+    /// The mod wheel opens a growl's mouth, and only the one on the keys; not
+    /// when a macro has taken it.
+    #[test]
+    fn the_mod_wheel_opens_the_mouth_on_the_keys() {
+        const BEAST: &str = "bpm 120\nautomate reverb_wet\n0\ntrack beast growl=a grl_open=0.1\nR:1 E1:64\n";
+        // (what a step from sample to sample is worth against the sound: how bright it is)
+        let bright = |song: &str, on_keys: bool, wheel: f32| {
+            let (mut vm, _, track) = stage(song, "beast");
+            match on_keys {
+                true => vm.note_on(33, 0.8),
+                false => vm.note_on_channel(33, 0.8, track),
+            }
+            vm.set_mod_wheel(wheel);
+            hear(&mut vm, 0.3);
+            let x = hear(&mut vm, 0.3);
+            let steps: f32 = x.windows(2).map(|w| (w[1].0 - w[0].0).powi(2)).sum();
+            (steps / x.iter().map(|x| x.0 * x.0).sum::<f32>()).sqrt()
+        };
+        let (shut, open) = (bright(BEAST, true, 0.0), bright(BEAST, true, 1.0));
+        assert!(open > 3.0 * shut, "shut {shut}, open {open}");
+        assert_eq!(bright(BEAST, false, 1.0), bright(BEAST, false, 0.0));
+        let taken = bright(&format!("{BEAST}macro beast.size wheel grl_size=17.5..18\n"), true, 1.0);
+        assert!(taken < 1.5 * shut, "shut {shut}, taken {taken}");
+    }
+
     /// Tracks that listen to themselves, and to each other.
     const CROSS: &str = "\
 bpm 120
@@ -875,6 +900,7 @@ track glass fm_from=hum fm=2
     fn a_lone_track_line_can_be_played() {
         for (line, note) in [
             ("additive release=0.05", 45),
+            ("growl", 33),
             ("modal=bell", 69),
             ("kit=909", 36),
             ("guitar=steel", 57),
