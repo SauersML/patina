@@ -1,0 +1,35 @@
+name: magpie-mac
+# The macros on a Mac: the Audio Unit builds, its tests, auval. Every step runs even if one before it is red.
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/magpie-mac"]
+permissions:
+  contents: read
+concurrency:
+  group: magpie-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: aarch64-apple-darwin }
+      - name: Which commit
+        run: |
+          git rev-parse HEAD~1
+          git diff --stat HEAD~1 HEAD
+      - if: ${{ !cancelled() }}
+        name: The Audio Unit's tests
+        run: "cargo test --no-default-features --features au --lib --no-fail-fast -- au:: host_params:: macros:: logic::"
+      - if: ${{ !cancelled() }}
+        name: auval
+        run: PROFILE=dev scripts/bundle-au.sh --validate
+      - if: ${{ !cancelled() }}
+        name: It builds for ARM too (not run here)
+        run: cargo build --no-default-features --features au --target aarch64-apple-darwin
