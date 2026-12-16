@@ -8,7 +8,7 @@
 // stiffness from the way the upper ones run sharp. A note rings on through
 // later strums until its own partials drop or it is struck again.
 
-use super::{partial, Voice};
+use super::{partial, stroke, Voice};
 use crate::spectral::fft;
 use std::f64::consts::{PI, TAU};
 
@@ -328,36 +328,6 @@ impl Low {
             .collect();
         median(&mut v)
     }
-
-    /// The moment between a and b at which a note's own partials rise most.
-    fn start(&self, n: &Voice, others: &[Voice], a: usize, b: usize) -> usize {
-        let mut own: Vec<f64> = (1..=12)
-            .map(|h| n.partial(h))
-            .filter(|f| *f < TOP)
-            .collect();
-        let few = own[..own.len().min(3)].to_vec();
-        own.retain(|f| clear(*f, others, 40.0));
-        own.truncate(6);
-        let own = if own.is_empty() { few } else { own };
-        let (half, hop) = (self.s(0.005), self.s(0.001).max(1));
-        let mut rise = vec![0.0; (b - a) / hop];
-        let floor = self.x[a..b.min(self.x.len())]
-            .iter()
-            .fold(0.0f32, |m, x| m.max(x.abs()));
-        for f in own {
-            let e: Vec<f64> = (0..rise.len())
-                .map(|k| {
-                    let t = a + k * hop;
-                    (self.level(f, t.saturating_sub(half), t + half) + 2e-4 * floor as f64).ln()
-                })
-                .collect();
-            for k in 3..e.len() {
-                rise[k] += (e[k] - e[k - 3]).max(0.0);
-            }
-        }
-        let k = (0..rise.len()).max_by(|&i, &j| rise[i].total_cmp(&rise[j]).then(j.cmp(&i)));
-        (a + k.unwrap_or(0) * hop).saturating_sub(self.s(0.0015))
-    }
 }
 
 /// Is `f` further than `near` from every partial of every other note?
@@ -510,14 +480,11 @@ pub fn hear(x: &[f32], rate: f64, chords: &[Chord]) -> Heard {
             }
         }
         heard.retain(|h| keep.iter().all(|v| v.0 != h.0));
-        // and when each of the new ones was struck
+        // The first string dates them all: its partials and the next one's lie
+        // too close together to time each on its own.
         if a > 0 {
-            let on = |(key, v): &(i32, Voice)| {
-                let near = [others(&heard, *key), others(&keep, *key)].concat();
-                low.start(v, &near, a.saturating_sub(low.s(0.014)), last + low.s(0.02))
-            };
-            let on: Vec<usize> = heard.iter().map(on).collect();
-            heard.iter_mut().zip(on).for_each(|(v, on)| v.1.on = on);
+            let on = stroke::struck(&low.x, low.rate, a);
+            heard.iter_mut().for_each(|v| v.1.on = on);
         }
         live = [keep, heard].concat();
     }

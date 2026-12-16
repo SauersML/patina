@@ -219,6 +219,53 @@ fn a_new_string_leaves_the_one_that_rings_alone() {
 }
 
 #[test]
+fn a_strum_begins_with_its_first_string() {
+    // D3 A3 D4 ring; E3 and B3 are strummed over them, 12 ms apart, half as
+    // loud, and D3 and A3 stop
+    let len = (2.5 * RATE) as usize;
+    let mut notes = [
+        (50.0, 0.2),
+        (57.0, 0.212),
+        (62.0, 0.224),
+        (52.0, 1.2),
+        (59.0, 1.212),
+    ]
+    .map(|(key, on)| voice(key, on));
+    notes[..2]
+        .iter_mut()
+        .for_each(|n| n.off = (1.2 * RATE) as usize);
+    let part = |(k, n): (usize, &Voice)| string(n, [0.1, 0.05][k / 3], k as u64 + 1, len);
+    let x = sum(&notes.iter().enumerate().map(part).collect::<Vec<_>>());
+    let chord = |at: f64, keys: &[i32]| hear::Chord {
+        at,
+        keys: keys.to_vec(),
+    };
+    let chords = [chord(0.7, &[50, 57, 62]), chord(1.7, &[52, 59, 62])];
+    let heard = hear::hear(&x, RATE, &chords).notes;
+    let on: Vec<f64> = heard.iter().map(|n| n.on as f64 / RATE).collect();
+    println!("heard at {on:.4?} s");
+    assert_eq!(on.len(), 5);
+    assert!(on[..3].iter().all(|t| (t - 0.2).abs() < 0.003), "{on:.4?}");
+    assert!(on[3..].iter().all(|t| (t - 1.2).abs() < 0.003), "{on:.4?}");
+}
+
+#[test]
+fn where_nothing_is_struck_no_stroke_is_found() {
+    let rate = RATE / 4.0;
+    let mut hiss = 1u32;
+    let x: Vec<f32> = (0..rate as usize)
+        .map(|t| {
+            hiss = hiss.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let tone = (TAU * 220.0 * t as f64 / rate).sin() * 0.1;
+            tone as f32 + (hiss >> 8) as f32 / (1 << 24) as f32 * 2e-3
+        })
+        .collect();
+    for near in [0, 100, 5_000, x.len() - 1, x.len()] {
+        assert_eq!(stroke::struck(&x, rate, near), near);
+    }
+}
+
+#[test]
 fn a_note_that_has_ended_takes_nothing() {
     // the third partial of E2 and the second of B2 are one line
     let len = (2.5 * RATE) as usize;

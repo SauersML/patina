@@ -17,6 +17,7 @@
 mod fit;
 pub mod hear;
 mod share;
+mod stroke;
 pub mod take;
 
 use fit::{add, Fit, Line, C};
