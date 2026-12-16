@@ -1,0 +1,461 @@
+diff --git a/src/guitar/string.rs b/src/guitar/string.rs
+index d24757ef..ac9de631 100644
+--- a/src/guitar/string.rs
++++ b/src/guitar/string.rs
+@@ -351,8 +351,9 @@ struct BuzzFret {
+     /// into the string, so the contact does no work)
+     clear: f64,
+     /// the point's displacement after one step per newton of force on it
+-    /// (sum over modes of (2/(mu L)) b0 sin^2): the implicit contact solve
+-    compliance: f64,
++    /// (sum over modes of (2/(mu L)) b0 sin^2): the implicit contact solve.
++    /// None until the string touches it (`fret_gives`)
++    compliance: Option<f64>,
+ }
+ 
+ /// A slide in flight, in fret positions.
+@@ -437,10 +438,11 @@ pub struct GString {
+     nbuzz: usize,
+     buzz_sin: Vec<f64>,
+     /// the harmonic finger's projection on each mode, and the string's
+-    /// compliance there over one sample (sum of g b0 p^2)
++    /// compliance there over one sample (sum of g b0 p^2), None until it is
++    /// asked for (`tip_gives`)
+     tip: Vec<f64>,
+     tip_at: Option<(f64, f64)>,
+-    tip_c: f64,
++    tip_c: Option<f64>,
+     min_clear: f64,
+     /// where the last pluck held the string, m from the saddle (0: none)
+     pluck_x: f64,
+@@ -537,7 +539,7 @@ impl GString {
+             buzz_sin: vec![0.0; BUZZ_FRETS * MAX_MODES],
+             tip: vec![0.0; MAX_MODES],
+             tip_at: None,
+-            tip_c: 0.0,
++            tip_c: None,
+             min_clear: 0.0,
+             pluck_x: 0.0,
+             raised: false,
+@@ -878,8 +880,10 @@ impl GString {
+         // string will be with that force on it (implicit: stable at any R)
+         let r_tip = self.touches[Touch::Harmonic as usize].r;
+         if r_tip > 0.0 {
++            let give = self.tip_gives();
++            self.tip_c = Some(give);
+             let tip = &self.tip[..k];
+-            let gain = r_tip / dt / (1.0 + r_tip * self.tip_c / dt);
++            let gain = r_tip / dt / (1.0 + r_tip * give / dt);
+             let dz = dot_diff(tip, &self.qz[..k], &self.qz1[..k]);
+             let dy = dot_diff(tip, &self.qy[..k], &self.qy1[..k]);
+             let (gz, gy) = (-g * gain * dz, -g * gain * dy);
+@@ -900,7 +904,7 @@ impl GString {
+             let mut raised = false;
+             // Every fret reads the same string until one of them pushes it:
+             // `FRETS` at a time, each its own sum
+-            let (mut sums, mut fresh) = ([(0.0, 0.0); FRETS], 0..0);
++            let (mut sums, mut fresh) = ([0.0; FRETS], 0..0);
+             for j in 0..self.nbuzz {
+                 let b = self.buzz[j];
+                 let sv = &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k];
+@@ -912,10 +916,9 @@ impl GString {
+                         let j = (j + f).min(BUZZ_FRETS - 1);
+                         &self.buzz_sin[j * MAX_MODES..j * MAX_MODES + k]
+                     });
+-                    sums = dot2_rows(rows, &self.qz[..k], &self.qz1[..k]);
++                    sums = dot_rows(rows, &self.qz[..k]);
+                 }
+-                let (zn, zo) = sums[j - fresh.start];
+-                let (zn, zo) = (wend + zn, wend + zo);
++                let zn = wend + sums[j - fresh.start];
+                 // a fret moved up under the string rises only as far as
+                 // the string has left it room (see the header)
+                 let mut clear = b.clear;
+@@ -928,8 +931,11 @@ impl GString {
+                 if pen <= 0.0 {
+                     continue;
+                 }
+-                let f = (self.kc * pen - self.rc * (zn - zo) / dt)
+-                    / (1.0 + self.kc * b.compliance + self.rc * b.compliance / dt);
++                // (where it was a sample ago: only a fret it touches asks)
++                let zo = wend + dot_rows([sv], &self.qz1[..k])[0];
++                let give = self.fret_gives(j);
++                self.buzz[j].compliance = Some(give);
++                let f = (self.kc * pen - self.rc * (zn - zo) / dt) / (1.0 + self.kc * give + self.rc * give / dt);
+                 if f <= 0.0 {
+                     continue;
+                 }
+@@ -1209,30 +1215,50 @@ impl GString {
+                 p.pad.press(p.spec.x, 0.25 * p.spec.width.max(4e-4), p.resistance, kap, mu * l, sigma);
+             }
+         }
+-        for i in 0..k {
+-            let (w0, sigma, k2) = (self.w0[i], self.sigma[i], self.kap2[i]);
+-            let w2 = w0 * w0;
+-            if sigma < w0 * (1.0 - 1e-9) {
+-                let wd = (w2 - sigma * sigma).sqrt();
+-                let r = (-sigma * dt).exp();
+-                let (s1, c1) = (wd * dt).sin_cos();
+-                let (s2, c2) = (2.0 * wd * dt).sin_cos();
+-                let r2 = r * r;
++        // (MAX_MODES is whole groups, so what runs past k is room, not modes)
++        for at in (0..k).step_by(TURNS) {
++            let of = |v: &[f64]| -> [f64; TURNS] { v[at..at + TURNS].try_into().unwrap() };
++            let (w0, sigma, k2) = (of(&self.w0), of(&self.sigma), of(&self.kap2));
++            let (mut wd, mut fall, mut turn) = ([0.0; TURNS], [0.0; TURNS], [0.0; TURNS]);
++            for q in 0..TURNS {
++                wd[q] = (w0[q] * w0[q] - sigma[q] * sigma[q]).sqrt();
++                (fall[q], turn[q]) = (sigma[q] * dt, wd[q] * dt);
++            }
++            let (r, (s1, c1)) = (exp_neg(fall), sin_cos(turn));
++            let [mut a1, mut a2, mut lim, mut b0, mut b1, mut da1] = [[0.0; TURNS]; 6];
++            for q in 0..TURNS {
++                let (r, s1, c1, w2) = (r[q], s1[q], c1[q], w0[q] * w0[q]);
++                let (s2, c2) = (2.0 * s1 * c1, (c1 - s1) * (c1 + s1));
++                let (r2, lean) = (r * r, sigma[q] / wd[q]);
+                 // unit step response (1/w0^2)(1 - e^{-sigma t}(cos + sigma/wd sin))
+-                let step1 = (1.0 - r * (c1 + sigma / wd * s1)) / w2;
+-                let step2 = (1.0 - r2 * (c2 + sigma / wd * s2)) / w2;
+-                let a1 = 2.0 * r * c1;
+-                self.wd[i] = wd;
+-                self.cs[i] = c1;
+-                self.sn[i] = s1;
+-                self.a1[i] = a1;
+-                self.a2[i] = r2;
+-                self.lim[i] = 2.0 * r;
+-                self.b0[i] = step1;
+-                self.b1[i] = step2 - (1.0 + a1) * step1;
++                let step1 = (1.0 - r * (c1 + lean * s1)) / w2;
++                let step2 = (1.0 - r2 * (c2 + lean * s2)) / w2;
++                a1[q] = 2.0 * r * c1;
++                a2[q] = r2;
++                lim[q] = 2.0 * r;
++                b0[q] = step1;
++                b1[q] = step2 - (1.0 + a1[q]) * step1;
+                 // d a1 / dT: the frequency's share of the stretch
+-                self.da1[i] = -r * dt * s1 / wd * k2 / mu;
+-            } else {
++                da1[q] = -r * dt * s1 / wd[q] * k2[q] / mu;
++            }
++            for (to, v) in [
++                (&mut self.wd, wd),
++                (&mut self.cs, c1),
++                (&mut self.sn, s1),
++                (&mut self.a1, a1),
++                (&mut self.a2, a2),
++                (&mut self.lim, lim),
++                (&mut self.b0, b0),
++                (&mut self.b1, b1),
++                (&mut self.da1, da1),
++            ] {
++                to[at..at + TURNS].copy_from_slice(&v);
++            }
++        }
++        for i in 0..k {
++            let (w0, sigma) = (self.w0[i], self.sigma[i]);
++            let w2 = w0 * w0;
++            if sigma >= w0 * (1.0 - 1e-9) {
+                 // overdamped (a heavy touch): two real decays
+                 let root = (sigma * sigma - w2).max(1e-12 * w2).sqrt();
+                 let l2 = -sigma - root;
+@@ -1261,12 +1287,7 @@ impl GString {
+                 self.tip[i] = (kap * h.x).sin() * (-0.5 * kap * kap * h.sw * h.sw).exp();
+             }
+         }
+-        let g = 2.0 / (mu * l);
+-        self.tip_c = 0.0;
+-        for i in 0..k {
+-            let p = self.tip[i];
+-            self.tip_c += g * self.b0[i] * p * p;
+-        }
++        self.tip_c = None;
+         if geom {
+             for pl in self.plucks.iter_mut() {
+                 pl.spec.x = pl.spec.x.min(l - 0.0005);
+@@ -1276,7 +1297,7 @@ impl GString {
+         if geom | std::mem::take(&mut self.dirty_frets) {
+             self.frets_under();
+         } else {
+-            self.frets_give();
++            self.buzz[..self.nbuzz].iter_mut().for_each(|b| b.compliance = None);
+         }
+     }
+ 
+@@ -1399,7 +1420,7 @@ impl GString {
+                 *s = (kap * x).sin();
+             }
+             let clear = target.max(now(x));
+-            self.buzz[j] = BuzzFret { x, target, clear, compliance: 0.0 };
++            self.buzz[j] = BuzzFret { x, target, clear, compliance: None };
+             self.min_clear = self.min_clear.min(target);
+             self.raised |= clear > target;
+         }
+@@ -1408,18 +1429,24 @@ impl GString {
+         let m_eff = self.mu * l / k as f64;
+         self.kc = 0.5 * m_eff / (self.dt * self.dt);
+         self.rc = 2.0 * 0.05 * (self.kc * m_eff).sqrt();
+-        self.frets_give();
+     }
+ 
+-    /// How far the string gives at each of those frets in one step.
+-    fn frets_give(&mut self) {
++    /// How far the string gives at fret `j` of those in one step. A pick on
++    /// the string changes it every sample, for all of them, and few are ever
++    /// touched meanwhile: so it is worked out for the one that is.
++    fn fret_gives(&self, j: usize) -> f64 {
++        self.buzz[j].compliance.unwrap_or_else(|| self.gives(&self.buzz_sin[j * MAX_MODES..]))
++    }
++
++    /// The same at the harmonic finger.
++    fn tip_gives(&self) -> f64 {
++        self.tip_c.unwrap_or_else(|| self.gives(&self.tip))
++    }
++
++    /// How far the string gives in one step where `shape` projects on it.
++    fn gives(&self, shape: &[f64]) -> f64 {
+         let g = 2.0 / (self.mu * self.len);
+-        for (b, sv) in self.buzz[..self.nbuzz].iter_mut().zip(self.buzz_sin.chunks_exact(MAX_MODES)) {
+-            b.compliance = 0.0;
+-            for (s, b0) in sv.iter().zip(&self.b0[..self.k]) {
+-                b.compliance += g * b0 * s * s;
+-            }
+-        }
++        shape[..self.k].iter().zip(&self.b0).fold(0.0, |sum, (s, b0)| sum + g * b0 * s * s)
+     }
+ 
+     /// The state's sums: the stretch dT and the bridge-end slopes.
+@@ -1478,41 +1505,35 @@ const LANES: usize = 4;
+ /// Frets measured against the string at once.
+ const FRETS: usize = 4;
+ 
+-/// (sum w a, sum w b) for each row of weights w, in LANES interleaved
+-/// partial sums, added pairwise, then the tail: a fixed order, SIMD. A sum
+-/// waits on its own last addition, so four rows take little longer than one.
++/// sum w a for each row of weights w, in LANES interleaved partial sums,
++/// added pairwise, then the tail: a fixed order, SIMD. A sum waits on its
++/// own last addition, so four rows take little longer than one.
+ #[inline(always)]
+-fn dot2_rows(w: [&[f64]; FRETS], a: &[f64], b: &[f64]) -> [(f64, f64); FRETS] {
++fn dot_rows<const N: usize>(w: [&[f64]; N], a: &[f64]) -> [f64; N] {
+     let k = a.len();
+     let whole = k - k % LANES;
+-    let (b, w) = (&b[..k], w.map(|w| &w[..k]));
++    let w = w.map(|w| &w[..k]);
+     let at = |v: &[f64], i: usize| -> [f64; LANES] { v[i..i + LANES].try_into().unwrap() };
+-    let mut s = [[0.0f64; LANES]; 2 * FRETS];
++    let mut s = [[0.0f64; LANES]; N];
+     for i in (0..whole).step_by(LANES) {
+-        let (a4, b4) = (at(a, i), at(b, i));
+-        for f in 0..FRETS {
++        let a4 = at(a, i);
++        for f in 0..N {
+             let w4 = at(w[f], i);
+             for l in 0..LANES {
+                 s[f][l] += a4[l] * w4[l];
+             }
+-            for l in 0..LANES {
+-                s[FRETS + f][l] += b4[l] * w4[l];
+-            }
+         }
+     }
+-    let r = pairwise(&s);
+-    let mut out = [(0.0, 0.0); FRETS];
+-    for (f, o) in out.iter_mut().enumerate() {
+-        *o = (r[f], r[FRETS + f]);
++    let mut r = pairwise(&s);
++    for f in 0..N {
+         for i in whole..k {
+-            o.0 += a[i] * w[f][i];
+-            o.1 += b[i] * w[f][i];
++            r[f] += a[i] * w[f][i];
+         }
+     }
+-    out
++    r
+ }
+ 
+-/// sum w (a - b), as `dot2_rows`.
++/// sum w (a - b), as `dot_rows`.
+ #[inline(always)]
+ fn dot_diff(w: &[f64], a: &[f64], b: &[f64]) -> f64 {
+     let k = w.len();
+@@ -1552,6 +1573,87 @@ fn pluck_shape(spec: &PluckSpec, kap: &[f64], out: &mut [f64]) {
+     }
+ }
+ 
++/// Modes whose decay and turn are worked out abreast.
++const TURNS: usize = 4;
++
++/// e^-x of every lane, for 0 <= x < 700, within a unit in the last place or
++/// two: a power of two times a Taylor series. A pick on the string asks for
++/// this and for `sin_cos` of every mode in every sample, and the C library
++/// answers one at a time.
++#[inline(always)]
++fn exp_neg(x: [f64; TURNS]) -> [f64; TURNS] {
++    // 1/n!, from n = 13 down
++    const INV: [f64; 14] = {
++        let mut c = [1.0; 14];
++        let mut i = 13;
++        while i > 0 {
++            c[i - 1] = c[i] * (14 - i) as f64;
++            i -= 1;
++        }
++        let mut n = 0;
++        while n < 14 {
++            c[n] = 1.0 / c[n];
++            n += 1;
++        }
++        c
++    };
++    let mut out = [0.0; TURNS];
++    for q in 0..TURNS {
++        let near = x[q] * std::f64::consts::LOG2_E + ROUND;
++        let k = near - ROUND;
++        let r = (k * 0.6931471803691238 - x[q]) + k * 1.9082149292705877e-10;
++        let mut p = 0.0;
++        for c in INV {
++            p = p * r + c;
++        }
++        // (the low bits of `near` are k)
++        out[q] = p * f64::from_bits(1023u64.wrapping_sub(near.to_bits() & 0xfff) << 52);
++    }
++    out
++}
++
++/// Sine and cosine of every lane, for 0 <= x < 3.9, as `exp_neg`: the
++/// polynomials are fdlibm's.
++#[inline(always)]
++fn sin_cos(x: [f64; TURNS]) -> ([f64; TURNS], [f64; TURNS]) {
++    const S: [f64; 6] = [
++        1.58969099521155010221e-10,
++        -2.50507602534068634195e-08,
++        2.75573137070700676789e-06,
++        -1.98412698298579493134e-04,
++        8.33333333332248946124e-03,
++        -1.66666666666666324348e-01,
++    ];
++    const C: [f64; 6] = [
++        -1.13596475577881948265e-11,
++        2.08757232129817482790e-09,
++        -2.75573143513906633035e-07,
++        2.48015872894767294178e-05,
++        -1.38888888888741095749e-03,
++        4.16666666666666019037e-02,
++    ];
++    let (mut sin, mut cos) = ([0.0; TURNS], [0.0; TURNS]);
++    for q in 0..TURNS {
++        // quarter turns, and what is left of the angle
++        let k = (x[q] * std::f64::consts::FRAC_2_PI + ROUND) - ROUND;
++        let r = (x[q] - k * 1.5707963267341256) - k * 6.077100506506192e-11;
++        let z = r * r;
++        let (mut s, mut c) = (0.0, 0.0);
++        for n in 0..6 {
++            s = s * z + S[n];
++            c = c * z + C[n];
++        }
++        let (s, c) = (r + r * z * s, (1.0 - 0.5 * z) + z * z * c);
++        let (up, over) = (k == 1.0, k == 2.0);
++        sin[q] = if up { c } else if over { -s } else { s };
++        cos[q] = if up { -s } else if over { -c } else { c };
++    }
++    (sin, cos)
++}
++
++/// Adding it and taking it away again rounds to a whole number.
++const ROUND: f64 = 6755399441055744.0;
++
+ /// What every mode of a string holds, side by side: displacement and velocity
+ /// away from the top, then the same two along it.
+ const FIELDS: usize = 4;
+@@ -2127,18 +2229,88 @@ mod tests {
+         assert!(p2 > 10.0 * p1, "{p1} {p2}");
+     }
+ 
++    /// A row's sum has the same bits alone and beside others.
++    #[test]
++    fn a_row_is_summed_the_same_in_any_company() {
++        let mut r = crate::rng::Rng::new(9);
++        for k in 0..40 {
++            let mut v = || (0..k).map(|_| r.bipolar() as f64).collect::<Vec<f64>>();
++            let (a, w) = (v(), [v(), v(), v(), v()]);
++            let together = dot_rows([&w[0], &w[1], &w[2], &w[3]], &a);
++            for (w, sum) in w.iter().zip(together) {
++                assert_eq!(dot_rows([w], &a)[0].to_bits(), sum.to_bits(), "{k} modes");
++            }
++        }
++    }
++
++    /// The lanes' exponential, sine and cosine against the C library's.
++    #[test]
++    fn lanes_turn_as_the_library_does() {
++        let (mut fall, mut turn) = (0.0f64, 0.0f64);
++        for n in 0..200_000 {
++            let x = std::array::from_fn(|q| (n * TURNS + q) as f64 * 4.8e-6);
++            let (e, (s, c)) = (exp_neg(x), sin_cos(x));
++            for q in 0..TURNS {
++                fall = fall.max((e[q] / (-x[q]).exp() - 1.0).abs());
++                turn = turn.max((s[q] - x[q].sin()).abs()).max((c[q] - x[q].cos()).abs());
++            }
++        }
++        for x in [20.0, 300.0, 690.0f64] {
++            fall = fall.max((exp_neg([x; TURNS])[0] / (-x).exp() - 1.0).abs());
++        }
++        println!("exp {fall:.1e}, sin and cos {turn:.1e}");
++        assert!(fall < 1e-15 && turn < 5e-16, "{fall:e} {turn:e}");
++    }
++
++    /// Every mode's step is what the formulas say with the C library's
++    /// functions, held by nothing, by a finger, and by a heavy palm that
++    /// leaves some modes no turn at all.
++    #[test]
++    fn a_held_string_takes_the_step_it_should() {
++        let mut stopped = 0;
++        for (index, hold) in [(0, 0.0), (0, 2.0), (3, 0.3), (5, 2.0), (5, 400.0)] {
++            let mut s = string(Preset::Steel, index);
++            if hold > 0.0 {
++                s.touch(Touch::Palm, 0.02, 0.02, hold);
++                run(&mut s, 0.1);
++            }
++            let dt = s.dt;
++            for i in 0..s.k {
++                let (w0, sigma) = (s.w0[i], s.sigma[i]);
++                if sigma >= w0 * (1.0 - 1e-9) {
++                    stopped += 1;
++                    assert_eq!(s.wd[i], 0.0);
++                    continue;
++                }
++                let wd = (w0 * w0 - sigma * sigma).sqrt();
++                let step = |t: f64| (1.0 - (-sigma * t).exp() * ((wd * t).cos() + sigma / wd * (wd * t).sin())) / (w0 * w0);
++                let a1 = 2.0 * (-sigma * dt).exp() * (wd * dt).cos();
++                let b1 = step(2.0 * dt) - (1.0 + a1) * step(dt);
++                for (what, got, want, of) in [
++                    ("a1", s.a1[i], a1, 1.0),
++                    ("a2", s.a2[i], (-2.0 * sigma * dt).exp(), 1.0),
++                    ("b0", s.b0[i], step(dt), step(dt)),
++                    ("b1", s.b1[i], b1, step(dt)),
++                ] {
++                    assert!((got - want).abs() < 1e-10 * of.abs(), "string {index} held {hold}, mode {i}: {what} {got:e} for {want:e}");
++                }
++            }
++        }
++        assert!(stopped > 0, "the palm was too light");
++    }
++
+     /// What `recompute_geom` keeps while a contact's damping moves is what it
+     /// would work out afresh, to the bit, whatever moved in the meantime.
+     #[test]
+     fn what_is_kept_is_what_would_be_worked_out() {
+         fn all(s: &GString) -> Vec<u64> {
+             let per_mode = [&s.kap, &s.own, &s.sigma, &s.a1, &s.a2, &s.b0, &s.b1, &s.da1, &s.tip];
+-            let mut v: Vec<f64> = vec![s.k as f64, s.tip_c, s.min_clear];
++            let mut v: Vec<f64> = vec![s.k as f64, s.tip_gives(), s.min_clear];
+             for c in per_mode.into_iter().chain(s.plucks.iter().map(|p| &p.shape)) {
+                 v.extend_from_slice(&c[..s.k]);
+             }
+-            for b in &s.buzz[..s.nbuzz] {
+-                v.extend([b.x, b.clear, b.compliance]);
++            for (j, b) in s.buzz[..s.nbuzz].iter().enumerate() {
++                v.extend([b.x, b.clear, s.fret_gives(j)]);
+             }
+             v.iter().map(|x| x.to_bits()).collect()
+         }
