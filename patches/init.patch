@@ -141,8 +141,15 @@ tm_decay 0.5
 lt_tune 0
 mt_tune 0
 ht_tune 0
+cr_level 0.8
+cr_tune 0
+cr_decay 0.5
+rd_level 0.8
+rd_tune 0
+rd_decay 0.5
 dr_drive 0
 dr_tone 1
 dr_kit 0
 br_room 0.35
 br_dust 0.25
+dr_keys 0

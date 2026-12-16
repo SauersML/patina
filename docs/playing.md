@@ -3,7 +3,7 @@
 ## The window
 
 - **Keys**: the row Z to M is the lower keyboard (its sharps on S D G H J), the row Q to ] the upper one, an octave up (sharps on 2 3 5 6 7 9 0 =). The arrow keys shift the octave. The mouse plays the keys on the screen.
-- **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard.
+- **Drums**: `,` kick, `.` snare, `/` clap, `K` closed hat, `L` open hat, `;` rim, `'` a soft snare; Shift for an accent. Or click the pads: where you click is how hard. "Keys play" on the Drums page puts them on the piano's keys ([more](#drums-on-the-keys)).
 - **With a song** (`--play`) the window opens on the settings that `--render` starts from too, and no sound at the top is chosen. One you choose there brings its own volume and room, and the song gets those as well.
 - Knobs, waveforms and the list of sounds at the top work while you play. A MIDI keyboard is found by itself, also when you plug it in later (on a Mac, the IAC driver counts as one).
 
@@ -72,10 +72,32 @@ in the code.
 | 123 | your notes end and your pedal goes up | the instrument's keys go up, and a pedal that is down holds the notes |
 
 The pitch bend is ±2 semitones, or as far as your controller says (RPN 0), ±24 at most.
-A program change picks a factory sound, except on channel 10, which plays the drums. A
-song has wheels and a pedal too (`automate bend`, `mod_wheel`, `pedal`), and they move
+A program change picks a factory sound, except on channel 10, which plays the drums
+([more](#drums-on-the-keys)). A song has wheels and a pedal too (`automate bend`, `mod_wheel`, `pedal`), and they move
 the song's notes only, as yours move only yours. Voices over OSC count as yours, singing
 too, unless the song has a singing track.
+
+### Drums on the keys
+
+Four sounds at the end of the bank turn the whole keyboard into a drum kit, on any
+channel, in the app and in a host such as Logic:
+
+| sound | for |
+|---|---|
+| 909 Kit | the drum machine, with the hats brought forward |
+| Hard 909 Kit | a long, driven kick and everything pushed into the red |
+| Break Kit | a small acoustic kit, dry and close, for breaks that get cut up |
+| Dusty Break Kit | the same kit off an old tape: more room, less treble, a little unsteady |
+
+The keys are General MIDI's, in Logic's names (C1 is note 36): C1 kick, C#1 rim, D1
+snare, D#1 clap, F#1 closed hat, A#1 open hat, G1 B1 D2 toms, C#2 crash, D#2 ride, F2
+the ride's bell, A#0 a hand on the crash. The break kits have no toms, bell or hand.
+Soft keys are ghost notes.
+
+With every other sound the drums are on channel 10, and on the thirteen lowest notes
+of any channel: from C-2 (note 0) up kick, rim, snare, clap, closed hat, open hat,
+three toms, crash, ride, bell, hand. "Keys play" on the Drums page (in a host's list
+"Keys Play", in a patch `dr_keys 1`) gives them the whole keyboard.
 
 All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
 only echoes and the room fade out by themselves, and what a freeze or a stutter holds

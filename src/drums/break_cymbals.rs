@@ -11,7 +11,7 @@
 // Levels are set against a snare that peaks at 5 V. The overhead microphones
 // of a recorded kit (Virtuosity Drums, CC0) hear full hits of the crash
 // 3.5 LU under the snare's and of the ride 15.4, each the mean of four. Here
-// they lie 3.5 and 15.3 under, in stereo over the loudest 400 ms. The softer
+// they lie 3.4 and 15.3 under, in stereo over the loudest 400 ms. The softer
 // hits of the ride are held up, because they have to carry a song: a CHOICE,
 // like how dry both are.
 
@@ -63,18 +63,19 @@ const BREAK_CRASH: Sound = Sound {
         ],
         loss: [0.19, 0.066],
         blur: 0.2,
+        haze: 0.225,
         seed: 24,
         ..CRASH.alloy
     },
     bend: 1.6,
     dull: 0.8,
-    level: 0.33,
+    level: 0.339,
     ..CRASH
 };
 
 pub(super) struct BreakCymbals {
-    ride: Overhead,
-    crash: Overhead,
+    pub(super) ride: Overhead,
+    pub(super) crash: Overhead,
 }
 
 impl BreakCymbals {

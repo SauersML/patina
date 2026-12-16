@@ -1079,7 +1079,12 @@ fn break_hits_stay_bounded_and_end() {
             let mut dm = DrumMachine::new(sr);
             for def in crate::song::PARAM_DEFS {
                 let (lo, hi, _) = def.param.range();
-                let to = if def.name.ends_with("level") { 1.0 } else { lo + knob * (hi - lo) };
+                let to = match def.name {
+                    name if name.ends_with("level") => 1.0,
+                    // (with these all the way up a cymbal rings for half a minute)
+                    "cr_decay" | "rd_decay" => 0.5 * knob,
+                    _ => lo + knob * (hi - lo),
+                };
                 crate::voice_manager::turn_knob(&mut dm, def.param, to);
             }
             dm.set_kit(1.0);

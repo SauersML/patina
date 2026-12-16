@@ -1749,6 +1749,18 @@ fn a_break_kit_plays_its_own_drums() {
     assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
 }
 
+/// The bank's kits put the drums on the keys. A track with one as its patch
+/// would play the synth behind it, so the error names the kit to write.
+#[test]
+fn a_kit_from_the_bank_on_a_track_names_its_kit() {
+    for (file, kit) in
+        [("909-kit", "909"), ("hard-909-kit", "909"), ("break-kit", "break"), ("dusty-break-kit", "break")]
+    {
+        let said = parse_song(&format!("track a patch={file}\nC1\n")).err().expect(file);
+        assert!(said.ends_with(&format!("kit={kit}")), "{file}: {said}");
+    }
+}
+
 /// `kit=909` is a 909 even where the panel, or a patch, left the switch on
 /// BREAK: on the panel's own board and on one built for the song.
 #[test]
@@ -3027,7 +3039,8 @@ fn out_of_range_values_are_clamped_with_a_warning() {
 /// full is hh_level 1.
 #[test]
 fn drum_levels_reach_four_in_a_song_but_a_knob_turns_the_panel() {
-    for p in [Param::BdLevel, Param::SdLevel, Param::RsLevel, Param::CpLevel, Param::HhLevel, Param::TomLevel] {
+    use Param::*;
+    for p in [BdLevel, SdLevel, RsLevel, CpLevel, HhLevel, TomLevel, CrashLevel, RideLevel] {
         let top = if p == Param::HhLevel { crate::drums::HH_LEVEL_MAX } else { crate::drums::LEVEL_MAX };
         assert_eq!(p.range().1, top, "{}", p.name());
         assert_eq!(p.midi_value(1.0), 1.0, "{}", p.name());

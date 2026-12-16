@@ -189,47 +189,56 @@ const PAGES: &[Page] = &[
     Page {
         name: "Drums",
         groups: &[
-            ("Kick", 0.0, 12.0, 680.5),
-            ("Toms", 708.5, 12.0, 425.3),
-            ("Rim", 1161.9, 12.0, 170.1),
-            ("Snare", 0.0, 344.0, 392.0),
-            ("Hi-hat", 418.7, 344.0, 392.0),
-            ("Clap", 837.3, 344.0, 164.0),
-            ("All drums", 1028.0, 344.0, 304.0),
+            ("Kick", 0.0, 12.0, 802.5),
+            ("Snare", 830.5, 12.0, 501.5),
+            ("Rim", 0.0, 234.0, 178.3),
+            ("Clap", 206.3, 234.0, 178.3),
+            ("Toms", 412.6, 234.0, 445.7),
+            ("Hi-hat", 886.3, 234.0, 445.7),
+            ("Crash", 0.0, 456.0, 276.0),
+            ("Ride", 304.0, 456.0, 276.0),
+            ("All drums", 608.0, 456.0, 724.0),
         ],
         controls: &[
-            Place("bd_level", "Level", 44.0, 254.0, L),
-            Place("bd_tune", "Tune", 128.9, 254.0, M),
-            Place("bd_attack", "Attack", 213.7, 254.0, M),
-            Place("bd_decay", "Decay", 298.6, 254.0, M),
-            Place("bd_sweep", "Sweep", 383.4, 254.0, M),
-            Place("bd_sweep_time", "Sweep time", 468.3, 254.0, M),
-            Place("bd_sweep_curve", "Curve", 553.1, 254.0, M),
-            Place("bd_drive", "Drive", 638.0, 254.0, M),
-            Place("tm_level", "Level", 752.5, 254.0, L),
-            Place("tm_decay", "Decay", 837.2, 254.0, M),
-            Place("lt_tune", "Low", 921.9, 254.0, M),
-            Place("mt_tune", "Mid", 1006.6, 254.0, M),
-            Place("ht_tune", "High", 1091.3, 254.0, M),
-            Place("rs_level", "Level", 1205.9, 254.0, L),
-            Place("rs_tune", "Tune", 1289.5, 254.0, M),
-            Place("sd_level", "Level", 44.0, 586.0, L),
-            Place("sd_tune", "Tune", 126.0, 586.0, M),
-            Place("sd_tone", "Tone", 202.0, 586.0, M),
-            Place("sd_snappy", "Snappy", 278.0, 586.0, M),
-            Place("sd_decay", "Decay", 354.0, 586.0, M),
-            Place("hh_level", "Level", 462.7, 586.0, L),
-            Place("hh_tune", "Tune", 544.7, 586.0, M),
-            Place("hh_metal", "Metal", 620.7, 586.0, M),
-            Place("ch_decay", "Closed", 696.7, 586.0, M),
-            Place("oh_decay", "Open", 772.7, 586.0, M),
-            Place("cp_level", "Level", 881.3, 586.0, L),
-            Place("cp_decay", "Decay", 963.3, 586.0, M),
-            Place("dr_kit", "", 1224.0, 347.0, Look::Keys(&["909", "Break"], 52.0)),
-            Place("dr_drive", "Drive", 1066.0, 586.0, M),
-            Place("dr_tone", "Tone", 1142.0, 586.0, M),
-            Place("br_room", "Room", 1218.0, 586.0, M),
-            Place("br_dust", "Dust", 1294.0, 586.0, M),
+            Place("bd_level", "Level", 50.2, 188.0, M),
+            Place("bd_tune", "Tune", 150.5, 188.0, M),
+            Place("bd_attack", "Attack", 250.8, 188.0, M),
+            Place("bd_decay", "Decay", 351.1, 188.0, M),
+            Place("bd_sweep", "Sweep", 451.4, 188.0, M),
+            Place("bd_sweep_time", "Sweep time", 551.7, 188.0, M),
+            Place("bd_sweep_curve", "Curve", 652.0, 188.0, M),
+            Place("bd_drive", "Drive", 752.3, 188.0, M),
+            Place("sd_level", "Level", 880.6, 188.0, M),
+            Place("sd_tune", "Tune", 980.9, 188.0, M),
+            Place("sd_tone", "Tone", 1081.2, 188.0, M),
+            Place("sd_snappy", "Snappy", 1181.5, 188.0, M),
+            Place("sd_decay", "Decay", 1281.8, 188.0, M),
+            Place("rs_level", "Level", 44.6, 410.0, M),
+            Place("rs_tune", "Tune", 133.7, 410.0, M),
+            Place("cp_level", "Level", 250.9, 410.0, M),
+            Place("cp_decay", "Decay", 340.0, 410.0, M),
+            Place("tm_level", "Level", 457.1, 410.0, M),
+            Place("tm_decay", "Decay", 546.3, 410.0, M),
+            Place("lt_tune", "Low", 635.4, 410.0, M),
+            Place("mt_tune", "Mid", 724.6, 410.0, M),
+            Place("ht_tune", "High", 813.7, 410.0, M),
+            Place("hh_level", "Level", 930.9, 410.0, M),
+            Place("hh_tune", "Tune", 1020.0, 410.0, M),
+            Place("hh_metal", "Metal", 1109.1, 410.0, M),
+            Place("ch_decay", "Closed", 1198.3, 410.0, M),
+            Place("oh_decay", "Open", 1287.4, 410.0, M),
+            Place("cr_level", "Level", 46.0, 632.0, M),
+            Place("cr_tune", "Tune", 138.0, 632.0, M),
+            Place("cr_decay", "Decay", 230.0, 632.0, M),
+            Place("rd_level", "Level", 350.0, 632.0, M),
+            Place("rd_tune", "Tune", 442.0, 632.0, M),
+            Place("rd_decay", "Decay", 534.0, 632.0, M),
+            Place("dr_kit", "Kit", 626.0, 618.0, Look::Keys(&["909", "Break"], 60.0)),
+            Place("dr_drive", "Drive", 815.0, 632.0, M),
+            Place("dr_tone", "Tone", 909.0, 632.0, M),
+            Place("br_room", "Room", 1003.0, 632.0, M),
+            Place("br_dust", "Dust", 1097.0, 632.0, M),
+            Place("dr_keys", "Keys play", 1176.0, 618.0, Look::Keys(&["Synth", "Drums"], 60.0)),
         ],
     },
     Page {
@@ -302,7 +311,7 @@ pub struct Panel {
     /// Whether the active parameter moved this frame.
     touched: bool,
     /// The Drums page's pictures.
-    hits: [Hit; 7],
+    hits: [Hit; 9],
 }
 
 impl Panel {
@@ -930,13 +939,14 @@ impl Panel {
             .iter()
             .map(|&(_, x, y, width)| {
                 let corner = stage.at(x, y) + vec2(0.0, 32.0 * stage.size);
-                let far = pos2(stage.at(x + width, y).x, corner.y + 140.0 * stage.size);
+                let far = pos2(stage.at(x + width, y).x, corner.y + 92.0 * stage.size);
                 Rect::from_min_max(corner, far)
             })
             .collect();
         self.play_hits(painter.ctx(), stage, page, &windows);
         let kit = self.kit();
-        for (i, &(name, x, y, width)) in page.groups.iter().enumerate() {
+        for (i, group) in page.groups.iter().enumerate() {
+            let name = group.0;
             well(painter, windows[i]);
             if !Hit::strokes(name).iter().any(|s| kit.has(s.0)) {
                 let (middle, words) = (Align2::CENTER_CENTER, "Not in the break kit");
@@ -946,9 +956,7 @@ impl Panel {
             }
             let rect = windows[i].shrink(14.0 * stage.size);
             let mut mesh = Mesh::default();
-            let mut own = page.controls.iter().filter(|place| {
-                (x..x + width).contains(&place.2) && (y..y + 300.0).contains(&place.3)
-            });
+            let mut own = page.controls.iter().filter(|place| shapes(place, group));
             let worn = own.any(|place| self.is_moved(place.0));
             let ringing = sound.map_or(0.0, |sound| {
                 let levels = DrumVoice::ALL.into_iter().zip(sound.drums);
@@ -981,13 +989,12 @@ impl Panel {
     /// one that has waited longest: turning them stays smooth.
     fn play_hits(&mut self, ctx: &egui::Context, stage: Stage, page: &Page, windows: &[Rect]) {
         let mut stale = Vec::new();
-        for (i, &(name, x, y, width)) in page.groups.iter().enumerate() {
+        for (i, group) in page.groups.iter().enumerate() {
             // What changes this hit: the drum's own knobs and the bus's
             let knobs = page.controls.iter().filter(|place| {
-                let (across, down) = (x..x + width, y..y + 300.0);
-                let own = across.contains(&place.2) && down.contains(&place.3);
-                let all = place.0.starts_with("dr_") || place.0.starts_with("br_");
-                own || all || name == "All drums"
+                let bus = place.0.starts_with("dr_") || place.0.starts_with("br_");
+                let all = bus || group.0 == "All drums";
+                shapes(place, group) || (all && place.0 != KEYS_PLAY)
             });
             let knobs: Vec<(Param, f32)> = knobs
                 .map(|place| (self.defs[self.index_of[place.0]].param(), self.get(place.0)))
@@ -1283,9 +1290,9 @@ fn help(id: &str) -> &'static str {
         "shaper" => "Distorts every voice before its filter.",
         "shaper_mode" => "How: Tanh rounds the peaks, Clip cuts them off, Fold turns them inside out.",
         "fuzz" => "A germanium fuzz pedal over everything.",
-        "bd_level" | "sd_level" | "rs_level" | "cp_level" | "hh_level" => "How loud it is.",
+        "bd_level" | "sd_level" | "rs_level" | "cp_level" | "hh_level" | "cr_level" | "rd_level" => "How loud it is.",
         "tm_level" => "How loud the three toms are.",
-        "bd_tune" | "sd_tune" | "rs_tune" | "hh_tune" => "How high it is tuned.",
+        "bd_tune" | "sd_tune" | "rs_tune" | "hh_tune" | "cr_tune" | "rd_tune" => "How high it is tuned.",
         "bd_attack" => "How much click the start has.",
         "bd_decay" => "How long the kick booms.",
         "bd_sweep" => "How far above its note the kick starts.",
@@ -1303,7 +1310,10 @@ fn help(id: &str) -> &'static str {
         "hh_metal" => "From noise to ringing metal.",
         "ch_decay" => "How long the closed hat rings.",
         "oh_decay" => "How long the open hat rings.",
+        "cr_decay" => "How long the crash rings.",
+        "rd_decay" => "How long the ride rings, and its bell.",
         "dr_kit" => "The 909, or a small acoustic kit for breaks. The next hit plays it.",
+        "dr_keys" => "What your keys play: the synth, or the drums, each on its usual MIDI note. Keys without a drum stay silent.",
         "br_room" => "How much of the room you hear around the break kit.",
         "br_dust" => "How dirty the break kit is: an old tape in an old sampler.",
         "dr_drive" => "Pushes all drums into distortion together.",
@@ -1374,6 +1384,15 @@ fn reading(id: &str, v: f32, display: Display) -> String {
 /// The levels of oscillator 1's mixer, in the engine's order.
 const MIX: [&str; 4] = ["mix_saw", "mix_pulse", "mix_tri", "mix_sine"];
 
+/// The switch on the Drums page that is about the keyboard.
+const KEYS_PLAY: &str = "dr_keys";
+
+/// Does this control change the sound of the drum it stands under?
+fn shapes(place: &Place, &(_, x, y, width): &(&str, f32, f32, f32)) -> bool {
+    let under = (x..x + width).contains(&place.2) && (y..y + 222.0).contains(&place.3);
+    under && place.0 != KEYS_PLAY
+}
+
 /// A drum's hit, played once by a drum machine of the panel's own.
 #[derive(Default)]
 struct Hit {
@@ -1396,6 +1415,9 @@ impl Hit {
             "Clap" => &[(Clap, 0.0)],
             "Toms" => &[(LowTom, 0.0), (MidTom, 0.4), (HighTom, 0.8)],
             "Hi-hat" => &[(ClosedHat, 0.0), (OpenHat, 0.15)],
+            "Crash" => &[(Crash, 0.0)],
+            // (the break kit's ride has no bell and rings on)
+            "Ride" => &[(Ride, 0.0), (RideBell, 0.8)],
             _ => &[
                 (Kick, 0.0),
                 (ClosedHat, 0.15),
@@ -1411,6 +1433,7 @@ impl Hit {
             "Kick" | "Hi-hat" | "All drums" => 0.6,
             "Rim" => 0.1,
             "Toms" => 1.2,
+            "Crash" | "Ride" => 1.6,
             _ => 0.3,
         };
         let mut board = DrumMachine::new(RATE);
@@ -1647,6 +1670,22 @@ mod tests {
         assert!(snare(0.0) != snare(1.0), "both kits draw the same snare");
     }
 
+    /// The cymbals' pictures are not flat, and a longer ring stays up longer.
+    #[test]
+    fn a_cymbal_picture_follows_its_ring() {
+        for (name, decay) in [("Crash", Param::CrashDecay), ("Ride", Param::RideDecay)] {
+            let end = |value: f32| {
+                let hit = Hit::played(name, vec![(decay, value)], 200);
+                let high = hit.columns.iter().fold(0.0f32, |most, c| most.max(c.1));
+                assert!(high > 0.05, "{name} is flat: {high}");
+                let last = hit.columns[180..].iter();
+                last.map(|&(low, high)| high - low).sum::<f32>()
+            };
+            let (short, long) = (end(0.0), end(1.0));
+            assert!(long > 1.3 * short, "{name}: {short} short, {long} long");
+        }
+    }
+
     /// A knob is dim when turning it changes nothing in the kit that plays,
     /// and only then.
     #[test]
@@ -1817,6 +1856,9 @@ mod tests {
         for fresh in 2..=all {
             assert_eq!(frame(None), fresh);
         }
+        // What the keys play is no reason to play them again
+        let mut knobs = panel.hits.iter().flat_map(|hit| &hit.knobs);
+        assert!(knobs.all(|knob| knob.0 != Param::DrumKeys));
     }
 
     #[test]
