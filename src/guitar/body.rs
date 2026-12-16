@@ -1218,22 +1218,25 @@ fn maidanik_sigma(f: f64, fc: f64, a_p: f64, p_p: f64) -> f64 {
     }
 }
 
-/// Angle-averaged finite-baffle radiation efficiency of an orthotropic
-/// spruce soundboard (Sitka/European spruce D_T/D_L = 1/12, H/D_L = 0.16;
+/// Finite-baffle radiation efficiency, averaged over the modes near `f`, of an
+/// orthotropic spruce soundboard (Sitka/European spruce D_T/D_L = 1/12, H/D_L = 0.16;
 /// Haines 1979 / Fletcher & Rossing Table 2.2), multiplied by the finite-box
 /// rim diffraction factor (k a_eff)^2 / (1 + (k a_eff)^2) with
-/// a_eff = sqrt(A_p / pi). Strictly invariant under Schelleng body_size=s.
+/// a_eff = sqrt(A_p / pi). The plate has more modes across the grain, where
+/// it is softest: their number per angle goes as k^2, so as D(angle)^-1/2.
+/// Strictly invariant under Schelleng body_size=s.
 fn finite_baffle_ortho_sigma(f: f64, fc_l: f64, a_p: f64, p_p: f64) -> f64 {
     const N_ANG: usize = 16;
-    let mut sum = 0.0;
+    let (mut sum, mut count) = (0.0, 0.0);
     for i in 0..N_ANG {
         let th = 0.04 + (0.5 * PI - 0.08) * (i as f64 + 0.5) / N_ANG as f64;
         let (sn, cs) = th.sin_cos();
         let d_rel = cs.powi(4) + 0.32 * cs * cs * sn * sn + (1.0 / 12.0) * sn.powi(4);
-        let fc_th = fc_l / d_rel.sqrt();
-        sum += maidanik_sigma(f, fc_th, a_p, p_p);
+        let modes = 1.0 / d_rel.sqrt();
+        sum += modes * maidanik_sigma(f, fc_l * modes, a_p, p_p);
+        count += modes;
     }
-    let sigma_ortho = sum / N_ANG as f64;
+    let sigma_ortho = sum / count;
     let a_eff = (a_p / PI).sqrt();
     let ka = 2.0 * PI * f * a_eff / C_AIR;
     let ka2 = ka * ka;
