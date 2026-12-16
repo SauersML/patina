@@ -121,10 +121,9 @@ reported.
 ## Lanes
 
 `automate TRACK.KNOB` turns a knob over time. Knobs of the whole song (`reverb_wet`,
-`tape_age`, `limit`) go without a track. A synth track's own knobs need its name:
-`automate cutoff` without one turns every note that sounds at that moment, on any
-track, and the next note is back at its track's own setting. The first token is where
-the lane starts. `V:D@shape` goes to V over D beats, `R:D` holds, `>16 V` jumps at
+`tape_age`, `limit`) go without a track. A synth's knob without one (`automate
+cutoff`) plays every synth track that has no `patch=` and no lane of its own for that
+knob; `automate lead.cutoff` is one track's. The first token is where the lane starts. `V:D@shape` goes to V over D beats, `R:D` holds, `>16 V` jumps at
 beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 
 `set reverb_wet=0.2 lead.cutoff=900` sets knobs that stay put, any number on a line,
