@@ -56,6 +56,9 @@ const LISTENING_DB: f32 = 75.0;
 /// beats long, or seconds in a MIDI file.
 const PLACE_BEATS: usize = 4;
 const PLACE_S: usize = 2;
+/// What starts later than this before the end of what is heard, in seconds,
+/// can't be judged: an attack takes 64 ms, a spectrum 85.
+const TOO_LATE_S: f64 = 0.1;
 /// A track, or an attack, is lost when less of it than this is heard.
 const HEARD_LEAST: f32 = 0.15;
 /// Samples handed from the engine to the ears at a time, and how many such
@@ -500,7 +503,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     let (zero, seconds) = (skip as f64 / RATE as f64, samples as f64 / RATE as f64);
     let mut notes = score::notes(song, zero);
     notes.retain(|n| n.start < seconds && n.end > 0.0);
-    let onsets = onsets(&notes);
+    let onsets = onsets(&notes, seconds);
     let moments = attack::Moments::new(onsets.iter().map(|o| o.1), samples);
 
     // A channel's knob: where it stands at the first sample, and whether it is
@@ -637,11 +640,13 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     heard
 }
 
-/// When each channel starts something: notes within 15 ms are one chord.
-fn onsets(notes: &[Note]) -> Vec<(u16, f64)> {
+/// When each channel starts something in so many seconds: notes within 15 ms
+/// are one chord.
+fn onsets(notes: &[Note], seconds: f64) -> Vec<(u16, f64)> {
     let mut out: Vec<(u16, f64)> = Vec::new();
     // (one that starts with a range may come out a hair before it)
-    for n in notes.iter().filter(|n| n.start > -0.005) {
+    let judged = -0.005..seconds - TOO_LATE_S;
+    for n in notes.iter().filter(|n| judged.contains(&n.start)) {
         // (they come in order: a chord's first note is not far back)
         if !out.iter().rev().take_while(|o| n.start - o.1 < 0.015).any(|o| o.0 == n.channel) {
             out.push((n.channel, n.start.max(0.0)));
@@ -1000,7 +1005,7 @@ mod tests {
     /// A made-up song at 120 bpm, each track a function of the time,
     /// with these notes on paper.
     fn song_with(tracks: &[Sound], notes: Vec<Note>) -> Heard {
-        let onsets = onsets(&notes);
+        let onsets = onsets(&notes, SECONDS as f64);
         let moments = attack::Moments::new(onsets.iter().map(|o| o.1), SECONDS * RATE as usize);
         let track = |t: &Sound| Track {
             name: t.0.into(),
@@ -1518,6 +1523,20 @@ mod tests {
         assert!((heard.tracks[1].fader, heard.tracks[1].rides) == (0.25, true));
         assert_eq!(heard.onsets.iter().filter(|o| o.0 == heard.tracks[1].channel).count(), 4);
         assert!(heard.report(false, &[]).contains("LUFS"));
+    }
+
+    /// A note that starts 20 ms before a range ends has no time to be heard in
+    /// it, and is not called silent; nor is a track that has no other there.
+    #[test]
+    fn a_note_on_the_edge_of_a_range_is_not_missing() {
+        let text = "bpm 120\ntail 1\ntrack low gain=0.5\nA2:3.96 C3:4\ntrack high gain=0.5\nR:3.96 C5:4\n";
+        let mut song = crate::song::parse_song_text(text).unwrap();
+        let audition = Audition { range: Some("0..4".into()), ..Audition::default() };
+        let cut = audition.cut(&mut song).unwrap();
+        let heard = hear(&song, &cut, None);
+        assert_eq!((heard.notes.len(), heard.onsets.len()), (3, 1));
+        let report = heard.report(true, &[]);
+        assert!(!report.contains("no sound"), "{report}");
     }
 
     #[test]
