@@ -393,6 +393,15 @@ param_table! {
     NoiseModeSel:    "noise_mode",     None,      (0.0, 2.0, Step);
     // The shape of a note bend (`C4:2>G3`): 0 straight, + early, - late
     BendCurve:       "bend_curve",     None,      (-1.0, 1.0, Lin);
+    // The macros a patch names (macros.rs): one knob, many moved
+    Macro1:          "macro1",         Some(44),  (0.0, 1.0, Lin);
+    Macro2:          "macro2",         Some(45),  (0.0, 1.0, Lin);
+    Macro3:          "macro3",         Some(46),  (0.0, 1.0, Lin);
+    Macro4:          "macro4",         Some(47),  (0.0, 1.0, Lin);
+    Macro5:          "macro5",         Some(48),  (0.0, 1.0, Lin);
+    Macro6:          "macro6",         Some(49),  (0.0, 1.0, Lin);
+    Macro7:          "macro7",         Some(50),  (0.0, 1.0, Lin);
+    Macro8:          "macro8",         Some(51),  (0.0, 1.0, Lin);
     // The throat (sampler.rs, vox.rs): formants moved without moving the
     // pitch, in semitones, on a tape-deck slot or the voice box's voice;
     // and how much of each note's varispeed a slot's throat refuses
@@ -855,8 +864,13 @@ impl Param {
             Param::NoiseRes => v.noise_res,
             Param::NoiseModeSel => v.noise_mode,
             Param::BendCurve => v.bend_curve,
-            _ => return None,
+            _ => return self.macro_slot().map(|i| v.macros[i]),
         })
+    }
+
+    /// Which of a patch's macros this is.
+    pub fn macro_slot(self) -> Option<usize> {
+        crate::macros::PARAMS.iter().position(|&p| p == self)
     }
 
     /// Look a parameter up by its song-file name (the table is PARAM_DEFS).
@@ -874,6 +888,9 @@ impl Param {
     }
 
     pub(crate) fn apply(self, vm: &mut VoiceManager, value: f32) {
+        if vm.macros_take(0, self, value) {
+            return;
+        }
         match self {
             Param::Volume => vm.set_volume(value),
             Param::Output => vm.set_output(value),
@@ -1130,6 +1147,14 @@ impl Param {
             | Param::NoiseRes
             | Param::NoiseModeSel
             | Param::BendCurve => vm.set_source_param(self, value),
+            Param::Macro1
+            | Param::Macro2
+            | Param::Macro3
+            | Param::Macro4
+            | Param::Macro5
+            | Param::Macro6
+            | Param::Macro7
+            | Param::Macro8 => {} // (taken above)
             // Un-addressed, an instrument knob turns every instrument
             // that has it (a track prefix routes by channel first)
             Param::StrExcite
@@ -1569,7 +1594,10 @@ impl Param {
             Param::NoiseRes => p.noise_res = self.clamp(value),
             Param::NoiseModeSel => p.noise_mode = self.clamp(value).round(),
             Param::BendCurve => p.bend_curve = self.clamp(value),
-            _ => return false,
+            _ => match self.macro_slot() {
+                Some(i) => p.macros[i] = self.clamp(value),
+                None => return false,
+            },
         }
         true
     }
@@ -1599,6 +1627,7 @@ impl ParseFinite for str {
 /// the shared effects.
 pub fn params_from_patch(text: &str) -> Result<ParamValues, String> {
     let mut p = ParamValues::neutral();
+    p.wiring = crate::macros::Wiring::of_patch(text)?;
     for (param, value) in patch_lines(text)? {
         param.apply_to_params(&mut p, value);
     }
@@ -1609,9 +1638,14 @@ pub fn params_from_patch(text: &str) -> Result<ParamValues, String> {
 /// halves: the voice lines a snapshot keeps and the bus lines it does not.
 pub(crate) fn patch_lines(text: &str) -> Result<Vec<(Param, f32)>, String> {
     let mut lines = Vec::new();
+    let wiring = crate::macros::Wiring::of_patch(text)?;
     for (no, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
+            continue;
+        }
+        if crate::macros::is_line(line) {
+            lines.extend(wiring.settings(line));
             continue;
         }
         let mut it = line.split_whitespace();

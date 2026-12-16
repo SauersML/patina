@@ -8,9 +8,9 @@ on is in [How it works inside](inside.md).
 
 A click on the patch's name at the top opens the factory sounds: **Init · Ember ·
 Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern ·
-Tears · Fathom · Warehouse**. A click turns every knob at once, under held notes
-too, and nothing is left of the sound before it. All are level-matched to
-−20 LUFS, and each has its own range of the keyboard. Init is one dry sawtooth
+Tears · Fathom · Warehouse · Growler**. A click turns every knob at once, under held notes
+too, and nothing is left of the sound before it. All but Growler are
+level-matched to −20 LUFS, and each has its own range of the keyboard. Init is one dry sawtooth
 with every effect out; it is also what each knob resets to.
 
 `Save` writes every knob to `patches/user-N.patch` (a Mac app opened from the
@@ -29,6 +29,34 @@ and still 3 dB at 2.3 times it. So a number from another synth's recipe can leav
 chord thin. For a gentle cut set it to a third of the lowest note's frequency, which
 takes 2 dB from that note, or use the track's [`eq_low`](mixer.md). 16 is the lowest,
 and on the digital circuit (`circuit 2`) it is off there.
+
+## Macros
+
+A macro is a knob that a patch makes for itself, and it moves many at once. A line in
+the patch gives it a name, says where it starts, and from where to where it takes each
+knob:
+
+```
+macro growl=0.3 cutoff=160..3600 shaper=0..18 osc2_pitch=0..19
+macro room reverb_wet=0..0.35
+```
+
+On the keys, MIDI controllers 44 to 51 turn a patch's macros. In Logic they stand at
+the end of the parameter list, by their names. In a song they have lanes like any knob:
+
+```song
+bpm 140
+track bass patch=growler
+(C2:3 C2:1 G1:2 D#2:2)x4
+automate bass.growl
+0 1:16@smooth 0.2:16
+```
+
+- **Ranges** may run downwards. A curve may follow (`cutoff=200..6000@smooth`), one of a lane's; without it the knob travels as it does under the hand.
+- **The knobs stay yours**: turn the cutoff while `growl` is up, and `growl` moves it on from there. With a lane on the same knob, the lane says where it stands: at 1000, with the macro an octave up from its start, you hear 2000.
+- **The mod wheel**: with the word `wheel` behind the name (`macro growl=0.3 wheel ...`) it takes the macro from where it is turned to its end, in place of the vibrato. In a song `automate mod_wheel` does that on every track whose macro asks for it.
+- **How many**: eight macros in a patch, on 24 knobs together, and each knob on one macro only. They move what turns smoothly: the voice, gain, pan, the reverb, echo, spring and chorus sends, and the effects all sounds share, except the compressor.
+- **In a song** a line of its own makes one for any track, and that one can move the track's strip too: `macro bass.growl cutoff=200..3000 dist=0..0.4`. Without a track's name it moves what all tracks share: `macro room reverb_wet=0..0.5`.
 
 ## Accents
 

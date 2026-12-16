@@ -441,8 +441,9 @@ impl Part {
             }
             // The vibrato's delay, which no patch has, and the finer half of
             // the next note's velocity (https://midi.org/high-resolution-velocity-prefix).
-            // The live chart has other knobs on these two
-            78 | 88 => {}
+            // The live chart has other knobs on these two, and a patch's macros
+            // on the finer halves of 12 to 19
+            44..=51 | 78 | 88 => {}
             _ if self.wheel.control(controller, value) => self.turn(out),
             _ => {
                 if let Some(param) = Param::from_cc(controller) {
