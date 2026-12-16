@@ -1145,6 +1145,23 @@ mod tests {
         );
     }
 
+    /// The same for the way in between. In an Audio Unit a time or a frequency
+    /// is its knob's place, 0 to 1, and lanes are drawn on that. (The CLAP and
+    /// the VST3 have a curve of their own: `plugin::tests`.)
+    #[test]
+    fn a_place_on_a_knob_means_the_same() {
+        for def in param_defs() {
+            let ParamDef::Float(f) = def else { continue };
+            if !matches!(f.display, Display::Seconds | Display::Hertz) {
+                continue;
+            }
+            for place in [0.0f32, 0.1, 0.25, 0.5, 0.75, 1.0] {
+                let (then, now) = (f.min * (f.max / f.min).powf(place), f.param.midi_value(place));
+                assert!((now / then - 1.0).abs() < 1e-5, "`{}` at {place} was {then} and is {now}", f.id);
+            }
+        }
+    }
+
     use super::*;
     use crate::song::PARAM_DEFS;
 
