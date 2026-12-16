@@ -34,9 +34,10 @@ mod score;
 use crate::audition::{Audition, Cut};
 use crate::drums::{kit_for_channel, DrumVoice};
 use crate::mastering::TruePeak;
+use crate::pipeline::Pipeline;
 use crate::render::Meter;
 use crate::song::{EventKind, Param, Song};
-use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
+use crate::voice_manager::{bus_for_channel, BusFrame, MIX_CHANNEL};
 use score::Note;
 use std::ops::Range;
 use std::sync::{mpsc::sync_channel, Arc};
@@ -585,7 +586,7 @@ fn onsets(notes: &[Note]) -> Vec<(u16, f64)> {
     out
 }
 
-/// What the engine hands on, BLOCK samples of it.
+/// What the engine hands on, BLOCK samples of it or a few more.
 struct Block {
     /// Of every track.
     strips: Vec<Vec<(f32, f32)>>,
@@ -596,60 +597,46 @@ struct Block {
 
 impl Block {
     fn new(tracks: usize) -> Self {
-        let empty = || Vec::with_capacity(BLOCK);
-        Self { strips: (0..tracks).map(|_| empty()).collect(), dry: empty(), out: Vec::with_capacity(BLOCK) }
+        let empty = || Vec::with_capacity(2 * BLOCK);
+        Self { strips: (0..tracks).map(|_| empty()).collect(), dry: empty(), out: Vec::with_capacity(2 * BLOCK) }
     }
 }
 
-/// The serial render loop (song.rs), with the strips tapped on the way. Says
-/// which notes were lost to the voice cap.
+/// Render the song on every core (pipeline.rs), with the strips tapped on the
+/// way. Says which notes were lost to the voice cap.
 fn play(
     song: &Song,
     channels: &[u16],
     cut: &Cut,
     mut each: impl FnMut(Block),
 ) -> Vec<crate::voice_manager::VoiceSteal> {
-    let mut vm = VoiceManager::new(RATE, crate::song::OFFLINE_CARDS);
-    match &cut.heard {
-        Some(set) => vm.set_solo_set(set.clone()),
-        None => vm.set_solo(None),
-    }
-    vm.warm_up();
-    crate::song::register_part(&mut vm, song, crate::song::Part::Whole);
-    crate::song::lead_in(&mut vm, song, RATE as f64);
-    vm.tap_stems(channels);
+    let (skip, samples) = cut.frames(crate::song::offline_frames(song, RATE));
+    let threads = crate::render::default_threads();
+    let mut render = Pipeline::listening(song, RATE, skip + samples, threads, cut.heard.clone(), channels);
     let mut chain =
         song.recording_chain.as_ref().map(|c| crate::recchain::ChainFilter::new(c, RATE as f64));
-    let (skip, samples) = cut.frames(crate::song::offline_frames(song, RATE));
     let mut block = Block::new(channels.len());
-    let mut next = 0;
-    for frame in 0..skip + samples {
-        let t = frame as f64 / RATE as f64;
-        while next < song.events.len() && song.events[next].time <= t {
-            crate::song::dispatch(&mut vm, &song.events[next].kind);
-            next += 1;
-        }
-        let desk = vm.desk_next();
-        if frame >= skip {
-            for (s, f) in block.strips.iter_mut().zip(vm.stem_frames()) {
-                s.push((f.left, f.right));
+    let mut at = 0;
+    while render.next_heard(|desk, out, held| {
+        for (i, (&(l, r), &held)) in out.iter().zip(held).enumerate() {
+            let out = chain.as_mut().map_or((l, r), |c| c.process(l, r));
+            at += 1;
+            if at > skip {
+                let both = |f: &BusFrame| (f.left, f.right);
+                block.dry.push(both(&desk[0][i]));
+                block.strips.iter_mut().zip(&desk[1..]).for_each(|(s, d)| s.push(both(&d[i])));
+                block.out.push((out, held));
             }
-            block.dry.push((desk.left, desk.right));
         }
-        let master = vm.master_effects(desk);
-        let (l, r) = vm.master_out(master);
-        let out = chain.as_mut().map_or((l, r), |c| c.process(l, r));
-        if frame >= skip {
-            block.out.push((out, vm.limiter_holds()));
-            if block.out.len() == BLOCK {
-                each(std::mem::replace(&mut block, Block::new(channels.len())));
-            }
+    }) {
+        if block.out.len() >= BLOCK {
+            each(std::mem::replace(&mut block, Block::new(channels.len())));
         }
     }
     if !block.out.is_empty() {
         each(block);
     }
-    vm.voice_steals().to_vec()
+    render.stats().1
 }
 
 /// Stretches of at least two places in a row (of one, in a song that short)

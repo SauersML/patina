@@ -21,6 +21,8 @@
 //     instrument 1 --+--> desk --> effects --> tape and output
 //     ...          --+        \--> (stems) one whole master chain per strip
 //
+// (listen.rs reads the desk's strips and the finished mix, both.)
+//
 // Each stage owns a VoiceManager of its own and is sent the song's events
 // that concern it, at the sample they are due, through the engine's ordinary
 // `dispatch`: there is one interpretation of an event, not two. A stage's
@@ -107,6 +109,10 @@ struct Graph {
     desk: Vec<Ring<BusFrame>>,
     effects: Ring<MasterFrame>,
     out: Vec<Ring<(f32, f32)>>,
+    /// The caller reads the desk too: ring 0 is the mix, then its strips. And
+    /// the gain the limiter holds each sample of `out` at.
+    listening: bool,
+    held: Ring<f32>,
     progress: Mutex<Progress>,
     moved: Condvar,
     stats: Mutex<(usize, Vec<VoiceSteal>)>,
@@ -133,6 +139,11 @@ impl Drop for Alarm<'_> {
 }
 
 impl Graph {
+    /// The caller reads this stage's blocks.
+    fn is_read(&self, s: &Stage) -> bool {
+        s.readers.is_empty() || (self.listening && s.kind == Kind::Desk)
+    }
+
     /// The most urgent stage that can run now, marked busy.
     fn pick(&self, p: &mut Progress) -> Option<(usize, usize)> {
         let ready = |i: usize| {
@@ -140,10 +151,8 @@ impl Graph {
             !p.busy[i]
                 && b < self.blocks
                 && s.inputs.iter().all(|&j| p.done[j] > b)
-                && match s.readers.is_empty() {
-                    true => b - p.taken < DEPTH,
-                    false => s.readers.iter().all(|&j| b - p.done[j] < DEPTH),
-                }
+                && s.readers.iter().all(|&j| b - p.done[j] < DEPTH)
+                && (!self.is_read(s) || b - p.taken < DEPTH)
         };
         let left = |i: usize| p.cost[i] * (self.blocks - p.done[i]) as f64;
         let i = (0..self.stages.len()).filter(|&i| ready(i)).max_by(|&a, &b| left(a).total_cmp(&left(b)))?;
@@ -218,12 +227,11 @@ impl Graph {
                         vm.feed_ahead(*i, a[k]);
                     }
                     let mix = vm.desk_next();
-                    if stems {
-                        for (o, f) in out.iter_mut().zip(vm.stem_frames()) {
-                            o.push(*f);
-                        }
-                    } else {
+                    if !stems {
                         out[0].push(mix);
+                    }
+                    for (o, f) in out[!stems as usize..].iter_mut().zip(vm.stem_frames()) {
+                        o.push(*f);
                     }
                 }
                 let mut stats = self.stats.lock().unwrap();
@@ -241,10 +249,15 @@ impl Graph {
             }
             Kind::Output => {
                 let (input, mut out) = (self.effects.at(b), self.out[0].at(b));
+                let mut held = self.held.at(b);
+                held.clear();
                 out.clear();
                 for (f, n) in input.iter().zip(frames) {
                     events(vm, n);
                     out.push(vm.master_out(*f));
+                    if self.listening {
+                        held.push(vm.limiter_holds());
+                    }
                 }
             }
             Kind::Stem(s) => {
@@ -291,6 +304,32 @@ impl Pipeline {
         stems: Option<&[u16]>,
         card_lanes: usize,
     ) -> Self {
+        Self::graph(song, sample_rate, total, threads, solo, stems, None, card_lanes)
+    }
+
+    /// The whole mix, and these channels' strips beside it (`next_heard`).
+    pub(crate) fn listening(
+        song: &Song,
+        sample_rate: f32,
+        total: usize,
+        threads: usize,
+        solo: Option<Vec<u16>>,
+        strips: &[u16],
+    ) -> Self {
+        Self::graph(song, sample_rate, total, threads, solo, None, Some(strips), 1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn graph(
+        song: &Song,
+        sample_rate: f32,
+        total: usize,
+        threads: usize,
+        solo: Option<Vec<u16>>,
+        stems: Option<&[u16]>,
+        strips: Option<&[u16]>,
+        card_lanes: usize,
+    ) -> Self {
         let ahead: Vec<usize> =
             (0..song.instruments.len()).filter(|&i| song.instruments[i].excite.is_none()).collect();
         let engine = |cards: usize, part: Part| {
@@ -307,7 +346,7 @@ impl Pipeline {
         desk.warm_up();
         register_part(&mut desk, song, Part::Desk { ahead: &ahead });
         lead_in(&mut desk, song, sample_rate as f64);
-        if let Some(channels) = stems {
+        if let Some(channels) = stems.or(strips) {
             desk.tap_stems(channels);
         }
         desk.set_card_lanes(card_lanes);
@@ -354,9 +393,11 @@ impl Pipeline {
             blocks: total.div_ceil(BLOCK),
             stages,
             ahead: ahead.iter().map(|_| Ring::new()).collect(),
-            desk: (0..outs).map(|_| Ring::new()).collect(),
+            desk: (0..outs + strips.map_or(0, |s| s.len())).map(|_| Ring::new()).collect(),
             effects: Ring::new(),
             out: (0..outs).map(|_| Ring::new()).collect(),
+            listening: strips.is_some(),
+            held: Ring::new(),
             progress: Mutex::new(Progress {
                 done: vec![0; count],
                 busy: vec![false; count],
@@ -381,11 +422,35 @@ impl Pipeline {
     /// The next block of every output, in order, into `into` (cleared
     /// first). False at the end. The calling thread works while it waits.
     pub(crate) fn next_block(&mut self, into: &mut [Vec<(f32, f32)>]) -> bool {
+        let Some(b) = self.wait() else { return false };
+        for (o, r) in into.iter_mut().zip(&self.graph.out) {
+            o.clear();
+            o.extend_from_slice(&r.at(b));
+        }
+        self.taken();
+        true
+    }
+
+    /// The next block of a `listening` render: the mix as it leaves the desk
+    /// and then its strips, the finished mix, and the gain its limiter holds
+    /// it at. False at the end.
+    pub(crate) fn next_heard(&mut self, hear: impl FnOnce(&[MutexGuard<Vec<BusFrame>>], &[(f32, f32)], &[f32])) -> bool {
+        let Some(b) = self.wait() else { return false };
+        let g = &*self.graph;
+        let desk: Vec<_> = g.desk.iter().map(|r| r.at(b)).collect();
+        hear(&desk, &g.out[0].at(b), &g.held.at(b));
+        drop(desk);
+        self.taken();
+        true
+    }
+
+    /// Work until the next block is there: which one (None: that was all).
+    fn wait(&self) -> Option<usize> {
         let g = &*self.graph;
         let mut p = g.progress.lock().unwrap();
         let b = p.taken;
         if b == g.blocks {
-            return false;
+            return None;
         }
         loop {
             assert!(!p.failed, "a render thread failed");
@@ -402,14 +467,13 @@ impl Pipeline {
                 None => p = g.moved.wait(p).unwrap(),
             }
         }
-        drop(p);
-        for (o, r) in into.iter_mut().zip(&g.out) {
-            o.clear();
-            o.extend_from_slice(&r.at(b));
-        }
-        g.progress.lock().unwrap().taken += 1;
-        g.moved.notify_all();
-        true
+        Some(b)
+    }
+
+    /// The caller is done with that block.
+    fn taken(&self) {
+        self.graph.progress.lock().unwrap().taken += 1;
+        self.graph.moved.notify_all();
     }
 
     /// The most voice cards sounding at once, and the voice-cap losses.
