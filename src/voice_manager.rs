@@ -5563,6 +5563,15 @@ impl VoiceManager {
         let _ = self.kit_board(channel);
     }
 
+    /// The kit channels whose 909 is Patina's first one; every other
+    /// board's is not.
+    pub fn set_first_kits(&mut self, channels: &[u16]) {
+        self.drums.set_first(channels.contains(&DRUM_CHANNEL));
+        for (channel, board) in &mut self.kits {
+            board.set_first(channels.contains(channel));
+        }
+    }
+
     /// How many 909 boards the engine runs (board 0 always).
     pub fn kit_boards(&self) -> usize {
         1 + self.kits.len()

@@ -64,7 +64,7 @@ automate bd_sweep
 automate bd_drive
 0.8
 automate sd_level
-0.601
+0.74
 automate sd_tune
 0.36
 automate sd_tone
@@ -78,9 +78,9 @@ automate rs_level
 automate rs_tune
 0.46
 automate cp_level
-0.61
+0.55
 automate cp_decay
-0.17
+0.42
 automate hh_level
 0.5
 automate hh_tune
@@ -185,7 +185,7 @@ automate bass.cutoff
 automate bass.drive
 1.6 R:24 2.4:12@smooth 3.4:12@smooth 1.6:12@smooth 2.8:12@smooth
 
-track beat kit=909 len=0.25 swing=0.56
+track beat kit=909-first len=0.25 swing=0.56
 R:4 CH@0.1 CH@0.05 CH@0.07 CH@0.05 CH@0.1 CH@0.05 CH@0.08 CH@0.05 CH@0.1 CH@0.05 CH@0.07 CH@0.05 CH@0.1 CH@0.05 CH@0.08 CH@0.06 | CH@0.14 CH@0.05 CH@0.07 CH@0.05 CH@0.14 CH@0.05 CH@0.08 CH@0.05 CH@0.14 CH@0.05 CH@0.07 CH@0.05 CH@0.14 CH@0.05 CH@0.08 CH@0.06
 [BD CH]@0.5 CH@0.1 CH@0.18 BD@0.3 [RS CH]@0.34 CH@0.1 CH@0.18 CH@0.1 [BD CH]@0.4 CH@0.1 BD@0.26 CH@0.12 [RS CH]@0.4 CH@0.1 CH@0.2 RS@0.14 | [BD CH]@0.5 CH@0.1 CH@0.18 BD@0.3 [RS CH]@0.34 CH@0.1 CH@0.18 CH@0.1 [BD CH]@0.4 CH@0.1 BD@0.26 CH@0.12 [RS CH]@0.4 CH@0.1 CH@0.2 RS@0.14 | [BD CH]@0.5 CH@0.1 CH@0.18 BD@0.3 [RS CH]@0.34 CH@0.1 CH@0.18 CH@0.1 [SD CP]@0.20 SD@0.26 [SD CP]@0.31 SD@0.37 [SD CP]@0.43 SD@0.49 [SD CP]@0.54 SD@0.60
 [BD CH]@0.82 CH@0.16 CH@0.4 BD@0.46 [SD CP CH]@0.64 SD@0.1 CH@0.3 SD@0.14 CH@0.4 BD@0.5 [BD CH]@0.6 CH@0.18 [SD CP CH]@0.66 CH@0.16 OH@0.36 SD@0.16 | [BD CH]@0.8 CH@0.16 [BD CH]@0.46 CH@0.16 [SD CP CH]@0.62 SD@0.12 CH@0.3 BD@0.4 CH@0.4 SD@0.12 [BD CH]@0.64 SD@0.16 [SD CP CH]@0.66 RS@0.3 OH@0.38 CH@0.2 | [BD CH]@0.78 CH@0.18 CH@0.4 CH@0.18 [SD CH]@0.6 CH@0.2 BD@0.4 CH@0.2 [SD CP]@0.30 SD@0.37 [SD CP]@0.45 SD@0.52 [SD CP]@0.60 SD@0.67 [SD CP]@0.75 SD@0.82
