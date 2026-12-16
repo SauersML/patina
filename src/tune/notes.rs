@@ -80,10 +80,13 @@ pub struct Curves {
 
 const BRIDGE_S: f64 = 0.030;
 const MIN_RUN_S: f64 = 0.030;
+/// The line the notes are cut from is smoothed less than their drift: quick
+/// steps blur into each other otherwise.
+const CUT_SMOOTH_S: f64 = 0.120;
 const SMOOTH_S: f64 = 0.160;
 const MIN_NOTE_S: f64 = 0.060;
 const MERGE_CENTS: f64 = 40.0;
-const STEP_CENTS: f64 = 60.0;
+const STEP_CENTS: f64 = 90.0;
 const STEP_HOLD_S: f64 = 0.100;
 
 /// Centered moving average over `w` frames, shrinking at the edges.
@@ -129,12 +132,13 @@ pub fn voiced_runs(track: &PitchTrack) -> Vec<(usize, usize)> {
     runs
 }
 
-/// Fill the pitch over bridged gaps by linear interpolation, in cents.
+/// Fill the pitch over bridged gaps by linear interpolation, in cents. The
+/// slow line is the one to cut notes from, until `per_note_slow`.
 pub fn curves(track: &PitchTrack, runs: &[(usize, usize)]) -> Curves {
     let n = track.len();
     let mut pitch = vec![f64::NAN; n];
     let mut slow = vec![f64::NAN; n];
-    let w = ((SMOOTH_S / track.hop).round() as usize) | 1;
+    let w = ((CUT_SMOOTH_S / track.hop).round() as usize) | 1;
     for &(a, b) in runs {
         let mut p: Vec<f64> = (a..b)
             .map(|j| {
@@ -657,6 +661,25 @@ mod tests {
         let (rate, extent) = notes[0].vibrato.expect("vibrato found");
         assert!((rate - 5.5).abs() < 0.8, "rate {}", rate);
         assert!(extent > 35.0 && extent < 75.0, "extent {}", extent);
+    }
+
+    #[test]
+    fn a_quick_sag_stays_in_its_note() {
+        // (cents, frames) one after another, with a slide of 40 ms between
+        let heard = |parts: &[(f64, usize)]| -> Vec<i64> {
+            let mut c: Vec<f64> = Vec::new();
+            for &(to, frames) in parts {
+                if let Some(&from) = c.last() {
+                    c.extend((0..8).map(|k| from + (to - from) * (k as f64 + 0.5) / 8.0));
+                }
+                c.extend(vec![to; frames]);
+            }
+            let c: Vec<f64> = c.iter().map(|p| p + 6000.0).collect();
+            let (notes, ..) = detect(&track_of(&c), &Cuts::default());
+            notes.iter().map(|n| ((n.center - 6000.0) / 20.0).round() as i64 * 20).collect()
+        };
+        // a semitone down for 100 ms is an ornament of the held note
+        assert_eq!(heard(&[(0.0, 60), (-100.0, 20), (0.0, 60)]).len(), 1);
     }
 
     #[test]
