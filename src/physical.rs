@@ -298,6 +298,8 @@ pub enum InstrumentKind {
     Guitar(crate::guitar::GuitarSpec),
     Violin(crate::strings::violin::ViolinSpec),
     Piano(crate::piano::PianoSpec),
+    /// A viola, cello or contrabass, or any number of violins (strings/section.rs).
+    Section(crate::strings::section::SectionSpec),
 }
 
 impl InstrumentKind {
@@ -308,7 +310,7 @@ impl InstrumentKind {
             InstrumentKind::Modal(_) => is_modal_param(p) || p == Param::ExciteGain,
             InstrumentKind::Additive(_) => crate::additive::is_additive_param(p),
             InstrumentKind::Guitar(_) => crate::guitar::is_guitar_param(p),
-            InstrumentKind::Violin(_) => crate::strings::violin::is_violin_param(p),
+            InstrumentKind::Violin(_) | InstrumentKind::Section(_) => crate::strings::violin::is_violin_param(p),
             InstrumentKind::Piano(_) => crate::piano::is_piano_param(p),
         }
     }
@@ -317,7 +319,7 @@ impl InstrumentKind {
     pub fn excitable(&self) -> bool {
         !matches!(
             self,
-            InstrumentKind::Additive(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_)
+            InstrumentKind::Additive(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_)
         )
     }
 }
@@ -1777,6 +1779,7 @@ pub enum Body {
     Guitar(Box<crate::guitar::GuitarInstrument>),
     Violin(Box<crate::strings::violin::ViolinInstrument>),
     Piano(Box<crate::piano::PianoInstrument>),
+    Section(Box<crate::strings::section::Section>),
 }
 
 pub struct Instrument {
@@ -1803,6 +1806,9 @@ impl Instrument {
             InstrumentKind::Piano(spec) => {
                 Body::Piano(Box::new(crate::piano::PianoInstrument::new(spec, sr)))
             }
+            InstrumentKind::Section(spec) => {
+                Body::Section(Box::new(crate::strings::section::Section::new(spec, sr)))
+            }
         };
         let mut inst = Instrument {
             body,
@@ -1814,7 +1820,7 @@ impl Instrument {
             match &mut inst.body {
                 Body::String(s) => s.p.excite = 3,
                 Body::Modal(m) => m.p.excite = 3,
-                Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) => {}
+                Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
             }
         }
         inst
@@ -1829,6 +1835,7 @@ impl Instrument {
             Body::Guitar(g) => g.note_on(key, hz, vel),
             Body::Violin(v) => v.note_on(key, hz, vel),
             Body::Piano(p) => p.note_on(key, cents, vel),
+            Body::Section(v) => v.note_on(key, vel),
         }
     }
 
@@ -1840,6 +1847,7 @@ impl Instrument {
             Body::Guitar(g) => g.note_off(key),
             Body::Violin(v) => v.note_off(key),
             Body::Piano(p) => p.note_off(key),
+            Body::Section(v) => v.note_off(key),
         }
     }
 
@@ -1851,6 +1859,7 @@ impl Instrument {
             Body::Guitar(g) => g.bend_key(key, semitones, seconds),
             Body::Violin(v) => v.bend_key(key, semitones, seconds),
             Body::Piano(p) => p.bend_key(key, semitones, seconds),
+            Body::Section(_) => {}
         }
     }
 
@@ -1860,7 +1869,7 @@ impl Instrument {
             Body::String(s) => s.set_gate(gate),
             Body::Modal(m) => m.set_gate(gate),
             Body::Additive(a) => a.set_gate(gate),
-            Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) => {}
+            Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
         }
     }
 
@@ -1928,6 +1937,7 @@ impl Instrument {
             Body::Guitar(g) => g.set_param(param, v),
             Body::Violin(vln) => vln.set_param(param, v),
             Body::Piano(p) => p.set_param(param, v),
+            Body::Section(s) => s.set_param(param, v),
         }
     }
 
@@ -1948,6 +1958,7 @@ impl Instrument {
             Body::Guitar(g) => g.render(),
             Body::Violin(v) => v.render(),
             Body::Piano(p) => p.render(),
+            Body::Section(v) => v.render(),
         };
         (guard(l), guard(r))
     }
@@ -1964,6 +1975,9 @@ impl Instrument {
         if let Body::Violin(v) = &mut self.body {
             v.event_song(ev, ahead, at);
         }
+        if let Body::Section(v) = &mut self.body {
+            v.event_song(ev, ahead, at);
+        }
     }
 
     pub fn is_silent(&self) -> bool {
@@ -1974,6 +1988,7 @@ impl Instrument {
             Body::Guitar(g) => g.is_silent(),
             Body::Violin(v) => v.is_silent(),
             Body::Piano(p) => p.is_silent(),
+            Body::Section(v) => v.is_silent(),
         }
     }
 }

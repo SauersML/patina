@@ -538,12 +538,26 @@ fn hand(hands: &mut Vec<((u16, u8, Hand), SongEvent)>, mut e: SongEvent, p: f64)
                     (ALL, Hand::Sound)
                 }
                 V::Pizz { s, .. } => (*s, Hand::Sound),
+                // a hairpin joins where it has got to
+                V::Swell { from, to, secs } => {
+                    *from += (*to - *from) * ((p - due) / secs.max(1e-9)).clamp(0.0, 1.0) as f32;
+                    left(secs);
+                    (ALL, Hand::Bend)
+                }
+                V::Desks { secs, vel, vel_to, .. } => {
+                    hands.retain(|h| !(h.0 .0 == ch && h.0 .2 == Hand::Sound));
+                    if let Some(to) = *vel_to {
+                        *vel += (to - *vel) * ((p - due) / secs.max(1e-9)).clamp(0.0, 1.0) as f32;
+                    }
+                    left(secs);
+                    (ALL, Hand::Sound)
+                }
             }
         }
         _ => return,
     };
     // A bow stroke lasts until it is lifted; a pluck dies on its own
-    let bowed = matches!(e.kind, EventKind::Violin { ev: V::Bow { .. }, .. });
+    let bowed = matches!(e.kind, EventKind::Violin { ev: V::Bow { .. } | V::Desks { pizz: false, .. }, .. });
     hands.retain(|h| h.0 != (ch, s, what));
     if what != Hand::Sound || fresh || bowed {
         hands.push(((ch, s, what), e));

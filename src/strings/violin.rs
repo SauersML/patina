@@ -129,6 +129,8 @@ pub fn is_violin_param(p: Param) -> bool {
             | Param::VlnMute
             | Param::VlnLoss
             | Param::VlnHuman
+            | Param::VlnDyn
+            | Param::VlnPort
     )
 }
 
@@ -151,6 +153,8 @@ pub struct VlnParams {
     pub loss: f32,
     /// Organic human micro-variation (`0.0..2.0`, default 0.35).
     pub human: f32,
+    /// How much the left hand slides between slurred notes (`0.0..1.0`).
+    pub port: f32,
 }
 
 impl Default for VlnParams {
@@ -164,6 +168,7 @@ impl Default for VlnParams {
             mute: 0.0,
             loss: 0.0,
             human: 0.35,
+            port: 0.3,
         }
     }
 }
@@ -215,6 +220,41 @@ pub enum VlnEvent {
     Damp {
         s: u8,
     },
+    /// A hairpin over the note just begun (`secs`: an end beat while parsing).
+    Swell {
+        from: f32,
+        to: f32,
+        secs: f64,
+    },
+    /// A section's note or divisi chord (`players=N`, strings/section.rs):
+    /// everything one score token says, since each player does it in their own time.
+    Desks {
+        notes: Vec<DeskNote>,
+        /// The note's written length (an end beat while parsing).
+        secs: f64,
+        vel: f32,
+        /// Where a hairpin (`@0.2>0.9`) ends.
+        vel_to: Option<f32>,
+        dir: i8,
+        slur: bool,
+        spiccato: bool,
+        pizz: bool,
+        pos: Option<f32>,
+        vib: Option<f32>,
+        harmonic: Option<usize>,
+        /// Tremolo strokes per second.
+        trem: Option<f32>,
+    },
+}
+
+/// One pitch of a section's (divisi) note.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeskNote {
+    pub midi: f32,
+    /// Portamento target.
+    pub to: Option<f32>,
+    /// Forced string (0 = highest).
+    pub string: Option<u8>,
 }
 
 impl VlnEvent {
@@ -222,6 +262,7 @@ impl VlnEvent {
     pub fn span_mut(&mut self) -> Option<&mut f64> {
         match self {
             VlnEvent::Finger { glide_secs, .. } if *glide_secs > 0.0 => Some(glide_secs),
+            VlnEvent::Desks { secs, .. } | VlnEvent::Swell { secs, .. } => Some(secs),
             _ => None,
         }
     }
@@ -247,6 +288,14 @@ pub struct ViolinInstrument {
     target_vel: f64,
     /// Score-driven current note velocity (0..1) for dynamic force scaling.
     note_vel: f64,
+    /// `vln_dyn` once a song has set it, smoothed.
+    dynamic: Option<f64>,
+    sm_dyn: f64,
+    /// A hairpin: from, to, seconds in, seconds long.
+    swell: Option<(f64, f64, f64, f64)>,
+    /// The note's written velocity, before `vln_dyn` and hairpins.
+    written: f64,
+    fade: f64,
     /// Optional per-note contact point override (sul tasto / sul ponticello).
     note_pos: Option<f64>,
     /// Per-string note-level vibrato override (cleared when `vln_vib` automation moves).
@@ -328,6 +377,11 @@ impl ViolinInstrument {
             bow_dir: 1.0,
             target_vel: 0.0,
             note_vel: 0.75,
+            dynamic: None,
+            sm_dyn: 0.75,
+            swell: None,
+            written: 0.75,
+            fade: 1.0,
             note_pos: None,
             note_vib: [None; VIOLIN_STRINGS],
             score_bow_on: false,
@@ -395,6 +449,8 @@ impl ViolinInstrument {
                     s.set_loss(v as f64);
                 }
             }
+            Param::VlnDyn => self.dynamic = Some(v as f64),
+            Param::VlnPort => self.p.port = v,
             Param::VlnHuman => {
                 self.p.human = v;
             }
@@ -441,7 +497,8 @@ impl ViolinInstrument {
 
     fn apply(&mut self, ev: &VlnEvent) {
         match ev {
-            VlnEvent::Nop => {}
+            VlnEvent::Nop | VlnEvent::Desks { .. } => {}
+            VlnEvent::Swell { from, to, secs } => self.swell = Some((*from as f64, *to as f64, 0.0, secs.max(1e-3))),
             VlnEvent::Finger { s, stop, glide_secs, harmonic } => {
                 let si = *s as usize;
                 if si >= VIOLIN_STRINGS {
@@ -463,7 +520,9 @@ impl ViolinInstrument {
             }
             VlnEvent::Bow { strings, vel, dir, slur, spiccato, pos_override, vib } => {
                 self.bow_strings = *strings;
-                self.note_vel = (*vel as f64).clamp(0.05, 1.0);
+                self.written = *vel as f64;
+                self.swell = None;
+                self.note_vel = (self.written * self.dynamic.unwrap_or(0.75) / 0.75).clamp(0.05, 1.0);
                 self.note_pos = pos_override.map(|p| p as f64);
 
                 for s in 0..VIOLIN_STRINGS {
@@ -703,12 +762,33 @@ impl ViolinInstrument {
         self.clock += 1;
 
         let dt = self.dt;
+        let shaped = self.dynamic.is_some() || self.swell.is_some();
+        if shaped {
+            // A dynamics lane or hairpin steers the stroke while it sounds: speed
+            // and force through `note_vel`, the contact point below
+            let want = self.dynamic.unwrap_or(0.75);
+            self.sm_dyn += (1.0 - (-dt / 0.040).exp()) * (want - self.sm_dyn);
+            let mut v = self.written;
+            if let Some((from, to, t, dur)) = &mut self.swell {
+                *t = (*t + dt).min(*dur);
+                v = *from + (*to - *from) * *t / *dur;
+            }
+            let v = v * self.sm_dyn / 0.75;
+            self.note_vel = v.clamp(0.02, 1.0);
+            if self.score_bow_on && !self.bow_automated {
+                self.target_vel = self.bow_dir * (0.03 + 0.37 * self.note_vel);
+            }
+            // under the softest stroke that speaks, fade to nothing
+            let n = (v / 0.06).clamp(0.0, 1.0);
+            self.fade = n * n * (3.0 - 2.0 * n);
+        }
         let a_bow = 1.0 - (-dt / 0.008).exp();
         let a_force = 1.0 - (-dt / 0.006).exp();
         let a_pos = 1.0 - (-dt / 0.008).exp();
         self.sm_bow += a_bow * (self.p.bow as f64 - self.sm_bow);
         self.sm_force += a_force * (self.p.force as f64 - self.sm_force);
-        let pos_target = self.note_pos.unwrap_or(self.p.pos as f64).clamp(0.02, 0.35);
+        let place = if shaped { (0.170 - 0.085 * self.note_vel) / 0.115 } else { 1.0 };
+        let pos_target = self.note_pos.unwrap_or(self.p.pos as f64 * place).clamp(0.02, 0.35);
         self.sm_pos += a_pos * (pos_target - self.sm_pos);
 
         let t_now = self.clock as f64 * dt;
@@ -825,7 +905,8 @@ impl ViolinInstrument {
             }
         }
 
-        ((l * VOLTS_PER_PA) as f32, (r * VOLTS_PER_PA) as f32)
+        let volts = VOLTS_PER_PA * self.fade;
+        ((l * volts) as f32, (r * volts) as f32)
     }
 }
 

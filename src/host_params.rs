@@ -491,6 +491,8 @@ const EXCLUDED: &[Param] = &[
     Param::PnoMic,
     Param::PnoDecay,
     Param::PnoStretch,
+    Param::VlnDyn,
+    Param::VlnPort,
     Param::StrDamp,
     Param::StrStiff,
     Param::StrPos,

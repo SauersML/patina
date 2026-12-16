@@ -1178,6 +1178,11 @@ param_table! {
     PnoMic:          "pno_mic",        None,      (0.0, 1.0, Lin);
     PnoDecay:        "pno_decay",      None,      (0.1, 4.0, Log);
     PnoStretch:      "pno_stretch",    None,      (0.0, 2.0, Lin);
+    // how loud the bow arm plays, whisper to full voice: speed, force and
+    // contact point move together (0.75 leaves every note as written)
+    VlnDyn:          "vln_dyn",        None,      (0.0, 1.0, Lin);
+    // how much slurred notes slide into each other
+    VlnPort:         "vln_port",       None,      (0.0, 1.0, Lin);
     // The modal bank (physical.rs, `track NAME modal=bell`): excitation
     // (0 strike, 1 noise burst, 2 noise bow, 3 none), every T60 scaled,
     // high modes damped (t60 / (1 + damp (ratio - 1))), inharmonic stretch
@@ -1813,7 +1818,9 @@ impl Param {
             | Param::PnoWidth
             | Param::PnoMic
             | Param::PnoDecay
-            | Param::PnoStretch => vm.set_instrument_all(self, value),
+            | Param::PnoStretch
+            | Param::VlnDyn
+            | Param::VlnPort => vm.set_instrument_all(self, value),
         }
     }
 
@@ -3663,6 +3670,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // a guitar or violin: preset, capo, tuning, mics, body size
                 let mut gtr_preset: Option<crate::guitar::presets::Preset> = None;
                 let mut vln_preset: Option<crate::strings::violin::VlnPreset> = None;
+                let mut bowed: Option<crate::strings::family::Family> = None;
+                let mut players: Option<usize> = None;
+                let mut stage: Option<f32> = None;
                 let mut gtr_capo: Option<u8> = None;
                 let mut raw_tune: Option<String> = None;
                 let mut gtr_grid: Option<f64> = None;
@@ -3685,6 +3695,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o.starts_with("violin=")
                         || o == "piano"
                         || o.starts_with("piano=")
+                        || crate::strings::family::Family::from_name(o).is_some()
                 });
                 for opt in line.split_whitespace().skip(2) {
                     if vocal_line {
@@ -3838,7 +3849,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 ))
                             },
                         )?);
-                    } else if opt == "violin" || opt.starts_with("violin=") {
+                    } else if opt.starts_with("violin=") {
                         if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() {
                             return Err(err("a track plays one instrument".into()));
                         }
@@ -3863,6 +3874,20 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         inst_kind = Some(crate::physical::InstrumentKind::Piano(
                             crate::piano::PianoSpec { preset, temper: None },
                         ));
+                    } else if let Some(f) = crate::strings::family::Family::from_name(opt) {
+                        if inst_kind.is_some() || gtr_preset.is_some() || vln_preset.is_some() || bowed.is_some() {
+                            return Err(err("a track plays one instrument".into()));
+                        }
+                        bowed = Some(f);
+                    } else if let Some(v) = opt.strip_prefix("players=") {
+                        let most = crate::strings::section::MAX_PLAYERS;
+                        players = Some(v.parse().ok().filter(|n| (1..=most).contains(n)).ok_or_else(|| {
+                            err(format!("players={}: 1 to {} on one track", v, most))
+                        })?);
+                    } else if let Some(v) = opt.strip_prefix("stage=") {
+                        stage = Some(v.parse().ok().filter(|w| (0.0..=1.0).contains(w)).ok_or_else(|| {
+                            err(format!("stage={}: how wide the players sit, 0 to 1", v))
+                        })?);
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
                             err(format!("capo={}: a fret 0-12", v))
@@ -4071,6 +4096,18 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         return Err(err(format!("unknown track option '{}'", opt)));
                     }
                 }
+                // `violin` alone is the coupled model of one instrument;
+                // with players= it is a section of the lighter one
+                if bowed == Some(crate::strings::family::Family::Violin) && players.is_none() {
+                    bowed = None;
+                    vln_preset = Some(crate::strings::violin::VlnPreset::Strad);
+                }
+                if vln_preset.is_some() && players.is_some() {
+                    return Err(err("players= goes with plain violin, viola, cello or contrabass, not violin=".into()));
+                }
+                if bowed.is_none() && (players.is_some() || stage.is_some()) {
+                    return Err(err("players= and stage= belong to a violin, viola, cello or contrabass track".into()));
+                }
                 let mut gtr_score = None;
                 let mut vln_score = None;
                 if let Some(preset) = gtr_preset {
@@ -4117,6 +4154,34 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             body_size,
                         },
                     ));
+                } else if let Some(family) = bowed {
+                    if inst_kind.is_some() {
+                        return Err(err("a track plays one instrument".into()));
+                    }
+                    if gtr_capo.is_some() || gtr_grid.is_some() || gtr_damp.is_some() || gtr_gauge6.is_some() || gtr_mics.is_some() {
+                        return Err(err("capo=, grid=, damp=, gauge6= and mics= belong to a guitar track".into()));
+                    }
+                    if track_tuning.is_some() {
+                        return Err(err("bowed strings are tuned with tune= (four notes low to high), not tuning=".into()));
+                    }
+                    let tuning = match raw_tune.as_deref() {
+                        None | Some("standard") => family.tuning(),
+                        Some(v) => crate::strings::violin_score::parse_tuning(v).map_err(err)?,
+                    };
+                    let body_size = gtr_body_size.unwrap_or(1.0);
+                    if !(crate::strings::BODY_SIZE.0..=crate::strings::BODY_SIZE.1).contains(&body_size) {
+                        return Err(err(format!("body_size={body_size}: 0.8-1.3")));
+                    }
+                    let players = players.unwrap_or(1);
+                    vln_score = Some(crate::strings::violin_score::ViolinScore::section(tuning, players));
+                    inst_kind = Some(crate::physical::InstrumentKind::Section(crate::strings::section::SectionSpec {
+                        family,
+                        players,
+                        tuning,
+                        human: crate::strings::HumanSeed::for_track(&name),
+                        body_size,
+                        width: stage.unwrap_or(0.5),
+                    }));
                 } else if let Some(preset) = vln_preset {
                     if inst_kind.is_some() {
                         return Err(err("a track plays one instrument".into()));
@@ -5623,11 +5688,15 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 *at = time;
                 time = sent;
             }
-            if let EventKind::Violin { ev, ahead, at, .. } = &mut kind {
+            if let EventKind::Violin { channel, ev, ahead, at } = &mut kind {
                 if let Some(end) = ev.span_mut() {
                     *end = (time_of(*end) - time_of(beats)).max(0.0);
                 }
-                let sent = (time - crate::strings::violin::LEAD_S).max(0.0);
+                let section = crate::physical::instrument_for_channel(*channel)
+                    .and_then(|i| instruments.get(i))
+                    .is_some_and(|s| matches!(s.kind, crate::physical::InstrumentKind::Section(_)));
+                let lead = if section { crate::strings::section::LEAD_S } else { crate::strings::violin::LEAD_S };
+                let sent = (time - lead).max(0.0);
                 *ahead = time - sent;
                 *at = time;
                 time = sent;

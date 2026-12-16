@@ -1,6 +1,7 @@
 // src/strings/violin_score.rs
 //
-//! Song score parser for `track NAME violin` (`violin=strad|guarneri|chamber`).
+//! Song score parser for `track NAME violin` (`violin=strad|guarneri|chamber`),
+//! and for `viola`, `cello`, `contrabass` and every `players=N` section.
 //!
 //! Track options:
 //!   - `violin` or `violin=strad|guarneri|chamber`
@@ -17,9 +18,12 @@
 //!   - Modifiers (suffixes in any order):
 //!       `d` down-bow, `u` up-bow, `L` legato slur (no bow change), `s` spiccato,
 //!       `p` pizzicato, `t` sul tasto, `P` sul ponticello, `*` / `*N` harmonic,
-//!       `v` / `v0.3` vibrato depth (semitones; `v0` off), `:beats`, `@vel`, `~shift`.
+//!       `v` / `v0.3` vibrato depth (semitones; `v0` off), `:beats`, `@vel`, `~shift`,
+//!       `@0.2>0.9` a hairpin over the note, `%` / `%7` tremolo (strokes per second;
+//!       not on the `violin=` models)
+//!   - In a section a chord is divisi: `[C4 E4 G4]` shares the players out.
 
-use super::violin::{VlnEvent, STANDARD_TUNING, VIOLIN_STRINGS};
+use super::violin::{DeskNote, VlnEvent, STANDARD_TUNING, VIOLIN_STRINGS};
 
 /// Highest stopped semitone above open string allowed in score notation.
 pub const MAX_SEMI: f32 = 28.0;
@@ -147,6 +151,8 @@ struct NoteSpec {
 struct Modifiers {
     dur: Option<f64>,
     vel: Option<f32>,
+    vel_to: Option<f32>,
+    trem: Option<f32>,
     shift: f64,
     dir: i8,
     slur: bool,
@@ -270,6 +276,12 @@ fn parse_modifiers(mut s: &str) -> Result<Modifiers, String> {
                     .ok_or_else(|| format!("expected velocity after @ in {s}"))?;
                 m.vel = Some((v as f32).clamp(0.0, 1.0));
                 s = r;
+                if let Some(t) = s.strip_prefix('>') {
+                    let (v, r) = parse_float_prefix(t, false)
+                        .ok_or_else(|| format!("expected where the hairpin goes after > in {t}"))?;
+                    m.vel_to = Some((v as f32).clamp(0.0, 1.0));
+                    s = r;
+                }
             }
             b'~' => {
                 let (v, r) = parse_float_prefix(&s[1..], true)
@@ -304,6 +316,14 @@ fn parse_modifiers(mut s: &str) -> Result<Modifiers, String> {
             b'P' => {
                 m.pos_override = Some(0.055);
                 s = &s[1..];
+            }
+            b'%' => {
+                let (rate, r) = parse_float_prefix(&s[1..], false).unwrap_or((9.5, &s[1..]));
+                if !(2.0..=16.0).contains(&rate) {
+                    return Err(format!("tremolo %{rate}: 2 to 16 strokes per second"));
+                }
+                m.trem = Some(rate as f32);
+                s = r;
             }
             b'*' => {
                 if let Some((n, r)) = parse_float_prefix(&s[1..], false) {
@@ -341,6 +361,8 @@ pub struct ViolinScore {
     hand_pos: f32,
     pending_lift: Option<(usize, f64)>,
     events: Vec<(f64, u8, VlnEvent)>,
+    /// Players on a section track (1: a soloist of the section's model).
+    players: Option<usize>,
 }
 
 impl ViolinScore {
@@ -350,7 +372,38 @@ impl ViolinScore {
             hand_pos: 2.0,
             pending_lift: None,
             events: Vec::new(),
+            players: None,
         }
+    }
+
+    /// A track played by strings/section.rs.
+    pub fn section(tuning: [f32; VIOLIN_STRINGS], players: usize) -> Self {
+        ViolinScore { players: Some(players), ..Self::new(tuning) }
+    }
+
+    /// The notes of one token as a section takes them.
+    fn desk_notes(&self, specs: &[NoteSpec]) -> Result<Vec<DeskNote>, String> {
+        let low = self.tuning.iter().cloned().fold(f32::INFINITY, f32::min);
+        let high = self.tuning.iter().cloned().fold(0.0, f32::max) + MAX_SEMI;
+        let mut v = Vec::with_capacity(specs.len());
+        for n in specs {
+            let open = n.string.map_or(0.0, |s| self.tuning[s]);
+            let at = |x: f32, semi: bool| if semi { open + x } else { x };
+            let note = DeskNote {
+                midi: at(n.val, n.is_explicit_semi),
+                to: n.glide_val.map(|(g, semi)| at(g, semi)),
+                string: n.string.map(|s| s as u8),
+            };
+            let floor = if n.string.is_some() { open } else { low } - 0.6;
+            for x in [Some(note.midi), note.to].into_iter().flatten() {
+                if x < floor || x > high {
+                    return Err("note out of the instrument's range".into());
+                }
+            }
+            v.push(note);
+        }
+        v.sort_by(|a, b| a.midi.total_cmp(&b.midi));
+        Ok(v)
     }
 
     fn cancel_lift_if_at(&mut self, beat: f64) {
@@ -538,7 +591,20 @@ impl ViolinScore {
         let at = (beat + m.shift + lean).max(0.0);
         let end = at + dur;
 
-        let assigned = self.assign_strings(&specs)?;
+        if m.trem.is_some() && self.players.is_none() {
+            return Err("tremolo (%) needs a section or a soloist: players=N".into());
+        }
+        let divisi = match self.players {
+            Some(n) if n > 1 => {
+                let v = self.desk_notes(&specs)?;
+                if v.len() > n {
+                    return Err(format!("{} notes for {n} players", v.len()));
+                }
+                Some(v)
+            }
+            _ => None,
+        };
+        let assigned = if divisi.is_some() { Vec::new() } else { self.assign_strings(&specs)? };
         // Update hand position from stopped notes
         let mut stopped_sum = 0.0f32;
         let mut stopped_n = 0.0f32;
@@ -551,6 +617,46 @@ impl ViolinScore {
         }
         if stopped_n > 0.0 {
             self.hand_pos = (stopped_sum / stopped_n).clamp(1.0, 19.0);
+        }
+
+        if let Some(n) = self.players {
+            let notes = divisi.unwrap_or_else(|| {
+                assert_eq!(n, 1);
+                assigned
+                    .iter()
+                    .map(|&(s, semi, to)| DeskNote {
+                        midi: self.tuning[s] + semi,
+                        to: to.map(|t| self.tuning[s] + t),
+                        string: Some(s as u8),
+                    })
+                    .collect()
+            });
+            self.cancel_lift_if_at(at);
+            self.pending_lift = None;
+            self.events.push((
+                at,
+                O_BOW,
+                VlnEvent::Desks {
+                    notes,
+                    secs: end,
+                    vel,
+                    vel_to: m.vel_to,
+                    dir: m.dir,
+                    slur: m.slur,
+                    spiccato: m.spiccato,
+                    pizz: m.pizz,
+                    pos: m.pos_override,
+                    vib: m.vib,
+                    harmonic: m.harmonic,
+                    trem: m.trem,
+                },
+            ));
+            if !m.pizz && !m.spiccato {
+                let idx = self.events.len();
+                self.events.push((end, O_LIFT, VlnEvent::BowLift));
+                self.pending_lift = Some((idx, end));
+            }
+            return Ok(dur);
         }
 
         if m.pizz {
@@ -622,6 +728,10 @@ impl ViolinScore {
                 vib: m.vib,
             },
         ));
+
+        if let Some(to) = m.vel_to {
+            self.events.push((at, O_GLIDE, VlnEvent::Swell { from: vel, to, secs: end }));
+        }
 
         if !m.spiccato {
             let idx = self.events.len();
