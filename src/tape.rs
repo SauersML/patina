@@ -51,11 +51,11 @@
 //                  print-through post-echo from adjacent winds, and
 //                  low-frequency interchannel crosstalk.
 //
-// The deck calibrates itself: record EQ from layer geometry, makeup gain by
-// recording a 1 kHz alignment tone through the full biased magnetic path and
-// measuring what comes back (quadrature projection, so bias residue is
-// rejected). All four knobs at zero leaves the unit transparent, and every
-// parameter is freely automatable.
+// The deck is calibrated: record EQ from layer geometry, makeup gain from a
+// table of what a 1 kHz alignment tone brings back through the full biased
+// magnetic path (quadrature projection, so bias residue is rejected). All
+// four knobs at zero leaves the unit transparent, and every parameter is
+// freely automatable.
 
 use crate::oxide::Oxide;
 use crate::rng::Rng;
@@ -381,9 +381,8 @@ impl Tape {
     }
 
     pub fn set_drive(&mut self, drive: f32) {
-        // House rule: automation re-asserts values every block, and
-        // update_drive runs a full calibration render — early-return on
-        // an unchanged value
+        // House rule: automation re-asserts values every block; an unchanged
+        // one must not start the glide again
         let drive = drive.clamp(0.0, 1.0);
         if drive == self.drive {
             return;
@@ -402,14 +401,7 @@ impl Tape {
     }
 
     fn update_drive(&mut self) {
-        let field_scale = 0.05 + 0.5 * self.drive;
-
-        // Self-alignment, step 2: record a small 1 kHz tone through the full
-        // biased multi-layer magnetic path and set makeup gain from what
-        // comes back. Quadrature projection rejects the bias residue.
-        // Runs only on knob moves, never per sample.
-        let makeup = calibrate_makeup(field_scale, self.sample_rate);
-        self.glide_to = (field_scale, makeup);
+        self.glide_to = (field_scale(self.drive), makeup(self.drive));
         if self.record_mix > 0.0 {
             self.glide_from = (self.field_scale, self.makeup);
             self.drive_glide = 0.0;
@@ -808,8 +800,34 @@ impl Tape {
     }
 }
 
+/// How hard the program drives the oxide at a setting of the drive knob.
+fn field_scale(drive: f32) -> f32 {
+    0.05 + 0.5 * drive
+}
+
+/// Makeup gain times field scale, at even steps of the drive knob from 0 to 1:
+/// what `calibrate_makeup` measures at 48 kHz (`the_makeup_is_the_alignment`).
+/// The oxide is nearly linear for a small tone, so it is nearly constant, and
+/// straight lines between these points are within 0.002 dB.
+const ALIGNMENT: [f32; 33] = [
+    0.569507, 0.571586, 0.572932, 0.573855, 0.574517, 0.575000, 0.575360, 0.575627,
+    0.575823, 0.575962, 0.576055, 0.576109, 0.576129, 0.576119, 0.576083, 0.576024,
+    0.575943, 0.575843, 0.575726, 0.575591, 0.575442, 0.575277, 0.575099, 0.574909,
+    0.574706, 0.574491, 0.574266, 0.574031, 0.573786, 0.573532, 0.573270, 0.573000,
+    0.572722,
+];
+
+/// The makeup gain that brings the alignment tone back to unity at `drive`.
+fn makeup(drive: f32) -> f32 {
+    let x = drive * (ALIGNMENT.len() - 1) as f32;
+    let i = (x as usize).min(ALIGNMENT.len() - 2);
+    let (a, b) = (ALIGNMENT[i], ALIGNMENT[i + 1]);
+    (a + (b - a) * (x - i as f32)) / field_scale(drive)
+}
+
 /// Record a 1 kHz alignment tone through the full biased multi-layer
 /// magnetic path and return the makeup gain that brings it back to unity.
+#[cfg(test)]
 fn calibrate_makeup(field_scale: f32, sample_rate: f32) -> f32 {
     let os_rate = sample_rate * OS as f32;
     let mut ja = [JilesAtherton::new(); N_LAYERS];
@@ -989,7 +1007,7 @@ fn bilinear_root(sample_rate: f32, freq: f32) -> f32 {
 // Jiles-Atherton hysteresis
 // ---------------------------------------------------------------------------
 
-/// (One cell, for calibration and tests: the tape itself runs six at once,
+/// (One cell, for the tests: the tape itself runs six at once,
 /// the same arithmetic, in oxide.rs.)
 /// Jiles-Atherton magnetic hysteresis, normalized to saturation
 /// magnetization Ms = 1. Parameters follow published tape-oxide fits
@@ -999,6 +1017,7 @@ fn bilinear_root(sample_rate: f32, freq: f32) -> f32 {
 /// Quasi-static form: dM/dH depends only on the field path, not on time,
 /// which is physically exact for audio-rate (and bias-rate) fields.
 /// One RK2 step per oversampled sub-sample.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 struct JilesAtherton {
     m: f32,
@@ -1009,6 +1028,7 @@ struct JilesAtherton {
     alpha: f32,
 }
 
+#[cfg(test)]
 impl JilesAtherton {
     fn new() -> Self {
         Self {
@@ -1073,7 +1093,7 @@ impl JilesAtherton {
 /// subtraction magnified: L stepped from 0.1953 to 0.1755 and its slope
 /// by a quarter at the join, a kink the tape laid down as a tick on loud
 /// program (Ember's chords, 21 dB under the music).
-#[inline]
+#[cfg(test)]
 fn langevin_pair(x: f32) -> (f32, f32) {
     let ax = x.abs();
     if ax < 0.8 {
@@ -1411,6 +1431,24 @@ mod tests {
     use super::*;
 
     const FS: f32 = 48000.0;
+
+    /// The makeup table is what the alignment tone measures, at its points and
+    /// between them, at every usual sample rate.
+    #[test]
+    fn the_makeup_is_the_alignment() {
+        for rate in [44_100.0, FS, 96_000.0] {
+            for n in 0..=64 {
+                let drive = n as f32 / 64.0;
+                let tone = calibrate_makeup(field_scale(drive), rate);
+                let db = 20.0 * (makeup(drive) / tone).log10();
+                assert!(
+                    db.abs() < 0.01,
+                    "drive {drive} at {rate} Hz is {db} dB off: ALIGNMENT should be {:.6} there",
+                    tone * field_scale(drive)
+                );
+            }
+        }
+    }
 
     /// The anhysteretic curve is exact and seamless: it matches coth - 1/x
     /// everywhere and has no step anywhere, including at the branch join.
