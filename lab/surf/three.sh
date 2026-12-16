@@ -28,4 +28,9 @@ done
 python3 lab/surf/sweep.py "$out"/*.wav | tee "$out/sweep.txt"
 "$x/listen" lab/surf/yawn.song 2>&1 | tee "$out/listen.txt"
 python3 lab/surf/map.py "$x/whistle" "$x/whistle" patches "$out" "$cpus"; echo "map: exit $?"
+
+# The same notes with soft_limit, the engine's last stage, taken out of this copy. Whoever changes the copy last does it here.
+python3 lab/surf/nostage.py && cargo build --release --no-default-features --example whistle > "$out/build-nostage.txt" 2>&1
+code=$?; echo "without the last stage, build: exit $code"
+if [ $code = 0 ]; then python3 lab/surf/map.py "$x/whistle" "$x/whistle" patches "$out/nostage" "$cpus" "saw|yawn at"; echo "map without it: exit $?"; fi
 echo done

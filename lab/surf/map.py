@@ -35,12 +35,21 @@ def cases():
     c["saw, quiet"] = quiet + "waveform 2\n"
     for p in (0.25, 0.5, 0.75, 1):
         c[f"quiet yawn at {p}"] = quiet + f"wt yawn\nwt_pos {p}\n"
+    # The middle of the 46 shipped patches that set a volume is 0.5 (init: 0.751); 0.25 is a part inside a mix
+    for name, v in ("half", 0.5), ("quarter", 0.25):
+        c[f"saw, {name}"] = o + f"volume {v}\nwaveform 2\n"
+        for p in (0.25, 0.5, 0.75, 1):
+            c[f"{name} yawn at {p}"] = o + f"volume {v}\nwt yawn\nwt_pos {p}\n"
+    # Chorus, tape, rooms and compressor out: is it one of them?
+    c["dry saw"] = o + DRY + "waveform 2\n"
+    for p in (0.25, 0.5, 0.75, 1):
+        c[f"dry yawn at {p}"] = o + DRY + f"wt yawn\nwt_pos {p}\n"
     c["yawn moving"] = o + "wt yawn\nwobble 7\n"
     c["yawn through the ladder, drive 4"] = o + "wt yawn\nwt_pos 0.7\ndrive 4\nsaturation 1\ncircuit 0\n"
     c["saw through the ladder, drive 4"] = o + "waveform 2\ndrive 4\nsaturation 1\ncircuit 0\n"
     c["yawn, osc_fm 0.3"] = o + "wt yawn\nwt_pos 0.7\nosc_fm 0.3\nosc2_wave 0\n"
     c["saw, osc_fm 0.3"] = o + "waveform 2\nosc_fm 0.3\nosc2_wave 0\n"
-    return {k: v for k, v in c.items() if ONLY in k}
+    return {k: v for k, v in c.items() if any(o in k for o in ONLY.split("|"))}
 
 
 def knob(text, name, default):
@@ -134,7 +143,7 @@ def one(item):
         g = grown(s8); row = {"case": name, "note": note}
         for (b, r), x in got.items():
             p = spectrum(x[i], r, at)
-            row[f"{b} {r}"] = judge(p, s8, g) | {"level": float(db(p.sum()) - db(s8.sum()))}
+            row[f"{b} {r}"] = judge(p, s8, g) | {"level": float(db(p.sum()) - db(s8.sum())), "peak": float(np.abs(x[i]).max())}
         # for the voicing side: level, brightness, pitch, attack of main at 48 kHz
         x = got["main", 48000][i]; p = spectrum(x, 48000, at); f0 = 440 * 2 ** ((note - 69) / 12)
         near = np.where(np.abs(1200 * np.log2(np.maximum(F, 1) / f0)) < 60)[0]; k = near[np.argmax(p[near])]
@@ -160,4 +169,5 @@ if __name__ == "__main__":
         for b, of in ("fix", ""),:
             print(k.ljust(34) + "".join(("%.0f/%.0f" % (x[f"{b} 44100"]["audible"], x[f"{b} 48000"]["audible"])).rjust(12) for x in r))
             print("   level".ljust(34) + "".join(("%.2f" % x[f"{b} 48000"]["level"]).rjust(12) for x in r))
+            print("   peak".ljust(34) + "".join(("%.3f" % x[f"{b} 48000"]["peak"]).rjust(12) for x in r))
     print(len(todo), "cases,", len(rows), "notes ->", f"{OUT}/map.json")
