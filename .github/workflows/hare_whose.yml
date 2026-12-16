@@ -1,0 +1,25 @@
+name: hare whose
+# A throwaway: the silent oscillators on main, on ARM. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-whose"]
+permissions: { contents: read }
+concurrency: { group: hare-whose, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  pop:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - name: Tests, a broken copy, every song
+        run: bash lab/silent.sh
