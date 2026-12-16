@@ -34,6 +34,9 @@ const PIECE: f64 = 2.0;
 const FADE: f64 = 0.05;
 /// A note that ends this soon after another begins was ended by it, seconds.
 const STRUM: f64 = 0.05;
+/// The fit lets go of a note this long before the strum that ends it, seconds:
+/// the ear hears a strum up to 20 ms late, and its attack is no partial.
+const LET: f64 = 0.02;
 /// A line fades out over this many knots where its note ends.
 const END: f64 = 2.0;
 
@@ -80,13 +83,15 @@ impl Change {
 
 /// Where the fit lets go of each note. A strum ends what rang until then, and
 /// those notes' own ends lie 20 ms later. There a string struck again would
-/// be two lines on one place, which no fit can tell apart.
+/// be two lines on one place, which no fit can tell apart. The new attack must
+/// stay out of the fit too, or the old note's last knots would explain it.
 fn ends(notes: &[Voice], rate: f64) -> Vec<usize> {
     let soon = (STRUM * rate) as usize;
     let end = |n: &Voice| {
         let on = notes.iter().map(|m| m.on);
         let strum = on.filter(|&t| t > n.on && t < n.off && t + soon >= n.off);
-        strum.min().unwrap_or(n.off)
+        let start = strum.min().map(|t| t.saturating_sub((LET * rate) as usize));
+        start.map_or(n.off, |t| t.max(n.on))
     };
     notes.iter().map(end).collect()
 }
