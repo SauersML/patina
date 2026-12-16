@@ -136,3 +136,6 @@ ch_decay 0.35
 oh_decay 0.5
 dr_drive 0
 dr_tone 1
+dr_kit 0
+br_room 0.35
+br_dust 0.25

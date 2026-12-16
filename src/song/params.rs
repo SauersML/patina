@@ -218,6 +218,11 @@ param_table! {
     OhDecay:         "oh_decay",       Some(59),  (0.0, 1.0, Lin);
     DrumDrive:       "dr_drive",       Some(60),  (0.0, 1.0, Lin);
     DrumTone:        "dr_tone",        Some(61),  (0.0, 1.0, Lin);
+    // The kit on the board: 0 the 909, 1 break (drums/breaks.rs), and the
+    // break kit's air and dirt
+    DrumKit:         "dr_kit",         None,      (0.0, 1.0, Step);
+    BreakRoom:       "br_room",        None,      (0.0, 1.0, Lin);
+    BreakDust:       "br_dust",        None,      (0.0, 1.0, Lin);
     // The voice box (vox.rs). vox_level reaches 2: the band vocoder's
     // per-band tanh caps its own output (see vocoder.rs's gain-staging
     // contract), so headroom above unity is the only push a song can
@@ -777,6 +782,9 @@ impl Param {
             Param::OhDecay => v.oh_decay,
             Param::DrumDrive => v.dr_drive,
             Param::DrumTone => v.dr_tone,
+            Param::DrumKit => v.dr_kit,
+            Param::BreakRoom => v.br_room,
+            Param::BreakDust => v.br_dust,
             Param::VoxLevel => v.vox_level,
             Param::VoxDry => v.vox_dry,
             Param::VoxBreath => v.vox_breath,
@@ -1019,7 +1027,10 @@ impl Param {
             | Param::ChDecay
             | Param::OhDecay
             | Param::DrumDrive
-            | Param::DrumTone => vm.set_drum_knob(self, value),
+            | Param::DrumTone
+            | Param::DrumKit
+            | Param::BreakRoom
+            | Param::BreakDust => vm.set_drum_knob(self, value),
             Param::VoxLevel => vm.set_vox_level(value),
             Param::VoxDry => vm.set_vox_dry(value),
             Param::VoxBreath => vm.set_vox_breath(value),
@@ -1218,7 +1229,10 @@ impl Param {
             | P::ChDecay
             | P::OhDecay
             | P::DrumDrive
-            | P::DrumTone => crate::drums::kit_for_channel(channel).is_some(),
+            | P::DrumTone
+            | P::DrumKit
+            | P::BreakRoom
+            | P::BreakDust => crate::drums::kit_for_channel(channel).is_some(),
             P::VoxLevel
             | P::VoxDry
             | P::VoxBreath
