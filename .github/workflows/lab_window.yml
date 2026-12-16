@@ -1,0 +1,41 @@
+name: lab-plug-otter-window
+# plug-otter: two finished builds of "Patina Test", their window opened and closed by a real host on Apple Silicon. Builds nothing (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-4"]
+concurrency:
+  group: lab-plug-otter-4
+  cancel-in-progress: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  window:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Two hosts
+        id: hosts
+        run: |
+          uname -m; sw_vers
+          clang -fobjc-arc -Wall -framework AppKit -framework AudioToolbox -framework CoreAudio -o "$RUNNER_TEMP/open_close" lab/window/open_close.m
+          cd "$RUNNER_TEMP"
+          curl -fsSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip
+          shasum -a 256 pluginval.zip
+          unzip -q pluginval.zip
+      - name: v0.1.0's commit, 66570d03
+        run: bash lab/window/trial.sh release 49894968657 e03dfc7271b7631a74daa197265b5b7da7940226115e486b02488c30c11c1677
+      - name: The fallback, 8726d19d
+        if: ${{ !cancelled() && steps.hosts.outcome == 'success' }}
+        run: bash lab/window/trial.sh swap 49892629673 791289c646c3a0ad63b620e7b9b44dd4808e0aba8eed6122618d0e8bd68bba58
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: window
+          path: |
+            ${{ runner.temp }}/window-*.png
+            ${{ runner.temp }}/release/*.txt
+            ${{ runner.temp }}/swap/*.txt
