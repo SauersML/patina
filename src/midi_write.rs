@@ -275,7 +275,7 @@ fn one_track<'a>(
         return absent("recordings, audio only");
     }
     // A fader that is down all along: a track that only keys a duck, say
-    let mut fader = song.events.iter().filter_map(|e| match e.kind {
+    let mut fader = song.events.iter().take_while(|e| ticks.at(e.time) < end).filter_map(|e| match e.kind {
         EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.time, value)),
         _ => None,
     });
@@ -742,7 +742,8 @@ mod tests {
             "bpm 120\nsection A 0..8\nsection REEL 20..24\ntrack a\nC4:4 >7 E4:4 >20 G4:4\n\
              track hats kit=909\nCH=x.x.x.x.x.x.x.x.\ntrack more kit=hats\n>4 CH\n\
              track key kit=909 gain=0\nBD\ntrack gtr guitar=steel\nE4:2\ntrack later\n>20 C4\n\
-             bounce reel from 0..1 tracks=a\ntrack tape sample=@reel root=C4\nC4\n",
+             bounce reel from 0..1 tracks=a\ntrack tape sample=@reel root=C4\nC4\n\
+             track dawn gain=0\nC4\nautomate dawn.gain\n0 >10 1\n",
         )
         .unwrap_or_else(|e| panic!("{e}"));
         let written = write(&song, "short", Some(4.0)).unwrap();
@@ -763,6 +764,8 @@ mod tests {
                 ("gtr", "strings without keys, audio only"),
                 ("later", "no notes before the end"),
                 ("tape", "recordings, audio only"),
+                // (it comes up after the end)
+                ("dawn", "silent, its gain is 0"),
             ]
         );
         // of two chosen ones the song is as long, and nothing is said of the rest
