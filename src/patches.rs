@@ -246,6 +246,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::song::patch_lines;
 
     /// Every card is complete, its name is its file's, and its phrase is a
     /// song that stays inside the keys it names.
@@ -318,6 +319,10 @@ mod tests {
             let shared = params_from_patch(&set.replace(' ', "\n").replace('=', " ")).unwrap();
             let track = params_from_patch(text).unwrap();
             let panel = params_from_patch(&format!("{init}\n{text}")).unwrap();
+            // What can't be read back would pass unseen, and miss the `set` line
+            for (param, _) in patch_lines(text).unwrap() {
+                assert!(param.read(&panel).is_some(), "{} names {}", c.id, param.name());
+            }
             for def in PARAM_DEFS {
                 let song = if def.param.reaches_track(1) { &track } else { &shared };
                 assert_eq!(def.param.read(song), def.param.read(&panel), "{}: {}", c.id, def.name);
