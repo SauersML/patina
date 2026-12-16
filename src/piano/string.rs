@@ -893,6 +893,52 @@ impl Key {
 mod tests {
     use super::*;
 
+    /// Lab only: where a rebuild's time goes, us, the median of 41 each.
+    /// cargo test --release --lib where_a_rebuild_goes -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn where_a_rebuild_goes() {
+        use std::time::Instant;
+        let sr = 48000.0;
+        let preset = Preset::Grand;
+        let board = Board::new(preset, (0.46 * sr as f64).min(18_000.0));
+        let (anvil, mut desk) = (Anvil::new(sr), Desk::default());
+        let mut chord = [0.0f64; 4];
+        println!("key      whole    board   hammer  the rest  board/whole");
+        for key in [21usize, 36, 48, 55, 64, 72, 84, 96, 108] {
+            let hz = 440.0 * ((key as f64 - 69.0) / 12.0).exp2();
+            let setup = Setup { hz, detune: 1.0, decay: 1.0, corda: 0.0 };
+            let scale = crate::piano::scale::key_scale(key, preset);
+            let mut k = Key::new(key, scale, setup, preset, &board, &anvil, &mut desk, sr);
+            let mut median = |f: &mut dyn FnMut(&mut Key, &mut Desk)| {
+                let mut t: Vec<f64> = (0..41)
+                    .map(|_| {
+                        let s = Instant::now();
+                        f(&mut k, &mut desk);
+                        std::hint::black_box(&k);
+                        s.elapsed().as_secs_f64() * 1e6
+                    })
+                    .collect();
+                t.sort_by(f64::total_cmp);
+                t[20]
+            };
+            let whole = median(&mut |k, d| {
+                (k.leant, k.aimed) = (f64::NAN, (f64::NAN, f64::NAN));
+                k.build(setup, &board, &anvil, d);
+            });
+            let lean = median(&mut |k, _| k.lean(hz, &board));
+            let aim = median(&mut |k, d| k.aim(hz, 0.0, &anvil, &mut d.met));
+            let rest = median(&mut |k, d| k.build(setup, &board, &anvil, d));
+            println!("{key:>3}  {whole:>8.1} {lean:>8.1} {aim:>8.1}  {rest:>8.1}  {:>5.2}", lean / whole);
+            if [36, 48, 55, 64].contains(&key) {
+                for (c, v) in chord.iter_mut().zip([whole, lean, aim, rest]) {
+                    *c += v;
+                }
+            }
+        }
+        println!("C2 C3 G3 E4: whole {:.0}, board {:.0}, hammer {:.0}, the rest {:.0}; board/whole {:.2}", chord[0], chord[1], chord[2], chord[3], chord[1] / chord[0]);
+    }
+
     /// The modes of a family reproduce the coupled equations they came from:
     /// a blow on three strings, integrated step by step, against the sum.
     #[test]
