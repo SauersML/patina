@@ -284,7 +284,7 @@ def song(path):
         wing=kv((0,0),(S('turn'),0),(st-.6,0),(st+.5,.10),(st+2.5,.02),(S('inside')-.5,.02),(S('inside')+.6,.07),(S('all')-.6,.055),(S('all')+.5,.02),(S('peak')-8,.03),(S('peak')+2,.11),(S('pour'),.13),(S('pour')+3.5,.30),(S('pour')+6.5,.20),(S('empty')+.2,.05),(S('empty')+2.6,.0),(T,0))*beat
         fc=kv((0,380),(S('gather'),420),(st-1,900),(st+.4,3800),(st+3,1500),(S('inside')+.6,2600),(S('all'),2200),(S('peak'),1800),(S('pour'),2200),(S('pour')+3.5,4600),(S('empty'),1300),(S('empty')+3,420),(T,380))*(1+.18*np.sin(t*1.1+ph[1]))
         o.append(f"track air_{side} patch=init vel=0.8 pan={pan}"); o.append(f"[C3]:{T-1:.2f}")
-        for p,v in (('osc1_level',0),('noise_osc',1),('attack',.05),('release',.3),('noise_mode',0),('noise_res',.12),('cutoff',14000),('hpf',240)): o.append(f'automate air_{side}.{p}'); o.append(str(v))
+        for p,v in (('osc1_level',0),('noise_osc',1),('attack',.05),('release',.3),('noise_mode',0),('noise_res',.12),('cutoff',14000),('hpf',16)): o.append(f'automate air_{side}.{p}'); o.append(str(v))
         lane(o,f'air_{side}.noise_cutoff',t,fc,.6); lane(o,f'air_{side}.gain',t,np.clip((air*20+wing*26),1e-4,4),.5)
     open(path,'w').write('\n'.join(o)+'\n'); print('written',path)
 if __name__=='__main__': song(D+'/build/bird.song')
