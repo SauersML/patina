@@ -39,6 +39,10 @@ automate filter_sustain
 0.3
 automate filter_release
 0.4
+automate chorus_mode
+2
+automate tape_age
+0.2
 
 track oompah vel=0.62 len=0.85
 C3:1 [E4 G4]:1 [E4 G4]:1 | A2:1 [E4 A4]:1 [E4 A4]:1 | F2:1 [F4 A4]:1 [F4 A4]:1 | G2:1 [F4 G4 B4]:1 [F4 G4 B4]:1
