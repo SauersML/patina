@@ -75,9 +75,10 @@ where
     let mut engine = VoiceManager::new(sample_rate, VOICES);
     let mut deck: Option<Deck> = match song_path {
         Some(path) => {
+            let seen = watch.then(|| patina::watch::look(path));
             let song = song::load_song_with_patch(path, patch)?;
             println!("Song: playing {} events", song.events.len());
-            let relay = watch.then(|| patina::watch::follow(path, patch, &song, sample_rate, VOICES));
+            let relay = seen.map(|seen| patina::watch::follow(path, seen, patch, &song, sample_rate, VOICES));
             Some((song::Player::new(&mut engine, song), relay))
         }
         None => None,
@@ -273,6 +274,8 @@ USAGE:
     patina --play <song>                     open the synth and play a song file
     patina --play <song> --watch             ... and go on with the new text, at the
                                              same beat, whenever the file is saved
+                                             (the song's own file, not its patches
+                                             and recordings)
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on patches/NAME.patch
     patina --osc <port | address:port>       ... and let other programs play it over
                                              Open Sound Control (also with --play)

@@ -1,7 +1,8 @@
 // `patina --play x.song --watch`: save the file, and the music goes on from
 // the place it is at, with the new text.
 //
-// A thread of its own looks at the file. When the text has changed it builds a
+// A thread of its own looks at the song's file, not at the patches and
+// recordings it names. When the text has changed it builds a
 // second engine, starts it a few seconds before the place that is playing
 // (audition.rs, as `--range` does) and runs it, faster than time, until it is
 // AHEAD_S in front of the music. Then it hands engine and player to the audio
@@ -23,7 +24,7 @@ use crate::voice_manager::VoiceManager;
 use parking_lot::Mutex;
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -53,6 +54,8 @@ struct Take {
 struct Hands {
     /// How many samples of the song have been played.
     played: AtomicU64,
+    /// Nobody plays any more.
+    over: AtomicBool,
     to_callback: Mutex<Option<Box<Take>>>,
     to_thread: Mutex<Option<Box<Take>>>,
 }
@@ -64,9 +67,27 @@ pub struct Relay {
     done: Option<Box<Take>>,
 }
 
-/// Follow the song at `path`, which has been read as `song` and is about to be
-/// played on an engine with `voices` voices.
-pub fn follow(path: &str, patch: Option<&str>, song: &Song, sample_rate: f32, voices: usize) -> Relay {
+/// A file as it was at one moment.
+pub struct Seen {
+    stamp: Option<(SystemTime, u64)>,
+    text: Option<Vec<u8>>,
+}
+
+/// Look at the file before its song is loaded: what is saved while it loads is
+/// then news.
+pub fn look(path: &str) -> Seen {
+    // (the stamp first, for the same reason)
+    Seen { stamp: stamp(path), text: std::fs::read(path).ok() }
+}
+
+fn stamp(path: &str) -> Option<(SystemTime, u64)> {
+    let about = std::fs::metadata(path).ok()?;
+    Some((about.modified().ok()?, about.len()))
+}
+
+/// Follow the song at `path`, which was `seen`, then read as `song`, and is
+/// about to be played on an engine with `voices` voices.
+pub fn follow(path: &str, seen: Seen, patch: Option<&str>, song: &Song, sample_rate: f32, voices: usize) -> Relay {
     let hands = Arc::new(Hands::default());
     let watcher = Watcher {
         path: path.to_string(),
@@ -78,8 +99,14 @@ pub fn follow(path: &str, patch: Option<&str>, song: &Song, sample_rate: f32, vo
         hands: Arc::clone(&hands),
         since: Instant::now(),
     };
-    std::thread::spawn(move || watcher.run());
+    std::thread::spawn(move || watcher.run(seen));
     Relay::new(hands)
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.hands.over.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Relay {
@@ -142,13 +169,12 @@ struct Watcher {
 }
 
 impl Watcher {
-    fn run(mut self) {
-        let mut known = std::fs::read(&self.path).ok();
-        let mut seen = self.stamp();
+    fn run(mut self, first: Seen) {
+        let Seen { stamp: mut seen, text: mut known } = first;
         let mut settled = true;
-        while self.heard() {
+        while !self.over() {
             std::thread::sleep(LOOK_EVERY);
-            let stamp = self.stamp();
+            let stamp = stamp(&self.path);
             if stamp != seen {
                 (seen, settled) = (stamp, false);
                 continue;
@@ -173,14 +199,8 @@ impl Watcher {
         }
     }
 
-    fn stamp(&self) -> Option<(SystemTime, u64)> {
-        let about = std::fs::metadata(&self.path).ok()?;
-        Some((about.modified().ok()?, about.len()))
-    }
-
-    /// Somebody is still playing.
-    fn heard(&self) -> bool {
-        Arc::strong_count(&self.hands) > 1
+    fn over(&self) -> bool {
+        self.hands.over.load(Ordering::Relaxed)
     }
 
     /// Put the file's song in the place of the one that plays. Says on which
@@ -199,7 +219,7 @@ impl Watcher {
             let beat = beat_at(&clock, take.player.frame() as f64 / rate);
             *hands.to_callback.lock() = Some(take);
             let back = loop {
-                if !self.heard() {
+                if self.over() {
                     return Ok((beat, what));
                 }
                 std::thread::sleep(Duration::from_millis(5));
@@ -423,6 +443,29 @@ mod tests {
         relay.trade(48000);
         relay.trade(48064);
         assert!(watcher.hands.to_thread.lock().as_ref().is_some_and(|t| t.late));
+    }
+
+    /// The window closes while a take waits: the thread ends too.
+    #[test]
+    fn it_ends_with_the_music() {
+        let path = std::env::temp_dir().join(format!("patina-watch-{}.song", std::process::id()));
+        std::fs::write(&path, SONG).unwrap();
+        let mut watcher = watcher(SONG);
+        watcher.path = path.to_str().unwrap().into();
+        let relay = Relay::new(Arc::clone(&watcher.hands));
+        let seen = look(&watcher.path);
+        std::fs::write(&path, SONG.replace("A3", "F#3")).unwrap();
+        let hands = Arc::clone(&watcher.hands);
+        let thread = std::thread::spawn(move || watcher.run(seen));
+        // what was saved after the first look has come
+        let began = Instant::now();
+        while hands.to_callback.lock().is_none() {
+            assert!(began.elapsed() < GIVE_UP, "nothing came");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(relay);
+        thread.join().unwrap();
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
