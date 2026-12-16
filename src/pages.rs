@@ -820,12 +820,12 @@ impl Panel {
         let width = self.get("pulse_width");
         // Up to the start of a turn, then one more
         for _ in 0..2 * POINTS {
-            osc.next_sample(0.0, 1.0, width, None);
+            osc.next_sample(0.0, 1.0, width);
             if osc.wrap_frac().is_some() {
                 break;
             }
         }
-        let mut turn = [(); POINTS].map(|()| osc.next_sample(0.0, 1.0, width, None));
+        let mut turn = [(); POINTS].map(|()| osc.next_sample(0.0, 1.0, width));
         let low = turn.into_iter().fold(f32::MAX, f32::min);
         let high = turn.into_iter().fold(f32::MIN, f32::max);
         // Around its middle: an ARP's pulse rises from zero
