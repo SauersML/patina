@@ -37,8 +37,8 @@ pub const HAIRLINE: Color32 = Color32::from_rgba_premultiplied(0x24, 0x3a, 0x46,
 pub const HAIRLINE_HI: Color32 = Color32::from_rgba_premultiplied(0x1d, 0x33, 0x40, 85);
 
 pub const TXT: Color32 = Color32::from_rgb(0x24, 0x33, 0x3c);
-pub const TXT_MID: Color32 = Color32::from_rgb(0x43, 0x54, 0x5e);
-pub const TXT_LOW: Color32 = Color32::from_rgb(0x6b, 0x7c, 0x86);
+pub const TXT_MID: Color32 = Color32::from_rgb(0x33, 0x42, 0x4b);
+pub const TXT_LOW: Color32 = Color32::from_rgb(0x41, 0x4f, 0x58);
 
 // Text inside the dark wells needs to stay light
 pub const WELL_TXT: Color32 = Color32::from_rgb(0x7f, 0x96, 0xa0);
@@ -48,6 +48,8 @@ pub const WELL_LINE: Color32 = Color32::from_rgba_premultiplied(0xff, 0xff, 0xff
 pub const TOUCH: Color32 = Color32::from_rgb(0x12, 0x9e, 0xc0);
 pub const TOUCH_HI: Color32 = Color32::from_rgb(0x1e, 0xc2, 0xe8);
 pub const TOUCH_DEEP: Color32 = Color32::from_rgb(0x0d, 0x7c, 0x98);
+/// The accent as text on glass: a value while it is being turned.
+pub const TOUCH_TXT: Color32 = Color32::from_rgb(0x08, 0x56, 0x6a);
 pub const TOUCH_INK: Color32 = Color32::from_rgb(0x05, 0x33, 0x40);
 
 pub const CYAN: Color32 = Color32::from_rgb(0x35, 0xdf, 0xf5);
@@ -418,7 +420,7 @@ pub fn knob_sized(
         Align2::CENTER_BOTTOM,
         fmt(*value),
         FontId::monospace(g.11),
-        if engaged { TOUCH_HI } else { TXT_LOW },
+        if engaged { TOUCH_TXT } else { TXT_LOW },
     );
 
     changed
@@ -842,7 +844,7 @@ pub fn rotary_switch(
         Align2::CENTER_BOTTOM,
         positions[next],
         FontId::monospace(g.10),
-        if engaged { TOUCH_HI } else { TXT_LOW },
+        if engaged { TOUCH_TXT } else { TXT_LOW },
     );
 
     (next != selected).then_some(next)

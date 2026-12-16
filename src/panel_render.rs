@@ -19,29 +19,6 @@ fn vhash(ix: i32, iy: i32, seed: u32) -> f32 {
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
 
-fn vnoise(x: f32, y: f32, seed: u32) -> f32 {
-    let (ix, iy) = (x.floor() as i32, y.floor() as i32);
-    let (fx, fy) = (x - x.floor(), y - y.floor());
-    let sx = fx * fx * (3.0 - 2.0 * fx);
-    let sy = fy * fy * (3.0 - 2.0 * fy);
-    let a = vhash(ix, iy, seed);
-    let b = vhash(ix + 1, iy, seed);
-    let c = vhash(ix, iy + 1, seed);
-    let d = vhash(ix + 1, iy + 1, seed);
-    a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
-}
-
-pub fn fbm(x: f32, y: f32, octaves: u32, seed: u32) -> f32 {
-    let (mut amp, mut freq, mut sum, mut norm) = (0.5, 1.0, 0.0, 0.0);
-    for i in 0..octaves {
-        sum += vnoise(x * freq, y * freq, seed + i) * amp;
-        norm += amp;
-        amp *= 0.5;
-        freq *= 2.0;
-    }
-    sum / norm
-}
-
 // ---------------------------------------------------------------------------
 // Float RGB raster
 // ---------------------------------------------------------------------------
@@ -153,47 +130,42 @@ fn rounded_coverage(x: f32, y: f32, w: f32, h: f32, r: f32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
-// Backdrop — aurora light field
+// Backdrop — the app's sky, at rest
 // ---------------------------------------------------------------------------
 
-/// Deep teal-navy field: soft aurora glows over a faint fBm nebula, with a
-/// vignette and dither. Rendered at the actual window size.
+fn smoothstep(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// `sky` in aurora_gpu.rs at (x, y) of the window, 0..1, without its clouds:
+/// the panel's text colours are chosen for this light.
+fn sky(x: f32, y: f32) -> [f32; 3] {
+    let glow = |cx: f32, cy: f32, r: f32| (-((x - cx).powi(2) + (y - cy).powi(2)) / (r * r)).exp();
+    let (mid, low) = (smoothstep(0.0, 0.70, y), smoothstep(0.40, 1.05, y));
+    let (sun, aqua) = (glow(0.20, 0.14, 0.26) * 0.58, glow(0.86, 0.80, 0.45) * 0.14);
+    let haze = (-(y - 0.90).powi(2) * 55.0).exp() * 0.05;
+    let green = 0.12 * smoothstep(0.84, 1.0, y);
+    let zenith = [0.13, 0.38, 0.76];
+    let middle = [0.36, 0.66, 0.91];
+    let horizon = [0.84, 0.94, 0.96];
+    std::array::from_fn(|c| {
+        let blue = zenith[c] + (middle[c] - zenith[c]) * mid;
+        blue + (horizon[c] - blue) * low
+            + [1.00, 0.97, 0.88][c] * sun
+            + [0.28, 0.82, 0.72][c] * aqua
+            + [0.90, 0.96, 1.00][c] * haze
+            + [0.25, 0.52, 0.22][c] * green
+    })
+}
+
+/// The sky at the window's size, dithered.
 pub fn render_backdrop(w: usize, h: usize) -> Vec<[f32; 3]> {
-    let mut out = vec![[0.0f32; 3]; w * h];
-    let blobs: [(f32, f32, f32, f32, f32, f32, f32); 5] = [
-        (0.14, 0.16, 0.52, 0.24, 0.68, 0.80, 0.115),
-        (0.88, 0.08, 0.46, 0.30, 0.74, 0.58, 0.070),
-        (0.64, 0.98, 0.62, 0.85, 0.55, 0.26, 0.080),
-        (0.30, 0.80, 0.55, 0.22, 0.50, 0.72, 0.065),
-        (0.50, 0.45, 0.90, 0.10, 0.28, 0.36, 0.045),
-    ];
+    let mut out = Vec::with_capacity(w * h);
     for y in 0..h {
-        let fy = y as f32 / h as f32;
         for x in 0..w {
-            let fx = x as f32 / w as f32;
-            let base = 0.050 - fy * 0.016;
-            let (mut r, mut g, mut b) = (base * 0.72, base * 1.00, base * 1.24);
-            // Nebula: broad fBm modulation keeps the field from being flat
-            let neb = fbm(fx * 3.0, fy * 3.0, 3, 17) - 0.5;
-            g += neb * 0.014;
-            b += neb * 0.020;
-            for (bx, by, rad, br, bg, bb, s) in blobs {
-                let dx = (fx - bx) / rad;
-                let dy = (fy - by) / rad;
-                let fall = (-(dx * dx + dy * dy) * 2.1).exp() * s;
-                r += br * fall;
-                g += bg * fall;
-                b += bb * fall;
-            }
-            // Vignette
-            let vx = (fx - 0.5) * 2.0;
-            let vy = (fy - 0.5) * 2.0;
-            let vig = 1.0 - 0.30 * (vx * vx + vy * vy).powf(1.2);
-            r *= vig;
-            g *= vig;
-            b *= vig;
             let d = (vhash(x as i32, y as i32, 3) - 0.5) * 0.0065;
-            out[y * w + x] = [r + d, g + d, b + d];
+            out.push(sky(x as f32 / w as f32, y as f32 / h as f32).map(|c| c + d));
         }
     }
     out
@@ -209,12 +181,16 @@ pub fn backdrop_image(w: usize, h: usize, rgb: &[[f32; 3]]) -> ColorImage {
 
 const SHADOW_PAD: usize = 22;
 
+/// How white the frost is: enough that dark text reads over the deepest
+/// blue. The shader's glass uses the same share.
+const MILK: f32 = 0.65;
+
 /// Bake a frosted-glass panel over the given backdrop region.
 ///
 /// `panel` = (x, y, w, h) in backdrop pixels, `corner` the corner radius.
 /// The output is RGBA sized (w + 2·pad, h + 2·pad): the pad carries a real
 /// blurred drop shadow. Inside the mask: the backdrop cropped and Gaussian-
-/// blurred (σ=11), lifted and cool-tinted, with a baked top light sweep,
+/// blurred (σ=11) and whitened, with a baked top light sweep,
 /// bottom inner shade, and a 1.2px inner border glint.
 pub fn frost_panel(
     backdrop: &[[f32; 3]],
@@ -283,10 +259,7 @@ pub fn frost_panel(
             let p = blurred
                 [(by.clamp(0, ch as i32 - 1) as usize) * cw + bx.clamp(0, cw as i32 - 1) as usize];
 
-            // Lift + cool tint: frosted, not smoked
-            let mut r = p[0] * 1.04 + 0.034;
-            let mut g = p[1] * 1.04 + 0.040;
-            let mut b = p[2] * 1.04 + 0.050;
+            let [mut r, mut g, mut b] = p.map(|c| c + (1.0 - c) * MILK);
 
             let fx = (x as f32 - pad as f32) / pw as f32;
             let fy = (y as f32 - pad as f32) / ph as f32;
@@ -299,7 +272,7 @@ pub fn frost_panel(
             b += sw;
 
             // Bottom inner shade seats the glass
-            let seat = ((fy - 0.86) / 0.14).clamp(0.0, 1.0) * 0.10;
+            let seat = ((fy - 0.86) / 0.14).clamp(0.0, 1.0) * 0.05;
             r -= seat;
             g -= seat;
             b -= seat;
@@ -342,4 +315,32 @@ pub fn frost_panel(
 
 pub const fn frost_pad() -> f32 {
     SHADOW_PAD as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panel::{TOUCH_TXT, TXT, TXT_LOW, TXT_MID};
+
+    fn luminance(c: Color32) -> f32 {
+        let [r, g, b, _] = egui::Rgba::from(c).to_array();
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    /// Every text colour keeps 4.5:1 (WCAG AA) against the glass, wherever
+    /// on the panel the text stands.
+    #[test]
+    fn text_on_the_glass_can_be_read() {
+        let (w, h) = (292, 146);
+        let glass = frost_panel(&render_backdrop(w, h), w, h, (3.0, 9.0, 286.0, 134.0), 3.0);
+        let pad = SHADOW_PAD + 4;
+        let darkest = (pad..glass.size[1] - pad)
+            .flat_map(|y| (pad..glass.size[0] - pad).map(move |x| (x, y)))
+            .map(|at| luminance(glass[at]))
+            .fold(1.0, f32::min);
+        for text in [TXT, TXT_MID, TXT_LOW, TOUCH_TXT] {
+            let contrast = (darkest + 0.05) / (luminance(text) + 0.05);
+            assert!(contrast >= 4.5, "{text:?} reads at {contrast:.1}:1");
+        }
+    }
 }

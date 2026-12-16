@@ -420,8 +420,9 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
   let spec = pow(clamp(dot(n, hlf), 0.0, 1.0), 170.0);
   col = col + vec3<f32>(1.0, 0.97, 0.88) * spec * (0.10 + fres * 6.0);
 
-  // Diffuse scattering lift — the milkiness of etched glass
-  col = mix(col, vec3<f32>(1.0, 1.0, 1.0), 0.22);
+  // Diffuse scattering lift — the milkiness of etched glass, enough of it
+  // that dark text reads over the deepest blue (MILK in panel_render.rs)
+  col = mix(col, vec3<f32>(1.0, 1.0, 1.0), 0.65);
   col = col + (hash2(p) - 0.5) * 0.012;
 
   // Contact occlusion where the pane seats into its shadow

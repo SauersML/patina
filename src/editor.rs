@@ -14,7 +14,7 @@ use std::sync::Arc;
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, ParamDef};
 use crate::panel::{
     self, card, fmt_hz, fmt_pct, fmt_time, knob_sized, rail_shapes, rotary_switch, segmented,
-    sublegend, tracked, waveform_selector, Textures, CYAN, TXT_LOW,
+    sublegend, tracked, waveform_selector, Textures, CYAN, WELL_TXT,
 };
 
 /// Logical size of the editor window; the backdrop is baked at this size.
@@ -213,7 +213,7 @@ impl EditorState {
                     Align2::LEFT_CENTER,
                     tracked("circuit-modeled polyphonic synthesizer"),
                     FontId::proportional(9.0),
-                    TXT_LOW,
+                    WELL_TXT,
                 );
                 painter.line_segment(
                     [

@@ -22,7 +22,7 @@ use crate::panel::{
     gradient_quad, knob, knob_sized, legend, rail_shapes, rotary_switch, segmented, step_button,
     sublegend, tracked, vseparator, waveform_selector, Textures, BG0, BG2, BG2_HOVER, CYAN,
     CYAN_BRIGHT, EBONY, EBONY_EDGE, GLASS_RECTS, GPU_ON, HAIRLINE, HAIRLINE_HI, INSET, IVORY,
-    IVORY_SHADE, TOUCH, TOUCH_DEEP, TOUCH_HI, TOUCH_INK, TXT, TXT_LOW, TXT_MID, WELL_LINE,
+    IVORY_SHADE, TOUCH, TOUCH_DEEP, TOUCH_HI, TOUCH_INK, TXT, TXT_MID, WELL_LINE,
     WELL_TXT, WELL_TXT_HOVER,
 };
 
@@ -817,7 +817,7 @@ impl SynthUI {
             Align2::LEFT_CENTER,
             tracked("patch"),
             FontId::proportional(9.0),
-            TXT_LOW,
+            WELL_TXT,
         );
 
         let mut x = bar.left() + 72.0;
@@ -2005,7 +2005,7 @@ impl SynthUI {
                             Align2::CENTER_CENTER,
                             hint,
                             FontId::proportional(9.5),
-                            if pressed { TOUCH_INK } else { TXT_LOW },
+                            if pressed { TOUCH_INK } else { WELL_TXT },
                         );
                     }
                 }
