@@ -39,6 +39,8 @@
 //   - SWEEP depth control on the kick's pitch envelope (stock at center)
 //   - DECAY ranges extended past the panel stops (rumble-length kicks,
 //     gated-short snares)
+//   - a second kit, BREAK (`dr_kit 1`, breaks.rs): a small acoustic kit in a
+//     room, for breaks
 //   - a bus DRIVE (the "mixer channel slammed into the red" that half of
 //     techno is built on), ADAA-antialiased
 //
@@ -54,9 +56,12 @@
 // circuit blocks, trimmed by ear inside their service tolerances; knob
 // range extensions and the hat metal bank are labeled CHOICE.
 
+mod break_cymbals;
+mod break_hats;
+mod break_room;
+mod breaks;
 mod bronze;
 mod clap;
-#[allow(dead_code)] // the stick is used here; the modelled hats bring the rest to life
 mod cymbal;
 mod hats;
 mod kick;
@@ -67,6 +72,7 @@ mod snare;
 mod tests;
 mod tom;
 
+use breaks::BreakKit;
 use clap::Clap;
 use hats::Hats;
 use kick::Kick;
@@ -109,6 +115,36 @@ pub fn kit_for_channel(channel: u16) -> Option<usize> {
         None
     }
 }
+
+/// The kits a board can play: `kit=` in a song, `dr_kit` as a number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kit {
+    Tr909,
+    Break,
+}
+
+impl Kit {
+    pub const ALL: [Kit; 2] = [Kit::Tr909, Kit::Break];
+
+    pub fn from_name(s: &str) -> Option<Self> {
+        Some(match s {
+            "909" => Kit::Tr909,
+            "break" => Kit::Break,
+            _ => return None,
+        })
+    }
+
+    /// Whether this kit has the drum. A song that asks for one it hasn't
+    /// gets an error, a MIDI note stays silent.
+    pub fn has(self, voice: DrumVoice) -> bool {
+        use DrumVoice::*;
+        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke)
+    }
+}
+
+/// Where the break kit's two knobs rest.
+pub const BR_ROOM: f32 = 0.35;
+pub const BR_DUST: f32 = 0.25;
 
 /// The voices on the board.
 ///
@@ -218,7 +254,7 @@ impl DrumVoice {
             "LT" | "LOWTOM" => DrumVoice::LowTom,
             "MT" | "MIDTOM" => DrumVoice::MidTom,
             "HT" | "HIGHTOM" => DrumVoice::HighTom,
-            "CR" | "CRASH" => DrumVoice::Crash,
+            "CR" | "CC" | "CRASH" => DrumVoice::Crash,
             "RD" | "RIDE" => DrumVoice::Ride,
             "RB" | "BELL" => DrumVoice::RideBell,
             "CX" | "CHOKE" => DrumVoice::CrashChoke,
@@ -284,7 +320,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
 }
 
 /// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR RD RB CX.
+/// LT MT HT CR (or CC) RD RB CX.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -428,6 +464,12 @@ pub struct DrumMachine {
     toms: [Tom; 3],
     ride: Overhead,
     crash: Overhead,
+    /// The break kit's voices, and whose the next hit is. A board that never
+    /// plays them never runs them.
+    breaks: BreakKit,
+    kit: Kit,
+    br_room: f32,
+    br_dust: f32,
     /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
     /// registers cascaded (IC32+IC33), clocked by 4070 XORs (IC31) —
     /// flat, bright pseudo-random noise, one source shared by snare and
@@ -465,6 +507,10 @@ impl DrumMachine {
             toms: tom::set(sample_rate, 0),
             ride: Overhead::new(sample_rate, &RIDE, 0),
             crash: Overhead::new(sample_rate, &CRASH, 0),
+            breaks: BreakKit::new(sample_rate, 0),
+            kit: Kit::Tr909,
+            br_room: BR_ROOM,
+            br_dust: BR_DUST,
             noise_rng: 0x6D2B_79F5,
             drive: 0.0,
             drive_target: 0.0,
@@ -491,6 +537,7 @@ impl DrumMachine {
             board.toms = tom::set(board.sample_rate, n);
             board.ride = Overhead::new(sample_rate, &RIDE, n);
             board.crash = Overhead::new(sample_rate, &CRASH, n);
+            board.breaks = BreakKit::new(sample_rate, n);
         }
         board
     }
@@ -507,6 +554,12 @@ impl DrumMachine {
     pub fn trigger(&mut self, voice: DrumVoice, velocity: f32) {
         // A zero velocity event must not restart a decay or choke a hat.
         if accent_of(velocity) == 0.0 {
+            return;
+        }
+        if !self.kit.has(voice)
+            || self.kit == Kit::Break
+                && self.breaks.trigger(voice, velocity, &self.kick, &self.snare, &self.hats)
+        {
             return;
         }
         match voice {
@@ -528,7 +581,7 @@ impl DrumMachine {
 
     /// This voice's momentary VCA level, 0..1 — the truth behind one pad.
     pub fn voice_env(&self, voice: DrumVoice) -> f32 {
-        match voice {
+        self.breaks.voice_env(voice).max(match voice {
             DrumVoice::Kick => (self.kick.amp + self.kick.click).min(1.0),
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Rim => self.rim.amps[0],
@@ -541,7 +594,7 @@ impl DrumMachine {
             DrumVoice::Crash => self.crash.plate.level(),
             DrumVoice::Ride | DrumVoice::RideBell => self.ride.plate.level(),
             DrumVoice::CrashChoke => 0.0,
-        }
+        })
     }
 
     /// Momentary per-voice envelope levels for the panel pads — they glow
@@ -567,6 +620,7 @@ impl DrumMachine {
             || self.toms.iter().any(Tom::is_awake)
             || self.ride.plate.is_awake()
             || self.crash.plate.is_awake()
+            || self.breaks.is_active()
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -588,6 +642,11 @@ impl DrumMachine {
         // Equal-power-ish constant pans (CHOICE, desk layout)
         let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46 + toms + rd_l + cr_l;
         let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54 + toms + rd_r + cr_r;
+        if self.breaks.is_active() {
+            let (bl, br) = self.breaks.render(&self.kick, &self.snare, &self.hats);
+            l += bl;
+            r += br;
+        }
 
         // Bus drive: the mixer channel into the red. Unity when off.
         self.drive += (self.drive_target - self.drive) * self.bus_smooth_k;
@@ -618,6 +677,23 @@ impl DrumMachine {
 
     // --- Panel ---------------------------------------------------------
 
+    /// Which kit the next hit plays: 0 the 909, 1 the break kit. What rings,
+    /// rings on.
+    pub fn set_kit(&mut self, v: f32) {
+        if !v.is_nan() {
+            self.kit = Kit::ALL[v.round().clamp(0.0, 1.0) as usize];
+        }
+    }
+    /// The break kit's air: 0 only the close microphones, 1 the whole room.
+    pub fn set_br_room(&mut self, v: f32) {
+        self.br_room = knob(self.br_room, v);
+        self.breaks.room.set(self.br_room, self.br_dust);
+    }
+    /// The break kit's dirt: 0 a wire, 1 an old tape in an old sampler.
+    pub fn set_br_dust(&mut self, v: f32) {
+        self.br_dust = knob(self.br_dust, v);
+        self.breaks.room.set(self.br_room, self.br_dust);
+    }
     pub fn set_bd_level(&mut self, v: f32) {
         self.kick.level = level_knob(self.kick.level, v);
     }
