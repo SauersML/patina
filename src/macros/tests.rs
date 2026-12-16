@@ -376,6 +376,21 @@ fn a_macro_for_all_plays_the_tracks_without_a_patch() {
     assert_eq!(moves(1, "mine"), ["drive"]);
 }
 
+/// Every track has its own fader, and a macro for all of them moves none. A song
+/// that asks for it is told.
+#[test]
+fn a_macro_for_all_leaves_the_faders_alone() {
+    let read = |line: &str| crate::song::parse_song_text(&format!("track a\nC3:4\nmacro {line}\n")).unwrap();
+    let warned = |line: &str| read(line).warnings.iter().filter(|w| w.contains("reaches none of them")).count();
+    assert_eq!(warned("swell cutoff=200..900 gain=0..1 pan=0..0.5"), 2);
+    assert_eq!(warned("swell cutoff=200..900 reverb_wet=0..0.5"), 0);
+    assert_eq!(warned("a.swell cutoff=200..900 gain=0..1"), 0);
+    let song = read("swell cutoff=200..900 gain=0..1");
+    let wiring = &song.channels[song.tracks[0].1 as usize - 1].wiring;
+    let moved: Vec<Param> = wiring.moves(Param::Macro1).map(|w| w.param).collect();
+    assert!(moved == [Param::Cutoff]);
+}
+
 /// A patch made for the keys may move the reverb. In a song that is every
 /// track's: the macro leaves it alone there, and a song that turns it is told.
 #[test]
