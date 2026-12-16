@@ -1,0 +1,22 @@
+name: ten keys
+# A throwaway: where the time goes when ten piano keys are struck at once. Never merged.
+on:
+  push:
+    branches: ["pixie/where-do-ten-keys-go"]
+permissions: { contents: read }
+concurrency: { group: ten-keys, cancel-in-progress: true }
+jobs:
+  piano:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Where ten keys go
+        run: |
+          set -o pipefail
+          grep -m1 "model name" /proc/cpuinfo | tee where.txt
+          cargo test --release --no-default-features --lib -- where_ten_keys_go --nocapture | tee -a where.txt
+          grep -q "1 passed" where.txt
+          { echo '```'; cat where.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
