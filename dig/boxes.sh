@@ -21,13 +21,22 @@ check() {
   grep 'allocated: ' "$W/$1.log" | sed 's/^/    /' | tee -a "$OUT"
   if [ "$got" != "$3" ]; then say "    NOT AS EXPECTED, wanted: ${3:-none}"; BAD=1; fi
 }
-say "$(uname -srm), $(rustc -V), $(git rev-parse HEAD^)"
+say "$(uname -srm), $(rustc -V), $(git rev-parse HEAD~2)"
 check fixed "--test live_budget" ""
 check fixed-cards "--lib -- voice:: xmod:: keys::" ""
 sed -i '/^            self\.voices\.iter_mut()\.for_each(Voice::ready_for_fm);$/d' src/voice_manager.rs
 if git diff --quiet -- src/voice_manager.rs; then say "DID NOT RUN: the line is not there"; exit 1; fi
 check old "--test live_budget" "keys_on_a_track_never_allocate"
-# (the only guilty one must be the track under FM)
-if ! grep -q 'allocated: \["five: [0-9]*"\]' "$W/old.log"; then say "    NOT AS EXPECTED: 'five' has to be the only one"; BAD=1; fi
+# Every round first sounds each track once, `five` too, and that one card is first rendered while the test counts: one
+# allocation a round. With the keyboard on `five` it is one for each card that plays it.
+guilty() {
+  local list five other
+  list=$(grep -o 'allocated: \[.*\]' "$1" | head -1 | grep -o '"[^"]*: [0-9]*"')
+  five=$(echo "$list" | sed -n 's/^"five: \([0-9]*\)"$/\1/p')
+  other=$(echo "$list" | grep -v '^"five: ' | grep -v ': 1"$' | xargs)
+  [ "${five:-0}" -gt 1 ] && [ -z "$other" ] && return
+  say "    NOT AS EXPECTED: five ${five:-0} (wanted 2 or more), others above 1: ${other:-none}"; BAD=1
+}
+guilty "$W/old.log"
 git checkout -q -- src/voice_manager.rs
 exit $BAD
