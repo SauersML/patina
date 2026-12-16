@@ -448,7 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if let Some(out) = midi_path {
         let song = song_path.ok_or("--export-midi and --export-logic require --play <song.song>")?;
-        patina::midi_write::export(song::load_song_with_patch(song, patch)?, song, &options.audition, &out)?;
+        patina::midi_write::export(&song::load_song_with_patch(song, patch)?, song, &options.audition, &out)?;
         return Ok(());
     }
 
