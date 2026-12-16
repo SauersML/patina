@@ -1080,7 +1080,7 @@ mod tests {
         assert!(report.contains("1. pad is hidden in beats 8..24"), "{report}");
         assert!(report.contains("organ covers it most"), "{report}");
         // 23 dB down: no fader brings that back
-        assert!(report.contains("Try: another octave for pad: even pad gain=3.98"), "{report}");
+        assert!(report.contains("Try: another octave for pad: even pad gain=2 "), "{report}");
     }
 
     /// The pad covers two tracks at once: told once, with the pad's fader and
@@ -1132,6 +1132,18 @@ mod tests {
         let three = song(&[("a", 1, &bass(60.0)), ("b", 2, &bass(61.2)), ("c", 3, &bass(62.4))]);
         let lows = three.account().findings.into_iter().filter(|f| f.kind == "low end").collect::<Vec<_>>();
         assert!(lows.len() <= 1 && lows.iter().all(|f| f.tracks.len() > 1), "{lows:?}");
+        // two fights of one track, one after the other, are two
+        let half = |hz: f32, second: bool| move |t: f32| both(if (t < 8.0) != second { 0.2 } else { 0.0 } * sine(hz, t));
+        let turns = song(&[("a", 1, &bass(60.0)), ("b", 2, &half(62.4, false)), ("c", 3, &half(62.4, true))]);
+        assert_eq!(turns.account().findings.iter().filter(|f| f.kind == "low end").count(), 2);
+    }
+
+    /// The bass is the weaker of the two down there, and it is the pad that gives way.
+    #[test]
+    fn the_bass_keeps_its_low_end() {
+        let pad = |t: f32| both(0.2 * sine(60.0, t) + 0.2 * sine(500.0, t));
+        let report = song(&[("bass", 1, &|t| both(0.19 * sine(62.4, t))), ("pad", 2, &pad)]).report(false, &[]);
+        assert!(report.contains("Try: pad with eq_low=-6 eq_low_freq=150"), "{report}");
     }
 
     #[test]
@@ -1182,24 +1194,52 @@ mod tests {
         assert!(!heard.report(false, &[]).contains("Try"));
     }
 
-    /// Eight plucks under an organ on their own pitch, then eight without it.
+    /// Eight plucks under an organ on their own pitch, then eight without it;
+    /// the harp's faint high tone is heard all the time.
     #[test]
     fn attacks_that_drown_are_counted_and_a_fader_is_suggested() {
         let pluck = |t: f32| {
             let into = t % 1.0;
             let open = 0.5 - 0.5 * (std::f32::consts::PI * (into / 0.008).min(1.0)).cos();
-            both(0.05 * open * sine(660.0, t) * (-into * 9.0).exp())
+            0.05 * open * sine(660.0, t) * (-into * 9.0).exp()
         };
+        let harp = |t: f32| both(pluck(t) + 0.005 * sine(3000.0, t));
         let organ = |t: f32| both(if t < 8.0 { 0.15 } else { 0.0 } * sine(640.0, t));
-        let notes = (0..SECONDS).map(|k| Note { held: false, ..note(1, k as f64, k as f64 + 1.0, 76.0) }).collect();
-        let heard = song_with(&[("harp", 1, &pluck), ("organ", 2, &organ)], notes);
+        let plucked = |k: usize| Note { held: false, ..note(1, k as f64, k as f64 + 1.0, 76.0) };
+        let notes: Vec<Note> = (0..SECONDS).map(plucked).collect();
+        let heard = song_with(&[("harp", 1, &harp), ("organ", 2, &organ)], notes.clone());
         let account = heard.account();
         let lost = account.attacks[0].iter().filter(|a| !a.1.heard).count();
         assert!((7..=8).contains(&lost) && account.attacks[0].len() == SECONDS, "{lost}");
         assert!(account.attacks[1].is_empty());
         let report = heard.report(true, &[]);
         assert!(report.contains("attacks of harp are lost") && report.contains("organ covers them"), "{report}");
-        assert!(report.contains("harp gain="), "{report}");
+        // 6 dB are enough, and 4 are not
+        assert!(report.contains("Try: harp gain=2 "), "{report}");
+        // a harp that goes under as a whole is told once
+        let alone = |t: f32| both(pluck(t));
+        let gone = song_with(&[("harp", 1, &alone), ("organ", 2, &organ)], notes).account();
+        let of_the_harp = |f: &&findings::Finding| f.tracks.first().is_some_and(|t| t == "harp");
+        assert_eq!(gone.findings.iter().filter(of_the_harp).count(), 1, "{:?}", gone.findings);
+    }
+
+    /// A bass note that starts with the kick is covered by it: no finding.
+    #[test]
+    fn a_kick_may_cover_the_bass_it_plays_with() {
+        let hit = |t: f32| (-(t % 1.0) * 9.0).exp();
+        let kick = |t: f32| both(0.5 * hit(t) * sine(100.0, t));
+        let bass = |t: f32| both(0.05 * hit(t) * sine(104.0, t) + 0.005 * sine(3000.0, t));
+        let beat = crate::drums::DRUM_CHANNEL;
+        let lost = |late: f64| {
+            let of = |channel: u16, late: f64| {
+                (0..SECONDS).map(move |k| Note { held: false, ..note(channel, k as f64 + late, k as f64 + 1.0, 38.0) })
+            };
+            let notes = of(beat, late).chain(of(2, 0.0)).collect();
+            let account = song_with(&[("beat", beat, &kick), ("bass", 2, &bass)], notes).account();
+            account.findings.iter().any(|f| f.kind == "attacks")
+        };
+        // (the same sound, with the kick written 50 ms later)
+        assert!(!lost(0.0) && lost(0.05));
     }
 
     /// Two tracks on one key, one of them 30 cents flat; a key that makes no

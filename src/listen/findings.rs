@@ -20,7 +20,7 @@ const SEMITONE: f32 = 0.05;
 
 /// Less than this in mono, more than this off a peak.
 const MONO_LOSS_DB: f32 = -6.0;
-const LOW_MONO_LOSS_DB: f32 = -3.0;
+const LOW_MONO_LOSS_DB: f32 = -2.0;
 const SHAVED_DB: f32 = 1.0;
 /// That much is told when it is so for this share of the places and in this
 /// many, or when one peak loses SHAVED_ONCE_DB. The limits come from the numbers
@@ -35,9 +35,12 @@ const LIMITED_DB: f32 = 3.0;
 const LIMITED_SHARE: f32 = 0.1;
 /// Heard well enough: what a suggested fader aims at.
 const HEARD_WELL: f32 = 0.3;
-/// How far a suggested fader goes, dB, and the end of its way.
-const STEPS_DB: [f32; 7] = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0];
+/// How far a suggested fader goes, dB, and the end of its way. (What needs
+/// more needs something else.)
+const STEPS_DB: [f32; 4] = [2.0, 3.0, 4.0, 6.0];
 const FADER_TOP: f32 = 4.0;
+/// Two that fight in the low end for less of the song than this may.
+const LOW_END_SHARE: f32 = 0.1;
 /// A narrower `stereo=` than this is no cure: the two sides are opposite.
 const NARROWEST: f32 = 0.195;
 /// A note this far under its track's level makes no sound. (A ghost note on a
@@ -50,7 +53,7 @@ const CLASH_CENTS: f32 = 12.0;
 const SYNTH_CLASH_CENTS: f32 = 20.0;
 const OFF_CENTS: f32 = 15.0;
 /// A song that stops while it is this near its own loudness is cut off.
-const CUT_OFF_DB: f32 = -30.0;
+const CUT_OFF_DB: f32 = -40.0;
 
 #[derive(Debug)]
 pub(super) struct Finding {
@@ -347,7 +350,7 @@ impl Heard {
             own.min(left[(left.len() - 1) / 2])
         };
         let mut best = (0.0, down(0.0));
-        for db in STEPS_DB.into_iter().take_while(|db| *db <= 8.0) {
+        for db in STEPS_DB {
             let then = down(db);
             if good(&best.1) < HEARD_WELL && good(&then) > good(&best.1) {
                 best = (db, then);
@@ -356,11 +359,10 @@ impl Heard {
         let sorry = good(&best.1) < HEARD_LEAST;
         let (db, (left, own)) = best;
         if sorry {
-            let lost = under.iter().zip(&left).filter(|(_, l)| **l < HEARD_LEAST);
-            let lost: Vec<String> = lost.map(|(h, _)| self.tracks[h.track].name.clone()).collect();
-            // (none of them: then it is the loud one that would go under)
-            let who = if lost.is_empty() { self.tracks[by].name.clone() } else { and(lost.into_iter()) };
-            return format!("another octave for {who}: no fader frees them all");
+            // (one part is moved sooner than several)
+            let lost: Vec<usize> = (0..left.len()).filter(|k| left[*k] < HEARD_LEAST).collect();
+            let who = if let [one] = lost.as_slice() { under[*one].track } else { by };
+            return format!("another octave for {}: no fader frees them all", self.tracks[who].name);
         }
         let left = under.iter().zip(left).map(|(h, l)| format!("{} {:.0} %", self.tracks[h.track].name, 100.0 * l));
         let by = &self.tracks[by];
@@ -391,15 +393,23 @@ impl Heard {
         let near: Vec<&attack::Near> = self.tracks.iter().map(|t| &t.near).collect();
         let gain = attack::gain(&self.near, self.loudness());
         for (t, own) in attacks.iter().enumerate() {
-            let lost: Vec<&(f64, Attack)> = own.iter().filter(|a| !a.1.heard).collect();
+            // Not those that go under where the whole track does, by the same one
+            // (told already), nor those that start with a kick that covers them:
+            // that is how the two share
+            let told = |a: &(f64, Attack)| {
+                let place = self.place(a.0);
+                let gone = |h: &Hidden| (h.track, h.by) == (t, a.1.by) && h.runs.iter().any(|r| r.contains(&place));
+                let by = &self.tracks[a.1.by];
+                let kick = || self.onsets.iter().any(|o| o.0 == by.channel && (o.1 - a.0).abs() < 0.03);
+                hidden.iter().any(gone) || by.kick && kick()
+            };
+            let lost: Vec<&(f64, Attack)> = own.iter().filter(|a| !a.1.heard && !told(a)).collect();
             if lost.len() < 3 || lost.len() * 5 < own.len() {
                 continue;
             }
             let mut per_place = vec![(0usize, 0usize); self.places.len()];
-            for (at, a) in own {
-                let p = &mut per_place[self.place(*at)];
-                *p = (p.0 + !a.heard as usize, p.1 + 1);
-            }
+            own.iter().for_each(|a| per_place[self.place(a.0)].1 += 1);
+            lost.iter().for_each(|a| per_place[self.place(a.0)].0 += 1);
             let flags: Vec<bool> = per_place.iter().map(|(lost, all)| lost * 2 >= *all && *lost > 0).collect();
             let count = |r: &Range<usize>| per_place[r.clone()].iter().map(|p| p.0).sum::<usize>();
             let runs = runs(&flags);
@@ -420,11 +430,7 @@ impl Heard {
                 tried.iter().filter(heard).count() * 3 >= tried.len() * 2
             });
             let (name, by) = (&self.tracks[t].name, &self.tracks[by].name);
-            let mut weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
-            // (a track that is hidden loses its attacks too: told already)
-            if hidden.iter().any(|h| h.track == t) {
-                weight *= 0.2;
-            }
+            let weight = ATTACKS * flags.iter().filter(|f| **f).count() as f32 / flags.len() as f32;
             out.push(Finding {
                 weight,
                 kind: "attacks",
@@ -454,6 +460,7 @@ impl Heard {
             .map(|f| self.tracks.iter().flat_map(|t| low(t, f)).fold(0.0, f32::max))
             .collect();
         let floor = 1e-3 * top.iter().fold(0.0f32, |m, p| m.max(*p));
+        let places = |runs: &[Range<usize>]| runs.iter().map(|r| r.len()).sum::<usize>();
         // Who, where, and in which band
         let mut pairs: Vec<(Vec<usize>, Vec<Range<usize>>, usize)> = Vec::new();
         for (i, a) in self.tracks.iter().enumerate() {
@@ -483,17 +490,20 @@ impl Heard {
                     })
                     .collect();
                 let runs = runs(&flags);
-                if !runs.is_empty() {
+                if places(&runs) as f32 >= LOW_END_SHARE * self.places.len() as f32 && !runs.is_empty() {
                     pairs.push((vec![i, j], runs, (0..LOW_BANDS).max_by_key(|&k| at[k]).unwrap_or(0)));
                 }
             }
         }
-        // Three that fight are three pairs, and one finding: the longest pair's
-        let places = |runs: &[Range<usize>]| runs.iter().map(|r| r.len()).sum::<usize>();
+        // Three that fight in one place are three pairs, and one finding
         pairs.sort_by_key(|p| std::cmp::Reverse(places(&p.1)));
         let mut fights: Vec<(Vec<usize>, Vec<Range<usize>>, usize)> = Vec::new();
         for pair in pairs {
-            match fights.iter_mut().find(|f| pair.0.iter().any(|t| f.0.contains(t))) {
+            let meets = |a: &Range<usize>| pair.1.iter().any(|b| a.start < b.end && b.start < a.end);
+            let same = |f: &&mut (Vec<usize>, Vec<Range<usize>>, usize)| {
+                f.2 == pair.2 && pair.0.iter().any(|t| f.0.contains(t)) && f.1.iter().any(meets)
+            };
+            match fights.iter_mut().find(same) {
                 Some(f) => pair.0.iter().for_each(|t| {
                     if !f.0.contains(t) {
                         f.0.push(*t);
@@ -512,8 +522,14 @@ impl Heard {
                     t => format!("{} with duck=0.5 duck_from={}.BD", t.name, self.tracks[*kick].name),
                 })),
                 _ => {
-                    let sum = |t: usize| self.tracks[t].ear.power.iter().map(|p| p[band]).sum::<f32>();
-                    let most = who.iter().copied().max_by(|a, b| sum(*a).total_cmp(&sum(*b)));
+                    // the one that lives down there stays, whichever is louder
+                    let share = |t: usize| {
+                        let sum = |of: Range<usize>| {
+                            self.tracks[t].ear.power.iter().flat_map(|p| &p[of.clone()]).sum::<f32>()
+                        };
+                        sum(0..LOW_BANDS) / sum(0..BANDS).max(1e-20)
+                    };
+                    let most = who.iter().copied().max_by(|a, b| share(*a).total_cmp(&share(*b)));
                     let less: Vec<usize> = who.iter().copied().filter(|t| Some(*t) != most).collect();
                     format!("{} with eq_low=-6 eq_low_freq=150", names(&less))
                 }
