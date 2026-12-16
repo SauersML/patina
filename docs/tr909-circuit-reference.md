@@ -266,8 +266,8 @@ NOISE ─► buffers (Q35/Q36, R215 22K, R216 10K, R210 22K, R211 10K, IC26a, R4
 ## 7. Hi-hat (PCM sample + analog post-processing)
 
 6-bit PCM in mask ROM; everything after the DAC is analog and is the character.
-Patina replaces the PCM with a six-oscillator metal bank (a CHOICE) but keeps the
-analog post-processing modelled below.
+Patina models neither: its hats are the thing the ROM recorded, a pair of cymbals
+(src/drums/cymbal.rs, hats.rs). The circuit is documented here for completeness.
 
 **Digital front end.** ROM **IC69 = HN61256P (mask "C43")** (256 kbit); address
 counters **IC70 (4520) + IC71 (4040)**; on TRIG the counters reset to 0, gate
