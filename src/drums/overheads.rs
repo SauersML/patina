@@ -20,9 +20,18 @@ pub(super) struct Sound {
     /// time constant in seconds.
     pub(super) stick: f32,
     pub(super) stick_s: f32,
+    /// Where the stick of a full hit begins to fall away, kHz.
+    pub(super) tip: f32,
+    /// How soon soft hits get quieter: a power of the hit, 1 as on the 909.
+    pub(super) touch: f32,
     /// How much sooner soft hits fall away in the treble: a power of the
     /// hit. A crash darkens by itself, as less energy climbs.
     pub(super) dull: f32,
+    /// How far hits lean from the usual spot to the bell, 0..1: the softest
+    /// and a full one.
+    pub(super) lean: [f32; 2],
+    /// How many times stronger the bell's own lines ring than its rest.
+    pub(super) rings: f32,
     /// How well the usual spot wakes a mode, by its kHz.
     pub(super) spot: fn(f32) -> f32,
     pub(super) level: f32,
@@ -52,7 +61,11 @@ pub(super) const RIDE: Sound = Sound {
     bend: 0.097,
     stick: 5.4,
     stick_s: 0.003,
+    tip: REACH_KHZ,
+    touch: 1.0,
     dull: 0.3,
+    lean: [0.0, 0.0],
+    rings: 4.0,
     spot: |_| 1.0,
     level: 0.44,
     pan: 0.3,
@@ -97,7 +110,11 @@ pub(super) const CRASH: Sound = Sound {
     bend: 1.0,
     stick: 0.5,
     stick_s: 0.003,
+    tip: REACH_KHZ,
+    touch: 1.0,
     dull: 0.0,
+    lean: [0.0, 0.0],
+    rings: 4.0,
     // The thin edge gives way under the stick: a rounder push
     spot: |khz| 0.457 * khz.powf(-0.2),
     level: 0.5,
@@ -119,7 +136,7 @@ impl Overhead {
         let mut bell = plate.spot(|khz| at(BELL, khz));
         for khz in BELL_RINGS {
             let (group, lane) = plate.nearest(khz);
-            bell[group][lane] *= 4.0;
+            bell[group][lane] *= sound.rings;
         }
         Self {
             sound,
@@ -133,18 +150,20 @@ impl Overhead {
 
     /// Hit it, somewhere between the usual spot (`bell` 0) and its bell (1).
     pub(super) fn trigger(&mut self, vel: f32, bell: f32) {
-        let hit = performance_gain(accent_of(vel));
+        let hit = performance_gain(accent_of(vel)).powf(self.sound.touch);
         let reach = hit.max(0.01).powf(self.sound.dull);
+        let [soft, full] = self.sound.lean;
+        let lean = bell.max(soft + (full - soft) * hit * hit);
         let spot: Spot = std::array::from_fn(|g| {
             std::array::from_fn(|i| {
                 let bow = self.spot[g][i];
-                bow + bell * (self.bell[g][i] - bow)
+                bow + lean * (self.bell[g][i] - bow)
             })
         });
         self.plate.strike(self.sound.bend * hit, reach, &spot);
         // A soft tip stays on longer, so it ticks less than it hits
         let tick = 1.0 + bell * (BELL_STICK - 1.0);
-        self.stick.reach(1000.0 * REACH_KHZ * reach);
+        self.stick.reach(1000.0 * self.sound.tip * reach);
         self.stick.hit(tick * self.sound.stick * hit.powf(1.25));
     }
 
