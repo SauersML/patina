@@ -571,9 +571,12 @@ impl GuitarInstrument {
         let fret = self.strings[s].fret();
         self.seed_note(mix(mix(PLUCK_TAG, s as u64), mix(onset as u64, fret.to_bits() as u64)), onset);
         let vel = (vel as f64 * (1.0 + 0.06 * self.jitter())).clamp(0.0, 1.0);
-        // the plectrum pulls almost along the top, a little into it; the
-        // fingertip pulls up and away (free stroke, ~45 degrees)
-        let pick_angle = if up { 0.3 } else { -0.3 };
+        // the plectrum pulls along the top and into it, 35 degrees: between
+        // the two plucks measured, about 20 by hand on a bass string
+        // (Mustonen et al., ISMA 2014, Fig. 6) and about 50 by a machine
+        // (Brauchler et al., DAGA 2019, Fig. 4); the fingertip pulls up and
+        // away (free stroke, ~45 degrees)
+        let pick_angle = if up { 0.61 } else { -0.61 };
         // unless the song says how the stroke goes: a thumb's rest stroke
         // or a slap pushes the string into the top, toward the frets
         let angle = match self.p.angle {
