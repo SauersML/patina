@@ -619,7 +619,8 @@ impl PlateInstrument {
     }
 
     /// The plate of fundamental hz: the one ringing at that pitch, a free
-    /// one, or the quietest (one just taken is silent, and still to be heard).
+    /// one, or the quietest (one just taken or just struck is still to be
+    /// heard).
     fn plate(&mut self, hz: f64) -> usize {
         self.counter += 1;
         let same = |p: &Plate| p.active && (p.hz / hz).log2().abs() < 1e-4;
@@ -635,8 +636,8 @@ impl PlateInstrument {
             let level = |p: &Plate| (0..self.modes.len().min(64)).map(|m| p.amplitude2(m) * self.ratios[m].powi(2)).sum::<f64>();
             (0..self.plates.len())
                 .min_by(|&a, &b| {
-                    let (a, b) = (&self.plates[a], &self.plates[b]);
-                    (!a.keys.is_empty(), a.n == 0, level(a)).partial_cmp(&(!b.keys.is_empty(), b.n == 0, level(b))).unwrap()
+                    let rank = |p: &Plate| (!p.keys.is_empty(), p.n == 0 || !p.blows.is_empty(), level(p));
+                    rank(&self.plates[a]).partial_cmp(&rank(&self.plates[b])).unwrap()
                 })
                 .unwrap()
         };
@@ -824,7 +825,7 @@ impl PlateInstrument {
     pub fn render(&mut self, input: f64) -> (f32, f32) {
         self.speed += (self.p.speed - self.speed) * (1.0 - (-1.0 / (0.01 * self.sr)).exp());
         let (mut l, mut r) = self.cut;
-        let gone = l.abs().max(r.abs()) < 1e-9;
+        let gone = !(l.is_finite() && r.is_finite()) || l.abs().max(r.abs()) < 1e-9;
         self.cut = if gone { (0.0, 0.0) } else { (l * self.fade, r * self.fade) };
         for i in 0..self.plates.len() {
             if self.plates[i].active {
@@ -1169,6 +1170,35 @@ mod tests {
                 assert!(p.plates.iter().any(|q| q.keys == [key]), "key {key}, excite {excite}");
             }
         }
+    }
+
+    /// Eight keys held, one of them struck again and a new one pressed in the
+    /// same moment: the new pitch does not take the plate of the blow.
+    #[test]
+    fn a_new_pitch_leaves_the_blow_beside_it_alone() {
+        for again in 45..53 {
+            let mut p = eight_plates();
+            for key in 45..53 {
+                p.note_on(key, semitones_up(key), 0.0); // (held, not struck again)
+            }
+            p.note_on(again, semitones_up(again), 0.8);
+            p.note_on(53, semitones_up(53), 0.8);
+            let struck = |key: u8| p.plates.iter().any(|q| q.keys == [key] && !q.blows.is_empty());
+            assert!(struck(again) && struck(53), "{again} was struck again");
+        }
+    }
+
+    /// A plate whose sound is no longer a number leaves nothing behind when a
+    /// new pitch takes it (it counts as the quietest).
+    #[test]
+    fn a_new_pitch_replaces_a_broken_plate() {
+        let mut p = eight_plates();
+        p.plates[3].q.fill(f64::NAN);
+        assert!(p.render(0.0).0.is_nan());
+        p.note_on(53, semitones_up(53), 0.8);
+        p.render(0.0);
+        let (l, r) = p.render(0.0);
+        assert!(l.is_finite() && r.is_finite());
     }
 
     /// The plate it takes was ringing. That dies away in a few milliseconds:
