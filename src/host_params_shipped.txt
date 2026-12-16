@@ -113,3 +113,22 @@ noise_mode: Lowpass, Bandpass, Highpass
 spread_mode: Rotate, Fan
 bd_sweep_time 0 to 2
 bd_sweep_curve -1 to 1
+instrument: Synth, Felt piano, Grand piano, Steel guitar, Nylon guitar, 909 kit
+pno_tone 0 to 1
+pno_corda 0 to 1
+pno_res 0 to 3
+pno_decay 0.1 to 4
+pno_noise 0 to 4
+pno_lid 0 to 1
+pno_mic 0 to 1
+pno_width 0 to 2
+pno_detune 0 to 12
+pno_stretch 0 to 2
+gtr_pos 0.03 to 0.5
+gtr_finger 0 to 1
+gtr_edge 0 to 1
+gtr_palm 0 to 1
+gtr_action 0.2 to 3
+gtr_slide 0.005 to 1 log
+gtr_vib_rate 1 to 12 log
+gtr_human 0 to 2

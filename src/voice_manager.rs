@@ -1815,6 +1815,17 @@ impl VoiceManager {
         self.hands.play_on(channel);
     }
 
+    /// The channel the keyboard plays (0: the panel's sound).
+    pub fn keys_channel(&self) -> u16 {
+        self.hands.channel()
+    }
+
+    /// Where a knob of the instrument on the keys stands, if it has it.
+    pub fn keys_knob(&self, param: Param) -> Option<f32> {
+        let i = crate::physical::instrument_for_channel(self.hands.channel())?;
+        self.instruments.get(i)?.as_ref()?.knob(param)
+    }
+
     /// Store a per-channel parameter snapshot; voices triggered on that
     /// channel are configured from it (the song engine's per-track patches).
     pub fn set_channel_params(&mut self, channel: u16, p: ParamValues) {

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, ParamDef};
+use crate::stage::{self, Family};
 use crate::panel::{
     self, card, knob_sized, rail_shapes, rotary_switch, segmented, sublegend, tracked,
     waveform_selector, Textures, CYAN, TXT_LOW,
@@ -110,6 +111,11 @@ impl EditorState {
             self.touch(idx);
             self.host.set(idx, value);
         }
+    }
+
+    /// The instrument chosen: a position in `stage::NAMES`.
+    fn act(&self) -> usize {
+        (self.host.get(host_params::INSTRUMENT).round().max(0.0) as usize).min(stage::NAMES.len() - 1)
     }
 
     fn wave_selector(&mut self, ui: &mut egui::Ui, id: &str) {
@@ -225,7 +231,17 @@ impl EditorState {
                         .max_rect(content)
                         .layout(egui::Layout::top_down(egui::Align::LEFT)),
                 );
-                self.panel_body(&mut panel_ui);
+                match self.act() {
+                    0 => self.panel_body(&mut panel_ui),
+                    act => self.instrument_body(&mut panel_ui, act),
+                }
+                let choice = Rect::from_min_max(pos2(rail.left() + 420.0, rail.top()), rail.max - vec2(14.0, 0.0));
+                let mut rail_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(choice)
+                        .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                );
+                self.choice_selector(&mut rail_ui, "instrument");
             });
 
         // Close the gesture bracket once the pointer lets go and nothing
@@ -384,20 +400,84 @@ impl EditorState {
                     });
                 })
             });
-            ui.vertical(|ui| {
-                card(ui, "Echo", tex.as_mut(), None, |ui| {
-                    ui.horizontal(|ui| {
-                        self.pknob(ui, "echo", Some("Mix"), false);
-                        self.pknob(ui, "echo_time", Some("Time"), false);
-                        self.pknob(ui, "echo_feedback", Some("Fdbk"), false);
-                        self.pknob(ui, "echo_tone", Some("Tone"), false);
-                        self.pknob(ui, "echo_pingpong", Some("Ping"), false);
-                    });
-                })
-            });
+            self.echo_card(ui, &mut tex);
         });
         ui.add_space(6.0);
 
+        self.effects_row(ui, &mut tex);
+        ui.add_space(6.0);
+
+        self.kit_row(ui, &mut tex);
+
+        self.textures = tex;
+    }
+
+    /// The window of every instrument but the synth: its own knobs, then the
+    /// effects.
+    fn instrument_body(&mut self, ui: &mut egui::Ui, act: usize) {
+        let mut tex = self.textures.take();
+        let knobs: &[(&str, &str)] = match stage::family(act) {
+            Family::Synth | Family::Drums => &[],
+            Family::Piano => &[
+                ("pno_tone", "Hammers"),
+                ("pno_corda", "Soft Pedal"),
+                ("pno_res", "Resonance"),
+                ("pno_decay", "Ring"),
+                ("pno_noise", "Noises"),
+                ("pno_lid", "Lid"),
+                ("pno_mic", "Mic Dist"),
+                ("pno_width", "Width"),
+                ("pno_detune", "Detune"),
+                ("pno_stretch", "Stretch"),
+            ],
+            Family::Guitar => &[
+                ("gtr_pos", "Pluck Pos"),
+                ("gtr_finger", "Finger"),
+                ("gtr_edge", "Fingertip"),
+                ("gtr_palm", "Palm Mute"),
+                ("gtr_action", "Action"),
+                ("gtr_slide", "Slide"),
+                ("gtr_vib_rate", "Vibrato"),
+                ("gtr_human", "Human"),
+            ],
+        };
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                card(ui, stage::NAMES[act], tex.as_mut(), None, |ui| {
+                    ui.horizontal(|ui| {
+                        self.pknob(ui, "volume", None, false);
+                        for (id, label) in knobs {
+                            self.pknob(ui, id, Some(label), false);
+                        }
+                    });
+                })
+            });
+            self.echo_card(ui, &mut tex);
+        });
+        ui.add_space(6.0);
+        if stage::family(act) == Family::Drums {
+            self.kit_row(ui, &mut tex);
+            ui.add_space(6.0);
+        }
+        self.effects_row(ui, &mut tex);
+        self.textures = tex;
+    }
+
+    fn echo_card(&mut self, ui: &mut egui::Ui, tex: &mut Option<Textures>) {
+        ui.vertical(|ui| {
+            card(ui, "Echo", tex.as_mut(), None, |ui| {
+                ui.horizontal(|ui| {
+                    self.pknob(ui, "echo", Some("Mix"), false);
+                    self.pknob(ui, "echo_time", Some("Time"), false);
+                    self.pknob(ui, "echo_feedback", Some("Fdbk"), false);
+                    self.pknob(ui, "echo_tone", Some("Tone"), false);
+                    self.pknob(ui, "echo_pingpong", Some("Ping"), false);
+                });
+            })
+        });
+    }
+
+    fn effects_row(&mut self, ui: &mut egui::Ui, tex: &mut Option<Textures>) {
         // Row 4 — space (fuzz/spring/reverb) + chorus + bus compressor + tape
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
@@ -459,8 +539,9 @@ impl EditorState {
                 })
             });
         });
-        ui.add_space(6.0);
+    }
 
+    fn kit_row(&mut self, ui: &mut egui::Ui, tex: &mut Option<Textures>) {
         // Row 5 — the 909 board. At this width the whole kit fits one line.
         card(
             ui,
@@ -522,8 +603,6 @@ impl EditorState {
                 });
             },
         );
-
-        self.textures = tex;
     }
 }
 
@@ -537,15 +616,16 @@ mod tests {
     use std::sync::Mutex;
 
     /// Records what the panel writes, and answers every read with the
-    /// table default.
+    /// table default, except for the instrument.
     struct Recording {
+        act: usize,
         defs: Vec<ParamDef>,
         writes: Mutex<Vec<(usize, f32)>>,
     }
 
     impl ParamHost for Recording {
         fn get(&self, index: usize) -> f32 {
-            self.defs[index].default_value()
+            if index == host_params::INSTRUMENT { self.act as f32 } else { self.defs[index].default_value() }
         }
         fn set(&self, index: usize, value: f32) {
             self.writes.lock().unwrap().push((index, value));
@@ -557,27 +637,31 @@ mod tests {
     /// No host can scroll or widen the panel, so what does not fit is lost.
     #[test]
     fn everything_fits_on_the_panel() {
-        let mut editor = EditorState::new(Arc::new(Recording {
-            defs: host_params::param_defs(),
-            writes: Mutex::new(Vec::new()),
-        }));
-        let screen = Rect::from_min_size(
-            pos2(0.0, 0.0),
-            vec2(EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32),
-        );
-        let input = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let output = egui::Context::default().run(input, |ctx| editor.update(ctx));
-        for clipped in &output.shapes {
-            if let egui::Shape::Text(text) = &clipped.shape {
-                let at = clipped.shape.visual_bounding_rect();
-                assert!(
-                    screen.contains_rect(at),
-                    "`{}` is at {at:?}",
-                    text.galley.text()
-                );
+        for act in 0..stage::NAMES.len() {
+            let mut editor = EditorState::new(Arc::new(Recording {
+                act,
+                defs: host_params::param_defs(),
+                writes: Mutex::new(Vec::new()),
+            }));
+            let screen = Rect::from_min_size(
+                pos2(0.0, 0.0),
+                vec2(EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32),
+            );
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let output = egui::Context::default().run(input, |ctx| editor.update(ctx));
+            for clipped in &output.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape {
+                    let at = clipped.shape.visual_bounding_rect();
+                    assert!(
+                        screen.contains_rect(at),
+                        "{}: `{}` is at {at:?}",
+                        stage::NAMES[act],
+                        text.galley.text()
+                    );
+                }
             }
         }
     }
@@ -592,46 +676,49 @@ mod tests {
     /// retyping a table entry fails here instead of in Logic.
     #[test]
     fn a_full_panel_frame_resolves_every_parameter_id() {
-        let host = Arc::new(Recording {
-            defs: host_params::param_defs(),
-            writes: Mutex::new(Vec::new()),
-        });
-        let mut editor = EditorState::new(host.clone());
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(
-            egui::pos2(0.0, 0.0),
-            egui::vec2(EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32),
-        );
+        for act in 0..stage::NAMES.len() {
+            let host = Arc::new(Recording {
+                act,
+                defs: host_params::param_defs(),
+                writes: Mutex::new(Vec::new()),
+            });
+            let mut editor = EditorState::new(host.clone());
+            let ctx = egui::Context::default();
+            let screen = egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32),
+            );
 
-        // Two passes: the first bakes textures and allocates widget ids, the
-        // second runs with everything warm and the pointer inside the panel
-        // (hover/interaction paths take different branches).
-        for pass in 0..2 {
-            let mut input = egui::RawInput {
-                screen_rect: Some(screen),
-                time: Some(pass as f64 / 30.0),
-                focused: true,
-                ..Default::default()
-            };
-            if pass == 1 {
-                let p = screen.center();
-                input.events.push(egui::Event::PointerMoved(p));
-                input.events.push(egui::Event::PointerButton {
-                    pos: p,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::default(),
-                });
+            // Two passes: the first bakes textures and allocates widget ids, the
+            // second runs with everything warm and the pointer inside the panel
+            // (hover/interaction paths take different branches).
+            for pass in 0..2 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(pass as f64 / 30.0),
+                    focused: true,
+                    ..Default::default()
+                };
+                if pass == 1 {
+                    let p = screen.center();
+                    input.events.push(egui::Event::PointerMoved(p));
+                    input.events.push(egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+                let output = ctx.run(input, |ctx| editor.update(ctx));
+                assert!(!output.shapes.is_empty(), "pass {pass} drew nothing");
             }
-            let output = ctx.run(input, |ctx| editor.update(ctx));
-            assert!(!output.shapes.is_empty(), "pass {pass} drew nothing");
-        }
 
-        // Whatever the click landed on, it must be a real, in-range value —
-        // never a NaN out of a logarithmic mapping with a zero minimum.
-        for (index, value) in host.writes.lock().unwrap().iter() {
-            let def = &host.defs[*index];
-            assert!(value.is_finite(), "`{}` written as {value}", def.id());
+            // Whatever the click landed on, it must be a real, in-range value —
+            // never a NaN out of a logarithmic mapping with a zero minimum.
+            for (index, value) in host.writes.lock().unwrap().iter() {
+                let def = &host.defs[*index];
+                assert!(value.is_finite(), "`{}` written as {value}", def.id());
+            }
         }
     }
 }

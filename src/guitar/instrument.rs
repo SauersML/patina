@@ -281,6 +281,23 @@ impl GuitarInstrument {
         true
     }
 
+    /// Where one of the knobs stands. (The stroke's angle and push aren't
+    /// told: they follow the hand until a song sets them.)
+    pub fn knob(&self, param: Param) -> Option<f32> {
+        Some(match param {
+            Param::GtrPos => self.p.pos,
+            Param::GtrFinger => self.p.finger,
+            Param::GtrEdge => soft_edge(self.p.finger as f64, self.edge_set.then_some(self.p.edge as f64)) as f32,
+            Param::GtrPalm => self.p.palm,
+            Param::GtrAction => self.p.action,
+            Param::GtrStrum => self.p.strum,
+            Param::GtrHuman => self.p.human,
+            Param::GtrVibRate => self.p.vib_rate,
+            Param::GtrSlide => self.p.slide,
+            _ => return None,
+        })
+    }
+
     /// The palm near the saddle, from the lane or a palm-muted note.
     fn apply_palm(&mut self, s: usize) {
         let amt = self.p.palm.max(self.palm_note[s]).clamp(0.0, 1.0) as f64;

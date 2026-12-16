@@ -90,6 +90,7 @@ pub const kAudioUnitProperty_ElementName: u32 = 30;
 pub const kAudioUnitProperty_CocoaUI: u32 = 31;
 pub const kAudioUnitProperty_SupportedChannelLayoutTags: u32 = 32;
 pub const kAudioUnitProperty_ParameterStringFromValue: u32 = 33;
+pub const kAudioUnitProperty_ParameterClumpName: u32 = 35;
 pub const kAudioUnitProperty_PresentPreset: u32 = 36;
 pub const kAudioUnitProperty_ParameterValueFromString: u32 = 38;
 pub const kAudioUnitProperty_OfflineRender: u32 = 37;
@@ -125,9 +126,11 @@ pub const kAudioUnitParameterUnit_Octaves: u32 = 21;
 pub const kAudioUnitParameterUnit_CustomUnit: u32 = 26;
 
 pub const kAudioUnitParameterFlag_CFNameRelease: u32 = 1 << 4;
+pub const kAudioUnitParameterFlag_HasClump: u32 = 1 << 20;
 pub const kAudioUnitParameterFlag_ValuesHaveStrings: u32 = 1 << 21;
 pub const kAudioUnitParameterFlag_DisplayLogarithmic: u32 = 1 << 22;
 pub const kAudioUnitParameterFlag_IsHighResolution: u32 = 1 << 23;
+pub const kAudioUnitParameterFlag_NonRealTime: u32 = 1 << 24;
 pub const kAudioUnitParameterFlag_HasCFNameString: u32 = 1 << 27;
 pub const kAudioUnitParameterFlag_IsReadable: u32 = 1 << 30;
 pub const kAudioUnitParameterFlag_IsWritable: u32 = 1 << 31;
@@ -279,6 +282,16 @@ pub struct AudioUnitParameterStringFromValue {
     pub inParamID: AudioUnitParameterID,
     pub inValue: *const AudioUnitParameterValue,
     pub outString: CFStringRef,
+}
+
+/// In/out struct for kAudioUnitProperty_ParameterClumpName: the host fills
+/// `inID` with a clump and releases the name we put in `outName`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AudioUnitParameterNameInfo {
+    pub inID: AudioUnitParameterID,
+    pub inDesiredLength: i32,
+    pub outName: CFStringRef,
 }
 
 /// In/out struct for kAudioUnitProperty_ParameterValueFromString.

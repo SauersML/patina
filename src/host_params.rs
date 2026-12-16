@@ -21,6 +21,12 @@
 // is neither fails `every_param_is_accounted_for`, so a new engine knob
 // cannot silently go missing from Logic.
 //
+// INSTRUMENTS (src/stage.rs): one entry chooses what the plugin is, a synth, a
+// piano, a guitar. Each instrument's knobs are entries of their own, with ids
+// that never mean anything else, and `ParamDef::shown` says which belong to
+// the one chosen: the Audio Unit lists only those, CLAP and VST3, whose list
+// can't change, all of them under their headings (`GROUPS`).
+//
 // ORDER is the Audio Unit parameter-ID order (the AU uses each entry's index
 // as its AudioUnitParameterID) and the CLAP/VST3 display order. Saved projects
 // depend on it, and on the ids, ranges and switch positions:
@@ -28,19 +34,12 @@
 
 use crate::oscillator::Waveform;
 use crate::song::Param;
+use crate::stage::{self, Family};
 use crate::voice_manager::VoiceManager;
 
 /// Voice count every plugin front end allocates.
 pub const NUM_VOICES: usize = 8;
 
-/// The engine every plugin plays, warmed up as a bounce's is. A cold one
-/// starts 4 cents flat and its filters low, and hosts start a new one with
-/// every play, so it never got warm.
-pub fn engine(sample_rate: f32) -> VoiceManager {
-    let mut vm = VoiceManager::new(sample_rate, NUM_VOICES);
-    vm.warm_up();
-    vm
-}
 /// Standard pitch-wheel range, in semitones each direction.
 pub const PITCH_BEND_SEMITONES: f32 = 2.0;
 
@@ -121,7 +120,9 @@ pub struct FloatDef {
 pub struct ChoiceDef {
     pub id: &'static str,
     pub name: &'static str,
-    pub param: Param,
+    /// None: the choice of instrument, which no engine can be told: it takes
+    /// another one (stage.rs).
+    pub param: Option<Param>,
     pub variants: &'static [&'static str],
     pub default: usize,
 }
@@ -139,11 +140,36 @@ impl ParamDef {
         }
     }
 
-    pub fn param(&self) -> Param {
+    pub fn name(&self) -> &'static str {
         match self {
-            ParamDef::Float(f) => f.param,
+            ParamDef::Float(f) => f.name,
+            ParamDef::Choice(c) => c.name,
+        }
+    }
+
+    pub fn param(&self) -> Option<Param> {
+        match self {
+            ParamDef::Float(f) => Some(f.param),
             ParamDef::Choice(c) => c.param,
         }
+    }
+
+    /// The heading it stands under: a position in `GROUPS`.
+    pub fn group(&self) -> usize {
+        let heads = |group: &Group| group.ids.iter().any(|start| self.id().starts_with(start));
+        GROUPS.iter().position(heads).expect("the last heading takes every id")
+    }
+
+    /// Whether the instrument `act` has this knob. (The synth has the drums'
+    /// too: its lowest keys play them.)
+    pub fn shown(&self, act: usize) -> bool {
+        let family = GROUPS[self.group()].family;
+        family.is_none() || self.is_own(act) || (family == Some(Family::Drums) && act == 0)
+    }
+
+    /// Whether this knob is `act`'s own, and no effect that they all have.
+    pub fn is_own(&self, act: usize) -> bool {
+        GROUPS[self.group()].family == Some(stage::family(act))
     }
 
     pub fn default_value(&self) -> f32 {
@@ -178,10 +204,52 @@ impl ParamDef {
     pub fn apply(&self, vm: &mut VoiceManager, value: f32) {
         match self {
             ParamDef::Float(f) => f.param.apply(vm, value),
-            ParamDef::Choice(c) => c.param.apply(vm, c.param.switch_value(value)),
+            ParamDef::Choice(c) => {
+                if let Some(param) = c.param {
+                    param.apply(vm, param.switch_value(value));
+                }
+            }
         }
     }
+
+    /// Where `vm` has this knob, as a host value: on the panel, or on the
+    /// instrument it plays.
+    pub fn read(&self, vm: &VoiceManager) -> Option<f32> {
+        let param = self.param()?;
+        let value = param.read(&vm.params).or_else(|| vm.keys_knob(param))?;
+        Some(param.switch_index(value))
+    }
 }
+
+/// A heading in a host's list of knobs.
+pub struct Group {
+    pub name: &'static str,
+    /// Whose knobs these are; None: every instrument's.
+    family: Option<Family>,
+    /// How their ids begin. (The first heading that fits has the knob.)
+    ids: &'static [&'static str],
+}
+
+const fn group(name: &'static str, family: Option<Family>, ids: &'static [&'static str]) -> Group {
+    Group { name, family, ids }
+}
+
+#[rustfmt::skip]
+pub const GROUPS: &[Group] = &[
+    group("Instrument",     None,                 &["instrument", "volume", "width"]),
+    group("Piano",          Some(Family::Piano),  &["pno_"]),
+    group("Guitar",         Some(Family::Guitar), &["gtr_"]),
+    group("Reverb",         None,                 &["reverb_", "spring"]),
+    group("Echo",           None,                 &["echo"]),
+    group("Chorus",         None,                 &["chorus_"]),
+    group("Tape",           None,                 &["tape_", "fuzz"]),
+    group("Bus Compressor", None,                 &["comp_"]),
+    group("Drums",          Some(Family::Drums),  &["bd_", "sd_", "rs_", "cp_", "hh_", "ch_", "oh_", "dr_"]),
+    group("LFO",            Some(Family::Synth),  &["lfo_"]),
+    group("Filter",         Some(Family::Synth),  &["cutoff", "resonance", "drive", "saturation", "hpf", "filter_", "key_track", "vel_filter"]),
+    group("Envelope",       Some(Family::Synth),  &["attack", "decay", "sustain", "release", "vel_amp", "pitch_env"]),
+    group("Oscillators",    Some(Family::Synth),  &[""]),
+];
 
 /// Whether a jump of this knob is heard as a click or a stair: the engine
 /// multiplies the sound by it, or tunes by it, as it stands. The other knobs
@@ -256,15 +324,15 @@ impl Knobs {
             let v = value(i);
             // The engine's `waveform` turns all three oscillators. A host has a
             // knob for each, so 2 and 3 are put back where theirs stand.
-            let undone = all_waves && matches!(def.param(), Param::Osc2Wave | Param::Osc3Wave);
+            let undone = all_waves && matches!(def.param(), Some(Param::Osc2Wave | Param::Osc3Wave));
             if v == self.to[i] && !undone {
                 continue;
             }
             self.to[i] = v;
-            if self.now[i].is_nan() || !glides(def.param()) {
+            if self.now[i].is_nan() || !def.param().is_some_and(glides) {
                 def.apply(vm, v);
                 self.now[i] = v;
-                all_waves |= def.param() == Param::WaveformSel;
+                all_waves |= def.param() == Some(Param::WaveformSel);
             } else if let Some(glide) = self.moving.iter_mut().find(|m| m.0 == i) {
                 glide.1 = steps;
             } else {
@@ -329,15 +397,22 @@ impl HostClock {
     }
 }
 
+/// How long the strings of a piano or a guitar can still ring after the last
+/// key is up, under the pedal, in seconds.
+const STRINGS_RING_S: f32 = 15.0;
+
 /// Seconds until the sound is 60 dB down after the last key is up, as `value`
 /// has the knobs set: the note rings out, then its echoes, then the room after
 /// the last of those. A host that asks keeps the plugin running, or a bounce
 /// open, this long.
-pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
+pub fn tail_seconds(act: usize, value: impl Fn(Param) -> f32) -> f32 {
     // The envelope alone is 60 dB down after 1.73 release times, but a whole
     // voice was only 58 down after 1.75. (4 s: a drum or a cymbal rings on by
     // itself, however short the release is.)
-    let mut tail = (2.0 * value(Param::Release)).max(4.0);
+    let mut tail = match stage::family(act) {
+        Family::Synth | Family::Drums => (2.0 * value(Param::Release)).max(4.0),
+        Family::Piano | Family::Guitar => STRINGS_RING_S,
+    };
     if value(Param::SpringWet) > 0.0 {
         tail += 2.0;
     }
@@ -381,9 +456,12 @@ const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
-    param: Param,
+    /// None: the choice of instrument.
+    param: Option<Param>,
     name: &'static str,
     kind: Kind,
+    /// None: where the Init patch has it.
+    default: Option<f32>,
 }
 
 enum Kind {
@@ -392,20 +470,23 @@ enum Kind {
 }
 
 const fn flt(param: Param, name: &'static str, display: Display) -> Row {
-    Row {
-        param,
-        name,
-        kind: Kind::Float { display },
-    }
+    Row { param: Some(param), name, kind: Kind::Float { display }, default: None }
+}
+
+/// A knob of one of the instruments. Where it stands depends on which: a CLAP
+/// or VST3 host is told `default`, and there it means "as this instrument
+/// comes" (plugin.rs), so it is never at an end of the range where an
+/// instrument starts elsewhere.
+const fn own(param: Param, name: &'static str, display: Display, default: f32) -> Row {
+    Row { param: Some(param), name, kind: Kind::Float { display }, default: Some(default) }
 }
 
 const fn sel(param: Param, name: &'static str, variants: &'static [&'static str]) -> Row {
-    Row {
-        param,
-        name,
-        kind: Kind::Choice { variants },
-    }
+    Row { param: Some(param), name, kind: Kind::Choice { variants }, default: None }
 }
+
+/// The table's entry for the choice of instrument.
+pub const INSTRUMENT: usize = 115;
 
 use Display::{Fraction, Hertz, Percent, Plain, Seconds};
 
@@ -546,6 +627,27 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
+
+    // --- The instruments ---------------------------------------------------
+    Row { param: None, name: "Instrument", kind: Kind::Choice { variants: stage::NAMES }, default: Some(0.0) },
+    own (Param::PnoTone,    "Hammer Hardness",     Percent,        0.5),
+    own (Param::PnoCorda,   "Soft Pedal",          Percent,        0.0),
+    own (Param::PnoRes,     "String Resonance",    Percent,        1.0),
+    own (Param::PnoDecay,   "Ring Time",           Percent,        1.0),
+    own (Param::PnoNoise,   "Key and Pedal Noise", Percent,        1.0),
+    own (Param::PnoLid,     "Piano Lid",           Percent,        0.5),
+    own (Param::PnoMic,     "Microphone Distance", Percent,        0.12),
+    own (Param::PnoWidth,   "Piano Width",         Percent,        0.85),
+    own (Param::PnoDetune,  "String Detune",       Percent,        1.35),
+    own (Param::PnoStretch, "Tuning Stretch",      Percent,        1.0),
+    own (Param::GtrPos,     "Pluck Position",      Percent,        0.22),
+    own (Param::GtrFinger,  "Pick to Finger",      Percent,        0.6),
+    own (Param::GtrEdge,    "Nail to Fingertip",   Percent,        0.35),
+    own (Param::GtrPalm,    "Palm Mute",           Percent,        0.0),
+    own (Param::GtrAction,  "String Height",       Percent,        1.0),
+    own (Param::GtrSlide,   "Slide Time",          Seconds,        0.12),
+    own (Param::GtrVibRate, "String Vibrato Rate", Hertz,          5.5),
+    own (Param::GtrHuman,   "Player Variation",    Percent,        1.0),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -680,21 +782,15 @@ const EXCLUDED: &[Param] = &[
     Param::LimitCeiling,
     Param::LimitRelease,
     // Physical-model instruments live on song tracks (`track NAME string`,
-    // `modal=`), each its own body; the plugin's voices are the synth's
+    // `modal=`), each its own body. The plugin has the piano's and the
+    // guitar's; the piano's pedal is MIDI's (CC64), and what is left out of
+    // the guitar follows its hand until a song sets it
     Param::StrExcite,
     Param::StrDecay,
-    Param::GtrPos,
-    Param::GtrFinger,
-    Param::GtrEdge,
-    Param::GtrPalm,
-    Param::GtrAction,
     Param::GtrStrum,
-    Param::GtrHuman,
-    Param::GtrVibRate,
     Param::GtrAngle,
     Param::GtrPush,
     Param::GtrLoss,
-    Param::GtrSlide,
     Param::VlnBow,
     Param::VlnForce,
     Param::VlnPos,
@@ -703,17 +799,7 @@ const EXCLUDED: &[Param] = &[
     Param::VlnMute,
     Param::VlnLoss,
     Param::VlnHuman,
-    Param::PnoTone,
-    Param::PnoLid,
-    Param::PnoDetune,
     Param::PnoPedal,
-    Param::PnoCorda,
-    Param::PnoRes,
-    Param::PnoNoise,
-    Param::PnoWidth,
-    Param::PnoMic,
-    Param::PnoDecay,
-    Param::PnoStretch,
     Param::VlnDyn,
     Param::VlnPort,
     // the metal plate
@@ -776,14 +862,18 @@ pub fn param_defs() -> Vec<ParamDef> {
     PRESENTATION
         .iter()
         .map(|row| {
-            let (min, max, _curve) = row.param.knob_range();
-            let id = row.param.name();
-            let default = init_value(row.param);
+            let Some(param) = row.param else {
+                let Kind::Choice { variants } = row.kind else { unreachable!("instruments are chosen") };
+                return ParamDef::Choice(ChoiceDef { id: "instrument", name: row.name, param: None, variants, default: 0 });
+            };
+            let (min, max, _curve) = param.knob_range();
+            let id = param.name();
+            let default = row.default.unwrap_or_else(|| init_value(param));
             match row.kind {
                 Kind::Float { display } => ParamDef::Float(FloatDef {
                     id,
                     name: row.name,
-                    param: row.param,
+                    param,
                     min,
                     max,
                     default,
@@ -792,11 +882,11 @@ pub fn param_defs() -> Vec<ParamDef> {
                 Kind::Choice { variants } => ParamDef::Choice(ChoiceDef {
                     id,
                     name: row.name,
-                    param: row.param,
+                    param: Some(param),
                     variants,
                     // the switch position Init's value sits on (the ratio
                     // switch's 4:1 is position 1)
-                    default: row.param.switch_index(default) as usize,
+                    default: param.switch_index(default) as usize,
                 }),
             }
         })
@@ -818,11 +908,7 @@ fn init_value(param: Param) -> f32 {
 pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> {
     let mut vm = VoiceManager::new(48000.0, 1);
     crate::patch::load(&mut vm, patch)?;
-    let value = |def: &ParamDef| {
-        let p = def.param();
-        p.read(&vm.params).map_or(def.default_value(), |v| p.switch_index(v))
-    };
-    Ok(defs.iter().map(value).collect())
+    Ok(defs.iter().map(|def| def.read(&vm).unwrap_or(def.default_value())).collect())
 }
 
 /// Route one MIDI note-on to the keyboard voices or, on GM channel 10
@@ -832,9 +918,10 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
 /// instruments (Logic) give the user no way to choose a MIDI channel — so
 /// the board also always answers the reserved sliver at the bottom of the
 /// range, on every channel. Those notes are below anything playable, so the
-/// keyboard voices lose nothing.
+/// keyboard voices lose nothing. All this is the synth's: an instrument gets
+/// every note itself.
 pub fn note_on(vm: &mut VoiceManager, channel: u8, note: u8, velocity: f32) {
-    if channel == 9 || crate::drums::is_low_drum_note(note) {
+    if vm.keys_channel() == 0 && (channel == 9 || crate::drums::is_low_drum_note(note)) {
         vm.note_on_channel(note, velocity, crate::drums::DRUM_CHANNEL);
     } else {
         vm.note_on(note, velocity);
@@ -845,18 +932,23 @@ pub fn note_off(vm: &mut VoiceManager, channel: u8, note: u8) {
     // Drum hits are one-shots — they ring out on their own envelopes, so a
     // note-off must not chase them (and must not stop a keyboard voice that
     // never started).
-    if channel != 9 && !crate::drums::is_low_drum_note(note) {
+    if vm.keys_channel() != 0 || (channel != 9 && !crate::drums::is_low_drum_note(note)) {
         vm.note_off(note);
     }
 }
 
-/// Route one MIDI controller: the wheel, the sustain pedal, and the two
-/// panic messages (all sound off, all notes off) a host sends on stop.
-/// `value` is 0..1.
+/// Route one MIDI controller: the wheel, the pedals, and the two panic
+/// messages (all sound off, all notes off) a host sends on stop. `value` is
+/// 0..1. A piano's pedal has every position between up and down, and only a
+/// piano has the soft one.
 pub fn control_change(vm: &mut VoiceManager, cc: u8, value: f32) {
     match cc {
         1 => vm.set_mod_wheel(value),
-        64 => vm.set_sustain_pedal(value >= 0.5),
+        64 => {
+            vm.set_sustain_pedal(value >= 0.5);
+            Param::PnoPedal.apply(vm, value);
+        }
+        67 => Param::PnoCorda.apply(vm, value),
         120 | 123 => vm.all_notes_off(),
         _ => (),
     }
@@ -902,7 +994,12 @@ mod tests {
         };
         let table: Vec<String> = param_defs().iter().map(line).collect();
         let shipped: Vec<&str> = include_str!("host_params_shipped.txt").lines().collect();
+        assert_eq!(param_defs()[INSTRUMENT].id(), "instrument");
         for (i, (now, then)) in table.iter().zip(&shipped).enumerate() {
+            if i == INSTRUMENT {
+                assert!(now.starts_with(then), "an instrument lost its place: {now}");
+                continue;
+            }
             assert_eq!(now, then, "parameter {i} changed: saved projects would play something else");
         }
         assert_eq!(
@@ -921,13 +1018,63 @@ mod tests {
     fn every_param_is_accounted_for() {
         for def in PARAM_DEFS {
             let p = def.param;
-            let presented = PRESENTATION.iter().any(|r| r.param == p);
+            let presented = PRESENTATION.iter().any(|r| r.param == Some(p));
             let excluded = EXCLUDED.contains(&p);
             assert!(
                 presented ^ excluded,
                 "{} must be in exactly one of PRESENTATION / EXCLUDED (presented={presented}, excluded={excluded})",
                 def.name
             );
+        }
+    }
+
+    /// Every knob stands under the right heading, and the synth has exactly
+    /// the knobs it had before there were instruments, plus the choice.
+    #[test]
+    fn every_knob_has_its_heading() {
+        let defs = param_defs();
+        let head = |id: &str| GROUPS[defs.iter().find(|d| d.id() == id).unwrap().group()].name;
+        for (id, name) in [
+            ("drive", "Filter"),
+            ("dr_drive", "Drums"),
+            ("decay", "Envelope"),
+            ("ch_decay", "Drums"),
+            ("chorus_mode", "Chorus"),
+            ("comp_in", "Bus Compressor"),
+            ("cp_level", "Drums"),
+            ("release", "Envelope"),
+            ("reverb_wet", "Reverb"),
+            ("waveform", "Oscillators"),
+            ("pno_mic", "Piano"),
+        ] {
+            assert_eq!(head(id), name, "{id}");
+        }
+        for (i, def) in defs.iter().enumerate() {
+            assert_eq!(def.shown(0), i <= INSTRUMENT, "{}", def.id());
+        }
+        for act in 0..stage::NAMES.len() {
+            assert!(defs[INSTRUMENT].shown(act));
+        }
+    }
+
+    /// CLAP and VST3 hosts see one default for all instruments, and there it
+    /// stands for "as this one comes". At an end of the range that would leave
+    /// a setting nobody could reach.
+    #[test]
+    fn an_instruments_knob_reaches_both_ends() {
+        let defs = param_defs();
+        for act in 1..stage::NAMES.len() {
+            let start = stage::start(act, &stage::engine(act, 48000.0), &defs);
+            for (def, start) in defs.iter().zip(start).filter(|(d, _)| d.is_own(act)) {
+                let ParamDef::Float(f) = def else { panic!("{}", def.id()) };
+                assert!(
+                    start == f.default || (f.min < f.default && f.default < f.max),
+                    "{}: `{}` starts at {start}, and {} can't be chosen",
+                    stage::NAMES[act],
+                    f.id,
+                    f.default
+                );
+            }
         }
     }
 
@@ -943,27 +1090,28 @@ mod tests {
             ParamDef::Float(f) => f.min + (f.max - f.min) * if second { 0.6 } else { 0.3 },
             ParamDef::Choice(c) => ((c.default + 1 + second as usize) % c.variants.len()) as f32,
         };
-        let mut vm = VoiceManager::new(44100.0, 1);
-        let mut knobs = Knobs::new(&defs);
-        for turned in 0..defs.len() {
-            knobs.turn(&defs, &mut vm, 0, |i| setting(&defs[i], false));
-            knobs.turn(&defs, &mut vm, 0, |i| setting(&defs[i], i == turned));
-            for _ in 0..441 {
-                knobs.glide(&defs, &mut vm);
-            }
-            for (i, def) in defs.iter().enumerate() {
-                let shown = setting(def, i == turned);
-                let shown = match def {
-                    ParamDef::Float(_) => shown,
-                    ParamDef::Choice(c) => c.param.switch_value(shown),
-                };
-                let held = def.param().read(&vm.params).expect("the engine can be read back");
-                assert!(
-                    (held - shown).abs() <= 1e-4 * shown.abs().max(1.0),
-                    "after `{}` was turned, `{}` shows {shown} and plays {held}",
-                    defs[turned].id(),
-                    def.id()
-                );
+        for act in [0, 1, 3] {
+            // (this instrument's knobs)
+            let on = |i: &usize| defs[*i].param().is_some() && defs[*i].shown(act);
+            let mut vm = stage::engine(act, 44100.0);
+            let mut knobs = Knobs::new(&defs);
+            for turned in (0..defs.len()).filter(on) {
+                knobs.turn(&defs, &mut vm, 0, |i| setting(&defs[i], false));
+                knobs.turn(&defs, &mut vm, 0, |i| setting(&defs[i], i == turned));
+                for _ in 0..441 {
+                    knobs.glide(&defs, &mut vm);
+                }
+                for i in (0..defs.len()).filter(on) {
+                    let shown = setting(&defs[i], i == turned);
+                    let held = defs[i].read(&vm).expect("the engine can be read back");
+                    assert!(
+                        (held - shown).abs() <= 1e-4 * shown.abs().max(1.0),
+                        "{}: after `{}` was turned, `{}` shows {shown} and plays {held}",
+                        stage::NAMES[act],
+                        defs[turned].id(),
+                        defs[i].id()
+                    );
+                }
             }
         }
     }
@@ -975,7 +1123,7 @@ mod tests {
     fn automation_glides() {
         let defs = param_defs();
         const BLOCK: usize = 1024;
-        for (turned, def) in defs.iter().enumerate().filter(|(_, d)| glides(d.param())) {
+        for (turned, def) in defs.iter().enumerate().filter(|(_, d)| d.param().is_some_and(glides)) {
             let ParamDef::Float(f) = def else { panic!("`{}` has no in-between", def.id()) };
             let (from, to) = (f.min + (f.max - f.min) * 0.25, f.min + (f.max - f.min) * 0.75);
             let mut vm = VoiceManager::new(44100.0, 1);
@@ -984,7 +1132,7 @@ mod tests {
                 let defs = &defs;
                 move |i: usize| if i == turned { v } else { defs[i].default_value() }
             };
-            let held = |vm: &VoiceManager| def.param().read(&vm.params).unwrap();
+            let held = |vm: &VoiceManager| def.read(vm).unwrap();
             knobs.turn(&defs, &mut vm, BLOCK, set(from));
             assert_eq!(held(&vm), from, "`{}` starts elsewhere", def.id());
 
@@ -1083,7 +1231,7 @@ mod tests {
             for &(param, value) in knobs {
                 param.apply(&mut vm, value);
             }
-            let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+            let tail = tail_seconds(0, |p| p.read(&vm.params).unwrap());
             let peak = |vm: &mut VoiceManager, seconds: f32| {
                 (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
                     let (l, r) = vm.render_next();
@@ -1137,8 +1285,9 @@ mod tests {
     #[test]
     fn selector_ranges_match_variant_counts() {
         for def in param_defs() {
-            if let ParamDef::Choice(c) = def {
-                let (min, max, _) = c.param.knob_range();
+            if let ParamDef::Choice(ChoiceDef { param: Some(param), .. }) = def {
+                let ParamDef::Choice(c) = &def else { unreachable!() };
+                let (min, max, _) = param.knob_range();
                 assert_eq!(min, 0.0, "{} min", c.id);
                 assert_eq!(max as usize, c.variants.len() - 1, "{} max", c.id);
             }
@@ -1151,11 +1300,11 @@ mod tests {
     #[test]
     fn init_patch_sets_every_host_parameter() {
         assert_eq!(crate::patch::FACTORY[0].0, "Init");
-        for row in PRESENTATION {
+        for row in PRESENTATION.iter().filter(|r| r.default.is_none()) {
             assert!(
-                crate::patch::init_value(row.param).is_some(),
+                crate::patch::init_value(row.param.unwrap()).is_some(),
                 "the Init patch does not set `{}`",
-                row.param.name()
+                row.name
             );
         }
     }
@@ -1186,7 +1335,7 @@ mod tests {
     fn bocuma_is_narrow_in_a_host() {
         let defs = param_defs();
         let (_, bocuma) = crate::patch::FACTORY.iter().find(|(name, _)| *name == "Bocuma").unwrap();
-        let width = defs.iter().position(|d| d.param() == Param::Width).unwrap();
+        let width = defs.iter().position(|d| d.param() == Some(Param::Width)).unwrap();
         assert_eq!(patch_values(&defs, bocuma).unwrap()[width], 0.45);
     }
 
@@ -1262,7 +1411,10 @@ mod tests {
     #[test]
     fn every_setting_can_be_read_and_typed_back() {
         for def in param_defs() {
-            let (lo, hi, _) = def.param().knob_range();
+            let (lo, hi) = match &def {
+                ParamDef::Float(f) => (f.min, f.max),
+                ParamDef::Choice(c) => (0.0, c.variants.len() as f32 - 1.0),
+            };
             for step in 0..=20 {
                 let v = lo + (hi - lo) * step as f32 / 20.0;
                 let v = if matches!(def, ParamDef::Choice(_)) { v.round() } else { v };
@@ -1394,7 +1546,7 @@ mod tests {
         let defs = param_defs();
         let def = defs
             .iter()
-            .find(|d| d.param() == Param::CompRatio)
+            .find(|d| d.param() == Some(Param::CompRatio))
             .expect("the ratio switch is a host parameter");
         let ParamDef::Choice(c) = def else {
             panic!("the ratio is a switch for a host");

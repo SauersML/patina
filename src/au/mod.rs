@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, PITCH_BEND_SEMITONES};
 use crate::song::Param;
+use crate::stage;
 use crate::voice_manager::VoiceManager;
 
 /// Built with PATINA_TEST=1: "Patina Test", a plugin of its own that can sit
@@ -49,6 +50,10 @@ pub const AU_MANUFACTURER: u32 = fourcc(b"Saur");
 
 /// CoreAudio's kAUDefaultMaxFramesPerSlice.
 const DEFAULT_MAX_FRAMES: u32 = 1156;
+
+/// The host's preset menu lists the instruments after the synth's patches,
+/// numbered from here, so that the bank can grow.
+const FIRST_INSTRUMENT_PRESET: i32 = 1000;
 
 // ---------------------------------------------------------------------------
 // Instance state
@@ -70,6 +75,8 @@ unsafe impl Send for RenderNotify {}
 /// Everything the render thread owns once the unit is initialized.
 struct Engine {
     vm: VoiceManager,
+    /// Which instrument `vm` is.
+    act: usize,
     knobs: Knobs,
     clock: HostClock,
     /// Backing storage handed to hosts that pass null mData pointers.
@@ -157,6 +164,8 @@ struct UnitState {
     host_callbacks: Vec<u8>,
     /// Seconds (see `tell_latency`).
     told_latency: f64,
+    /// See `tell_instrument`.
+    told_act: usize,
     /// Whom to ask for the song, from `host_callbacks`.
     song_calls: SongCalls,
 }
@@ -168,8 +177,8 @@ struct AuUnit {
     /// Current value of each table entry (f32 bits), indexed like `defs`.
     /// The entry index IS the AudioUnitParameterID.
     values: Vec<AtomicU32>,
-    /// The factory patches, numbered as in the bank. The host is handed
-    /// pointers to these.
+    /// The factory patches, numbered as in the bank, and the instruments. The
+    /// host is handed pointers to these.
     presets: Vec<AUPreset>,
     state: Mutex<UnitState>,
     listeners: Mutex<Vec<Listener>>,
@@ -186,13 +195,12 @@ impl AuUnit {
             .iter()
             .map(|d| AtomicU32::new(d.default_value().to_bits()))
             .collect();
-        let presets = crate::patch::FACTORY
-            .iter()
-            .enumerate()
-            .map(|(i, (name, _))| AUPreset {
-                presetNumber: i as i32,
-                presetName: cfstring(name),
-            })
+        let patches = crate::patch::FACTORY.iter().enumerate().map(|(i, (name, _))| (i as i32, *name));
+        // (the synth itself is the patches above)
+        let acts = stage::NAMES.iter().enumerate().skip(1).map(|(i, name)| (FIRST_INSTRUMENT_PRESET + i as i32, *name));
+        let presets = patches
+            .chain(acts)
+            .map(|(number, name)| AUPreset { presetNumber: number, presetName: cfstring(name) })
             .collect();
         Self {
             comp_instance: comp_instance as usize,
@@ -210,6 +218,7 @@ impl AuUnit {
                 should_allocate: 1,
                 host_callbacks: Vec::new(),
                 told_latency: 0.0,
+                told_act: 0,
                 song_calls: SongCalls::default(),
             }),
             listeners: Mutex::new(Vec::new()),
@@ -241,6 +250,87 @@ impl AuUnit {
         self.values[id].store(clean.to_bits(), Ordering::Relaxed);
     }
 
+    /// The instrument the knobs ask for: a position in `stage::NAMES`.
+    fn act(&self) -> usize {
+        self.value(host_params::INSTRUMENT).round() as usize
+    }
+
+    /// Put `fresh` in the place of the engine that plays. Freeing that one is
+    /// allocator work, as building was, and the render thread may be waiting
+    /// for the lock: only the swap happens under it.
+    fn swap_engine(&self, act: usize, fresh: VoiceManager) {
+        let mut retired = None;
+        {
+            let mut st = self.state.lock();
+            if let Some(engine) = st.engine.as_mut() {
+                retired = Some(std::mem::replace(&mut engine.vm, fresh));
+                engine.act = act;
+                engine.pending.clear();
+                engine.knobs.engine_changed();
+                engine.clock = HostClock::default();
+                self.apply_params(engine, 0);
+            }
+        }
+        drop(retired);
+    }
+
+    /// Take up the instrument the choice stands on, as a preset would: every
+    /// knob goes where this instrument has it. Builds an engine, so never from
+    /// the render thread.
+    fn take_up_instrument(&self) {
+        let act = self.act();
+        let sample_rate = self.state.lock().sample_rate as f32;
+        let vm = stage::engine(act, sample_rate);
+        for (i, value) in stage::start(act, &vm, &self.defs).into_iter().enumerate() {
+            if i != host_params::INSTRUMENT {
+                self.set_value(i, value);
+            }
+        }
+        self.swap_engine(act, vm);
+    }
+
+    /// The knobs have all moved, the choice of instrument maybe among them (a
+    /// project, a patch): the engine has to be that instrument.
+    fn follow_instrument(&self) {
+        let act = self.act();
+        let (playing, sample_rate) = {
+            let st = self.state.lock();
+            (st.engine.as_ref().map(|e| e.act), st.sample_rate as f32)
+        };
+        if playing.is_some_and(|playing| playing != act) {
+            self.swap_engine(act, stage::engine(act, sample_rate));
+        }
+    }
+
+    /// Tell the host if the instrument, and with it the list of knobs, is not
+    /// what it was last told. Same rules as `tell_latency`.
+    fn tell_instrument(&self) {
+        let now = self.act();
+        let told = std::mem::replace(&mut self.state.lock().told_act, now);
+        if told != now {
+            self.notify_property(kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0);
+            self.notify_property(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
+        }
+    }
+
+    /// The knobs this instrument has, by ID. (The others keep their IDs and
+    /// their values, and a host may still set them: nothing plays them.)
+    fn shown(&self) -> Vec<u32> {
+        let act = self.act();
+        (0..self.defs.len() as u32).filter(|&id| self.defs[id as usize].shown(act)).collect()
+    }
+
+    /// One value from the host.
+    fn host_sets(&self, id: usize, value: f32) {
+        let before = self.act();
+        self.set_value(id, value);
+        if self.act() != before {
+            self.take_up_instrument();
+            self.tell_instrument();
+            self.tell_latency();
+        }
+    }
+
     /// Whether the host plays, its song position in beats and its tempo, as far
     /// as it tells. Asks the host, so never call it with a lock held.
     fn song(&self) -> (bool, Option<f64>, Option<f64>) {
@@ -261,7 +351,7 @@ impl AuUnit {
     }
 
     fn tail_seconds(&self) -> f64 {
-        host_params::tail_seconds(|p| self.value_of(p)) as f64
+        host_params::tail_seconds(self.act(), |p| self.value_of(p)) as f64
     }
 
     fn latency_seconds(&self) -> f64 {
@@ -269,7 +359,7 @@ impl AuUnit {
     }
 
     fn value_of(&self, param: Param) -> f32 {
-        let at = self.defs.iter().position(|d| d.param() == param);
+        let at = self.defs.iter().position(|d| d.param() == Some(param));
         at.map_or(0.0, |i| self.value(i))
     }
 
@@ -518,7 +608,13 @@ fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
     info.minValue = min;
     info.maxValue = max;
     info.defaultValue = default;
-    info.flags = flags;
+    // (clump 0 is Apple's)
+    info.clumpID = def.group() as u32 + 1;
+    info.flags = flags | kAudioUnitParameterFlag_HasClump;
+    if def.param().is_none() {
+        // another instrument takes time to build: nothing to automate
+        info.flags |= kAudioUnitParameterFlag_NonRealTime;
+    }
 }
 
 /// (byte size, writable) for every property we implement.
@@ -544,7 +640,7 @@ fn property_info(
             err => Err(err),
         },
         kAudioUnitProperty_ParameterList => match scope {
-            kAudioUnitScope_Global => Ok((unit.defs.len() * 4, false)),
+            kAudioUnitScope_Global => Ok((unit.shown().len() * 4, false)),
             kAudioUnitScope_Input | kAudioUnitScope_Output => Ok((0, false)),
             _ => Err(kAudioUnitErr_InvalidScope),
         },
@@ -569,6 +665,7 @@ fn property_info(
         kAudioUnitProperty_ParameterValueFromString => {
             global_only(size_of::<AudioUnitParameterValueFromString>(), false)
         }
+        kAudioUnitProperty_ParameterClumpName => global_only(size_of::<AudioUnitParameterNameInfo>(), false),
         kAudioUnitProperty_StreamFormat => match check_element(scope, elem) {
             noErr => Ok((size_of::<AudioStreamBasicDescription>(), true)),
             err => Err(err),
@@ -700,7 +797,8 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     }
     let max_frames = st.max_frames as usize;
     let mut engine = Engine {
-        vm: host_params::engine(st.sample_rate as f32),
+        vm: stage::engine(unit.act(), st.sample_rate as f32),
+        act: unit.act(),
         knobs: Knobs::new(&unit.defs),
         clock: HostClock::default(),
         out_l: vec![0.0; max_frames],
@@ -786,11 +884,7 @@ unsafe extern "C" fn au_get_property(
             write_out(unit.state.lock().sample_rate, out_data, io_size)
         }
         kAudioUnitProperty_ParameterList => {
-            let ids: Vec<u32> = if scope == kAudioUnitScope_Global {
-                (0..unit.defs.len() as u32).collect()
-            } else {
-                Vec::new()
-            };
+            let ids = if scope == kAudioUnitScope_Global { unit.shown() } else { Vec::new() };
             let bytes = std::slice::from_raw_parts(ids.as_ptr() as *const u8, ids.len() * 4);
             write_out_bytes(bytes, out_data, io_size)
         }
@@ -927,6 +1021,15 @@ unsafe extern "C" fn au_get_property(
             query.outString = cfstring(&def.text(value));
             noErr
         }
+        kAudioUnitProperty_ParameterClumpName => {
+            gate!(AudioUnitParameterNameInfo);
+            let query = &mut *(out_data as *mut AudioUnitParameterNameInfo);
+            let Some(group) = (query.inID as usize).checked_sub(1).and_then(|i| host_params::GROUPS.get(i)) else {
+                return kAudioUnitErr_InvalidPropertyValue;
+            };
+            query.outName = cfstring(group.name);
+            noErr
+        }
         kAudioUnitProperty_ParameterValueFromString => {
             gate!(AudioUnitParameterValueFromString);
             let query = &mut *(out_data as *mut AudioUnitParameterValueFromString);
@@ -981,6 +1084,8 @@ unsafe extern "C" fn au_set_property(
             }
             let status = unit.restore_state(*(in_data as *const CFPropertyListRef));
             if status == noErr {
+                unit.follow_instrument();
+                unit.tell_instrument();
                 unit.notify_property(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
                 unit.notify_property(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
                 unit.tell_latency();
@@ -1057,10 +1162,19 @@ unsafe extern "C" fn au_set_property(
                 return kAudioUnitErr_InvalidPropertyValue;
             }
             let preset = *(in_data as *const AUPreset);
-            // Numbers from 0 are the factory patches. A negative one is the
-            // user's own preset, whose values arrive through ClassInfo.
+            // Numbers from 0 are the factory patches, then the instruments. A
+            // negative one is the user's own preset, whose values arrive
+            // through ClassInfo.
+            let act = preset.presetNumber as i64 - FIRST_INSTRUMENT_PRESET as i64;
             let factory = if preset.presetNumber < 0 {
                 None
+            } else if act > 0 {
+                let Some(name) = stage::NAMES.get(act as usize) else {
+                    return kAudioUnitErr_InvalidPropertyValue;
+                };
+                unit.set_value(host_params::INSTRUMENT, act as f32);
+                unit.take_up_instrument();
+                Some(name.to_string())
             } else {
                 let Some((name, patch)) = crate::patch::FACTORY.get(preset.presetNumber as usize)
                 else {
@@ -1072,6 +1186,7 @@ unsafe extern "C" fn au_set_property(
                 for (i, value) in values.into_iter().enumerate() {
                     unit.set_value(i, value);
                 }
+                unit.follow_instrument();
                 Some(name.to_string())
             };
             {
@@ -1083,6 +1198,7 @@ unsafe extern "C" fn au_set_property(
                     st.preset_name = cfstring_to_string(preset.presetName);
                 }
             }
+            unit.tell_instrument();
             unit.notify_property(kAudioUnitProperty_PresentPreset, kAudioUnitScope_Global, 0);
             unit.notify_property(kAudioUnitProperty_TailTime, kAudioUnitScope_Global, 0);
             unit.tell_latency();
@@ -1233,7 +1349,7 @@ unsafe extern "C" fn au_set_parameter(
     if (param as usize) >= unit.defs.len() {
         return kAudioUnitErr_InvalidParameter;
     }
-    unit.set_value(param as usize, value);
+    unit.host_sets(param as usize, value);
     noErr
 }
 
@@ -1253,8 +1369,11 @@ unsafe extern "C" fn au_schedule_parameters(
         if event.scope != kAudioUnitScope_Global || (event.parameter as usize) >= unit.defs.len() {
             return kAudioUnitErr_InvalidParameter;
         }
-        // A ramp lands on its end value: the knob glides there over the block
-        unit.set_value(event.parameter as usize, event.target_value());
+        // A ramp lands on its end value: the knob glides there over the block.
+        // (Another instrument takes an engine, and this is the render thread.)
+        if event.parameter as usize != host_params::INSTRUMENT {
+            unit.set_value(event.parameter as usize, event.target_value());
+        }
     }
     noErr
 }
@@ -1266,23 +1385,9 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
     };
     // Reset arrives on the main thread (Logic sends it on every transport
     // stop and locate) while the audio thread is still rendering and
-    // contending for this very lock. Building the replacement voice bank and
-    // freeing the old one are both allocator work, so they happen OUTSIDE
-    // the lock; only the swap is done under it.
-    let sample_rate = unit.state.lock().sample_rate;
-    let fresh = host_params::engine(sample_rate as f32);
-    let mut retired = None;
-    {
-        let mut st = unit.state.lock();
-        if let Some(engine) = st.engine.as_mut() {
-            retired = Some(std::mem::replace(&mut engine.vm, fresh));
-            engine.pending.clear();
-            engine.knobs.engine_changed();
-            engine.clock = HostClock::default();
-            unit.apply_params(engine, 0);
-        }
-    }
-    drop(retired);
+    // contending for this very lock: the new engine is built outside it.
+    let (act, sample_rate) = (unit.act(), unit.state.lock().sample_rate);
+    unit.swap_engine(act, stage::engine(act, sample_rate as f32));
     // A tape knob turned while the song played is told here, at the stop. The
     // listeners may be called: Apple tells hosts to keep AudioUnitReset off
     // the realtime thread (AUComponent.h).
@@ -2064,7 +2169,7 @@ mod tests {
                 &mut size,
             );
             assert_eq!(status, noErr);
-            assert_eq!(CFArrayGetCount(array) as usize, crate::patch::FACTORY.len());
+            assert_eq!(CFArrayGetCount(array) as usize, crate::patch::FACTORY.len() + stage::NAMES.len() - 1);
             for (i, (name, _)) in crate::patch::FACTORY.iter().enumerate() {
                 let entry = &*(CFArrayGetValueAtIndex(array, i as CFIndex) as *const AUPreset);
                 assert_eq!(entry.presetNumber, i as i32);
@@ -2250,6 +2355,76 @@ mod tests {
                 unit.restore_state(ptr::null()),
                 kAudioUnitErr_InvalidPropertyValue
             );
+        }
+    }
+
+    /// Choosing an instrument changes the sound, the list of knobs and where
+    /// they stand; a project brings it back, and one from before there was a
+    /// choice opens as the synth.
+    #[test]
+    fn an_instrument_is_chosen_saved_and_brought_back() {
+        const PIANO: usize = 1;
+        let list = |u: &TestUnit| unsafe {
+            let (mut size, mut writable) = (0u32, 0);
+            let (prop, scope) = (kAudioUnitProperty_ParameterList, kAudioUnitScope_Global);
+            assert_eq!(au_get_property_info(u.0, prop, scope, 0, &mut size, &mut writable), noErr);
+            let mut ids = vec![0u32; size as usize / 4];
+            assert_eq!(au_get_property(u.0, prop, scope, 0, ids.as_mut_ptr() as *mut c_void, &mut size), noErr);
+            let defs = &u.unit().defs;
+            ids.iter().map(|&id| defs[id as usize].id()).collect::<Vec<_>>()
+        };
+        let playing = |u: &TestUnit| u.unit().state.lock().engine.as_ref().unwrap().act;
+        let choose = |u: &TestUnit, act: usize| unsafe {
+            let id = host_params::INSTRUMENT as u32;
+            assert_eq!(au_set_parameter(u.0, id, kAudioUnitScope_Global, 0, act as f32, 0), noErr);
+        };
+
+        let u = TestUnit::initialized();
+        let unit = u.unit();
+        let id = |name: &str| unit.defs.iter().position(|d| d.id() == name).unwrap();
+        assert!(list(&u).contains(&"cutoff") && !list(&u).contains(&"pno_mic"));
+        let synth = unsafe { unit.save_state() };
+
+        choose(&u, PIANO);
+        assert_eq!(playing(&u), PIANO);
+        let knobs = list(&u);
+        assert!(!knobs.contains(&"cutoff") && !knobs.contains(&"gtr_pos"));
+        for knob in ["instrument", "volume", "pno_mic", "reverb_wet"] {
+            assert!(knobs.contains(&knob), "a piano without `{knob}`");
+        }
+        assert_eq!(unit.value(id("reverb_wet")), 0.3);
+
+        unit.set_value(id("pno_mic"), 0.7);
+        let piano = unsafe { unit.save_state() };
+        let restored = TestUnit::initialized();
+        unsafe {
+            let (prop, scope) = (kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global);
+            let size = size_of::<CFPropertyListRef>() as u32;
+            let load = |state: CFMutableDictionaryRef| {
+                let state = state as CFPropertyListRef;
+                let data = &state as *const CFPropertyListRef as *const c_void;
+                assert_eq!(au_set_property(restored.0, prop, scope, 0, data, size), noErr);
+            };
+            load(piano);
+            assert_eq!(playing(&restored), PIANO);
+            assert_eq!(restored.unit().value(id("pno_mic")), 0.7);
+            load(synth);
+            assert_eq!(playing(&restored), 0);
+            CFRelease(piano);
+            CFRelease(synth);
+        }
+
+        // Every heading has a name, as the host asks for it
+        for (i, group) in host_params::GROUPS.iter().enumerate() {
+            let mut query = AudioUnitParameterNameInfo { inID: i as u32 + 1, inDesiredLength: -1, outName: ptr::null() };
+            let mut size = size_of::<AudioUnitParameterNameInfo>() as u32;
+            unsafe {
+                let data = &mut query as *mut _ as *mut c_void;
+                let (prop, scope) = (kAudioUnitProperty_ParameterClumpName, kAudioUnitScope_Global);
+                assert_eq!(au_get_property(u.0, prop, scope, 0, data, &mut size), noErr);
+                assert_eq!(cfstring_to_string(query.outName), group.name);
+                CFRelease(query.outName);
+            }
         }
     }
 

@@ -1954,6 +1954,16 @@ impl Instrument {
         }
     }
 
+    /// Where one of this body's knobs stands, for a panel. None: it has no
+    /// such knob, or doesn't tell.
+    pub fn knob(&self, param: Param) -> Option<f32> {
+        match &self.body {
+            Body::Guitar(g) => g.knob(param),
+            Body::Piano(p) => p.p.knob(param),
+            _ => None,
+        }
+    }
+
     /// One stereo sample in volts. `input` is the excite track's raw
     /// output (volts, mono).
     pub fn render(&mut self, input: f32) -> (f32, f32) {

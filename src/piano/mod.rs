@@ -98,6 +98,26 @@ impl PnoParams {
     }
 }
 
+impl PnoParams {
+    /// Where one of them stands.
+    pub fn knob(&self, param: Param) -> Option<f32> {
+        Some(match param {
+            Param::PnoTone => self.tone,
+            Param::PnoLid => self.lid,
+            Param::PnoDetune => self.detune,
+            Param::PnoPedal => self.pedal,
+            Param::PnoCorda => self.corda,
+            Param::PnoRes => self.res,
+            Param::PnoNoise => self.noise,
+            Param::PnoWidth => self.width,
+            Param::PnoMic => self.mic,
+            Param::PnoDecay => self.decay,
+            Param::PnoStretch => self.stretch,
+            _ => return None,
+        })
+    }
+}
+
 /// What a `track NAME piano` line builds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PianoSpec {
