@@ -294,7 +294,11 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
                     state.keys = [false; 128];
                     state.pedal_down = false;
                 }
-                vm.lock().all_notes_off();
+                let mut vm = vm.lock();
+                match controller.as_int() {
+                    120 => vm.panic(),
+                    _ => vm.all_notes_off(),
+                }
                 return;
             }
             // Reset all controllers, as in a host: the player's wheels and

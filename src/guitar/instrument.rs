@@ -737,6 +737,16 @@ impl GuitarInstrument {
         }
     }
 
+    /// The palm on every string, and no pluck that is under way. (The
+    /// fretting hand still makes its moves: later plucks count on them.)
+    pub fn stop(&mut self) {
+        self.queue.retain(|q| !matches!(q.1, Action::Pluck { .. }));
+        self.keys = [None; STRINGS];
+        for s in 0..STRINGS {
+            self.damp(s, DampHow::Palm);
+        }
+    }
+
     pub fn bend_key(&mut self, key: u8, semitones: f32, seconds: f32) {
         for s in 0..STRINGS {
             if self.keys[s] == Some(key) {

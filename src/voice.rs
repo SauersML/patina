@@ -826,6 +826,12 @@ impl Voice {
         self.on_pedal = false;
     }
 
+    /// A panic: let go, whatever pedal is down, and don't ring out.
+    pub fn stop(&mut self) {
+        self.release();
+        self.envelope.stop();
+    }
+
     /// The key is up with the sustain pedal down: ring until `lift_pedal`,
     /// or until a key takes the card.
     pub fn leave_to_pedal(&mut self) {
