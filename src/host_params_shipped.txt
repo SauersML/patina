@@ -1,0 +1,115 @@
+waveform: Sine, Square, Sawtooth, Triangle
+volume 0 to 1
+detune 0 to 30
+pulse_width 0.05 to 0.95
+noise 0 to 1
+lfo_rate 0.1 to 30 log
+lfo_shape 0 to 1
+lfo_pitch 0 to 200
+lfo_filter 0 to 4
+lfo_pwm 0 to 0.45
+attack 0.0001 to 10 log
+decay 0.001 to 10 log
+sustain 0 to 1
+release 0.001 to 10 log
+cutoff 20 to 20000 log
+resonance 0 to 4
+drive 0.1 to 5
+saturation 0 to 2
+hpf 16 to 8000 log
+filter_env -5 to 5
+filter_attack 0.001 to 10 log
+filter_decay 0.01 to 10 log
+filter_sustain 0 to 1
+filter_release 0.01 to 10 log
+fuzz 0 to 1
+spring 0 to 1
+reverb_decay 0 to 0.99
+reverb_wet 0 to 1
+chorus_mode: Off, I, II, III, IV
+chorus_rate 0.1 to 10 log
+chorus_depth 0 to 1
+tape_wow 0 to 1
+tape_flutter 0 to 1
+tape_drive 0 to 1
+tape_age 0 to 1
+bd_level 0 to 1
+bd_tune 0 to 1
+bd_attack 0 to 1
+bd_decay 0 to 1
+bd_sweep 0 to 1
+bd_drive 0 to 1
+sd_level 0 to 1
+sd_tune 0 to 1
+sd_tone 0 to 1
+sd_snappy 0 to 1
+sd_decay 0 to 1
+rs_level 0 to 1
+rs_tune 0 to 1
+cp_level 0 to 1
+cp_decay 0 to 1
+hh_level 0 to 1
+hh_tune 0 to 1
+hh_metal 0 to 1
+ch_decay 0 to 1
+oh_decay 0 to 1
+dr_drive 0 to 1
+circuit: Moog, ARP, Digital
+sub 0 to 1
+glide 0 to 2
+osc2_wave: Sine, Square, Sawtooth, Triangle
+osc2_pitch -24 to 24
+osc2_level 0 to 1
+osc3_wave: Sine, Square, Sawtooth, Triangle
+osc3_pitch -24 to 24
+osc3_level 0 to 1
+sync: Off, On
+ring 0 to 1
+osc_fm 0 to 1
+key_track 0 to 1
+mix_saw 0 to 1
+mix_pulse 0 to 1
+mix_tri 0 to 1
+mix_sine 0 to 1
+unison 1 to 4
+unison_detune 0 to 40
+reverb_tone 800 to 20000 log
+reverb_pre 0 to 0.08
+reverb_lowcut 20 to 2000 log
+dr_tone 0 to 1
+spread 0 to 1
+width 0 to 2
+vel_amp 0 to 1
+vel_filter 0 to 4
+mono: Poly, Mono
+chorus_hiss 0 to 2
+comp_in: Out, In
+comp_threshold -48 to 0
+comp_ratio: 2:1, 4:1, 10:1
+comp_attack: 0.1 ms, 0.3 ms, 1 ms, 3 ms, 10 ms, 30 ms
+comp_release: 0.1 s, 0.3 s, 0.6 s, 1.2 s, Auto
+comp_makeup 0 to 15
+comp_mix 0 to 1
+comp_sc_hpf 20 to 400 log
+echo 0 to 1
+echo_time 0.02 to 2.5 log
+echo_feedback 0 to 0.95
+echo_tone 500 to 12000 log
+echo_pingpong 0 to 1
+pitch_env -48 to 96
+pitch_env_time 0.001 to 4 log
+pitch_env_curve -1 to 1
+key_sync: Free, Sync
+shaper 0 to 48
+shaper_mode: Tanh, Clip, Fold
+osc1_level 0 to 1
+supersaw 0 to 1
+supersaw_detune 0 to 1
+supersaw_mix 0 to 1
+noise_osc 0 to 1
+noise_cutoff 20 to 20000 log
+noise_res 0 to 1
+noise_mode: Lowpass, Bandpass, Highpass
+spread_mode: Rotate, Fan
+bd_sweep_time 0 to 2
+bd_sweep_curve -1 to 1
