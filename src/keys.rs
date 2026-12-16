@@ -182,19 +182,22 @@ fn find(song: &Song, name: &str) -> Result<u16, String> {
     }
 }
 
+/// Does what a song does at its downbeat belong to its sounds?
+pub(crate) fn is_a_setting(kind: &EventKind) -> bool {
+    match kind {
+        // (a stutter or a tape stop is a move)
+        EventKind::Param { param, .. } => !matches!(param, Param::Stutter | Param::Reverse | Param::TapeStop),
+        EventKind::Clock { .. } => true,
+        _ => false,
+    }
+}
+
 fn sound(song: &Song, name: &str, channel: u16) -> Sound {
     let downbeat = song
         .events
         .iter()
         .take_while(|e| e.time <= 0.0)
-        .filter(|e| match e.kind {
-            // (a stutter or a tape stop is a move, not a setting)
-            EventKind::Param { param, .. } => {
-                !matches!(param, Param::Stutter | Param::Reverse | Param::TapeStop)
-            }
-            EventKind::Clock { .. } => true,
-            _ => false,
-        })
+        .filter(|e| is_a_setting(&e.kind))
         .map(|e| e.kind.clone())
         .collect();
     let piano = instrument_for_channel(channel)
