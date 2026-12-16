@@ -1,0 +1,4 @@
+base none
+song songs/graph-paper-boogie.song
+song songs/seven-league-boots.song
+song songs/whale-fall.song
