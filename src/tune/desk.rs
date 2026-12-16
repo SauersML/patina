@@ -390,17 +390,20 @@ pub fn request(text: &str, track: &str, base: &Request) -> Result<Request, Strin
     Ok(req)
 }
 
-/// `theirs` with the `tune` lines of `mine` for every vocal where these are
-/// not what they are in `base`.
-fn merge(mine: &str, base: &str, theirs: &str) -> Result<String, String> {
-    let mut new = theirs.to_string();
-    for track in mine.lines().filter_map(vocal_of) {
+/// The vocals of `mine` whose `tune` lines are not what they are in `base`.
+fn edited<'a>(mine: &'a str, base: &str) -> Vec<&'a str> {
+    let changed = |track: &&str| {
         let edits = |l: &&str| tunes_track(l, track);
-        if !mine.lines().filter(edits).eq(base.lines().filter(edits)) {
-            new = graft(mine, &new, track)?;
-        }
-    }
-    Ok(new)
+        !mine.lines().filter(edits).eq(base.lines().filter(edits))
+    };
+    mine.lines().filter_map(vocal_of).filter(changed).collect()
+}
+
+/// `theirs` with the `tune` lines of `mine` for the vocals edited since
+/// `base`.
+fn merge(mine: &str, base: &str, theirs: &str) -> Result<String, String> {
+    let graft_one = |song: String, track: &str| graft(mine, &song, track);
+    edited(mine, base).into_iter().try_fold(theirs.to_string(), graft_one)
 }
 
 /// `theirs` with this track's `tune` lines as they are in `mine`.
@@ -473,13 +476,14 @@ impl Desk {
         };
         if let Some((left, newer)) = left_behind(path) {
             desk.beside = true;
-            if newer {
-                // (nothing to ask about when the song has them all)
-                let there = merge(&left, &desk.saved, &desk.saved).as_ref() == Ok(&desk.saved);
-                desk.older = Some(left).filter(|_| !there);
-            } else if left != desk.saved {
-                desk.undo.push(std::mem::replace(&mut desk.text, left));
-                desk.found = true;
+            match merge(&left, &desk.saved, &desk.saved) {
+                Ok(text) if text == desk.saved => {} // the song has them all
+                Ok(text) if !newer => {
+                    desk.undo.push(std::mem::replace(&mut desk.text, text));
+                    desk.found = true;
+                }
+                // (also where the song has lost the vocal)
+                _ => desk.older = Some(left),
             }
             let _ = desk.tidy();
         }
@@ -496,9 +500,9 @@ impl Desk {
         self.older.is_some()
     }
 
-    /// The older edits after all: the `tune` lines of every vocal where they
-    /// differ from the song's take the place of these. Nothing is saved, and
-    /// one undo takes them away.
+    /// The older edits after all: the `tune` lines of the vocals that were
+    /// edited take the place of the song's. Nothing is saved, and one undo
+    /// takes them away.
     pub fn bring_back(&mut self) -> Result<(), String> {
         let Some(left) = &self.older else { return Ok(()) };
         let new = merge(left, &self.saved, &self.saved)?;
@@ -525,7 +529,8 @@ impl Desk {
         Ok(())
     }
 
-    /// The window closes. Edits that are not saved wait beside the song.
+    /// The window closes. Edits that are not saved wait beside the song: the
+    /// `track` and `tune` lines of the vocals that were edited, and no other.
     /// (Nobody can be asked: Cmd-Q on a Mac ends the program at once.)
     pub fn leave(&mut self) -> Result<(), String> {
         // (older ones that nobody has decided on stay as they are)
@@ -533,7 +538,20 @@ impl Desk {
             return self.tidy();
         }
         let beside = beside(&self.path);
-        std::fs::write(&beside, self.merged()?).map_err(|e| format!("{}: {}", beside.display(), e))?;
+        let tracks = edited(&self.text, &self.saved);
+        let theirs = |l: &&str| tracks.iter().any(|t| vocal_of(l) == Some(*t) || tunes_track(l, t));
+        let edits: String = self.text.split_inclusive('\n').filter(theirs).collect();
+        let put = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&beside)?;
+            f.write_all(edits.as_bytes())?;
+            // somebody else changed the song while it was open here: what
+            // waits has to be older than that, so that `open` asks
+            if read(&self.path).as_ref() != Ok(&self.saved) {
+                f.set_modified(std::time::UNIX_EPOCH)?;
+            }
+            Ok(())
+        };
+        put().map_err(|e| format!("{}: {}", beside.display(), e))?;
         self.beside = true;
         Ok(())
     }
@@ -963,6 +981,42 @@ mod tests {
         assert_eq!(file.text(), edited);
         assert!(!beside.exists(), "saved, and still waiting");
         assert!(!Desk::open(&file.path()).unwrap().found());
+    }
+
+    #[test]
+    fn only_the_vocals_that_were_edited_wait_and_come_back() {
+        let song = "track lead vocal=a.wav\nA4:2\ntrack back vocal=b.wav\ntune back 1 pitch=E3\n";
+        let file = File::new("two", song);
+        let open = || Desk::open(&file.path()).unwrap();
+        let (an, edit) = (take(), Change::Set(0, &["pitch=G4"]));
+        let mut desk = open();
+        assert!(desk.change("lead", &an, &edit).unwrap());
+        let mine = desk.text().lines().find(|l| l.starts_with("tune lead")).unwrap().to_string();
+        // somebody else works on the other vocal while it is open here
+        let theirs = song.replace("E3", "F3");
+        std::fs::write(file.path(), &theirs).unwrap();
+        desk.leave().unwrap();
+        let waits = std::fs::read_to_string(beside(&file.path())).unwrap();
+        assert_eq!(waits, format!("track lead vocal=a.wav\n{}\n", mine));
+
+        let mut desk = open();
+        assert!(desk.older(), "the song was changed, and nobody is asked");
+        assert_eq!(desk.text(), theirs);
+        desk.bring_back().unwrap();
+        assert_eq!(desk.text(), theirs.replace("a.wav\n", &format!("a.wav\n{}\n", mine)));
+        // both edited: both wait
+        assert!(desk.change("back", &an, &edit).unwrap());
+        let both = desk.text().to_string();
+        desk.leave().unwrap();
+        let desk = open();
+        assert!(desk.found() && !desk.older());
+        assert_eq!(desk.text(), both);
+        // every edit put back is an edit too
+        let mut desk = open();
+        assert_eq!(desk.save(), Ok(Saved::Yes));
+        assert!(desk.change("lead", &an, &Change::PutBack(0)).unwrap());
+        desk.leave().unwrap();
+        assert!(!open().text().contains("tune lead"));
     }
 
     #[test]
