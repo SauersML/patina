@@ -1,0 +1,19 @@
+name: chord tuner, when each string was struck
+on:
+  push:
+    branches: [lab/chord-surgeon-whole]
+permissions:
+  contents: read
+jobs:
+  table:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [whole]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev python3-numpy python3-scipy
+      - run: bash chordlab/strums_job9.sh /usr/bin/python3 ${{ matrix.what }}
