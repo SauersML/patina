@@ -89,6 +89,8 @@ struct Look {
     refused: u64,
     in_blow: u64,
     broke: u32,
+    /// what leading psi back has given (or taken, below 0), as `kept` counts
+    led: f64,
 }
 impl Drop for PlateInstrument {
     fn drop(&mut self) {
@@ -1104,6 +1106,7 @@ impl PlateInstrument {
             // hard swings too fast for psi to follow: sqrt(2 V) stays above
             // it, and led after it without end psi fed the plate until it
             // burst. So the leading may take energy, and give only a little.
+            let was = q.psi;
             if q.last > 0.0 {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
@@ -1119,6 +1122,7 @@ impl PlateInstrument {
                     q.given = (q.given + gift).max(0.0);
                 }
             }
+            self.look.led += 0.5 * k2 * (q.psi * q.psi - was * was);
             q.last = root;
             q.most = q.most.max(root * root);
             let g = &q.g[..m];
@@ -1283,6 +1287,56 @@ mod tests {
             let more = left(1.0) / left(0.0);
             assert!((0.8..1.25).contains(&more), "key {key}, hard {hard}: x{more:.2}");
         }
+    }
+
+    /// (lab only) A blow's work, and what it leaves: whatever the stretching does, the plate can't hold more than
+    /// the mallet gave it, and should hold what it gave less the losses.
+    #[test]
+    fn the_books_of_a_blow() {
+        use std::sync::atomic::Ordering::Relaxed;
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        // work, energy at the end of the blow and 2 ms later, led by then, the start's jump
+        let books = |sr: f32, key: u8, hard: f64, vel: f32, late: bool, bloom: f64| {
+            LATE.store(late, Relaxed);
+            let mut p = PlateInstrument::new(&spec, sr);
+            p.p.hard = hard;
+            p.p.bloom = bloom;
+            p.note_on(key, semitones_up(key), vel);
+            let k2 = 1.0 / (p.sr * p.sr);
+            let mut work = 0.0;
+            while !p.plates[0].blows.is_empty() {
+                let b = &p.plates[0].blows[0];
+                let s = (PI * (b.n as f64 + 0.5) / b.len as f64).sin();
+                let (f, shape, old) = (k2 * b.amp * s * s, b.shape.clone(), p.plates[0].q1.clone());
+                p.render(0.0);
+                let q = &p.plates[0];
+                work += 0.5 * f * (0..q.live).map(|m| shape[m] * (q.q[m] - old[m])).sum::<f64>();
+            }
+            let end = p.plates[0].kept(k2);
+            for _ in 0..(0.002 * sr) as usize {
+                p.render(0.0);
+            }
+            (work, end, p.plates[0].kept(k2), p.look.led, p.look.jump)
+        };
+        for (key, hard, vel) in [
+            (45, 0.35, 0.8), (60, 0.5, 0.8), (81, 0.8, 0.8), (33, 0.35, 0.8), (45, 0.2, 0.8), (45, 0.5, 0.8), (60, 0.35, 0.8),
+            (69, 0.35, 0.8), (81, 0.35, 0.8), (81, 0.5, 0.8), (93, 0.35, 0.8), (45, 0.35, 0.3), (60, 0.5, 0.3), (81, 0.8, 1.0),
+        ] {
+            println!("BOOKS key {key} hard {hard} vel {vel}");
+            for sr in [48000.0, 96000.0, 192000.0f32] {
+                let flat = books(sr, key, hard, vel, false, 0.0);
+                let mut line = format!("BOOKS   {:3} kHz: flat keeps {:.3} of its work;", sr / 1000.0, flat.1 / flat.0);
+                for (name, late) in [("late", true), ("now", false)] {
+                    let b = books(sr, key, hard, vel, late, 1.0);
+                    line += &format!(
+                        " {name}: work x{:.2} of flat, keeps {:.3} of it, 2 ms later {:.3}, led {:+.3}, jump x{:.3}, energy x{:.2} of flat;",
+                        b.0 / flat.0, b.1 / b.0, b.2 / b.0, b.3 / b.0, b.4, b.2 / flat.2
+                    );
+                }
+                println!("{line}");
+            }
+        }
+        LATE.store(false, Relaxed);
     }
 
     /// (lab only) What a blow leaves in a plate that stretches, against one that does not, and how loud that is.
