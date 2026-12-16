@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::aurora_gpu;
 use crate::host_params::param_defs;
+use crate::macros::Wiring;
 use crate::pages::{tab, Panel, ParamHost, Sound};
 use crate::patch_shelf as shelf;
 use crate::settings;
@@ -259,6 +260,10 @@ impl ParamHost for Engine {
 
     fn home(&self, index: usize) -> Option<f32> {
         self.starts.lock()[index]
+    }
+
+    fn wiring(&self) -> Wiring {
+        self.shown.lock().wiring
     }
 }
 
@@ -807,8 +812,8 @@ impl SynthUI {
             TOUCH_TXT,
         );
         let mut corner = pos2(name.right() + 16.0, rail.top() + 6.0);
-        // In the smallest window six tabs take no more than five do
-        let count = (Panel::pages().count() + self.tuner.is_some() as usize) as f32;
+        // In the smallest window seven tabs take no more than five do
+        let count = (self.panel.count() + self.tuner.is_some() as usize) as f32;
         let width = ((rail.width() - 750.0) / count).clamp(400.0 / count, 110.0);
         corner.x += self.panel.tabs(ui, corner, width, &mut self.tuner_open);
         if let Some(notes) = &self.tuner {
@@ -1623,6 +1628,7 @@ impl SynthUI {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_params::ParamDef;
 
     /// A new window and its frame lie in the free part of the screen: above a
     /// taskbar of 48 points, or beside one.
@@ -1648,9 +1654,51 @@ mod tests {
         assert_eq!(opening(large).size(), Vec2::from(WINDOW));
     }
 
+    /// A sound with `count` macros that move 24 knobs between them, as many
+    /// as there can be.
+    fn macros(count: usize) -> String {
+        const KNOBS: [&str; 24] = [
+            "cutoff",
+            "resonance",
+            "drive",
+            "shaper",
+            "osc_fm",
+            "pulse_width",
+            "noise_cutoff",
+            "noise_res",
+            "supersaw_detune",
+            "supersaw_mix",
+            "filter_attack",
+            "filter_decay",
+            "filter_sustain",
+            "filter_release",
+            "reverb_wet",
+            "reverb_decay",
+            "echo_feedback",
+            "echo_tone",
+            "attack",
+            "decay",
+            "sustain",
+            "release",
+            "spring",
+            "echo",
+        ];
+        let defs = param_defs();
+        let way = |id: &&str| match defs.iter().find(|def| def.id() == *id) {
+            Some(ParamDef::Float(def)) => format!(" {}={}..{}", def.param.name(), def.min, def.max),
+            _ => panic!("{id} is no knob"),
+        };
+        let line = |i: usize| {
+            let own: String = KNOBS.iter().skip(i).step_by(count).map(way).collect();
+            format!("macro sixteen_letter_{i}=0.5{own}\n")
+        };
+        (0..count).map(line).collect()
+    }
+
     /// Every word of every page is inside the window, also of the smallest,
     /// where no word lies on another, with the row of a song's sounds and
-    /// without. (The last page is the tuner's.)
+    /// without. The page Play is there with one macro, with eight, and some
+    /// between. (The last page is the tuner's.)
     #[test]
     fn everything_fits_in_the_window() {
         let song = roll::tests::Song::new("fits");
@@ -1667,10 +1715,20 @@ mod tests {
             (WINDOW_MIN, with),
             ([1800.0, 1120.0], without),
         ] {
-            for page in 0..=Panel::pages().count() {
+            let play = Panel::pages().position(|name| name == "Play").unwrap();
+            let few = (0..=play + 1)
+                .filter(|&page| page != play)
+                .map(|page| (page, 0));
+            for (page, count) in few.chain([1, 2, 3, 4, 6, 8].map(|count| (play, count))) {
                 let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
                 let mut ui = SynthUI::new(vm);
                 ui.offers = offers.to_vec();
+                if count > 0 {
+                    ui.select_patch("macros", &macros(count));
+                    let wired = ui.panel.count();
+                    assert_eq!(wired, play + 1, "{count} macros: the patch doesn't load");
+                    ui.set_tuner(song.page(), false);
+                }
                 if page < Panel::pages().count() {
                     ui.show_page(page);
                 } else {
