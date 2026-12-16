@@ -253,6 +253,54 @@ fn keep_the_panel(from: &VoiceManager, to: &mut VoiceManager) -> Result<(), Stri
     Ok(())
 }
 
+/// Windows gives a program that was double-clicked a terminal of its own, and
+/// a black window stood behind the synth. If nobody else is in that terminal,
+/// close it. Started from somebody's terminal, or with its output going into a
+/// file, Patina goes on writing there. Says whether errors have lost their
+/// reader.
+#[cfg(windows)]
+fn close_our_own_terminal() -> bool {
+    use std::io::IsTerminal;
+    const OUTPUT: u32 = -11i32 as u32;
+    const ERRORS: u32 = -12i32 as u32;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetConsoleProcessList(ids: *mut u32, room: u32) -> u32;
+        fn FreeConsole() -> i32;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    let ways = [(OUTPUT, std::io::stdout().is_terminal()), (ERRORS, std::io::stderr().is_terminal())];
+    let mut ids = [0u32; 2];
+    // SAFETY: the list has the room that is given. What went to the closed
+    // terminal gets no output at all, which the standard library drops
+    // quietly; the old handle could soon belong to something else.
+    unsafe {
+        if GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) != 1 {
+            return false;
+        }
+        FreeConsole();
+        for (which, to_terminal) in ways {
+            if to_terminal {
+                SetStdHandle(which, std::ptr::null_mut());
+            }
+        }
+    }
+    ways[1].1
+}
+
+#[cfg(windows)]
+fn show_in_a_box(text: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(over: *mut std::ffi::c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    const AN_ERROR_IN_FRONT: u32 = 0x10 | 0x10000;
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (text, title) = (wide(text), wide("Patina"));
+    // SAFETY: both end with a zero and live until the box is closed.
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), AN_ERROR_IN_FRONT) };
+}
+
 fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
@@ -719,7 +767,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let own = |text: Option<&str>| text.map(String::from);
-    run(Order { song: own(song_path), patch: own(patch), keys: own(keys) }, osc)
+    #[cfg(windows)]
+    let unread = close_our_own_terminal();
+    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys) }, osc);
+    #[cfg(windows)]
+    if let (true, Err(e)) = (unread, &ended) {
+        show_in_a_box(&e.to_string());
+    }
+    ended
 }
 
 #[cfg(test)]
