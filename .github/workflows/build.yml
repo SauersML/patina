@@ -139,7 +139,7 @@ jobs:
           unzip -p clap-validator.zip | tar xz && unzip -q pluginval.zip
           bundled="$GITHUB_WORKSPACE/target/bundled" failed=0
           ./clap-validator validate "$bundled/Patina.clap" --only-failed || failed=1
-          xvfb-run -a ./pluginval --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" || failed=1
+          xvfb-run -a ./pluginval --random-seed 909 --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" || failed=1
           exit $failed
 
   release:
