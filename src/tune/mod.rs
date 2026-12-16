@@ -174,8 +174,9 @@ pub struct NoteSettings {
     pub drift: Option<f64>,
     /// How much of the vibrato is kept (1 = as sung, 0 = none). 0..3.
     pub vibrato: Option<f64>,
-    /// The glide into this note from the one before, ms (None = as sung).
-    pub transition: Option<f64>,
+    /// The glide into this note from the one before, ms (Some(None) = as
+    /// sung, whatever the track says).
+    pub transition: Option<Option<f64>>,
     /// Formant shift, semitones (0 = the singer's own throat).
     pub formant: Option<f64>,
     /// Level change, dB.
@@ -222,11 +223,11 @@ impl NoteSettings {
             "drift" => self.drift = Some(num(v, -1.0, 2.0)?),
             "vibrato" => self.vibrato = Some(num(v, 0.0, 3.0)?),
             "transition" => {
-                self.transition = if v == "keep" {
+                self.transition = Some(if v == "keep" {
                     None
                 } else {
                     Some(num(v, 0.0, 2000.0)?)
-                }
+                })
             }
             "formant" => self.formant = Some(num(v, -12.0, 12.0)?),
             "note_gain" => self.gain = Some(num(v, -48.0, 24.0)?),
@@ -488,7 +489,7 @@ pub fn plan(
             why,
             drift: s.drift.unwrap_or(1.0),
             vibrato: s.vibrato.unwrap_or(1.0),
-            transition: s.transition,
+            transition: s.transition.flatten(),
             formant: s.formant.unwrap_or(0.0),
             gain_db: s.gain.unwrap_or(0.0),
             out_start: n.start,
@@ -1359,6 +1360,12 @@ mod tests {
         assert!(s.parse_option("drift=0.5").unwrap());
         assert!(!s.parse_option("gain=2").unwrap());
         assert!(s.parse_option("vibrato=9").is_err());
+        // one note as sung on a track that glides
+        let (mut track, mut note) = (NoteSettings::default(), NoteSettings::default());
+        track.parse_option("transition=80").unwrap();
+        assert_eq!(note.over(&track).transition.flatten(), Some(80.0));
+        note.parse_option("transition=keep").unwrap();
+        assert_eq!(note.over(&track).transition.flatten(), None);
         assert_eq!(Select::parse("3..5").unwrap(), Select::Some(vec![(3, 5)]));
         assert!(Select::parse("0").is_err());
     }
