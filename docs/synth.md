@@ -6,14 +6,14 @@ on is in [How it works inside](inside.md).
 
 ## Patches
 
-The strip at the top of the window holds the factory sounds: **Init · Ember ·
+A click on the patch's name at the top opens the factory sounds: **Init · Ember ·
 Tidewater · Glasswing · Sea of Dials · Aurora · Vellum · Choir · Thunder · Lantern ·
 Tears · Fathom · Warehouse**. A click turns every knob at once, under held notes
 too, and nothing is left of the sound before it. All are level-matched to
 −20 LUFS, and each has its own range of the keyboard. Init is one dry sawtooth
 with every effect out; it is also what each knob resets to.
 
-`SAVE` writes every knob to `patches/user-N.patch` (a Mac app opened from the
+`Save` writes every knob to `patches/user-N.patch` (a Mac app opened from the
 Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plain
 text, a knob and its value on each line, with the names that songs use. In a song,
 `track bass patch=sunbass` plays `patches/sunbass.patch`.
