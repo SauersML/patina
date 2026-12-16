@@ -310,7 +310,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(String::as_str)
             .unwrap_or("renders/say.wav");
         let song = song::parse_song_text(&say_song(text))?;
-        patina::render::render_to_wav(&song, out, true, options.format)?;
+        patina::render::render_with(song, out, &options)?;
         return Ok(());
     }
 
