@@ -1,0 +1,46 @@
+name: hare count
+
+# Instructions of the fade between two circuits. On this lab branch only, never on main.
+on:
+  push:
+    branches: ["lab/speed-hare-fade"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hare-count
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+
+jobs:
+  count:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build main, the fade, and the fade that holds the DC
+        run: |
+          for t in main:4107f5ad fade:8c5a9d8c17a5bb181e68500c342479cee6895d41 held:3353e409a30a7dd5396980bd9dab8e059a1bd596; do
+            name=${t%%:*}; git worktree add -q --detach "../$name" "$(git rev-parse --verify "${t#*:}^{commit}")"
+            cp examples/performance.rs "../$name/examples/"
+            (cd "../$name" && git log --oneline -1 && cargo build --release --no-default-features --example performance 2>&1 | tail -2) || echo "::error::$name does not build"
+          done
+          sha256sum ../*/target/release/examples/performance
+      - run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
+      - name: "main to the fade"
+        run: python3 bench/live.py --count ../fade/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "main to the fade that holds the DC"
+        if: always()
+        run: python3 bench/live.py --count ../held/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "Times, main to the fade that holds the DC: is the sound the same, and what is the slowest block?"
+        if: always()
+        run: python3 bench/live.py ../held/target/release/examples/performance ../main/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
