@@ -1526,6 +1526,34 @@ fn velocity_and_mono_are_patch_lines() {
     }
 }
 
+/// What a song asks for and does not get is said, with its line and what
+/// to write instead. It plays all the same, as it always has.
+#[test]
+fn typos_do_not_vanish() {
+    for (text, line, hint) in [
+        ("track a\nC4\nautomate cutoff 500 7000:16\n", 3, "next one"),
+        ("track a\nC4\nautomate a.cutoff: 500\n", 3, "next one"),
+        ("track a\nC4\nautomate bpm 90\n", 3, "next one"),
+        ("track a\nC4\nautomate cutoff {500 + 100 * sine(4)}\n", 3, "next one"),
+        ("track kit=909\nC4\n", 1, "track NAME kit=909"),
+        ("track a\nC4\nautomate cutoff\n500 600@smooth\n", 4, "600:4@smooth"),
+        ("track a\nC4\nautomate bpm\n90 100@exp\n", 4, "100:4@exp"),
+        ("section A 0..4 B 4..8\ntrack a\nC4\n", 1, "'B'"),
+        ("bpm 90\ntrack a\nC4\nbpm 140\n", 4, "line 1"),
+        ("section 1 4..8\ntrack a\nC4\n", 1, "beat 1"),
+        ("track a\nC4\ntrack a\nE4\n", 3, "'a' already"),
+    ] {
+        let song = parse_song(text).unwrap_or_else(|e| panic!("{text:?} no longer plays: {e}"));
+        let w = song.warnings.join("\n");
+        assert!(w.contains(&format!("line {line}:")) && w.contains(hint), "{text:?}: {w}");
+    }
+    let quiet = "\u{feff}bpm 90\ntrack a\nC4\nautomate cutoff\n500 600@step 700:4@smooth\n";
+    assert_eq!(parse_song(quiet).unwrap().warnings, Vec::<String>::new());
+    // (this one never played)
+    let e = parse_song("track a\nC4 :2\n").err().unwrap();
+    assert!(e.starts_with("line 2:") && e.contains("no note here"), "{e}");
+}
+
 #[test]
 fn parse_errors() {
     assert!(parse_song("track a\nnot_a_note\n").is_err());
