@@ -465,6 +465,8 @@ const PRESENTATION: &[Row] = &[
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
     flt (Param::OscPm,          "Oscillator 2 to Phase", Plain(" rad")),
     flt (Param::Osc3Pm,         "Oscillator 3 to Phase", Plain(" rad")),
+    flt (Param::LfoPerBeat,     "LFO Cycles per Beat",   Plain("")),
+    flt (Param::LfoPm,          "LFO to Phase Modulation", Percent),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1096,6 +1098,10 @@ mod tests {
             Param::LfoPitch,
             Param::LfoFilter,
             Param::LfoPwm,
+            Param::LfoPerBeat,
+            Param::LfoPm,
+            Param::OscPm,
+            Param::Osc3Pm,
         ] {
             assert_eq!(init_value(p), 0.0, "Init sets `{}` on", p.name());
         }

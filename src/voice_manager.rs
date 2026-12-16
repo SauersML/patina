@@ -78,6 +78,10 @@ pub struct ParamValues {
     pub lfo_pitch: f32,  // vibrato depth in cents
     pub lfo_filter: f32, // cutoff modulation in octaves
     pub lfo_pwm: f32,    // pulse-width swing, 0..0.45
+    /// Cycles a beat (0 = `lfo_rate`, in Hz).
+    pub lfo_per_beat: f32,
+    /// How far the LFO's low end closes the phase-modulation index, 0..1.
+    pub lfo_pm: f32,
     pub attack: f32,
     pub decay: f32,
     pub sustain: f32,
@@ -311,6 +315,8 @@ impl Default for ParamValues {
             lfo_pitch: 0.0,
             lfo_filter: 0.0,
             lfo_pwm: 0.0,
+            lfo_per_beat: 0.0,
+            lfo_pm: 0.0,
             attack: 0.1,
             decay: 0.1,
             sustain: 0.7,
@@ -669,6 +675,9 @@ struct ChannelLfo {
     generator: Lfo,
     depths: (f32, f32, f32),
     modulation: (f32, f32, f32),
+    per_beat: f32,
+    pm_depth: f32,
+    pm_scale: f32,
 }
 
 impl ChannelLfo {
@@ -680,6 +689,9 @@ impl ChannelLfo {
             generator,
             depths: (params.lfo_pitch, params.lfo_filter, params.lfo_pwm),
             modulation: (1.0, 0.0, 0.0),
+            per_beat: params.lfo_per_beat,
+            pm_depth: params.lfo_pm,
+            pm_scale: 1.0,
         }
     }
 
@@ -687,7 +699,16 @@ impl ChannelLfo {
         self.generator.set_rate(params.lfo_rate);
         self.generator.set_shape(params.lfo_shape);
         self.depths = (params.lfo_pitch, params.lfo_filter, params.lfo_pwm);
+        self.per_beat = params.lfo_per_beat;
+        self.pm_depth = params.lfo_pm;
     }
+}
+
+/// What the LFO at `lfo` (-1..1) leaves of a phase-modulation index: all of
+/// it at the top, 1 - `depth` at the bottom.
+#[inline]
+fn pm_scale(lfo: f32, depth: f32) -> f32 {
+    1.0 - depth * (0.5 - 0.5 * lfo)
 }
 
 impl ChannelMix {
@@ -1096,6 +1117,8 @@ struct CardIn {
     pitch_mult: f32,
     cutoff_mod: f32,
     pwm_mod: f32,
+    /// The share of a phase-modulation index the LFO leaves.
+    pm_scale: f32,
     bleed: f32,
     /// Another track FMs this card's track: its oscillators oversample
     /// (as they do on a card that modulates its own phase).
@@ -1121,6 +1144,7 @@ fn run_card(voice: &mut Voice, input: CardIn, shared: &CardShared) -> Option<(f3
         return None;
     }
     voice.set_fm_oversample(input.fm_os || voice.phase_modulated());
+    voice.set_pm_scale(input.pm_scale);
     Some(voice.render_next(
         shared.noise,
         input.pitch_mult,
@@ -1178,6 +1202,7 @@ fn run_cards(
         }
         let input = inputs[i];
         voice.set_fm_oversample(input.fm_os || voice.phase_modulated());
+        voice.set_pm_scale(input.pm_scale);
         let to = voice.to_filter(
             shared.noise,
             input.pitch_mult,
@@ -2645,6 +2670,9 @@ impl VoiceManager {
         keys.retain(|&k| k != note);
         let key_held = !keys.is_empty();
         keys.push(note);
+        if !key_held {
+            self.restart_beat_lfo(channel);
+        }
 
         // Glide starts from the most recently played note, mono-synth
         // style — EXCEPT within a chord: notes struck together (within
@@ -2814,6 +2842,18 @@ impl VoiceManager {
             self.channel_params.get(&channel).copied()
         } else {
             None
+        }
+    }
+
+    /// An LFO that counts beats begins again with a note struck from
+    /// silence, at its low end: the wobble starts with the note, on keys as
+    /// in a song. A slurred note or a chord's next one leaves it running,
+    /// and so does everything when the rate is in Hz.
+    fn restart_beat_lfo(&mut self, channel: u16) {
+        match self.channel_lfos.get_mut(&channel) {
+            Some(c) if c.per_beat > 0.0 => c.generator.restart(),
+            None if self.params.lfo_per_beat > 0.0 => self.lfo.restart(),
+            _ => {}
         }
     }
 
@@ -3411,6 +3451,14 @@ impl VoiceManager {
         self.params.lfo_pwm = Param::LfoPwm.clamp(depth);
     }
 
+    pub fn set_lfo_per_beat(&mut self, cycles: f32) {
+        self.params.lfo_per_beat = Param::LfoPerBeat.clamp(cycles);
+    }
+
+    pub fn set_lfo_pm(&mut self, depth: f32) {
+        self.params.lfo_pm = Param::LfoPm.clamp(depth);
+    }
+
     // --- The voice box --------------------------------------------------
 
     /// Speak a syllable ahead of its note (the vowel-on-the-beat lead):
@@ -3668,14 +3716,23 @@ impl VoiceManager {
         // One global LFO drives every voice together — vibrato in CV space
         // (an exponential frequency ratio), filter in octaves, PWM on the
         // pulse comparator threshold
-        let lfo = self.lfo.next();
+        let lfo = if self.params.lfo_per_beat > 0.0 {
+            self.lfo.step((self.params.lfo_per_beat as f64 * self.beat_step) as f32)
+        } else {
+            self.lfo.next()
+        };
         // Pitch bend slews (~10 ms) toward its target; mod wheel adds
         // performance vibrato on top of the patch's own LFO>Pitch depth
         self.bend_ratio += (self.bend_target - self.bend_ratio) * self.bend_smooth_k;
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for channel in self.channel_lfos.values_mut() {
-            let sample = channel.generator.next();
+            let sample = if channel.per_beat > 0.0 {
+                channel.generator.step((channel.per_beat as f64 * self.beat_step) as f32)
+            } else {
+                channel.generator.next()
+            };
+            channel.pm_scale = pm_scale(sample, channel.pm_depth);
             let cents = channel.depths.0 + self.mod_wheel * 75.0;
             channel.modulation = (
                 (sample * cents / 1200.0).exp2() * self.bend_ratio,
@@ -3693,6 +3750,7 @@ impl VoiceManager {
         // Each voice holds its own base width (per-channel patches); only
         // the shared LFO's swing travels from here
         let pw_offset = lfo * self.params.lfo_pwm;
+        let panel_pm_scale = pm_scale(lfo, self.params.lfo_pm);
 
         // The shared chassis: rail sag/ripple driven by last sample's summed
         // current draw, warm-up heat — read by every voice this sample
@@ -3762,11 +3820,11 @@ impl VoiceManager {
             if voice.channel() != VOX_CHANNEL && voice.is_sleeping() {
                 continue;
             }
-            let (mut pitch_mult, mut cutoff_mod, pwm_mod) = self
+            let ((mut pitch_mult, mut cutoff_mod, pwm_mod), pm_scale) = self
                 .channel_lfos
                 .get(&voice.channel())
-                .map_or((panel_pitch_mult, lfo_cutoff_oct, pw_offset), |channel| {
-                    channel.modulation
+                .map_or(((panel_pitch_mult, lfo_cutoff_oct, pw_offset), panel_pm_scale), |channel| {
+                    (channel.modulation, channel.pm_scale)
                 });
             // FM and filter FM from another track, this sample
             let mut fm_os = false;
@@ -3785,6 +3843,7 @@ impl VoiceManager {
                 pitch_mult,
                 cutoff_mod,
                 pwm_mod,
+                pm_scale,
                 bleed: deltas[(i + n - 1) % n.max(1)] * CROSSTALK,
                 fm_os,
             };

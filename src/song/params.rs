@@ -129,6 +129,10 @@ param_table! {
     LfoPitch:        "lfo_pitch",      Some(77),  (0.0, 200.0, Lin);
     LfoFilter:       "lfo_filter",     Some(78),  (0.0, 4.0, Lin);
     LfoPwm:          "lfo_pwm",        None,      (0.0, 0.45, Lin);
+    // The LFO by the song's clock: cycles a beat, begun anew by each note
+    // struck from silence (0 = lfo_rate); and its reach into osc_pm
+    LfoPerBeat:      "lfo_per_beat",   None,      (0.0, 16.0, Lin);
+    LfoPm:           "lfo_pm",         None,      (0.0, 1.0, Lin);
     FilterEnvAmount: "filter_env",     Some(106), (-5.0, 5.0, Lin);
     FilterAttack:    "filter_attack",  Some(107), (0.001, 10.0, Log);
     FilterDecay:     "filter_decay",   Some(108), (0.01, 10.0, Log);
@@ -707,6 +711,8 @@ impl Param {
             Param::LfoPitch => v.lfo_pitch,
             Param::LfoFilter => v.lfo_filter,
             Param::LfoPwm => v.lfo_pwm,
+            Param::LfoPerBeat => v.lfo_per_beat,
+            Param::LfoPm => v.lfo_pm,
             Param::Attack => v.attack,
             Param::Decay => v.decay,
             Param::Sustain => v.sustain,
@@ -941,6 +947,8 @@ impl Param {
             Param::LfoPitch => vm.set_lfo_pitch(value),
             Param::LfoFilter => vm.set_lfo_filter(value),
             Param::LfoPwm => vm.set_lfo_pwm(value),
+            Param::LfoPerBeat => vm.set_lfo_per_beat(value),
+            Param::LfoPm => vm.set_lfo_pm(value),
             Param::FilterEnvAmount => vm.set_filter_env_amount(value),
             Param::FilterAttack => vm.set_filter_attack(value),
             Param::FilterDecay => vm.set_filter_decay(value),
@@ -1419,6 +1427,8 @@ impl Param {
             Param::LfoPitch => p.lfo_pitch = value,
             Param::LfoFilter => p.lfo_filter = value,
             Param::LfoPwm => p.lfo_pwm = value,
+            Param::LfoPerBeat => p.lfo_per_beat = self.clamp(value),
+            Param::LfoPm => p.lfo_pm = self.clamp(value),
             Param::FilterEnvAmount => p.filter_env_amount = value,
             Param::FilterAttack => p.filter_attack = value,
             Param::FilterDecay => p.filter_decay = value,
