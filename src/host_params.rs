@@ -203,8 +203,9 @@ fn glides(param: Param) -> bool {
             | PulseWidth | RingAmount | OscFm | Detune | Osc2Pitch | Osc3Pitch
             | Supersaw | SupersawDetune | SupersawMix | NoiseOsc | NoiseCutoff | NoiseRes
             | KeyTrack | FilterEnvAmount | VelAmp | LfoPitch | LfoFilter | LfoPwm
-            | EchoWet | EchoFeedback | EchoPingPong | EchoTone | ReverbWet | ReverbDecay | ReverbTone
+            | EchoWet | EchoFeedback | EchoPingPong | EchoTone | ReverbWet | ReverbDecay | ReverbTone | ReverbLowcut
             | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
+            | PnoWidth | PnoMic | PnoLid
             | PnoWidth | PnoMic | PnoLid
     )
 }
