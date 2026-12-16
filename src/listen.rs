@@ -4,15 +4,17 @@
 // mono, and a mix too hot for the output stage.
 //
 // It plays the song once and measures every track where it leaves its strip,
-// so faders, EQs, ducks and buses count; the rooms do not.
+// so faders, EQs, ducks and buses count; the rooms and what is done to the
+// whole mix do not.
 //
 //   heard  How much of a track's loudness is left among the others: partial
 //          loudness after Moore, Glasberg and Baer (J. Audio Eng. Soc. 45,
 //          1997, p. 224, equation 17) on bands one ERB wide (Glasberg and
 //          Moore, Hear. Res. 47, 1990, p. 103), the mix at LISTENING_DB.
 //          Simplified: one growth of loudness at every frequency, both ears
-//          as one. Two equally loud tracks in the same bands leave each other
-//          about a quarter.
+//          as one (so panning two tracks apart changes nothing). Two equally
+//          loud tracks in the same bands leave each other about a quarter; in
+//          exactly the same bands one 3 dB softer is gone.
 //   mono   What it loses when left and right are added up, K-weighted: 0 dB
 //          in the middle, -3 for two unrelated sides, less when they cancel.
 
@@ -41,6 +43,11 @@ const PLACE_S: usize = 2;
 const HEARD_LEAST: f32 = 0.15;
 const MONO_LOSS_DB: f32 = -6.0;
 const SHAVED_DB: f32 = 1.0;
+/// A sound is gone in a band where the others have this many times its power:
+/// K of the 1997 model above 1 kHz, -3 dB. The model lets K rise to 13.5 dB at
+/// 50 Hz, but that is for a tone in noise: two equally loud basses would each
+/// be hidden by the other.
+const HIDES: f32 = 0.5;
 
 const USAGE: &str = "\
 patina listen <song>: what a mixing engineer would notice, in words
@@ -51,7 +58,10 @@ patina listen <song>: what a mixing engineer would notice, in words
     mono     what it loses on one loudspeaker; below -6 dB its sides cancel
     most at  the frequency where most of it is
 
-Reverb and echo are not counted. `--range 64..96` lets you hear a place.
+Not counted: reverb and echo, panning (two tracks apart count as on top of
+each other), and what is done to the whole mix (compressor, tape, `bus mix`).
+In exactly the same range a track only 3 dB softer already counts as hidden.
+`--range 64..96` lets you hear a place.
 These are measurements: nobody has listened, and a mix may break every rule
 on purpose.
 ";
@@ -80,8 +90,6 @@ struct Bank {
     spread: [[f32; BANDS]; BANDS],
     /// Power at the threshold of hearing, dB SPL.
     quiet: [f32; BANDS],
-    /// The noise it takes to hide a tone, as a share of its power.
-    hides: [f32; BANDS],
     re: Vec<f32>,
     im: Vec<f32>,
 }
@@ -129,8 +137,6 @@ impl Bank {
                 let k = f / 1000.0;
                 3.64 * k.powf(-0.8) - 6.5 * (-0.6 * (k - 3.3).powi(2)).exp() + 1e-3 * k.powi(4)
             }),
-            // K of the 1997 model, from 13.5 dB at 50 Hz to -3 dB, within 0.6 dB
-            hides: centre.map(|f| 10f32.powf((16.5 * (50.0 / f.max(50.0)).powf(1.15) - 3.0) / 10.0)),
             re: vec![0.0; N],
             im: vec![0.0; N],
         }
@@ -143,12 +149,12 @@ impl Bank {
 
 /// How loud a band of excitation `e` is beside `other` tracks' (both over the
 /// threshold of hearing, times QUIET), and 0 when it is hidden.
-fn partial_loudness(e: f32, other: f32, hides: f32) -> f32 {
+fn partial_loudness(e: f32, other: f32) -> f32 {
     /// The model's excitation at the threshold of hearing, and its constant A.
     const QUIET: f32 = 2.36;
     const A: f32 = 4.72;
     let (e, other) = (e * QUIET, other * QUIET);
-    let hidden = hides * other + QUIET;
+    let hidden = HIDES * other + QUIET;
     if e <= hidden {
         return 0.0;
     }
@@ -247,8 +253,11 @@ struct Heard {
     /// What the output stage took off the highest peak of every HOP, dB
     /// (None: a clipper or limiter stands in its place, or a filter after it).
     shaved: Option<Vec<f32>>,
+    /// The fader of `bus mix`.
+    mix_gain: f32,
     /// Where each place starts, seconds.
     places: Vec<f64>,
+    /// They are beats: a song text, with lines to change (not a MIDI file).
     beats: bool,
     samples: usize,
 }
@@ -286,6 +295,10 @@ fn hear(song: &Song) -> Heard {
             ear: Ear::new(),
         })
         .collect();
+    let mix_gain = song.events.iter().find_map(|e| match e.kind {
+        EventKind::Param { param: Param::TrackGain, value, channel: MIX_CHANNEL } => Some(value),
+        _ => None,
+    });
     let total = crate::song::offline_frames(song, RATE);
     let seconds = total as f64 / RATE as f64;
     let start = |k: usize| match &song.clock.time_of {
@@ -298,6 +311,7 @@ fn hear(song: &Song) -> Heard {
         dry: Ear::new(),
         meter: Meter::default(),
         shaved: (!limited && song.recording_chain.is_none()).then(Vec::new),
+        mix_gain: mix_gain.unwrap_or(1.0),
         places: (0..).map(start).take_while(|&t| t < seconds).collect(),
         beats: song.clock.time_of.is_some(),
         samples: 0,
@@ -461,9 +475,8 @@ impl Heard {
                 for band in 0..BANDS {
                     let all: f32 = tracks.iter().map(|t| t[band]).sum();
                     for (t, out) in tracks.iter().zip(&mut out) {
-                        let hides = self.bank.hides[band];
-                        out[place].alone += partial_loudness(t[band], 0.0, hides);
-                        out[place].left += partial_loudness(t[band], (all - t[band]).max(0.0), hides);
+                        out[place].alone += partial_loudness(t[band], 0.0);
+                        out[place].left += partial_loudness(t[band], (all - t[band]).max(0.0));
                     }
                 }
             }
@@ -479,9 +492,9 @@ impl Heard {
             let tracks = self.excite(f, &gain);
             for band in 0..BANDS {
                 let all: f32 = tracks.iter().map(|t| t[band]).sum();
-                let (e, hides) = (tracks[t][band], self.bank.hides[band]);
+                let e = tracks[t][band];
                 let other = (all - e).max(1e-20);
-                let gone = partial_loudness(e, 0.0, hides) - partial_loudness(e, other, hides);
+                let gone = partial_loudness(e, 0.0) - partial_loudness(e, other);
                 for (j, track) in tracks.iter().enumerate().filter(|(j, _)| *j != t) {
                     lost[j][band] += gone * track[band] / other;
                 }
@@ -575,7 +588,7 @@ impl Heard {
                 out.push((
                     0.5 * runs.iter().map(|r| r.len()).sum::<usize>() as f32 / flags.len() as f32,
                     format!(
-                        "{} and {} are equally strong around {} at the same time in {}, within 6 dB.\n   Try: {advice}",
+                        "{} and {} are about equally strong around {} at the same time in {}.\n   Try: {advice}",
                         a.name,
                         b.name,
                         hz(self.bank.centre[band]),
@@ -638,10 +651,11 @@ impl Heard {
             (places[worst] / 6.0).min(1.0) * many as f32 / places.len() as f32,
             format!(
                 "The mix is too hot for the output stage: it rounds {:.1} dB off the highest peak ({}), and more than \
-                 {SHAVED_DB:.0} dB in {many} of {} stretches this long.\n   Try: a lower volume",
+                 {SHAVED_DB:.0} dB in {many} of {} stretches this long.\n   Try: bus mix gain={}",
                 places[worst],
                 self.say(&(worst..worst + 1), 1),
                 places.len(),
+                (70.0 * self.mix_gain).round() / 100.0,
             ),
         ));
     }
@@ -691,8 +705,9 @@ impl Heard {
         if found.is_empty() {
             s.push_str("Nothing stands out.\n");
         }
-        for (i, f) in found.iter().enumerate() {
-            let _ = writeln!(s, "{}. {}", i + 1, f.1);
+        for (i, (_, text)) in found.iter().enumerate() {
+            let text = if self.beats { text.as_str() } else { text.split('\n').next().unwrap_or(text) };
+            let _ = writeln!(s, "{}. {text}", i + 1);
         }
         s
     }
@@ -728,6 +743,7 @@ mod tests {
             dry: Ear::new(),
             meter: Meter::default(),
             shaved: Some(Vec::new()),
+            mix_gain: 1.0,
             places: (0..SECONDS / 2).map(|k| k as f64 * 2.0).collect(),
             beats: true,
             samples: 0,
@@ -820,6 +836,19 @@ mod tests {
         assert!(report.contains("eq_mid_freq=6"), "{report}");
     }
 
+    /// Two equally loud basses fight, but neither is gone.
+    #[test]
+    fn two_equal_basses_do_not_hide_each_other() {
+        let heard = song(&[
+            ("a", 1, &|t| both(0.2 * sine(60.0, t))),
+            ("b", 2, &|t| both(0.2 * sine(62.4, t))),
+        ]);
+        let (a, b) = (share(&heard, 0), share(&heard, 1));
+        assert!((0.2..0.45).contains(&a) && (0.2..0.45).contains(&b), "{a} {b}");
+        let report = heard.report();
+        assert!(!report.contains("is hidden") && report.contains("a and b are about equally"), "{report}");
+    }
+
     #[test]
     fn it_names_the_low_end_that_fights() {
         let report = song(&[
@@ -827,7 +856,7 @@ mod tests {
             ("bass", 2, &|t| both(if t < 8.0 { 0.25 } else { 0.05 } * sine(65.0, t))),
         ])
         .report();
-        assert!(report.contains("beat and bass are equally strong"), "{report}");
+        assert!(report.contains("beat and bass are about equally strong"), "{report}");
         assert!(report.contains("in beats 0..16"), "{report}");
         assert!(report.contains("bass with duck=0.5 duck_from=beat.BD"), "{report}");
     }
@@ -846,10 +875,15 @@ mod tests {
     #[test]
     fn a_hot_mix_is_found() {
         let loud = |t: f32| both(if t < 6.0 { 1.5 } else { 0.2 } * sine(440.0, t));
-        let report = song(&[("loud", 1, &loud)]).report();
+        let mut heard = song(&[("loud", 1, &loud)]);
+        let report = heard.report();
         // atanh(tanh(1.5)) / tanh(1.5) = 4.4 dB
         assert!(report.contains("it rounds 4.4 dB off the highest peak"), "{report}");
         assert!(report.contains("in 3 of 8 stretches"), "{report}");
+        assert!(report.contains("Try: bus mix gain=0.7\n"), "{report}");
+        // a MIDI file has no line to change
+        heard.beats = false;
+        assert!(!heard.report().contains("Try"));
     }
 
     #[test]
