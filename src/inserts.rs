@@ -1037,10 +1037,17 @@ impl Allpass {
 /// two speakers part ways, uncorrelated at 2, while their sum, the mono
 /// mix, stays exactly the mid it was. Widening adds up to 3 dB of power
 /// across the two speakers and none to the mono sum.
+///
+/// `stereo_from=` (Hz, 0 = everything) keeps that to the top: what the width
+/// changes of the side goes through a high-pass of 12 dB an octave, and under
+/// it the image stays as it was. (Two octaves down a hundredth of the power
+/// is left. Narrowed that way, the side comes up by at most 2 dB just under
+/// the corner, where the two are out of phase.)
 #[derive(Clone)]
 pub struct Imager {
     target: f32,
     width: f32,
+    from: GlidingHighPass,
     k: f32,
     chain: [Allpass; 4],
 }
@@ -1056,6 +1063,7 @@ impl Imager {
         Self {
             target: 1.0,
             width: 1.0,
+            from: GlidingHighPass::new(sample_rate),
             k: crate::smoothing::approach(0.005, sample_rate),
             chain: [
                 Allpass::new(len(37.0), 0.5),
@@ -1068,6 +1076,12 @@ impl Imager {
 
     pub fn set_width(&mut self, width: f32) {
         self.target = width.clamp(0.0, 2.0);
+    }
+
+    /// Only above this, Hz (0 = everything): gliding there, or `at_once`
+    /// (before the first note).
+    pub fn set_from(&mut self, hz: f32, at_once: bool) {
+        self.from.set(hz, at_once);
     }
 
     #[inline]
@@ -1084,28 +1098,27 @@ impl Imager {
         if self.width == 1.0 && self.target == 1.0 {
             return (l, r);
         }
-        let side = side * self.width.min(1.0) + d * (self.width - 1.0).max(0.0);
+        let (less, more) = (self.width.min(1.0), (self.width - 1.0).max(0.0));
+        let side = if self.from.is_active() {
+            side + self.from.process((side * (less - 1.0) + d * more) as f64) as f32
+        } else {
+            side * less + d * more
+        };
         (mid + side, mid - side)
     }
 }
 
-/// Everything under a frequency in the middle (`mono_below=`, Hz, 0 = out):
-/// the side, half of left minus right, goes through a high-pass of 12 dB an
-/// octave, and the sum of the two stays exactly what it was. A wide bass
-/// keeps its width where it has overtones, and its lowest octaves reach both
-/// speakers alike.
-///
-/// Turned under sound it makes no step: it fades in and out, and its corner
-/// glides.
+/// A high-pass of 12 dB an octave for one signal (Hz, 0 = out). Turned under
+/// sound it makes no step: it fades in and out, and its corner glides.
 #[derive(Clone)]
-pub struct MonoBelow {
+struct GlidingHighPass {
     /// Where it is set; at 0 it is out, or fading out.
     hz: f32,
     /// The corner, on its way there.
     corner: f32,
-    /// How much of the side goes through the filter, 0..1.
+    /// How much of the signal goes through the filter, 0..1.
     mix: f32,
-    side: Biquad,
+    filt: Biquad,
     /// Samples until the corner moves again.
     left: usize,
     fade: f32,
@@ -1113,18 +1126,18 @@ pub struct MonoBelow {
     sample_rate: f32,
 }
 
-impl MonoBelow {
+impl GlidingHighPass {
     /// In and out, start to end.
     const FADE_S: f32 = 0.03;
     /// The corner moves every 8 samples.
     const EVERY: usize = 8;
 
-    pub fn new(sample_rate: f32) -> Self {
+    fn new(sample_rate: f32) -> Self {
         Self {
             hz: 0.0,
             corner: 0.0,
             mix: 0.0,
-            side: Biquad::identity(),
+            filt: Biquad::identity(),
             left: 0,
             fade: 1.0 / (Self::FADE_S * sample_rate),
             glide: crate::smoothing::approach(
@@ -1136,42 +1149,41 @@ impl MonoBelow {
     }
 
     /// Turn it, gliding there, or `at_once` (before the first note).
-    pub fn set(&mut self, hz: f32, at_once: bool) {
+    fn set(&mut self, hz: f32, at_once: bool) {
         if !hz.is_finite() {
             return;
         }
-        self.hz = hz.max(0.0);
+        self.hz = hz.clamp(0.0, 0.45 * self.sample_rate);
         let on = self.hz > 0.0;
         if on && (at_once || self.mix == 0.0) {
             // it was out: no old memory, and nothing to glide from
             self.corner = self.hz;
-            self.side = Biquad::butterworth(self.corner as f64, true, self.sample_rate);
+            self.filt = Biquad::butterworth(self.corner as f64, true, self.sample_rate);
         }
         if at_once {
             self.mix = if on { 1.0 } else { 0.0 };
         }
     }
 
-    pub fn is_active(&self) -> bool {
+    fn is_active(&self) -> bool {
         self.hz > 0.0 || self.mix > 0.0
     }
 
     #[inline]
-    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+    fn process(&mut self, dry: f64) -> f64 {
         if self.left == 0 {
             self.left = Self::EVERY;
             self.move_the_corner();
-            self.side.flush();
+            self.filt.flush();
         }
         self.left -= 1;
-        let (mid, dry) = (0.5 * (l + r), 0.5 * (l as f64 - r as f64));
-        let mut side = self.side.process(0, dry);
+        let out = self.filt.process(0, dry);
         let step = if self.hz > 0.0 { self.fade } else { -self.fade };
         self.mix = (self.mix + step).clamp(0.0, 1.0);
         if self.mix < 1.0 {
-            side = dry + self.mix as f64 * (side - dry);
+            return dry + self.mix as f64 * (out - dry);
         }
-        (mid + side as f32, mid - side as f32)
+        out
     }
 
     fn move_the_corner(&mut self) {
@@ -1182,8 +1194,40 @@ impl MonoBelow {
         if (self.corner - self.hz).abs() < 1e-3 * self.hz {
             self.corner = self.hz;
         }
-        let z = self.side.z;
-        self.side = Biquad { z, ..Biquad::butterworth(self.corner as f64, true, self.sample_rate) };
+        let z = self.filt.z;
+        self.filt = Biquad { z, ..Biquad::butterworth(self.corner as f64, true, self.sample_rate) };
+    }
+}
+
+/// Everything under a frequency in the middle (`mono_below=`, Hz, 0 = out):
+/// the side, half of left minus right, goes through a high-pass of 12 dB an
+/// octave, and the sum of the two stays exactly what it was. A wide bass
+/// keeps its width where it has overtones, and its lowest octaves reach both
+/// speakers alike.
+#[derive(Clone)]
+pub struct MonoBelow {
+    side: GlidingHighPass,
+}
+
+impl MonoBelow {
+    pub fn new(sample_rate: f32) -> Self {
+        Self { side: GlidingHighPass::new(sample_rate) }
+    }
+
+    /// Turn it, gliding there, or `at_once` (before the first note).
+    pub fn set(&mut self, hz: f32, at_once: bool) {
+        self.side.set(hz, at_once);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.side.is_active()
+    }
+
+    #[inline]
+    pub fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let mid = 0.5 * (l + r);
+        let side = self.side.process(0.5 * (l as f64 - r as f64)) as f32;
+        (mid + side, mid - side)
     }
 }
 
@@ -1323,6 +1367,67 @@ mod tests {
         assert!(rho.abs() < 0.1, "the speakers still correlate at {rho:.3}");
         let tilt = 10.0 * (ll / rr).log10();
         assert!(tilt.abs() < 0.5, "one speaker {tilt:.2} dB over the other");
+    }
+
+    /// `stereo=1.3 stereo_from=9000` on a source in the middle: at 12.5 kHz
+    /// the side is 11.1 dB under the middle (0.3 is -10.5, and the high-pass
+    /// takes 0.6), at 1 kHz it is as good as not there, and the mono sum
+    /// stays. Narrowed from 5 kHz up, a side of 200 Hz stays whole.
+    #[test]
+    fn the_imager_leaves_what_is_under_its_corner() {
+        let through = |hz: f32, wide: f32, from: f32, apart: f32| -> (f32, f32) {
+            let mut im = Imager::new(SR);
+            im.set_from(from, true);
+            im.set_width(wide);
+            im.width = wide;
+            let x = sine(hz, 0.5, 48000);
+            let y: Vec<(f32, f32)> = x.iter().map(|&v| im.process(v, apart * v)).collect();
+            let sum = |v: f32| v + apart * v;
+            assert!(x.iter().zip(&y).all(|(&x, y)| (y.0 + y.1 - sum(x)).abs() < 1e-6));
+            let of = |part: fn(&(f32, f32)) -> f32| rms(&y[24000..].iter().map(part).collect::<Vec<_>>());
+            (of(|y| 0.5 * (y.0 + y.1)), of(|y| 0.5 * (y.0 - y.1)))
+        };
+        let under = |hz: f32| {
+            let (mid, side) = through(hz, 1.3, 9000.0, 1.0);
+            20.0 * (side / mid).log10()
+        };
+        assert!((under(12_500.0) + 11.07).abs() < 0.1, "{:.2} dB", under(12_500.0));
+        assert!(under(1000.0) < -48.0, "{:.2} dB", under(1000.0));
+        let own = rms(&sine(200.0, 0.5, 48000)[24000..]);
+        let (_, side) = through(200.0, 0.0, 5000.0, -1.0);
+        assert!((side / own - 1.0).abs() < 0.005, "{}", side / own);
+        let (_, side) = through(200.0, 0.0, 0.0, -1.0);
+        assert_eq!(side, 0.0);
+    }
+
+    /// The corner turned in, across its range and out again under a wide
+    /// tone: what it changes comes and goes without a step.
+    #[test]
+    fn stereo_from_moves_without_a_click() {
+        let x = sine(40.0, 0.5, 72000);
+        let own = x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let mut im = Imager::new(SR);
+        im.set_width(2.0);
+        im.width = 2.0;
+        let (mut last, mut most) = (0.0, 0.0f32);
+        for (i, &v) in x.iter().enumerate() {
+            match i {
+                12300 => im.set_from(9000.0, false),
+                24500 => im.set_from(100.0, false),
+                36700 => im.set_from(9000.0, false),
+                48100 => im.set_from(0.0, false),
+                _ => {}
+            }
+            let y = im.process(v, v);
+            let side = 0.5 * (y.0 - y.1);
+            // (the all-passes fill first)
+            if i > 4800 {
+                most = most.max((side - last).abs());
+            }
+            last = side;
+        }
+        assert!(most < 1.5 * own, "a step of {most}, the tone's own is {own}");
+        assert!(!im.from.is_active(), "at 0 it leaves the path");
     }
 
     const SR: f32 = 48000.0;

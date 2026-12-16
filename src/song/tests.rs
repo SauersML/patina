@@ -3754,6 +3754,25 @@ fn ott_levels_a_track_ahead_of_its_fader() {
     assert!((level(&ridden) - level(&up)).abs() < 0.05);
 }
 
+/// `stereo_from=` keeps `stereo=` to the top of a track, or of a bus, and is
+/// out at 0.
+#[test]
+fn stereo_from_reaches_a_track_and_a_bus() {
+    let render = |track: &str, bus: &str| -> Vec<(f32, f32)> {
+        let text = format!("bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack h kit=909 gain=0.2 {track}\nOH:2 OH:2\n{bus}");
+        render_offline(&parse_song(&text).unwrap(), 48000.0).take(96000).collect()
+    };
+    let side = |x: &[(f32, f32)]| 10.0 * x.iter().map(|f| ((f.0 - f.1) as f64).powi(2)).sum::<f64>().log10();
+    assert!(render("", "") == render("stereo_from=0", ""));
+    let wide = render("stereo=1.3", "");
+    assert!(wide == render("stereo=1.3 stereo_from=0", ""));
+    let top = side(&render("stereo=1.3 stereo_from=9000", ""));
+    let less = top - side(&wide);
+    assert!((-20.0..-0.5).contains(&less), "the side fell by {less:.1} dB");
+    let bus = side(&render("", "bus b tracks=h stereo=1.3 stereo_from=9000\n"));
+    assert!((bus - top).abs() < 0.5, "a bus is {:.1} dB off", bus - top);
+}
+
 /// `mono_below=` narrows a wide track's low end, and is out at 0.
 #[test]
 fn mono_below_reaches_the_strip() {
