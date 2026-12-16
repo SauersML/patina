@@ -1780,6 +1780,8 @@ pub struct VoiceManager {
     bend_ratio: f32,
     bend_smooth_k: f32,
     mod_wheel: f32,
+    /// Samples since the tracks on the keys last heard of the wheels.
+    wheel_wait: u32,
     /// The song's own wheels (`automate bend`, `automate mod_wheel`); those
     /// above are the player's.
     song_bend_target: f32,
@@ -1935,6 +1937,7 @@ impl VoiceManager {
             bend_ratio: 1.0,
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
+            wheel_wait: 0,
             song_bend_target: 1.0,
             song_bend_ratio: 1.0,
             song_mod_wheel: 0.0,
@@ -4112,9 +4115,27 @@ impl VoiceManager {
         // Pitch bend slews (~10 ms) toward its target; mod wheel adds
         // performance vibrato on top of the patch's own LFO>Pitch depth
         self.bend_ratio += (self.bend_target - self.bend_ratio) * self.bend_smooth_k;
+        // (the slew alone stops a twentieth of a cent short: too small a step
+        // to add. This is a sixth of one)
+        if (self.bend_target - self.bend_ratio).abs() < 1e-4 {
+            self.bend_ratio = self.bend_target;
+        }
         self.song_bend_ratio += (self.song_bend_target - self.song_bend_ratio) * self.bend_smooth_k;
         // The song's, and the player's: `by_hand` says whose turn a channel
         let wheels = [(self.song_bend_ratio, self.song_mod_wheel), (self.bend_ratio, self.mod_wheel)];
+        // (an additive track follows the player's, on the keys. The song's never
+        // reached it: where `automate bend` turns the synths, it stays. It reads
+        // the wheel once in 64 samples, so it needn't hear of it at every one)
+        self.wheel_wait = (self.wheel_wait + 1) % 16;
+        if self.wheel_wait == 0 {
+            for offer in self.hands.offers() {
+                if let Some(i) = crate::physical::instrument_for_channel(offer.channel) {
+                    if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
+                        inst.set_wheel(self.bend_ratio as f64);
+                    }
+                }
+            }
+        }
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for (&id, channel) in self.channel_lfos.iter_mut() {
