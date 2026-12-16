@@ -16,7 +16,7 @@
 //   mono   What it loses when left and right are added up, K-weighted: 0 dB
 //          in the middle, -3 for two unrelated sides, less when they cancel.
 
-use crate::drums::kit_for_channel;
+use crate::drums::{kit_for_channel, DrumVoice};
 use crate::render::Meter;
 use crate::song::{EventKind, Param, Song};
 use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
@@ -232,6 +232,8 @@ struct Track {
     channel: u16,
     /// Something already ducks it.
     ducks: bool,
+    /// It is a kit that plays its bass drum, which others can duck under.
+    kick: bool,
     ear: Ear,
 }
 
@@ -274,6 +276,13 @@ fn hear(song: &Song) -> Heard {
             name: name.clone(),
             channel: *channel,
             ducks: sets(|p, v| p == Param::DuckAmount && v > 0.0, Some(*channel)),
+            kick: kit_for_channel(*channel).is_some()
+                && song.events.iter().any(|e| match e.kind {
+                    EventKind::NoteOn { note, channel: c, .. } => {
+                        c == *channel && matches!(DrumVoice::for_note(note), Some(DrumVoice::Kick))
+                    }
+                    _ => false,
+                }),
             ear: Ear::new(),
         })
         .collect();
@@ -505,10 +514,14 @@ impl Heard {
                 runs.iter().map(gone).sum::<f32>() / song,
                 format!(
                     "{name} is hidden in {at}: {:.0} % of its loudness is left. {by} covers it most, around {}.\n   \
-                     Try: {name} louder, or {by} with eq_mid=-4 eq_mid_freq={:.0}",
+                     Try: {name} louder, or {by} with {}",
                     100.0 * heard,
                     hz(at_hz),
-                    at_hz.clamp(100.0, 10_000.0),
+                    match at_hz {
+                        // (the bell goes no lower than 100 Hz)
+                        f if f < 150.0 => "eq_low=-4 eq_low_freq=150".to_string(),
+                        f => format!("eq_mid=-4 eq_mid_freq={:.0}", f.min(10_000.0)),
+                    },
                 ),
             ));
         }
@@ -546,12 +559,11 @@ impl Heard {
                     continue;
                 };
                 let band = (0..LOW_BANDS).max_by_key(|&k| at[k]).unwrap_or(0);
-                let kit = |t: &Track| kit_for_channel(t.channel).is_some();
                 let give_way = |to: &Track, t: &Track| match t.ducks {
                     true => format!("a deeper duck= on {}", t.name),
                     false => format!("{} with duck=0.5 duck_from={}.BD", t.name, to.name),
                 };
-                let advice = match (kit(a), kit(b)) {
+                let advice = match (a.kick, b.kick) {
                     (true, false) => give_way(a, b),
                     (false, true) => give_way(b, a),
                     _ => {
@@ -703,7 +715,13 @@ mod tests {
 
     /// A made-up song at 120 bpm, each track a function of the time.
     fn song(tracks: &[Sound]) -> Heard {
-        let track = |t: &Sound| Track { name: t.0.into(), channel: t.1, ducks: false, ear: Ear::new() };
+        let track = |t: &Sound| Track {
+            name: t.0.into(),
+            channel: t.1,
+            ducks: false,
+            kick: kit_for_channel(t.1).is_some(),
+            ear: Ear::new(),
+        };
         let mut heard = Heard {
             bank: Bank::new(),
             tracks: tracks.iter().map(track).collect(),
