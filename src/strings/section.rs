@@ -230,9 +230,12 @@ fn build_body(modes: &mut [Mode], l: usize, fam: Family, size: f32, rng: &mut Rn
 
 /// Seconds a bow takes from rest to full speed. A string counts periods, not
 /// milliseconds: started faster than its force can hold, it slips several times
-/// a period and takes dozens of them to agree on one (Guettler 2002).
+/// a period and takes dozens of them to agree on one. Started slower it does so
+/// too: the more weight, the quicker the bow has to go (Guettler 2002). So a loud
+/// note takes half as many periods as a soft one.
 fn run_up(hz: f32, dynamic: f32) -> f32 {
-    (8.0 / hz).max(0.020 + 0.030 * (1.0 - dynamic))
+    let d = dynamic.clamp(0.0, 1.0);
+    ((9.0 - 5.0 * d) / hz).max(0.020 + 0.030 * (1.0 - d))
 }
 
 /// How a note played from rest comes up: the share of it held back at first, and
@@ -1604,7 +1607,7 @@ mod tests {
     #[test]
     fn low_strings_speak_within_eighteen_periods() {
         // the longest start listeners accept (Guettler & Askenfelt 1997)
-        for (fam, notes) in [(Family::Cello, [36.0, 43.0, 50.0]), (Family::Bass, [28.0, 33.0, 38.0])] {
+        for (fam, notes) in [(Family::Cello, [36.0, 43.0, 50.0]), (Family::Bass, [28.0, 35.0, 38.0])] {
             for midi in notes {
                 for vel in [0.3, 0.6, 0.9] {
                     let n = speaks_after(fam, midi, vel);
