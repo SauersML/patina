@@ -30,6 +30,7 @@
 // a solo costs what the soloed track costs. A dropped track that keys a
 // duck, excites a body or modulates a heard track stays in, unheard.
 
+use crate::drums::kit_for_channel;
 use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
 use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
@@ -235,7 +236,7 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
                 song.tracks
                     .iter()
                     .map(|t| t.1)
-                    .filter(|&c| crate::drums::kit_for_channel(c).is_some()),
+                    .filter(|&c| kit_for_channel(c).is_some()),
             );
         }
         // An exciter that is a bus is its members
@@ -378,6 +379,10 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
         // pianos with the pedal down, whose lifted keys ring on
         let mut pedal: HashSet<u16> = HashSet::new();
+        // the synth's own pedal, one for every keyboard track: a key lifted
+        // over it is still held
+        let mut foot = false;
+        let keyboard = |ch: u16| instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none();
         let mut tuned: Option<SongEvent> = None;
         // physical strings: (channel, string) -> what its hands last did
         let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
@@ -409,6 +414,12 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                             held.retain(|h| h.0 .0 != channel || h.1.last().is_some_and(|e| !is_off(e)));
                         }
                     }
+                    if param == Param::SustainPedal {
+                        foot = value >= 0.5;
+                        if !foot {
+                            held.retain(|h| !keyboard(h.0 .0) || h.1.last().is_some_and(|e| !is_off(e)));
+                        }
+                    }
                     now.push(e.kind)
                 }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
@@ -429,9 +440,10 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 EventKind::NoteOff { note, channel } => {
                     let rings = pedal.contains(&channel);
+                    let stays = foot && keyboard(channel);
                     held.retain_mut(|h| {
                         let this = h.0 == (channel, note);
-                        if this && rings && p - h.1[0].time < RING_S {
+                        if this && (stays || rings && p - h.1[0].time < RING_S) {
                             h.1.push(e.clone());
                             return true;
                         }
