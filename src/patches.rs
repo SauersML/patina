@@ -15,7 +15,7 @@
 
 use crate::patch::FACTORY;
 use crate::render::{render_with, RenderOptions};
-use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_lines};
+use crate::song::{note_from_text, params_from_patch, parse_song_text, PARAM_DEFS};
 
 pub const USAGE: &str = "\
 patina patches                          every patch, by family
@@ -110,22 +110,26 @@ fn matches(card: &Card, words: &[String]) -> bool {
 }
 
 /// The phrase as a song. A track's patch leaves the shared half (level,
-/// echo, chorus, reverb, tape) to the song, so that half goes on a `set` line.
+/// echo, chorus, reverb, tape) to the song, so that half goes on a `set` line:
+/// what the panel has, the patch over Init, wherever a song starts otherwise
+/// (its room is open, for one).
 fn phrase_song(card: &Card, text: &str) -> Result<String, String> {
     let (head, notes) = card.play.ok_or("no phrase")?;
     let mut head = head.split_whitespace();
     let bpm = head.next().ok_or("no tempo")?;
     let gate = head.find_map(|o| o.strip_prefix("gate=")).unwrap_or("0.92");
-    let bus: Vec<String> = patch_lines(text)?
-        .into_iter()
-        .filter(|(p, _)| !p.reaches_track(1))
-        .map(|(p, v)| format!("{}={v}", p.name()))
+    let init = built_in("init").ok_or("no Init in the bank")?;
+    let (song, panel) = (params_from_patch("")?, params_from_patch(&format!("{init}\n{text}"))?);
+    let shared = PARAM_DEFS.iter().filter(|d| !d.param.reaches_track(1));
+    let set: Vec<String> = shared
+        .filter(|d| d.param.read(&panel) != d.param.read(&song))
+        .filter_map(|d| Some(format!("{}={}", d.name, d.param.read(&panel)?)))
         .collect();
     Ok(format!(
         "# {}: {}\nbpm {bpm}\ngate {gate}\ntail 3\nset {}\ntrack it patch={} vel=0.8\n{notes}\n",
         card.name,
         card.about,
-        bus.join(" "),
+        set.join(" "),
         card.id,
     ))
 }
@@ -303,18 +307,29 @@ mod tests {
         assert_eq!(built_in("nobody"), None);
     }
 
-    /// A song's track starts from other values than the panel, which starts
-    /// from Init: a patch names every knob where the two differ.
+    /// The phrase plays a patch as the panel does: the track has the voice
+    /// half, the `set` line the shared one.
     #[test]
     fn a_patch_is_the_same_in_a_song_as_on_the_panel() {
         let init = built_in("init").unwrap();
         for (c, text) in library() {
-            let song = params_from_patch(text).unwrap();
+            let song = phrase_song(&c, text).unwrap();
+            let set = song.lines().find_map(|l| l.strip_prefix("set ")).unwrap();
+            let shared = params_from_patch(&set.replace(' ', "\n").replace('=', " ")).unwrap();
+            let track = params_from_patch(text).unwrap();
             let panel = params_from_patch(&format!("{init}\n{text}")).unwrap();
-            for def in crate::song::PARAM_DEFS {
-                assert_eq!(def.param.read(&song), def.param.read(&panel), "{}: {}", c.id, def.name);
+            for def in PARAM_DEFS {
+                let song = if def.param.reaches_track(1) { &track } else { &shared };
+                assert_eq!(def.param.read(song), def.param.read(&panel), "{}: {}", c.id, def.name);
             }
         }
+    }
+
+    #[test]
+    fn a_patch_that_names_no_room_is_played_dry() {
+        let text = "# Bare: one saw.\n# tags: lead plain\n# play: 100 | C4:1\nwaveform 2\n";
+        let song = phrase_song(&card("Bare", text).unwrap(), text).unwrap();
+        assert!(song.contains("reverb_wet=0") && song.contains("volume=0.751"), "{song}");
     }
 
     #[test]
