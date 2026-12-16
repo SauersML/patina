@@ -4389,6 +4389,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
+    // (a tempo lane may be written in any order, like every other lane)
+    tempo_lane.sort_by(|a, b| a.0.total_cmp(&b.0));
+
     // Shapers ride the beat, and glitch lengths and an LFO in beats follow
     // the tempo: give the engine the song's clock, once at the downbeat and
     // again at every grid step where the tempo moves
@@ -4831,9 +4834,10 @@ fn bpm_grid(base_bpm: f64, lane: &[(f64, AutoToken)], max_beat: f64) -> Vec<f32>
                 }
             }
             AutoToken::Ramp { to, dur, shape } => {
-                let i1 = (((beat + dur) * res).round() as usize).clamp(i0 + 1, n);
+                // (a ramp may go on past the grid: it is cut off, not squeezed)
+                let i1 = (((beat + dur) * res).round() as usize).max(i0 + 1);
                 let from = bpm_at[i0];
-                for k in i0..i1 {
+                for k in i0..i1.min(n) {
                     let t = (k - i0) as f32 / (i1 - i0) as f32;
                     bpm_at[k] = shape.interpolate(from, to, t);
                 }
