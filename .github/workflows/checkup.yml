@@ -1,0 +1,42 @@
+name: songs checkup
+
+# Every song once: crashes, clipping, silence. On checkup/** branches only.
+on:
+  push:
+    branches: ["checkup/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checkup-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --no-default-features --example bounce
+      - uses: actions/upload-artifact@v4
+        with: { name: bounce, path: target/release/examples/bounce, retention-days: 3 }
+  songs:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { shard: [0, 1, 2, 3] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bounce, path: bin }
+      - run: |
+          chmod +x bin/bounce
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy scipy
+          "$RUNNER_TEMP/py/bin/python" lab/checkup.py songs bin/bounce ${{ matrix.shard }}/4 | tee checkup.txt
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "checkup-${{ matrix.shard }}", path: checkup.txt }
