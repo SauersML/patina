@@ -80,7 +80,12 @@
 //                                # LP12, 4 BP12, 5 HP12), flt_cutoff= Hz,
 //                                # flt_q= (0.5..20, 0.707 Butterworth),
 //                                # flt_drive= (0..1 pre-drive saturation),
-//                                # flt_mix= (wet 0..1). The
+//                                # flt_mix= (wet 0..1);
+//                                # wow= flutter= age= hiss= (0..1, 0 =
+//                                # out): the worn cassette the track comes
+//                                # off, ahead of the EQ (worn.rs). Every
+//                                # track drifts its own way; on a bus its
+//                                # tracks share one machine. The
 //                                # shapers drive up to +36 dB and make up
 //                                # half of it in dB: denser, peaks down,
 //                                # RMS up (a -9 dBFS supersaw chord at
@@ -1090,6 +1095,9 @@ pub struct SongMix {
     pub buses: Vec<(u16, Vec<u16>)>,
     /// `duck_at=`: strips keyed by the song's listed hits.
     pub duck_lists: Vec<u16>,
+    /// `wow=` `flutter=` `age=` `hiss=`: (channel, how late its tape plays);
+    /// found by worn::even_out.
+    pub worn: Vec<(u16, u32)>,
 }
 
 /// `0,7,12`: a granular pitch set, semitones (-24..24, at most 16).
@@ -1367,6 +1375,9 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     placed.dedup();
     for channel in placed {
         vm.arm_binaural(channel);
+    }
+    for &(channel, steps) in &song.mix.worn {
+        vm.arm_worn(channel, steps);
     }
     if let Some((samples, rate)) = &song.vox_wav {
         vm.set_vox_wav(samples, *rate);
@@ -1796,6 +1807,7 @@ fn parse_song(text: &str) -> Result<Song, String> {
     // (some editors start a file with a byte order mark)
     let mut song = parse_song_gens(text.trim_start_matches('\u{feff}'))?;
     crate::tune::resolve(&mut song)?;
+    crate::worn::even_out(&mut song);
     resolve_bounces(&mut song)?;
     Ok(song)
 }
