@@ -469,6 +469,14 @@ const PRESENTATION: &[Row] = &[
     sel (Param::SpreadMode,     "Stereo Spread Mode",    SPREAD_MODE_NAMES),
     flt (Param::BdSweepTime,    "Kick Sweep Time",       Plain(" s")),
     flt (Param::BdSweepCurve,   "Kick Sweep Curve",      Plain("")),
+    flt (Param::Macro1,         "Macro 1",               Percent),
+    flt (Param::Macro2,         "Macro 2",               Percent),
+    flt (Param::Macro3,         "Macro 3",               Percent),
+    flt (Param::Macro4,         "Macro 4",               Percent),
+    flt (Param::Macro5,         "Macro 5",               Percent),
+    flt (Param::Macro6,         "Macro 6",               Percent),
+    flt (Param::Macro7,         "Macro 7",               Percent),
+    flt (Param::Macro8,         "Macro 8",               Percent),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept

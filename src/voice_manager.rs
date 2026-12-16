@@ -3,6 +3,7 @@ use crate::chorus::{Chorus, ChorusMode};
 use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, DRUM_CHANNEL};
 use crate::fuzz::Fuzz;
 use crate::lfo::Lfo;
+use crate::macros::{Gang, Wiring};
 use crate::noise::NoiseSource;
 use crate::oscillator::{CircuitModel, Waveform, PROGRAM_V};
 use crate::reverb::Reverb;
@@ -208,6 +209,9 @@ pub struct ParamValues {
     /// The shape of a note bend (`C4:2>G3`), -1..1: 0 a straight line in
     /// pitch, + moves early, - holds and falls late.
     pub bend_curve: f32,
+    /// The patch's `macro` lines and where its macros are turned (macros.rs).
+    pub wiring: Wiring,
+    pub macros: [f32; crate::macros::MACROS],
 }
 
 impl ParamValues {
@@ -402,6 +406,8 @@ impl Default for ParamValues {
             noise_res: 0.0,
             noise_mode: 0.0,
             bend_curve: 0.0,
+            wiring: Default::default(),
+            macros: [0.0; crate::macros::MACROS],
         }
     }
 }
@@ -1627,6 +1633,8 @@ pub struct VoiceManager {
     /// Every track that lost a sounding voice card or tape head to a new
     /// note because all of them were busy (see `voice_steals`).
     steals: Vec<VoiceSteal>,
+    /// The macros at work, a gang for each channel that has some.
+    macros: Vec<Gang>,
     /// Offline bounces may render the cards on several cores (see
     /// CardPool); the audio callback never does.
     card_pool: Option<CardPool>,
@@ -1728,6 +1736,7 @@ impl VoiceManager {
             solo: None,
             solo_asked: Vec::new(),
             steals: Vec::with_capacity(LIVE_CHANNELS),
+            macros: Vec::with_capacity(LIVE_CHANNELS),
             card_pool: None,
             card_in: vec![CardIn::default(); num_voices],
             card_out: vec![None; num_voices],
@@ -1780,6 +1789,7 @@ impl VoiceManager {
             .and_modify(|lfo| lfo.configure(&p))
             .or_insert_with(|| ChannelLfo::new(self.sample_rate, &p));
         self.update_channel_pitch_shift(channel, p.pitch_shift);
+        self.set_gang(channel, &p);
     }
 
     /// Solo one channel for a stem bounce (None restores the full mix).
@@ -2441,6 +2451,7 @@ impl VoiceManager {
         self.steals.reserve(room);
         self.pending_tune.reserve(room);
         self.held_tune.reserve(room);
+        self.macros.reserve(room);
         self.held_keys.insert(VOX_CHANNEL, Vec::with_capacity(128));
         for i in 0..OSC_VOICES as u16 {
             self.held_keys.insert(OSC_CHANNEL_BASE + i, Vec::with_capacity(8));
@@ -2460,6 +2471,9 @@ impl VoiceManager {
     /// and noise fall through to the global path; LFO routing is local.
     pub fn set_channel_param(&mut self, channel: u16, param: crate::song::Param, value: f32) {
         use crate::song::Param as P;
+        if self.macros_take(channel, param, value) {
+            return;
+        }
         // The glitch inserts: on the track's strip, or unscoped on the bus
         if matches!(
             param,
@@ -2712,7 +2726,7 @@ impl VoiceManager {
         if reused {
             let shift = chan_params
                 .as_ref()
-                .map_or(self.params.pitch_shift, |p| p.pitch_shift);
+                .map_or_else(|| self.with_macros(0, &self.params).pitch_shift, |p| p.pitch_shift);
             self.update_channel_pitch_shift(channel, shift);
             return;
         }
@@ -2769,7 +2783,7 @@ impl VoiceManager {
                 } else if channel == 0 {
                     // Panel voices follow the live global params; a voice
                     // previously claimed by a song channel comes home here
-                    let p = self.params;
+                    let p = self.with_macros(0, &self.params);
                     self.voices[i].apply_params(&p);
                 }
                 if handed_over {
@@ -2784,7 +2798,7 @@ impl VoiceManager {
         }
         let shift = chan_params
             .as_ref()
-            .map_or(self.params.pitch_shift, |p| p.pitch_shift);
+            .map_or_else(|| self.with_macros(0, &self.params).pitch_shift, |p| p.pitch_shift);
         self.update_channel_pitch_shift(channel, shift);
     }
 
@@ -2805,7 +2819,7 @@ impl VoiceManager {
     /// (channel 0), whose voices follow `self.params`.
     fn channel_patch(&self, channel: u16) -> Option<ParamValues> {
         if channel > 0 {
-            self.channel_params.get(&channel).copied()
+            self.channel_params.get(&channel).map(|p| self.with_macros(channel, p))
         } else {
             None
         }
@@ -3376,6 +3390,110 @@ impl VoiceManager {
         }
     }
 
+    // --- Macros (macros.rs) ---------------------------------------------
+
+    /// Give `channel` these macros, each at its start. The knobs of the ones
+    /// it had go back to where they stand.
+    pub fn set_macros(&mut self, channel: u16, wiring: Wiring) {
+        if let Some(mut gang) = self.take_gang(channel) {
+            gang.rest();
+            self.turn_gang(&mut gang);
+        }
+        let mut p = match self.channel_params.get(&channel) {
+            Some(p) if channel != 0 => *p,
+            _ => self.params,
+        };
+        p.wiring = wiring;
+        p.macros = wiring.starts();
+        if channel == 0 {
+            self.params = p;
+        } else if let Some(kept) = self.channel_params.get_mut(&channel) {
+            *kept = p;
+        }
+        self.set_gang(channel, &p);
+    }
+
+    fn take_gang(&mut self, channel: u16) -> Option<Gang> {
+        let i = self.macros.iter().position(|g| g.channel == channel)?;
+        Some(self.macros.swap_remove(i))
+    }
+
+    fn set_gang(&mut self, channel: u16, p: &ParamValues) {
+        self.take_gang(channel);
+        if !p.wiring.is_empty() {
+            self.macros.push(Gang::new(channel, p, self.sample_rate));
+        }
+    }
+
+    /// `param` is about to be turned on `channel`. True if that is done with
+    /// it: it was a macro, or a knob whose place only a macro keeps.
+    pub(crate) fn macros_take(&mut self, channel: u16, param: Param, value: f32) -> bool {
+        let gang = self.macros.iter_mut().find(|g| g.channel == channel);
+        let Some(slot) = param.macro_slot() else {
+            return gang.is_some_and(|g| g.notice(param, param.clamp(value)));
+        };
+        if value.is_nan() {
+            return true;
+        }
+        let value = param.clamp(value);
+        if channel == 0 {
+            self.params.macros[slot] = value;
+        } else if let Some(p) = self.channel_params.get_mut(&channel) {
+            p.macros[slot] = value;
+        }
+        if let Some(g) = gang {
+            g.turn(slot, value, !self.sounded.contains_key(&channel));
+        }
+        true
+    }
+
+    /// `p`, the patch of `channel`, as its macros have it now.
+    fn with_macros(&self, channel: u16, p: &ParamValues) -> ParamValues {
+        self.macros.iter().find(|g| g.channel == channel).map_or(*p, |g| g.heard(p))
+    }
+
+    /// Before each sample: the macros on their way move on, and their knobs
+    /// with them.
+    pub(crate) fn turn_macros(&mut self) {
+        if !self.macros.iter().any(Gang::is_moving) {
+            return;
+        }
+        // (out of `self` meanwhile, so that they don't take their own turns)
+        let mut gangs = std::mem::take(&mut self.macros);
+        for gang in gangs.iter_mut().filter(|g| g.is_moving()) {
+            gang.step();
+            self.turn_gang(gang);
+        }
+        self.macros = gangs;
+    }
+
+    fn turn_gang(&mut self, gang: &mut Gang) {
+        let channel = gang.channel;
+        for i in 0..gang.knobs() {
+            let p = if channel == 0 { Some(&self.params) } else { self.channel_params.get(&channel) };
+            let Some((param, value)) = gang.knob(i, p) else { continue };
+            if crate::macros::on_card(param) {
+                for voice in self.voices.iter_mut().filter(|v| v.channel() == channel) {
+                    voice.turn(param, value);
+                }
+                // an instrument's gate follows its track's attack and release
+                let inst = crate::physical::instrument_for_channel(channel)
+                    .filter(|_| matches!(param, Param::Attack | Param::Release))
+                    .and_then(|i| self.instruments.get_mut(i)?.as_mut());
+                if let (Some(inst), Some(p)) = (inst, self.channel_params.get(&channel)) {
+                    let ParamValues { attack, release, .. } = gang.heard(p);
+                    inst.set_gate(crate::physical::Gate { attack, release });
+                }
+            } else {
+                // the panel's values say where its knobs stand, not where a
+                // macro has them
+                let stand = self.params;
+                self.set_channel_param(channel, param, value);
+                self.params = stand;
+            }
+        }
+    }
+
     /// Mono voice mode for the panel. Nothing is cut when it flips: the
     /// key stack is consulted only while the channel is mono, so notes
     /// already sounding release by whichever rule holds at their key-up.
@@ -3631,6 +3749,7 @@ impl VoiceManager {
     }
 
     pub fn render_next(&mut self) -> (f32, f32) {
+        self.turn_macros();
         let desk = self.desk_next();
         let master = self.master_effects(desk);
         self.master_out(master)

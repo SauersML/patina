@@ -788,6 +788,7 @@ pub use params::*;
 
 use std::sync::Arc;
 
+use crate::macros::Wiring;
 use crate::voice_manager::{ParamValues, VoiceManager};
 
 // Automation curves are sampled at this many points per beat
@@ -814,8 +815,8 @@ const MAX_SONG_BEATS: f64 = 100_000.0;
 /// enough to articulate a separation, never enough to eat a word.
 const GATE_GAP_MAX_S: f64 = 0.08;
 
-#[derive(Clone, Copy, Debug)]
-enum Shape {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shape {
     Lin,
     Exp,
     Log,
@@ -835,7 +836,17 @@ impl Shape {
         })
     }
 
-    fn interpolate(self, from: f32, to: f32, t: f32) -> f32 {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Shape::Lin => "lin",
+            Shape::Exp => "exp",
+            Shape::Log => "log",
+            Shape::Smooth => "smooth",
+            Shape::Step => "step",
+        }
+    }
+
+    pub(crate) fn interpolate(self, from: f32, to: f32, t: f32) -> f32 {
         let eased = match self {
             Shape::Lin => t,
             // Geometric interpolation for positive endpoints (perceptually even
@@ -965,7 +976,8 @@ impl EventKind {
                                 | Param::TapeStop
                                 | Param::StutterHalve
                                 | Param::TapeStopCurve
-                        ))
+                        )
+                        || param.macro_slot().is_some())
             }
             _ => false,
         }
@@ -1090,6 +1102,9 @@ pub struct SongMix {
     pub buses: Vec<(u16, Vec<u16>)>,
     /// `duck_at=`: strips keyed by the song's listed hits.
     pub duck_lists: Vec<u16>,
+    /// The macros of channels without a patch: instruments, kits, tapes,
+    /// buses, and the panel's (0).
+    pub macros: Vec<(u16, Wiring)>,
 }
 
 /// `0,7,12`: a granular pitch set, semitones (-24..24, at most 16).
@@ -1247,6 +1262,16 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     use crate::granular::GRAN_SEND_CHANNEL;
     for (i, p) in song.channels.iter().enumerate() {
         vm.set_channel_params((i + 1) as u16, *p);
+    }
+    for &(channel, wiring) in &song.mix.macros {
+        let wiring = match part {
+            // (its strip is on the desk)
+            Part::Ahead { .. } if channel != 0 => wiring.only(|p| {
+                crate::physical::is_instrument_param(p) || matches!(p, Param::Attack | Param::Release)
+            }),
+            _ => wiring,
+        };
+        vm.set_macros(channel, wiring);
     }
     if let Part::Ahead { index, open } = part {
         vm.set_instrument(index, &song.instruments[index]);
@@ -1771,7 +1796,7 @@ enum TrackMode {
 
 /// The words that start a line of the format, which no phrase can be named.
 const DIRECTIVES: &[&str] = &[
-    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "meter", "modes",
+    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "macro", "meter", "modes",
     "partials", "phrase", "recording_chain", "section", "set", "tail", "track", "tune", "tuning",
 ];
 
@@ -1824,6 +1849,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
     let mut track_channels: Vec<(String, u16)> = Vec::new();
+    let mut macros: Vec<(u16, Wiring)> = Vec::new();
     // `automate bpm` breakpoints, kept in beat-space until the end
     let mut tempo_lane: Vec<(f64, AutoToken)> = Vec::new();
     let mut vox_wav: Option<(Vec<f32>, u32)> = None;
@@ -2030,7 +2056,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         err(format!("set takes knob=value, e.g. set reverb_wet=0.2, not '{opt}'"))
                     })?;
                     let (channel, pname) =
-                        lane_target("set", name, &track_channels, &instruments).map_err(&err)?;
+                        lane_target("set", name, &track_channels, &instruments, &macros).map_err(&err)?;
                     warnings.extend(idle_strip_knob("set", channel, pname).map(&err));
                     let param = Param::from_name(pname).ok_or_else(|| {
                         err(match pname {
@@ -2043,6 +2069,29 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         .parse_finite()
                         .map_err(|_| err(format!("set {opt}: invalid value '{v}'")))?;
                     warnings.extend(clamp_warning(param, value).map(&err));
+                    events.push((0.0, 1, param_event(param, value, channel)));
+                }
+            }
+            "macro" => {
+                // `macro bass.growl 0.3: cutoff 200..6000, gain 1..0.7`
+                let name = line.split([' ', '\t', ':']).filter(|w| !w.is_empty()).nth(1).unwrap_or("");
+                let track = name.split_once('.').map(|(track, _)| track);
+                let on = |knob: &str| track.map_or(knob.to_string(), |t| format!("{t}.{knob}"));
+                let channel = match track {
+                    Some(_) => lane_target("macro", &on("gain"), &track_channels, &instruments, &[]).map_err(&err)?.0,
+                    None => 0,
+                };
+                let line = line.replacen(&on(""), "", 1);
+                let i = macros.iter().position(|(c, _)| *c == channel).unwrap_or_else(|| {
+                    macros.push((channel, Wiring::default()));
+                    macros.len() - 1
+                });
+                let wiring = &mut macros[i].1;
+                wiring.add(&line).map_err(&err)?;
+                for (param, value) in wiring.settings(&line) {
+                    if param.macro_slot().is_none() {
+                        lane_target("macro", &on(param.name()), &track_channels, &instruments, &[]).map_err(&err)?;
+                    }
                     events.push((0.0, 1, param_event(param, value, channel)));
                 }
             }
@@ -2826,8 +2875,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                     .map(|w| err(format!("patch '{}': {}", v, w))),
                             );
                         }
-                        channels.push(params_from_patch(&text).map_err(err)?);
+                        let p = params_from_patch(&text).map_err(err)?;
+                        channels.push(p);
                         channel = channels.len() as u16;
+                        macros.push((channel, p.wiring));
                     } else if let Some(name) = opt.strip_prefix("sample=@") {
                         // a bounce of this song, rendered once it parses
                         let k = bounce_lines.iter().position(|b| b.1 == name).ok_or_else(|| {
@@ -3283,7 +3334,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     continue;
                 }
                 let (channel, pname) =
-                    lane_target("automate", name, &track_channels, &instruments).map_err(&err)?;
+                    lane_target("automate", name, &track_channels, &instruments, &macros).map_err(&err)?;
                 warnings.extend(idle_strip_knob("automate", channel, pname).map(&err));
                 // One-line section automation:
                 //   automate vox_mode: 1 during CH1,CH2 [base 0]
@@ -4491,6 +4542,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    for (channel, wiring) in macros {
+        match channels.get_mut((channel as usize).wrapping_sub(1)) {
+            Some(p) => (p.wiring, p.macros) = (wiring, wiring.starts()),
+            None => mix.macros.push((channel, wiring)),
+        }
+    }
     Ok(Song {
         events,
         tail_seconds,
@@ -4539,6 +4596,7 @@ fn lane_target<'a>(
     name: &'a str,
     track_channels: &[(String, u16)],
     instruments: &[crate::physical::InstrumentSpec],
+    macros: &[(u16, Wiring)],
 ) -> Result<(u16, &'a str), String> {
     let (channel, pname) = match name.split_once('.') {
         // ...and `grains.gran_density` the granular send
@@ -4611,6 +4669,11 @@ fn lane_target<'a>(
         }
         None => (0u16, name),
     };
+    // a macro goes by the name its patch gives it
+    let of_channel = macros.iter().find(|(c, _)| *c == channel);
+    if let Some(param) = of_channel.and_then(|(_, wiring)| wiring.find(pname)) {
+        return Ok((channel, param.name()));
+    }
     if channel == 0 {
         if let Some(dest) = Param::from_name(pname).and_then(crate::xmod::Dest::of_param) {
             return Err(format!(
@@ -5555,7 +5618,7 @@ fn expand_groups(line: &str) -> Result<String, String> {
 
 /// A `#` starts a comment only at line start or after whitespace, so sharp
 /// note names like F#4 survive.
-fn strip_comment(raw: &str) -> &str {
+pub(crate) fn strip_comment(raw: &str) -> &str {
     let bytes = raw.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {

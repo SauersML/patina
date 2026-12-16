@@ -6,6 +6,7 @@
 // calls the live setters — the UI follows automatically, and you can click
 // through presets while holding a chord to morph the sound underneath it.
 
+use crate::macros::{self, Wiring};
 use crate::song::{Param, ParseFinite, PARAM_DEFS};
 use crate::voice_manager::{ParamValues, VoiceManager};
 use std::path::Path;
@@ -46,6 +47,9 @@ fn strip_comment(raw: &str) -> &str {
 /// every plugin host alike, so each of them reads its default here rather
 /// than keeping a list of its own.
 pub fn init_value(param: Param) -> Option<f32> {
+    if param.macro_slot().is_some() {
+        return Some(0.0); // Init has no macros
+    }
     let name = param.name();
     FACTORY[0]
         .1
@@ -64,6 +68,7 @@ pub fn init_value(param: Param) -> Option<f32> {
 /// selection: a 49-line patch clicked after Warehouse kept Warehouse's
 /// unison, reverb tone and mixer levels.
 pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
+    vm.set_macros(0, Wiring::default());
     apply(vm, FACTORY[0].1)?;
     apply(vm, text)
 }
@@ -71,9 +76,19 @@ pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
 /// Lay `text`'s lines over the current state (song automation, MIDI and
 /// incremental edits); selecting a whole patch goes through [`load`].
 pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
+    let wiring = Wiring::of_patch(text)?;
+    if !wiring.is_empty() {
+        vm.set_macros(0, wiring);
+    }
     for (no, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
+            continue;
+        }
+        if macros::is_line(line) {
+            for (param, value) in wiring.settings(line) {
+                param.apply(vm, value);
+            }
             continue;
         }
         let mut it = line.split_whitespace();
@@ -99,8 +114,11 @@ pub fn apply(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
 /// and the drum bus tone.
 pub fn serialize(p: &ParamValues) -> String {
     let mut out = String::from("# Patina patch\n");
-    for def in PARAM_DEFS {
-        if let Some(v) = def.param.read(p) {
+    // (the macros start where they are now, so the knobs are written where
+    // the macros have them)
+    out.push_str(&p.wiring.text(&p.macros));
+    for def in PARAM_DEFS.iter().filter(|def| def.param.macro_slot().is_none()) {
+        if let Some(v) = macros::heard(p, def.param) {
             out.push_str(&format!("{} {}\n", def.name, v));
         }
     }

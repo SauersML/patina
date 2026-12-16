@@ -1,0 +1,570 @@
+// Macros: one knob that moves the whole sound. A patch (or a song, with the
+// track's name in front) says what it moves, from where to where:
+//
+//   macro growl 0.4: cutoff 200..6000 exp, shaper 0..24, resonance 0.5..0.1
+//
+// The number is where the macro starts, 0 if there is none; a range holds the
+// knob's places at 0 and at 1, and a curve word is a lane's (without one, the
+// knob's own taper).
+//
+// A macro doesn't take its knobs away. It moves them from where they stand,
+// and they can still be turned, by hand or by a lane: what is heard is where
+// a knob stands plus how far the macro has gone from its start, in the knob's
+// own travel (octaves on a knob in Hz or seconds), held inside its range. That
+// depends on where things stand and not on what was turned last, so a project
+// that saves the knobs, the macros and these lines comes back as it was.
+//
+// `Wiring` is what the lines say: plain data that travels with a patch's
+// values (`ParamValues`). `Gang` is a channel's macros at work: they glide to
+// where they are turned, and their knobs follow, on the cards every sample, on
+// the desk every sixteenth. A channel without macros has no `Gang`.
+
+use crate::song::{strip_comment, Curve, Param, ParseFinite, Shape};
+use crate::voice_manager::ParamValues;
+
+/// Macros in one patch: `macro1` to `macro8` in the parameter table.
+pub const MACROS: usize = 8;
+/// Knobs they can move, all together.
+const WIRES: usize = 24;
+
+/// How long a macro takes to follow the hand, s: no stairs from a controller's
+/// 128 steps, and an eight-a-second wobble in a lane keeps its depth.
+const GLIDE_S: f32 = 0.004;
+
+/// Samples between two turns of a knob that isn't on a card. Those glide by
+/// themselves.
+const DESK_EVERY: u32 = 16;
+
+/// The table's rows for the macros, by slot.
+pub static PARAMS: [Param; MACROS] = [
+    Param::Macro1,
+    Param::Macro2,
+    Param::Macro3,
+    Param::Macro4,
+    Param::Macro5,
+    Param::Macro6,
+    Param::Macro7,
+    Param::Macro8,
+];
+
+/// Whether a patch line is a macro and not `knob value`.
+pub fn is_line(line: &str) -> bool {
+    line.split_whitespace().next() == Some("macro")
+}
+
+/// The name in a macro's line.
+fn name_in(line: &str) -> &str {
+    let head = line.split(':').next().unwrap_or("");
+    head.split_whitespace().nth(1).unwrap_or("")
+}
+
+/// A list of fixed size: a patch is copied on the audio thread.
+#[derive(Clone, Copy, PartialEq)]
+struct Few<T, const N: usize> {
+    items: [T; N],
+    len: usize,
+}
+
+impl<T: Copy, const N: usize> Few<T, N> {
+    const fn new(blank: T) -> Self {
+        Self { items: [blank; N], len: 0 }
+    }
+
+    fn push(&mut self, item: T, what: &str) -> Result<(), String> {
+        let place = self.items.get_mut(self.len).ok_or_else(|| format!("at most {N} {what}"))?;
+        *place = item;
+        self.len += 1;
+        Ok(())
+    }
+}
+
+impl<T, const N: usize> std::ops::Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.items[..self.len]
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Name([u8; 16]);
+
+impl Name {
+    fn new(text: &str) -> Result<Self, String> {
+        let letters = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_';
+        let starts_well = text.as_bytes().first().is_some_and(u8::is_ascii_lowercase);
+        if text.len() > 16 || !starts_well || !text.bytes().all(letters) {
+            return Err(format!("'{text}' can't be a name: small letters, digits and _, 16 at most"));
+        }
+        let mut name = [0; 16];
+        name[..text.len()].copy_from_slice(text.as_bytes());
+        Ok(Name(name))
+    }
+
+    pub fn as_str(&self) -> &str {
+        let len = self.0.iter().position(|&b| b == 0).unwrap_or(16);
+        std::str::from_utf8(&self.0[..len]).unwrap_or("")
+    }
+
+    /// As a host or the window writes it: `hi_mid` is "Hi mid".
+    pub fn title(&self) -> String {
+        let mut title = self.as_str().replace('_', " ");
+        if let Some(first) = title.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        title
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Macro {
+    name: Name,
+    start: f32,
+}
+
+/// `cutoff 200..6000 exp`: one knob on one macro.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Wire {
+    slot: u8,
+    pub param: Param,
+    /// The knob's places with the macro at 0 and at 1.
+    pub from: f32,
+    pub to: f32,
+    /// As written; None is the knob's own taper.
+    curve: Option<Shape>,
+}
+
+impl Wire {
+    /// Where a macro at `at` has the knob.
+    pub fn place(&self, at: f32) -> f32 {
+        let own = if is_log(self.param) { Shape::Exp } else { Shape::Lin };
+        self.curve.unwrap_or(own).interpolate(self.from, self.to, at)
+    }
+
+    /// How far the knob goes when its macro goes from `start` to `at`: octaves
+    /// on a knob in Hz or seconds, else its own unit.
+    fn way(&self, start: f32, at: f32) -> f32 {
+        if at == start {
+            return 0.0;
+        }
+        let (then, now) = (self.place(start), self.place(at));
+        if is_log(self.param) {
+            (now / then).log2()
+        } else {
+            now - then
+        }
+    }
+
+    /// Where the knob is, standing at `stands` and moved by `way`.
+    fn moved(&self, stands: f32, way: f32) -> f32 {
+        if way == 0.0 {
+            return stands;
+        }
+        let (lo, hi) = self.param.accepts();
+        let moved = if is_log(self.param) { stands * way.exp2() } else { stands + way };
+        moved.clamp(lo, hi)
+    }
+}
+
+fn is_log(param: Param) -> bool {
+    param.range().2 == Curve::Log
+}
+
+/// The knobs each card has for itself: `Voice::turn` turns them.
+pub(crate) fn on_card(param: Param) -> bool {
+    use Param as P;
+    matches!(
+        param,
+        P::Cutoff
+            | P::Resonance
+            | P::Drive
+            | P::Saturation
+            | P::HpfCutoff
+            | P::PitchShift
+            | P::Detune
+            | P::Osc1Level
+            | P::Osc2Level
+            | P::Osc3Level
+            | P::Osc2Pitch
+            | P::Osc3Pitch
+            | P::SubLevel
+            | P::PulseWidth
+            | P::OscFm
+            | P::RingAmount
+            | P::KeyTrack
+            | P::Attack
+            | P::Decay
+            | P::Sustain
+            | P::Release
+            | P::FilterEnvAmount
+            | P::FilterAttack
+            | P::FilterDecay
+            | P::FilterSustain
+            | P::FilterRelease
+            | P::VelAmp
+            | P::VelFilter
+            | P::PitchEnv
+            | P::PitchEnvTime
+            | P::ShaperDrive
+            | P::Supersaw
+            | P::SupersawDetune
+            | P::SupersawMix
+            | P::NoiseOsc
+            | P::NoiseCutoff
+            | P::NoiseRes
+    )
+}
+
+/// Why a macro can't move `param`, if it can't.
+fn fixed(param: Param) -> Option<&'static str> {
+    use Param as P;
+    Some(match param {
+        _ if on_card(param) => return None,
+        _ if param.macro_slot().is_some() => "is a macro itself",
+        P::Unison | P::UnisonDetune | P::Spread | P::SpreadCard | P::Glide | P::BendCurve | P::PitchEnvCurve => {
+            "is only read when a note starts"
+        }
+        P::MixSaw | P::MixPulse | P::MixTri | P::MixSine => {
+            "can't move; osc1_level, osc2_level and osc3_level can"
+        }
+        P::LfoRate | P::LfoShape | P::LfoPitch | P::LfoFilter | P::LfoPwm => "can't be moved yet",
+        P::Volume | P::Output | P::Width | P::NoiseLevel => {
+            "belongs to the whole instrument; gain, pan and noise_osc can move"
+        }
+        P::PitchBendSemis | P::ModWheel | P::SustainPedal | P::UiOctave => "belongs to the player's hands",
+        P::Clip | P::Limit | P::LimitCeiling | P::LimitRelease => "belongs to the finished mix",
+        P::Stutter | P::Reverse | P::TapeStop | P::StutterHalve | P::TapeStopCurve => {
+            "starts something that lasts for beats: give it a lane"
+        }
+        _ if param.range().2 == Curve::Step => "is a switch, and a macro turns only what turns smoothly",
+        _ => return None,
+    })
+}
+
+/// What a patch's `macro` lines say.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Wiring {
+    macros: Few<Macro, MACROS>,
+    wires: Few<Wire, WIRES>,
+}
+
+impl Default for Wiring {
+    fn default() -> Self {
+        let wire = Wire { slot: 0, param: Param::Cutoff, from: 0.0, to: 0.0, curve: None };
+        Self {
+            macros: Few::new(Macro { name: Name([0; 16]), start: 0.0 }),
+            wires: Few::new(wire),
+        }
+    }
+}
+
+impl Wiring {
+    /// The macros in a patch's text.
+    pub fn of_patch(text: &str) -> Result<Self, String> {
+        let mut wiring = Self::default();
+        for (no, raw) in text.lines().enumerate() {
+            let line = strip_comment(raw).trim();
+            if is_line(line) {
+                wiring.add(line).map_err(|e| format!("line {}: {e}", no + 1))?;
+            }
+        }
+        Ok(wiring)
+    }
+
+    /// Where every macro starts.
+    pub fn starts(&self) -> [f32; MACROS] {
+        let mut starts = [0.0; MACROS];
+        for (start, m) in starts.iter_mut().zip(self.macros.iter()) {
+            *start = m.start;
+        }
+        starts
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.macros.is_empty()
+    }
+
+    /// Every macro: its parameter, its name and where it starts.
+    pub fn macros(&self) -> impl Iterator<Item = (Param, Name, f32)> + '_ {
+        PARAMS.iter().zip(self.macros.iter()).map(|(&param, m)| (param, m.name, m.start))
+    }
+
+    /// What `param`, a macro, moves.
+    pub fn moves(&self, param: Param) -> impl Iterator<Item = &Wire> {
+        let slot = param.macro_slot();
+        self.wires.iter().filter(move |w| Some(w.slot as usize) == slot)
+    }
+
+    /// The parameter behind the macro called `name`.
+    pub fn find(&self, name: &str) -> Option<Param> {
+        self.macros().find(|(_, n, _)| n.as_str() == name).map(|(param, ..)| param)
+    }
+
+    /// Read `macro NAME [START]: KNOB FROM..TO [CURVE], ...`.
+    pub fn add(&mut self, line: &str) -> Result<(), String> {
+        let usage = "a macro reads `macro growl 0.4: cutoff 200..6000, shaper 0..24`";
+        let (head, list) = line.split_once(':').ok_or(usage)?;
+        let mut words = head.split_whitespace().skip(1);
+        let name = words.next().ok_or(usage)?;
+        let start = match words.next() {
+            Some(word) => number(word)
+                .filter(|x| (0.0..=1.0).contains(x))
+                .ok_or_else(|| format!("'{word}': a macro starts at a number from 0 to 1"))?,
+            None => 0.0,
+        };
+        if words.next().is_some() {
+            return Err(usage.into());
+        }
+        if self.find(name).is_some() {
+            return Err(format!("there is a macro '{name}' already"));
+        }
+        if Param::from_name(name).is_some() {
+            return Err(format!("'{name}' is the name of a knob"));
+        }
+        let slot = self.macros.len() as u8;
+        self.macros.push(Macro { name: Name::new(name)?, start }, "macros in one patch")?;
+        for item in list.split(',').map(str::trim) {
+            let wire = read_wire(slot, item).map_err(|e| format!("macro {name}, `{item}`: {e}"))?;
+            if self.wires.iter().any(|w| w.param == wire.param) {
+                return Err(format!("macro {name}: {} is on a macro already", wire.param.name()));
+            }
+            self.wires.push(wire, "knobs on the macros of one patch")?;
+        }
+        Ok(())
+    }
+
+    /// What reading `line` sets: its macro to the start, and its knobs to the
+    /// places they have there. (A line for a knob further down moves the knob,
+    /// and its range with it.)
+    pub fn settings<'a>(&'a self, line: &str) -> impl Iterator<Item = (Param, f32)> + 'a {
+        let found = self.macros().find(|(_, n, _)| n.as_str() == name_in(line));
+        found.into_iter().flat_map(move |(param, _, start)| {
+            let knobs = self.moves(param).map(move |w| (w.param, w.place(start)));
+            std::iter::once((param, start)).chain(knobs)
+        })
+    }
+
+    /// Only the wires that `keep`, for an engine that renders a part of a
+    /// song.
+    pub(crate) fn only(mut self, keep: impl Fn(Param) -> bool) -> Self {
+        let mut wires = self.wires;
+        wires.len = 0;
+        for &wire in self.wires.iter().filter(|w| keep(w.param)) {
+            wires.items[wires.len] = wire;
+            wires.len += 1;
+        }
+        self.wires = wires;
+        self
+    }
+
+    /// The lines again, with the macros starting where they are: at `at`.
+    pub fn text(&self, at: &[f32; MACROS]) -> String {
+        let mut text = String::new();
+        for ((param, name, _), at) in self.macros().zip(at) {
+            let knobs: Vec<String> = self
+                .moves(param)
+                .map(|w| {
+                    let curve = w.curve.map_or(String::new(), |c| format!(" {}", c.name()));
+                    format!("{} {}..{}{curve}", w.param.name(), w.from, w.to)
+                })
+                .collect();
+            text.push_str(&format!("macro {} {at}: {}\n", name.as_str(), knobs.join(", ")));
+        }
+        text
+    }
+
+    fn start(&self, wire: &Wire) -> f32 {
+        self.macros[wire.slot as usize].start
+    }
+}
+
+fn number(text: &str) -> Option<f32> {
+    text.parse_finite::<f32>().ok()
+}
+
+fn read_wire(slot: u8, item: &str) -> Result<Wire, String> {
+    let mut words = item.split_whitespace();
+    let knob = words.next().ok_or("a knob is missing")?;
+    let param = Param::from_name(knob).ok_or_else(|| format!("there is no knob '{knob}'"))?;
+    if let Some(why) = fixed(param) {
+        return Err(format!("{knob} {why}"));
+    }
+    let range = words.next().unwrap_or("");
+    let (from, to) = range
+        .split_once("..")
+        .and_then(|(from, to)| Some((number(from)?, number(to)?)))
+        .ok_or_else(|| format!("from where to where? `{knob} {}..{}`", param.range().0, param.range().1))?;
+    let (lo, hi) = param.accepts();
+    if !(lo..=hi).contains(&from) || !(lo..=hi).contains(&to) {
+        return Err(format!("{knob} goes from {lo} to {hi}"));
+    }
+    let curve = match words.next() {
+        Some(word) => {
+            let curve = Shape::from_name(word);
+            Some(curve.ok_or_else(|| format!("'{word}' is no curve: lin, exp, log, smooth or step"))?)
+        }
+        None => None,
+    };
+    match words.next() {
+        Some(word) => Err(format!("what is '{word}'? Between two knobs there is a comma")),
+        None => Ok(Wire { slot, param, from, to, curve }),
+    }
+}
+
+/// Where `param` is heard: where it stands in `p`, moved by the macro it is
+/// on. What a saved patch writes down and a window draws.
+pub fn heard(p: &ParamValues, param: Param) -> Option<f32> {
+    let stands = param.read(p)?;
+    let wire = p.wiring.wires.iter().find(|w| w.param == param);
+    Some(wire.map_or(stands, |w| {
+        w.moved(stands, w.way(p.wiring.start(w), p.macros[w.slot as usize]))
+    }))
+}
+
+/// A channel's macros at work.
+pub(crate) struct Gang {
+    pub channel: u16,
+    wiring: Wiring,
+    /// Where the macros are turned to, and where they are on the way there.
+    want: [f32; MACROS],
+    now: [f32; MACROS],
+    ways: [f32; WIRES],
+    /// Where the knobs stand that no patch value holds, and what each was
+    /// turned to last.
+    stands: [f32; WIRES],
+    turned: [f32; WIRES],
+    glide: f32,
+    /// Something was turned since the last sample.
+    stale: bool,
+    gliding: bool,
+    count: u32,
+}
+
+impl Gang {
+    pub fn new(channel: u16, p: &ParamValues, sample_rate: f32) -> Self {
+        let wiring = p.wiring.only(|param| channel == 0 || param.reaches_track(channel));
+        let mut gang = Self {
+            channel,
+            wiring,
+            want: p.macros,
+            now: p.macros,
+            ways: [0.0; WIRES],
+            stands: [0.0; WIRES],
+            turned: [f32::NAN; WIRES],
+            glide: crate::smoothing::approach(GLIDE_S, sample_rate),
+            stale: true,
+            gliding: false,
+            count: 0,
+        };
+        for (stands, wire) in gang.stands.iter_mut().zip(wiring.wires.iter()) {
+            *stands = wire.place(wiring.start(wire));
+        }
+        gang.measure();
+        gang
+    }
+
+    /// A macro is turned; `at_once` if nothing has sounded yet.
+    pub fn turn(&mut self, slot: usize, value: f32, at_once: bool) {
+        self.want[slot] = value;
+        self.gliding = true;
+        if at_once {
+            self.now[slot] = value;
+            self.measure();
+        }
+    }
+
+    /// A knob of this channel is turned: it may be one of ours, and turning
+    /// one can set its neighbours again. True if it is ours and only we know
+    /// where it stands, so that `knob` is what turns it.
+    pub fn notice(&mut self, param: Param, value: f32) -> bool {
+        self.stale = true;
+        self.turned = [f32::NAN; WIRES];
+        match self.wiring.wires.iter().position(|w| w.param == param) {
+            Some(i) if !self.is_kept(param) => {
+                self.stands[i] = value;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// No macro moves anything any more: `knob` puts every knob back where it
+    /// stands.
+    pub fn rest(&mut self) {
+        self.ways = [0.0; WIRES];
+        self.turned = [f32::NAN; WIRES];
+        self.count = 1;
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.stale || self.gliding
+    }
+
+    /// One sample further.
+    pub fn step(&mut self) {
+        if self.stale {
+            self.count = 0;
+        }
+        self.stale = false;
+        if self.gliding {
+            // (the knobs off the cards get their last turn with the macro at rest)
+            let resting = self.now == self.want;
+            self.gliding = !(resting && self.count % DESK_EVERY == 0);
+            for (now, want) in self.now.iter_mut().zip(self.want) {
+                let gap = want - *now;
+                *now = if gap.abs() < 1e-5 { want } else { *now + gap * self.glide };
+            }
+            self.measure();
+        }
+        self.count = self.count.wrapping_add(1);
+    }
+
+    fn measure(&mut self) {
+        for (way, wire) in self.ways.iter_mut().zip(self.wiring.wires.iter()) {
+            *way = wire.way(self.wiring.start(wire), self.now[wire.slot as usize]);
+        }
+    }
+
+    /// How many knobs hang on these macros.
+    pub fn knobs(&self) -> usize {
+        self.wiring.wires.len()
+    }
+
+    /// Knob `i`, if it has to be turned after this step: where to. `p` says
+    /// where the channel's knobs stand.
+    pub fn knob(&mut self, i: usize, p: Option<&ParamValues>) -> Option<(Param, f32)> {
+        let wire = self.wiring.wires[i];
+        if !on_card(wire.param) && self.count.wrapping_sub(1) % DESK_EVERY != 0 {
+            return None;
+        }
+        let stands = p.filter(|_| self.is_kept(wire.param)).and_then(|p| wire.param.read(p));
+        let value = wire.moved(stands.unwrap_or(self.stands[i]), self.ways[i]);
+        if value == self.turned[i] {
+            return None;
+        }
+        self.turned[i] = value;
+        Some((wire.param, value))
+    }
+
+    /// Whether the channel's patch values hold `param`: the panel has all of
+    /// its own in there, a track the cards'.
+    fn is_kept(&self, param: Param) -> bool {
+        on_card(param) || (self.channel == 0 && param.read(&ParamValues::default()).is_some())
+    }
+
+    /// `p` with the cards' knobs where the macros have them now, for a note
+    /// that starts.
+    pub fn heard(&self, p: &ParamValues) -> ParamValues {
+        let mut heard = *p;
+        for (wire, &way) in self.wiring.wires.iter().zip(&self.ways) {
+            if way != 0.0 && on_card(wire.param) {
+                if let Some(stands) = wire.param.read(p) {
+                    wire.param.apply_to_snapshot(&mut heard, wire.moved(stands, way));
+                }
+            }
+        }
+        heard
+    }
+}
+
+#[cfg(test)]
+mod tests;

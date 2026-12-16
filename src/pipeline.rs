@@ -186,6 +186,7 @@ impl Graph {
                 *next_event += 1;
                 fired = true;
             }
+            vm.turn_macros();
             fired
         };
         match stage.kind {

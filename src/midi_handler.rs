@@ -213,7 +213,9 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
         MidiMessage::ProgramChange { program } => {
             let bank = crate::patch::FACTORY;
             if let Some((name, text)) = bank.get(program.as_int() as usize) {
-                match crate::patch::apply(&mut vm.lock(), text) {
+                let mut vm = vm.lock();
+                vm.set_macros(0, Default::default());
+                match crate::patch::apply(&mut vm, text) {
                     Ok(()) => println!("Program change: {}", name),
                     Err(e) => eprintln!("Program change to '{}' failed: {}", name, e),
                 }
