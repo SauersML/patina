@@ -50,7 +50,10 @@
 //                                # 1 = silence at the dip), keyed by every
 //                                # kick, or by `duck_from=TRACK` (that
 //                                # track's notes) / `duck_from=TRACK.BD`
-//                                # (one drum voice, or one note, of it) /
+//                                # (one drum voice, or one note, of it) or
+//                                # several, each with its share of duck=
+//                                # (kick.BD,kick.SD@0.6; the deepest dip
+//                                # counts) /
 //                                # `duck_from=TRACK.onset` (that track's
 //                                # audio: an onset detector on its raw
 //                                # output, so a gain=0 track or a bus can
@@ -1070,7 +1073,7 @@ pub struct Bounce {
 /// The mixer-strip routing a song's track lines declare.
 #[derive(Default)]
 pub struct SongMix {
-    /// `duck_from=`: (keyed strip's channel, its key).
+    /// `duck_from=`: (keyed strip's channel, one of its keys).
     pub duck_keys: Vec<(u16, crate::voice_manager::DuckKey)>,
     /// `shape=`: (channel, its tempo-synced volume shaper).
     pub shapers: Vec<(u16, crate::inserts::Shaper)>,
@@ -1392,7 +1395,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
         vm.set_bus(*bus, members);
     }
     for &(channel, key) in &song.mix.duck_keys {
-        vm.set_duck_key(channel, key);
+        vm.add_duck_key(channel, key);
     }
     for &channel in &song.mix.duck_lists {
         vm.set_duck_listed(channel);
@@ -4169,62 +4172,36 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
 
     // `duck_from=NAME` keys a strip off every note of track NAME;
     // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH) or one
-    // note of it
-    for (line_no, channel, spec) in duck_from {
-        let e = |m: String| format!("line {}: duck_from={}: {}", line_no + 1, spec, m);
-        let (name, part) = match spec.split_once('.') {
-            Some((n, p)) => (n, Some(p)),
-            None => (spec.as_str(), None),
-        };
-        let source = track_channels
-            .iter()
-            .find(|(t, _)| t == name)
-            .map(|(_, c)| *c)
-            .ok_or_else(|| e(format!("no track named '{}'", name)))?;
-        let onset = part == Some("onset");
-        if source == crate::voice_manager::MIX_CHANNEL {
-            return Err(e("the mix cannot key a duck; key off a track or a bus".into()));
-        }
-        if crate::voice_manager::bus_for_channel(source).is_some() && !onset {
-            return Err(e(format!(
-                "'{}' is a bus, which plays no notes: key off one of its tracks, or \
-                 off its audio with duck_from={}.onset",
-                name, name
-            )));
-        }
-        if source == channel && onset {
-            return Err(e("a strip cannot duck off its own onsets".into()));
-        }
-        use crate::voice_manager::{DuckKey, KeyFilter};
-        let filter = match part {
-            None => KeyFilter::Any,
-            Some("onset") => KeyFilter::Onset,
-            Some(p) => {
-                let kit = crate::drums::kit_for_channel(source);
-                let drum = kit.map_or(Ok(None), |_| drum_named(p)).map_err(&e)?;
-                match drum {
-                    Some(voice) => KeyFilter::Drum(voice),
-                    None => KeyFilter::Note(parse_note(p).map_err(&e)?),
-                }
+    // note of it; `duck_from=A,B@0.6` off several, B at 0.6 of `duck=`
+    for (line_no, channel, spec) in &duck_from {
+        // a strip's later duck_from= stands in for its earlier one
+        mix.duck_keys.retain(|(c, _)| c != channel);
+        for name in spec.split(',') {
+            let e = |m: String| format!("line {}: duck_from={}: {}", line_no + 1, spec, m);
+            let key = parse_duck_key(name, *channel, &track_channels).map_err(e)?;
+            let same = |(c, k): &(u16, crate::voice_manager::DuckKey)| {
+                c == channel && (k.channel, k.filter) == (key.channel, key.filter)
+            };
+            if mix.duck_keys.iter().any(same) {
+                return Err(e(format!("'{name}' is there twice")));
             }
-        };
-        mix.duck_keys.push((
-            channel,
-            DuckKey {
-                channel: source,
-                filter,
-            },
-        ));
+            mix.duck_keys.push((*channel, key));
+        }
     }
 
-    // A listed or onset key with no depth anywhere dips nothing
+    // A listed or onset key, or one with its share of the depth, dips
+    // nothing with no depth anywhere
     let keyed = mix.duck_lists.iter().copied().chain(
         mix.duck_keys
             .iter()
-            .filter(|(_, k)| k.filter == crate::voice_manager::KeyFilter::Onset)
+            .filter(|(_, k)| {
+                k.filter == crate::voice_manager::KeyFilter::Onset || k.depth < 1.0
+            })
             .map(|(c, _)| *c),
     );
-    for channel in keyed.collect::<Vec<u16>>() {
+    let mut keyed: Vec<u16> = keyed.collect();
+    keyed.dedup();
+    for channel in keyed {
         let deep = events.iter().any(|(_, _, k)| {
             matches!(k, EventKind::Param { param: Param::DuckAmount, value, channel: c }
                 if *c == channel && *value > 0.0)
@@ -5344,6 +5321,62 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// One of `duck_from=`'s keys for the strip on `channel`: `NAME`, `NAME.X`
+/// (a drum voice or a note) or `NAME.onset`, and `@0.6` for its share of the
+/// strip's depth.
+fn parse_duck_key(
+    spec: &str,
+    channel: u16,
+    track_channels: &[(String, u16)],
+) -> Result<crate::voice_manager::DuckKey, String> {
+    use crate::voice_manager::{DuckKey, KeyFilter};
+    let (source, depth) = match spec.split_once('@') {
+        None => (spec, 1.0),
+        Some((source, d)) => match d.parse_finite::<f32>() {
+            Ok(depth) if depth > 0.0 && depth <= 1.0 => (source, depth),
+            _ => {
+                return Err(format!("'{spec}': '@{d}' is no share of duck= (over 0, to 1)"));
+            }
+        },
+    };
+    let (name, part) = match source.split_once('.') {
+        Some((n, p)) => (n, Some(p)),
+        None => (source, None),
+    };
+    let source = track_channels
+        .iter()
+        .find(|(t, _)| t == name)
+        .map(|(_, c)| *c)
+        .ok_or_else(|| format!("no track named '{}'", name))?;
+    let onset = part == Some("onset");
+    if source == crate::voice_manager::MIX_CHANNEL {
+        return Err("the mix cannot key a duck; key off a track or a bus".into());
+    }
+    if crate::voice_manager::bus_for_channel(source).is_some() && !onset {
+        return Err(format!(
+            "'{}' is a bus, which plays no notes: key off one of its tracks, or \
+             off its audio with duck_from={}.onset",
+            name, name
+        ));
+    }
+    if source == channel && onset {
+        return Err("a strip cannot duck off its own onsets".into());
+    }
+    let filter = match part {
+        None => KeyFilter::Any,
+        Some("onset") => KeyFilter::Onset,
+        Some(p) => {
+            let kit = crate::drums::kit_for_channel(source);
+            let drum = kit.map_or(Ok(None), |_| drum_named(p))?;
+            match drum {
+                Some(voice) => KeyFilter::Drum(voice),
+                None => KeyFilter::Note(parse_note(p)?),
+            }
+        }
+    };
+    Ok(DuckKey { channel: source, filter, depth })
 }
 
 /// The most hits one `duck_at=` list expands to.

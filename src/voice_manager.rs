@@ -504,7 +504,8 @@ pub type ChannelMap<V> = HashMap<u16, V, BuildHasherDefault<ChannelHasher>>;
 /// echo, reverb and chorus. `duck` is the sidechain: a key trigger (every
 /// kick, or the notes of the track named by `duck_from=`) runs the
 /// envelope through attack, hold and release, and the strip's gain dips
-/// by `duck * env`.
+/// by `duck * env`. With several keys, each as deep as it says, the
+/// deepest counts at every moment.
 #[derive(Clone)]
 pub struct ChannelMix {
     pub gain: f32,
@@ -516,10 +517,11 @@ pub struct ChannelMix {
     /// The send into the granular send engine (`gran_send=`).
     pub gran_send: f32,
     pub duck: f32,
-    duck_decay: f32,
+    duck_times: DuckTimes,
     cur_gain: f32,
     cur_pan: f32,
-    duck_env: f32,
+    /// Fired by the kick, the listed hits, and every key at full depth.
+    duck_env: DuckEnv,
     /// No note has played on this channel yet. While that holds, a fader
     /// or pan move lands where it is set instead of gliding there from
     /// unity: the de-zipper is for moves under sound, and gliding from 1
@@ -527,21 +529,14 @@ pub struct ChannelMix {
     /// it) through at full level. A strip first set after its channel has
     /// played still glides from unity, where the channel stood.
     fresh: bool,
-    /// Per-sample rise of the duck envelope (0 = it snaps to full, the
-    /// kick duck's original behavior).
-    duck_attack_step: f32,
-    /// Samples the envelope holds at full before it releases.
-    duck_hold: u32,
-    duck_hold_left: u32,
-    duck_stage: DuckStage,
-    /// What keys the duck: None = every kit's kick.
-    duck_key: Option<DuckKey>,
+    /// What it takes off the gain this sample, worked out once by
+    /// `advance_duck`: `duck` times the deepest envelope.
+    dip: f32,
+    /// What keys the duck: none = every kit's kick.
+    duck_keys: Vec<KeyedDuck>,
     /// `duck_at=` hits key it (the song's DuckHit events), so the kick
     /// does not unless `duck_from=` asks.
     duck_listed: bool,
-    /// `duck_from=TRACK.onset`: the transient detector on that channel's
-    /// raw output (read from its tap, one sample late).
-    duck_onset: Option<Box<crate::inserts::OnsetDetector>>,
     /// The strip's own compressor (`comp=`), out when None.
     comp: Option<Box<crate::buscomp::BusComp>>,
     /// Its threshold (0 = out) and any knob a song has turned on it.
@@ -594,6 +589,86 @@ enum DuckStage {
     Release,
 }
 
+/// The times all of a strip's duck envelopes keep.
+#[derive(Clone, Copy)]
+struct DuckTimes {
+    /// Rise per sample (0 = it snaps to full, the kick duck's original
+    /// behavior).
+    attack_step: f32,
+    /// Samples it holds at full before it releases.
+    hold: u32,
+    decay: f32,
+}
+
+#[derive(Clone, Copy)]
+struct DuckEnv {
+    level: f32,
+    stage: DuckStage,
+    hold_left: u32,
+}
+
+impl DuckEnv {
+    fn new() -> Self {
+        Self { level: 0.0, stage: DuckStage::Release, hold_left: 0 }
+    }
+
+    /// A key trigger: run the envelope from where it stands.
+    fn trigger(&mut self, times: DuckTimes) {
+        if times.attack_step > 0.0 {
+            self.stage = DuckStage::Attack;
+        } else {
+            self.level = 1.0;
+            self.start_hold(times);
+        }
+    }
+
+    fn start_hold(&mut self, times: DuckTimes) {
+        if times.hold > 0 {
+            self.stage = DuckStage::Hold;
+            self.hold_left = times.hold;
+        } else {
+            self.stage = DuckStage::Release;
+        }
+    }
+
+    /// One sample.
+    #[inline]
+    fn advance(&mut self, times: DuckTimes) {
+        match self.stage {
+            DuckStage::Release => {
+                self.level = crate::smoothing::flush(self.level * times.decay);
+            }
+            DuckStage::Attack => {
+                self.level += times.attack_step;
+                if self.level >= 1.0 {
+                    self.level = 1.0;
+                    self.start_hold(times);
+                }
+            }
+            DuckStage::Hold => {
+                if self.hold_left > 0 {
+                    self.hold_left -= 1;
+                } else {
+                    self.stage = DuckStage::Release;
+                    self.level *= times.decay;
+                }
+            }
+        }
+    }
+}
+
+/// One of a strip's sidechain keys at work.
+#[derive(Clone)]
+struct KeyedDuck {
+    key: DuckKey,
+    /// Its own envelope, unless it dips all the way: then it fires the
+    /// strip's.
+    env: Option<DuckEnv>,
+    /// `duck_from=TRACK.onset`: the transient detector on that channel's
+    /// raw output (read from its tap, one sample late).
+    onset: Option<Box<crate::inserts::OnsetDetector>>,
+}
+
 /// A track that lost sound to the voice cap: a new note found every voice
 /// card (or every tape head) sounding and took one (see
 /// `VoiceManager::voice_steals`). Recorded per track whose sound was cut.
@@ -613,12 +688,15 @@ pub struct VoiceSteal {
     pub tails: u32,
 }
 
-/// A strip's sidechain key (`duck_from=`): the note-ons of one channel,
-/// optionally only one drum voice or one note of it.
+/// One of a strip's sidechain keys (`duck_from=`): the note-ons of one
+/// channel, optionally only one drum voice or one note of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DuckKey {
     pub channel: u16,
     pub filter: KeyFilter,
+    /// Its share of the strip's `duck=` (over 0, to 1), however hard the
+    /// note is struck.
+    pub depth: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -696,18 +774,18 @@ impl ChannelMix {
             echo_send: 0.0,
             gran_send: 0.0,
             duck: 0.0,
-            duck_decay: duck_decay_for(0.18, sample_rate),
+            duck_times: DuckTimes {
+                attack_step: 0.0,
+                hold: 0,
+                decay: duck_decay_for(0.18, sample_rate),
+            },
             cur_gain: 1.0,
             cur_pan: 0.0,
-            duck_env: 0.0,
+            duck_env: DuckEnv::new(),
+            dip: 0.0,
             fresh: true,
-            duck_attack_step: 0.0,
-            duck_hold: 0,
-            duck_hold_left: 0,
-            duck_stage: DuckStage::Release,
-            duck_key: None,
+            duck_keys: Vec::new(),
             duck_listed: false,
-            duck_onset: None,
             comp: None,
             comp_threshold: 0.0,
             comp_knobs: StripCompKnobs::default(),
@@ -801,48 +879,38 @@ impl ChannelMix {
             || self.image.is_some()
     }
 
-    /// A key trigger: run the duck envelope from where it stands.
+    /// The kick, or a listed hit: the strip's duck fires.
     fn trigger_duck(&mut self) {
-        if self.duck_attack_step > 0.0 {
-            self.duck_stage = DuckStage::Attack;
-        } else {
-            self.duck_env = 1.0;
-            self.start_hold();
+        self.duck_env.trigger(self.duck_times);
+    }
+
+    /// Fire the duck of every key that `hears`.
+    #[inline]
+    fn key_duck(&mut self, mut hears: impl FnMut(&mut KeyedDuck) -> bool) {
+        for k in &mut self.duck_keys {
+            if hears(k) {
+                k.env.as_mut().unwrap_or(&mut self.duck_env).trigger(self.duck_times);
+            }
         }
     }
 
-    fn start_hold(&mut self) {
-        if self.duck_hold > 0 {
-            self.duck_stage = DuckStage::Hold;
-            self.duck_hold_left = self.duck_hold;
-        } else {
-            self.duck_stage = DuckStage::Release;
-        }
-    }
-
-    /// One sample of the duck envelope.
+    /// One sample of the duck envelopes.
     #[inline]
     fn advance_duck(&mut self) {
-        match self.duck_stage {
-            DuckStage::Release => {
-                self.duck_env = crate::smoothing::flush(self.duck_env * self.duck_decay);
-            }
-            DuckStage::Attack => {
-                self.duck_env += self.duck_attack_step;
-                if self.duck_env >= 1.0 {
-                    self.duck_env = 1.0;
-                    self.start_hold();
-                }
-            }
-            DuckStage::Hold => {
-                if self.duck_hold_left > 0 {
-                    self.duck_hold_left -= 1;
-                } else {
-                    self.duck_stage = DuckStage::Release;
-                    self.duck_env *= self.duck_decay;
-                }
-            }
+        self.duck_env.advance(self.duck_times);
+        for env in self.duck_keys.iter_mut().filter_map(|k| k.env.as_mut()) {
+            env.advance(self.duck_times);
         }
+        self.dip = self.duck * self.duck_dip();
+    }
+
+    /// How far the strip is ducked, 0..1 of its `duck`: the deepest key.
+    #[inline]
+    fn duck_dip(&self) -> f32 {
+        self.duck_keys.iter().fold(self.duck_env.level, |dip, k| match &k.env {
+            Some(env) => dip.max(k.key.depth * env.level),
+            None => dip,
+        })
     }
 
     /// One sample of the volume shaper at song beat `beat`.
@@ -1042,7 +1110,7 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(x) = m.xmod.as_mut() {
         x.tap = (l, r);
     }
-    let mut g = m.cur_gain * (1.0 - m.duck * m.duck_env);
+    let mut g = m.cur_gain * (1.0 - m.dip);
     if let Some(sh) = m.shaper.as_ref() {
         g *= sh.1;
     }
@@ -1932,15 +2000,15 @@ impl VoiceManager {
             P::EchoSend => m.echo_send = value,
             P::GranSend => m.gran_send = value,
             P::DuckAmount => m.duck = value,
-            P::DuckRelease => m.duck_decay = duck_decay_for(value, sr),
+            P::DuckRelease => m.duck_times.decay = duck_decay_for(value, sr),
             P::DuckAttack => {
-                m.duck_attack_step = if value > 0.0 {
+                m.duck_times.attack_step = if value > 0.0 {
                     1.0 / (value * sr)
                 } else {
                     0.0
                 }
             }
-            P::DuckHold => m.duck_hold = (value * sr).round() as u32,
+            P::DuckHold => m.duck_times.hold = (value * sr).round() as u32,
             P::TrackComp | P::CompThreshold => m.set_comp(value, sr),
             P::CompRatio => {
                 m.comp_knobs.ratio = Some(value);
@@ -2333,22 +2401,20 @@ impl VoiceManager {
         })
     }
 
-    /// Key a strip's duck off another channel's note-ons (`duck_from=`)
-    /// instead of every kit's kick.
-    pub fn set_duck_key(&mut self, channel: u16, key: DuckKey) {
-        let sr = self.sample_rate;
-        let m = self.strip_mut(channel);
-        m.duck_key = Some(key);
-        if key.filter == KeyFilter::Onset {
-            m.duck_onset = Some(Box::new(crate::inserts::OnsetDetector::new(sr)));
-            if !self.taps.iter().any(|t| t.channel == key.channel) {
-                self.taps.push(Tap {
-                    channel: key.channel,
-                    cur: (0.0, 0.0),
-                    prev: (0.0, 0.0),
-                });
-            }
+    /// Key a strip's duck off another channel's note-ons (`duck_from=`),
+    /// next to the keys it has, instead of every kit's kick.
+    pub fn add_duck_key(&mut self, channel: u16, key: DuckKey) {
+        let onset = (key.filter == KeyFilter::Onset)
+            .then(|| Box::new(crate::inserts::OnsetDetector::new(self.sample_rate)));
+        if onset.is_some() && !self.taps.iter().any(|t| t.channel == key.channel) {
+            self.taps.push(Tap {
+                channel: key.channel,
+                cur: (0.0, 0.0),
+                prev: (0.0, 0.0),
+            });
         }
+        let env = (key.depth < 1.0).then(DuckEnv::new);
+        self.strip_mut(channel).duck_keys.push(KeyedDuck { key, env, onset });
     }
 
     /// The strip's duck fires on the song's listed hits (`duck_at=`), not
@@ -2558,9 +2624,7 @@ impl VoiceManager {
             }
         }
         for m in self.channel_mix.values_mut() {
-            if m.duck_key.map_or(false, |k| k.hears(channel, hit.note)) {
-                m.trigger_duck();
-            }
+            m.key_duck(|k| k.key.hears(channel, hit.note));
         }
         if let Some(slot) = slot_for_channel(channel) {
             if let Some((victim, held)) = self.sampler.slice_on(slot, hit) {
@@ -2580,9 +2644,7 @@ impl VoiceManager {
         }
         // `duck_from=` keys: any strip keyed off this channel's notes
         for m in self.channel_mix.values_mut() {
-            if m.duck_key.map_or(false, |k| k.hears(channel, note)) {
-                m.trigger_duck();
-            }
+            m.key_duck(|k| k.key.hears(channel, note));
         }
         // The rhythm section is not a keyboard voice: a kit-channel note
         // is a trigger pulse onto that kit's 909 board's trigger bus,
@@ -2598,7 +2660,7 @@ impl VoiceManager {
             // nothing in the host it was most needed in.
             if DrumVoice::for_note(note) == Some(DrumVoice::Kick) {
                 for m in self.channel_mix.values_mut() {
-                    if m.duck > 0.0 && m.duck_key.is_none() && !m.duck_listed {
+                    if m.duck > 0.0 && m.duck_keys.is_empty() && !m.duck_listed {
                         m.trigger_duck();
                     }
                 }
@@ -3717,17 +3779,18 @@ impl VoiceManager {
             m.cur_gain += (m.gain - m.cur_gain) * knob_k;
             m.cur_pan += (m.pan - m.cur_pan) * knob_k;
             // an onset key hears its source's last whole sample
-            if let (Some(d), Some(k)) = (m.duck_onset.as_mut(), m.duck_key) {
+            let taps = &self.taps;
+            m.key_duck(|k| {
                 const TO_BUS: f32 = 0.7 / PROGRAM_V;
-                let (l, r) = self
-                    .taps
+                let Some(d) = k.onset.as_mut() else {
+                    return false;
+                };
+                let (l, r) = taps
                     .iter()
-                    .find(|t| t.channel == k.channel)
+                    .find(|t| t.channel == k.key.channel)
                     .map_or((0.0, 0.0), |t| t.prev);
-                if d.step(0.5 * (l + r) * TO_BUS) {
-                    m.trigger_duck();
-                }
-            }
+                d.step(0.5 * (l + r) * TO_BUS)
+            });
             m.advance_duck();
             m.advance_shaper(beat);
         }
@@ -4041,7 +4104,7 @@ impl VoiceManager {
         let mix_gain = match self.mix_strip {
             true => self.channel_mix.get_mut(&MIX_CHANNEL).map(|m| {
                 m.fresh = false;
-                let mut g = m.cur_gain * (1.0 - m.duck * m.duck_env);
+                let mut g = m.cur_gain * (1.0 - m.dip);
                 if let Some(sh) = m.shaper.as_ref() {
                     g *= sh.1;
                 }
