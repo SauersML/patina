@@ -313,6 +313,7 @@ impl SynthUI {
         self.keep_changes();
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
+            vm.program = None; // a program change from before the click
             self.patch = Some(Chosen {
                 name: name.to_string(),
                 text: text.to_string(),
@@ -323,15 +324,28 @@ impl SynthUI {
         }
     }
 
-    /// Before another patch takes its place: keep the one that plays, if
-    /// somebody has changed it.
+    /// A MIDI program change has loaded the factory's patch at `place`, which
+    /// put the knobs as `set` says.
+    fn follow_program(&mut self, place: usize, set: ParamValues) {
+        self.keep_changes();
+        let (name, text) = crate::patch::FACTORY[place];
+        self.patch = Some(Chosen {
+            name: name.to_string(),
+            text: text.to_string(),
+            set,
+        });
+    }
+
+    /// Before another patch takes its place: keep the one that played, if
+    /// somebody had changed it. The engine may already have the next one, so
+    /// this is as the last look at it found the knobs.
     fn keep_changes(&mut self) {
         let Some(patch) = &self.patch else { return };
         if self.patch_untouched() {
             return;
         }
         let began = shelf::began(&patch.name).to_string();
-        let text = crate::patch::serialize(&self.voice_manager.lock().params);
+        let text = crate::patch::serialize(&self.display.params);
         self.kept.retain(|(other, _)| *other != began);
         self.kept.push((began, text));
     }
@@ -431,7 +445,11 @@ impl SynthUI {
         // A display refresh never waits for an audio buffer. Retain the
         // previous snapshot when audio owns the engine; controls and notes
         // still use their normal write path when the player interacts.
-        if let Some(vm) = self.voice_manager.try_lock() {
+        let engine = Arc::clone(&self.voice_manager);
+        if let Some(mut vm) = engine.try_lock() {
+            if let Some((place, set)) = vm.program.take() {
+                self.follow_program(place, set);
+            }
             self.display.capture(&vm);
             *self.engine.shown.lock() = vm.params;
         }
@@ -1548,6 +1566,46 @@ mod tests {
         // Left as it is, it stays, and there is only one of it
         ui.select_patch(next, next_text);
         assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + 1);
+    }
+
+    #[test]
+    fn a_program_change_is_followed_like_a_click() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(Arc::clone(&vm));
+        let ctx = egui::Context::default();
+        let look = |ui: &mut SynthUI| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| ui.update(ctx));
+        };
+        // As the MIDI handler does it
+        let program = |place: usize| {
+            let mut vm = vm.lock();
+            crate::patch::load(&mut vm, crate::patch::FACTORY[place].1).unwrap();
+            vm.program = Some((place, vm.params));
+        };
+        let playing = |ui: &SynthUI, place: usize| {
+            let (name, text) = crate::patch::FACTORY[place];
+            ui.is_chosen(name, text) && ui.patch_untouched()
+        };
+
+        Param::Cutoff.apply(&mut vm.lock(), 432.0);
+        look(&mut ui);
+        program(2);
+        look(&mut ui);
+        assert!(playing(&ui, 2));
+        let (began, text) = &ui.kept[0];
+        assert_eq!(began, crate::patch::FACTORY[0].0);
+        assert!(text.contains("cutoff 432"), "what was changed is kept");
+
+        // A click after it counts, not the program
+        program(3);
+        let (name, text) = crate::patch::FACTORY[1];
+        ui.select_patch(name, text);
+        look(&mut ui);
+        assert!(playing(&ui, 1));
     }
 
     #[test]
