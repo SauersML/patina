@@ -2826,9 +2826,9 @@ impl VoiceManager {
         }
     }
 
-    /// An LFO that counts beats begins again with a note struck from
-    /// silence, at its low end: the wobble starts with the note, on keys as
-    /// in a song. A slurred note or a chord's next one leaves it running,
+    /// An LFO that counts beats begins again, at its low end, with a note
+    /// struck while no other key is down (cards still fading jump with it):
+    /// the wobble starts with the note, on keys as in a song. A slurred note or a chord's next one leaves it running,
     /// and so does everything when the rate is in Hz.
     fn restart_beat_lfo(&mut self, channel: u16) {
         match self.channel_lfos.get_mut(&channel) {
