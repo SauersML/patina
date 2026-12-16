@@ -4,6 +4,7 @@
 use patina::{
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
+    guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
     song::Param,
@@ -150,4 +151,49 @@ fn a_piano_never_allocates_while_it_plays() {
     }
     assert!(peak > 0.001, "workload must produce audio");
     assert_eq!(ALLOCATIONS.get() - before, 0, "the piano allocated while it played");
+}
+
+/// A guitar strums, picks, hammers on, slides, bends and mutes in the callback.
+#[test]
+fn a_guitar_never_allocates_while_it_plays() {
+    let spec = GuitarSpec {
+        preset: patina::guitar::presets::Preset::Steel,
+        tuning: [64.0, 59.0, 55.0, 50.0, 45.0, 40.0],
+        capo: 0,
+        gauge6: Default::default(),
+        mics: None,
+        body_size: 1.0,
+        human: Default::default(),
+    };
+    let mut guitar = GuitarInstrument::new(&spec, 48_000.0);
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    for beat in 0..60usize {
+        let s = (beat % 6) as u8;
+        let fret = (beat % 9) as f32;
+        guitar.set_param(Param::GtrPalm, (beat % 4) as f32 / 6.0);
+        match beat % 5 {
+            0 => guitar.event(&GtrEvent::Strum { frets: [Some(fret), Some(1.0), Some(0.0), Some(2.0), Some(3.0), None], vel: 0.8, up: beat % 2 == 0, top: 6, chuck: beat % 15 == 0 }),
+            1 => guitar.event(&GtrEvent::Fret { s, fret: fret + 2.0, how: FretMove::Hammer }),
+            2 => guitar.event(&GtrEvent::Slide { s, fret: fret + 1.0, secs: 0.05 }),
+            3 => {
+                guitar.event(&GtrEvent::Fret { s, fret: 0.0, how: FretMove::Place });
+                guitar.event(&GtrEvent::Pluck { s, vel: 0.7, up: false, dead: false, harm: Some(12.0), palm: 0.0 });
+            }
+            _ => guitar.event(&GtrEvent::Bend { s, semis: 1.0, secs: 0.03 }),
+        }
+        // (not over a harmonic: the finger would come down under it)
+        if beat % 5 != 3 {
+            guitar.note_on(52 + (beat * 7 % 24) as u8, 0.6);
+        }
+        if beat % 6 == 5 {
+            guitar.event(&GtrEvent::Damp { s: 255, how: DampHow::Palm });
+        }
+        for _ in 0..1_000 {
+            let (l, r) = black_box(guitar.render());
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "the guitar allocated while it played");
 }
