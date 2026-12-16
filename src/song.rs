@@ -71,7 +71,8 @@
 //                                # `duck_at=4,8,12.5,16..32/0.5,DROP..DROP.end`
 //                                # (beats, sections, A..B/step ranges);
 //                                # duck_attack= duck_hold= (seconds; 0 =
-//                                # snap / no hold) and duck_release= (the
+//                                # snap, or 5 ms behind a level / no
+//                                # hold) and duck_release= (the
 //                                # time constant back to full).
 //                                # shape=pump|saw|ramp|sine|square|tri or
 //                                # shape=x.x.xx.x (a trance gate: x open,
