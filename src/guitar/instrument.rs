@@ -14,8 +14,15 @@ use crate::rng::Rng;
 use crate::song::Param;
 
 /// Volts on the bus per pascal of sound pressure at the microphones (1 m):
-/// a mezzo-forte strum sits near one oscillator's level.
-pub(crate) const VOLTS_PER_PA: f64 = 6.0;
+/// a mezzo-forte strum sits near one oscillator's level. Steel gets a little
+/// more, so that it stayed as loud as it was when its body's low modes got
+/// heavier (body.rs).
+pub(crate) fn volts_per_pa(preset: Preset) -> f64 {
+    match preset {
+        Preset::Steel => 7.0,
+        Preset::Nylon => 6.0,
+    }
+}
 
 /// Coefficient work (bends, vibrato) runs once a block.
 const BLOCK: u32 = 16;
@@ -876,7 +883,8 @@ impl GuitarInstrument {
                 self.quiet = 0;
             }
         }
-        ((l * VOLTS_PER_PA) as f32, (r * VOLTS_PER_PA) as f32)
+        let volts = volts_per_pa(self.spec.preset);
+        ((l * volts) as f32, (r * volts) as f32)
     }
 }
 
