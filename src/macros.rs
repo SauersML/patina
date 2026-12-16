@@ -391,6 +391,11 @@ impl Wiring {
         self.macros.iter().any(|m| m.wheel)
     }
 
+    /// Whether the mod wheel turns `param`, a macro.
+    pub fn on_wheel(&self, param: Param) -> bool {
+        param.macro_slot().and_then(|slot| self.macros.get(slot)).is_some_and(|m| m.wheel)
+    }
+
     /// Read `macro NAME[=START] [wheel] KNOB=FROM..TO[@CURVE] ...`.
     pub fn add(&mut self, line: &str) -> Result<(), String> {
         self.take(line, false)
