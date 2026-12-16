@@ -902,6 +902,9 @@ const WITH_A_NOTE_S: f32 = 0.06;
 /// How long a send glides, s: twelve times the glide's time constant. Before
 /// that `f32` has stopped getting nearer, 90 dB under the send, and it lands.
 const SEND_GLIDE_S: f32 = 0.25;
+/// How much of the room that the whole mix gets a recorded voice gets, in a
+/// song that names neither. A fifth: 14 dB less.
+pub(crate) const VOICE_ROOM: f32 = 0.2;
 
 impl ChannelMix {
     fn new(sample_rate: f32) -> Self {
@@ -1994,6 +1997,9 @@ pub struct VoiceManager {
     /// `bus mix` set a strip on MIX_CHANNEL: its fader, duck and shaper
     /// ride the finished mix.
     mix_strip: bool,
+    /// The strips that stand outside the room, and each one's own send into
+    /// it (`set_aside`).
+    aside: Vec<(u16, f32)>,
     /// `bus mix`'s EQ, out until a song turns one of its gains.
     mix_eq: crate::inserts::Eq3,
     /// Cross-track routes (xmod.rs); None until a song routes one track
@@ -2145,6 +2151,7 @@ impl VoiceManager {
             bus_glitch: None,
             buses: None,
             mix_strip: false,
+            aside: Vec::new(),
             mix_eq: crate::inserts::Eq3::new(sample_rate),
             routes: None,
             feeds_shut: false,
@@ -2344,6 +2351,30 @@ impl VoiceManager {
         self.widen_solo();
     }
 
+    /// Recorded voices stand outside the room: `reverb_wet` sends the whole
+    /// mix into it, and each of these strips takes its own part back with its
+    /// send, but for VOICE_ROOM of it. (Send and mix leave the strip at the
+    /// same place, so they cancel. What the summing amp or the fuzz adds to a
+    /// voice stays in the room.)
+    pub(crate) fn set_aside(&mut self, strips: &[u16]) {
+        let (now, sr) = (self.samples_rendered, self.sample_rate);
+        for (channel, own) in std::mem::take(&mut self.aside) {
+            self.plain_strip(channel).set_send(2, own, now, sr);
+        }
+        self.aside = strips.iter().map(|&channel| (channel, 0.0)).collect();
+        self.keep_aside();
+    }
+
+    /// Their sends, after the room's share or a send of their own has moved.
+    fn keep_aside(&mut self) {
+        let (now, sr) = (self.samples_rendered, self.sample_rate);
+        let back = self.params.reverb_wet * (1.0 - VOICE_ROOM);
+        for i in 0..self.aside.len() {
+            let (channel, own) = self.aside[i];
+            self.plain_strip(channel).set_send(2, own - back, now, sr);
+        }
+    }
+
     /// Every track whose sound a new note cut because all the voice cards
     /// (or the tape deck's heads) were sounding: when it first happened,
     /// to whom, and how often. Offline bounces print these.
@@ -2398,6 +2429,13 @@ impl VoiceManager {
             };
             eq.set(knob, value);
             return;
+        }
+        if param == P::ReverbSend {
+            if let Some(voice) = self.aside.iter_mut().find(|a| a.0 == channel) {
+                voice.1 = value;
+                self.keep_aside();
+                return;
+            }
         }
         let now = self.samples_rendered;
         // (these build nothing; one missing here only has its strip asked)
@@ -5294,6 +5332,7 @@ impl VoiceManager {
     pub fn set_reverb_wet(&mut self, wet: f32) {
         self.params.reverb_wet = Param::ReverbWet.clamp(wet);
         self.reverb.set_wet(self.params.reverb_wet);
+        self.keep_aside();
     }
 
     pub fn set_reverb_tone(&mut self, cutoff: f32) {

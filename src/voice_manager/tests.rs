@@ -314,6 +314,29 @@ fn a_send_thrown_on_a_note_lands_with_it() {
     }
 }
 
+/// A voice outside the room takes back what the room's knob sends of it now,
+/// wherever the player turns that, and has a send of its own on top.
+#[test]
+fn a_voice_outside_the_room_follows_its_knob() {
+    use crate::song::Param;
+    const VOICE: u16 = crate::sampler::SAMPLER_CHANNEL_BASE;
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let send = |vm: &VoiceManager| vm.channel_mix[&VOICE].sends[2];
+    let gets = |vm: &VoiceManager| vm.params.reverb_wet + send(vm);
+    vm.set_aside(&[VOICE]);
+    assert!((gets(&vm) - 0.5 * VOICE_ROOM).abs() < 1e-6, "{}", gets(&vm));
+    vm.set_reverb_wet(1.0);
+    assert!((gets(&vm) - VOICE_ROOM).abs() < 1e-6, "{}", gets(&vm));
+    vm.set_track_mix(VOICE, Param::ReverbSend, 0.3);
+    assert!((gets(&vm) - VOICE_ROOM - 0.3).abs() < 1e-6, "{}", gets(&vm));
+    vm.set_reverb_wet(0.0);
+    assert_eq!(send(&vm), 0.3);
+    // the next song has none: nothing is left on the strip
+    vm.set_reverb_wet(0.5);
+    vm.set_aside(&[]);
+    assert_eq!(send(&vm), 0.3);
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
