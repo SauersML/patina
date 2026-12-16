@@ -3,7 +3,9 @@
 //!     cargo run --release --no-default-features --example performance [case ...]
 //!
 //! Every case is a short song played one sample at a time by one thread, as
-//! the audio callback plays it, so every run does exactly the same work. Each
+//! the audio callback plays it, so every run does exactly the same work. (It
+//! has a bounce's 64 voice cards, where the app has 10 and a plugin 8: `idle`
+//! counts more sleeping cards than anyone has live.) Each
 //! is played `--runs` times (default 5) and each buffer keeps its fastest
 //! time: what is left is the engine's own cost, spikes included, without the
 //! machine's. bench/live.py compares two builds with it and counts
