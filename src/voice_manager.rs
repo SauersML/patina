@@ -2377,6 +2377,18 @@ impl VoiceManager {
     pub fn set_song_clock(&mut self, beat: f64, bpm: f64) {
         if beat.is_finite() && bpm.is_finite() && bpm > 0.0 {
             self.song_beat = beat;
+            self.set_tempo(bpm);
+        }
+    }
+
+    /// The beat this sample is at, and the tempo in beats per minute.
+    pub fn song_clock(&self) -> (f64, f64) {
+        (self.song_beat, self.beat_step * 60.0 * self.sample_rate as f64)
+    }
+
+    /// The tempo alone: the beat runs on from where it is.
+    pub fn set_tempo(&mut self, bpm: f64) {
+        if bpm.is_finite() && bpm > 0.0 {
             self.beat_step = bpm / 60.0 / self.sample_rate as f64;
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
