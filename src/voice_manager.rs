@@ -1911,6 +1911,9 @@ pub struct VoiceManager {
     card_in: Vec<CardIn>,
     card_out: Vec<Option<(f32, f32)>>,
     pub params: ParamValues,
+    /// The place in `patch::FACTORY` a MIDI program change last loaded, and
+    /// the knobs as it left them. For the panel, which takes it.
+    pub program: Option<(usize, ParamValues)>,
     pub scope: VecDeque<f32>,
     gain: f32, // smoothed master gain
     output_gain: f32,
@@ -2018,6 +2021,7 @@ impl VoiceManager {
             card_in: vec![CardIn::default(); num_voices],
             card_out: vec![None; num_voices],
             params,
+            program: None,
             scope: VecDeque::with_capacity(SCOPE_LEN),
             gain: params.volume,
             output_gain: params.output,
