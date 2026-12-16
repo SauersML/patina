@@ -796,7 +796,8 @@ RENDER OPTIONS (also the `bounce` example's):
 {audition}
 
 ENVIRONMENT:
-    PATINA_LANES=N   --render runs its voice cards on N threads (bit-identical)
+    PATINA_LANES=N   --render runs its voice cards on N threads: the same samples,
+                     sooner only where that many cores have nothing else to do
 
 Song format reference: the header of src/song.rs, and docs/songs.md.";
 
