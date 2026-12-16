@@ -2,8 +2,19 @@
 # Build the native AUv2 Audio Unit, wrap it in Patina.component, install it
 # where Logic Pro / GarageBand scan, and (with --validate) run auval against
 # it. Wired into install-plugins.sh so the AU always matches the code.
+#
+# --ship makes the zip a release carries, for Apple Silicon and Intel, and
+# installs and validates the plugin unpacked from that zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+ship=false validate=false
+case "${1:-}" in
+    "") ;;
+    --validate) validate=true ;;
+    --ship) ship=true validate=true ;;
+    *) echo "usage: scripts/bundle-au.sh [--validate | --ship]" >&2; exit 2 ;;
+esac
 
 if [[ "$(uname -s)" != "Darwin" ]]; then
     echo "Audio Units are macOS-only; skipping."
@@ -22,12 +33,23 @@ version_int=$(( (vmaj << 16) | (vmin << 8) | vpat ))
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] building Audio Unit v$version ($version_int)"
 profile="${PROFILE:-release}" # CI validates a `dev` build
-CARGO_INCREMENTAL=0 cargo build --profile "$profile" --no-default-features --features au
+out="${profile/#dev/debug}"
+build() { CARGO_INCREMENTAL=0 cargo build --profile "$profile" --no-default-features --features au "$@"; }
+if $ship; then
+    build --target aarch64-apple-darwin --target x86_64-apple-darwin
+else
+    build
+fi
 
 bundle="target/bundled/Patina.component"
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS"
-cp "target/${profile/#dev/debug}/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
+if $ship; then
+    lipo -create -output "$bundle/Contents/MacOS/Patina" \
+        "target/aarch64-apple-darwin/$out/libpatina.dylib" "target/x86_64-apple-darwin/$out/libpatina.dylib"
+else
+    cp "target/$out/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
+fi
 printf 'BNDL????' > "$bundle/Contents/PkgInfo"
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -91,12 +113,25 @@ codesign --force --sign - "$bundle"
 components_dir="$HOME/Library/Audio/Plug-Ins/Components"
 mkdir -p "$components_dir"
 rm -rf "$components_dir/Patina.component"
-cp -R "$bundle" "$components_dir/"
+if $ship; then
+    zip="target/bundled/Patina-AudioUnit-macos.zip"
+    # Extended attributes would become ._ files, and those break the signature
+    # for whoever unpacks with unzip. So unzip it is here, too.
+    ditto -c -k --norsrc --noextattr --keepParent "$bundle" "$zip"
+    unzip -q "$zip" -d "$components_dir"
+    codesign --verify --strict "$components_dir/Patina.component"
+else
+    cp -R "$bundle" "$components_dir/"
+fi
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] installed Patina.component -> $components_dir"
 
 # Nudge the component registrar so hosts see the new build immediately
 killall -9 AudioComponentRegistrar 2>/dev/null || true
 
-if [[ "${1:-}" == "--validate" ]]; then
+if $validate; then
     auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
+fi
+if $ship; then
+    echo "And the Intel half, through Rosetta:"
+    arch -x86_64 auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
 fi
