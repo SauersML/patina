@@ -1,0 +1,116 @@
+# Lab only, not for main. The note page: a test that failed once on Windows, before
+# and after its repair; and Space on the page, which has never been compiled.
+name: lab the note page
+on:
+  push:
+    branches: ["lab/the-page-in-the-lab*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  SPACE: 3e26de1a9dc0e136b471eb56b23718c81175fcb0
+  WAIT: 20d9cffaeea93c3f975a4075ef01367faef25985
+  OLD: 12bdc5c03ea92900bd5c597406b29fa62d3de612
+  NEW: 50960323617e147010b6e66965a7bfff60cbd7cb
+  FIX: f50d939c2c942551cf164ebc6b7a8dfd09ee75b5
+  RACE: tune::roll::tests::an_edit_is_heard_in_the_song_if_that_comes_to_it_soon
+jobs:
+  race:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The old page, the race always lost (this one test has to be red, and no other)
+        run: |
+          git checkout -q --detach "$OLD"
+          cargo test --lib --no-run
+          if cargo test --lib -- tune::roll:: tune::splice:: > "$RUNNER_TEMP/old.txt" 2>&1; then
+            tail -20 "$RUNNER_TEMP/old.txt"
+            echo "::error::green without the repair: the cause is another one"
+            exit 1
+          fi
+          tail -60 "$RUNNER_TEMP/old.txt"
+          red=$(sed -n '/^failures:/,$p' "$RUNNER_TEMP/old.txt" | grep -o '^    tune::[a-z_:]*' | sort -u)
+          echo "red: $red"
+          [ "$red" = "$RACE" ]
+      - name: The repaired page, the race always lost
+        if: ${{ !cancelled() }}
+        run: |
+          git checkout -q --detach "$NEW"
+          cargo test --lib -- tune::roll:: tune::splice::
+      - name: The repair as it is, and the one test fifty times
+        if: ${{ !cancelled() }}
+        run: |
+          git checkout -q --detach "$FIX"
+          cargo test --lib -- tune::roll:: tune::splice::
+          for i in $(seq 50); do
+            cargo test -q --lib -- --exact "$RACE" > "$RUNNER_TEMP/one.txt" 2>&1 || { cat "$RUNNER_TEMP/one.txt"; echo "red at round $i"; exit 1; }
+          done
+          echo "fifty times green"
+
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SPACE }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: It compiles
+        run: cargo test --features editor --no-run
+      - name: The whole suite
+        run: cargo test --features editor --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/all.txt"
+      - name: The tests that have never run before
+        if: ${{ !cancelled() }}
+        run: |
+          grep -E "the_page_goes_on_with_a_file|a_file_saved_elsewhere|a_song_changed_outside|the_vocals_come_with|a_sound_from_the_window|the_pitch_shift_of_a_text|an_edit_arrives_after_a_jump|a_chord_track_has_no_page|^test watch::" "$RUNNER_TEMP/all.txt"
+          grep "^test result" "$RUNNER_TEMP/all.txt"
+      - name: watch, three times more
+        if: ${{ !cancelled() }}
+        run: for i in 1 2 3; do cargo test -q --features editor --lib -- watch::; done
+      - name: Without the app, and its warnings
+        if: ${{ !cancelled() }}
+        run: |
+          cargo check --no-default-features --lib --bins --tests 2>&1 | tee "$RUNNER_TEMP/bare.txt"
+          echo "warnings: $(grep -c "warning" "$RUNNER_TEMP/bare.txt" || true)"
+
+  wait:
+    needs: test-linux
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.WAIT }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --no-default-features --example space_wait
+      - run: lscpu | grep -E "Model name|^CPU\(s\)|MHz|L3"
+      - name: How long is a space bar, three times
+        run: |
+          for i in 1 2 3; do
+            echo "== round $i, load $(cut -d' ' -f1-3 /proc/loadavg)"
+            target/release/examples/space_wait songs/*.song
+          done
