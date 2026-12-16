@@ -240,6 +240,7 @@ mod tests {
             .collect();
         assert_eq!(heard, keys, "{said}");
         assert_eq!(cor.left, cor.right);
+        assert!(cor.warnings.is_empty(), "{:?}", cor.warnings);
         assert!(said.contains(":F#4 ") && said.contains("to F4"), "{said}");
         // The ear dates the notes of a strum by its first, so the moved one is
         // not in phase with the played one: compare levels, not waveforms.

@@ -835,6 +835,9 @@ pub fn plan(
             plans[k - 1].out_end = plans[k].out_start;
         }
     }
+    if req.chords {
+        return (plans, warnings); // notes of a chord sound together
+    }
     // keep order: every note at least 30 ms, never before the one before
     for k in 0..plans.len() {
         if k > 0 && plans[k].out_start < plans[k - 1].out_end - 1e-9 {
