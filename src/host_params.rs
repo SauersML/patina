@@ -352,9 +352,9 @@ impl HostClock {
 /// open, this long.
 pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
     // The envelope alone is 60 dB down after 1.73 release times, but a whole
-    // voice was only 58 down after 1.75. (4 s: a drum or a cymbal rings on by
-    // itself, however short the release is.)
-    let mut tail = (2.0 * value(Param::Release)).max(4.0);
+    // voice was only 58 down after 1.75. (7 s: a drum or a cymbal rings on by
+    // itself, however short the release is, and a full crash for 6.)
+    let mut tail = (2.0 * value(Param::Release)).max(7.0);
     if value(Param::SpringWet) > 0.0 {
         tail += 2.0;
     }
@@ -1357,6 +1357,27 @@ mod tests {
             let names: Vec<_> = knobs.iter().map(|(p, _)| p.name()).collect();
             assert!(left < loud * 1e-3, "{names:?}: {left} of {loud} left after {tail} s");
         }
+    }
+
+    /// A full crash rings on for some six seconds.
+    #[test]
+    fn the_tail_outlasts_a_crash() {
+        const SR: f32 = 44100.0;
+        let mut vm = VoiceManager::new(SR, 1);
+        for def in param_defs() {
+            def.apply(&mut vm, def.default_value());
+        }
+        let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+        note_on(&mut vm, 9, crate::drums::DrumVoice::Crash.gm_note(), 1.0);
+        let mut peak = |seconds: f32| {
+            (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
+                let (l, r) = vm.render_next();
+                peak.max(l.abs()).max(r.abs())
+            })
+        };
+        let loud = peak(tail);
+        let left = peak(1.0);
+        assert!(loud > 0.0 && left < loud * 1e-3, "{left} of {loud} left after {tail} s");
     }
 
     /// The waveform selector's NAMES sit in the same order as the engine's
