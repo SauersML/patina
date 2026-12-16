@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # plays.sh PROGRAM [ARGUMENTS]: a finished Patina plays eight beats of a song
-# into a file, and they must not be silent. It needs no window and no sound
-# card. Run it where songs/ is.
+# into a file, and they must be louder than tape hiss. It needs no window and no
+# sound card. Run it where songs/ is.
 set -euo pipefail
 
 file=$(mktemp -d)/eight-beats.wav
 said=$("$@" --play songs/polaris.song --range 0..8 --render "$file" 2>&1) || { echo "$said"; exit 1; }
 echo "$said"
-# (a render is brought up to a peak of -1 dB, unless there is nothing in it)
-if ! grep -qF 'Levels: peak -1.0 dBFS' <<<"$said" || [[ ! -s "$file" ]]; then
-    echo "::error::$* plays nothing"
+# (the peak before the file is brought up to -1 dB; without a note there is none)
+peak=$(sed -n 's/^Normalized: peak \([0-9.]*\) .*/\1/p' <<<"$said")
+if ! awk -v peak="${peak:-0}" 'BEGIN { exit !(peak >= 0.01) }' || [[ ! -s "$file" ]]; then
+    echo "::error::$* plays nothing (peak ${peak:-0})"
     exit 1
 fi

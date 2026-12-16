@@ -207,7 +207,9 @@ jobs:
           name: app-${{ matrix.name }}
           path: target/bundled/Patina-app-*
 
-  # A draft: nobody sees it until somebody has read it, put the notes in and published it
+  # A draft: nobody sees it until somebody has read it, put the notes in and published it.
+  # To make one: raise the version in Cargo.toml, let main's build turn green, tag that commit of main. Never an older
+  # one: GitHub takes this file from the tagged commit, and before December 2026 it published at once.
   release:
     name: Draft a release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -216,6 +218,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      # Running a tag again would swap the files and the notes of a release people already have
+      - name: Stop if it is published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft == false and .tag_name == env.GITHUB_REF_NAME) | .html_url')
+          if [ -n "$out" ]; then
+            echo "::error::$GITHUB_REF_NAME is published already: $out"
+            exit 1
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -225,7 +237,7 @@ jobs:
           for dir in patina-*; do
             (cd "$dir" && zip -r "../Patina-plugins-${dir#patina-}.zip" .)
           done
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           draft: true
           files: |
