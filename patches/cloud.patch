@@ -1,0 +1,52 @@
+# Rebuilt, partly guessed. songs/last-warm-room.song plays Cloud, but the
+# patch itself was never saved in the repo.
+#
+# Fifteen settings are named by the song: the ones it sets "from the Cloud
+# preset", and where its fuzz and tape lanes start.
+volume 0.393
+fuzz 0.3
+spring 0
+chorus_mode 0
+tape_wow 0.34
+tape_flutter 0.346
+tape_drive 0.34
+tape_age 0.44
+reverb_wet 0.38
+reverb_decay 0.75
+reverb_tone 3500
+reverb_pre 0.02
+attack 3.84
+release 3.0
+glide 0.3
+
+# The other 29 are Vellum's, and so a guess. Cloud was probably made from it:
+# volume, release and the four reverb settings are the same in both.
+waveform 3
+mix_tri 0.8
+mix_sine 0.35
+osc2_wave 3
+osc2_pitch 12
+osc2_level 0.25
+osc3_wave 0
+osc3_pitch -12
+osc3_level 0.2
+detune 7
+noise 0.035
+circuit 0
+key_track 0.5
+cutoff 3600
+resonance 0.3
+drive 1.1
+saturation 0.2
+hpf 90
+filter_env 0.4
+filter_attack 1.2
+filter_decay 2.5
+filter_sustain 0.7
+filter_release 2.5
+decay 2.0
+sustain 0.9
+spread 0.6
+chorus_rate 0.4
+chorus_depth 0.4
+octave 4
