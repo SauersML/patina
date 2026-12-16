@@ -2023,6 +2023,62 @@ mod tests {
         assert!(p2 > 10.0 * p1, "{p1} {p2}");
     }
 
+    /// What `recompute_geom` keeps while a contact's damping moves is what it
+    /// would work out afresh, to the bit, whatever moved in the meantime.
+    #[test]
+    fn what_is_kept_is_what_would_be_worked_out() {
+        fn all(s: &GString) -> Vec<u64> {
+            let per_mode = [&s.kap, &s.own, &s.sigma, &s.a1, &s.a2, &s.b0, &s.b1, &s.da1, &s.tip];
+            let mut v: Vec<f64> = vec![s.k as f64, s.tip_c, s.min_clear];
+            for c in per_mode.into_iter().chain(s.plucks.iter().map(|p| &p.shape)) {
+                v.extend_from_slice(&c[..s.k]);
+            }
+            for b in &s.buzz[..s.nbuzz] {
+                v.extend([b.x, b.clear, b.compliance]);
+            }
+            v.iter().map(|x| x.to_bits()).collect()
+        }
+        let finger = |x: f64| PluckSpec { t_stick: 0.02, r_contact: R_FLESH, ..pluck_at(x, 1.0, 0.3) };
+        let mut s = string(Preset::Steel, 4);
+        let (mut compared, mut held) = (0, 0);
+        for n in 0..18_000 {
+            match n {
+                1_000 => s.pluck(finger(0.12)),
+                // a palm lands while the finger holds, and moves as it lands
+                1_300 => s.touch(Touch::Palm, 0.01, 0.02, 0.5),
+                1_360 => s.touch(Touch::Palm, 0.03, 0.02, 1.0),
+                // the next finger is far from the last, then close to it
+                3_000 => s.pluck(finger(0.14)),
+                3_300 => s.set_bend(0.5),
+                3_500 => s.set_loss(0.5),
+                3_700 => s.set_action(0.7),
+                5_000 => s.pluck(finger(0.142)),
+                6_000 => s.slide_to(5.0, 0.05),
+                6_500 => s.pluck(finger(0.1)),
+                9_000 => s.touch(Touch::Harmonic, 0.2, 0.004, 5.0),
+                9_060 => s.touch(Touch::Harmonic, 0.16, 0.004, 5.0),
+                10_000 => s.set_fret(7.0, FretMove::Hammer),
+                11_000 => s.set_fret(3.0, FretMove::Pull),
+                12_000 => s.untouch(Touch::Palm),
+                13_000 => s.set_fret(-1.0, FretMove::Place),
+                14_000 => s.set_fret(0.0, FretMove::Place),
+                15_000 => s.pluck(finger(0.12)),
+                _ => {}
+            }
+            s.step(0.0, 0.0, 0.0, 0.0);
+            // (a change still waiting for its block is not worked out yet)
+            let waiting = s.dirty_geom | s.dirty_damp | s.dirty_loss | s.dirty_frets;
+            if n % 97 == 0 && !waiting {
+                let kept = all(&s);
+                held += s.plucks.iter().any(|p| p.resistance > 0.0) as usize;
+                s.recompute_geom(true);
+                assert!(all(&s) == kept, "sample {n}: something was kept too long");
+                compared += 1;
+            }
+        }
+        assert!(compared > 120 && held > 15, "{compared} compared, {held} of them while a finger held the string");
+    }
+
     #[test]
     fn slide_and_bend_arrive_in_tune() {
         let mut s = string(Preset::Steel, 2);
