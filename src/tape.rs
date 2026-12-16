@@ -475,6 +475,17 @@ impl Tape {
         -u.ln() * self.sample_rate / rate_per_second
     }
 
+    /// How far behind its input the deck plays with its four knobs adding up to
+    /// `knobs`: an idle one is a wire. (The record path's filters add another
+    /// 0.07 ms.)
+    pub fn delay_s(knobs: f32) -> f32 {
+        if knobs >= 1e-4 {
+            CENTER_DELAY_S
+        } else {
+            0.0
+        }
+    }
+
     pub fn process(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
         // Nothing non-finite gets onto the tape. The transport delay would
         // otherwise hold it for ~12 ms and the print-through wind for 1.35 s
@@ -496,7 +507,7 @@ impl Tape {
         self.buffer_right[self.write] = input_right;
         self.write = (self.write + 1) % self.size;
 
-        let transport_on = self.wow + self.flutter + self.drive + self.age >= 1e-4;
+        let transport_on = Self::delay_s(self.wow + self.flutter + self.drive + self.age) > 0.0;
         self.transport_mix = if transport_on {
             (self.transport_mix + self.engage_step).min(1.0)
         } else {
