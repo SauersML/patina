@@ -8,8 +8,15 @@ use patina::{audition, render, song};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("usage: bounce IN.song OUT.wav [options]\n\n{}\n{}", render::RenderOptions::USAGE, audition::USAGE);
+        println!("usage: bounce IN.song OUT.wav [options]\n       bounce IN.song --export-events OUT.json\n\n{}\n{}", render::RenderOptions::USAGE, audition::USAGE);
         return Ok(());
+    }
+    // The score as timed events, for whatever draws to the music: no audio is rendered.
+    if let [input, flag, output] = args.as_slice() {
+        if flag == "--export-events" {
+            render::export_events(&song::load_song(input)?, output)?;
+            return Ok(());
+        }
     }
     let options = render::RenderOptions::from_args(&mut args)?;
     let (input, output) = match args.as_slice() {
