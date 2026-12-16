@@ -588,7 +588,7 @@ mod tests {
         // a source tap whose bus level is 0.5, against a steady 2 V (the
         // half-band filters settle within a few dozen samples)
         let v = 0.5 / TO_BUS;
-        let mut steady = |x: &mut StripXmod| {
+        let steady = |x: &mut StripXmod| {
             let mut l = 0.0;
             for _ in 0..200 {
                 x.begin(0.0);
