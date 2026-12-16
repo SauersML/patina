@@ -1,4 +1,5 @@
-// The keyboard plays a track's sound: `patina --play x.song --keys growl`.
+// The keyboard plays a track's sound: `patina --play x.song --keys growl`, or
+// one of several, to be chosen while playing: `--keys growl,piano`.
 //
 // On the track itself, the song and the hands would steal from each other: the
 // song's note-off ends a held key of the same pitch, and a mono, guitar or
@@ -14,27 +15,61 @@ use crate::song::{dispatch, EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, VoiceManager, MIX_CHANNEL};
 use crate::vox::VOX_CHANNEL;
 
+/// A sound within the keyboard's reach.
+#[derive(Clone)]
+pub struct Offer {
+    /// The track's name.
+    pub name: String,
+    pub channel: u16,
+    /// What a player should know about this sound.
+    pub caution: Option<&'static str>,
+}
+
 /// A track's sound for the keyboard, waiting for its song to be set up on the
 /// engine.
 pub struct Sound {
-    channel: u16,
+    pub offer: Offer,
     /// What the song sets at its downbeat. A key may come sooner.
     downbeat: Vec<EventKind>,
-    /// What a player should know about this sound.
-    pub caution: Option<&'static str>,
 }
 
 /// The sound of track `name` itself, for a song that plays no notes on it (a
 /// lone `track` line, say): the hands have the track to themselves. Before
 /// `Player::new`, which takes the song; `Sound::open` comes after it.
 pub fn track(song: &Song, name: &str) -> Result<Sound, String> {
-    Ok(sound(song, find(song, name)?))
+    Ok(sound(song, name, find(song, name)?))
 }
 
 /// Give track `name` of `song` a twin, and take the twin's sound: for a song
 /// that plays the track as well. Before `Player::new`, like `track`.
 pub fn twin(song: &mut Song, name: &str) -> Result<Sound, String> {
     let track = find(song, name)?;
+    twin_of(song, name, track)
+}
+
+/// The twins of several tracks, `growl,piano`, in that order.
+pub fn twins(song: &mut Song, names: &str) -> Result<Vec<Sound>, String> {
+    let mut tracks: Vec<(&str, u16)> = Vec::new();
+    for name in names.split(',').map(str::trim) {
+        let track = find(song, name)?;
+        if !tracks.contains(&(name, track)) {
+            tracks.push((name, track));
+        }
+    }
+    tracks.into_iter().map(|(name, track)| twin_of(song, name, track)).collect()
+}
+
+/// Put them all within the keyboard's reach, and the keyboard on the first.
+/// After `Player::new`, before the audio starts.
+pub fn open(sounds: Vec<Sound>, vm: &mut VoiceManager) {
+    let first = sounds.first().map_or(0, |s| s.offer.channel);
+    for sound in sounds {
+        sound.open(vm);
+    }
+    vm.play_keys_on(first);
+}
+
+fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
     let full = |what: &str, max: usize| Err(format!("{name}: the song has all {max} {what} there can be"));
     let channel = if let Some(i) = instrument_for_channel(track) {
         if song.instruments.len() >= MAX_INSTRUMENTS {
@@ -89,7 +124,7 @@ pub fn twin(song: &mut Song, name: &str) -> Result<Sound, String> {
         members.push(channel);
     }
 
-    Ok(sound(song, channel))
+    Ok(sound(song, name, channel))
 }
 
 /// The channel of track `name`, if the keyboard can play it.
@@ -104,7 +139,7 @@ fn find(song: &Song, name: &str) -> Result<u16, String> {
     }
 }
 
-fn sound(song: &Song, channel: u16) -> Sound {
+fn sound(song: &Song, name: &str, channel: u16) -> Sound {
     let downbeat = song
         .events
         .iter()
@@ -123,7 +158,7 @@ fn sound(song: &Song, channel: u16) -> Sound {
         .is_some_and(|i| matches!(song.instruments[i].kind, InstrumentKind::Piano(_)));
     let caution =
         piano.then_some("a chord on the piano can take longer than the sound can wait: it may crackle");
-    Sound { channel, downbeat, caution }
+    Sound { offer: Offer { name: name.to_string(), channel, caution }, downbeat }
 }
 
 impl Sound {
@@ -133,7 +168,9 @@ impl Sound {
         for kind in &self.downbeat {
             dispatch(vm, kind);
         }
-        vm.play_keys_on(self.channel);
+        let channel = self.offer.channel;
+        vm.offer_keys(self.offer);
+        vm.play_keys_on(channel);
     }
 }
 
@@ -185,15 +222,16 @@ enum Key {
 }
 
 /// The keyboard's hands: the channel they play (0, the panel's own sound),
-/// and for each key the channel it was last pressed on.
+/// the others they could, and for each key the channel it was last pressed on.
 pub(crate) struct Hands {
     channel: u16,
+    offers: Vec<Offer>,
     keys: [(u16, Key); 256],
 }
 
 impl Default for Hands {
     fn default() -> Self {
-        Self { channel: 0, keys: [(0, Key::Up); 256] }
+        Self { channel: 0, offers: Vec::new(), keys: [(0, Key::Up); 256] }
     }
 }
 
@@ -202,13 +240,26 @@ impl Hands {
         self.channel
     }
 
-    /// Whether `channel` is the keyboard's: the panel's sound, or the twin.
-    pub fn own(&self, channel: u16) -> bool {
-        channel == 0 || channel == self.channel
+    pub fn offers(&self) -> &[Offer] {
+        &self.offers
     }
 
+    pub fn offer(&mut self, offer: Offer) {
+        self.offers.retain(|o| o.channel != offer.channel);
+        self.offers.push(offer);
+    }
+
+    /// Whether `channel` is the keyboard's: the panel's, or one on offer.
+    pub fn own(&self, channel: u16) -> bool {
+        channel == 0 || self.offers.iter().any(|o| o.channel == channel)
+    }
+
+    /// The next keys play `channel`, if it is the keyboard's. The keys that
+    /// are down stay where they are.
     pub fn play_on(&mut self, channel: u16) {
-        self.channel = channel;
+        if self.own(channel) {
+            self.channel = channel;
+        }
     }
 
     /// `note` goes down: the channel it plays, and the one it played before.
@@ -439,6 +490,47 @@ automate lead.release
         assert!(!vm.held_note_states()[45]);
     }
 
+    /// Another sound for the next keys: the keys that are down keep theirs,
+    /// and each still ends, by its key or by the pedal.
+    #[test]
+    fn a_held_key_keeps_its_sound_when_the_next_one_changes() {
+        for (names, note) in [("growl,grand", 45), ("grand,growl", 57), ("lead,tape", 57)] {
+            for pedal in [false, true] {
+                let mut song = parse_song_text(SONG).unwrap();
+                let sounds = twins(&mut song, names).unwrap();
+                let mut vm = VoiceManager::new(48_000.0, 10);
+                let _player = Player::new(&mut vm, song);
+                open(sounds, &mut vm);
+                let [first, second] = [0, 1].map(|i| vm.keys_offers()[i].channel);
+                assert_eq!(vm.keys_channel(), first, "{names}: the first one named");
+
+                vm.set_sustain_pedal(pedal);
+                vm.note_on(note, 0.8);
+                hear(&mut vm, 0.1);
+                vm.play_keys_on(second);
+                assert_eq!(vm.keys_channel(), second);
+                if pedal {
+                    vm.note_off(note);
+                }
+                hear(&mut vm, 0.5);
+                let held = peak(&hear(&mut vm, 0.2));
+                assert!(held > 1e-3, "{names}, pedal {pedal}: the change ended the held key ({held})");
+                vm.note_off(note);
+                vm.set_sustain_pedal(false);
+                hear(&mut vm, 2.0);
+                let after = peak(&hear(&mut vm, 0.2));
+                assert!(after < 0.03 * held, "{names}, pedal {pedal}: it rings on ({after} after {held})");
+            }
+        }
+        // A channel that was not offered is not the keyboard's to play
+        let (mut vm, _, track) = stage(SONG, "growl");
+        let twin = vm.keys_channel();
+        vm.play_keys_on(track);
+        assert_eq!(vm.keys_channel(), twin);
+        vm.play_keys_on(0);
+        assert_eq!(vm.keys_channel(), 0, "the panel always is");
+    }
+
     /// A `track` line without a note, and without a twin, is enough. (It has
     /// to set something, or the parser finds the song empty.)
     #[test]
@@ -478,5 +570,9 @@ automate lead.release
         }
         let none = why("wier");
         assert!(none.contains("wire") && none.contains("gong"), "{none}");
+        // Of several, one that can't be played is enough to say so
+        let mut song = parse_song_text(CANT).unwrap();
+        assert!(twins(&mut song, "beat, gong").err().unwrap().contains("plate"));
+        assert_eq!(twins(&mut song, "beat, beat").unwrap().len(), 1);
     }
 }
