@@ -1,17 +1,16 @@
 // src/tune/desk.rs
 //
 // The note editor's hand on the song file: every edit becomes a word on a
-// `tune` line or on the vocal's `track` line, so a mouse can do nothing
-// that the text can't say. Every other byte of the song stays: comments,
-// order, spacing, line ends. (A line whose last word goes, goes whole,
-// with its comment.)
+// `tune` line, so a mouse can do nothing that the text can't say. Every
+// other byte of the song stays: comments, order, spacing, line ends. (A
+// line whose last word goes, goes whole, with its comment.)
 //
 // `rewrite` is the edit, text in and text out. `Desk` is the file around
 // it. Edits, undo and redo stay in memory; only `save` writes, in one step,
 // so a crash leaves the old song or the new one and never half of one.
 
 use super::notes::{self, Cuts, Note};
-use super::{Analysis, NoteSettings, Pick, Request, Scale, Select};
+use super::{Analysis, NoteSettings, Pick, Request, Select};
 use crate::song::strip_comment;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -29,8 +28,6 @@ pub enum Change<'a> {
     /// Take away the border before this note: one set by hand goes back to
     /// what the tuner heard, one the tuner heard becomes a join.
     Uncut(usize),
-    /// `scale=` or `correct=` for the whole take; None takes the word off.
-    Track(&'a str, Option<&'a str>),
 }
 
 /// A `tune` line of the track.
@@ -61,29 +58,17 @@ fn put_word(line: &mut String, n: usize, new: &str) {
     line.replace_range(at..at + len, new);
 }
 
-/// Set `key=value` in its place among the words from `first` on, or after
-/// the last word. Without a value the word goes, and the space before it.
-fn put_option(line: &mut String, first: usize, key: &str, value: Option<&str>) {
-    loop {
-        let all: Vec<(usize, usize, bool)> = words(line)
-            .iter()
-            .enumerate()
-            .map(|(n, &(at, w))| {
-                let named = n >= first && w.split_once('=').map_or(false, |(k, _)| k == key);
-                (at, at + w.len(), named)
-            })
-            .collect();
-        // the last one counts when a line has two
-        let found = all.iter().rposition(|w| w.2);
-        match (found, value) {
-            (Some(n), Some(v)) => return put_word(line, n, &format!("{}={}", key, v)),
-            (Some(n), None) => line.replace_range(all[n - 1].1..all[n].1, ""),
-            (None, Some(v)) => {
-                let end = all.last().map_or(0, |w| w.1);
-                return line.insert_str(end, &format!(" {}={}", key, v));
-            }
-            (None, None) => return,
-        }
+/// Set `key=value` among a `tune` line's options: in its place, or after
+/// the last word.
+fn put_option(line: &mut String, key: &str, value: &str) {
+    let all = words(line);
+    let named = |w: &(usize, &str)| w.1.split_once('=').map_or(false, |(k, _)| k == key);
+    // the last one counts when a line has two
+    let found = all.iter().rposition(named);
+    let end = all.last().map_or(0, |w| w.0 + w.1.len());
+    match found {
+        Some(n) => put_word(line, n, &format!("{}={}", key, value)),
+        None => line.insert_str(end, &format!(" {}={}", key, value)),
     }
 }
 
@@ -228,8 +213,8 @@ fn origins(old: &[Note], new: &[Note]) -> Vec<Vec<usize>> {
 }
 
 /// Every edit stays on its note: a line that would find other notes in the
-/// new cut than it found in the old one names them anew. `gone` is a note
-/// (of the old) to leave out.
+/// new cut than it found in the old one, or that now counts past the last
+/// note, names them anew. `gone` is a note (of the old) to leave out.
 fn keep_names(
     lines: &mut [String],
     tunes: &[TuneLine],
@@ -239,10 +224,11 @@ fn keep_names(
 ) -> Result<(), String> {
     let from = origins(old, new);
     for t in tunes {
-        let What::Notes(select @ Select::Some(_), _) = &t.what else { continue };
+        let What::Notes(select @ Select::Some(picks), _) = &t.what else { continue };
+        let lost = picks.iter().any(|p| p.missing(new).is_some() && p.missing(old).is_none());
         let had: Vec<bool> = (0..old.len()).map(|k| select.has(k + 1, &old[k])).collect();
         let meant = |j: usize| from[j].iter().any(|&k| had[k] && Some(k) != gone);
-        if (0..new.len()).all(|j| select.has(j + 1, &new[j]) == meant(j)) {
+        if !lost && (0..new.len()).all(|j| select.has(j + 1, &new[j]) == meant(j)) {
             continue;
         }
         let wanted: Vec<usize> = (0..new.len()).filter(|&j| meant(j)).collect();
@@ -300,7 +286,7 @@ pub fn rewrite(text: &str, track: &str, an: &Analysis, change: &Change) -> Resul
             match own.filter(|&o| !tunes[o + 1..].iter().any(overruled)) {
                 Some(o) => {
                     for &(key, value) in &pairs {
-                        put_option(&mut lines[tunes[o].at], 3, key, Some(value));
+                        put_option(&mut lines[tunes[o].at], key, value);
                     }
                 }
                 None => {
@@ -315,10 +301,22 @@ pub fn rewrite(text: &str, track: &str, an: &Analysis, change: &Change) -> Resul
             gone = Some(k);
             // the joins that made this note go too, unless it is only a
             // piece cut out of what they made
-            let joined = joined();
-            let made = joined.notes.iter().find(|h| holds(h, n.start, n.end));
-            let pieces = |h: &Note| all.iter().filter(|m| holds(h, m.start, m.end)).count();
-            if let Some(h) = made.filter(|h| pieces(h) == 1) {
+            let near = 0.6 * an.track.hop;
+            // (how many notes there are with the cuts before `t` alone: one
+            // that only moves a border adds none)
+            let count = |t: f64| {
+                let cut = by_hand.cut.iter().copied().filter(|&c| c < t).collect();
+                cut_anew(an, &Cuts { cut, join: by_hand.join.clone() }).notes.len()
+            };
+            let parted = |t: f64| count(t - near) != count(t + near);
+            let made = if by_hand.join.is_empty() || parted(n.start) || parted(n.end) {
+                None
+            } else {
+                let mut joined = joined().notes;
+                let at = (k + joined.len()).checked_sub(count(n.start + near));
+                at.filter(|&i| i < joined.len()).map(|i| joined.swap_remove(i))
+            };
+            if let Some(h) = &made {
                 for t in &tunes {
                     if matches!(&t.what, What::Cuts(c) if !c.join.is_empty()) {
                         drop_times(&mut lines[t.at], &|p| {
@@ -352,17 +350,6 @@ pub fn rewrite(text: &str, track: &str, an: &Analysis, change: &Change) -> Resul
                 add_line(&mut lines, &tunes, home, new);
             }
         }
-        Change::Track(key, value) => {
-            match (key, value) {
-                ("scale", Some(v)) => drop(Scale::parse(v)?),
-                ("correct", Some(v)) => {
-                    NoteSettings::default().parse_option(&format!("correct={}", v))?;
-                }
-                ("scale" | "correct", None) => {}
-                _ => return Err(format!("{}= is not set for a whole take here", key)),
-            }
-            put_option(&mut lines[home], 2, key, value);
-        }
     }
     // (a new line comes after the old ones, so they are where they were)
     let cuts = cuts_of(&tune_lines(&lines, track)?);
@@ -378,15 +365,19 @@ pub fn rewrite(text: &str, track: &str, an: &Analysis, change: &Change) -> Resul
         }
         keep_names(&mut lines, &tunes, all, &now.notes, gone)?;
     }
+    tune_lines(&lines, track)?; // the new names too
     Ok(lines.concat())
+}
+
+/// Is this one of the track's `tune` lines?
+fn tunes_track(line: &str, track: &str) -> bool {
+    let w = words(line);
+    w.len() > 1 && w[0].1 == "tune" && w[1].1 == track
 }
 
 /// `theirs` with this track's `tune` lines as they are in `mine`.
 fn graft(mine: &str, theirs: &str, track: &str) -> Result<String, String> {
-    let edits = |line: &str| {
-        let w = words(line);
-        w.len() > 1 && w[0].1 == "tune" && w[1].1 == track
-    };
+    let edits = |line: &str| tunes_track(line, track);
     let mut lines: Vec<String> = theirs.split_inclusive('\n').map(String::from).collect();
     let end = if lines.first().map_or(false, |l| l.ends_with("\r\n")) { "\r\n" } else { "\n" };
     let place = match lines.iter().position(|l| edits(l)) {
@@ -503,7 +494,11 @@ impl Desk {
     pub fn save_into_theirs(&mut self) -> Result<(), String> {
         let mut new = read(&self.path)?;
         for track in &self.tracks {
-            new = graft(&self.text, &new, track)?;
+            // (saved or undone, it is no edit any more)
+            let edits = |l: &&str| tunes_track(l, track);
+            if !self.text.lines().filter(edits).eq(self.saved.lines().filter(edits)) {
+                new = graft(&self.text, &new, track)?;
+            }
         }
         write(&self.path, &new)?;
         self.start_from(new);
@@ -601,6 +596,8 @@ mod tests {
         }
         an.cut(&req.cuts);
         assert!(an.warnings.is_empty(), "{:?}\n{}", an.warnings, text);
+        let missing: Vec<String> = req.edits.iter().flat_map(|e| e.0.missing(&an.notes)).collect();
+        assert!(missing.is_empty(), "{:?}\n{}", missing, text);
         let ask = |(k, n): (usize, &Note)| {
             let named = req.edits.iter().filter(|e| e.0.has(k + 1, n));
             named.fold(NoteSettings::default(), |sum, e| e.1.over(&sum))
@@ -707,6 +704,7 @@ mod tests {
         let border = an.notes[1].start;
         assert_eq!(rewrite(SONG, "lead", &an, &Change::Cut(border)).unwrap(), SONG);
         assert!(rewrite(SONG, "lead", &an, &Change::Uncut(2)).is_err(), "joined over a rest");
+        assert!(rewrite(SONG, "bass", &an, &Change::Cut(0.5)).is_err(), "bass is no vocal");
     }
 
     #[test]
@@ -733,28 +731,45 @@ mod tests {
     }
 
     #[test]
+    fn a_line_that_counts_past_the_last_note_names_its_notes_anew() {
+        let line: Vec<(f64, usize)> =
+            (0..5).map(|k| (6900.0 + 200.0 * (k % 2) as f64, 100)).collect();
+        let mut an = heard(&line);
+        assert_eq!(an.notes.len(), 5, "{:?}", an.notes);
+        let song = format!("{}tune lead 3..5 vibrato=0\n", SONG);
+        let new = rewrite(&song, "lead", &an, &Change::Uncut(4)).unwrap();
+        let still: Vec<bool> =
+            asks(&new, &mut an).iter().map(|s| s.vibrato == Some(0.0)).collect();
+        assert_eq!(still, [false, false, true, true], "{}", new);
+    }
+
+    #[test]
+    fn a_joined_note_comes_apart_with_its_border_moved() {
+        // the last note is so short that its middle is where the joined
+        // note was, once the border before it has moved
+        let mut an = heard(&[(6900.0, 200), (7100.0, 200), (8100.0, 14)]);
+        assert_eq!(an.notes.len(), 3, "{:?}", an.notes);
+        let (border, end) = (an.notes[2].start, an.notes[2].end);
+        let cut = border - 0.095;
+        assert!(0.5 * (cut + end) < border - 0.002, "{:?}", an.notes);
+        let song = rewrite(SONG, "lead", &an, &Change::Uncut(1)).unwrap();
+        assert_eq!(asks(&song, &mut an).len(), 2, "{}", song);
+        let song = rewrite(&song, "lead", &an, &Change::Cut(cut)).unwrap();
+        assert_eq!(asks(&song, &mut an).len(), 2, "{}", song);
+        // the short one is not what the join made
+        assert_eq!(rewrite(&song, "lead", &an, &Change::PutBack(1)).unwrap(), song);
+        let apart = rewrite(&song, "lead", &an, &Change::PutBack(0)).unwrap();
+        assert_eq!(asks(&apart, &mut an).len(), 3, "{}", apart);
+        assert!((an.notes[2].start - cut).abs() < 0.003, "{:?}", an.notes);
+    }
+
+    #[test]
     fn one_note_goes_back_and_the_others_keep_their_edit() {
         let mut an = take();
         let song = format!("{}tune lead all drift=0.5\ntune lead 1..3 vibrato=0.5\n", SONG);
         let new = rewrite(&song, "lead", &an, &Change::PutBack(1)).unwrap();
         let left: Vec<_> = asks(&new, &mut an).iter().map(|s| (s.drift, s.vibrato)).collect();
         assert_eq!(left, [(Some(0.5), Some(0.5)), (Some(0.5), None), (Some(0.5), Some(0.5))]);
-    }
-
-    #[test]
-    fn key_and_correct_stand_on_the_track_line() {
-        let an = take();
-        let set = |song: &str, key, value| rewrite(song, "lead", &an, &Change::Track(key, value));
-        let new = set(SONG, "scale", Some("C#:minor")).unwrap();
-        assert_eq!(new, SONG.replace("at=8", "at=8 scale=C#:minor"));
-        let new = set(&new, "correct", Some("0.7")).unwrap();
-        assert_eq!(new, SONG.replace("at=8", "at=8 scale=C#:minor correct=0.7"));
-        let new = set(&set(&new, "scale", None).unwrap(), "correct", None).unwrap();
-        assert_eq!(new, SONG);
-        for (key, value) in [("scale", "H:minor"), ("correct", "7"), ("vocal", "b.wav")] {
-            assert!(set(SONG, key, Some(value)).is_err(), "{}={}", key, value);
-        }
-        assert!(rewrite(SONG, "bass", &an, &Change::Cut(0.5)).is_err(), "bass is no vocal");
     }
 
     /// A song file of its own for a test, gone with it.
@@ -855,6 +870,12 @@ mod tests {
         assert_eq!(file.text(), theirs.replace("tune lead 2 drift=0", &mine));
         assert!(!desk.unsaved());
         assert_eq!(desk.save(), Ok(Saved::Yes));
+        // an edit that was undone doesn't undo theirs
+        let file = File::new("undone", SONG);
+        let mut desk = edited(&file);
+        assert!(desk.undo());
+        desk.save_into_theirs().unwrap();
+        assert_eq!(file.text(), theirs);
         // a song of theirs that has no edits and ends without a line end
         let bare = "track lead vocal=a.wav";
         let both = format!("{}\n{}", bare, mine);
@@ -889,5 +910,26 @@ mod tests {
             }
             assert!(moved > 0 && split > 0, "{} moved, {} split", moved, split);
         }
+    }
+
+    #[test]
+    fn a_cut_where_a_moved_border_was_lands_where_it_was_shown() {
+        // a short note slurred on both sides: a cut moves its start, and
+        // the next is made exactly where that start was
+        let mut an = heard(&[(6900.0, 200), (8100.0, 14), (7100.0, 200)]);
+        assert_eq!(an.notes.len(), 3, "{:?}", an.notes);
+        let (start, end) = (an.notes[1].start, an.notes[2].start);
+        assert!(end - start <= 0.1, "{:?}", an.notes);
+        let file = File::new("again", SONG);
+        let mut desk = Desk::open(&file.path()).unwrap();
+        assert!(desk.change("lead", &an, &Change::Cut(start - 0.06)).unwrap());
+        asks(desk.text(), &mut an);
+        assert_eq!(an.notes.len(), 3, "{:?}", an.notes);
+        let shown = desk.try_cut("lead", &an, start);
+        assert_eq!(shown, Some((start, Some(end))));
+        assert!(desk.change("lead", &an, &Change::Cut(start)).unwrap());
+        asks(desk.text(), &mut an);
+        assert_eq!(an.notes.len(), 3, "{:?}", an.notes);
+        assert_eq!(an.notes[2].start, start);
     }
 }

@@ -277,7 +277,7 @@ fn recut(
     let nudge = (NUDGE_S / hop).round() as usize;
     let scrap = (SCRAP_S / hop).round() as usize;
     let by_hand: Vec<usize> = cuts.cut.iter().map(|t| (t / hop).round() as usize).collect();
-    for (t, &at) in cuts.cut.iter().zip(&by_hand) {
+    for (i, (t, &at)) in cuts.cut.iter().zip(&by_hand).enumerate() {
         if spans.iter().any(|s| s.0 == at) {
             continue; // there is a border already
         }
@@ -293,10 +293,11 @@ fn recut(
         let (a, b, legato) = spans[k];
         let next_legato = spans.get(k + 1).map_or(false, |s| s.2);
         // the nearer border moves here if that leaves a note, but never one
-        // that was set by hand: cut at both its ends, a note can be shorter
-        // than NUDGE_S
+        // that a cut before this one set: cut at both its ends, a note can
+        // be shorter than NUDGE_S. (A cut after this one has no say, so one
+        // more never changes what the others did.)
         let moves = |border: usize, legato: bool| {
-            legato && border.abs_diff(at) <= nudge && !by_hand.contains(&border)
+            legato && border.abs_diff(at) <= nudge && !by_hand[..i].contains(&border)
         };
         let left = moves(a, legato) && b - at >= scrap;
         let right = moves(b, next_legato) && at - a >= scrap;
