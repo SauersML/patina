@@ -25,7 +25,7 @@ jobs:
   # the C library (lanes.rs, the plate's kernel). main and tags run everything.
   test-linux:
     name: Test suite (Linux)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       pull-requests: read
@@ -59,7 +59,7 @@ jobs:
       # Only main saves caches; pull requests restore main's (many PR copies would evict each other and main's).
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          key: test
+          key: ubuntu-24.04
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --features editor
       # The default build leaves the plugin, its parameter table and its window out, and a check alone let a panic on
@@ -86,6 +86,7 @@ jobs:
       - run: PROFILE=dev scripts/bundle-au.sh --validate
 
   # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
+  # Linux: a plugin wants a system at least as new as the one it was linked on, so not GitHub's newest.
   bundle:
     name: Bundle plugins (${{ matrix.name }})
     needs: test-linux
@@ -94,14 +95,14 @@ jobs:
       fail-fast: false
       matrix:
         name: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "linux"]' || '["macos-universal", "windows", "linux"]') }}
-    runs-on: ${{ matrix.name == 'macos-universal' && 'macos-latest' || matrix.name == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.name == 'macos-universal' && 'macos-latest' || matrix.name == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # (a cache is saved once per key: the Mac's has the Audio Unit's dependencies too)
-          key: ${{ matrix.name == 'macos-universal' && 'bundle-au' || 'bundle' }}
+          key: ${{ matrix.name == 'macos-universal' && 'bundle-au' || matrix.name == 'linux' && 'ubuntu-24.04' || 'bundle' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
         if: matrix.name == 'macos-universal'
@@ -112,6 +113,8 @@ jobs:
         if: matrix.name != 'macos-universal'
         run: cargo xtask bundle patina --release --no-default-features --features plugin
         shell: bash
+      - run: scripts/oldest-linux.sh target/bundled/Patina.clap target/bundled/Patina.vst3/Contents/x86_64-linux/Patina.so
+        if: matrix.name == 'linux'
       - uses: actions/upload-artifact@v4
         with:
           name: patina-${{ matrix.name }}
