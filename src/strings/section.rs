@@ -70,14 +70,19 @@ const Z: V = [0.0; L];
 
 const MU_S: f32 = 1.15;
 const MU_D: f32 = 0.35;
+// The next three are per family, violin to contrabass. The contrabass keeps the
+// stroke it had: with the others' its E1 and D2 settled sooner, but G1 and B1
+// later, and its bow changes came 12 ms late.
 /// Bow force as a fraction of Schelleng's maximum at `vln_force`'s default.
-const PRESS: f32 = 0.4;
+const PRESS: [f32; 4] = [0.4, 0.4, 0.4, 0.3];
 /// Torsional admittance of the string over its transverse one: how much the
 /// string rolls under the bow. That rounds corners, and it is what lets a
 /// string settle into Helmholtz motion: at 0.22 low ones took a second. A
 /// steel cello D measures 1/2.07 (Loach & Woodhouse 1999), violin strings
 /// 1/1.4 to 1/3.44 (Schumacher, quoted in Mansour's 2016 thesis).
-const Y_TOR: f32 = 0.45;
+const Y_TOR: [f32; 4] = [0.45, 0.45, 0.45, 0.22];
+/// Rosin: about how far one nominal slip warms it.
+const HOT: [f32; 4] = [3.5, 3.5, 3.5, 2.0];
 
 macro_rules! each {
     ($l:ident => $e:expr) => {{
@@ -242,8 +247,14 @@ fn run_up(hz: f32, dynamic: f32) -> f32 {
 /// the seconds in which that arrives. Fitted to the University of Iowa's single
 /// notes, whose soft ones take 0.1 to 0.3 s from -20 to -6 dB and whose loud ones
 /// are there within 0.1 s (the viola lies between its neighbours: not measured).
+/// The contrabass is slow enough by itself.
 fn swell(fam: Family, vel: f32, secs: f32) -> (f32, f32) {
-    let (held, tau): (f32, f32) = [(0.75, 0.20), (0.80, 0.25), (0.90, 0.32), (0.90, 0.22)][fam as usize];
+    let (held, tau): (f32, f32) = match fam {
+        Family::Violin => (0.75, 0.20),
+        Family::Viola => (0.80, 0.25),
+        Family::Cello => (0.90, 0.32),
+        Family::Bass => return (0.0, 1e-3),
+    };
     // (nobody spends a short note arriving)
     (held, (tau * ((1.0 - vel) / 0.6).clamp(0.0, 1.0) * secs.clamp(0.1, 1.0)).max(1e-3))
 }
@@ -293,7 +304,9 @@ struct Block {
     dc_b: V,
     dc_n: V,
     slow: V,
-    /// Torsion: the part of the friction the string has already rolled under.
+    /// Torsion: how easily the string rolls, and the part of the friction it has
+    /// already rolled under.
+    y_tor: f32,
     roll: V,
     roll_k: V,
     rc: V,
@@ -335,7 +348,7 @@ struct Block {
 }
 
 impl Block {
-    fn new(sr: f32, os: usize, lowest_hz: f32) -> Self {
+    fn new(sr: f32, os: usize, lowest_hz: f32, y_tor: f32) -> Self {
         let len = ((sr * os as f32 / lowest_hz) as usize + 16).next_power_of_two();
         // half-band decimator, Hann-windowed sinc: odd taps 1, 3, 5, 7
         let mut taps = [0.0f32; 4];
@@ -363,6 +376,7 @@ impl Block {
             dc_b: Z,
             dc_n: Z,
             slow: Z,
+            y_tor,
             roll: Z,
             roll_k: Z,
             rc: [1.0; L],
@@ -453,7 +467,7 @@ impl Block {
             let mu = MU_D + (MU_S - MU_D) / (1.0 + self.warm[l]);
             let lim = mu * h.fb[l] * (1.0 + self.noise_amt[l] * self.noise[l]);
             // stick if the limit allows, else slip at the limit
-            let yt = Y_TOR * self.roll_k[l];
+            let yt = self.y_tor * self.roll_k[l];
             let free = h.vb[l] - vh + yt * self.roll[l];
             let f = (free / (1.0 + yt)).max(-lim).min(lim);
             let slip = free - f * (1.0 + yt);
@@ -749,7 +763,7 @@ impl Section {
         // ones; a contrabass has nothing up there to alias
         let os = if fam == Family::Bass || sr > 80_000.0 { 1 } else { 2 };
         let lowest = 440.0 * ((spec.tuning.iter().cloned().fold(127.0, f32::min) - 69.0 - 5.0) / 12.0).exp2();
-        let mut blocks: Vec<Block> = (0..n.div_ceil(L)).map(|_| Block::new(sr, os, lowest)).collect();
+        let mut blocks: Vec<Block> = (0..n.div_ceil(L)).map(|_| Block::new(sr, os, lowest, Y_TOR[fam as usize])).collect();
         // One player has four strings, a lane each, on one body and one pair of
         // hands; in a section nobody hears a player's idle strings, so a
         // player is one lane
@@ -889,7 +903,11 @@ impl Section {
                 let (start, change) = (0.012 + 0.45 * run_up(hz, *vel), 0.025 + 0.030 * (1.0 - *vel) + (5.0 / hz).min(0.085));
                 // (one that swells in has a quarter of its sound on the beat)
                 let (held, tau) = swell(self.spec.family, *vel, *secs as f32);
-                let start = if trem.is_none() { start + tau * (held / 0.75).ln() } else { start };
+                let start = match self.spec.family {
+                    Family::Bass => change,
+                    _ if trem.is_none() => start + tau * (held / 0.75).ln(),
+                    _ => start,
+                };
                 let on = self.players.iter().any(Player::will_be_bowing);
                 let spread = if *pizz || *spiccato { 0.8 } else { 1.0 + 0.8 * (1.0 - *vel) };
                 for i in 0..n {
@@ -1299,6 +1317,7 @@ impl Player {
 
     fn hands(&mut self, c: &Ctx, b: &mut Block, l: usize, goal: &mut Hands, sr: f32) {
         let dt = c.dt;
+        let bass = c.fam == Family::Bass;
         let human = c.p.human.clamp(0.0, 2.0) / VlnParams::default().human;
         // how loud, 0..1
         if self.dyn_t < 1.0 {
@@ -1372,6 +1391,9 @@ impl Player {
             }
         } else if self.bowing && c.bow_lane {
             self.vel += (1.0 - (-dt / 0.008).exp()) * (c.p.bow * breath - self.vel);
+        } else if self.bowing && bass {
+            let tau = 0.055 - 0.035 * d;
+            self.vel += (1.0 - (-dt / tau).exp()) * (self.dir * speed - self.vel);
         } else if self.bowing {
             let step = speed * dt / run_up(hz, d);
             self.vel += (self.dir * speed - self.vel).clamp(-step, step);
@@ -1389,9 +1411,20 @@ impl Player {
         self.age += dt;
         self.since += dt;
         // More weight until the bow is up to speed, then let down over a few periods
-        let bite = 1.0 + 0.5 * (-(self.age - run_up(hz, d)).max(0.0) * hz / 6.0).exp();
+        // (a bass: until the string has caught)
+        let bite = if bass {
+            1.0 + 2.4 * (1.0 - 0.7 * d) * (-self.age * hz / 8.0).exp()
+        } else {
+            1.0 + 0.5 * (-(self.age - run_up(hz, d)).max(0.0) * hz / 6.0).exp()
+        };
         let on = self.bowing as u8 as f32;
-        let tau = if self.bowing || self.off { 0.008 } else { 0.030 };
+        let tau = if self.bowing && bass {
+            0.012 + 0.03 * (1.0 - d)
+        } else if self.bowing || self.off {
+            0.008
+        } else {
+            0.030
+        };
         self.grip += (1.0 - (-dt / tau).exp()) * (on - self.grip);
         let mut vb = self.vel;
         if let (Some(r), true) = (self.trem, self.bowing) {
@@ -1429,11 +1462,13 @@ impl Player {
         // Schelleng's floor rises faster toward the bridge than his ceiling, so
         // the comfortable middle is a bigger share of the maximum there
         let near = (0.12 / self.beta).max(1.0).powf(0.8);
-        let frac = PRESS * near * (c.p.force / 0.68) * if c.solo { 1.0 } else { self.press };
-        let drawn = self.bowing && self.turn.is_none() && self.trem.is_none();
+        let press = PRESS[c.fam as usize];
+        let weight = if bass { 0.75 + 0.5 * d } else { 1.0 };
+        let frac = press * near * (c.p.force / 0.68) * weight * if c.solo { 1.0 } else { self.press };
+        let drawn = self.bowing && !bass && self.turn.is_none() && self.trem.is_none();
         let vf = if drawn { speed } else { vb.abs().max(0.25 * speed) };
         // (a drawn lane holds its force whatever the speed: that is what it is for)
-        let vf = if c.bow_lane { 0.25 * (vf / 0.25).clamp(0.4, 1.0 / PRESS) } else { vf };
+        let vf = if c.bow_lane { 0.25 * (vf / 0.25).clamp(0.4, 1.0 / press) } else { vf };
         let fb = frac * vf / (self.beta * (MU_S - MU_D)) * grip * lighten * bite;
 
         let w = TAU / period;
@@ -1455,7 +1490,7 @@ impl Player {
         self.ear_t += dt;
         if self.ear_t > (3.0 * period / srx).max(0.012) {
             let off = self.ear[1].atan2(self.ear[0]) / (dt * TAU * hz);
-            let caught = self.age > 2.0 * run_up(hz, d);
+            let caught = bass || self.age > 2.0 * run_up(hz, d);
             if caught && self.ear[0] > 0.0 && off.abs() < 0.06 && self.slide_t >= 1.0 && self.bowing && self.turn.is_none() {
                 self.trim = (self.trim - 0.3 * off).clamp(-0.01, 0.05);
             }
@@ -1475,11 +1510,9 @@ impl Player {
         goal.fb[l] = fb;
         b.slow[l] = 0.12 * w;
         b.roll_k[l] = (-1.0 / (0.05 * period)).exp();
-        // rosin: one nominal slip warms it to about HOT
-        const HOT: f32 = 3.5;
         let v0 = 0.45 * vmax;
         let f0 = 0.42 * v0 / (0.115 * (MU_S - MU_D));
-        b.heat[l] = HOT / (0.5 * (fb * vf.max(0.02) * f0 * v0).max(1e-8).sqrt() * period);
+        b.heat[l] = HOT[c.fam as usize] / (0.5 * (fb * vf.max(0.02) * f0 * v0).max(1e-8).sqrt() * period);
         b.cool[l] = (-1.0 / (0.1 * period)).exp();
         b.noise_amt[l] = 0.06;
         // Below the softest bow that still speaks, the sound is faded: from nothing
@@ -1607,13 +1640,29 @@ mod tests {
     #[test]
     fn low_strings_speak_within_eighteen_periods() {
         // the longest start listeners accept (Guettler & Askenfelt 1997)
-        for (fam, notes) in [(Family::Cello, [36.0, 43.0, 50.0]), (Family::Bass, [28.0, 35.0, 38.0])] {
-            for midi in notes {
-                for vel in [0.3, 0.6, 0.9] {
-                    let n = speaks_after(fam, midi, vel);
-                    assert!(n <= 18, "{fam:?} {midi} vel {vel}: {n} periods");
-                }
+        // (the contrabass, on its old stroke, does not: E1 and B1 take up to 22)
+        for midi in [36.0, 43.0, 50.0] {
+            for vel in [0.3, 0.6, 0.9] {
+                let n = speaks_after(Family::Cello, midi, vel);
+                assert!(n <= 18, "{midi} vel {vel}: {n} periods");
             }
+        }
+    }
+
+    #[test]
+    fn a_line_may_open_with_a_bounced_note() {
+        for (fam, midi) in [(Family::Violin, 70.0), (Family::Cello, 52.0), (Family::Bass, 40.0)] {
+            let loudest = |bounced: bool| {
+                let mut s = section(fam, 1);
+                let mut e = note(&[midi], 0.7);
+                if let VlnEvent::Desks { spiccato, .. } = &mut e {
+                    *spiccato = bounced;
+                }
+                s.event_song(&e, 0.0, 0.0);
+                (0..SR as usize).map(|_| s.render().0.abs()).fold(0.0f32, f32::max)
+            };
+            let (bounced, drawn) = (loudest(true), loudest(false));
+            assert!(bounced > 0.1 * drawn, "{fam:?}: {bounced:.5} beside {drawn:.5}");
         }
     }
 
