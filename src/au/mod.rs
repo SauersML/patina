@@ -32,9 +32,7 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use crate::host_params::{
-    self, ChoiceDef, Display, Knobs, ParamDef, NUM_VOICES, PITCH_BEND_SEMITONES,
-};
+use crate::host_params::{self, ChoiceDef, Display, Knobs, ParamDef, PITCH_BEND_SEMITONES};
 use crate::voice_manager::VoiceManager;
 
 pub const AU_TYPE: u32 = fourcc(b"aumu");
@@ -614,7 +612,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
     }
     let max_frames = st.max_frames as usize;
     let mut engine = Engine {
-        vm: VoiceManager::new(st.sample_rate as f32, NUM_VOICES),
+        vm: host_params::engine(st.sample_rate as f32),
         knobs: Knobs::new(&unit.defs),
         out_l: vec![0.0; max_frames],
         out_r: vec![0.0; max_frames],
@@ -1136,7 +1134,7 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
     // freeing the old one are both allocator work, so they happen OUTSIDE
     // the lock; only the swap is done under it.
     let sample_rate = unit.state.lock().sample_rate;
-    let fresh = VoiceManager::new(sample_rate as f32, NUM_VOICES);
+    let fresh = host_params::engine(sample_rate as f32);
     let mut retired = None;
     {
         let mut st = unit.state.lock();

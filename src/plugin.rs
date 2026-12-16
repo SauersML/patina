@@ -19,9 +19,7 @@ use parking_lot::Mutex;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::host_params::{
-    self, ChoiceDef, Display, FloatDef, Knobs, ParamDef, NUM_VOICES, PITCH_BEND_SEMITONES,
-};
+use crate::host_params::{self, ChoiceDef, Display, FloatDef, Knobs, ParamDef, PITCH_BEND_SEMITONES};
 use crate::voice_manager::VoiceManager;
 
 // ---------------------------------------------------------------------------
@@ -159,7 +157,7 @@ struct Spare {
 impl Spare {
     fn new(sample_rate: f32) -> Self {
         Self {
-            vm: VoiceManager::new(sample_rate, NUM_VOICES),
+            vm: host_params::engine(sample_rate),
             sample_rate,
             fresh: true,
         }
@@ -172,7 +170,7 @@ impl Default for PatinaPlugin {
         Self {
             knobs: Knobs::new(&params.defs),
             params,
-            vm: VoiceManager::new(44100.0, NUM_VOICES),
+            vm: host_params::engine(44100.0),
             sample_rate: 44100.0,
             spare: Arc::new(Mutex::new(Spare::new(44100.0))),
             played: false,
@@ -249,7 +247,7 @@ impl Plugin for PatinaPlugin {
         // restore a project
         if self.sample_rate != buffer_config.sample_rate {
             self.sample_rate = buffer_config.sample_rate;
-            self.vm = VoiceManager::new(self.sample_rate, NUM_VOICES);
+            self.vm = host_params::engine(self.sample_rate);
             *self.spare.lock() = Spare::new(self.sample_rate);
             self.engine_changed();
         }
@@ -268,7 +266,7 @@ impl Plugin for PatinaPlugin {
                 self.refill = true;
             }
             // Reset again before the background task got to it
-            _ => self.vm = VoiceManager::new(self.sample_rate, NUM_VOICES),
+            _ => self.vm = host_params::engine(self.sample_rate),
         }
         self.engine_changed();
     }
@@ -386,6 +384,28 @@ mod tests {
             }
         }
         assert!(!plugin.spare.lock().fresh);
+    }
+
+    /// Playing from bar one sounds like a bounce of it, and like playing it
+    /// again: the engine is warm from the start and after every reset.
+    #[test]
+    fn every_start_sounds_like_the_bounce() {
+        fn play(vm: &mut VoiceManager) -> Vec<(f32, f32)> {
+            vm.note_on(57, 0.8);
+            (0..4800).map(|_| vm.render_next()).collect()
+        }
+        let mut plugin = PatinaPlugin::default();
+        let mut bounce = VoiceManager::new(plugin.sample_rate, host_params::NUM_VOICES);
+        bounce.warm_up();
+        let params = Arc::clone(&plugin.params);
+        Knobs::new(&params.defs).turn(&params.defs, &mut bounce, |i| params.value(i));
+        plugin.engine_changed();
+        let bounce = play(&mut bounce);
+        for start in ["the first start", "a reset", "a reset without a spare engine"] {
+            assert!(play(&mut plugin.vm) == bounce, "{start} plays something else");
+            plugin.played = true;
+            plugin.reset();
+        }
     }
 
     #[test]
