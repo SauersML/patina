@@ -8,7 +8,7 @@ use patina::{
     additive::{AdditiveInstrument, PartialSet},
     chorus::ChorusMode,
     drums::DRUM_CHANNEL,
-    guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
+    guitar::{hands::Gesture, DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
     keys, osc,
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
@@ -250,9 +250,22 @@ fn a_guitar_never_allocates_while_it_plays() {
             }
             _ => guitar.event(&GtrEvent::Bend { s, semis: 1.0, secs: 0.03 }),
         }
-        // (not over a harmonic: the finger would come down under it)
+        // Somebody at a keyboard as well: chords, legato, slides and both
+        // wheels (not over a harmonic: the finger would come down under it)
+        guitar.gesture(Gesture::Legato(beat % 4 > 1));
+        guitar.gesture(Gesture::Slide(beat % 8 > 5));
+        guitar.gesture(Gesture::Vibrato((beat % 3) as f32 / 2.0));
+        guitar.gesture(Gesture::Bend((beat % 5) as f32 - 2.0));
+        let key = 52 + (beat * 7 % 24) as u8;
         if beat % 5 != 3 {
-            guitar.note_on(52 + (beat * 7 % 24) as u8, 0.0, 0.6);
+            guitar.note_on(key, 0.0, 0.6);
+            for more in 1..beat % 9 {
+                guitar.note_on(key + 5 * more as u8, 0.0, 0.5);
+            }
+        }
+        if beat % 3 != 0 {
+            guitar.note_off(key.wrapping_sub(7));
+            guitar.note_off(key + 10);
         }
         if beat % 6 == 5 {
             guitar.event(&GtrEvent::Damp { s: 255, how: DampHow::Palm });
