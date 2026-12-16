@@ -89,6 +89,11 @@ impl Heard {
             let _ = write!(s, ", the limiter takes up to {:.1} dB off", self.mix.most_taken());
         }
         s.push('\n');
+        // (a soloed track, or one quiet section, says nothing about the mix)
+        if self.whole && lufs < VERY_QUIET {
+            s.push_str("This is very quiet. If the mix happens outside this file, ");
+            s.push_str("the balance below doesn't describe the finished song.\n");
+        }
 
         let wide = self.tracks.iter().map(|t| t.name.chars().count()).max().unwrap_or(0).max(5);
         self.tracks_table(&mut s, wide, &account);
