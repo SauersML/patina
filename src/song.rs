@@ -562,6 +562,32 @@
 //   automate pno.pno_pedal
 //   (0 R:0.2 1 R:3.8)x2
 //
+// The metal plate (plate/): `track NAME plate` (`plate=bronze|steel|brass|
+// glass`) is one free square plate (`aspect=1.5` for a rectangle), solved for
+// its 360 lowest modes, and everything touches it at a point. root=NOTE (or
+// 17hz) makes it one plate of that fundamental, struck and bowed over and
+// over; without it each struck note is a plate of its own. plt_excite: 0 a
+// mallet (plt_hard 0 a big soft beater .. 1 brass) at plt_x, plt_y (0..1; a
+// blow on a mode's nodal line leaves it silent), 1 a violin bow on the edge,
+// 2 nothing but an excite= track. A bowed note sings one mode, a pure tone
+// swelling from nothing over attack= and the bow's own grip (plt_force):
+// the mode nearest the note, or plt_mode=N (1 the lowest), which is tuned
+// onto the note (plt_tune=0 leaves it where it is). Velocity is the bow's
+// speed, so its loudness, times the plt_speed lane. The bow finds the mode's
+// antinode and the fingers its nodes (plt_aim=0: they stay at plt_x, plt_y
+// and plt_touch_x, plt_touch_y); plt_touch is how hard the fingers damp the
+// rest. plt_bloom is how thin the plate is: hit hard at 1 its pitch sags as
+// it settles and its low modes boil up into the treble; 0 never does.
+// plt_decay scales every T60, plt_damp the treble's losses, plt_hold the
+// stand's grip at the centre; plt_bright tilts what is heard, plt_spread
+// parts the pickups, plt_split (cents) pulls a square's twin modes apart, so
+// they beat; plt_mute damps a released note; modes=N on the track line
+// keeps the lowest N modes (a loud plate costs by their square or so).
+//   track gong plate root=A0 plt_hard=0.2          # A0:8@1 blooms
+//   track disc plate=steel root=17hz plt_excite=1 attack=3
+//   automate disc.plt_mode
+//   49 48:8 65:8
+//
 // Additive voice (additive.rs, Hypha's reference specs/additive.py, matched
 // sample for sample): `track NAME additive` plays up to 512 sine partials
 // a note, the harmonic series unless `additive=NAME` names a table:
@@ -1197,6 +1223,34 @@ param_table! {
     ModalMute:       "modal_mute",     None,      (0.0, 1.0, Lin);
     ModalSeed:       "modal_seed",     None,      (0.0, 65535.0, Step);
     ModalDiffuse:    "modal_diffuse",  None,      (0.0, 1.0, Lin);
+    // The metal plate (plate/, `track NAME plate`): excitation (0 strike,
+    // 1 bow, 2 only the excite input), the point it is touched at, mallet
+    // hardness, bow pressure and speed, the mode a bowed note sings (0: the
+    // nearest), whether that mode is tuned onto the note, whether the player
+    // aims, the fingers' damping and place (-1: aimed), the stand's grip,
+    // every T60 scaled, high losses scaled, how thin (nonlinear) it is, the
+    // pickups' tilt and distance apart, cents between a mode pair's halves,
+    // how hard a note-off damps it
+    PltExcite:       "plt_excite",     None,      (0.0, 2.0, Step);
+    PltX:            "plt_x",          None,      (0.0, 1.0, Lin);
+    PltY:            "plt_y",          None,      (0.0, 1.0, Lin);
+    PltHard:         "plt_hard",       None,      (0.0, 1.0, Lin);
+    PltForce:        "plt_force",      None,      (0.0, 1.0, Lin);
+    PltSpeed:        "plt_speed",      None,      (0.0, 2.0, Lin);
+    PltMode:         "plt_mode",       None,      (0.0, 360.0, Step);
+    PltTune:         "plt_tune",       None,      (0.0, 1.0, Lin);
+    PltAim:          "plt_aim",        None,      (0.0, 1.0, Step);
+    PltTouch:        "plt_touch",      None,      (0.0, 1.0, Lin);
+    PltTouchX:       "plt_touch_x",    None,      (-1.0, 1.0, Lin);
+    PltTouchY:       "plt_touch_y",    None,      (-1.0, 1.0, Lin);
+    PltHold:         "plt_hold",       None,      (0.0, 4.0, Lin);
+    PltDecay:        "plt_decay",      None,      (0.02, 10.0, Log);
+    PltDamp:         "plt_damp",       None,      (0.0, 8.0, Lin);
+    PltBloom:        "plt_bloom",      None,      (0.0, 4.0, Lin);
+    PltBright:       "plt_bright",     None,      (-1.0, 2.0, Lin);
+    PltSpread:       "plt_spread",     None,      (0.0, 1.0, Lin);
+    PltSplit:        "plt_split",      None,      (0.0, 60.0, Lin);
+    PltMute:         "plt_mute",       None,      (0.0, 1.0, Lin);
     // How hard an instrument's `excite=` track drives its body (linear)
     ExciteGain:      "excite_gain",    None,      (0.0, 16.0, Lin);
     // The granular engine (granular.rs): grains from a live capture
@@ -1816,7 +1870,27 @@ impl Param {
             | Param::PnoDecay
             | Param::PnoStretch
             | Param::VlnDyn
-            | Param::VlnPort => vm.set_instrument_all(self, value),
+            | Param::VlnPort
+            | Param::PltExcite
+            | Param::PltX
+            | Param::PltY
+            | Param::PltHard
+            | Param::PltForce
+            | Param::PltSpeed
+            | Param::PltMode
+            | Param::PltTune
+            | Param::PltAim
+            | Param::PltTouch
+            | Param::PltTouchX
+            | Param::PltTouchY
+            | Param::PltHold
+            | Param::PltDecay
+            | Param::PltDamp
+            | Param::PltBloom
+            | Param::PltBright
+            | Param::PltSpread
+            | Param::PltSplit
+            | Param::PltMute => vm.set_instrument_all(self, value),
         }
     }
 
@@ -3701,6 +3775,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 // and its own knobs (`str_decay=8`), set at the downbeat
                 let mut inst_kind: Option<crate::physical::InstrumentKind> = None;
                 let mut inst_excite: Option<String> = None;
+                let mut plate_aspect: Option<f64> = None;
+                let mut plate_root: Option<f64> = None;
+                let mut plate_modes: Option<usize> = None;
                 let mut inst_opts: Vec<(Param, f32)> = Vec::new();
                 let mut track_tuning: Option<usize> = None;
                 // a guitar or violin: preset, capo, tuning, mics, body size
@@ -3732,6 +3809,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         || o == "piano"
                         || o.starts_with("piano=")
                         || crate::strings::family::Family::from_name(o).is_some()
+                        || o == "plate"
+                        || o.starts_with("plate=")
                 });
                 for opt in line.split_whitespace().skip(2) {
                     if vocal_line {
@@ -3823,6 +3902,33 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             v.parse_finite::<f64>()
                                 .map_err(|_| err(format!("invalid shape_beats '{}'", v)))?,
                         );
+                    } else if opt == "plate" || opt.starts_with("plate=") {
+                        // A metal plate (plate/mod.rs)
+                        if inst_kind.is_some() {
+                            return Err(err("a track plays one instrument".into()));
+                        }
+                        let v = opt.strip_prefix("plate=").unwrap_or("bronze");
+                        let metal = crate::plate::Metal::from_name(v).ok_or_else(|| {
+                            err(format!("plate={}: the metals are {}", v, crate::plate::Metal::NAMES))
+                        })?;
+                        inst_kind = Some(crate::physical::InstrumentKind::Plate(crate::plate::PlateSpec {
+                            metal,
+                            aspect: 1.0, // (its options are read below)
+                            root: None,
+                            modes: crate::plate::ritz::PLATE_MODES,
+                        }));
+                    } else if let Some(v) = opt.strip_prefix("aspect=") {
+                        // (either side of `plate` on the line)
+                        plate_aspect = Some(v.parse_finite::<f64>().ok().filter(|a| (0.25..=4.0).contains(a)).ok_or_else(
+                            || err(format!("aspect={}: a plate's x side over its y side, 0.25-4", v)),
+                        )?);
+                    } else if let Some(v) = opt.strip_prefix("modes=") {
+                        let most = crate::plate::ritz::PLATE_MODES;
+                        plate_modes = Some(v.parse::<usize>().ok().filter(|n| (8..=most).contains(n)).ok_or_else(|| {
+                            err(format!("modes={}: how many of a plate's modes sound, 8-{}", v, most))
+                        })?);
+                    } else if let Some(v) = opt.strip_prefix("root=") {
+                        plate_root = Some(pitch_hz(v).map_err(|m| err(format!("root={}: {}", v, m)))?);
                     } else if opt == "string" || opt.starts_with("string=") {
                         if inst_kind.is_some() {
                             return Err(err("a track plays one instrument".into()));
@@ -4265,6 +4371,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         }
                     }
                     spec.temper = Some(cents);
+                }
+                if let Some(crate::physical::InstrumentKind::Plate(p)) = &mut inst_kind {
+                    p.aspect = plate_aspect.unwrap_or(1.0);
+                    p.root = plate_root;
+                    p.modes = plate_modes.unwrap_or(p.modes);
+                } else if plate_aspect.is_some() || plate_root.is_some() || plate_modes.is_some() {
+                    return Err(err("aspect=, root= and modes= belong to a plate track".into()));
                 }
                 if let Some(kind) = inst_kind {
                     if smp.is_some() || channel != 0 {
@@ -6822,6 +6935,12 @@ fn parse_pitch(s: &str) -> Result<(u8, Fine), String> {
         }
     }
     Ok((parse_note(s)?, Fine::Key))
+}
+
+/// A pitch written as in a score (`C2`, `F#3+20c`, `65.4hz`), in Hz.
+pub fn pitch_hz(s: &str) -> Result<f64, String> {
+    let (key, fine) = parse_pitch(s)?;
+    note_pitch(key, fine, None).ok_or_else(|| format!("'{}' has no pitch", s))
 }
 
 /// The frequency a note plays: its key in `tuning` (12-TET at A4 440 when
@@ -10676,6 +10795,28 @@ mod tests {
         assert!(x.iter().any(|v| v.0.abs() > 1e-3) && x.iter().all(|v| v.0.is_finite() && v.1.is_finite()));
         for bad in ["track p piano=toy\nC4\n", "track p piano str_decay=1\nC4\n", "track s string pno_tone=1\nC4\n"] {
             assert!(parse_song(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn plate_track_parses_and_refuses_what_is_not_a_plates() {
+        let song = parse_song("bpm 60\ntrack g aspect=1.5 plate=steel root=17hz plt_hard=0.3 excite_gain=2\nA1:4\nautomate g.plt_mode\n49\n").unwrap();
+        match &song.instruments[0].kind {
+            crate::physical::InstrumentKind::Plate(p) => {
+                assert_eq!(p.aspect, 1.5);
+                assert!((p.root.unwrap() - 17.0).abs() < 1e-9);
+            }
+            k => panic!("{:?}", k),
+        }
+        for bad in [
+            "track g plate=tin\nA1\n",
+            "track g plate str_pos=0.2\nA1\n",
+            "track g string root=A1\nA1\n",
+            "track g string plt_x=0.2\nA1\n",
+            "track g plate aspect=9\nA1\n",
+            "track g plate modes=4000\nA1\n",
+        ] {
+            assert!(parse_song(bad).is_err(), "{}", bad);
         }
     }
 

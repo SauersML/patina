@@ -228,6 +228,10 @@ USAGE:
     patina tune <take.wav | song> [options]  the notes a vocal take sings, and a
                                              tuned take before/after with checks
                                              (patina tune --help)
+    patina plate-modes --out <modes.bin> [--sheet <figures.png>]
+                                             a metal plate's mode shapes, for a film
+    patina --plate-energy <song> <out.bin> [--track <NAME>] [--fps <60>]
+                                             how much each mode of a plate track rings
     patina --help                            show this message
 
 RENDER OPTIONS (also the `bounce` example's):
@@ -264,6 +268,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let report = patina::guitar::check::run(&args[2..])?;
         print!("{report}");
         return Ok(());
+    }
+    // `patina plate-modes ...` and `patina --plate-energy song out.bin`: the
+    // metal plate's shapes and ringing, for a film (src/plate/export.rs)
+    if matches!(args.get(1).map(String::as_str), Some("plate-modes" | "--plate-energy")) {
+        return patina::plate::export::cli(&args[1..]).map_err(Into::into);
     }
     // Help never touches the audio device: it must work on a headless box
     if args.iter().any(|a| a == "--help" || a == "-h") {

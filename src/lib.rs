@@ -64,6 +64,7 @@ pub mod patch;
 pub mod physical;
 pub mod piano;
 mod pipeline;
+pub mod plate;
 pub mod recchain;
 pub mod render;
 pub mod reverb;

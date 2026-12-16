@@ -2840,6 +2840,12 @@ impl VoiceManager {
         }
     }
 
+    /// A plate track's modes as they ring now, `None` for any other channel.
+    pub fn plate_amplitudes(&self, channel: u16) -> Option<Vec<f32>> {
+        let i = crate::physical::instrument_for_channel(channel)?;
+        Some(self.instruments.get(i)?.as_ref()?.plate()?.amplitudes())
+    }
+
     /// A violin track's event (src/strings/violin.rs): bowing, fingers, pizz, vibrato.
     pub fn violin_event(&mut self, channel: u16, ev: &crate::strings::violin::VlnEvent, ahead: f64, at: f64) {
         if let Some(i) = crate::physical::instrument_for_channel(channel) {

@@ -383,6 +383,28 @@ automate vn1.vln_dyn                                  # one track's lane; unscop
 - Demo: `songs/strings.song`, a chorale for forty-four players and one.
 - The body curves are fitted to the University of Iowa's anechoic recordings of single notes, within a few dB per band from pianissimo to fortissimo.
 
+## 🥁 The metal plate
+
+`track NAME plate` is a square of metal: a gong when it is struck, and a singing Chladni plate when it is bowed. Its modes are solved, not listed (a free Kirchhoff plate by Ritz's method, 360 modes; the first few match Leissa's tables), and everything touches it at a point, so a blow on a mode's nodal line leaves that mode silent.
+
+```
+track gong plate root=A0 plt_hard=0.2 reverb_send=0.3      # a soft beater on a big thin plate
+A0:8@0.3 A0:12@1                                           # quiet, then a bloom
+track disc plate=steel root=17hz plt_excite=1 attack=3     # a violin bow on its edge
+D5:8 E5:8
+automate disc.plt_mode                                     # which figure sings
+49 48:8
+```
+
+- **Struck** (`plt_excite=0`): `plt_hard` runs from a big soft beater to brass, `plt_x`, `plt_y` is where. With `root=` the track is one plate that rings on under every blow; without, each note is a plate of that pitch.
+- **Bowed** (`plt_excite=1`): one mode sings, a nearly pure tone that grows from nothing. It is the mode nearest the note, or the one `plt_mode` names, tuned onto the note (`plt_tune=0` leaves the plate alone). Velocity is loudness, `plt_speed` is a lane for swells, `plt_force` how fast the bow takes hold and how much it rasps.
+- **Bloom**: a thin plate bent by more than its thickness stretches, and stretching couples every mode to every other (von Karman's equations, with a truncated stress function, stepped so that the energy cannot grow by itself). A hard, soft-headed blow starts dark, boils up over a few tenths of a second and sags in pitch as it settles. `plt_bloom` is how thin the plate is.
+- **Metal**: `plate=bronze|steel|brass|glass`, `plt_decay`, `plt_damp`, `plt_hold` (the stand), `plt_split` (cents between a square's twin modes: the slow beating). The losses are fitted by ear and by kind, not measured from one plate.
+- **Loud and low**: a bowed note loud enough to stretch the plate would go sharp; the player corrects by ear and is in tune within a second. For a purely melodic part `plt_bloom=0` keeps it exact (and cheaper).
+- **For pictures**: the film Grain (`films/grain`), a million grains of sand on this plate, is played by it and drawn from the same modes. `patina plate-modes --out modes.bin --sheet figures.png` writes the mode shapes, `patina --plate-energy song.song out.bin` how much each mode rings, 60 times a second (formats in `src/plate/export.rs`; headless: `--example plate`).
+
+A bowed plate costs about a tenth of a core and is much quieter than a struck one (give its track `gain=2` or 3). A loud, stretching plate costs around a third of a core on a 2.3 GHz AVX-512 machine, and next to nothing once it has settled; `modes=128` on the track line keeps only the lowest modes, for less.
+
 ## 🎸 Acoustic guitar
 
 `track NAME guitar` (a steel-string dreadnought) or `guitar=nylon` (a classical) is a physical model, no samples (`src/guitar/`, the model choice and its sources in [docs/guitar-model.md](docs/guitar-model.md)): six modal strings in two polarizations on one bridge, driving a modal body fitted to published measurements (Martin D-28: 102, 193, 204 Hz), so open strings ring in sympathy. Inharmonicity, losses and tensions come from measured strings; frets are real obstacles (hard playing or a low `gtr_action` buzzes); fretted notes play sharp as on a real guitar: the fretting finger pushes the string 0.5 mm below the fret's crown and stretches it, and the saddle is set back the way a luthier intonates at the 12th fret (about 2.4 mm on the high e to 4.7 mm on the low E, the B string a step further back), so frets 1-3 run 3-7 cents sharp, the 12th is in tune, and a string tuned below the pitch it is made for plays sharp all the way up (a higher `gtr_action` is pressed further, sharper); hard plucks start sharp (tension modulation); fingers, palm and harmonic touches are local dampers. A pluck is a push that loads the string and then lets go: a fingertip takes 100 ms (Pavlidou measured 84–170 ms), a plectrum 1.5 ms (no published figure covers a flatpick). A song tells the guitar each note 100 ms ahead, so the push starts early and the string is released exactly on the beat; the fretting hand's moves on that string happen as the push starts, so a note on the same string just before it is cut that much earlier, as the player's finger cuts it. Under a quicker stroke (a plectrum or nail), a change of fret on the string leaves the old note 50 ms before the pick (the old finger eases off, the new one lands), as a fingerpicker's left hand does in a measured recording. A slide (`s9`) steps one fret at a time, each as the finger passes over a wire, as on a fretted neck (a smooth glide is a bottleneck's). A key played live (no lookahead) or a note in a song's first 100 ms gets the quickest stroke (1.5–9.5 ms) and speaks that much late.

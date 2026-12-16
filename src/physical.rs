@@ -93,6 +93,7 @@ pub fn is_instrument_param(p: Param) -> bool {
         || crate::guitar::is_guitar_param(p)
         || crate::strings::violin::is_violin_param(p)
         || crate::piano::is_piano_param(p)
+        || crate::plate::is_plate_param(p)
         || p == Param::ExciteGain
 }
 
@@ -110,6 +111,8 @@ pub fn param_owner(p: Param) -> &'static str {
         "violin"
     } else if crate::piano::is_piano_param(p) {
         "piano"
+    } else if crate::plate::is_plate_param(p) {
+        "plate"
     } else {
         "string or modal="
     }
@@ -300,6 +303,7 @@ pub enum InstrumentKind {
     Piano(crate::piano::PianoSpec),
     /// A viola, cello or contrabass, or any number of violins (strings/section.rs).
     Section(crate::strings::section::SectionSpec),
+    Plate(crate::plate::PlateSpec),
 }
 
 impl InstrumentKind {
@@ -312,6 +316,7 @@ impl InstrumentKind {
             InstrumentKind::Guitar(_) => crate::guitar::is_guitar_param(p),
             InstrumentKind::Violin(_) | InstrumentKind::Section(_) => crate::strings::violin::is_violin_param(p),
             InstrumentKind::Piano(_) => crate::piano::is_piano_param(p),
+            InstrumentKind::Plate(_) => crate::plate::is_plate_param(p) || p == Param::ExciteGain,
         }
     }
 
@@ -429,7 +434,7 @@ impl Default for Gate {
 
 impl Gate {
     /// Per-sample linear steps up and down.
-    fn steps(&self, sr: f64) -> (f64, f64) {
+    pub(crate) fn steps(&self, sr: f64) -> (f64, f64) {
         (
             1.0 / (self.attack.max(0.002) as f64 * sr),
             1.0 / (self.release.max(0.005) as f64 * sr),
@@ -1780,6 +1785,7 @@ pub enum Body {
     Violin(Box<crate::strings::violin::ViolinInstrument>),
     Piano(Box<crate::piano::PianoInstrument>),
     Section(Box<crate::strings::section::Section>),
+    Plate(Box<crate::plate::PlateInstrument>),
 }
 
 pub struct Instrument {
@@ -1809,6 +1815,7 @@ impl Instrument {
             InstrumentKind::Section(spec) => {
                 Body::Section(Box::new(crate::strings::section::Section::new(spec, sr)))
             }
+            InstrumentKind::Plate(spec) => Body::Plate(Box::new(crate::plate::PlateInstrument::new(spec, sr))),
         };
         let mut inst = Instrument {
             body,
@@ -1820,6 +1827,7 @@ impl Instrument {
             match &mut inst.body {
                 Body::String(s) => s.p.excite = 3,
                 Body::Modal(m) => m.p.excite = 3,
+                Body::Plate(p) => p.p.excite = 2,
                 Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
             }
         }
@@ -1836,6 +1844,7 @@ impl Instrument {
             Body::Violin(v) => v.note_on(key, hz, vel),
             Body::Piano(p) => p.note_on(key, cents, vel),
             Body::Section(v) => v.note_on(key, vel),
+            Body::Plate(p) => p.note_on(key, hz, vel),
         }
     }
 
@@ -1848,6 +1857,7 @@ impl Instrument {
             Body::Violin(v) => v.note_off(key),
             Body::Piano(p) => p.note_off(key),
             Body::Section(v) => v.note_off(key),
+            Body::Plate(p) => p.note_off(key),
         }
     }
 
@@ -1860,6 +1870,7 @@ impl Instrument {
             Body::Violin(v) => v.bend_key(key, semitones, seconds),
             Body::Piano(p) => p.bend_key(key, semitones, seconds),
             Body::Section(_) => {}
+            Body::Plate(p) => p.bend(key, semitones, seconds, power),
         }
     }
 
@@ -1869,6 +1880,7 @@ impl Instrument {
             Body::String(s) => s.set_gate(gate),
             Body::Modal(m) => m.set_gate(gate),
             Body::Additive(a) => a.set_gate(gate),
+            Body::Plate(p) => p.set_gate(gate),
             Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
         }
     }
@@ -1938,6 +1950,7 @@ impl Instrument {
             Body::Violin(vln) => vln.set_param(param, v),
             Body::Piano(p) => p.set_param(param, v),
             Body::Section(s) => s.set_param(param, v),
+            Body::Plate(p) => p.set_param(param, v),
         }
     }
 
@@ -1959,6 +1972,7 @@ impl Instrument {
             Body::Violin(v) => v.render(),
             Body::Piano(p) => p.render(),
             Body::Section(v) => v.render(),
+            Body::Plate(p) => p.render(x as f64),
         };
         (guard(l), guard(r))
     }
@@ -1980,6 +1994,14 @@ impl Instrument {
         }
     }
 
+    /// A plate track's modes as they ring now (plate/export.rs).
+    pub fn plate(&self) -> Option<&crate::plate::PlateInstrument> {
+        match &self.body {
+            Body::Plate(p) => Some(p),
+            _ => None,
+        }
+    }
+
     pub fn is_silent(&self) -> bool {
         match &self.body {
             Body::String(s) => s.active_voices() == 0,
@@ -1989,6 +2011,7 @@ impl Instrument {
             Body::Violin(v) => v.is_silent(),
             Body::Piano(p) => p.is_silent(),
             Body::Section(v) => v.is_silent(),
+            Body::Plate(p) => p.is_silent(),
         }
     }
 }
