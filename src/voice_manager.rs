@@ -1964,6 +1964,9 @@ pub struct VoiceManager {
     card_in: Vec<CardIn>,
     card_out: Vec<Option<(f32, f32)>>,
     pub params: ParamValues,
+    /// What the song on this engine sets on the panel as it begins; None: there
+    /// is no song.
+    pub(crate) song_sets: Option<Vec<(Param, f32)>>,
     /// The place in `patch::FACTORY` a MIDI program change last loaded, and
     /// the knobs as it left them. For the panel, which takes it.
     pub program: Option<(usize, ParamValues)>,
@@ -2075,6 +2078,7 @@ impl VoiceManager {
             card_in: vec![CardIn::default(); num_voices],
             card_out: vec![None; num_voices],
             params,
+            song_sets: None,
             program: None,
             scope: VecDeque::with_capacity(SCOPE_LEN),
             gain: params.volume,
@@ -5151,6 +5155,14 @@ impl VoiceManager {
         for (_, board) in self.kits.iter_mut() {
             turn_knob(board, param, v);
         }
+    }
+
+    /// Where the song on this engine has `param` as it begins, if there is one.
+    pub fn song_start(&self, param: Param) -> Option<f32> {
+        // (`waveform` turns the other two oscillators as well)
+        let all = matches!(param, Param::Osc2Wave | Param::Osc3Wave).then_some(Param::WaveformSel);
+        let set = self.song_sets.as_ref()?.iter().rev().find(|s| s.0 == param || Some(s.0) == all);
+        set.map(|s| s.1).or_else(|| param.read(&ParamValues::default()))
     }
 
     /// A 909 knob addressed to one kit track (`automate beat.bd_tune`):
