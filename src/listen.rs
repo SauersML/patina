@@ -528,8 +528,10 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
             _ => None,
         });
         let set: Vec<(f64, f32)> = set.collect();
-        let top = set.iter().map(|s| s.1).fold(0.0, f32::max);
         let until = |k: usize| set.get(k + 1).map_or(f64::INFINITY, |s| s.0);
+        // (a `gain=` that a lane replaces on the first beat never sounds)
+        let lasts = set.iter().enumerate().filter(|(k, s)| until(*k) > s.0);
+        let top = lasts.map(|(_, s)| s.1).fold(0.0, f32::max);
         let down = set.iter().enumerate().filter(|(_, s)| s.1 < 0.02 * top).map(|(k, s)| s.0..until(k));
         (top.max(fader(channel).0), down.collect())
     };
@@ -1185,6 +1187,10 @@ mod tests {
         let report = song(&[("pad", 1, &pad), ("organ", 2, &organ), ("flute", 3, &flute)]).report(false, &[]);
         let told = "Turning pad up 8 dB would do, but then flute is hidden in beats 24..32.";
         assert!(!report.contains("flute is hidden in beats 24..32: ") && report.contains(told), "{report}");
+        // and that one is hidden for longer, where it is for a while already
+        let swells = |t: f32| both(if t < 8.0 { 0.0 } else if t < 12.0 { 0.012 } else { 0.022 } * sine(850.0, t));
+        let report = song(&[("pad", 1, &pad), ("organ", 2, &organ), ("flute", 3, &swells)]).report(true, &[]);
+        assert!(report.contains("but then flute is hidden for longer, in beats 16..32."), "{report}");
     }
 
     /// A fader that an automation moves goes no further than its highest value
@@ -1539,7 +1545,7 @@ mod tests {
     #[test]
     fn a_fade_from_nothing_has_no_silent_notes() {
         let silent_and_top = |lane: &str| {
-            let text = format!("bpm 120\ntail 1\ntrack a\n(A4:0.5)x32\nautomate a.gain\n{lane}\n");
+            let text = format!("bpm 120\ntail 1\ntrack a gain=3\n(A4:0.5)x32\nautomate a.gain\n{lane}\n");
             let heard = hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default(), None);
             (heard.account().silent[0].len(), heard.tracks[0].top)
         };

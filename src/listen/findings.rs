@@ -91,8 +91,8 @@ struct Raised {
     /// How much is heard then, 0 to 1, and whether that will do.
     heard: f32,
     enough: bool,
-    /// Another track that is hidden then, and where.
-    hides: Option<(usize, Range<usize>)>,
+    /// Another track that is hidden then, and where, in words.
+    hides: Option<String>,
 }
 
 /// Where a track is hidden, for two places or more.
@@ -310,13 +310,15 @@ impl Heard {
 
     /// Another track that is hidden then, anywhere in the song, for two places
     /// where it is not now: a fader is turned for the whole song.
-    fn hides(&self, left: &[Vec<Left>], turned: Turned) -> Option<(usize, Range<usize>)> {
+    fn hides(&self, left: &[Vec<Left>], turned: Turned) -> Option<String> {
         let then = self.left(turned);
         (0..self.tracks.len()).filter(|t| !turned.0.contains(t)).find_map(|t| {
             let now = hidden_in(&left[t]);
             let new = |r: &Range<usize>| r.clone().filter(|p| !now.iter().any(|n| n.contains(p))).count();
             let most = hidden_in(&then[t]).into_iter().max_by_key(new)?;
-            (new(&most) >= self.places.len().min(2)).then_some((t, most))
+            let longer = if new(&most) < most.len() { " for longer," } else { "" };
+            (new(&most) >= self.places.len().min(2))
+                .then(|| format!("{} is hidden{longer} in {}", self.tracks[t].name, self.say(&most, 1)))
         })
     }
 
@@ -339,11 +341,9 @@ impl Heard {
     ) -> Advice {
         let up = match up {
             None => format!("There is no room to turn {them} up."),
-            Some(Raised { db, hides: Some((t, at)), .. }) => format!(
-                "Turning {them} up {db} dB would do, but then {} is hidden in {}.",
-                self.tracks[*t].name,
-                self.say(at, 1)
-            ),
+            Some(Raised { db, hides: Some(hides), .. }) => {
+                format!("Turning {them} up {db} dB would do, but then {hides}.")
+            }
             Some(up) if up.heard < 0.01 => format!("Turning {them} up does not help."),
             Some(up) => format!("Turning {them} up is not enough: {} dB bring out {brings}.", up.db),
         };
