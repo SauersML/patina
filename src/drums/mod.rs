@@ -52,9 +52,13 @@
 // circuit blocks, trimmed by ear inside their service tolerances; knob
 // range extensions and the hat metal bank are labeled CHOICE.
 
+mod break_cymbals;
+mod bronze;
 mod clap;
+mod cymbal;
 mod hats;
 mod kick;
+mod overheads;
 mod rim;
 mod snare;
 #[cfg(test)]
