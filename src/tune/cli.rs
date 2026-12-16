@@ -25,8 +25,8 @@ USAGE:
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
     vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB
-    --edit "LINE"       a song's `tune` line without the track (repeatable):
-                        --edit "cut @1.42s" --edit "@1.6s pitch=E4"
+    --edit \"LINE\"       a song's `tune` line without the track (repeatable):
+                        --edit \"cut @1.42s\" --edit \"@1.6s pitch=E4\"
     --bpm N --at BEAT   print note starts as beats of a song at N bpm
     grid=BEATS timing=0..1   move onsets to the grid (needs --bpm)
 
