@@ -3258,6 +3258,10 @@ impl VoiceManager {
         }
     }
 
+    pub fn panic(&mut self) {
+        self.all_notes_off();
+    }
+
     /// Let go of every gated card sounding `note` on the channels `on`
     /// selects. While their sustain pedal is down, released keys keep
     /// ringing: the release is deferred until the pedal lifts.
