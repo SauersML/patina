@@ -10,6 +10,12 @@ OUT="$W/result.txt"; : > "$OUT"
 say() { echo "$*" | tee -a "$OUT"; }
 BAD=0
 NEW=plate::tests::a_plate_holds_what_the_mallet_gave_it
+# The low gongs' table, from the build that is there. It judges nothing, but it has to be there.
+low() {
+  cargo test --no-default-features --features editor --lib -- the_books_of_low_gongs --nocapture > "$W/low-$1.log" 2>&1
+  grep '^LOW' "$W/low-$1.log" | sed "s/^LOW/$1:/" | tee -a "$OUT"
+  if [ "$(grep -c '^LOW' "$W/low-$1.log")" != 22 ]; then say "DID NOT RUN: the table, $1"; BAD=1; fi
+}
 # name | cargo's choice of tests | the tests that must fail
 check() {
   touch src/lib.rs src/plate/mod.rs
@@ -23,11 +29,13 @@ check() {
   say "$1: $(grep '^test result' "$W/$1.log") | failing: ${got:-none}"
   if [ "$got" != "$3" ]; then say "    NOT AS EXPECTED, wanted: ${3:-none}"; grep -A3 'panicked at' "$W/$1.log" | head -40 | tee -a "$OUT"; BAD=1; fi
 }
-say "$(uname -srm), $(rustc -V), $(git rev-parse HEAD~1)"
+say "$(uname -srm), $(rustc -V), 99c2648e with $(git rev-parse HEAD)"
 check fixed "--lib" ""
+low fixed
 sed -i 's/^\(        let watched = q\.watch > 0 && !q\.stretching && bloom > 0\.0\);$/\1 \&\& q.watch == usize::MAX;/' src/plate/mod.rs
 if git diff --quiet -- src/plate/mod.rs; then say "DID NOT RUN: the line is not there"; exit 1; fi
 check late "--lib -- plate::" "$NEW"
+low late
 list=$(grep -o '\["key .*\]' "$W/late.log" | head -1)
 say "    $list"
 # Three plates start late and hold too much; the three that don't stretch must not be named.

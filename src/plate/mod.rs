@@ -1255,6 +1255,53 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// (lab only) The mallet's books for low gongs, and for A6 under a soft mallet, where what the start of the
+    /// stretching gives by itself is weighed against the little that is left of the blow.
+    #[test]
+    fn the_books_of_low_gongs() {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        let low = [21, 28, 33, 40].into_iter().flat_map(|key| [0.2, 0.35, 0.5, 0.8].map(|hard| (key, hard, 48000.0f32)));
+        let high = [(81, 0.35), (93, 0.35)].into_iter().flat_map(|(key, hard)| [48000.0, 96000.0, 192000.0f32].map(|sr| (key, hard, sr)));
+        for (key, hard, sr) in low.chain(high) {
+            let mut p = PlateInstrument::new(&spec, sr);
+            p.p.hard = hard;
+            p.p.bloom = 1.0;
+            p.note_on(key, semitones_up(key), 0.8);
+            let k2 = 1.0 / (p.sr * p.sr);
+            let (mut work, mut start, mut most, mut at) = (0.0, 0.0, 0.0f64, -1i64);
+            let (mut n, mut len, mut rest) = (0i64, 0i64, (0.002 * sr) as i64);
+            while rest > 0 {
+                let q = &p.plates[0];
+                let (was, before) = (q.stretching, q.kept(k2));
+                let mut given = 0.0;
+                if q.blows.is_empty() {
+                    rest -= 1;
+                    p.render(0.0);
+                } else {
+                    len += 1;
+                    let blow = &q.blows[0];
+                    let s = (PI * (blow.n as f64 + 0.5) / blow.len as f64).sin();
+                    let (push, shape, old) = (k2 * blow.amp * s * s, blow.shape.clone(), q.q1.clone());
+                    p.render(0.0);
+                    let q = &p.plates[0];
+                    given = 0.5 * push * (0..q.live).map(|m| shape[m] * (q.q[m] - old[m])).sum::<f64>();
+                }
+                work += given;
+                let q = &p.plates[0];
+                most = most.max(q.kept(k2));
+                if q.stretching && !was {
+                    (start, at) = (q.kept(k2) - before - given, n);
+                }
+                n += 1;
+            }
+            let q = &p.plates[0];
+            println!(
+                "LOW key {key} hard {hard} at {} kHz: {} modes, blow {len} samples, stretches from sample {at}; holds {:.3} of the work, the start gave {:+.3} of it, up to {:.1} of it in between",
+                sr / 1000.0, q.live, q.kept(k2) / work, start / work, most / work
+            );
+        }
+    }
+
     /// Eight plates, a semitone apart, struck softly and all still ringing.
     fn eight_plates() -> PlateInstrument {
         let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: 32 };
