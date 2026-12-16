@@ -21,9 +21,13 @@ TRACKS=dict(
   shed='modal=stick modal_excite=1 modal_burst=0.004 modal_diffuse=0.2 modal_hard=0.5 modal_spread=0.6 eq_low=-18 eq_low_freq=500 reverb_send=0.04',
   whirr='patch=init eq_low=-18 eq_low_freq=900 reverb_send=0.05',
   kick='kit=909',  hat='kit=909 pan=0.12',  clap='kit=909 reverb_send=0.15')
+def glide(at,*knots):
+    """a knob's lane through (bar, value), straight in dB between them. An audition starts inside it: what lies before is left out"""
+    k=[(at(b),v) for b,v in knots]; k=k[max([i for i,(t,_) in enumerate(k) if t<=0],default=0):]
+    return ' '.join([f'{k[0][1]}']+([f'R:{k[0][0]:.4f}'] if k[0][0]>0 else [])+[f'{v}:{t-s:.4f}@exp' for (s,_),(t,v) in zip(k,k[1:])])
 LANES=dict(
  whirr=dict(osc1_level=0,noise_osc=1,noise_mode=1,noise_cutoff=5200,noise_res=.22,cutoff=20000,attack=.03,decay=.06,sustain=.3,release=.04),
- hat=dict(hh_level=6,hh_metal=.5,ch_decay=.28,oh_decay=.32,hh_tune=.55),
+ hat=dict(hh_level=lambda at:glide(at,(5,2.03),(9,1.838),(16,1.498),(17,3.143),(25,3.156),(32.9,2.738),(33,2.147),(35,2.493),(49,4.437),(54,2.841),(55,2.988),(63,2.351),(71,2.323)),hh_metal=.5,ch_decay=.28,oh_decay=.32,hh_tune=.55),
  clap=dict(sd_level=.8,rs_level=1.2,cp_level=1.1,cp_decay=.12,sd_snappy=.75,sd_tune=.6),
  tune=dict(cutoff=2300,attack=.018,filter_attack=.05,filter_env=1.1,filter_sustain=.8,release=.5,hpf=16),
  kick=dict(bd_tune=.16,bd_decay=.42,bd_attack=.35,bd_drive=.2),
