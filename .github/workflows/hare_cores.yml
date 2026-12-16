@@ -1,0 +1,182 @@
+name: hare cores
+# A throwaway: what silent and heard oscillators cost, how many are silent, and
+# what a silent one that only moves its phase saves; and which step of last
+# night made light songs heavier. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-cores"]
+permissions: { contents: read }
+concurrency: { group: hare-cores, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  BEFORE: c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+  AFTER: 4fd304fbcf530db3456f2f4303270daeebf275bf
+  AFTER_POP: 3f7230cc9033bbbe8ff9711d7e1bd553d193d35a
+jobs:
+  cores:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          lscpu | grep 'Model name'
+      - name: The oscillators' and the cards' tests
+        run: |
+          git worktree add -q --detach ../after $AFTER
+          cd ../after && cargo test --no-default-features --lib -- oscillator:: voice:: > ../tests.txt 2>&1 || { tail -60 ../tests.txt; exit 1; }
+          grep -E '^warning|a_silent_core|^test result' ../tests.txt
+          git worktree add -q --detach ../after-pop $AFTER_POP
+          cd ../after-pop && cargo test --no-default-features --lib -- oscillator:: voice:: > ../tests-pop.txt 2>&1 || { tail -60 ../tests-pop.txt; exit 1; }
+          echo "on the circuit pop:"; grep -E '^warning|a_silent_core|^test result' ../tests-pop.txt
+      - name: Builds
+        run: |
+          git worktree add -q --detach ../before $BEFORE
+          git worktree add -q --detach ../count $BEFORE
+          for t in before after count; do cp lab/whole.rs ../$t/examples/; done
+          (cd ../count && python3 "$GITHUB_WORKSPACE/lab/heard.py" patch && git diff --stat | cat)
+          for t in before after count; do
+            (cd ../$t && cargo build --release --no-default-features --example whole --example bounce 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+      - name: One card's oscillators by themselves, in both orders
+        run: |
+          for t in before after; do git worktree add -q --detach ../lab-$t "$(git -C ../$t rev-parse HEAD)"; cat lab/cores.rs >> ../lab-$t/src/voice.rs; done
+          for t in before after after before; do
+            (cd ../lab-$t && cargo test --release --no-default-features --lib -- what_a_cards_oscillators_cost --nocapture > ../cores.txt 2>&1 || { tail -40 ../cores.txt; exit 1; })
+            grep '^cores' ../cores.txt | sed "s/^cores/$t/"
+          done
+      - name: How many oscillators are silent
+        run: cd ../count && python3 "$GITHUB_WORKSPACE/lab/heard.py" count target/release/examples/whole
+      - name: Songs that are mostly voice cards, before and after
+        env:
+          ONLY: "songs/buses.song songs/the-next-chapter.song songs/generative.song songs/ducks.song songs/clear-signal.song songs/first-light.song"
+        run: cd ../before && python3 "$GITHUB_WORKSPACE/lab/truth.py" "$PWD/target/release/examples/whole" "$PWD/../after/target/release/examples/whole" 4 3
+      - name: Twelve seconds of every song, the same samples?
+        run: |
+          cd ../after
+          python3 bench/compare.py ../before/target/release/examples/bounce target/release/examples/bounce > ../songs.md
+          grep -E '^###|differs|BROKEN|samples' ../songs.md
+
+  steps_of_the_night:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 100
+    defaults: { run: { shell: bash } }
+    env:
+      SONGS: "films/ice/ice.song songs/under-the-sub.song songs/wire-and-bell.song songs/grain-send.song songs/ferris-wheel.song songs/resample.song"
+      STEPS: >-
+        evening:8b50c73d48b5b085050d172ba89f6c2937e1515c
+        voice-box-sleeps:28e865ef0dfdc629e265ccfee593e09d6cccbd4f
+        lfo-per-beat:761ebd3a1ecaddcff6ba2aafe7dc0c74e0d02988
+        two-pairs-of-wheels:66809fc646b321b56f4b3a7a9992ad99504e482a
+        before-the-desk:c635ec802d334bc5f4ca38bd880895d5fa5803d2
+        several-duck-keys:c53f104a1b7b39f43d5b49ca5f73a2eac3934789
+        sends-glide:778c602792d28afa7902b5f09373214224dc89c2
+        faders-glide:8bd143069994d1b5db61da5f2f432c0830305f66
+        mono-below:26f061500ced1629735b326875a12a88bb854cf8
+        ott:37b2de4c2b0710d226a3a9d48d8f732338e01f91
+        worn-cassette:0abc289bebbde64ad9a37f605be4707e1b510f30
+        unheard-buses:57aac32215ac210e3296dbd345cab4bf31261b4c
+        sends-at-once:845801d6c6d4975ab990d8527df8768acf3778b7
+        morning:c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+        broken-samples:ca91b8fa
+        empty-slots:bdde82c0b7903a02acd128f31fd8c5f8103dacac
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          lscpu | grep 'Model name'
+      - name: One build a step (the dependencies are shared, each program is copied out)
+        run: |
+          mkdir ../exe
+          for s in $STEPS; do
+            t="../${s%%:*}"; git worktree add -q --detach "$t" "${s#*:}"
+            cp lab/whole.rs "$t/examples/"
+            (cd "$t" && CARGO_TARGET_DIR="$PWD/../target" cargo build --release --no-default-features --example whole 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+            cp ../target/release/examples/whole "../exe/${s%%:*}"
+          done
+          echo "different programs: $(sha256sum ../exe/* | cut -c1-64 | sort -u | wc -l) of $(ls ../exe | wc -l)"
+      - name: Light songs through all of them
+        run: |
+          cd ../evening
+          python3 "$GITHUB_WORKSPACE/lab/steps.py" 5 3 $(for s in $STEPS; do echo "${s%%:*}=$PWD/../exe/${s%%:*}"; done)
+  where_it_goes:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      EVENING: 8b50c73d48b5b085050d172ba89f6c2937e1515c
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build and the profile need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+          sudo apt-get install -y -q linux-tools-generic "linux-tools-$(uname -r)" > ../apt.txt 2>&1 || tail -3 ../apt.txt
+          echo "PERF=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1)" >> "$GITHUB_ENV"
+      - name: Two builds
+        run: |
+          for t in evening:$EVENING morning:$BEFORE; do
+            git worktree add -q --detach "../${t%%:*}" "${t#*:}"; cp lab/whole.rs "../${t%%:*}/examples/"
+            (cd "../${t%%:*}" && cargo build --release --no-default-features --example whole 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+      - name: Where the milliseconds go
+        run: |
+          cd ../evening
+          python3 "$GITHUB_WORKSPACE/lab/where.py" "$PERF" target/release/examples/whole ../morning/target/release/examples/whole 4 films/ice/ice.song songs/under-the-sub.song songs/ferris-wheel.song
+  counts:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 80
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      BUILDS: >-
+        evening:8b50c73d48b5b085050d172ba89f6c2937e1515c
+        morning:c8e9c8d3c7eca45e586514ed68e4bf3319db7cf0
+        silent:4fd304fbcf530db3456f2f4303270daeebf275bf
+        no-table:3f62d04d
+        table-before:01cdb624
+        table:b13cfaa2
+        guitar-before:ed7c77c2
+        guitar:14dbcac8
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build and the count need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config valgrind > /dev/null
+      - name: Builds
+        run: |
+          mkdir ../exe
+          for s in $BUILDS; do
+            t="../${s%%:*}"; git worktree add -q --detach "$t" "${s#*:}"
+            (cd "$t" && CARGO_TARGET_DIR="$PWD/../target" cargo build --release --no-default-features --example performance 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+            cp ../target/release/examples/performance "../exe/${s%%:*}"
+          done
+          echo "different programs: $(sha256sum ../exe/* | cut -c1-64 | sort -u | wc -l) of $(ls ../exe | wc -l)"
+      - name: Yesterday evening against this morning
+        run: cd ../morning && python3 bench/live.py --count ../exe/morning ../exe/evening || true
+      - name: Silent oscillators
+        run: cd ../silent && python3 bench/live.py --count ../exe/silent ../exe/morning || true
+      - name: The wavetable, for wave-weasel
+        run: |
+          cd ../table
+          for t in table-before no-table; do
+            echo "against $t"; python3 bench/live.py --count ../exe/table ../exe/$t > ../table.md || true; grep -E 'case|init|table|Crashed' ../table.md
+          done
+      - name: The guitar's step
+        run: cd ../guitar && python3 bench/live.py --count ../exe/guitar ../exe/guitar-before > ../guitar.md || true; grep -E 'case|guitar|Crashed' ../guitar.md
