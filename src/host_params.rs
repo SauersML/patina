@@ -585,6 +585,18 @@ fn init_value(param: Param) -> f32 {
         .unwrap_or_else(|| panic!("the Init patch does not set `{}`", param.name()))
 }
 
+/// What `patch` sets every entry of the table to. It is loaded into an engine
+/// and read back, so it means here what it means in the app.
+pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> {
+    let mut vm = VoiceManager::new(48000.0, 1);
+    crate::patch::load(&mut vm, patch)?;
+    let value = |def: &ParamDef| {
+        let p = def.param();
+        p.read(&vm.params).map_or(def.default_value(), |v| p.switch_index(v))
+    };
+    Ok(defs.iter().map(value).collect())
+}
+
 /// Route one MIDI note-on to the keyboard voices or, on GM channel 10
 /// (0-indexed 9), the live 909 board (board 0; a song's further kit
 /// tracks have boards of their own). Velocity is 0..1.
@@ -832,6 +844,26 @@ mod tests {
                 "the Init patch does not set `{}`",
                 row.param.name()
             );
+        }
+    }
+
+    /// A factory patch sounds the same through the table as in the app: all it
+    /// sets that a host cannot is the panel keyboard's octave.
+    #[test]
+    fn factory_patches_survive_the_table() {
+        let defs = param_defs();
+        let panel = |vm: &VoiceManager| -> Vec<String> {
+            let all = crate::patch::serialize(&vm.params);
+            all.lines().filter(|l| !l.starts_with("octave ")).map(String::from).collect()
+        };
+        for (name, text) in crate::patch::FACTORY {
+            let mut app = VoiceManager::new(48000.0, 1);
+            crate::patch::load(&mut app, text).unwrap();
+            let mut plugin = VoiceManager::new(48000.0, 1);
+            for (def, value) in defs.iter().zip(patch_values(&defs, text).unwrap()) {
+                def.apply(&mut plugin, value);
+            }
+            assert_eq!(panel(&plugin), panel(&app), "{name}");
         }
     }
 
