@@ -61,7 +61,8 @@ track arp1 patch=glintbell vel=0.55 gain=0.4 reverb_send=0.3
 >FALL ((A4:0.25 C5:0.25 E5:0.25 B4:0.25)x8 (A4:0.25 C5:0.25 F5:0.25 E5:0.25)x8 (G4:0.25 C5:0.25 E5:0.25 B4:0.25)x8 (G4:0.25 B4:0.25 D5:0.25 E5:0.25)x8)
 track arp2 patch=mallet vel=0.55 gain=0.45 reverb_send=0.3
 ((E4:0.5 A4:0.5)x8 (C4:0.5 F4:0.5)x8 (E4:0.5 G4:0.5)x8 (D4:0.5 G4:0.5)x8)
->FALL ((E4:0.5 A4:0.5)x8 (C4:0.5 F4:0.5)x8 (E4:0.5 G4:0.5)x8 (D4:0.5 G4:0.5)x8)
+# (two octaves up: where SWARM has it, it is drowned, by the pad most of all)
+>FALL ((E6:0.5 A6:0.5)x8 (C6:0.5 F6:0.5)x8 (E6:0.5 G6:0.5)x8 (D6:0.5 G6:0.5)x8)
 track arp3 patch=musicbox vel=0.5 gain=0.35 reverb_send=0.35
 ((A5:0.75 E5:0.75 C5:0.5)x4 (A5:0.75 F5:0.75 C5:0.5)x4 (G5:0.75 E5:0.75 C5:0.5)x4 (G5:0.75 D5:0.75 B4:0.5)x4)
 >FALL ((A5:0.75 E5:0.75 C5:0.5)x4 (A5:0.75 F5:0.75 C5:0.5)x4 (G5:0.75 E5:0.75 C5:0.5)x4 (G5:0.75 D5:0.75 B4:0.5)x4)
