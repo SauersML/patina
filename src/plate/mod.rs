@@ -1219,7 +1219,7 @@ mod tests {
     }
 
     fn semitones_up(key: u8) -> f64 {
-        110.0 * ((key - 45) as f64 / 12.0).exp2()
+        110.0 * ((key as f64 - 45.0) / 12.0).exp2()
     }
 
     /// A ninth pitch takes one of a track's eight plates, however few modes
