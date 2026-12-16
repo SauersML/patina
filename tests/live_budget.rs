@@ -1,38 +1,47 @@
-//! Headless live-engine allocation check; no audio device, window, or WAV.
-//! cargo run --release --no-default-features -j 1 --example live_budget
-use patina::{drums::DRUM_CHANNEL, oscillator::CircuitModel, voice_manager::VoiceManager};
+//! The live engine never allocates once it is built: the audio callback may
+//! not wait on the heap.
+//! cargo test --test live_budget -- --nocapture
+use patina::{
+    chorus::ChorusMode, drums::DRUM_CHANNEL, oscillator::CircuitModel, voice_manager::VoiceManager,
+};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
     hint::black_box,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::Instant,
 };
 
 struct CountedAllocator;
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+// Per thread: the test harness allocates on its own
+thread_local! {
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    static LIVE_BYTES: Cell<isize> = const { Cell::new(0) };
+}
+
+fn count(allocations: usize, bytes: isize) {
+    ALLOCATIONS.set(ALLOCATIONS.get() + allocations);
+    LIVE_BYTES.set(LIVE_BYTES.get() + bytes);
+}
 
 unsafe impl GlobalAlloc for CountedAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let ptr = System.alloc(layout);
         if !ptr.is_null() {
-            ALLOCATIONS.fetch_add(1, Relaxed);
-            LIVE_BYTES.fetch_add(layout.size(), Relaxed);
+            count(1, layout.size() as isize);
         }
         ptr
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE_BYTES.fetch_sub(layout.size(), Relaxed);
+        count(0, -(layout.size() as isize));
         System.dealloc(ptr, layout);
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, old: Layout, size: usize) -> *mut u8 {
         let new = System.realloc(ptr, old, size);
         if !new.is_null() {
-            ALLOCATIONS.fetch_add(1, Relaxed);
-            LIVE_BYTES.fetch_add(size, Relaxed);
-            LIVE_BYTES.fetch_sub(old.size(), Relaxed);
+            count(1, size as isize - old.size() as isize);
         }
         new
     }
@@ -41,14 +50,15 @@ unsafe impl GlobalAlloc for CountedAllocator {
 #[global_allocator]
 static ALLOCATOR: CountedAllocator = CountedAllocator;
 
-fn main() {
+#[test]
+fn live_playback_never_allocates() {
     for rate in [48_000.0, 96_000.0] {
-        let bytes_before = LIVE_BYTES.load(Relaxed);
+        let bytes_before = LIVE_BYTES.get();
         let start = Instant::now();
         let mut vm = VoiceManager::new(rate, 10);
         let startup = start.elapsed();
-        let engine_bytes = LIVE_BYTES.load(Relaxed) - bytes_before;
-        let allocations_before = ALLOCATIONS.load(Relaxed);
+        let engine_bytes = LIVE_BYTES.get() - bytes_before;
+        let allocations_before = ALLOCATIONS.get();
         let mut peak = 0.0f32;
         let mut fingerprint = 0u64;
 
@@ -73,6 +83,13 @@ fn main() {
             } else {
                 CircuitModel::Arp
             });
+            vm.set_chorus_mode(match block / 50 % 5 {
+                0 => ChorusMode::Off,
+                1 => ChorusMode::I,
+                2 => ChorusMode::II,
+                3 => ChorusMode::III,
+                _ => ChorusMode::IV,
+            });
             for _ in 0..128 {
                 let (l, r) = black_box(vm.render_next());
                 assert!(l.is_finite() && r.is_finite());
@@ -88,8 +105,8 @@ fn main() {
         for _ in 0..rate as usize {
             black_box(vm.render_next());
         }
-        let allocations = ALLOCATIONS.load(Relaxed) - allocations_before;
-        let growth = LIVE_BYTES.load(Relaxed) - bytes_before - engine_bytes;
+        let allocations = ALLOCATIONS.get() - allocations_before;
+        let growth = LIVE_BYTES.get() - bytes_before - engine_bytes;
         assert!(peak > 0.001, "workload must produce audio");
         assert_eq!(allocations, 0, "live playback allocated");
         assert_eq!(growth, 0, "live playback grew the heap");

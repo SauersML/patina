@@ -24,7 +24,7 @@
 // No modulation in the loop on purpose: wow belongs to the tape stage,
 // and an echo that drifts out of tune with the dry note blurs the line.
 
-use crate::smoothing::{approach, one_pole};
+use crate::smoothing::{approach, flush, one_pole};
 
 /// Longest delay the line holds, seconds (the knob's ceiling).
 pub const MAX_TIME_S: f32 = 2.5;
@@ -33,17 +33,6 @@ pub const MAX_TIME_S: f32 = 2.5;
 const LOOP_HP_HZ: f32 = 120.0;
 /// How long the read head takes to settle on a new TIME (1 - 1/e), s.
 const TIME_GLIDE_S: f32 = 0.12;
-
-/// Snap values that have decayed past all audibility to exactly zero, so a
-/// long feedback tail never fills the loop with denormals (see reverb.rs).
-#[inline]
-fn flush(x: f32) -> f32 {
-    if x.abs() < 1e-20 {
-        0.0
-    } else {
-        x
-    }
-}
 
 /// Unity-slope soft limiter for the feedback path: x for small x, bounded
 /// at +-2 so the loop cannot grow without limit.

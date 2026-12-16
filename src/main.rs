@@ -48,13 +48,25 @@ where
     let sample_rate = config.sample_rate.0 as f32;
     let channels = config.channels as usize;
 
-    let voice_manager = Arc::new(Mutex::new(VoiceManager::new(sample_rate, 10))); // 10 voices
+    let mut engine = VoiceManager::new(sample_rate, 10); // 10 voices
+    let mut player = match song_path {
+        Some(path) => {
+            let song = song::load_song_with_patch(path, patch)?;
+            println!("Song: playing {} events", song.events.len());
+            Some(song::Player::new(&mut engine, song))
+        }
+        None => None,
+    };
+
+    let voice_manager = Arc::new(Mutex::new(engine));
     let midi = MidiHandler::new(Arc::clone(&voice_manager))?;
     let vm_clone = Arc::clone(&voice_manager);
 
     let stream = device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| write_data(data, channels, &vm_clone),
+        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            write_data(data, channels, &vm_clone, player.as_mut())
+        },
         |err| eprintln!("an error occurred on stream: {}", err),
         None,
     )?;
@@ -62,11 +74,6 @@ where
     stream.play()?;
 
     let ui = SynthUI::new(Arc::clone(&voice_manager));
-
-    if let Some(path) = song_path {
-        let events = song::load_song_with_patch(path, patch)?;
-        song::spawn_player(events, Arc::clone(&voice_manager));
-    }
 
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -102,25 +109,66 @@ where
     Ok(())
 }
 
-fn write_data<T>(output: &mut [T], channels: usize, voice_manager: &Arc<Mutex<VoiceManager>>)
-where
+fn write_data<T>(
+    output: &mut [T],
+    channels: usize,
+    voice_manager: &Mutex<VoiceManager>,
+    mut player: Option<&mut song::Player>,
+) where
     T: Sample + FromSample<f32>,
 {
     // Lock once per callback, not once per frame
     let mut vm = voice_manager.lock();
     for frame in output.chunks_mut(channels) {
+        if let Some(player) = player.as_mut() {
+            player.step(&mut vm);
+        }
         let (left, right) = vm.render_next();
-        let left_sample = T::from_sample(left);
-        let right_sample = T::from_sample(right);
-
+        // A mono device hears both sides
+        if let [mono] = frame {
+            *mono = T::from_sample(0.5 * (left + right));
+            continue;
+        }
         for (i, sample) in frame.iter_mut().enumerate() {
-            *sample = if i % 2 == 0 {
-                left_sample
-            } else {
-                right_sample
-            };
+            *sample = T::from_sample(if i % 2 == 0 { left } else { right });
         }
     }
+}
+
+/// The device configuration to open, of those in a sample format the app can
+/// write: stereo before more channels before mono, then 48 kHz, 44.1 kHz or
+/// the supported rate nearest 48, then the better format. (ALSA lists a
+/// device's mono configuration first.)
+fn output_config(device: &cpal::Device) -> Option<cpal::SupportedStreamConfig> {
+    const FORMATS: [SampleFormat; 6] = [
+        SampleFormat::F32,
+        SampleFormat::I32,
+        SampleFormat::I16,
+        SampleFormat::U16,
+        SampleFormat::I8,
+        SampleFormat::U8,
+    ];
+    device
+        .supported_output_configs()
+        .ok()?
+        .filter_map(|range| {
+            let format = FORMATS.iter().position(|f| *f == range.sample_format())?;
+            let layout = match range.channels() {
+                2 => 0,
+                1 => 2,
+                _ => 1,
+            };
+            let (lo, hi) = (range.min_sample_rate().0, range.max_sample_rate().0);
+            let (rate_rank, rate) = [48_000, 44_100]
+                .into_iter()
+                .enumerate()
+                .find(|(_, r)| (lo..=hi).contains(r))
+                .unwrap_or((2, 48_000u32.clamp(lo, hi)));
+            let config = range.with_sample_rate(cpal::SampleRate(rate));
+            Some(((layout, rate_rank, format), config))
+        })
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, config)| config)
 }
 
 /// Build a one-track song that just says the phrase: each word is a
@@ -333,98 +381,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Output device: {}", device.name()?);
 
-    // Get all supported configs and find the best one to use
-
-    // Preferred formats in order (most preferred first)
-    let preferred_formats = [
-        (SampleFormat::F32, 48000),
-        (SampleFormat::I16, 48000),
-        (SampleFormat::F32, 44100),
-        (SampleFormat::I16, 44100),
-    ];
-
-    // Walk the preference list in order (outer loop) so the MOST preferred
-    // format wins, not just the first device config that matches any of them
-    let mut selected_config = None;
-    'search: for &(preferred_format, preferred_rate) in &preferred_formats {
-        for supported_config in device.supported_output_configs().map_err(|_| no_device)? {
-            if supported_config.sample_format() == preferred_format
-                && supported_config.min_sample_rate().0 <= preferred_rate
-                && supported_config.max_sample_rate().0 >= preferred_rate
-            {
-                selected_config =
-                    Some(supported_config.with_sample_rate(cpal::SampleRate(preferred_rate)));
-                break 'search;
-            }
-        }
-    }
-
-    // Use the device's first config if no preferred one is available
-    let supported_config = match selected_config {
-        Some(config) => config,
-        None => device
-            .supported_output_configs()
-            .map_err(|_| no_device)?
-            .next()
-            .ok_or(no_device)?
-            .with_max_sample_rate(),
-    };
-
+    let supported_config = output_config(&device).ok_or(no_device)?;
     println!("Selected output config: {:?}", supported_config);
 
-    let sample_format = supported_config.sample_format();
-    let config: cpal::StreamConfig = supported_config.into();
-
-    match sample_format {
-        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch)?,
-        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch)?,
-        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch)?,
-        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch)?,
-        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch)?,
-        _ => {
-            println!(
-                "Unsupported sample format: {:?}, trying to use a different format...",
-                sample_format
-            );
-
-            // Try to find a supported format
-            let mut configs = device.supported_output_configs().map_err(|_| no_device)?;
-
-            while let Some(config) = configs.next() {
-                let format = config.sample_format();
-                if format == SampleFormat::F32
-                    || format == SampleFormat::I16
-                    || format == SampleFormat::U16
-                    || format == SampleFormat::U8
-                    || format == SampleFormat::I8
-                {
-                    let stream_config = config.with_max_sample_rate().into();
-                    println!("Trying alternative config: {:?}", config);
-
-                    match format {
-                        SampleFormat::F32 => {
-                            return run::<f32>(&device, &stream_config, song_path, patch)
-                        }
-                        SampleFormat::I16 => {
-                            return run::<i16>(&device, &stream_config, song_path, patch)
-                        }
-                        SampleFormat::U16 => {
-                            return run::<u16>(&device, &stream_config, song_path, patch)
-                        }
-                        SampleFormat::U8 => {
-                            return run::<u8>(&device, &stream_config, song_path, patch)
-                        }
-                        SampleFormat::I8 => {
-                            return run::<i8>(&device, &stream_config, song_path, patch)
-                        }
-                        _ => continue,
-                    }
-                }
-            }
-
-            return Err(no_device.into());
-        }
+    let config = supported_config.config();
+    match supported_config.sample_format() {
+        SampleFormat::F32 => run::<f32>(&device, &config, song_path, patch),
+        SampleFormat::I32 => run::<i32>(&device, &config, song_path, patch),
+        SampleFormat::I16 => run::<i16>(&device, &config, song_path, patch),
+        SampleFormat::U16 => run::<u16>(&device, &config, song_path, patch),
+        SampleFormat::I8 => run::<i8>(&device, &config, song_path, patch),
+        SampleFormat::U8 => run::<u8>(&device, &config, song_path, patch),
+        format => Err(format!("unsupported sample format {format:?}").into()),
     }
-
-    Ok(())
 }

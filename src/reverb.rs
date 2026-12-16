@@ -19,6 +19,7 @@
 // slow, incommensurate delay modulation sweeps the modes continuously and
 // the ear hears "air" instead of "metal".
 
+use crate::smoothing::flush;
 use std::f32::consts::TAU;
 
 const N: usize = 8;
@@ -45,25 +46,6 @@ pub const LOW_CUT_OFF: f32 = 20.0;
 /// How far each tank line set leans toward its own input side (0 = the
 /// old mono feed, 1 = left lines hear only the left input).
 const STEREO_FEED: f32 = 0.6;
-
-/// Snap values that have decayed past all audibility to exactly zero.
-///
-/// An FDN tail is a pure exponential with nothing to stop it: once the
-/// stored energy passes ~1e-38 every line and every damping pole is full
-/// of DENORMALS, and it stays that way for tens of seconds because each
-/// pass only shaves a fraction of a dB. Denormal arithmetic costs 10-100x
-/// a normal multiply on x86, so the reverb's CPU load *rises* after the
-/// music stops — the classic cause of dropouts on an otherwise idle host.
-/// 1e-20 is -400 dBFS: seventeen orders of magnitude below the quietest
-/// thing anyone has ever heard, and eighteen above the denormal cliff.
-#[inline]
-fn flush(x: f32) -> f32 {
-    if x.abs() < 1e-20 {
-        0.0
-    } else {
-        x
-    }
-}
 
 struct DelayLine {
     buffer: Vec<f32>,

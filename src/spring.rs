@@ -15,22 +15,8 @@
 // spring's feedback loop — low frequencies travel slower down a spring,
 // which smears each echo into the characteristic descending "boing".
 
+use crate::smoothing::flush;
 use std::f32::consts::TAU;
-
-/// Snap values that have decayed past all audibility to exactly zero.
-/// The spring loop decays exponentially forever, so without this every
-/// delay slot, allpass and damping pole sits full of DENORMALS for tens
-/// of seconds after each ring-out -- and denormal arithmetic costs 10-100x
-/// a normal multiply on x86, so the unit's CPU load rises after the music
-/// stops. 1e-20 is -400 dBFS: inaudible, and far above the denormal cliff.
-#[inline]
-fn flush(x: f32) -> f32 {
-    if x.abs() < 1e-20 {
-        0.0
-    } else {
-        x
-    }
-}
 
 /// First-order allpass, H(z) = (a + z^-1) / (1 + a z^-1).
 struct Allpass {

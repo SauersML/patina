@@ -595,6 +595,18 @@ pub fn note_off(vm: &mut VoiceManager, channel: u8, note: u8) {
     }
 }
 
+/// Route one MIDI controller: the wheel, the sustain pedal, and the two
+/// panic messages (all sound off, all notes off) a host sends on stop.
+/// `value` is 0..1.
+pub fn control_change(vm: &mut VoiceManager, cc: u8, value: f32) {
+    match cc {
+        1 => vm.set_mod_wheel(value),
+        64 => vm.set_sustain_pedal(value >= 0.5),
+        120 | 123 => vm.all_notes_off(),
+        _ => (),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

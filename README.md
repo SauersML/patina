@@ -80,8 +80,7 @@ driven by one shared parameter table (`src/host_params.rs`):
   and glyphs — software-rendered (`src/editor.rs`, `src/au/raster.rs`) and
   vended as a CocoaUI view (`src/au/cocoa.rs`) that survives Logic's
   out-of-process view host by drawing through AppKit's `drawRect:` cycle.
-  Build with `--no-default-features --features au`; drop `editor` from the
-  feature set to fall back to the host's generic parameter view.
+  Build with `--no-default-features --features au`.
 
 On macOS the git hooks install all three automatically after every commit
 (`scripts/install-plugins.sh`).

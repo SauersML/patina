@@ -717,10 +717,6 @@
 // `body=`, or unscoped without a `body` line, is an error.
 
 use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
-
-use parking_lot::Mutex;
 
 use crate::chorus::ChorusMode;
 use crate::oscillator::Waveform;
@@ -3064,23 +3060,51 @@ pub fn render_offline_threads(
     }
 }
 
-pub fn spawn_player(song: Song, voice_manager: Arc<Mutex<VoiceManager>>) {
-    thread::spawn(move || {
-        // Let the audio stream and window settle before the downbeat
-        thread::sleep(Duration::from_millis(1200));
-        println!("Song: playing {} events", song.events.len());
-        register_channels(&mut voice_manager.lock(), &song);
+/// The silence before a live song's downbeat, seconds: the audio stream and
+/// the window settle in it.
+const LEAD_IN_S: f64 = 1.2;
 
-        let start = Instant::now();
-        for event in &song.events {
-            let target = Duration::from_secs_f64(event.time);
-            if let Some(wait) = target.checked_sub(start.elapsed()) {
-                thread::sleep(wait);
-            }
-            dispatch(&mut voice_manager.lock(), &event.kind);
+/// A song on the live engine. The audio callback steps it, so every event
+/// lands on its own sample as in a bounce. (A thread sleeping from event to
+/// event could only reach the engine between callbacks: the whole song came
+/// out quantized to the device's buffer, plus the scheduler's lateness.)
+pub struct Player {
+    events: Vec<SongEvent>,
+    next_event: usize,
+    lead_in: u64,
+    frame: u64,
+    sample_rate: f64,
+}
+
+impl Player {
+    /// Set `vm` up for `song`. The heavy work (instruments, reels, bodies)
+    /// happens here, so call it before the audio stream starts.
+    pub fn new(vm: &mut VoiceManager, song: Song) -> Self {
+        register_channels(vm, &song);
+        let sample_rate = vm.sample_rate() as f64;
+        Player {
+            events: song.events,
+            next_event: 0,
+            lead_in: (LEAD_IN_S * sample_rate) as u64,
+            frame: 0,
+            sample_rate,
         }
-        println!("Song: finished");
-    });
+    }
+
+    /// Send `vm` what is due before its next sample.
+    #[inline]
+    pub fn step(&mut self, vm: &mut VoiceManager) {
+        if self.lead_in > 0 {
+            self.lead_in -= 1;
+            return;
+        }
+        let t = self.frame as f64 / self.sample_rate;
+        while let Some(event) = self.events.get(self.next_event).filter(|e| e.time <= t) {
+            dispatch(vm, &event.kind);
+            self.next_event += 1;
+        }
+        self.frame += 1;
+    }
 }
 
 enum TrackMode {
@@ -7069,6 +7093,29 @@ mod tests {
         }
         // Unscoped, the bus controls are fine
         assert!(parse_song(&format!("{head}automate noise\n0.1\n")).is_ok());
+    }
+
+    /// The live player puts a note on the exact sample a bounce does.
+    #[test]
+    fn the_live_player_is_sample_accurate() {
+        let sr = 48_000.0;
+        // the second note starts at 0.5 s, the first having let go
+        let song = parse_song("bpm 120\ngate 0.5\ntrack a\nA4:1 C5:1\n").unwrap();
+        let mut vm = VoiceManager::new(sr, 4);
+        let mut player = Player::new(&mut vm, song);
+        let mut starts = Vec::new();
+        let mut held = false;
+        for frame in 0..2 * 48_000 {
+            player.step(&mut vm);
+            let now = vm.voices.iter().any(|v| v.is_held());
+            if now && !held {
+                starts.push(frame);
+            }
+            held = now;
+            vm.render_next();
+        }
+        let lead_in = (LEAD_IN_S * sr as f64) as usize;
+        assert_eq!(starts, [lead_in, lead_in + 24_000]);
     }
 
     #[test]

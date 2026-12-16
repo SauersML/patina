@@ -30,17 +30,18 @@ iteration counters exist only in test builds.
 Run the live heap regression independently of the desktop/audio device:
 
 ```sh
-cargo run --release --no-default-features -j 1 --example live_budget
+cargo test --test live_budget -- --nocapture
 ```
 
 This includes the first callback and key press, voice stealing, sustain,
-drums, pitch bend, filter automation, both ladder circuits and release tails.
+drums, pitch bend, filter automation, both ladder circuits, the chorus
+switch and release tails, and runs with the rest of the suite.
 On this Mac, the 10-voice engine retained **683,916 heap bytes at 48 kHz**
 (668 KiB), or **1,338,768 bytes at 96 kHz** (1.28 MiB). Both workloads made
 **zero playback allocations and zero heap growth**, before and after this
 change. Before/after audio fingerprints matched at both rates. These are
 engine heap figures, not total desktop memory or measured device latency;
-window, graphics-driver and MIDI-backend costs are excluded. The example's
+window, graphics-driver and MIDI-backend costs are excluded. The test's
 startup timer measures engine construction only.
 
 A release-app launch smoke check opened the 48 kHz stereo headphone output

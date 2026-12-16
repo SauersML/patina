@@ -139,7 +139,7 @@
 // VCA's temperature coefficient (0.33%/K of its dB scale — a fraction of a
 // dB of ratio drift over a warm-up, below what a meter shows).
 
-use crate::smoothing::{approach, one_pole, GAIN_SMOOTH_S, KNOB_SMOOTH_S};
+use crate::smoothing::{approach, flush, one_pole, GAIN_SMOOTH_S, KNOB_SMOOTH_S};
 use std::f32::consts::{LN_10, PI};
 
 // --- Front panel ---
@@ -206,18 +206,6 @@ const RATIO_GLIDE_S: f32 = 0.01;
 
 /// dB per neper: 20 / ln 10.
 const DB_PER_NEPER: f32 = 20.0 / LN_10;
-
-/// Snap states that have decayed past any consequence to zero, so a long
-/// silence never leaves the detector or the sidechain running on
-/// denormals. 1e-20 is far below every quantity these states carry.
-#[inline]
-fn flush(x: f32) -> f32 {
-    if x.abs() < 1e-20 {
-        0.0
-    } else {
-        x
-    }
-}
 
 #[inline]
 fn db_to_gain(db: f32) -> f32 {

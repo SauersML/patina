@@ -62,6 +62,24 @@ pub const DC_BLOCK_HZ: f32 = 34.5;
 /// at 48 kHz.
 pub const KNOB_SMOOTH_S: f32 = 0.0208;
 
+/// Snap a state that has decayed past all audibility to exactly zero.
+///
+/// A recursive filter's tail is a pure exponential with nothing to stop it:
+/// past ~1e-38 the state is DENORMAL, and rounding can hold it there for
+/// good. Denormal arithmetic costs 10-100x a normal multiply on x86, so the
+/// load *rises* after the music stops, the classic cause of dropouts on an
+/// otherwise idle host. 1e-20 is -400 dBFS: seventeen orders of magnitude
+/// below the quietest thing anyone has ever heard, and eighteen above the
+/// denormal cliff.
+#[inline]
+pub fn flush(x: f32) -> f32 {
+    if x.abs() < 1e-20 {
+        0.0
+    } else {
+        x
+    }
+}
+
 /// The slower de-zipper, for controls where a touch more lag is wanted
 /// than on a filter knob: master volume, mixer-strip gain, bus drive and
 /// tone. Was a hard-coded `0.0008`/sample, which is this at 48 kHz.
