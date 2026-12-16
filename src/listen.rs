@@ -101,6 +101,10 @@ In exactly the same range a track only 3 dB softer already counts as hidden.
 `--range 64..96` lets you hear a place, with --play and --render too.
 These are measurements: nobody has listened, and a mix may break every rule
 on purpose.
+
+What guitars, pianos, bowed strings and plates played is kept for the next
+time, up to 1 GB, on a Mac in ~/Library/Caches/Patina. It may be deleted at any
+time; PATINA_CACHE=off keeps nothing.
 ";
 
 pub fn cli(args: &[String]) -> Result<(), String> {

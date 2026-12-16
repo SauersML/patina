@@ -8,6 +8,9 @@
 // bit.) Change a note of the cello, and only the cello is played again; the
 // guitars come from here, bit for bit what they would play. A track's fader,
 // EQ and sends sit on the desk, behind this: turning them plays nothing again.
+// No spec names a file: a tuning read from one (`scl=`) is in it, or in the
+// events, as numbers. One that did would need the file's size and date in the
+// name.
 // Voice cards and drums share a supply rail: each of them hears all the
 // others, and they are always played.
 //
