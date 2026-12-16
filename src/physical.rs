@@ -1796,7 +1796,8 @@ impl ModalInstrument {
 /// The ceiling an instrument's output bends toward, in volts: 16 x a
 /// note's level (24 dB over it), reached only by a long-ringing body
 /// driven hard through excite=. Below 70% of it the output is untouched;
-/// above, a tanh knee holds it under the ceiling.
+/// above, a tanh knee holds it under the ceiling. What isn't a number is
+/// silence: the filters behind it would keep it to the end of the song.
 const GUARD_V: f32 = 16.0 * PROGRAM_V;
 
 fn guard(v: f32) -> f32 {
@@ -1804,6 +1805,8 @@ fn guard(v: f32) -> f32 {
     let a = v.abs();
     if a <= KNEE {
         v
+    } else if a.is_nan() {
+        0.0
     } else {
         v.signum() * (KNEE + (GUARD_V - KNEE) * ((a - KNEE) / (GUARD_V - KNEE)).tanh())
     }
@@ -2545,6 +2548,19 @@ pub(crate) mod tests {
             let j = jump(kind, knobs, turn, key);
             println!("{name}: {j:.4}");
             assert!(j < 0.06, "{name}: the output jumped {j:.3} of its peak");
+        }
+    }
+
+    /// What isn't a number ends at the guard, what is far too loud is held
+    /// under the ceiling, and everything else passes as it is, to the bit.
+    #[test]
+    fn the_guard_lets_only_numbers_through() {
+        assert_eq!(guard(f32::NAN), 0.0);
+        for v in [f32::INFINITY, 1e38, 2.0 * GUARD_V] {
+            assert!(guard(v) < 1.001 * GUARD_V && guard(-v) > -1.001 * GUARD_V, "{v}");
+        }
+        for v in [0.0f32, -0.0, 1e-42, -30.0, 0.69 * GUARD_V] {
+            assert_eq!(guard(v).to_bits(), v.to_bits());
         }
     }
 
