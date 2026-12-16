@@ -311,10 +311,13 @@ impl Sound {
         if ferry.is_some() {
             println!("The engine stays at {} Hz.", self.rate);
         }
-        let mut seen = None;
+        let (mut seen, mut begun) = (None, false);
         output.device.build_output_stream(
             &config,
             move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                if !std::mem::replace(&mut begun, true) {
+                    the_sound_goes_first();
+                }
                 // (nobody else has these two while a stream runs)
                 let mut song = song.as_ref().map(|song| song.lock());
                 let mut osc = osc.as_ref().map(|osc| osc.lock());
@@ -331,6 +334,25 @@ impl Sound {
             },
             None,
         )
+    }
+}
+
+/// Nothing else on this computer may keep the sound waiting. cpal asks Windows
+/// for that as well, but it hands over the thread's number where a handle
+/// belongs (`boost_current_thread_priority`, 0.15.3), and nothing happens. To
+/// be called once, by the thread that makes the sound.
+fn the_sound_goes_first() {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThread() -> *mut std::ffi::c_void;
+            fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+        }
+        const TIME_CRITICAL: i32 = 15;
+        // SAFETY: that handle always stands for the thread that asks, and
+        // nobody has to close it.
+        unsafe { SetThreadPriority(GetCurrentThread(), TIME_CRITICAL) };
     }
 }
 
