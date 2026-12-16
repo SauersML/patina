@@ -19,9 +19,6 @@
 //   attacks  The same, of what a note adds in its first 60 ms (attack.rs).
 //            What a suggested `gain=` or EQ would let through is worked out the
 //            same way, and printed with it.
-//   in mono  What it loses when left and right are added up, K-weighted: 0 dB
-//            in the middle, -3 for two unrelated sides (nobody misses that,
-//            and it is not told), less when they cancel.
 //   in tune  Where the partials of its held notes are, against where the
 //            score puts them (pitch.rs).
 //
@@ -85,15 +82,14 @@ patina listen <song> [options]: a song in numbers and words
     heard    how much of its loudness gets through the other tracks; two
              equally loud ones in the same range leave each other about 25 %
     attacks heard  how many of its attacks get through the others
-    in mono  what it loses on one loudspeaker, where that is more than 4 dB;
-             below -6 its sides cancel
     most at  the frequency where most of it is
     in tune  how far its held notes sound from their written pitch, cents
 
 What it tells you to try was tried, on paper: the hidden track up, a cut in
 the one that covers it, that one down. The smallest step that lets 30 % through
 and hides nobody else is printed; when none does, it says so.
-What the output stage takes and the low end in mono are told when they matter.
+What the output stage takes and what is lost on one loudspeaker are told when
+they matter.
 
 Not counted: reverb and echo, panning (two tracks apart count as on top of
 each other), and what is done to the whole mix (compressor, tape, `bus mix`).
@@ -440,6 +436,11 @@ impl Mix {
         }
         self.end.1 += out.0 * out.0 + out.1 * out.1;
         self.samples += 1;
+    }
+
+    /// The most that the stage took, dB.
+    fn most_taken(&self) -> f32 {
+        self.taken.iter().fold(0.0, |m, t| m.max(*t))
     }
 
     /// How loud it still is where it stops, dB on the scale of LUFS.
@@ -1197,11 +1198,14 @@ mod tests {
     fn numbers_are_written_for_people() {
         assert_eq!([band(71.0, 1.0), band(479.0, 1.0)], ["71 Hz (A1 to F2)", "479 Hz"]);
         assert_eq!(format!("{:+.1} {:+.0}", tidy(-0.04, 0.1), tidy(-0.4, 1.0)), "+0.0 +0");
-        let wide = |t: f32| (0.1 * sine(440.0, t), -0.1 * sine(440.0, t));
-        let bell = |t: f32| both(0.1 * sine(3000.0, t));
-        let columns = |sounds: &[Sound]| song(sounds).report(false, &[]).lines().nth(2).unwrap_or("").to_string();
-        assert!(!columns(&[("bell", 1, &bell)]).contains("mono"));
-        assert!(columns(&[("bell", 1, &bell), ("wide", 2, &wide)]).contains("in mono"));
+        // (a column in which no track has anything to tell is left out)
+        let mut heard = song(&[("bell", 1, &|t| both(0.1 * sine(3000.0, t)))]);
+        let report = heard.report(false, &[]);
+        assert!(report.contains("  heard") && !report.contains("attacks heard"), "{report}");
+        assert!(!report.contains("limiter"), "{report}");
+        heard.mix.stage = Stage::Limiter;
+        heard.mix.taken[3] = 7.3;
+        assert!(heard.report(false, &[]).lines().next().is_some_and(|l| l.ends_with("the limiter takes up to 7.3 dB off")));
     }
 
     /// The pad covers two tracks at once: told once, with both faders and what
@@ -1336,6 +1340,7 @@ mod tests {
         assert!(account.attacks[1].is_empty());
         let report = heard.report(true, &[]);
         assert!(report.contains("attacks of harp are lost") && report.contains("organ covers them"), "{report}");
+        assert!(report.contains("attacks heard"), "{report}");
         // 6 dB are enough, and 4 are not
         assert!(report.contains("Try: harp gain=2 "), "{report}");
         // a harp that goes under as a whole is told once

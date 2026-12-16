@@ -29,10 +29,6 @@ const SHAVED_DB: f32 = 1.0;
 const SHAVED_SHARE: f32 = 0.25;
 const SHAVED_PLACES: usize = 3;
 const SHAVED_ONCE_DB: f32 = 2.0;
-/// A limiter may do more before it is heard: this much, for this share of
-/// the song.
-const LIMITED_DB: f32 = 3.0;
-const LIMITED_SHARE: f32 = 0.1;
 /// Heard well enough: what a suggestion has to reach, and the share of the
 /// lost attacks it has to bring out.
 const HEARD_WELL: f32 = 0.3;
@@ -862,59 +858,40 @@ impl Heard {
         }
     }
 
+    /// A mix that the output's tanh rounds off. (What a limiter takes is a number
+    /// in the first line.)
     fn output_stage(&self, out: &mut Vec<Finding>) {
-        let taken = &self.mix.taken;
-        let of = |p: usize| taken[self.frames(p..p + 1)].iter().fold(0.0f32, |m, s| m.max(*s));
+        if self.mix.stage != Stage::Tanh {
+            return;
+        }
+        let of = |p: usize| self.mix.taken[self.frames(p..p + 1)].iter().fold(0.0f32, |m, s| m.max(*s));
         let places: Vec<f32> = (0..self.places.len()).map(of).collect();
         let Some(worst) = (0..places.len()).max_by(|&a, &b| places[a].total_cmp(&places[b])) else {
             return;
         };
         let (most, at) = (places[worst], worst..worst + 1);
-        let finding = |weight: f32, text: String, advice: String| Finding {
-            weight,
+        let many = places.iter().filter(|s| **s > SHAVED_DB).count();
+        let often = many >= SHAVED_PLACES && many as f32 >= SHAVED_SHARE * places.len() as f32;
+        if !often && most < SHAVED_ONCE_DB {
+            return;
+        }
+        let advice = match self.mix_gain {
+            (_, true) => format!("mix.gain times {} there: it rounds 1 dB off then", fader(cooler(most))),
+            (g, false) => format!("bus mix gain={}: it rounds 1 dB off then", fader(cooler(most) * g)),
+        };
+        out.push(Finding {
+            weight: TOO_HOT * (most / 6.0).min(1.0) * many as f32 / places.len() as f32,
             kind: "peaks",
             tracks: Vec::new(),
-            at: Some(at.clone()),
-            text,
+            text: format!(
+                "The mix is too hot for the output stage: it rounds {most:.1} dB off the highest peak ({}), \
+                 and more than {SHAVED_DB:.0} dB in {many} of {} stretches this long.",
+                self.span(&at),
+                places.len(),
+            ),
+            at: Some(at),
             advice: Some(advice.into()),
-        };
-        match self.mix.stage {
-            Stage::Tanh => {
-                let many = places.iter().filter(|s| **s > SHAVED_DB).count();
-                let often = many >= SHAVED_PLACES && many as f32 >= SHAVED_SHARE * places.len() as f32;
-                if often || most >= SHAVED_ONCE_DB {
-                    out.push(finding(
-                        TOO_HOT * (most / 6.0).min(1.0) * many as f32 / places.len() as f32,
-                        format!(
-                            "The mix is too hot for the output stage: it rounds {most:.1} dB off the highest peak ({}), \
-                             and more than {SHAVED_DB:.0} dB in {many} of {} stretches this long.",
-                            self.span(&at),
-                            places.len(),
-                        ),
-                        match self.mix_gain {
-                            (_, true) => format!("mix.gain times {} there: it rounds 1 dB off then", fader(cooler(most))),
-                            (g, false) => format!("bus mix gain={}: it rounds 1 dB off then", fader(cooler(most) * g)),
-                        },
-                    ));
-                }
-            }
-            Stage::Limiter => {
-                let share = taken.iter().filter(|s| **s > LIMITED_DB).count() as f32 / taken.len().max(1) as f32;
-                if share > LIMITED_SHARE {
-                    out.push(finding(
-                        TOO_HOT * (most / 12.0).min(1.0) * share,
-                        format!(
-                            "The limiter works hard: it takes up to {most:.1} dB off ({}), and more than {LIMITED_DB:.0} dB \
-                             for {:.0} % of the song.",
-                            self.span(&at),
-                            100.0 * share,
-                        ),
-                        "a limit= nearer 0, or the loudest attacks lower".into(),
-                    ));
-                }
-            }
-            Stage::Other => {}
-        }
+        });
     }
 
     /// When each track starts a note and nothing sounds.
