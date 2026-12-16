@@ -90,7 +90,8 @@ For a hidden track or lost attacks it tries three moves on paper: that track up 
 most 10 dB), a cut in the one that covers it where they meet, and that one down (at
 most 6 dB each; an EQ the song has there is turned, not written twice). It names the
 one that moves the least loudness of those that let at least 30 % of the track (or two
-thirds of the lost attacks) through and hide nobody else, and says so when none does.
+thirds of the lost attacks) through and hide nobody else. When none does, it says so, and how much would be heard
+if the one that covers it rested there.
 
 The second time is quicker: a guitar, piano, bowed string or plate whose notes and
 patch have not changed is read from disk, bit for bit the same (at most 1 GB, in the
