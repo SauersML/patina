@@ -10,6 +10,7 @@ use patina::{
     guitar::{DampHow, FretMove, GtrEvent, GuitarInstrument, GuitarSpec},
     osc,
     oscillator::CircuitModel,
+    piano::{PianoInstrument, PianoSpec, Preset},
     song::{Param, PARAM_DEFS},
     voice_manager::VoiceManager,
 };
@@ -184,6 +185,40 @@ fn playing_over_osc_never_allocates() {
         }
     }
     assert!(guilty.is_empty(), "allocated: {guilty:?}");
+}
+
+/// Notes land on every key of a piano while its knobs turn: each key at the
+/// farthest pitches a song can ask of it, with the tuner's stretch at either
+/// end. (Close pitches in one chord take the nearest free keys, a dozen away
+/// at most.)
+#[test]
+fn a_piano_never_allocates_while_it_plays() {
+    let mut piano = PianoInstrument::new(&PianoSpec { preset: Preset::Grand, temper: None }, 48_000.0);
+    let (before, mut peak) = (ALLOCATIONS.get(), 0.0f32);
+    for block in 0..4 * 88usize {
+        let (round, key) = (block / 88, block % 88);
+        let mut turn = |knob: Param, t: f32| {
+            let (lo, hi, _) = knob.range();
+            piano.set_param(knob, lo + (hi - lo) * t);
+        };
+        turn(Param::PnoDetune, (block % 5) as f32 / 4.0);
+        turn(Param::PnoDecay, (block % 7) as f32 / 6.0);
+        turn(Param::PnoCorda, (block % 3) as f32 / 2.0);
+        turn(Param::PnoPedal, (block % 2) as f32);
+        turn(Param::PnoStretch, ((round / 2 + key) % 2) as f32);
+        let cents = if (round + key) % 2 == 0 { 1250.0 } else { -1250.0 };
+        piano.note_on(21 + key as u8, cents, 0.8);
+        if block % 22 == 21 {
+            (0..128).for_each(|key| piano.note_off(key));
+        }
+        for _ in 0..128 {
+            let (l, r) = black_box(piano.render());
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    assert_eq!(ALLOCATIONS.get() - before, 0, "the piano allocated while it played");
 }
 
 /// A guitar strums, picks, hammers on, slides, bends and mutes in the callback.
