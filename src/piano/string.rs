@@ -218,12 +218,6 @@ mod lanes {
             // SAFETY: avx512f is on
             V(unsafe { _mm512_fmadd_ps(self.0, b.0, c.0) })
         }
-        /// self * b - c
-        #[inline(always)]
-        pub fn mul_sub(self, b: Self, c: Self) -> Self {
-            // SAFETY: avx512f is on
-            V(unsafe { _mm512_fmsub_ps(self.0, b.0, c.0) })
-        }
     }
 }
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f")))]
@@ -266,11 +260,6 @@ mod lanes {
         pub fn mul_add(self, b: Self, c: Self) -> Self {
             V::of(|q| fma(self.0[q], b.0[q], c.0[q]))
         }
-        /// self * b - c
-        #[inline(always)]
-        pub fn mul_sub(self, b: Self, c: Self) -> Self {
-            V::of(|q| fma(self.0[q], b.0[q], -c.0[q]))
-        }
     }
 }
 use lanes::V;
@@ -278,9 +267,10 @@ use lanes::V;
 type Pair = ([f32; G], [f32; G]);
 type Sums = [[f32; L]; BLOCK];
 
-/// Lanes carried through a block at a time where nothing better is known: all
-/// a mode needs should stay in registers, and plain SSE has room for 8.
+/// What goes through a block together where nothing better is known: all a mode
+/// needs should stay in registers, and plain SSE has room for one row of 8.
 const W: usize = if cfg!(all(target_arch = "x86_64", not(target_feature = "avx"))) { 8 } else { L };
+const TWO: bool = W == L;
 
 /// `G` modes turned through a block and summed into `acc`; with a force
 /// `x`, driven by it through their gains `g`. The same bits on every path.
@@ -290,7 +280,7 @@ fn turn(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair
         // SAFETY: the feature is there
         return unsafe { turn_avx2(z, w, x, acc) };
     }
-    turn_by::<W>(z, w, x, acc)
+    turn_by::<W, TWO>(z, w, x, acc)
 }
 
 /// (without the fused multiply-add most of these machines have as well: it
@@ -298,41 +288,96 @@ fn turn(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn turn_avx2(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut Sums) {
-    turn_by::<L>(z, w, x, acc)
+    turn_by::<L, true>(z, w, x, acc)
 }
 
-/// `N` lanes through the whole block, then the next `N`. Each of the sums in
-/// `acc` still gets its modes in the same order, so `N` changes no bit.
+/// A row of `N` lanes through the whole block, or two rows at once, then the
+/// next. A mode's next step waits for its last one, and a wide machine is idle
+/// for half of that wait if it has only one row to work on. Each of the sums in
+/// `acc` gets its modes in the same order either way, so no bit changes.
 #[inline(always)]
-fn turn_by<const N: usize>(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut Sums) {
-    for at in (0..G).step_by(N) {
-        let part = at..at + N;
-        let sums = at % L..at % L + N;
-        let (mut r, mut i) = (V::<N>::load(&z.0[part.clone()]), V::<N>::load(&z.1[part.clone()]));
-        let (wr, wi) = (V::load(&w.0[part.clone()]), V::load(&w.1[part.clone()]));
+fn turn_by<const N: usize, const TWO: bool>(z: &mut Pair, w: (&[f32; G], &[f32; G]), x: Option<(&[f32; BLOCK], &Pair)>, acc: &mut Sums) {
+    let g = x.map(|(_, g)| g);
+    for at in (0..G).step_by(if TWO { 2 * N } else { N }) {
+        let mut one = Row::<N>::of(z, w, g, at);
+        let mut two = if TWO { Some(Row::<N>::of(z, w, g, at + N)) } else { None };
         match x {
             None => {
                 for a in acc.iter_mut() {
-                    let a = &mut a[sums.clone()];
-                    V::load(a).add(r).store(a);
-                    (r, i) = (r.mul_sub(wr, i.mul(wi)), r.mul_add(wi, i.mul(wr)));
+                    one.step(a, None);
+                    if let Some(two) = &mut two {
+                        two.step(a, None);
+                    }
                 }
             }
-            Some((x, g)) => {
-                let (gr, gi) = (V::load(&g.0[part.clone()]), V::load(&g.1[part.clone()]));
+            Some((x, _)) => {
                 for (a, &x) in acc.iter_mut().zip(x) {
-                    let a = &mut a[sums.clone()];
-                    V::load(a).add(r).store(a);
-                    let x = V::all(x);
-                    (r, i) = (
-                        x.mul_add(gr, r.mul_sub(wr, i.mul(wi))),
-                        x.mul_add(gi, r.mul_add(wi, i.mul(wr))),
-                    );
+                    let x = Some(V::all(x));
+                    one.step(a, x);
+                    if let Some(two) = &mut two {
+                        two.step(a, x);
+                    }
                 }
             }
         }
-        r.store(&mut z.0[part.clone()]);
-        i.store(&mut z.1[part]);
+        one.put_back(z);
+        if let Some(two) = two {
+            two.put_back(z);
+        }
+    }
+}
+
+/// `N` modes on their way through a block, from number `at` on: where they
+/// stand, what turns them (`back` is -`wi`) and what a force adds.
+struct Row<const N: usize> {
+    at: usize,
+    r: V<N>,
+    i: V<N>,
+    wr: V<N>,
+    wi: V<N>,
+    back: V<N>,
+    gr: V<N>,
+    gi: V<N>,
+}
+
+impl<const N: usize> Row<N> {
+    #[inline(always)]
+    fn of(z: &Pair, w: (&[f32; G], &[f32; G]), g: Option<&Pair>, at: usize) -> Self {
+        let part = at..at + N;
+        let wi = V::load(&w.1[part.clone()]);
+        let (gr, gi) = match g {
+            Some(g) => (V::load(&g.0[part.clone()]), V::load(&g.1[part.clone()])),
+            None => (V::all(0.0), V::all(0.0)),
+        };
+        Row {
+            at,
+            r: V::load(&z.0[part.clone()]),
+            i: V::load(&z.1[part.clone()]),
+            wr: V::load(&w.0[part]),
+            wi,
+            back: wi.mul(V::all(-1.0)),
+            gr,
+            gi,
+        }
+    }
+
+    /// One sample: into the sums as they stand, then a step on.
+    #[inline(always)]
+    fn step(&mut self, sums: &mut [f32; L], x: Option<V<N>>) {
+        let sums = &mut sums[self.at % L..self.at % L + N];
+        V::load(sums).add(self.r).store(sums);
+        let r = self.r.mul_add(self.wr, self.i.mul(self.back));
+        let i = self.r.mul_add(self.wi, self.i.mul(self.wr));
+        (self.r, self.i) = match x {
+            Some(x) => (x.mul_add(self.gr, r), x.mul_add(self.gi, i)),
+            None => (r, i),
+        };
+    }
+
+    #[inline(always)]
+    fn put_back(self, z: &mut Pair) {
+        self.r.store(&mut z.0[self.at..self.at + N]);
+        self.i.store(&mut z.1[self.at..self.at + N]);
     }
 }
 
@@ -1015,7 +1060,13 @@ mod tests {
             };
             let one_by_one = bits(&z1, &acc1);
             type Turn = fn(&mut Pair, (&[f32; G], &[f32; G]), Option<(&[f32; BLOCK], &Pair)>, &mut Sums);
-            let ways: [(&str, Turn); 3] = [("this machine's", turn), ("plain", turn_by::<W>), ("widest", turn_by::<L>)];
+            let ways: [(&str, Turn); 5] = [
+                ("this machine's", turn),
+                ("plain, one row", turn_by::<W, false>),
+                ("plain, two rows", turn_by::<W, true>),
+                ("widest, one row", turn_by::<L, false>),
+                ("widest, two rows", turn_by::<L, true>),
+            ];
             for (name, turn) in ways {
                 let (mut z2, mut acc2) = (z, start);
                 turn(&mut z2, (&w.0, &w.1), x, &mut acc2);
