@@ -904,6 +904,30 @@ mod tests {
         }
     }
 
+    /// A range that starts inside a long note hears how loud that note is, and
+    /// a solo keeps the track it is ducked by, unheard.
+    #[test]
+    fn a_range_inside_a_held_note_keeps_the_others_down() {
+        const HELD: &str = "bpm 120\ngate 1\ntail 0\nautomate reverb_wet\n0\nautomate echo\n0\n\
+            track vox gain=0\nR:2 C4:12 R:2\n\
+            track bass duck=0.5 duck_from=vox.level duck_level=-60\nE3:16\n";
+        let flat = HELD.replace("duck=0.5", "duck=0");
+        let whole = |text: &str| -> Vec<(f32, f32)> {
+            render_offline(&parse_song_text(text).unwrap(), RATE).collect()
+        };
+        let part = |text: &str| {
+            cut(text, Audition { range: Some("8..12".into()), preroll: 1.0, solo: vec!["bass".into()], ..Audition::default() })
+        };
+        let dip = |ducked: &[(f32, f32)], plain: &[(f32, f32)], from: f64| {
+            let i = |s: f64| ((from + s) * RATE as f64) as usize;
+            let span = i(0.05)..i(1.9);
+            db(rms(&ducked[span.clone()]), rms(&plain[span]))
+        };
+        let in_song = dip(&whole(HELD), &whole(&flat), 4.0);
+        let in_range = dip(&part(HELD), &part(&flat), 0.0);
+        assert!((in_song + 6.02).abs() < 0.3 && (in_range + 6.02).abs() < 0.3, "{in_song:.2} in the song, {in_range:.2} in the range");
+    }
+
     /// A track that is ducked by a bus dips in a solo and in its stem as it
     /// does in the song, whatever on that bus is heard: a drum, a plain synth
     /// track, one whose strip has an EQ.
@@ -915,6 +939,7 @@ mod tests {
             track bell eq_low=3\nR:6 C5:0.5 R:1.5\n\
             track pad duck=0.5 duck_from=hits.onset duck_hold=0.3 duck_release=0.05\n[C3 E3 G3]:8\n\
             bus hits tracks=kick,stab,bell\n";
+        let loud = HITS.replace("hits.onset", "hits.level duck_level=-50");
         let flat = HITS.replace("duck=0.5", "duck=0");
         let stem = |text: &str| -> Vec<(f32, f32)> {
             let song = parse_song_text(text).unwrap();
@@ -927,6 +952,7 @@ mod tests {
         // (seconds in which nothing that is heard plays but the pad)
         for (what, ducked, plain, hits) in [
             ("the stem", stem(HITS), stem(&flat), &[1.0, 2.0, 3.0][..]),
+            ("the stem, by level", stem(&loud), stem(&flat), &[1.0, 2.0, 3.0][..]),
             ("the pad alone", solo(HITS, &["pad"]), solo(&flat, &["pad"]), &[1.0, 2.0, 3.0][..]),
             ("the pad and the stab", solo(HITS, &["pad", "stab"]), solo(&flat, &["pad", "stab"]), &[1.0][..]),
         ] {
