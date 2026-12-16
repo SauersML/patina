@@ -475,6 +475,93 @@ mod tests {
         }
     }
 
+    /// A saved project comes back value by value, through the CLAP's own functions. clap-validator's tests for this
+    /// stop before they compare the values (see build.yml).
+    #[test]
+    fn a_saved_state_loads_into_a_fresh_plugin() {
+        use nice_plug::plugin::ParamValue;
+        use nice_plug::wrapper::clap::{clap_host, clap_plugin, Wrapper, CLAP_VERSION};
+        use std::collections::VecDeque;
+        use std::ffi::{c_char, c_void};
+
+        // clap/stream.h (both directions have this shape) and clap/ext/state.h
+        #[repr(C)]
+        struct Stream {
+            ctx: *mut c_void,
+            run: unsafe extern "C" fn(*const Stream, *mut c_void, u64) -> i64,
+        }
+        type Door = unsafe extern "C" fn(*const clap_plugin, *const Stream) -> bool;
+        #[repr(C)]
+        struct State {
+            save: Door,
+            load: Door,
+        }
+        unsafe extern "C" fn write(stream: *const Stream, bytes: *mut c_void, size: u64) -> i64 {
+            let file = &mut *((*stream).ctx as *mut VecDeque<u8>);
+            file.extend(std::slice::from_raw_parts(bytes as *const u8, size as usize));
+            size as i64
+        }
+        // (a host may hand out a few bytes at a time)
+        unsafe extern "C" fn read(stream: *const Stream, bytes: *mut c_void, size: u64) -> i64 {
+            let file = &mut *((*stream).ctx as *mut VecDeque<u8>);
+            let count = file.len().min(size as usize).min(17);
+            for (i, byte) in file.drain(..count).enumerate() {
+                *(bytes as *mut u8).add(i) = byte;
+            }
+            count as i64
+        }
+        unsafe extern "C" fn no_extension(_: *const clap_host, _: *const c_char) -> *const c_void {
+            std::ptr::null()
+        }
+        unsafe extern "C" fn no_request(_: *const clap_host) {}
+
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::null_mut(),
+            name: c"test".as_ptr(),
+            vendor: c"".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"".as_ptr(),
+            get_extension: Some(no_extension),
+            request_restart: Some(no_request),
+            request_process: Some(no_request),
+            request_callback: Some(no_request),
+        };
+        let start = || unsafe {
+            let plugin = Wrapper::<PatinaPlugin>::new(&host);
+            let raw: *const clap_plugin = plugin.clap_plugin.as_ptr();
+            assert!((*raw).init.unwrap()(raw));
+            let state = (*raw).get_extension.unwrap()(raw, c"clap.state".as_ptr()) as *const State;
+            assert!(!state.is_null());
+            (plugin, raw, state)
+        };
+        let mut file: VecDeque<u8> = VecDeque::new();
+        let ctx = &mut file as *mut VecDeque<u8> as *mut c_void;
+
+        // Every knob somewhere else than where it starts
+        let (saved, raw, state) = start();
+        let mut turned = saved.get_state_object();
+        let defaults = turned.clone();
+        for def in host_params::param_defs() {
+            match (&def, turned.params.get_mut(def.id())) {
+                (ParamDef::Float(f), Some(ParamValue::F32(v))) => *v = f.min + 0.3719 * (f.max - f.min),
+                (ParamDef::Choice(c), Some(ParamValue::I32(v))) => *v = (*v + 1) % c.variants.len() as i32,
+                (_, other) => panic!("`{}` is saved as {other:?}", def.id()),
+            }
+        }
+        saved.set_state_object_from_gui(turned);
+        assert!(unsafe { ((*state).save)(raw, &Stream { ctx, run: write }) });
+
+        let (loaded, raw, state) = start();
+        assert!(unsafe { ((*state).load)(raw, &Stream { ctx, run: read }) });
+        let (saved, loaded) = (saved.get_state_object().params, loaded.get_state_object().params);
+        for def in host_params::param_defs() {
+            let read = |values: &std::collections::BTreeMap<String, ParamValue>| format!("{:?}", values[def.id()]);
+            assert_ne!(read(&saved), read(&defaults.params), "`{}` was not turned", def.id());
+            assert_eq!(read(&loaded), read(&saved), "`{}` came back changed", def.id());
+        }
+    }
+
     #[test]
     fn param_map_follows_table_order() {
         let params = PatinaParams::default();
