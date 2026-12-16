@@ -261,6 +261,14 @@ resampling), HNR 13.9 → 12.7 dB. Its 42 notes are right: the file is
 silence apart from three 15 s sung stretches, at about 45, 90 and 160 s,
 with 14 notes each (`--voicing` in `examples/tune.rs` shows this).
 
+### Breath left where it was sung: tried and dropped
+
+Above 4 kHz, what doesn't repeat from cycle to cycle was left where it was
+sung (synthetic voices, −50 cents). An uneven voice's tone passes for breath
+and keeps the old pitch: 9.8 dB from the ideal on a raspy voice, 2.0 as it is.
+Shifting there and back can't judge this: what is left alone scores best.
+Open: a high voice, 520 Hz, is 4.5 dB off there (0.7 is chance), in its vowel.
+
 ## Not done yet
 
 - A note editor in the GUI.
