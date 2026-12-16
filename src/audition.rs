@@ -718,6 +718,25 @@ mod tests {
         assert!(part < 1e-3 && full < 1e-3, "{part} in the range, {full} in the song");
     }
 
+    /// The pedal is the synth's: a recording that ended is not started again
+    /// because the pedal is still down.
+    #[test]
+    fn the_pedal_does_not_hold_the_tape() {
+        let text = "bpm 120\ntail 24\ntrack a\nC4:1 E4:1\n\
+            bounce tune from 0..2 tracks=a\n\
+            track mem sample=@tune mode=oneshot root=C3\n>2 C3:0.5\n\
+            automate pedal\n1\n";
+        let mut song = parse_song_text(text).unwrap();
+        let mem = song.tracks.iter().find(|t| t.0 == "mem").unwrap().1;
+        let starts = |song: &Song| {
+            let on = |e: &&SongEvent| matches!(e.kind, EventKind::NoteOn { channel, .. } if channel == mem);
+            song.lead.iter().chain(&song.events).filter(on).count()
+        };
+        assert_eq!(starts(&song), 1);
+        range("40..44").cut(&mut song).unwrap();
+        assert_eq!(starts(&song), 0, "the tape is struck again at the range's start");
+    }
+
     /// A solo keeps what keys and drives it, and drops the rest; its level
     /// is its stem's.
     #[test]
