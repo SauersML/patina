@@ -18,8 +18,8 @@
 //   than 40 cents merge. The notes' own slow lines are then smoothed
 //   inside each note alone (the window shrinking at its edges), so a step
 //   into the next note is not read as drift or vibrato.
-// - A re-sung note on the same pitch splits at a level dip of 6 dB under
-//   the louder of the 100 ms either side.
+// - A note sung again on the same pitch splits where the level dips and
+//   comes back (`sung_again`).
 //
 // Per note: the center is the level-weighted median of the pitch over the
 // note's core (its middle, transitions left out), a vibrato averaged over a
@@ -233,6 +233,53 @@ fn segment(y: &[f64], penalty: f64, min_len: usize, max_len: usize) -> Vec<usize
     cuts
 }
 
+/// A dip in level this deep, seen from this far on either side, can be a
+/// new syllable; from DIP_SURE_DB on it always is.
+const DIP_DB: f64 = 5.0;
+const DIP_SURE_DB: f64 = 10.0;
+const DIP_S: f64 = 0.200;
+
+/// Where a note held on one pitch is sung again ("How I" on one note): the
+/// frames where its notes start, the first one 0.
+///
+/// Strong vibrato makes the level dip too, once a cycle. So a dip has to be
+/// twice as deep as any other 90 to 300 ms away, or DIP_SURE_DB deep. The
+/// new note starts halfway up from the bottom: people mark it there, some
+/// 30 ms after the bottom itself.
+fn sung_again(level: &[f64], min_note: usize, hop: f64) -> Vec<usize> {
+    let frames = |s: f64| (s / hop).round() as usize;
+    let top = |v: &[f64]| v.iter().cloned().fold(f64::MIN, f64::max);
+    let (n, reach) = (level.len(), frames(DIP_S));
+    // every dip: its bottom, its depth, and where the level is halfway back
+    let mut dips: Vec<(usize, f64, usize)> = Vec::new();
+    for i in 1..n.saturating_sub(1) {
+        let bottom = level[i];
+        if bottom > level[i - 1] || bottom > level[i + 1] {
+            continue;
+        }
+        let after = &level[i..(i + 1 + reach).min(n)];
+        let back = top(after);
+        let depth = top(&level[i.saturating_sub(reach)..=i]).min(back) - bottom;
+        let half = 0.5 * (bottom + back);
+        let up = after.iter().position(|&l| l >= half).unwrap_or(0);
+        // the lowest point of its dip, and more than a ripple
+        if depth >= 1.0 && after[..up].iter().all(|&l| l >= bottom) {
+            dips.push((i, depth, i + up));
+        }
+    }
+    let cycle = frames(0.090)..=frames(0.300);
+    let mut starts = vec![0];
+    for &(i, depth, start) in &dips {
+        let near = dips.iter().filter(|d| cycle.contains(&d.0.abs_diff(i)));
+        let twin = near.map(|d| d.1).fold(0.0, f64::max);
+        let again = depth > DIP_DB && (depth > 2.0 * twin || depth > DIP_SURE_DB);
+        if again && start >= starts[starts.len() - 1] + min_note && start + min_note <= n {
+            starts.push(start);
+        }
+    }
+    starts
+}
+
 /// Borders set by hand, in take seconds. Joins are done first, so a join
 /// and a cut together move a border.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -389,32 +436,14 @@ pub fn detect(track: &PitchTrack, cuts: &Cuts) -> (Vec<Note>, Curves, Vec<String
                 }
             }
         }
-        // re-sung notes on one pitch: split at level dips
+        // the same pitch sung again
         let lv: Vec<f64> = moving_average(&track.level_db[ra..rb], 3);
-        let look = (0.100 / hop).round() as usize;
         let mut split_pieces = Vec::new();
         for p in pieces {
-            let mut start = p.0;
-            let mut i = p.0 + min_note;
-            while i + min_note < p.1 {
-                let l = lv[i.saturating_sub(look).max(start)..i]
-                    .iter()
-                    .cloned()
-                    .fold(f64::MIN, f64::max);
-                let r = lv[i + 1..(i + 1 + look).min(p.1)]
-                    .iter()
-                    .cloned()
-                    .fold(f64::MIN, f64::max);
-                let is_min = lv[i] <= lv[i - 1] && lv[i] <= lv[i + 1];
-                if is_min && lv[i] < l.min(r) - 6.0 && i - start >= min_note {
-                    split_pieces.push((start, i));
-                    start = i;
-                    i += min_note;
-                    continue;
-                }
-                i += 1;
-            }
-            split_pieces.push((start, p.1));
+            let starts = sung_again(&lv[p.0..p.1], min_note, hop);
+            let mut borders: Vec<usize> = starts.iter().map(|s| p.0 + s).collect();
+            borders.push(p.1);
+            split_pieces.extend(borders.windows(2).map(|w| (w[0], w[1])));
         }
         for (k, &(pa, pb)) in split_pieces.iter().enumerate() {
             spans.push((ra + pa, ra + pb, k > 0));
@@ -660,6 +689,28 @@ mod tests {
         assert!(!notes[1].joined);
         assert_eq!(name_of(notes[0].center), "C4");
         assert_eq!(name_of(notes[1].center), "E4+12c");
+    }
+
+    #[test]
+    fn a_new_syllable_is_a_new_note_and_a_vibrato_cycle_is_not() {
+        let sung = |level: &dyn Fn(f64) -> f64| {
+            let mut track = track_of(&[5450.0; 300]);
+            for (j, l) in track.level_db.iter_mut().enumerate() {
+                *l = level(j as f64 * 0.005);
+            }
+            detect(&track, &Cuts::default()).0
+        };
+        // two syllables: the level sinks 11 dB over 200 ms, back in 100
+        let notes = sung(&|t: f64| {
+            let away = if t < 0.7 { (0.7 - t) / 0.2 } else { (t - 0.7) / 0.1 };
+            -12.0 - 11.0 * (1.0 - away).max(0.0)
+        });
+        assert_eq!(notes.len(), 2, "{:?}", notes);
+        assert!((notes[1].start - 0.75).abs() < 0.02, "{}", notes[1].start);
+        assert!(notes[1].joined);
+        // one note whose vibrato moves the level by 8 dB
+        let notes = sung(&|t: f64| -16.0 + 4.0 * (std::f64::consts::TAU * 5.5 * t).sin());
+        assert_eq!(notes.len(), 1, "{:?}", notes);
     }
 
     #[test]

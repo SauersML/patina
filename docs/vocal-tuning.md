@@ -90,7 +90,11 @@ Notes come from an optimal piecewise-constant fit of the slow line:
 - A split must save as much as a 60-cent step held 100 ms either side.
 - Short pieces with no plateau, lying between their neighbours, are glides
   and are dissolved into them.
-- A 6 dB level dip splits a re-sung note.
+- A note sung again on the same pitch splits where the level dips by 5 dB
+  and comes back. Strong vibrato makes the level dip once a cycle too, so
+  under 10 dB a dip has to be twice as deep as its neighbours 90 to 300 ms
+  away. The border is halfway up from the bottom, where vocadito's
+  annotators put it.
 
 Tony's note HMM (Mauch et al. 2015) was the alternative. The DP is simpler,
 deterministic, and splits sung steps but not drift or vibrato in the tests.
