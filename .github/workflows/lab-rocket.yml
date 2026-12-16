@@ -1,0 +1,152 @@
+---
+name: lab render-rocket
+'on':
+  push:
+    branches:
+    - lab/render-rocket-app
+env:
+  CARGO_TERM_COLOR: always
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lab-render-rocket-app
+  cancel-in-progress: true
+jobs:
+  before:
+    name: '0.1.0''s app: with it the README may not work'
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: app-linux
+        path: download
+        run-id: '49915734313'
+        github-token: "${{ github.token }}"
+    - name: The README, with only the app
+      shell: bash
+      env:
+        GH_TOKEN: "${{ github.token }}"
+      run: |
+        for f in README.md scripts/first_minutes.py; do
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$f?ref=$GITHUB_SHA" > "${f##*/}"
+        done
+        mkdir alone
+        python=python3
+        case "$RUNNER_OS" in
+          Linux)
+            # (what docs/install.md says for a Linux without a desktop)
+            sudo apt-get update -q && sudo apt-get install -y -q libasound2t64
+            tar -xzf download/Patina-app-linux.tar.gz -C alone ;;
+          macOS) ditto -x -k download/Patina-app-macos.zip alone ;;
+          Windows)
+            python=python
+            7z x -oalone download/Patina-app-windows.zip ;;
+        esac
+        if PYTHONUTF8=1 $python -I first_minutes.py README.md alone; then exit 1; else echo 'it is seen'; fi
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: ALSA headers (cpal)
+      run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        key: ubuntu-24.04
+        save-if: "${{ github.ref == 'refs/heads/main' }}"
+    - run: cargo test --test doc_songs --test from_anywhere
+    - run: mkdir -p target/bundled
+    - name: The app
+      run: |
+        cargo build --release --bin patina
+        scripts/oldest-linux.sh target/release/patina
+        python3 -I scripts/thank_you_notes.py app target/release/licenses
+        tar -czf target/bundled/Patina-app-linux.tar.gz -C target/release patina licenses
+        tar -xzf target/bundled/Patina-app-linux.tar.gz -C "$RUNNER_TEMP"
+        scripts/plays.sh "$RUNNER_TEMP/patina"
+    - uses: actions/upload-artifact@v4
+      with:
+        name: app-linux
+        path: target/bundled/Patina-app-linux.tar.gz
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        name:
+        - windows
+        - macos-universal
+    runs-on: "${{ matrix.name == 'windows' && 'windows-latest' || 'macos-latest' }}"
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      with:
+        key: bundle-and-app
+        save-if: "${{ github.ref == 'refs/heads/main' }}"
+    - shell: bash
+      run: mkdir -p target/bundled
+    - name: The app (Apple Silicon and Intel)
+      run: |
+        scripts/bundle-app.sh
+        unzip -q target/bundled/Patina-app-macos.zip -d "$RUNNER_TEMP"
+        codesign --verify --strict "$RUNNER_TEMP/Patina.app"
+        scripts/plays.sh arch -arm64 "$RUNNER_TEMP/Patina.app/Contents/MacOS/Patina"
+        scripts/plays.sh arch -x86_64 "$RUNNER_TEMP/Patina.app/Contents/MacOS/Patina"
+      if: matrix.name == 'macos-universal'
+    - name: The app (Windows)
+      shell: bash
+      run: |
+        cargo build --release --bin patina
+        python -I scripts/thank_you_notes.py app target/release/licenses
+        (cd target/release && 7z a -tzip ../bundled/Patina-app-windows.zip patina.exe licenses)
+        7z x "-o$RUNNER_TEMP" target/bundled/Patina-app-windows.zip
+        scripts/plays.sh "$RUNNER_TEMP/patina.exe"
+      if: matrix.name == 'windows'
+    - uses: actions/upload-artifact@v4
+      with:
+        name: app-${{ matrix.name }}
+        path: target/bundled/Patina-app-*
+  first-minutes:
+    name: First five minutes (${{ matrix.app }})
+    if: "${{ !cancelled() }}"
+    needs:
+    - linux
+    - bundle
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - app: app-linux
+          system: ubuntu-24.04
+        - app: app-windows
+          system: windows-latest
+        - app: app-macos-universal
+          system: macos-latest
+    runs-on: "${{ matrix.system }}"
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: "${{ matrix.app }}"
+        path: download
+    - name: The README, with only the app
+      shell: bash
+      env:
+        GH_TOKEN: "${{ github.token }}"
+      run: |
+        for f in README.md scripts/first_minutes.py; do
+          gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$f?ref=$GITHUB_SHA" > "${f##*/}"
+        done
+        mkdir alone
+        python=python3
+        case "$RUNNER_OS" in
+          Linux)
+            # (what docs/install.md says for a Linux without a desktop)
+            sudo apt-get update -q && sudo apt-get install -y -q libasound2t64
+            tar -xzf download/Patina-app-linux.tar.gz -C alone ;;
+          macOS) ditto -x -k download/Patina-app-macos.zip alone ;;
+          Windows)
+            python=python
+            7z x -oalone download/Patina-app-windows.zip ;;
+        esac
+        PYTHONUTF8=1 $python -I first_minutes.py README.md alone
