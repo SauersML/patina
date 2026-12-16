@@ -931,7 +931,7 @@ param_table! {
     // Unitless 0..1 panel knob rotations; the circuits map them onto
     // their electrical ranges. The five voice levels are linear gains
     // reaching 4 (+12 dB over a full panel level of 1), the hats' 16
-    // (+24 dB, drums.rs HH_LEVEL_MAX): the stock knob positions (0..1)
+    // (+24 dB, drums::HH_LEVEL_MAX): the stock knob positions (0..1)
     // sound exactly as they did, and a hat or rim can be brought up to
     // sit against the kick
     BdLevel:         "bd_level",       Some(20),  (0.0, 4.0, Lin);
