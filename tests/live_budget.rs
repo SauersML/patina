@@ -14,12 +14,14 @@ use patina::{
     piano::{PianoInstrument, PianoSpec, Preset},
     song::{parse_song_text, Param, Player, PARAM_DEFS},
     voice_manager::VoiceManager,
+    watch,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
     hint::black_box,
-    time::Instant,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
 };
 
 struct CountedAllocator;
@@ -238,6 +240,54 @@ fn playing_over_osc_never_allocates() {
             assert_eq!(ALLOCATIONS.get() - before, 0, "catching up allocated");
         }
     }
+}
+
+/// `--watch`: a saved song takes over while keys are held, and the audio
+/// callback asks for no memory. (The thread that reads the file may.)
+#[test]
+fn a_saved_song_takes_over_without_allocating() {
+    const TEXT: &str = "bpm 120\ntail 1\ntrack organ additive\n(A2:4)x40\n";
+    let path = std::env::temp_dir().join(format!("patina-budget-{}.song", std::process::id()));
+    let name = path.to_str().unwrap();
+    std::fs::write(&path, TEXT).unwrap();
+    let seen = watch::look(name);
+    let mut song = parse_song_text(TEXT).unwrap();
+    let sounds = keys::twins(&mut song, "organ").unwrap();
+    let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
+    let mut relay = watch::follow(name, seen, None, &song, &offers, 48_000.0, 10);
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    let mut player = Player::new(&mut vm, song);
+    keys::open(sounds, &mut vm);
+    player.cue().store(true, Ordering::Relaxed);
+    // at half the tempo the same beat is at twice the time
+    std::fs::write(&path, TEXT.replace("120", "60")).unwrap();
+    let (began, before) = (Instant::now(), ALLOCATIONS.get());
+    vm.set_sustain_pedal(true);
+    vm.note_on(45, 0.8);
+    vm.note_on(52, 0.8);
+    vm.note_off(52);
+    let mut blocks_left = usize::MAX;
+    while blocks_left > 0 {
+        let place = player.frame();
+        for _ in 0..480 {
+            player.step(&mut vm);
+            let out = vm.render_next();
+            black_box(relay.cross(&mut player, &mut vm, out));
+        }
+        blocks_left -= 1;
+        if player.frame() > place + 480 {
+            // (long enough for the old engine to go back)
+            blocks_left = 20;
+        }
+        assert!(began.elapsed() < Duration::from_secs(60), "the new text never came");
+        // like a sound card, which wants 10 ms of sound every 10 ms
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let allocations = ALLOCATIONS.get() - before;
+    assert_eq!(vm.keys_held().map(|k| (k.note, k.on_pedal)).collect::<Vec<_>>(), [(45, false), (52, true)]);
+    assert_eq!(allocations, 0, "the change allocated");
+    drop(relay);
+    std::fs::remove_file(&path).unwrap();
 }
 
 /// Notes land on every key of a piano while its knobs turn: each key at the
