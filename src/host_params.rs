@@ -671,6 +671,7 @@ const EXCLUDED: &[Param] = &[
     Param::DuckRelease,
     Param::DuckAttack,
     Param::DuckHold,
+    Param::DuckLevel,
     Param::TrackComp,
     Param::ShapeDepth,
     Param::ShapeSmooth,
