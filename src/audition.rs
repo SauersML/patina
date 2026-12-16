@@ -30,6 +30,7 @@
 // a solo costs what the soloed track costs. A dropped track that keys a
 // duck, excites a body or modulates a heard track stays in, unheard.
 
+use crate::drums::kit_for_channel;
 use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
 use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
@@ -235,7 +236,7 @@ fn drop_unheard(song: &mut Song, heard: &[u16]) {
                 song.tracks
                     .iter()
                     .map(|t| t.1)
-                    .filter(|&c| crate::drums::kit_for_channel(c).is_some()),
+                    .filter(|&c| kit_for_channel(c).is_some()),
             );
         }
         // An exciter that is a bus is its members
@@ -411,6 +412,8 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
                 EventKind::Tune { .. } => tuned = Some(e),
+                // a drum is hit, not held (and a MIDI file never lets go of it)
+                EventKind::NoteOn { channel, .. } if kit_for_channel(channel).is_some() => {}
                 EventKind::NoteOn { note, channel, .. } => {
                     held.retain(|h| h.0 != (channel, note));
                     let mut v: Vec<SongEvent> = tuned.take().into_iter().collect();
