@@ -83,6 +83,46 @@ fn a_finished_note_leaves_silence_not_denormals() {
     }
 }
 
+/// A send opened or shut under a sounding note glides like the fader (it
+/// used to jump, and the room rang with the click), and one set before the
+/// first note is there from its first sample.
+#[test]
+fn a_send_glides_under_a_note() {
+    use crate::song::Param;
+    const TRACK: u16 = 3;
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_sustain(1.0);
+    vm.set_track_mix(TRACK, Param::ReverbSend, 0.5);
+    vm.note_on_channel(57, 1.0, TRACK);
+    // where the echo send stands, read against the reverb's, which stays
+    let step = |vm: &mut VoiceManager| {
+        let f = vm.desk_next();
+        let (dry, room) = (f.left + f.right, f.sends.reverb.0 + f.sends.reverb.1);
+        (dry.abs() > 0.05).then(|| {
+            assert!((room / dry - 0.5).abs() < 0.01, "the reverb's: {}", room / dry);
+            0.5 * (f.sends.echo.0 + f.sends.echo.1) / room
+        })
+    };
+    let mut heard = 0;
+    let mut last = 0.0f32;
+    for (to, samples) in [(0.0, 4800), (1.0, 14400), (0.0, 48000)] {
+        vm.set_track_mix(TRACK, Param::EchoSend, to);
+        let mut since = 0;
+        for _ in 0..samples {
+            since += 1;
+            if let Some(echo) = step(&mut vm) {
+                // (0.001 of the way each sample)
+                assert!((echo - last).abs() < 0.0011 * since as f32, "{last} -> {echo}");
+                last = echo;
+                since = 0;
+                heard += 1;
+            }
+        }
+        assert!((last - to).abs() < 1e-3, "it gets there: {last} for {to}");
+    }
+    assert!(heard > 20000, "{heard}");
+}
+
 #[test]
 fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
     let take = |comp: Option<f32>| {
