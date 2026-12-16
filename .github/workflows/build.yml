@@ -88,15 +88,7 @@ jobs:
           EOF
           unzip -p clap-validator.zip | tar xz && unzip -q pluginval.zip
           bundled="$GITHUB_WORKSPACE/target/bundled" failed=0
-          # Left out, each by its full name: nice-plug 0.1.10 fails them, and they come back with 0.4.2, which has the
-          # repairs. Until then a_saved_state_loads_into_a_fresh_plugin (src/plugin.rs) compares the saved values
-          leave_out=(
-            -x '^state-reproducibility-basic$'    # after a load, nothing tells the host to read the values again
-            -x '^state-reproducibility-binary$'   # the same
-            -x '^state-reproducibility-buffered$' # the same
-            -x '^state-invalid-random$'           # a damaged state can ask for any amount of memory
-          )
-          ./clap-validator validate "$bundled/Patina.clap" --only-failed "${leave_out[@]}" || failed=1
+          ./clap-validator validate "$bundled/Patina.clap" --only-failed || failed=1
           xvfb-run -a ./pluginval --random-seed 909 --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" || failed=1
           exit $failed
       - uses: actions/upload-artifact@v4

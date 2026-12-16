@@ -61,7 +61,8 @@ dasp_sample = { version = "0.11", optional = true }
 midir = { version = "0.10.1", optional = true }
 midly = { version = "0.5.3", optional = true }
 
-nice-plug = { version = "0.1.10", optional = true }
+# (its own editor support stays off: the plugin has no window. The log is where a panic in a host can be read)
+nice-plug = { version = "0.4.2", optional = true, default-features = false, features = ["vst3", "tracing-subscriber"] }
 
 # Shared plugin editor: the same egui version eframe re-exports (they must
 # stay in lockstep). The AU front end software-renders egui's tessellated
