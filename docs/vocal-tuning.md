@@ -340,6 +340,30 @@ notes of one phrase, by an independent pitch tracker, the middle note was 14 to
 17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
 So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
 
+### An edit in the song that plays
+
+While a song plays, an edited take comes in over 10 ms, on a straight line
+from the old take to the new one. Measured in the middle of sung notes, about
+2500 changes in each row (vocadito's takes 1 to 10), against the two takes
+played alone. The levels are against the quieter of the two in the same
+moment: the middle case, one in ten, the worst.
+
+| Every note up by | Largest step | Level over the 10 ms | Its quietest 5 ms |
+|---|---|---|---|
+| 1 semitone | 1.02 times | −1.5, −3.1, −9.5 dB | −3.3, −6.5, −14.6 dB |
+| 12 semitones | 1.00 times | −0.2, −1.1, −4.6 dB | −1.1, −3.0, −13.2 dB |
+
+The step is the worst case, against the largest one that either take makes by
+itself within 10 ms around. So nothing jumps, but the level dips for a moment.
+On a straight line two equally loud sounds with nothing in common lose 1.8 dB
+on average. It was chosen because it changes no bit where the two takes are
+the same. Nobody has listened to it yet.
+
+In a song that nobody edits, the question whether a new take is there costs
+0.20 % more instructions with one vocal and nothing else, 0.06 % with 8 synth
+voices beside it, and at most 0.02 % with no recording playing (x86). It is
+most with 4 or 8 sampler notes and nothing else: 0.33 to 0.61 %.
+
 ## Not done yet
 
 - Polyphonic material: PSOLA needs one voice.
