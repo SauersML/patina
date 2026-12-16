@@ -274,7 +274,7 @@ fn automation() {
             EventKind::Param {
                 param: Param::Cutoff,
                 value,
-                ..
+                channel: 0,
             } => Some((e.time, value)),
             _ => None,
         })
@@ -2503,6 +2503,57 @@ fn bare_tracks_get_private_channels() {
         "no bare track may sit on the live panel"
     );
     assert_eq!(song.channels.len(), 2);
+}
+
+/// A song's every sample, to compare to the bit.
+fn samples(text: &str) -> Vec<(u32, u32)> {
+    let song = parse_song(text).unwrap_or_else(|e| panic!("{e}"));
+    render_offline(&song, 48000.0).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+}
+
+/// A voice knob's lane with no track name plays every track without a
+/// patch, as if it had been written out for each. Such a lane used to be
+/// undone by the next note, so the README's first song never opened its
+/// filter.
+#[test]
+fn a_lane_without_a_track_plays_the_tracks_without_a_patch() {
+    let readme = include_str!("../../README.md");
+    let first = readme.split("```").find(|b| b.contains("\ntrack lead vel=0.9 len=0.5")).unwrap();
+    let song = parse_song(first).unwrap();
+    let opens = lane(&song, Param::Cutoff, channel_of(&song, "lead"));
+    assert_eq!(opens[0], (0.0, 500.0));
+    assert!(opens.iter().any(|&(_, v)| (v - 7000.0).abs() < 1.0));
+
+    let notes = "bpm 120\ntail 0.2\ntrack lead\n(C4:0.5 G4:0.5)x4\ntrack pad\n[C3 E3]:2 [D3 F3]:2\n";
+    let lanes = [
+        ("waveform", "0"),
+        ("cutoff", "300 4000:3@exp"),
+        ("attack", "0.2"),
+        ("lfo_rate", "6"),
+        ("lfo_filter", "0 2:3"),
+    ];
+    let (mut once, mut each) = (notes.to_string(), notes.to_string());
+    for (knob, values) in lanes {
+        once += &format!("automate {knob}\n{values}\n");
+        for track in ["lead", "pad"] {
+            each += &format!("automate {track}.{knob}\n{values}\n");
+        }
+    }
+    let heard = samples(&once);
+    assert!(heard == samples(&each), "not the lanes written out");
+    assert!(heard != samples(notes), "the lanes do nothing");
+}
+
+/// Every other track goes on as if the lane were not there: one with a
+/// patch or a lane of its own for the knob, a kit, an instrument. A note
+/// that was sounding used to be bent until the track's next one.
+#[test]
+fn a_lane_without_a_track_leaves_the_other_tracks_alone() {
+    let song = "bpm 120\ntail 0.2\ntrack pad patch=tidewater\n[C3 E3]:4\n\
+                track lead\nC4:4\nautomate lead.cutoff\n500 1500:3@exp\nautomate lead.drive\n1\n\
+                track beat kit=909\nBD SD BD SD\ntrack bell modal=bell\nG4:4\n";
+    let lanes = "automate cutoff\n3000 200:3@exp\nautomate drive\n0.5 3:3\n";
+    assert!(samples(song) == samples(&format!("{song}{lanes}")));
 }
 
 #[test]
