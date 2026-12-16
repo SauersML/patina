@@ -1312,6 +1312,25 @@ mod tests {
         assert!(report.contains("attacks heard"), "{report}");
         // 6 dB are enough, and 4 are not
         assert!(report.contains("Try: harp gain=2 "), "{report}");
+        // Its fader at its end: what the organ's rest brings back is counted
+        // where the organ is, and not where a reed covers it later
+        let reed = |t: f32| both(if t >= 12.0 { 0.15 } else { 0.0 } * sine(640.0, t));
+        let mut three = song_with(&[("harp", 1, &harp), ("organ", 2, &organ), ("reed", 3, &reed)], notes.clone());
+        three.tracks[0].fader = 4.0;
+        let report = three.report(true, &[]);
+        let rests = "no room to turn harp up. Let organ rest there (then 100 % of the ones lost there are heard), or try";
+        assert!(report.contains(rests), "{report}");
+        // (and if the harp sounds because of the organ, nobody knows)
+        (three.tracks[0].fed, three.tracks[1].feeds) = (true, true);
+        let report = three.report(true, &[]);
+        assert!(report.contains("no room to turn harp up. Try harp in another octave."), "{report}");
+        // The organ hides all of the harp and no fader helps; the attacks that
+        // the reed covers are told with that, with their number and place
+        let pipes = |t: f32| both(if t < 8.0 { 0.6 } else { 0.0 } * sine(640.0, t));
+        let sounds: [Sound; 3] = [("harp", 1, &|t| both(pluck(t))), ("organ", 2, &pipes), ("reed", 3, &reed)];
+        let report = song_with(&sounds, notes.clone()).report(true, &[]);
+        let besides = "Besides, 4 more of the 16 attacks of harp are lost, most in beats 24..32 under reed: harp gain=";
+        assert!(report.contains(besides) && report.matches("attacks of harp").count() == 1, "{report}");
         // a harp that goes under as a whole is told once
         let alone = |t: f32| both(pluck(t));
         let gone = song_with(&[("harp", 1, &alone), ("organ", 2, &organ)], notes).account();
