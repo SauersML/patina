@@ -319,6 +319,13 @@ fn rc_coef(tau: f32, sample_rate: f32) -> f32 {
     (-1.0 / (tau.max(1e-4) * sample_rate)).exp()
 }
 
+/// One sample of that discharge, landing on zero at -120 dB: left alone, a
+/// millisecond envelope is denormal (and slow) long before the drum stops.
+#[inline]
+fn fade(v: &mut f32, coef: f32) {
+    *v = if v.abs() > 1e-6 { *v * coef } else { 0.0 };
+}
+
 /// Short damped modes excited by a strike (or the changing wire contact).
 /// The poles are set once per hit, not per sample. Output of a unit impulse
 /// is r^n sin((n+1) omega). Coefficients are bounded for all supported rates.

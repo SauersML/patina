@@ -1,6 +1,6 @@
 // Bass drum
 
-use super::{accent_of, knob, performance_gain, rc_coef, white};
+use super::{accent_of, fade, knob, performance_gain, rc_coef, white};
 use crate::adaa::AdaaTanh;
 use std::f32::consts::TAU;
 
@@ -156,7 +156,7 @@ impl Kick {
         let f0 = self.f0;
         if self.sweep_time <= 0.0 {
             if self.since > TRIGGER_S {
-                self.sweep_env *= self.sweep_coef;
+                fade(&mut self.sweep_env, self.sweep_coef);
             }
             let depth = SWEEP_DEPTH * 2.0 * self.sweep * (0.7 + 0.3 * self.accent);
             f0 * (1.0 + depth * self.sweep_env)
@@ -189,18 +189,22 @@ impl Kick {
         self.amp *= self.amp_coef;
         let base = 4.5 * self.amp * self.amp / (self.amp + 0.08);
         let vca = base / (1.0 + base * base).sqrt();
-        self.bite *= self.bite_coef;
+        fade(&mut self.bite, self.bite_coef);
         let shell = (self.phase * TAU).sin() * vca * (1.0 + self.bite);
 
-        self.pulse *= self.pulse_coef;
-        self.click *= self.click_coef;
-        let click = 6.0 * white(&mut self.seed) * self.click + 5.0 * self.pulse;
-        self.click_lp[0] += self.click_k * (click - self.click_lp[0]);
-        self.click_lp[1] += self.click_k * (self.click_lp[0] - self.click_lp[1]);
+        let mut click = 0.0;
+        if self.click > 0.0 {
+            fade(&mut self.pulse, self.pulse_coef);
+            fade(&mut self.click, self.click_coef);
+            let edge = 6.0 * white(&mut self.seed) * self.click + 5.0 * self.pulse;
+            self.click_lp[0] += self.click_k * (edge - self.click_lp[0]);
+            self.click_lp[1] += self.click_k * (self.click_lp[0] - self.click_lp[1]);
+            click = self.click_lp[1];
+        }
 
-        let driven = (shell + self.click_lp[1]) * self.gain + self.bias;
+        let driven = (shell + click) * self.gain + self.bias;
         let shaped = self.shaper.process(driven) - self.bias_out;
-        self.carry *= self.carry_coef;
+        fade(&mut self.carry, self.carry_coef);
         self.last = shaped * self.makeup * self.level * performance_gain(self.accent) + self.carry;
         self.last
     }
