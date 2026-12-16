@@ -932,7 +932,11 @@ impl PlateInstrument {
                 self.configure(i);
             }
         }
-        if n % 64 != 0 {
+        // (a blow may stretch the plate within a few samples: noticed later, the
+        // stretching would start with a jump, whose energy nobody struck)
+        let q = &self.plates[i];
+        let struck = bloom > 0.0 && !q.stretching && !q.blows.is_empty();
+        if n % 64 != 0 && !struck {
             return;
         }
         let modes = self.modes.clone();
@@ -986,6 +990,7 @@ impl PlateInstrument {
         // free motion
         swing(&mut q.next[..m], &q.b[..m], &q.q[..m], &q.a[..m], &q.q1[..m]);
         let k2 = k * k;
+        let struck = !q.blows.is_empty();
         for blow in &mut q.blows {
             let s = (PI * (blow.n as f64 + 0.5) / blow.len as f64).sin();
             let f = k2 * blow.amp * s * s;
@@ -993,6 +998,9 @@ impl PlateInstrument {
             blow.n += 1;
         }
         q.blows.retain(|b| b.n < b.len);
+        if struck && q.blows.is_empty() && q.stretching {
+            q.whole = q.kept(k2);
+        }
         if input != 0.0 || q.gate > 0.0 {
             q.gate = if q.keys.is_empty() { (q.gate - down).max(0.0) } else { (q.gate + up).min(1.0) };
             let f = k2 * input * q.gate * 25.0 * w1;
@@ -1056,10 +1064,14 @@ impl PlateInstrument {
             // hard swings too fast for psi to follow: sqrt(2 V) stays above
             // it, and led after it without end psi fed the plate until it
             // burst. So the leading may take energy, and give only a little.
+            // (During a blow it is free: the energy it would be a share of is
+            // only just coming in.)
             if q.last > 0.0 {
                 let led = q.psi + 0.02 * (0.5 * (root + q.last) - q.psi);
                 let gift = 0.5 * k2 * (led * led - q.psi * q.psi) / q.whole;
-                if gift <= 0.0 || q.given + gift < LENT {
+                if struck {
+                    q.psi = led;
+                } else if gift <= 0.0 || q.given + gift < LENT {
                     q.psi = led;
                     q.given = (q.given + gift).max(0.0);
                 }
@@ -1203,6 +1215,24 @@ mod tests {
         let early = kept(&p);
         run(&mut p, 1.3);
         assert!(kept(&p) < 0.8 * early, "{:e} after {early:e}", kept(&p));
+    }
+
+    /// The stretching begins within the blow, while there is hardly any yet.
+    /// Begun 64 samples in, it gave the plate several times the blow's energy.
+    #[test]
+    fn the_stretching_begins_with_the_blow() {
+        let spec = PlateSpec { metal: Metal::Bronze, aspect: 1.0, root: None, modes: ritz::PLATE_MODES };
+        for key in [45, 60, 81] {
+            let mut p = PlateInstrument::new(&spec, 48000.0);
+            p.note_on(key, semitones_up(key), 0.8);
+            while !p.plates[0].stretching {
+                p.render(0.0);
+                assert!(!p.plates[0].blows.is_empty(), "key {key}: the blow is over");
+            }
+            let (q, k2) = (&p.plates[0], 1.0 / (p.sr * p.sr));
+            let share = 0.5 * k2 * q.psi * q.psi / q.kept(k2);
+            assert!(share < 0.05, "key {key}: {share}");
+        }
     }
 
     /// Eight plates, a semitone apart, struck softly and all still ringing.
