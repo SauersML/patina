@@ -2345,6 +2345,14 @@ impl VoiceManager {
                         .set_width(value);
                 }
             }
+            P::StereoFrom => {
+                let at_once = m.fresh;
+                if m.image.is_some() || value != 0.0 {
+                    m.image
+                        .get_or_insert_with(|| Box::new(crate::inserts::Imager::new(sr)))
+                        .set_from(value, at_once);
+                }
+            }
             P::MonoBelow => m.mono_below.set(value, m.fresh),
             P::SpringSend => m.set_send(0, value, now, sr),
             P::EchoSend => m.set_send(1, value, now, sr),
