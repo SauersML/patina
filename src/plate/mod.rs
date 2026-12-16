@@ -1171,6 +1171,35 @@ mod tests {
         }
     }
 
+    /// Eight keys held, one of them struck again and a new one pressed in the
+    /// same moment: the new pitch does not take the plate of the blow.
+    #[test]
+    fn a_new_pitch_leaves_the_blow_beside_it_alone() {
+        for again in 45..53 {
+            let mut p = eight_plates();
+            for key in 45..53 {
+                p.note_on(key, semitones_up(key), 0.0); // (held, not struck again)
+            }
+            p.note_on(again, semitones_up(again), 0.8);
+            p.note_on(53, semitones_up(53), 0.8);
+            let struck = |key: u8| p.plates.iter().any(|q| q.keys == [key] && !q.blows.is_empty());
+            assert!(struck(again) && struck(53), "{again} was struck again");
+        }
+    }
+
+    /// A plate whose sound is no longer a number leaves nothing behind when a
+    /// new pitch takes it (it counts as the quietest).
+    #[test]
+    fn a_new_pitch_replaces_a_broken_plate() {
+        let mut p = eight_plates();
+        p.plates[3].q.fill(f64::NAN);
+        assert!(p.render(0.0).0.is_nan());
+        p.note_on(53, semitones_up(53), 0.8);
+        p.render(0.0);
+        let (l, r) = p.render(0.0);
+        assert!(l.is_finite() && r.is_finite());
+    }
+
     /// The plate it takes was ringing. That dies away in a few milliseconds:
     /// stopped dead, it clicks.
     #[test]
