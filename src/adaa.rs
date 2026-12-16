@@ -33,7 +33,7 @@ fn ln_cosh(x: f32) -> f32 {
 
 /// The mean of tanh between `a` and `b`.
 #[inline]
-fn mean_tanh(a: f32, b: f32) -> f32 {
+pub(crate) fn mean_tanh(a: f32, b: f32) -> f32 {
     let step = b - a;
     if step.abs() >= SERIES_STEP {
         return (ln_cosh(b) - ln_cosh(a)) / step;

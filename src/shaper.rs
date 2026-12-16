@@ -19,6 +19,8 @@
 // The first 3 dB of drive crossfade from the dry wire into the curve, so
 // automation can bring the stage in from 0 dB without a level step.
 
+use crate::adaa::mean_tanh;
+
 /// Where the transfer curve bends, in volts: a single oscillator at the
 /// mixer swings about +/-2 V, so 0 dB of drive already touches the knee.
 pub const SHAPER_REF_V: f32 = 2.5;
@@ -51,24 +53,19 @@ impl ShaperMode {
         }
     }
 
-    /// The antiderivative of `curve`.
+    /// The mean of `curve` between `a` and `b`: what the stage gives for that
+    /// step of its input. By the antiderivative, except for the smallest.
     #[inline]
-    fn integral(self, u: f32) -> f32 {
+    fn mean(self, a: f32, b: f32) -> f32 {
+        let step = b - a;
         match self {
-            ShaperMode::Tanh => {
-                // ln(cosh(u)), numerically stable
-                let a = u.abs();
-                a + (-2.0 * a).exp().ln_1p() - std::f32::consts::LN_2
-            }
+            ShaperMode::Tanh => mean_tanh(a, b),
+            _ if step.abs() < 1e-3 => self.curve(0.5 * (a + b)),
             ShaperMode::Clip => {
-                let a = u.abs();
-                if a <= 1.0 {
-                    0.5 * u * u
-                } else {
-                    a - 0.5
-                }
+                let integral = |u: f32| if u.abs() <= 1.0 { 0.5 * u * u } else { u.abs() - 0.5 };
+                (integral(b) - integral(a)) / step
             }
-            ShaperMode::Fold => -u.cos(),
+            ShaperMode::Fold => (a.cos() - b.cos()) / step,
         }
     }
 }
@@ -79,9 +76,8 @@ pub struct Shaper {
     db: f32,
     smooth_k: f32,
     mode: ShaperMode,
-    /// Previous normalized input and its antiderivative.
+    /// Previous normalized input.
     u1: f32,
-    f1: f32,
     /// Whether the last sample went through the curve: a stage coming
     /// back in seeds its antialiasing state on the input it meets, so
     /// the first quotient spans one real step (see `AdaaTanh::seed`).
@@ -96,7 +92,6 @@ impl Shaper {
             smooth_k: crate::smoothing::approach(0.005, sample_rate),
             mode: ShaperMode::Tanh,
             u1: 0.0,
-            f1: 0.0,
             was_active: false,
         }
     }
@@ -106,12 +101,7 @@ impl Shaper {
     }
 
     pub fn set_mode(&mut self, mode: ShaperMode) {
-        if mode == self.mode {
-            return;
-        }
         self.mode = mode;
-        // the stored antiderivative belongs to the old curve
-        self.f1 = mode.integral(self.u1);
     }
 
     /// True while the stage colours the signal (or is still fading out).
@@ -131,21 +121,12 @@ impl Shaper {
         }
         let gain = (self.db * (std::f32::consts::LN_10 / 20.0)).exp();
         let u = x * gain / SHAPER_REF_V;
-        let f0 = self.mode.integral(u);
         if !self.was_active {
             self.u1 = u;
-            self.f1 = f0;
             self.was_active = true;
         }
-        let du = u - self.u1;
-        let shaped = if du.abs() < 1e-3 {
-            self.mode.curve(0.5 * (u + self.u1))
-        } else {
-            (f0 - self.f1) / du
-        };
+        let y = self.mode.mean(self.u1, u) * SHAPER_REF_V;
         self.u1 = u;
-        self.f1 = f0;
-        let y = shaped * SHAPER_REF_V;
         let wet = (self.db / BLEND_DB).min(1.0);
         x + (y - x) * wet
     }
@@ -199,6 +180,25 @@ mod tests {
         assert!(h3_hot > 0.25, "30 dB of tanh should square the sine: h3 {h3_hot}");
         let peak = hot.iter().fold(0.0f32, |a, &v| a.max(v.abs()));
         assert!(peak <= SHAPER_REF_V * 1.001, "tanh is bounded by its knee: {peak}");
+    }
+
+    /// Two inputs that differ in their last bit come out nearly as close:
+    /// 12 dB of drive makes the difference four times as large.
+    #[test]
+    fn a_last_bit_stays_small_through_the_tanh() {
+        let stage = || {
+            let mut s = Shaper::new(48000.0);
+            s.set_drive_db(12.0);
+            s.db = 12.0;
+            s
+        };
+        let (mut one, mut other) = (stage(), stage());
+        for i in 0..4800 {
+            let x = 1.85 * (std::f32::consts::TAU * 55.0 * i as f32 / 48000.0).sin();
+            let flipped = if i % 3 == 0 { f32::from_bits(x.to_bits() ^ 1) } else { x };
+            let apart = (one.process(x) - other.process(flipped)).abs();
+            assert!(apart < 1e-6, "{apart} V apart at sample {i}");
+        }
     }
 
     #[test]
