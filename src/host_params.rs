@@ -26,6 +26,7 @@
 // depend on it, and on the ids, ranges and switch positions:
 // `host_params_shipped.txt` lists them, and a test compares.
 
+use crate::macros::Wiring;
 use crate::oscillator::Waveform;
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
@@ -146,6 +147,13 @@ impl ParamDef {
         }
     }
 
+    pub fn name(&self) -> &'static str {
+        match self {
+            ParamDef::Float(f) => f.name,
+            ParamDef::Choice(c) => c.name,
+        }
+    }
+
     pub fn default_value(&self) -> f32 {
         match self {
             ParamDef::Float(f) => f.default,
@@ -199,6 +207,14 @@ impl Knobs {
     /// A new engine has heard nothing yet.
     pub fn engine_changed(&mut self) {
         self.sent.fill(f32::NAN);
+    }
+
+    /// Give `vm` the macros of the patch the host chose or its project saved.
+    pub fn wire(&mut self, vm: &mut VoiceManager, wiring: &Wiring) {
+        if vm.params.wiring != *wiring {
+            vm.set_macros(0, *wiring);
+            self.engine_changed();
+        }
     }
 
     /// Send `vm` every entry of `defs` whose `value` moved.
@@ -1068,11 +1084,44 @@ mod tests {
             let mut app = VoiceManager::new(48000.0, 1);
             crate::patch::load(&mut app, text).unwrap();
             let mut plugin = VoiceManager::new(48000.0, 1);
+            Knobs::new(&defs).wire(&mut plugin, &Wiring::of_patch(text).unwrap());
             for (def, value) in defs.iter().zip(patch_values(&defs, text).unwrap()) {
                 def.apply(&mut plugin, value);
             }
             assert_eq!(panel(&plugin), panel(&app), "{name}");
         }
+    }
+
+    /// A project keeps its knobs, its macros and what they move. Opened again,
+    /// it plays what it played, with a macro and one of its knobs turned.
+    #[test]
+    fn a_project_brings_its_macros_back() {
+        let defs = param_defs();
+        let (_, patch) = crate::patch::FACTORY.iter().find(|(name, _)| *name == "Growler").unwrap();
+        let wiring = Wiring::of_patch(patch).unwrap();
+        let mut values = patch_values(&defs, patch).unwrap();
+        let at = |param: Param| defs.iter().position(|d| d.param() == param).unwrap();
+        let play = |vm: &mut VoiceManager| -> Vec<(f32, f32)> {
+            vm.note_on(36, 0.8);
+            (0..4000).map(|_| vm.render_next()).collect()
+        };
+
+        let mut vm = engine(48000.0);
+        let mut knobs = Knobs::new(&defs);
+        knobs.wire(&mut vm, &wiring);
+        knobs.turn(&defs, &mut vm, |i| values[i]);
+        values[at(wiring.find("growl").unwrap())] = 0.8;
+        knobs.turn(&defs, &mut vm, |i| values[i]);
+        values[at(Param::Cutoff)] = 500.0;
+        knobs.turn(&defs, &mut vm, |i| values[i]);
+
+        let mut again = engine(48000.0);
+        let mut knobs = Knobs::new(&defs);
+        knobs.wire(&mut again, &Wiring::of_patch(&wiring.text(&wiring.starts())).unwrap());
+        knobs.turn(&defs, &mut again, |i| values[i]);
+        let played = play(&mut vm);
+        assert!(played.iter().any(|s| s.0.abs() > 1e-3));
+        assert!(played == play(&mut again));
     }
 
     /// Bocuma reaches a host as narrow as its file says. Stereo Width once could

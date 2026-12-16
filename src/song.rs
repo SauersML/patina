@@ -295,6 +295,13 @@
 //   automate cutoff
 //     400 8000:16@exp R:8 400:4@smooth
 //
+//   macro bass.growl 0.2: cutoff 200..3200 exp, gain 1..0.6
+//   automate bass.growl   # one knob that moves many (macros.rs): each
+//     0.2 1:16            # from its place at 0 to its place at 1, the
+//                         # start 0.2. The macros of a patch= file have
+//                         # lanes by their names too. Without a track:
+//                         # macro room: reverb_wet 0..0.5
+//
 //   automate bpm          # the tempo itself is a lane: ritardando,
 //     170 90:16@smooth    # accelerando, half-time snaps — beats keep
 //                         # their musical positions, time stretches

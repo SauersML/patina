@@ -372,6 +372,12 @@ impl Wiring {
         text
     }
 
+    /// Where `param`, standing at `stands`, is with the macros at `at`.
+    pub fn carry(&self, param: Param, stands: f32, at: &[f32; MACROS]) -> f32 {
+        let wire = self.wires.iter().find(|w| w.param == param);
+        wire.map_or(stands, |w| w.moved(stands, w.way(self.start(w), at[w.slot as usize])))
+    }
+
     fn start(&self, wire: &Wire) -> f32 {
         self.macros[wire.slot as usize].start
     }
@@ -413,11 +419,7 @@ fn read_wire(slot: u8, item: &str) -> Result<Wire, String> {
 /// Where `param` is heard: where it stands in `p`, moved by the macro it is
 /// on. What a saved patch writes down and a window draws.
 pub fn heard(p: &ParamValues, param: Param) -> Option<f32> {
-    let stands = param.read(p)?;
-    let wire = p.wiring.wires.iter().find(|w| w.param == param);
-    Some(wire.map_or(stands, |w| {
-        w.moved(stands, w.way(p.wiring.start(w), p.macros[w.slot as usize]))
-    }))
+    Some(p.wiring.carry(param, param.read(p)?, &p.macros))
 }
 
 /// A channel's macros at work.
