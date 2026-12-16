@@ -5,9 +5,9 @@
 // So all notes are read together and in order, the way one follows a singer in
 // the score (dynamic programming, as in Dannenberg, "An On-Line Algorithm for
 // Real-Time Accompaniment", ICMC 1984). A written note is begun once at most.
-// It may be sung in several pieces, nobody may have sung it, and a sung note
-// may be written nowhere: each has its price, and the cheapest reading of the
-// whole take counts.
+// It may be sung in several pieces, two may be heard as one, nobody may have
+// sung it, and a sung note may be written nowhere: each has its price, and the
+// cheapest reading of the whole take counts.
 //
 // The prices are natural logarithms of odds: a reading that costs 1 more is
 // about three times less likely. What every other reading costs for a note
@@ -31,6 +31,9 @@ const SHORT_S: f64 = 0.15;
 const UNWRITTEN: f64 = 3.5;
 /// A written note that nobody sang, or that the tuner didn't hear.
 const UNSUNG: f64 = 3.0;
+/// Two written notes heard as one; if one of them is shorter than `SHORT_S`
+/// this is cheaper, down to half.
+const TWO_IN_ONE: f64 = 2.0;
 /// One more piece of a written note, and one that doesn't follow it legato.
 const PIECE: f64 = 1.2;
 const APART: f64 = 0.4;
@@ -54,6 +57,9 @@ pub enum Part {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Found {
     pub part: Part,
+    /// The written note whose pitch it has: that one, or the next if it was
+    /// heard as one with it and is the longer part.
+    pub tone: Option<usize>,
     /// No reading that would put it elsewhere is nearly as good, ...
     pub place: bool,
     /// ... and none that would give it another pitch.
@@ -61,6 +67,9 @@ pub struct Found {
     /// If one would: the written note it is sung over, if it may be that one.
     pub over: Option<usize>,
 }
+
+/// What a sung note is, and the written note whose pitch it has.
+type Reading = (Part, Option<usize>);
 
 /// Whether the written note begun last may go on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,24 +119,36 @@ impl Score<'_> {
         (self.notes[i].len() / SHORT_S).min(1.0)
     }
 
-    fn begins(&self, i: usize, j: usize) -> f64 {
-        let (n, w) = (&self.notes[i], &self.melody[j]);
-        // (who is always in time is less likely to be off by chance)
-        let time = (self.late / LATE_S).ln() + rising((n.start - w.start) / self.late);
-        time + self.shows(i) * off_pitch(n.center - self.tuned - w.cents)
+    fn pitch(&self, i: usize, j: usize) -> f64 {
+        self.shows(i) * off_pitch(self.notes[i].center - self.tuned - self.melody[j].cents)
     }
 
-    fn goes(&self, i: usize, j: usize, held: Held) -> f64 {
-        let (n, w) = (&self.notes[i], &self.melody[j]);
-        let mut pitch = off_pitch(n.center - self.tuned - w.cents);
-        if held == Held::Sung {
-            // (pieces of one note have the same pitch, right or wrong)
-            pitch = pitch.min(off_pitch(n.center - self.notes[i - 1].center));
-        }
+    /// Sung note `i` begins written note `j`: what its time costs.
+    fn begins(&self, i: usize, j: usize) -> f64 {
+        // (who is always in time is less likely to be off by chance)
+        (self.late / LATE_S).ln() + rising((self.notes[i].start - self.melody[j].start) / self.late)
+    }
+
+    /// It is one more piece of written note `j`, and holds all up to `last`.
+    fn goes(&self, i: usize, j: usize, last: usize) -> f64 {
+        let n = &self.notes[i];
         // it can go on until the next one begins, but not start after its end
-        let next = self.melody.get(j + 1).map_or(f64::INFINITY, |w| w.start);
-        let over = (n.start - w.end).max(n.end - next.max(w.end)).max(0.0);
-        PIECE + if n.joined { 0.0 } else { APART } + rising(over / self.late) + self.shows(i) * pitch
+        let next = self.melody.get(last + 1).map_or(f64::INFINITY, |w| w.start);
+        let over = (n.start - self.melody[j].end).max(n.end - next.max(self.melody[last].end)).max(0.0);
+        PIECE + if n.joined { 0.0 } else { APART } + rising(over / self.late)
+    }
+
+    /// Sung note `i`, which starts at `from` in written note `j`, may be the
+    /// next one too: whose pitch it has then, and what that costs.
+    fn two_in_one(&self, i: usize, j: usize, from: f64) -> Option<(usize, f64)> {
+        let (w, next) = (&self.melody[j], self.melody.get(j + 1)?);
+        let first = next.start - from;
+        let second = self.notes[i].len() - first;
+        let shorter = first.min(next.end - next.start);
+        // (it has to go on well into the next, and nobody holds a rest)
+        let both = first > 0.0 && second >= 0.5 * shorter && next.start - w.end < SHORT_S;
+        let tone = if second > first { j + 1 } else { j };
+        both.then(|| (tone, 0.5 * TWO_IN_ONE * (1.0 + (shorter / SHORT_S).min(1.0))))
     }
 
     fn unwritten(&self, i: usize) -> f64 {
@@ -135,13 +156,34 @@ impl Score<'_> {
     }
 
     /// What sung note `i` can be in a state: its price, and the state after it.
-    fn choices(&self, i: usize, (j, held): State) -> impl Iterator<Item = (Part, f64, State)> {
-        let begins = (j < self.melody.len()).then(|| (Part::Begins(j), self.begins(i, j), (j + 1, Held::Sung)));
-        let goes = (held != Held::Over && i > 0 && j > 0)
-            .then(|| (Part::Goes(j - 1), self.goes(i, j - 1, held), (j, Held::Sung)));
+    fn choices(&self, i: usize, (j, held): State) -> impl Iterator<Item = (Reading, f64, State)> {
+        let mut all = [None; 5];
+        if j < self.melody.len() {
+            let (part, time) = (Part::Begins(j), self.begins(i, j));
+            all[0] = Some(((part, Some(j)), time + self.pitch(i, j), (j + 1, Held::Sung)));
+            all[1] = self.two_in_one(i, j, self.melody[j].start).map(|(tone, more)| {
+                ((part, Some(tone)), time + more + self.pitch(i, tone), (j + 2, Held::Sung))
+            });
+        }
+        if let (true, true, Some(j)) = (held != Held::Over, i > 0, j.checked_sub(1)) {
+            let pitch = |tone: usize| {
+                let own = self.pitch(i, tone);
+                if held == Held::Sung && tone == j {
+                    // (pieces of one note have the same pitch, right or wrong)
+                    own.min(self.shows(i) * off_pitch(self.notes[i].center - self.notes[i - 1].center))
+                } else {
+                    own
+                }
+            };
+            let part = Part::Goes(j);
+            all[2] = Some(((part, Some(j)), self.goes(i, j, j) + pitch(j), (j + 1, Held::Sung)));
+            all[3] = self.two_in_one(i, j, self.notes[i].start).map(|(tone, more)| {
+                ((part, Some(tone)), self.goes(i, j, j + 1) + more + pitch(tone), (j + 2, Held::Sung))
+            });
+        }
         let after = if held == Held::Over { Held::Over } else { Held::Paused };
-        let unwritten = (Part::Unwritten, self.unwritten(i), (j, after));
-        [begins, goes, Some(unwritten)].into_iter().flatten()
+        all[4] = Some(((Part::Unwritten, None), self.unwritten(i), (j, after)));
+        all.into_iter().flatten()
     }
 
     /// The states between sung note `i - 1` and `i`, all at an infinite price:
@@ -192,11 +234,11 @@ fn median(mut of: Vec<f64>) -> f64 {
 pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
     let first = read(&Score { notes, melody, late: LATE_S, tuned: 0.0 });
     // then once more, knowing the singer from the notes that are clear
-    let clear: Vec<(&Note, &Written)> = notes
+    let clear: Vec<(&Note, &Written, &Written)> = notes
         .iter()
         .zip(&first)
-        .filter_map(|(n, f)| match f.part {
-            Part::Begins(j) if f.place => Some((n, &melody[j])),
+        .filter_map(|(n, f)| match (f.part, f.tone) {
+            (Part::Begins(j), Some(tone)) if f.place => Some((n, &melody[j], &melody[tone])),
             _ => None,
         })
         .collect();
@@ -204,8 +246,8 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
         return first;
     }
     // (1.48 times the median distance is the spread of a bell curve)
-    let late = 1.48 * median(clear.iter().map(|(n, w)| (n.start - w.start).abs()).collect());
-    let tuned = median(clear.iter().map(|(n, w)| fold(n.center - w.cents)).collect());
+    let late = 1.48 * median(clear.iter().map(|(n, w, _)| (n.start - w.start).abs()).collect());
+    let tuned = median(clear.iter().map(|(n, _, w)| fold(n.center - w.cents)).collect());
     read(&Score { notes, melody, late: late.clamp(PROMPT_S, LATE_S), tuned: tuned.clamp(-50.0, 50.0) })
 }
 
@@ -248,13 +290,13 @@ fn read(score: &Score) -> Vec<Found> {
     (0..n)
         .map(|i| {
             // the cheapest reading of the take for each thing this note can be
-            let mut readings: Vec<(Part, f64)> = Vec::new();
+            let mut readings: Vec<(Reading, f64)> = Vec::new();
             for state in come[i].states() {
-                for (part, more, next) in score.choices(i, state) {
+                for (reading, more, next) in score.choices(i, state) {
                     let price = come[i].at(state) + more + rest[i + 1].at(next);
-                    match readings.iter_mut().find(|r| r.0 == part) {
+                    match readings.iter_mut().find(|r| r.0 == reading) {
                         Some(r) => r.1 = r.1.min(price),
-                        None => readings.push((part, price)),
+                        None => readings.push((reading, price)),
                     }
                 }
             }
@@ -270,26 +312,24 @@ fn sung_over(n: &Note, melody: &[Written]) -> Option<usize> {
 }
 
 /// The cheapest of a note's readings, and what is clear about it.
-fn judge(readings: &[(Part, f64)], melody: &[Written], over: Option<usize>) -> Found {
-    let &(part, price) = readings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).expect("a note can be unwritten");
+fn judge(readings: &[(Reading, f64)], melody: &[Written], over: Option<usize>) -> Found {
+    let &((part, tone), price) = readings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).expect("a note can be unwritten");
     let near = || readings.iter().filter(move |r| r.1 < price + CLEAR).map(|r| r.0);
     // (a piece and an unwritten note have no place of their own)
     let place = |p: Part| match p {
         Part::Begins(j) => Some(j),
         _ => None,
     };
-    let pitch = |p: Part| match p {
-        Part::Begins(j) | Part::Goes(j) => Some(melody[j].cents),
-        Part::Unwritten => None,
-    };
-    let clear = near().all(|p| pitch(p) == pitch(part));
+    let pitch = |tone: Option<usize>| tone.map(|j| melody[j].cents);
+    let clear = near().all(|r| pitch(r.1) == pitch(tone));
     // (what is best read as unwritten is not pulled to what is written there)
     let over = over.filter(|_| !clear && part != Part::Unwritten);
     Found {
         part,
-        place: near().all(|p| place(p) == place(part)),
+        tone,
+        place: near().all(|r| place(r.0) == place(part)),
         pitch: clear,
-        over: over.filter(|&j| near().any(|p| p == Part::Begins(j) || p == Part::Goes(j))),
+        over: over.filter(|&j| near().any(|r| r.1 == Some(j))),
     }
 }
 
@@ -385,6 +425,24 @@ mod tests {
     }
 
     #[test]
+    fn two_written_notes_heard_as_one_keep_their_place_and_pitch() {
+        // a short note leads into a long one a semitone up, and another short
+        // one ends a long one; the tuner heard neither by itself
+        let mut melody = scale_run();
+        (melody[4], melody[5]) = ((1.6, 1.68, 6300.0), (1.68, 2.4, 6400.0));
+        (melody[8], melody[9]) = ((3.2, 3.9, 6400.0), (3.9, 4.0, 6500.0));
+        let mut notes = melody.clone();
+        notes[4] = (1.6, 2.4, 6350.0);
+        (notes[8], notes[9]) = ((3.2, 3.7, 6400.0), (3.7, 4.0, 6420.0));
+        notes.remove(5);
+        let found = follow(&sung(&notes), &written(&melody));
+        let clear = |part: Part, tone: usize| Found { part, tone: Some(tone), place: true, pitch: true, over: None };
+        assert_eq!(found[4], clear(Begins(4), 5));
+        assert_eq!((found[7], found[8]), (clear(Begins(8), 8), clear(Goes(8), 8)));
+        assert_eq!((found[5], found[9]), (clear(Begins(6), 6), clear(Begins(10), 10)));
+    }
+
+    #[test]
     fn a_singer_who_is_flat_as_a_whole_is_understood() {
         // the last note is as far from one written note as from the other,
         // and 45 cents flat like all the rest: then it is the higher one
@@ -393,7 +451,7 @@ mod tests {
         notes.push((6.2, 6.4, 6100.0));
         notes.iter_mut().for_each(|n| n.2 -= 45.0);
         let found = follow(&sung(&notes), &written(&melody));
-        assert_eq!(found[12], Found { part: Begins(13), place: true, pitch: true, over: None });
+        assert_eq!(found[12], Found { part: Begins(13), tone: Some(13), place: true, pitch: true, over: None });
         // alone it could be either
         let alone = follow(&sung(&notes[12..]), &written(&melody[12..]));
         assert!(!alone[0].pitch, "{:?}", alone);
@@ -418,8 +476,8 @@ mod tests {
         let one = |start: f64| follow(&sung(&[(start, start + 0.2, 6000.0)]), &melody)[0];
         // (both have the same pitch)
         assert!(!one(0.2).place && one(0.2).pitch);
-        assert_eq!(one(0.05), Found { part: Begins(0), place: true, pitch: true, over: None });
-        assert_eq!(one(0.35), Found { part: Begins(1), place: true, pitch: true, over: None });
+        assert_eq!(one(0.05), Found { part: Begins(0), tone: Some(0), place: true, pitch: true, over: None });
+        assert_eq!(one(0.35), Found { part: Begins(1), tone: Some(1), place: true, pitch: true, over: None });
         let melody = written(&[(0.0, 0.2, 6000.0), (0.4, 0.6, 6200.0)]);
         let between = follow(&sung(&[(0.2, 0.4, 6100.0)]), &melody)[0];
         assert!(!between.place && !between.pitch, "{:?}", between);
@@ -430,8 +488,8 @@ mod tests {
         score: &Score,
         state: State,
         price: f64,
-        so_far: &mut Vec<Part>,
-        all: &mut Vec<(Vec<Part>, f64)>,
+        so_far: &mut Vec<Reading>,
+        all: &mut Vec<(Vec<Reading>, f64)>,
     ) {
         let i = so_far.len();
         if i == score.notes.len() {
@@ -441,8 +499,8 @@ mod tests {
         for j in state.0..=score.melody.len() {
             let missed = UNSUNG * (j - state.0) as f64;
             let state = if j == state.0 { state } else { (j, Held::Over) };
-            for (part, more, next) in score.choices(i, state) {
-                so_far.push(part);
+            for (reading, more, next) in score.choices(i, state) {
+                so_far.push(reading);
                 try_all(score, next, price + missed + more, so_far, all);
                 so_far.pop();
             }
@@ -471,17 +529,17 @@ mod tests {
             let mut all = Vec::new();
             try_all(&score, (0, Held::Over), 0.0, &mut Vec::new(), &mut all);
             for (i, found) in read(&score).iter().enumerate() {
-                let mut readings: Vec<(Part, f64)> = Vec::new();
-                for (parts, price) in &all {
-                    match readings.iter_mut().find(|r| r.0 == parts[i]) {
+                let mut readings: Vec<(Reading, f64)> = Vec::new();
+                for (each, price) in &all {
+                    match readings.iter_mut().find(|r| r.0 == each[i]) {
                         Some(r) => r.1 = r.1.min(*price),
-                        None => readings.push((parts[i], *price)),
+                        None => readings.push((each[i], *price)),
                     }
                 }
-                let price = |part: Part| readings.iter().find(|r| r.0 == part).unwrap().1;
+                let price = |f: &Found| readings.iter().find(|r| r.0 == (f.part, f.tone)).unwrap().1;
                 let best = judge(&readings, &melody, None);
                 // (two readings can cost the same)
-                assert!((price(found.part) - price(best.part)).abs() < 1e-9, "{:?} {:?}", notes, melody);
+                assert!((price(found) - price(&best)).abs() < 1e-9, "{:?} {:?}", notes, melody);
                 let same = (found.place, found.pitch) == (best.place, best.pitch);
                 assert!(same, "{:?} {:?} {:?}", found, best, readings);
                 unclear += !(found.place && found.pitch) as usize;

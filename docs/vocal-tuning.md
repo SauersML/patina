@@ -145,7 +145,10 @@ We chose TD-PSOLA, built as follows:
   for a note written nowhere, 3 for one not sung, 1.2 for a further piece and
   0.4 more if it isn't slurred. The cheapest reading of the whole take
   counts. A further piece also costs what it reaches into the next written
-  note: a slide up to a note belongs to that note. The take is read twice. The
+  note: a slide up to a note belongs to that note. A short written note is
+  often heard as one with its neighbour, so a sung note may also be two
+  written ones, for 1 to 2: it starts where the first does and has the pitch
+  of the longer part. The take is read twice. The
   clear notes of the first reading tell how far from the beat this singer is
   and how far above or below the written pitch as a whole, and the second
   reading knows both. A note written nowhere is tuned as if nothing were

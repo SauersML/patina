@@ -803,10 +803,7 @@ pub fn plan(
         }
         // the written note that is its own, or if that isn't clear, the one
         // it is sung over
-        let own = match found[k].part {
-            Part::Begins(i) | Part::Goes(i) if found[k].pitch => Some(i),
-            _ => found[k].over,
-        };
+        let own = if found[k].pitch { found[k].tone } else { found[k].over };
         let (target, why) = match s.pitch {
             Some(PitchSet::To(c)) => (c, "set"),
             Some(PitchSet::By(d)) => (n.center + d, "set"),
