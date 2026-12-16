@@ -11,7 +11,7 @@
 // Levels are set against a snare that peaks at 5 V. The overhead microphones
 // of a recorded kit (Virtuosity Drums, CC0) hear full hits of the crash
 // 3.5 LU under the snare's and of the ride 15.4, each the mean of four. Here
-// they lie 3.5 and 13.6 under, in stereo over the loudest 400 ms. The softer
+// they lie 3.5 and 15.3 under, in stereo over the loudest 400 ms. The softer
 // hits of the ride are held up, because they have to carry a song: a CHOICE,
 // like how dry both are.
 
@@ -39,11 +39,11 @@ const BREAK_RIDE: Sound = Sound {
     stick: 11.2,
     stick_s: 0.002,
     tip: 5.5,
-    touch: 0.58,
+    touch: 0.505,
     dull: 0.99,
     lean: [0.25, 1.0],
     rings: 12.0,
-    level: 0.289,
+    level: 0.233,
     ..RIDE
 };
 
