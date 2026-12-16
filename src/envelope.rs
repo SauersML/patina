@@ -46,6 +46,33 @@ const STEAL_FLOOR: f32 = 1e-3;
 /// live sustain automation ramps the same way at every host rate.
 const SUSTAIN_TRACK_TAU_S: f32 = 0.0045;
 
+/// Decay and release have fallen by this many time constants when their
+/// time is up: to 2% of the way.
+const FALL_SPEED: f32 = 4.0;
+
+/// The level an attack charges toward; it ends at 1, on the way there.
+fn attack_target(model: CircuitModel) -> f32 {
+    match model {
+        CircuitModel::Moog => 1.25,
+        CircuitModel::Arp => 1.38,
+        // A digital contour has no capacitor to charge: the attack
+        // aims far past the top, so its ramp is close to a straight line
+        CircuitModel::Digital => 3.0,
+    }
+}
+
+/// The level when `part` of the attack time has passed: the curve to draw.
+pub fn attack_curve(model: CircuitModel, part: f32) -> f32 {
+    let target = attack_target(model);
+    target * (1.0 - (1.0 - 1.0 / target).powf(part))
+}
+
+/// How much of a decay or release is still to go when `part` of its time
+/// has passed.
+pub fn fall_curve(part: f32) -> f32 {
+    (-FALL_SPEED * part).exp()
+}
+
 pub struct Envelope {
     attack: AtomicU32,
     decay: AtomicU32,
@@ -91,14 +118,8 @@ impl Envelope {
 
     /// Select the envelope circuit: 911 (Moog) or 4020 (ARP).
     pub fn set_circuit(&self, model: CircuitModel) {
-        let target: f32 = match model {
-            CircuitModel::Moog => 1.25,
-            CircuitModel::Arp => 1.38,
-            // A digital contour has no capacitor to charge: the attack
-            // aims far past the top, so its ramp is close to a straight line
-            CircuitModel::Digital => 3.0,
-        };
-        self.overshoot.store(target.to_bits(), Ordering::Relaxed);
+        self.overshoot
+            .store(attack_target(model).to_bits(), Ordering::Relaxed);
     }
 
     /// One-pole coefficient that covers the segment in roughly `time` seconds.
@@ -137,7 +158,10 @@ impl Envelope {
                 let decay_bits = self.decay.load(Ordering::Relaxed);
                 let sustain_level = f32::from_bits(self.sustain.load(Ordering::Relaxed));
                 if self.decay_k.0 != decay_bits {
-                    self.decay_k = (decay_bits, self.coef(f32::from_bits(decay_bits), 4.0));
+                    self.decay_k = (
+                        decay_bits,
+                        self.coef(f32::from_bits(decay_bits), FALL_SPEED),
+                    );
                 }
                 let k = self.decay_k.1;
                 self.current_level += (sustain_level - self.current_level) * k;
@@ -154,7 +178,10 @@ impl Envelope {
             EnvelopeStage::Release => {
                 let release_bits = self.release.load(Ordering::Relaxed);
                 if self.release_k.0 != release_bits {
-                    self.release_k = (release_bits, self.coef(f32::from_bits(release_bits), 4.0));
+                    self.release_k = (
+                        release_bits,
+                        self.coef(f32::from_bits(release_bits), FALL_SPEED),
+                    );
                 }
                 let k = self.release_k.1;
                 self.current_level -= self.current_level * k;
@@ -287,6 +314,33 @@ mod tests {
             arp < moog - 0.01,
             "ARP attack should sag below Moog at the midpoint: arp {arp:.3}, moog {moog:.3}"
         );
+    }
+
+    /// The curves the panel draws are the ones the engine plays.
+    #[test]
+    fn the_drawn_envelope_is_the_played_one() {
+        const RATE: f32 = 48_000.0;
+        let follow = |env: &mut Envelope, time: f32, drawn: &dyn Fn(f32) -> f32| {
+            let samples = (time * RATE) as usize;
+            for n in 1..=samples {
+                let (played, drawn) = (env.next_sample(), drawn(n as f32 / samples as f32));
+                assert!((played - drawn).abs() < 0.01, "{n}: {played} {drawn}");
+            }
+        };
+        for model in [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital] {
+            let mut env = Envelope::new(RATE);
+            env.set_circuit(model);
+            env.set_attack(0.1);
+            env.set_decay(0.2);
+            env.set_sustain(0.3);
+            env.set_release(0.15);
+            env.note_on();
+            follow(&mut env, 0.1, &|part| attack_curve(model, part));
+            follow(&mut env, 0.2, &|part| 0.3 + 0.7 * fall_curve(part));
+            let held = env.level_for_test();
+            env.note_off();
+            follow(&mut env, 0.15, &|part| held * fall_curve(part));
+        }
     }
 
     /// Release must be exponential (RC), not linear: after one time
