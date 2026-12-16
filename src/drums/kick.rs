@@ -1,6 +1,6 @@
 // Bass drum
 
-use super::{accent_of, performance_gain, rc_coef, white};
+use super::{accent_of, knob, performance_gain, rc_coef, white};
 use crate::adaa::AdaaTanh;
 use std::f32::consts::TAU;
 
@@ -36,16 +36,22 @@ pub(super) struct Kick {
     carry: f32, // what the previous hit was still playing
     carry_coef: f32,
     shaper: AdaaTanh,
+    // What the knobs and the accent come to, computed when they change
+    f0: f32,
+    gain: f32,
+    bias: f32,
+    bias_out: f32,
+    makeup: f32,
     // Panel
     pub(super) level: f32,
-    pub(super) tune: f32,
+    tune: f32,
     pub(super) attack: f32,
     pub(super) decay: f32,
     pub(super) sweep: f32,
     pub(super) sweep_time: f32,  // seconds; 0 = the 909's own fall
     pub(super) sweep_curve: f32, // -1..1; 0 = linear in octaves
     pub(super) sweep_power: f32, // cached curve_power(sweep_curve)
-    pub(super) drive: f32,
+    drive: f32,
 }
 
 /// TRIG stays high this long and keeps the pitch cap charged.
@@ -58,7 +64,7 @@ const SHUT: f32 = 1e-4;
 
 impl Kick {
     pub(super) fn new(sample_rate: f32) -> Self {
-        Self {
+        let mut kick = Self {
             sample_rate,
             phase: 0.0,
             since: 0.0,
@@ -81,16 +87,47 @@ impl Kick {
             carry: 0.0,
             carry_coef: rc_coef(0.0005, sample_rate),
             shaper: AdaaTanh::new(),
+            f0: 0.0,
+            gain: 0.0,
+            bias: 0.0,
+            bias_out: 0.0,
+            makeup: 0.0,
             level: 0.8,
-            tune: 0.35,
+            tune: 0.0,
             attack: 0.5,
             decay: 0.45,
             sweep: 0.5,
             sweep_time: 0.0,
             sweep_curve: 0.0,
             sweep_power: 1.0,
-            drive: 0.25,
-        }
+            drive: 0.0,
+        };
+        kick.set_tune(0.35);
+        kick.set_drive(0.25);
+        kick
+    }
+
+    /// TUNE: the pitch the drum settles on, 42 to 88 Hz.
+    pub(super) fn set_tune(&mut self, v: f32) {
+        self.tune = knob(self.tune, v);
+        self.f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune);
+    }
+
+    /// DRIVE: how far into the diode curve the drum swings (CHOICE, a mixer
+    /// channel pushed).
+    pub(super) fn set_drive(&mut self, v: f32) {
+        self.drive = knob(self.drive, v);
+        self.bias_stage();
+    }
+
+    /// DRIVE and the accent set the gain into the shaper. The slight bias
+    /// gives the even harmonics of a single-ended stage and is taken off
+    /// again; makeup keeps DRIVE about character, not loudness.
+    fn bias_stage(&mut self) {
+        self.gain = 0.55 * 16.0f32.powf(self.drive) * (0.8 + 0.4 * self.accent);
+        self.bias = 0.06 * self.gain.min(3.0);
+        self.bias_out = self.bias.tanh();
+        self.makeup = 5.2 / self.gain.max(1.0).powf(0.38) / self.gain.clamp(0.25, 1.0);
     }
 
     pub(super) fn trigger(&mut self, vel: f32) {
@@ -110,12 +147,13 @@ impl Kick {
         self.bite = 4.0 * self.attack * hard;
         self.click = self.attack * (0.12 + 0.88 * hard);
         self.pulse = self.click;
+        self.bias_stage();
     }
 
     /// The oscillator's pitch now, in Hz.
     #[inline]
     fn pitch(&mut self) -> f32 {
-        let f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune);
+        let f0 = self.f0;
         if self.sweep_time <= 0.0 {
             if self.since > TRIGGER_S {
                 self.sweep_env *= self.sweep_coef;
@@ -160,17 +198,10 @@ impl Kick {
         self.click_lp[0] += self.click_k * (click - self.click_lp[0]);
         self.click_lp[1] += self.click_k * (self.click_lp[0] - self.click_lp[1]);
 
-        // DRIVE: how far into the diode curve the drum swings (CHOICE, a
-        // mixer channel pushed). The slight bias gives the even harmonics of
-        // a single-ended stage and is taken off again.
-        let gain = 0.55 * 16.0f32.powf(self.drive) * (0.8 + 0.4 * self.accent);
-        let bias = 0.06 * gain.min(3.0);
-        let shaped = self.shaper.process((shell + self.click_lp[1]) * gain + bias) - bias.tanh();
-        // Back to volts; makeup keeps DRIVE about character, not loudness
-        let makeup = 5.2 / gain.max(1.0).powf(0.38) / gain.clamp(0.25, 1.0);
-
+        let driven = (shell + self.click_lp[1]) * self.gain + self.bias;
+        let shaped = self.shaper.process(driven) - self.bias_out;
         self.carry *= self.carry_coef;
-        self.last = shaped * makeup * self.level * performance_gain(self.accent) + self.carry;
+        self.last = shaped * self.makeup * self.level * performance_gain(self.accent) + self.carry;
         self.last
     }
 }

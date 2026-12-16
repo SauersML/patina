@@ -527,7 +527,7 @@ impl DrumMachine {
         self.kick.level = level_knob(self.kick.level, v);
     }
     pub fn set_bd_tune(&mut self, v: f32) {
-        self.kick.tune = knob(self.kick.tune, v);
+        self.kick.set_tune(v);
     }
     pub fn set_bd_attack(&mut self, v: f32) {
         self.kick.attack = knob(self.kick.attack, v);
@@ -546,7 +546,7 @@ impl DrumMachine {
         self.kick.sweep_power = crate::voice::curve_power(self.kick.sweep_curve);
     }
     pub fn set_bd_drive(&mut self, v: f32) {
-        self.kick.drive = knob(self.kick.drive, v);
+        self.kick.set_drive(v);
     }
     pub fn set_sd_level(&mut self, v: f32) {
         self.snare.level = level_knob(self.snare.level, v);
