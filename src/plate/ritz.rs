@@ -1048,6 +1048,20 @@ mod tests {
         assert!(p.modes.edge.get().is_some());
     }
 
+    /// (a stopwatch, never merged)
+    #[test]
+    fn how_long_the_edge_takes() {
+        let t = std::time::Instant::now();
+        let p = PlateModes::get(1.0, PLATE_MODES);
+        let solve = t.elapsed();
+        let t = std::time::Instant::now();
+        p.edge();
+        let edge = t.elapsed();
+        let t = std::time::Instant::now();
+        p.bowing(12, 0.3, 0.3);
+        panic!("STOPWATCH solve {solve:?}, edge {edge:?}, a note after that {:?}", t.elapsed());
+    }
+
     /// Weyl: a plate's modes number about lambda / 4 pi, plus an edge term.
     /// A lost or doubled class would show here.
     #[test]
