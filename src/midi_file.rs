@@ -6,7 +6,9 @@
 // --export-events all take MIDI files through song::load_song. The live-input
 // conventions of src/midi_handler.rs carry over: GM channel 10 is the 909
 // board (one-shots, no note-offs), a velocity-0 note-on is a note-off, CCs go
-// through Param::from_cc, and the pitch wheel spans +/-2 semitones.
+// through Param::from_cc, and the pitch wheel spans +/-2 semitones until the
+// file says otherwise (registered parameter 0). The engine bends 24 at most:
+// a file that goes further gets a warning.
 
 use midly::{Format, MetaMessage, MidiMessage, Smf, Timing, TrackEventKind};
 
@@ -29,6 +31,9 @@ pub fn load(path: &str, patch: Option<&str>) -> Result<Song, String> {
     let mut song = parse_midi(&bytes, voice).map_err(|e| format!("MIDI file '{}': {}", path, e))?;
     if patch.is_some() {
         song.events.splice(0..0, bus_settings(&text)?);
+    }
+    for w in &song.warnings {
+        eprintln!("warning: {w}");
     }
     Ok(song)
 }
@@ -91,9 +96,11 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
         channels: Vec::new(),
         tracks: Vec::new(),
     };
+    let mut wheels = [Wheel::default(); 16];
     let mut events = Vec::with_capacity(merged.len());
     for (tick, ch, message) in merged {
         let drums = ch == GM_DRUMS;
+        let wheel = &mut wheels[ch as usize];
         let kind = match message {
             MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => EventKind::NoteOn {
                 note: key.as_int(),
@@ -109,6 +116,15 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
                     channel: map.get(ch),
                 }
             }
+            MidiMessage::Controller { controller, value }
+                if wheel.control(controller.as_int(), value.as_int()) =>
+            {
+                // (a wheel that is turned already bends by its new range)
+                if wheel.at == 0.0 {
+                    continue;
+                }
+                wheel.bend(map.get(ch))
+            }
             MidiMessage::Controller { controller, value } => {
                 let Some(param) = Param::from_cc(controller.as_int()) else {
                     continue;
@@ -119,12 +135,10 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
                     channel: map.get(ch),
                 }
             }
-            // Pitch wheel: midly gives -1..1, standard range +/-2 semitones.
-            MidiMessage::PitchBend { bend } => EventKind::Param {
-                param: Param::PitchBendSemis,
-                value: bend.as_f32() * 2.0,
-                channel: map.get(ch),
-            },
+            MidiMessage::PitchBend { bend } => {
+                wheel.at = bend.as_f32();
+                wheel.bend(map.get(ch))
+            }
             // Program changes are left to --patch: the file picks notes,
             // the player picks the voice.
             _ => continue,
@@ -133,6 +147,18 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
             time: clock.seconds(tick),
             kind,
         });
+    }
+
+    // Once for the file, and not for every step of the wheel
+    let mut warnings = Vec::new();
+    let most = Param::PitchBendSemis.accepts().1;
+    let bend = |e: &SongEvent| match e.kind {
+        EventKind::Param { param: Param::PitchBendSemis, value, .. } => value.abs(),
+        _ => 0.0,
+    };
+    let farthest = events.iter().map(bend).fold(0.0, f32::max);
+    if farthest > most {
+        warnings.push(format!("the pitch wheel bends by up to {farthest:.1} semitones, and patina stops at {most}"));
     }
 
     // The tempo goes to the engine too, before what is played on its tick.
@@ -156,7 +182,7 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
         tracks: map.tracks,
         mix: Default::default(),
         instruments: Vec::new(),
-        warnings: Vec::new(),
+        warnings,
         bounces: Vec::new(),
         vocals: Vec::new(),
         recording_chain: None,
@@ -164,6 +190,45 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
         lead: Vec::new(),
         lead_s: 0.0,
     })
+}
+
+/// A MIDI channel's pitch wheel.
+#[derive(Clone, Copy)]
+struct Wheel {
+    /// Where it stands, -1..1.
+    at: f32,
+    /// Semitones it bends at either end.
+    range: f32,
+    /// The registered parameter (controllers 101 and 100) that data entry (6
+    /// and 38) sets now. Number 0 is the wheel's range.
+    entry: [u8; 2],
+}
+
+impl Default for Wheel {
+    fn default() -> Self {
+        Self { at: 0.0, range: 2.0, entry: [127; 2] }
+    }
+}
+
+impl Wheel {
+    /// Take a controller that is about the wheel's range; false: it is not.
+    fn control(&mut self, controller: u8, value: u8) -> bool {
+        match controller {
+            101 => self.entry[0] = value,
+            100 => self.entry[1] = value,
+            // (a parameter of some maker's: data entry is not for the wheel)
+            98 | 99 => self.entry = [127; 2],
+            // semitones, then cents
+            6 if self.entry == [0; 2] => self.range = value as f32,
+            38 if self.entry == [0; 2] => self.range = self.range.floor() + value.min(99) as f32 / 100.0,
+            _ => return false,
+        }
+        true
+    }
+
+    fn bend(&self, channel: u16) -> EventKind {
+        EventKind::Param { param: Param::PitchBendSemis, value: self.at * self.range, channel }
+    }
 }
 
 /// MIDI channel -> song channel, allocated on first use: channel 10 is the
@@ -464,6 +529,49 @@ mod tests {
             })
             .collect();
         assert_eq!(semis, vec![1.0, -2.0]);
+    }
+
+    /// A file can say how far its wheel bends: registered parameter 0, in
+    /// semitones and cents. Data entry for anything else is not for it.
+    #[test]
+    fn the_wheel_bends_as_far_as_the_file_says() {
+        let cc = |controller: u8, value: u8| {
+            let (controller, value) = (u7::from(controller), u7::from(value));
+            (0, msg(0, MidiMessage::Controller { controller, value }))
+        };
+        let half = (0, msg(0, MidiMessage::PitchBend { bend: PitchBend::from_f32(0.5) }));
+        let bends = |events: Vec<Ev>| -> Vec<f32> {
+            let song = parse(&smf(Format::SingleTrack, metrical(480), vec![events]));
+            let bend = |e: &SongEvent| match e.kind {
+                EventKind::Param { param: Param::PitchBendSemis, value, .. } => value,
+                _ => panic!("{e:?}"),
+            };
+            song.events.iter().map(bend).collect()
+        };
+        assert_eq!(bends(vec![cc(101, 0), cc(100, 0), cc(6, 12), cc(38, 50), half]), [6.25]);
+        // turned first: it goes on to where the new range puts it
+        assert_eq!(bends(vec![half, cc(101, 0), cc(100, 0), cc(6, 7)]).last(), Some(&3.5));
+        // parameter 1 is the fine tuning, 127 is none
+        assert_eq!(bends(vec![cc(101, 0), cc(100, 1), cc(6, 12), half]), [1.0]);
+        assert_eq!(bends(vec![cc(101, 127), cc(100, 127), cc(6, 12), half]), [1.0]);
+    }
+
+    /// Keyboards with a wheel for each note set 48 semitones, and the engine
+    /// has 24.
+    #[test]
+    fn a_bend_past_the_engines_end_is_told_once() {
+        let range = [(101, 0), (100, 0), (6, 48)].map(|(controller, value)| {
+            let (controller, value) = (u7::from(controller), u7::from(value));
+            (0, msg(0, MidiMessage::Controller { controller, value }))
+        });
+        let told = |turns: &[f32]| {
+            let turn = |&b: &f32| (0, msg(0, MidiMessage::PitchBend { bend: PitchBend::from_f32(b) }));
+            let events: Vec<Ev> = range.iter().copied().chain(turns.iter().map(turn)).collect();
+            parse(&smf(Format::SingleTrack, metrical(480), vec![events])).warnings
+        };
+        assert!(told(&[0.5, -0.5]).is_empty());
+        let warnings = told(&[0.6, -1.0, 0.9]);
+        assert!(warnings.len() == 1 && warnings[0].contains("48.0"), "{warnings:?}");
     }
 
     #[test]
