@@ -5,13 +5,13 @@
 // The ride keeps time: a clear stick with little treble, a small bell that
 // sings along even under quiet hits, hardly any wash, and quiet hits that
 // still carry. The harder the hit, the more it leans onto the bell. The
-// crash is dark, opens for a moment when hit hard and is 20 dB down after a
-// second. Soft hits are darker on both.
+// crash is dark, opens for a moment when hit hard and is 20 dB down after not
+// quite two seconds. Soft hits are darker on both.
 //
 // Levels are set against a snare that peaks at 5 V. The overhead microphones
 // of a recorded kit (Virtuosity Drums, CC0) hear full hits of the crash
 // 3.5 LU under the snare's and of the ride 15.4, each the mean of four. Here
-// they lie 3.4 and 15.3 under, in stereo over the loudest 400 ms. The softer
+// they lie 3.7 and 15.3 under, in stereo over the loudest 400 ms. The softer
 // hits of the ride are held up, because they have to carry a song: a CHOICE,
 // like how dry both are.
 
@@ -61,7 +61,7 @@ const BREAK_CRASH: Sound = Sound {
             (12.5, -8.3),
             (17.5, -7.7),
         ],
-        loss: [0.19, 0.066],
+        loss: [0.115, 0.018],
         blur: 0.2,
         haze: 0.225,
         seed: 24,
@@ -69,7 +69,7 @@ const BREAK_CRASH: Sound = Sound {
     },
     bend: 1.6,
     dull: 0.8,
-    level: 0.339,
+    level: 0.262,
     ..CRASH
 };
 
@@ -177,7 +177,7 @@ mod tests {
         };
         let (ride, crash) = (left(&BREAK_RIDE, 0.3), left(&BREAK_CRASH, 1.0));
         assert!(ride < -8.0, "ride after 0.3 s: {ride:.1} dB");
-        assert!(crash < -14.0, "crash after 1 s: {crash:.1} dB");
+        assert!(crash < -7.0, "crash after 1 s: {crash:.1} dB");
     }
 
     /// Full hits, in volts, next to a snare that peaks at 5.
@@ -214,8 +214,8 @@ mod tests {
             c.strike(DrumVoice::Ride, 0.6);
             c.strike(DrumVoice::Crash, 1.0);
             assert!(c.is_awake() && c.level(DrumVoice::Crash) > 0.5);
-            let x: Vec<(f32, f32)> = (0..(10.0 * SR) as usize).map(|_| c.step()).collect();
-            assert!(!c.is_awake(), "still ringing after 10 s");
+            let x: Vec<(f32, f32)> = (0..(16.0 * SR) as usize).map(|_| c.step()).collect();
+            assert!(!c.is_awake(), "still ringing after 16 s");
             assert_eq!(c.step(), (0.0, 0.0));
             x
         };

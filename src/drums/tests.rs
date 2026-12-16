@@ -1088,8 +1088,9 @@ fn break_hits_stay_bounded_and_end() {
                 crate::voice_manager::turn_knob(&mut dm, def.param, to);
             }
             dm.set_kit(1.0);
-            // a roll, and then until it is quiet
-            let (roll, step, longest) = ((0.2 * sr) as usize, (0.05 * sr) as usize, (12.0 * sr) as usize);
+            // a roll, and then until it is quiet (the crash takes 15 s, at every
+            // rate, until its last mode is 140 dB down)
+            let (roll, step, longest) = ((0.2 * sr) as usize, (0.05 * sr) as usize, (16.0 * sr) as usize);
             let (mut peak, mut i) = (0f32, 0);
             while i < roll || dm.is_active() {
                 if i < roll && i % step == 0 {
