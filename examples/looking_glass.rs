@@ -196,30 +196,45 @@ fn write_png(path: &Path, px: [u32; 2], rgba: &[u8]) {
 /// A picture of the app's window.
 struct Scene {
     name: &'static str,
+    /// Which of `Panel::pages` is open.
+    page: usize,
     size: [f32; 2],
     scale: f32,
     /// A chord over a kick with the filter down and the bus compressor in,
     /// so every meter has something to say.
     playing: bool,
     sky: bool,
+    /// Opened with `--keys growl,grand,lead`.
+    keys: bool,
     click: Option<egui::Pos2>,
 }
 
 const OPENING: Scene = Scene {
     name: "app-quiet",
+    page: 0,
     size: WINDOW,
     scale: 1.0,
     playing: false,
     sky: false,
+    keys: false,
     click: None,
 };
 
 fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
     let playing = scene.playing;
-    let vm = Arc::new(Mutex::new(VoiceManager::new(RATE, 10)));
+    let mut engine = VoiceManager::new(RATE, 10);
+    if scene.keys {
+        let tracks = "track growl additive\n A2:1\ntrack grand piano\n A3:1\ntrack lead\n A4:1\n";
+        let mut song = patina::song::parse_song_text(tracks).expect("a song");
+        let sounds = patina::keys::twins(&mut song, "growl,grand,lead").expect("its tracks");
+        patina::song::Player::new(&mut engine, song);
+        patina::keys::open(sounds, &mut engine);
+    }
+    let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
     ui.show_sky(scene.sky);
+    ui.show_page(scene.page);
     if playing {
         let mut vm = vm.lock();
         let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
@@ -378,10 +393,11 @@ impl ParamHost for Shelf {
     fn end_gesture(&self, _index: usize) {}
 }
 
-fn plugin(out: &Path, scale: f32, pointer: Option<egui::Pos2>) {
+fn plugin(out: &Path, page: usize, scale: f32, pointer: Option<egui::Pos2>) {
     let defs = patina::host_params::param_defs();
     let values = defs.iter().map(|d| d.default_value()).collect();
     let mut editor = EditorState::new(Arc::new(Shelf(Mutex::new(values))));
+    editor.show_page(page);
     let size = [EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32];
     let hover = |_| pointer.map(egui::Event::PointerMoved).into_iter().collect();
     photograph(out, &mut Raster::new(), size, scale, 30, hover, |ctx| {
@@ -412,6 +428,24 @@ fn main() {
             ..playing
         },
         Scene {
+            name: "app-small-details",
+            page: 1,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-drums",
+            page: 3,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-keys",
+            size: WINDOW_MIN,
+            keys: true,
+            ..OPENING
+        },
+        Scene {
             name: "app-large",
             size: [1800.0, 1120.0],
             ..playing
@@ -422,13 +456,33 @@ fn main() {
             ..playing
         },
         Scene {
+            name: "app-details",
+            page: 1,
+            ..playing
+        },
+        Scene {
+            name: "app-effects",
+            page: 2,
+            ..playing
+        },
+        Scene {
+            name: "app-drums",
+            page: 3,
+            ..playing
+        },
+        Scene {
+            name: "app-mix",
+            page: 4,
+            ..playing
+        },
+        Scene {
             name: "app-sky",
             sky: true,
             ..playing
         },
         Scene {
             name: "app-menu",
-            click: Some(pos2(1262.0, 64.0)), // the patch strip's "More"
+            click: Some(pos2(1000.0, 29.0)), // the patch's name
             ..OPENING
         },
     ] {
@@ -437,10 +491,12 @@ fn main() {
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
-    plugin(&dir.join("plugin.png"), 1.0, None);
+    plugin(&dir.join("plugin.png"), 0, 1.0, None);
+    plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(
         &dir.join("plugin-hover@2x.png"),
+        0,
         2.0,
-        Some(pos2(255.0, 105.0)),
+        Some(pos2(1093.0, 254.0)), // the first Sustain
     );
 }
