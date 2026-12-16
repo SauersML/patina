@@ -38,9 +38,10 @@ one of yours.
 ## MIDI
 
 Every knob answers to a controller, scaled like the knob on the screen. A MIDI file is
-read as General MIDI means it, and there each controller is for one instrument. The drums
-in a file (channel 10) don't hear 1, 5, 64, 65 or 71–79. The whole chart, the drums' and
-the voice box's too, is `Param::from_cc` in the code.
+read as General MIDI means it, and there each controller is for one instrument, except
+where the table says otherwise. The drums in a file (channel 10) don't hear 1, 5, 64,
+65 or 71–79. The whole chart, the drums' and the voice box's too, is `Param::from_cc`
+in the code.
 
 | CC | From your keyboard | In a file |
 |----|--------------------|-----------|
@@ -55,6 +56,7 @@ the voice box's too, is `Param::from_cc` in the code.
 | 76/77 | LFO rate / pitch | likewise |
 | 78 | LFO to filter | nothing |
 | 79 | sustain | the same |
+| 80/82/83 | sub level / pulse width / detune | the same |
 | 85/86/87 | osc 2 level / pitch, osc 3 level | the same |
 | 88 | osc 3 pitch | nothing (a finer velocity for the next note) |
 | 89/90 | FM / ring | the same |
@@ -62,11 +64,11 @@ the voice box's too, is `Param::from_cc` in the code.
 | 92/94 | tape wow / flutter | nothing |
 | 102–110 | hpf, drive, saturation, key track, filter env (amount, A/D/S/R) | the same |
 | 113–117 | waveforms, circuit, sync | the same |
-| 111/112/118/119 | chorus rate / mode, tape drive / age | the same, for everything |
+| 81/111/112/118/119 | noise, chorus rate / mode, tape drive / age | the same, for everything |
 | 3/4/8/9/17/18/19 | sampler cutoff / resonance / gain / varispeed / start / attack / release | nothing, a file plays no samples |
 | 120 | everything goes silent | the instrument's notes end, whatever the pedal does |
 | 121 | your wheels and your pedal go back | the instrument's wheels, pedal, expression and portamento go back |
-| 123 | your notes end and your pedal goes up: a panic button | the instrument's keys go up, and a pedal that is down holds the notes |
+| 123 | your notes end and your pedal goes up | the instrument's keys go up, and a pedal that is down holds the notes |
 
 The pitch bend is ±2 semitones, or as far as your controller says (RPN 0), ±24 at most.
 A program change picks a factory sound, except on channel 10, which plays the drums. A
