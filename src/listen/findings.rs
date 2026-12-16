@@ -284,8 +284,7 @@ impl Heard {
         heard: impl Fn(Turned) -> (f32, bool),
     ) -> Option<Raised> {
         let room = |db: &f32| {
-            let fits = |t: &Track| t.rides || t.fader * 10f32.powf(db / 20.0) <= FADER_TOP;
-            under.iter().all(|t| fits(&self.tracks[*t]))
+            under.iter().all(|t| self.tracks[*t].top * 10f32.powf(db / 20.0) <= FADER_TOP)
         };
         let mut most: Option<Raised> = None;
         for db in STEPS_DB.into_iter().filter(room) {

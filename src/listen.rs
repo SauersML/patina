@@ -336,9 +336,11 @@ struct Track {
     ducks: bool,
     /// It is a kit that plays its bass drum, which others can duck under.
     kick: bool,
-    /// Where its fader stands at the start, and whether the song moves it.
+    /// Where its fader stands at the start, whether the song moves it, and the
+    /// highest it goes.
     fader: f32,
     rides: bool,
+    top: f32,
     /// When the song has it at less than 1/50 of its highest: a fade from or
     /// to nothing.
     down: Vec<Range<f64>>,
@@ -520,7 +522,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         (at, later.into_iter().chain(set).any(|(_, v)| v != at))
     };
     let fader = |channel: u16| knob(Param::TrackGain, channel);
-    let down = |channel: u16| -> Vec<Range<f64>> {
+    let top_and_down = |channel: u16| -> (f32, Vec<Range<f64>>) {
         let set = song.events.iter().filter_map(|e| match e.kind {
             EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.time - zero, value)),
             _ => None,
@@ -528,7 +530,8 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         let set: Vec<(f64, f32)> = set.collect();
         let top = set.iter().map(|s| s.1).fold(0.0, f32::max);
         let until = |k: usize| set.get(k + 1).map_or(f64::INFINITY, |s| s.0);
-        set.iter().enumerate().filter(|(_, s)| s.1 < 0.02 * top).map(|(k, s)| s.0..until(k)).collect()
+        let down = set.iter().enumerate().filter(|(_, s)| s.1 < 0.02 * top).map(|(k, s)| s.0..until(k));
+        (top.max(fader(channel).0), down.collect())
     };
     // Those that something else listens to: a duck's key, an exciter, a route
     let mix = &song.mix;
@@ -548,7 +551,8 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
             kick: notes.iter().any(|n| n.kick && n.channel == *channel),
             fader: fader(*channel).0,
             rides: fader(*channel).1,
-            down: down(*channel),
+            top: top_and_down(*channel).0,
+            down: top_and_down(*channel).1,
             stereo: knob(Param::TrackStereo, *channel).0,
             eq_low: sets(|p, _| p == Param::EqLow, Some(*channel)).then(|| knob(Param::EqLow, *channel)),
             feeds: feeds.contains(channel),
@@ -1001,6 +1005,7 @@ mod tests {
             kick: kit_for_channel(t.1).is_some(),
             fader: 1.0,
             rides: false,
+            top: 1.0,
             down: Vec::new(),
             stereo: 1.0,
             eq_low: None,
@@ -1147,7 +1152,7 @@ mod tests {
         let after = hear(gain.unwrap_or_else(|| panic!("{report}"))).report(false, &[]);
         assert!(!after.contains("is hidden"), "{after}");
         // a fader at its end leaves the other one
-        before.tracks[0].fader = 4.0;
+        before.tracks[0].top = 4.0;
         let report = before.report(false, &[]);
         assert!(report.contains("There is no room to turn bass up. Let pad rest there"), "{report}");
     }
@@ -1164,6 +1169,20 @@ mod tests {
         heard.mix.stage = Stage::Limiter;
         heard.mix.taken[3] = 7.3;
         assert!(heard.report(false, &[]).lines().next().is_some_and(|l| l.ends_with("the limiter takes up to 7.3 dB off")));
+    }
+
+    /// A fader that an automation moves goes no further than its highest value
+    /// lets it: the pad needs 8 dB.
+    #[test]
+    fn a_lane_has_an_end_too() {
+        let organ = |t: f32| both(if t < 8.0 { 0.15 } else { 0.0 } * sine(1000.0, t));
+        let mut heard = song(&[("pad", 1, &|t| both(0.02 * sine(850.0, t))), ("organ", 2, &organ)]);
+        heard.tracks[0].rides = true;
+        let report = heard.report(false, &[]);
+        assert!(report.contains("Try: every value of pad.gain times 2.51 lets"), "{report}");
+        heard.tracks[0].top = 2.0;
+        let report = heard.report(false, &[]);
+        assert!(report.contains("Turning pad up is not enough: 6 dB bring out "), "{report}");
     }
 
     /// The pad covers two tracks at once: told once, with both faders and what
@@ -1316,7 +1335,7 @@ mod tests {
         // where the organ is, and not where a reed covers it later
         let reed = |t: f32| both(if t >= 12.0 { 0.15 } else { 0.0 } * sine(640.0, t));
         let mut three = song_with(&[("harp", 1, &harp), ("organ", 2, &organ), ("reed", 3, &reed)], notes.clone());
-        three.tracks[0].fader = 4.0;
+        three.tracks[0].top = 4.0;
         let report = three.report(true, &[]);
         let rests = "no room to turn harp up. Let organ rest there (then 100 % of the ones lost there are heard), or try";
         assert!(report.contains(rests), "{report}");
@@ -1503,14 +1522,14 @@ mod tests {
     /// A track that fades in from nothing is meant to begin without a sound.
     #[test]
     fn a_fade_from_nothing_has_no_silent_notes() {
-        let silent = |lane: &str| {
+        let silent_and_top = |lane: &str| {
             let text = format!("bpm 120\ntail 1\ntrack a\n(A4:0.5)x32\nautomate a.gain\n{lane}\n");
             let heard = hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default(), None);
-            heard.account().silent[0].len()
+            (heard.account().silent[0].len(), heard.tracks[0].top)
         };
-        assert_eq!(silent("0 1:16@smooth"), 0);
+        assert_eq!(silent_and_top("0 1:16@smooth").0, 0);
         // nor has one that is taken out for a while
-        assert_eq!([silent("1 R:4 0 R:4 1"), silent("1")], [0, 0]);
+        assert_eq!([silent_and_top("1 R:4 0 R:4 2"), silent_and_top("1")], [(0, 2.0), (0, 1.0)]);
     }
 
     #[test]
