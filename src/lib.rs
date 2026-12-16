@@ -112,6 +112,8 @@ pub mod panel;
 mod metal;
 #[cfg(any(feature = "app", feature = "editor"))]
 pub mod pages;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod shelf;
 #[cfg(feature = "app")]
 pub mod settings;
 #[cfg(feature = "app")]
