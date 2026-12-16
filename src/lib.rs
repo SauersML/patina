@@ -97,6 +97,7 @@ pub mod voice;
 pub mod voice_manager;
 pub mod vox;
 mod wav;
+pub mod watch;
 pub mod worn;
 pub mod xmod;
 
