@@ -12,7 +12,7 @@
 // one needs nothing here.
 //
 // Bundle with:
-//   cargo xtask bundle patina --release --no-default-features --features plugin
+//   cargo xtask bundle patina --release --no-default-features --features plugin,editor
 
 use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::plugin::ParamValue;
@@ -23,6 +23,9 @@ use std::sync::Arc;
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, Wheels};
 use crate::voice_manager::VoiceManager;
+
+#[cfg(all(feature = "editor", any(target_os = "macos", test)))]
+mod window;
 
 // ---------------------------------------------------------------------------
 // nice-plug params derived from the shared table
@@ -78,6 +81,22 @@ impl PatinaParams {
             Control::Choice(p) => p.value() as f32,
         }
     }
+
+    fn pointer(&self, index: usize) -> ParamPtr {
+        match &self.controls[index] {
+            Control::Float(p) => p.as_ptr(),
+            Control::Choice(p) => p.as_ptr(),
+        }
+    }
+
+    /// Where the knob itself is, without a host's modulation on top.
+    #[cfg(all(feature = "editor", any(target_os = "macos", test)))]
+    fn reading(&self, index: usize) -> f32 {
+        match &self.controls[index] {
+            Control::Float(p) => p.unmodulated_plain_value(),
+            Control::Choice(p) => p.unmodulated_plain_value() as f32,
+        }
+    }
 }
 
 impl Default for PatinaParams {
@@ -99,17 +118,8 @@ impl Default for PatinaParams {
 // same Arc the plugin returns from `params()`.
 unsafe impl Params for PatinaParams {
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
-        self.defs
-            .iter()
-            .zip(&self.controls)
-            .map(|(def, control)| {
-                let ptr = match control {
-                    Control::Float(p) => p.as_ptr(),
-                    Control::Choice(p) => p.as_ptr(),
-                };
-                (def.id().to_string(), ptr, String::new())
-            })
-            .collect()
+        let knobs = self.defs.iter().enumerate();
+        knobs.map(|(i, def)| (def.id().to_string(), self.pointer(i), String::new())).collect()
     }
 }
 
@@ -265,6 +275,9 @@ impl Plugin for PatinaPlugin {
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type SysExMessage = ();
+    #[cfg(all(feature = "editor", target_os = "macos"))]
+    type Editor = window::Window;
+    #[cfg(not(all(feature = "editor", target_os = "macos")))]
     type Editor = ();
     /// Rebuild the spare engine at this sample rate.
     type BackgroundTask = f32;
@@ -286,6 +299,11 @@ impl Plugin for PatinaPlugin {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    #[cfg(all(feature = "editor", target_os = "macos"))]
+    fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        Some(window::Window::new(self.params.clone()))
     }
 
     /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the

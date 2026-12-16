@@ -46,7 +46,8 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 build.rs | Cargo.toml | Cargo.lock | .cargo/* | bundler.toml | xtask/* | .github/workflows/build.yml) elsewhere=true ;;
-                src/au/* | src/editor.rs | src/raster.rs | src/plugin.rs | src/host_params.rs | src/song/params.rs | scripts/bundle-au.sh) elsewhere=true ;;
+                src/au/* | src/mac_view.rs | src/editor.rs | src/raster.rs | src/plugin.rs | src/plugin/* | src/host_params.rs) elsewhere=true ;;
+                src/song/params.rs | tests/window.rs | scripts/bundle-au.sh) elsewhere=true ;;
                 src/lanes.rs | src/plate/kernel.rs) elsewhere=true ;;
               esac
             done <<< "$files"
@@ -80,7 +81,8 @@ jobs:
           key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test
-      - run: cargo check --no-default-features --features plugin
+      # The CLAP and VST3 have a window on the Mac only: tests/window.rs opens it as a host does
+      - run: "cargo test --no-default-features --features plugin,editor --lib --test window -- plugin::"
       - run: "cargo test --no-default-features --features au --lib -- au:: editor::"
       # Logic refuses an Audio Unit that Apple's validator fails (dev profile: its dependencies are built by now)
       - run: PROFILE=dev scripts/bundle-au.sh --validate
@@ -107,7 +109,7 @@ jobs:
         if: matrix.name == 'macos-universal'
         run: |
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo xtask bundle-universal patina --release --no-default-features --features plugin
+          cargo xtask bundle-universal patina --release --no-default-features --features plugin,editor
       - name: Bundle
         if: matrix.name != 'macos-universal'
         run: cargo xtask bundle patina --release --no-default-features --features plugin
