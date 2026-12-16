@@ -20,7 +20,8 @@ of sounds yet.
 
 `patina --sounds DIR` writes every sound as a preset of the Audio Unit into a new or an
 empty folder, and `patina.json` with all sounds and knobs, for a program that sets them
-without the window ([`src/sounds.rs`](../src/sounds.rs) says how to read it).
+without the window ([`src/sounds.rs`](../src/sounds.rs) says how to read it). The Audio
+Unit carries the `patina.json` of its own build in `Contents/Resources`.
 
 `Save` writes every knob to `patches/user-N.patch` (a Mac app opened from the
 Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plain

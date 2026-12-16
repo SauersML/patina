@@ -4,6 +4,9 @@
 //   patina.json      every knob, and every sound as `lines`
 //   NAME.aupreset    a sound as the Audio Unit saves it
 //
+// The Audio Unit has its own patina.json in Contents/Resources, with the commit
+// it was built from as `build` (scripts/knobs_and_sounds.py).
+//
 // A sound's `lines` are what the plug-in reads (`host_params::state_values`),
 // without those that would say a default. They are in the engine's units: Hz,
 // seconds, 0 to 1 for a percentage, a switch by its position from 0 on.
@@ -13,9 +16,9 @@
 // units, but one with `log` as its place from 0 to 1, and there the value is
 // min * (max / min)^place.
 
-use crate::aupreset::preset;
+use crate::aupreset::{plug_in, preset};
 use crate::host_params::{self, Display, ParamDef};
-use crate::logic::{list, plug_in, text};
+use crate::json::{list, text};
 use crate::macros::Wiring;
 use crate::patch::FACTORY;
 
@@ -64,12 +67,19 @@ fn knob(number: usize, def: &ParamDef) -> String {
     format!("{{\"number\": {number}, \"id\": {}, \"name\": {}, {rest}}}", text(def.id()), text(name))
 }
 
-fn json(defs: &[ParamDef], bank: &[Sound]) -> String {
+/// patina.json, for the commit `build` if that is known.
+pub fn json(build: Option<&str>) -> Result<String, String> {
+    let defs = host_params::param_defs();
+    Ok(all(&defs, &bank(&defs)?, build))
+}
+
+fn all(defs: &[ParamDef], bank: &[Sound], build: Option<&str>) -> String {
+    let build = build.map_or(String::new(), |b| format!("\"build\": {},\n", text(b)));
     let knobs: Vec<String> = defs.iter().enumerate().map(|(i, def)| knob(i, def)).collect();
     let sound = |s: &Sound| format!("{{\"name\": {}, \"lines\": {}}}", text(s.name), text(&s.lines(defs)));
     let sounds: Vec<String> = bank.iter().map(sound).collect();
     format!(
-        "{{\n\"patina\": {},\n\"knobs\": [\n{}\n],\n\"sounds\": [\n{}\n]\n}}\n",
+        "{{\n\"version\": {},\n{build}\"knobs\": [\n{}\n],\n\"sounds\": [\n{}\n]\n}}\n",
         text(env!("CARGO_PKG_VERSION")),
         knobs.join(",\n"),
         sounds.join(",\n")
@@ -90,7 +100,7 @@ pub fn write(dir: &str) -> Result<(), String> {
         let file = format!("/{}.aupreset", sound.name);
         std::fs::write(format!("{dir}{file}"), preset(subtype, sound.name, &sound.state(&defs))).map_err(|e| failed(&file, e))?;
     }
-    std::fs::write(format!("{dir}/patina.json"), json(&defs, &bank)).map_err(|e| failed("/patina.json", e))?;
+    std::fs::write(format!("{dir}/patina.json"), all(&defs, &bank, None)).map_err(|e| failed("/patina.json", e))?;
     println!("{dir}: {} sounds and {} knobs", bank.len(), defs.len());
     Ok(())
 }

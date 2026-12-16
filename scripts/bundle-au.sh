@@ -59,6 +59,7 @@ if $ship; then
 else
     cp "target/$out/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
 fi
+python3 -I scripts/knobs_and_sounds.py "$bundle/Contents/MacOS/Patina" "$bundle/Contents/Resources/patina.json"
 printf 'BNDL????' > "$bundle/Contents/PkgInfo"
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
