@@ -95,7 +95,9 @@ has the same files under "Artifacts", for anybody signed in to GitHub.
 The same engine ships as a plugin for every major host, all three front ends
 driven by one shared parameter table (`src/host_params.rs`):
 
-- **CLAP / VST3** — `cargo xtask bundle patina --release --no-default-features --features plugin`
+- **CLAP / VST3** — `cargo xtask bundle patina --release --no-default-features --features plugin,editor`.
+  On macOS they open the same panel as the Audio Unit. On Windows and Linux they
+  have no window yet, and the host shows its own list of knobs.
 - **Audio Unit (Logic Pro, GarageBand)** — a native AUv2 MusicDevice written
   directly against the AudioComponent ABI, no wrapper frameworks:
   `scripts/bundle-au.sh --validate` builds `Patina.component`, installs it to
