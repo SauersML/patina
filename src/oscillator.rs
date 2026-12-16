@@ -123,6 +123,8 @@ pub struct Oscillator {
     /// modulation and tolerances included) — what the supersaw bank
     /// tracks so its seven saws stay locked to this oscillator.
     last_hz: f32,
+    /// While the circuit changes: the old one, and how much of it is heard.
+    leaving: Option<(CircuitModel, f32)>,
 }
 
 use crate::rng::unipolar as rand01;
@@ -163,6 +165,7 @@ impl Oscillator {
             hz_offset,
             mix: [0.0; 4],
             last_hz: frequency,
+            leaving: None,
         }
     }
 
@@ -306,7 +309,30 @@ impl Oscillator {
         if !wave {
             return 0.0;
         }
+        if self.leaving.is_some() {
+            return self.both_circuits(dt, detuned_frequency, sync_p_d);
+        }
+        self.converters(dt, detuned_frequency, sync_p_d)
+    }
 
+    /// While the circuit changes, the one being left still sounds with the
+    /// new one. (Out of line: it is rare, and `step` is not.)
+    #[cold]
+    #[inline(never)]
+    fn both_circuits(&mut self, dt: f64, detuned_frequency: f32, sync_p_d: Option<f32>) -> f32 {
+        let y = self.converters(dt, detuned_frequency, sync_p_d);
+        let Some((old, heard)) = self.leaving else {
+            return y;
+        };
+        let new = std::mem::replace(&mut self.model, old);
+        let was = self.converters(dt, detuned_frequency, sync_p_d);
+        self.model = new;
+        y + (was - y) * heard
+    }
+
+    /// The output stages of this circuit, where the ramp stands.
+    #[inline(always)]
+    fn converters(&self, dt: f64, detuned_frequency: f32, sync_p_d: Option<f32>) -> f32 {
         let t = self.phase as f32;
         // Sync corrections: the standard wrap polyBLEP assumes a full-height
         // jump; a sync reset from mid-ramp p_d jumps only part way, so the
@@ -443,6 +469,10 @@ impl Oscillator {
 
     pub fn set_model(&mut self, model: CircuitModel) {
         self.model = model;
+    }
+
+    pub fn set_leaving(&mut self, leaving: Option<(CircuitModel, f32)>) {
+        self.leaving = leaving;
     }
 
     fn polyblep(&self, t: f32, dt: f32) -> f32 {

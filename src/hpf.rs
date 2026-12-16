@@ -64,9 +64,16 @@ impl HighPassLadder {
     /// settled whenever they are heard.
     #[inline]
     pub fn process_open_at_floor(&mut self, input: f32) -> f32 {
+        self.process_partly_open(input).1
+    }
+
+    /// Both at once, for a card on its way from one circuit to another:
+    /// `process` and `process_open_at_floor`.
+    #[inline]
+    pub fn process_partly_open(&mut self, input: f32) -> (f32, f32) {
         let hp = self.process(input);
         let w = ((self.cutoff / 16.0).log2() * 4.0).clamp(0.0, 1.0);
-        input + (hp - input) * w
+        (hp, input + (hp - input) * w)
     }
 
     #[inline]
