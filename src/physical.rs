@@ -955,8 +955,15 @@ impl StringVoice {
                 // contact time shrinks with a harder felt and a harder
                 // blow; the impulse (the pulse's area) follows the velocity
                 let tc = (0.0045 - 0.004 * hard as f64) * (1.25 - 0.5 * vel as f64);
-                self.exc_len = (tc * sr).round().max(2.0) as usize;
-                self.exc_amp = vel * 4.0 * (0.0005 * sr) as f32 / self.exc_len as f32;
+                let samples = |t: f64| (t * sr).round().max(2.0) as usize;
+                self.exc_amp = vel * 4.0 * (0.0005 * sr) as f32 / samples(tc) as f32;
+                // and never reaches a whole period: a pulse of two or more
+                // has next to nothing at the note's own pitch, so the string
+                // hardly rings and the slow push is what one hears. A high
+                // note's hammer pushes as hard and lets go sooner, a soft
+                // one still later than a hard one
+                let periods = tc * hz;
+                self.exc_len = samples(if periods > 0.6 { (1.0 - 0.24 / periods) / hz } else { tc });
                 // the pulse's area, spread back out over one period
                 self.exc_dc = self.exc_amp * 0.5 * self.exc_len as f32 / (sr / hz) as f32;
             }
@@ -2201,6 +2208,47 @@ pub(crate) mod tests {
                 20.0 * (around / notch).log10() > 15.0,
                 "harmonic {k} should sit in the pluck point's notch: {notch} vs {around}"
             );
+        }
+    }
+
+    /// A struck string is a note and not a thud, soft hammer or hard, high
+    /// up as in the middle: its fundamental keeps its level, and what a
+    /// running mean one period long leaves of it (the note cancels, the push
+    /// of the hammer doesn't) stays under the note.
+    #[test]
+    fn a_struck_string_rings_louder_than_it_thuds() {
+        for hard in [0.0, 0.5] {
+            let mut middle = 0.0;
+            for hz in [261.63, 523.25, 880.0, 1046.5, 1568.0, 2093.0] {
+                let mut s = string_with(StringParams { excite: 1, hard, ..Default::default() });
+                let x = play_string(&mut s, hz, 0.2, 0.2);
+                let note = 20.0 * level_at(&x, SR, hz, 0.05).log10();
+                if middle == 0.0 {
+                    middle = note;
+                }
+                assert!((note - middle).abs() < 5.0, "hardness {hard}, {hz} Hz: {:.1} dB from C4", note - middle);
+                let period = (SR as f64 / hz).round() as usize;
+                let push = x[..(0.08 * SR) as usize].windows(period).map(|w| w.iter().sum::<f32>().abs()).fold(0.0, f32::max)
+                    / period as f32;
+                let ring = &x[(0.05 * SR) as usize..(0.15 * SR) as usize];
+                let ring = (ring.iter().map(|v| v * v).sum::<f32>() / ring.len() as f32).sqrt();
+                let thud = 20.0 * (push / ring).log10();
+                assert!(thud < -4.0, "hardness {hard}, {hz} Hz: a thud of {thud:.1} dB against the note");
+            }
+        }
+    }
+
+    /// The hammer's hardness is heard high up too: more second partial.
+    #[test]
+    fn a_harder_hammer_is_brighter_on_high_notes_too() {
+        for hz in [880.0, 1046.5, 1318.5] {
+            let second = |hard: f32| {
+                let mut s = string_with(StringParams { excite: 1, hard, ..Default::default() });
+                let x = play_string(&mut s, hz, 0.2, 0.2);
+                20.0 * (level_at(&x, SR, 2.0 * hz, 0.05) / level_at(&x, SR, hz, 0.05)).log10()
+            };
+            let (soft, hard) = (second(0.0), second(0.8));
+            assert!(hard > soft + 4.0, "{hz} Hz: second partial {soft:.1} dB soft, {hard:.1} dB hard");
         }
     }
 
