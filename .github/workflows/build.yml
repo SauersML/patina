@@ -25,6 +25,7 @@ jobs:
   # the C library (lanes.rs, the plate's kernel). main and tags run everything.
   test-linux:
     name: Test suite (Linux)
+    # A plugin wants a system at least as new as the one it was linked on, so not GitHub's newest
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -72,75 +73,11 @@ jobs:
       # The default build leaves the plugin, its parameter table and its window out, and a check alone let a panic on
       # load through
       - run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
-
-  # Also when Linux fails: a merge needs to hear from both
-  test:
-    name: Test suite (macOS)
-    needs: test-linux
-    if: ${{ !cancelled() && needs.test-linux.outputs.elsewhere != 'false' }}
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test
-      - run: cargo check --no-default-features --features plugin
-      - run: "cargo test --no-default-features --features au --lib -- au:: editor::"
-      # Logic refuses an Audio Unit that Apple's validator fails (dev profile: its dependencies are built by now)
-      - run: PROFILE=dev scripts/bundle-au.sh --validate
-
-  # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
-  # Linux: a plugin wants a system at least as new as the one it was linked on, so not GitHub's newest.
-  bundle:
-    name: Bundle plugins (${{ matrix.name }})
-    needs: test-linux
-    if: needs.test-linux.outputs.elsewhere == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        name: ${{ fromJSON(github.event_name == 'pull_request' && '["windows", "linux"]' || '["macos-universal", "windows", "linux"]') }}
-    runs-on: ${{ matrix.name == 'macos-universal' && 'macos-latest' || matrix.name == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          # (a cache is saved once per key: the Mac's has the Audio Unit's dependencies too)
-          key: ${{ matrix.name == 'macos-universal' && 'bundle-au' || matrix.name == 'linux' && 'ubuntu-24.04' || 'bundle' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
-        if: matrix.name == 'macos-universal'
-        run: |
-          rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo xtask bundle-universal patina --release --no-default-features --features plugin
-      - name: Bundle
-        if: matrix.name != 'macos-universal'
-        run: cargo xtask bundle patina --release --no-default-features --features plugin
-        shell: bash
+      # Load the plugin the way a DAW does, in every pull request: our own tests never go through its front door, and a
+      # change to the engine can break that too
+      - run: cargo xtask bundle patina --release --no-default-features --features plugin
       - run: scripts/oldest-linux.sh target/bundled/Patina.clap target/bundled/Patina.vst3/Contents/x86_64-linux/Patina.so
-        if: matrix.name == 'linux'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: patina-${{ matrix.name }}
-          path: |
-            target/bundled/Patina.clap
-            target/bundled/Patina.vst3
-      # Logic and GarageBand load nothing else. auval checks the plugin unpacked from this very zip; if it fails, no
-      # release gets any file
-      - name: Audio Unit (universal, zipped, then validated)
-        if: matrix.name == 'macos-universal'
-        run: scripts/bundle-au.sh --ship
-      - uses: actions/upload-artifact@v4
-        if: matrix.name == 'macos-universal'
-        with:
-          name: audio-unit
-          path: target/bundled/Patina-AudioUnit-macos.zip
-      # Load the bundles the way a DAW does: our own tests never go through a plugin's front door
       - name: Validate (clap-validator, pluginval)
-        if: matrix.name == 'linux'
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSLo clap-validator.zip https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
@@ -162,12 +99,83 @@ jobs:
           ./clap-validator validate "$bundled/Patina.clap" --only-failed "${leave_out[@]}" || failed=1
           xvfb-run -a ./pluginval --random-seed 909 --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" || failed=1
           exit $failed
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: patina-linux
+          path: |
+            target/bundled/Patina.clap
+            target/bundled/Patina.vst3
+
+  # Also when Linux fails: a merge needs to hear from both
+  test:
+    name: Test suite (macOS)
+    needs: test-linux
+    if: ${{ !cancelled() && needs.test-linux.outputs.elsewhere != 'false' }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test
+      - run: cargo check --no-default-features --features plugin
+      - run: "cargo test --no-default-features --features au --lib -- au:: editor::"
+      # Logic refuses an Audio Unit that Apple's validator fails (dev profile: its dependencies are built by now)
+      - run: PROFILE=dev scripts/bundle-au.sh --validate
+
+  # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
+  # The Linux job has made the Linux bundle.
+  bundle:
+    name: Bundle plugins (${{ matrix.name }})
+    needs: test-linux
+    if: ${{ !cancelled() && needs.test-linux.outputs.elsewhere != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        name: ${{ fromJSON(github.event_name == 'pull_request' && '["windows"]' || '["macos-universal", "windows"]') }}
+    runs-on: ${{ matrix.name == 'windows' && 'windows-latest' || 'macos-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # (a cache is saved once per key: the Mac's has the Audio Unit's dependencies too)
+          key: ${{ matrix.name == 'windows' && 'bundle' || 'bundle-au' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
+        if: matrix.name == 'macos-universal'
+        run: |
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          cargo xtask bundle-universal patina --release --no-default-features --features plugin
+      - name: Bundle
+        if: matrix.name == 'windows'
+        run: cargo xtask bundle patina --release --no-default-features --features plugin
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-${{ matrix.name }}
+          path: |
+            target/bundled/Patina.clap
+            target/bundled/Patina.vst3
+      # Logic and GarageBand load nothing else. auval checks the plugin unpacked from this very zip; if it fails, no
+      # release gets any file
+      - name: Audio Unit (universal, zipped, then validated)
+        if: matrix.name == 'macos-universal'
+        run: scripts/bundle-au.sh --ship
+      - uses: actions/upload-artifact@v4
+        if: matrix.name == 'macos-universal'
+        with:
+          name: audio-unit
+          path: target/bundled/Patina-AudioUnit-macos.zip
 
   # A draft: nobody sees it until somebody has read it, put the notes in and published it
   release:
     name: Draft a release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, bundle]
+    needs: [test-linux, test, bundle]
     runs-on: ubuntu-latest
     permissions:
       contents: write
