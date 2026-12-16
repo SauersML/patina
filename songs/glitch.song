@@ -40,6 +40,8 @@ automate kick.stutter
 
 track hats kit=909 len=0.5 gain=0.8
 (R CH R CH R CH R OH)x7
+automate hats.hh_level
+0.54
 
 track claps kit=hats len=1
 (R CP R CP)x7
