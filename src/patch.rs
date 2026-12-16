@@ -27,6 +27,72 @@ pub const FACTORY: &[(&str, &str)] = &[
     ("Warehouse", include_str!("../patches/warehouse.patch")),
     ("Bocuma", include_str!("../patches/bocuma.patch")),
     ("Kaini", include_str!("../patches/kaini.patch")),
+    // The library (patches.rs). A project in Logic and a MIDI program change
+    // know a patch by its place in this list: nothing here ever moves, and
+    // new patches go at the end, whatever their family.
+    ("Basement", include_str!("../patches/basement.patch")),
+    ("Velvet Rope", include_str!("../patches/velvet-rope.patch")),
+    ("Tar Pit", include_str!("../patches/tar-pit.patch")),
+    ("Chainsaw Lullaby", include_str!("../patches/chainsaw-lullaby.patch")),
+    ("Wet Cat", include_str!("../patches/wet-cat.patch")),
+    ("Late Bus", include_str!("../patches/late-bus.patch")),
+    ("Rubber Boots", include_str!("../patches/rubber-boots.patch")),
+    ("Corduroy", include_str!("../patches/corduroy.patch")),
+    ("Fog Lamp", include_str!("../patches/fog-lamp.patch")),
+    ("Knuckles", include_str!("../patches/knuckles.patch")),
+    ("Long Boom", include_str!("../patches/long-boom.patch")),
+    ("Hollow Log", include_str!("../patches/hollow-log.patch")),
+    ("Kite String", include_str!("../patches/kite-string.patch")),
+    ("Sunday Driver", include_str!("../patches/sunday-driver.patch")),
+    ("Good Posture", include_str!("../patches/good-posture.patch")),
+    ("Neon Sign", include_str!("../patches/neon-sign.patch")),
+    ("Paper Plane", include_str!("../patches/paper-plane.patch")),
+    ("Ghost Nephew", include_str!("../patches/ghost-nephew.patch")),
+    ("Bee Line", include_str!("../patches/bee-line.patch")),
+    ("Steel Wool", include_str!("../patches/steel-wool.patch")),
+    ("Arcade Heart", include_str!("../patches/arcade-heart.patch")),
+    ("Slow Whine", include_str!("../patches/slow-whine.patch")),
+    ("Dew", include_str!("../patches/dew.patch")),
+    ("Rain Check", include_str!("../patches/rain-check.patch")),
+    ("Thumb Piano", include_str!("../patches/thumb-piano.patch")),
+    ("Cat Gut", include_str!("../patches/cat-gut.patch")),
+    ("Harp Seal", include_str!("../patches/harp-seal.patch")),
+    ("Hiccup", include_str!("../patches/hiccup.patch")),
+    ("Harbour Lights", include_str!("../patches/harbour-lights.patch")),
+    ("Glass Marbles", include_str!("../patches/glass-marbles.patch")),
+    ("Tin Bell", include_str!("../patches/tin-bell.patch")),
+    ("Town Hall", include_str!("../patches/town-hall.patch")),
+    ("Church Mouse", include_str!("../patches/church-mouse.patch")),
+    ("Warm Bath", include_str!("../patches/warm-bath.patch")),
+    ("Slow Dawn", include_str!("../patches/slow-dawn.patch")),
+    ("Breath on Glass", include_str!("../patches/breath-on-glass.patch")),
+    ("Cathedral Glass", include_str!("../patches/cathedral-glass.patch")),
+    ("Wool Blanket", include_str!("../patches/wool-blanket.patch")),
+    ("Wide Awake", include_str!("../patches/wide-awake.patch")),
+    ("Night Shift", include_str!("../patches/night-shift.patch")),
+    ("String Theory", include_str!("../patches/string-theory.patch")),
+    ("Moth Wings", include_str!("../patches/moth-wings.patch")),
+    ("Tape Ghost", include_str!("../patches/tape-ghost.patch")),
+    ("Kitchen Light", include_str!("../patches/kitchen-light.patch")),
+    ("Reed Room", include_str!("../patches/reed-room.patch")),
+    ("Digital Tuesday", include_str!("../patches/digital-tuesday.patch")),
+    ("Funky Elbow", include_str!("../patches/funky-elbow.patch")),
+    ("Organ Donor", include_str!("../patches/organ-donor.patch")),
+    ("Saturday Organ", include_str!("../patches/saturday-organ.patch")),
+    ("Big Band of One", include_str!("../patches/big-band-of-one.patch")),
+    ("Foghorn Choir", include_str!("../patches/foghorn-choir.patch")),
+    ("Brass Tacks", include_str!("../patches/brass-tacks.patch")),
+    ("High Jump", include_str!("../patches/high-jump.patch")),
+    ("Boot Room", include_str!("../patches/boot-room.patch")),
+    ("Wet Newspaper", include_str!("../patches/wet-newspaper.patch")),
+    ("Rubber Bucket", include_str!("../patches/rubber-bucket.patch")),
+    ("Bessie", include_str!("../patches/bessie.patch")),
+    ("Zip Tie", include_str!("../patches/zip-tie.patch")),
+    ("Kettle", include_str!("../patches/kettle.patch")),
+    ("Fall Guy", include_str!("../patches/fall-guy.patch")),
+    ("Seashell", include_str!("../patches/seashell.patch")),
+    ("Engine Room", include_str!("../patches/engine-room.patch")),
+    ("Sonar", include_str!("../patches/sonar.patch")),
 ];
 
 /// A `#` starts a comment at line start or after whitespace (same rule as
@@ -176,6 +242,30 @@ mod tests {
         assert_eq!(dir_from(true, Path::new("/Users/me/patina"), home()), Path::new(DIR));
         assert_eq!(dir_from(false, root, home()), Path::new(DIR));
         assert_eq!(dir_from(true, root, None), Path::new(DIR));
+    }
+
+    /// A host's preset list and a MIDI program change pick a patch by its
+    /// place, and a saved project holds its number and its name. So a patch
+    /// that has shipped keeps both, and a new one adds its name at the end.
+    #[test]
+    fn shipped_patches_keep_their_places() {
+        let shipped = [
+            "Init", "Ember", "Tidewater", "Glasswing", "Sea of Dials", "Aurora", "Vellum", "Choir",
+            "Thunder", "Lantern", "Tears", "Fathom", "Warehouse", "Bocuma", "Kaini", "Basement",
+            "Velvet Rope", "Tar Pit", "Chainsaw Lullaby", "Wet Cat", "Late Bus", "Rubber Boots", "Corduroy",
+            "Fog Lamp", "Knuckles", "Long Boom", "Hollow Log", "Kite String", "Sunday Driver",
+            "Good Posture", "Neon Sign", "Paper Plane", "Ghost Nephew", "Bee Line", "Steel Wool",
+            "Arcade Heart", "Slow Whine", "Dew", "Rain Check", "Thumb Piano", "Cat Gut", "Harp Seal",
+            "Hiccup", "Harbour Lights", "Glass Marbles", "Tin Bell", "Town Hall", "Church Mouse",
+            "Warm Bath", "Slow Dawn", "Breath on Glass", "Cathedral Glass", "Wool Blanket", "Wide Awake",
+            "Night Shift", "String Theory", "Moth Wings", "Tape Ghost", "Kitchen Light", "Reed Room",
+            "Digital Tuesday", "Funky Elbow", "Organ Donor", "Saturday Organ", "Big Band of One",
+            "Foghorn Choir", "Brass Tacks", "High Jump", "Boot Room", "Wet Newspaper", "Rubber Bucket",
+            "Bessie", "Zip Tie", "Kettle", "Fall Guy", "Seashell", "Engine Room", "Sonar",
+        ];
+        let bank: Vec<&str> = FACTORY.iter().map(|(name, _)| *name).collect();
+        assert_eq!(bank, shipped);
+        assert!(bank.len() <= 128, "a program change reaches 128 places, the bank has {}", bank.len());
     }
 
     /// Every factory patch must apply with zero unknown parameters, and

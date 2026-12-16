@@ -18,6 +18,21 @@ Finder: to `patches` in a `Patina` folder in your Music folder). A patch is plai
 text, a knob and its value on each line, with the names that songs use. In a song,
 `track bass patch=sunbass` plays `patches/sunbass.patch`.
 
+Behind them is a library: a few dozen patches in families (basses, leads, plucks, bells, pads, strings, keys, brass, drums, risers, textures).
+Each says what it is for and which keys it was made for, and has a short phrase that
+shows it, at −24 LUFS. [All of them, with pictures](patches.md). From a terminal:
+
+```
+patina patches                          # by family
+patina patches bass mono                # those that match both words
+patina patches tin-bell                 # one of them: what it's for, its phrase
+patina patches tin-bell --render b.wav  # hear the phrase
+patina patches tin-bell --song          # the phrase as a song, to go on from
+```
+
+A patch introduces itself in its opening comment (`# for:`, `# tags:`, `# keys:`,
+`# wheel:`, `# play:`). With those lines, yours reads the same way.
+
 Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
 or move in a lane (`automate bass.cutoff`).
 

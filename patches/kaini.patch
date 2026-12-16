@@ -6,6 +6,8 @@
 # blooms and then goes woody while held. Organ gate on the amp, and the
 # Juno's chorus II for the slow shimmer and the width (L/R correlation
 # ~0.6, as measured on the track). Otherwise dry.
+#
+# tags: keys poly warm
 waveform 2
 circuit 0
 key_track 1

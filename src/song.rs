@@ -1220,7 +1220,10 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
 /// The text of `patches/NAME.patch`.
 pub(crate) fn read_patch_file(name: &str) -> Result<String, String> {
     let path = format!("patches/{}.patch", name);
-    std::fs::read_to_string(&path).map_err(|e| format!("patch '{}': {}", path, e))
+    // Away from the repo, the patches of the bank are still there
+    std::fs::read_to_string(&path)
+        .or_else(|e| crate::patches::built_in(name).map(String::from).ok_or(e))
+        .map_err(|e| format!("patch '{}': {}", path, e))
 }
 
 /// Parse song text directly (the `--say` builder and tests use this).

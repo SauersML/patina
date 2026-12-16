@@ -62,6 +62,7 @@ More songs are in [`songs/`](songs), each with notes at the top.
 | [Song files](docs/songs.md) | notes, phrases, drum grids, bars, automation, lanes that follow a formula, tunings |
 | [The mixer](docs/mixer.md) | a worn tape, EQ, drive, `ott=`, ducking, stereo, compressor, buses, one track driving another, the master |
 | [The synth voice](docs/synth.md) | patches, oscillators, accents, an LFO in beats, kick-bass, supersaw |
+| [The patches](docs/patches.md) | the library: what each one is for, its keys, a phrase and its picture |
 | [Instruments](docs/instruments.md) | piano, guitar, bowed strings, bells, metal plate, additive voice: all modelled, no samples |
 | [Effects](docs/effects.md) | beat repeat and tape stop, grains, spectral freeze and morph, 3D for headphones, rooms and bodies |
 | [Recordings and voices](docs/recordings.md) | a tape-deck sampler, a voice box that sings, vocal tuning |

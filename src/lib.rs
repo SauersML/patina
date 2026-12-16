@@ -70,6 +70,7 @@ pub mod osc;
 pub mod oscillator;
 mod oxide;
 pub mod patch;
+pub mod patches;
 pub mod physical;
 pub mod piano;
 mod pipeline;

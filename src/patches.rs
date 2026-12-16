@@ -1,0 +1,331 @@
+// `patina patches`: the library, listed, searched and played.
+//
+// A patch file introduces itself in its opening comment, so the sound and
+// what is said about it can't drift apart:
+//
+//   # Dew: a small round pluck with air around it.
+//   # for: high patterns behind a voice
+//   # tags: pluck soft clean high        (the first one is its family)
+//   # keys: C4..C7                       (where it was voiced and measured)
+//   # wheel: vibrato
+//   # play: 96 | G5:0.5 D5:0.5 B5:1      (tempo, `gate=` if it isn't 0.92, notes)
+//
+// The engine reads none of this. `play` is written in the song language and
+// is all it takes to make a song: `patina patches tin-bell --song` prints it.
+
+use crate::patch::FACTORY;
+use crate::render::{render_with, RenderOptions};
+use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_lines};
+
+pub const USAGE: &str = "\
+patina patches                          every patch, by family
+patina patches bass mono                those that match all the words
+patina patches tin-bell                 one patch: what it's for and its phrase
+patina patches tin-bell --render b.wav  hear the phrase (options as for --render)
+patina patches tin-bell --song          the phrase as a song, to go on from
+patina patches --page                   docs/patches.md";
+
+/// What a patch says about itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Card<'a> {
+    /// The name songs use: `patch=tin-bell`. (Two old ones have a longer file
+    /// name than menu name: Choir and Thunder.)
+    pub id: String,
+    pub name: &'a str,
+    pub about: String,
+    pub purpose: &'a str,
+    pub tags: Vec<&'a str>,
+    pub keys: &'a str,
+    /// `keys` as MIDI notes, both included.
+    pub range: Option<(u8, u8)>,
+    pub wheel: &'a str,
+    /// Tempo and options, then the notes.
+    pub play: Option<(&'a str, &'a str)>,
+    /// Voice cards one note takes, of the plugin's eight.
+    pub cards: usize,
+}
+
+/// A patch's card, or None for a patch without tags. One without a phrase
+/// has a card (a menu wants its family) but isn't in the library.
+pub fn card<'a>(name: &'a str, text: &'a str) -> Option<Card<'a>> {
+    let mut card = Card { name, ..Card::default() };
+    let mut about = Vec::new();
+    let mut introducing = true;
+    for line in text.lines().map_while(|l| l.strip_prefix('#')).map(str::trim) {
+        match line.split_once(": ").map(|(k, v)| (k, v.trim())) {
+            Some(("for", v)) => card.purpose = v,
+            Some(("tags", v)) => card.tags = v.split_whitespace().collect(),
+            Some(("keys", v)) => {
+                card.keys = v;
+                let key = |s: &str| note_from_text(s).ok().map(|n| n.round() as u8);
+                card.range = v.split_once("..").and_then(|(lo, hi)| key(lo).zip(key(hi)));
+            }
+            Some(("wheel", v)) => card.wheel = v,
+            Some(("play", v)) => card.play = v.split_once(" | "),
+            // The first paragraph is the description
+            _ if line.is_empty() => introducing = false,
+            _ if introducing => about.push(line),
+            _ => {}
+        }
+    }
+    card.tags.first()?;
+    let about = about.join(" ");
+    let about = about.strip_prefix(name).map_or(about.as_str(), |l| l.trim_start_matches([':', '\u{2014}', ' ']));
+    card.about = about.to_string();
+    card.id = name.to_lowercase().replace(' ', "-");
+    card.cards = params_from_patch(text).ok()?.unison.round() as usize;
+    Some(card)
+}
+
+/// The families, in the order the list and the page show them.
+const FAMILIES: [&str; 11] =
+    ["bass", "lead", "pluck", "bell", "pad", "strings", "keys", "brass", "drum", "riser", "texture"];
+
+/// The library: every patch with a phrase, by family. Within one it keeps the
+/// order of the bank, whose places are fixed (patch.rs), so a patch added at
+/// the bank's end still stands with its family here.
+pub fn library() -> impl Iterator<Item = (Card<'static>, &'static str)> {
+    let mut all: Vec<_> = FACTORY.iter().filter_map(|(name, text)| Some((card(name, text)?, *text))).collect();
+    all.retain(|(c, _)| c.play.is_some());
+    all.sort_by_key(|(c, _)| FAMILIES.iter().position(|f| *f == c.tags[0]));
+    all.into_iter()
+}
+
+/// A bank patch's text by the name songs use, for a song that runs where
+/// there is no `patches/` folder.
+pub(crate) fn built_in(id: &str) -> Option<&'static str> {
+    // These two have a longer file name than menu name
+    let id = match id {
+        "cassette-choir" => "choir",
+        "thunder-organ" => "thunder",
+        _ => id,
+    };
+    FACTORY.iter().find(|(name, _)| name.to_lowercase().replace(' ', "-") == id).map(|(_, text)| *text)
+}
+
+/// Every word is in the name, the description, the purpose or the tags.
+fn matches(card: &Card, words: &[String]) -> bool {
+    let all = format!("{} {} {} {}", card.id, card.about, card.purpose, card.tags.join(" ")).to_lowercase();
+    words.iter().all(|w| all.contains(&w.to_lowercase()))
+}
+
+/// The phrase as a song. A track's patch leaves the shared half (level,
+/// echo, chorus, reverb, tape) to the song, so that half goes on a `set` line.
+fn phrase_song(card: &Card, text: &str) -> Result<String, String> {
+    let (head, notes) = card.play.ok_or("no phrase")?;
+    let mut head = head.split_whitespace();
+    let bpm = head.next().ok_or("no tempo")?;
+    let gate = head.find_map(|o| o.strip_prefix("gate=")).unwrap_or("0.92");
+    let bus: Vec<String> = patch_lines(text)?
+        .into_iter()
+        .filter(|(p, _)| !p.reaches_track(1))
+        .map(|(p, v)| format!("{}={v}", p.name()))
+        .collect();
+    Ok(format!(
+        "# {}: {}\nbpm {bpm}\ngate {gate}\ntail 3\nset {}\ntrack it patch={} vel=0.8\n{notes}\n",
+        card.name,
+        card.about,
+        bus.join(" "),
+        card.id,
+    ))
+}
+
+/// The first sentence, and the next if that was only a word or two
+/// ("acid. One saw, ...").
+fn opening(about: &str) -> &str {
+    let end = about.match_indices(". ").map(|(i, _)| i).find(|&i| i >= 16).unwrap_or(about.len());
+    about[..end].trim_end_matches('.')
+}
+
+fn list(cards: &[(Card, &str)]) -> String {
+    let mut out = String::new();
+    let mut family = "";
+    for (c, _) in cards {
+        let tag = c.tags.first().copied().unwrap_or("");
+        if tag != family {
+            family = tag;
+            out += &format!("\n{}\n", family.to_uppercase());
+        }
+        out += &format!("  {:<18}{:<9}{}\n", c.id, c.keys, opening(&c.about));
+    }
+    out
+}
+
+fn whole(c: &Card) -> String {
+    let (head, notes) = c.play.unwrap_or_default();
+    let cards = if c.cards == 1 { "1 voice a note".into() } else { format!("{} voices a note", c.cards) };
+    format!(
+        "{}: {}\n\n  for    {}\n  keys   {}\n  wheel  {}\n  tags   {}\n  cost   {cards}\n  play   {head} | {notes}\n",
+        c.name,
+        c.about,
+        c.purpose,
+        c.keys,
+        c.wheel,
+        c.tags.join(" "),
+    )
+}
+
+/// docs/patches.md.
+fn page() -> String {
+    let mut out = String::from(
+        "# The patches\n\nWritten by `patina patches --page` from the patch files themselves. \
+         Each picture is its phrase: time from left to right, low notes at the bottom.\n\n\
+         `patina patches tin-bell --render bell.wav` plays one.\n",
+    );
+    let mut family = "";
+    for (c, _) in library() {
+        if c.tags[0] != family {
+            family = c.tags[0];
+            out += &format!("\n## {}{}\n", family[..1].to_uppercase(), &family[1..]);
+        }
+        let (head, notes) = c.play.unwrap_or_default();
+        let about = c.about[..1].to_uppercase() + &c.about[1..];
+        out += &format!(
+            "\n### {}\n{about} For {}.\n\n![{} played](patches/{}.png)\n\n`patch={}` · {} · wheel: {} · {}\n\n```\n{head} | {notes}\n```\n",
+            c.name,
+            c.purpose,
+            c.name,
+            c.id,
+            c.id,
+            c.keys,
+            c.wheel,
+            c.tags.join(", "),
+        );
+    }
+    out
+}
+
+pub fn cli(args: &[String]) -> Result<(), String> {
+    let mut words = args.to_vec();
+    if words.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let mut flag = |name: &str| words.iter().position(|a| a == name).map(|i| words.remove(i)).is_some();
+    let (page_wanted, song_wanted) = (flag("--page"), flag("--song"));
+    if page_wanted {
+        print!("{}", page());
+        return Ok(());
+    }
+    let out = match words.iter().position(|a| a == "--render") {
+        Some(i) if i + 1 < words.len() => {
+            words.remove(i);
+            Some(words.remove(i))
+        }
+        Some(_) => return Err("--render needs a file to write".into()),
+        None => None,
+    };
+    let options = RenderOptions::from_args(&mut words)?;
+    let mut found: Vec<_> = library().filter(|(c, _)| matches(c, &words)).collect();
+    // A patch's own name means that patch, whoever else mentions it
+    let id = words.join("-").to_lowercase();
+    if let Some(i) = found.iter().position(|(c, _)| c.id == id) {
+        found = vec![found.swap_remove(i)];
+    }
+    match (found.as_slice(), out) {
+        ([], _) => Err(format!("no patch matches '{}' (patina patches lists them all)", words.join(" "))),
+        ([(card, text)], out) if song_wanted || out.is_some() => {
+            let song = phrase_song(card, text)?;
+            match out {
+                Some(path) => render_with(parse_song_text(&song)?, &path, &options).map_err(|e| e.to_string()),
+                None => Ok(print!("{song}")),
+            }
+        }
+        (many, out) if song_wanted || out.is_some() => {
+            Err(format!("{} patches match '{}': name one", many.len(), words.join(" ")))
+        }
+        ([(card, _)], _) => Ok(print!("{}", whole(card))),
+        (many, _) => Ok(print!("{}", list(many))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every card is complete, its name is its file's, and its phrase is a
+    /// song that stays inside the keys it names.
+    #[test]
+    fn every_patch_introduces_itself() {
+        let mut seen = 0;
+        for (c, text) in library() {
+            seen += 1;
+            // The file itself: `read_patch_file` would fall back to the bank
+            let file = std::fs::read_to_string(format!("patches/{}.patch", c.id));
+            let file = file.unwrap_or_else(|e| panic!("patches/{}.patch: {e}", c.id));
+            assert_eq!(file, text, "{}", c.id);
+            assert_eq!(built_in(&c.id), Some(text), "{}", c.id);
+            assert!(!c.about.is_empty() && !c.purpose.is_empty() && !c.wheel.is_empty(), "{}", c.id);
+            assert!(c.tags.len() >= 2, "{}", c.id);
+            let song = phrase_song(&c, text).unwrap();
+            let song = parse_song_text(&song).unwrap_or_else(|e| panic!("{}: {e}", c.id));
+            assert!(song.warnings.is_empty(), "{}: {:?}", c.id, song.warnings);
+            let (lo, hi) = c.range.unwrap_or_else(|| panic!("{}: keys {}", c.id, c.keys));
+            for n in song.events.iter().filter_map(note) {
+                assert!((lo..=hi).contains(&n), "{}: note {n} is outside {}", c.id, c.keys);
+            }
+        }
+        assert!(seen >= 60, "{seen} patches in the library");
+    }
+
+    fn note(e: &crate::song::SongEvent) -> Option<u8> {
+        match e.kind {
+            crate::song::EventKind::NoteOn { note, .. } => Some(note),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_card_without_a_phrase_still_has_a_family() {
+        let text = "# Init \u{2014} a plain start: one saw,\n# dry.\n#\n# More for the curious.\n# tags: keys plain\n\n# Oscillators\nwaveform 2\n";
+        let c = card("Init", text).unwrap();
+        assert_eq!((c.about.as_str(), c.tags, c.range, c.play), ("a plain start: one saw, dry.", vec!["keys", "plain"], None, None));
+        let c = card("Dew", "# Dew: round.\n# tags: pluck soft\n# keys: C4..F#7\n").unwrap();
+        assert_eq!(c.range, Some((60, 102)));
+        assert!(card("Bare", "# Bare: no tags\nwaveform 2\n").is_none());
+    }
+
+    #[test]
+    fn every_patch_in_the_bank_has_a_family() {
+        for (name, text) in FACTORY {
+            assert!(card(name, text).is_some(), "{name} has no `# tags:` line");
+        }
+    }
+
+    /// Songs name a patch by its file, and two files are named otherwise
+    /// than the menu.
+    #[test]
+    fn the_bank_knows_its_files_by_name() {
+        for file in ["cassette-choir", "thunder-organ", "ember", "sea-of-dials"] {
+            let text = std::fs::read_to_string(format!("patches/{file}.patch")).unwrap();
+            assert_eq!(built_in(file), Some(text.as_str()), "{file}");
+        }
+        assert_eq!(built_in("nobody"), None);
+    }
+
+    #[test]
+    fn every_family_is_one_of_ours() {
+        for (c, _) in library() {
+            assert!(FAMILIES.contains(&c.tags[0]), "{}: {}", c.id, c.tags[0]);
+        }
+    }
+
+    #[test]
+    fn the_page_is_the_library() {
+        let docs = include_str!("../docs/patches.md");
+        assert_eq!(docs, page(), "run `patina patches --page > docs/patches.md`");
+    }
+
+    #[test]
+    fn words_narrow_the_list() {
+        let find = |w: &[&str]| {
+            let words: Vec<String> = w.iter().map(|w| w.to_string()).collect();
+            library().filter(|(c, _)| matches(c, &words)).count()
+        };
+        assert!(find(&["bass"]) >= 10);
+        assert!(find(&["bass", "acid"]) < find(&["bass"]));
+        assert_eq!(find(&["bass", "xylophone"]), 0);
+        assert_eq!(opening("acid. One saw, slides. Claws."), "acid. One saw, slides");
+        assert_eq!(opening("a small round pluck."), "a small round pluck");
+    }
+}

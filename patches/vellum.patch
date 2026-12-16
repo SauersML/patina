@@ -2,6 +2,8 @@
 # core, a whisper of breath noise, the ladder closed to a felt-lined
 # glow, and a cassette deck underneath whose pitch drifts like an old
 # home recording. Slow in, slower out.
+#
+# tags: pad soft breath
 waveform 3
 mix_tri 0.8
 mix_sine 0.35
