@@ -2835,8 +2835,9 @@ mod tests {
         let (iv, frac) = regular_interval(&t).unwrap();
         assert!((iv - 60.0 / 140.0).abs() < 0.0002, "spacing {iv}: {t:?}");
         assert_eq!(frac, 1.0, "{t:?}");
-        // each spacing within 5 ms: the click's noise differs from hit to
-        // hit and moves the felt start by about 3 ms
+        // each spacing within 5 ms, not 3: the click's noise reaches into the
+        // bass and moves the felt start by about 3 ms from hit to hit; with
+        // that noise high-passed near 400 Hz, 3 ms should do again
         for w in t.windows(2) {
             assert!((w[1] - w[0] - 60.0 / 140.0).abs() < 0.005, "{w:?}");
         }
