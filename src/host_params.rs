@@ -50,6 +50,47 @@ pub enum Display {
     Plain(&'static str),
 }
 
+impl Display {
+    /// `v` as every host and the plugin panel read it out.
+    pub fn text(self, v: f32) -> String {
+        match self {
+            Display::Percent => format!("{:.0}%", v * 100.0),
+            Display::Fraction | Display::Plain("") => format!("{v:.2}"),
+            Display::Seconds | Display::Plain(" s") if v < 0.01 => format!("{:.1} ms", v * 1e3),
+            Display::Seconds | Display::Plain(" s") if v < 1.0 => format!("{:.0} ms", v * 1e3),
+            Display::Seconds => format!("{v:.2} s"),
+            Display::Hertz if v < 10.0 => format!("{v:.2} Hz"),
+            Display::Hertz if v < 1000.0 => format!("{v:.0} Hz"),
+            Display::Hertz => format!("{:.1} kHz", v / 1e3),
+            Display::Plain(unit) => format!("{v:.1}{unit}"),
+        }
+    }
+
+    /// The value a typed text means, on a knob from `min` to `max`. A bare
+    /// number the knob cannot reach is in the other unit it reads in: 300 is
+    /// milliseconds on a 10 s knob, and 2.5 is kHz on the cutoff. None if there
+    /// is no number, or a unit that is not the knob's.
+    pub fn parse(self, text: &str, min: f32, max: f32) -> Option<f32> {
+        let text = text.trim().replace(',', ".");
+        let digits = |c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.');
+        let end = text.find(|c| !digits(c)).unwrap_or(text.len());
+        let number: f32 = text[..end].parse().ok()?;
+        let unit = text[end..].trim().to_ascii_lowercase();
+        let reaches = |v: f32| (min..=max).contains(&v);
+        let bare = |other: f32| if !reaches(number) && reaches(other) { other } else { number };
+        Some(match (self, unit.as_str()) {
+            (Display::Percent, "" | "%") | (Display::Fraction, "%") => number / 100.0,
+            (Display::Seconds | Display::Plain(" s"), "ms") => number / 1e3,
+            (Display::Seconds | Display::Plain(" s"), "") => bare(number / 1e3),
+            (Display::Hertz, "k" | "khz") => number * 1e3,
+            (Display::Hertz, "") => bare(number * 1e3),
+            (Display::Seconds, "s") | (Display::Hertz, "hz") | (Display::Fraction, "") => number,
+            (Display::Plain(own), unit) if unit.is_empty() || own.trim().eq_ignore_ascii_case(unit) => number,
+            _ => return None,
+        })
+    }
+}
+
 pub struct FloatDef {
     pub id: &'static str,
     pub name: &'static str,
@@ -94,6 +135,24 @@ impl ParamDef {
         match self {
             ParamDef::Float(f) => f.default,
             ParamDef::Choice(c) => c.default as f32,
+        }
+    }
+
+    /// A host value as text, and the value a typed text means.
+    pub fn text(&self, value: f32) -> String {
+        match self {
+            ParamDef::Float(f) => f.display.text(value),
+            ParamDef::Choice(c) => {
+                let at = (value.round().max(0.0) as usize).min(c.variants.len() - 1);
+                c.variants[at].to_string()
+            }
+        }
+    }
+
+    pub fn parse(&self, text: &str) -> Option<f32> {
+        match self {
+            ParamDef::Float(f) => f.display.parse(text, f.min, f.max).map(|v| v.clamp(f.min, f.max)),
+            ParamDef::Choice(c) => c.variants.iter().position(|v| *v == text).map(|i| i as f32),
         }
     }
 
@@ -963,6 +1022,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Hosts show the text and let the player type one. It names the setting
+    /// closely enough to tell neighbours apart, and typing it back gives it.
+    #[test]
+    fn every_setting_can_be_read_and_typed_back() {
+        for def in param_defs() {
+            let (lo, hi, _) = def.param().knob_range();
+            for step in 0..=20 {
+                let v = lo + (hi - lo) * step as f32 / 20.0;
+                let v = if matches!(def, ParamDef::Choice(_)) { v.round() } else { v };
+                let text = def.text(v);
+                let back = def.parse(&text).unwrap_or_else(|| panic!("`{}`: {text}", def.id()));
+                assert!((back - v).abs() <= 0.02 * (hi - lo), "`{}`: {v} -> {text} -> {back}", def.id());
+                assert_eq!(def.text(back), text, "`{}`", def.id());
+            }
+        }
+        let by_id = |id: &str| param_defs().into_iter().find(|d| d.id() == id).unwrap();
+        for (id, value, text) in [
+            ("volume", 0.5, "50%"),
+            ("lfo_rate", 0.3, "0.30 Hz"), // (once "0 Hz")
+            ("reverb_pre", 0.02, "20 ms"), // (once "0.0 s")
+            ("cutoff", 2500.0, "2.5 kHz"),
+            ("attack", 0.0015, "1.5 ms"),
+            ("osc2_pitch", -7.0, "-7.0 st"),
+            ("waveform", 1.0, "Square"),
+        ] {
+            assert_eq!(by_id(id).text(value), text);
+        }
+        assert_eq!(by_id("cutoff").parse("440"), Some(440.0));
+        assert_eq!(by_id("release").parse("250ms"), Some(0.25));
+        assert_eq!(by_id("volume").parse("120 %"), Some(1.0));
+        assert_eq!(by_id("volume").parse("loud"), None);
+        // (typed where the knob reads 250 ms, 2.0 kHz and 0.10 Hz)
+        assert_eq!(by_id("release").parse("300"), Some(0.3));
+        assert_eq!(by_id("release").parse("3"), Some(3.0));
+        assert_eq!(by_id("cutoff").parse("2.5"), Some(2500.0));
+        assert_eq!(by_id("cutoff").parse("2,5 kHz"), Some(2500.0));
+        assert_eq!(by_id("lfo_rate").parse("0.05"), Some(0.1));
+        assert_eq!(by_id("cutoff").parse("3 st"), None);
     }
 
     /// `Seconds` and `Hertz` mean "map this control logarithmically", and
