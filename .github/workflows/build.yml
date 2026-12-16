@@ -18,8 +18,8 @@ concurrency:
 jobs:
   # What this run needs. A pull request that only touches docs skips everything (jobs report "skipped", which
   # satisfies a required check). Pull requests test on Linux: the suite is DSP and has no macOS-only paths; the
-  # macOS suite runs on a pull request only when it touches what is built differently on macOS (build.rs, the AU,
-  # Cargo files, xtask, workflows). main and tags run everything.
+  # macOS suite runs on a pull request only when it touches what is built differently on macOS (build.rs, the AU and
+  # its parameter table, Cargo files, xtask, workflows). main and tags run everything.
   changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -46,7 +46,7 @@ jobs:
                 *) code=true ;;
               esac
               case "$f" in
-                build.rs | Cargo.toml | Cargo.lock | .cargo/* | src/au/* | xtask/* | .github/workflows/*) macos=true ;;
+                build.rs | Cargo.toml | Cargo.lock | .cargo/* | src/au/* | src/host_params.rs | scripts/bundle-au.sh | xtask/* | .github/workflows/*) macos=true ;;
               esac
             done <<< "$files"
           fi
@@ -88,6 +88,8 @@ jobs:
       - run: cargo test
       - run: cargo check --no-default-features --features plugin
       - run: "cargo test --no-default-features --features au --lib -- au:: editor::"
+      # Logic refuses an Audio Unit that Apple's validator fails (dev profile: its dependencies are built by now)
+      - run: PROFILE=dev scripts/bundle-au.sh --validate
 
   # The macOS universal bundle is built on main and tags; on a pull request it would only repeat the macOS build.
   bundle:
@@ -123,6 +125,22 @@ jobs:
           path: |
             target/bundled/Patina.clap
             target/bundled/Patina.vst3
+      # Load the bundles the way a DAW does: our own tests never go through a plugin's front door
+      - name: Validate (clap-validator, pluginval)
+        if: matrix.name == 'linux'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLo clap-validator.zip https://github.com/free-audio/clap-validator/releases/download/0.4.1/clap-validator-0.4.1-127-g152b982-ubuntu-22.04.zip
+          curl -fsSLo pluginval.zip https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Linux.zip
+          sha256sum -c <<'EOF'
+          49edadcfb407ea0dd946ce418300e853fbd2660fa4b0d00e4f19ff8eef24ad90  clap-validator.zip
+          c01c49d8063965c4c2dea8324468336768f5c9139e0b1caebde14c2400b55352  pluginval.zip
+          EOF
+          unzip -p clap-validator.zip | tar xz && unzip -q pluginval.zip
+          bundled="$GITHUB_WORKSPACE/target/bundled" failed=0
+          ./clap-validator validate "$bundled/Patina.clap" --only-failed || failed=1
+          xvfb-run -a ./pluginval --strictness-level 10 --skip-gui-tests --validate "$bundled/Patina.vst3" || failed=1
+          exit $failed
 
   release:
     name: Attach bundles to release
