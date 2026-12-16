@@ -22,7 +22,7 @@ invisible until that note; its light is the note's.
   `flock.inc` (birds to light, near birds with beating wings, the falcon), `sky.inc` (afterglow, cirrus, painted shore), `comp.inc` (film rows, water, star).
 - `dev.py` state files every 5 s, so a late still does not cost the whole simulation. Not needed to render the film.
 
-      python3 films/bird/compose.py && target/release/examples/bounce films/bird/build/bird.song films/bird/build/bird.wav     # from the repo root
+      python3 films/bird/compose.py && target/fast/examples/bounce films/bird/build/bird.song films/bird/build/bird.wav     # from the repo root
       python3 films/bird/score.py && python3 films/make.py film bird --wav films/bird/build/bird.wav
 
 ## Shots (first frame, 30 fps; 5996 frames, 199.9 s)

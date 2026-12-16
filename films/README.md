@@ -26,10 +26,10 @@ logarithm, arctangent, hashing and noise sixteen lanes at a time; a lens that sc
 program on top of it that writes raw frames to a pipe. ffmpeg only packs them. Python prepares what a score or a loom card
 would: note times, camera positions, tables.
 
-    RUSTFLAGS="-C target-cpu=native" cargo build --release --no-default-features --example bounce
+    RUSTFLAGS="-C target-cpu=native" cargo build --locked --profile fast --no-default-features --example bounce
 
     python3 films/grain/modes.py && python3 films/grain/score.py && python3 films/grain/compose.py   # I only: the plate itself
-    target/release/examples/bounce films/grain/grain.song films/grain/build/grain.wav
+    target/fast/examples/bounce films/grain/grain.song films/grain/build/grain.wav
     python3 films/make.py still grain 3010                 # one frame
     python3 films/make.py film grain --wav films/grain/build/grain.wav
 

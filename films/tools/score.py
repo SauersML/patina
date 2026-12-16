@@ -10,7 +10,7 @@ prints the lane numbers as an .inc file (build/lanes.inc: %define L_kick 0 ...) 
 """
 import json,os,struct,subprocess,sys,numpy as np
 R=os.path.dirname(os.path.dirname(os.path.abspath(__file__))); FPS=30
-PATINA=os.environ.get('PATINA',os.path.join(os.path.dirname(R),'target/release/examples/bounce'))   # patina's headless renderer
+PATINA=os.environ.get('PATINA',os.path.join(os.path.dirname(R),'target/fast/examples/bounce'))   # patina's headless renderer
 def events(song,out='/tmp/ev.json'):
     subprocess.run([PATINA,song,'--export-events',out],check=True,stdout=subprocess.DEVNULL); return json.load(open(out))
 class Lanes:

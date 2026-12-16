@@ -194,7 +194,7 @@ if __name__=='__main__':
 # Two kinds of player: soloists (the full violin model) for the lines that are alone or at arm's length, and sections
 # (players=N) for everything that is a crowd. If the engine has no sections yet, one player stands in for each desk.
 import subprocess,tempfile
-PAT=os.environ.get('PATINA',os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),'target/release/examples/bounce'))
+PAT=os.environ.get('PATINA',os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),'target/fast/examples/bounce'))
 def has_sections():
     p=tempfile.mktemp('.song'); open(p,'w').write('bpm 60\ntrack a viola players=4\nD4:1\n')
     return subprocess.run([PAT,p,'--export-events',p+'.json'],capture_output=True).returncode==0

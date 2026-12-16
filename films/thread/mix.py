@@ -53,4 +53,4 @@ if os.path.exists(_g): GAIN.update(json.load(open(_g)))
 TARGET=dict(pluck=(57,58,-29),mallet=(57,58,-30),high=(57,58,-29.5),bass=(57,58,-21.5),wing0=(57,58,-30),wing1=(57,58,-31),tune=(57,58,-19),bells=(57,58,-25),
  ctr=(57,58,-29),pad=(57,58,-31),batten=(57,58,-31),shed=(57,58,-40),whirr=(57,58,-41),kick=(57,58,-20.5),hat=(57,58,-28),clap=(57,58,-28),
  voice=(25,26.5,-24),glint=(25,26.5,-31),tenor=(3,5,-26),solo=(39,40.5,-25),solo2=(39,40.5,-28),drone=(37,39,-33),head=(71,72.5,-26))
-BOUNCE=os.environ.get('PATINA',os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),'target/release/examples/bounce'))
+BOUNCE=os.environ.get('PATINA',os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),'target/fast/examples/bounce'))
