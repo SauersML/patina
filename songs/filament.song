@@ -113,9 +113,9 @@ automate rs_level
 automate rs_tune
   0.55
 automate cp_level
-  0.5
+  0.55
 automate cp_decay
-  0.4
+  0.16
 
 # ---- the keys loop: identical all eight passes, pointing UP ----------
 # ---- the lead: SLOW and BRIGHT (4bit-9d's law), vocal sync formant ---
