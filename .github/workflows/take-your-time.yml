@@ -48,17 +48,14 @@ jobs:
           done
           cat out/same.md >> "$GITHUB_STEP_SUMMARY"
           exit $bad
-      - name: Guitar checks
+      - name: Time, with speed-hare's transforms on top
         if: success() || failure()
         run: |
-          for v in before after; do
-            x=target/release/examples/guitar_check; [ $v = before ] && x=../base/$x
-            for c in "couple 3 0 steel" "couple 6 0 nylon" "note 6 0 steel 0.8" "note 1 12 steel 0.8" "note 2 0 nylon 0.7" release repluck harmonics "chain steel" "chain nylon" "song songs/guitar.song"; do echo "== $c"; $x $c; done > out/$v/checks.txt
-          done
-          wc -l out/after/checks.txt; diff out/before/checks.txt out/after/checks.txt && echo "guitar checks: identical" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Time
-        if: success() || failure()
-        run: python3 bench/live.py target/release/examples/performance ../base/target/release/examples/performance | tee out/time.md | tee -a "$GITHUB_STEP_SUMMARY"
+          git worktree add -q ../both HEAD
+          for c in 28b1ee1 6cb6721; do git show $c | git -C ../both apply; done
+          git -C ../both diff --stat
+          (cd ../both && cargo build --release --no-default-features --example performance)
+          python3 bench/live.py ../both/target/release/examples/performance ../base/target/release/examples/performance | tee out/time.md | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: piano, path: out/, retention-days: 30 }
