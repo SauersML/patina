@@ -39,6 +39,8 @@ const WHEEL_LEAD: u32 = 24;
 pub struct Written {
     pub bytes: Vec<u8>,
     pub bars: u32,
+    /// The last bar line, in ticks.
+    pub end: u32,
     /// Every track of the song, in its order.
     pub tracks: Vec<Track>,
 }
@@ -242,7 +244,7 @@ pub fn write_tracks(
     }
     let mut bytes = Vec::new();
     file.write_std(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(Written { bytes, bars: bar_count, tracks })
+    Ok(Written { bytes, bars: bar_count, end, tracks })
 }
 
 /// A note as the file has it.
