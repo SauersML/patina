@@ -3,12 +3,12 @@
 //! Uses the same loader, sample rate and float WAV writer as --play --render,
 //! and takes the same render flags (--range, --solo, --mute, --threads ...).
 //! docs/performance.md has the build line that renders fastest.
-use patina::{audition, render, song};
+use patina::{audition, multitrack, render, song};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("usage: bounce IN.song OUT.wav [options]\n       bounce IN.song --render-stems DIR [options]\n       bounce IN.song --export-events OUT.json\n\n{}\n{}", render::RenderOptions::USAGE, audition::USAGE);
+        println!("usage: bounce IN.song OUT.wav [options]\n       bounce IN.song --render-stems DIR [options]\n       bounce IN.song --multitrack DIR [options]\n       bounce IN.song --export-events OUT.json\n\n{}\n{}", render::RenderOptions::USAGE, audition::USAGE);
         return Ok(());
     }
     // The score as timed events, for whatever draws to the music: no audio is rendered.
@@ -22,6 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let [input, flag, dir] = args.as_slice() {
         if flag == "--render-stems" {
             render::render_stems_with(song::load_song(input)?, dir, &options)?;
+            return Ok(());
+        }
+        if flag == "--multitrack" {
+            multitrack::render_multitrack(song::load_song(input)?, dir, &options)?;
             return Ok(());
         }
     }

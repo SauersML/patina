@@ -1085,8 +1085,8 @@ pub(crate) struct BusFrame {
 /// One sample between the master chain's two halves.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MasterFrame {
-    left: f32,
-    right: f32,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
     mix_gain: Option<f32>,
 }
 
@@ -4721,6 +4721,13 @@ impl VoiceManager {
         }
     }
 
+    /// What the summing amp's volts are worth on the bus, at the gliding
+    /// volume of this sample.
+    #[inline]
+    pub(crate) fn bus_gain(&self) -> f32 {
+        self.gain * 0.7 / PROGRAM_V
+    }
+
     /// The summing amp and the effects: the master chain's first half.
     #[inline]
     pub(crate) fn master_effects(&mut self, desk: BusFrame) -> MasterFrame {
@@ -4733,7 +4740,7 @@ impl VoiceManager {
         left = self.slew_left.process(left);
         right = self.slew_right.process(right);
         self.gain += (self.params.volume - self.gain) * self.gain_smooth_k;
-        let g = self.gain * 0.7 / PROGRAM_V;
+        let g = self.bus_gain();
         left *= g;
         right *= g;
 
