@@ -1572,92 +1572,18 @@ impl SamplerBank {
 // WAV loading (stereo)
 // ---------------------------------------------------------------------------
 
-/// RIFF/WAVE reader for the sampler: PCM16, PCM24, or float32. Keeps the
-/// first two channels (mono duplicates onto both); returns SampleData at
-/// the file's own rate — the heads resample on playback.
+/// A recording for the tape deck. Keeps the first two channels (mono
+/// duplicates onto both) at the file's own rate: the heads resample on
+/// playback.
 pub fn load_wav_stereo(path: &str) -> Result<SampleData, String> {
-    let data = std::fs::read(path).map_err(|e| format!("wav '{}': {}", path, e))?;
-    if data.len() < 12 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
-        return Err(format!("wav '{}': not a RIFF/WAVE file", path));
-    }
-    let mut pos = 12;
-    let mut fmt: Option<(u16, u16, u32, u16)> = None;
-    let mut out: Option<SampleData> = None;
-    while pos + 8 <= data.len() {
-        let id = &data[pos..pos + 4];
-        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        let body = pos + 8;
-        if body + size > data.len() {
-            break;
-        }
-        match id {
-            b"fmt " if size >= 16 => {
-                let mut format = u16::from_le_bytes(data[body..body + 2].try_into().unwrap());
-                let channels = u16::from_le_bytes(data[body + 2..body + 4].try_into().unwrap());
-                let rate = u32::from_le_bytes(data[body + 4..body + 8].try_into().unwrap());
-                let bits = u16::from_le_bytes(data[body + 14..body + 16].try_into().unwrap());
-                // WAVE_FORMAT_EXTENSIBLE (what most DAWs export): the
-                // real format is the SubFormat GUID's leading 16 bits
-                if format == 0xFFFE && size >= 40 {
-                    format = u16::from_le_bytes(data[body + 24..body + 26].try_into().unwrap());
-                }
-                fmt = Some((format, channels, rate, bits));
-            }
-            b"data" => {
-                let (format, channels, rate, bits) =
-                    fmt.ok_or_else(|| format!("wav '{}': data before fmt", path))?;
-                let ch = channels.max(1) as usize;
-                let raw = &data[body..body + size];
-                let bytes = match (format, bits) {
-                    (1, 16) => 2,
-                    (1, 24) => 3,
-                    (1, 32) | (3, 32) => 4,
-                    (f, b) => {
-                        return Err(format!(
-                        "wav '{}': unsupported format {} / {} bits (use PCM 16/24/32 or float32)",
-                        path, f, b
-                    ))
-                    }
-                };
-                let decode = |b: &[u8]| -> f32 {
-                    match (format, bits) {
-                        (1, 16) => i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0,
-                        (1, 24) => i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 / 2147483648.0,
-                        (1, 32) => {
-                            i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2147483648.0
-                        }
-                        _ => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                    }
-                };
-                let frames = raw.len() / (bytes * ch);
-                let mut left = Vec::with_capacity(frames);
-                let mut right = Vec::with_capacity(frames);
-                for fr in raw.chunks_exact(bytes * ch) {
-                    let l = decode(&fr[0..bytes]);
-                    let r = if ch > 1 {
-                        decode(&fr[bytes..2 * bytes])
-                    } else {
-                        l
-                    };
-                    left.push(l);
-                    right.push(r);
-                }
-                out = Some(SampleData { left, right, rate });
-            }
-            _ => {}
-        }
-        pos = body + size + (size & 1);
-    }
-    let out = out.ok_or_else(|| format!("wav '{}': no data chunk", path))?;
-    if out.frames() == 0 {
-        return Err(format!("wav '{}': empty data chunk", path));
-    }
-    // A 0 Hz reel divides by zero everywhere downstream (the psola epoch
-    // walker steps by zero and never terminates); reject it at the door.
-    if out.rate == 0 {
-        return Err(format!("wav '{}': sample rate is 0", path));
-    }
-    Ok(out)
+    let wav = crate::wav::Wav::read(path)?;
+    let mut left = Vec::with_capacity(wav.length());
+    let mut right = Vec::with_capacity(wav.length());
+    wav.frames(|f| {
+        left.push(f[0]);
+        right.push(*f.get(1).unwrap_or(&f[0]));
+    });
+    Ok(SampleData { left, right, rate: wav.rate })
 }
 
 #[cfg(test)]
@@ -2082,41 +2008,84 @@ mod tests {
         );
     }
 
-    /// WAVE_FORMAT_EXTENSIBLE (the modern DAW default) decodes via its
-    /// SubFormat GUID.
-    #[test]
-    fn extensible_wav_loads() {
-        let rate: u32 = 44100;
-        let n = 64usize;
-        let mut d = Vec::new();
-        d.extend_from_slice(b"RIFF");
-        d.extend_from_slice(&(4 + 8 + 40 + 8 + n as u32 * 2).to_le_bytes());
-        d.extend_from_slice(b"WAVEfmt ");
-        d.extend_from_slice(&40u32.to_le_bytes());
-        d.extend_from_slice(&0xFFFEu16.to_le_bytes()); // extensible
-        d.extend_from_slice(&1u16.to_le_bytes()); // mono
-        d.extend_from_slice(&rate.to_le_bytes());
-        d.extend_from_slice(&(rate * 2).to_le_bytes());
-        d.extend_from_slice(&2u16.to_le_bytes());
-        d.extend_from_slice(&16u16.to_le_bytes());
-        d.extend_from_slice(&22u16.to_le_bytes()); // cbSize
-        d.extend_from_slice(&16u16.to_le_bytes()); // valid bits
-        d.extend_from_slice(&0u32.to_le_bytes()); // channel mask
-        d.extend_from_slice(&1u16.to_le_bytes()); // SubFormat: PCM
-        d.extend_from_slice(&[
-            0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
-        ]);
-        d.extend_from_slice(b"data");
-        d.extend_from_slice(&(n as u32 * 2).to_le_bytes());
-        for i in 0..n {
-            d.extend_from_slice(&((i as i16) * 100).to_le_bytes());
+    /// A stereo WAV at 44.1 kHz in the temp dir. `wide`: the extensible
+    /// header. `says`: the length its header names, if not the true one.
+    fn wav_file(name: &str, (format, bits): (u16, u16), wide: bool, says: Option<u32>, audio: &[u8]) -> String {
+        let tag = if wide { 0xFFFE } else { format };
+        let mut d = b"RIFF\xff\xff\xff\xffWAVEfmt ".to_vec();
+        d.extend((if wide { 40u32 } else { 16 }).to_le_bytes());
+        d.extend(tag.to_le_bytes());
+        d.extend(2u16.to_le_bytes());
+        d.extend(44100u32.to_le_bytes());
+        d.extend((44100 * bits as u32 / 4).to_le_bytes());
+        d.extend((bits / 4).to_le_bytes());
+        d.extend(bits.to_le_bytes());
+        if wide {
+            d.extend(22u16.to_le_bytes());
+            d.extend(bits.to_le_bytes());
+            d.extend(0u32.to_le_bytes()); // channel mask
+            d.extend(format.to_le_bytes()); // SubFormat
+            d.extend([0u8, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]);
         }
-        let path = std::env::temp_dir().join("patina-extensible-test.wav");
+        d.extend(b"data");
+        d.extend(says.unwrap_or(audio.len() as u32).to_le_bytes());
+        d.extend(audio);
+        let path = std::env::temp_dir().join(name);
         std::fs::write(&path, d).unwrap();
-        let s = load_wav_stereo(path.to_str().unwrap()).unwrap();
-        assert_eq!(s.rate, 44100);
-        assert_eq!(s.frames(), n);
-        assert!((s.left[10] - 1000.0 / 32768.0).abs() < 1e-4);
+        path.to_string_lossy().into_owned()
+    }
+
+    /// What recorders, DAWs and converters write, in the tape deck and in the
+    /// voice box: every width, both headers, and a length that is right, never
+    /// filled in (a pipe) or too long (a recording that broke off).
+    #[test]
+    fn every_ordinary_wav_loads() {
+        let left: Vec<f32> = (0..64).map(|i| (i - 32) as f32 / 64.0).collect();
+        let right: Vec<f32> = left.iter().map(|x| x / 2.0).collect();
+        let mono: Vec<f32> = left.iter().map(|x| x * 0.75).collect();
+        let mut wrong = Vec::new();
+        for kind in [(1, 8), (1, 16), (1, 24), (1, 32), (3, 32), (3, 64)] {
+            let mut audio: Vec<u8> = Vec::new();
+            for &x in left.iter().zip(&right).flat_map(|(l, r)| [l, r]) {
+                match kind {
+                    (1, 8) => audio.push((x * 128.0 + 128.0) as u8),
+                    (1, bits) => {
+                        let whole = ((x * 2147483648.0) as i32).to_le_bytes();
+                        audio.extend(&whole[4 - bits as usize / 8..]);
+                    }
+                    (_, 32) => audio.extend(x.to_le_bytes()),
+                    _ => audio.extend((x as f64).to_le_bytes()),
+                }
+            }
+            for wide in [false, true] {
+                for says in [None, Some(u32::MAX), Some(audio.len() as u32 + 1000)] {
+                    let path = wav_file("patina-ordinary-test.wav", kind, wide, says, &audio);
+                    let case = format!("{kind:?}, wide {wide}, says {says:?}");
+                    match load_wav_stereo(&path) {
+                        Ok(s) if s.left == left && s.right == right && s.rate == 44100 => {}
+                        Ok(_) => wrong.push(format!("the deck misreads {case}")),
+                        Err(e) => wrong.push(format!("the deck, {case}: {e}")),
+                    }
+                    match crate::vox::load_wav_mono(&path) {
+                        Ok((s, 44100)) if s == mono => {}
+                        Ok(_) => wrong.push(format!("the voice box misreads {case}")),
+                        Err(e) => wrong.push(format!("the voice box, {case}: {e}")),
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} of 72:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// A float file can hold NaN and infinity, and either would stay in the
+    /// first filter it meets.
+    #[test]
+    fn a_broken_number_in_a_float_wav_is_silence() {
+        let audio: Vec<u8> = [0.5, f32::NAN, f32::INFINITY, -0.5].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let path = wav_file("patina-broken-number-test.wav", (3, 32), false, None, &audio);
+        let s = load_wav_stereo(&path).unwrap();
+        assert_eq!((s.left, s.right), (vec![0.5, 0.0], vec![0.0, -0.5]));
+        assert_eq!(crate::vox::load_wav_mono(&path).unwrap().0, [0.25, -0.25]);
     }
 
     /// Worst-case throughput: every head sounding, all reading through
