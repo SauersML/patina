@@ -659,6 +659,42 @@ impl LadderFilter {
     }
 }
 
+/// How strongly a quiet tone of `freq` hertz comes through with the knobs at
+/// `cutoff` and `resonance`, 1 being as loud as it went in: the curve to draw.
+/// What is loud bends the transistors, and the curve with them.
+pub fn response(model: CircuitModel, cutoff: f32, resonance: f32, freq: f32) -> f32 {
+    // The loop's gain, what makes up for the loss, and the highest cutoff,
+    // as in `moog_in`, `arp_in` and `process_digital`
+    let (k, make_up, top) = match model {
+        CircuitModel::Moog => {
+            let left = 1.0 - resonance * 0.25;
+            (4.267 * (1.0 - left * left), 1.0 + 0.3 * resonance, f32::MAX)
+        }
+        CircuitModel::Arp => {
+            let k = resonance * 1.02;
+            (k, 1.0 + 0.65 * k, ARP_FC_MAX)
+        }
+        CircuitModel::Digital => {
+            let k = resonance.min(DIGITAL_K_MAX);
+            (k, 1.0 + 0.5 * k, DIGITAL_OPEN_HZ)
+        }
+    };
+    let cutoff = cutoff.min(top);
+    // make_up / ((1 + i f/fc)^4 + k)
+    let square = |(re, im): (f32, f32)| (re * re - im * im, 2.0 * re * im);
+    let (re, im) = square(square((1.0, freq / cutoff)));
+    let re = re + k;
+    let size = (re * re + im * im).max(1e-9);
+    let (re, im) = (make_up * re / size, make_up * im / size);
+    let dry = if model == CircuitModel::Digital {
+        let t = ((cutoff / top).log2() * 3.0 + 1.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    } else {
+        0.0
+    };
+    (re + (1.0 - re) * dry).hypot(im * (1.0 - dry))
+}
+
 /// Filters a batch steps at once.
 pub(crate) const BATCH: usize = 8;
 
@@ -978,6 +1014,29 @@ mod tests {
             };
             let db = 20.0 * (gain_at(cfg, 1000.0, level) / gain_at(cfg, 62.5, level)).log10();
             assert!((-12.3..=-11.7).contains(&db), "level {level}: {db:.2} dB at fc");
+        }
+    }
+
+    /// The curve the panel draws is what a quiet tone meets in the engine.
+    #[test]
+    fn the_drawn_curve_is_the_played_filter() {
+        for model in [CircuitModel::Moog, CircuitModel::Arp, CircuitModel::Digital] {
+            for resonance in [0.0, 1.0] {
+                for freq in [250.0, 1000.0, 3000.0] {
+                    let cfg = |f: &mut LadderFilter| {
+                        f.set_model(model);
+                        f.set_cutoff(1000.0);
+                        f.set_resonance(resonance);
+                    };
+                    let played = gain_at(cfg, freq, 0.01);
+                    let drawn = response(model, 1000.0, resonance, freq);
+                    let db = 20.0 * (drawn / played).log10();
+                    assert!(
+                        db.abs() < 1.5,
+                        "resonance {resonance}, {freq} Hz: plays {played:.3}, draws {drawn:.3}"
+                    );
+                }
+            }
         }
     }
 

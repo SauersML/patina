@@ -3,16 +3,16 @@
 // drive the standalone app (src/ui.rs) and the plugin editor
 // (src/editor.rs), which a host shows in a window of its own.
 
-use egui::epaint::{tessellator::path, EllipseShape, Mesh, PathStroke, RectShape};
+use egui::epaint::{tessellator::path, EllipseShape, Mesh, PathStroke};
 use egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, RichText,
-    Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Pos2, Rect, Sense,
+    Shape, Stroke, TextureHandle, TextureOptions, Vec2,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::envelope::{attack_curve, fall_curve};
 use crate::metal;
-use crate::oscillator::Waveform;
+use crate::oscillator::{CircuitModel, Waveform};
 
 // ---------------------------------------------------------------------------
 // Design system: a verdigris plate, turned caps, cream words, one warm lamp
@@ -58,10 +58,6 @@ pub const IVORY: Color32 = Color32::from_rgb(0xeb, 0xe0, 0xc4);
 pub const IVORY_SHADE: Color32 = Color32::from_rgb(0xcf, 0xc0, 0x9a);
 pub const EBONY: Color32 = Color32::from_rgb(0x1b, 0x18, 0x15);
 pub const EBONY_EDGE: Color32 = Color32::from_rgb(0x38, 0x32, 0x2a);
-
-/// Whether the animated sky is behind the panel this frame (app only). The
-/// cards are then trays cut from the plate, in front of it.
-pub static SKY: AtomicBool = AtomicBool::new(false);
 
 /// The front plate, painted at the panel's size.
 pub struct Plate {
@@ -139,26 +135,6 @@ pub fn rail_shapes(rect: Rect) -> Vec<Shape> {
     ]
 }
 
-/// A tray pressed into the plate: a little darker than the metal around it,
-/// with a lip that lies in shadow on the lamp's side and catches the light on
-/// the far one.
-fn tray_shapes(rect: Rect) -> [Shape; 2] {
-    let round = CornerRadius::same(12);
-    let mut lip = Vec::new();
-    path::rounded_rectangle(&mut lip, rect.shrink(0.5), round.into());
-    let light = PathStroke::new_uv(1.2, |bounds, at| {
-        let far = (at - bounds.min) / bounds.size();
-        match far.x + far.y - 1.0 {
-            shade if shade < 0.0 => Color32::from_black_alpha((shade * -120.0) as u8),
-            light => LAMPLIGHT.gamma_multiply(light * 0.3),
-        }
-    });
-    [
-        Shape::rect_filled(rect, round, Color32::from_black_alpha(41)),
-        Shape::closed_line(lip, light),
-    ]
-}
-
 /// A push key that is in: polished brass, lit from above.
 pub fn brass_key(painter: &egui::Painter, rect: Rect, rounding: f32) {
     let round = CornerRadius::same(rounding as u8);
@@ -187,7 +163,12 @@ fn cap(ui: &egui::Ui, center: Pos2, radius: f32, worn: bool) {
         ui.data_mut(|d| d.insert_temp(id, texture.clone()));
         texture
     });
-    // On whole pixels, so the knurling stays sharp
+    picture(ui, center, &texture);
+}
+
+/// A picture of something round, on whole pixels so that it stays sharp.
+fn picture(ui: &egui::Ui, center: Pos2, texture: &TextureHandle) {
+    let scale = ui.ctx().pixels_per_point();
     let size = texture.size_vec2() / scale;
     let corner = ((center - size / 2.0).to_vec2() * scale).round() / scale;
     ui.painter().image(
@@ -198,16 +179,38 @@ fn cap(ui: &egui::Ui, center: Pos2, radius: f32, worn: bool) {
     );
 }
 
+/// The ring round a glass. Of the pictures painted for it only the last is
+/// kept, because they are large.
+pub fn ring(ui: &egui::Ui, center: Pos2, outer: f32, inner: f32, worn: bool) {
+    let scale = ui.ctx().pixels_per_point();
+    let id = Id::new(("ring", worn));
+    let size = [outer, inner, scale];
+    let known = ui.data(|d| d.get_temp::<([f32; 3], TextureHandle)>(id));
+    let texture = match known {
+        Some((painted, texture)) if painted == size => texture,
+        _ => {
+            let image = metal::ring(outer, inner, scale, worn);
+            let texture = ui.ctx().load_texture("ring", image, TextureOptions::LINEAR);
+            ui.data_mut(|d| d.insert_temp(id, (size, texture.clone())));
+            texture
+        }
+    };
+    picture(ui, center, &texture);
+}
+
 /// The line that points at the value: cream on bronze, ink on brass.
 fn pointer(painter: &egui::Painter, center: Pos2, radius: f32, angle: f32, worn: bool) {
     let dir = Vec2::angled(angle);
     painter.line_segment(
         [center + dir * radius * 0.28, center + dir * radius * 0.74],
-        Stroke::new(2.0_f32, if worn { TOUCH_INK } else { TXT }),
+        Stroke::new(
+            (radius * 0.085).max(2.0),
+            if worn { TOUCH_INK } else { TXT },
+        ),
     );
 }
 
-fn arc(painter: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) {
+pub fn arc(painter: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, stroke: Stroke) {
     let n = ((to - from).abs() * 10.0).ceil().max(1.0) as usize;
     let at = |i: usize| center + Vec2::angled(from + (to - from) * i as f32 / n as f32) * radius;
     painter.add(Shape::line((0..=n).map(at).collect(), stroke));
@@ -216,14 +219,6 @@ fn arc(painter: &egui::Painter, center: Pos2, radius: f32, from: f32, to: f32, s
 // ---------------------------------------------------------------------------
 // Type helpers
 // ---------------------------------------------------------------------------
-
-pub fn legend(text: &str) -> RichText {
-    RichText::new(text).size(14.0).color(TXT)
-}
-
-pub fn sublegend(text: &str) -> RichText {
-    RichText::new(text).size(12.0).color(TXT_MID)
-}
 
 pub fn fmt_hz(v: f32) -> String {
     if v >= 1000.0 {
@@ -245,10 +240,6 @@ pub fn fmt_pct(v: f32) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
-pub fn fmt_x(v: f32) -> String {
-    format!("{:.2}", v)
-}
-
 // ---------------------------------------------------------------------------
 // Widgets
 // ---------------------------------------------------------------------------
@@ -267,7 +258,7 @@ struct Wheel {
 /// How far the wheel turned `control` this frame; the page under it then
 /// stays where it is. With Shift held, egui and macOS both hand a vertical
 /// scroll over as a horizontal one.
-fn wheel_travel(ui: &egui::Ui, control: &egui::Response) -> f32 {
+pub fn wheel_travel(ui: &egui::Ui, control: &egui::Response) -> f32 {
     let (now, delta, shift, at) = ui.input(|i| {
         let at = i.pointer.latest_pos().unwrap_or_default();
         (i.time, i.raw_scroll_delta, i.modifiers.shift, at)
@@ -305,30 +296,55 @@ fn wheel_travel(ui: &egui::Ui, control: &egui::Response) -> f32 {
 
 /// How a knob or a switch is laid out: its cell, the cap's centre from the
 /// top, the radius of the groove and of the cap, and the size of its words.
-struct Dial {
-    cell: Vec2,
-    center: f32,
+pub struct Dial {
+    pub cell: Vec2,
+    pub center: f32,
     groove: f32,
     cap: f32,
     words: f32,
 }
 
-const DIAL: Dial = Dial {
-    cell: vec2(59.0, 78.0),
-    center: 39.5,
-    groove: 19.0,
-    cap: 14.0,
-    words: 12.0,
+pub const SMALL_DIAL: Dial = Dial {
+    cell: vec2(68.0, 85.0),
+    center: 46.0,
+    groove: 24.0,
+    cap: 17.0,
+    words: 13.0,
 };
-const SMALL_DIAL: Dial = Dial {
-    cell: vec2(48.0, 74.0),
-    center: 36.5,
-    groove: 16.0,
-    cap: 11.5,
-    words: 10.5,
+pub const MEDIUM_DIAL: Dial = Dial {
+    cell: vec2(76.0, 91.0),
+    center: 49.0,
+    groove: 27.0,
+    cap: 20.0,
+    words: 13.0,
+};
+pub const LARGE_DIAL: Dial = Dial {
+    cell: vec2(88.0, 105.0),
+    center: 56.0,
+    groove: 34.0,
+    cap: 27.0,
+    words: 13.5,
+};
+/// The one knob a part of the page is about.
+pub const HERO_DIAL: Dial = Dial {
+    cell: vec2(160.0, 191.0),
+    center: 99.0,
+    groove: 73.0,
+    cap: 64.0,
+    words: 15.0,
 };
 
 impl Dial {
+    pub fn scaled(&self, by: f32) -> Dial {
+        Dial {
+            cell: self.cell * by,
+            center: self.center * by,
+            groove: self.groove * by,
+            cap: self.cap * by,
+            words: (self.words * by).max(12.0),
+        }
+    }
+
     /// The name over the control and its reading under it.
     fn letter(
         &self,
@@ -341,21 +357,55 @@ impl Dial {
     ) {
         let font = FontId::proportional(self.words);
         let quiet = if engaged { TXT } else { TXT_LOW };
+        let center = pos2(rect.center().x, rect.top() + self.center);
         painter.text(
-            pos2(rect.center().x, rect.top() + 2.0),
-            Align2::CENTER_TOP,
+            center - vec2(0.0, self.groove + 3.5),
+            Align2::CENTER_BOTTOM,
             name,
             font.clone(),
             quiet,
         );
         painter.text(
-            pos2(rect.center().x, rect.bottom() - 1.0),
-            Align2::CENTER_BOTTOM,
+            center + vec2(0.0, (self.groove * 0.95).max(self.cap + 3.0)),
+            Align2::CENTER_TOP,
             reading,
             font,
             if worn { TOUCH_TXT } else { quiet },
         );
     }
+}
+
+/// How far round a knob stands, from 0 to 1, for a value in its range, and
+/// back.
+#[derive(Clone, Copy)]
+pub struct Travel {
+    pub min: f32,
+    pub max: f32,
+    pub logarithmic: bool,
+}
+
+impl Travel {
+    pub fn of(self, value: f32) -> f32 {
+        let part = if self.logarithmic {
+            (value / self.min).ln() / (self.max / self.min).ln()
+        } else {
+            (value - self.min) / (self.max - self.min)
+        };
+        part.clamp(0.0, 1.0)
+    }
+
+    pub fn value(self, part: f32) -> f32 {
+        if self.logarithmic {
+            self.min * (self.max / self.min).powf(part)
+        } else {
+            self.min + (self.max - self.min) * part
+        }
+    }
+}
+
+/// Far enough from where Init has it to call it moved.
+pub fn moved(at: f32, init: f32) -> bool {
+    (at - init).abs() > 0.002
 }
 
 /// A knob: a turned cap in a groove that fills up to the value, from 12
@@ -371,39 +421,18 @@ pub fn knob(
     default: f32,
     logarithmic: bool,
     fmt: impl Fn(f32) -> String,
+    dial: &Dial,
 ) -> bool {
-    knob_sized(ui, label, value, min, max, default, logarithmic, fmt, false)
-}
-
-pub fn knob_sized(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f32,
-    min: f32,
-    max: f32,
-    default: f32,
-    logarithmic: bool,
-    fmt: impl Fn(f32) -> String,
-    compact: bool,
-) -> bool {
-    let dial = if compact { &SMALL_DIAL } else { &DIAL };
     let (rect, response) = ui.allocate_exact_size(dial.cell, Sense::click_and_drag());
     let mut changed = false;
 
-    let to_t = |v: f32| -> f32 {
-        if logarithmic {
-            ((v / min).ln() / (max / min).ln()).clamp(0.0, 1.0)
-        } else {
-            ((v - min) / (max - min)).clamp(0.0, 1.0)
-        }
+    let travel = Travel {
+        min,
+        max,
+        logarithmic,
     };
-    let from_t = |t: f32| -> f32 {
-        if logarithmic {
-            min * (max / min).powf(t)
-        } else {
-            min + (max - min) * t
-        }
-    };
+    let to_t = |v: f32| travel.of(v);
+    let from_t = |t: f32| travel.value(t);
 
     if response.double_clicked() {
         *value = default;
@@ -434,14 +463,15 @@ pub fn knob_sized(
     let center = pos2(rect.center().x, rect.top() + dial.center);
     let angle = |t: f32| (135.0 + 270.0 * t).to_radians();
     let t = to_t(*value);
-    let worn = (t - to_t(default)).abs() > 0.002;
+    let worn = moved(t, to_t(default));
+    let groove = (dial.groove * 0.1).max(4.4);
     arc(
         painter,
         center,
         dial.groove,
         angle(0.0),
         angle(1.0),
-        Stroke::new(4.4_f32, INSET),
+        Stroke::new(groove, INSET),
     );
     let from = if min < 0.0 { to_t(0.0) } else { 0.0 };
     if (t - from).abs() > 0.004 {
@@ -451,7 +481,7 @@ pub fn knob_sized(
             (false, false) => DULL,
             (false, true) => TXT_LOW,
         };
-        let stroke = Stroke::new(2.4_f32, color);
+        let stroke = Stroke::new(groove * 0.55, color);
         arc(painter, center, dial.groove, angle(from), angle(t), stroke);
     }
     cap(ui, center, dial.cap, worn);
@@ -459,6 +489,126 @@ pub fn knob_sized(
     dial.letter(painter, rect, label, &fmt(*value), worn, engaged);
 
     changed
+}
+
+/// An envelope as its curve, with points to drag: the attack's end, the
+/// decay's end, the sustain, the release's end. `turned` is how far round the
+/// attack, decay, sustain and release knobs stand, and each time is as wide
+/// as its knob is far round: to scale, 5 ms beside 2 s would be a line.
+/// Shift for fine control, double-click puts a point back. Returns whether a
+/// point has moved.
+pub fn contour(
+    ui: &mut egui::Ui,
+    size: Vec2,
+    circuit: CircuitModel,
+    turned: &mut [f32; 4],
+    init: [f32; 4],
+) -> bool {
+    // The width each part has with its knob at the end; the held note's is fixed
+    const PARTS: [f32; 4] = [0.28, 0.28, 0.12, 0.32];
+    // Which knobs a point turns: sideways, and up or down
+    const TURNS: [(Option<usize>, Option<usize>); 4] = [
+        (Some(0), None),
+        (Some(1), Some(2)),
+        (None, Some(2)),
+        (Some(3), None),
+    ];
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+    let inner = rect.shrink2(vec2(16.0, 14.0));
+    let part = |i: usize| PARTS[i] * inner.width();
+
+    // Where the points are, from the left, and the level at any place
+    let places = |[attack, decay, _, release]: [f32; 4]| {
+        let peak = part(0) * attack;
+        let settled = peak + part(1) * decay;
+        let let_go = settled + part(2);
+        [peak, settled, let_go, let_go + part(3) * release]
+    };
+    let level = |turned: [f32; 4], x: f32| {
+        let [peak, settled, let_go, end] = places(turned);
+        let way = |from: f32, to: f32| (x - from) / (to - from).max(1.0);
+        let held = |way: f32| turned[2] + (1.0 - turned[2]) * fall_curve(way);
+        if x < peak {
+            attack_curve(circuit, way(0.0, peak))
+        } else if x < let_go {
+            held(way(peak, settled))
+        } else {
+            turned[2] * fall_curve(way(let_go, end))
+        }
+    };
+    let at = |x: f32, level: f32| pos2(inner.left() + x, inner.bottom() - level * inner.height());
+    let points = |turned: [f32; 4]| places(turned).map(|x| at(x, level(turned, x)));
+
+    let nearest = |to: Pos2| {
+        let far = points(*turned).map(|point| point.distance_sq(to));
+        (0..4).min_by(|&a, &b| far[a].total_cmp(&far[b])).unwrap()
+    };
+    let id = response.id.with("held");
+    let (from, fine) = ui.input(|i| (i.pointer.press_origin(), i.modifiers.shift));
+    if let (true, Some(from)) = (response.drag_started(), from) {
+        ui.data_mut(|d| d.insert_temp(id, nearest(from)));
+    }
+    let held = if response.dragged() {
+        ui.data(|d| d.get_temp::<usize>(id))
+    } else {
+        response.hover_pos().map(nearest)
+    };
+    let before = *turned;
+    if let Some(point) = held {
+        let (across, up) = TURNS[point];
+        let step = response.drag_delta() * if fine { 0.25 } else { 1.0 };
+        for (knob, step) in [
+            (across, step.x / part(point)),
+            (up, -step.y / inner.height()),
+        ] {
+            let Some(knob) = knob else { continue };
+            if response.double_clicked() {
+                turned[knob] = init[knob];
+            } else if response.dragged() {
+                turned[knob] = (turned[knob] + step).clamp(0.0, 1.0);
+            }
+        }
+    }
+    response
+        .on_hover_cursor(CursorIcon::Grab)
+        .on_hover_text("drag a point · shift for fine · double-click resets");
+
+    let painter = ui.painter();
+    well(painter, rect);
+    let worn = |knob: usize| moved(turned[knob], init[knob]);
+    let color = if (0..4).any(worn) { TOUCH } else { DULL };
+    // The curve every 1.5 points, and at the corners between
+    let steps = (inner.width() / 1.5) as usize;
+    let mut across: Vec<f32> = (0..=steps).map(|i| i as f32 * 1.5).collect();
+    across.extend(places(*turned));
+    across.sort_by(f32::total_cmp);
+    let mut line = vec![at(0.0, 0.0)];
+    line.extend(across.iter().map(|&x| at(x, level(*turned, x))));
+    let mut under = Mesh::default();
+    for (i, point) in line.iter().enumerate() {
+        let depth = (inner.bottom() - point.y) / inner.height();
+        under.colored_vertex(*point, color.gamma_multiply(0.04 + 0.18 * depth));
+        under.colored_vertex(pos2(point.x, inner.bottom()), color.gamma_multiply(0.04));
+        if i > 0 {
+            let n = 2 * i as u32;
+            under.add_triangle(n - 2, n - 1, n);
+            under.add_triangle(n, n - 1, n + 1);
+        }
+    }
+    painter.add(Shape::mesh(under));
+    painter.add(Shape::line(line, Stroke::new(1.8_f32, color)));
+    for (i, point) in points(*turned).into_iter().enumerate() {
+        let (across, up) = TURNS[i];
+        let worn = [across, up].into_iter().flatten().any(worn);
+        let (radius, ring) = if held == Some(i) {
+            (5.5, TXT)
+        } else {
+            (3.5, INSET)
+        };
+        let fill = if worn { TOUCH_HI } else { TXT_LOW };
+        painter.circle(point, radius, fill, Stroke::new(1.2_f32, ring));
+    }
+    *turned != before
 }
 
 /// Pictographic drum-voice glyphs, drawn in the same hand as the wave
@@ -582,7 +732,7 @@ pub fn drum_glyph(painter: &egui::Painter, rect: Rect, which: usize, color: Colo
 }
 
 pub fn wave_glyph(painter: &egui::Painter, rect: Rect, waveform: Waveform, color: Color32) {
-    let inner = rect.shrink2(vec2(9.0, 9.0));
+    let inner = rect.shrink2(rect.size() * vec2(0.24, 0.27));
     let (l, r, top, bot, mid) = (
         inner.left(),
         inner.right(),
@@ -624,118 +774,39 @@ pub fn wave_glyph(painter: &egui::Painter, rect: Rect, waveform: Waveform, color
     painter.add(Shape::line(points, Stroke::new(1.6_f32, color)));
 }
 
-/// Segmented waveform selector: one hairline container, four cells.
-/// `id` distinguishes the three oscillator sections' selectors.
-pub fn waveform_selector(ui: &mut egui::Ui, id: &str, selected: &mut Waveform) -> bool {
-    const OPTIONS: [Waveform; 4] = [
-        Waveform::Sine,
-        Waveform::Triangle,
-        Waveform::Sawtooth,
-        Waveform::Square,
-    ];
-    let cell = vec2(40.0, 30.0);
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(cell.x * OPTIONS.len() as f32, cell.y), Sense::hover());
+/// A row of `count` keys in a well, of which one is in: polished brass.
+/// `picture` draws what stands on each. Returns the key that was pushed in.
+pub fn keys(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    count: usize,
+    now: Option<usize>,
+    picture: impl Fn(&egui::Painter, Rect, usize, Color32),
+) -> Option<usize> {
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(7), INSET);
-
-    let mut changed = false;
-    for (i, wf) in OPTIONS.iter().enumerate() {
-        let cell_rect =
-            Rect::from_min_size(pos2(rect.left() + cell.x * i as f32, rect.top()), cell);
-        let response = ui.interact(cell_rect, ui.id().with((id, "wave", i)), Sense::click());
-        let is_selected = *selected == *wf;
-        if response.clicked() && !is_selected {
-            *selected = *wf;
-            changed = true;
+    well(painter, rect);
+    let row = rect.shrink(2.0);
+    let width = row.width() / count as f32;
+    let mut pushed = None;
+    for i in 0..count {
+        let corner = row.min + vec2(width * i as f32, 0.0);
+        let key = Rect::from_min_size(corner, vec2(width, row.height()));
+        let response = ui.interact(key, ui.id().with(i), Sense::click());
+        let is_in = now == Some(i);
+        if response.clicked() && !is_in {
+            pushed = Some(i);
         }
-        if is_selected {
-            brass_key(&painter, cell_rect.shrink(2.0), 5.0);
+        if is_in {
+            brass_key(painter, key, 5.0);
         }
-        let color = if is_selected {
-            TOUCH_INK
-        } else if response.hovered() {
-            WELL_TXT_HOVER
-        } else {
-            WELL_TXT
+        let color = match (is_in, response.hovered()) {
+            (true, _) => TOUCH_INK,
+            (false, true) => WELL_TXT_HOVER,
+            (false, false) => WELL_TXT,
         };
-        wave_glyph(&painter, cell_rect, *wf, color);
-        if i > 0 && !is_selected {
-            painter.line_segment(
-                [
-                    pos2(cell_rect.left(), cell_rect.top() + 7.0),
-                    pos2(cell_rect.left(), cell_rect.bottom() - 7.0),
-                ],
-                Stroke::new(1.0_f32, HAIRLINE),
-            );
-        }
+        picture(painter, key, i, color);
     }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(7),
-        Stroke::new(1.0_f32, HAIRLINE),
-        egui::StrokeKind::Inside,
-    );
-    changed
-}
-
-/// Segmented text selector; returns the newly selected index if it changed.
-pub fn segmented(ui: &mut egui::Ui, id: &str, labels: &[&str], selected: usize) -> Option<usize> {
-    // Cells size to their text so long labels (MOOG) never overflow
-    let widths: Vec<f32> = labels
-        .iter()
-        .map(|l| (l.len() as f32 * 9.0 + 26.0).max(36.0))
-        .collect();
-    let cell_h = 24.0;
-    let total: f32 = widths.iter().sum();
-    let (rect, _) = ui.allocate_exact_size(vec2(total, cell_h), Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(7), INSET);
-
-    let mut result = None;
-    let mut cx = rect.left();
-    for (i, label) in labels.iter().enumerate() {
-        let cell_rect = Rect::from_min_size(pos2(cx, rect.top()), vec2(widths[i], cell_h));
-        cx += widths[i];
-        let response = ui.interact(cell_rect, ui.id().with((id, i)), Sense::click());
-        let is_selected = i == selected;
-        if response.clicked() && !is_selected {
-            result = Some(i);
-        }
-        if is_selected {
-            brass_key(&painter, cell_rect.shrink(2.0), 5.0);
-        }
-        let color = if is_selected {
-            TOUCH_INK
-        } else if response.hovered() {
-            WELL_TXT_HOVER
-        } else {
-            WELL_TXT
-        };
-        painter.text(
-            cell_rect.center(),
-            Align2::CENTER_CENTER,
-            *label,
-            FontId::proportional(13.0),
-            color,
-        );
-        if i > 0 && !is_selected {
-            painter.line_segment(
-                [
-                    pos2(cell_rect.left(), cell_rect.top() + 6.0),
-                    pos2(cell_rect.left(), cell_rect.bottom() - 6.0),
-                ],
-                Stroke::new(1.0_f32, WELL_LINE),
-            );
-        }
-    }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(7),
-        Stroke::new(1.0_f32, HAIRLINE),
-        egui::StrokeKind::Inside,
-    );
-    result
+    pushed
 }
 
 /// Rotary switch in the knob's hand, for the controls the hardware steps
@@ -751,9 +822,8 @@ pub fn rotary_switch(
     selected: usize,
     positions: &[&str],
     worn: bool,
-    compact: bool,
+    dial: &Dial,
 ) -> Option<usize> {
-    let dial = if compact { &SMALL_DIAL } else { &DIAL };
     let n = positions.len().max(1);
     let selected = selected.min(n - 1);
     let (rect, response) = ui.allocate_exact_size(dial.cell, Sense::click_and_drag());
@@ -940,6 +1010,23 @@ pub fn gr_needle_step(pos: &mut f32, vel: &mut f32, target: f32, dt: f32) {
     }
 }
 
+/// A dark well cut into the plate, for a picture of something. Its lip lies
+/// in shadow on the lamp's side and catches the light on the far one.
+pub fn well(painter: &egui::Painter, rect: Rect) {
+    let round = CornerRadius::same(if rect.height() > 40.0 { 10 } else { 7 });
+    let mut lip = Vec::new();
+    path::rounded_rectangle(&mut lip, rect, round.into());
+    let light = PathStroke::new_uv(1.4_f32, |bounds, at| {
+        let far = (at - bounds.min) / bounds.size();
+        match far.x + far.y - 1.0 {
+            shade if shade < 0.0 => Color32::from_black_alpha((shade * -200.0) as u8),
+            light => LAMPLIGHT.gamma_multiply(light * 0.35),
+        }
+    });
+    painter.rect_filled(rect, round, INSET);
+    painter.add(Shape::closed_line(lip, light));
+}
+
 /// A quiet square button for the octave stepper.
 pub fn step_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
@@ -968,52 +1055,6 @@ pub fn step_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
     response
 }
 
-/// A tray of controls under its title.
-pub fn card<R>(
-    ui: &mut egui::Ui,
-    title: &str,
-    plate: Option<&Plate>,
-    fill_width: Option<f32>,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) {
-    let bg_idx = ui.painter().add(Shape::Noop);
-    let inner = egui::Frame::NONE
-        .inner_margin(egui::Margin {
-            left: 12,
-            right: 12,
-            top: 7,
-            bottom: 8,
-        })
-        .show(ui, |ui| {
-            // The card sizes to its content — measured widths only, never
-            // available_width (unbounded inside rows in egui 0.31). A row's
-            // LAST card passes the measured remainder to run flush right.
-            if let Some(w) = fill_width {
-                ui.set_min_width((w - 24.0).max(60.0));
-            }
-            ui.label(legend(title));
-            ui.add_space(3.0);
-            add_contents(ui);
-        });
-    let rect = inner.response.rect;
-    let mut shapes = Vec::with_capacity(4);
-    if let (true, Some(plate)) = (SKY.load(Ordering::Relaxed), plate) {
-        let screen = ui.ctx().screen_rect();
-        let on_plate = |at: Pos2| ((at - screen.min) / screen.size()).to_pos2();
-        let part = Rect::from_min_max(on_plate(rect.min), on_plate(rect.max));
-        let tray = RectShape::filled(rect, CornerRadius::same(12), Color32::WHITE);
-        shapes.push(tray.with_texture(plate.texture.id(), part).into());
-    }
-    shapes.extend(tray_shapes(rect));
-    ui.painter().set(bg_idx, Shape::Vec(shapes));
-}
-
-/// Vertical hairline between subgroups inside a card.
-pub fn vseparator(ui: &mut egui::Ui, height: f32) {
-    // A breath of space, not a line — the grouping reads from the gap
-    let _ = ui.allocate_exact_size(vec2(9.0, height), Sense::hover());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1039,11 +1080,80 @@ mod tests {
             };
             let _ = ctx.run(input, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    knob(ui, "K", &mut value, 0.0, 1.0, 0.5, false, fmt_pct);
+                    knob(
+                        ui,
+                        "K",
+                        &mut value,
+                        0.0,
+                        1.0,
+                        0.5,
+                        false,
+                        fmt_pct,
+                        &SMALL_DIAL,
+                    );
                 });
             });
         }
         value - 0.5
+    }
+
+    /// Dragging the points of an envelope turns the knobs under them, and no
+    /// others; a double-click puts them back.
+    #[test]
+    fn the_points_of_an_envelope_turn_its_knobs() {
+        const INIT: [f32; 4] = [0.5; 4];
+        // The curve's room in a 428 x 128 picture is 396 x 100 at 16, 14
+        let held = pos2(16.0 + 0.28 * 396.0, 14.0 + 50.0);
+        let ctx = egui::Context::default();
+        let (mut turned, mut time) = (INIT, 0.0);
+        let mut frame = |events: Vec<Event>| {
+            time += 0.05;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 200.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                let frame = egui::Frame::NONE;
+                egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                    contour(
+                        ui,
+                        vec2(428.0, 128.0),
+                        CircuitModel::Moog,
+                        &mut turned,
+                        INIT,
+                    );
+                });
+            });
+            turned
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let there = held + vec2(30.0, -20.0);
+        frame(vec![Event::PointerMoved(held)]);
+        frame(vec![button(held, true)]);
+        frame(vec![Event::PointerMoved(there)]);
+        let [attack, decay, sustain, release] = frame(vec![button(there, false)]);
+        assert_eq!([attack, release], [0.5; 2]);
+        assert!(
+            (decay - 0.5 - 30.0 / (0.28 * 396.0)).abs() < 0.01,
+            "{decay}"
+        );
+        assert!((sustain - 0.7).abs() < 0.01, "{sustain}");
+
+        // Long enough for this not to count as one more click
+        for _ in 0..20 {
+            frame(vec![]);
+        }
+        for pressed in [true, false, true, false] {
+            frame(vec![button(there, pressed)]);
+        }
+        assert_eq!(frame(vec![]), INIT);
     }
 
     #[test]
@@ -1080,7 +1190,17 @@ mod tests {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         let page = egui::ScrollArea::vertical().show(ui, |ui| {
                             ui.add_space(100.0);
-                            knob(ui, "K", &mut value, 0.0, 1.0, 0.5, false, fmt_pct);
+                            knob(
+                                ui,
+                                "K",
+                                &mut value,
+                                0.0,
+                                1.0,
+                                0.5,
+                                false,
+                                fmt_pct,
+                                &SMALL_DIAL,
+                            );
                             ui.add_space(600.0);
                         });
                         scrolled = page.state.offset.y;

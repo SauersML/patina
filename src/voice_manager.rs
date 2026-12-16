@@ -4440,7 +4440,7 @@ impl VoiceManager {
 
 /// Turn one of a 909 board's panel knobs. Anything not a 909 knob is
 /// left alone.
-fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
+pub(crate) fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
     match param {
         Param::BdLevel => board.set_bd_level(v),
         Param::BdTune => board.set_bd_tune(v),
