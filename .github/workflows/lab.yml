@@ -1,0 +1,64 @@
+name: lab
+# rack-ranger: Logic's knobs on top of the lens (lab branches only, never merged)
+on:
+  push:
+    branches: ["lab/rack-ranger-knobs-lens"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: uname -m; sw_vers
+      - name: The Audio Unit's tests, the panel's, the table's and the exporter's
+        run: "cargo test --locked --no-default-features --features au --lib -- au:: aupreset:: editor:: pages:: host_params:: logic:: mac_view::"
+      - name: The CLAP's window, through its front door
+        if: "!cancelled()"
+        env:
+          PATINA_PICTURE: ${{ runner.temp }}/face.png
+        run: "cargo test --locked --no-default-features --features plugin,editor --lib --test window -- plugin::"
+      - uses: actions/upload-artifact@v4
+        if: "!cancelled()"
+        with:
+          name: face
+          path: ${{ runner.temp }}/face.png
+      - name: Red when the panel takes the host's place for its own unit
+        if: "!cancelled()"
+        run: |
+          cat > "$RUNNER_TEMP/without.py" <<'PY'
+          import subprocess, sys
+          test = ["cargo", "test", "--locked", "--no-default-features", "--features", "au", "--lib", "--", "the_panel_has_its_knobs"]
+          VIEW = "src/au/cocoa.rs"
+          cases = [
+              ("the panel shows the place", "        from_host(&self.defs[index], value)\n", "        value\n"),
+              ("the panel sets its unit", "        let value = to_host(&self.defs[index], value);\n", ""),
+          ]
+          bad = 0
+          for name, old, new in cases:
+              text = open(VIEW).read()
+              assert text.count(old) == 1, (name, text.count(old))
+              open(VIEW, "w").write(text.replace(old, new))
+              out = subprocess.run(test, capture_output=True, text=True)
+              open(VIEW, "w").write(text)
+              said = (out.stdout + out.stderr).splitlines()
+              red = any("the_panel_has" in l and l.endswith("FAILED") for l in said)
+              why = [said[i + 1][:200] for i, l in enumerate(said[:-1]) if "panicked at" in l] or [l[:200] for l in said if l.startswith("error")]
+              print("RED as it should be" if red else "NOT RED", "|", name, "|", why[:3], flush=True)
+              bad += not red
+          sys.exit(bad)
+          PY
+          python3 "$RUNNER_TEMP/without.py"
+      - name: Apple's validator
+        if: "!cancelled()"
+        run: |
+          set -o pipefail
+          PROFILE=dev scripts/bundle-au.sh --validate | tee "$RUNNER_TEMP/auval.txt"
+          grep -A6 -E "Name: (Filter Cutoff|Amp Attack|Oscillator Detune)" "$RUNNER_TEMP/auval.txt" || true
