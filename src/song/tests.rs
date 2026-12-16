@@ -113,17 +113,20 @@ fn scoped_automation_must_land_on_its_track() {
     assert!(parse_song(&format!("{head}automate noise\n0.1\n")).is_ok());
 }
 
-/// The live player puts a note on the exact sample a bounce does.
-#[test]
-fn the_live_player_is_sample_accurate() {
-    let sr = 48_000.0;
+/// Where the live player starts two notes half a second apart, in samples,
+/// when its cue comes at sample `cue_at`.
+fn live_starts(cue_at: Option<usize>) -> Vec<usize> {
     // the second note starts at 0.5 s, the first having let go
     let song = parse_song("bpm 120\ngate 0.5\ntrack a\nA4:1 C5:1\n").unwrap();
-    let mut vm = VoiceManager::new(sr, 4);
+    let mut vm = VoiceManager::new(48_000.0, 4);
     let mut player = Player::new(&mut vm, song);
+    let cue = player.cue();
     let mut starts = Vec::new();
     let mut held = false;
     for frame in 0..2 * 48_000 {
+        if cue_at == Some(frame) {
+            cue.store(true, Ordering::Relaxed);
+        }
         player.step(&mut vm);
         let now = vm.voices.iter().any(|v| v.is_held());
         if now && !held {
@@ -132,8 +135,20 @@ fn the_live_player_is_sample_accurate() {
         held = now;
         vm.render_next();
     }
-    let lead_in = (LEAD_IN_S * sr as f64) as usize;
-    assert_eq!(starts, [lead_in, lead_in + 24_000]);
+    starts
+}
+
+/// The live player puts a note on the exact sample a bounce does: counted
+/// from its cue, or from the end of the wait when none comes in time. A cue
+/// before the headphones are awake waits for them.
+#[test]
+fn the_live_player_is_sample_accurate() {
+    assert_eq!(live_starts(Some(30_001)), [30_001, 54_001]);
+    let awake = (WAKE_S * 48_000.0) as usize;
+    assert_eq!(live_starts(Some(10_001)), [awake, awake + 24_000]);
+    let lead_in = (LEAD_IN_S * 48_000.0) as usize;
+    assert_eq!(live_starts(None), [lead_in, lead_in + 24_000]);
+    assert_eq!(live_starts(Some(lead_in + 5_000)), [lead_in, lead_in + 24_000]);
 }
 
 #[test]
