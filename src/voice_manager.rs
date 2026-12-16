@@ -542,17 +542,25 @@ pub struct ChannelMix {
     pub gain: f32,
     pub pan: f32,
     /// The sends into the spring, the echo, the reverb, the chorus and the
-    /// granular send engine. They land at once: a send thrown open on a hit
-    /// has all of the hit in it.
+    /// granular send engine: where they are set, and where they stand on
+    /// their way there.
     sends: [f32; 5],
+    cur_sends: [f32; 5],
+    /// When a note last started on this track, or on one of this bus's, in
+    /// samples rendered.
+    struck: u64,
+    /// A guitar or a violin plays here, or on this bus. Its strokes are sent
+    /// ahead of their beat, so the desk can't tell when one starts, and the
+    /// sends jump.
+    strokes: bool,
     pub duck: f32,
     duck_times: DuckTimes,
     cur_gain: f32,
     cur_pan: f32,
     /// Fired by the kick, the listed hits, and every key at full depth.
     duck_env: DuckEnv,
-    /// Nothing has sounded on this channel yet. While that holds, a fader
-    /// or pan move lands where it is set instead of gliding there from
+    /// Nothing has sounded on this channel yet. While that holds, a fader,
+    /// pan or send move lands where it is set instead of gliding there from
     /// unity: the de-zipper is for moves under sound, and gliding from 1
     /// let a kit track's first hit (`gain=0.2`, or `gain=0` meant to mute
     /// it) through at full level. A strip first set after its channel has
@@ -800,12 +808,20 @@ impl ChannelLfo {
     }
 }
 
+/// A send set this soon after a note's start belongs to that note, s. (A note
+/// goes out ahead of its beat where it plays off a worn tape, by 27 ms at most
+/// for its track's and as much again for its bus's.)
+const WITH_A_NOTE_S: f32 = 0.06;
+
 impl ChannelMix {
     fn new(sample_rate: f32) -> Self {
         ChannelMix {
             gain: 1.0,
             pan: 0.0,
             sends: [0.0; 5],
+            cur_sends: [0.0; 5],
+            struck: 0,
+            strokes: false,
             duck: 0.0,
             duck_times: DuckTimes {
                 attack_step: 0.0,
@@ -843,6 +859,24 @@ impl ChannelMix {
             mono_below: crate::inserts::MonoBelow::new(sample_rate),
             held_open: false,
         }
+    }
+
+    /// Set a send (in `sends`' order) at the sample `now`. Under a held sound
+    /// it glides, or the room would ring with the click. Set together with a
+    /// note it lands: that note's attack is what a throw on the beat is for,
+    /// and it covers the step.
+    fn set_send(&mut self, i: usize, value: f32, now: u64, sample_rate: f32) {
+        self.sends[i] = value;
+        let since = now.saturating_sub(self.struck) as f32;
+        if self.fresh || self.strokes || since < WITH_A_NOTE_S * sample_rate {
+            self.cur_sends[i] = value;
+        }
+    }
+
+    /// A note starts at the sample `now`: a send still on its way lands.
+    fn land_sends(&mut self, now: u64) {
+        self.struck = now;
+        self.cur_sends = self.sends;
     }
 
     /// Put the strip's compressor in at `threshold` dBFS (0 = out).
@@ -1236,7 +1270,7 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
         bus.0 += room.0 * amount;
         bus.1 += room.1 * amount;
     };
-    let [spring, echo, reverb, chorus, gran] = m.sends;
+    let [spring, echo, reverb, chorus, gran] = m.cur_sends;
     tap(&mut sends.spring, spring);
     tap(&mut sends.echo, echo);
     tap(&mut sends.reverb, reverb);
@@ -2121,6 +2155,7 @@ impl VoiceManager {
             eq.set(knob, value);
             return;
         }
+        let now = self.samples_rendered;
         let m = self.strip_mut(channel);
         fn dist(m: &mut ChannelMix, sr: f32) -> &mut crate::inserts::Dist {
             m.dist
@@ -2152,11 +2187,11 @@ impl VoiceManager {
                 }
             }
             P::MonoBelow => m.mono_below.set(value, m.fresh),
-            P::SpringSend => m.sends[0] = value,
-            P::EchoSend => m.sends[1] = value,
-            P::ReverbSend => m.sends[2] = value,
-            P::ChorusSend => m.sends[3] = value,
-            P::GranSend => m.sends[4] = value,
+            P::SpringSend => m.set_send(0, value, now, sr),
+            P::EchoSend => m.set_send(1, value, now, sr),
+            P::ReverbSend => m.set_send(2, value, now, sr),
+            P::ChorusSend => m.set_send(3, value, now, sr),
+            P::GranSend => m.set_send(4, value, now, sr),
             P::DuckAmount => m.duck = value,
             P::DuckRelease => m.duck_times.decay = duck_decay_for(value, sr),
             P::DuckAttack => {
@@ -2787,14 +2822,34 @@ impl VoiceManager {
         }
     }
 
+    /// A note starts on `channel`: from its first one on, the channel's fader
+    /// moves glide, and the sends of its strip and of its bus's land.
+    fn note_starts(&mut self, channel: u16) {
+        self.sounded.insert(channel, ());
+        let now = self.samples_rendered;
+        if let Some(m) = self.channel_mix.get_mut(&channel) {
+            m.fresh = false;
+            m.land_sends(now);
+        }
+        let bus = bus_of(&self.buses, channel);
+        if let Some(m) = bus.and_then(|bus| self.channel_mix.get_mut(&bus)) {
+            m.land_sends(now);
+        }
+    }
+
+    /// A guitar or a violin plays on `channel` (`ChannelMix::strokes`).
+    fn plays_strokes(&mut self, channel: u16) {
+        for ch in [Some(channel), bus_of(&self.buses, channel)].into_iter().flatten() {
+            if let Some(m) = self.channel_mix.get_mut(&ch) {
+                m.strokes = true;
+            }
+        }
+    }
+
     /// One pick on a slice track (`slice=N`): a tape head on that slice,
     /// keying any strip ducked off this track as a note-on would.
     pub fn slice_on(&mut self, channel: u16, hit: &crate::sampler::SliceHit) {
-        if self.sounded.insert(channel, ()).is_none() {
-            if let Some(m) = self.channel_mix.get_mut(&channel) {
-                m.fresh = false;
-            }
-        }
+        self.note_starts(channel);
         for m in self.channel_mix.values_mut() {
             m.key_duck(|k| k.key.hears(channel, hit.note));
         }
@@ -2809,11 +2864,7 @@ impl VoiceManager {
     pub fn note_on_channel(&mut self, note: u8, velocity: f32, channel: u16) {
         // A tuned note's cents (0 in 12-TET)
         let cents = self.take_tune(channel, note);
-        // From its first note on, a channel's fader moves glide
-        self.sounded.insert(channel, ());
-        if let Some(m) = self.channel_mix.get_mut(&channel) {
-            m.fresh = false;
-        }
+        self.note_starts(channel);
         // `duck_from=` keys: any strip keyed off this channel's notes
         for m in self.channel_mix.values_mut() {
             m.key_duck(|k| k.key.hears(channel, note));
@@ -3126,6 +3177,7 @@ impl VoiceManager {
     /// `ahead`: seconds until it is due (a song sends them early); `at`:
     /// the song time it is due, s (part of a note's identity).
     pub fn guitar_event(&mut self, channel: u16, ev: &crate::guitar::GtrEvent, ahead: f64, at: f64) {
+        self.plays_strokes(channel);
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 inst.guitar_event(ev, ahead, at);
@@ -3141,6 +3193,7 @@ impl VoiceManager {
 
     /// A violin track's event (src/strings/violin.rs): bowing, fingers, pizz, vibrato.
     pub fn violin_event(&mut self, channel: u16, ev: &crate::strings::violin::VlnEvent, ahead: f64, at: f64) {
+        self.plays_strokes(channel);
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 inst.violin_event(ev, ahead, at);
@@ -4044,13 +4097,16 @@ impl VoiceManager {
             }
         }
 
-        // Advance every mixer strip once per sample: smoothed gain and pan
-        // (no zipper under automation), duck envelopes breathing back
+        // Advance every mixer strip once per sample: smoothed gain, pan and
+        // sends (no zipper under automation), duck envelopes breathing back
         let knob_k = self.knob_smooth_k;
         let beat = self.song_beat;
         for m in self.channel_mix.values_mut() {
             m.cur_gain += (m.gain - m.cur_gain) * knob_k;
             m.cur_pan += (m.pan - m.cur_pan) * knob_k;
+            for (cur, to) in m.cur_sends.iter_mut().zip(m.sends) {
+                *cur = crate::smoothing::flush(*cur + (to - *cur) * knob_k);
+            }
             // an onset key hears its source's last whole sample
             let taps = &self.taps;
             m.key_duck(|k| {
