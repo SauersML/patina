@@ -74,15 +74,29 @@ fn beta_2_18_cdf(x: f64) -> f64 {
     (integral * 342.0).clamp(0.0, 1.0)
 }
 
+/// Sum of products, sixteen running sums side by side: one running sum has
+/// to wait for every addition before the next can start.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let (a, b) = (a.chunks_exact(16), b.chunks_exact(16));
+    let rest: f32 = a.remainder().iter().zip(b.remainder()).map(|(x, y)| x * y).sum();
+    let mut sums = [0.0f32; 16];
+    for (x, y) in a.zip(b) {
+        for i in 0..16 {
+            sums[i] += x[i] * y[i];
+        }
+    }
+    sums.iter().sum::<f32>() + rest
+}
+
 /// Decimate by an integer factor behind a Blackman-windowed sinc.
 pub(crate) fn decimate(x: &[f32], factor: usize) -> Vec<f32> {
     if factor <= 1 {
         return x.to_vec();
     }
     let taps = 32 * factor + 1;
-    let half = (taps / 2) as isize;
+    let half = taps / 2;
     let fc = 0.45 / factor as f64; // cycles per input sample
-    let h: Vec<f64> = (0..taps)
+    let h: Vec<f32> = (0..taps)
         .map(|n| {
             let m = n as f64 - half as f64;
             let sinc = if m == 0.0 {
@@ -92,23 +106,20 @@ pub(crate) fn decimate(x: &[f32], factor: usize) -> Vec<f32> {
             };
             let w = 0.42 - 0.5 * (2.0 * std::f64::consts::PI * n as f64 / (taps - 1) as f64).cos()
                 + 0.08 * (4.0 * std::f64::consts::PI * n as f64 / (taps - 1) as f64).cos();
-            sinc * w
+            (sinc * w) as f32
         })
         .collect();
-    let out_len = x.len() / factor;
-    let mut y = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let c = (i * factor) as isize;
-        let mut acc = 0.0f64;
-        for (n, &hn) in h.iter().enumerate() {
-            let k = c + n as isize - half;
-            if k >= 0 && (k as usize) < x.len() {
-                acc += hn * x[k as usize] as f64;
+    (0..x.len() / factor)
+        .map(|i| {
+            let c = i * factor;
+            if c >= half && c + half < x.len() {
+                return dot(&x[c - half..=c + half], &h);
             }
-        }
-        y.push(acc as f32);
-    }
-    y
+            // at the ends the filter hangs over into silence
+            let k = |n: usize| (c + n).checked_sub(half).and_then(|k| x.get(k));
+            (0..taps).filter_map(|n| k(n).map(|v| h[n] * v)).sum()
+        })
+        .collect()
 }
 
 /// A dip of d': its refined lag (samples at the analysis rate) and depth.
@@ -205,11 +216,7 @@ pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
             let (p, q) = (base - a, base + b);
             let mut r = 0.0f32;
             if inside {
-                let xs = &y[p as usize..p as usize + w];
-                let ys = &y[q as usize..q as usize + w];
-                for i in 0..w {
-                    r += xs[i] * ys[i];
-                }
+                r = dot(&y[p as usize..p as usize + w], &y[q as usize..q as usize + w]);
             } else {
                 for i in 0..w as isize {
                     let (u, v) = (p + i, q + i);
@@ -332,93 +339,81 @@ pub fn track_range(x: &[f32], rate: f32, fmin: f64, fmax: f64) -> PitchTrack {
     let ln = |p: f64| p.max(1e-300).ln();
     let stay = ln(1.0 - SWITCH_PROB);
     let switch = ln(SWITCH_PROB);
+    // Every move of k bins: the bins it can arrive in, and its log chance
+    // into each of them.
+    let bins = n_bins as isize;
+    let moves: Vec<(isize, std::ops::Range<usize>, Vec<f64>)> = (-half..=half)
+        .map(|k| {
+            let into = k.max(0) as usize..(bins + k.min(0)).max(0) as usize;
+            let chance = |to: usize| tri[(k + half) as usize] / row_norm[(to as isize - k) as usize];
+            (k, into.clone(), into.map(|to| ln(chance(to))).collect())
+        })
+        .collect();
     let ns = 2 * n_bins;
-    let mut score = vec![f64::NEG_INFINITY; ns];
-    let mut next = vec![f64::NEG_INFINITY; ns];
-    let mut back: Vec<u16> = vec![0; ns * n_frames];
-    let obs = |j: usize, s: usize, voiced_obs: &[f64]| -> f64 {
-        if s < n_bins {
-            voiced_obs[s]
-        } else {
-            ln((1.0 - vprob[j]) / n_bins as f64)
-        }
-    };
-    let mut voiced_obs = vec![0.0f64; n_bins];
-    let fill_obs = |j: usize, vo: &mut [f64]| {
-        for v in vo.iter_mut() {
-            *v = 0.0;
-        }
+    // a frame's log chances: every voiced bin without a candidate, every
+    // unvoiced bin, and the bins that have one (candidates run from high to
+    // low pitch, so two in one bin are neighbours)
+    let nothing = ln(0.0);
+    let unvoiced = |j: usize| ln((1.0 - vprob[j]) / n_bins as f64);
+    let heard = |j: usize| {
+        let mut v: Vec<(usize, f64)> = Vec::new();
         for &(f, p, _) in &cands[j] {
-            if let Some(b) = bin_of(f) {
-                vo[b] += p;
+            let Some(b) = bin_of(f) else { continue };
+            match v.last_mut() {
+                Some(last) if last.0 == b => last.1 += p,
+                _ => v.push((b, p)),
             }
         }
-        for v in vo.iter_mut() {
-            *v = ln(*v);
-        }
+        v.into_iter().map(|(b, p)| (b, ln(p)))
     };
+    let mut score = vec![f64::NEG_INFINITY; ns];
+    let mut back: Vec<u16> = vec![0; ns * n_frames];
     if n_frames > 0 {
-        fill_obs(0, &mut voiced_obs);
-        for s in 0..ns {
-            score[s] = ln(1.0 / ns as f64) + obs(0, s, &voiced_obs);
+        let start = ln(1.0 / ns as f64);
+        score[..n_bins].fill(start + nothing);
+        score[n_bins..].fill(start + unvoiced(0));
+        for (b, p) in heard(0) {
+            score[b] = start + p;
         }
     }
+    // the best way into each bin from a voiced one, and from an unvoiced
+    // one: its score and the bins moved (as wide as the score, so that the
+    // loop below vectorizes)
+    let mut ways = [(); 2].map(|_| (vec![0.0f64; n_bins], vec![0i64; n_bins]));
     for j in 1..n_frames {
-        fill_obs(j, &mut voiced_obs);
+        for ((best, moved), from) in ways.iter_mut().zip(score.chunks_exact(n_bins)) {
+            best.fill(f64::NEG_INFINITY);
+            for (k, into, chance) in &moves {
+                let from = &from[(into.start as isize - k) as usize..];
+                let to = best[into.clone()].iter_mut().zip(&mut moved[into.clone()]);
+                for (((best, moved), from), chance) in to.zip(from).zip(chance) {
+                    let s = from + chance;
+                    let better = s > *best;
+                    *best = if better { s } else { *best };
+                    *moved = if better { *k as i64 } else { *moved };
+                }
+            }
+        }
+        let [(v, v_moved), (u, u_moved)] = &ways;
+        let back = &mut back[j * ns..(j + 1) * ns];
+        let hiss = unvoiced(j);
         for to in 0..n_bins {
-            // best predecessor among the voiced and the unvoiced copies
-            let mut best = f64::NEG_INFINITY;
-            let mut arg = 0u16;
-            for k in -half..=half {
-                let from = to as isize - k;
-                if from < 0 || from >= n_bins as isize {
-                    continue;
-                }
-                let from = from as usize;
-                let t = ln(tri[(k + half) as usize] / row_norm[from]);
-                let v = score[from] + t + stay;
-                if v > best {
-                    best = v;
-                    arg = from as u16;
-                }
-                let u = score[from + n_bins] + t + switch;
-                if u > best {
-                    best = u;
-                    arg = (from + n_bins) as u16;
-                }
-            }
-            next[to] = best + obs(j, to, &voiced_obs);
-            back[j * ns + to] = arg;
-            // the unvoiced copy of the same bin
-            let to_u = to + n_bins;
-            let mut best_u = f64::NEG_INFINITY;
-            let mut arg_u = 0u16;
-            for k in -half..=half {
-                let from = to as isize - k;
-                if from < 0 || from >= n_bins as isize {
-                    continue;
-                }
-                let from = from as usize;
-                let t = ln(tri[(k + half) as usize] / row_norm[from]);
-                let v = score[from] + t + switch;
-                if v > best_u {
-                    best_u = v;
-                    arg_u = from as u16;
-                }
-                let u = score[from + n_bins] + t + stay;
-                if u > best_u {
-                    best_u = u;
-                    arg_u = (from + n_bins) as u16;
-                }
-            }
-            next[to_u] = best_u + obs(j, to_u, &voiced_obs);
-            back[j * ns + to_u] = arg_u;
+            let from_v = (to as i64 - v_moved[to]) as u16;
+            let from_u = (to as i64 - u_moved[to]) as u16 + n_bins as u16;
+            let pick = |v: f64, u: f64| if u > v { (u, from_u) } else { (v, from_v) };
+            (score[to], back[to]) = pick(v[to] + stay, u[to] + switch);
+            (score[to + n_bins], back[to + n_bins]) = pick(v[to] + switch, u[to] + stay);
+            score[to + n_bins] += hiss;
+        }
+        let mut seen = heard(j).peekable();
+        // from the top bin down, as the candidates come
+        for to in (0..n_bins).rev() {
+            let p = seen.next_if(|c| c.0 == to).map_or(nothing, |c| c.1);
+            score[to] += p;
         }
         // keep scores bounded
-        let m = next.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-        for s in 0..ns {
-            score[s] = next[s] - m;
-        }
+        let m = score.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        score.iter_mut().for_each(|s| *s -= m);
     }
     let mut path = vec![0usize; n_frames];
     if n_frames > 0 {
