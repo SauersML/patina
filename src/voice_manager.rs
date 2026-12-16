@@ -2974,21 +2974,21 @@ impl VoiceManager {
         }
     }
 
-    /// The panel keyboard's key-up. Channel 0's key stack hears it first
-    /// (a mono panel may slur back to a key still down); otherwise the
-    /// note lets go on every channel holding it.
+    /// The panel keyboard's key-up: it ends what `note_on` started, and no
+    /// note of a song playing along.
     pub fn note_off(&mut self, note: u8) {
-        if !self.key_up(note, 0) {
-            // (a voice played by id answers to its id alone)
-            self.release_note(note, |ch| !is_osc_channel(ch));
-        }
+        self.note_off_channel(note, 0);
     }
 
-    /// Lift the pedal and every key: MIDI's all-notes-off.
+    /// Lift the pedal and every key, a playing song's too: MIDI's
+    /// all-notes-off.
     pub fn all_notes_off(&mut self) {
         self.set_sustain_pedal(false);
         for note in 0..128 {
-            self.note_off(note);
+            if !self.key_up(note, 0) {
+                // (a voice played by id answers to its id alone)
+                self.release_note(note, |ch| !is_osc_channel(ch));
+            }
         }
     }
 
