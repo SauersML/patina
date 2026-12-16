@@ -1069,6 +1069,178 @@ mod tests {
         }
     }
 
+    /// `N` samples side by side, each adding its lanes in the order `run` does.
+    #[inline(always)]
+    fn across<const N: usize>(acc: &Sums, out: &mut [f32; BLOCK]) {
+        for (o, a) in out.chunks_exact_mut(N).zip(acc.chunks_exact(N)) {
+            let mut two = [[0.0f32; N]; L / 2];
+            for (q, two) in two.iter_mut().enumerate() {
+                for (two, a) in two.iter_mut().zip(a) {
+                    *two = a[q] + a[q + L / 2];
+                }
+            }
+            let mut s = [0.0f32; N];
+            for two in &two {
+                for (s, v) in s.iter_mut().zip(two) {
+                    *s += v;
+                }
+            }
+            for (o, s) in o.iter_mut().zip(&s) {
+                *o += s;
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn as_now(acc: &Sums, out: &mut [f32; BLOCK]) {
+        for (o, a) in out.iter_mut().zip(acc) {
+            let mut s = 0.0;
+            for q in 0..L / 2 {
+                s += a[q] + a[q + L / 2];
+            }
+            *o += s;
+        }
+    }
+
+    /// Halves onto halves: fewest steps, other bits.
+    #[inline(always)]
+    fn folded(acc: &Sums, out: &mut [f32; BLOCK]) {
+        for (o, a) in out.iter_mut().zip(acc) {
+            let e: [f32; 8] = std::array::from_fn(|q| a[q] + a[q + 8]);
+            let f: [f32; 4] = std::array::from_fn(|q| e[q] + e[q + 4]);
+            *o += (f[0] + f[2]) + (f[1] + f[3]);
+        }
+    }
+
+    macro_rules! sums {
+        ($($name:ident, $wide:ident: $f:expr;)*) => {$(
+            #[inline(never)]
+            fn $name(acc: &Sums, out: &mut [f32; BLOCK]) { $f(acc, out) }
+            #[cfg(target_arch = "x86_64")]
+            #[target_feature(enable = "avx2")]
+            #[inline(never)]
+            fn $wide(acc: &Sums, out: &mut [f32; BLOCK]) { $f(acc, out) }
+        )*};
+    }
+    sums! {
+        now_1, now_2: as_now;
+        four_1, four_2: across::<4>;
+        eight_1, eight_2: across::<8>;
+        sixteen_1, sixteen_2: across::<16>;
+        folded_1, folded_2: folded;
+    }
+
+    /// Median ns of one call, told its number in a batch of 50.
+    fn clock(mut f: impl FnMut(usize)) -> f64 {
+        let mut all: Vec<f64> = (0..801)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                for i in 0..50 {
+                    f(i);
+                }
+                t.elapsed().as_nanos() as f64 / 50.0
+            })
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all[400]
+    }
+
+    #[test]
+    fn where_an_answer_goes() {
+        use std::hint::black_box as bb;
+        let (sr, preset) = (48000.0, Preset::Grand);
+        let board = Board::new(preset, 18_000.0);
+        let (anvil, mut desk) = (Anvil::new(sr), Desk::default());
+        let mut rng = Rng::new(5);
+        let x: [f32; BLOCK] = std::array::from_fn(|_| 0.3 * rng.bipolar());
+        let mut keys: Vec<Key> = (21..=108)
+            .map(|midi| {
+                let hz = 440.0 * 2f64.powf((midi as f64 - 69.0) / 12.0);
+                let set = Setup { hz, detune: 1.0, decay: 1.0, corda: 0.0 };
+                Key::new(midi, key_scale(midi, preset), set, preset, &board, &anvil, &mut desk, sr)
+            })
+            .collect();
+        let mut out = [0.0f32; BLOCK];
+        for _ in 0..300 {
+            for k in &mut keys {
+                k.answer(Some(&x), 0.0, &mut out);
+            }
+        }
+        let groups: usize = keys.iter().map(|k| k.symp.w.len()).sum();
+        println!("{} keys, {groups} groups", keys.len());
+        for round in 1..=2 {
+            println!("round {round}, ns");
+            for (name, x) in [("driven", Some(&x)), ("ringing on", None)] {
+                for midi in [30usize, 46, 70] {
+                    let k = &mut keys[midi - 21];
+                    let n = k.symp.w.len();
+                    // set back at the start of every batch, or what rings on
+                    // would be gone before the clock has finished
+                    let start = k.symp.z.clone();
+                    let whole = clock(|at| {
+                        if at == 0 {
+                            k.symp.z.copy_from_slice(&start);
+                            k.symp.live.fill(true);
+                        }
+                        k.answer(bb(x), 0.0, bb(&mut out))
+                    });
+                    let mut acc = [[0.0f32; L]; BLOCK];
+                    let loops = clock(|at| {
+                        if at == 0 {
+                            k.symp.z.copy_from_slice(&start);
+                            acc = [[0.0; L]; BLOCK];
+                        }
+                        for i in 0..n {
+                            let (w, g) = (&k.symp.w[i], &k.symp.g[i]);
+                            turn(&mut k.symp.z[i], (&w.0, &w.1), bb(x).map(|x| (x, g)), &mut acc);
+                        }
+                    });
+                    k.symp.z.copy_from_slice(&start);
+                    k.symp.live.fill(true);
+                    println!("  {name:<10} key {midi}, {n} groups: answer {whole:6.0}, its loops {loops:6.0}, the rest {:6.0}", whole - loops);
+                }
+            }
+            let mut acc: Sums = std::array::from_fn(|_| std::array::from_fn(|_| rng.bipolar()));
+            println!("  zeroing the sums {:.0}", clock(|_| *bb(&mut acc) = [[0.0; L]; BLOCK]));
+            acc = std::array::from_fn(|_| std::array::from_fn(|_| rng.bipolar()));
+            let mut bus = [[0.0f32; BLOCK]; 2];
+            println!(
+                "  two buses {:.0}",
+                clock(|_| {
+                    let (t, bus, out) = (bb(0.3f32), bb(&mut bus), bb(&out));
+                    for i in 0..BLOCK {
+                        bus[0][i] += out[i] * (1.0 - t);
+                        bus[1][i] += out[i] * t;
+                    }
+                })
+            );
+            type Sum = fn(&Sums, &mut [f32; BLOCK]);
+            let ways: [(&str, Sum); 5] = [("as now", now_1), ("4 samples", four_1), ("8 samples", eight_1), ("16 samples", sixteen_1), ("folded", folded_1)];
+            let mut first = [0.0f32; BLOCK];
+            now_1(&acc, &mut first);
+            for (name, f) in ways {
+                let mut o = [0.0f32; BLOCK];
+                f(&acc, &mut o);
+                let same = o.map(f32::to_bits) == first.map(f32::to_bits);
+                println!("  sum {name:<10} {:4.0}  {}", clock(|_| f(bb(&acc), bb(&mut o))), if same { "same bits" } else { "other bits" });
+            }
+            #[cfg(target_arch = "x86_64")]
+            if std::is_x86_feature_detected!("avx2") {
+                macro_rules! wide {
+                    ($($name:literal $f:ident)*) => {$({
+                        let mut o = [0.0f32; BLOCK];
+                        // SAFETY: the feature is there
+                        unsafe { $f(&acc, &mut o) };
+                        let same = o.map(f32::to_bits) == first.map(f32::to_bits);
+                        let ns = clock(|_| unsafe { $f(bb(&acc), bb(&mut o)) });
+                        println!("  AVX2 sum {:<10} {ns:4.0}  {}", $name, if same { "same bits" } else { "other bits" });
+                    })*};
+                }
+                wide!("as now" now_2 "4 samples" four_2 "8 samples" eight_2 "16 samples" sixteen_2 "folded" folded_2);
+            }
+        }
+    }
+
     /// The modes of a family reproduce the coupled equations they came from:
     /// a blow on three strings, integrated step by step, against the sum.
     #[test]

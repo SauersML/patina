@@ -1,0 +1,92 @@
+name: hare whole songs
+# A throwaway: what is most expensive in whole songs, where the piano's answering
+# strings spend their time, and its new hammers on Apple Silicon. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-whole"]
+permissions: { contents: read }
+concurrency: { group: hare-whole, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  MAIN: 5169b14b5d049fc8cb45e1e5c650ebd170c42998
+  TRAIN: eb51afd6f4ce835cbc552e02e5e0ae4d43eaaa91
+  ONE: 6e4340221eb45d3e88038837af75171f5444f3ac
+  ROWS: 4fe2a8c03c4990be43a26e55c2607cf19619bcd4
+  WATCH: 610b32428834cfcb34c626b258a387a25394faaf
+jobs:
+  songs:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: A profiler
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          sudo apt-get update -q
+          sudo apt-get install -y -q linux-tools-common linux-tools-generic "linux-tools-$(uname -r)" > ../apt.txt 2>&1 ||
+            sudo apt-get install -y -q linux-tools-generic > ../apt.txt 2>&1 || tail -5 ../apt.txt
+          PERF=$(ls /usr/lib/linux-tools/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | tail -1)
+          if sudo "$PERF" record -q -e cpu-clock -F 499 -k CLOCK_MONOTONIC -o /tmp/try.data -- sha256sum "$PERF" &&
+             sudo "$PERF" script -i /tmp/try.data --no-demangle -F time,ip,sym,symoff,dso | head -3; then
+            echo "PERF=$PERF" >> "$GITHUB_ENV"
+          else
+            echo "no profiler here: times only"
+          fi
+      - name: The coming train, or main if it does not build
+        env: { CARGO_PROFILE_RELEASE_DEBUG: line-tables-only }
+        run: |
+          for c in $TRAIN $MAIN; do
+            git worktree add -q --detach "../t-$c" $c
+            cp lab/whole.rs "../t-$c/examples/"
+            if (cd "../t-$c" && cargo build --release --no-default-features --example whole 2>&1 | tail -15; exit "${PIPESTATUS[0]}"); then
+              echo "playing $c"; echo "TREE=$PWD/../t-$c" >> "$GITHUB_ENV"; exit 0
+            fi
+          done
+          exit 1
+      - name: Every song
+        run: cd "$TREE" && python3 "$GITHUB_WORKSPACE/lab/whole.py" target/release/examples/whole $PERF
+
+  answers:
+    strategy:
+      fail-fast: false
+      matrix: { on: [macos-latest, ubuntu-24.04, ubuntu-24.04-arm] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 80
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build needs on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev pkg-config > /dev/null
+      - name: Where an answer goes
+        run: |
+          sysctl -n machdep.cpu.brand_string 2>/dev/null || { lscpu | grep 'Model name'; grep -o -w -m1 avx2 /proc/cpuinfo || echo "no avx2"; }
+          cargo test --release --no-default-features --lib -- where_an_answer_goes modes_turn_the_same --nocapture --test-threads 1 > ../answer.txt 2>&1 || { tail -40 ../answer.txt; exit 1; }
+          sed -n '/^running/,$p' ../answer.txt
+      - name: Ten piano keys, the loop as it was, one row, two rows, and two with the new hammers
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          for t in was one two ham; do git worktree add -q --detach "../$t" $WATCH; done
+          for t in one:$ONE two:$ROWS ham:$ROWS; do
+            git diff $MAIN "${t#*:}" -- src/piano/string.rs | git -C "../${t%%:*}" apply --3way
+          done
+          cp lab/hammer.rs ../ham/src/
+          for t in one two ham; do echo "$t"; git -C "../$t" diff HEAD --stat; done
+          ten() { (cd "../$1" && CARGO_TARGET_DIR=$PWD/target cargo test --release --no-default-features --lib "${@:2}" 2>&1); }
+          for t in was one two ham; do ten $t --no-run | tail -1; done
+          n=0
+          for t in was one two ham ham two one was; do n=$((n + 1))
+            echo "== $n $t"; ten $t -- where_ten_keys_go --nocapture > ../ten-$n.txt || { tail -20 ../ten-$n.txt; exit 1; }
+            grep -E '^(Grand|Felt)|^round|^ *[0-9]+ +[0-9]+ |passed' ../ten-$n.txt
+          done
+      - name: The piano's tests on the commit itself
+        if: runner.os == 'macOS' && !cancelled()
+        run: |
+          git worktree add -q --detach ../land $ROWS
+          cd ../land && cargo test --lib -- piano:: 2>&1 | grep -E '^test |^error|^warning: unused|panicked' -A3
