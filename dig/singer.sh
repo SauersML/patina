@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# What listens to a bus, and the duck that follows a level: the new tests on the old engine and on the new one,
+# every test on the new one, and the songs with a duck_from= before and after, to the bit.
+#   JOBS=4 bash dig/singer.sh WORKDIR     in a clone of this branch; writes WORKDIR/result.txt
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(git -C "$HERE" rev-parse --show-toplevel)
+W=${1:-$REPO/../singer-work}; mkdir -p "$W/songs"; W=$(cd "$W" && pwd)
+export CARGO_BUILD_JOBS=${JOBS:-4}
+OUT="$W/result.txt"; : > "$OUT"
+say() { echo "$*" | tee -a "$OUT"; }
+source "$HERE/commits.sh"
+tree() { [ -d "$W/$1" ] || git -C "$REPO" worktree add -q --detach --force "$W/$1" "$2"; }
+tests() { # name, filter
+  (cd "$W/$1" && CARGO_TARGET_DIR="$W/target-$1" cargo test --no-default-features --lib -- $2 --test-threads "${JOBS:-4}") > "$W/$1-tests.log" 2>&1
+  say "$1: $(grep '^test result' "$W/$1-tests.log" || echo 'DID NOT RUN')"
+  grep '^test .*FAILED$' "$W/$1-tests.log" | tee -a "$OUT"
+  grep -A12 '^error' "$W/$1-tests.log" | head -80 | tee -a "$OUT"
+  grep -A2 'panicked at' "$W/$1-tests.log" | grep -v '^--\|RUST_BACKTRACE' | sed 's/^/    /' | head -40 | tee -a "$OUT"
+}
+
+# the new one first: it says whether anything compiles at all
+tree new "$NEW"
+tests new ""
+say "    (every test: none may fail)"
+grep '^warning: unused\|^warning: .*never' "$W/new-tests.log" | sort | uniq -c | tee -a "$OUT"
+
+# each new test on the engine from before its commit
+tree solo-old "$SOLO"
+git -C "$W/solo-old" checkout -q "$BASE" -- src/voice_manager.rs
+tests solo-old a_solo_hears_the_whole_bus_that_ducks_it
+say "    (must fail: the stem and the solo do not dip)"
+tree body-old "$BODY"
+git -C "$W/body-old" checkout -q "$SOLO" -- src/voice_manager.rs
+tests body-old a_bus_excites_a_body_that_is_not_on_it
+say "    (must fail: the body is silent)"
+
+for side in "base $BASE" "new $NEW"; do
+  set -- $side
+  tree "$1" "$2"
+  (cd "$W/$1" && CARGO_TARGET_DIR="$W/target-$1" cargo build --release --no-default-features --example bounce) > "$W/$1-build.log" 2>&1 \
+    && cp "$W/target-$1/release/examples/bounce" "$W/bounce-$1" || { say "$1 did not build"; tail -20 "$W/$1-build.log" | tee -a "$OUT"; }
+done
+play() { (cd "$W/new" && "$W/bounce-$1" "$2" "$3" --no-normalize --threads "${JOBS:-4}") > "$3.log" 2>&1; }
+
+say "=== songs with duck_from=, before and after"
+for song in $(cd "$W/new" && git grep -l 'duck_from=' -- '*.song'); do
+  n=$(basename "$song" .song)
+  if play base "$song" "$W/songs/$n-before.wav" && play new "$song" "$W/songs/$n-after.wav"; then
+    cmp -s "$W/songs/$n-before.wav" "$W/songs/$n-after.wav" && say "$n: the same to the bit" || say "$n: DIFFERENT"
+  else
+    say "$n: did not render: $(tail -1 "$W/songs/$n-before.wav.log" | cut -c1-160)"
+  fi
+done
+
+say "=== processor time: eight held chords, no key / a level / a level with a band"
+for kind in none level band; do
+  case $kind in
+    none) key="" ;;
+    level) key="duck=0.5 duck_from=vox.level" ;;
+    band) key="duck=0.5 duck_from=vox.level:800..5000" ;;
+  esac
+  { echo "bpm 60"; echo "track vox gain=0"; echo "C4:60"
+    for i in 1 2 3 4 5 6 7 8; do echo "track pad$i $key"; echo "[C3 E3 G3]:60"; done; } > "$W/time-$kind.song"
+  for i in 1 2 3; do
+    s=$(date +%s.%N)
+    "$W/bounce-new" "$W/time-$kind.song" "$W/songs/time.wav" --no-normalize --threads 1 > "$W/time-$kind.log" 2>&1 || say "$kind: $(tail -1 "$W/time-$kind.log")"
+    e=$(date +%s.%N)
+    say "$kind: $(echo "$e - $s" | bc) s"
+  done
+done
+say "for bug-badger: result.txt (the songs can stay behind)"
+say "=== done"
