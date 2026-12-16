@@ -18,6 +18,7 @@ pub(super) struct Rim {
     shaper: AdaaTanh,
     pub(super) level: f32,
     tune: f32,
+    pitch: f32, // this hit's, times TUNE's
 }
 
 /// The band-passes IC49a, IC48b, IC49b: (Hz, T60 s, strike). Centres and
@@ -43,6 +44,7 @@ impl Rim {
             shaper: AdaaTanh::new(),
             level: 0.7,
             tune: 0.0,
+            pitch: 1.0,
         };
         rim.set_tune(0.5);
         rim
@@ -53,12 +55,14 @@ impl Rim {
     pub(super) fn set_tune(&mut self, v: f32) {
         self.tune = knob(self.tune, v);
         for (band, (hz, t60, strike)) in self.bands.iter_mut().zip(BANDS) {
-            let new = Ring::new(self.sample_rate, hz * (0.8 + 0.4 * self.tune), t60);
+            let new = Ring::new(self.sample_rate, hz * (0.8 + 0.4 * self.tune) * self.pitch, t60);
             *band = Ring { g: new.g * strike, y: band.y, old: band.old, ..new };
         }
     }
 
-    pub(super) fn trigger(&mut self, vel: f32) {
+    pub(super) fn trigger(&mut self, vel: f32, pitch: f32) {
+        self.pitch = pitch;
+        self.set_tune(self.tune);
         let accent = accent_of(vel);
         self.pulse = 1.0;
         self.env = 1.0;

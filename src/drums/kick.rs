@@ -35,6 +35,7 @@ pub(super) struct Kick {
     carry: Carry,
     shaper: AdaaTanh,
     // What the knobs and the accent come to, computed when they change
+    pitch: f32, // this hit's, times TUNE's
     f0: f32,
     gain: f32,
     bias: f32,
@@ -83,6 +84,7 @@ impl Kick {
             accent: 0.0,
             carry: Carry::new(sample_rate),
             shaper: AdaaTanh::new(),
+            pitch: 1.0,
             f0: 0.0,
             gain: 0.0,
             bias: 0.0,
@@ -106,7 +108,7 @@ impl Kick {
     /// TUNE: the pitch the drum settles on, 42 to 88 Hz.
     pub(super) fn set_tune(&mut self, v: f32) {
         self.tune = knob(self.tune, v);
-        self.f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune);
+        self.f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune) * self.pitch;
     }
 
     /// DRIVE: how far into the diode curve the drum swings (CHOICE, a mixer
@@ -126,7 +128,9 @@ impl Kick {
         self.makeup = 5.2 / self.gain.max(1.0).powf(0.38) / self.gain.clamp(0.25, 1.0);
     }
 
-    pub(super) fn trigger(&mut self, vel: f32) {
+    pub(super) fn trigger(&mut self, vel: f32, pitch: f32) {
+        self.pitch = pitch;
+        self.set_tune(self.tune);
         self.accent = accent_of(vel);
         let hard = self.accent * self.accent;
         // The trigger resets the oscillator, so every hit starts alike.
