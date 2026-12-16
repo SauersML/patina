@@ -50,14 +50,14 @@ const KICK_MODES: [Mode; 9] = [
 
 const SNARE_HEAD: Mode = (228.0, 0.0, 0.085, -3.0);
 const SNARE_MODES: [Mode; 12] = [
-    (181.0, -22.0, 0.34, 3.0),
-    (337.0, -9.0, 0.13, 5.0),
+    (181.0, -24.0, 0.34, 3.0),
+    (335.0, -11.0, 0.20, 5.0),
     (385.0, -10.0, 0.10, 4.0),
-    (487.0, -15.0, 0.32, 4.0),
-    (546.0, -8.0, 0.10, -2.0),
+    (487.0, -18.0, 0.30, 4.0),
+    (552.0, -10.0, 0.21, -2.0),
     (671.0, -17.0, 0.09, 5.0),
-    (755.0, -18.0, 0.08, -3.0),
-    (885.0, -17.0, 0.24, 4.0),
+    (837.0, -14.0, 0.24, -3.0),
+    (885.0, -18.0, 0.24, 4.0),
     (992.0, -20.0, 0.14, 5.0),
     (1190.0, -20.0, 0.07, -2.0),
     (1490.0, -18.0, 0.04, 3.0),
@@ -95,6 +95,9 @@ struct Strike {
     level: f32,
     /// Seconds the stick or beater stays on the head: the longer, the darker
     contact: f32,
+    /// How much of the push comes in half that time: it fills the notch that
+    /// one smooth push leaves in the sound, 0..1
+    quick: f32,
     /// 0 the middle of the head, 1 its edge
     place: f32,
     tune: f32,
@@ -109,6 +112,7 @@ struct Drum<const N: usize> {
     rings: [Ring; N],
     ring_in: [f32; N],
     push: f32,
+    quick: f32,
     push_at: u32,
     push_len: u32,
 }
@@ -121,6 +125,7 @@ impl<const N: usize> Drum<N> {
             rings: [Ring::default(); N],
             ring_in: [0.0; N],
             push: 0.0,
+            quick: 0.0,
             push_at: 0,
             push_len: 0,
         }
@@ -144,6 +149,7 @@ impl<const N: usize> Drum<N> {
             *level = g;
         }
         self.push = hit.level;
+        self.quick = hit.quick;
         self.push_at = 0;
         self.push_len = ((hit.contact * sr) as u32).max(2);
     }
@@ -152,8 +158,10 @@ impl<const N: usize> Drum<N> {
     fn step(&mut self) -> f32 {
         let mut push = 0.0;
         if self.push_at < self.push_len {
-            let len = self.push_len as f32;
-            push = self.push * (1.0 - (TAU * (self.push_at as f32 + 0.5) / len).cos()) / len;
+            let (at, len) = (self.push_at as f32 + 0.5, self.push_len as f32);
+            let hump = |len: f32| (1.0 - (TAU * at / len).cos()) / len;
+            let quick = if 2.0 * at < len { hump(0.5 * len) } else { 0.0 };
+            push = self.push * (hump(len) + self.quick * (quick - hump(len)));
             self.push_at += 1;
         }
         let mut out = self.skin.step(push * self.skin_in);
@@ -383,6 +391,7 @@ impl BreakKick {
         let hit = Strike {
             level: strength.powf(1.3),
             contact: 0.0016 + 0.0036 * (1.0 - strength),
+            quick: 0.4,
             place: 0.35 + 0.15 * white(rng),
             tune: (knobs.tune - 0.35).exp2(),
             long: 6.0f32.powf(knobs.decay - 0.45),
@@ -412,6 +421,7 @@ impl BreakSnare {
         let hit = Strike {
             level: strength.powf(1.4),
             contact: 0.0009 + 0.0013 * (1.0 - strength),
+            quick: 0.0,
             // ghost notes are played nearer to the edge
             place: 0.3 + 0.15 * (1.0 - strength) + 0.2 * white(rng),
             tune: (knobs.tune - 0.4).exp2(),
