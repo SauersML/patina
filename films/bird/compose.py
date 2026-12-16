@@ -156,7 +156,7 @@ for d,top,low,u,st in [('v1',m('E6'),m('A3'),.25,0),('v2',m('E5'),m('A3'),.42,.1
     N[d][-1]['d']+=.3
 # =========================================================================== empty: the question once more, alone. and then the only note
 e=SEC['empty']
-line('v1',e+4.5,'D5:3 E5:1 | A5:2 G5:3.6',(.15,.17),solo=1)
+line('v1',e+4.5,'D5:3 E5:1 | A5:2 G5:3.6',(.15,.17),solo=1); N['v1'][-1]['let']=1   # the bow leaves as the G is reached, and it dies away
 FSH=e+4.5+12.0                                                             # after the G has died away
 add('v1',FSH,11,'F#5',.26,solo=1,slur=False,last=1)
 add('a1',FSH+3.5,7.5,'A3',.09,slur=False,last=1); add('c1',FSH+3.2,8,'D3',.17,slur=False,last=1)
@@ -243,7 +243,7 @@ def tok(x,prev,solo,fam):
         else: dyn=f'@{lv(a):.2f}'
         if x.get('pont'): mod+='P'
     c='-3c' if x.get('last') and x['p']%12==6 else ''                          # with the bow's own -11 cents: a pure third over the D that comes in under it
-    return f">{x['t']:.4f} {nm(x['p'])}{c}:{du:.4f}{mod}v{vb:.2f}{dyn}"
+    return f">{x['t']:.4f} {nm(x['p'])}{c}:{.0001 if x.get('let') else du:.4f}{mod}v{vb:.2f}{dyn}"
 def song(path):
     T=sec(END)+7; Z=lambda k: sec(SEC[k])
     o=['# None of Them Knows, V: bird. Written by compose.py; edit that.','bpm 60','gate 1','tail 6','body cathedral','automate body_mix',
