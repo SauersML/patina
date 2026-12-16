@@ -7,8 +7,8 @@
 
 use egui::epaint::Mesh;
 use egui::{
-    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, Sense, Shape,
-    Stroke, UiBuilder, Vec2,
+    pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Pos2, Rect, RichText, Sense,
+    Shape, Stroke, StrokeKind, UiBuilder, Vec2,
 };
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
@@ -461,9 +461,12 @@ impl Panel {
             let corner = stage.at(x, y) - vec2(dial.cell.x / 2.0, dial.center);
             Rect::from_min_size(corner, dial.cell)
         };
+        const DRAG: &str = "drag or scroll · shift for fine · double-click resets";
+        const STEP: &str = "drag, scroll or click · it steps";
+        const PUSH: &str = "click";
         let worn = self.is_moved(id);
-        match look {
-            Look::Ring => {} // drawn with its glass
+        let (response, how) = match look {
+            Look::Ring => return, // drawn with its glass
             Look::Knob(dial) => {
                 let dial = dial.scaled(stage.size);
                 let ParamDef::Float(def) = &self.defs[self.index_of[id]] else {
@@ -478,9 +481,11 @@ impl Panel {
                     false => reading(id, v, display),
                 };
                 let mut ui = child(cell(&dial));
-                if knob(&mut ui, name, &mut value, min, max, init, log, read, &dial) {
+                let turned = knob(&mut ui, name, &mut value, min, max, init, log, read, &dial);
+                if turned.changed() {
                     self.set(id, value);
                 }
+                (turned, DRAG)
             }
             Look::Switch => {
                 let dial = MEDIUM_DIAL.scaled(stage.size);
@@ -489,9 +494,11 @@ impl Panel {
                 };
                 let (now, variants) = (self.position(id), def.variants);
                 let mut ui = child(cell(&dial));
-                if let Some(i) = rotary_switch(&mut ui, name, now, variants, worn, &dial) {
+                let (next, turned) = rotary_switch(&mut ui, name, now, variants, worn, &dial);
+                if let Some(i) = next {
                     self.set(id, i as f32);
                 }
+                (turned, STEP)
             }
             Look::Waves => {
                 let rect = stage.boxed(x, y, 164.0, 28.0);
@@ -502,9 +509,11 @@ impl Panel {
                     let wave = host_params::WAVEFORM_VARIANTS[ORDER[i]];
                     wave_glyph(painter, key, wave, color);
                 };
-                if let Some(i) = keys(&mut child(rect), rect, 4, now, worn, glyph) {
+                let (next, pushed) = keys(&mut child(rect), rect, 4, now, worn, glyph);
+                if let Some(i) = next {
                     self.set(id, ORDER[i] as f32);
                 }
+                (pushed, PUSH)
             }
             Look::Keys(names, width) => {
                 let rect = stage.boxed(x, y, width * names.len() as f32 + 4.0, 28.0);
@@ -521,11 +530,21 @@ impl Panel {
                     painter.text(key.center(), middle, names[i], font.clone(), color);
                 };
                 let now = Some(self.position(id));
-                if let Some(i) = keys(&mut ui, rect, names.len(), now, worn, word) {
+                let (next, pushed) = keys(&mut ui, rect, names.len(), now, worn, word);
+                if let Some(i) = next {
                     self.set(id, i as f32);
                 }
+                (pushed, PUSH)
             }
+        };
+        if PAGES[self.page].name == "Synth" && (response.contains_pointer() || response.dragged()) {
+            reach(ui.painter(), stage, id, stage.at(x, y));
         }
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(260.0);
+            ui.label(RichText::new(help(id)).size(14.0).color(TXT));
+            ui.label(RichText::new(how).size(12.0).color(TXT_LOW));
+        });
     }
 
     /// The glass with the filter in it, and the ring that turns the cutoff.
@@ -586,9 +605,9 @@ impl Panel {
         let engaged = (response.hovered() || response.dragged()) && (on_ring || in_glass);
         if engaged {
             let hint = if in_glass {
-                "drag: sideways the cutoff, upwards the resonance"
+                "The filter: it lets through what lies under the curve. Drag sideways for the cutoff, upwards for the resonance."
             } else {
-                "turn it round · shift for fine · double-click resets"
+                "Cutoff: how bright it sounds. The filter takes away what lies above. Turn it round; shift for fine, double-click resets."
             };
             let hand = CursorIcon::Grab;
             response.on_hover_cursor(hand).on_hover_text(hint);
@@ -1070,6 +1089,182 @@ impl Panel {
     }
 }
 
+/// Lights the rim of what a control of the Synth page works on. From the four
+/// knobs round the filter, a line leads there.
+fn reach(painter: &egui::Painter, stage: Stage, id: &str, from: Pos2) {
+    // The windows of the oscillators, the envelopes and the slow wave
+    const WINDOWS: [(f32, f32, f32, f32); 6] = [
+        (0.0, 12.0, 178.0, 92.0),
+        (0.0, 178.0, 178.0, 92.0),
+        (0.0, 344.0, 178.0, 92.0),
+        (944.0, 12.0, 388.0, 136.0),
+        (944.0, 264.0, 388.0, 136.0),
+        (344.0, 570.0, 116.0, 80.0),
+    ];
+    let (windows, filter): (&[usize], bool) = match id {
+        "waveform" | "osc1_level" | "osc_fm" | "sub" => (&[0], false),
+        "osc2_wave" | "osc2_level" | "osc2_pitch" | "sync" => (&[1], false),
+        "osc3_wave" | "osc3_level" | "osc3_pitch" => (&[2], false),
+        "ring" => (&[0, 1], false),
+        "detune" => (&[1, 2], false),
+        "pulse_width" | "glide" | "lfo_pitch" | "lfo_pwm" => (&[0, 1, 2], false),
+        "circuit" => (&[0, 1, 2, 3, 4], true),
+        "attack" | "decay" | "sustain" | "release" => (&[3], false),
+        "filter_attack" | "filter_decay" | "filter_sustain" | "filter_release" => (&[4], false),
+        "filter_env" => (&[4], true),
+        "lfo_rate" | "lfo_per_beat" | "lfo_shape" => (&[5], false),
+        "resonance" | "drive" | "hpf" | "key_track" | "noise" | "lfo_filter" => (&[], true),
+        _ => (&[], false),
+    };
+    let halo = Stroke::new(5.0_f32, TOUCH.gamma_multiply(0.16));
+    let line = Stroke::new(1.3_f32, TOUCH);
+    for &(x, y, w, h) in windows.iter().map(|&i| &WINDOWS[i]) {
+        let rect = stage.boxed(x, y, w, h).expand(2.0);
+        let round = CornerRadius::same(12);
+        painter.rect_stroke(rect, round, halo, StrokeKind::Middle);
+        painter.rect_stroke(rect, round, line, StrokeKind::Middle);
+    }
+    if filter {
+        let (middle, radius) = (stage.at(666.0, 244.0), 235.0 * stage.size);
+        painter.circle_stroke(middle, radius, halo);
+        painter.circle_stroke(middle, radius, line);
+        if matches!(id, "resonance" | "drive" | "hpf" | "key_track") {
+            let way = (middle - from).normalized();
+            let (start, end) = (from + way * 42.0 * stage.size, middle - way * radius);
+            if (end - start).dot(way) > 0.0 {
+                painter.line_segment([start, end], halo);
+                painter.line_segment([start, end], line);
+            }
+        }
+    }
+}
+
+/// What a control does, in plain words.
+#[rustfmt::skip]
+fn help(id: &str) -> &'static str {
+    match id {
+        "cutoff" => "How bright it sounds: the filter takes away what lies above.",
+        "resonance" => "Lifts the tones at the cutoff until they whistle. All the way up, the filter sings by itself.",
+        "drive" => "Pushes the sound harder into the filter, so it gets fuller and rougher. The Digital circuit stays clean.",
+        "hpf" => "Takes away what lies below: thinner and lighter. All the way down, it is out.",
+        "key_track" => "High notes open the filter and low notes close it, so both sound as bright.",
+        "waveform" => "The first oscillator's wave: a sine is pure, a triangle soft, a saw bright, a pulse hollow.",
+        "osc2_wave" => "The second oscillator's wave.",
+        "osc3_wave" => "The third oscillator's wave.",
+        "osc1_level" => "How loud the first oscillator is.",
+        "osc2_level" => "How loud the second oscillator is.",
+        "osc3_level" => "How loud the third oscillator is.",
+        "osc2_pitch" => "How many semitones the second oscillator plays above or below the note.",
+        "osc3_pitch" => "How many semitones the third oscillator plays above or below the note.",
+        "detune" => "Puts oscillator 2 a little too high and 3 a little too low. The beating makes it wide and warm.",
+        "pulse_width" => "How long the pulse wave stays up. In the middle it is hollow, at the ends thin and nasal.",
+        "sub" => "Adds a square wave one octave below the first oscillator.",
+        "noise" => "Adds hiss, like wind or breath.",
+        "ring" => "Multiplies oscillators 1 and 2: bells and metal.",
+        "osc_fm" => "Oscillator 2 shakes the pitch of oscillator 1 so fast that new tones appear.",
+        "sync" => "Oscillator 2 starts again whenever oscillator 1 does. Turn its pitch and it screams.",
+        "attack" => "How long a note takes to reach full loudness.",
+        "decay" => "How long it takes to fall from there to the level it holds.",
+        "sustain" => "How loud a note stays while you hold the key.",
+        "release" => "How long it rings after you let go.",
+        "glide" => "How long the pitch slides from one note to the next.",
+        "filter_attack" => "How long the filter takes to open when a note starts.",
+        "filter_decay" => "How long it takes to close again to the point it holds.",
+        "filter_sustain" => "How far the filter stays open while you hold the key.",
+        "filter_release" => "How long the filter takes to close after you let go.",
+        "filter_env" => "How far this curve opens the filter, in octaves. Below zero it closes it.",
+        "lfo_rate" => "How fast the slow wave goes round. Works while Per beat is off.",
+        "lfo_per_beat" => "How often it goes round in one beat of the song, instead of Rate. A note struck alone starts it afresh.",
+        "lfo_shape" => "Its shape: falls, goes up and down, or rises.",
+        "lfo_pitch" => "How much the slow wave moves the pitch: vibrato.",
+        "lfo_filter" => "How much the slow wave opens and closes the filter: a wobble.",
+        "lfo_pwm" => "How much the slow wave changes the width of the pulse waves.",
+        "unison" => "How many voices play each note together, up to four.",
+        "unison_detune" => "How far those voices are out of tune with each other.",
+        "spread" => "How far apart the notes stand, left and right.",
+        "circuit" => "Whose parts it is built from. Moog is warm and a bit uneven, ARP cleaner, Digital exact.",
+        "mono" => "Poly plays chords. Mono plays one note at a time, and notes that overlap are slurred.",
+        "mix_saw" => "Saw in the first oscillator's mix. With all four at zero, it plays the wave chosen on the Synth page.",
+        "mix_pulse" => "Pulse in the first oscillator's mix.",
+        "mix_tri" => "Triangle in the first oscillator's mix.",
+        "mix_sine" => "Sine in the first oscillator's mix.",
+        "key_sync" => "Free lets the waves run on, so every note starts a little differently. Sync starts them at the same point.",
+        "supersaw" => "Turns the first oscillator into seven saws at once.",
+        "supersaw_detune" => "How far the six side saws are out of tune.",
+        "supersaw_mix" => "How loud the six side saws are next to the one in the middle.",
+        "noise_osc" => "Every voice's own hiss, through a filter of its own: for wind, risers and breath.",
+        "noise_cutoff" => "Where that filter sits.",
+        "noise_res" => "How much it whistles there.",
+        "noise_mode" => "What it lets through: the low part, a band around the cutoff, or the high part.",
+        "pitch_env" => "How far above or below the note each note starts. It then falls onto it: for kicks and zaps.",
+        "pitch_env_time" => "How long that takes.",
+        "pitch_env_curve" => "Up: it falls fast and lands gently. Down: it waits and then drops.",
+        "vel_amp" => "How much softer a soft touch sounds.",
+        "vel_filter" => "How much a hard touch opens the filter.",
+        "vel_env" => "How much further and longer a hard touch opens the filter with its envelope.",
+        "saturation" => "Rounds off the loud peaks after the Moog filter. ARP and Digital don't have this part.",
+        "width" => "How wide the whole sound is: 0 is the same on both sides.",
+        "spread_mode" => "Rotate puts every new note somewhere else. Fan spreads a chord from its lowest note outwards.",
+        "reverb_wet" => "How much of the room you hear.",
+        "reverb_decay" => "How long the room rings.",
+        "reverb_pre" => "The pause before the room answers. Longer sounds larger.",
+        "reverb_tone" => "How bright the room is.",
+        "reverb_lowcut" => "Keeps low tones out of the room, so it doesn't get muddy.",
+        "spring" => "A second reverb made of steel springs, as in a guitar amplifier.",
+        "echo" => "How loud the echo is.",
+        "echo_time" => "How long until it comes back.",
+        "echo_feedback" => "How much of each echo is echoed again.",
+        "echo_tone" => "How bright the repeats are. Each one is darker than the one before.",
+        "echo_pingpong" => "How far the repeats jump from side to side.",
+        "chorus_mode" => "Thickens the sound with copies of itself that drift. Four kinds, from the Juno.",
+        "chorus_rate" => "How fast the copies drift.",
+        "chorus_depth" => "How far they drift.",
+        "chorus_hiss" => "The faint hiss of the old delay chips. 1 is as built, 0 is silent.",
+        "shaper" => "Distorts every voice before its filter.",
+        "shaper_mode" => "How: Tanh rounds the peaks, Clip cuts them off, Fold turns them inside out.",
+        "fuzz" => "A germanium fuzz pedal over everything.",
+        "bd_level" | "sd_level" | "rs_level" | "cp_level" | "hh_level" => "How loud it is.",
+        "tm_level" => "How loud the three toms are.",
+        "bd_tune" | "sd_tune" | "rs_tune" | "hh_tune" => "How high it is tuned.",
+        "bd_attack" => "How much click the start has.",
+        "bd_decay" => "How long the kick booms.",
+        "bd_sweep" => "How far above its note the kick starts.",
+        "bd_sweep_time" => "How long it falls onto its note. 0 is the 909's own fall.",
+        "bd_sweep_curve" => "Up: it falls fast and lands gently. Down: it waits. Works once Sweep time is above 0.",
+        "bd_drive" => "From a clean boom to a dirty one.",
+        "sd_tone" => "How bright its rattle is.",
+        "sd_snappy" => "How much of the snare wires you hear.",
+        "sd_decay" => "How long it rings.",
+        "cp_decay" => "How long the room behind the clap rings.",
+        "tm_decay" => "How long the toms ring.",
+        "lt_tune" => "How far the low tom is from its E.",
+        "mt_tune" => "How far the mid tom is from its A.",
+        "ht_tune" => "How far the high tom is from its D.",
+        "hh_metal" => "From noise to ringing metal.",
+        "ch_decay" => "How long the closed hat rings.",
+        "oh_decay" => "How long the open hat rings.",
+        "dr_kit" => "The 909, or a small acoustic kit for breaks. The next hit plays it.",
+        "br_room" => "How much of the room you hear around the break kit.",
+        "br_dust" => "How dirty the break kit is: an old tape in an old sampler.",
+        "dr_drive" => "Pushes all drums into distortion together.",
+        "dr_tone" => "How bright all drums are together.",
+        "comp_in" => "The compressor evens out loud and soft and holds the mix together. Out leaves the sound untouched.",
+        "comp_threshold" => "How loud it must get before the compressor works.",
+        "comp_ratio" => "How hard it holds back what is louder.",
+        "comp_attack" => "How fast it grabs. Slower lets the hits through.",
+        "comp_release" => "How fast it lets go. Auto follows the music.",
+        "comp_makeup" => "Brings back the loudness it took away.",
+        "comp_mix" => "How much of the compressed sound is mixed with the untouched one.",
+        "comp_sc_hpf" => "The compressor doesn't listen below this, so a kick doesn't push everything down.",
+        "volume" => "How loud everything is.",
+        "tape_wow" => "Slow drifting of the pitch, like a tired tape.",
+        "tape_flutter" => "Fast shaking of the pitch.",
+        "tape_drive" => "How hot the tape is recorded: rounder and thicker.",
+        "tape_age" => "How worn the tape is: duller, noisier, with small gaps.",
+        _ => "",
+    }
+}
+
 /// What stands under a knob: a word where a number would say little, else
 /// what every host reads out.
 fn reading(id: &str, v: f32, display: Display) -> String {
@@ -1301,6 +1496,13 @@ mod tests {
         }
         let all: HashSet<_> = host_params::param_defs().iter().map(|d| d.id()).collect();
         assert_eq!(seen, all);
+    }
+
+    #[test]
+    fn every_control_says_what_it_does() {
+        for def in host_params::param_defs() {
+            assert!(!help(def.id()).is_empty(), "`{}` says nothing", def.id());
+        }
     }
 
     /// No two controls of a page share a spot, and none leaves the stage.
