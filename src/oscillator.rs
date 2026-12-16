@@ -123,6 +123,30 @@ pub struct Oscillator {
     /// modulation and tolerances included) — what the supersaw bank
     /// tracks so its seven saws stay locked to this oscillator.
     last_hz: f32,
+    /// Under hard sync: the sample that still waits for its last edge.
+    held: Held,
+}
+
+/// One sample's saw and pulse, before gain and mixing. Under hard sync an
+/// edge is known only once the master has wrapped, too late to round the
+/// sample before it; so that sample waits here for one step.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    t: f32,
+    hz: f32,
+    duty: f32,
+    saw: f32,
+    pulse: f32,
+}
+
+impl Held {
+    /// Round a jump by `height` that lies `x` samples before `self` and
+    /// `1 - x` after `before`: `polyblep`, one half for each of them.
+    #[inline]
+    fn edge(height: f32, x: f32, before: &mut f32, after: &mut f32) {
+        *before += 0.5 * height * x * x;
+        *after -= 0.5 * height * (1.0 - x) * (1.0 - x);
+    }
 }
 
 use crate::rng::unipolar as rand01;
@@ -163,6 +187,7 @@ impl Oscillator {
             hz_offset,
             mix: [0.0; 4],
             last_hz: frequency,
+            held: Held::default(),
         }
     }
 
@@ -211,22 +236,16 @@ impl Oscillator {
     /// space, so it is exponential — a frequency ratio, not added hertz).
     /// `pulse_width` is the comparator threshold; this unit's duty error
     /// rides on top of it.
-    /// `sync`: if Some(frac), the master core wrapped `frac` of a sample
-    /// period ago — hard-reset this core's ramp at that exact sub-sample
-    /// position (the 2600's VCO1->VCO2 sync). The reset discontinuity is
-    /// bandlimited with a polyBLEP scaled to the TRUE mid-ramp jump height;
-    /// unscaled corrections are the classic source of sync aliasing.
     pub fn next_sample(
         &mut self,
         common_drift: f32,
         pitch_mult: f32,
         pulse_width: f32,
-        sync: Option<f32>,
     ) -> f32 {
-        self.step(common_drift, pitch_mult, pulse_width, sync, true, true)
+        self.step(common_drift, pitch_mult, pulse_width, true, true)
     }
 
-    /// One sample of the core. The ramp, drift walk, duty and sync state
+    /// One sample of the core. The ramp, drift walk and duty
     /// always advance, exactly as in `next_sample`, so a silent converter
     /// stays phase- and drift-identical to an audible one; `wave` and
     /// `sub` only decide whether the (costly, stateless) output stages are
@@ -237,10 +256,48 @@ impl Oscillator {
         common_drift: f32,
         pitch_mult: f32,
         pulse_width: f32,
-        sync: Option<f32>,
         wave: bool,
         sub: bool,
     ) -> f32 {
+        let dt = self.tune(common_drift, pitch_mult, pulse_width);
+        self.phase += dt;
+        if self.phase >= 1.0 {
+            // Subtracting a single cycle is not enough once dt >= 1 (a
+            // core driven above the sample rate by exponential FM, a
+            // performance-line CV, or the top of the keyboard): the
+            // leftover accumulates and the phase walks off to infinity,
+            // pinning the output stage at a rail. Drop ALL whole cycles.
+            self.phase -= self.phase.floor();
+            self.last_wrap_frac = Some((self.phase / dt.max(1e-12)) as f32);
+        } else {
+            self.last_wrap_frac = None;
+        }
+
+        // Sub square at half rate, sharing the core's increment so it can
+        // never drift against it; bandlimited with its own polyBLEP
+        self.sub_phase += dt * 0.5;
+        self.sub_phase %= 1.0;
+        if sub {
+            let ts = self.sub_phase as f32;
+            let dts = (dt * 0.5) as f32;
+            // (level and distance from the falling edge from one comparison:
+            // a rounded `% 1.0` can land on the other side of the edge)
+            let (naive, from_fall) = if ts < 0.5 { (1.0, ts + 0.5) } else { (-1.0, ts - 0.5) };
+            self.last_sub =
+                PROGRAM_V * (naive + self.polyblep(ts, dts) - self.polyblep(from_fall, dts));
+        }
+        if !wave {
+            return 0.0;
+        }
+
+        let (t, hz) = (self.phase as f32, self.last_hz);
+        self.convert(t, hz, |o| o.polyblep_saw(t, hz), |o| o.polyblep_pulse(t, hz))
+    }
+
+    /// This step's pitch and comparator threshold: drift, tolerances and
+    /// modulation in. Returns the ramp's advance in cycles.
+    #[inline]
+    fn tune(&mut self, common_drift: f32, pitch_mult: f32, pulse_width: f32) -> f64 {
         let frequency = f32::from_bits(self.frequency.load(Ordering::Relaxed));
 
         // Small individual drift; the larger, shared component comes in from
@@ -266,76 +323,86 @@ impl Oscillator {
         self.duty = (pulse_width + self.duty_error * self.trim()).clamp(0.03, 0.97);
         self.last_hz = detuned_frequency;
 
-        let dt = detuned_frequency as f64 / self.sample_rate as f64;
-        self.phase += dt;
-        if self.phase >= 1.0 {
-            // Subtracting a single cycle is not enough once dt >= 1 (a
-            // core driven above the sample rate by exponential FM, a
-            // performance-line CV, or the top of the keyboard): the
-            // leftover accumulates and the phase walks off to infinity,
-            // pinning the output stage at a rail. Drop ALL whole cycles.
-            self.phase -= self.phase.floor();
-            self.last_wrap_frac = Some((self.phase / dt.max(1e-12)) as f32);
-        } else {
-            self.last_wrap_frac = None;
-        }
+        detuned_frequency as f64 / self.sample_rate as f64
+    }
 
-        // Hard sync: reset the ramp at the master's wrap position. The
-        // pre-reset phase p_d sets the actual jump height for bandlimiting.
-        let mut sync_p_d: Option<f32> = None;
-        if let Some(frac) = sync {
-            let dtf = dt as f32;
-            let new_phase = (frac * dtf).clamp(0.0, 0.999_99);
-            let p_d = ((self.phase as f32) - new_phase).rem_euclid(1.0);
-            self.phase = new_phase as f64;
-            self.last_wrap_frac = Some(frac);
-            sync_p_d = Some(p_d);
-        }
+    /// Hard sync comes on: the next `step_synced` hands out what stands now.
+    pub fn hold(&mut self) {
+        let t = self.phase as f32;
+        let (hi, lo) = self.rails();
+        let pulse = if t < self.duty { hi } else { lo };
+        self.held = Held { t, hz: self.last_hz, duty: self.duty, saw: 2.0 * t - 1.0, pulse };
+    }
 
-        // Sub square at half rate, sharing the core's increment so it can
-        // never drift against it; bandlimited with its own polyBLEP
-        self.sub_phase += dt * 0.5;
-        self.sub_phase %= 1.0;
-        if sub {
-            let ts = self.sub_phase as f32;
-            let dts = (dt * 0.5) as f32;
-            // (level and distance from the falling edge from one comparison:
-            // a rounded `% 1.0` can land on the other side of the edge)
-            let (naive, from_fall) = if ts < 0.5 { (1.0, ts + 0.5) } else { (-1.0, ts - 0.5) };
-            self.last_sub =
-                PROGRAM_V * (naive + self.polyblep(ts, dts) - self.polyblep(from_fall, dts));
-        }
+    /// `step` for a core that another one resets (the 2600's VCO1->VCO2
+    /// sync): `sync` is the master's `wrap_frac`. It returns the sample
+    /// BEFORE this one, whose edges are all known by now, so every edge is
+    /// rounded on both sides, at its own height, and none that a reset
+    /// prevented. The first call follows `hold`.
+    /// (Triangle and sine ride the plain reset: mild, and rarely synced.)
+    pub fn step_synced(
+        &mut self,
+        common_drift: f32,
+        pitch_mult: f32,
+        pulse_width: f32,
+        sync: Option<f32>,
+        wave: bool,
+    ) -> f32 {
+        // (over a cycle a sample there is nothing left to round)
+        let dt = self.tune(common_drift, pitch_mult, pulse_width).min(0.999);
+        let (hi, lo) = self.rails();
+        let mut last = self.held;
+        let (mut saw, mut pulse) = (0.0f32, 0.0f32);
+        // Walk from the last sample to this one. A leg ends where the ramp
+        // wraps or is reset; `left` is how many samples are still to go.
+        let mut left = 1.0f64;
+        let mut reset = sync.map(|x| x.clamp(0.0, 1.0) as f64);
+        let (from, to) = (last.duty as f64, self.duty as f64);
+        let past_duty = |phase: f64, left: f64| phase - (to + (from - to) * left);
+        let high = loop {
+            let wrap = left - (1.0 - self.phase) / dt;
+            let stop = reset.unwrap_or(0.0);
+            let end = wrap.max(stop);
+            let phase = self.phase + (left - end) * dt;
+            // The comparator flips where ramp and threshold cross
+            let (a, b) = (past_duty(self.phase, left), past_duty(phase, end));
+            if (a < 0.0) != (b < 0.0) {
+                let height = if b < 0.0 { hi - lo } else { lo - hi };
+                let x = end + (left - end) * b / (b - a);
+                Held::edge(height, x as f32, &mut last.pulse, &mut pulse);
+            }
+            if wrap < stop && reset.take().is_none() {
+                self.phase = phase;
+                break b < 0.0;
+            }
+            // Down to 0 from wherever the ramp stood; the pulse goes up,
+            // unless it was
+            Held::edge(-2.0 * phase as f32, end as f32, &mut last.saw, &mut saw);
+            if b >= 0.0 {
+                Held::edge(hi - lo, end as f32, &mut last.pulse, &mut pulse);
+            }
+            self.phase = 0.0;
+            left = end;
+        };
+        self.last_wrap_frac = (left < 1.0).then_some(left as f32);
+        let t = self.phase as f32;
+        self.held = Held {
+            t,
+            hz: self.last_hz,
+            duty: self.duty,
+            saw: 2.0 * t - 1.0 + saw,
+            pulse: if high { hi } else { lo } + pulse,
+        };
         if !wave {
             return 0.0;
         }
+        self.convert(last.t, last.hz, |_| last.saw, |_| last.pulse)
+    }
 
-        let t = self.phase as f32;
-        // Sync corrections: the standard wrap polyBLEP assumes a full-height
-        // jump; a sync reset from mid-ramp p_d jumps only part way, so the
-        // saw's correction is rescaled and a jump-free pulse reset has its
-        // spurious correction cancelled. (Tri/sine sync rides the plain
-        // reset — mild, and those shapes are rarely synced.)
-        // Each converter needs its OWN correction — the saw's rescaled
-        // blep is meaningless on the pulse and vice versa. Keeping one
-        // shared `sync_fix` keyed off `self.waveform` silently applied the
-        // wrong one whenever the source mixer had both converters up.
-        let dtf = (dt as f32).max(1e-9);
-        let saw_sync_fix = match sync_p_d {
-            Some(p_d) => (1.0 - p_d) * self.polyblep(t, dtf),
-            None => 0.0,
-        };
-        let pulse_sync_fix = match sync_p_d {
-            // No physical jump (hi -> hi): cancel the wrap-edge blep
-            Some(p_d) if p_d < self.duty => {
-                let (hi, lo) = match self.model {
-                    CircuitModel::Moog => (1.0f32, -0.92f32),
-                    CircuitModel::Arp => (1.0f32, 0.0f32),
-                    CircuitModel::Digital => (1.0f32, -1.0f32),
-                };
-                -(hi - lo) * 0.5 * self.polyblep(t, dtf)
-            }
-            _ => 0.0,
-        };
+    /// The converters and the mixer behind the ramp at `t`, running at `hz`,
+    /// its saw and pulse already rounded.
+    #[inline]
+    fn convert(&self, t: f32, hz: f32, saw: impl Fn(&Self) -> f32, pulse: impl Fn(&Self) -> f32) -> f32 {
         // Output levels are a circuit fact per maker. Moog 901B alignment
         // targets are deliberately UNEQUAL (saw 0.50 Vac, sine 0.50, tri
         // 0.65, pulse 1.2 — peak ratios below), so switching waveforms
@@ -354,25 +421,24 @@ impl Oscillator {
         // phase-locked — one core, parallel converter boards, exactly the
         // hardware topology.
         let saw_out = |o: &Self| {
-            let s = o.polyblep_saw(t, detuned_frequency) + saw_sync_fix;
+            let s = saw(o);
             // Integrator sag is a 901-era discrete-core trait; the
             // 4027-1 generation rides a cleaner, more linear ramp —
             // scaled by the same trim culture as skew and duty
             amp_saw * (s + o.curvature * o.trim() * (s * s - 1.0 / 3.0))
         };
-        let pulse_out =
-            |o: &Self| amp_pulse * (o.polyblep_pulse(t, detuned_frequency) + pulse_sync_fix);
+        let pulse_out = |o: &Self| amp_pulse * pulse(o);
         let tri_out =
-            |o: &Self| amp_tri * o.fold_triangle(o.polyblep_triangle(t, detuned_frequency));
+            |o: &Self| amp_tri * o.fold_triangle(o.polyblep_triangle(t, hz));
         let sine_out = |o: &Self| {
             let shaped = match o.model {
                 // 901-B: the 1N34 diode-ladder rounding network
                 CircuitModel::Moog => {
-                    o.diode_sine(o.fold_triangle(o.polyblep_triangle(t, detuned_frequency)))
+                    o.diode_sine(o.fold_triangle(o.polyblep_triangle(t, hz)))
                 }
                 // 4027-1: single-transistor peak rounding, no diode knee
                 CircuitModel::Arp => Self::transistor_round(
-                    o.fold_triangle(o.polyblep_triangle(t, detuned_frequency)),
+                    o.fold_triangle(o.polyblep_triangle(t, hz)),
                 ),
                 // A table-exact sine on the same ramp, in phase with the
                 // triangle (rising zero crossing at t = 0.25)
@@ -462,6 +528,16 @@ impl Oscillator {
         }
     }
 
+    /// Where the pulse stands, up and down, against the saw's 1.
+    #[inline]
+    fn rails(&self) -> (f32, f32) {
+        match self.model {
+            CircuitModel::Moog => (1.0, -0.92),
+            CircuitModel::Arp => (1.0, 0.0),
+            CircuitModel::Digital => (1.0, -1.0),
+        }
+    }
+
     /// Pulse converter, per circuit model.
     /// MOOG (901-B/901-C): the comparator swings between the +11.5 V and
     /// -6 V rails (drawing 1101), so top and bottom are asymmetric mirror
@@ -472,11 +548,7 @@ impl Oscillator {
     /// Both models' DC is eliminated after the filter, in the voice
     /// (ARP R162; the 2.5 uF output coupling on Moog dwg #1149).
     fn polyblep_pulse(&self, t: f32, frequency: f32) -> f32 {
-        let (hi, lo) = match self.model {
-            CircuitModel::Moog => (1.0f32, -0.92f32),
-            CircuitModel::Arp => (1.0f32, 0.0f32),
-            CircuitModel::Digital => (1.0f32, -1.0f32),
-        };
+        let (hi, lo) = self.rails();
         let edge = (hi - lo) * 0.5;
         let dt = frequency / self.sample_rate;
         // As in the sub: one comparison for the level and the falling edge
@@ -595,7 +667,7 @@ mod tests {
         osc.set_waveform(waveform);
         let mut peak = 0.0f32;
         for _ in 0..44100 {
-            peak = peak.max(osc.next_sample(0.0, 1.0, 0.5, None).abs());
+            peak = peak.max(osc.next_sample(0.0, 1.0, 0.5).abs());
         }
         peak
     }
@@ -672,7 +744,7 @@ mod tests {
                 let sub = name == "sub";
                 let db = folded_db(
                     || {
-                        let y = osc.next_sample(0.0, 1.0, width, None);
+                        let y = osc.next_sample(0.0, 1.0, width);
                         if sub { osc.sub() } else { y }
                     },
                     if sub { cycles / 2 } else { cycles },
@@ -696,7 +768,7 @@ mod tests {
                             let (at, dt) = (edge as f64 + k as f64 * 1e-8, hz as f64 / 48000.0);
                             osc.phase = (at - dt).rem_euclid(1.0);
                             osc.sub_phase = (at - 0.5 * dt).rem_euclid(1.0);
-                            [osc.next_sample(0.0, 1.0, width, None), osc.sub()]
+                            [osc.next_sample(0.0, 1.0, width), osc.sub()]
                         })
                         .collect();
                     for (which, name) in ["pulse", "sub"].into_iter().enumerate() {
@@ -709,25 +781,60 @@ mod tests {
         }
     }
 
-    /// A reset while the pulse is up makes no edge, so none may be rounded
-    /// there. Hard sync still rounds only the sample after a reset, hence
-    /// the looser limits.
+    /// Under hard sync every edge is rounded on both its sides and at its
+    /// own height, and an edge that a reset prevented isn't rounded at all.
+    /// Next to a whole ratio the two meet: there the ramp is reset just
+    /// before or just after it wraps.
     #[test]
-    fn a_synced_pulse_rounds_only_the_edges_it_has() {
-        for (ratio, limits) in [(1.498, [28.0, 24.0, 20.0, 17.0]), (2.747, [24.0, 21.0, 18.0, 13.0])] {
+    fn hard_sync_rounds_every_edge_on_both_sides() {
+        for (wave, ratio, limits) in [
+            (Waveform::Sawtooth, 1.0005, [33.0, 31.0, 27.0, 22.0]),
+            (Waveform::Sawtooth, 1.498, [32.0, 29.0, 24.5, 19.0]),
+            (Waveform::Sawtooth, 2.002, [30.0, 27.0, 22.5, 16.0]),
+            (Waveform::Square, 1.0005, [35.0, 33.0, 30.0, 27.5]),
+            (Waveform::Square, 1.498, [34.0, 33.0, 30.0, 27.5]),
+            (Waveform::Square, 2.747, [29.5, 26.5, 24.5, 21.0]),
+        ] {
             for (cycles, limit) in FOLD_CYCLES.into_iter().zip(limits) {
                 let hz = 48000.0 * cycles as f32 / FOLD_N as f32;
                 let mut master = digital(Waveform::Sawtooth, hz);
-                let mut slave = digital(Waveform::Square, hz * ratio);
+                let mut slave = digital(wave, hz * ratio);
+                slave.hold();
                 let db = folded_db(
                     || {
-                        master.next_sample(0.0, 1.0, 0.5, None);
-                        slave.next_sample(0.0, 1.0, 0.5, master.wrap_frac())
+                        master.next_sample(0.0, 1.0, 0.5);
+                        slave.step_synced(0.0, 1.0, 0.5, master.wrap_frac(), true)
                     },
                     cycles,
                 );
-                assert!(db < -limit, "x{ratio}, {cycles} cycles: folded {db:.1} dB, limit -{limit}");
+                assert!(db < -limit, "{wave:?} x{ratio}, {cycles} cycles: folded {db:.1} dB, limit -{limit}");
             }
+        }
+    }
+
+    /// Whether a reset or the comparator's edge falls just before a sample
+    /// or just after it, the wave is the same: started a hair later, nothing
+    /// in it jumps, even while pitch and pulse width sweep.
+    #[test]
+    fn a_synced_edge_does_not_care_which_side_of_a_sample_it_is_on() {
+        for wave in [Waveform::Sawtooth, Waveform::Square] {
+            let run = |shift: f64| -> Vec<f32> {
+                let mut master = digital(Waveform::Sawtooth, 523.25);
+                let mut slave = digital(wave, 523.25);
+                master.reset_phase(0.1);
+                slave.reset_phase(0.2 + shift);
+                slave.hold();
+                (0..20_000)
+                    .map(|n| {
+                        let slow = (n as f32 / 700.0).sin();
+                        master.next_sample(0.0, 1.0 + 0.3 * slow, 0.5);
+                        let width = 0.5 + 0.4 * (n as f32 / 37.0).sin();
+                        slave.step_synced(0.0, 1.5 + 0.6 * slow, width, master.wrap_frac(), true)
+                    })
+                    .collect()
+            };
+            let most = run(0.0).iter().zip(run(1e-6)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(most < 0.02, "{wave:?}: a start 1e-6 cycles later moves a sample by {most} V");
         }
     }
 
@@ -742,7 +849,7 @@ mod tests {
         // Collect one steady period and correlate against a pure sinusoid
         let mut samples = Vec::new();
         for _ in 0..4410 {
-            samples.push(osc.next_sample(0.0, 1.0, 0.5, None));
+            samples.push(osc.next_sample(0.0, 1.0, 0.5));
         }
         let period = &samples[4310..4410];
         // Fundamental amplitude via DFT bin
@@ -777,7 +884,7 @@ mod tests {
         let mut sub_rises = 0;
         let mut prev_sub = 0.0f32;
         for _ in 0..44100 {
-            osc.next_sample(0.0, 1.0, 0.5, None);
+            osc.next_sample(0.0, 1.0, 0.5);
             // Core wrap: reported exactly by the core itself
             if osc.wrap_frac().is_some() {
                 core_wraps += 1;
@@ -814,7 +921,7 @@ mod tests {
             osc.set_model(CircuitModel::Arp);
             osc.set_waveform(wf);
             let mut samples: Vec<f32> = (0..(sr as usize))
-                .map(|_| osc.next_sample(0.0, 1.0, 0.5, None))
+                .map(|_| osc.next_sample(0.0, 1.0, 0.5))
                 .collect();
             samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
             // Rails read like a scope: percentiles ignore the bandlimited
@@ -854,7 +961,7 @@ mod tests {
             let mut last = 0.0f64;
             let mut wraps = 0u32;
             for i in 0..n {
-                osc.next_sample(0.0, 1.0, 0.5, None);
+                osc.next_sample(0.0, 1.0, 0.5);
                 if let Some(frac) = osc.wrap_frac() {
                     let t = (i as f64 - frac as f64) / sr as f64;
                     first.get_or_insert(t);
@@ -898,7 +1005,7 @@ mod tests {
             let mut o = Oscillator::new(sr, 220.0, 5);
             o.set_mix(mix);
             (0..9600)
-                .map(|_| o.next_sample(0.0, 1.0, 0.5, None))
+                .map(|_| o.next_sample(0.0, 1.0, 0.5))
                 .collect()
         };
         // Low levels keep the output stage in its linear region
@@ -918,7 +1025,7 @@ mod tests {
             let mut o = Oscillator::new(sr, 220.0, 5);
             o.set_waveform(Waveform::Sawtooth);
             (0..960)
-                .map(|_| o.next_sample(0.0, 1.0, 0.5, None))
+                .map(|_| o.next_sample(0.0, 1.0, 0.5))
                 .collect::<Vec<_>>()
         };
         let mix_off = {
@@ -926,7 +1033,7 @@ mod tests {
             o.set_waveform(Waveform::Sawtooth);
             o.set_mix([0.0; 4]);
             (0..960)
-                .map(|_| o.next_sample(0.0, 1.0, 0.5, None))
+                .map(|_| o.next_sample(0.0, 1.0, 0.5))
                 .collect::<Vec<_>>()
         };
         assert_eq!(sel, mix_off);
@@ -946,9 +1053,9 @@ mod tests {
             slave.set_waveform(Waveform::Sawtooth);
             let mut out = Vec::with_capacity(8820);
             for _ in 0..8820 {
-                master.next_sample(0.0, 1.0, 0.5, None);
+                master.next_sample(0.0, 1.0, 0.5);
                 let s = if use_sync { master.wrap_frac() } else { None };
-                out.push(slave.next_sample(0.0, 1.0, 0.5, s));
+                out.push(slave.step_synced(0.0, 1.0, 0.5, s, true));
             }
             // Mismatch of the waveform against itself one master period on
             let period = 100usize;
@@ -984,7 +1091,7 @@ mod tests {
             let mut sum = 0.0f32;
             let n = 44100;
             for _ in 0..n {
-                sum += osc.next_sample(0.0, 1.0, width, None);
+                sum += osc.next_sample(0.0, 1.0, width);
             }
             sum / n as f32
         };
@@ -1022,7 +1129,7 @@ mod tests {
         let mut osc = Oscillator::new(sr, 60_000.0, 5); // ~1.36 cycles/sample
         osc.set_waveform(Waveform::Sawtooth);
         for _ in 0..(sr as usize) {
-            assert!(osc.next_sample(0.0, 1.0, 0.5, None).is_finite());
+            assert!(osc.next_sample(0.0, 1.0, 0.5).is_finite());
             if let Some(f) = osc.wrap_frac() {
                 assert!(
                     (0.0..=1.0).contains(&f),
@@ -1032,7 +1139,7 @@ mod tests {
         }
         let (mut hi, mut lo) = (f32::MIN, f32::MAX);
         for _ in 0..(sr as usize) {
-            let y = osc.next_sample(0.0, 1.0, 0.5, None);
+            let y = osc.next_sample(0.0, 1.0, 0.5);
             hi = hi.max(y);
             lo = lo.min(y);
         }
@@ -1059,8 +1166,8 @@ mod tests {
             slave.set_mix([0.0, 1.0, 0.0, 0.0]); // the pulse converter alone
             (0..9600)
                 .map(|_| {
-                    master.next_sample(0.0, 1.0, 0.5, None);
-                    slave.next_sample(0.0, 1.0, 0.5, master.wrap_frac())
+                    master.next_sample(0.0, 1.0, 0.5);
+                    slave.step_synced(0.0, 1.0, 0.5, master.wrap_frac(), true)
                 })
                 .collect()
         };

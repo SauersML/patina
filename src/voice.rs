@@ -190,6 +190,9 @@ pub struct Voice {
     fm_os: Option<Box<FmOversample>>,
     /// Hard sync, 2600-style: VCO1 masters VCO2's ramp reset.
     sync_on: bool,
+    /// Under sync oscillator 2 comes one step late (`step_synced`), so
+    /// oscillators 1 and 3 and the sub wait here for it.
+    late: Option<[f32; 3]>,
     /// Ring modulator: (o1 * o2) / PROGRAM_V, the ARP manual's literal
     /// transfer ("the product of the two input voltages divided by 5"),
     /// crossfaded into the filter input. Carrier leakage is this unit's
@@ -359,6 +362,7 @@ impl Voice {
             prev_osc2: 0.0,
             fm_os: None,
             sync_on: false,
+            late: None,
             ring_amount: 0.0,
             ring_leak,
             dc_x1: 0.0,
@@ -674,6 +678,10 @@ impl Voice {
     }
 
     pub fn set_sync(&mut self, on: bool) {
+        if on && !self.sync_on {
+            self.oscs[1].hold();
+            self.late = None;
+        }
         self.sync_on = on;
     }
 
@@ -1078,15 +1086,9 @@ impl Voice {
             self.common_drift,
             pitch_mult * fm_mult,
             pulse_width,
-            None,
             true,
             self.sub_level > 0.0,
         );
-        let sync = if self.sync_on {
-            self.oscs[0].wrap_frac()
-        } else {
-            None
-        };
         // The supersaw bank rides oscillator 1's exact frequency and
         // crossfades in over its wave
         let o1 = if self.supersaw_amt > 0.0 {
@@ -1107,9 +1109,19 @@ impl Voice {
         };
         let o2_heard =
             self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4;
-        let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, false);
+        let wrap = self.oscs[0].wrap_frac();
+        let o2 = if self.sync_on {
+            self.oscs[1].step_synced(self.common_drift, pitch_mult, pulse_width, wrap, o2_heard)
+        } else {
+            self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, o2_heard, false)
+        };
         let o3_heard = self.osc_level[1] > 0.0;
-        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, false);
+        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, o3_heard, false);
+        let mut now = [o1, o3, self.oscs[0].sub()];
+        if self.sync_on {
+            now = self.late.replace(now).unwrap_or(now);
+        }
+        let [o1, o3, sub] = now;
         self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
 
         // Ring modulator (ARP: "the product of the two input voltages
@@ -1123,7 +1135,7 @@ impl Voice {
 
         // Volts everywhere: the mixer sums program-level signals into the
         // VCF's summing junction
-        osc_mix * MIXER_GAIN + self.oscs[0].sub() * self.sub_level * 0.9
+        osc_mix * MIXER_GAIN + sub * self.sub_level * 0.9
     }
 
     /// `osc_core` four times a sample, the pitch moving in a straight line
@@ -1502,7 +1514,7 @@ mod tests {
             v.release();
             v.trigger(36, 1.0, 1, None);
             // the core's own output, sample by sample from the gate
-            (0..64).map(|_| v.oscs[0].next_sample(0.0, 1.0, 0.5, None)).collect()
+            (0..64).map(|_| v.oscs[0].next_sample(0.0, 1.0, 0.5)).collect()
         };
         let diff = |a: &[f32], b: &[f32]| {
             a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max)
@@ -1512,6 +1524,35 @@ mod tests {
         assert!(a[0].abs() < 0.05, "a synced sine starts at its zero crossing: {}", a[0]);
         let (c, d) = (first_cycle(false, 1000), first_cycle(false, 1400));
         assert!(diff(&c, &d) > 0.5, "free-running hits should start apart");
+    }
+
+    /// Hard sync hands oscillator 2 over one step late, and the others wait
+    /// for it: at the same pitch all three draw the same saw.
+    #[test]
+    fn hard_sync_keeps_the_oscillators_together() {
+        let sr = 48_000.0;
+        let run = |levels: [f32; 3]| -> Vec<f32> {
+            let mut v = Voice::new(sr, 1);
+            v.set_circuit(CircuitModel::Digital);
+            v.set_waveform(Waveform::Sawtooth);
+            v.set_osc_waveform(1, Waveform::Sawtooth);
+            v.set_osc_waveform(2, Waveform::Sawtooth);
+            v.set_detune(0.0);
+            v.set_sync(true);
+            v.osc1_level = levels[0];
+            v.set_osc_level(1, levels[1]);
+            v.set_osc_level(2, levels[2]);
+            for osc in &mut v.oscs {
+                osc.reset_phase(0.25);
+                osc.set_frequency(1_000.7);
+            }
+            (0..4_800).map(|_| v.osc_core(1.0, 0.5, v.fm_mean_k, sr)).collect()
+        };
+        let first = run([1.0, 0.0, 0.0]);
+        for (levels, name) in [([0.0, 1.0, 0.0], "2"), ([0.0, 0.0, 1.0], "3")] {
+            let off = first.iter().zip(run(levels)).skip(100).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(off < 0.01, "oscillator {name} is off oscillator 1 by {off} V");
+        }
     }
 
     /// One card's output, `seconds` into a held note.
