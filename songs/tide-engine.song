@@ -29,6 +29,14 @@ automate filter_decay
 0.3
 automate filter_sustain
 0.3
+automate key_track
+0.7
+automate tape_flutter
+0.25
+automate tape_drive
+0.3
+automate reverb_decay
+0.7
 
 track engine vel=0.8 len=0.5
 E2:1 R:0.5 E2:0.5 G2:0.5 D3:0.5 | E2:1 R:0.5 E2:0.5 G2:0.5 D3:0.5 | E2:1 R:0.5 E2:0.5 G2:0.5 D3:0.5 | E2:1 R:0.5 E2:0.5 G2:0.5 D3:0.5
