@@ -160,7 +160,7 @@ impl Splicer {
 
     /// Is an edit still being sung?
     pub fn busy(&self) -> bool {
-        self.progress.done.load(Ordering::Relaxed) < self.asked
+        self.progress.done.load(Ordering::Acquire) < self.asked
     }
 
     /// How long the last one took, seconds; 0 before the first.
@@ -209,7 +209,8 @@ fn work(edits: &Receiver<(u64, Edit)>, tray: &Tray, progress: &Progress) {
             }
             Err(_) => progress.failed.store(true, Ordering::Relaxed),
         }
-        progress.done.store(turn, Ordering::Relaxed);
+        // (whoever sees this sees the rest of it too)
+        progress.done.store(turn, Ordering::Release);
     }
 }
 
