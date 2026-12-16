@@ -1,8 +1,12 @@
 //! The live engine never allocates once it is built: the audio callback may
 //! not wait on the heap.
 //! cargo test --test live_budget -- --nocapture
+mod osc_wire;
+
+use osc_wire::{message, Value};
 use patina::{
-    chorus::ChorusMode, drums::DRUM_CHANNEL, oscillator::CircuitModel, voice_manager::VoiceManager,
+    chorus::ChorusMode, drums::DRUM_CHANNEL, osc, oscillator::CircuitModel, song::PARAM_DEFS,
+    voice_manager::VoiceManager,
 };
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -116,5 +120,59 @@ fn live_playback_never_allocates() {
              audio fingerprint {fingerprint:016x}",
             startup.as_secs_f64() * 1000.0
         );
+    }
+}
+
+/// Everything a sender can do reaches the audio callback without touching
+/// the heap: notes, singing, drums, and every parameter it may name. (The
+/// network thread that reads the packets may allocate.)
+#[test]
+fn playing_over_osc_never_allocates() {
+    use Value::{F, I, S};
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    let (mut player, mut reader) = osc::link(&mut vm);
+    let mut play = |packet: &[u8], blocks: usize| {
+        reader.packet(packet);
+        let before = ALLOCATIONS.get();
+        let mut peak = 0.0f32;
+        for _ in 0..blocks {
+            player.start_block();
+            for _ in 0..128 {
+                player.step(&mut vm);
+                let (l, r) = black_box(vm.render_next());
+                assert!(l.is_finite() && r.is_finite());
+                peak = peak.max(l.abs()).max(r.abs());
+            }
+        }
+        (ALLOCATIONS.get() - before, peak)
+    };
+    let words = ["P-AH-T-IY1-N-AH.", "S-T-R-EH1-NG-K-TH-S", "L-AA1", "HH-AH-L-OW1?"];
+    let mut peak = 0.0f32;
+    for i in 0..60 {
+        let note = F(45.3 + (i % 24) as f32);
+        for packet in [
+            message("/patina/on", &[I(i), note, F(0.9), S("pan"), F(-0.5)]),
+            message("/patina/set", &[I(i), S("note"), F(50.0), S("cutoff"), F(900.0)]),
+            message("/patina/drum", &[S("SD"), F(0.7)]),
+            message("/patina/say", &[S(words[i as usize % 4]), I(50), F(0.9), F(0.02)]),
+            message("/patina/off", &[I(i - 3)]),
+        ] {
+            let (allocations, heard) = play(&packet, 3);
+            assert_eq!(allocations, 0, "a note allocated");
+            peak = peak.max(heard);
+        }
+    }
+    assert!(peak > 0.001, "workload must produce audio");
+    for def in PARAM_DEFS {
+        let (lo, hi, _) = def.param.range();
+        for value in [hi, lo, 0.5 * (lo + hi)] {
+            for (address, args) in [
+                ("/patina/param", vec![S(def.name), F(value)]),
+                ("/patina/set", vec![I(59), S(def.name), F(value)]),
+            ] {
+                let (allocations, _) = play(&message(address, &args), 1);
+                assert_eq!(allocations, 0, "{address} {} {value} allocated", def.name);
+            }
+        }
     }
 }

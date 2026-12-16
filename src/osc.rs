@@ -1,0 +1,1005 @@
+//! Open Sound Control: play Patina from SuperCollider, TidalCycles, Max,
+//! Pure Data, TouchOSC or a script (`patina --osc 9000`). The README lists
+//! the addresses.
+//!
+//! Two halves. The `Reader` runs on the network thread: it parses packets,
+//! looks names up and refuses what makes no sense. The `Player` runs in the
+//! audio callback and never allocates or locks: it takes finished actions
+//! from a bounded queue and plays each on its own sample. A bundle's time tag
+//! says which sample; anything else plays at the start of the next block.
+//!
+//! Every voice has a channel of its own, so its pitch, cutoff, level and pan
+//! move without touching the others. Sung voices share the voice box.
+
+use std::collections::VecDeque;
+use std::net::UdpSocket;
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::drums::DRUM_CHANNEL;
+use crate::song::Param;
+use crate::voice_manager::{ParamValues, VoiceManager, OSC_CHANNEL_BASE, OSC_VOICES};
+use crate::vox::{Boundary, LyricPhone, MAX_LIVE_PHONES, VOX_CHANNEL};
+
+/// Actions that can wait for their time.
+const QUEUE: usize = 1024;
+/// A time tag further ahead than this is two clocks that disagree.
+const MAX_AHEAD_S: f64 = 60.0;
+/// Seconds from the NTP epoch (1900) to the Unix one (1970).
+const NTP_TO_UNIX: f64 = 2_208_988_800.0;
+const DEFAULT_VELOCITY: f64 = 0.8;
+/// Refused messages reported before going quiet.
+const COMPLAINTS: u32 = 20;
+
+/// Open `address` (a port on this machine, or address:port) and play what
+/// arrives there on `vm`.
+pub fn listen(address: &str, vm: &mut VoiceManager) -> Result<Player, String> {
+    let socket = match address.parse::<u16>() {
+        Ok(port) => UdpSocket::bind(("127.0.0.1", port)),
+        Err(_) => UdpSocket::bind(address),
+    }
+    .map_err(|e| format!("--osc {address}: {e} (give a port or address:port)"))?;
+    let local = socket.local_addr().map_err(|e| e.to_string())?;
+    println!("OSC: listening on {local}");
+    if !local.ip().is_loopback() {
+        println!("OSC: anyone who can reach this address can play");
+    }
+    let (player, reader) = link(vm);
+    std::thread::Builder::new()
+        .name("osc".into())
+        .spawn(move || serve(socket, reader))
+        .map_err(|e| e.to_string())?;
+    Ok(player)
+}
+
+fn serve(socket: UdpSocket, mut reader: Reader) {
+    let mut packet = vec![0u8; 65_536];
+    loop {
+        match socket.recv_from(&mut packet) {
+            Ok((n, _)) => reader.packet(&packet[..n]),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
+/// The two halves, joined by the queue. `vm` gets room for the voices.
+pub fn link(vm: &mut VoiceManager) -> (Player, Reader) {
+    // (a voice that has rung out is always free to take)
+    debug_assert!(vm.voices.len() < OSC_VOICES);
+    vm.open_osc_channels();
+    let (outbox, inbox) = sync_channel(QUEUE);
+    let epoch = Instant::now();
+    let player = Player {
+        inbox,
+        queue: VecDeque::with_capacity(QUEUE),
+        slots: [Slot::default(); OSC_VOICES],
+        claims: 0,
+        epoch,
+        rate: vm.sample_rate() as f64,
+        offset: None,
+        frame: 0,
+        wake: u64::MAX,
+    };
+    let reader = Reader {
+        outbox,
+        epoch,
+        timed_notes: i64::MAX,
+        complaints: 0,
+    };
+    (player, reader)
+}
+
+/// A key and the cents on top of it, as the engine plays every pitch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Pitch {
+    key: u8,
+    cents: f32,
+}
+
+impl Pitch {
+    fn new(note: f64) -> Result<Self, String> {
+        if !(0.0..=127.0).contains(&note) {
+            return Err(format!("note {note} is off the keyboard (0 to 127)"));
+        }
+        let key = note.round();
+        Ok(Pitch {
+            key: key as u8,
+            cents: ((note - key) * 100.0) as f32,
+        })
+    }
+
+    fn note(self) -> f32 {
+        self.key as f32 + self.cents / 100.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Word {
+    phones: [LyricPhone; MAX_LIVE_PHONES],
+    len: usize,
+    boundary: Boundary,
+}
+
+/// What can change on one voice: its pitch (a MIDI note) or a parameter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Knob {
+    Note,
+    Param(Param),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    /// Take a voice for `id`, with the panel's patch and its strip at rest.
+    Claim { id: i64, sung: bool },
+    Set { id: i64, knob: Knob, value: f32 },
+    /// Sound it for `seconds`, or until its `Release` when infinite.
+    Strike { id: i64, pitch: Pitch, velocity: f32, seconds: f64 },
+    Release { id: i64 },
+    Speak { word: Word, key: u8, velocity: f32 },
+    Drum { note: u8, velocity: f32 },
+    Param { param: Param, value: f32 },
+    Panic,
+}
+
+/// An action and when it is due, in seconds since the link was made.
+struct Event {
+    at: f64,
+    action: Action,
+}
+
+// ---------------------------------------------------------------------------
+// The audio side
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    /// Who may steer it. Kept after the release, for the tail.
+    id: Option<i64>,
+    sung: bool,
+    held: bool,
+    pitch: Pitch,
+    /// The frame its own length ends on.
+    ends: u64,
+    /// Its place in the order voices were taken.
+    claimed: u64,
+}
+
+pub struct Player {
+    inbox: Receiver<Event>,
+    /// Waiting actions by frame, in the order they came.
+    queue: VecDeque<(u64, Action)>,
+    slots: [Slot; OSC_VOICES],
+    claims: u64,
+    epoch: Instant,
+    rate: f64,
+    /// Frames the wall clock is ahead of `frame`, smoothed: callbacks come
+    /// in bursts, and the two clocks drift.
+    offset: Option<f64>,
+    frame: u64,
+    /// The next frame with anything to do.
+    wake: u64,
+}
+
+impl Player {
+    /// Take in what has arrived. Call once at the start of every callback.
+    pub fn start_block(&mut self) {
+        self.start_block_at(self.epoch.elapsed().as_secs_f64());
+    }
+
+    fn start_block_at(&mut self, now: f64) {
+        let seen = now * self.rate - self.frame as f64;
+        let offset = match self.offset {
+            Some(old) if (seen - old).abs() < 0.1 * self.rate => old + (seen - old) * 0.01,
+            _ => seen,
+        };
+        self.offset = Some(offset);
+        while self.queue.len() < QUEUE {
+            let Ok(Event { at, action }) = self.inbox.try_recv() else {
+                break;
+            };
+            let frame = ((at * self.rate - offset).round() as u64).max(self.frame);
+            let i = self.queue.partition_point(|&(f, _)| f <= frame);
+            self.queue.insert(i, (frame, action));
+        }
+        self.set_wake();
+    }
+
+    /// Play what is due before `vm`'s next sample.
+    #[inline]
+    pub fn step(&mut self, vm: &mut VoiceManager) {
+        if self.frame >= self.wake {
+            self.act(vm);
+        }
+        self.frame += 1;
+    }
+
+    fn act(&mut self, vm: &mut VoiceManager) {
+        for i in 0..OSC_VOICES {
+            if self.slots[i].held && self.slots[i].ends <= self.frame {
+                self.release(vm, i);
+            }
+        }
+        while self.queue.front().is_some_and(|&(frame, _)| frame <= self.frame) {
+            if let Some((_, action)) = self.queue.pop_front() {
+                self.play(vm, action);
+            }
+        }
+        self.set_wake();
+    }
+
+    fn set_wake(&mut self) {
+        let ends = self.slots.iter().filter(|s| s.held).map(|s| s.ends);
+        let next = self.queue.front().map(|&(frame, _)| frame);
+        self.wake = ends.chain(next).min().unwrap_or(u64::MAX);
+    }
+
+    fn play(&mut self, vm: &mut VoiceManager, action: Action) {
+        match action {
+            Action::Claim { id, sung } => self.claim(vm, id, sung),
+            Action::Set { id, knob, value } => {
+                let Some(i) = self.find(id) else { return };
+                let slot = self.slots[i];
+                match knob {
+                    Knob::Param(param) => vm.set_channel_param(self.channel(i), param, value),
+                    Knob::Note if slot.held => {
+                        let slide = value - slot.pitch.note();
+                        if slot.sung {
+                            vm.vox.set_pitch_shift(value - slot.pitch.key as f32);
+                            vm.set_channel_param(VOX_CHANNEL, Param::PitchShift, slide);
+                        } else {
+                            let shift = vm.params.pitch_shift + slide;
+                            vm.set_channel_param(self.channel(i), Param::PitchShift, shift);
+                        }
+                    }
+                    Knob::Note => {}
+                }
+            }
+            Action::Strike { id, pitch, velocity, seconds } => {
+                let Some(i) = self.find(id) else { return };
+                let channel = self.channel(i);
+                if self.slots[i].sung && !self.slots.iter().any(|s| s.sung && s.held) {
+                    vm.vox.set_pitch_shift(pitch.cents / 100.0);
+                    vm.set_channel_param(VOX_CHANNEL, Param::PitchShift, 0.0);
+                }
+                if pitch.cents != 0.0 {
+                    vm.set_note_tune(channel, pitch.key, pitch.cents);
+                }
+                vm.note_on_channel(pitch.key, velocity, channel);
+                let slot = &mut self.slots[i];
+                slot.held = true;
+                slot.pitch = pitch;
+                // (an infinite length saturates: it ends with its Release)
+                slot.ends = self.frame.saturating_add((seconds * self.rate).round() as u64);
+            }
+            Action::Release { id } => {
+                if let Some(i) = self.find(id) {
+                    self.release(vm, i);
+                }
+            }
+            Action::Speak { word, key, velocity } => {
+                vm.vox_speak(&word.phones[..word.len], word.boundary, key, velocity)
+            }
+            Action::Drum { note, velocity } => vm.note_on_channel(note, velocity, DRUM_CHANNEL),
+            Action::Param { param, value } => {
+                param.apply(vm, value);
+                // A sounding voice follows the panel, as its own keys do
+                if param.apply_to_params(&mut vm.params.clone(), value) {
+                    for i in 0..OSC_VOICES {
+                        if self.slots[i].held && !self.slots[i].sung {
+                            vm.set_channel_param(self.channel(i), param, value);
+                        }
+                    }
+                }
+            }
+            Action::Panic => {
+                self.queue.clear();
+                for i in 0..OSC_VOICES {
+                    self.release(vm, i);
+                }
+            }
+        }
+    }
+
+    fn find(&self, id: i64) -> Option<usize> {
+        self.slots.iter().position(|s| s.id == Some(id))
+    }
+
+    fn channel(&self, i: usize) -> u16 {
+        if self.slots[i].sung {
+            VOX_CHANNEL
+        } else {
+            OSC_CHANNEL_BASE + i as u16
+        }
+    }
+
+    /// The voice `id` plays next: the one unused for longest, of those with
+    /// nothing sounding. (There are more of them than voice cards, so only a
+    /// crowd of singers ever takes one that sounds.)
+    fn claim(&mut self, vm: &mut VoiceManager, id: i64, sung: bool) {
+        if let Some(i) = self.find(id) {
+            self.release(vm, i);
+            self.slots[i].id = None;
+        }
+        let sounding = |i: usize| {
+            let own = OSC_CHANNEL_BASE + i as u16;
+            (self.slots[i].sung && self.slots[i].held)
+                || vm.voices.iter().any(|v| v.is_active() && v.channel() == own)
+        };
+        let i = (0..OSC_VOICES)
+            .min_by_key(|&i| (sounding(i), self.slots[i].claimed))
+            .unwrap_or(0);
+        self.release(vm, i);
+        self.claims += 1;
+        self.slots[i] = Slot {
+            id: Some(id),
+            sung,
+            claimed: self.claims,
+            ..Slot::default()
+        };
+        if !sung {
+            vm.reset_channel(self.channel(i));
+        }
+    }
+
+    fn release(&mut self, vm: &mut VoiceManager, i: usize) {
+        if std::mem::take(&mut self.slots[i].held) {
+            vm.note_off_channel(self.slots[i].pitch.key, self.channel(i));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The network side
+// ---------------------------------------------------------------------------
+
+pub struct Reader {
+    outbox: SyncSender<Event>,
+    epoch: Instant,
+    /// Notes with a length need no id from the sender: they count down from
+    /// the top, where no sender's id reaches.
+    timed_notes: i64,
+    complaints: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Arg<'a> {
+    Number(f64),
+    Text(&'a str),
+}
+
+/// When a packet arrived, on the link's clock and on the wall's.
+#[derive(Clone, Copy)]
+struct Arrival {
+    now: f64,
+    unix: f64,
+}
+
+impl Reader {
+    /// Play one UDP packet. What cannot be read is reported and dropped.
+    pub fn packet(&mut self, bytes: &[u8]) {
+        let arrival = Arrival {
+            now: self.epoch.elapsed().as_secs_f64(),
+            unix: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64()),
+        };
+        self.element(bytes, arrival, arrival.now, 0);
+    }
+
+    fn element(&mut self, bytes: &[u8], arrival: Arrival, at: f64, depth: usize) {
+        let read = match bytes.strip_prefix(b"#bundle\0") {
+            Some(rest) => self.bundle(rest, arrival, depth),
+            None => message(bytes).and_then(|(address, args)| self.message(address, &args, at)),
+        };
+        if let Err(e) = read {
+            self.complaints += 1;
+            if self.complaints <= COMPLAINTS {
+                eprintln!("OSC: {e}");
+            }
+            if self.complaints == COMPLAINTS {
+                eprintln!("OSC: more refused messages will not be shown");
+            }
+        }
+    }
+
+    fn bundle(&mut self, mut rest: &[u8], arrival: Arrival, depth: usize) -> Result<(), String> {
+        if depth == 8 {
+            return Err("bundles nested too deep".into());
+        }
+        let tag = u64::from_be_bytes(take(&mut rest)?);
+        // (1 is the standard's "immediately")
+        let ahead = if tag == 1 {
+            0.0
+        } else {
+            tag as f64 / 2f64.powi(32) - NTP_TO_UNIX - arrival.unix
+        };
+        if ahead > MAX_AHEAD_S {
+            return Err(format!("a time tag {ahead:.0} s ahead: do both clocks agree?"));
+        }
+        while !rest.is_empty() {
+            let size = u32::from_be_bytes(take(&mut rest)?) as usize;
+            let element = rest.get(..size).ok_or("a bundle is cut short")?;
+            rest = &rest[size..];
+            self.element(element, arrival, arrival.now + ahead, depth + 1);
+        }
+        Ok(())
+    }
+
+    fn message(&mut self, address: &str, args: &[Arg], at: f64) -> Result<(), String> {
+        let path = address
+            .strip_prefix("/patina/")
+            .ok_or_else(|| format!("{address} is not one of ours (they start with /patina/)"))?;
+        self.play(path, Args(args), at).map_err(|e| format!("{address}: {e}"))
+    }
+
+    fn play(&mut self, path: &str, mut args: Args, at: f64) -> Result<(), String> {
+        match path {
+            "play" => {
+                let pitch = args.pitch()?;
+                let (velocity, seconds) = (args.velocity()?, args.seconds()?);
+                let id = self.timed_note();
+                self.start(id, false, args, at)?;
+                self.send(at, Action::Strike { id, pitch, velocity, seconds })
+            }
+            "on" => {
+                let (id, pitch, velocity) = (args.id()?, args.pitch()?, args.velocity()?);
+                // As in MIDI, and as Max and Pd send it
+                if velocity == 0.0 {
+                    return self.send(at, Action::Release { id });
+                }
+                self.start(id, false, args, at)?;
+                self.send(at, Action::Strike { id, pitch, velocity, seconds: f64::INFINITY })
+            }
+            "say" => {
+                let word = args.word()?;
+                let pitch = args.pitch()?;
+                let (velocity, seconds) = (args.velocity()?, args.seconds()?);
+                let id = self.timed_note();
+                self.sing(id, word, pitch, velocity, seconds, args, at)
+            }
+            "sing" => {
+                let (id, word) = (args.id()?, args.word()?);
+                let (pitch, velocity) = (args.pitch()?, args.velocity()?);
+                self.sing(id, word, pitch, velocity, f64::INFINITY, args, at)
+            }
+            "set" => {
+                let id = args.id()?;
+                for (knob, value) in args.knobs()? {
+                    self.send(at, Action::Set { id, knob, value })?;
+                }
+                Ok(())
+            }
+            "off" => {
+                let id = args.id()?;
+                self.send(at, Action::Release { id })
+            }
+            "drum" => {
+                let (note, velocity) = (args.drum()?, args.velocity()?);
+                self.send(at, Action::Drum { note, velocity })
+            }
+            "param" => {
+                while !args.0.is_empty() {
+                    let name = args.text("a parameter's name")?;
+                    self.param(name, &mut args, at)?;
+                }
+                Ok(())
+            }
+            "panic" => self.send(at, Action::Panic),
+            _ => match path.strip_prefix("param/") {
+                Some(name) => self.param(name, &mut args, at),
+                None => Err("no such address".into()),
+            },
+        }
+    }
+
+    fn start(&mut self, id: i64, sung: bool, args: Args, at: f64) -> Result<(), String> {
+        let knobs = args.knobs()?;
+        self.send(at, Action::Claim { id, sung })?;
+        for (knob, value) in knobs {
+            self.send(at, Action::Set { id, knob, value })?;
+        }
+        Ok(())
+    }
+
+    /// A sung note. Its consonants start early when the time tag leaves room,
+    /// so the vowel lands on the beat, as in a song.
+    #[allow(clippy::too_many_arguments)]
+    fn sing(
+        &mut self,
+        id: i64,
+        word: Option<(Word, f64)>,
+        pitch: Pitch,
+        velocity: f32,
+        seconds: f64,
+        args: Args,
+        at: f64,
+    ) -> Result<(), String> {
+        if let Some((word, lead)) = word {
+            let key = pitch.key;
+            self.send(at - lead, Action::Speak { word, key, velocity })?;
+        }
+        self.start(id, true, args, at)?;
+        self.send(at, Action::Strike { id, pitch, velocity, seconds })
+    }
+
+    fn param(&mut self, name: &str, args: &mut Args, at: f64) -> Result<(), String> {
+        let param = Param::from_name(name).ok_or_else(|| unknown(name))?;
+        if !is_panel_knob(param) {
+            return Err(format!("{name} belongs to a song's track, not to the live panel"));
+        }
+        let value = param.clamp(args.number(name)? as f32);
+        self.send(at, Action::Param { param, value })
+    }
+
+    fn timed_note(&mut self) -> i64 {
+        self.timed_notes -= 1;
+        self.timed_notes
+    }
+
+    fn send(&mut self, at: f64, action: Action) -> Result<(), String> {
+        self.outbox
+            .try_send(Event { at, action })
+            .map_err(|_| "too much at once, so it was dropped".into())
+    }
+}
+
+fn unknown(name: &str) -> String {
+    format!("no parameter is called {name} (patina --params lists them)")
+}
+
+/// The live instrument's own controls. The rest of the table lives on a
+/// song's tracks: strips, tapes, and inserts that are built when first used.
+fn is_panel_knob(param: Param) -> bool {
+    param.read(&ParamValues::default()).is_some()
+        || matches!(
+            param,
+            Param::ModWheel | Param::SustainPedal | Param::PitchBendSemis
+        )
+}
+
+/// What one voice can have to itself.
+fn is_voice_knob(param: Param) -> bool {
+    matches!(
+        param,
+        Param::TrackGain
+            | Param::TrackPan
+            | Param::ReverbSend
+            | Param::SpringSend
+            | Param::ChorusSend
+            | Param::EchoSend
+    ) || param.apply_to_params(&mut ParamValues::default(), 0.0)
+}
+
+/// A message's arguments, taken from the front.
+struct Args<'a>(&'a [Arg<'a>]);
+
+impl<'a> Args<'a> {
+    fn next(&mut self) -> Option<Arg<'a>> {
+        let (first, rest) = self.0.split_first()?;
+        self.0 = rest;
+        Some(*first)
+    }
+
+    fn number(&mut self, what: &str) -> Result<f64, String> {
+        match self.next() {
+            Some(Arg::Number(v)) => Ok(v),
+            _ => Err(format!("{what} takes a number")),
+        }
+    }
+
+    fn text(&mut self, what: &str) -> Result<&'a str, String> {
+        match self.next() {
+            Some(Arg::Text(s)) => Ok(s),
+            _ => Err(format!("expected {what}")),
+        }
+    }
+
+    fn id(&mut self) -> Result<i64, String> {
+        let id = self.number("a voice's id")?;
+        if id.abs() > 1e15 {
+            return Err(format!("the id {id} is too large"));
+        }
+        Ok(id as i64)
+    }
+
+    /// A MIDI note, fractions and all, or a pitch as songs write it:
+    /// "A4", "A4+13.7c", "220hz".
+    fn pitch(&mut self) -> Result<Pitch, String> {
+        Pitch::new(match self.next() {
+            Some(Arg::Number(note)) => note,
+            Some(Arg::Text(s)) => crate::song::note_from_text(s)?,
+            None => return Err("expected a note".into()),
+        })
+    }
+
+    fn velocity(&mut self) -> Result<f32, String> {
+        let velocity = match self.0.first() {
+            Some(Arg::Number(_)) => self.number("velocity")?,
+            _ => DEFAULT_VELOCITY,
+        };
+        Ok(velocity.clamp(0.0, 1.0) as f32)
+    }
+
+    fn seconds(&mut self) -> Result<f64, String> {
+        let seconds = self.number("a length in seconds")?;
+        if !(seconds > 0.0 && seconds <= 3600.0) {
+            return Err(format!("a note cannot last {seconds} s"));
+        }
+        Ok(seconds)
+    }
+
+    fn drum(&mut self) -> Result<u8, String> {
+        match self.next() {
+            Some(Arg::Number(note)) => Ok(Pitch::new(note)?.key),
+            Some(Arg::Text(name)) => crate::drums::note_from_name(name)
+                .ok_or_else(|| format!("no drum is called {name} (BD SD RS CP CH OH)")),
+            None => Err("expected a drum".into()),
+        }
+    }
+
+    /// A syllable and the seconds its onset takes; None for "", a note that
+    /// joins the chord under the syllable already sung.
+    fn word(&mut self) -> Result<Option<(Word, f64)>, String> {
+        let text = self.text("a syllable")?;
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let syllable = crate::vox::parse_lyric(text)?;
+        let len = syllable.phones.len();
+        if len > MAX_LIVE_PHONES {
+            return Err(format!("{text} is longer than {MAX_LIVE_PHONES} phonemes"));
+        }
+        let mut phones = [syllable.phones[0]; MAX_LIVE_PHONES];
+        phones[..len].copy_from_slice(&syllable.phones);
+        let lead = crate::vox::onset_lead_ms(&syllable) as f64 / 1000.0;
+        let boundary = syllable.boundary;
+        Ok(Some((Word { phones, len, boundary }, lead)))
+    }
+
+    /// The rest: pairs of a name and a value, for one voice.
+    fn knobs(mut self) -> Result<Vec<(Knob, f32)>, String> {
+        let mut knobs = Vec::new();
+        while !self.0.is_empty() {
+            let name = self.text("a name before each value")?;
+            knobs.push(match name {
+                "note" => (Knob::Note, self.pitch()?.note()),
+                "hz" => {
+                    let hz = self.number(name)?;
+                    (Knob::Note, Pitch::new(69.0 + 12.0 * (hz / 440.0).log2())?.note())
+                }
+                _ => {
+                    let param = Param::from_name(name).ok_or_else(|| unknown(name))?;
+                    if !is_voice_knob(param) {
+                        return Err(format!("{name} is not one voice's own: try /patina/param"));
+                    }
+                    (Knob::Param(param), param.clamp(self.number(name)? as f32))
+                }
+            });
+        }
+        Ok(knobs)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The wire format (opensoundcontrol.stanford.edu/spec-1_0.html)
+// ---------------------------------------------------------------------------
+
+fn take<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N], String> {
+    let (head, rest) = bytes.split_first_chunk::<N>().ok_or("a packet is cut short")?;
+    *bytes = rest;
+    Ok(*head)
+}
+
+/// A string: closed by a zero, then padded to a multiple of four.
+fn string<'a>(bytes: &mut &'a [u8]) -> Result<&'a str, String> {
+    let end = bytes.iter().position(|&b| b == 0).ok_or("a string has no end")?;
+    let text = std::str::from_utf8(&bytes[..end]).map_err(|_| "a string is not UTF-8")?;
+    *bytes = bytes.get((end + 4) & !3..).ok_or("a packet is cut short")?;
+    Ok(text)
+}
+
+fn message(mut bytes: &[u8]) -> Result<(&str, Vec<Arg<'_>>), String> {
+    let address = string(&mut bytes)?;
+    if bytes.is_empty() {
+        return Ok((address, Vec::new()));
+    }
+    let types = string(&mut bytes)?
+        .strip_prefix(',')
+        .ok_or_else(|| format!("{address}: no type tags"))?;
+    let mut args = Vec::with_capacity(types.len());
+    for kind in types.chars() {
+        let number = match kind {
+            'i' => i32::from_be_bytes(take(&mut bytes)?) as f64,
+            'f' => f32::from_be_bytes(take(&mut bytes)?) as f64,
+            'h' => i64::from_be_bytes(take(&mut bytes)?) as f64,
+            'd' => f64::from_be_bytes(take(&mut bytes)?),
+            'T' => 1.0,
+            'F' => 0.0,
+            's' | 'S' => {
+                args.push(Arg::Text(string(&mut bytes)?));
+                continue;
+            }
+            _ => return Err(format!("{address}: arguments of type {kind} are not understood")),
+        };
+        if !number.is_finite() {
+            return Err(format!("{address}: {number} is not a value"));
+        }
+        args.push(Arg::Number(number));
+    }
+    Ok((address, args))
+}
+
+#[cfg(test)]
+#[path = "../tests/osc_wire/mod.rs"]
+mod wire;
+
+#[cfg(test)]
+mod tests {
+    use super::wire::{bundle, message as packet, Value::*};
+    use super::*;
+
+    const RATE: f32 = 48_000.0;
+
+    struct Rig {
+        vm: VoiceManager,
+        player: Player,
+        reader: Reader,
+        /// The link's clock, stepped by hand.
+        now: f64,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let mut vm = VoiceManager::new(RATE, 10);
+            let (player, reader) = link(&mut vm);
+            Rig { vm, player, reader, now: 0.0 }
+        }
+
+        /// A packet that arrives now, with the wall clock at 1000 s.
+        fn send(&mut self, bytes: &[u8]) {
+            let arrival = Arrival { now: self.now, unix: 1000.0 };
+            self.reader.element(bytes, arrival, self.now, 0);
+        }
+
+        /// Render `frames` as one callback; the left side.
+        fn block(&mut self, frames: usize) -> Vec<f32> {
+            self.player.start_block_at(self.now);
+            self.now += frames as f64 / RATE as f64;
+            (0..frames)
+                .map(|_| {
+                    self.player.step(&mut self.vm);
+                    self.vm.render_next().0
+                })
+                .collect()
+        }
+
+        fn held(&self) -> Vec<(u16, u8)> {
+            let mut held: Vec<_> = self
+                .vm
+                .voices
+                .iter()
+                .filter(|v| v.is_held())
+                .map(|v| (v.channel(), v.note.unwrap()))
+                .collect();
+            held.sort();
+            held
+        }
+    }
+
+    fn tag(unix: f64) -> u64 {
+        ((unix + NTP_TO_UNIX) * 2f64.powi(32)) as u64
+    }
+
+    #[test]
+    fn a_voice_lives_from_on_to_off_and_no_other_key_ends_it() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/on", &[I(7), F(60.25), F(0.9)]));
+        rig.send(&packet("/patina/on", &[I(8), S("A4"), F(0.9)]));
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [60, 69]);
+        // The same key on the panel or a MIDI keyboard is another voice
+        rig.vm.note_on(60, 0.5);
+        rig.vm.note_off(60);
+        assert_eq!(rig.held().len(), 2);
+        rig.send(&packet("/patina/off", &[I(7)]));
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [69]);
+        // Velocity 0 is an off too
+        rig.send(&packet("/patina/on", &[I(8), I(69), I(0)]));
+        rig.block(64);
+        assert!(rig.held().is_empty());
+    }
+
+    #[test]
+    fn one_voice_moves_and_the_other_stays() {
+        let mut rig = Rig::new();
+        for id in [1, 2] {
+            rig.send(&packet("/patina/on", &[I(id), I(60), F(0.8), S("cutoff"), F(900.0)]));
+        }
+        rig.block(64);
+        rig.send(&packet(
+            "/patina/set",
+            &[I(1), S("note"), F(63.5), S("cutoff"), F(4000.0), S("pan"), F(-1.0)],
+        ));
+        rig.block(64);
+        let target = |rig: &Rig, id: i64| {
+            let channel = rig.player.channel(rig.player.find(id).unwrap());
+            let voice = rig.vm.voices.iter().find(|v| v.channel() == channel).unwrap();
+            voice.pitch_shift_target_for_test()
+        };
+        assert!((target(&rig, 1) - (3.5f32 / 12.0).exp2()).abs() < 1e-5);
+        assert_eq!(target(&rig, 2), 1.0);
+        // "hz" is the same knob
+        rig.send(&packet("/patina/set", &[I(2), S("hz"), F(440.0)]));
+        rig.block(64);
+        assert!((target(&rig, 2) - (9.0f32 / 12.0).exp2()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_time_tag_lands_on_its_sample() {
+        let mut rig = Rig::new();
+        rig.block(480);
+        // 25 ms after its arrival, in the third block from here, for 10 ms
+        let note = packet("/patina/play", &[I(60), F(0.8), F(0.01)]);
+        rig.send(&bundle(tag(1000.025), &[note]));
+        rig.player.start_block_at(rig.now);
+        let mut heard = Vec::new();
+        for frame in 0..2400 {
+            rig.player.step(&mut rig.vm);
+            heard.push(!rig.held().is_empty());
+            rig.vm.render_next();
+            if frame % 480 == 479 {
+                rig.now += 0.01;
+                rig.player.start_block_at(rig.now);
+            }
+        }
+        let on = heard.iter().position(|&h| h).expect("the note played");
+        let off = on + heard[on..].iter().position(|&h| !h).expect("the note ended");
+        assert!((1199..=1201).contains(&on), "due on sample 1200, came on {on}");
+        assert_eq!(off - on, 480);
+    }
+
+    #[test]
+    fn late_and_untagged_messages_keep_their_order() {
+        let mut rig = Rig::new();
+        rig.send(&bundle(tag(990.0), &[packet("/patina/on", &[I(1), I(60)])]));
+        rig.send(&bundle(1, &[packet("/patina/off", &[I(1)])]));
+        rig.send(&packet("/patina/on", &[I(1), I(62)]));
+        rig.block(64);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [62]);
+    }
+
+    #[test]
+    fn more_voices_than_cards_still_answer_to_their_ids() {
+        let mut rig = Rig::new();
+        for id in 0..40 {
+            rig.send(&packet("/patina/on", &[I(id), I(40 + id)]));
+            rig.block(64);
+        }
+        assert_eq!(rig.held().len(), 10);
+        // The newest ten sound; each stops at its own off
+        for id in 30..40 {
+            rig.send(&packet("/patina/off", &[I(id)]));
+        }
+        rig.block(64);
+        assert!(rig.held().is_empty());
+    }
+
+    #[test]
+    fn a_singer_sings_slides_and_stops() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/param", &[S("vox_dry"), F(0.9)]));
+        rig.send(&packet("/patina/sing", &[I(1), S("L-AA1"), S("A2"), F(0.9)]));
+        let sung = rig.block(24_000);
+        assert!(sung.iter().any(|s| s.abs() > 1e-3), "the voice is silent");
+        assert_eq!(rig.held(), [(VOX_CHANNEL, 45)]);
+        rig.send(&packet("/patina/set", &[I(1), S("note"), S("C3")]));
+        rig.send(&packet("/patina/off", &[I(1)]));
+        rig.block(480);
+        assert!(rig.held().is_empty());
+        // Without ids, for a length of its own
+        rig.send(&packet("/patina/say", &[S("HH-AH-L-OW1."), I(48), F(0.9), F(0.25)]));
+        rig.block(480);
+        assert_eq!(rig.held(), [(VOX_CHANNEL, 48)]);
+        rig.block(12_000);
+        assert!(rig.held().is_empty());
+    }
+
+    #[test]
+    fn drums_params_and_panic() {
+        let mut rig = Rig::new();
+        rig.send(&packet("/patina/drum", &[S("kick"), F(1.0)]));
+        rig.send(&packet("/patina/param/cutoff", &[F(1234.0)]));
+        rig.send(&packet("/patina/param", &[S("resonance"), F(9.0), S("mod_wheel"), F(0.5)]));
+        rig.send(&packet("/patina/on", &[I(1), I(60)]));
+        rig.block(64);
+        assert!(rig.vm.drums.activity().iter().any(|&a| a > 0.0));
+        assert_eq!(rig.vm.params.cutoff, 1234.0);
+        // Out of range is clamped, as everywhere
+        assert_eq!(rig.vm.params.resonance, Param::Resonance.clamp(9.0));
+        assert_eq!(rig.reader.complaints, 0);
+        rig.send(&packet("/patina/panic", &[]));
+        rig.block(64);
+        assert!(rig.held().is_empty());
+    }
+
+    #[test]
+    fn nonsense_is_refused_and_nothing_sounds() {
+        let good = packet("/patina/on", &[I(1), F(60.0), F(0.8), S("cutoff"), F(900.0)]);
+        let mut bad: Vec<Vec<u8>> = (0..good.len()).map(|n| good[..n].to_vec()).collect();
+        // (cut after its address, a message is whole but says too little)
+        bad.extend([
+            packet("/dirt/play", &[I(1)]),
+            packet("/patina/sneeze", &[]),
+            packet("/patina/on", &[I(1), F(f32::NAN)]),
+            packet("/patina/on", &[I(1), I(200)]),
+            packet("/patina/on", &[I(1), S("H9")]),
+            packet("/patina/on", &[I(1), I(60), F(0.8), S("cutoff")]),
+            packet("/patina/on", &[I(1), I(60), F(0.8), S("reverb_wet"), F(0.5)]),
+            packet("/patina/play", &[I(60), F(0.8), F(-1.0)]),
+            packet("/patina/say", &[S("QQ"), I(60), F(0.8), F(1.0)]),
+            packet("/patina/param/gran_mix", &[F(1.0)]),
+            bundle(tag(1000.0 + 86_400.0), &[good.clone()]),
+            b"#bundle\0".to_vec(),
+            [&b"#bundle\0\0\0\0\0\0\0\0\x01"[..], &[0xff; 4][..], &good[..]].concat(),
+            vec![0xff; 512],
+        ]);
+        let mut rig = Rig::new();
+        for bytes in &bad {
+            let before = rig.reader.complaints;
+            rig.send(bytes);
+            assert!(rig.reader.complaints > before, "accepted {bytes:?}");
+        }
+        rig.block(64);
+        assert!(rig.held().is_empty());
+        // Nested past reason, and one good message after all that
+        let mut deep = good.clone();
+        for _ in 0..200 {
+            deep = bundle(1, &[deep]);
+        }
+        rig.send(&deep);
+        rig.block(64);
+        assert!(rig.held().is_empty());
+        rig.send(&good);
+        rig.block(64);
+        assert_eq!(rig.held().len(), 1);
+    }
+
+    #[test]
+    fn a_flood_is_dropped_not_kept() {
+        let mut rig = Rig::new();
+        for _ in 0..3000 {
+            rig.send(&packet("/patina/drum", &[S("CH"), F(0.1)]));
+        }
+        assert!(rig.reader.complaints > 0);
+        rig.block(64);
+        rig.send(&packet("/patina/on", &[I(1), I(60)]));
+        rig.block(64);
+        assert_eq!(rig.held().len(), 1);
+    }
+
+    #[test]
+    fn a_packet_crosses_a_real_socket() {
+        let mut vm = VoiceManager::new(RATE, 10);
+        let (mut player, reader) = link(&mut vm);
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        std::thread::spawn(move || serve(socket, reader));
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sender
+            .send_to(&packet("/patina/on", &[I(1), I(60), F(0.8)]), address)
+            .unwrap();
+        for _ in 0..500 {
+            player.start_block();
+            for _ in 0..64 {
+                player.step(&mut vm);
+                vm.render_next();
+            }
+            if vm.voices.iter().any(|v| v.is_held()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the note never arrived");
+    }
+}

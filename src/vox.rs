@@ -140,6 +140,13 @@ pub struct Syllable {
     pub boundary: Boundary,
 }
 
+/// Segments the queue and the coda hold without growing: two for each phone
+/// of the longest syllable a live player sends, and the joins around them.
+const SEGS: usize = 2 * MAX_LIVE_PHONES + 8;
+
+/// The longest syllable a live player (osc.rs) may send.
+pub const MAX_LIVE_PHONES: usize = 16;
+
 /// Continuant targets: formants, bandwidths, source amplitudes, timing.
 #[derive(Clone, Copy)]
 struct Spec {
@@ -468,8 +475,12 @@ pub struct VoxSource {
     pos: usize,
     queue: VecDeque<Seg>,
     coda: Vec<Seg>,
+    /// Where a syllable's onset is built before it joins the queue.
+    onset: Vec<Seg>,
     pending: Option<Syllable>,
     held: Vec<u8>,
+    /// Semitones the voice sings away from its keys.
+    shift: f32,
     /// A speak-ahead syllable has started but its note-on hasn't landed
     /// yet; the previous note's lift must not close it.
     armed: bool,
@@ -522,10 +533,13 @@ impl VoxSource {
             sample_rate,
             cur: None,
             pos: 0,
-            queue: VecDeque::new(),
-            coda: Vec::new(),
+            // (room for any syllable a live player sends: see osc.rs)
+            queue: VecDeque::with_capacity(SEGS),
+            coda: Vec::with_capacity(SEGS),
+            onset: Vec::with_capacity(SEGS),
             pending: None,
-            held: Vec::new(),
+            held: Vec::with_capacity(128),
+            shift: 0.0,
             armed: false,
             last_ph: None,
             coda_release: None,
@@ -599,7 +613,7 @@ impl VoxSource {
         // the beat it was aimed at — pitch and hold it, don't restart
         self.armed = false;
         if let Some(syl) = self.pending.take() {
-            self.start_syllable(&syl, velocity);
+            self.start_syllable(&syl.phones, syl.boundary, velocity);
         }
     }
 
@@ -609,20 +623,25 @@ impl VoxSource {
     /// beat; onset consonants steal time from the note before, whose
     /// sustaining tail this interrupts). The following note-on pitches
     /// and holds the already-sounding syllable.
-    pub fn speak(&mut self, syl: &Syllable, note: u8, velocity: f32) {
+    pub fn speak(&mut self, phones: &[LyricPhone], boundary: Boundary, note: u8, velocity: f32) {
         self.pending = None;
         if self.held.is_empty() {
             // Nothing sounding: voiced onsets approach on the incoming
             // pitch. In legato the old note's pitch carries the onset,
             // as a singer's would, until the new key retunes it.
-            let hz = 440.0 * ((note as f32 - 69.0) / 12.0).exp2();
-            self.f0_target = hz.clamp(50.0, 350.0);
+            self.aim(note);
         }
-        self.start_syllable(syl, velocity);
+        self.start_syllable(phones, boundary, velocity);
         self.armed = true;
     }
 
-    fn start_syllable(&mut self, syl: &Syllable, velocity: f32) {
+    /// Sing `semitones` away from the keys (a slide between them).
+    pub fn set_pitch_shift(&mut self, semitones: f32) {
+        self.shift = semitones;
+        self.retune();
+    }
+
+    fn start_syllable(&mut self, phones: &[LyricPhone], boundary: Boundary, velocity: f32) {
         {
             // Phrase bookkeeping: the count restarts after a boundary
             // syllable, and declination steps down as the phrase goes on
@@ -635,7 +654,7 @@ impl VoxSource {
                 self.syl_index += 1;
             }
             self.decl_st = (0.8 - 0.35 * self.syl_index as f32).max(-2.2) * self.intonation;
-            self.boundary = syl.boundary;
+            self.boundary = boundary;
 
             // Velocity is a parsed float straight off the lyric line and
             // f32::clamp returns NaN unchanged. The tract is recursive —
@@ -647,7 +666,7 @@ impl VoxSource {
                 velocity.clamp(0.0, 1.0)
             };
             let gain = 0.4 + 0.6 * vel;
-            let (main, coda) = self.build_syllable(&syl.phones, gain);
+            self.build_syllable(phones, gain);
             // A new syllable interrupts whatever was still queued (fast
             // passages drop their codas, like a hurried singer)
             self.queue.clear();
@@ -658,7 +677,7 @@ impl VoxSource {
             }
             // Geminate junction ("pale light"): the articulator must let
             // go and re-attack, or the two L's fuse into one
-            let first = syl.phones.first().unwrap().ph;
+            let first = phones.first().unwrap().ph;
             if !first.is_vowel() && self.last_ph == Some(first) {
                 let locus = first.spec();
                 self.queue.push_back(Seg {
@@ -675,18 +694,16 @@ impl VoxSource {
                     accent: 0.0,
                 });
             }
-            self.queue.extend(main);
-            self.coda = coda;
+            self.queue.extend(self.onset.drain(..));
             // Remember the syllable's edge phonemes: the final one for
             // geminate junctions, and a coda-final stop for the
             // phrase-edge release
-            let last = *syl.phones.last().unwrap();
+            let last = *phones.last().unwrap();
             self.last_ph = Some(last.ph);
-            let coda_exists = syl
-                .phones
+            let coda_exists = phones
                 .iter()
                 .rposition(|p| p.ph.is_vowel())
-                .map_or(false, |i| i + 1 < syl.phones.len());
+                .map_or(false, |i| i + 1 < phones.len());
             self.coda_release = if coda_exists {
                 Some((last.ph, last.amp * gain))
             } else {
@@ -764,7 +781,8 @@ impl VoxSource {
             Boundary::None => {}
         }
         self.boundary = Boundary::None;
-        self.queue.extend(coda);
+        self.queue.extend(coda.drain(..));
+        self.coda = coda;
     }
 
     /// Phrase-final stops release so line-final consonants don't die in
@@ -807,9 +825,13 @@ impl VoxSource {
     /// root while the carrier chord stacks above it.
     fn retune(&mut self) {
         if let Some(&low) = self.held.iter().min() {
-            let hz = 440.0 * ((low as f32 - 69.0) / 12.0).exp2();
-            self.f0_target = hz.clamp(50.0, 350.0);
+            self.aim(low);
         }
+    }
+
+    fn aim(&mut self, note: u8) {
+        let hz = 440.0 * ((note as f32 + self.shift - 69.0) / 12.0).exp2();
+        self.f0_target = hz.clamp(50.0, 350.0);
     }
 
     /// Stress → loudness, length, and pitch-accent size.
@@ -894,47 +916,45 @@ impl VoxSource {
         out.push(self.seg_from(lp, dur));
     }
 
-    /// Split a lyric into what speaks at note-on (onset consonants plus
-    /// the sustaining nucleus) and what waits for note-off (the coda).
-    fn build_syllable(&self, phones: &[LyricPhone], gain: f32) -> (Vec<Seg>, Vec<Seg>) {
+    /// Split a lyric into what speaks at note-on (`onset`: the consonants
+    /// plus the sustaining nucleus) and what waits for note-off (`coda`).
+    fn build_syllable(&mut self, phones: &[LyricPhone], gain: f32) {
+        let mut main = std::mem::take(&mut self.onset);
+        let mut coda = std::mem::take(&mut self.coda);
+        main.clear();
+        coda.clear();
         // Unmarked stress defaults: the first vowel carries the syllable,
         // any further vowels reduce (English's trochaic habit)
-        let mut first_vowel = true;
-        let scaled: Vec<LyricPhone> = phones
-            .iter()
-            .map(|lp| {
-                let stress = if lp.ph.is_vowel() {
-                    let s = lp.stress.or(if first_vowel { Some(1) } else { Some(0) });
-                    first_vowel = false;
-                    s
-                } else {
-                    lp.stress
-                };
-                LyricPhone {
-                    amp: lp.amp * gain,
-                    stress,
-                    ..*lp
-                }
-            })
-            .collect();
-        let last_vowel = scaled.iter().rposition(|p| p.ph.is_vowel());
-        let split = last_vowel.map(|i| i + 1).unwrap_or(scaled.len());
+        let first_vowel = phones.iter().position(|p| p.ph.is_vowel());
+        let scaled = |i: usize| {
+            let lp = phones[i];
+            let stress = if lp.ph.is_vowel() {
+                lp.stress.or(Some((Some(i) == first_vowel) as u8))
+            } else {
+                lp.stress
+            };
+            LyricPhone {
+                amp: lp.amp * gain,
+                stress,
+                ..lp
+            }
+        };
+        let last_vowel = phones.iter().rposition(|p| p.ph.is_vowel());
+        let split = last_vowel.map(|i| i + 1).unwrap_or(phones.len());
 
-        let mut main = Vec::new();
-        for (i, lp) in scaled[..split].iter().enumerate() {
-            self.push_phone(&mut main, lp, Some(i) == last_vowel);
+        for i in 0..split {
+            self.push_phone(&mut main, &scaled(i), Some(i) == last_vowel);
         }
         // No vowel at all ("S-S", a hiss pad): the final continuant sustains
-        if last_vowel.is_none() && scaled.last().map_or(false, |lp| lp.ms.is_none()) {
+        if last_vowel.is_none() && phones.last().map_or(false, |lp| lp.ms.is_none()) {
             if let Some(seg) = main.last_mut() {
                 seg.dur = SUSTAIN;
             }
         }
-        let mut coda = Vec::new();
-        for lp in &scaled[split..] {
+        for i in split..phones.len() {
             // Coda nasals get sung-length floors — the speech-length
             // murmur reads as a head cold and the "-ing" G disappears
-            let mut lp = *lp;
+            let mut lp = scaled(i);
             if lp.ms.is_none() {
                 lp.ms = match lp.ph {
                     Phoneme::M | Phoneme::N => Some(CODA_NASAL_MS),
@@ -944,7 +964,8 @@ impl VoxSource {
             }
             self.push_phone(&mut coda, &lp, false);
         }
-        (main, coda)
+        self.onset = main;
+        self.coda = coda;
     }
 
     /// Rosenberg glottal flow: cosine opening over 40% of the period,
@@ -1400,8 +1421,13 @@ impl VoxBox {
 
     /// Speak-ahead entry (`VoxLead`): the syllable starts sounding now;
     /// the note-on it was aimed at arrives `onset_lead_ms` later.
-    pub fn speak(&mut self, syl: &Syllable, note: u8, velocity: f32) {
-        self.source.speak(syl, note, velocity);
+    pub fn speak(&mut self, phones: &[LyricPhone], boundary: Boundary, note: u8, velocity: f32) {
+        self.source.speak(phones, boundary, note, velocity);
+    }
+
+    /// Sing `semitones` away from the keys.
+    pub fn set_pitch_shift(&mut self, semitones: f32) {
+        self.source.set_pitch_shift(semitones);
     }
 
     pub fn note_on(&mut self, note: u8, velocity: f32) {
@@ -1750,7 +1776,7 @@ mod tests {
             let syl = parse_lyric("S-T-R-AA").unwrap();
             if ahead {
                 let lead = onset_lead_ms(&syl);
-                v.speak(&syl, 45, 0.9);
+                v.speak(&syl.phones, syl.boundary, 45, 0.9);
                 render_secs(&mut v, lead * 0.001, sr);
                 v.note_on(45, 0.9); // the beat
             } else {
@@ -1785,7 +1811,8 @@ mod tests {
         v.set_syllable(parse_lyric("AA").unwrap());
         v.note_on(45, 0.9);
         render_secs(&mut v, 0.3, sr);
-        v.speak(&parse_lyric("N-UW-M.").unwrap(), 47, 0.9);
+        let numb = parse_lyric("N-UW-M.").unwrap();
+        v.speak(&numb.phones, numb.boundary, 47, 0.9);
         render_secs(&mut v, 0.03, sr);
         v.note_off(45); // the old key lifts mid-onset
         render_secs(&mut v, 0.05, sr);

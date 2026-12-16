@@ -58,6 +58,7 @@ mod lanes;
 pub mod lfo;
 pub mod limiter;
 pub mod noise;
+pub mod osc;
 pub mod oscillator;
 mod oxide;
 pub mod patch;
