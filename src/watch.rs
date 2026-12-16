@@ -352,8 +352,11 @@ mod tests {
     use super::*;
 
     const RATE: f32 = 48000.0;
-    const SONG: &str = "bpm 120\ntail 1\nautomate waveform\n0\nautomate attack\n0.05\n\
-                        track a\n(A3:1.5 R:0.5)x8\ntrack b gain=0.5\n(E4:4)x4\n";
+    /// Two sines. (With the panel's three detuned oscillators two takes of the
+    /// same text beat differently: up to 4 dB in half a second.)
+    const SONG: &str = "bpm 120\ntail 1\ntrack a\n(A3:1.5 R:0.5)x8\ntrack b gain=0.5\n(E4:4)x4\n\
+        automate a.waveform\n0\nautomate a.osc2_level\n0\nautomate a.osc3_level\n0\n\
+        automate b.waveform\n0\nautomate b.osc2_level\n0\nautomate b.osc3_level\n0\n";
 
     fn song(text: &str) -> Song {
         crate::song::parse_song_text(text).unwrap()
@@ -417,7 +420,7 @@ mod tests {
         assert_eq!(player.frame(), 8 * RATE as u64);
         for (k, (a, b)) in plain.chunks(24000).zip(crossed.chunks(24000)).enumerate() {
             let (a, b) = (level(a), level(b));
-            assert!((a - b).abs() < 3.0 || a.max(b) < -60.0, "half second {k}: {a} dB, then {b}");
+            assert!((a - b).abs() < 1.5 || a.max(b) < -60.0, "half second {k}: {a} dB, then {b}");
         }
         let around = &crossed[at - 100..at + 2000];
         assert!(steepest(around) < 1.3 * steepest(&plain), "{} {}", steepest(around), steepest(&plain));
