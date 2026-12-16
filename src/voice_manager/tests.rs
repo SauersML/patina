@@ -168,6 +168,36 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
     }
 }
 
+/// Thrown open (or shut) on a note's beat, a send stands where it is set from
+/// that note's first sample: the glide is for moves under a held sound, and
+/// must not keep the attack out of the room.
+#[test]
+fn a_send_thrown_on_a_note_lands_with_it() {
+    use crate::song::Param;
+    const TRACK: u16 = 3;
+    let mut vm = VoiceManager::new(48000.0, 8);
+    vm.set_sustain(1.0);
+    vm.set_track_mix(TRACK, Param::ReverbSend, 0.5);
+    vm.note_on_channel(57, 1.0, TRACK);
+    run(&mut vm, 0.2);
+    for to in [1.0f32, 0.0, 0.7] {
+        vm.set_track_mix(TRACK, Param::EchoSend, to);
+        vm.note_on_channel(64, 1.0, TRACK);
+        let mut heard = 0;
+        for i in 0..2400 {
+            let s = vm.desk_next().sends;
+            // the reverb's send stays at a half, so the strip is twice that
+            for (echo, room) in [(s.echo.0, s.reverb.0), (s.echo.1, s.reverb.1)] {
+                let want = to * 2.0 * room;
+                assert!((echo - want).abs() < 1e-5, "sample {i}, send {to}: {echo} for {want}");
+                heard += (room.abs() > 0.025) as usize;
+            }
+        }
+        assert!(heard > 1000, "{heard}");
+        vm.note_off_channel(64, TRACK);
+    }
+}
+
 #[test]
 fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
     let take = |comp: Option<f32>| {

@@ -843,6 +843,14 @@ impl ChannelMix {
         }
     }
 
+    /// A note starts on this channel. A send still on its way lands with it:
+    /// a throw written on the beat is there for that note's attack, which
+    /// the glide would keep out of the room, and the attack covers the step.
+    fn note_starts(&mut self) {
+        self.fresh = false;
+        self.cur_sends = self.sends;
+    }
+
     /// Put the strip's compressor in at `threshold` dBFS (0 = out).
     fn set_comp(&mut self, threshold: f32, sample_rate: f32) {
         self.comp_threshold = threshold;
@@ -2744,10 +2752,9 @@ impl VoiceManager {
     /// One pick on a slice track (`slice=N`): a tape head on that slice,
     /// keying any strip ducked off this track as a note-on would.
     pub fn slice_on(&mut self, channel: u16, hit: &crate::sampler::SliceHit) {
-        if self.sounded.insert(channel, ()).is_none() {
-            if let Some(m) = self.channel_mix.get_mut(&channel) {
-                m.fresh = false;
-            }
+        self.sounded.insert(channel, ());
+        if let Some(m) = self.channel_mix.get_mut(&channel) {
+            m.note_starts();
         }
         for m in self.channel_mix.values_mut() {
             m.key_duck(|k| k.key.hears(channel, hit.note));
@@ -2766,7 +2773,7 @@ impl VoiceManager {
         // From its first note on, a channel's fader moves glide
         self.sounded.insert(channel, ());
         if let Some(m) = self.channel_mix.get_mut(&channel) {
-            m.fresh = false;
+            m.note_starts();
         }
         // `duck_from=` keys: any strip keyed off this channel's notes
         for m in self.channel_mix.values_mut() {
