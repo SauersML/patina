@@ -2,10 +2,9 @@
 // Pure egui over the shared design system (crate::panel) — the same knobs,
 // glass, and glyphs as the standalone app, laid out for the host
 // parameters in src/host_params.rs. Everything a host format needs to show
-// this panel is the `ParamHost` trait; the AU front end (src/au/cocoa.rs)
+// this panel is the `ParamHost` trait: the Audio Unit (src/au/cocoa.rs)
 // implements it over its parameter atomics + AUEventListener notifications,
-// and a future CLAP/VST3 editor can implement it over nice-plug's
-// GuiContext without touching this file.
+// the CLAP and VST3 (src/plugin/window.rs) over nice-plug's GuiContext.
 
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Stroke};
 use std::collections::HashMap;
@@ -35,6 +34,26 @@ pub trait ParamHost: Send + Sync {
     fn end_gesture(&self, index: usize);
 }
 
+/// What a plugin's window shows, whichever plugin and format it is.
+pub struct Window {
+    /// Width and height, in points. Hosts ask before there is a window.
+    pub size: (u32, u32),
+    /// Build it, on the knobs of `ParamHost`.
+    pub open: fn(Arc<dyn ParamHost>) -> Box<dyn Face>,
+}
+
+pub const PANEL: Window = Window {
+    size: (EDITOR_WIDTH, EDITOR_HEIGHT),
+    open: |host| Box::new(EditorState::new(host)),
+};
+
+/// A panel that is open.
+pub trait Face {
+    fn update(&mut self, ctx: &egui::Context);
+    /// The window is gone: end the gesture of a knob that is still held.
+    fn let_go(&mut self);
+}
+
 pub struct EditorState {
     host: Arc<dyn ParamHost>,
     defs: Vec<ParamDef>,
@@ -44,6 +63,18 @@ pub struct EditorState {
     active_gesture: Option<usize>,
     /// Whether the active parameter moved this frame.
     touched: bool,
+}
+
+impl Face for EditorState {
+    fn update(&mut self, ctx: &egui::Context) {
+        EditorState::update(self, ctx);
+    }
+
+    fn let_go(&mut self) {
+        if let Some(knob) = self.active_gesture.take() {
+            self.host.end_gesture(knob);
+        }
+    }
 }
 
 impl EditorState {
@@ -244,7 +275,7 @@ impl EditorState {
         // frame pinned a CPU core even when nothing moved, which the AU host
         // flags as a runaway process. The view is marked dirty only when a
         // parameter actually changes or the mouse does something (see
-        // src/au/cocoa.rs).
+        // src/mac_view.rs).
     }
 
     fn panel_body(&mut self, ui: &mut egui::Ui) {
@@ -554,6 +585,61 @@ mod tests {
         }
         fn begin_gesture(&self, _index: usize) {}
         fn end_gesture(&self, _index: usize) {}
+    }
+
+    /// Writes down which knob is taken (true) and let go of.
+    #[derive(Default)]
+    struct Gestures(Mutex<Vec<(usize, bool)>>);
+
+    impl ParamHost for Gestures {
+        fn get(&self, index: usize) -> f32 {
+            host_params::param_defs()[index].default_value()
+        }
+        fn set(&self, _: usize, _: f32) {}
+        fn begin_gesture(&self, index: usize) {
+            self.0.lock().unwrap().push((index, true));
+        }
+        fn end_gesture(&self, index: usize) {
+            self.0.lock().unwrap().push((index, false));
+        }
+    }
+
+    /// A host that records automation waits for the end of a gesture, also when the window goes before the knob is let go.
+    #[test]
+    fn no_knob_stays_in_the_hand() {
+        let host = Arc::new(Gestures::default());
+        let mut face = (PANEL.open)(host.clone());
+        let ctx = egui::Context::default();
+        let size = vec2(PANEL.size.0 as f32, PANEL.size.1 as f32);
+        let frame = |face: &mut dyn Face, events: Vec<egui::Event>| {
+            let screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), size));
+            let _ = ctx.run(egui::RawInput { screen_rect, events, ..Default::default() }, |ctx| face.update(ctx));
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut *face, vec![]);
+        for at in 0.. {
+            let pos = pos2(30.0 + (at % 45) as f32 * 30.0, 100.0 + (at / 45) as f32 * 30.0);
+            assert!(pos.y < size.y, "no knob anywhere on the panel");
+            frame(&mut *face, vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+            frame(&mut *face, vec![egui::Event::PointerMoved(pos - vec2(0.0, 20.0))]);
+            if let [.., (_, true)] = host.0.lock().unwrap()[..] {
+                break;
+            }
+            frame(&mut *face, vec![button(pos, false)]);
+            frame(&mut *face, vec![]);
+        }
+        face.let_go();
+        face.let_go();
+        let said = host.0.lock().unwrap();
+        let [.., (taken, true), (left, false)] = said[..] else {
+            panic!("{said:?}");
+        };
+        assert_eq!(taken, left);
     }
 
     /// No host can scroll or widen the panel, so what does not fit is lost.
