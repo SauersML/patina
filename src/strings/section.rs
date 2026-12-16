@@ -866,17 +866,24 @@ impl Section {
         let solo = self.spec.players == 1;
         match ev {
             VlnEvent::Desks { notes, secs, vel, vel_to, dir, slur, spiccato, pizz, pos, vib, harmonic, trem } => {
-                let early = if *pizz {
-                    PULL_S
-                } else if *slur || *spiccato {
-                    0.012
-                } else {
-                    // half as loud as it will be, a little before the beat
-                    let low = notes.iter().map(|n| n.midi).fold(f32::INFINITY, f32::min);
-                    0.012 + 0.45 * run_up(440.0 * ((low - 69.0) / 12.0).exp2(), *vel)
-                };
+                let low = notes.iter().map(|n| n.midi).fold(f32::INFINITY, f32::min);
+                let hz = 440.0 * ((low - 69.0) / 12.0).exp2();
+                // From rest a note is half as loud as it will be after not quite half
+                // its run-up; a bow change has to stop the old stroke first
+                let (start, change) = (0.012 + 0.45 * run_up(hz, *vel), 0.025 + 0.030 * (1.0 - *vel) + (5.0 / hz).min(0.085));
+                let on = self.players.iter().any(Player::will_be_bowing);
                 let spread = if *pizz || *spiccato { 0.8 } else { 1.0 + 0.8 * (1.0 - *vel) };
                 for i in 0..n {
+                    let held = if solo { on } else { self.players[i].will_be_bowing() };
+                    let early = if *pizz {
+                        PULL_S
+                    } else if *slur || *spiccato {
+                        0.012
+                    } else if held {
+                        change
+                    } else {
+                        start
+                    };
                     // divisi: the desks share the chord's notes out, lowest first;
                     // one player takes them all, each on its string
                     let nt = if solo {
@@ -1111,6 +1118,12 @@ impl Player {
             delay: place.1,
             rng,
         }
+    }
+
+    /// Whether the bow is on the string once all that is asked for has begun.
+    fn will_be_bowing(&self) -> bool {
+        let last = self.todo.iter().rev().find(|t| !matches!(t.1, Act::Vib(_)));
+        last.map_or(self.bowing, |t| matches!(t.1, Act::Note { pizz: false, spiccato: false, .. }))
     }
 
     fn start(&mut self, act: &Act, c: &Ctx, b: &mut Block, l: usize) {
