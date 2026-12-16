@@ -389,10 +389,10 @@ impl HostClock {
 }
 
 /// Seconds until the sound is 60 dB down after the last key is up, as `value`
-/// has the knobs set: the note rings out, then its echoes, then the room after
-/// the last of those. A host that asks keeps the plugin running, or a bounce
-/// open, this long.
-pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
+/// has the knobs set and at the tempo `bpm`: the note rings out, then its
+/// echoes, then the room after the last of those. A host that asks keeps the
+/// plugin running, or a bounce open, this long.
+pub fn tail_seconds(value: impl Fn(Param) -> f32, bpm: f64) -> f32 {
     // The envelope alone is 60 dB down after 1.73 release times, but a whole
     // voice was only 58 down after 1.75. (7 s: a drum or a cymbal rings on by
     // itself, however short the release is, and a full crash for 6, up to
@@ -404,7 +404,8 @@ pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
     }
     if value(Param::EchoWet) > 0.0 {
         let lost_each_time = -value(Param::EchoFeedback).max(1e-3).log10();
-        tail += value(Param::EchoTime) * (1.0 + 3.0 / lost_each_time);
+        let delay = crate::echo::delay_s(value(Param::EchoTime), value(Param::EchoBeats), bpm);
+        tail += delay * (1.0 + 3.0 / lost_each_time);
     }
     if value(Param::ReverbWet) > 0.0 {
         tail += value(Param::ReverbPre) + crate::reverb::Reverb::t60(value(Param::ReverbDecay));
@@ -435,6 +436,11 @@ pub const COMP_IN_NAMES: &[&str] = &["Out", "In"];
 pub const COMP_RATIO_NAMES: &[&str] = &["2:1", "4:1", "10:1"];
 pub const COMP_ATTACK_NAMES: &[&str] = &["0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms"];
 pub const COMP_RELEASE_NAMES: &[&str] = &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "Auto"];
+/// The echo's note lengths, `echo::SYNC_BEATS` by name.
+pub const ECHO_SYNC_NAMES: &[&str] = &[
+    "Off", "1/32 triplet", "1/32", "1/16 triplet", "1/32 dotted", "1/16", "1/8 triplet", "1/16 dotted", "1/8",
+    "1/4 triplet", "1/8 dotted", "1/4", "1/2 triplet", "1/4 dotted", "1/2", "1/1 triplet", "1/2 dotted", "1/1",
+];
 const KEY_SYNC_NAMES: &[&str] = &["Free", "Sync"];
 const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
 const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
@@ -634,6 +640,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::Macro6,         "Macro 6",               Percent),
     flt (Param::Macro7,         "Macro 7",               Percent),
     flt (Param::Macro8,         "Macro 8",               Percent),
+    sel (Param::EchoBeats,      "Echo Sync",             ECHO_SYNC_NAMES),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -1505,12 +1512,13 @@ mod tests {
     /// there cuts nothing off.
     #[test]
     fn the_tail_outlasts_the_sound() {
-        let settings: [&[(Param, f32)]; 5] = [
+        let settings: [&[(Param, f32)]; 6] = [
             &[],
             &[(Param::Release, 4.0)],
             &[(Param::EchoWet, 0.6), (Param::EchoTime, 0.5), (Param::EchoFeedback, 0.6)],
             &[(Param::ReverbWet, 0.8), (Param::ReverbDecay, 0.99), (Param::SpringWet, 0.8)],
             &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 2.5)],
+            &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 0.02), (Param::EchoBeats, 4.0)],
         ];
         const SR: f32 = 44100.0;
         for knobs in settings {
@@ -1521,7 +1529,7 @@ mod tests {
             for &(param, value) in knobs {
                 param.apply(&mut vm, value);
             }
-            let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+            let tail = tail_seconds(|p| p.read(&vm.params).unwrap(), vm.song_clock().1);
             let peak = |vm: &mut VoiceManager, seconds: f32| {
                 (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
                     let (l, r) = vm.render_next();
@@ -2102,5 +2110,34 @@ mod tests {
         }
         // every other switch's positions are its values
         assert_eq!(Param::CompAttack.switch_value(3.0), 3.0);
+    }
+
+    /// The echo's switch holds the note lengths its names say, and shows the
+    /// nearest of them for any number of beats a song sets.
+    #[test]
+    fn the_echo_switch_holds_what_it_says() {
+        use crate::echo::SYNC_BEATS;
+        assert_eq!(ECHO_SYNC_NAMES.len(), SYNC_BEATS.len());
+        assert!(SYNC_BEATS.windows(2).all(|w| w[0] < w[1]), "shortest first");
+        assert_eq!((ECHO_SYNC_NAMES[0], SYNC_BEATS[0]), ("Off", 0.0));
+        for (name, beats) in ECHO_SYNC_NAMES.iter().zip(SYNC_BEATS).skip(1) {
+            let (note, kind) = name.split_once(' ').unwrap_or((*name, ""));
+            let part: f32 = note.strip_prefix("1/").unwrap().parse().unwrap();
+            let longer = match kind {
+                "" => 1.0,
+                "dotted" => 1.5,
+                "triplet" => 2.0 / 3.0,
+                _ => panic!("{name}"),
+            };
+            assert!((beats - 4.0 / part * longer).abs() < 1e-6, "{name} is {beats} beats");
+        }
+        let at = |beats| ECHO_SYNC_NAMES[Param::EchoBeats.switch_index(beats) as usize];
+        for (beats, name) in [(0.0, "Off"), (0.01, "1/32 triplet"), (0.75, "1/8 dotted"), (0.8, "1/8 dotted"), (4.0, "1/1")] {
+            assert_eq!(at(beats), name, "{beats}");
+        }
+        for i in 0..SYNC_BEATS.len() {
+            let i = i as f32;
+            assert_eq!(Param::EchoBeats.switch_index(Param::EchoBeats.switch_value(i)), i);
+        }
     }
 }

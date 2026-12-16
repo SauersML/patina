@@ -266,7 +266,9 @@ impl AuUnit {
     }
 
     fn tail_seconds(&self) -> f64 {
-        host_params::tail_seconds(|p| self.value_of(p)) as f64
+        let bpm = self.state.lock().engine.as_ref().map_or(120.0, |e| e.vm.song_clock().1);
+        // (a switch's value is its position)
+        host_params::tail_seconds(|p| p.switch_value(self.value_of(p)), bpm) as f64
     }
 
     fn latency_seconds(&self) -> f64 {
@@ -2274,6 +2276,10 @@ mod tests {
             unit.set_value(at, value);
         }
         assert!(unit.tail_seconds() > 30.0);
+        // a dotted eighth, not the eighth position: 0.375 s at 120 bpm
+        let at = unit.defs.iter().position(|d| d.id() == "echo_beats").unwrap();
+        unit.set_value(at, crate::song::Param::EchoBeats.switch_index(0.75));
+        assert!((18.0..20.0).contains(&unit.tail_seconds()), "{}", unit.tail_seconds());
     }
 
     /// ClassInfo is what Logic writes into project files: every value has to
