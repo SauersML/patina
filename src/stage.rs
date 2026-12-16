@@ -154,7 +154,7 @@ const GUITAR_KNOBS: &[Knob] = &[
 ];
 
 // (Without detune, ringing time, stretch and the soft pedal: they string a key
-// anew at its next note, which asks for memory on the audio thread.)
+// anew at its next note, and a chord of those is late in a small buffer.)
 #[rustfmt::skip]
 const PIANO_KNOBS: &[Knob] = &[
     knob(Param::Volume,     "Volume",           Percent, 0.75, "How loud the piano is."),
