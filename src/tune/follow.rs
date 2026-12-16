@@ -84,6 +84,32 @@ enum Held {
 /// How many written notes are over or begun, and whether the last may go on.
 type State = (usize, Held);
 
+/// (Lab only: prices from outside, by number; NaN is the one in the code.
+/// 9: the singer's lateness, 10: their tuning, 11: the next note's start,
+/// 12: unclear goes to what is written there: 0 never, 1 always, 2 if it
+/// is best read as a written one, 13: two in one.)
+pub static KNOBS: [std::sync::atomic::AtomicU64; 14] = {
+    const UNSET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(f64_nan());
+    [UNSET; 14]
+};
+
+const fn f64_nan() -> u64 {
+    0x7ff8_0000_0000_0000
+}
+
+pub fn set(k: usize, price: f64) {
+    KNOBS[k].store(price.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn knob(k: usize, price: f64) -> f64 {
+    let v = f64::from_bits(KNOBS[k].load(std::sync::atomic::Ordering::Relaxed));
+    if v.is_nan() {
+        price
+    } else {
+        v
+    }
+}
+
 /// Half the square up to 1, then straight on: far off is not absurd.
 fn rising(x: f64) -> f64 {
     let x = x.abs();
@@ -96,7 +122,7 @@ fn rising(x: f64) -> f64 {
 
 /// (Sung in another octave a melody is still the same.)
 fn off_pitch(cents: f64) -> f64 {
-    rising(fold(cents) / OFF_CENTS).min(WRONG_PITCH)
+    rising(fold(cents) / knob(2, OFF_CENTS)).min(knob(3, WRONG_PITCH))
 }
 
 /// The same interval within half an octave, up or down.
@@ -126,7 +152,7 @@ impl Score<'_> {
     /// Sung note `i` begins written note `j`: what its time costs.
     fn begins(&self, i: usize, j: usize) -> f64 {
         // (who is always in time is less likely to be off by chance)
-        (self.late / LATE_S).ln() + rising((self.notes[i].start - self.melody[j].start) / self.late)
+        (self.late / knob(0, LATE_S)).ln() + rising((self.notes[i].start - self.melody[j].start) / self.late)
     }
 
     /// It is one more piece of written note `j`, and holds all up to `last`.
@@ -134,8 +160,8 @@ impl Score<'_> {
         let n = &self.notes[i];
         // it can go on until the next one begins, but not start after its end
         let next = self.melody.get(last + 1).map_or(f64::INFINITY, |w| w.start);
-        let over = (n.start - self.melody[j].end).max(n.end - next.max(self.melody[last].end)).max(0.0);
-        PIECE + if n.joined { 0.0 } else { APART } + rising(over / self.late)
+        let over = (n.start - self.melody[j].end).max(if knob(11, 1.0) > 0.0 { n.end - next.max(self.melody[last].end) } else { 0.0 }).max(0.0);
+        knob(6, PIECE) + if n.joined { 0.0 } else { knob(7, APART) } + rising(over / self.late)
     }
 
     /// Sung note `i`, which starts at `from` in written note `j`, may be the
@@ -148,11 +174,11 @@ impl Score<'_> {
         // (it has to go on well into the next, and nobody holds a rest)
         let both = first > 0.0 && second >= 0.5 * shorter && next.start - w.end < SHORT_S;
         let tone = if second > first { j + 1 } else { j };
-        both.then(|| (tone, 0.5 * TWO_IN_ONE * (1.0 + (shorter / SHORT_S).min(1.0))))
+        both.then(|| (tone, 0.5 * knob(13, TWO_IN_ONE) * (1.0 + (shorter / SHORT_S).min(1.0))))
     }
 
     fn unwritten(&self, i: usize) -> f64 {
-        0.5 * UNWRITTEN * (1.0 + self.shows(i))
+        0.5 * knob(4, UNWRITTEN) * (1.0 + self.shows(i))
     }
 
     /// What sung note `i` can be in a state: its price, and the state after it.
@@ -232,7 +258,7 @@ fn median(mut of: Vec<f64>) -> f64 {
 
 /// Read `notes` in `melody`; both are in order of their starts.
 pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
-    let first = read(&Score { notes, melody, late: LATE_S, tuned: 0.0 });
+    let first = read(&Score { notes, melody, late: knob(0, LATE_S), tuned: 0.0 });
     // then once more, knowing the singer from the notes that are clear
     let clear: Vec<(&Note, &Written, &Written)> = notes
         .iter()
@@ -248,7 +274,9 @@ pub fn follow(notes: &[Note], melody: &[Written]) -> Vec<Found> {
     // (1.48 times the median distance is the spread of a bell curve)
     let late = 1.48 * median(clear.iter().map(|(n, w, _)| (n.start - w.start).abs()).collect());
     let tuned = median(clear.iter().map(|(n, _, w)| fold(n.center - w.cents)).collect());
-    read(&Score { notes, melody, late: late.clamp(PROMPT_S, LATE_S), tuned: tuned.clamp(-50.0, 50.0) })
+    let late = if knob(9, 1.0) > 0.0 { late } else { 1.0 };
+    let tuned = tuned * knob(10, 1.0);
+    read(&Score { notes, melody, late: late.clamp(knob(1, PROMPT_S), knob(0, LATE_S)), tuned: tuned.clamp(-50.0, 50.0) })
 }
 
 fn read(score: &Score) -> Vec<Found> {
@@ -261,7 +289,7 @@ fn read(score: &Score) -> Vec<Found> {
     for i in 0..=n {
         let row = &mut come[i];
         for state in row.states() {
-            let price = row.at(state) + UNSUNG;
+            let price = row.at(state) + knob(5, UNSUNG);
             row.offer((state.0 + 1, Held::Over), price);
         }
         if i < n {
@@ -283,7 +311,7 @@ fn read(score: &Score) -> Vec<Found> {
             } else if state.0 == melody.len() {
                 rest[i].offer(state, 0.0);
             }
-            let price = UNSUNG + rest[i].at((state.0 + 1, Held::Over));
+            let price = knob(5, UNSUNG) + rest[i].at((state.0 + 1, Held::Over));
             rest[i].offer(state, price);
         }
     }
@@ -314,7 +342,7 @@ fn sung_over(n: &Note, melody: &[Written]) -> Option<usize> {
 /// The cheapest of a note's readings, and what is clear about it.
 fn judge(readings: &[(Reading, f64)], melody: &[Written], over: Option<usize>) -> Found {
     let &((part, tone), price) = readings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).expect("a note can be unwritten");
-    let near = || readings.iter().filter(move |r| r.1 < price + CLEAR).map(|r| r.0);
+    let near = || readings.iter().filter(move |r| r.1 < price + knob(8, CLEAR)).map(|r| r.0);
     // (a piece and an unwritten note have no place of their own)
     let place = |p: Part| match p {
         Part::Begins(j) => Some(j),
@@ -323,7 +351,7 @@ fn judge(readings: &[(Reading, f64)], melody: &[Written], over: Option<usize>) -
     let pitch = |tone: Option<usize>| tone.map(|j| melody[j].cents);
     let clear = near().all(|r| pitch(r.1) == pitch(tone));
     // (what is best read as unwritten is not pulled to what is written there)
-    let over = over.filter(|_| !clear && part != Part::Unwritten);
+    let over = over.filter(|_| !clear && (knob(12, 2.0) == 1.0 || knob(12, 2.0) == 2.0 && part != Part::Unwritten));
     Found {
         part,
         tone,
