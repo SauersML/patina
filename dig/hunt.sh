@@ -19,6 +19,11 @@ for side in "old $OLD tempo" "new $NEW tempo" "new $NEW song::"; do
   say "$1 ($2), tests with '$3': $(grep '^test result' "$W/$1.log" || echo 'DID NOT RUN')"
   grep '^test .*FAILED$' "$W/$1.log" | tee -a "$OUT"
   grep -A9 '^error\|panicked at' "$W/$1.log" | head -40 | tee -a "$OUT"
+  if [ "$1" = old ]; then
+    [ "$(grep -c '^test .*tempo.* \.\.\. FAILED$' "$W/$1.log")" = 2 ] || say "NOT AS EXPECTED: two tempo tests had to run and fail on the old code"
+  else
+    grep -q '^test result: ok\. [1-9]' "$W/$1.log" || say "NOT AS EXPECTED: $1, '$3' did not run and pass"
+  fi
 done
 say "    (old: the two new tempo tests must fail; new: none may fail)"
 
@@ -40,4 +45,5 @@ hunt 300 1 0
 hunt 300 2 0
 for seed in $(seq 11 30); do hunt 15 "$seed" 1; done
 say "for bug-badger: result.txt"
-say "=== done"
+grep -q 'DID NOT RUN\|NOT AS EXPECTED\|did not build' "$OUT" && { say "=== done, exit 1"; exit 1; }
+say "=== done, exit 0"
