@@ -3351,12 +3351,22 @@ impl VoiceManager {
     /// The player's sustain pedal (CC64). On lift, every note released under
     /// the pedal is let go at once. The song has a pedal of its own.
     pub fn set_sustain_pedal(&mut self, down: bool) {
+        self.set_pedal(down as u8 as f32);
+    }
+
+    /// The same with the positions in between, 0 up to 1 down. A piano on the
+    /// keys has them all; other sounds are held from the middle on.
+    pub fn set_pedal(&mut self, amount: f32) {
+        let down = amount >= 0.5;
         self.pedal_down = down;
-        // (a piano on the keys has the pedal itself, and its dampers)
+        // (a piano on the keys has the pedal itself, and its dampers. One the
+        // hands have left only gets it back up: its own notes may be waiting,
+        // but the foot isn't on it, and it would be heard going down)
         for i in 0..self.hands.offers().len() {
             let channel = self.hands.offers()[i].channel;
-            if is_piano(&self.instruments, channel) {
-                self.set_channel_param(channel, Param::PnoPedal, down as u8 as f32);
+            let played = channel == self.hands.channel();
+            if (played || amount == 0.0) && is_piano(&self.instruments, channel) {
+                self.set_channel_param(channel, Param::PnoPedal, amount);
             }
         }
         if !down {
