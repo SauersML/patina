@@ -356,6 +356,40 @@ fn rim_is_a_fast_bright_knock() {
     assert!(tail < peak * 0.02, "rim must be all transient, tail={tail}");
 }
 
+/// A pitch belongs to its hit: up an octave, and the next plain hit is back
+/// at the knob's.
+#[test]
+fn a_hit_can_carry_its_own_pitch() {
+    let settled = |semitones: &[f32]| {
+        let mut dm = DrumMachine::new(SR);
+        let mut out = Vec::new();
+        for &s in semitones {
+            dm.trigger_pitched(DrumVoice::Kick, 1.0, s);
+            out = render(&mut dm, 48000);
+        }
+        let x = &out[4800..12000]; // 100..250 ms: the fall is over
+        x.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count()
+    };
+    let (plain, octave_up, back) = (settled(&[0.0]), settled(&[12.0]), settled(&[12.0, 0.0]));
+    assert!((7..=9).contains(&plain), "54.5 Hz crosses zero about 8 times, got {plain}");
+    assert!((2 * plain - 1..=2 * plain + 1).contains(&octave_up), "{octave_up} against {plain}");
+    assert_eq!(back, plain);
+
+    // No pitch is the same hit as before, and a bad one is no pitch.
+    for voice in DrumVoice::ALL {
+        let hit = |pitch: Option<f32>| {
+            let mut dm = DrumMachine::new(SR);
+            match pitch {
+                Some(p) => dm.trigger_pitched(voice, 0.8, p),
+                None => dm.trigger(voice, 0.8),
+            }
+            render(&mut dm, 4800)
+        };
+        assert_eq!(hit(None), hit(Some(0.0)));
+        assert_eq!(hit(None), hit(Some(f32::NAN)));
+    }
+}
+
 /// A recorded 909 rim has a click 13 dB under its knock (4 kHz against
 /// 250 Hz). Without it the drum is a tonk.
 #[test]

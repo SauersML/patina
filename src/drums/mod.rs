@@ -499,14 +499,22 @@ impl DrumMachine {
 
     /// Trigger a named voice directly — the trigger bus itself.
     pub fn trigger(&mut self, voice: DrumVoice, velocity: f32) {
+        self.trigger_pitched(voice, velocity, 0.0);
+    }
+
+    /// A hit `semitones` above or below where the voice's TUNE stands, for
+    /// this hit only; the knob does not move. Two octaves each way. Kick,
+    /// snare and rim have a pitch to move; the others ignore it.
+    pub fn trigger_pitched(&mut self, voice: DrumVoice, velocity: f32, semitones: f32) {
         // A zero velocity event must not restart a decay or choke a hat.
         if accent_of(velocity) == 0.0 {
             return;
         }
+        let pitch = (knob_in(0.0, semitones, -24.0, 24.0) / 12.0).exp2();
         match voice {
-            DrumVoice::Kick => self.kick.trigger(velocity),
-            DrumVoice::Snare => self.snare.trigger(velocity),
-            DrumVoice::Rim => self.rim.trigger(velocity),
+            DrumVoice::Kick => self.kick.trigger(velocity, pitch),
+            DrumVoice::Snare => self.snare.trigger(velocity, pitch),
+            DrumVoice::Rim => self.rim.trigger(velocity, pitch),
             DrumVoice::Clap => self.clap.trigger(velocity),
             DrumVoice::ClosedHat => self.hats.trigger_closed(velocity),
             DrumVoice::OpenHat => self.hats.trigger_open(velocity),

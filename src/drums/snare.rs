@@ -41,6 +41,7 @@ pub(super) struct Snare {
     shaper: AdaaTanh,
     carry: Carry,
     // What TUNE and TONE come to
+    pitch: f32, // this hit's, times TUNE's
     f0: f32,
     tone_k: f32,
     // Panel
@@ -74,6 +75,7 @@ impl Snare {
             accent: 0.0,
             shaper: AdaaTanh::new(),
             carry: Carry::new(sample_rate),
+            pitch: 1.0,
             f0: 0.0,
             tone_k: 0.0,
             level: 0.75,
@@ -90,7 +92,7 @@ impl Snare {
     /// TUNE moves both shells, 150 to 225 Hz for the lower one.
     pub(super) fn set_tune(&mut self, v: f32) {
         self.tune = knob(self.tune, v);
-        self.f0 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune);
+        self.f0 = SNARE_SHELL_BASE_HZ * (1.0 + 0.5 * self.tune) * self.pitch;
     }
 
     /// TONE darkens the wires: a low-pass from 1.8 to 12 kHz.
@@ -100,7 +102,9 @@ impl Snare {
         self.tone_k = 1.0 - (-TAU * hz / self.sample_rate).exp();
     }
 
-    pub(super) fn trigger(&mut self, vel: f32) {
+    pub(super) fn trigger(&mut self, vel: f32, pitch: f32) {
+        self.pitch = pitch;
+        self.set_tune(self.tune);
         self.accent = accent_of(vel);
         self.carry.catch();
         // The trigger resets both oscillators, so their attacks stay in step.
