@@ -365,11 +365,16 @@ impl Pipeline {
             .iter()
             .enumerate()
             .map(|(ring, &i)| {
-                let open = desk.strip_rings(INSTRUMENT_CHANNEL_BASE + i as u16);
-                let kept = shelf.map_or(Kept::No, |s| s.find(song, i, open, sample_rate, total));
+                let channel = INSTRUMENT_CHANNEL_BASE + i as u16;
+                let open = desk.strip_rings(channel);
+                let kept = match shelf {
+                    _ if desk.unwanted(channel) => Kept::Unheard,
+                    Some(s) => s.find(song, i, open, sample_rate, total),
+                    None => Kept::No,
+                };
                 let engine = match kept {
                     // (nothing to play: an engine without the instrument)
-                    Kept::Here(_) => Engine { vm: VoiceManager::new(sample_rate, 0), next_event: 0, kept },
+                    Kept::Here(_) | Kept::Unheard => Engine { vm: VoiceManager::new(sample_rate, 0), next_event: 0, kept },
                     _ => Engine { kept, ..engine(0, Part::Ahead { index: i, open }) },
                 };
                 Stage {
@@ -569,6 +574,38 @@ mod tests {
         let mut b = render_offline_solo(&song, 48000.0, None);
         assert_eq!(a.by_ref().count(), b.by_ref().count());
         assert_eq!(a.peak_voices(), b.peak_voices());
+    }
+
+    /// With some tracks soloed, an instrument that nobody hears and nothing
+    /// listens to is not played, and the rest is the same to the bit.
+    #[test]
+    fn what_nobody_hears_is_not_played() {
+        let keyed = SONG.replace("track pad ", "track pad duck=0.5 duck_from=gtr.level ");
+        let bussed = SONG.replace("track pad ", "track pad duck=0.5 duck_from=wires.level ") + "bus wires tracks=wire\n";
+        let excited = SONG.replace("excite=beat", "excite=vln");
+        for (text, solo, rest) in [
+            (SONG, &["beat"][..], 5),
+            (SONG, &["pno", "keys"][..], 4),
+            (&keyed[..], &["pad"][..], 4),
+            (&bussed[..], &["pad"][..], 4),
+            (&excited[..], &["body"][..], 4),
+        ] {
+            let song = parse_song_text(text).unwrap();
+            let set: Vec<u16> = solo.iter().map(|n| song.tracks.iter().find(|t| t.0 == *n).unwrap().1).collect();
+            let total = offline_frames(&song, 48000.0);
+            let p = Pipeline::new(&song, 48000.0, total, 3, Some(set.clone()), None, 1);
+            let resting = p.graph.stages.iter().filter(|s| matches!(s.engine.lock().unwrap().kept, Kept::Unheard));
+            assert_eq!(resting.count(), rest, "{solo:?}");
+            drop(p);
+            let one = crate::song::render_offline_set(&song, 48000.0, Some(set.clone()));
+            let many = render_offline_threads(&song, 48000.0, Some(set), 3);
+            let mut loud = 0.0f32;
+            for (i, (a, b)) in one.zip(many).enumerate() {
+                assert!(a.0.to_bits() == b.0.to_bits() && a.1.to_bits() == b.1.to_bits(), "{solo:?}, sample {i}");
+                loud = loud.max(a.0.abs());
+            }
+            assert!(loud > 0.001, "{solo:?} sounds");
+        }
     }
 
     /// A stem from the one pass is the stem a solo renders, but for the

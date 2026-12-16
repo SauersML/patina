@@ -2080,6 +2080,16 @@ impl VoiceManager {
         self.widen_solo();
     }
 
+    /// Whether channel `ch`'s sound goes nowhere: it is not soloed, and no
+    /// route, duck, morph or body listens to it or to its bus.
+    pub(crate) fn unwanted(&self, ch: u16) -> bool {
+        let tapped = |c: u16| self.taps.iter().any(|t| t.channel == c);
+        self.solo.as_ref().is_some_and(|s| !s.contains(&ch))
+            && !tapped(ch)
+            && !bus_of(&self.buses, ch).is_some_and(tapped)
+            && !self.channel_mix.get(&ch).is_some_and(|m| m.xmod.is_some())
+    }
+
     /// A soloed bus brings its members (a bus's stem is the group through
     /// it), and a soloed member brings its bus (a member's stem goes
     /// through the bus it is mixed on).

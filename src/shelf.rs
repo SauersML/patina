@@ -39,6 +39,8 @@ pub(crate) struct Shelf(PathBuf);
 /// One instrument's samples, coming from the shelf or going there.
 pub(crate) enum Kept {
     No,
+    /// Nobody hears it: it sleeps.
+    Unheard,
     Here(BufReader<File>),
     Going(Going),
 }
@@ -116,6 +118,10 @@ impl Shelf {
 impl Kept {
     /// The next `n` samples, when they are here.
     pub fn read(&mut self, n: usize, out: &mut Vec<Frame>) -> bool {
+        if matches!(self, Kept::Unheard) {
+            out.resize(out.len() + n, None);
+            return true;
+        }
         let Kept::Here(file) = self else { return false };
         for _ in 0..n {
             let mut b = [0; 8];
