@@ -4411,6 +4411,54 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
         }
     }
 
+    // Bodies that excite each other in a circle, straight or over each
+    // other's buses, ring each other up
+    let hears = |i: usize| -> Vec<usize> {
+        let body = |c: &u16| crate::physical::instrument_for_channel(*c);
+        let Some(source) = instruments[i].excite else {
+            return Vec::new();
+        };
+        match mix.buses.iter().find(|(bus, _)| *bus == source) {
+            // (it doesn't hear the bus it is on)
+            Some((_, on)) if on.iter().any(|c| body(c) == Some(i)) => Vec::new(),
+            Some((_, on)) => on.iter().filter_map(body).collect(),
+            None => body(&source).into_iter().collect(),
+        }
+    };
+    // every body that rings body `i`, over however many others
+    let rings = |i: usize| -> Vec<usize> {
+        let mut all = hears(i);
+        let mut k = 0;
+        while k < all.len() {
+            for j in hears(all[k]) {
+                if !all.contains(&j) {
+                    all.push(j);
+                }
+            }
+            k += 1;
+        }
+        all
+    };
+    for i in 0..instruments.len() {
+        let mut circle = rings(i);
+        circle.retain(|&j| rings(j).contains(&i));
+        // (once a circle: its first body speaks for all)
+        if circle.iter().min() == Some(&i) {
+            let names: Vec<String> = track_channels
+                .iter()
+                .filter(|(_, c)| {
+                    crate::physical::instrument_for_channel(*c).map_or(false, |j| circle.contains(&j))
+                })
+                .map(|(t, _)| format!("'{t}'"))
+                .collect();
+            warnings.push(format!(
+                "{} excite each other in a circle, which can howl far louder than any of them \
+                 alone: turn excite_gain= down",
+                names.join(" and ")
+            ));
+        }
+    }
+
     // `spec_from=NAME`: this strip's spectral morph moves toward track
     // NAME's sound (heard before NAME's own strip, so `gain=0` mutes it in
     // the mix and keeps it feeding the morph)

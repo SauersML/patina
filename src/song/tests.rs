@@ -2012,7 +2012,7 @@ fn two_bodies_that_excite_each_other_stay_bounded() {
              bus one tracks=a,kick\nbus two tracks=b\n",
     )
     .unwrap();
-    assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+    assert!(song.warnings.len() == 1 && song.warnings[0].contains("in a circle"), "{:?}", song.warnings);
     let x = stem_of(&song, "a");
     assert!(x.iter().all(|s| s.0.is_finite() && s.1.is_finite()));
     // (the ceiling, 16 times a note's level, is 5.6 at the default volume)
@@ -2024,6 +2024,36 @@ fn two_bodies_that_excite_each_other_stay_bounded() {
     let (held, over) = (energy_of(&x[..n / 4]), energy_of(&x[3 * n / 4..]));
     assert!(held > 1e-3, "nothing goes around: {held}");
     assert!(over < 1e-3 * held, "it goes on without its notes: {held}, then {over}");
+}
+
+/// Bodies that excite each other in a circle are told so, once and by name. A
+/// chain that doesn't close is no circle, nor is the bus a body is on itself.
+#[test]
+fn a_circle_of_bodies_is_told_so() {
+    let told = |lines: &str| -> Vec<String> {
+        let song = parse_song(&format!("bpm 120\ntrack kick kit=909\nBD\n{lines}")).unwrap();
+        song.warnings.into_iter().filter(|w| w.contains("in a circle")).collect()
+    };
+    let (a, b, c) = ("track a modal=plate", "track b string", "track c modal=bell");
+    for (lines, names) in [
+        (format!("{a} excite=b\nC3:4\n{b} excite=a\nC3:4\n"), "'a' and 'b' excite"),
+        (
+            format!("{a} excite=two\nC3:4\n{b} excite=one\nC3:4\nbus one tracks=a,kick\nbus two tracks=b\n"),
+            "'a' and 'b' excite",
+        ),
+        (format!("{a} excite=b\nC3:4\n{b} excite=c\nC3:4\n{c} excite=a\nC3:4\n"), "'a' and 'b' and 'c' excite"),
+        // (c only listens)
+        (format!("{a} excite=b\nC3:4\n{b} excite=a\nC3:4\n{c} excite=a\nC3:4\n"), "'a' and 'b' excite"),
+    ] {
+        let told = told(&lines);
+        assert!(told.len() == 1 && told[0].starts_with(names), "{lines}{told:?}");
+    }
+    for lines in [
+        format!("{a} excite=b\nC3:4\n{b} excite=kick\nC3:4\n"),
+        format!("{a} excite=one\nC3:4\n{b} excite=a\nC3:4\nbus one tracks=a,b\n"),
+    ] {
+        assert!(told(&lines).is_empty(), "{lines}{:?}", told(&lines));
+    }
 }
 
 fn tunes_of(song: &Song) -> Vec<(u8, f32)> {
