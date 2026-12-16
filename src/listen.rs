@@ -1148,6 +1148,8 @@ mod tests {
         assert!(report.contains("organ covers it most"), "{report}");
         // 23 dB down: no fader brings that back, and it says so
         assert!(report.contains("\n   No fader and no cut is enough"), "{report}");
+        // the organ away, the pad is all there is at its pitch
+        assert!(report.contains("Let organ rest there (then 100 % of pad gets through), or try pad in"), "{report}");
     }
 
     /// Of the ways to bring a bass out from under a pad with more to it than
