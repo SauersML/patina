@@ -135,7 +135,7 @@ A.append('track cel modal=cel modal_hard=0.30 modal_spread=0.5 stereo=1.6 gain=0
 A.append('track bass additive=ground attack=1.6 release=2.6 add_tilt=0 gain=0.42 reverb_send=0.05\n'+lane(bass))
 A.append(f'track aur additive=aurora attack=0.35 release=5 add_tilt=0 add_width=1 stereo=1.6 gain=0.40 reverb_send=0.5\n>{CHORD} {B4/8:.3f}hz:9@0.8')
 A.append('track rime modal=frost modal_hard=0.5 modal_spread=0.9 stereo=1.6 gain=0.14 reverb_send=0.7\n'+lane(rime))
-A.append('automate limit\n-4.1')
+A.append('automate limit\n-4.1\nlimit_holds samples') # the limiter this film was mixed with
 A.append('automate aur.add_partials\n6 >84 6 60:4@smooth 60:3 8:7@smooth')
 A.append('automate aur.add_tilt\n0.4 >84 0.4 -0.1:4@smooth 0.8:8@smooth')
 # the lake: a flexural wave in the sheet runs ahead of itself, high first (three times, in the silences)
