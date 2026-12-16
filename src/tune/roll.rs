@@ -39,8 +39,12 @@ const BRASS: [Color32; 2] = [Color32::from_rgb(0xf2, 0xc9, 0x78), Color32::from_
 const HEARD: Color32 = Color32::from_rgb(0xba, 0xf6, 0xe4);
 const GLOW: Color32 = Color32::from_rgba_premultiplied(0x18, 0x38, 0x30, 0x20);
 const SUNG: Color32 = Color32::from_rgb(0x4e, 0x79, 0x72);
-/// The rows of the white keys.
-const ROW: Color32 = Color32::from_rgb(0x12, 0x1b, 0x1e);
+/// The rows of the white keys: without a note, with one, and any row that a
+/// note is held over.
+const ROWS: [Color32; 3] =
+    [Color32::from_rgb(0x0e, 0x16, 0x19), Color32::from_rgb(0x14, 0x1e, 0x21), Color32::from_rgb(0x1d, 0x2b, 0x2f)];
+/// The name of a row without a note.
+const IDLE: Color32 = Color32::from_rgb(0x55, 0x66, 0x6e);
 /// The beats and the edge of the page: they stay behind the notes.
 const LINE: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 
@@ -48,6 +52,10 @@ const LINE: Color32 = Color32::from_rgba_premultiplied(22, 22, 22, 22);
 const NAMES_W: f32 = 48.0;
 const BEATS_H: f32 = 20.0;
 const STRIP_H: f32 = 32.0;
+/// The size of all type but the name under the hand.
+const TYPE: f32 = 12.0;
+/// The ends of a body are round over so many points.
+const ROUND: f32 = 8.0;
 /// A semitone is at least this high; what doesn't fit is scrolled to.
 const MIN_ROW: f32 = 14.0;
 /// A body grows with its row up to this height.
@@ -602,16 +610,19 @@ impl Page {
 
     fn draw(&self, ui: &egui::Ui, view: &View, pointer: Option<Pos2>) {
         let take = &self.takes[self.shown];
-        self.draw_paper(ui, view);
         let painter = ui.painter_at(view.field);
         let (plans, target) = match &self.drag {
             Some(drag) => (&drag.plans, &drag.target),
             None => (&take.plans, &take.target),
         };
         let held = self.drag.as_ref().map(|drag| drag.note);
+        let alt = ui.input(|i| i.modifiers.alt);
+        let named = held.or_else(|| take.note_at(view, pointer.filter(|_| !alt)?));
+        self.draw_paper(ui, view, plans, held);
         for k in 0..plans.len() {
             let own = take.own[k] || self.drag.as_ref().map_or(false, |d| d.note == k && d.to.is_some());
-            draw_body(&painter, view, take, k, &plans[k], if own { BRASS } else { BODY });
+            let color = if own { BRASS } else { BODY };
+            draw_body(&painter, view, take, k, &plans[k], color, named == Some(k));
         }
         let brass = Stroke::new(1.0_f32, BRASS[0]);
         for k in (1..plans.len()).filter(|&k| take.cut_by_hand(k)) {
@@ -622,10 +633,9 @@ impl Page {
         let bright = [Stroke::new(5.0_f32, GLOW), Stroke::new(1.5_f32, HEARD)];
         draw_line(&painter, view, take, target, &bright);
 
-        let alt = ui.input(|i| i.modifiers.alt);
         if let Some(at) = pointer.filter(|_| alt && held.is_none()) {
             self.draw_cut(ui, view, at);
-        } else if let Some(k) = held.or_else(|| take.note_at(view, pointer?)) {
+        } else if let Some(k) = named {
             draw_label(&painter, view, &plans[k]);
             ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
         }
@@ -640,27 +650,33 @@ impl Page {
         }
     }
 
-    /// The rows with their names, and the beats.
-    fn draw_paper(&self, ui: &egui::Ui, view: &View) {
+    /// The rows with their names, and the beats. The row of the note that is
+    /// `held` is lit.
+    fn draw_paper(&self, ui: &egui::Ui, view: &View, plans: &[Plan], held: Option<usize>) {
         let (field, vocal) = (view.field, &self.takes[self.shown].vocal);
         let inside = ui.painter_at(field);
         let around = ui.painter();
         let line = Stroke::new(1.0_f32, LINE);
         let lowest = (view.cents(field.bottom()) / 100.0).round() as i64;
         let highest = (view.cents(field.top()) / 100.0).round() as i64;
+        let used: Vec<i64> = plans.iter().map(|p| (p.to / 100.0).round() as i64).collect();
+        let lit = held.map(|k| used[k]);
         for key in lowest..=highest {
             let cents = 100.0 * key as f64;
             let (top, bottom) = (view.y(cents + 50.0), view.y(cents - 50.0));
-            if matches!(key.rem_euclid(12), 1 | 3 | 6 | 8 | 10) {
-                continue;
+            let black = matches!(key.rem_euclid(12), 1 | 3 | 6 | 8 | 10);
+            let in_use = used.contains(&key);
+            if !black || lit == Some(key) {
+                let row = Rect::from_min_max(pos2(field.left(), top), pos2(field.right(), bottom));
+                let color = ROWS[if lit == Some(key) { 2 } else { in_use as usize }];
+                inside.rect_filled(row.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, color);
             }
-            let row = Rect::from_min_max(pos2(field.left(), top), pos2(field.right(), bottom));
-            inside.rect_filled(row.shrink2(vec2(0.0, 0.5)), CornerRadius::ZERO, ROW);
             let middle = view.y(cents);
-            if middle > field.top() + 5.0 && middle < field.bottom() - 5.0 {
-                let color = if key % 12 == 0 { WELL_TXT_HOVER } else { WELL_TXT };
+            let fits = middle > field.top() + 5.0 && middle < field.bottom() - 5.0;
+            if fits && (in_use || !black) {
+                let color = if in_use { WELL_TXT } else { IDLE };
                 let at = pos2(field.left() - 10.0, middle);
-                let font = FontId::proportional(10.5);
+                let font = FontId::proportional(TYPE);
                 around.text(at, Align2::RIGHT_CENTER, notes::name_of(cents), font, color);
             }
         }
@@ -674,12 +690,12 @@ impl Page {
             let x = view.x(vocal.secs_of(k * step) - vocal.at_s);
             inside.line_segment([pos2(x, field.top()), pos2(x, field.bottom())], line);
             let at = pos2(x, field.bottom() + 0.5 * BEATS_H);
-            let font = FontId::proportional(10.0);
+            let font = FontId::proportional(TYPE);
             around.text(at, Align2::CENTER_CENTER, format!("{}", k * step), font, WELL_TXT);
             k += 1.0;
         }
         let at = pos2(field.left() - 10.0, field.bottom() + 0.5 * BEATS_H);
-        around.text(at, Align2::RIGHT_CENTER, "beat", FontId::proportional(10.0), WELL_TXT);
+        around.text(at, Align2::RIGHT_CENTER, "beat", FontId::proportional(TYPE), WELL_TXT);
     }
 
     /// Where a click cuts, and the border that would move there.
@@ -765,7 +781,7 @@ impl Page {
         let dot = self.unsaved();
         let mut left = strip.left() + if dot { 27.0 } else { 14.0 };
         let mut write = |text: String, color: Color32| {
-            let mut job = LayoutJob::simple_singleline(text, FontId::proportional(11.5), color);
+            let mut job = LayoutJob::simple_singleline(text, FontId::proportional(TYPE), color);
             job.wrap = TextWrapping::truncate_at_width((right - left).max(20.0));
             let text = painter.layout_job(job);
             let size = text.size();
@@ -789,7 +805,7 @@ fn field_of(well: Rect) -> Rect {
 /// A word to click, left of the last one. True when it was clicked.
 fn strip_button(ui: &egui::Ui, right: &mut f32, y: f32, text: &str, lit: bool) -> bool {
     let painter = ui.painter();
-    let font = FontId::proportional(11.5);
+    let font = FontId::proportional(TYPE);
     let galley = painter.layout_no_wrap(text.to_string(), font, Color32::PLACEHOLDER);
     let size = galley.size() + vec2(18.0, 7.0);
     let cell = Rect::from_min_size(pos2(*right - size.x, y - 0.5 * size.y), size);
@@ -808,7 +824,16 @@ fn strip_button(ui: &egui::Ui, right: &mut f32, y: f32, text: &str, lit: bool) -
 }
 
 /// A note as thick as it is loud: 30 dB under the loudest it is a thread.
-fn draw_body(painter: &Painter, view: &View, take: &Take, k: usize, p: &Plan, color: [Color32; 2]) {
+/// The one that is `named` has a bright edge.
+fn draw_body(
+    painter: &Painter,
+    view: &View,
+    take: &Take,
+    k: usize,
+    p: &Plan,
+    color: [Color32; 2],
+    named: bool,
+) {
     let (from, to) = view.across(p);
     if to < view.field.left() || from > view.field.right() {
         return;
@@ -818,13 +843,16 @@ fn draw_body(painter: &Painter, view: &View, take: &Take, k: usize, p: &Plan, co
     let steps = ((to - from) / 2.0).ceil().clamp(4.0, 4000.0) as usize;
     let mut mesh = Mesh::default();
     let (mut upper, mut lower) = (Vec::new(), Vec::new());
+    let round = ROUND.min(0.5 * (to - from));
     for i in 0..=steps {
         let x = from + (to - from) * i as f32 / steps as f32;
-        let frame = (take.map.to_take(view.secs(x)) / take.an.track.hop) as usize;
+        // (the first and last frames are quiet: seen there, the level would
+        // make a thorn of a round end)
+        let seen = x.max(from + round).min(to - round);
+        let frame = (take.map.to_take(view.secs(seen)) / take.an.track.hop) as usize;
         let db = take.level[frame.clamp(n.a, n.b - 1)] + p.gain_db - take.loudest;
         let loud = (1.0 + db / 30.0).clamp(0.0, 1.0) as f32;
-        // round ends
-        let end = ((x - from).min(to - x) / 8.0).clamp(0.0, 1.0);
+        let end = ((x - from).min(to - x) / ROUND).clamp(0.0, 1.0);
         let half = view.row.min(MAX_BODY) * (0.06 + 0.40 * loud) * (end * (2.0 - end)).sqrt();
         upper.push(pos2(x, y - half));
         lower.push(pos2(x, y + half));
@@ -838,17 +866,18 @@ fn draw_body(painter: &Painter, view: &View, take: &Take, k: usize, p: &Plan, co
     }
     painter.add(Shape::mesh(mesh));
     // (a mesh has hard edges; these lines are smooth)
-    painter.add(Shape::line(upper, Stroke::new(1.0_f32, color[0])));
-    painter.add(Shape::line(lower, Stroke::new(1.0_f32, color[1])));
+    let edge = if named { [WELL_TXT_HOVER; 2] } else { color };
+    painter.add(Shape::line(upper, Stroke::new(1.0_f32, edge[0])));
+    painter.add(Shape::line(lower, Stroke::new(1.0_f32, edge[1])));
 }
 
 /// A pitch line, cents per frame of the take, with a gap where it is NaN.
 fn draw_line(painter: &Painter, view: &View, take: &Take, line: &[f64], strokes: &[Stroke]) {
     let hop = take.an.track.hop;
     let frame = |x: f32| (take.map.to_take(view.secs(x)) / hop) as usize;
-    // no more points than there are pixels, and the same ones wherever the
-    // page is scrolled to
-    let step = ((0.7 / (hop * view.zoom)) as usize).max(1);
+    // points so far apart that a line has no thorns where they join, and the
+    // same ones wherever the page is scrolled to
+    let step = ((1.5 / (hop * view.zoom)) as usize).max(1);
     let from = frame(view.field.left()) / step * step;
     let to = (frame(view.field.right()) + step + 1).min(line.len());
     let mut run = Vec::new();
@@ -874,11 +903,9 @@ fn draw_label(painter: &Painter, view: &View, p: &Plan) {
     let half = 0.5 * view.row.min(MAX_BODY) + 3.0;
     let y = view.y(p.to);
     let around = Rect::from_min_max(pos2(from - 4.0, y - half), pos2(to + 4.0, y + half));
-    let round = CornerRadius::same(6);
-    painter.rect_stroke(around, round, Stroke::new(1.0_f32, WELL_TXT_HOVER), StrokeKind::Inside);
     let mut lines = vec![(spoken(p.to), 14.0, WELL_TXT_HOVER)];
     if (p.to - p.from).abs() >= 0.5 {
-        lines.push((format!("sung {}", spoken(p.from)), 10.5, WELL_TXT));
+        lines.push((format!("sung {}", spoken(p.from)), TYPE, WELL_TXT));
     }
     let text: Vec<_> = lines
         .into_iter()
@@ -1237,6 +1264,21 @@ pub(crate) mod tests {
             assert_eq!(player.page.desk.text(), theirs);
             assert!(!beside.exists());
         }
+    }
+
+    #[test]
+    fn a_black_keys_row_is_named_while_a_note_is_in_it() {
+        let song = Song::new("black");
+        let mut player = Player::new(song.page());
+        let named = |player: &mut Player| {
+            player.texts().iter().any(|t| t.0 == "A#3" && t.1.right() < NAMES_W)
+        };
+        assert!(!named(&mut player));
+        let (from, row) = (player.note(0), player.view().row);
+        player.drag(from, from - vec2(0.0, row), |_| {});
+        assert!(named(&mut player), "{:?}", player.edits());
+        player.press(Modifiers::COMMAND, Key::Z);
+        assert!(!named(&mut player));
     }
 
     #[test]
