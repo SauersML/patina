@@ -45,16 +45,31 @@ sung down to 40 dB under that: soft endings are. The rougher it is, the
 louder it has to be: 10 dB under at an aperiodicity of 0.6 (the median of
 seven frames), and nothing rougher than that is sung. The limits are loose
 on purpose: a breath that became a note can be ignored, but a note that
-isn't shown can't be edited. A clean end on the
-same pitch (under 0.15, less than half a semitone a frame) stays with its
-note however faint it gets: passed through at the old pitch, it would sound
-beside a note that was moved. The rest is passed through as it was.
+isn't shown can't be edited. A clean end on the same pitch (under 0.15, less
+than half a semitone a frame) stays with its note however faint it gets:
+passed through at the old pitch, it would sound beside a note that was
+moved. The rest is passed through as it was.
 
 One change from textbook YIN: the difference function is taken
 symmetrically about the frame's centre. A one-sided window dates each
 estimate half a lag late, which lagged a 5.5 Hz vibrato by about 12 cents
 in our test. Tests hold a steady tone within 2 cents from 82 to 880 Hz,
 and a ±50-cent vibrato within 8 cents.
+
+A raspy voice has a weaker pulse every second time. Then two periods fit
+better than one, and pYIN hears it an octave too low. So wherever a dip has
+another one at half its lag, we compare the odd harmonics of the longer
+period with the even ones (the subharmonic-to-harmonic ratio, Sun 2002).
+Under 0.28 the odd ones are no harmonics, and the chance goes to the shorter
+period. 0.28 is our choice: made-up sopranos with a weak fundamental are
+heard an octave too high from about 0.3 on.
+
+This only holds while the longer period is below 196 Hz. On higher notes the
+harmonics lie so far apart that an open vowel can lift every second one, and
+a clean note looks raspy. In 40 marked takes nearly all the right moves
+(10,717 of 10,912 frames) lie below 196 Hz, but only 39 of the 411 wrong
+ones. The limit was chosen on half of the singers and counted on the other
+half, both ways: 196 and 220 Hz, and we took the lower.
 
 ### Notes: the Melodyne decomposition
 
@@ -351,6 +366,8 @@ So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
   high-quality speech synthesis system", IEICE E99-D(7), 2016.
 - M. Morrison et al., "Controllable neural prosody synthesis",
   Interspeech 2020: copy-synthesis MOS for PSOLA and WORLD.
+- X. Sun, "Pitch determination and voice quality analysis using
+  subharmonic-to-harmonic ratio", ICASSP 2002.
 - Celemony, Melodyne 5 manual: pitch center, modulation, drift,
   Correct Pitch.
 - US patent 8,022,286.
