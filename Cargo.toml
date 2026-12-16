@@ -41,7 +41,7 @@ plugin = ["dep:nice-plug"]
 # AppKit's drawRect: cycle so it survives Logic's out-of-process view host.
 au = ["editor"]
 # The shared egui plugin editor (crate::panel widgets, software-rendered —
-# src/editor.rs, src/au/raster.rs, src/au/cocoa.rs)
+# src/editor.rs, src/raster.rs, src/au/cocoa.rs)
 editor = ["dep:egui"]
 
 [dependencies]
@@ -65,10 +65,20 @@ nice-plug = { version = "0.1.10", optional = true }
 
 # Shared plugin editor: the same egui version eframe re-exports (they must
 # stay in lockstep). The AU front end software-renders egui's tessellated
-# output (src/au/raster.rs) into a layer-backed NSView — no windowing or
+# output (src/raster.rs) into a layer-backed NSView — no windowing or
 # GPU crate, because a GPU context can't remote out of Logic's hosting
 # service (see src/au/cocoa.rs).
 egui = { version = "0.31", optional = true }
+
+# examples/looking_glass.rs, which photographs the panels headlessly; eframe
+# already builds both
+[dev-dependencies]
+png = "0.18"
+pollster = "0.4"
+
+[[example]]
+name = "looking_glass"
+required-features = ["app", "editor"]
 
 # The tape engine runs 8x-oversampled hysteresis; keep debug builds realtime
 [profile.dev]
