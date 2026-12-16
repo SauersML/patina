@@ -27,9 +27,9 @@ pub const FACTORY: &[(&str, &str)] = &[
     ("Warehouse", include_str!("../patches/warehouse.patch")),
     ("Bocuma", include_str!("../patches/bocuma.patch")),
     ("Kaini", include_str!("../patches/kaini.patch")),
-    // The library (patches.rs). A project in Logic and a MIDI program change
-    // know a patch by its place in this list: nothing here ever moves, and
-    // new patches go at the end, whatever their family.
+    // The library (patches.rs). A host's preset list and a MIDI program
+    // change pick a patch by its place here: nothing ever moves, and new
+    // patches go at the end, whatever their family.
     ("Basement", include_str!("../patches/basement.patch")),
     ("Velvet Rope", include_str!("../patches/velvet-rope.patch")),
     ("Tar Pit", include_str!("../patches/tar-pit.patch")),
