@@ -1,0 +1,216 @@
+// Writing a part once and playing it many times: the piece of the song
+// format (song.rs) that turns one token into several before any of them
+// is played. Nothing here knows about sound. What comes out is ordinary
+// tokens, so a phrase plays exactly as if its notes had been written out.
+//
+//   phrase riff len=0.5
+//   C4 D4 E4:1 | G4 E4 D4:1
+//   track lead
+//   riff riff+5 riff@0.6 riff*2
+
+use std::collections::HashMap;
+
+/// A phrase may play others, so its length can grow by powers.
+const MAX_STEPS: usize = 100_000;
+
+/// How a phrase's token is played, next to how it is written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Played {
+    /// Added to every note.
+    pub semitones: i32,
+    /// Times every velocity.
+    pub vel: f32,
+    /// Times every length.
+    pub stretch: f64,
+    /// The phrase's own `vel=` and `len=`, in place of the track's.
+    pub default_vel: Option<f32>,
+    pub default_len: Option<f64>,
+}
+
+impl Played {
+    const AS_WRITTEN: Self =
+        Self { semitones: 0, vel: 1.0, stretch: 1.0, default_vel: None, default_len: None };
+
+    /// Whether the notes themselves are moved, scaled or stretched.
+    pub fn is_changed(&self) -> bool {
+        self.semitones != 0 || self.vel != 1.0 || self.stretch != 1.0
+    }
+
+    /// This step, inside a phrase that is itself played as `outer`.
+    fn within(self, outer: Self) -> Self {
+        Self {
+            semitones: self.semitones.saturating_add(outer.semitones),
+            vel: self.vel * outer.vel,
+            stretch: self.stretch * outer.stretch,
+            ..self
+        }
+    }
+
+    /// The suffixes of `riff+5*2@0.6`, in any order, each at most once.
+    fn parse(mut s: &str) -> Result<Self, String> {
+        let mut p = Self::AS_WRITTEN;
+        let mut seen = Vec::new();
+        while let Some(mark) = s.chars().next() {
+            let kind = if mark == '-' { '+' } else { mark };
+            if !"+*@".contains(kind) || seen.contains(&kind) {
+                return Err(format!("'{s}': after a phrase come +5 or -5 (semitones), *2 (length), @0.6 (velocity)"));
+            }
+            seen.push(kind);
+            let end = s[1..].find(['+', '-', '*', '@']).map_or(s.len(), |i| i + 1);
+            let (number, rest) = (&s[1..end], &s[end..]);
+            let bad = || format!("'{mark}{number}' is not a number a phrase can take");
+            if kind == '+' {
+                let n = number.parse::<u8>().ok().filter(|n| *n <= 127).ok_or_else(bad)? as i32;
+                p.semitones = if mark == '-' { -n } else { n };
+            } else {
+                let x = number.parse::<f64>().ok().filter(|x| *x > 0.0 && *x <= 64.0).ok_or_else(bad)?;
+                match kind {
+                    '*' => p.stretch = x,
+                    _ => p.vel = x as f32,
+                }
+            }
+            s = rest;
+        }
+        Ok(p)
+    }
+}
+
+/// One token to play, and how.
+pub(crate) type Step = (String, Played);
+
+/// The `phrase` blocks of a song, each already spelled out.
+#[derive(Default)]
+pub(crate) struct Phrases(HashMap<String, Phrase>);
+
+#[derive(Default)]
+struct Phrase {
+    vel: Option<f32>,
+    len: Option<f64>,
+    steps: Vec<Step>,
+}
+
+impl Phrases {
+    /// The `phrase NAME [vel=V] [len=L]` line; its tokens follow (`write`).
+    pub fn define(&mut self, name: &str, options: &[&str]) -> Result<(), String> {
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic()) || word(name) != name {
+            return Err(format!("phrase '{name}': a name is letters, digits and _, a letter first"));
+        }
+        let mut phrase = Phrase::default();
+        for opt in options {
+            let number = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0);
+            match opt.split_once('=').map(|(k, v)| (k, number(v))) {
+                Some(("vel", Some(v))) if v <= 1.0 => phrase.vel = Some(v as f32),
+                Some(("len", Some(l))) => phrase.len = Some(l),
+                _ => return Err(format!("phrase {name}: '{opt}' is not vel=0..1 or len=BEATS")),
+            }
+        }
+        if self.0.insert(name.to_string(), phrase).is_some() {
+            return Err(format!("phrase '{name}' defined twice"));
+        }
+        Ok(())
+    }
+
+    /// Add a line of tokens to phrase `name`.
+    pub fn write(&mut self, name: &str, tokens: Vec<String>) -> Result<(), String> {
+        if let Some(seek) = tokens.iter().find(|t| t.starts_with('>')) {
+            return Err(format!(
+                "phrase {name}: '{seek}' is a place in the song, and a phrase plays wherever it is \
+                 written; put the seek on the track"
+            ));
+        }
+        let mut steps = self.steps(tokens)?;
+        let phrase = self.0.get_mut(name).expect("defined by its phrase line");
+        for (_, p) in &mut steps {
+            p.default_vel = p.default_vel.or(phrase.vel);
+            p.default_len = p.default_len.or(phrase.len);
+        }
+        phrase.steps.append(&mut steps);
+        if phrase.steps.len() > MAX_STEPS {
+            return Err(format!("phrase {name} is over {MAX_STEPS} tokens long"));
+        }
+        Ok(())
+    }
+
+    /// `tokens` with every phrase spelled out.
+    pub fn steps(&self, tokens: Vec<String>) -> Result<Vec<Step>, String> {
+        let mut out = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            let name = word(&token);
+            match self.0.get(name) {
+                None => out.push((token, Played::AS_WRITTEN)),
+                Some(phrase) => {
+                    let outer = Played::parse(&token[name.len()..])
+                        .map_err(|m| format!("phrase {name}: {m}"))?;
+                    out.extend(phrase.steps.iter().map(|(t, p)| (t.clone(), p.within(outer))));
+                }
+            }
+            if out.len() > MAX_STEPS {
+                return Err(format!("over {MAX_STEPS} tokens on one line"));
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The name a token starts with.
+fn word(token: &str) -> &str {
+    let end = token.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(token.len());
+    &token[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::song::parse_song_text;
+
+    /// A phrase plays exactly as its notes written out, moved, scaled and
+    /// stretched as asked, on keys and drums, inside groups and phrases.
+    #[test]
+    fn phrases_play_as_if_written_out() {
+        let events = |s: &str| format!("{:?}", parse_song_text(s).unwrap_or_else(|e| panic!("{e}")).events);
+        for (phrase, played, written) in [
+            ("phrase p\nC4 [E4 G4]:2@0.5 R", "track a\np D4", "track a\nC4 [E4 G4]:2@0.5 R D4"),
+            ("phrase p\nC4:1>G4 A4+10c\n440hz", "track a\np+12", "track a\nC5:1>G5 A5+10c 880hz"),
+            ("phrase p\nC4>-2 D4", "track a\np-3", "track a\nA3>-2 B3"),
+            ("phrase p\nC4 D4:0.5@0.5", "track a vel=0.5\n(p@0.5*2)x2", "track a\n(C4:2@0.25 D4:1@0.25)x2"),
+            ("phrase p len=0.5 vel=1\nC4 | D4", "track a\nE4 p", "track a\nE4 C4:0.5@1 D4:0.5@1"),
+            (
+                "phrase p\nC4 D4\nphrase q len=2\np+2 E4",
+                "track a\nq-1*0.5",
+                "track a\nC#4:1 D#4:1 D#4:1",
+            ),
+            ("phrase p len=0.5\nBD [SD CH]", "track a kit=909\n(p)x2", "track a kit=909 len=0.5\n(BD [SD CH])x2"),
+            ("phrase p\nAm:4=d.du", "track a guitar\np", "track a guitar\nAm:4=d.du"),
+        ] {
+            assert_eq!(events(&format!("{phrase}\n{played}\n")), events(&format!("{written}\n")), "{played}");
+        }
+    }
+
+    /// What phrases refuse, on the line that asks for it.
+    #[test]
+    fn phrases_refuse_what_they_cannot_mean() {
+        for (song, said) in [
+            ("phrase", "line 1: phrase needs a name"),
+            ("phrase C4\nD4", "line 1: phrase 'C4': the format already uses that word"),
+            ("phrase track", "line 1: phrase 'track': the format already uses that word"),
+            ("phrase p-1", "line 1: phrase 'p-1': a name is"),
+            ("phrase p loud=1", "line 1: phrase p: 'loud=1' is not"),
+            ("phrase p\nC4\nphrase p", "line 3: phrase 'p' defined twice"),
+            ("phrase p\n>4 C4", "line 2: phrase p: '>4' is a place in the song"),
+            ("phrase p\nC4\ntrack a\np:2", "line 4: phrase p: ':2'"),
+            ("phrase p\nC4\ntrack a\np+2+3", "line 4: phrase p: '+3'"),
+            ("phrase p\nC4\ntrack a\np*0", "line 4: phrase p: '*0' is not a number"),
+            ("phrase p\nC4\ntrack a\np+90", "line 4: token 'C4': +90 semitones takes it off the keyboard"),
+            ("phrase p\nBD\ntrack a kit=909\np+2", "line 4: token 'BD': a drum hit has no pitch to move"),
+            ("phrase p\nAm:4\ntrack a guitar\np+2", "line 4: token 'Am:4': guitar, violin and slice tracks"),
+        ] {
+            let e = parse_song_text(song).err().unwrap_or_else(|| panic!("{song:?} was accepted"));
+            assert!(e.starts_with(said), "{song:?}: {e}");
+        }
+        // phrases of phrases stop growing before they fill the memory
+        let mut song = String::from("phrase p0\n(C4)x256\n");
+        for i in 1..5 {
+            song += &format!("phrase p{i}\n(p{})x256\n", i - 1);
+        }
+        assert!(parse_song_text(&song).err().unwrap().contains("over 100000 tokens"));
+    }
+}

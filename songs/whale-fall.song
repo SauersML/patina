@@ -1,0 +1,38 @@
+# Whale Fall — 66 bpm, D minor. When a whale dies it sinks for hours, and
+# then it feeds a town on the sea floor for fifty years.
+#
+# A demo of phrases and `set`: one eight-beat song, written once and sung at
+# every size. The whale hums it two octaves down and twice as slow, then four
+# times. A calf answers at pitch and an octave up. The heart slows by half.
+# At the bottom, small things chatter.
+#
+#   beats  0-32  SINK    the whale and the calf
+#   beats 32-64  FLOOR   the slowest song, and the town that moves in
+
+bpm 66
+gate 0.95
+tail 6
+
+section SINK 0..32
+section FLOOR 32..64
+
+set reverb_wet=0.3 reverb_decay=0.8 tape_age=0.25 tape_wow=0.2 bd_tune=0.3 bd_attack=0.2 bd_decay=0.6
+
+phrase song
+D4:1.5 F4:0.5 E4 A3 | C4:1.5 D4:0.5 A3:2
+phrase heart
+BD:0.5@0.8 BD:1.5@0.5
+phrase chatter len=0.5
+D5 A4 F4 A4 | C5 G4 E4 G4
+
+track whale patch=fathom vel=0.7 gain=0.9
+song-24*2 song-24*2 song-24*4
+
+track calf patch=glasslead vel=0.5 gain=0.7 reverb_send=0.4
+R:8 song song+12@0.7 R:8 | song song+12*2@0.7 song@0.5
+
+track drum kit=909 gain=0.5
+(heart)x16 (heart*2@0.7)x8
+
+track town patch=musicbox vel=0.45 gain=0.6 pan=0.3 reverb_send=0.3
+>FLOOR (chatter chatter@0.6)x2 chatter+5 chatter+5@0.6 chatter*2@0.5

@@ -255,6 +255,18 @@
 //   track drone
 //   110hz:16 [110hz 165hz]:16
 //
+// Phrases (compose.rs): `phrase NAME` names the tokens on the lines after
+//   it, and any note track plays them by that name, in line with its own:
+//     phrase riff len=0.5
+//     C4 D4 E4:1 | G4 E4 D4:1
+//     track lead
+//     riff riff+5 (riff-12@0.6)x2 C5:2
+//   +5 / -5 moves its notes by semitones, *2 makes it twice as long, @0.6
+//   scales its velocities. `vel=` and `len=` are its own defaults (the
+//   track's without them). A phrase may play phrases above it. It holds no
+//   seek. Guitar, violin and slice tracks play it as written, without a
+//   suffix; on a kit it takes * and @.
+//
 // Automation tracks ramp a synth parameter through breakpoints:
 //
 //   automate cutoff
@@ -3148,7 +3160,15 @@ enum TrackMode {
     },
     /// A `bus` line: no notes of its own
     Bus,
+    /// `phrase NAME`: tokens for note tracks to play by that name
+    Phrase(String),
 }
+
+/// The words that start a line of the format, which no phrase can be named.
+const DIRECTIVES: &[&str] = &[
+    "automate", "body", "bounce", "bpm", "bus", "gate", "grains", "gran_pitches", "modes", "partials",
+    "phrase", "recording_chain", "section", "set", "tail", "track", "tune", "tuning",
+];
 
 // (beats, order-rank, kind); rank makes offs < params < ons at equal times
 type RawEvent = (f64, u8, EventKind);
@@ -3250,6 +3270,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     let mut tune_lines: Vec<(usize, String, crate::tune::Select, crate::tune::NoteSettings)> = Vec::new();
     let mut tuned_keys: std::collections::HashMap<(usize, u8), Vec<(f64, f64, f64)>> =
         std::collections::HashMap::new();
+
+    let mut phrases = crate::compose::Phrases::default();
 
     let mut mode = TrackMode::None;
     let mut track_beat = 0.0_f64;
@@ -3400,6 +3422,22 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     warnings.extend(clamp_warning(param, value).map(&err));
                     events.push((0.0, 1, param_event(param, value, channel)));
                 }
+            }
+            "phrase" => {
+                // `phrase NAME [vel=] [len=]`: tokens to play by name (compose.rs)
+                let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+                let Some((&name, options)) = words.split_first() else {
+                    return Err(err("phrase needs a name: phrase riff".into()));
+                };
+                let taken = DIRECTIVES.contains(&name)
+                    || parse_note(name).is_ok()
+                    || crate::drums::note_from_name(name).is_some()
+                    || name.eq_ignore_ascii_case("r");
+                if taken {
+                    return Err(err(format!("phrase '{name}': the format already uses that word")));
+                }
+                phrases.define(name, options).map_err(err)?;
+                mode = TrackMode::Phrase(name.to_string());
             }
             "tail" => {
                 tail_seconds = line[4..]
@@ -4660,6 +4698,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         "a bus plays no notes: its tracks= do (start a track line first)".into(),
                     ));
                 }
+                TrackMode::Phrase(name) => {
+                    let line = expand_groups(line).map_err(err)?;
+                    phrases.write(name, tokenize(&line).map_err(err)?).map_err(err)?;
+                }
                 TrackMode::Notes {
                     vel,
                     len,
@@ -4679,13 +4721,22 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     let first_event = events.len();
                     let drums = crate::drums::kit_for_channel(channel).is_some();
                     let line = expand_groups(line).map_err(err)?;
-                    for token in tokenize(&line).map_err(err)? {
+                    let tokens = tokenize(&line).map_err(err)?;
+                    for (token, played) in phrases.steps(tokens).map_err(err)? {
                         if token == "|" {
                             continue;
                         }
                         if let Some(beat) = seek_target(&token) {
                             track_beat = resolve_seek(beat, &sections).map_err(err)?;
                             continue;
+                        }
+                        let vel = played.default_vel.unwrap_or(vel);
+                        let len = played.default_len.unwrap_or(len);
+                        if played.is_changed() && (guitar.is_some() || violin.is_some() || slices.is_some()) {
+                            return Err(err(format!(
+                                "token '{token}': guitar, violin and slice tracks play a phrase as \
+                                 written, without + - * or @"
+                            )));
                         }
                         // A guitar track's tokens: guitar/score.rs
                         if let Some(g) = guitar {
@@ -4746,11 +4797,19 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         };
                         // `>target` note bends ride the note (`C4:2>G3`,
                         // `[C4>D4 G4]`, `[..]>-12`); split them off too
-                        let (token, bends) = split_bends(&token)
+                        let (token, mut bends) = split_bends(&token)
                             .map_err(|m| err(format!("token '{}': {}", token, m)))?;
-                        let (notes, dur, vel, shift, fine) =
+                        let (mut notes, dur, vel, shift, mut fine) =
                             parse_note_token(&token, vel, len, drums)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                        let (dur, vel, shift) = (dur * played.stretch, vel * played.vel, shift * played.stretch);
+                        if played.semitones != 0 {
+                            if drums {
+                                return Err(err(format!("token '{token}': a drum hit has no pitch to move")));
+                            }
+                            transpose(&mut notes, &mut fine, &mut bends, played.semitones)
+                                .map_err(|m| err(format!("token '{token}': {m}")))?;
+                        }
                         if !bends.is_empty() {
                             if notes.is_empty() {
                                 return Err(err(format!(
@@ -6924,6 +6983,28 @@ impl Bends {
     fn target(&self, k: usize) -> Option<BendTarget> {
         self.all.or_else(|| self.each.get(k).copied().flatten())
     }
+}
+
+/// Move a token's notes, and the notes they bend to, by `semitones`.
+fn transpose(notes: &mut [u8], fine: &mut [Fine], bends: &mut Bends, semitones: i32) -> Result<(), String> {
+    let moved = |note: u8| {
+        u8::try_from(note as i32 + semitones)
+            .ok()
+            .filter(|n| *n <= 127)
+            .ok_or_else(|| format!("{semitones:+} semitones takes it off the keyboard"))
+    };
+    for (note, fine) in notes.iter_mut().zip(fine) {
+        *note = moved(*note)?;
+        if let Fine::Hz(hz) = fine {
+            *hz *= (semitones as f64 / 12.0).exp2();
+        }
+    }
+    for bend in bends.all.iter_mut().chain(bends.each.iter_mut().flatten()) {
+        if let BendTarget::Note(to) = bend {
+            *to = moved(*to)?;
+        }
+    }
+    Ok(())
 }
 
 /// Split note bends off a note token, returning the plain token for
