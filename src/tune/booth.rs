@@ -15,7 +15,7 @@ use super::pyin::PitchTrack;
 use super::{correct, resynth, Analysis, Plan};
 use crate::sampler::SampleData;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// A rest this long ends a phrase, seconds.
@@ -144,6 +144,8 @@ pub struct Booth {
     /// What is heard now, in seconds of the tuned take (the bits of an f64,
     /// NaN in silence).
     now: AtomicU64,
+    /// The speaker is gone, and with it the device: nobody would play a clip.
+    closed: AtomicBool,
 }
 
 #[derive(Default)]
@@ -160,6 +162,7 @@ pub fn open(rate: f32) -> (Arc<Booth>, Speaker) {
         asked: AtomicU64::new(0),
         through: AtomicU64::new(0),
         now: AtomicU64::new(f64::NAN.to_bits()),
+        closed: AtomicBool::new(false),
     });
     let speaker = Speaker {
         booth: Arc::clone(&booth),
@@ -175,8 +178,11 @@ pub fn open(rate: f32) -> (Arc<Booth>, Speaker) {
 
 impl Booth {
     /// Sing a phrase and play it as soon as it is ready, in place of
-    /// whatever plays then.
+    /// whatever plays then. Without a speaker nothing is sung.
     pub fn sing(self: &Arc<Self>, part: Part) {
+        if self.closed.load(Ordering::Relaxed) {
+            return;
+        }
         let turn = self.asked.fetch_add(1, Ordering::Relaxed) + 1;
         let booth = Arc::clone(self);
         std::thread::spawn(move || {
@@ -211,9 +217,10 @@ impl Booth {
 
     /// Is a phrase being sung or played?
     pub fn busy(&self) -> bool {
-        self.now().is_some()
-            || self.through.load(Ordering::Relaxed) < self.asked.load(Ordering::Relaxed)
-            || self.slot.lock().fresh
+        !self.closed.load(Ordering::Relaxed)
+            && (self.now().is_some()
+                || self.through.load(Ordering::Relaxed) < self.asked.load(Ordering::Relaxed)
+                || self.slot.lock().fresh)
     }
 }
 
@@ -228,6 +235,13 @@ pub struct Speaker {
     /// The song's level: a phrase is heard alone.
     song: f32,
     step: f32,
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.booth.closed.store(true, Ordering::Relaxed);
+        self.booth.now.store(f64::NAN.to_bits(), Ordering::Relaxed);
+    }
 }
 
 impl Speaker {
@@ -330,6 +344,22 @@ mod tests {
             let db = 10.0 * (off / all).log10();
             assert!(db < -50.0, "note {}: {:.1} dB from the whole take", k + 1, db);
         }
+    }
+
+    #[test]
+    fn a_booth_without_a_speaker_is_never_busy() {
+        let (booth, mut speaker) = open(1000.0);
+        booth.put(Some(Clip { samples: vec![(0.5, 0.5); 100], from: 2.0 }));
+        speaker.start_block();
+        assert!(booth.busy() && booth.now() == Some(2.0));
+        // the device goes away in the middle of a phrase
+        drop(speaker);
+        assert!(!booth.busy() && booth.now().is_none());
+        let take = take();
+        let (an, plans) = planned(&take, &[]);
+        booth.sing(Part::of(&take, &an, &plans, 0).unwrap());
+        assert!(!booth.busy());
+        assert_eq!(booth.asked.load(Ordering::Relaxed), 0, "sung for nobody");
     }
 
     #[test]

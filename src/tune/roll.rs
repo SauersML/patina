@@ -304,6 +304,12 @@ impl Page {
         Ok(Some(page))
     }
 
+    /// The sound comes from another device now, at a rate of its own. Every
+    /// edit stays as it is; a phrase that was being sung is not heard.
+    pub fn move_to(&mut self, booth: Arc<Booth>) {
+        self.booth = booth;
+    }
+
     /// Is there an edit that isn't in the song file?
     pub fn unsaved(&self) -> bool {
         self.desk.unsaved()
@@ -910,6 +916,13 @@ pub(crate) mod tests {
 
     const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1000.0, 500.0) };
 
+    /// A booth for a device that never asks for sound.
+    fn device() -> Arc<Booth> {
+        let (booth, speaker) = booth::open(24000.0);
+        std::mem::forget(speaker);
+        booth
+    }
+
     /// A song with a vocal, in a folder of its own that goes with it: A3
     /// slurred into C4, a rest, G3, each out of tune.
     pub(crate) struct Song(PathBuf);
@@ -939,7 +952,7 @@ pub(crate) mod tests {
         }
         pub(crate) fn page(&self) -> Page {
             let vocals = crate::song::load_song(&self.path()).unwrap().vocals;
-            let page = Page::open(&self.path(), vocals, booth::open(24000.0).0).unwrap().unwrap();
+            let page = Page::open(&self.path(), vocals, device()).unwrap().unwrap();
             assert_eq!(page.takes[0].plans.len(), 3, "{:?}", page.takes[0].an.notes);
             page
         }
@@ -1102,6 +1115,25 @@ pub(crate) mod tests {
         assert_eq!(song.text(), player.page.desk.text());
         assert_ne!(song.text(), before);
         assert!(!player.texts().iter().any(|t| t.0 == "Not saved"));
+    }
+
+    #[test]
+    fn a_new_device_plays_the_next_phrase_and_takes_no_edit_away() {
+        let song = Song::new("device");
+        let mut player = Player::new(song.page());
+        let (from, row) = (player.note(0), player.view().row);
+        player.drag(from, from - vec2(0.0, 2.0 * row), |_| {});
+        let (edits, old) = (player.edits(), Arc::clone(&player.page.booth));
+        let new = device();
+        player.page.move_to(Arc::clone(&new));
+        assert!(player.edits() == edits && player.page.unsaved());
+        assert!(old.busy() && !new.busy());
+        player.wait();
+        let at = player.note(1);
+        player.click(at);
+        assert!(new.busy(), "the phrase is not sung for the new device");
+        player.press(Modifiers::COMMAND, Key::Z);
+        assert!(player.edits().is_empty());
     }
 
     #[test]

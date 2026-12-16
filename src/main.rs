@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use patina::midi_handler::MidiHandler;
 use patina::osc;
 use patina::song;
-use patina::tune::booth::{self, Speaker};
+use patina::tune::booth::{self, Booth, Speaker};
 use patina::tune::{roll, Vocal};
 use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
@@ -23,7 +23,9 @@ impl eframe::App for SynthApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.scanned_at.elapsed() >= RESCAN_EVERY {
             self.midi.refresh();
-            self.sound.look();
+            if let Some(booth) = self.sound.look() {
+                self.ui.move_tuner_to(booth);
+            }
             self.ui.set_sound_missing(self.sound.stream.is_none());
             self.scanned_at = Instant::now();
         }
@@ -146,10 +148,11 @@ impl Sound {
     }
 
     /// Ask for a sound output if there is none: after 1, 2, 4 and 8 seconds,
-    /// then about every ten. (ALSA writes to the terminal each time.)
-    fn look(&mut self) {
+    /// then about every ten. (ALSA writes to the terminal each time.) One that
+    /// has come plays the phrases of this booth.
+    fn look(&mut self) -> Option<Arc<Booth>> {
         if self.stream.is_some() {
-            return;
+            return None;
         }
         // What comes by OSC moves the panel all the same
         if let Some(osc) = &self.osc {
@@ -159,18 +162,20 @@ impl Sound {
         }
         self.missed += 1;
         if self.missed.is_power_of_two() || self.missed % 10 == 0 {
-            if let Err(e) = self.come_late() {
-                self.explain(e);
+            match self.come_late() {
+                Ok(booth) => return Some(booth),
+                Err(e) => self.explain(e),
             }
         }
+        None
     }
 
     /// The engine so far was never heard. It may have the wrong sample rate
     /// and is full of notes nobody waits for any more, so there is a new one.
-    fn come_late(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
         let (mut engine, player, _) = self.order.set_up(output.rate())?;
-        let (_, speaker) = booth::open(output.rate());
+        let (booth, speaker) = booth::open(output.rate());
         {
             let osc = self.osc.as_ref().map(|osc| osc.lock());
             let mut vm = self.voice_manager.lock();
@@ -180,7 +185,8 @@ impl Sound {
             }
             *vm = engine;
         }
-        self.open(output, player, speaker)
+        self.open(output, player, speaker)?;
+        Ok(booth)
     }
 
     /// Play `player`'s song, the engine and the note page's phrases on `output`.
@@ -249,6 +255,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     let output = Output::find();
     let rate = output.as_ref().map_or(48_000.0, Output::rate);
     let (mut engine, player, vocals) = order.set_up(rate)?;
+    // (without an output the speaker goes, and the note page is silent)
     let (booth, speaker) = booth::open(rate);
     let tuner = order.song.as_deref().and_then(|path| {
         roll::Page::open(path, vocals, booth).unwrap_or_else(|e| {
