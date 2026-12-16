@@ -412,7 +412,7 @@ tune lead join @1.02s..2.1s                    # what is sung from 1.02 s to 2.1
 - Double-click a note to put it back. `tune TRACK all` lines stay.
 - Hold Alt (Option on a Mac) to see where a click would cut, and which border would move there. Two clicks on a cut take it away.
 - Cmd-Z and Shift-Cmd-Z undo and redo (Ctrl on Linux and Windows). The wheel moves along the take, pinching or Cmd with the wheel zooms, Escape lets go of a note without moving it.
-- Every edit is a word on a `tune` line, so the text can do all the window does. The file is written when you save (Cmd-S), and only this track's `tune` lines change in it. If somebody else has changed the file, the window asks. Edits you had not saved when you closed the window wait in `song.song.unsaved` and are there again the next time.
+- Every edit is a word on a `tune` line, so the text can do all the window does. The file is written when you save (Cmd-S), and only this track's `tune` lines change in it. If somebody else has changed the file, the window asks. Edits you had not saved when you closed the window wait in `song.song.unsaved` and are there again the next time; if the song has been changed since, the window asks first. Once they are saved or taken back, that file is gone.
 - The song that is playing keeps the vocal it was opened with; open it again to hear the edits in it.
 
 ## 📼 The tape deck

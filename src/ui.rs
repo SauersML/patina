@@ -631,9 +631,9 @@ impl SynthUI {
     }
 
     /// The window closes: see to it that no edit is lost.
-    pub fn leave(&self) {
-        if let Some(Err(e)) = self.tuner.as_ref().map(|page| page.leave()) {
-            eprintln!("the tuner's edits are lost: {e}");
+    pub fn leave(&mut self) {
+        if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
+            eprintln!("the tuner's unsaved edits: {e}");
         }
     }
 

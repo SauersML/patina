@@ -303,7 +303,7 @@ impl Page {
     }
 
     /// The window closes.
-    pub fn leave(&self) -> Result<(), String> {
+    pub fn leave(&mut self) -> Result<(), String> {
         self.desk.leave()
     }
 
@@ -437,7 +437,7 @@ impl Page {
         let field = field_of(well);
 
         let response = ui.interact(field, ui.id().with("notes"), Sense::click_and_drag());
-        let ready = !self.ask && self.reading.is_none();
+        let ready = !self.ask && !self.desk.older() && self.reading.is_none();
         if ready {
             self.keys(ui);
             self.look_around(ui, &response);
@@ -720,6 +720,26 @@ impl Page {
                 self.read_again(done);
             }
             "The song file was changed outside this window.".to_string()
+        } else if self.desk.older() {
+            let gone = word("Drop them", false);
+            let back = word("Bring them back", true);
+            if gone || back {
+                ui.ctx().request_repaint();
+            }
+            if gone {
+                self.said = self.desk.drop_older().err().unwrap_or_default();
+            } else if back {
+                self.said = match self.desk.bring_back() {
+                    Ok(()) => "Your edits, in place of the song's. Cmd-Z takes them away.".to_string(),
+                    Err(e) => e,
+                };
+                self.follow();
+            }
+            if self.said.is_empty() {
+                "There are unsaved edits from before the song was last changed.".to_string()
+            } else {
+                self.said.clone()
+            }
         } else {
             if self.desk.unsaved() && word("Save", true) {
                 self.save();
@@ -1160,6 +1180,43 @@ pub(crate) mod tests {
         player.frame(vec![Event::PointerMoved(at - vec2(0.0, 80.0))]);
         assert!(!said(&mut player));
         assert_eq!((spoken(6000.0), spoken(5712.0)), ("C4".into(), "A3 +12c".into()));
+    }
+
+    #[test]
+    fn unsaved_edits_older_than_the_song_are_asked_about() {
+        for (answer, back) in [("Bring them back", true), ("Drop them", false)] {
+            let song = Song::new(if back { "back" } else { "gone" });
+            let beside = song.0.join("a.song.unsaved");
+            let mut player = Player::new(song.page());
+            let (from, row) = (player.note(2), player.view().row);
+            player.drag(from, from - vec2(0.0, 2.0 * row), |_| {});
+            let mine = player.edits();
+            player.page.leave().unwrap();
+            let old = || std::fs::File::options().write(true).open(&beside).unwrap();
+            old().set_modified(std::time::UNIX_EPOCH).unwrap();
+            let theirs = song.text().replace("at=4", "at=8");
+            std::fs::write(song.path(), &theirs).unwrap();
+
+            // the song is shown as it is, and nothing is edited before the
+            // answer
+            let mut player = Player::new(song.page());
+            assert_eq!(player.page.desk.text(), theirs);
+            assert!(player.texts().iter().any(|t| t.0.starts_with("There are unsaved edits")));
+            player.drag(from, from - vec2(0.0, 2.0 * row), |page| assert!(page.drag.is_none()));
+            assert!(player.edits().is_empty() && beside.exists());
+
+            player.wait();
+            player.click_on(answer);
+            assert_eq!(song.text(), theirs, "written without being saved");
+            assert_eq!(player.page.takes[0].own[2], back);
+            if back {
+                assert_eq!(player.edits(), mine);
+                assert!(player.page.desk.unsaved());
+                player.press(Modifiers::COMMAND, Key::Z);
+            }
+            assert_eq!(player.page.desk.text(), theirs);
+            assert!(!beside.exists());
+        }
     }
 
     #[test]
