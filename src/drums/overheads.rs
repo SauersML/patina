@@ -1,9 +1,11 @@
 // Ride and crash: the cymbals on stands (bronze.rs), free to ring out.
 //
 // Both are fitted to recordings of a played jazz kit (Virtuosity Drums,
-// CC0), each at three strengths with only the hit changed. The ride stays
-// within about 2.5 dB rms of them, the crash within 2.6 to 3.4, over 0 to
-// 2 s and 400 Hz to 17 kHz.
+// CC0), each at three strengths with only the hit changed. A Python
+// version of the model is 4.2 dB rms off the hardest ride hit and 3.3 to
+// 4.2 off the crash, over 2 ms to 2 s and 400 Hz to 17 kHz, where the
+// recordings are above their own noise. The softer ride recordings mostly
+// are not, so soft rides are unchecked.
 
 use super::bronze::{at, Alloy, Bronze, Spot};
 use super::cymbal::Stick;
