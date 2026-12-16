@@ -310,17 +310,34 @@ impl Oscillator {
             return 0.0;
         }
         let y = self.converters(dt, detuned_frequency, sync_p_d);
-        let Some((old, heard)) = self.leaving else {
-            return y;
-        };
-        let new = std::mem::replace(&mut self.model, old);
-        let was = self.converters(dt, detuned_frequency, sync_p_d);
-        self.model = new;
-        y + (was - y) * heard
+        match self.leaving {
+            None => y,
+            Some((old, heard)) => {
+                let was = self.converters_of(old, dt, detuned_frequency, sync_p_d);
+                y + (was - y) * heard
+            }
+        }
+    }
+
+    /// The output stages of another circuit on this ramp. Kept apart, so that
+    /// `step` stays in one piece while no circuit changes.
+    #[cold]
+    #[inline(never)]
+    fn converters_of(
+        &mut self,
+        model: CircuitModel,
+        dt: f64,
+        detuned_frequency: f32,
+        sync_p_d: Option<f32>,
+    ) -> f32 {
+        let own = std::mem::replace(&mut self.model, model);
+        let y = self.converters(dt, detuned_frequency, sync_p_d);
+        self.model = own;
+        y
     }
 
     /// The output stages of this circuit, where the ramp stands.
-    #[inline]
+    #[inline(always)]
     fn converters(&self, dt: f64, detuned_frequency: f32, sync_p_d: Option<f32>) -> f32 {
         let t = self.phase as f32;
         // Sync corrections: the standard wrap polyBLEP assumes a full-height
