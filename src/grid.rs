@@ -248,6 +248,7 @@ mod tests {
                     "BD:0.25 R:0.75 >0 R:0.5 SD:0.25 R:0.25 BD:0.25 R:0.75 >1 R:0.5 SD:0.25 R:0.25 BD:0.25",
                 ),
                 ("BD:2=x.x. CP:1", "BD:0.5 R:0.5 BD:0.5 R:0.5 CP:1"),
+                ("HT=x...\nLT=..x.", "HT:0.25 R:0.75 >0 R:0.5 LT:0.25 R:0.25"),
                 ("HH@0.5=xXoO", "CH:0.25@0.25 CH:0.25@0.5 OH:0.25@0.25 OH:0.25@0.5"),
                 ("BD=x...'x.x.", "BD:0.25 R:0.75 BD:0.25 R:0.25 BD:0.25 R:0.25"),
                 // a short row fills the bar, whichever comes first

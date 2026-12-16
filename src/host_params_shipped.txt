@@ -115,3 +115,8 @@ bd_sweep_time 0 to 2
 bd_sweep_curve -1 to 1
 vel_env 0 to 4
 lfo_per_beat 0 to 16
+tm_level 0 to 1
+tm_decay 0 to 1
+lt_tune -12 to 12
+mt_tune -12 to 12
+ht_tune -12 to 12

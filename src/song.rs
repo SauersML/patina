@@ -105,7 +105,8 @@
 //
 //   track beat kit=909 len=0.5   # a drum track: kit= routes it to the
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
-//                                # (BD SD RS CP CH OH) or GM notes; velocity
+//                                # (BD SD RS CP CH OH LT MT HT) or GM
+//                                # notes; velocity
 //                                # is the accent bus (@1 = full accent).
 //                                # Every kit=909 track is a 909 board of
 //                                # its own: its knobs (`automate
@@ -444,14 +445,16 @@
 // comp_mix (0..1 parallel blend, 1 = compressor alone), comp_sc_hpf
 // (sidechain high-pass Hz, 20..400; 20 = the card's own coupling).
 //
-// Rhythm section (the 909 board; 0..1 panel knobs, except the five voice
-// levels bd_ sd_ rs_ cp_level, linear gains to 4 = +12 dB over the
+// Rhythm section (the 909 board; 0..1 panel knobs, except the six voice
+// levels bd_ sd_ rs_ cp_ tm_level, linear gains to 4 = +12 dB over the
 // panel's full 1, and hh_level to 16 = +24 dB, so a closed hat can be
 // as loud as the kick to the ear, not just at peak): bd_level, bd_tune,
 // bd_attack, bd_decay, bd_sweep, bd_sweep_time (seconds; 0 = stock 909),
 // bd_sweep_curve (-1..1; 0 = linear in octaves), bd_drive, sd_level, sd_tune, sd_tone,
 // sd_snappy, sd_decay, rs_level, rs_tune, cp_level, cp_decay, hh_level,
-// hh_tune, hh_metal, ch_decay, oh_decay, dr_drive, dr_tone (bus lowpass:
+// hh_tune, hh_metal, ch_decay, oh_decay, tm_level, tm_decay, lt_tune,
+// mt_tune, ht_tune (the toms, in semitones from E2, A2 and D3: ht_tune 2
+// makes the high one an E3), dr_drive, dr_tone (bus lowpass:
 // 1 = wire, 0 = felt blanket — the dusty-kit knob). Per kit track via
 // `automate <track>.<knob>` (that track's board alone), or unscoped to
 // turn every kit's board at once, as the panel does.
@@ -4226,7 +4229,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     }
 
     // `duck_from=NAME` keys a strip off every note of track NAME;
-    // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH) or one
+    // `duck_from=NAME.X` off one drum voice (BD SD RS CP CH OH LT MT HT) or one
     // note of it; `duck_from=A,B@0.6` off several, B at 0.6 of `duck=`
     for (line_no, channel, spec) in &duck_from {
         // a strip's later duck_from= stands in for its earlier one
@@ -5736,7 +5739,7 @@ fn drum_named(s: &str) -> Result<Option<crate::drums::DrumVoice>, String> {
 /// Parse one note-track token into
 /// (notes, duration-in-beats, velocity, timing-shift).
 /// An empty notes list is a rest. On drum tracks the instrument names
-/// (BD SD RS CP CH OH) are valid notes too.
+/// (BD SD RS CP CH OH LT MT HT) are valid notes too.
 fn parse_note_token(
     token: &str,
     default_vel: f32,
