@@ -17,7 +17,7 @@ use crate::vox::VOX_CHANNEL;
 use crate::xmod::Dest;
 
 /// A sound within the keyboard's reach.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Offer {
     /// The track's name.
     pub name: String,
@@ -25,6 +25,9 @@ pub struct Offer {
     /// What a player should know about this sound.
     pub caution: Option<&'static str>,
 }
+
+/// What a twin's name has behind its track's.
+pub(crate) const TWIN: &str = " (keys)";
 
 /// A track's sound for the keyboard, waiting for its song to be set up on the
 /// engine.
@@ -100,7 +103,7 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         song.channels.push(song.channels[track as usize - 1]);
         song.channels.len() as u16
     };
-    song.tracks.push((format!("{name} (keys)"), channel));
+    song.tracks.push((format!("{name}{TWIN}"), channel));
 
     // Its lanes and its place on the desk. Not what another track feeds into
     // it, nor what it morphs into: that would be heard with no key down.
@@ -270,6 +273,21 @@ pub struct HeldKey {
     pub age: u64,
     /// The key is up, and only the pedal holds its note.
     pub on_pedal: bool,
+}
+
+/// Where the player's wheels and pedal stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wheels {
+    /// The pitch wheel, as a ratio.
+    pub bend: f32,
+    pub modulation: f32,
+    pub pedal: bool,
+}
+
+impl Default for Wheels {
+    fn default() -> Self {
+        Self { bend: 1.0, modulation: 0.0, pedal: false }
+    }
 }
 
 /// How a key was last pressed.

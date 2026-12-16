@@ -47,6 +47,7 @@ after a chord is its length in beats. The last two lines open the bass's filter 
 ```
 cargo run --release -- --play first.song                       # hear it
 cargo run --release -- --play first.song --keys bass           # ... and play along on its bass
+cargo run --release -- --play first.song --watch               # ... and hear every change you save
 cargo run --release -- --play first.song --render first.wav    # into a file
 cargo run --release -- listen first.song                       # what a mixing engineer would notice
 cargo run --release -- --params                                # every knob a song can turn
