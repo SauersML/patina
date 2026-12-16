@@ -73,8 +73,8 @@ const BREAK_CRASH: Sound = Sound {
 };
 
 pub(super) struct BreakCymbals {
-    ride: Overhead,
-    crash: Overhead,
+    pub(super) ride: Overhead,
+    pub(super) crash: Overhead,
 }
 
 impl BreakCymbals {

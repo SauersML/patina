@@ -233,6 +233,13 @@ param_table! {
     LowTomTune:      "lt_tune",        None,      (-12.0, 12.0, Lin);
     MidTomTune:      "mt_tune",        None,      (-12.0, 12.0, Lin);
     HighTomTune:     "ht_tune",        None,      (-12.0, 12.0, Lin);
+    // The cymbals of either kit; the tuning in semitones from their own
+    CrashLevel:      "cr_level",       None,      (0.0, 4.0, Lin);
+    CrashTune:       "cr_tune",        None,      (-12.0, 12.0, Lin);
+    CrashDecay:      "cr_decay",       None,      (0.0, 1.0, Lin);
+    RideLevel:       "rd_level",       None,      (0.0, 4.0, Lin);
+    RideTune:        "rd_tune",        None,      (-12.0, 12.0, Lin);
+    RideDecay:       "rd_decay",       None,      (0.0, 1.0, Lin);
     DrumDrive:       "dr_drive",       Some(60),  (0.0, 1.0, Lin);
     DrumTone:        "dr_tone",        Some(61),  (0.0, 1.0, Lin);
     // The kit on the board: 0 the 909, 1 break (drums/breaks.rs), and the
@@ -633,14 +640,15 @@ impl Param {
     }
 
     /// The span a knob sweeps: a MIDI controller, a plugin's host
-    /// parameter, the app's panel. The table range, except the six drum
+    /// parameter, the app's panel. The table range, except the eight drum
     /// voice levels: a song line reaches 4 (+12 dB, the desk channel's
     /// trim; the hats 16), while a knob turns the stock panel's 0..1, as it always has
     /// (CC 55 at full is hh_level 1, a saved plugin session holds its
     /// levels, a .mid file's level CCs render as they did).
     pub fn knob_range(self) -> (f32, f32, Curve) {
         match self {
-            Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel => {
+            Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel
+            | Param::CrashLevel | Param::RideLevel => {
                 (0.0, 1.0, Curve::Lin)
             }
             // The card's ratio switch: three positions (2, 4, 10:1); a
@@ -813,6 +821,12 @@ impl Param {
             Param::LowTomTune => v.lt_tune,
             Param::MidTomTune => v.mt_tune,
             Param::HighTomTune => v.ht_tune,
+            Param::CrashLevel => v.cr_level,
+            Param::CrashTune => v.cr_tune,
+            Param::CrashDecay => v.cr_decay,
+            Param::RideLevel => v.rd_level,
+            Param::RideTune => v.rd_tune,
+            Param::RideDecay => v.rd_decay,
             Param::DrumDrive => v.dr_drive,
             Param::DrumTone => v.dr_tone,
             Param::DrumKit => v.dr_kit,
@@ -1069,6 +1083,12 @@ impl Param {
             | Param::LowTomTune
             | Param::MidTomTune
             | Param::HighTomTune
+            | Param::CrashLevel
+            | Param::CrashTune
+            | Param::CrashDecay
+            | Param::RideLevel
+            | Param::RideTune
+            | Param::RideDecay
             | Param::DrumDrive
             | Param::DrumTone
             | Param::DrumKit
@@ -1280,6 +1300,12 @@ impl Param {
             | P::LowTomTune
             | P::MidTomTune
             | P::HighTomTune
+            | P::CrashLevel
+            | P::CrashTune
+            | P::CrashDecay
+            | P::RideLevel
+            | P::RideTune
+            | P::RideDecay
             | P::DrumDrive
             | P::DrumTone
             | P::DrumKit
