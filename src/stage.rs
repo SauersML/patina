@@ -36,6 +36,9 @@ pub struct Plug {
     knobs: &'static [&'static [Knob]],
     /// Seconds its strings can still ring under the pedal once all keys are up.
     rings: f32,
+    /// Building an engine takes so long that the Audio Unit keeps the next one
+    /// ready. (CLAP and VST3 always do: they are reset on the audio thread.)
+    pub slow: bool,
     /// How large its own window is. None: it has none, and hosts show the list
     /// of its knobs.
     #[cfg(feature = "editor")]
@@ -80,6 +83,7 @@ pub const SYNTH: &Plug = &Plug {
     sounds: &[],
     knobs: &[],
     rings: 0.0,
+    slow: false,
     #[cfg(feature = "editor")]
     window: Some((crate::editor::EDITOR_WIDTH, crate::editor::EDITOR_HEIGHT)),
 };
@@ -102,6 +106,7 @@ pub const GUITAR: &Plug = &Plug {
     ],
     knobs: &[GUITAR_KNOBS, EFFECTS],
     rings: 11.0,
+    slow: false,
     #[cfg(feature = "editor")]
     window: None,
 };
@@ -124,6 +129,7 @@ pub const PIANO: &Plug = &Plug {
     ],
     knobs: &[PIANO_KNOBS, EFFECTS],
     rings: 11.0,
+    slow: true,
     #[cfg(feature = "editor")]
     window: None,
 };
