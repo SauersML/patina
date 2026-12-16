@@ -80,6 +80,16 @@ automate riser.noise_cutoff        # sweep a track's own noise
 - **Noise of its own**: `noise_osc` (0–1) is white noise for each voice through its own filter: `noise_cutoff` (Hz), `noise_res`, `noise_mode` (0 low-pass, 1 band-pass, 2 high-pass). `noise` is one source that all voices share.
 - **Patches**: `hardkick`, `rawkick` (a wavefolded screech), `kick808`, `superwall`, `riser`. Demo: `songs/kick-bass.song`.
 
+## Detune
+
+`detune` (0–30 cents) tunes oscillator 2 up and oscillator 3 down; `unison_detune`
+(0–40 cents) is the width of a whole `unison` stack. Two partials `c` cents apart
+beat frequency × c × 0.00058 times a second, and 8 to 20 a second is heard as
+flutter. So a sound meant for high notes wants fewer cents: a stack 16 cents wide
+beats 2.4 times a second at C4 but 9.7 times at C6, and one of 8 cents 4.8 times
+there. Overtones beat faster in proportion, so fewer cents can slow those into the
+flutter: check by ear.
+
 ## Width
 
 `spread` fans successive notes across the field, as an Oberheim does, so chords
