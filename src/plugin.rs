@@ -15,6 +15,7 @@
 //   cargo xtask bundle patina --release --no-default-features --features plugin
 
 use nice_plug::midi::{Channel, Key};
+use nice_plug::plugin::ParamValue;
 use nice_plug::prelude::*;
 use parking_lot::Mutex;
 use std::num::NonZeroU32;
@@ -282,6 +283,18 @@ impl Plugin for PatinaPlugin {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the
+    /// file was saved, and does not stay where the last preset left it.
+    fn filter_state(state: &mut PluginState) {
+        for def in host_params::param_defs() {
+            let start = match &def {
+                ParamDef::Float(f) => ParamValue::F32(f.default),
+                ParamDef::Choice(c) => ParamValue::I32(c.default as i32),
+            };
+            state.params.entry(def.id().to_string()).or_insert(start);
+        }
     }
 
     fn activate(
@@ -572,7 +585,6 @@ mod tests {
     /// The plugin as a CLAP host has it: made, saved and loaded through the CLAP's own functions.
     mod hosted {
         use super::*;
-        use nice_plug::plugin::ParamValue;
         use nice_plug::wrapper::clap::{clap_host, clap_plugin, Wrapper, CLAP_VERSION};
         use std::collections::BTreeMap;
         use std::ffi::{c_char, c_void};
@@ -649,6 +661,12 @@ mod tests {
                 assert!(unsafe { ((*self.state).load)(self.plugin.clap_plugin.as_ptr(), &stream) });
             }
 
+            pub fn load_json(&self, json: &str) {
+                let mut file = (json.len() as u64).to_le_bytes().to_vec();
+                file.extend_from_slice(json.as_bytes());
+                self.load(&file);
+            }
+
             pub fn values(&self) -> BTreeMap<String, f32> {
                 let value = |v| match v {
                     ParamValue::F32(v) => v,
@@ -699,9 +717,7 @@ mod tests {
             value.split_once('}')?.0.trim().parse::<f32>().ok()
         };
         let plugin = hosted::Hosted::new();
-        let mut file = (json.len() as u64).to_le_bytes().to_vec();
-        file.extend_from_slice(json.as_bytes());
-        plugin.load(&file);
+        plugin.load_json(json);
         let loaded = plugin.values();
         let mut found = 0;
         for def in host_params::param_defs() {
@@ -711,6 +727,19 @@ mod tests {
             }
         }
         assert_eq!(found, 115, "knobs in the file");
+    }
+
+    /// A file from before a knob existed says nothing about it. The knob then goes to its default, whatever was loaded
+    /// before: the same file always sounds the same.
+    #[test]
+    fn a_knob_newer_than_the_file_goes_to_its_default() {
+        let plugin = hosted::Hosted::new();
+        let start = plugin.values();
+        plugin.turn_every_knob();
+        plugin.load_json(r#"{"version":"0.0.1","params":{"cutoff":{"f32":500.0}},"fields":{}}"#);
+        for (id, value) in plugin.values() {
+            assert_eq!(value, if id == "cutoff" { 500.0 } else { start[&id] }, "`{id}`");
+        }
     }
 
     /// What a host gives `process`: a song, and notes for the next block.
