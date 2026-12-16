@@ -1,0 +1,6 @@
+bpm 60
+tail 1.5
+automate reverb_wet
+0
+track it violin
+R:1 A4:6@0.05>0.95 A4:4L@0.95>0.05 R:1 A5:6@0.05>0.95 A5:4L@0.95>0.05 R:1 

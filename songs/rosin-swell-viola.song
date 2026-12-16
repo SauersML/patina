@@ -1,0 +1,6 @@
+bpm 60
+tail 1.5
+automate reverb_wet
+0
+track it viola
+R:1 D4:6@0.05>0.95 D4:4L@0.95>0.05 R:1 D5:6@0.05>0.95 D5:4L@0.95>0.05 R:1 

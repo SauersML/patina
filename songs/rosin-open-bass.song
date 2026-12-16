@@ -1,0 +1,6 @@
+bpm 60
+tail 1
+automate reverb_wet
+0
+track it contrabass
+R:1 E1:2@0.6v0 R:9 X:1 A1:2@0.6v0 R:9 X:1 D2:2@0.6v0 R:9 X:1 G2:2@0.6v0 R:9 X:1

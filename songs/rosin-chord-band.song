@@ -1,0 +1,12 @@
+bpm 60
+tail 1.5
+automate reverb_wet
+0
+track violin violin players=12 pan=-0.4 vel=0.7
+R:1 [D5 A5]:5 [C#5 A5]:5 R:1
+track viola viola players=8 pan=0.1 vel=0.7
+R:1 F4:5 E4:5 R:1
+track cello cello players=8 pan=0.4 vel=0.7
+R:1 [D3 A3]:5 [A2 E3]:5 R:1
+track contrabass contrabass players=4 pan=0.3 vel=0.7
+R:1 D2:5 A1:5 R:1
