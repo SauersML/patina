@@ -1244,7 +1244,8 @@ mod tests {
     /// sound; and a tone that goes on long after its key was let go.
     #[test]
     fn tuning_missing_and_stuck_notes_are_found() {
-        let flat = |t: f32| both(0.1 * sine(440.0 * (-30f32 / 1200.0).exp2(), t));
+        let low = 440.0 * (-30f32 / 1200.0).exp2();
+        let flat = |t: f32| both(0.1 * sine(low, t) + 0.03 * sine(2.0 * low, t));
         let true_a = |t: f32| both(if t < 4.0 { 0.1 } else { 0.0 } * sine(440.0, t));
         let notes = vec![note(1, 0.0, 3.0, 69.0), note(2, 0.0, 3.5, 69.0), note(2, 8.0, 9.0, 69.0)];
         let heard = song_with(&[("flat", 1, &flat), ("true", 2, &true_a)], notes);

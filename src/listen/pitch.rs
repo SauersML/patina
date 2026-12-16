@@ -6,7 +6,8 @@
 // bins, good to a cent or two. A partial that another note of the same track
 // sits on is left alone, and so is one near a note let go a moment ago. A
 // vibrato averages out; a note that bends, or ends before a spectrum fits
-// inside it, is not read, nor one whose partials do not agree.
+// inside it, is not read, nor one whose partials do not agree: a strong line
+// of something else may lie nearer to a partial's place than a semitone.
 
 use super::score::Note;
 use super::{HOP, N, RATE};
@@ -26,6 +27,8 @@ const LINE: f32 = 10.0;
 /// scatter.
 const LOOKS: usize = 4;
 const SCATTER_CENTS: f64 = 20.0;
+/// A note with a single partial to read is not believed to be further off.
+const ALONE_CENTS: f64 = 25.0;
 /// A note let go may ring on this long.
 const RINGS_S: f64 = 0.7;
 
@@ -35,10 +38,11 @@ pub(super) struct Tuner {
     /// Which of the song's notes, and the note.
     notes: Vec<(usize, Note)>,
     first: usize,
-    read: Vec<Reading>,
+    /// Of each, its partials from LOWEST_HZ up.
+    read: Vec<[Reading; 2 * PARTIALS]>,
 }
 
-/// Sums over what was read of a note: the weights, the cents and their
+/// Sums over what was read of a partial: the weights, the cents and their
 /// squares, weighted, and the number of spectra.
 #[derive(Clone, Copy, Default)]
 struct Reading {
@@ -57,7 +61,7 @@ impl Tuner {
     pub fn new(all: &[Note], channel: u16) -> Self {
         let mine = |n: &Note| n.channel == channel && n.pitch.is_some();
         let notes: Vec<_> = all.iter().enumerate().filter(|(_, n)| mine(n)).map(|(i, n)| (i, n.clone())).collect();
-        Self { read: vec![Reading::default(); notes.len()], notes, first: 0 }
+        Self { read: vec![Default::default(); notes.len()], notes, first: 0 }
     }
 
     /// Spectrum `f` of the track; `power` gives that of one bin, both sides
@@ -99,23 +103,29 @@ impl Tuner {
                 }
                 let Some((bin, weight)) = line(at, reach, &power) else { continue };
                 let (weight, cents) = (weight as f64, 1200.0 * (bin * BIN / at).log2() as f64);
-                let read = &mut self.read[i];
+                let read = &mut self.read[i][k - first];
                 read.weight += weight;
                 read.cents += weight * cents;
                 read.squares += weight * cents * cents;
+                read.looks += 1;
                 found += 1;
             }
-            self.read[i].looks += (found > 0) as usize;
         }
     }
 
     /// Each note that could be read: which of the song's, and how many cents
     /// off its pitch it sounds.
     pub fn readings(&self) -> impl Iterator<Item = (usize, f32)> + '_ {
-        let good = |((i, _), r): (&(usize, Note), &Reading)| {
-            let mean = r.cents / r.weight.max(1e-30);
-            let scatter = (r.squares / r.weight.max(1e-30) - mean * mean).max(0.0).sqrt();
-            (r.looks >= LOOKS && scatter < SCATTER_CENTS).then_some((*i, mean as f32))
+        let good = |((i, _), all): (&(usize, Note), &[Reading; 2 * PARTIALS])| {
+            let all: Vec<&Reading> = all.iter().filter(|r| r.looks >= LOOKS).collect();
+            let sum = |of: fn(&Reading) -> f64| all.iter().map(|r| of(r)).sum::<f64>();
+            let weight = sum(|r| r.weight).max(1e-30);
+            let mean = sum(|r| r.cents) / weight;
+            let scatter = (sum(|r| r.squares) / weight - mean * mean).max(0.0).sqrt();
+            // (by number, not by power: the strongest one may be the wrong one)
+            let agree = all.iter().filter(|r| (r.cents / r.weight.max(1e-30) - mean).abs() < SCATTER_CENTS).count();
+            let sure = agree >= 2 || (all.len() == 1 && mean.abs() < ALONE_CENTS);
+            (sure && scatter < SCATTER_CENTS).then_some((*i, mean as f32))
         };
         self.notes.iter().zip(&self.read).filter_map(good)
     }
@@ -200,5 +210,9 @@ mod tests {
         assert!(got[0].1.abs() < 6.0, "{got:?}");
         assert!(read(|t| tone(69.0, 0.0, t), &[(0.0, 0.15, 69.0)]).is_empty());
         assert!(read(|_| 0.0, &[(0.0, 2.0, 69.0)]).is_empty());
+        // a strong line 87 cents over the key, and the note's own partials
+        let sine = |f: f32, t: f32| (std::f32::consts::TAU * f * t).sin();
+        let other = |t: f32| 0.3 * sine(hz(66.87), t) + 0.02 * (sine(hz(78.0), t) + sine(3.0 * hz(66.0), t));
+        assert!(read(other, &[(0.0, 2.0, 66.0)]).is_empty());
     }
 }
