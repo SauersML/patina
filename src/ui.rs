@@ -28,6 +28,8 @@ use crate::panel::{
     WELL_TXT, WELL_TXT_HOVER,
 };
 
+mod sounds;
+
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 980.0];
 pub const WINDOW_MIN: [f32; 2] = [1000.0, 640.0];
@@ -164,6 +166,8 @@ struct Chosen {
 }
 
 pub struct SynthUI {
+    /// The tracks the keyboard can play (`--keys`).
+    offers: Vec<crate::keys::Offer>,
     current_octave: i32,
     volume: f32,
     waveform: Waveform,
@@ -341,8 +345,10 @@ fn param_knob_sm(
 
 impl SynthUI {
     pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        let offers = voice_manager.lock().keys_offers().to_vec();
         let ui = Self {
             voice_manager,
+            offers,
             current_octave: 4,
             volume: 0.5,
             waveform: Waveform::Sawtooth,
@@ -1176,6 +1182,12 @@ impl SynthUI {
                     .clicked()
                 {
                     self.shift_octave(-1);
+                }
+                if !self.offers.is_empty() {
+                    let playing = self.voice_manager.lock().keys_channel();
+                    if let Some(channel) = sounds::row(ui, &self.offers, playing) {
+                        self.voice_manager.lock().play_keys_on(channel);
+                    }
                 }
             });
         });
