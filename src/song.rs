@@ -392,7 +392,7 @@
 // 1=ramp), lfo_pitch (vibrato cents), lfo_filter (octaves), lfo_pwm
 // (width swing 0..0.45), lfo_per_beat (cycles a beat instead of lfo_rate's
 // Hz, 0 = out; it then begins again, at its low end, with every note struck
-// from silence), attack, decay, sustain, release, filter_env (octaves, -5..+5), filter_attack,
+// while no other is held), attack, decay, sustain, release, filter_env (octaves, -5..+5), filter_attack,
 // filter_decay, filter_sustain, filter_release, reverb_decay, reverb_wet,
 // chorus_mode (0=off..4=IV, use plain sets), chorus_rate, chorus_depth,
 // tape_wow, tape_flutter, tape_drive, tape_age.
