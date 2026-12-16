@@ -2461,6 +2461,35 @@ fn sections_name_the_arithmetic() {
     assert!(parse_song("bpm 120\ntrack t\nC4\nautomate bpm: 1 during A\n").is_err());
 }
 
+/// `base` is a knob's value outside its sections, whichever line it is on.
+/// A second line used to put its base at beat 0 over a first section that
+/// starts there, and a section's end could do it to the next one's start.
+#[test]
+fn a_base_stays_out_of_the_other_sections() {
+    let sung = |lines: &str| {
+        let song = parse_song(&format!(
+            "bpm 60\nsection VERSE 0..8\nsection CHORUS 8..16\nsection FILL 4..6\n\
+             section LATE 12..20\ntrack t\nC4:24\n{lines}"
+        ))
+        .unwrap();
+        let events = lane(&song, Param::VoxModeSel, 0);
+        // (a beat is a second)
+        [1.0, 5.0, 7.0, 9.0, 13.0, 17.0, 21.0]
+            .map(|at| events.iter().filter(|e| e.0 <= at).last().map_or(-1.0, |e| e.1))
+    };
+    let line = |value: &str, name: &str| format!("automate vox_mode: {value} during {name} base 0\n");
+    let (verse, chorus) = (line("1", "VERSE"), line("2", "CHORUS"));
+    let song = [1.0, 1.0, 1.0, 2.0, 2.0, 0.0, 0.0];
+    assert_eq!(sung(&(verse.clone() + &chorus)), song);
+    assert_eq!(sung(&(chorus.clone() + &verse)), song);
+    assert_eq!(sung(&(chorus.clone() + &line("{1}", "VERSE"))), song);
+    // one line, its sections out of order
+    assert_eq!(sung(&line("3", "CHORUS,VERSE")), [3.0, 3.0, 3.0, 3.0, 3.0, 0.0, 0.0]);
+    // a section inside another, and one that outlasts it
+    assert_eq!(sung(&(verse + &line("3", "FILL"))), [1.0, 3.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(sung(&(line("3", "LATE") + &chorus)), [0.0, 0.0, 0.0, 2.0, 3.0, 3.0, 0.0]);
+}
+
 /// The "no silently clamped params" sweep: every parameter in THE
 /// table, driven to both documented extremes, must actually land in
 /// the engine. This is the test that would have caught the historic
