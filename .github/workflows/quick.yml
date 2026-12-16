@@ -1,0 +1,20 @@
+name: chord tuner, a pair to listen to
+on:
+  push:
+    branches: [lab/chord-surgeon-pair]
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev python3-numpy python3-scipy
+      - run: cargo build --release --bin patina
+      - run: python3 -B chordlab/pair.py target/release/patina
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pair
+          path: out
