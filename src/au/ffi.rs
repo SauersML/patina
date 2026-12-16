@@ -290,6 +290,23 @@ pub struct AudioUnitParameterValueFromString {
     pub outValue: AudioUnitParameterValue,
 }
 
+/// The host's song position in beats and its tempo, both out-parameters. The
+/// first callback in kAudioUnitProperty_HostCallbacks, after its user data.
+pub type HostBeatProc = unsafe extern "C" fn(*mut c_void, *mut f64, *mut f64) -> OSStatus;
+
+/// The third callback there. Whether the host plays, whether that or its place
+/// changed, the sample it is at, whether it cycles, and from and to which beat.
+/// Any out-parameter may be null.
+pub type HostTransportProc = unsafe extern "C" fn(
+    *mut c_void,
+    *mut u8,
+    *mut u8,
+    *mut f64,
+    *mut u8,
+    *mut f64,
+    *mut f64,
+) -> OSStatus;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AUPreset {

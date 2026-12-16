@@ -19,7 +19,7 @@ use parking_lot::Mutex;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use crate::host_params::{self, ChoiceDef, Display, FloatDef, Knobs, ParamDef, PITCH_BEND_SEMITONES};
+use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, PITCH_BEND_SEMITONES};
 use crate::voice_manager::VoiceManager;
 
 // ---------------------------------------------------------------------------
@@ -120,6 +120,7 @@ pub struct PatinaPlugin {
     vm: VoiceManager,
     sample_rate: f32,
     knobs: Knobs,
+    clock: HostClock,
     /// The engine the next `reset` swaps in.
     spare: Arc<Mutex<Spare>>,
     /// `vm` has rendered since it was built, so a reset has something to clear.
@@ -160,6 +161,7 @@ impl Default for PatinaPlugin {
         let params = Arc::new(PatinaParams::default());
         Self {
             knobs: Knobs::new(&params.defs),
+            clock: HostClock::default(),
             params,
             vm: host_params::engine(44100.0),
             sample_rate: 44100.0,
@@ -175,6 +177,7 @@ impl PatinaPlugin {
     /// Set the engine just put in `vm` to the host's values.
     fn engine_changed(&mut self) {
         self.knobs.engine_changed();
+        self.clock = HostClock::default();
         self.apply_params(0);
         self.played = false;
         self.quiet = usize::MAX;
@@ -282,6 +285,8 @@ impl Plugin for PatinaPlugin {
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
         self.apply_params(buffer.samples());
+        let song = context.transport();
+        self.clock.follow(&mut self.vm, song.playing, song.pos_beats(), song.tempo);
         self.played = true;
         if std::mem::take(&mut self.refill) {
             context.execute_background(self.sample_rate);
