@@ -7,6 +7,7 @@
 //     climbs from the low ones to the high ones over the first
 //     milliseconds, so the highs arrive AFTER the stick, and only when
 //     it was hit hard;
+//   - a soft hit is darker, not only quieter;
 //   - the same coupling makes the motion chaotic, so the lines of a loud
 //     cymbal smear into a wash and sharpen again as it dies.
 // (Fletcher & Rossing, The Physics of Musical Instruments, ch. 20;
@@ -62,6 +63,9 @@ pub(super) struct Cymbal {
     bloom_k: f32,
     /// Keeps a hit's energy the same at every sample rate.
     push: f32,
+    // How high the last hit reaches: a low-pass on all that drives the plate
+    reach_k: f32,
+    reached: f32,
     turn_len: u32,
     until_turn: u32,
     loudness: f32,
@@ -102,11 +106,20 @@ impl Cymbal {
             bloom: 0.0,
             bloom_k: rc_coef(bloom_s, sample_rate),
             push: 0.05 * (48000.0 / sample_rate).sqrt(),
+            reach_k: 1.0,
+            reached: 0.0,
             turn_len,
             until_turn: 0,
             loudness: 0.0,
             awake: false,
         }
+    }
+
+    /// Set how high the next hits reach. A soft stick stays longer on the
+    /// bronze, and a plate that moves less passes less of its energy up:
+    /// both take the treble first. Never called, everything passes.
+    pub(super) fn reach(&mut self, hz: f32) {
+        self.reach_k = crate::smoothing::one_pole(hz, self.sample_rate);
     }
 
     pub(super) fn strike(&mut self, ring: f32, bloom: f32) {
@@ -170,7 +183,7 @@ impl Cymbal {
             for m in &mut self.modes {
                 (m.re, m.im) = ([0.0; LANES], [0.0; LANES]);
             }
-            self.loudness = 0.0;
+            (self.loudness, self.reached) = (0.0, 0.0);
             self.awake = false;
         }
     }
@@ -182,8 +195,8 @@ impl Cymbal {
         }
         self.until_turn = self.until_turn.saturating_sub(1);
         self.bloom += (self.feed - self.bloom) * (1.0 - self.bloom_k);
-        let push = white(&mut self.rng) * self.push;
-        let (ring, bloom) = (push * self.ring, push * self.bloom);
+        self.reached += self.reach_k * (white(&mut self.rng) * self.push - self.reached);
+        let (ring, bloom) = (self.reached * self.ring, self.reached * self.bloom);
         self.feed *= self.bloom_k;
         self.ring *= self.ring_k;
         let (mut left, mut right) = ([0.0f32; LANES], [0.0f32; LANES]);
@@ -216,6 +229,7 @@ fn at(curve: &Curve, khz: f32) -> (f32, f32) {
 /// Wood on bronze: a few milliseconds of band-limited noise, heard before
 /// the plate has answered.
 pub(super) struct Stick {
+    sample_rate: f32,
     env: f32,
     env_k: f32,
     hp_k: f32,
@@ -229,6 +243,7 @@ impl Stick {
     pub(super) fn new(sample_rate: f32) -> Self {
         let pole = |hz: f32| crate::smoothing::one_pole(hz, sample_rate);
         Self {
+            sample_rate,
             env: 0.0,
             env_k: rc_coef(0.003, sample_rate),
             hp_k: pole(900.0),
@@ -237,6 +252,11 @@ impl Stick {
             lp: 0.0,
             density: (sample_rate / 48000.0).sqrt(),
         }
+    }
+
+    /// Set the corner above which the stick is dull; 13 kHz to begin with.
+    pub(super) fn reach(&mut self, hz: f32) {
+        self.lp_k = crate::smoothing::one_pole(hz, self.sample_rate);
     }
 
     pub(super) fn hit(&mut self, level: f32) {
