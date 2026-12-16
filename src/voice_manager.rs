@@ -835,12 +835,10 @@ impl ChannelMix {
         }
     }
 
-    /// Set a send (in `sends`' order).
+    /// Set a send (in `sends`' order). It jumps there.
     fn set_send(&mut self, i: usize, value: f32) {
         self.sends[i] = value;
-        if self.fresh {
-            self.cur_sends[i] = value;
-        }
+        self.cur_sends[i] = value;
     }
 
     /// Put the strip's compressor in at `threshold` dBFS (0 = out).
