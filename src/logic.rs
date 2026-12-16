@@ -763,9 +763,20 @@ fn folder(song: &Song, name: &str, to: Option<f64>, heard: Option<&[u16]>) -> Re
     }
 
     // What lies over every track. A song that never names its reverb has it on: Patina starts there, and Init doesn't
-    let start = ParamValues::default();
+    let mut start = ParamValues::default();
     let mut over_all = score.moves(0);
     over_all.retain(|m| m.param.macro_slot().is_none());
+    // Its chorus runs at the mode's own rate and depth until the song turns them, and the plug-in always gets both
+    let switch = over_all.iter().filter(|m| m.param == Param::ChorusModeSel);
+    let modes: Vec<f32> = switch.flat_map(|m| std::iter::once(m.start).chain(m.points.iter().map(|p| p.1))).filter(|v| *v >= 0.5).collect();
+    if let Some((rate, depth)) = modes.first().and_then(|v| crate::chorus::ChorusMode::of(*v).own()) {
+        (start.chorus_rate, start.chorus_depth) = (rate, depth);
+        // (from III on a mode has several lines)
+        let one = modes.iter().all(|v| *v == modes[0]) && modes[0] < 2.5;
+        if !one && over_all.iter().all(|m| m.param != Param::ChorusRate) {
+            left_out.push(text("chorus_rate: several speeds in the song, one here"));
+        }
+    }
     if !seen.contains(&0) {
         // (a voice's knobs it moves on the tracks that have no patch: they have that macro themselves)
         left_out.extend(score.unmoved(0, |p| !is_recorded(p) && !p.is_voice()).iter().map(|s| text(s)));
@@ -1166,6 +1177,29 @@ automate pad.cutoff
         let v = voice(&Score::of(&song, 4 * 960), &defs, 1, false).unwrap();
         let glide = v.lanes.iter().find(|lane| lane.id == "glide").unwrap();
         assert!(glide.points.iter().all(|p| p.1 <= Param::Glide.range().1), "{:?}", glide.points);
+    }
+
+    /// A chorus switched on without its rate and depth runs at its mode's own, and the folder says those. What the song
+    /// names stays, and a mode with several speeds is said to have them.
+    #[test]
+    fn the_chorus_keeps_its_modes_own_speed() {
+        let said = |lines: &str| {
+            let song = format!("bpm 120\n{lines}track pad patch=init\nC4:4\n");
+            folder(&crate::song::parse_song_text(&song).unwrap(), "test", None, None).unwrap().json
+        };
+        for (lines, rate, depth, several) in [
+            ("set chorus_mode=2\n", "0.863", "0.535", false),
+            ("set chorus_mode=2 chorus_rate=1.5\n", "1.5", "0.535", false),
+            ("set chorus_mode=1 chorus_depth=0.2\n", "0.513", "0.2", false),
+            ("set chorus_mode=3\n", "0.688", "0.37", true),
+        ] {
+            let json = said(lines);
+            for part in [format!("\"chorus_rate {rate}\""), format!("\"chorus_depth {depth}\"")] {
+                assert!(json.contains(&part), "{part} is not in\n{json}");
+            }
+            assert_eq!(json.contains("several speeds"), several, "{json}");
+        }
+        assert!(!said("").contains("chorus_rate"));
     }
 
     /// The song's list is what somebody still has to do in Logic. A drum knob without a track is in the recording

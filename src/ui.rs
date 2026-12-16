@@ -122,7 +122,7 @@ impl DisplaySnapshot {
     }
 
     fn capture(&mut self, vm: &VoiceManager) {
-        self.params = vm.params;
+        self.params = vm.as_played();
         self.sample_rate = vm.sample_rate();
         self.notes = vm.held_note_states();
         self.drums = vm.drum_activity();
@@ -252,7 +252,7 @@ impl ParamHost for Engine {
             Param::Osc2Wave.apply(&mut vm, before.osc2_wave as u8 as f32);
             Param::Osc3Wave.apply(&mut vm, before.osc3_wave as u8 as f32);
         }
-        *self.shown.lock() = vm.params;
+        *self.shown.lock() = vm.as_played();
     }
 
     fn begin_gesture(&self, _index: usize) {}
@@ -460,10 +460,10 @@ impl SynthUI {
             self.patch = Some(Chosen {
                 name: name.to_string(),
                 text: text.to_string(),
-                set: vm.params,
+                set: vm.as_played(),
             });
-            self.display.params = vm.params;
-            *self.engine.shown.lock() = vm.params;
+            self.display.params = vm.as_played();
+            *self.engine.shown.lock() = vm.as_played();
         }
     }
 
@@ -640,7 +640,7 @@ impl SynthUI {
                 self.song_sets = vm.song_sets.clone();
                 self.engine.look_where_the_song_starts(&vm);
             }
-            *self.engine.shown.lock() = vm.params;
+            *self.engine.shown.lock() = vm.as_played();
         }
         if let Some((place, set, before)) = program {
             self.follow_program(place, set, before);
@@ -888,7 +888,7 @@ impl SynthUI {
 
     /// Keep the knobs as they stand as patches/user-N.patch.
     fn save_patch(&mut self) {
-        let params = self.voice_manager.lock().params;
+        let params = self.voice_manager.lock().as_played();
         self.save_error = None;
         let dir = crate::patch::dir();
         match crate::patch::save_user_patch(&dir, &params) {
@@ -2197,6 +2197,37 @@ mod tests {
         }
         let alone = engine(VoiceManager::new(48000.0, 10));
         assert!((0..alone.params.len()).all(|i| alone.home(i).is_none()));
+    }
+
+    /// Over a song with a chorus and no word on its rate, the window shows the rate and depth that its mode plays, and
+    /// a double-click goes back to them. The engine isn't told: a rate that is set sounds different.
+    #[test]
+    fn the_window_shows_the_chorus_that_plays() {
+        use crate::song::{parse_song_text, Player};
+        let mut vm = VoiceManager::new(48000.0, 10);
+        let text = "bpm 120\nset chorus_mode=2\ntrack pad patch=init\nC4:8\n";
+        let mut player = Player::new(&mut vm, parse_song_text(text).unwrap());
+        player.cue().store(true, AtomicOrdering::Relaxed);
+        let begun = (0..48_000).any(|_| {
+            player.step(&mut vm);
+            vm.params.chorus_mode == crate::chorus::ChorusMode::II
+        });
+        assert!(begun, "the song never began");
+        let vm = Arc::new(Mutex::new(vm));
+        let mut ui = SynthUI::over_a_song(Arc::clone(&vm));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+            ..Default::default()
+        };
+        let _ = egui::Context::default().run(input, |ctx| ui.update(ctx));
+        let engine = ui.engine.clone();
+        let [rate, depth] = [Param::ChorusRate, Param::ChorusDepth].map(|p| engine.params.iter().position(|q| *q == p).unwrap());
+        assert_eq!((engine.get(rate), engine.get(depth)), (0.863, 0.535));
+        assert_eq!((engine.home(rate), engine.home(depth)), (Some(0.863), Some(0.535)));
+        let told = vm.lock().params;
+        assert_eq!((told.chorus_rate, told.chorus_depth), (0.5, 0.3));
+        engine.set(rate, 1.5);
+        assert_eq!((engine.get(rate), engine.get(depth)), (1.5, 0.535));
     }
 
     #[test]
