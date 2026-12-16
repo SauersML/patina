@@ -64,6 +64,10 @@ jobs:
             echo "== $h: made-up singers"; $h
             if [ -s marked/1.wav ]; then echo "== $h: vocadito"; $h marked/*.wav; fi
           done
+      - name: Held notes stay whole
+        run: |
+          python3 lab/held.py held
+          for h in target/base/release/examples/hearing target/release/examples/hearing; do echo "== $h: held notes"; $h held/*.wav; done
       - name: Fetch takes
         run: |
           command -v ffmpeg || (sudo apt-get update -q && sudo apt-get install -y -q ffmpeg)
