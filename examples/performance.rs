@@ -42,6 +42,9 @@ const CASES: &[(&str, &str)] = &[
          automate tape_age\n0.3\ntrack t\nC3:4",
     ),
     ("tape", "automate tape_drive\n0.5\ntrack t\nC3:4"),
+    // the deck switched on, and its drive moving, while it plays
+    ("tape-on", "automate tape_drive\n0 R:1.02 0.5:0.01@step\ntrack t\nC3:4"),
+    ("tape-knob", "automate tape_drive\n0.2 0.6:4\ntrack t\nC3:4"),
     ("spectral", "track t spec_blur=0.6\nC3:4"),
     ("song", "songs/strobe-engine.song 174..184"),
 ];

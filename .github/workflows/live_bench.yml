@@ -1,38 +1,34 @@
 name: live bench
 
 # What the live engine costs before and after a change (examples/performance.rs):
-# time on Apple Silicon, instructions (exact, so small steps show) on Linux.
+# the time of every 64-frame buffer, and exact instructions, so small steps show.
+# On Linux for a pull request; on Apple Silicon by hand (`runner`), time only.
+# How long whole songs take to render is the render bench's.
 on:
   workflow_dispatch:
     inputs:
       base:
         description: "commit to compare against"
         default: "main"
+      runner:
+        description: "machine"
+        type: choice
+        options: [ubuntu-24.04-arm, macos-latest]
   pull_request:
+    # everything that sounds: not the song language, the windows or the plugin
     paths:
-      - "src/voice.rs"
-      - "src/voice_manager.rs"
-      - "src/oscillator.rs"
-      - "src/sources.rs"
-      - "src/filter.rs"
-      - "src/hpf.rs"
-      - "src/envelope.rs"
-      - "src/lfo.rs"
-      - "src/adaa.rs"
-      - "src/shaper.rs"
-      - "src/substrate.rs"
-      - "src/fuzz.rs"
-      - "src/spring.rs"
-      - "src/echo.rs"
-      - "src/reverb.rs"
-      - "src/chorus.rs"
-      - "src/buscomp.rs"
-      - "src/tape.rs"
-      - "src/limiter.rs"
-      - "src/inserts.rs"
-      - "src/drums.rs"
-      - "src/vox.rs"
-      - "src/vocoder.rs"
+      - "src/**"
+      - "!src/song.rs"
+      - "!src/song/**"
+      - "!src/render.rs"
+      - "!src/tune/**"
+      - "!src/au/**"
+      - "!src/plugin.rs"
+      - "!src/main.rs"
+      - "!src/ui.rs"
+      - "!src/panel*.rs"
+      - "!src/editor.rs"
+      - "!src/aurora_gpu.rs"
       - "examples/performance.rs"
       - "bench/live.py"
       - ".github/workflows/live_bench.yml"
@@ -43,14 +39,8 @@ concurrency:
 
 jobs:
   bench:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-          - os: ubuntu-latest
-            count: --count
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ inputs.runner || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
     env:
       BASE: ${{ github.event.pull_request.base.sha || inputs.base }}
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
@@ -59,16 +49,20 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - if: matrix.count
-        run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
       - name: Build head and base, both with head's cases
         run: |
-          git worktree add ../base "$BASE"
+          BASE=$(git merge-base HEAD "$(git rev-parse --verify -q "origin/$BASE" || echo "$BASE")")
+          git worktree add -q ../base "$BASE"
           cp examples/performance.rs ../base/examples/
           cargo build --release --no-default-features --example performance
           (cd ../base && cargo build --release --no-default-features --example performance)
-      - name: Measure
+      - name: Time
         run: |
-          python3 bench/live.py ${{ matrix.count }} target/release/examples/performance \
-            ../base/target/release/examples/performance | tee live.md
-          cat live.md >> "$GITHUB_STEP_SUMMARY"
+          python3 bench/live.py target/release/examples/performance \
+            ../base/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Count instructions
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q valgrind
+          python3 bench/live.py --count target/release/examples/performance \
+            ../base/target/release/examples/performance | tee -a "$GITHUB_STEP_SUMMARY"
