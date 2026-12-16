@@ -5,6 +5,7 @@ use crate::oscillator::{CircuitModel, Oscillator, Waveform, PROGRAM_V};
 use crate::shaper::{Shaper, ShaperMode};
 use crate::sources::{NoiseMode, NoiseOsc, SuperSaw};
 use crate::substrate::SubstrateState;
+use crate::wavetable;
 
 /// How much velocity opens the filter, in octaves at full velocity swing —
 /// the default of a patch's `vel_filter`.
@@ -251,6 +252,8 @@ pub struct Voice {
     osc1_level: f32,
     supersaw_detune: f32,
     supersaw_mix: f32,
+    /// The table oscillator 1 plays instead of its own wave, if any.
+    table: wavetable::Reader,
     /// This card's own filtered noise (sources.rs).
     noise_osc: NoiseOsc,
     /// A note bend (`C4:2>G3` in a song): `bend_oct` octaves reached over
@@ -386,6 +389,7 @@ impl Voice {
             osc1_level: 1.0,
             supersaw_detune: 0.4,
             supersaw_mix: 0.6,
+            table: wavetable::Reader::default(),
             noise_osc: NoiseOsc::new(sample_rate, seed),
             bend_oct: 0.0,
             bend_x: 1.0,
@@ -593,6 +597,7 @@ impl Voice {
         self.osc1_level = p.osc1_level.clamp(0.0, 1.0);
         self.supersaw_detune = p.supersaw_detune.clamp(0.0, 1.0);
         self.supersaw_mix = p.supersaw_mix.clamp(0.0, 1.0);
+        self.table.set(p.wt, p.wt_pos, self.is_active());
         self.noise_osc.set_level(p.noise_osc);
         self.noise_osc.set_cutoff(p.noise_cutoff);
         self.noise_osc.set_res(p.noise_res);
@@ -1101,9 +1106,14 @@ impl Voice {
             pitch_mult * fm_mult,
             pulse_width,
             None,
-            true,
+            self.table.wants_own_wave(),
             self.sub_level > 0.0,
         );
+        let o1 = if self.table.active() {
+            self.table.next(o1, self.oscs[0].phase(), self.oscs[0].last_hz(), rate)
+        } else {
+            o1
+        };
         let sync = if self.sync_on {
             self.oscs[0].wrap_frac()
         } else {
