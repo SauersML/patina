@@ -10,7 +10,7 @@ manual it is labelled **DERIVED** (computed from the surrounding RC network or
 taken from the widely-measured figure) or **CHOICE** (a deliberate modern
 extension in our implementation).
 
-This document is the citation source for `src/drums.rs`: constants there are
+This document is the citation source for `src/drums/`: constants there are
 labelled SCHEMATIC / DERIVED / CHOICE and reference the sections below (e.g. the
 snare shell ratio 1.47 = C69 0.01 µF / C71 0.0068 µF is section 3). Sequencer,
 display, CPU, and cassette sections are deliberately out of scope. Patina's
