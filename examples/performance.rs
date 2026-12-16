@@ -38,6 +38,16 @@ const CASES: &[(&str, &str)] = &[
     ("section", "track t violin players=10\nA4:4"),
     ("guitar", "track t guitar=steel\nC:4=d.du.udu"),
     ("piano", "track t piano\n[C2 C3 G3 E4]:1 [G2 B3 D4 G4]:1 [A2 C4 E4 A4]:1 [F2 A3 C4 F4]:1"),
+    ("piano-10", "track t piano\n[C2 G2 C3 E3 G3 C4 E4 G4 C5 E5]:1 [F2 C3 F3 A3 C4 F4 A4 C5 F5 A5]:1 [C2 G2 C3 E3 G3 C4 E4 G4 C5 E5]:1"),
+    ("piano-pedal", "track t piano\n([C3 G3 E4]:0.25)x12\nautomate t.pno_pedal\n(1 R:0.2 0 R:0.05)x12"),
+    // ten keys struck again while they ring, a quarter of a block later each time
+    ("again-10", "track t piano\n([C2 G2 C3 E3 G3 C4 E4 G4 C5 E5]:0.503)x6\nautomate t.pno_pedal\n1"),
+    ("piano-knobs", "track t piano\n([C2 C3 G3 E4]:0.5)x6\nautomate t.pno_detune\n1 8:3"),
+    ("knobs-10", "track t piano\n([C2 G2 C3 E3 G3 C4 E4 G4 C5 E5]:0.5)x6\nautomate t.pno_detune\n1 8:3"),
+    ("knobs-tune", "track t piano\n([C2 C3 G3 E4]:0.5)x6\nautomate t.pno_stretch\n0 2:3"),
+    ("knobs-tune10", "track t piano\n([C2 G2 C3 E3 G3 C4 E4 G4 C5 E5]:0.5)x6\nautomate t.pno_stretch\n0 2:3"),
+    ("knobs-ring", "track t piano\n([C2 C3 G3 E4]:0.5)x6\nautomate t.pno_decay\n1 2:3"),
+    ("knobs-corda", "track t piano\n([C2 C3 G3 E4]:0.5)x6\nautomate t.pno_corda\n0 1:3"),
     ("drums", "track t kit=909 len=0.125\n([BD CH] CH [SD OH] CH [BD CP] CH [SD RS] CH)x4"),
     (
         "effects",
