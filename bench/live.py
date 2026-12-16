@@ -8,15 +8,17 @@ and keeping the lowest of each number. --count gives instead, through callgrind,
 the instructions a frame takes, which are the same on every run, and which source
 files they are spent in (give the build line tables:
 CARGO_PROFILE_RELEASE_DEBUG=line-tables-only). A case BASE cannot play has a dash
-there; one HEAD cannot play fails, and its reason is on stderr.
+there; one HEAD cannot play fails, and its reason is on stderr. So do two cases
+that sound the same: one of them does not play what its name says.
 """
 import collections, concurrent.futures, os, re, subprocess, sys, tempfile
 
 
 def times(exe, case):
-    """[ns a frame, worst 64, worst 128] of a case, None if it crashes."""
+    """[ns a frame, worst 64, worst 128, the sound's fingerprint] of a case, None if it crashes."""
     done = subprocess.run([exe, case], stdout=subprocess.PIPE, text=True)
-    return None if done.returncode else [float(v) for v in done.stdout.split()[-3:]]
+    *numbers, sound = done.stdout.split()[-4:] or [""]
+    return None if done.returncode else [*map(float, numbers), sound]
 
 
 FRAMES = 4800
@@ -55,6 +57,10 @@ def spent(exe, case, frames):
             if not callee:
                 files[library or where] += int(line.split()[1])
             callee = False
+        elif line.startswith("totals:"):
+            total = int(line.split()[1])
+            if abs(sum(files.values()) - total) > total / 100:
+                sys.exit(f"{case}: {sum(files.values())} instructions by file, but callgrind counted {total}")
     return files
 
 
@@ -75,22 +81,22 @@ def change(values):
 def main():
     exes = [a for a in sys.argv[1:] if a != "--count"]
     cases = subprocess.run([exes[0], "--list"], check=True, stdout=subprocess.PIPE, text=True).stdout.split()
-    crashed = []
+    crashed, heard = [], collections.defaultdict(list)
     if "--count" in sys.argv:
         print("| case | instructions/frame | | spent in |\n|---|--:|--:|---|")
         with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
             jobs = {case: [pool.submit(count, exe, case) for exe in exes] for case in cases}
         for case, runs in jobs.items():
-            spent = [r.result() for r in runs]
-            if spent[0] is None:
+            files = [r.result() for r in runs]
+            if files[0] is None:
                 crashed.append(case)
                 continue
-            total = [s and sum(s.values()) for s in spent]
-            top = collections.Counter(spent[0]).most_common(6)
+            total = [s and sum(s.values()) for s in files]
+            top = collections.Counter(files[0]).most_common(6)
             share = ", ".join(f"{k} {100 * v / total[0]:.0f}%" for k, v in top)
             print(f"| {case} | {cell(total)} | {change(total)} | {share} |")
     else:
-        print("| case | ns/frame | | worst 64 frames, us | worst 128, us |\n|---|--:|--:|--:|--:|")
+        print("| case | ns/frame | | worst 64 frames, us | worst 128, us | sound |\n|---|--:|--:|--:|--:|---|")
         for case in cases:
             there = [times(exe, case) for exe in reversed(exes)]
             back = [times(exe, case) for exe in exes]
@@ -98,11 +104,16 @@ def main():
             if best[0] is None:
                 crashed.append(case)
                 continue
-            ns, w64, w128 = zip(*(b or [None] * 3 for b in best))
-            print(f"| {case} | {cell(ns)} | {change(ns)} | {cell(w64)} | {cell(w128)} |")
+            ns, w64, w128, sound = zip(*(b or [None] * 4 for b in best))
+            heard[sound[0]].append(case)
+            same = "" if len(sound) < 2 or None in sound else "same" if sound[0] == sound[1] else "differs"
+            print(f"| {case} | {cell(ns)} | {change(ns)} | {cell(w64)} | {cell(w128)} | {same} |")
     if crashed:
         print(f"\n**Crashed:** {', '.join(crashed)}")
-        sys.exit(1)
+    twins = [", ".join(cases) for cases in heard.values() if len(cases) > 1]
+    if twins:
+        print(f"\n**The same sound under two names:** {'; '.join(twins)}")
+    sys.exit(bool(crashed or twins))
 
 
 main()

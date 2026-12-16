@@ -8,7 +8,8 @@
 //! counts more sleeping cards than anyone has live.) Each
 //! is played `--runs` times (default 5) and each buffer keeps its fastest
 //! time: what is left is the engine's own cost, spikes included, without the
-//! machine's. bench/live.py compares two builds with it and counts
+//! machine's. The last column is a fingerprint of the sound: equal when every
+//! sample is. bench/live.py compares two builds with it and counts
 //! instructions.
 use patina::{audition::Audition, song};
 use std::{hint::black_box, time::Instant};
@@ -66,21 +67,6 @@ fn load(source: &str) -> song::Song {
     }
 }
 
-/// Nanoseconds each buffer of `frames` took. A function of its own so that
-/// callgrind can count it and nothing else.
-#[inline(never)]
-fn play(engine: &mut song::OfflineRender, frames: usize) -> Vec<f64> {
-    let mut times = Vec::with_capacity(frames / BLOCK);
-    for _ in 0..frames / BLOCK {
-        let start = Instant::now();
-        for _ in 0..BLOCK {
-            black_box(engine.next());
-        }
-        times.push(start.elapsed().as_nanos() as f64);
-    }
-    times
-}
-
 fn main() {
     let mut wanted: Vec<String> = std::env::args().skip(1).collect();
     if wanted == ["--list"] {
@@ -95,25 +81,33 @@ fn main() {
         None => default,
     };
     let (runs, frames) = (number("--runs", 5), number("--frames", RATE));
-    println!("{:<10} {:>9} {:>9} {:>9}", "case", "ns/frame", "worst 64", "worst 128");
+    println!("{:<10} {:>9} {:>9} {:>9} sound", "case", "ns/frame", "worst 64", "worst 128");
     for (name, source) in CASES {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;
         }
         let song = load(source);
         let mut best = vec![f64::MAX; frames / BLOCK];
+        let mut sound = 0u64;
         for _ in 0..runs {
             let mut engine = song::render_offline(&song, RATE as f32);
             for frame in engine.by_ref().take(RATE) {
                 black_box(frame);
             }
-            for (b, t) in best.iter_mut().zip(play(&mut engine, frames)) {
-                *b = b.min(t);
+            sound = 0;
+            for b in &mut best {
+                let start = Instant::now();
+                for _ in 0..BLOCK {
+                    let (l, r) = engine.next().unwrap_or_default();
+                    let bits = (l.to_bits() as u64) << 32 | r.to_bits() as u64;
+                    sound = (sound ^ bits).wrapping_mul(0x100_0000_01b3);
+                }
+                *b = b.min(start.elapsed().as_nanos() as f64);
             }
         }
         // The worst buffers in microseconds: a 64-frame one lasts 1333
         let worst = |n: usize| best.windows(n).map(|w| w.iter().sum::<f64>()).fold(0.0, f64::max) / 1e3;
         let mean = best.iter().sum::<f64>() / (best.len() * BLOCK) as f64;
-        println!("{name:<10} {mean:>9.0} {:>9.1} {:>9.1}", worst(1), worst(2));
+        println!("{name:<10} {mean:>9.0} {:>9.1} {:>9.1} {sound:016x}", worst(1), worst(2));
     }
 }
