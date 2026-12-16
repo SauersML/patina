@@ -48,7 +48,7 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 build.rs | Cargo.toml | Cargo.lock | .cargo/* | bundler.toml | xtask/* | .github/workflows/build.yml) elsewhere=true ;;
-                src/au/* | src/editor.rs | src/raster.rs | src/plugin.rs | src/host_params.rs | src/song/params.rs | scripts/bundle-au.sh | scripts/remove.py | scripts/thank_you_notes.py) elsewhere=true ;;
+                src/au/* | src/editor.rs | src/raster.rs | src/plugin.rs | src/host_params.rs | src/stage.rs | src/song/params.rs | scripts/bundle-au.sh | scripts/remove.py | scripts/thank_you_notes.py) elsewhere=true ;;
                 src/lanes.rs | src/plate/kernel.rs) elsewhere=true ;;
               esac
             done <<< "$files"
@@ -73,7 +73,7 @@ jobs:
       - run: cargo test --features editor
       # The default build leaves the plugin, its parameter table and its window out, and a check alone let a panic on
       # load through
-      - run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: editor::"
+      - run: "cargo test --no-default-features --features plugin,editor --lib -- plugin:: host_params:: stage:: editor::"
       # Load the plugin the way a DAW does, in every pull request: our own tests never go through its front door, and a
       # change to the engine can break that too
       - run: cargo xtask bundle patina --release --no-default-features --features plugin

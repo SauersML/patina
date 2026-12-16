@@ -26,6 +26,7 @@
 // depend on it, and on the ids, ranges and switch positions:
 // `host_params_shipped.txt` lists them, and a test compares.
 
+use crate::guitar::hands::Gesture;
 use crate::oscillator::Waveform;
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
@@ -121,7 +122,8 @@ pub struct FloatDef {
 pub struct ChoiceDef {
     pub id: &'static str,
     pub name: &'static str,
-    pub param: Param,
+    /// None: it chooses which instrument the keys play (stage.rs).
+    pub param: Option<Param>,
     pub variants: &'static [&'static str],
     pub default: usize,
 }
@@ -139,9 +141,10 @@ impl ParamDef {
         }
     }
 
-    pub fn param(&self) -> Param {
+    /// The engine parameter it turns. None: the choice of an instrument.
+    pub fn param(&self) -> Option<Param> {
         match self {
-            ParamDef::Float(f) => f.param,
+            ParamDef::Float(f) => Some(f.param),
             ParamDef::Choice(c) => c.param,
         }
     }
@@ -178,7 +181,13 @@ impl ParamDef {
     pub fn apply(&self, vm: &mut VoiceManager, value: f32) {
         match self {
             ParamDef::Float(f) => f.param.apply(vm, value),
-            ParamDef::Choice(c) => c.param.apply(vm, c.param.switch_value(value)),
+            ParamDef::Choice(ChoiceDef { param: Some(p), .. }) => p.apply(vm, p.switch_value(value)),
+            ParamDef::Choice(_) => {
+                let offer = vm.keys_offers().get(value.round().max(0.0) as usize);
+                if let Some(channel) = offer.map(|o| o.channel) {
+                    vm.play_keys_on(channel);
+                }
+            }
         }
     }
 }
@@ -238,7 +247,7 @@ impl Knobs {
             // (room for all of them: the audio thread must not allocate)
             moving: Vec::with_capacity(defs.len()),
             waited: 0,
-            mixer: (0..defs.len()).filter(|&i| in_the_mixer(defs[i].param())).collect(),
+            mixer: (0..defs.len()).filter(|&i| defs[i].param().is_some_and(in_the_mixer)).collect(),
         }
     }
 
@@ -270,7 +279,7 @@ impl Knobs {
             let at_once = switched && self.mixer.contains(&i);
             // The engine's `waveform` turns all three oscillators. A host has a
             // knob for each, so 2 and 3 are put back where theirs stand.
-            let undone = all_waves && matches!(def.param(), Param::Osc2Wave | Param::Osc3Wave);
+            let undone = all_waves && matches!(def.param(), Some(Param::Osc2Wave | Param::Osc3Wave));
             if v == self.to[i] && !undone && !at_once {
                 continue;
             }
@@ -278,10 +287,10 @@ impl Knobs {
             if at_once {
                 self.moving.retain(|m| m.0 != i);
             }
-            if self.now[i].is_nan() || at_once || !glides(def.param()) {
+            if self.now[i].is_nan() || at_once || !def.param().is_some_and(glides) {
                 def.apply(vm, v);
                 self.now[i] = v;
-                all_waves |= def.param() == Param::WaveformSel;
+                all_waves |= def.param() == Some(Param::WaveformSel);
             } else if let Some(glide) = self.moving.iter_mut().find(|m| m.0 == i) {
                 glide.1 = steps;
             } else {
@@ -827,7 +836,7 @@ pub fn param_defs() -> Vec<ParamDef> {
                 Kind::Choice { variants } => ParamDef::Choice(ChoiceDef {
                     id,
                     name: row.name,
-                    param: row.param,
+                    param: Some(row.param),
                     variants,
                     // the switch position Init's value sits on (the ratio
                     // switch's 4:1 is position 1)
@@ -854,8 +863,8 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
     let mut vm = VoiceManager::new(48000.0, 1);
     crate::patch::load(&mut vm, patch)?;
     let value = |def: &ParamDef| {
-        let p = def.param();
-        p.read(&vm.params).map_or(def.default_value(), |v| p.switch_index(v))
+        let read = def.param().and_then(|p| Some(p.switch_index(p.read(&vm.params)?)));
+        read.unwrap_or(def.default_value())
     };
     Ok(defs.iter().map(value).collect())
 }
@@ -867,20 +876,25 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
 /// instruments (Logic) give the user no way to choose a MIDI channel — so
 /// the board also always answers the reserved sliver at the bottom of the
 /// range, on every channel. Those notes are below anything playable, so the
-/// keyboard voices lose nothing.
+/// keyboard voices lose nothing. (All of this is the synth's. An instrument on
+/// the keys has no drums beside it.)
 pub fn note_on(vm: &mut VoiceManager, channel: u8, note: u8, velocity: f32) {
-    if channel == 9 || crate::drums::is_low_drum_note(note) {
+    if is_drum(vm, channel, note) {
         vm.note_on_channel(note, velocity, crate::drums::DRUM_CHANNEL);
     } else {
         vm.note_on(note, velocity);
     }
 }
 
+fn is_drum(vm: &VoiceManager, channel: u8, note: u8) -> bool {
+    vm.keys_channel() == 0 && (channel == 9 || crate::drums::is_low_drum_note(note))
+}
+
 pub fn note_off(vm: &mut VoiceManager, channel: u8, note: u8) {
     // Drum hits are one-shots — they ring out on their own envelopes, so a
     // note-off must not chase them (and must not stop a keyboard voice that
     // never started).
-    if channel != 9 && !crate::drums::is_low_drum_note(note) {
+    if !is_drum(vm, channel, note) {
         vm.note_off(note);
     }
 }
@@ -923,12 +937,16 @@ impl Wheels {
         let number = (value * 127.0).round() as u8;
         match cc {
             1 => vm.set_mod_wheel(value),
-            64 => vm.set_sustain_pedal(value >= 0.5),
+            64 => vm.set_pedal(value),
+            65 => vm.gesture(Gesture::Slide(value >= 0.5)),
+            68 => vm.gesture(Gesture::Legato(value >= 0.5)),
             120 | 123 => vm.all_notes_off(),
             // Reset all controllers: hosts send it at a stop, so that nothing stays bent or held
             121 => {
                 vm.set_mod_wheel(0.0);
                 vm.set_sustain_pedal(false);
+                vm.gesture(Gesture::Slide(false));
+                vm.gesture(Gesture::Legato(false));
                 self.bend(vm, 0.0);
                 self.entry = NO_ENTRY;
             }
@@ -1042,9 +1060,9 @@ mod tests {
                 let shown = setting(def, i == turned);
                 let shown = match def {
                     ParamDef::Float(_) => shown,
-                    ParamDef::Choice(c) => c.param.switch_value(shown),
+                    ParamDef::Choice(c) => c.param.unwrap().switch_value(shown),
                 };
-                let held = def.param().read(&vm.params).expect("the engine can be read back");
+                let held = def.param().unwrap().read(&vm.params).expect("the engine can be read back");
                 assert!(
                     (held - shown).abs() <= 1e-4 * shown.abs().max(1.0),
                     "after `{}` was turned, `{}` shows {shown} and plays {held}",
@@ -1134,7 +1152,7 @@ mod tests {
     fn automation_glides() {
         let defs = param_defs();
         const BLOCK: usize = 1024;
-        for (turned, def) in defs.iter().enumerate().filter(|(_, d)| glides(d.param())) {
+        for (turned, def) in defs.iter().enumerate().filter(|(_, d)| d.param().is_some_and(glides)) {
             let ParamDef::Float(f) = def else { panic!("`{}` has no in-between", def.id()) };
             let (from, to) = (f.min + (f.max - f.min) * 0.25, f.min + (f.max - f.min) * 0.75);
             let mut vm = VoiceManager::new(44100.0, 1);
@@ -1143,7 +1161,7 @@ mod tests {
                 let defs = &defs;
                 move |i: usize| if i == turned { v } else { defs[i].default_value() }
             };
-            let held = |vm: &VoiceManager| def.param().read(&vm.params).unwrap();
+            let held = |vm: &VoiceManager| def.param().unwrap().read(&vm.params).unwrap();
             knobs.turn(&defs, &mut vm, BLOCK, set(from));
             assert_eq!(held(&vm), from, "`{}` starts elsewhere", def.id());
 
@@ -1432,7 +1450,7 @@ mod tests {
     fn selector_ranges_match_variant_counts() {
         for def in param_defs() {
             if let ParamDef::Choice(c) = def {
-                let (min, max, _) = c.param.knob_range();
+                let (min, max, _) = c.param.unwrap().knob_range();
                 assert_eq!(min, 0.0, "{} min", c.id);
                 assert_eq!(max as usize, c.variants.len() - 1, "{} max", c.id);
             }
@@ -1480,7 +1498,7 @@ mod tests {
     fn bocuma_is_narrow_in_a_host() {
         let defs = param_defs();
         let (_, bocuma) = crate::patch::FACTORY.iter().find(|(name, _)| *name == "Bocuma").unwrap();
-        let width = defs.iter().position(|d| d.param() == Param::Width).unwrap();
+        let width = defs.iter().position(|d| d.param() == Some(Param::Width)).unwrap();
         assert_eq!(patch_values(&defs, bocuma).unwrap()[width], 0.45);
     }
 
@@ -1557,7 +1575,7 @@ mod tests {
     #[test]
     fn every_setting_can_be_read_and_typed_back() {
         for def in param_defs() {
-            let (lo, hi, _) = def.param().knob_range();
+            let (lo, hi, _) = def.param().unwrap().knob_range();
             for step in 0..=20 {
                 let v = lo + (hi - lo) * step as f32 / 20.0;
                 let v = if matches!(def, ParamDef::Choice(_)) { v.round() } else { v };
@@ -1689,7 +1707,7 @@ mod tests {
         let defs = param_defs();
         let def = defs
             .iter()
-            .find(|d| d.param() == Param::CompRatio)
+            .find(|d| d.param() == Some(Param::CompRatio))
             .expect("the ratio switch is a host parameter");
         let ParamDef::Choice(c) = def else {
             panic!("the ratio is a switch for a host");

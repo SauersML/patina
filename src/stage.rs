@@ -38,6 +38,7 @@ pub struct Plug {
     rings: f32,
     /// How large its own window is. None: it has none, and hosts show the list
     /// of its knobs.
+    #[cfg(feature = "editor")]
     pub window: Option<(u32, u32)>,
 }
 
@@ -68,7 +69,7 @@ const fn effect(param: Param, name: &'static str, display: Display, help: &'stat
     Knob { param, name, display, default: None, help }
 }
 
-pub static SYNTH: Plug = Plug {
+pub const SYNTH: &Plug = &Plug {
     name: "Patina",
     clap_id: "com.sauers.patina",
     vst3_id: *b"PatinaSynth00001",
@@ -79,10 +80,11 @@ pub static SYNTH: Plug = Plug {
     sounds: &[],
     knobs: &[],
     rings: 0.0,
-    window: Some((1460, 730)),
+    #[cfg(feature = "editor")]
+    window: Some((crate::editor::EDITOR_WIDTH, crate::editor::EDITOR_HEIGHT)),
 };
 
-pub static GUITAR: Plug = Plug {
+pub const GUITAR: &Plug = &Plug {
     name: "Patina Guitar",
     clap_id: "com.sauers.patina-guitar",
     vst3_id: *b"PatinaGuitar0001",
@@ -100,10 +102,11 @@ pub static GUITAR: Plug = Plug {
     ],
     knobs: &[GUITAR_KNOBS, EFFECTS],
     rings: 11.0,
+    #[cfg(feature = "editor")]
     window: None,
 };
 
-pub static PIANO: Plug = Plug {
+pub const PIANO: &Plug = &Plug {
     name: "Patina Piano",
     clap_id: "com.sauers.patina-piano",
     vst3_id: *b"PatinaPiano00001",
@@ -121,11 +124,12 @@ pub static PIANO: Plug = Plug {
     ],
     knobs: &[PIANO_KNOBS, EFFECTS],
     rings: 11.0,
+    #[cfg(feature = "editor")]
     window: None,
 };
 
 /// All of them, in the order the bundle lists them.
-pub static PLUGS: [&Plug; 3] = [&SYNTH, &GUITAR, &PIANO];
+pub const PLUGS: [&Plug; 3] = [SYNTH, GUITAR, PIANO];
 
 // Names differ in their first six letters: a control surface shows no more.
 
@@ -199,14 +203,27 @@ impl Plug {
         self.knobs.iter().copied().flatten().find(|k| k.param.name() == id).map_or("", |k| k.help)
     }
 
-    /// Where the preset of `sounds[sound]` has every knob of `defs`.
-    pub fn preset(&self, defs: &[ParamDef], sound: usize) -> Vec<f32> {
-        let own = self.sounds[sound].knobs;
+    /// The presets a host lists for it.
+    pub fn presets(&self) -> Vec<&'static str> {
+        if self.sounds.is_empty() {
+            return crate::patch::FACTORY.iter().map(|p| p.0).collect();
+        }
+        self.sounds.iter().map(|s| s.preset).collect()
+    }
+
+    /// Where the `n`th of them has every knob of `defs`. None: there is no
+    /// such preset.
+    pub fn preset(&self, defs: &[ParamDef], n: usize) -> Option<Vec<f32>> {
+        if self.sounds.is_empty() {
+            let (_, patch) = crate::patch::FACTORY.get(n)?;
+            return host_params::patch_values(defs, patch).ok();
+        }
+        let own = self.sounds.get(n)?.knobs;
         let value = |def: &ParamDef| match def.param() {
-            None => sound as f32,
+            None => n as f32,
             Some(p) => own.iter().find(|k| k.0 == p).map_or(def.default_value(), |k| k.1),
         };
-        defs.iter().map(value).collect()
+        Some(defs.iter().map(value).collect())
     }
 
     /// The engine it plays, warmed up as a bounce's is, with all of its
@@ -254,7 +271,7 @@ mod tests {
     /// An engine with its knobs where the preset of `sound` has them.
     fn ready(plug: &Plug, sound: usize) -> VoiceManager {
         let defs = plug.param_defs();
-        let at = plug.preset(&defs, sound);
+        let at = plug.preset(&defs, sound).unwrap();
         let mut vm = plug.engine(SR);
         Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| at[i]);
         vm
@@ -265,8 +282,8 @@ mod tests {
     #[test]
     fn saved_projects_find_their_knobs_and_instruments() {
         for (plug, shipped) in [
-            (&GUITAR, include_str!("../tests/data/guitar_knobs.txt")),
-            (&PIANO, include_str!("../tests/data/piano_knobs.txt")),
+            (GUITAR, include_str!("../tests/data/guitar_knobs.txt")),
+            (PIANO, include_str!("../tests/data/piano_knobs.txt")),
         ] {
             let line = |def: &ParamDef| match def {
                 ParamDef::Float(f) => format!("{} {} to {}", f.id, f.min, f.max),
@@ -329,7 +346,7 @@ mod tests {
     /// keys, which neither of them has, are silent.
     #[test]
     fn no_key_is_a_drum() {
-        for (plug, note) in [(&PIANO, 60), (&GUITAR, 45)] {
+        for (plug, note) in [(PIANO, 60), (GUITAR, 45)] {
             let mut vm = ready(plug, 0);
             host_params::note_on(&mut vm, 0, 0, 0.8);
             assert!(peak(&mut vm, 0.3) < 1e-4, "{} has a drum", plug.name);
@@ -377,6 +394,47 @@ mod tests {
         }
     }
 
+    /// The foot comes along to the other piano: a note played there under the
+    /// pedal rings on when its key is up. The piano left behind follows the
+    /// foot up, all the way or not.
+    #[test]
+    fn the_foot_comes_along_at_the_switch() {
+        let defs = PIANO.param_defs();
+        let tap = |vm: &mut VoiceManager| {
+            host_params::note_on(vm, 0, 57, 0.8);
+            peak(vm, 0.2);
+            host_params::note_off(vm, 0, 57);
+        };
+        let dry = || {
+            let mut vm = ready(PIANO, 0);
+            Param::ReverbWet.apply(&mut vm, 0.0);
+            vm
+        };
+        let mut wheels = Wheels::default();
+        let mut vm = dry();
+        wheels.control(&mut vm, 64, 1.0);
+        defs[0].apply(&mut vm, 1.0);
+        tap(&mut vm);
+        peak(&mut vm, 0.8);
+        let rings = peak(&mut vm, 0.2);
+        wheels.control(&mut vm, 64, 0.0);
+        peak(&mut vm, 1.8);
+        let after = peak(&mut vm, 0.2);
+        assert!(rings > 0.005 && after < 0.1 * rings, "{rings} under the pedal, {after} after it");
+
+        let mut left = |pedal: f32| {
+            let mut vm = dry();
+            wheels.control(&mut vm, 64, 1.0);
+            tap(&mut vm);
+            defs[0].apply(&mut vm, 1.0);
+            wheels.control(&mut vm, 64, pedal);
+            peak(&mut vm, 2.0);
+            peak(&mut vm, 0.2)
+        };
+        let (down, up) = (left(1.0), left(0.05));
+        assert!(down > 0.005 && up < 0.1 * down, "{down} with the foot down, {up} with it nearly up");
+    }
+
     /// A piano part in a host is the same sound as in a song, sample by
     /// sample: keys, velocities, and the pedal in all its positions.
     #[test]
@@ -392,7 +450,7 @@ mod tests {
             song_vm.warm_up();
             Player::new(&mut song_vm, song);
             crate::patch::load(&mut song_vm, "volume 0.75\nreverb_wet 0.25").unwrap();
-            let mut host_vm = ready(&PIANO, sound);
+            let mut host_vm = ready(PIANO, sound);
             let mut wheels = Wheels::default();
             let mut next = events.iter().peekable();
             for frame in 0..(3.0 * SR) as usize {
@@ -428,7 +486,7 @@ mod tests {
             let (hz, want) = (pitch(vm), 440.0 * ((note - 69.0) / 12.0).exp2());
             assert!((12.0 * (hz / want).log2()).abs() < 0.4, "{hz} Hz, not {want} Hz");
         }
-        let (mut vm, mut wheels) = (ready(&GUITAR, 0), Wheels::default());
+        let (mut vm, mut wheels) = (ready(GUITAR, 0), Wheels::default());
         host_params::note_on(&mut vm, 0, 60, 0.7);
         sounds(&mut vm, 60.0);
         wheels.bend(&mut vm, 1.0);
