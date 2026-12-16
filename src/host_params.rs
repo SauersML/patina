@@ -204,6 +204,7 @@ fn glides(param: Param) -> bool {
             | Supersaw | SupersawDetune | SupersawMix | NoiseOsc | NoiseCutoff | NoiseRes
             | KeyTrack | FilterEnvAmount | VelAmp | LfoPitch | LfoFilter | LfoPwm
             | EchoWet | EchoFeedback | EchoPingPong | ReverbWet
+            | ReverbDecay | ReverbTone | ReverbLowcut
             | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
             | PnoWidth | PnoMic | PnoLid
     )
