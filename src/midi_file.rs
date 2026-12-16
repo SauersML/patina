@@ -194,9 +194,9 @@ pub fn parse_midi(bytes: &[u8], voice: ParamValues) -> Result<Song, String> {
 
 /// A MIDI channel's pitch wheel.
 #[derive(Clone, Copy)]
-struct Wheel {
+pub(crate) struct Wheel {
     /// Where it stands, -1..1.
-    at: f32,
+    pub(crate) at: f32,
     /// Semitones it bends at either end.
     range: f32,
     /// The registered parameter (controllers 101 and 100) that data entry (6
@@ -212,7 +212,7 @@ impl Default for Wheel {
 
 impl Wheel {
     /// Take a controller that is about the wheel's range; false: it is not.
-    fn control(&mut self, controller: u8, value: u8) -> bool {
+    pub(crate) fn control(&mut self, controller: u8, value: u8) -> bool {
         match controller {
             101 => self.entry[0] = value,
             100 => self.entry[1] = value,
@@ -226,8 +226,13 @@ impl Wheel {
         true
     }
 
+    /// How far it bends the sound where it stands.
+    pub(crate) fn semitones(&self) -> f32 {
+        self.at * self.range
+    }
+
     fn bend(&self, channel: u16) -> EventKind {
-        EventKind::Param { param: Param::PitchBendSemis, value: self.at * self.range, channel }
+        EventKind::Param { param: Param::PitchBendSemis, value: self.semitones(), channel }
     }
 }
 

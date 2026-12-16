@@ -19,11 +19,14 @@ use parking_lot::Mutex;
 use std::error::Error;
 use std::sync::Arc;
 
+use crate::midi_file::Wheel;
 use crate::voice_manager::VoiceManager;
 
 struct PortState {
     keys: [bool; 128],
     pedal_down: bool,
+    /// The pitch wheel of each channel, and how far it bends.
+    wheels: [Wheel; 16],
 }
 
 impl Default for PortState {
@@ -31,6 +34,7 @@ impl Default for PortState {
         Self {
             keys: [false; 128],
             pedal_down: false,
+            wheels: [Wheel::default(); 16],
         }
     }
 }
@@ -220,15 +224,37 @@ fn handle_message(vm: &Arc<Mutex<VoiceManager>>, state: &Arc<Mutex<PortState>>, 
                 vm.lock().note_off(note);
             }
         }
-        // Pitch wheel: midly gives -1..1, standard range +/-2 semitones.
+        // Pitch wheel: midly gives -1..1, and the keyboard may have said how
+        // far that is (2 semitones if it has not).
         MidiMessage::PitchBend { bend } => {
-            vm.lock().set_pitch_bend(bend.as_f32() * 2.0);
+            let semitones = {
+                let wheel = &mut state.lock().wheels[channel.as_int() as usize];
+                wheel.at = bend.as_f32();
+                wheel.semitones()
+            };
+            vm.lock().set_pitch_bend(semitones);
         }
         MidiMessage::Controller { controller, value } => {
             // All sound off, all notes off
             if matches!(controller.as_int(), 120 | 123) {
-                *state.lock() = PortState::default();
+                {
+                    // (how far the wheels bend is no note: it stays)
+                    let mut state = state.lock();
+                    state.keys = [false; 128];
+                    state.pedal_down = false;
+                }
                 vm.lock().all_notes_off();
+                return;
+            }
+            let (range, up) = {
+                let wheel = &mut state.lock().wheels[channel.as_int() as usize];
+                (wheel.control(controller.as_int(), value.as_int()), (wheel.at != 0.0).then(|| wheel.semitones()))
+            };
+            if range {
+                // (a wheel that is up follows its new range at once)
+                if let Some(semitones) = up {
+                    vm.lock().set_pitch_bend(semitones);
+                }
                 return;
             }
             if controller.as_int() == 64 {
@@ -339,6 +365,46 @@ mod tests {
         handle_message(&vm, &state, &[0xb0, 64, 0]);
         assert!(!vm.lock().held_note_states()[60]);
         assert!(!state.lock().pedal_down);
+    }
+
+    /// A keyboard says how far its wheel bends (RPN 0), each channel for
+    /// itself, and all notes off does not take that back.
+    #[test]
+    fn the_wheel_bends_as_far_as_the_keyboard_says() {
+        // (with `bend`, the wheel is put there by hand, in semitones)
+        let hear = |sent: &[[u8; 3]], bend: Option<f32>| -> Vec<(f32, f32)> {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 1)));
+            let state = Arc::new(Mutex::new(PortState::default()));
+            for message in sent {
+                handle_message(&vm, &state, message);
+            }
+            let mut vm = vm.lock();
+            if let Some(semitones) = bend {
+                vm.set_pitch_bend(semitones);
+            }
+            (0..4800).map(|_| vm.render_next()).collect()
+        };
+        const KEY: [u8; 3] = [0x90, 69, 100];
+        const DOWN: [u8; 3] = [0xe0, 0, 0];
+        const PANIC: [u8; 3] = [0xb0, 123, 0];
+        let range = |channel: u8, semitones: u8| {
+            let cc = 0xb0 | channel;
+            [[cc, 101, 0], [cc, 100, 0], [cc, 6, semitones]]
+        };
+        let bent = |semitones: f32| hear(&[KEY], Some(semitones));
+        assert!(bent(-2.0) != bent(-12.0));
+        assert!(hear(&[KEY, DOWN], None) == bent(-2.0), "it has said nothing");
+        let [a, b, c] = range(0, 12);
+        assert!(hear(&[a, b, c, KEY, DOWN], None) == bent(-12.0));
+        assert!(hear(&[KEY, DOWN, a, b, c], None) == bent(-12.0), "it was down already");
+        assert!(hear(&[a, b, c, [0xb0, 38, 50], KEY, DOWN], None) == bent(-12.5), "and cents");
+        assert!(
+            hear(&[a, b, c, KEY, PANIC, KEY, DOWN], None) == hear(&[KEY, PANIC, KEY], Some(-12.0)),
+            "all notes off took the range back"
+        );
+        let [a, b, c] = range(1, 48);
+        assert!(hear(&[a, b, c, KEY, DOWN], None) == bent(-2.0), "that was another channel's wheel");
+        assert!(hear(&[KEY, DOWN, a, b, c], None) == bent(-2.0), "and it is not up");
     }
 
     #[test]
