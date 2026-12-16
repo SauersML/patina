@@ -108,6 +108,7 @@ automate riser.noise_cutoff        # sweep a track's own noise
 ```
 
 - **Pitch envelope**: `pitch_env` (semitones above the note where it starts, −48 to 96, 0 is off), `pitch_env_time` (seconds to land, 0.001–4), `pitch_env_curve` (−1 to 1: 0 is straight in octaves, positive drops fast and settles long). A slurred note glides without diving again. `key_sync 1` starts the oscillators at one phase on every note, so every hit clicks the same.
+- **Glide**: `glide` (seconds per octave, 0 is off) slides each note in from the track's last one. The notes of a chord start in tune. With `glide_from=any` on the track line it slides from the last note of any synth track, and so does a chord's first note: `songs/last-warm-room.song`.
 - **Drive**: `shaper` (0–48 dB, 0 is out) into `shaper_mode` 0 tanh, 1 hard clip, 2 sine wavefolder, all antialiased, ahead of the filter.
 - **Supersaw**: `supersaw` (0–1) crossfades oscillator 1 into seven saws on its pitch, `supersaw_detune` spreads them, `supersaw_mix` brings up the six at the sides at constant loudness. `osc1_level` is oscillator 1's level.
 - **Noise of its own**: `noise_osc` (0–1) is white noise for each voice through its own filter: `noise_cutoff` (Hz), `noise_res`, `noise_mode` (0 low-pass, 1 band-pass, 2 high-pass). `noise` is one source that all voices share.
