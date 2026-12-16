@@ -7,6 +7,9 @@
 //!       real takes, each with a.f0.csv (seconds, Hz; 0 = unvoiced) and
 //!       a.notes.csv (start s, Hz, length s) beside it
 //!
+//!   ... --example hearing -- --timing [vox/a.wav ...]
+//!       how far from a written melody `timing=1` puts the vowels, and why
+//!
 //! Columns: `50c` true voiced frames heard within 50 cents, `oct` heard an
 //! octave or more away, `miss` heard as unvoiced, `false` unvoiced frames
 //! heard as voiced, `p50`/`p95` the pitch error in cents where it is right;
@@ -431,8 +434,768 @@ impl Score {
     }
 }
 
+/// The beat of a note is where its vowel starts.
+fn vowel(n: &Sung) -> f64 {
+    n.start + if n.onset == 'm' { 0.03 } else { 0.0 }
+}
+
+/// A melody, which of its notes each marked note of the take is, and the piano
+/// key that each marked note means, written or not.
+struct Melody {
+    written: Vec<tune::Written>,
+    of: Vec<Option<usize>>,
+    keys: Vec<f64>,
+}
+
+/// How far a singer is from the piano's tuning over a whole take, cents.
+fn tuning(take: &Take) -> f64 {
+    let turn = |c: f64| std::f64::consts::TAU * c / 100.0;
+    let x: f64 = take.notes.iter().map(|n| turn(n.cents).cos()).sum();
+    let y: f64 = take.notes.iter().map(|n| turn(n.cents).sin()).sum();
+    100.0 * y.atan2(x) / std::f64::consts::TAU
+}
+
+/// A melody the singer missed by about `spread` seconds, note for note, on
+/// the piano's keys. `other`: they sang something else here and there: one in
+/// ten of their notes is not written, and one in ten was written as two.
+fn missed(take: &Take, spread: f64, other: bool, rng: &mut Rng, dice: &mut Rng) -> Melody {
+    let mut starts: Vec<f64> = Vec::new();
+    for n in &take.notes {
+        let bell: f64 = (0..4).map(|_| rng.bipolar() as f64).sum::<f64>() / 1.155;
+        let at = vowel(n) + spread * bell.clamp(-2.0, 2.0);
+        starts.push(starts.last().map_or(at, |last| at.max(last + 0.08)));
+    }
+    let end = |k: usize| match take.notes.get(k + 1) {
+        Some(next) if next.start - take.notes[k].end < 0.15 => starts[k + 1],
+        _ => starts[k] + take.notes[k].end - take.notes[k].start,
+    };
+    let off = tuning(take);
+    let mut melody = Melody { written: Vec::new(), of: Vec::new(), keys: Vec::new() };
+    for k in 0..starts.len() {
+        let cents = 100.0 * ((take.notes[k].cents - off) / 100.0).round();
+        melody.keys.push(cents);
+        let throw = if other { dice.unipolar() } else { 1.0 };
+        if throw < 0.1 {
+            melody.of.push(None);
+            continue;
+        }
+        melody.of.push(Some(melody.written.len()));
+        let (start, end) = (starts[k], end(k));
+        if throw < 0.2 && end - start > 0.3 {
+            let half = 0.5 * (start + end);
+            melody.written.push(tune::Written { start, end: half, cents });
+            melody.written.push(tune::Written { start: half, end, cents });
+        } else {
+            melody.written.push(tune::Written { start, end, cents });
+        }
+    }
+    melody
+}
+
+/// Guesses at where a note's vowel starts: the note's own start, the first
+/// frame within so many dB of its loudest, and the steepest rise.
+const GUESSES: [&str; 5] = ["start", "-9 dB", "-6 dB", "-3 dB", "steep"];
+
+fn guesses(an: &tune::Analysis, n: &tune::notes::Note) -> [f64; 5] {
+    let (hop, level) = (an.track.hop, &an.track.level_db);
+    let to = n.b.min(n.a + (0.4 / hop) as usize);
+    let loud = level[n.a..to].iter().copied().fold(f64::MIN, f64::max);
+    let early = n.a..(n.a + n.b).div_ceil(2).min(n.a + (0.2 / hop) as usize);
+    let within = |db: f64| early.clone().find(|&j| level[j] >= loud - db).unwrap_or(n.a);
+    let rise = |j: usize| level[(j + 2).min(level.len() - 1)] - level[j.saturating_sub(2)];
+    let steep = early.clone().max_by(|&i, &j| rise(i).total_cmp(&rise(j))).unwrap_or(n.a);
+    let steep = if loud - level[n.a] > 6.0 { steep } else { n.a };
+    [n.a, within(9.0), within(6.0), within(3.0), steep].map(|j| j as f64 * hop)
+}
+
+const CAUSES: [&str; 8] = [
+    "in place (10 ms)",
+    "consonant: the note starts before its vowel, or after",
+    "waited: the note before it had not ended",
+    "went to another written note",
+    "left where it was sung",
+    "taken for a piece of the note before it",
+    "something else",
+    "no note starts within 100 ms of it",
+];
+
+/// Milliseconds: how many, the median, nine in ten, the worst, share over 50.
+fn spread_of(off: &[f64]) -> String {
+    let mut v: Vec<f64> = off.iter().map(|x| 1000.0 * x.abs()).collect();
+    v.sort_by(f64::total_cmp);
+    if v.is_empty() {
+        return format!("{:>5}", 0);
+    }
+    let at = |q: f64| v[((q * v.len() as f64) as usize).min(v.len() - 1)];
+    let over = 100.0 * v.iter().filter(|x| **x > 50.0).count() as f64 / v.len() as f64;
+    format!("{:>5} {:>6.0} {:>6.0} {:>6.0} {:>6.1}", v.len(), at(0.5), at(0.9), v[v.len() - 1], over)
+}
+
+/// How far off the singers are, and whether they sing something else.
+const WAYS: [(&str, f64, bool); 4] = [
+    ("in time", 0.0, false),
+    ("about 40 ms off", 0.04, false),
+    ("about 80 ms off", 0.08, false),
+    ("about 40 ms off, one note in ten not written, one in ten written twice", 0.04, true),
+];
+
+/// Where a heard note's pitch goes. The marked note it is sung over for at
+/// least half its length says what is right.
+#[derive(Clone, Default)]
+struct Pitches {
+    heard: usize,
+    right: usize,
+    /// As sung.
+    kept: usize,
+    /// Under 100 ms and slurred: moves with its neighbours.
+    glides: usize,
+    /// To a wrong pitch, by 1, 2, 3 and more semitones.
+    wrong: [usize; 4],
+}
+
+impl Pitches {
+    fn wrongs(&self) -> usize {
+        self.wrong.iter().sum()
+    }
+
+    fn add(&mut self, o: &Pitches) {
+        self.heard += o.heard;
+        self.right += o.right;
+        self.kept += o.kept;
+        self.glides += o.glides;
+        for (a, b) in self.wrong.iter_mut().zip(&o.wrong) {
+            *a += b;
+        }
+    }
+}
+
+/// What the tuner does to melodies that the takes missed.
+#[derive(Default)]
+struct Outcome {
+    /// Per vowel: how it begins, off as sung, off as tuned, why.
+    all: Vec<(char, f64, f64, usize)>,
+    /// Melodies sung, and those with more vowels over 50 ms than as sung.
+    sung: usize,
+    worse: usize,
+    /// Per take, its melodies together: written notes, and those nobody wrote.
+    pitches: Vec<[Pitches; 2]>,
+    /// Notes, and those that stay where they were sung.
+    notes: usize,
+    stay: usize,
+}
+
+impl Outcome {
+    /// Vowels more than 50 ms further from the beat than they were sung.
+    fn away(&self) -> usize {
+        self.all.iter().filter(|v| v.2.abs() > v.1.abs() + 0.05).count()
+    }
+
+    fn pitch(&self) -> [Pitches; 2] {
+        let mut sum: [Pitches; 2] = Default::default();
+        for p in &self.pitches {
+            sum[0].add(&p[0]);
+            sum[1].add(&p[1]);
+        }
+        sum
+    }
+}
+
+/// (The pitches a take goes to don't depend on `timing=`.)
+fn pitches(take: &Take, an: &tune::Analysis, plans: &[tune::Plan], melody: &Melody) -> [Pitches; 2] {
+    let mut both: [Pitches; 2] = Default::default();
+    for (n, plan) in an.notes.iter().zip(plans) {
+        let over = |m: &Sung| n.end.min(m.end) - n.start.max(m.start);
+        let most = (0..take.notes.len()).max_by(|&a, &b| over(&take.notes[a]).total_cmp(&over(&take.notes[b])));
+        let Some(m) = most.filter(|&m| over(&take.notes[m]) >= 0.5 * n.len()) else {
+            continue;
+        };
+        let p = &mut both[melody.of[m].is_none() as usize];
+        p.heard += 1;
+        let off = (plan.to - melody.keys[m]).abs();
+        match plan.why {
+            "glide" => p.glides += 1,
+            "keep" => p.kept += 1,
+            _ if off < 1.0 => p.right += 1,
+            _ => p.wrong[((off / 100.0).round() as usize).clamp(1, 4) - 1] += 1,
+        }
+    }
+    both
+}
+
+fn outcome(takes: &[&Take], heard: &[&tune::Analysis], way: &(&str, f64, bool), scale: bool) -> Outcome {
+    let (spread, other) = (way.1, way.2);
+    let scale = scale.then(|| tune::Scale::parse("chromatic").unwrap());
+    let (mut rng, mut dice) = (Rng::new(7), Rng::new(11));
+    let mut o = Outcome::default();
+    for (take, an) in takes.iter().zip(heard) {
+        let mut of_take: [Pitches; 2] = Default::default();
+        for _ in 0..3 {
+            let melody = missed(take, spread, other, &mut rng, &mut dice);
+            let first = o.all.len();
+            let req = tune::Request {
+                timing: Some(1.0),
+                melody: melody.written.clone(),
+                scale: scale.clone(),
+                ..Default::default()
+            };
+            let (plans, warnings) = tune::plan(an, &req, &|_| 0.5);
+            let both = pitches(take, an, &plans, &melody);
+            of_take[0].add(&both[0]);
+            of_take[1].add(&both[1]);
+            // plan() says which notes had to wait. (A legato note always
+            // starts as the one before ends: that alone says nothing.)
+            let waited = |k: usize| {
+                let start = format!("tune: note {} would start before", k + 1);
+                warnings.iter().any(|w| w.starts_with(&start))
+            };
+            let moved = |k: usize| plans[k].out_start - an.notes[k].start;
+            let is_at = |k: usize, w: &tune::Written| (plans[k].out_start - w.start).abs() <= 0.005;
+            o.notes += plans.len();
+            o.stay += (0..plans.len()).filter(|&k| moved(k).abs() < 1e-6).count();
+            let map = tune::time_map(&an.notes, &plans, 1.0);
+            for (n, of) in take.notes.iter().zip(&melody.of) {
+                let Some(w) = of.map(|i| &melody.written[i]) else {
+                    continue;
+                };
+                let at = vowel(n);
+                let off = map.to_out(at) - w.start;
+                let far = |k: &usize| (an.notes[*k].start - at).abs();
+                let near = (0..an.notes.len()).min_by(|a, b| far(a).total_cmp(&far(b)));
+                let why = match near.filter(|k| far(k) <= 0.1) {
+                    _ if off.abs() <= 0.01 => 0,
+                    None => 7,
+                    Some(k) if is_at(k, w) => 1,
+                    Some(k) if waited(k) => 2,
+                    Some(k) if melody.written.iter().any(|v| is_at(k, v)) => 3,
+                    Some(k) if moved(k).abs() < 1e-6 => 4,
+                    Some(k) if k > 0 && (moved(k) - moved(k - 1)).abs() < 1e-6 => 5,
+                    Some(_) => 6,
+                };
+                o.all.push((n.onset, at - w.start, off, why));
+            }
+            let over = |pick: fn(&(char, f64, f64, usize)) -> f64| {
+                o.all[first..].iter().filter(|v| pick(v).abs() > 0.05).count()
+            };
+            let worse = over(|v| v.2) > over(|v| v.1);
+            o.sung += 1;
+            o.worse += worse as usize;
+        }
+        o.pitches.push(of_take);
+    }
+    o
+}
+
+fn percent(part: usize, all: usize) -> f64 {
+    100.0 * part as f64 / all.max(1) as f64
+}
+
+/// Which pitch the notes go to, and every take by name.
+fn pitch_table(takes: &[Take], heard: &[tune::Analysis]) {
+    let (takes_, heard_): (Vec<&Take>, Vec<&tune::Analysis>) = (takes.iter().collect(), heard.iter().collect());
+    let mut all: Vec<Outcome> = Vec::new();
+    println!("heard notes and the pitch they go to, %, three melodies per take");
+    for scale in [false, true] {
+        println!(
+            "\n  {:<72} {:>6} {:>6} {:>6} {:>6} | {:>6} {:>5} {:>5} {:>5} {:>5}",
+            if scale { "scale=chromatic, the singers are" } else { "no scale=, the singers are" },
+            "heard", "right", "kept", "glide", "wrong", "1", "2", "3", "more"
+        );
+        for way in &WAYS {
+            let o = outcome(&takes_, &heard_, way, scale);
+            for (p, kind) in o.pitch().iter().zip(["", "    of these, the notes that nobody wrote"]) {
+                if p.heard == 0 {
+                    continue;
+                }
+                let of = |n: usize| percent(n, p.heard);
+                println!(
+                    "  {:<72} {:>6} {:>6.1} {:>6.1} {:>6.1} | {:>6.1} {:>5.1} {:>5.1} {:>5.1} {:>5.1}",
+                    if kind.is_empty() { way.0 } else { kind },
+                    p.heard,
+                    of(p.right),
+                    of(p.kept),
+                    of(p.glides),
+                    of(p.wrongs()),
+                    of(p.wrong[0]),
+                    of(p.wrong[1]),
+                    of(p.wrong[2]),
+                    of(p.wrong[3])
+                );
+            }
+            all.push(o);
+        }
+    }
+    println!("\nevery take: written notes heard (three melodies); wrong and kept without a scale, one pair");
+    println!("for each kind of singer above; then wrong with scale=chromatic, one number for each");
+    for (t, take) in takes.iter().enumerate() {
+        let (none, scale) = all.split_at(WAYS.len());
+        let p = |o: &Outcome| (o.pitches[t][0].wrongs(), o.pitches[t][0].kept);
+        let pairs: Vec<String> = none.iter().map(|o| format!("{:>4} {:>4}", p(o).0, p(o).1)).collect();
+        let wrongs: Vec<String> = scale.iter().map(|o| format!("{:>4}", p(o).0)).collect();
+        println!(
+            "  {:<24} {:>5} | {} | {}",
+            take.name,
+            all[0].pitches[t][0].heard,
+            pairs.join(" | "),
+            wrongs.join(" ")
+        );
+    }
+    println!();
+}
+
+/// One melody sung, and what main makes of each heard note.
+struct Case<'a> {
+    way: usize,
+    take: &'a Take,
+    an: &'a tune::Analysis,
+    melody: Melody,
+    req: tune::Request,
+    /// The marked note each heard one is.
+    marked: Vec<Option<usize>>,
+    /// Main: right, wrong or as sung.
+    main: Vec<Option<bool>>,
+}
+
+/// Main's rule: the written note it overlaps most, else the nearest start
+/// within 250 ms.
+fn mains(n: &tune::notes::Note, melody: &[tune::Written]) -> Option<usize> {
+    let (mut best, mut most) = (None, 0.0);
+    for (i, w) in melody.iter().enumerate() {
+        let over = n.end.min(w.end) - n.start.max(w.start);
+        if over > most {
+            (best, most) = (Some(i), over);
+        }
+    }
+    best.or_else(|| {
+        let far = |i: &usize| (melody[*i].start - n.start).abs();
+        (0..melody.len()).filter(|i| far(i) < 0.25).min_by(|a, b| far(a).total_cmp(&far(b)))
+    })
+}
+
+fn cases<'a>(takes: &[&'a Take], heard: &[&'a tune::Analysis]) -> Vec<Case<'a>> {
+    let mut all = Vec::new();
+    for (w, way) in WAYS.iter().enumerate() {
+        let (mut rng, mut dice) = (Rng::new(7), Rng::new(11));
+        for (&take, &an) in takes.iter().zip(heard) {
+            for _ in 0..3 {
+                let melody = missed(take, way.1, way.2, &mut rng, &mut dice);
+                let mark = |n: &tune::notes::Note| {
+                    let over = |m: usize| n.end.min(take.notes[m].end) - n.start.max(take.notes[m].start);
+                    let most = (0..take.notes.len()).max_by(|&a, &b| over(a).total_cmp(&over(b)));
+                    most.filter(|&m| over(m) >= 0.5 * n.len())
+                };
+                let marked: Vec<Option<usize>> = an.notes.iter().map(mark).collect();
+                let main = an
+                    .notes
+                    .iter()
+                    .zip(&marked)
+                    .map(|(n, m)| {
+                        let to = mains(n, &melody.written).map(|i| melody.written[i].cents)?;
+                        m.map(|m| (to - melody.keys[m]).abs() < 1.0)
+                    })
+                    .collect();
+                let req = tune::Request { timing: Some(1.0), melody: melody.written.clone(), ..Default::default() };
+                all.push(Case { way: w, take, an, melody, req, marked, main });
+            }
+        }
+    }
+    all
+}
+
+/// Notes and vowels for each of the four kinds of singer.
+#[derive(Clone, Default)]
+struct Sum {
+    notes: [usize; 4],
+    before: [usize; 4],
+    after: [usize; 4],
+    /// Right on main, as sung now; and wrong on main, not wrong now.
+    left: [usize; 4],
+    gone: [usize; 4],
+    kept: [usize; 4],
+    nobody: usize,
+    nobody_wrong: usize,
+    vowels: [usize; 4],
+    far: [usize; 4],
+    away: usize,
+    worst: [f64; 4],
+    /// Per take and kind of singer: wrong on main and now.
+    takes: std::collections::BTreeMap<(usize, String), (usize, usize)>,
+}
+
+impl Sum {
+    /// What the search makes small. Decided before the first run: a wrong
+    /// pitch counts 1, a right one that is left alone now a half, a vowel
+    /// moved more than 50 ms away from its beat a quarter.
+    fn cost(&self) -> f64 {
+        let sum = |of: &[usize; 4]| of.iter().sum::<usize>() as f64;
+        sum(&self.after) + 0.5 * sum(&self.left) + self.nobody_wrong as f64 + 0.25 * self.away as f64
+    }
+
+    fn worse(&self) -> Vec<String> {
+        let more = self.takes.iter().filter(|(_, n)| n.1 > n.0);
+        more.map(|((w, take), n)| format!("{take} {}: {} to {}", WAYS[*w].0, n.0, n.1)).collect()
+    }
+}
+
+fn weigh(cases: &[Case]) -> Sum {
+    let mut s = Sum::default();
+    for c in cases {
+        let (plans, _) = tune::plan(c.an, &c.req, &|_| 0.5);
+        let w = c.way;
+        let per_take = s.takes.entry((w, c.take.name.clone())).or_default();
+        for (k, plan) in plans.iter().enumerate() {
+            let Some(m) = c.marked[k] else {
+                continue;
+            };
+            let kept = plan.why == "keep";
+            let wrong = !kept && plan.why != "glide" && (plan.to - c.melody.keys[m]).abs() >= 1.0;
+            if c.melody.of[m].is_none() {
+                s.nobody += 1;
+                s.nobody_wrong += wrong as usize;
+                continue;
+            }
+            s.notes[w] += 1;
+            s.after[w] += wrong as usize;
+            s.kept[w] += kept as usize;
+            per_take.1 += wrong as usize;
+            if plan.why == "glide" {
+                continue;
+            }
+            match c.main[k] {
+                Some(true) => s.left[w] += kept as usize,
+                Some(false) => {
+                    s.before[w] += 1;
+                    per_take.0 += 1;
+                    s.gone[w] += !wrong as usize;
+                }
+                None => {}
+            }
+        }
+        let map = tune::time_map(&c.an.notes, &plans, 1.0);
+        for (n, of) in c.take.notes.iter().zip(&c.melody.of) {
+            let Some(i) = of else {
+                continue;
+            };
+            let start = c.melody.written[*i].start;
+            let off = (map.to_out(vowel(n)) - start).abs();
+            s.vowels[w] += 1;
+            s.far[w] += (off > 0.05) as usize;
+            s.away += (off > (vowel(n) - start).abs() + 0.05) as usize;
+            s.worst[w] = s.worst[w].max(1000.0 * off);
+        }
+    }
+    s
+}
+
+const PRICES: [&str; 9] =
+    ["LATE_S", "PROMPT_S", "OFF_CENTS", "WRONG_PITCH", "UNWRITTEN", "UNSUNG", "PIECE", "APART", "CLEAR"];
+/// From, to, step.
+const RANGES: [(f64, f64, f64); 9] = [
+    (0.07, 0.14, 0.01),
+    (0.02, 0.06, 0.01),
+    (35.0, 90.0, 5.0),
+    (2.0, 6.0, 0.5),
+    (3.0, 6.0, 0.25),
+    (1.0, 4.0, 0.25),
+    (0.2, 2.5, 0.1),
+    (0.0, 1.6, 0.2),
+    (0.2, 1.6, 0.1),
+];
+
+fn put(prices: &[f64; 9]) {
+    prices.iter().enumerate().for_each(|(k, v)| tune::follow::set(k, *v));
+}
+
+fn show(name: &str, s: &Sum) {
+    println!("\n{name}: cost {:.0}", s.cost());
+    println!(
+        "  {:<72} {:>6} | {:>5} {:>5} {:>5} | {:>5} {:>5} | {:>6} {:>6} {:>6}",
+        "the singers are", "notes", "main", "wrong", "gone", "left", "kept", "vowels", ">50 %", "worst"
+    );
+    for (w, way) in WAYS.iter().enumerate() {
+        println!(
+            "  {:<72} {:>6} | {:>5} {:>5} {:>5} | {:>5} {:>5} | {:>6} {:>6.1} {:>6.0}",
+            way.0,
+            s.notes[w],
+            s.before[w],
+            s.after[w],
+            s.gone[w],
+            s.left[w],
+            s.kept[w],
+            s.vowels[w],
+            percent(s.far[w], s.vowels[w]),
+            s.worst[w]
+        );
+    }
+    println!("  nobody wrote: {} notes, {} to a wrong pitch; vowels moved away: {}", s.nobody, s.nobody_wrong, s.away);
+    let worse = s.worse();
+    println!("  takes with more wrong notes than on main: {}  {}", worse.len(), worse.join("; "));
+}
+
+fn search(takes: &[Take]) {
+    let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    let half = |first: usize| -> (Vec<&Take>, Vec<&tune::Analysis>) {
+        (takes.iter().skip(first).step_by(2).collect(), heard.iter().skip(first).step_by(2).collect())
+    };
+    let (odd, even) = (half(0), half(1));
+    let (odd, even) = (cases(&odd.0, &odd.1), cases(&even.0, &even.1));
+    println!("main: wrong pitch on main; wrong: now; gone: of main's, not wrong any more;");
+    println!("left: right on main and as sung now; kept: all as sung; vowels: with timing=1");
+    println!("\n=== takes 1, 3, 5 ...: the prices in the code, and each new idea by itself");
+    for (name, on) in [
+        ("none of the three", [0.0, 0.0, 0.0]),
+        ("the singer's lateness", [1.0, 0.0, 0.0]),
+        ("the singer's tuning", [0.0, 1.0, 0.0]),
+        ("the next note's start", [0.0, 0.0, 1.0]),
+        ("all three", [1.0, 1.0, 1.0]),
+    ] {
+        on.iter().enumerate().for_each(|(k, v)| tune::follow::set(9 + k, *v));
+        show(name, &weigh(&odd));
+    }
+    let mut dice = Rng::new(3);
+    let mut tried: Vec<(f64, [f64; 9])> = Vec::new();
+    for round in 0..1600 {
+        let mut p = [0.0; 9];
+        for (k, (from, to, step)) in RANGES.iter().enumerate() {
+            let steps = ((to - from) / step).round();
+            // first anywhere; then near one of the best ten
+            let near = (round >= 800).then(|| tried[round % 10].1[k]);
+            let at = match near {
+                Some(v) if dice.unipolar() < 0.7 => ((v - from) / step).round(),
+                Some(v) => ((v - from) / step).round() + (3.0 * dice.bipolar() as f64).round(),
+                None => (steps * dice.unipolar() as f64).round(),
+            };
+            p[k] = from + step * at.clamp(0.0, steps);
+        }
+        put(&p);
+        tried.push((weigh(&odd).cost(), p));
+        if round >= 799 {
+            tried.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+    }
+    println!("\n=== takes 1, 3, 5 ...: the best of 1600 tries, cost and prices");
+    println!("  {:>6} {}", "cost", PRICES.map(|n| format!("{n:>12}")).join(""));
+    let mut last = f64::NAN;
+    for (cost, p) in tried.iter().filter(|t| std::mem::replace(&mut last, t.0) != t.0).take(25) {
+        println!("  {:>6.0} {}", cost, p.map(|v| format!("{v:>12.2}")).join(""));
+    }
+    let best = tried[0].1;
+    put(&best);
+    show("the best one, takes 1, 3, 5 ... (chosen on these)", &weigh(&odd));
+    println!("\n=== takes 2, 4, 6 ...: looked at once, after the choice");
+    show("the same prices, takes 2, 4, 6 ...", &weigh(&even));
+    put(&[f64::NAN; 9]);
+    show("the prices in the code, takes 2, 4, 6 ...", &weigh(&even));
+    println!("\n=== takes 1, 3, 5 ...: from the best one, one price at a time");
+    for (k, name) in PRICES.iter().enumerate() {
+        let (from, to, step) = RANGES[k];
+        for by in [-4.0, -2.0, -1.0, 1.0, 2.0, 4.0] {
+            let v = best[k] + by * step;
+            if v < from - 1e-9 || v > to + 1e-9 {
+                continue;
+            }
+            let mut p = best;
+            p[k] = v;
+            put(&p);
+            let s = weigh(&odd);
+            println!(
+                "  {name:<12} {v:>7.2} cost {:>5.0}  wrong {:?} of {:?}  left {:?}  far {:?}",
+                s.cost(),
+                s.after,
+                s.before,
+                s.left,
+                s.far
+            );
+        }
+    }
+}
+
+/// Every heard note and what becomes of its pitch, for `notes_join.py`.
+fn notes(takes: &[Take]) {
+    let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    println!("way\tscale\ttake\tround\tnote\tstart_s\twritten\twhat\tsung\tto\tkey");
+    for (w, way) in WAYS.iter().enumerate() {
+        for scale in [false, true] {
+            let (mut rng, mut dice) = (Rng::new(7), Rng::new(11));
+            for (take, an) in takes.iter().zip(&heard) {
+                for round in 0..3 {
+                    let melody = missed(take, way.1, way.2, &mut rng, &mut dice);
+                    let req = tune::Request {
+                        timing: Some(1.0),
+                        melody: melody.written.clone(),
+                        scale: scale.then(|| tune::Scale::parse("chromatic").unwrap()),
+                        ..Default::default()
+                    };
+                    let (plans, _) = tune::plan(an, &req, &|_| 0.5);
+                    for (k, (n, plan)) in an.notes.iter().zip(&plans).enumerate() {
+                        let over = |m: usize| n.end.min(take.notes[m].end) - n.start.max(take.notes[m].start);
+                        let most = (0..take.notes.len()).max_by(|&a, &b| over(a).total_cmp(&over(b)));
+                        let Some(m) = most.filter(|&m| over(m) >= 0.5 * n.len()) else {
+                            continue;
+                        };
+                        let what = match plan.why {
+                            "glide" | "keep" => plan.why,
+                            _ if (plan.to - melody.keys[m]).abs() < 1.0 => "right",
+                            _ => "wrong",
+                        };
+                        println!(
+                            "{}\t{}\t{}\t{}\t{}\t{:.3}\t{}\t{}\t{:.0}\t{:.0}\t{:.0}",
+                            w,
+                            scale as u8,
+                            take.name,
+                            round,
+                            k + 1,
+                            n.start,
+                            melody.of[m].is_some() as u8,
+                            what,
+                            n.center,
+                            plan.to,
+                            melody.keys[m]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Vowels with no note start heard within 100 ms: where, and what was heard.
+fn unheard(takes: &[Take]) {
+    println!("take\tvowel_s\tnearest_start_s\toff_ms\tinside_heard_from_s\tto_s\tcents_from_marked_before\tgap_before_ms");
+    for take in takes {
+        let an = tune::analyze(&take.x, take.rate);
+        for (k, n) in take.notes.iter().enumerate() {
+            let at = vowel(n);
+            let off = |h: &tune::notes::Note| h.start - at;
+            let near = an.notes.iter().min_by(|a, b| off(a).abs().total_cmp(&off(b).abs()));
+            if near.map_or(false, |h| off(h).abs() <= 0.1) {
+                continue;
+            }
+            let near = near.map_or("-\t-".into(), |h| format!("{:.3}\t{:+.0}", h.start, 1000.0 * off(h)));
+            let inside = an.notes.iter().find(|h| h.start <= at && at < h.end);
+            let inside = inside.map_or("-\t-".into(), |h| format!("{:.3}\t{:.3}", h.start, h.end));
+            let before = k.checked_sub(1).map(|b| &take.notes[b]);
+            let before = before
+                .map_or("-\t-".into(), |b| format!("{:+.0}\t{:.0}", n.cents - b.cents, 1000.0 * (n.start - b.end)));
+            println!("{}\t{:.3}\t{}\t{}\t{}", take.name, at, near, inside, before);
+        }
+    }
+}
+
+/// Every price a bit lower and a bit higher, one at a time, on every other
+/// take (the first, the third ...): the rest is kept for checking.
+fn sweep(takes: &[Take]) {
+    let some: Vec<&Take> = takes.iter().step_by(2).collect();
+    let heard: Vec<tune::Analysis> = some.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    let heard: Vec<&tune::Analysis> = heard.iter().collect();
+    println!("{} takes, every other one; ms from the beat; ways: 1 40 ms, 2 80 ms, 3 something else", some.len());
+    println!(
+        "{:<20} {:>3} | {:>5} {:>6} {:>6} {:>6} {:>6} | {:>5} {:>5} {:>6} | {:>6} {:>6} {:>6}",
+        "price", "way", "n", "p50", "p90", "worst", ">50 %", "away", "worse", "stay%", "wrong%", "kept%", "chrom."
+    );
+    let tries: [(&str, &[f64]); 9] = [
+        ("as it is", &[0.0]),
+        ("LATE_S", &[0.05, 0.07, 0.15]),
+        ("OFF_CENTS", &[35.0, 80.0]),
+        ("WRONG_PITCH", &[1.5, 5.0]),
+        ("UNWRITTEN", &[2.5, 5.0]),
+        ("UNSUNG", &[2.0, 4.5]),
+        ("PIECE", &[0.5, 2.0]),
+        ("APART", &[0.0, 1.5]),
+        ("CLEAR", &[0.0, 0.5, 2.0, 3.0, 4.0]),
+    ];
+    for (name, values) in tries {
+        for value in values {
+            std::env::set_var(name, value.to_string());
+            for (k, way) in WAYS.iter().enumerate().skip(1) {
+                let o = outcome(&some, &heard, way, false);
+                let chromatic = &outcome(&some, &heard, way, true).pitch()[0];
+                let off: Vec<f64> = o.all.iter().map(|v| v.2).collect();
+                let p = &o.pitch()[0];
+                println!(
+                    "{:<12} {:>7} {:>3} | {} | {:>5} {:>5} {:>6.1} | {:>6.1} {:>6.1} {:>6.1}",
+                    name,
+                    value,
+                    k,
+                    spread_of(&off),
+                    o.away(),
+                    o.worse,
+                    percent(o.stay, o.notes),
+                    percent(p.wrongs(), p.heard),
+                    percent(p.kept, p.heard),
+                    percent(chromatic.wrongs(), chromatic.heard)
+                );
+            }
+            std::env::remove_var(name);
+        }
+    }
+}
+
+fn timing(takes: &[Take]) {
+    let heard: Vec<tune::Analysis> = takes.iter().map(|t| tune::analyze(&t.x, t.rate)).collect();
+    pitch_table(takes, &heard);
+    // (the last column: the share of all vowels more than 50 ms off)
+    println!(
+        "{:<46} {:>5} {:>6} {:>6} {:>6} {:>6} {:>6}",
+        "ms from the beat", "n", "p50", "p90", "worst", ">50 %", "of all"
+    );
+    for way in WAYS.iter().skip(1) {
+        let name = way.0;
+        let o = outcome(&takes.iter().collect::<Vec<_>>(), &heard.iter().collect::<Vec<_>>(), way, false);
+        let (all, sung, worse) = (&o.all, o.sung, o.worse);
+        let of = |pick: &dyn Fn(&(char, f64, f64, usize)) -> Option<f64>| -> String {
+            spread_of(&all.iter().filter_map(|v| pick(v)).collect::<Vec<_>>())
+        };
+        println!("\nsung {name}");
+        println!("  {:<44} {}", "as sung", of(&|v| Some(v.1)));
+        println!("  {:<44} {}", "timing=1", of(&|v| Some(v.2)));
+        println!("  takes with more vowels over 50 ms than as sung: {worse} of {sung}");
+        println!("  vowels more than 50 ms further off than as sung: {} of {}", o.away(), all.len());
+        println!("  notes that stay where they were sung: {} of {}", o.stay, o.notes);
+        let late = |v: &&(char, f64, f64, usize)| v.2.abs() > 0.05;
+        let bad = all.iter().filter(late).count().max(1);
+        for (i, cause) in CAUSES.iter().enumerate() {
+            let part = all.iter().filter(late).filter(|v| v.3 == i).count();
+            let row = of(&|v| (v.3 == i).then_some(v.2));
+            println!("    {:<42.42} {:<33} {:>6.1}", cause, row, 100.0 * part as f64 / bad as f64);
+        }
+        let mut kinds: Vec<char> = all.iter().map(|v| v.0).collect();
+        kinds.sort();
+        kinds.dedup();
+        for kind in kinds {
+            println!("    begins with {:<30} {}", kind, of(&|v| (v.0 == kind).then_some(v.2)));
+        }
+    }
+    println!("\nwhere the vowel starts, by five guesses (vowels with a note within 100 ms)");
+    let mut found: Vec<(char, [f64; 5])> = Vec::new();
+    for (take, an) in takes.iter().zip(&heard) {
+        for n in &take.notes {
+            let off = |k: &tune::notes::Note| (k.start - vowel(n)).abs();
+            let near = an.notes.iter().min_by(|a, b| off(a).total_cmp(&off(b)));
+            if let Some(k) = near.filter(|k| off(k) <= 0.1) {
+                found.push((n.onset, guesses(an, k).map(|t| t - vowel(n))));
+            }
+        }
+    }
+    let mut kinds: Vec<char> = found.iter().map(|v| v.0).collect();
+    kinds.sort();
+    kinds.dedup();
+    for kind in std::iter::once(None).chain(kinds.into_iter().map(Some)) {
+        println!("  {}", kind.map_or("all".to_string(), |c| format!("begins with {c}")));
+        for (i, name) in GUESSES.iter().enumerate() {
+            let off: Vec<f64> =
+                found.iter().filter(|v| kind.map_or(true, |c| v.0 == c)).map(|v| v.1[i]).collect();
+            let mean = 1000.0 * off.iter().sum::<f64>() / off.len().max(1) as f64;
+            println!("    {:<34} {:>+6.0} {}", name, mean, spread_of(&off));
+        }
+    }
+}
+
 fn main() {
-    let paths: Vec<String> = std::env::args().skip(1).collect();
+    let mut paths: Vec<String> = std::env::args().skip(1).collect();
+    let asked = paths.first().filter(|p| p.starts_with("--")).cloned();
+    if asked.is_some() {
+        paths.remove(0);
+    }
     let takes: Vec<Take> = if paths.is_empty() {
         let boxes = [
             voice_box("box, low", 36, 0.12, -2.0),
@@ -443,6 +1206,15 @@ fn main() {
     } else {
         paths.iter().map(|p| recorded(p)).collect()
     };
+    match asked.as_deref() {
+        Some("--timing") => return timing(&takes),
+        Some("--sweep") => return sweep(&takes),
+        Some("--notes") => return notes(&takes),
+        Some("--search") => return search(&takes),
+        Some("--unheard") => return unheard(&takes),
+        Some(other) => panic!("{other}?"),
+        None => {}
+    }
     println!(
         "{:<14} {:>6} {:>6} {:>6} {:>6} {:>5} {:>5}   {:>4} {:>5} {:>6} {:>6}",
         "take", "50c%", "oct%", "miss%", "false%", "p50", "p95", "sung", "heard", "onset", "+pitch"
