@@ -242,6 +242,14 @@ impl NoteSettings {
     }
 }
 
+/// `grid=0.5`: beats between the lines onsets move to.
+pub fn parse_grid(v: &str) -> Result<f64, String> {
+    v.parse::<f64>()
+        .ok()
+        .filter(|b| (0.0625..=16.0).contains(b))
+        .ok_or_else(|| format!("grid={}: beats between grid lines, 0.0625 to 16", v))
+}
+
 /// `E4`, `E4+12c`, `220hz`, `+1` (semitones), `-30c`, `keep`.
 pub fn parse_pitch_set(v: &str) -> Result<PitchSet, String> {
     if v == "keep" {
@@ -405,8 +413,13 @@ pub struct Written {
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub scale: Option<Scale>,
-    /// 0..1: how far onsets move to the written melody's.
-    pub timing: f64,
+    /// 0..1: how far onsets move to the written melody's, and those with no
+    /// written note to the grid. Not set: 1 with a grid, else 0.
+    pub timing: Option<f64>,
+    /// Grid spacing, beats.
+    pub grid: Option<f64>,
+    /// The grid on the take's clock, seconds (`set_grid`).
+    pub grid_lines: Vec<f64>,
     pub defaults: NoteSettings,
     /// `tune` lines, in order (later ones win).
     pub edits: Vec<(Select, NoteSettings)>,
@@ -451,6 +464,21 @@ impl Request {
         }
         self.edits.push((select, set));
         Ok(())
+    }
+}
+
+impl Request {
+    /// Lay the grid over a take `secs` long that starts on beat `at`.
+    /// `secs_of` is the take's time at a beat of the song.
+    pub fn set_grid(&mut self, at: f64, secs: f64, secs_of: &dyn Fn(f64) -> f64) {
+        let Some(step) = self.grid else { return };
+        let mut k = (at / step).floor();
+        self.grid_lines.clear();
+        // one line past the end, for a last note that is early
+        while self.grid_lines.last().map_or(true, |&t| t < secs) {
+            self.grid_lines.push(secs_of(k * step));
+            k += 1.0;
+        }
     }
 }
 
@@ -543,6 +571,81 @@ fn pull(off: f64, correct: f64) -> f64 {
     }
 }
 
+/// The grid never makes a note longer or shorter than by this factor. With
+/// the attack keeping its speed that holds the vowel within the 0.5 to 2 that
+/// the re-singing is made for.
+const STRETCH: f64 = 1.5;
+
+/// Where every note starts and ends with its onset on the grid, `amount` of
+/// the way, and how many onsets were left where they were sung.
+///
+/// Every line takes the note that starts nearest to it, and the notes between
+/// two such notes move along, so they keep their order and a fast run is not
+/// piled onto one line. A rest takes up the difference (its last 120 ms, the
+/// consonant, stay whole); only legato notes stretch, and one that would
+/// stretch too far leaves its onset, or the next one, where it was sung.
+fn to_grid(notes: &[Note], lines: &[f64], amount: f64) -> (Vec<(f64, f64)>, usize) {
+    let mut taken: Vec<(usize, f64)> = Vec::new(); // (line, onset)
+    for n in notes {
+        let off = |i: usize| (lines[i] - n.start).abs();
+        let next = lines.partition_point(|&t| t < n.start);
+        let near = [next.wrapping_sub(1), next].into_iter().filter(|&i| i < lines.len());
+        let Some(line) = near.min_by(|&a, &b| off(a).total_cmp(&off(b))) else {
+            continue;
+        };
+        match taken.last_mut() {
+            Some((last, onset)) if *last == line => {
+                if off(line) < (lines[line] - *onset).abs() {
+                    *onset = n.start;
+                }
+            }
+            _ => taken.push((line, n.start)),
+        }
+    }
+    let mut map = TimeMap {
+        knots: taken
+            .into_iter()
+            .map(|(line, onset)| (onset + amount * (lines[line] - onset), onset))
+            .collect(),
+    };
+    let mut left = 0;
+    loop {
+        let placed: Vec<(f64, f64)> = notes
+            .iter()
+            .enumerate()
+            .map(|(k, n)| {
+                let start = map.to_out(n.start);
+                let end = match notes.get(k + 1) {
+                    Some(next) if next.joined => map.to_out(next.start),
+                    Some(next) => {
+                        let consonant = (next.start - n.end).min(0.12);
+                        (start + n.len()).min(map.to_out(next.start) - consonant)
+                    }
+                    None => start + n.len(),
+                };
+                (start, end)
+            })
+            .collect();
+        let strained = notes.iter().zip(&placed).position(|(n, p)| {
+            let ratio = (p.1 - p.0) / n.len();
+            !(1.0 / STRETCH..=STRETCH).contains(&ratio)
+        });
+        let Some(k) = strained else {
+            return (placed, left);
+        };
+        // of the two moved onsets around that note, let the further one go
+        let after = map.knots.partition_point(|&(_, t)| t <= notes[k].start);
+        let moved = |i: usize| map.knots.get(i).map_or(0.0, |&(o, t)| (o - t).abs());
+        let before = after.saturating_sub(1);
+        let go = if moved(after) > moved(before) { after } else { before };
+        if moved(go) == 0.0 {
+            return (placed, left);
+        }
+        map.knots[go].0 = map.knots[go].1;
+        left += 1;
+    }
+}
+
 /// Decide every note's plan. `secs_per_beat(take_secs)` is the song's
 /// beat length where the take is at that moment.
 pub fn plan(
@@ -579,6 +682,14 @@ pub fn plan(
             })
         })
         .collect();
+    let timing = req.timing.unwrap_or(if req.grid.is_some() { 1.0 } else { 0.0 });
+    let on_grid = (!req.grid_lines.is_empty()).then(|| to_grid(notes, &req.grid_lines, timing));
+    if let Some((_, left @ 1..)) = on_grid {
+        warnings.push(format!(
+            "tune: {} onsets stay where they were sung: the grid would stretch a note too far",
+            left
+        ));
+    }
     let mut plans = Vec::with_capacity(notes.len());
     for (k, n) in notes.iter().enumerate() {
         let mut s = req.defaults.clone();
@@ -617,15 +728,20 @@ pub fn plan(
             out_start: n.start,
             out_end: n.end,
         });
-        // timing: onsets toward the written melody (first sung note of a written one)
+        // timing: onsets toward the written melody (first sung note of a
+        // written one), or the grid where nothing is written
         let first_of_written = written[k].is_some() && (k == 0 || written[k - 1] != written[k]);
         let p = plans.last_mut().unwrap();
-        if req.timing > 0.0 && first_of_written {
+        if written[k].is_none() {
+            if let Some((placed, _)) = &on_grid {
+                (p.out_start, p.out_end) = placed[k];
+            }
+        } else if timing > 0.0 && first_of_written {
             let w = req.melody[written[k].unwrap()];
-            let d = req.timing * (w.start - n.start);
+            let d = timing * (w.start - n.start);
             p.out_start += d;
             p.out_end += d;
-        } else if req.timing > 0.0 && written[k].is_some() && k > 0 {
+        } else if timing > 0.0 && k > 0 {
             // a later piece of the same written note rides with the first
             let d = plans[k - 1].out_start - notes[k - 1].start;
             plans[k].out_start += d;
@@ -1101,6 +1217,10 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         let mut analysis = analyze(&mono, take.rate);
         analysis.cut(&v.request.cuts);
         let at_s = v.at_s;
+        let secs = take.frames() as f64 / take.rate.max(1) as f64;
+        let mut request = std::mem::take(&mut v.request);
+        request.set_grid(v.at_beat, secs, &|beat| v.secs_of(beat) - at_s);
+        v.request = request;
         let spb = |t: f64| v.secs_per_beat(at_s + t);
         let (plans, warnings) = plan(&analysis, &v.request, &spb);
         let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
@@ -1488,6 +1608,67 @@ mod tests {
         ] {
             assert!(Request::default().read_line(bad).is_err(), "{}", bad);
         }
+    }
+
+    #[test]
+    fn onsets_go_to_the_grid_and_keep_their_order() {
+        // notes at these onsets, 100 ms long, against lines every 0.5 s
+        let an = analyze(&close_pair(24000.0), 24000);
+        let sung = |onsets: &[f64]| -> Analysis {
+            let mut an = an.clone();
+            let mut note = an.notes[0].clone();
+            note.joined = false;
+            an.notes = onsets.iter().map(|&t| Note { start: t, end: t + 0.1, ..note.clone() }).collect();
+            an
+        };
+        let planned = |an: &Analysis, timing: Option<f64>| -> Vec<(f64, f64)> {
+            let mut req = Request { grid: Some(1.0), timing, ..Default::default() };
+            req.set_grid(0.0, 2.2, &|beat| 0.5 * beat);
+            assert_eq!(req.grid_lines, vec![0.0, 0.5, 1.0, 1.5, 2.0, 2.5]);
+            let (plans, warnings) = plan(an, &req, &|_| 0.5);
+            assert!(warnings.is_empty(), "{:?}", warnings);
+            plans.iter().map(|p| (p.out_start, p.out_end)).collect()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // early and late notes land on their lines
+        let an = sung(&[0.03, 0.46, 1.08, 2.2]);
+        let starts: Vec<f64> = planned(&an, None).iter().map(|p| p.0).collect();
+        for (a, b) in starts.iter().zip([0.0, 0.5, 1.0, 2.0]) {
+            assert!(near(*a, b), "{:?}", starts);
+        }
+        // half the way with timing=0.5, none with timing=0
+        assert!(near(planned(&an, Some(0.5))[1].0, 0.48));
+        assert!(near(planned(&an, Some(0.0))[2].0, 1.08));
+        // a run faster than the grid: one note per line, the others between
+        let run = planned(&sung(&[0.02, 0.15, 0.3, 0.45, 0.62]), None);
+        assert!(near(run[0].0, 0.0) && near(run[3].0, 0.5), "{:?}", run);
+        for w in run.windows(2) {
+            assert!(w[0].1 <= w[1].0 + 1e-9, "{:?}", run);
+        }
+        // the rests took it up: every note kept its length
+        assert!(run.iter().all(|p| near(p.1 - p.0, 0.1)), "{:?}", run);
+        // a legato note between a late and an early onset would shrink to
+        // about half: the further onset stays where it was sung
+        let mut held = sung(&[0.28, 1.2]);
+        held.notes[0].end = 1.2;
+        held.notes[1].joined = true;
+        let mut req = Request { grid: Some(1.0), ..Default::default() };
+        req.set_grid(0.0, 1.5, &|beat| 0.5 * beat);
+        let (plans, warnings) = plan(&held, &req, &|_| 0.5);
+        assert!(near(plans[0].out_start, 0.28) && near(plans[1].out_start, 1.0), "{:?}", plans);
+        assert_eq!(warnings.len(), 1, "{:?}", warnings);
+        // in a song: beat 5 is 0.25 s into a take that starts on beat 4.5
+        let rate = 24000.0;
+        let mut x = vec![0.0; (0.2 * rate) as usize];
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let path = std::env::temp_dir().join("patina-tune-grid.wav");
+        let p = path.to_str().unwrap();
+        cli::write_wav(p, &x, &x, rate as u32).unwrap();
+        let text = format!("bpm 120\ntrack lead vocal={} at=4.5 grid=1\n", p);
+        let song = crate::song::parse_song_text(&text).unwrap();
+        let plans = &song.vocals[0].result.as_ref().unwrap().corrected.plans;
+        assert!(near(plans[0].out_start, 0.25), "{:?}", plans);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
