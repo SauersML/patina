@@ -181,6 +181,12 @@ SNAPPY:
   (drum-tone/brightness tilt via Q42/D60); SNAPPY VR9 **10 kΩ(B)** (HF noise
   amount); LEVEL VR8 **50 kΩ(B)**.
 - Waveform (sheet 9): 0.5 V/div, 2 ms/div — pitched decaying tone + noise.
+- **Measured** (37 hits at mixed knob settings, median of the loudest third;
+  J. G:son Berg's TR-909, Freesound pack 1643, CC BY 4.0, from 128 kbps
+  previews): against the 250 Hz octave, the octaves at 500 Hz to 8 kHz lie at
+  −5, −17, −16, −11 and −9 dB. T60 is 0.13 s up to 500 Hz and 0.33 s from
+  1 kHz up. The pitch starts about a third above the shell and is down in
+  20 ms. With SNAPPY down, lines stand at 240 and 361 Hz.
 
 ---
 
