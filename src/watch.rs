@@ -29,7 +29,7 @@
 // from one of its seconds on, or silence. That place stands still, so the new
 // engine comes in as soon as it is ready, after the end of a song as well.
 
-use crate::audition::{channel_of, Audition, RING_S};
+use crate::audition::{channel_of, Audition, PREROLL_S, RING_S};
 use crate::drums::kit_for_channel;
 use crate::keys::{self, HeldKey, Offer, Wheels};
 use crate::physical::{instrument_for_channel, InstrumentKind};
@@ -50,6 +50,9 @@ const LOOK_EVERY: Duration = Duration::from_millis(40);
 /// than a buffer of the sound card and the time FADE_S takes to render.
 const AHEAD_S: f64 = 0.12;
 const FADE_S: f64 = 0.03;
+/// The pre-roll where the window sends a song: somebody waits for it, and with a
+/// second less it is as close to the whole song (docs/performance.md).
+const BEFORE_S: f64 = 2.0;
 /// An engine that has not caught up by then never will.
 const GIVE_UP: Duration = Duration::from_secs(20);
 /// One that comes in at once and is not fetched by then: there is no output.
@@ -532,7 +535,7 @@ impl Watcher {
         let handover = Arc::clone(&self.handover);
         let now = || handover.played.load(Ordering::Relaxed) as f64 / rate;
         let from = same_place(&self.plays.clock, &new.clock, now());
-        let mut take = self.start(song, Some(from))?;
+        let mut take = self.start(song, Some(from), PREROLL_S)?;
         let mut ahead = AHEAD_S;
         loop {
             self.catch_up(&mut take, &new.clock, || now() + ahead)?;
@@ -555,7 +558,7 @@ impl Watcher {
             // (it is over: a new text in the file doesn't start it again)
             new.ends = 0.0;
         }
-        let mut take = self.start(song, from)?;
+        let mut take = self.start(song, from, BEFORE_S)?;
         let there = self.sample_rate as f64 * from.unwrap_or(0.0);
         // (its pre-roll is the time that ends now)
         self.run_to(&mut take, || there, |here, hands| hands.now - (there - here) as i64, Duration::MAX)?;
@@ -586,7 +589,7 @@ impl Watcher {
 
     /// An engine for `song`, a pre-roll before this second of it. Without one,
     /// an engine with its sounds, and nothing that plays them.
-    fn start(&self, mut song: Song, from: Option<f64>) -> Result<Box<Take>, String> {
+    fn start(&self, mut song: Song, from: Option<f64>, preroll: f64) -> Result<Box<Take>, String> {
         let ends = end_seconds(&song);
         if from.is_some_and(|from| from >= ends) {
             return Err(format!("the new text is over after {ends:.1} s, before the place where the music is"));
@@ -595,7 +598,7 @@ impl Watcher {
         let knobs = PARAM_DEFS.iter().map(|d| d.param);
         let free = knobs.filter(|p| !sets.contains(p) && !self.plays.sets.contains(p)).collect();
         let start = if let Some(from) = from {
-            let there = Audition { range: Some(format!("{from}s..")), ..Audition::default() };
+            let there = Audition { range: Some(format!("{from}s..")), preroll, ..Audition::default() };
             from - there.cut(&mut song)?.preroll_s
         } else {
             song.events.retain(|e| e.time <= 0.0 && keys::is_a_setting(&e.kind));
@@ -839,7 +842,7 @@ mod tests {
                 let new = song(new);
                 let clock = new.clock.clone();
                 let from = same_place(&watcher.plays.clock, &clock, 5.0);
-                let mut take = watcher.start(new, Some(from)).unwrap();
+                let mut take = watcher.start(new, Some(from), PREROLL_S).unwrap();
                 watcher.catch_up(&mut take, &clock, || 5.0 + AHEAD_S).unwrap();
                 at = take.at.unwrap();
                 *watcher.handover.to_callback.lock() = Some(take);
@@ -1106,7 +1109,7 @@ mod tests {
     fn a_late_take_goes_back() {
         let watcher = watcher(SONG);
         let clock = watcher.plays.clock.clone();
-        let mut take = watcher.start(song(SONG), Some(0.0)).unwrap();
+        let mut take = watcher.start(song(SONG), Some(0.0), PREROLL_S).unwrap();
         watcher.catch_up(&mut take, &clock, || 0.01).unwrap();
         let mut relay = Relay::new(Arc::clone(&watcher.handover));
         *watcher.handover.to_callback.lock() = Some(take);
