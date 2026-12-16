@@ -550,6 +550,14 @@ impl Oscillator {
         self.last_hz
     }
 
+    /// Whether the wave is the digital circuit's sine and nothing else:
+    /// `lanes::digital_sine` of `phase`, times PROGRAM_V.
+    pub(crate) fn plays_digital_sine(&self) -> bool {
+        self.model == CircuitModel::Digital
+            && self.waveform == Waveform::Sine
+            && self.mix == [0.0; 4]
+    }
+
     /// Where the ramp stands, 0..1.
     pub fn phase(&self) -> f64 {
         self.phase

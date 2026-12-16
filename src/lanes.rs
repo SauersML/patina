@@ -16,6 +16,18 @@
 // the loops that run one value at a time call these too, one lane wide:
 // what a voice sounds like must not depend on how many others play.
 
+/// -cos(2 pi x), `x` in turns (|x| < 2^20), within 1e-6: the digital
+/// circuit's sine for oscillators read several times a sample. Only +, -
+/// and *, no library call.
+#[inline(always)]
+pub(crate) fn digital_sine(x: f32) -> f32 {
+    const SHIFT: f32 = 12_582_912.0; // 1.5 * 2^23: adding it rounds to a whole turn
+    let r = x - ((x + SHIFT) - SHIFT);
+    let q = r.abs() - 0.25;
+    let z = q * q;
+    (((-70.993_43 * z + 81.340_767) * z - 41.337_143) * z + 6.283_164) * q
+}
+
 /// 2^(i/32) as bits, less i/32 in the exponent field (glibc's
 /// `__exp2f_data.tab`): adding k << 47 to entry k % 32 gives 2^(k/32).
 const EXP_TABLE: [u64; 32] = [
@@ -234,6 +246,16 @@ mod tests {
                 let want = x[k].exp();
                 assert!(agree(y[k], want), "exp({:e}): {:e} vs {want:e}", x[k], y[k]);
             }
+        }
+    }
+
+    #[test]
+    fn digital_sine_is_a_sine_to_a_millionth() {
+        for i in -500_000..=500_000 {
+            let x = i as f32 * 1e-5;
+            let want = -(std::f64::consts::TAU * x as f64).cos();
+            let got = super::digital_sine(x);
+            assert!((got as f64 - want).abs() < 1e-6 && got.abs() <= 1.0, "{x}: {got} for {want}");
         }
     }
 

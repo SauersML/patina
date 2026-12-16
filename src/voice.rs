@@ -1,6 +1,7 @@
 use crate::envelope::Envelope;
 use crate::filter::LadderFilter;
 use crate::hpf::HighPassLadder;
+use crate::lanes::digital_sine;
 use crate::oscillator::{CircuitModel, Oscillator, Waveform, PROGRAM_V};
 use crate::shaper::{Shaper, ShaperMode};
 use crate::sources::{NoiseMode, NoiseOsc, SuperSaw};
@@ -1191,9 +1192,14 @@ impl Voice {
         };
         let o2_heard =
             self.osc_level[0] > 0.0 || self.fm_amount > 1e-4 || self.ring_amount > 1e-4 || self.pm.now[0] != 0.0;
-        let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard, false);
+        // (a pure modulator's sine comes from `digital_sine`, like osc 1's)
+        let pure2 = self.pm.on && o2_heard && self.oscs[1].plays_digital_sine();
+        let o2 = self.oscs[1].step(self.common_drift, pitch_mult, pulse_width, sync, o2_heard && !pure2, false);
+        let o2 = if pure2 { digital_sine(self.oscs[1].phase() as f32) * PROGRAM_V } else { o2 };
         let o3_heard = self.osc_level[1] > 0.0 || self.pm.now[1] != 0.0;
-        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard, false);
+        let pure3 = self.pm.on && o3_heard && self.oscs[2].plays_digital_sine();
+        let o3 = self.oscs[2].step(self.common_drift, pitch_mult, pulse_width, None, o3_heard && !pure3, false);
+        let o3 = if pure3 { digital_sine(self.oscs[2].phase() as f32) * PROGRAM_V } else { o3 };
         self.prev_osc2 = (o2 / (0.9 * PROGRAM_V)).clamp(-1.0, 1.0);
         // Phase modulation: oscillator 1's ramp read as a sine, its phase
         // moved by this step's modulators. The ramp itself runs on
@@ -1201,8 +1207,8 @@ impl Voice {
         // (`osc_fm` bends the pitch, and its mean lags a fast wobble).
         let o1 = if self.pm.on {
             let push = (self.pm.now[0] * o2 + self.pm.now[1] * o3) / PROGRAM_V;
-            let turn = std::f32::consts::TAU * self.oscs[0].phase() as f32;
-            -(turn + push).cos() * PROGRAM_V * self.osc1_level
+            let turns = self.oscs[0].phase() as f32 + push * (1.0 / std::f32::consts::TAU);
+            digital_sine(turns) * PROGRAM_V * self.osc1_level
         } else {
             o1
         };
