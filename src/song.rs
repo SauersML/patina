@@ -292,8 +292,10 @@
 //
 // Automation tracks ramp a synth parameter through breakpoints:
 //
-//   automate cutoff
+//   automate cutoff       # a voice knob with no track name plays every
 //     400 8000:16@exp R:8 400:4@smooth
+//                         # synth track that has no patch= and no lane of
+//                         # its own for it (`automate lead.cutoff`)
 //
 //   automate bpm          # the tempo itself is a lane: ritardando,
 //     170 90:16@smooth    # accelerando, half-time snaps — beats keep
@@ -1824,6 +1826,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     // Per-track patches: channel N+1 = channels[N]; channel 0 = the panel
     let mut channels: Vec<ParamValues> = Vec::new();
     let mut track_channels: Vec<(String, u16)> = Vec::new();
+    // The synth tracks without a `patch=`, by channel
+    let mut bare: Vec<u16> = Vec::new();
     // `automate bpm` breakpoints, kept in beat-space until the end
     let mut tempo_lane: Vec<(f64, AutoToken)> = Vec::new();
     let mut vox_wav: Option<(Vec<f32>, u32)> = None;
@@ -3183,6 +3187,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 if channel == 0 {
                     channels.push(ParamValues::default());
                     channel = channels.len() as u16;
+                    bare.push(channel);
                 }
                 if track_tuning.is_some() && crate::drums::kit_for_channel(channel).is_some() {
                     return Err(err("a kit track plays drum voices, not pitches: no tuning=".into()));
@@ -4027,6 +4032,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
     if events.is_empty() && vocal_specs.is_empty() {
         return Err("song contains no events".into());
     }
+    share_panel_lanes(&mut events, &bare);
 
     // wav_at: the vox recording (and its pitch curve) starts playing at
     // the first vox note-on — an implicit anchor that once let a removed
@@ -4646,6 +4652,33 @@ fn param_event(param: Param, value: f32, channel: u16) -> EventKind {
         value: value.clamp(lo, hi),
         channel,
     }
+}
+
+/// A voice knob's lane with no track name (`automate cutoff`) turns the
+/// panel, and no track plays on the panel's channel. The `bare` tracks,
+/// whose sound such lanes describe, play it too, each on its own channel,
+/// unless the track has a lane of its own for that knob.
+fn share_panel_lanes(events: &mut Vec<RawEvent>, bare: &[u16]) {
+    let mut own: Vec<(u16, Param)> = Vec::new();
+    for (_, _, kind) in events.iter() {
+        if let &EventKind::Param { param, channel, .. } = kind {
+            if bare.contains(&channel) && !own.contains(&(channel, param)) {
+                own.push((channel, param));
+            }
+        }
+    }
+    let mut shared: Vec<RawEvent> = Vec::new();
+    for (beat, rank, kind) in events.iter() {
+        if let &EventKind::Param { param, value, channel: 0 } = kind {
+            if param.is_voice() {
+                let takes = bare.iter().filter(|&&c| !own.contains(&(c, param)));
+                shared.extend(takes.map(|&c| (*beat, *rank, param_event(param, value, c))));
+            }
+        }
+    }
+    // First, so that a track's own `osc2_wave` still comes after a
+    // `waveform` for everybody, which sets all three oscillators
+    events.splice(0..0, shared);
 }
 
 /// One key cannot be held twice: striking it again ends the earlier press.
