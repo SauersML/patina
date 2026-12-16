@@ -267,7 +267,10 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
     writeln!(w, "  }},")?;
     writeln!(w, "  \"events\": [")?;
     let n = song.events.len();
-    for (i, e) in song.events.iter().enumerate() {
+    // (what goes through a worn tape is sent before the moment it is heard)
+    let mut events: Vec<_> = song.events.iter().map(|e| (crate::worn::written(&song.mix, e), e)).collect();
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (i, (at, e)) in events.into_iter().enumerate() {
         let body = match &e.kind {
             crate::song::EventKind::NoteOn {
                 note,
@@ -327,7 +330,7 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
             ),
         };
         let comma = if i + 1 < n { "," } else { "" };
-        writeln!(w, "    {{\"t\":{:.6},{}}}{}", e.time, body, comma)?;
+        writeln!(w, "    {{\"t\":{:.6},{}}}{}", at, body, comma)?;
     }
     writeln!(w, "  ]")?;
     writeln!(w, "}}")?;

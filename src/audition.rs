@@ -35,6 +35,7 @@ use crate::physical::{instrument_for_channel, INSTRUMENT_CHANNEL_BASE};
 use crate::song::{EventKind, Param, Song, SongEvent};
 use crate::voice_manager::{bus_for_channel, MIX_CHANNEL};
 use crate::vox::VOX_CHANNEL;
+use crate::worn::written;
 use std::collections::{HashMap, HashSet};
 
 /// Pre-roll, seconds, unless `--preroll` says otherwise. docs/performance.md
@@ -335,6 +336,8 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         song.events.iter().map(SongEvent::at).fold(0.0, f64::max) + song.tail_seconds
     }) - p;
     let events = std::mem::take(&mut song.events);
+    // (a hit that goes through a worn tape is sent before the bar line it is on)
+    let mix = &song.mix;
     if p <= 0.0 {
         song.events = events;
     } else {
@@ -346,7 +349,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         };
         let mut lead_from = p;
         let mut down: HashMap<(u16, u8), f64> = HashMap::new();
-        for e in events.iter().take_while(|e| e.time < p) {
+        for e in events.iter().filter(|e| written(mix, e) < p) {
             match e.kind {
                 EventKind::NoteOn { note, channel, .. } if deck(channel) => {
                     down.insert((channel, note), e.time);
@@ -392,11 +395,12 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         // the syllable the voice is on, and whether its note has begun
         let mut sung: Option<(EventKind, bool)> = None;
         for mut e in events {
-            if e.time >= p {
-                if to.is_some_and(|t| e.at() >= t) {
+            let on = written(mix, &e);
+            if on >= p {
+                if to.is_some_and(|t| e.at() + (on - e.time) >= t) {
                     continue;
                 }
-                e.time -= p;
+                e.time = (e.time - p).max(0.0);
                 later.push(e);
                 continue;
             }
@@ -493,7 +497,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         song.events = now.into_iter().map(|kind| SongEvent { time: 0.0, kind }).chain(later).collect();
     }
     if to.is_some() {
-        song.events.retain(|e| e.at() < total);
+        song.events.retain(|e| e.at() + (written(mix, e) - e.time) < total);
     }
     let last = song.events.iter().map(SongEvent::at).fold(0.0, f64::max);
     song.tail_seconds = (total - last).max(0.0);

@@ -27,7 +27,8 @@
 // its travel. How late follows from the largest `wow` and `flutter` the song
 // asks of it, and `even_out` sends the notes of its tracks that much earlier,
 // so everything stays on the beat. Only a note in the song's first instant
-// cannot be sent earlier, and comes up to 27 ms late.
+// cannot be sent earlier, and comes up to 27 ms late. Whoever wants to know
+// where a note was written, and not when it is sent, asks `written`.
 //
 // What listens to the track ahead of its tape hears it that much early: a strip
 // ducked by its notes, a string excited by it. What reaches it ahead of the
@@ -37,7 +38,7 @@
 
 use crate::rng::{seed, Rng};
 use crate::smoothing::{approach, flush, one_pole};
-use crate::song::{EventKind, Param, Song};
+use crate::song::{EventKind, Param, Song, SongEvent, SongMix};
 use std::collections::BTreeMap;
 use std::f32::consts::{PI, TAU};
 
@@ -131,10 +132,15 @@ impl Sway {
 }
 
 /// Seconds until the next of something that comes by chance: `least`, and
-/// `more` on average after that. (Bounded, so that counting it down by one
-/// sample never gets lost in a float.)
+/// `more` on average after that.
 fn chance(rng: &mut Rng, least: f32, more: f32) -> f32 {
-    (least - more * (1.0 - rng.unipolar()).ln()).min(40.0)
+    least - more * (1.0 - rng.unipolar()).ln()
+}
+
+/// A wait of so many seconds, to be counted down by one a sample. (From 2^24
+/// on, one less is the same float, and the wait would never end.)
+fn wait(seconds: f32, sample_rate: f32) -> f32 {
+    (seconds * sample_rate).clamp(1.0, 16e6)
 }
 
 fn ease(x: f32) -> f32 {
@@ -170,7 +176,7 @@ impl Slip {
         } else if self.at < self.drag + self.recover {
             self.depth * (1.0 - ease((self.at - self.drag) / self.recover))
         } else {
-            self.wait = (chance(rng, 4.0, 8.0) * sample_rate).max(1.0);
+            self.wait = wait(chance(rng, 4.0, 8.0), sample_rate);
             0.0
         }
     }
@@ -291,7 +297,7 @@ impl Worn {
             loss: [[0.0; 2]; 2],
             lift: 0.0,
             lift_to: 0.0,
-            lift_left: chance(&mut rng, 0.5, 6.0) * sample_rate,
+            lift_left: wait(chance(&mut rng, 0.5, 6.0), sample_rate),
             lift_k: approach(0.004, sample_rate),
             rng,
             noise: Rng::new(own.next_u32()),
@@ -397,17 +403,19 @@ impl Worn {
                 self.lift_to = age.sqrt() * self.rng.range(0.15, 0.7);
                 self.rng.range(0.01, 0.07)
             };
-            self.lift_left = seconds * self.sample_rate;
+            self.lift_left = wait(seconds, self.sample_rate);
         }
         self.lift = flush(self.lift + self.lift_k * (self.lift_to - self.lift));
-        let gap = age * WORN_UM + self.lift * LIFT_UM;
+        // (a tape in the air comes down before the knob is at 0, or it would be cut short)
+        let lift = self.lift * (20.0 * age).min(1.0);
+        let gap = age * WORN_UM + lift * LIFT_UM;
         if (gap - self.gap_um).abs() > 1e-3 {
             self.gap_um = gap;
             // Two poles, one either side of v / 2 pi d, where 8.7 dB are gone
             let f = TAPE_UM_S / (TAU * gap);
             self.loss_k = [0.55, 2.2].map(|at| one_pole(at * f, self.sample_rate));
         }
-        let level = (1.0 - 0.75 * self.lift) * (1.0 + 0.06 * age * self.coat.next(&mut self.rng));
+        let level = (1.0 - 0.75 * lift) * (1.0 + 0.06 * age * self.coat.next(&mut self.rng));
         let mut y = x;
         for (stage, k) in self.loss.iter_mut().zip(self.loss_k) {
             for (state, y) in stage.iter_mut().zip(&mut y) {
@@ -499,6 +507,39 @@ fn plays(kind: &EventKind) -> Option<u16> {
     }
 }
 
+/// How late the machine on `channel` plays, seconds.
+fn late(mix: &SongMix, channel: u16) -> f64 {
+    mix.worn.iter().find(|w| w.0 == channel).map_or(0.0, |w| seconds(w.1))
+}
+
+/// How late the one on its bus does.
+fn bus_late(mix: &SongMix, channel: u16) -> f64 {
+    let buses = mix.buses.iter().filter(|b| b.1.contains(&channel));
+    buses.map(|b| late(mix, b.0)).fold(0.0, f64::max)
+}
+
+/// How much earlier than written `even_out` sends such an event.
+fn early(mix: &SongMix, kind: &EventKind) -> f64 {
+    match *kind {
+        EventKind::Param { param, channel, .. } if is_behind(param) => bus_late(mix, channel),
+        EventKind::Param { channel, .. } => late(mix, channel) + bus_late(mix, channel),
+        EventKind::DuckHit { channel } => bus_late(mix, channel),
+        EventKind::Clock { .. } => 0.0,
+        _ => plays(kind).map_or(0.0, |channel| late(mix, channel) + bus_late(mix, channel)),
+    }
+}
+
+/// When `e` would be sent if no tape were late: `e.time`, but for what goes through
+/// one. (A hair later than written and not before it, so that a note on a bar line
+/// doesn't count as the bar before. A strip's knobs set by the time of its first note
+/// went out with that note, and stay there.)
+pub(crate) fn written(mix: &SongMix, e: &SongEvent) -> f64 {
+    match early(mix, &e.kind) {
+        early if early > 0.0 && e.time > 0.0 => e.time + early + 1e-9,
+        _ => e.time,
+    }
+}
+
 /// Find the song's machines, and send what plays on each earlier by as much as
 /// it plays late: the track's notes and its instrument's knobs, and for a bus
 /// everything its tracks do. The strip behind the tape stays where it is, but
@@ -521,14 +562,11 @@ pub(crate) fn even_out(song: &mut Song) {
         }
     }
     song.mix.worn = most.iter().map(|(&channel, &[wow, flutter])| (channel, steps(wow, flutter))).collect();
-    let late = |channel: u16| song.mix.worn.iter().find(|w| w.0 == channel).map_or(0.0, |w| seconds(w.1));
-    let bus = |channel: u16| {
-        let buses = song.mix.buses.iter().filter(|(_, tracks)| tracks.contains(&channel));
-        buses.map(|&(bus, _)| late(bus)).fold(0.0, f64::max)
-    };
     if song.mix.worn.iter().all(|w| w.1 == 0) {
         return;
     }
+    let last = |song: &Song| song.events.iter().map(SongEvent::at).fold(0.0, f64::max);
+    let end = last(song) + song.tail_seconds;
     // When each strip first hears something, as written
     let mut first: BTreeMap<u16, f64> = BTreeMap::new();
     for e in &song.events {
@@ -540,20 +578,22 @@ pub(crate) fn even_out(song: &mut Song) {
         }
     }
     for e in &mut song.events {
-        let earlier = match e.kind {
-            EventKind::Param { param, channel, .. } if is_behind(param) => {
-                let before = first.get(&channel).is_some_and(|first| e.time <= *first);
-                bus(channel) + if before { late(channel) } else { 0.0 }
+        let mut earlier = early(&song.mix, &e.kind);
+        if let EventKind::Param { param, channel, .. } = e.kind {
+            if is_behind(param) && first.get(&channel).is_some_and(|first| e.time <= *first) {
+                earlier += late(&song.mix, channel);
             }
-            EventKind::Param { channel, .. } => late(channel) + bus(channel),
-            EventKind::DuckHit { channel } => bus(channel),
-            EventKind::Clock { .. } => 0.0,
-            _ => plays(&e.kind).map_or(0.0, |channel| late(channel) + bus(channel)),
-        };
+        }
         e.time = (e.time - earlier).max(0.0);
     }
     // (stable: what one track does at one moment keeps its order)
     song.events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    // The song is as long as it was, also when its last note went out early
+    let sent = last(song);
+    song.tail_seconds = end - sent;
+    if sent + song.tail_seconds < end {
+        song.tail_seconds += end * f64::EPSILON;
+    }
 }
 
 #[cfg(test)]
@@ -806,6 +846,78 @@ mod tests {
         assert_eq!((plain.len(), taped.len()), (2, 2));
         for (a, b) in plain.iter().zip(&taped) {
             assert!(a.abs_diff(*b) < 30, "{plain:?} {taped:?}");
+        }
+    }
+
+    /// The hit on the bar line a render starts at is sent before it, and still
+    /// belongs to it; the one on the line where it stops doesn't.
+    #[test]
+    fn a_part_of_the_song_keeps_its_first_hit() {
+        let song = "bpm 120\ntail 0\nautomate reverb_wet\n0\ntrack beat kit=909\n(BD:1 RS CH RS)x3\n\
+                    track pad duck=0.5 duck_at=0,4,8\nC3:12\n";
+        let part = |tape: &str, bus: &str, range: &str, preroll: f64| -> (Vec<(i64, String)>, f64) {
+            let text = song.replace("kit=909", &format!("kit=909 {tape}")) + bus;
+            let mut song = parse_song_text(&text).unwrap();
+            let part = crate::audition::Audition { range: Some(range.into()), preroll, ..Default::default() };
+            part.cut(&mut song).unwrap();
+            let hits = song.events.iter().filter(|e| {
+                matches!(e.kind, EventKind::DuckHit { .. } | EventKind::NoteOn { channel: crate::drums::DRUM_CHANNEL, .. })
+            });
+            // (milliseconds; at the start they are sent as soon as they can be)
+            let mut hits: Vec<_> = hits
+                .map(|e| ((written(&song.mix, e) * 1e3).round() as i64, format!("{:?}", e.kind)))
+                .collect();
+            hits.sort();
+            let last = song.events.iter().map(SongEvent::at).fold(0.0, f64::max);
+            (hits, last + song.tail_seconds)
+        };
+        for (range, preroll) in [("4..8", 0.0), ("4..8", 1.0), ("0..4", 0.0), ("8..", 0.0), ("4..8", 0.75)] {
+            let (plain, length) = part("", "", range, preroll);
+            assert!(plain.len() >= 5, "{plain:?}");
+            for (tape, bus) in [("wow=0.4", ""), ("", "bus old tracks=beat,pad wow=0.4\n")] {
+                let (taped, long) = part(tape, bus, range, preroll);
+                assert_eq!(plain, taped, "{range} after {preroll} s, {tape} {bus}");
+                assert!((length - long).abs() < 1e-9, "{range}: {length} s, taped {long}");
+            }
+        }
+    }
+
+    /// Four bars stay four bars, to the sample, also when a taped note ends them.
+    #[test]
+    fn a_taped_song_is_as_long_as_before() {
+        for bpm in [97, 120, 133, 156, 171] {
+            let frames = |tape: &str| {
+                let text = format!("bpm {bpm}\ntail 0\ntrack pad {tape}\n(C4 E4 G4 E4)x4\n");
+                crate::song::offline_frames(&parse_song_text(&text).unwrap(), SR)
+            };
+            assert_eq!(frames(""), frames("wow=0.6 flutter=0.2"), "at {bpm} bpm");
+        }
+    }
+
+    /// `age` goes to 0 while the tape is off the head: it comes down on the way.
+    #[test]
+    fn age_turned_out_in_a_drop_out_makes_no_step() {
+        let mut m = machine(6, &[(Param::TrackAge, 0.5)]);
+        (m.lift, m.lift_to, m.lift_left) = (0.5, 0.5, 1e6);
+        let mut before = (0..4800).map(|_| m.process(1.0, 1.0).0).last().unwrap();
+        assert!(before < 0.7, "the tape is not off the head: {before}");
+        m.set(Param::TrackAge, 0.0);
+        for n in 0..24_000 {
+            let now = m.process(1.0, 1.0).0;
+            assert!((now - before).abs() < 2e-3, "a step from {before} to {now} after {n} samples");
+            before = now;
+        }
+        assert_eq!(before, 1.0);
+    }
+
+    /// At every rate the longest wait ends.
+    #[test]
+    fn a_wait_can_be_counted_down() {
+        for rate in [8_000.0, 48_000.0, 192_000.0, 768_000.0f32] {
+            for seconds in [0.0, 0.01, 12.0, 500.0] {
+                let wait = wait(seconds, rate);
+                assert!(wait >= 1.0 && wait - 1.0 < wait, "{seconds} s at {rate} Hz");
+            }
         }
     }
 
