@@ -429,13 +429,17 @@ impl Player {
             self.release(vm, i);
             self.slots[i].id = None;
         }
-        let sounding = |i: usize| {
-            let own = OSC_CHANNEL_BASE + i as u16;
-            (self.slots[i].sung && self.slots[i].held)
-                || vm.voices.iter().any(|v| v.is_active() && v.channel() == own)
-        };
+        // (one look through the cards for all of them: when the sound is back
+        // after a gap, a thousand notes may take their voices in one block)
+        let mut sounding = self.slots.map(|s| s.sung && s.held);
+        for v in vm.voices.iter().filter(|v| v.is_active()) {
+            let own = v.channel().checked_sub(OSC_CHANNEL_BASE);
+            if let Some(own) = own.and_then(|i| sounding.get_mut(i as usize)) {
+                *own = true;
+            }
+        }
         let i = (0..OSC_VOICES)
-            .min_by_key(|&i| (sounding(i), self.slots[i].claimed))
+            .min_by_key(|&i| (sounding[i], self.slots[i].claimed))
             .unwrap_or(0);
         self.release(vm, i);
         self.claims += 1;
