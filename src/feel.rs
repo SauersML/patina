@@ -2835,13 +2835,14 @@ mod tests {
         let (iv, frac) = regular_interval(&t).unwrap();
         assert!((iv - 60.0 / 140.0).abs() < 0.0002, "spacing {iv}: {t:?}");
         assert_eq!(frac, 1.0, "{t:?}");
-        // each spacing within 3 ms: the felt attack wobbles about ±1.5 ms
-        // with the modelled 909's analog drift (its click lands within
-        // 0.4 ms of the beat in the raw bounce)
+        // each spacing within 5 ms: the click's noise differs from hit to
+        // hit and moves the felt start by about 3 ms
         for w in t.windows(2) {
-            assert!((w[1] - w[0] - 60.0 / 140.0).abs() < 0.003, "{w:?}");
+            assert!((w[1] - w[0] - 60.0 / 140.0).abs() < 0.005, "{w:?}");
         }
-        assert!(t[0].abs() < 0.005, "the first kick lands at {}", t[0]);
+        // the drum starts at 262 Hz, over the sub's range, so a body feels
+        // it some 6 ms after the beat
+        assert!(t[0].abs() < 0.010, "the first kick lands at {}", t[0]);
         assert!(felt
             .hits
             .iter()

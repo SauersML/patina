@@ -225,11 +225,12 @@ nine times longer than the field.
   onset carry twice the energy of the 160 ms before (in a band, while the
   whole signal also gains a quarter); two notes beating against a kick's
   tail do not. The hit's time is the earliest, among the signals rising
-  within 20 ms of it, of where the r.m.s. last comes up within 20 dB of
-  its top (or 3 dB over the dip it rose from): the steep front of the
-  attack, within a millisecond or two of the note on a kick alone (the
-  modelled 909's analog drift moves it about ±1.5 ms; over a held sine
-  bass about as strong once weighted, within 15 ms). Per hit: raw peak (m/s², g) in its first 100 ms, Wk peak,
+  on the way to its crest, of where the r.m.s. last comes up within 20 dB
+  of its top (or 3 dB over the dip it rose from): the steep front of the
+  attack, 5 to 10 ms after the note on the modelled 909 kick (its pitch
+  falls from 262 Hz, over the sub's range; over a held sine bass about as
+  strong once weighted, within 20 ms). Per hit: raw peak (m/s², g) in its
+  first 100 ms, Wk peak,
   dominant frequency of its first 160 ms (Hann-windowed DFT, 15-200 Hz,
   parabolic peak), ring-down from the 40 ms envelope's peak to −20 dB
   (extrapolated from the decay rate when the next hit comes first, to at
