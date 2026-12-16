@@ -399,7 +399,9 @@
 // decay, sustain, release, filter_env (octaves, -5..+5), filter_attack,
 // filter_decay, filter_sustain, filter_release, reverb_decay, reverb_wet,
 // chorus_mode (0=off..4=IV, use plain sets), chorus_rate, chorus_depth,
-// tape_wow, tape_flutter, tape_drive, tape_age.
+// tape_wow, tape_flutter, tape_drive, tape_age, tape_azimuth (how many
+// microseconds late the right channel is, -100..100: the head stands askew.
+// Above a few kHz that alone makes a stereo image wide).
 //
 // The echo (echo.rs; a clean stereo delay before the reverb, so repeats
 // sit in the same room as the notes they answer): echo (0..1 insert
