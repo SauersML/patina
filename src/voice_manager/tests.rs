@@ -221,17 +221,15 @@ fn a_broken_sample_stops_at_the_desk() {
 
 /// A send opened or shut under a sounding note glides like the fader (it
 /// used to jump, and the room rang with the click), and one set before the
-/// first note is there from its first sample.
+/// first note is there from its first sample. On the keys a macro turns it, and
+/// it glides as well.
 #[test]
 fn a_send_glides_under_a_note() {
     use crate::song::Param;
     const TRACK: u16 = 3;
-    let mut vm = VoiceManager::new(48000.0, 8);
-    vm.set_sustain(1.0);
-    vm.set_track_mix(TRACK, Param::ReverbSend, 0.5);
-    vm.note_on_channel(57, 1.0, TRACK);
     // where the echo send stands, read against the reverb's, which stays
     let step = |vm: &mut VoiceManager| {
+        vm.turn_macros();
         let f = vm.desk_next();
         let (dry, room) = (f.left + f.right, f.sends.reverb.0 + f.sends.reverb.1);
         (dry.abs() > 0.05).then(|| {
@@ -239,24 +237,36 @@ fn a_send_glides_under_a_note() {
             0.5 * (f.sends.echo.0 + f.sends.echo.1) / room
         })
     };
-    let mut heard = 0;
-    let mut last = 0.0f32;
-    for (to, samples) in [(0.0, 4800), (1.0, 14400), (0.0, 48000)] {
-        vm.set_track_mix(TRACK, Param::EchoSend, to);
-        let mut since = 0;
-        for _ in 0..samples {
-            since += 1;
-            if let Some(echo) = step(&mut vm) {
-                // (0.001 of the way each sample)
-                assert!((echo - last).abs() < 0.0011 * since as f32, "{last} -> {echo}");
-                last = echo;
-                since = 0;
-                heard += 1;
-            }
+    for channel in [TRACK, 0] {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        match channel {
+            0 => crate::patch::load(&mut vm, "macro room=1 reverb_send=0..0.5\nmacro far echo_send=0..1\n").unwrap(),
+            _ => vm.set_track_mix(channel, Param::ReverbSend, 0.5),
         }
-        assert!((last - to).abs() < 1e-3, "it gets there: {last} for {to}");
+        vm.set_sustain(1.0);
+        vm.note_on_channel(57, 1.0, channel);
+        let mut heard = 0;
+        let mut last = 0.0f32;
+        for (to, samples) in [(0.0, 4800), (1.0, 14400), (0.0, 48000)] {
+            match channel {
+                0 => Param::Macro2.apply(&mut vm, to),
+                _ => vm.set_track_mix(channel, Param::EchoSend, to),
+            }
+            let mut since = 0;
+            for _ in 0..samples {
+                since += 1;
+                if let Some(echo) = step(&mut vm) {
+                    // (0.001 of the way each sample)
+                    assert!((echo - last).abs() < 0.0011 * since as f32, "channel {channel}: {last} -> {echo}");
+                    last = echo;
+                    since = 0;
+                    heard += 1;
+                }
+            }
+            assert!((last - to).abs() < 1e-3, "channel {channel} gets there: {last} for {to}");
+        }
+        assert!(heard > 20000, "channel {channel}: {heard}");
     }
-    assert!(heard > 20000, "{heard}");
 }
 
 /// A send that moves together with a note has all of that note: on the
