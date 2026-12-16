@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use patina::midi_handler::MidiHandler;
 use patina::song;
-use patina::ui::SynthUI;
+use patina::ui::{Doorbell, Seen, SynthUI, AUDIBLE};
 use patina::voice_manager::VoiceManager;
 
 /// How often the MIDI ports are re-scanned for a keyboard plugged in or
@@ -61,11 +61,13 @@ where
     let voice_manager = Arc::new(Mutex::new(engine));
     let midi = MidiHandler::new(Arc::clone(&voice_manager))?;
     let vm_clone = Arc::clone(&voice_manager);
+    let doorbell = Arc::new(Doorbell::default());
+    let (bell, mut seen) = (Arc::clone(&doorbell), None);
 
     let stream = device.build_output_stream(
         config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
-            write_data(data, channels, &vm_clone, player.as_mut())
+            write_data(data, channels, &vm_clone, player.as_mut(), &bell, &mut seen)
         },
         |err| eprintln!("an error occurred on stream: {}", err),
         None,
@@ -96,6 +98,7 @@ where
                 patina::aurora_gpu::init(rs);
                 ui.set_gpu_available(true);
             }
+            doorbell.answer(cc.egui_ctx.clone());
             Ok(Box::new(SynthApp {
                 ui,
                 _stream: stream,
@@ -114,16 +117,20 @@ fn write_data<T>(
     channels: usize,
     voice_manager: &Mutex<VoiceManager>,
     mut player: Option<&mut song::Player>,
+    bell: &Doorbell,
+    seen: &mut Seen,
 ) where
     T: Sample + FromSample<f32>,
 {
     // Lock once per callback, not once per frame
     let mut vm = voice_manager.lock();
+    let mut peak = 0.0f32;
     for frame in output.chunks_mut(channels) {
         if let Some(player) = player.as_mut() {
             player.step(&mut vm);
         }
         let (left, right) = vm.render_next();
+        peak = peak.max(left.abs()).max(right.abs());
         // A mono device hears both sides
         if let [mono] = frame {
             *mono = T::from_sample(0.5 * (left + right));
@@ -133,6 +140,7 @@ fn write_data<T>(
             *sample = T::from_sample(if i % 2 == 0 { left } else { right });
         }
     }
+    bell.ring(&vm, seen, peak > AUDIBLE);
 }
 
 /// The device configuration to open, of those in a sample format the app can

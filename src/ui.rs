@@ -6,8 +6,9 @@ use eframe::egui::{
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::aurora_gpu;
 use crate::chorus::ChorusMode;
@@ -26,9 +27,6 @@ use crate::panel::{
     IVORY_SHADE, TOUCH, TOUCH_DEEP, TOUCH_HI, TOUCH_INK, TXT, TXT_LOW, TXT_MID, WELL_LINE,
     WELL_TXT, WELL_TXT_HOVER,
 };
-
-// Frame time for the WGSL sky (seconds, as f32 bits); slot 0 = sky.
-static TIME_BITS: AtomicU64 = AtomicU64::new(0);
 
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 980.0];
@@ -76,7 +74,6 @@ struct DisplaySnapshot {
     scope_len: usize,
     notes: [bool; 128],
     drums: [f32; 6],
-    voices_active: bool,
     /// The bus compressor's control voltage: what its meter reads.
     comp_gr: f32,
 }
@@ -89,7 +86,6 @@ impl DisplaySnapshot {
             scope_len: 0,
             notes: [false; 128],
             drums: [0.0; 6],
-            voices_active: false,
             comp_gr: 0.0,
         }
     }
@@ -98,12 +94,65 @@ impl DisplaySnapshot {
         self.params = vm.params;
         self.notes = vm.held_note_states();
         self.drums = vm.drum_activity();
-        self.voices_active = vm.voices.iter().any(|voice| voice.is_active());
         self.comp_gr = vm.comp_gain_reduction_db();
         let (a, b) = vm.scope.as_slices();
         self.scope[..a.len()].copy_from_slice(a);
         self.scope[a.len()..a.len() + b.len()].copy_from_slice(b);
         self.scope_len = a.len() + b.len();
+    }
+
+    /// Is there anything to see on the scope or the drum pads?
+    fn sounding(&self) -> bool {
+        let scope = &self.scope[..self.scope_len];
+        scope.iter().chain(&self.drums).any(|v| v.abs() > AUDIBLE)
+    }
+}
+
+/// -60 dB: a tenth of a pixel on the scope.
+pub const AUDIBLE: f32 = 1e-3;
+
+/// What the audio callback last saw of the panel.
+pub type Seen = Option<(ParamValues, [bool; 128])>;
+
+/// The doorbell of the sleeping window. The audio callback rings it when a
+/// song or a MIDI keyboard moves the panel, or when there is sound to draw.
+/// It never waits for whoever answers, and whoever answers never takes the
+/// engine.
+#[derive(Default)]
+pub struct Doorbell {
+    changed: AtomicBool,
+    loud: AtomicBool,
+}
+
+impl Doorbell {
+    /// From the audio callback, while it holds the engine anyway.
+    pub fn ring(&self, vm: &VoiceManager, seen: &mut Seen, loud: bool) {
+        let now = Some((vm.params, vm.held_note_states()));
+        if *seen != now {
+            *seen = now;
+            self.changed.store(true, AtomicOrdering::Relaxed);
+        }
+        if loud {
+            self.loud.store(true, AtomicOrdering::Relaxed);
+        }
+    }
+
+    /// Has it rung since the last call, and what for: (changed, loud).
+    fn rung(&self) -> (bool, bool) {
+        let take = |bell: &AtomicBool| bell.swap(false, AtomicOrdering::Relaxed);
+        (take(&self.changed), take(&self.loud))
+    }
+
+    /// Wakes the window when it rings.
+    pub fn answer(self: Arc<Self>, ctx: egui::Context) {
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(50));
+            match self.rung() {
+                (true, _) => ctx.request_repaint(),
+                (_, true) => ctx.request_repaint_after(Duration::from_millis(50)),
+                _ => {}
+            }
+        });
     }
 }
 
@@ -229,6 +278,8 @@ pub struct SynthUI {
     mood_energy: f32,
     mood_bright: f32,
     sky_phase: f32,
+    /// Seconds the sky has moved for; it rests while the window sleeps.
+    sky_time: f32,
     /// Resize debounce: the backdrop rebakes once the size holds still.
     pending_size: [usize; 2],
     size_stable_frames: u32,
@@ -391,6 +442,7 @@ impl SynthUI {
             mood_energy: 0.0,
             mood_bright: 1.0,
             sky_phase: 0.0,
+            sky_time: 0.0,
             pending_size: [0, 0],
             size_stable_frames: 0,
         };
@@ -580,6 +632,7 @@ impl SynthUI {
         }
         // First bake happens immediately; rebakes wait for a stable size
         if self.textures.is_some() && self.size_stable_frames < 12 {
+            ctx.request_repaint();
             return;
         }
 
@@ -609,7 +662,6 @@ impl SynthUI {
         // A minimized window needs no textures, shader passes or panel layout.
         // Input on restore causes a new frame immediately.
         if ctx.input(|i| i.viewport().minimized == Some(true)) {
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
             self.release_window_notes();
             return;
         }
@@ -623,7 +675,11 @@ impl SynthUI {
         }
         // Delayed repaints make egui's stable_dt use its 60 Hz prediction.
         // Use elapsed time so metering and fades keep their duration at 10/30 Hz.
-        let dt = ctx.input(|i| i.unstable_dt).clamp(0.0, 0.25);
+        let since = ctx.input(|i| i.unstable_dt);
+        let dt = since.clamp(0.0, 0.25);
+        // The sky rests while the window sleeps: a lone frame, such as the
+        // once-a-second look for MIDI keyboards, does not nudge it
+        let drift = if since < 0.15 { dt } else { 0.0 };
 
         // Pull the engine's canonical parameter values so the controls follow
         // song automation (and any other source) live
@@ -730,7 +786,7 @@ impl SynthUI {
             self.mood_energy += (target_energy - self.mood_energy) * (1.0 - (-dt / 1.38).exp());
             self.mood_bright += (target_bright - self.mood_bright) * (1.0 - (-dt / 2.08).exp());
         }
-        self.sky_phase += dt * (0.008 + self.mood_energy * 0.030);
+        self.sky_phase += drift * (0.008 + self.mood_energy * 0.030);
         gr_needle_step(
             &mut self.comp_needle,
             &mut self.comp_needle_vel,
@@ -739,21 +795,20 @@ impl SynthUI {
         );
 
         // Audio runs independently of panel cadence. Input events repaint
-        // immediately; only autonomous animation and meter polling are paced.
-        let active = self.display.voices_active
-            || self.display.drums.iter().any(|&level| level > 0.001)
+        // immediately and the `Doorbell` reports the engine; only what is
+        // still in motion asks for another frame here.
+        let moving = self.display.sounding()
             || self.mood_energy > 0.01
             || self.display.comp_gr > 0.05
-            || self.comp_needle.abs() > 0.05;
-        let interval_ms = if active && ctx.input(|i| i.focused) {
-            33
-        } else {
-            100
-        };
-        ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
+            || self.comp_needle.abs() > 0.05
+            || self.ghost_flash > 0.01;
+        if moving {
+            let interval_ms = if ctx.input(|i| i.focused) { 33 } else { 100 };
+            ctx.request_repaint_after(Duration::from_millis(interval_ms));
+        }
 
-        let time = ctx.input(|i| i.time) as f32;
-        TIME_BITS.store(time.to_bits() as u64, AtomicOrdering::Relaxed);
+        self.sky_time += drift;
+        let time = self.sky_time;
 
         // Backdrop on the panels' shared layer, before they run: the WGSL
         // sky when the GPU pipeline is live, the baked image otherwise.
@@ -1951,7 +2006,10 @@ impl SynthUI {
         painter.add(Shape::mesh(mesh));
         painter.add(Shape::line(
             mean_pts.clone(),
-            Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 40)),
+            Stroke::new(
+                3.0_f32,
+                Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 40),
+            ),
         ));
         painter.add(Shape::line(mean_pts, Stroke::new(1.3_f32, CYAN)));
     }
@@ -2687,6 +2745,68 @@ mod tests {
                 assert!(fits, "{size:?}: `{}` is at {at:?}", text.galley.text());
             }
         }
+    }
+
+    /// Runs the window for `seconds` at 10 Hz, with the engine alongside, and
+    /// returns how long the last frame is content to wait for the next.
+    fn run_window(ui: &mut SynthUI, ctx: &egui::Context, seconds: f64) -> Duration {
+        let mut wait = Duration::ZERO;
+        for _ in 0..(seconds * 10.0) as usize {
+            {
+                let mut vm = ui.voice_manager.lock();
+                for _ in 0..4800 {
+                    vm.render_next();
+                }
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                time: Some(ctx.input(|i| i.time) + 0.1),
+                focused: true,
+                ..Default::default()
+            };
+            let frame = ctx.run(input, |ctx| ui.update(ctx));
+            wait = frame.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        wait
+    }
+
+    #[test]
+    fn the_window_sleeps_until_there_is_sound_and_sleeps_again_after_it() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(Arc::clone(&vm));
+        let ctx = egui::Context::default();
+        let hour = Duration::from_secs(3600);
+        assert!(
+            run_window(&mut ui, &ctx, 1.0) > hour,
+            "a silent window redraws"
+        );
+
+        vm.lock().note_on(60, 0.8);
+        assert!(run_window(&mut ui, &ctx, 0.5) <= Duration::from_millis(33));
+
+        vm.lock().note_off(60);
+        assert!(
+            run_window(&mut ui, &ctx, 12.0) > hour,
+            "it redraws after the sound is gone"
+        );
+    }
+
+    #[test]
+    fn the_doorbell_rings_once_for_each_change() {
+        let mut vm = VoiceManager::new(48000.0, 10);
+        let (bell, mut seen) = (Doorbell::default(), None);
+        bell.ring(&vm, &mut seen, false);
+        assert_eq!(bell.rung(), (true, false), "the first look is news");
+        bell.ring(&vm, &mut seen, false);
+        assert_eq!(bell.rung(), (false, false), "nothing moved");
+
+        Param::Cutoff.apply(&mut vm, 432.0); // as a song would
+        bell.ring(&vm, &mut seen, false);
+        assert_eq!(bell.rung(), (true, false));
+        vm.note_on(60, 0.8); // as a MIDI keyboard would
+        bell.ring(&vm, &mut seen, true);
+        bell.ring(&vm, &mut seen, false);
+        assert_eq!(bell.rung(), (true, true), "a ring waits to be answered");
     }
 
     #[test]
