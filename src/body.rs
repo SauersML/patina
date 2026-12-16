@@ -1114,6 +1114,19 @@ impl Body {
         }
     }
 
+    /// Bodies playing side by side would all work out their 2048-sample
+    /// blocks in the same 64 samples. Each of 32 places has its own, the
+    /// first few far apart. A body's clock starts with its track's first
+    /// note, so this parts tracks that begin together. For before the
+    /// first sample.
+    pub fn sit(&mut self, place: usize) {
+        if self.fresh {
+            let places = TIERS[1].0 / SLICE;
+            let turn = (place % places).reverse_bits() >> (usize::BITS - places.ilog2());
+            self.conv.tiers[1].fill = turn * SLICE;
+        }
+    }
+
     pub fn set_mix(&mut self, v: f32) {
         self.mix = v.clamp(0.0, 1.0);
         if self.fresh {
@@ -1392,6 +1405,36 @@ mod tests {
         println!("most {} at {:.3} s, {} on average", most.0, most.1, sum / blocks);
         assert!(loud > 0.1, "a silent cathedral");
         assert!(most.0 < 460_000, "{} in the 64 samples at {:.3} s", most.0, most.1);
+    }
+
+    /// Four bodies side by side take turns with their longer blocks: none
+    /// of them sounds different for it, and the most there is to do in 64
+    /// samples is under half of what it is when they all sit in one place.
+    #[test]
+    fn a_choir_breathes_in_turns() {
+        let choir = |places: [usize; 4]| {
+            let mut bodies = places.map(|place| {
+                let mut body = Body::new(SR, BodyKind::Metal, None);
+                body.sit(place);
+                body
+            });
+            let (mut s, mut most, mut sound) = (11u32, 0usize, Vec::new());
+            for _ in 0..600 {
+                let before = work::done();
+                for _ in 0..64 {
+                    let x = rng::bipolar(&mut s);
+                    sound.push(bodies.each_mut().map(|b| b.process(x, x).0));
+                }
+                most = most.max(work::done() - before);
+            }
+            (most, sound)
+        };
+        let ((together, one), (in_turns, other)) = (choir([0; 4]), choir([0, 1, 2, 3]));
+        println!("most {together} together, {in_turns} in turns");
+        assert!(in_turns * 2 < together, "{in_turns} in turns, {together} together");
+        let apart = one.iter().flatten().zip(other.iter().flatten());
+        let apart = apart.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(apart < 1e-5, "a place changes the sound by {apart}");
     }
 
     /// The decay of a response: Schroeder's backward integral, the slope
