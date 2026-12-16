@@ -428,6 +428,23 @@ impl Wiring {
         Ok(())
     }
 
+    /// `param`, a macro of `from`, as one more of these, with those of its
+    /// knobs that `keep`: its place here. None if no knob is left, or if there
+    /// is one of that name already.
+    pub(crate) fn adopt(&mut self, from: &Wiring, param: Param, keep: impl Fn(Param) -> bool) -> Result<Option<Param>, String> {
+        let Some(m) = param.macro_slot().and_then(|slot| from.macros.get(slot)) else { return Ok(None) };
+        let mut wires = from.moves(param).filter(|w| keep(w.param)).peekable();
+        if wires.peek().is_none() || self.find(m.name.as_str()).is_some() {
+            return Ok(None);
+        }
+        let slot = self.macros.len();
+        self.macros.push(*m, "macros on one track")?;
+        for wire in wires {
+            self.wires.push(Wire { slot: slot as u8, ..*wire }, "knobs on the macros of one track")?;
+        }
+        Ok(Some(PARAMS[slot]))
+    }
+
     /// What reading `line` sets: its macro to the start, and its knobs to the
     /// places they have there. (A line for a knob further down moves the knob,
     /// and its range with it.)
