@@ -490,6 +490,7 @@ fn parse_chord_name(s: &str) -> Result<ChordName, String> {
     })
 }
 
+#[derive(Clone)]
 struct Pending {
     idx: usize,
     beat: f64,
@@ -498,6 +499,7 @@ struct Pending {
 }
 
 /// One guitar track's parser state; the song parser feeds it tokens.
+#[derive(Clone)]
 pub struct GuitarScore {
     tuning: [f32; STRINGS],
     capo: f32,

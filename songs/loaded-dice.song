@@ -1,0 +1,53 @@
+# Loaded Dice — 96 bpm, D minor. Four bars are written, and they go round
+# four times. No two rounds are alike, and every render is the same.
+#
+# A demo of chance and of playing by hand: ? lets a note play every other
+# time, ?0.7 seven times in ten, and human= keeps everybody a little off the
+# clock. Throw again with another seed= on a track.
+#
+#   m1-m4    a music box that forgets notes
+#   m5-m8    bass and drums find it
+#   m9-m16   all of them
+#   m17      home
+
+bpm 96
+tail 3.5
+meter 4/4
+
+set reverb_wet=0.2 tape_age=0.2
+
+# the first and the ninth note always play: something has to hold the roof up
+phrase box len=0.25
+D5 F5? A5? E5? C6?0.7 A5? F5? E5?0.3 D5@0.4 A4? F5? A5? E5?0.7 F5? C5? A4?0.3 |
+D5 F5? Bb5? A5? D6?0.7 Bb5? F5? C5?0.3 D5@0.4 Bb4? F5? A5? C6?0.7 A5? F5? C5?0.3 |
+C5 F5? A5? G5? C6?0.7 A5? G5? F5?0.3 C5@0.4 A4? F5? G5? A5?0.7 G5? F5? C5?0.3 |
+E5 G5? C6? D5? E6?0.7 C6? G5? D5?0.3 E5@0.4 C5? G5? D5? C6?0.7 G5? E5? D5?0.3 |
+
+phrase step
+D2:1.5 D2:0.5@0.6? D2 D3:0.5@0.6? A2:0.5@0.5?0.4
+phrase under
+step | step-4 | step+3 | step-2 |
+
+phrase warm
+[F4 A4 C5 E5]:2.5 [F4 A4 C5]:1.5@0.3? | [F4 A4 Bb4 D5]:2.5 [F4 Bb4 D5]:1.5@0.3? |
+[F4 A4 C5 G5]:2.5 [F4 A4 C5]:1.5@0.3? | [E4 G4 C5 D5]:2.5 [E4 G4 D5]:1.5@0.3? |
+
+# the rim taps where it feels like it, the kick and the snare mean it
+phrase beat
+BD=x......?'x.....?.
+SD@0.8=....x...'....x...
+RS@0.35?0.4=.?.?..??'.?.?..??
+HH@0.4?0.7=x?x?x?x?'x?x?x?o.
+|
+
+track box patch=musicbox vel=0.55 gain=0.8 pan=0.15 reverb_send=0.3 human=0.5
+(box)x4 [D5 A5]:2
+
+track drums kit=909 vel=0.8 gain=0.6 human=0.4
+>m5 (beat)x12 BD
+
+track bass patch=slapbass vel=0.75 gain=0.8 human=0.4
+>m5 (under)x3 D2:3
+
+track keys patch=wurly vel=0.45 gain=0.6 pan=-0.2 human=0.6
+>m9 (warm)x2 [F4 A4 C5 E5]:3

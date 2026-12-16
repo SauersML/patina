@@ -13,6 +13,7 @@
 // starts the next bar. A mistake is refused, not played.
 
 use crate::compose::{Played, Step};
+use crate::dice;
 use crate::drums::DrumVoice;
 
 /// The longest row of a bar, its repeats included.
@@ -116,9 +117,11 @@ impl Bar {
 }
 
 impl Row {
-    /// `BD+5:4@0.7=x..x..x.`: pitch, beats and level can each be left out.
+    /// `BD+5:4@0.7?0.3=x..x..?.`: pitch, beats, level and the odds of a `?`
+    /// can each be left out.
     fn parse(token: &str, step: f64) -> Result<Self, String> {
         let (head, written) = token.split_once('=').unwrap_or((token, ""));
+        let (head, odds) = head.split_once('?').unwrap_or((head, "0.5"));
         let (name, level) = head.split_once('@').unwrap_or((head, "1"));
         let (name, beats) = name.split_once(':').map_or((name, None), |(n, b)| (n, Some(b)));
         let (drum, pitch) = drum(name).ok_or_else(|| format!("'{name}' is not a drum"))?;
@@ -126,6 +129,9 @@ impl Row {
         let level = above_0(level)
             .filter(|l| *l <= 1.0)
             .ok_or_else(|| format!("{name}@{level}=: a row's level is above 0, up to 1"))?;
+        if dice::odds(odds).is_none() {
+            return Err(format!("{head}?{odds}=: how often a ? in the row plays, above 0 and below 1"));
+        }
 
         let pattern = if written.contains('/') {
             even(written).ok_or_else(|| {
@@ -156,11 +162,12 @@ impl Row {
                 }
                 'x' | 'o' => format!("{what}:{step}"),
                 'X' | 'O' => format!("{what}:{step}@1"),
+                '?' => format!("{what}:{step}?{odds}"),
                 '1'..='9' => format!("{what}:{step}@{}", (c as u8 - b'0') as f32 / 9.0),
                 _ => {
                     return Err(format!(
                         "{name}=: '{c}' is not a step. x is a hit, X an accent, 1 to 9 a hit at that many \
-                         ninths, . a gap, and ' only groups them"
+                         ninths, ? a hit some of the time, . a gap, and ' only groups them"
                     ));
                 }
             };

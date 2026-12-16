@@ -36,6 +36,9 @@
 //                                # len = default token duration in beats (default 1)
 //                                # swing=0.56 leans every offbeat 16th late
 //                                # by (swing-0.5) of the pair (0.5 = straight).
+//                                # human=0.3 (0..1, dice.rs) plays it by
+//                                # hand: at 1 up to 30 ms off the beat and
+//                                # 40 % off the velocity, mostly far less.
 //                                # Mixer-strip options set the track's desk
 //                                # channel at bar one (every one is also a
 //                                # lane: `automate lead.gain`):
@@ -95,6 +98,10 @@
 //                                # comp_attack= comp_release= comp_makeup=
 //                                # comp_mix= comp_sc_hpf=.
 //     E5:2 D5 C5 R:4 [C4 E4 G4]:2@0.6  | A4
+//     C5?0.3 [E4 G4]:2? B4         # plays 3 times in 10, or every other
+//                                # time, else rests as long. The luck is
+//                                # the song's own: the same in each render,
+//                                # another with seed=2 on the track.
 //
 //   track beat kit=909 len=0.5   # a drum track: kit= routes it to the
 //     BD SD:0.5 [BD CH] OH@0.6   # rhythm section. Tokens are drum names
@@ -114,8 +121,9 @@
 //     HH@0.4=x5x5x5o.x5x5x5x5    # makes it an eighth). x a hit at vel=, X
 //     |                          # an accent, 1-9 ninths of full, . a gap
 //     BD:4=x..x..x..x..          # (an open hat rings on through it), o O an
-//     RS=5/16+2                  # open hat (HH= only), ' groups for the
-//                                # eye. @0.4 scales the row, :4 spreads it
+//     RS=5/16+2                  # open hat (HH= only), ? a hit every other
+//                                # time (HH?0.3= makes it 3 in 10), ' groups
+//                                # for the eye. @0.4 scales the row, :4 spreads it
 //                                # over 4 beats, 5/16+2 is five hits over 16
 //                                # steps, two steps later. Rows play together
 //                                # until a |; a shorter one repeats if it
@@ -1748,6 +1756,8 @@ enum TrackMode {
         violin: Option<usize>,
         /// the rows of a drum grid's bar so far (grid.rs)
         bar: crate::grid::Bar,
+        /// its luck: `C4?0.3` and `human=` (dice.rs)
+        dice: crate::dice::Dice,
     },
     Automation {
         param: Param,
@@ -2375,6 +2385,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                 let mut smp_rate: Option<u32> = None;
                 let mut smp_beats: Option<f64> = None;
                 let mut swing = 0.5f64;
+                let mut human = 0.0f64;
+                let mut seed: Option<u32> = None;
                 // mixer-strip options (gain= pan= reverb_send= ... duck=)
                 // become Param events at beat 0 on this track's channel
                 let mut mix_opts: Vec<(Param, f32)> = Vec::new();
@@ -2486,6 +2498,14 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         if !(0.4..=0.8).contains(&swing) {
                             return Err(err("swing must be 0.4-0.8 (0.5 = straight)".into()));
                         }
+                    } else if let Some(v) = opt.strip_prefix("human=") {
+                        human = v
+                            .parse_finite::<f64>()
+                            .ok()
+                            .filter(|h| (0.0..=1.0).contains(h))
+                            .ok_or_else(|| err(format!("human={v}: 0 (a machine) to 1")))?;
+                    } else if let Some(v) = opt.strip_prefix("seed=") {
+                        seed = Some(v.parse().map_err(|_| err(format!("seed={v}: a whole number, 0 or more")))?);
                     } else if let Some(v) = opt.strip_prefix("duck_from=") {
                         // Key this strip's duck off another track's notes
                         // (resolved below, once every track is known)
@@ -3199,6 +3219,12 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         param_event(param, value, channel),
                     ));
                 }
+                if human > 0.0 && (gtr_score.is_some() || vln_score.is_some()) {
+                    return Err(err("human= is for keys, drums and samples: a guitar's hands are \
+                                    gtr_human=, a bowed string's vln_human="
+                        .into()));
+                }
+                let dice = crate::dice::Dice::new(&name, seed, human);
                 track_channels.push((name, channel));
                 let guitar = gtr_score.map(|g| {
                     guitars.push((channel, track_channels.len() - 1, g));
@@ -3219,6 +3245,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     guitar,
                     violin,
                     bar: gtr_grid.map(crate::grid::Bar::new).unwrap_or_default(),
+                    dice,
                 };
             }
             "automate" => {
@@ -3381,7 +3408,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                     guitar,
                     violin,
                     bar,
+                    dice,
                 } => {
+                    let dice = *dice;
                     let swing = *swing;
                     let guitar = *guitar;
                     let violin = *violin;
@@ -3415,6 +3444,10 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         }
                         let vel = played.default_vel.unwrap_or(vel);
                         let len = played.default_len.unwrap_or(len);
+                        // `?0.3`: this one plays, or is a rest as long as it is.
+                        // (It is read either way: for its length, and because a
+                        // mistake is one whatever the dice say.)
+                        let (token, sits_out) = dice.throw(token, track_beat).map_err(err)?;
                         if played.is_changed() && (guitar.is_some() || violin.is_some() || slices.is_some()) {
                             return Err(err(format!(
                                 "token '{token}': guitar, violin and slice tracks play a phrase as \
@@ -3424,8 +3457,13 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // A guitar track's tokens: guitar/score.rs
                         if let Some(g) = guitar {
                             let ctx = crate::guitar::score::Ctx { vel, len, swing };
-                            track_beat += guitars[g]
-                                .2
+                            let score = &mut guitars[g].2;
+                            let mut token = token;
+                            if sits_out {
+                                let dur = score.clone().token(&token, track_beat, ctx);
+                                token = format!("R:{}", dur.map_err(|m| err(format!("token '{token}': {m}")))?);
+                            }
+                            track_beat += score
                                 .token(&token, track_beat, ctx)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                             continue;
@@ -3433,15 +3471,20 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // A violin track's tokens: strings/violin_score.rs
                         if let Some(v) = violin {
                             let ctx = crate::strings::violin_score::Ctx { vel, len, swing };
-                            track_beat += violins[v]
-                                .2
+                            let score = &mut violins[v].2;
+                            let mut token = token;
+                            if sits_out {
+                                let dur = score.clone().token(&token, track_beat, ctx);
+                                token = format!("R:{}", dur.map_err(|m| err(format!("token '{token}': {m}")))?);
+                            }
+                            track_beat += score
                                 .token(&token, track_beat, ctx)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                             continue;
                         }
                         // A slice track's picks: `7`, `7r`, `7+3`, `[2 9]:0.5`
                         if let Some((n, one)) = slices {
-                            let (picks, dur, vel, shift) = parse_slice_token(&token, n, vel)
+                            let (mut picks, dur, vel, shift) = parse_slice_token(&token, n, vel)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
                             let dur = if dur.is_nan() { one } else { dur };
                             if dur <= REST_EPSILON_BEATS {
@@ -3451,16 +3494,21 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                                 range_warning(&format!("token '{}': velocity", token), vel, 0.0, 1.0)
                                     .map(&err),
                             );
-                            let vel = vel.clamp(0.0, 1.0);
+                            if sits_out {
+                                picks.clear();
+                            }
+                            let vel = (vel.clamp(0.0, 1.0) * dice.touch(track_beat, &token)).min(1.0);
                             let ph = track_beat.rem_euclid(0.5);
                             let lean = if swing != 0.5 && (ph - 0.25).abs() < 1e-6 {
                                 (swing - 0.5) * 0.5
                             } else {
                                 0.0
                             };
-                            let sound_beat = (track_beat + shift + lean).max(0.0);
+                            let (late, end_late) = (dice.late(track_beat, bpm), dice.late(track_beat + dur, bpm));
+                            let sound_beat = (track_beat + shift + lean + late).max(0.0);
                             let gap = ((1.0 - gate) * dur).min(GATE_GAP_MAX_S * bpm / 60.0);
-                            let off_beat = sound_beat + dur - gap;
+                            let off_beat =
+                                (sound_beat + dur - gap + (end_late - late)).max(sound_beat + (dur - gap) * 0.5);
                             for mut hit in picks.iter().copied() {
                                 hit.velocity = vel;
                                 events.push((sound_beat, 2, EventKind::SliceOn { channel, hit }));
@@ -3513,7 +3561,7 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             range_warning(&format!("token '{}': velocity", token), vel, 0.0, 1.0)
                                 .map(&err),
                         );
-                        let vel = vel.clamp(0.0, 1.0);
+                        let vel = (vel.clamp(0.0, 1.0) * dice.touch(track_beat, &token)).min(1.0);
                         // swing: every offbeat 16th in the pair leans late
                         // by (swing - 0.5) of the pair; the cursor stays
                         // on the grid so durations never accumulate error
@@ -3523,7 +3571,8 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         } else {
                             0.0
                         };
-                        let sound_beat = (track_beat + shift + lean).max(0.0);
+                        let (late, end_late) = (dice.late(track_beat, bpm), dice.late(track_beat + dur, bpm));
+                        let sound_beat = (track_beat + shift + lean + late).max(0.0);
                         // A `root=bass` tuning roots itself on this chord's
                         // lowest note (adaptive just intonation)
                         let rebased = tuning
@@ -3555,15 +3604,20 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                             let note = note_pitch(note, fine[0], tuning)
                                 .and_then(crate::tuning::nearest_key)
                                 .map_or(note, |(k, _)| k);
-                            events.push((
-                                (sound_beat - lead_beats).max(0.0),
-                                1,
-                                EventKind::VoxLead {
-                                    syl,
-                                    note,
-                                    velocity: vel,
-                                },
-                            ));
+                            if !sits_out {
+                                events.push((
+                                    (sound_beat - lead_beats).max(0.0),
+                                    1,
+                                    EventKind::VoxLead {
+                                        syl,
+                                        note,
+                                        velocity: vel,
+                                    },
+                                ));
+                            }
+                        }
+                        if sits_out {
+                            (notes, fine, bends) = Default::default();
                         }
                         // gate means "a small separation", not a fraction
                         // of ANY note: proportional for short notes,
@@ -3572,7 +3626,9 @@ fn parse_song_pass(text: &str, gen: &mut GenClock) -> Result<Song, String> {
                         // (The cap uses the base bpm; a tempo lane
                         // stretches it with everything else.)
                         let gap = ((1.0 - gate) * dur).min(GATE_GAP_MAX_S * bpm / 60.0);
-                        let off_beat = sound_beat + dur - gap;
+                        // (the hand may shorten a very short note, not undo it)
+                        let off_beat =
+                            (sound_beat + dur - gap + (end_late - late)).max(sound_beat + (dur - gap) * 0.5);
                         // A tuned note (the track's tuning=, `+13.7c`,
                         // `220hz`) plays the key nearest its pitch that the
                         // track is not holding at another pitch, and tells

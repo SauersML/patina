@@ -356,6 +356,7 @@ fn parse_modifiers(mut s: &str) -> Result<Modifiers, String> {
 }
 
 /// Stateful score parser for one violin track.
+#[derive(Clone)]
 pub struct ViolinScore {
     tuning: [f32; VIOLIN_STRINGS],
     hand_pos: f32,
