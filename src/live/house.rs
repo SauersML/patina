@@ -198,7 +198,7 @@ impl House {
 
     fn enter(song: &Path, name: Option<&str>, patience: Duration) -> Result<House, String> {
         loop {
-            let house = Self::guest(song, name.unwrap_or_else(any_animal))?;
+            let house = Self::guest(song, name.unwrap_or(any_animal()))?;
             house.go_in(song)?;
             house.wait_for_the_song(song, patience)?;
             // (who else is here is said right after the song)

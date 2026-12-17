@@ -2,39 +2,55 @@
 // but a text editor.
 //
 // Lark gets a file, x.lark.song. Whatever is saved there the others hear, and
-// what they do appears in it. Here is said, in a line each, what the others did,
-// what was set aside and why, what can't be read, and what somebody wishes:
-// `#? 17-18 less busy` anywhere in the song.
+// what they do appears in it. Here is said, a line each, what the others did, what
+// of lark's has arrived, what was set aside and why, what can't be read, and what
+// somebody wishes (wish.rs). The same lines go to x.lark.said, where `--next`
+// fetches them: an agent can't watch a program that runs, but it can start one that
+// ends as soon as there is something new.
 //
 // With `--pipe` it is a cable instead: what the House says to somebody at the
 // other end goes to stdout, and what they say comes from stdin.
 
-use super::called;
 use super::house::{House, News};
+use super::wish::{wishes, About, Wish};
+use super::{called, new_name};
 use crate::hand::Hand;
 use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{self, ErrorKind, Read, Write};
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-patina join <x.song> [--as <NAME>]   write a song together with everyone who has
-                                     it open, in a file of your own: x.NAME.song
-patina join <x.song> --pipe          the same for somebody elsewhere, line by line
-                                     over stdin and stdout";
+patina join <x.song> --as <NAME>          write a song together with everyone who has
+                                          it open, in a file of your own beside it,
+                                          x.NAME.song. Leave it running: it says what
+                                          the others do. Without --as you are an animal
+patina join <x.song> --as <NAME> --next   wait until that one has said something new,
+                                          say it and end (after 100 seconds anyway)
+patina join <x.song> --pipe               the same for somebody elsewhere, line by line
+                                          over stdin and stdout";
 /// What somebody does within this time is said together.
 const TOGETHER: Duration = Duration::from_millis(150);
 /// How long to wait for a song that isn't there yet: it may come through a cable.
 const PATIENCE: Duration = Duration::from_secs(60);
 const NOW_AND_THEN: Duration = Duration::from_millis(200);
-/// So much of a line is said, and of so many places.
-const SHOWN: usize = 100;
-const PLACES: usize = 3;
+/// `--next` ends after so long, before whoever started it gives up on it.
+const A_WHILE: Duration = Duration::from_secs(100);
+/// And it gives the one that runs so long to begin.
+const TO_BEGIN: Duration = Duration::from_secs(3);
+/// If nobody fetches what was said, it begins anew after so many bytes.
+const MOST_SAID: u64 = 1 << 18;
+/// So much of a line is said, of so many places, and so many lines of one.
+const SHOWN: usize = 200;
+const PLACES: usize = 8;
+const LINES: usize = 12;
 
 pub fn cli(args: &[String]) -> Result<(), String> {
-    let (mut song, mut name, mut pipe) = (None, None, false);
+    let (mut song, mut name, mut pipe, mut next) = (None, None, false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -44,16 +60,22 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             }
             "--as" => name = Some(args.next().ok_or("--as needs a name")?.as_str()),
             "--pipe" => pipe = true,
+            "--next" => next = true,
             _ if arg.starts_with('-') || song.is_some() => return Err(format!("what is {arg}?\n{USAGE}")),
             _ => song = Some(Path::new(arg)),
         }
     }
     let song = song.ok_or(USAGE)?;
-    if pipe { cable(song) } else { join(song, name) }
+    match (pipe, next, name) {
+        (true, false, None) => cable(song),
+        (false, true, Some(name)) => fetch(song, name),
+        (false, false, name) => join(song, name),
+        _ => Err(USAGE.to_string()),
+    }
 }
 
 fn cable(song: &Path) -> Result<(), String> {
-    let house = House::cable(song, std::io::stdin(), std::io::stdout())?;
+    let house = House::cable(song, io::stdin(), io::stdout())?;
     let news = bell(&house);
     until_told_to_stop();
     while !STOP.load(Ordering::Relaxed) {
@@ -73,34 +95,108 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
         println!("{} isn't here yet. I wait for it for a minute", song.display());
     }
     let (house, own) = House::join(song, name, PATIENCE)?;
-    let news = bell(&house);
+    let rang = bell(&house);
     until_told_to_stop();
-    let me = house.name();
-    println!("You are {}, and your file is {}", called(&me), own.display());
-    println!("What you save there the others hear, and what they do appears in it. Ctrl-C ends it");
-    let first = house.news(0);
-    let mut told = Told::new(&first, &own.display().to_string(), song.parent());
-    told.tell(house.news(first.version)).iter().for_each(|line| println!("{line}"));
+    let said = Said::begin(own.with_extension("said"))?;
+    let song_name = song.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let news = house.news(0);
+    let version = news.version;
+    let own = std::path::absolute(&own).unwrap_or(own);
+    let mut told = Told::new(&news, &song_name, song.parent());
+    let others: Vec<&str> = news.here.iter().map(|who| called(who)).collect();
+    let others = if others.is_empty() { "nobody else yet".to_string() } else { others.join(", ") };
+    said.say(&format!("You are {} in {song_name}. Here: {others}.", called(&news.me)));
+    said.say(&format!("Your file is {}. Edit it and save: everyone hears it a moment later.", own.display()));
+    said.say("What the others do appears in it, so read it again before you write. docs/songs.md explains the notes.");
+    told.tell(house.news(version)).iter().for_each(|line| said.say(line));
     while !STOP.load(Ordering::Relaxed) {
-        if news.recv_timeout(NOW_AND_THEN).is_ok() {
+        if rang.recv_timeout(NOW_AND_THEN).is_ok() {
             std::thread::sleep(TOGETHER);
-            let _ = news.try_recv();
-            told.tell(house.news(told.version)).iter().for_each(|line| println!("{line}"));
+            let _ = rang.try_recv();
+            told.tell(house.news(told.version)).iter().for_each(|line| said.say(line));
         }
     }
     Ok(())
 }
 
 fn bell(house: &House) -> Receiver<()> {
-    let (bell, news) = sync_channel(1);
+    let (bell, rang) = sync_channel(1);
     house.on_news(move || drop(bell.try_send(())));
-    news
+    rang
+}
+
+/// Everything that was said and not fetched yet, in x.lark.said.
+struct Said(PathBuf);
+
+impl Said {
+    fn begin(path: PathBuf) -> Result<Self, String> {
+        File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self(path))
+    }
+
+    fn say(&self, line: &str) {
+        // (if nobody reads the one, there is still the other)
+        let _ = writeln!(io::stdout(), "{line}");
+        let _ = self.keep(line);
+    }
+
+    fn keep(&self, line: &str) -> io::Result<()> {
+        let mut file = File::options().append(true).open(&self.0)?;
+        file.lock()?;
+        if file.metadata()?.len() > MOST_SAID {
+            file.set_len(0)?;
+        }
+        writeln!(file, "{line}")
+    }
+
+    /// Fetch it, so that nobody is told twice.
+    fn fetch(path: &Path) -> io::Result<String> {
+        let mut file = File::options().read(true).write(true).open(path)?;
+        file.lock()?;
+        let mut said = String::new();
+        file.read_to_string(&mut said)?;
+        if !said.is_empty() {
+            file.set_len(0)?;
+        }
+        Ok(said)
+    }
+}
+
+impl Drop for Said {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn fetch(song: &Path, name: &str) -> Result<(), String> {
+    let name = new_name(name);
+    let (name, song_name) = (called(&name), song.display());
+    let path = song.with_extension(format!("{name}.said"));
+    let (since, mut was_there) = (Instant::now(), false);
+    while since.elapsed() < A_WHILE {
+        match Said::fetch(&path) {
+            Ok(said) if said.is_empty() => was_there = true,
+            Ok(said) => {
+                print!("{said}");
+                return Ok(());
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound && !was_there && since.elapsed() < TO_BEGIN => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let how = format!("patina join {song_name} --as {name}");
+                return Err(format!("{name} isn't in {song_name} now. Start `{how}` first, and leave it running"));
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+        std::thread::sleep(NOW_AND_THEN / 2);
+    }
+    println!("nothing new for {} seconds", A_WHILE.as_secs());
+    Ok(())
 }
 
 /// What has been said already.
 struct Told<'a> {
     version: usize,
-    own: String,
+    song: String,
     folder: Option<&'a Path>,
     here: BTreeSet<String>,
     aside: BTreeSet<usize>,
@@ -114,14 +210,14 @@ struct Told<'a> {
 }
 
 impl<'a> Told<'a> {
-    /// What was there before is not new: only who is here, what somebody wishes,
-    /// and whether something is wrong.
-    fn new(news: &News, own: &str, folder: Option<&'a Path>) -> Self {
+    /// What was there before is not new, except what somebody wishes and whether
+    /// something is wrong.
+    fn new(news: &News, song: &str, folder: Option<&'a Path>) -> Self {
         Self {
             version: news.version,
-            own: own.to_string(),
+            song: song.to_string(),
             folder,
-            here: BTreeSet::new(),
+            here: news.here.iter().cloned().collect(),
             aside: news.aside.iter().map(|aside| aside.edit).collect(),
             broken: None,
             trouble: None,
@@ -131,7 +227,13 @@ impl<'a> Told<'a> {
         }
     }
 
-    /// One line for each thing that is new.
+    /// Whoever writes in the song's own file has no other name.
+    fn name<'b>(&'b self, who: &'b str) -> &'b str {
+        if called(who) == "file" { &self.song } else { called(who) }
+    }
+
+    /// One line for each thing that is new. (Where several lines have changed, they
+    /// come with it.)
     fn tell(&mut self, news: News) -> Vec<String> {
         let mut say = Vec::new();
         let text = &news.text;
@@ -140,9 +242,9 @@ impl<'a> Told<'a> {
         say.extend(self.here.difference(&here).map(|who| format!("{} has left", called(who))));
         self.here = here;
 
-        // (a line for each of them, however often they saved)
+        // (together, however often each of them saved)
         let mut changes: Vec<(&str, BTreeSet<Place>)> = Vec::new();
-        for change in news.changes.iter().filter(|change| !change.yours && !change.at.is_empty()) {
+        for change in news.changes.iter().filter(|change| !change.at.is_empty()) {
             let places = change.at.iter().map(|at| place(text, at));
             match changes.iter_mut().find(|(who, _)| *who == change.who) {
                 Some((_, all)) => all.extend(places),
@@ -150,38 +252,50 @@ impl<'a> Told<'a> {
             }
         }
         for (who, places) in changes {
-            let (who, places) = (called(who), together(places));
-            let mut parts: Vec<String> = places.iter().take(PLACES).map(|place| describe(text, *place)).collect();
-            if places.len() > PLACES {
-                parts.push(format!("and {} more places", places.len() - PLACES));
+            let places = together(places);
+            if who == news.me {
+                say.push(arrived(&places));
+                continue;
             }
-            say.push(format!("{who}: {}", parts.join("; ")));
+            let who = self.name(who);
+            say.extend(places.iter().take(PLACES).map(|place| format!("{who}: {}", describe(text, *place))));
+            if places.len() > PLACES {
+                say.push(format!("{who}: and {} more places, see your file", places.len() - PLACES));
+            }
         }
 
-        let wishes: BTreeSet<String> = text.lines().filter_map(wish).map(String::from).collect();
-        for wished in wishes.difference(&self.wishes) {
-            let n = 1 + text.lines().position(|line| wish(line) == Some(wished.as_str())).unwrap_or(0);
-            say.push(format!("somebody wishes, in line {n}: {wished} (whoever does it takes that line out)"));
+        let all = wishes(text);
+        for wish in all.iter().filter(|wish| !self.wishes.contains(&wish.to_string())) {
+            let here = |at: &Range<usize>| at.start < wish.at.end && wish.at.start < at.end;
+            let by = news.changes.iter().rev().find(|change| change.at.iter().any(here));
+            if by.is_some_and(|change| change.yours) {
+                continue;
+            }
+            let who = by.map_or("somebody", |change| self.name(&change.who));
+            let line = text[wish.at.clone()].trim();
+            say.push(format!("{who} wishes{}. Do it and take out the line `{line}` in the same save", wished(wish)));
         }
-        self.wishes = wishes;
+        let all: BTreeSet<String> = all.iter().map(Wish::to_string).collect();
+        say.extend(self.wishes.difference(&all).map(|wish| format!("no longer wished: {wish}")));
+        self.wishes = all;
 
         for aside in news.aside.iter().filter(|aside| !self.aside.contains(&aside.edit)) {
             let yours = aside.who == news.me;
             let (n, ..) = place(text, &aside.at);
-            let whose = if yours { "your".to_string() } else { format!("{}'s", called(&aside.who)) };
-            let what = match short(aside.wanted.trim()) {
-                gone if gone.is_empty() => format!("{whose} wish to take something out of line {n}"),
-                wanted => format!("{whose} `{wanted}` in line {n}"),
+            let who = if yours { "you" } else { self.name(&aside.who) };
+            let wrote = match short(aside.wanted.trim()) {
+                gone if gone.is_empty() => format!("{who} wanted something gone"),
+                wanted => format!("{who} wrote  {wanted}"),
             };
-            let again = if yours { ". If you still want it, save it once more" } else { "" };
-            say.push(format!("set aside: {what}, for {}. It says `{}` now{again}", aside.why, short(line(text, n))));
+            let again = if yours { ". If you still want yours, write it again" } else { "" };
+            let now = short(line(text, n));
+            say.push(format!("set aside, line {n}: {}. It says  {now}  now, and {wrote}{again}", aside.why));
         }
         self.aside = news.aside.iter().map(|aside| aside.edit).collect();
 
         if news.broken != self.broken {
-            let own = &self.own;
             say.extend(news.broken.as_ref().map(|why| {
-                format!("what you saved in {own} can't be read, {why}. Nobody has heard it. Mend it and save again")
+                format!("{why}. Nobody has heard this, and your file stays as you wrote it. Correct it and save again")
             }));
             self.broken = news.broken;
         }
@@ -210,7 +324,7 @@ impl<'a> Told<'a> {
 type Place = (usize, usize, bool);
 
 fn place(text: &str, at: &Range<usize>) -> Place {
-    let line = |at: usize| 1 + text.as_bytes()[..at.min(text.len())].iter().filter(|b| **b == b'\n').count();
+    let line = |at: usize| 1 + text.as_bytes()[..at].iter().filter(|b| **b == b'\n').count();
     // (the end of a line belongs to the line)
     let ends = text.as_bytes()[at.clone()].ends_with(b"\n");
     (line(at.start), line(at.end - usize::from(ends)), !at.is_empty())
@@ -231,11 +345,6 @@ fn together(places: BTreeSet<Place>) -> Vec<Place> {
     all
 }
 
-/// `17-18 less busy`, if this line is a wish.
-fn wish(line: &str) -> Option<&str> {
-    line.trim_start().strip_prefix("#?").map(str::trim)
-}
-
 fn line(text: &str, n: usize) -> &str {
     text.lines().nth(n - 1).unwrap_or("").trim()
 }
@@ -249,13 +358,41 @@ fn short(text: &str) -> String {
     }
 }
 
+/// `yours: line 3, lines 7-9 are in`
+fn arrived(places: &[Place]) -> String {
+    let named = |(from, to, _): &Place| if from == to { format!("line {from}") } else { format!("lines {from}-{to}") };
+    let one = matches!(places, [(from, to, _)] if from == to);
+    let named: Vec<String> = places.iter().map(named).collect();
+    format!("yours: {} {} in", named.join(", "), if one { "is" } else { "are" })
+}
+
 fn describe(text: &str, (from, to, there): Place) -> String {
-    let now = short(line(text, from));
-    match (there, to - from) {
-        (false, _) => format!("something went, and line {from} is now `{now}`"),
-        (true, 0) => format!("line {from} is now `{now}`"),
-        (true, _) => format!("lines {from}-{to} have changed, from `{now}` on"),
+    let now = |n: usize| short(line(text, n));
+    if !there {
+        return format!("something went, and line {from} is now  {}", now(from));
     }
+    if from == to {
+        return format!("line {from} is now  {}", now(from));
+    }
+    let mut lines: Vec<String> = (from..=to).take(LINES).map(|n| format!("\n  {n}  {}", now(n))).collect();
+    if to - from >= LINES {
+        lines.push("\n  ... the rest is in your file".to_string());
+    }
+    format!("lines {from}-{to} are now{}", lines.concat())
+}
+
+/// ` (track floor, bar 8): only the E`
+fn wished(wish: &Wish) -> String {
+    let about = match &wish.about {
+        About::Song => None,
+        About::Part(name) => Some(format!("section {name}")),
+        About::Track(name) => Some(format!("track {name}")),
+        About::Phrase(name) => Some(format!("phrase {name}")),
+    };
+    let bars = wish.bars.map(|(a, b)| if a == b { format!("bar {a}") } else { format!("bars {a}-{b}") });
+    let all: Vec<String> = about.into_iter().chain(bars).collect();
+    let place = if all.is_empty() { String::new() } else { format!(" ({})", all.join(", ")) };
+    format!("{place}: {}", wish.words)
 }
 
 /// Somebody pressed Ctrl-C, or the machine shuts down.
@@ -337,14 +474,14 @@ mod tests {
     }
 
     #[test]
-    fn each_thing_the_others_do_is_said_once() {
+    fn each_thing_that_happens_is_said_once() {
         let mut lark = Song::open("lark.1", BASS).unwrap();
         let mut wren = Song::join("wren.2");
         talk(&mut lark, &mut wren);
-        let mut told = Told::new(&news(&lark, 0, &[]), "x.lark.song", None);
+        let mut told = Told::new(&news(&lark, 0, &[]), "x.song", None);
         assert_eq!(told.tell(news(&lark, told.version, &["wren.2"])), ["wren is here"]);
 
-        // My own changes I know, and of two at one place the last is enough
+        // Of two changes at one place the last is enough
         change(&mut lark, "bpm 120", "bpm 90");
         change(&mut wren, "D4", "E4");
         change(&mut wren, "E4", "F4\n#? 1-2 less busy");
@@ -352,27 +489,47 @@ mod tests {
         assert_eq!(
             told.tell(news(&lark, told.version, &["wren.2"])),
             [
-                "wren: lines 3-4 have changed, from `C4:1 F4` on",
-                "somebody wishes, in line 4: 1-2 less busy (whoever does it takes that line out)",
+                "yours: line 1 is in",
+                "wren: lines 3-4 are now\n  3  C4:1 F4\n  4  #? 1-2 less busy",
+                "wren wishes (bars 1-2): less busy. Do it and take out the line `#? 1-2 less busy` in the same save",
             ]
         );
         assert!(told.tell(news(&lark, told.version, &["wren.2"])).is_empty());
 
-        // What of mine was set aside, and for whom
+        // Both take one note
         change(&mut wren, "C4", "G4");
         change(&mut lark, "C4", "A4");
         talk(&mut lark, &mut wren);
-        let said = told.tell(news(&lark, told.version, &[]));
-        assert_eq!(said[0], "wren has left");
-        let aside: Vec<_> = said.iter().filter(|line| line.starts_with("set aside")).collect();
-        let [aside] = aside[..] else { panic!("{said:?}") };
-        assert!(aside.contains("in line 3") && aside.contains("was there first"), "{aside}");
+        assert_eq!(
+            told.tell(news(&lark, told.version, &[])),
+            [
+                "wren has left",
+                "yours: line 3 is in",
+                "set aside, line 3: lark was first. It says  A4:1 F4  now, and wren wrote  G4",
+            ]
+        );
 
-        // Each can be read alone, but not both
-        change(&mut wren, "F4", "F4:x");
+        // What is wished is done, but nobody can read the note beside it
+        change(&mut wren, "F4\n#? 1-2 less busy", "F4:x");
         talk(&mut lark, &mut wren);
         let said = told.tell(news(&lark, told.version, &[]));
-        assert_eq!(said.len(), 2, "{said:?}");
-        assert!(said[1].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
+        assert_eq!(said[..2], ["wren: line 3 is now  A4:1 F4:x", "no longer wished: 1-2 less busy"]);
+        assert!(said[2].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
+        assert_eq!(said.len(), 3);
+    }
+
+    /// Who fetches it gets all of it, once, and nothing is left when it's over.
+    #[test]
+    fn what_was_said_is_fetched_once() {
+        let path = std::env::temp_dir().join(format!("patina-said-{}.lark.said", std::process::id()));
+        let said = Said::begin(path.clone()).unwrap();
+        assert_eq!(Said::fetch(&path).unwrap(), "");
+        said.say("one");
+        said.say("two");
+        assert_eq!(Said::fetch(&path).unwrap(), "one\ntwo\n");
+        said.say("three");
+        assert_eq!(Said::fetch(&path).unwrap(), "three\n");
+        drop(said);
+        assert_eq!(Said::fetch(&path).unwrap_err().kind(), ErrorKind::NotFound);
     }
 }
