@@ -1,0 +1,88 @@
+# Lab only, not for main. Three builds of the app that exist already, each opened a few times the way Finder does it.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  COMMIT: 959331008b2f64290c3c582577f35936cc5ea028
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 16
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The three apps
+        timeout-minutes: 3
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP"
+          for f in opened.py clear_away.py hand.swift gone.swift try_sound.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/lab/$f?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > "lab/$f"
+          done
+          gh release download v0.1.1 -R "$GITHUB_REPOSITORY" -p 'Patina-app-macos.zip' -D down/people
+          gh run download 50090384881 -R "$GITHUB_REPOSITORY" -n 'app-macos-universal' -D down/main
+          gh run download 50103228482 -R "$GITHUB_REPOSITORY" -n patina-mac -D down/live
+          for a in people main live; do
+            mkdir -p "apps/$a"
+            z=$(find "down/$a" -name '*.zip' | head -1)
+            if [ -n "$z" ]; then ditto -x -k "$z" "apps/$a"; else ditto "down/$a" "apps/$a"; fi
+            app=$(find "apps/$a" -maxdepth 3 -name 'Patina.app' | head -1)
+            chmod +x "$app"/Contents/MacOS/* ; echo "$a=$app" | tee -a apps.txt
+            codesign -dv "$app" 2>&1 | grep -E "Identifier|Signature"
+          done
+          cat apps.txt
+      - name: Opened, on the Mac as it is
+        timeout-minutes: 6
+        run: cd "$RUNNER_TEMP" && python3 -I lab/opened.py out lab bare $(cat apps.txt) 2>&1 | tee out/bare.txt
+      - name: A sound output that can be recorded
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        continue-on-error: true
+        run: bash "$RUNNER_TEMP/lab/try_sound.sh" "$RUNNER_TEMP/out"
+      - name: Opened, with that sound output
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: cd "$RUNNER_TEMP" && python3 -I lab/opened.py out lab sound $(cat apps.txt) 2>&1 | tee out/sound.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: opened-mac
+          path: |
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/*.png
+  asks:
+    runs-on: macos-15-intel
+    timeout-minutes: 13
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The probe
+        run: |
+          mkdir lab && cd lab
+          for f in clear_away.py asks.swift asks.py hand.swift try_sound.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/lab/$f?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > $f
+          done
+          swiftc -O asks.swift -o ask && swiftc -O hand.swift -o hand
+      - name: A sound output that has inputs too
+        timeout-minutes: 5
+        run: bash lab/try_sound.sh "$PWD/lab" 2>&1 | grep -v "In:0.00"
+      - name: Asks
+        timeout-minutes: 6
+        run: cd lab && python3 -I asks.py "$PWD" "$PWD/ask" "$PWD/hand"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: asks-mac
+          path: |
+            lab/*.png
+            lab/ask*.txt
