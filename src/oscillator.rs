@@ -361,23 +361,7 @@ impl Oscillator {
             self.last_wrap_frac = None;
         }
 
-        // Sub square at half rate, sharing the core's increment so it can
-        // never drift against it; bandlimited with its own polyBLEP
-        if sub != Sub::Unused {
-            self.sub_phase += dt * 0.5;
-            if self.sub_phase >= 1.0 {
-                self.sub_phase %= 1.0;
-            }
-        }
-        if sub == Sub::Heard {
-            let ts = self.sub_phase as f32;
-            let dts = (dt * 0.5) as f32;
-            // (level and distance from the falling edge from one comparison:
-            // a rounded `% 1.0` can land on the other side of the edge)
-            let (naive, from_fall) = if ts < 0.5 { (1.0, ts + 0.5) } else { (-1.0, ts - 0.5) };
-            self.last_sub =
-                PROGRAM_V * (naive + 2.0 * (self.polyblep(ts, dts) - self.polyblep(from_fall, dts)));
-        }
+        self.step_sub(sub);
         if !wave {
             return 0.0;
         }
@@ -409,6 +393,29 @@ impl Oscillator {
             y += self.corners(t, dt);
         }
         y
+    }
+
+    /// The sub square for the step the core has just taken: `step` does it
+    /// itself, after `step_synced` it is up to the caller. At half rate,
+    /// sharing the core's increment so it can never drift against it;
+    /// bandlimited with its own polyBLEP.
+    pub fn step_sub(&mut self, sub: Sub) {
+        let dt = self.last_hz as f64 / self.sample_rate as f64;
+        if sub != Sub::Unused {
+            self.sub_phase += dt * 0.5;
+            if self.sub_phase >= 1.0 {
+                self.sub_phase %= 1.0;
+            }
+        }
+        if sub == Sub::Heard {
+            let ts = self.sub_phase as f32;
+            let dts = (dt * 0.5) as f32;
+            // (level and distance from the falling edge from one comparison:
+            // a rounded `% 1.0` can land on the other side of the edge)
+            let (naive, from_fall) = if ts < 0.5 { (1.0, ts + 0.5) } else { (-1.0, ts - 0.5) };
+            self.last_sub =
+                PROGRAM_V * (naive + 2.0 * (self.polyblep(ts, dts) - self.polyblep(from_fall, dts)));
+        }
     }
 
     /// Which waves sound: saw, pulse, triangle, sine. Only the first two have
