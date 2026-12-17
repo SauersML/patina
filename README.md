@@ -66,6 +66,10 @@ app; some need a recording that isn't here, and Patina says which.
 
 ## 📚 The manual
 
+These pages are ahead of the download. Patina 0.1.1 doesn't have the library of patches yet,
+or a song as one picture, or singing into it. What it can do is in
+[its own manual](https://github.com/SauersML/patina/blob/v0.1.1/README.md#-the-manual).
+
 | page | |
 |---|---|
 | [Song files](docs/songs.md) | notes, phrases, drum grids, bars, automation, lanes that follow a formula, tunings |
