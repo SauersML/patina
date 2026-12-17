@@ -1222,6 +1222,59 @@ fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
     assert_eq!(room.text(), format!("{text}# end\n"));
 }
 
+/// An editor and two others write by turns, and whoever has the file is late, or somebody new
+/// has it. The editor has read some older text each time, and takes nobody's line out.
+#[test]
+fn who_saves_what_they_read_a_while_ago_takes_no_line_out() {
+    const TEXT: &str = "bpm 120\ntrack bass\nC4:1 D4\n# one\n# two\n# three\n";
+    let with = |text: &str, after: &str, line: &str| text.replace(after, &format!("{after}{line}"));
+    let mut wrong = Vec::new();
+    let mut all_there = |how: &str, song: &Song, lines: &[&str]| {
+        let lost: Vec<_> = lines.iter().filter(|line| song.text().matches(**line).count() != 1).collect();
+        if !lost.is_empty() {
+            wrong.push(format!("{how}: not there once {lost:?} in {:?}, set aside {:?}", song.text(), aside(song)));
+        }
+    };
+
+    // It saves in the old file, then reads the new one, and lark's line comes after that
+    let mut song = open("file.1", TEXT);
+    change(&mut song, "# one\n", "# one\n# crow\n");
+    let read = song.save().unwrap().to_string();
+    change(&mut song, "# two\n", "# two\n# lark\n");
+    song.save().unwrap();
+    song.outside_before(&with(TEXT, "# three\n", "# editor\n"), hash(TEXT.as_bytes())).unwrap().unwrap();
+    song.outside(&with(&read, "# three\n", "# again\n")).unwrap().unwrap();
+    all_there("twice", &song, &["# crow\n", "# lark\n", "# editor\n", "# again\n"]);
+
+    // Lark's line is in the file. Crow has written one before that came, and is first in
+    // everyone's order. Then whoever had the file goes, and somebody new has it.
+    for how in ["read before", "saved before"] {
+        let mut room = Room::new(vec![open("file.1", TEXT), open("crow.1", TEXT), open("lark.1", TEXT)], 1);
+        room.meet();
+        let crows: Vec<_> = (0..room.wires.len()).filter(|w| room.wires[*w].ends.contains(&1)).collect();
+        crows.into_iter().for_each(|w| room.cut(w));
+        change(&mut room.songs[2], "# one\n", "# one\n# lark\n");
+        while (0..2 * room.wires.len()).fold(false, |any, i| room.carry(i / 2, i % 2, usize::MAX) || any) {}
+        let written = room.songs[0].save().unwrap().to_string();
+        assert_eq!(written, with(TEXT, "# one\n", "# lark\n"));
+        change(&mut room.songs[1], "# two\n", "# two\n# crow\n");
+        (0..room.wires.len()).for_each(|w| room.cut(w));
+        room.songs[0] = Song::join("file.2");
+        room.meet();
+        let next = &mut room.songs[0];
+        let saved = with(&written, "# three\n", "# editor\n");
+        if how == "read before" {
+            next.is_behind(&written);
+            next.save().unwrap();
+        } else {
+            assert!(next.adopt(&saved));
+        }
+        next.outside(&saved).unwrap().unwrap();
+        all_there(how, next, &["# crow\n", "# lark\n", "# editor\n"]);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Whoever had the song's file was killed. Lark changes a line, and somebody who still has
 /// the file open takes it out there, as it was before. The next one can't tell that from the
 /// text, but Lark's line stays, and the other one hears why.
