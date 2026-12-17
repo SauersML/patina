@@ -248,7 +248,8 @@ fn a_song_is_left_beside_the_next_one() {
     change(&page.runner.house, "A4:1 R:1", "B4:1 R:1");
     let mine = SONG.replace("A4:1 R:1", "B4:1 R:1");
     let since = Instant::now();
-    while file.text() != mine {
+    // (it is gone for an instant while the new one takes its place)
+    while !std::fs::read_to_string(file.path()).is_ok_and(|text| text == mine) {
         assert!(since.elapsed().as_secs() < 10, "it never came into the file");
         std::thread::sleep(Duration::from_millis(5));
     }
