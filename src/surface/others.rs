@@ -34,7 +34,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Whoever writes in the file with an editor is called so (live/house.rs).
-const FILE: &str = "file";
+pub(super) const FILE: &str = "file";
 /// A name stands so long, and is gone so much later. Seconds.
 const STAYS: f64 = 10.0;
 const FADES: f64 = 1.5;
@@ -328,6 +328,16 @@ impl Others {
             since: None,
             beside: None,
         });
+    }
+
+    /// Does a change of yours wait on this track, between these beats? What is said about it
+    /// comes first there. (Without a track it is about all of them.)
+    pub fn waits(&self, track: Option<&str>, (from, to): (f64, f64)) -> bool {
+        let there = |spot: &Spot| {
+            let on_it = track.is_none() || spot.track.is_none() || spot.track.as_deref() == track;
+            on_it && spot.body.beat < to && (spot.body.end > from || spot.body.beat >= from)
+        };
+        self.held.iter().flat_map(|held| &held.spots).any(there)
     }
 
     /// What Enter puts in: your last change that was set aside.

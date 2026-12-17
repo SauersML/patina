@@ -21,15 +21,19 @@
 
 use super::*;
 use crate::live::wish::{self, About, Wish};
-use crate::live::Change;
+use crate::live::{called, Change};
 use crate::song::places::By;
-use eframe::egui::{text::LayoutJob, text::TextWrapping, Event, Id, LayerId, Margin, Order, TextEdit, UiBuilder};
+use eframe::egui::{Event, Id, LayerId, Margin, Order, TextEdit, UiBuilder};
 
 /// The words of a wish are so large, and it takes so much room from top to bottom.
 const SIZE: f32 = 16.0;
 const ROW: f32 = 24.0;
 /// So wide a flag may be, even if its bars are narrower.
 const WIDE: f32 = 260.0;
+/// And so much of its words is there in any case.
+const WORDS: f32 = 90.0;
+/// What the key that throws back is called.
+const BACK: &str = if cfg!(target_os = "macos") { "Delete" } else { "Backspace" };
 const LONGEST: usize = 200;
 /// Longer than `Bars` takes for a bar line, and shorter than any bar.
 const INTO_BAR: f64 = 0.05;
@@ -415,7 +419,10 @@ impl Page {
             let Flag { band: its, span, .. } = &answer.flag;
             span.0 <= beat && beat < span.1 && (its.is_none() || band.map(|band| &band.name) == its.as_ref())
         };
-        self.saying.answers.iter().rposition(here)
+        let k = self.saying.answers.iter().rposition(here)?;
+        // (one sign at a time, and a key does only what is written there)
+        let flag = &self.saying.answers[k].flag;
+        (!self.others.waits(flag.band.as_deref(), flag.span)).then_some(k)
     }
 
     // ---- the drawing
@@ -445,6 +452,18 @@ impl Page {
         }
     }
 
+    /// Whose wish that was, said of who did it.
+    fn whose(&self, answer: &Answer) -> String {
+        match self.saying.who.get(&answer.flag.key) {
+            Some((_, true)) if answer.yours => "your own".into(),
+            Some((_, true)) => "your".into(),
+            Some((who, _)) if called(who) == others::FILE => "a".into(),
+            Some((who, _)) if *who == answer.who => "their own".into(),
+            Some((who, _)) => format!("{}'s", others::named(who)),
+            None => "a".into(),
+        }
+    }
+
     /// The flags, the bars that are held, and what was done where the pointer is.
     pub(super) fn draw_say(&mut self, painter: &Painter, view: &View) {
         if let Some(held) = self.saying.held {
@@ -456,10 +475,11 @@ impl Page {
         let mut seen: Vec<(Rect, usize)> = Vec::new();
         let typed = self.saying.typing.as_ref().and_then(|typing| typing.of.as_ref());
         for (k, flag) in self.saying.flags.iter().enumerate().filter(|(_, flag)| Some(&flag.key) != typed) {
-            let words = match self.saying.who.get(&flag.key) {
-                Some((who, false)) => format!("{}: {}", others::named(who), flag.wish.words),
-                _ => flag.wish.words.clone(),
+            let who = match self.saying.who.get(&flag.key) {
+                Some((who, false)) => others::named(who) + ": ",
+                _ => String::new(),
             };
+            let words = [who.as_str(), &flag.wish.words, ""];
             let taken: Vec<Rect> = seen.iter().map(|(r, _)| *r).collect();
             if let Some(rect) = self.draw_words(painter, view, (flag.band.as_deref(), flag.span), words, self.color(&flag.key), &taken) {
                 seen.push((rect, k));
@@ -467,36 +487,49 @@ impl Page {
         }
         let taken: Vec<Rect> = seen.iter().map(|(r, _)| *r).collect();
         if let Some(sent) = &self.saying.sent {
-            self.draw_words(painter, view, (sent.band.as_deref(), sent.span), sent.words.clone(), YOU, &taken);
+            self.draw_words(painter, view, (sent.band.as_deref(), sent.span), ["", &sent.words, ""], YOU, &taken);
         }
         // What nobody can see: that it can be thrown back
         let done = self.pointed.filter(|_| self.saying.typing.is_none() && self.drag.is_none());
         let done = done.filter(|at| seen.iter().all(|(r, _)| !r.contains(*at)));
         if let Some(answer) = done.and_then(|at| self.done_at(view, at)).map(|k| &self.saying.answers[k]) {
-            let key = if cfg!(target_os = "macos") { "Delete" } else { "Backspace" };
             let who = if answer.yours { "You".to_string() } else { others::named(&answer.who) };
-            // (between narrow bars the end is cut off)
-            let words = format!("{who} did it. {key} throws it back: {}", answer.flag.wish.words);
+            let wish = answer.flag.wish.words.as_str();
+            let stop = if wish.ends_with(['.', '!', '?', '…']) { "" } else { "." };
+            let (who, key) = (format!("{who} did {} wish: ", self.whose(answer)), format!("{stop} {BACK} undoes it."));
+            let words = [who.as_str(), wish, &key];
             self.draw_words(painter, view, (answer.flag.band.as_deref(), answer.flag.span), words, TXT_LOW, &taken);
         }
         self.saying.seen = seen;
     }
 
-    /// A flag with these words, under those that are there already.
+    /// A flag with these words, under those that are there already. If there is no room for
+    /// all of them, the ones in the middle are cut short.
     fn draw_words(
         &self,
         painter: &Painter,
         view: &View,
         (band, span): (Option<&str>, Span),
-        words: String,
+        [front, words, back]: [&str; 3],
         color: Color32,
         taken: &[Rect],
     ) -> Option<Rect> {
         let (left, mut y, ends) = self.stands(view, band, span)?;
-        let most = (ends[1] - left).max(WIDE).min(view.field.right() - left - 8.0);
-        let mut job = LayoutJob::simple_singleline(words, FontId::proportional(SIZE), color);
-        job.wrap = TextWrapping::truncate_at_width(most.max(20.0));
-        let text = painter.fonts(|fonts| fonts.layout_job(job));
+        let (font, right) = (FontId::proportional(SIZE), view.field.right() - 8.0);
+        let long = |text: &str| painter.fonts(|fonts| text.chars().map(|c| fonts.glyph_width(&font, c)).sum::<f32>());
+        let most = (ends[1] - left).max(WIDE).min(right - left);
+        let mut room = (most - long(front) - long(back)).max(WORDS);
+        let mut words = words.to_string();
+        if long(&words) > room {
+            room -= long("…");
+            let fits = |c: &char| {
+                room -= long(&c.to_string());
+                room >= 0.0
+            };
+            words = words.chars().take_while(fits).collect::<String>().trim_end().to_string() + "…";
+        }
+        let text = painter.layout_no_wrap([front, &words, back].concat(), font.clone(), color);
+        let left = left.min(right - text.size().x).max(view.field.left() + 8.0);
         let place = |y: f32| Rect::from_min_size(pos2(left, y), vec2(text.size().x, ROW));
         while taken.iter().any(|r| r.expand2(vec2(8.0, -1.0)).intersects(place(y))) {
             y += ROW;
@@ -699,12 +732,13 @@ mod tests {
                 assert!(player.find("The file: less busy").is_some(), "nobody knows who has said it");
             }
             point(&mut player, Some("keys"), 6.0);
-            assert_eq!(player.find("throws it back").is_some(), answers > 0);
+            let says = format!("The file did a wish: less busy. {BACK} undoes it.");
+            assert_eq!(player.find(&says).is_some(), answers > 0);
         }
         // on another track, or in another bar, it is nobody's
         for (track, beat) in [("beat", 6.0), ("keys", 9.0)] {
             point(&mut player, Some(track), beat);
-            assert_eq!(player.find("throws it back"), None);
+            assert_eq!(player.find("undoes it"), None);
             player.press(Modifiers::NONE, Key::Backspace);
             assert_eq!(file.text(), done);
         }
@@ -757,6 +791,84 @@ mod tests {
         player.press(Modifiers::NONE, Key::Backspace);
         assert_eq!(file.text(), beat);
         point(&mut player, Some("beat"), 5.0);
+        player.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!(file.text(), wished);
+    }
+
+    /// You, Lark and Wren: it is said who did whose wish. However narrow the bars and long
+    /// the wish, what the key does can be read.
+    #[test]
+    fn it_is_said_who_did_whose_wish() {
+        let file = File::new("whose", SONG);
+        let mut player = Player::new(&file);
+        let [lark, wren] = ["lark", "wren"].map(|name| House::open(&file.path(), Some(name)).unwrap());
+        player.until("Lark and Wren", |page| page.here.len() == 2);
+        let does = |player: &mut Player, house: &House, old: &str, new: &str| {
+            let since = Instant::now();
+            while !house.news(0).text.contains(old) {
+                assert!(since.elapsed() < Duration::from_secs(10), "{old:?} never came");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let news = house.news(0);
+            let at = news.text.find(old).unwrap();
+            house.edit(news.version, &[Splice { at, old: old.to_string(), new: new.to_string() }]).unwrap();
+            player.until(new, |page| page.hand.text.contains(new) && (new.contains(old) || !page.hand.text.contains(old)));
+        };
+        point(&mut player, Some("keys"), 5.0);
+        strike(&mut player, "less busy");
+        player.press(Modifiers::NONE, Key::Enter);
+        does(&mut player, &lark, "#? 2 less busy\n(C4:1 [E4 G4]:1 R:2)x4", "(C4:4)x4");
+        let says = format!("Lark did your wish: less busy. {BACK} undoes it.");
+        assert!(player.find(&says).is_some());
+
+        does(&mut player, &wren, "A4:4 G4:4", "#? 5 and up?\nA4:4 G4:4");
+        does(&mut player, &wren, "#? 5 and up?\nA4:4 G4:4", "C5:4 G4:4");
+        point(&mut player, Some("keys"), 17.0);
+        let says = format!("Wren did their own wish: and up? {BACK} undoes it.");
+        assert!(player.find(&says).is_some());
+
+        // in the last bar, at the edge of the window
+        let long = "#? 6 fewer of them, and the last one rings until the song is over and everybody has gone home\n(BD";
+        does(&mut player, &wren, "(BD", long);
+        does(&mut player, &lark, &format!("{long} SD:0.5 CH:0.5)x12"), "(BD:2)x12");
+        point(&mut player, Some("beat"), 21.0);
+        let output = player.frame(vec![]);
+        let says = |text: &str| text.starts_with("Lark did Wren's wish: fewer") && text.ends_with(&format!("…. {BACK} undoes it."));
+        let sign = output.shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(t) if says(t.galley.text()) => Some(s.shape.visual_bounding_rect()),
+            _ => None,
+        });
+        let (sign, field) = (sign.expect("nothing says so"), player.view().field);
+        assert!(field.contains_rect(sign), "{sign:?} is not all in {field:?}");
+    }
+
+    /// Two signs would belong at one place: the one about your own note comes first, and as
+    /// long as that waits the key of the other one does nothing.
+    #[test]
+    fn a_note_that_waits_comes_before_what_was_done() {
+        let (wished, done) = (with("A4:4", "#? 5 higher"), SONG.replace("A4:4", "B4:4"));
+        let file = File::new("order", &wished);
+        let mut player = Player::new(&file);
+        let at = player.note(16.0, 69.0).center();
+        let down = player.up(-2.0);
+        player.take(at, down);
+        file.write(&done);
+        player.look();
+        player.button(at + down, false);
+        assert_eq!((file.text(), player.page.saying.answers.len()), (done.clone(), 1));
+        let mine = "The file was first. Enter puts yours there.";
+        assert!(player.find(mine).is_some());
+        assert_eq!(player.find("undoes it"), None);
+        player.press(Modifiers::NONE, Key::Backspace);
+        assert_eq!(file.text(), done, "a key did what is written nowhere");
+
+        // Enter, and one step back: theirs is there again, and nothing of yours waits
+        player.press(Modifiers::NONE, Key::Enter);
+        assert_eq!(file.text(), SONG.replace("A4:4", "G4:4"));
+        player.press(Modifiers::COMMAND, Key::Z);
+        assert_eq!(file.text(), done);
+        assert_eq!(player.find(mine), None);
+        assert!(player.find(&format!("The file did a wish: higher. {BACK} undoes it.")).is_some());
         player.press(Modifiers::NONE, Key::Backspace);
         assert_eq!(file.text(), wished);
     }
