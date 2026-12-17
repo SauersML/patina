@@ -2623,6 +2623,10 @@ mod tests {
             turns += 1;
             assert!(turns < 60, "`{}` doesn't come into view", below.name);
         }
+        // (the wheel glides on for a while)
+        for _ in 0..40 {
+            hand.frame(vec![]);
+        }
         point(&mut hand, below);
     }
 

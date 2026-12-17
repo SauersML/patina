@@ -106,8 +106,10 @@ pub fn row(
     }
     let close = egui::PopupCloseBehavior::CloseOnClick;
     egui::popup_below_widget(ui, popup, &response, close, |ui| {
-        let most = ui.ctx().screen_rect().height() - 130.0;
-        ui.set_max_height(most); // a popup has room for 400 otherwise
+        // All the room below the row, less its frame and a little air (a popup
+        // has 400 otherwise)
+        let most = ui.ctx().screen_rect().bottom() - rect.bottom() - 24.0;
+        ui.set_max_height(most);
         ui.spacing_mut().item_spacing.y = 0.0;
         let talks = sounds.iter().any(|sound| !sound.about.is_empty());
         let most = if talks { most - FOOT } else { most };
