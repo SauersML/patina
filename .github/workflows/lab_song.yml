@@ -1,0 +1,36 @@
+# Lab only, not for main. Which way does a Mac's window leave the screen while its program is busy?
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+env:
+  GH_TOKEN: ${{ github.token }}
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 13
+    steps:
+      - name: Hides
+        run: |
+          mkdir lab && cd lab
+          for f in hides.swift hides.py asks.swift asks.py owners.swift try_sound.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/lab/$f?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > $f
+          done
+          swiftc -O hides.swift -o hides && python3 -I hides.py "$PWD/hides"
+      - name: A sound output that has inputs too
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: bash lab/try_sound.sh "$PWD/lab"
+      - name: Asks
+        if: ${{ !cancelled() }}
+        run: |
+          cd lab && swiftc -O asks.swift -o ask && swiftc -O owners.swift -o owners && python3 -I asks.py "$PWD" "$PWD/ask"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: hides-mac
+          path: |
+            lab/*.png
+            lab/*.txt
