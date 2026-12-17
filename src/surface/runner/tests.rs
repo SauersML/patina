@@ -536,3 +536,228 @@ fn a_note_changed_under_the_hand_is_still_drawn() {
     assert!(drag.here.is_none() && drag.body.is_some());
     assert!(player.page.in_hand(&player.view()).is_some());
 }
+
+/// A real `patina join`, and what it says.
+struct Program {
+    child: std::process::Child,
+    out: std::path::PathBuf,
+}
+
+impl Program {
+    fn start(song: &Path, name: &str) -> Program {
+        use std::process::{Command, Stdio};
+        let out = song.with_file_name(format!("{name}.out"));
+        let to = std::fs::File::create(&out).unwrap();
+        let mut command = Command::new(std::env::var("PATINA").expect("PATINA has to say where the program is"));
+        command.arg("join").arg(song).args(["--as", name]).env("PATINA_CACHE", song.with_file_name("cache"));
+        command.stdin(Stdio::piped()).stdout(to.try_clone().unwrap()).stderr(to);
+        Program { child: command.spawn().unwrap(), out }
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(&self.out).unwrap_or_default()
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Until each of these files says what the window says, for a while.
+fn all_say_the_same(player: &mut Player, files: &[std::path::PathBuf], when: &str) -> Result<String, String> {
+    let (start, mut same, mut was) = (Instant::now(), Instant::now(), String::new());
+    while same.elapsed() < Duration::from_millis(600) {
+        player.frame(vec![]);
+        let text = player.page.hand.text.clone();
+        let says = |file: &std::path::PathBuf| std::fs::read_to_string(file).is_ok_and(|its| its == text);
+        if text != was || !player.page.runner.rests(&text, false) || !files.iter().all(says) {
+            same = Instant::now();
+        }
+        was = text;
+        if start.elapsed() > Duration::from_secs(20) {
+            let files: Vec<_> = files.iter().map(|file| (file.file_name(), std::fs::read_to_string(file))).collect();
+            return Err(format!("{when}: they never say the same. The window: {was:?}, the files: {files:#?}"));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(was)
+}
+
+/// Lark's note is over the one that an old copy still has, and the key that brings the old one
+/// back comes in the same moment as somebody's next save. What came of it.
+fn the_key_in_a_round(n: u32) -> Result<(&'static str, &'static str, i64), String> {
+    let mut rng = crate::rng::Rng::new(crate::rng::seed(n));
+    let mut below = |n: usize| (rng.next_u32() >> 8) as usize % n;
+    let file = File::new("under-fire", SONG);
+    let mut player = Player::new(&file);
+    let names = ["lark", "wren"];
+    let programs = names.map(|name| Program::start(&file.path(), name));
+    let own = names.map(|name| file.path().with_file_name(format!("a.{name}.song")));
+    let files = [file.path(), own[0].clone(), own[1].clone()];
+    all_say_the_same(&mut player, &files, "at the beginning")?;
+    std::fs::write(&own[0], SONG.replace("A4:1", "B4:1")).unwrap();
+    all_say_the_same(&mut player, &files, "after Lark's note")?;
+    file.write(&SONG.replace("(C4:1", "(D4:1"));
+    let start = Instant::now();
+    let words = loop {
+        match player.sign(LARKS_STAYS) {
+            Some(words) => break words.center(),
+            None if start.elapsed() > Duration::from_secs(20) => return Err("nobody says that Lark's note stays".into()),
+            None => std::thread::sleep(Duration::from_millis(2)),
+        }
+    };
+    let both = SONG.replace("(C4:1", "(D4:1").replace("A4:1", "B4:1");
+    let edits = player.page.others.stays_at(words).ok_or("the words aren't where they are")?;
+
+    // (each time another who, another way to save, and another moment)
+    let (place, old, new) = [
+        ("the same note", "B4:1", "C5:1"),
+        ("the same note", "B4:1", "C5:1"),
+        ("another note of that bar", "R:2 B4:1", "G4:2 B4:1"),
+        ("another line", "(BD SD:0.5", "(BD BD:0.5"),
+    ][n as usize % 4];
+    let mark = new.split(" B4").next().unwrap();
+    let (who, in_place, by_hand) = (below(2), below(2) == 0, below(2) == 0);
+    let (saves, presses) = (below(200) as u64, 60 + below(120) as u64);
+    // How long whoever saves has had that text open: what comes in meanwhile isn't in it
+    let writes = if below(2) == 0 { 0 } else { below(60) as u64 };
+    let its = own[who].clone();
+    let said_before = programs[0].said().len();
+    let start = Instant::now();
+    let saver = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(saves));
+        // (a disk that can't let two files change places has none there for an instant)
+        let since = Instant::now();
+        let text = loop {
+            match std::fs::read_to_string(&its) {
+                Ok(text) => break text,
+                Err(e) if since.elapsed() > Duration::from_secs(1) => panic!("{its:?}: {e}"),
+                Err(_) => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        std::thread::sleep(Duration::from_millis(writes));
+        // (where the key was so early that the old one is in there again, over that)
+        let (was, is) = (old.replace("B4", "A4"), new.replace("B4", "A4"));
+        let saved = if text.contains(old) { text.replace(old, new) } else { text.replace(&was, &is) };
+        assert!(saved != text, "neither {old} nor {was} is in {text}");
+        if in_place {
+            std::fs::write(&its, saved).unwrap();
+        } else {
+            let beside = its.with_extension("new");
+            std::fs::write(&beside, saved).unwrap();
+            std::fs::rename(&beside, &its).unwrap();
+        }
+    });
+    player.frame(vec![Event::PointerMoved(words)]);
+    while start.elapsed() < Duration::from_millis(presses) {
+        player.frame(vec![]);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if by_hand {
+        player.tap(Modifiers::NONE, Key::Backspace);
+    } else {
+        player.page.errand(Errand::PutBack(edits), None);
+    }
+    saver.join().map_err(|_| "the save itself failed".to_string())?;
+    let text = all_say_the_same(&mut player, &files, "after the key")?;
+
+    // Is it beside the song, and has whoever wrote it been told?
+    let lies_beside = |player: &Player| {
+        let said = programs[who].said();
+        // (it holds only what is new, down to the name of a note)
+        let wants = |aside: &Aside| {
+            let news = aside.puts.iter().any(|splice| !splice.new.is_empty() && mark.contains(&splice.new));
+            aside.who.starts_with(names[who]) && news
+        };
+        let folder = std::fs::read_dir(file.path().parent().unwrap()).unwrap().map(|file| file.unwrap().path());
+        let left = |path: &std::path::PathBuf| [".before", ".tmp", ".was"].iter().any(|what| path.to_string_lossy().contains(what));
+        let has = |path: std::path::PathBuf| {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            std::fs::read_to_string(&path).is_ok_and(|text| text.contains(mark)) && said.contains(&name)
+        };
+        let told = said.rfind("set aside").is_some_and(|at| said[at..].contains(mark));
+        (player.page.aside.iter().any(wants) && told) || folder.filter(left).any(has)
+    };
+    let story = |player: &Player, what: &str, text: &str| {
+        let how = format!("{} saves {new} at {saves} ms after {writes} ms of writing, the key at {presses} ms, by hand: {by_hand}", names[who]);
+        let said = programs.each_ref().map(Program::said);
+        Err(format!("{what} ({place}; {how}): {text:?}\naside: {:#?}\nthey said: {said:#?}", player.page.aside))
+    };
+    let back = both.replace("B4:1", "A4:1");
+    let with = |text: &str| text.replace(&old.replace("B4", "A4"), &new.replace("B4", "A4")).replace(old, new);
+    let came = match &text {
+        text if *text == with(&both) && place == "the same note" => "the newer save stands",
+        text if *text == with(&both) && by_hand => "the words were gone from under the key, and all stands",
+        text if place != "the same note" && *text == with(&back) => "the old one is back, and the save is in the song",
+        text if *text == back && lies_beside(&player) => "the old one is back, and the save lies beside the song",
+        text if *text == both && by_hand && lies_beside(&player) => "the words were gone from under the key, and the save lies beside the song",
+        text => return story(&player, "that is none of what it may be", text),
+    };
+    let is_back = text.contains("A4:1");
+    if is_back && !programs[0].said()[said_before..].contains("A4:1") {
+        return story(&player, "Lark has not been told that the note is gone", &text);
+    }
+
+    // One step back takes that back, for everybody. If the key did nothing, nor does this
+    player.tap(Modifiers::COMMAND, Key::Z);
+    let after = all_say_the_same(&mut player, &files, "after the step back")?;
+    let is = if is_back { text.replace("A4:1", "B4:1") } else { text.clone() };
+    if after != is {
+        return story(&player, "one step back gave something else", &after);
+    }
+    if !after.contains(mark) && !lies_beside(&player) {
+        return story(&player, "after the step back the save is nowhere", &after);
+    }
+    Ok((place, came, presses as i64 - (saves + writes) as i64))
+}
+
+/// Two real programs are in the song with the window. Whatever comes first, the key or the
+/// next save, nothing that anybody saved is gone without a word, and one step back takes back
+/// for everybody what the key did.
+/// `cargo build --bin patina`, and then
+/// `PATINA=target/debug/patina cargo test --lib -- --ignored --nocapture the_key_while_others_save`
+#[test]
+#[ignore = "starts real programs, and takes minutes"]
+fn the_key_while_others_save() {
+    use std::collections::BTreeMap;
+    let number = |name: &str, or: u32| std::env::var(name).map_or(or, |n| n.parse().unwrap());
+    let (rounds, seed) = (number("LIVE_ROUNDS", 240), number("LIVE_SEED", 1));
+    let next = std::sync::atomic::AtomicU32::new(0);
+    let came: Mutex<BTreeMap<(&str, &str), Vec<i64>>> = Mutex::default();
+    let wrong: Mutex<Vec<String>> = Mutex::default();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| loop {
+                let n = next.fetch_add(1, Ordering::Relaxed);
+                if n >= rounds {
+                    return;
+                }
+                match std::panic::catch_unwind(|| the_key_in_a_round(seed * 10_000 + n)) {
+                    Ok(Ok((place, what, ms))) => came.lock().entry((place, what)).or_default().push(ms),
+                    Ok(Err(why)) => wrong.lock().push(format!("round {n}: {why}")),
+                    Err(_) => wrong.lock().push(format!("round {n} broke off, see above")),
+                }
+            });
+        }
+    });
+    println!("{rounds} rounds, and the key came so many ms after the save (from, middle, to):");
+    for ((place, what), mut ms) in came.into_inner() {
+        ms.sort_unstable();
+        println!("  {:>4}  {place}: {what} ({}, {}, {})", ms.len(), ms[0], ms[ms.len() / 2], ms[ms.len() - 1]);
+    }
+    // How often each thing went wrong, and the first two stories of each
+    let wrong = wrong.into_inner();
+    let mut kinds: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
+    for why in &wrong {
+        let what = why.split_once(": ").map_or("broke off", |(_, what)| what);
+        kinds.entry(what.split(['(', ':']).next().unwrap()).or_default().push(why);
+    }
+    for (what, all) in &kinds {
+        println!("WRONG {} times: {what}", all.len());
+        all.iter().take(2).for_each(|why| println!("  {why}\n"));
+    }
+    assert!(wrong.is_empty(), "{} of {rounds} rounds went wrong", wrong.len());
+}
