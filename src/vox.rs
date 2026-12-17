@@ -84,6 +84,13 @@ const INNER_VOWEL_MS: f32 = 160.0;
 const OFFGLIDE_MS: f32 = 140.0;
 const OFFGLIDE_CODA_MS: f32 = 100.0;
 
+/// How strong that offglide is against its vowel while the note still sounds
+/// in full, before the next syllable. On its way the first formant meets an
+/// overtone, and behind the band vocoder an "I" as strong as its "aaa" ends in
+/// a swell: over five diphthongs and 25 notes one in ten by 4.2 dB or more,
+/// with this one in ten by 1.7.
+const OFFGLIDE_LEVEL: f32 = 0.6;
+
 /// Coda nasal murmur floors. Speech-length coda nasals read hyponasal
 /// ("mine" -> "mide"); sung NG needs near-syllable weight ("-ings").
 const CODA_NASAL_MS: f32 = 110.0;
@@ -771,12 +778,13 @@ impl VoxSource {
             return;
         }
         // Last key up
-        self.close();
+        self.close(1.0);
     }
 
     /// Close the syllable: finish the vowel, speak the glide and the coda, all
-    /// of it shorter when the next syllable is due before they would be over.
-    fn close(&mut self) {
+    /// of it shorter when the next syllable is due before they would be over. The
+    /// glide is sung at `level` of its vowel.
+    fn close(&mut self, level: f32) {
         let (closing, rest) = self.tail();
         let short = (self.due as f32 / (closing + rest) as f32).min(1.0);
         let fit = |dur: usize| (dur as f32 * short) as usize;
@@ -790,6 +798,8 @@ impl VoxSource {
                     let off = Seg {
                         f: g,
                         glide_to: None,
+                        voiced: cur.voiced * level,
+                        asp: cur.asp * level,
                         slew_ms: 60.0 * short,
                         accent: 0.0,
                         dur: fit(offglide),
@@ -1024,7 +1034,7 @@ impl VoxSource {
             let (closing, rest) = self.tail();
             let vowel = self.pos.saturating_add(self.due);
             if rest > 0 && self.due <= (closing + rest).min(vowel / 2) {
-                self.close();
+                self.close(OFFGLIDE_LEVEL);
             }
         }
         // Advance the score
@@ -1929,6 +1939,43 @@ mod tests {
                 assert!(early < 0.05, "{ph}, next one {due} s after the key: turned too soon, {early:.2}");
             }
         }
+    }
+
+    /// "I am": on its way to the "ee" the "I" must not swell up under a synth
+    /// that still plays its note in full.
+    #[test]
+    fn a_glide_before_the_next_word_does_not_swell() {
+        let sr = 48000.0;
+        let at = |secs: f32| (secs * sr) as usize;
+        let mut swells = Vec::new();
+        let words = ["AY", "OY", "AW", "EY", "OW"];
+        let modes = [crate::vocoder::VocoderMode::TalkBox, crate::vocoder::VocoderMode::Vocoder];
+        for (mode, ph, note) in modes.into_iter().flat_map(|m| {
+            words.into_iter().flat_map(move |w| (45u8..=69).step_by(3).map(move |n| (m, w, n)))
+        }) {
+            let hz = 440.0 * ((note as f32 - 69.0) / 12.0).exp2();
+            let mut v = VoxBox::new(sr);
+            v.set_mode(mode);
+            v.source.set_vibrato(0.0);
+            v.source.set_intonation(0.0);
+            let syl = parse_lyric(ph).unwrap();
+            v.speak(&syl.phones, syl.boundary, note, 0.9);
+            v.next_syllable_in(0.7);
+            v.note_on(note, 0.9);
+            let y: Vec<f32> = (0..at(0.7))
+                .map(|n| {
+                    let saw = |f: f32| 2.0 * (n as f32 / sr * f).fract() - 1.0;
+                    v.process(2.0 * (saw(hz) + 0.45 * saw(2.0 * hz)))
+                })
+                .collect();
+            let loud = |from: f32, to: f32| 20.0 * rms(&y[at(from)..at(to)]).log10();
+            let most = (0..22).map(|i| 0.56 + 0.005 * i as f32).map(|t| loud(t, t + 0.03)).fold(f32::MIN, f32::max);
+            swells.push((most - loud(0.36, 0.52), ph, note, mode));
+        }
+        swells.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (middle, high) = (swells[swells.len() / 2].0, swells[swells.len() * 9 / 10]);
+        println!("the glides' swells: middle {middle:.1} dB, nine of ten below {high:.1?}, most {:.1?}", swells.last().unwrap());
+        assert!(high.0 < 2.5, "one in ten glides swells by {high:.1?} or more");
     }
 
     /// "Man go", "sing it", "miss you": the last consonant is sung before the
