@@ -3,6 +3,9 @@
 //! cpal opens an output to say that. If the output has inputs too, macOS may ask its owner
 //! for the microphone then, and nothing comes back before they have answered: the window
 //! stood behind that question. The system says the same without anybody being asked.
+//!
+//! But while such a question stands there, even this waits for the answer. So whoever has an
+//! output that may still wait (`Outlet::is_late`) doesn't read here on the window's thread.
 
 use cpal::{SampleFormat, SampleRate, SupportedBufferSize, SupportedStreamConfigRange};
 use std::ffi::c_void;
