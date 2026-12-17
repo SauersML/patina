@@ -25,10 +25,11 @@
 // sung. With no pitch or time change the output is the take itself.
 //
 // The throat. A head that runs faster raises the formants too. A filter,
-// new every 256 samples, puts the colour back: the level the take has at a
-// frequency over the level the head brought there, both read on straight
-// lines between the levels of the sung harmonics (in dB), as a minimum
-// phase filter. A formant factor k asks for the colour at 1/k instead.
+// new every 256 samples, puts the colour back: for every harmonic, the level
+// the take has where the head has put it over the level it was sung with, in
+// dB, on a smooth line through the levels of the sung harmonics. It is the
+// shortest filter of that colour (minimum phase). A formant factor k asks
+// for the colour at 1/k of the place instead.
 
 use std::f64::consts::PI;
 
@@ -678,6 +679,50 @@ fn levels(x: &[f32], p: f64, len: f64) -> Vec<f32> {
         .collect()
 }
 
+/// A smooth line through `v`, whose first value belongs to 1 (Catmull-Rom),
+/// level beyond its ends.
+fn between(v: &[f32], at: f64) -> f32 {
+    let at = (at - 1.0).clamp(0.0, v.len() as f64 - 1.0);
+    let i = at as usize;
+    let d = (at - i as f64) as f32;
+    let get = |j: usize| v[j.min(v.len() - 1)];
+    let (a, b, c, e) = (get(i.saturating_sub(1)), get(i), get(i + 1), get(i + 2));
+    b + 0.5 * d * (c - a + d * (2.0 * a - 5.0 * b + 4.0 * c - e + d * (3.0 * (b - c) + e - a)))
+}
+
+/// The shortest filter (minimum phase) that raises harmonic n of a voice of
+/// period `len` by `lacks[n - 1]` nepers where the head has put it, at n
+/// times `speed`. Over within a cycle and a half, so that it never rings on
+/// into what comes after the voice. Its spectrum, less the one of no filter.
+fn filter(lacks: &[f32], len: f64, speed: f64) -> (Vec<f32>, Vec<f32>) {
+    let (mut re, mut im) = (vec![0.0f32; SIZE], vec![0.0f32; SIZE]);
+    for k in 0..=SIZE / 2 {
+        re[k] = between(lacks, k as f64 * len / SIZE as f64 / speed).clamp(-2.8, 2.8);
+        re[(SIZE - k) % SIZE] = re[k];
+    }
+    crate::spectral::fft(&mut re, &mut im, true);
+    // the cepstrum, folded to one side and without what is finer than the
+    // harmonics
+    let taper = |x: f64| (0.5 + 0.5 * (PI * x.clamp(0.0, 1.0)).cos()) as f32;
+    let most = SIZE - 2 * HOP;
+    let c: Vec<f32> = (0..((2.0 * len) as usize).min(most))
+        .map(|q| if q == 0 { re[0] } else { 2.0 * q as f32 * re[q] * taper(q as f64 / (2.0 * len)) })
+        .collect();
+    let mut h: Vec<f32> = vec![c[0].exp()];
+    for n in 1..((1.5 * len) as usize).min(most) {
+        let sum: f32 = (1..=n.min(c.len() - 1)).map(|k| c[k] * h[n - k]).sum();
+        h.push(sum / n as f32);
+    }
+    re.fill(0.0);
+    im.fill(0.0);
+    for (n, h) in h.iter().enumerate() {
+        re[n] = h * taper(n as f64 / (0.75 * len) - 1.0);
+    }
+    re[0] -= 1.0;
+    crate::spectral::fft(&mut re, &mut im, false);
+    (re, im)
+}
+
 /// The filters that put the take's own colour back on what the read head
 /// played, one every HOP samples; None where it changed nothing.
 fn throat(
@@ -688,9 +733,9 @@ fn throat(
 ) -> Vec<Option<(Vec<f32>, Vec<f32>)>> {
     let places: Vec<(f64, f64, f64)> = (0..path.at.len().div_ceil(HOP) + 1)
         .map(|i| {
-            let t = (i * HOP).min(path.at.len().saturating_sub(1));
-            let p = path.at.get(t).copied().unwrap_or(0.0);
-            (p, path.speed.get(t).copied().unwrap_or(1.0), (ctl.formant)(p).clamp(0.25, 4.0))
+            let t = (i * HOP).min(path.at.len() - 1);
+            let p = path.at[t];
+            (p, path.speed[t], (ctl.formant)(p).clamp(0.25, 4.0))
         })
         .collect();
     let run = |p: f64| cycles.run[cycles.at(p)];
@@ -703,7 +748,7 @@ fn throat(
                 return None;
             }
             // the levels here, averaged with those close by
-            let mut sum: Vec<f32> = Vec::new();
+            let mut level: Vec<f32> = Vec::new();
             let mut share = 0.0;
             let near = i.saturating_sub(AROUND)..=(i + AROUND).min(places.len() - 1);
             for j in near.filter(|&j| run(places[j].0) == run(p)) {
@@ -711,37 +756,21 @@ fn throat(
                 let l = known[j].get_or_insert_with(|| levels(x, q, len(q)));
                 let w = 1.0 - i.abs_diff(j) as f32 / (AROUND + 1) as f32;
                 if share == 0.0 {
-                    sum = vec![0.0; l.len()];
+                    level = vec![0.0; l.len()];
                 }
-                sum.truncate(l.len());
-                sum.iter_mut().zip(l).for_each(|(s, l)| *s += w * *l);
+                level.truncate(l.len());
+                level.iter_mut().zip(l).for_each(|(s, l)| *s += w * *l);
                 share += w;
             }
-            let level = |k: f64| {
-                let k = (k - 1.0).clamp(0.0, sum.len() as f64 - 1.0);
-                let i = k as usize;
-                let d = (k - i as f64) as f32;
-                (sum[i] * (1.0 - d) + sum[(i + 1).min(sum.len() - 1)] * d) / share
-            };
-            // what the take has at a place, over what the head brought there,
-            // as the shortest filter of that colour (minimum phase)
-            let harmonics = len(p) / SIZE as f64;
-            let (mut re, mut im) = (vec![0.0f32; SIZE], vec![0.0f32; SIZE]);
-            for k in 0..=SIZE / 2 {
-                let h = k as f64 * harmonics;
-                re[k] = (level(h / formant) - level(h / speed)).clamp(-2.8, 2.8);
-                re[(SIZE - k) % SIZE] = re[k];
-            }
-            crate::spectral::fft(&mut re, &mut im, true);
-            im.fill(0.0);
-            re[1..SIZE / 2].iter_mut().for_each(|v| *v *= 2.0);
-            re[SIZE / 2 + 1..].fill(0.0);
-            crate::spectral::fft(&mut re, &mut im, false);
-            for (re, im) in re.iter_mut().zip(&mut im) {
-                let e = re.exp();
-                (*re, *im) = (e * im.cos() - 1.0, e * im.sin());
-            }
-            Some((re, im))
+            level.iter_mut().for_each(|l| *l /= share);
+            // what the take has where the head has put a harmonic, over the
+            // harmonic's own level
+            let lacks: Vec<f32> = level
+                .iter()
+                .enumerate()
+                .map(|(n, l)| between(&level, (n + 1) as f64 * speed / formant) - l)
+                .collect();
+            Some(filter(&lacks, len(p), speed))
         })
         .collect()
 }
