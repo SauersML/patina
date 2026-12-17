@@ -241,7 +241,7 @@ nine times longer than the field.
   failing that on half of them.
 - **Beating**: two low tones a few hertz apart make the ground swell at
   their difference rate, and the body feels that throb; the report
-  counts those swells as hits. In hypha's `underground` the bass's Bb1
+  counts those swells as hits. In the song `underground` the bass's Bb1
   (58 Hz) against a 55 Hz partial of the drone under it throbs every
   0.32 s before any kick comes in, and reads as hits at "189 bpm".
 - **Tempo**: the most common hit spacing (the spacing with the most
