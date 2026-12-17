@@ -1,0 +1,50 @@
+# Midair. A dry riff, and one pluck in it that doesn't come down.
+#
+#   beats  0-13.5  the riff
+#   beat  13.5     one pluck stops in mid-air, and the whole song waits for it
+#   beat  22.5     the key comes up: it falls, and the riff goes on from the same spot
+
+bpm 88
+gate 0.8
+tail 1
+set reverb_wet=0
+
+synth thud                    # a short heavy kick that lands on the low E
+  out = sine(41.2hz + 190hz*exp(-t/12ms))*exp(-(t/190ms)^2) + 0.12*hiss()*exp(-t/2ms)
+  release = 400ms
+
+synth crack                   # a dry snare: a knock and a breath, no ring
+  knock  = sine(185hz + 140hz*exp(-t/7ms))*exp(-t/50ms)
+  breath = (hiss(side) | bandpass(1900hz, 0.8))*exp(-t/70ms)
+  out = 0.7*knock + 2*breath
+  release = 300ms
+
+synth tick                    # a hat, barely there
+  out = (hiss() | highpass(7khz))*exp(-t/16ms)
+  release = 100ms
+
+phrase low1 len=0.25
+E1@0.95 . . E1@0.7 | . . G1@0.85 . | E1@0.9 . . B1@0.75 | . A1@0.7 G1@0.8 .
+phrase low2 len=0.25
+E1@0.95 . . E1@0.7 | . . G1@0.85 . | E1@0.9 . D2@0.7 . | B1@0.8 . A1@0.8 .
+phrase top1 len=0.25
+. . B2@0.45 . | . E3@0.5 . . | . . D3@0.4 . | R:1
+phrase top2 len=0.25
+. . B2@0.45 . | . G3@0.5 . . | . F#3@0.45 . . | . D3@0.4 . .
+
+track pluck synth=midair len=0.25 reverb_send=0.1
+low1 low2 low1 | E1@0.95 . . E1@0.7 . .
+[G1 D2 B2 F#3]:9@0.65                       # held: it stops
+R:0.5 | E1@0.9 . D2@0.7 . B1@0.8 . A1@0.8 . | low1 | E1@1
+>0
+top1 top2 top1 | . . B2@0.45 . . G3@0.5
+>23 . F#3@0.45 . . . D3@0.4 . . | top1
+
+track kick synth=thud len=0.25 gain=2.2
+(C2@0.95 . . C2@0.7 R:1)x7 R:9 (C2@0.95 . . C2@0.7 R:1)x3 C2@1
+
+track snare synth=crack len=0.25 gain=1.1
+(R:1 C2@0.8 . . .)x7 R:9 (R:1 C2@0.8 . . .)x3
+
+track hat synth=tick len=0.25 gain=0.35
+(. . C2@0.5 .)x13 R:10 (. . C2@0.5 .)x6
