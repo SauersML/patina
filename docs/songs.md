@@ -89,6 +89,7 @@ automate beat.hh_level
 - `|` starts the next bar. A shorter row repeats if it fits a whole number of times, so `BD=x...` is four on the floor. A group or phrase is a bar of its own each time.
 - `grid=0.5` on the track (or phrase) makes a step an eighth. `SD:4=x..x..x..x..` spreads a row over 4 beats, for triplets. `RS=5/16+2` is five hits as evenly as they go over 16 steps, two steps later.
 - A grid mixes with notes and swings with `swing=`. What would play wrong is an error: a row twice in a bar, 15 steps against 16, a drum hit twice at once.
+- A drum you build yourself (`track thud synth=thud`, [how](own-synth.md)) is played with notes, not with a grid. `A1@0.5` is quieter than `A1` there too, unless a line of the synth says `vel` and does something else with it.
 - Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 14 dB softer to the ear than a kick, at 4 about as loud.
 
 `kit=break` is another kit: small, acoustic, dry and close, for breaks. It has `BD`
