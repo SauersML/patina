@@ -1732,7 +1732,12 @@ fn drum_tracks_trigger_the_rhythm_section() {
     });
     assert!(all_drum, "kit= tracks must route every note to the board");
     // Drum names outside a kit= track stay errors
-    assert!(parse_song("bpm 120\ntrack a\nBD\n").is_err());
+    // (a grid is for a kit, and whoever writes one for a synth hears what to write)
+    let synth = "synth s\n  out = sine(pitch)\ntrack a synth=s";
+    for (track, row) in [("track a", "BD"), ("track a", "BD=x...x..."), (synth, "HH=x.x.")] {
+        let why = parse_song(&format!("bpm 120\n{track}\n{row}\n")).err().unwrap();
+        assert!(why.contains("this track has no kit") && why.contains("(C2:0.25 R:0.75)x4"), "{row}: {why}");
+    }
     // Another kit name is refused, not ignored
     assert!(parse_song("bpm 120\ntrack beat kit=808\nBD\n").is_err());
 

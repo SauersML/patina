@@ -39,6 +39,7 @@
 // didn't make is refused, and so are two under one number.
 
 pub mod door;
+mod effect;
 pub(crate) mod fence;
 pub mod house;
 pub mod join;
@@ -627,6 +628,20 @@ impl Song {
     pub fn writers(&self, range: Range<usize>) -> Vec<(Range<usize>, usize)> {
         let parts = self.page.1.standing(range).into_iter().filter(|(_, c)| c.by != 0);
         parts.map(|(at, c)| (at..at + c.to - c.from, c.by)).collect()
+    }
+
+    /// The same for all of the text, with the names: what somebody wrote in one piece
+    /// is one.
+    pub fn written(&self) -> Vec<(Range<usize>, String)> {
+        let mut all: Vec<(Range<usize>, String)> = Vec::new();
+        for (at, edit) in self.writers(0..self.text().len()) {
+            let who = self.who(edit);
+            match all.last_mut() {
+                Some((last, same)) if last.end == at.start && same == who => last.end = at.end,
+                _ => all.push((at, who.to_string())),
+            }
+        }
+        all
     }
 
     /// Somebody is there. The number stands for them from now on.

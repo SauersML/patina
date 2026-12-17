@@ -88,6 +88,7 @@ automate beat.hh_level
 - `x` is a hit at the track's `vel=`, `X` an accent at full velocity, `1`–`9` ninths of full, `.` a gap. In an `HH=` row, `o` and `O` are open hats, and the next hit closes them. `'` only groups a long row. `HH@0.6=` scales the row, and `SD@0.2>0.7=xxxx'xxxx'xxxx'xxxx` swells from its first step to its last: a roll. The other way round it fades.
 - `|` starts the next bar. A shorter row repeats if it fits a whole number of times, so `BD=x...` is four on the floor. A group or phrase is a bar of its own each time.
 - `grid=0.5` on the track (or phrase) makes a step an eighth. `SD:4=x..x..x..x..` spreads a row over 4 beats, for triplets. `RS=5/16+2` is five hits as evenly as they go over 16 steps, two steps later.
+- A grid is for the drums of a kit. On any other track the pattern is written in notes: `x...` four times is `(C2:0.25 R:0.75)x4`.
 - A grid mixes with notes and swings with `swing=`. What would play wrong is an error: a row twice in a bar, 15 steps against 16, a drum hit twice at once.
 - Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 14 dB softer to the ear than a kick, at 4 about as loud.
 
