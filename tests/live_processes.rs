@@ -6,7 +6,8 @@
 //! is set aside. (What somebody saved the moment before their program was killed
 //! may be where the next one of that name has put it: x.NAME.before.song.)
 //!
-//! An ordinary run takes seconds: `cargo test --test live_processes -- --ignored`.
+//! With several of them it has to be asked for, and takes seconds:
+//! `cargo test --test live_processes -- --ignored`.
 //! For more, set `LIVE_STEPS=3000 LIVE_SEED=7` before it.
 
 mod guest;
@@ -313,6 +314,35 @@ fn soon(what: &str, is: impl Fn() -> bool) {
     while !is() {
         assert!(start.elapsed() < Duration::from_secs(20), "{what} never came");
         std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Whoever is alone in a song, with a file of their own or in the song's file itself, loses
+/// nothing, on any disk.
+#[test]
+fn who_works_alone_loses_nothing() {
+    for (n, name) in [(3, "lark"), (4, "editor")] {
+        let folder = Folder::new(name);
+        let song = folder.0.join("x.song");
+        std::fs::write(&song, BASS).unwrap();
+        let mut lark = person("lark", &song);
+        lark.program = Some(Program::start(&song, &["--as", "lark"]).0);
+        soon("lark's file", || read(&lark.file).as_deref() == Some(BASS) && lark.program.as_ref().unwrap().is_ready());
+        let mut people = vec![lark];
+        if name == "editor" {
+            people.push(Person { name, song: song.clone(), file: song.clone(), program: None });
+        }
+        let mut table = table(&song, &song, people, n);
+        let who = table.people.len() - 1;
+        for _ in 0..number("LIVE_STEPS", 120) {
+            table.save(who);
+            let ms = table.below(60);
+            table.rest(ms);
+        }
+        let text = table.settle();
+        assert_eq!(read(&song).as_deref(), Some(&text[..]));
+        assert!(table.watcher.song.aside().is_empty(), "nobody was in the way");
+        table.count(&text);
     }
 }
 
