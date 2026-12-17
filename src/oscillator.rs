@@ -133,13 +133,51 @@ pub struct Oscillator {
     /// modulation and tolerances included) — what the supersaw bank
     /// tracks so its seven saws stay locked to this oscillator.
     last_hz: f32,
-    /// Under hard sync: the sample that still waits for its last edge.
-    held: Held,
+    /// Under hard sync: the two samples that still wait for edges, the older
+    /// one first, and what the edges so far will add to the next one.
+    held: [Held; 2],
+    owed: f32,
 }
 
-/// One sample before its last edge. Under hard sync an edge is known only
-/// once the master has wrapped, too late to round the sample before it; so
-/// that sample waits here for one step.
+/// What an edge that is rounded over two samples on either side still lacks
+/// of a jump by 1, `x` samples after it. Before it the same is there too
+/// early. The curve is a fit: it keeps the treble that rounding over one
+/// sample on either side left, to 0.2 dB up to 15 kHz, and with that puts as
+/// little as it can where it folds back into hearing.
+#[inline]
+fn lacking(x: f32) -> f32 {
+    if x < 1.0 {
+        let w = 1.0 - x;
+        let w3 = 0.0373303 + w * (-0.0447565 - w * 0.0201716);
+        -0.0124206 + w * (0.1043027 + w * (0.4357157 + w * w3))
+    } else if x < 2.0 {
+        let w = 2.0 - x;
+        w * w * (-0.1578053 + w * (0.2239253 + w * (-0.1408402 + w * 0.0622996)))
+    } else {
+        0.0
+    }
+}
+
+/// The integral of `lacking`: what rounds off a corner whose slope rises by
+/// 1 per sample, `x` samples to either side of it (as polyBLAMP does over
+/// one sample; Esqueda, Valimaki and Bilbao 2016).
+#[inline]
+fn corner(x: f32) -> f32 {
+    if x < 1.0 {
+        let w = 1.0 - x;
+        let w3 = 0.1452386 + w * (0.0093326 + w * (-0.0089513 - w * 0.0033619));
+        -0.0144052 + w * (-0.0124206 + w * (0.0521513 + w * w3))
+    } else if x < 2.0 {
+        let w = 2.0 - x;
+        w * w * w * (-0.0526018 + w * (0.0559813 + w * (-0.0281680 + w * 0.0103833)))
+    } else {
+        0.0
+    }
+}
+
+/// One sample before its last edges. Under hard sync an edge is known only
+/// once the master has wrapped, too late to round the two samples before it;
+/// so they wait here.
 #[derive(Clone, Copy, Default)]
 struct Held {
     t: f32,
@@ -152,12 +190,14 @@ struct Held {
 }
 
 impl Held {
-    /// Round a jump by `height` that lies `x` samples before `self` and
-    /// `1 - x` after `before`: `polyblep`, one half for each of them.
+    /// Round a jump by `height` on the four samples around it. It lies
+    /// between the middle two, `x` samples before the later one.
     #[inline]
-    fn edge(height: f32, x: f32, before: &mut f32, after: &mut f32) {
-        *before += 0.5 * height * x * x;
-        *after -= 0.5 * height * (1.0 - x) * (1.0 - x);
+    fn edge(height: f32, x: f32, round: &mut [f32; 4]) {
+        round[0] += height * lacking(2.0 - x);
+        round[1] += height * lacking(1.0 - x);
+        round[2] -= height * lacking(x);
+        round[3] -= height * lacking(1.0 + x);
     }
 }
 
@@ -199,7 +239,8 @@ impl Oscillator {
             hz_offset,
             mix: [0.0; 4],
             last_hz: frequency,
-            held: Held::default(),
+            held: [Held::default(); 2],
+            owed: 0.0,
         }
     }
 
@@ -300,7 +341,7 @@ impl Oscillator {
             // a rounded `% 1.0` can land on the other side of the edge)
             let (naive, from_fall) = if ts < 0.5 { (1.0, ts + 0.5) } else { (-1.0, ts - 0.5) };
             self.last_sub =
-                PROGRAM_V * (naive + self.polyblep(ts, dts) - self.polyblep(from_fall, dts));
+                PROGRAM_V * (naive + 2.0 * (self.polyblep(ts, dts) - self.polyblep(from_fall, dts)));
         }
         if !wave {
             return 0.0;
@@ -318,10 +359,10 @@ impl Oscillator {
         let mut y = self.convert(t, hz, high);
         let (wrap, fall) = (self.polyblep(t, dt), self.polyblep(from_fall, dt));
         if wrap != 0.0 {
-            y += 0.5 * wrap * self.jump(hz, (1.0, false), (0.0, true));
+            y += wrap * self.jump(hz, (1.0, false), (0.0, true));
         }
         if fall != 0.0 {
-            y += 0.5 * fall * self.jump(hz, (self.duty, true), (self.duty, false));
+            y += fall * self.jump(hz, (self.duty, true), (self.duty, false));
         }
         y
     }
@@ -376,11 +417,12 @@ impl Oscillator {
     pub fn hold(&mut self, pulse_width: f32) {
         self.duty = self.threshold(pulse_width);
         let t = self.phase as f32;
-        self.held = Held { t, hz: self.last_hz, duty: self.duty, high: t < self.duty, round: 0.0 };
+        self.held = [Held { t, hz: self.last_hz, duty: self.duty, high: t < self.duty, round: 0.0 }; 2];
+        self.owed = 0.0;
     }
 
     /// `step` for a core that another one resets (the 2600's VCO1->VCO2
-    /// sync): `sync` is the master's `wrap_frac`. It returns the sample
+    /// sync): `sync` is the master's `wrap_frac`. It returns the sample TWO
     /// BEFORE this one, whose edges are all known by now, so every edge is
     /// rounded on both sides, at its own height, and none that a reset
     /// prevented. The first call follows `hold`.
@@ -397,8 +439,9 @@ impl Oscillator {
         let dt = self.tune(common_drift, pitch_mult).min(0.999);
         self.duty = self.threshold(pulse_width);
         let hz = self.last_hz;
-        let mut last = self.held;
-        let mut round = 0.0f32;
+        let [ready, last] = self.held;
+        // what the edges add to those two, to this sample and to the next
+        let mut round = [ready.round, last.round, self.owed, 0.0];
         // Walk from the last sample to this one. A leg ends where the ramp
         // wraps or is reset; `left` is how many samples are still to go.
         let mut left = 1.0f64;
@@ -416,7 +459,7 @@ impl Oscillator {
             if was != high {
                 let x = end + (left - end) * b / (b - a);
                 let t = (self.phase + (left - x) * dt) as f32;
-                Held::edge(self.jump(hz, (t, was), (t, high)), x as f32, &mut last.round, &mut round);
+                Held::edge(self.jump(hz, (t, was), (t, high)), x as f32, &mut round);
             }
             if wrap < stop && reset.take().is_none() {
                 self.phase = phase;
@@ -425,16 +468,18 @@ impl Oscillator {
             // Down to 0 from wherever the ramp stood; the pulse goes up,
             // unless it was
             let height = self.jump(hz, (phase as f32, high), (0.0, true));
-            Held::edge(height, end as f32, &mut last.round, &mut round);
+            Held::edge(height, end as f32, &mut round);
             self.phase = 0.0;
             left = end;
         };
         self.last_wrap_frac = (left < 1.0).then_some(left as f32);
-        self.held = Held { t: self.phase as f32, hz, duty: self.duty, high, round };
+        let now = Held { t: self.phase as f32, hz, duty: self.duty, high, round: round[2] };
+        self.held = [Held { round: round[1], ..last }, now];
+        self.owed = round[3];
         if !wave {
             return 0.0;
         }
-        self.convert(last.t, last.hz, last.high) + last.round
+        self.convert(ready.t, ready.hz, ready.high) + round[0]
     }
 
     /// The converters, the mixer and the output stage behind the ramp at `t`,
@@ -555,19 +600,18 @@ impl Oscillator {
         self.model = model;
     }
 
-    /// What rounds off a jump of +2 at phase 0 (two-point polyBLEP,
-    /// Valimaki and Huovilainen 2007): add it where a wave jumps up,
-    /// subtract it where it jumps down.
+    /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
+    /// Huovilainen 2007, here over two samples on either side): add it where
+    /// a wave jumps up, subtract it where it jumps down.
     fn polyblep(&self, t: f32, dt: f32) -> f32 {
-        if t < dt {
-            let t = t / dt;
-            2.0 * t - t * t - 1.0
-        } else if t > 1.0 - dt {
-            let t = (t - 1.0) / dt;
-            t * t + 2.0 * t + 1.0
-        } else {
-            0.0
+        let mut y = 0.0;
+        if t < 2.0 * dt {
+            y -= lacking(t / dt);
         }
+        if t > 1.0 - 2.0 * dt {
+            y += lacking((1.0 - t) / dt);
+        }
+        y
     }
 
     /// Where the pulse stands, up and down, against the saw's 1.
@@ -595,19 +639,10 @@ impl Oscillator {
         } else {
             3.0 - 4.0 * t
         };
-        naive + 4.0 * self.polyblamp(t, dt) - 4.0 * self.polyblamp((t + 0.5) % 1.0, dt)
-    }
-
-    /// The integral of `polyblep`: what rounds off a corner at phase 0
-    /// whose slope rises by 2 per cycle (polyBLAMP; Esqueda, Valimaki and
-    /// Bilbao 2016).
-    fn polyblamp(&self, t: f32, dt: f32) -> f32 {
-        let from_corner = t.min(1.0 - t) / dt;
-        if from_corner < 1.0 {
-            dt * (1.0 - from_corner).powi(3) / 3.0
-        } else {
-            0.0
-        }
+        // The slope turns by 8 per cycle, up at phase 0 and down at a half
+        let samples = 1.0 / dt;
+        let round = |t: f32| corner(t * samples) + corner((1.0 - t) * samples);
+        naive + 8.0 * dt * (round(t) - round((t + 0.5) % 1.0))
     }
 
     fn soft_clip(&self, x: f32) -> f32 {
@@ -897,6 +932,7 @@ mod tests {
         slave.phase = f64::NAN;
         slave.step_synced(0.0, 1.0, 0.5, None, true);
         slave.step_synced(0.0, 1.0, 0.5, Some(0.5), true);
+        slave.step_synced(0.0, 1.0, 0.5, None, true);
         slave.step_synced(0.0, 1.0, 0.5, None, true);
         assert!(slave.step_synced(0.0, 1.0, 0.5, None, true).is_finite());
     }
