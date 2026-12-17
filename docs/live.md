@@ -45,8 +45,10 @@ If nobody of that name comes back, look into `x.lark.song` for what was saved la
 
 Everybody needs a file of their own, and `patina join` gives them one. Two who open x.song
 itself in ordinary editors are to Patina one and the same person: whoever saves last takes out
-what the other has saved since. Everyone in the song sees that change. What comes from the
-window or from somebody's own file stays, even if an editor saves x.song without having seen it.
+what the other has saved since. Everyone in the song sees that change. As long as somebody has
+the song open in Patina, what comes from the window or from somebody's own file stays, even if an
+editor saves x.song without having seen it. Once everyone has left, x.song is a file like any
+other: an editor that still shows an older text writes over what is new. So read it again there first.
 
 - A wish is a line in the song: `#? 17-18 less busy`. The bars come first, counted from 1. The line right under it says whose it is: a track's line means that track alone, a `section` line that part, and an empty line the whole song, notes by others included. Whoever does it does all of it and takes the line out in the same save.
 - To say anything else, write it the same way: `#? 7 is the D5 meant to be here?` Whoever has answered takes it out.
