@@ -31,6 +31,7 @@ use crate::panel::{
 
 mod block;
 mod sounds;
+pub mod space;
 
 /// The size the window opens with, and the smallest it can be made.
 pub const WINDOW: [f32; 2] = [1380.0, 900.0];
@@ -297,6 +298,8 @@ pub struct SynthUI {
     /// the knobs.
     tuner: Option<roll::Page>,
     tuner_open: bool,
+    /// Space for a song that was opened here and has neither of the two pages.
+    space: Option<space::Space>,
     /// The song as one surface, in place of everything else (`--surface`), and the
     /// key that a hand holds down on it.
     surface: Option<surface::Page>,
@@ -464,6 +467,7 @@ impl SynthUI {
             song_sets: None,
             tuner: None,
             tuner_open: false,
+            space: None,
             surface: None,
             finger: None,
             panel: Panel::new(engine.clone()),
@@ -643,13 +647,23 @@ impl SynthUI {
 
     /// The engine has a song now, and the window begins anew over it, with these pages.
     /// What this computer has and what the player likes stays. (`put_away` was before.)
-    pub fn turn_to_a_song(&mut self, surface: Option<surface::Page>, tuner: Option<roll::Page>) {
+    pub fn turn_to_a_song(
+        &mut self,
+        surface: Option<surface::Page>,
+        tuner: Option<roll::Page>,
+        space: Option<space::Space>,
+    ) {
         let new = Self::over_a_song(Arc::clone(&self.voice_manager));
         let old = std::mem::replace(self, new);
         (self.no_sound, self.no_midi) = (old.no_sound, old.no_midi);
         (self.sky, self.can_draw_sky, self.settings) = (old.sky, old.can_draw_sky, old.settings);
         (self.theme_applied, self.plate) = (old.theme_applied, old.plate);
-        (self.surface, self.tuner) = (surface, tuner);
+        (self.surface, self.tuner, self.space) = (surface, tuner, space);
+    }
+
+    /// Space plays the song that was opened here, and stops it.
+    pub fn set_space(&mut self, space: space::Space) {
+        self.space = Some(space);
     }
 
     /// Say this in the window, until a click.
@@ -667,6 +681,9 @@ impl SynthUI {
     pub fn move_notes_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
         if let Some(page) = &mut self.surface {
             page.move_to(Arc::clone(&booth));
+        }
+        if let Some(song) = &mut self.space {
+            song.move_to(Arc::clone(&booth));
         }
         if let Some(page) = &mut self.tuner {
             page.move_to(booth);
@@ -891,6 +908,14 @@ impl SynthUI {
         }
 
         self.handle_keyboard_input(ctx);
+        if let Some(song) = &mut self.space {
+            if let Err(e) = song.hear() {
+                self.said = Some(format!("Space: {e}."));
+            }
+            if song.is_asked() {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
 
         egui::TopBottomPanel::top("header")
             .exact_height(58.0)
@@ -996,6 +1021,9 @@ impl SynthUI {
         if let Some(notes) = &mut self.tuner {
             notes.keep_up(); // the tab shows its notes while it is closed
             self.tuner_open |= tuner_tab(ui, corner, width, notes, self.tuner_open);
+            if !self.tuner_open {
+                notes.send(); // (Space plays its song on the other tabs too)
+            }
             corner.x += width;
         }
         let tabs = corner.x;
@@ -1061,6 +1089,11 @@ impl SynthUI {
             }
         } else if self.no_sound.said {
             self.no_sound.said = !note(ui, at, NO_SOUND);
+        } else if let Some(song) = self.space.as_mut().filter(|song| song.waits()) {
+            // (as on a song's picture)
+            if note(ui, at, "Space to play") {
+                song.strike();
+            }
         } else if self.no_midi.said {
             self.no_midi.said = !note(ui, at, NO_MIDI);
         }
@@ -1379,9 +1412,19 @@ impl SynthUI {
         hand.surrender_focus();
         // (as it goes down, like a key: a slow hand is no click)
         let struck = hand.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
-        // (with the Tuner open, Space plays the song)
-        let space = !self.tuner_open;
-        if struck || space && roll::space_struck(ui, egui::Modifiers::NONE) {
+        // Where there is a song, Space plays it. (With the Tuner open its page hears that.)
+        let tuner = self.tuner.as_mut().filter(|page| page.has_a_line());
+        let space = !self.tuner_open && tuner.is_none() && self.space.is_none();
+        let key = !self.tuner_open && roll::space_struck(ui, egui::Modifiers::NONE);
+        match (tuner, &mut self.space) {
+            (Some(page), _) if key => {
+                page.strike();
+                page.send();
+            }
+            (None, Some(song)) if key => song.strike(),
+            _ => {}
+        }
+        if struck || space && key {
             let mut vm = self.voice_manager.lock();
             let down = !vm.wheels().pedal;
             vm.set_sustain_pedal(down);
@@ -2266,6 +2309,41 @@ mod tests {
         hand.ui.voice_manager.lock().set_sustain_pedal(false);
         assert!(hand.find("Space holds").is_some());
         assert_eq!(sounding(&hand), 0);
+    }
+
+    /// Where a song was opened, Space plays it, whichever tab is open. The bar still holds.
+    #[test]
+    fn space_plays_the_song_that_is_on_the_panel() {
+        use crate::{tune::booth, watch::Line};
+        let space = |hand: &mut Hand| {
+            for pressed in [true, false] {
+                let (key, modifiers) = (Key::Space, egui::Modifiers::NONE);
+                hand.frame(vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }]);
+            }
+        };
+        let pedal = |hand: &Hand| hand.ui.voice_manager.lock().wheels().pedal;
+        let mut hand = Hand::new();
+        let song = crate::song::parse_song_text("bpm 120\ntrack a\nC4:4\n").unwrap();
+        let (booth, _speaker) = booth::open(48000.0, Arc::default());
+        hand.ui.set_space(space::Space::new(Line::idle(false), Arc::clone(&booth), song, true));
+        assert!(hand.find("Space to play").is_some() && hand.find("Space holds").is_none());
+        space(&mut hand);
+        assert!(hand.find("Space to play").is_none() && !pedal(&hand));
+        assert!(hand.ui.space.as_ref().unwrap().is_asked(), "nothing plays");
+        hand.click_on("Hold");
+        assert!(pedal(&hand));
+        hand.click_on("Let go");
+        assert!(!pedal(&hand));
+
+        // A song with a vocal, whose notes are on a tab that is closed
+        let song = roll::tests::Song::new("space");
+        let mut hand = Hand::new();
+        hand.ui.set_tuner(song.page_of(booth, Some(Line::idle(false))), false);
+        assert!(hand.find("Hold").is_some());
+        space(&mut hand);
+        assert!(!pedal(&hand));
+        hand.click_on("Tuner");
+        assert!(hand.find("Going to beat 0.").is_some(), "Space did nothing");
     }
 
     #[test]
