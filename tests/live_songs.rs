@@ -7,7 +7,7 @@
 //! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
 
 use patina::hand::{put, Splice};
-use patina::live::{new_name, Refused, Song, LONGEST_LINE};
+use patina::live::{hash, new_name, LONGEST_LINE, Refused, Song};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -545,7 +545,7 @@ fn what_never_stood_in_the_file_was_read_by_nobody() {
     // It was written over theirs, in the same moment
     let mut song = begin();
     assert_eq!(song.save(), Some(mine.as_str()));
-    song.outside_before(&theirs).unwrap().unwrap();
+    song.outside_before(&theirs, hash(BASS.as_bytes())).unwrap().unwrap();
     assert_eq!(both(&song), (mine.clone(), 1));
     // The next one has read it
     song.outside(&BASS.replace("C4", "C5")).unwrap().unwrap();
@@ -566,11 +566,48 @@ fn a_second_save_right_after_the_first_takes_nothing_back() {
     change(&mut room.songs[1], "C4", "E4");
     room.meet();
     let says = room.songs[0].save().unwrap().to_string();
-    room.songs[0].outside_before(&format!("# one\n{BASS}")).unwrap().unwrap();
+    room.songs[0].outside_before(&format!("# one\n{BASS}"), hash(BASS.as_bytes())).unwrap().unwrap();
     room.songs[0].outside(&says.replace("D4", "F4")).unwrap().unwrap();
     room.meet();
     assert_eq!(room.text(), format!("# one\n{}", BASS.replace("C4", "E4").replace("D4", "F4")));
     assert!(room.songs[0].aside().is_empty());
+}
+
+/// The file has got two new texts since somebody opened it, and they write where the
+/// first of the three stood. They can't have read either of the others.
+#[test]
+fn a_late_save_takes_back_nothing_that_came_after_it_was_opened() {
+    let mut song = open("a.1", BASS);
+    change(&mut song, "C4", "E4");
+    song.save().unwrap();
+    change(&mut song, "D4", "F4");
+    song.save().unwrap();
+    let now = song.text().to_string();
+    song.outside_before(&BASS.replace("C4", "A4"), hash(BASS.as_bytes())).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (now.as_str(), 1));
+    song.outside_before(&format!("# late\n{BASS}"), hash(BASS.as_bytes())).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), (format!("# late\n{now}").as_str(), 1));
+    assert!(song.remembers(hash(BASS.as_bytes())) && !song.remembers(hash(b"bpm 90\n")));
+}
+
+/// Whoever had the file was killed right after they had heard a late save. The next one
+/// finds it where the file stood before, and has heard it from them already.
+#[test]
+fn a_late_save_that_two_find_one_after_the_other_comes_in_once() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    change(&mut room.songs[1], "C4", "E4");
+    room.meet();
+    room.songs[0].save().unwrap();
+    let late = format!("# late\n{BASS}");
+    room.songs[0].outside_before(&late, hash(BASS.as_bytes())).unwrap().unwrap();
+    change(&mut room.songs[1], "D4", "F4");
+    room.meet();
+    let text = format!("# late\n{}", BASS.replace("C4", "E4").replace("D4", "F4"));
+    assert_eq!(room.text(), text);
+    assert_eq!(room.songs[1].outside_before(&late, hash(BASS.as_bytes())).unwrap(), None);
+    room.meet();
+    assert_eq!(room.text(), text);
 }
 
 /// It has been saved so often since that whole copies of it all would be too

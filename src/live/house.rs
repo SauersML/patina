@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{patiently, Sheet, BLINK};
+use super::sheet::{patiently, put_away, Sheet, BLINK};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -44,6 +44,8 @@ const YOU_FIRST: Duration = Duration::from_secs(2);
 /// How often a text that can't be read is tried again: a recording it names may
 /// have come.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+/// So long it is said that something was left there.
+const LEFT: Duration = Duration::from_secs(20);
 /// What the one that has the file is called, and one with a cable.
 const FILE: &str = "file";
 const CABLE: &str = "cable";
@@ -90,6 +92,9 @@ pub struct News {
     pub broken: Option<String>,
     /// Why the song isn't in its file now, or the others don't hear me.
     pub trouble: Option<String>,
+    /// Somebody saved this just as the one that had the file went, and it isn't in the
+    /// song. Where it is now. (Only for a while.)
+    pub left: Option<String>,
     /// How often my own file was saved as the song was before others changed it.
     /// That does nothing, unless it's saved once more.
     pub stale: usize,
@@ -111,6 +116,7 @@ struct Room {
     stale: usize,
     broken: Option<String>,
     trouble: Option<String>,
+    left: Option<(String, Instant)>,
     /// The way to the one that has the file.
     home: Option<usize>,
     /// This is one with a cable, the way there, and why it ended.
@@ -288,6 +294,7 @@ impl House {
             stale: 0,
             broken: None,
             trouble: None,
+            left: None,
             home: None,
             far: false,
             cable: None,
@@ -372,6 +379,8 @@ impl House {
     pub fn news(&self, since: usize) -> News {
         let mut trouble = self.trouble();
         let mut broken = self.keeper(|room| room.broken.clone());
+        let left = |room: &Room| room.left.clone().filter(|(_, since)| since.elapsed() < LEFT);
+        let theirs = self.keeper(left);
         let room = self.0.inner.room.lock();
         if room.own {
             let theirs = broken.take().map(|why| format!("nothing is written in the song's own file: {why}"));
@@ -388,6 +397,7 @@ impl House {
             here: song.here().into_iter().filter(is_somebody).collect(),
             broken: room.broken.clone().or(broken),
             trouble,
+            left: left(&room).or(theirs).map(|(what, _)| what),
             stale: room.stale,
         }
     }
@@ -510,7 +520,7 @@ struct Host {
     hand: Option<Hand>,
     /// What somebody wrote in the file just before we did, and what can't be read
     /// yet.
-    late: Option<String>,
+    late: Option<(String, u64)>,
     /// An older text that was saved in one's own file last.
     old: Option<String>,
     /// Since when the file's text can't be read, and when that was last tried.
@@ -625,8 +635,13 @@ impl Host {
         if self.doubt.is_some() && self.tried.elapsed() > TRY_AGAIN {
             sheet.unread();
         }
-        let found = self.late.take().map(|text| (Ok(text), true)).or_else(|| sheet.look());
-        if let Some((text, before)) = found {
+        let late = self.late.take().map(|(text, stood)| (Ok(text), Some(stood)));
+        if let Some((text, stood)) = late.or_else(|| sheet.look()) {
+            if let (Ok(text), Some(stood)) = (&text, stood) {
+                if !self.inner.room.lock().song.remembers(stood) {
+                    return self.set_aside(text);
+                }
+            }
             let read = match &text {
                 Ok(text) => self.can_be_read(text),
                 Err(why) => Err(why.clone()),
@@ -635,17 +650,17 @@ impl Host {
             self.doubt = (text.is_ok() && read.is_err()).then(|| self.doubt.unwrap_or(self.tried));
             let in_doubt = self.is_in_doubt();
             let Paper::Open(sheet) = &mut self.paper else { return };
-            match &text {
+            match (&text, stood) {
                 // (what it names may be missing for an instant only)
-                Ok(text) if in_doubt && before => return self.late = Some(text.clone()),
-                Ok(_) if in_doubt => return sheet.unread(),
-                Ok(text) if before && read.is_err() => return sheet.put_back(text),
+                (Ok(text), Some(stood)) if in_doubt => return self.late = Some((text.clone(), stood)),
+                (Ok(_), None) if in_doubt => return sheet.unread(),
+                (Ok(text), Some(_)) if read.is_err() => return sheet.put_back(text),
                 _ => {}
             }
             let mut room = self.inner.room.lock();
             let was = room.broken.take();
             room.broken = match read.and(text) {
-                Ok(text) => take(&mut room, &mut self.old, text, before).err().map(|refused| refused.to_string()),
+                Ok(text) => take(&mut room, &mut self.old, text, stood).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
             let is_told = was.is_some() && was == room.broken;
@@ -669,6 +684,20 @@ impl Host {
             self.inner.room.lock().song.saved(version, text);
         }
         self.trouble(done.err());
+    }
+
+    /// Somebody wrote this where the file stood before, and the song doesn't remember
+    /// what had been read there. So it can't go in by itself, but it's there to be seen.
+    fn set_aside(&mut self, text: &str) {
+        let Paper::Open(sheet) = &mut self.paper else { return };
+        let to = match sheet.set_aside(text) {
+            Ok(to) => to,
+            Err(why) => return self.trouble(Some(why)),
+        };
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        let left = format!("{name} is what somebody saved just as the song was closed. It isn't in the song");
+        self.inner.room.lock().left = Some((left, Instant::now()));
+        self.inner.ring();
     }
 
     /// The file's text can't be read, but nobody has been told yet.
@@ -720,7 +749,7 @@ impl Host {
         }
         let mut room = self.inner.room.lock();
         let has = room.song.version() > 0;
-        let sheet = match &self.paper {
+        let mut sheet = match &self.paper {
             Paper::Nowhere | Paper::Open(_) => return Ok(()),
             Paper::Its(_) if !has && begin => {
                 let Some((sheet, text)) = found else { return Ok(()) };
@@ -750,13 +779,14 @@ impl Host {
             }
             Paper::Own(path) => {
                 if path.exists() {
-                    put_away(path)?;
+                    put_away(path, path)?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
                 room.song.save();
                 sheet
             }
         };
+        sheet.inherit();
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
         drop(room);
@@ -806,7 +836,8 @@ impl Host {
                 Paper::Open(sheet) => {
                     let room = self.inner.room.lock();
                     let unsaved = room.broken.is_none() && room.song.unsaved().is_some();
-                    unsaved || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
+                    let young = is_last(&room) && sheet.is_young();
+                    unsaved || young || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
                 }
                 // (the song has come, but isn't in its file yet)
                 Paper::Its(_) => self.inner.room.lock().song.version() > 0,
@@ -820,15 +851,19 @@ impl Host {
             looks += 1;
         }
         let mut room = self.inner.room.lock();
+        let is_last = is_last(&room);
         room.song.goodbye();
         self.inner.send(&mut room);
         let mut with = std::mem::take(&mut room.ways).len();
         // (one's own file goes, unless it says something that nobody has heard)
         let goes = room.own && room.broken.is_none() && room.song.unsaved().is_none();
         drop(room);
-        if let Paper::Open(sheet) = &self.paper {
+        if let Paper::Open(sheet) = &mut self.paper {
             if goes {
                 sheet.remove();
+            }
+            if is_last {
+                sheet.clear();
             }
         }
         let since = Instant::now();
@@ -844,13 +879,13 @@ impl Host {
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
 /// it does nothing. But whoever saves it in their own file twice wants it back.
-fn take(room: &mut Room, old: &mut Option<String>, text: String, before: bool) -> Result<(), Refused> {
+fn take(room: &mut Room, old: &mut Option<String>, text: String, stood: Option<u64>) -> Result<(), Refused> {
     let song = &mut room.song;
     let made = if old.as_ref() == Some(&text) {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
-    } else if before {
-        song.outside_before(&text)?
+    } else if let Some(stood) = stood {
+        song.outside_before(&text, stood)?
     } else {
         song.outside(&text)?
     };
@@ -874,12 +909,9 @@ fn may_begin(guest: &Room, others: bool, spoke: &mut Option<Instant>) -> bool {
     })
 }
 
-/// Left there by somebody of this name who didn't come to its end: it gets
-/// another name.
-fn put_away(path: &Path) -> Result<(), String> {
-    let names = (1..).map(|n| if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
-    let free = names.map(|name| path.with_extension(name)).find(|to| !to.exists()).unwrap_or_default();
-    std::fs::rename(path, free).map_err(|e| format!("{}: {e}", path.display()))
+/// Does nobody have this file after us? The song's is next for those who are here.
+fn is_last(room: &Room) -> bool {
+    room.own || room.ways.is_empty()
 }
 
 /// `line 12: that is no note` without the first part: lines move.

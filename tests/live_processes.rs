@@ -429,3 +429,25 @@ fn a_cable_that_is_cut_and_mended_brings_everything() {
     assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
     table.count(&text);
 }
+
+/// An editor has the song's file open, something new comes there, and whoever kept the
+/// file is killed before the editor writes. The next one hears it.
+#[test]
+fn what_is_saved_as_the_keeper_is_killed_is_heard() {
+    let folder = Folder::new("killed");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let mut keeper = Program::start(&song, &["--as", "lark"]).0;
+    soon("the keeper", || keeper.is_ready());
+    let next = Program::start(&song, &["--as", "wren"]).0;
+    soon("the next one", || next.is_ready());
+    let own = person("wren", &song).file;
+    let mut editor = std::fs::File::options().write(true).open(&song).unwrap();
+    patiently(|| std::fs::write(&own, BASS.replace("C4", "E4"))).unwrap();
+    soon("the new note in the song's file", || read(&song).is_some_and(|text| text.contains("E4")));
+    keeper.kill();
+    editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+    drop(editor);
+    let both = BASS.replace("C4", "E4").replace("D4", "F4");
+    soon("what the editor wrote", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
+}

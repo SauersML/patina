@@ -4,7 +4,7 @@
 
 use patina::hand::Splice;
 use patina::live::house::House;
-use patina::live::{called, Song};
+use patina::live::{called, hash, Song};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -310,6 +310,66 @@ fn an_agent_has_a_file_of_its_own_and_is_next() {
     wait("lark's change in the song's file", || file.text() == slow);
     drop(lark);
     assert!(file.text() == slow && !own.exists());
+}
+
+/// An editor has the song's file open, something new comes there, and whoever kept the
+/// file leaves before the editor writes. The next one hears it.
+#[test]
+fn what_is_saved_while_the_file_changes_hands_is_heard() {
+    let file = File::new("hands", BASS);
+    let first = House::open(&file.path(), Some("ada")).unwrap();
+    let next = House::open(&file.path(), Some("lark")).unwrap();
+    let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
+    change(&next, "C4", "E4");
+    wait("the new note in the file", || file.text().contains("E4"));
+    drop(first);
+    editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+    drop(editor);
+    let both = BASS.replace("C4", "E4").replace("D4", "F4");
+    wait("what the editor wrote", || next.news(0).text == both && file.text() == both);
+}
+
+/// The same when nobody else is there: it's heard before the last one has left, and
+/// nothing stays beside the song.
+#[test]
+fn what_is_saved_while_the_last_one_leaves_is_heard() {
+    let file = File::new("last", BASS);
+    let last = House::open(&file.path(), None).unwrap();
+    let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
+    change(&last, "C4", "E4");
+    wait("the new note in the file", || file.text().contains("E4"));
+    std::thread::scope(|all| {
+        all.spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+        });
+        drop(last);
+    });
+    assert_eq!(file.text(), BASS.replace("C4", "E4").replace("D4", "F4"));
+    let files: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name()).collect();
+    assert_eq!(files, ["x.song"]);
+}
+
+/// Something was left there yesterday, and the song has gone on since without it. It
+/// takes nothing back: it gets a name that everybody sees, and somebody says so.
+#[test]
+fn what_was_left_long_ago_is_set_aside_and_said() {
+    let file = File::new("yesterday", BASS);
+    let old = BASS.replace("120", "90");
+    let left = |number: usize, read: &str, says: &str| {
+        let name = format!(".x.song.{number}-{:016x}.was", hash(read.as_bytes()));
+        std::fs::write(file.0.join(name), says).unwrap();
+    };
+    left(1000, &old, &old);
+    left(2000, &old, &old.replace("D4", "A2"));
+    let house = House::open(&file.path(), None).unwrap();
+    wait("word of it", || house.news(0).left.is_some());
+    let said = house.news(0).left.unwrap();
+    assert!(said.starts_with("x.before.song"), "{said}");
+    assert_eq!(says(&file.0.join("x.before.song")), old.replace("D4", "A2"));
+    let files = || std::fs::read_dir(&file.0).unwrap().count();
+    wait("the other one gone", || files() == 2);
+    assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
 }
 
 /// A cable from one to the other, as islandmail lays it.
