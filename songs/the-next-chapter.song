@@ -121,7 +121,7 @@ automate bed.duck
 automate bed.cutoff
 420 900:12@exp 1200:12@smooth 1500:12@smooth 1800:12@smooth 650:12@smooth 1500:12@smooth 2200:7.2@smooth
 
-track choir vox vel=0.8 len=4
+track choir vox vel=0.8 len=4 words=wait
 R:8 [55 62 64]:4=UW
 R:36
 [54 59 62]:4=UW [52 57 61]:4=UW [55 62 64]:4=UW

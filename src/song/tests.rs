@@ -662,6 +662,26 @@ fn vox_tracks_sing() {
     );
 }
 
+/// `words=wait` keeps a word back until the glide before it is over; without
+/// it the word is there with its note.
+#[test]
+fn words_wait_only_when_asked() {
+    let hiss = |option: &str| -> f32 {
+        let text = format!("bpm 60\ntrack v vox {option}\nA2:1=OW R:0.13 A2:1=S-AA\nautomate vox_level\n0\nautomate vox_dry\n1\n");
+        let y: Vec<f32> = render_offline(&parse_song(&text).unwrap(), 48000.0).map(|f| f.0).collect();
+        // the S speaks 105 ms before its note, so from 1.025 s on: how much
+        // of 1.045 to 1.075 s is hiss
+        let part = &y[50160..51600];
+        let steps: f32 = part.windows(2).map(|w| (w[1] - w[0]).powi(2)).sum();
+        (steps / part.iter().map(|v| v * v).sum::<f32>()).sqrt()
+    };
+    let (now, waits) = (hiss(""), hiss("words=wait"));
+    assert!(now > 2.0 * waits, "the S is on time: {now}, and waits when asked: {waits}");
+    for bad in ["track v vox words=late\nA2=OW\n", "track v words=wait\nA2\n"] {
+        assert!(parse_song(bad).err().unwrap().contains("words="), "{bad:?}");
+    }
+}
+
 /// The full render path: a vox chord singing a vowel must be audible
 /// through the offline bounce (voice -> vocoder -> bus -> effects).
 #[test]
