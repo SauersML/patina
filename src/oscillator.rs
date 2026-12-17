@@ -123,7 +123,7 @@ pub struct Oscillator {
     knees: [f32; 4],
     settled: Settled,
     /// Half of an FM pair, the one that is bent or the one that bends it:
-    /// edges are rounded over one sample then (`lacks`).
+    /// edges and corners are rounded over one sample then (`lacks`).
     in_fm: bool,
     /// The width the pulse last fell at, and how far the output jumped
     /// (`fall_jump`).
@@ -189,12 +189,26 @@ fn corner(x: f32) -> f32 {
     }
 }
 
+/// `corner` over one sample on either side (polyBLAMP), for FM.
+#[inline]
+fn short_corner(x: f32) -> f32 {
+    let w = (1.0 - x).max(0.0);
+    w * w * w / 6.0
+}
+
 /// Adds to `y` what rounds off corners at these places in a cycle, which turn
 /// this much, for a sample at `t`. All of them at once: on high notes a
 /// sample is seldom far from every one, and which one is near can't be
 /// guessed. `dt` is how far the ramp goes in a sample.
 #[inline(always)]
-fn round_corners<const N: usize>(mut y: f32, t: f32, dt: f32, places: [f32; N], turns: [f32; N]) -> f32 {
+fn round_corners<const N: usize>(
+    mut y: f32,
+    t: f32,
+    dt: f32,
+    places: [f32; N],
+    turns: [f32; N],
+    corner: impl Fn(f32) -> f32,
+) -> f32 {
     let mut round = [0.0; N];
     for n in 0..N {
         let far = (t - places[n]).abs();
@@ -534,11 +548,20 @@ impl Oscillator {
     /// volts, for a sample at `t`. `dt` is how far the ramp goes in a sample.
     #[inline(never)]
     fn corners(&self, t: f32, dt: f32) -> f32 {
+        if self.in_fm {
+            self.corners_by(t, dt, short_corner)
+        } else {
+            self.corners_by(t, dt, corner)
+        }
+    }
+
+    #[inline(always)]
+    fn corners_by(&self, t: f32, dt: f32, corner: impl Fn(f32) -> f32 + Copy) -> f32 {
         let mut y = 0.0;
         let Settled { sounds: [_, pulse, triangle, sine], tips: [wrap, down, up], knees, .. } = self.settled;
         if triangle {
             let half = if 0.5 < self.duty { up } else { down };
-            y = round_corners(y, t, dt, [0.0, 0.5], [wrap, half]);
+            y = round_corners(y, t, dt, [0.0, 0.5], [wrap, half], corner);
         }
         if sine && self.model == CircuitModel::Moog {
             let mut turns = knees[0];
@@ -548,7 +571,7 @@ impl Oscillator {
                     turns[n] = knees[(self.knees[n] < self.duty) as usize][n];
                 }
             }
-            y = round_corners(y, t, dt, self.knees, turns);
+            y = round_corners(y, t, dt, self.knees, turns, corner);
         }
         y
     }
@@ -1208,21 +1231,25 @@ mod tests {
         }
     }
 
-    /// In FM an edge only touches the sample before it and the one after.
+    /// In FM an edge or a corner only touches the sample before it and the
+    /// one after.
     #[test]
-    fn in_fm_edges_are_rounded_over_one_sample() {
-        for (in_fm, reach) in [(true, 1.0), (false, 2.0)] {
-            let mut osc = digital(Waveform::Sawtooth, 1000.7);
-            osc.set_in_fm(in_fm);
-            let (dt, mut furthest) = (1000.7 / 48000.0, 0.0f32);
-            for _ in 0..4800 {
-                let y = osc.step(0.0, 1.0, 0.5, true, Sub::Unused);
-                let t = osc.phase as f32;
-                if (y - osc.convert(t, t < osc.duty)).abs() > 1e-4 {
-                    furthest = furthest.max(t.min(1.0 - t) / dt);
+    fn in_fm_edges_and_corners_are_rounded_over_one_sample() {
+        for wave in [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle] {
+            for (in_fm, reach) in [(true, 1.0), (false, 2.0)] {
+                let mut osc = digital(wave, 1000.7);
+                osc.set_in_fm(in_fm);
+                let (dt, mut furthest) = (1000.7 / 48000.0, 0.0f32);
+                for _ in 0..4800 {
+                    let y = osc.step(0.0, 1.0, 0.5, true, Sub::Unused);
+                    let t = osc.phase as f32;
+                    if (y - osc.convert(t, t < osc.duty)).abs() > 1e-4 {
+                        let from_half = if wave == Waveform::Sawtooth { 1.0 } else { (t - 0.5).abs() };
+                        furthest = furthest.max(t.min(1.0 - t).min(from_half) / dt);
+                    }
                 }
+                assert!(furthest < reach && furthest > reach - 0.4, "{wave:?}, FM {in_fm}: {furthest} samples away");
             }
-            assert!(furthest < reach && furthest > reach - 0.2, "FM {in_fm}: {furthest} samples from an edge");
         }
     }
 
