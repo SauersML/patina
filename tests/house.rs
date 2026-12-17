@@ -87,8 +87,8 @@ fn leave_of(own: &str, file: &File, number: usize, had: &str, new: &str, says: i
 }
 
 /// A file that was to come with the text `new`, and says this so far.
-fn begin(file: &File, new: &str, says: &str) {
-    std::fs::write(file.0.join(format!(".x.song.1-{:016x}.tmp", hash(new.as_bytes()))), says).unwrap();
+fn begin(own: &str, file: &File, new: &str, says: &str) {
+    std::fs::write(file.0.join(format!(".{own}.1-{:016x}.tmp", hash(new.as_bytes()))), says).unwrap();
 }
 
 impl Drop for File {
@@ -624,7 +624,7 @@ fn what_never_got_into_the_file_comes_once() {
         if has_come {
             leave(&file, 1, BASS, &two, &two);
         } else {
-            begin(&file, &two, &two);
+            begin("x.song", &file, &two, &two);
         }
         drop(first);
         file.has_only(&["x.song"]);
@@ -664,21 +664,27 @@ fn what_was_saved_before_a_kill_comes_in_with_the_next_of_that_name() {
 
 /// Newt's program was killed just before a new text got there. That one lies beside the
 /// file, which still says what stood there, or by now what Newt has saved on top of that.
-/// The song keeps what is new in either of them.
+/// The song keeps what is new in either of them. The same if the old one had gone already,
+/// and Newt has saved where no file was for an instant.
 #[test]
 fn what_never_got_there_before_a_kill_is_not_taken_back() {
-    for name in ["stood", "saved"] {
+    for name in ["stood", "saved", "between"] {
         let file = File::new(name, BASS);
         let window = House::open(&file.path(), Some("ada")).unwrap();
         change(&window, "120", "100");
         let read = BASS.replace("120", "100");
         change(&window, "C4", "E4");
         let now = window.news(0).text;
-        let own = if name == "saved" { read.replace("D4", "F4") } else { read.clone() };
+        let own = if name == "stood" { read.clone() } else { read.replace("D4", "F4") };
         std::fs::write(file.0.join("x.newt.song"), &own).unwrap();
-        leave_of("x.newt.song", &file, 1000, &read, &now, &now);
+        if name == "between" {
+            leave_of("x.newt.song", &file, 1000, &read, &now, &read);
+            begin("x.newt.song", &file, &now, &now);
+        } else {
+            leave_of("x.newt.song", &file, 1000, &read, &now, &now);
+        }
         let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
-        let all = if name == "saved" { now.replace("D4", "F4") } else { now };
+        let all = if name == "stood" { now } else { now.replace("D4", "F4") };
         wait("what is new", || window.news(0).text == all && says(&own) == all && file.text() == all);
         file.has_only(&["x.newt.song", "x.song"]);
         assert!(newt.news(0).left.is_none() && window.news(0).text == all, "{}", window.news(0).text);
@@ -746,7 +752,7 @@ fn a_song_whose_file_had_just_gone_comes_back() {
             std::fs::remove_file(file.path()).unwrap();
             leave(&file, 1, "bpm 1\n", BASS, "bpm 1\n");
             leave(&file, 2, BASS, &new, BASS);
-            came.into_iter().for_each(|text| begin(&file, &new, text));
+            came.into_iter().for_each(|text| begin("x.song", &file, &new, text));
             let house = match has_own {
                 true => House::join(&file.path(), None, SOON).unwrap().0,
                 false => House::open(&file.path(), None).unwrap(),
@@ -785,7 +791,7 @@ fn what_was_to_come_is_kept_if_somebody_was_quicker() {
         if let Some(had) = had {
             leave(&file, 2, had, new, had);
         }
-        begin(&file, new, new);
+        begin("x.song", &file, new, new);
         let house = House::open(&file.path(), None).unwrap();
         wait("the song", || house.news(0).text == *is && file.text() == *is);
         let is_kept = is != new;

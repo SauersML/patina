@@ -135,9 +135,9 @@ pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool)
         // (two that say the same: that is read once, and only what comes later is new)
         Some((.., was)) if was == is => is,
         _ if remembers(is) => is,
-        // (killed before the two had changed places: the new one lies there, and this is
-        // still the one that stood here)
-        Some((stood, new, was)) if was == new => stood,
+        // (killed before the new one had come here: it lies there, or it still has its first
+        // name. So this was made from the one that stood here)
+        Some((stood, new, was)) if was == new || waiting(path).iter().any(|text| hash(text) == new) => stood,
         Some((_, new, _)) => new,
         None => 0,
     };
@@ -175,6 +175,11 @@ pub(super) fn clear_up(
 fn coming(path: &Path, number: u64, text: &[u8]) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.{number}-{:016x}.tmp", hash(text)))
+}
+
+/// What the files say that have such a name.
+fn waiting(path: &Path) -> Vec<Vec<u8>> {
+    beside(path, ".tmp").into_iter().filter_map(|(_, file)| std::fs::read(file).ok()).collect()
 }
 
 /// The hash in that name, if it is one of ours. (An editor's have other names)
@@ -229,7 +234,7 @@ pub(super) fn can_come_back(path: &Path) -> bool {
 pub(super) fn bring_back(path: &Path) {
     let path = end_of(path);
     let Some((_, _, new, was)) = were(&path).pop() else { return };
-    let wait: Vec<_> = beside(&path, ".tmp").into_iter().filter_map(|(_, file)| std::fs::read(file).ok()).collect();
+    let wait = waiting(&path);
     let came = wait.iter().find(|text| hash(text) == new).cloned();
     let Some(text) = came.or_else(|| std::fs::read(was).ok()) else { return };
     // (a copy comes there, and another one waits: somebody may save over the first before we
