@@ -361,7 +361,7 @@ def head(x, vm, runs, cents, fade=0.5, quiet=0.45, mu=1.0, reach=2, colour="line
     n = len(x)
     speed, cyc, v = tone_line(vm, runs, cents, n, ramp * SR)
     want = speed
-    top = 2 ** (cap / 1200)
+    top = 2 ** (min(cap, 5000) / 1200)
     speed = np.clip(want, 1 / top, top) if cap < 5000 else want
     y, path, nj = _head(x, speed, want, cyc, v, vm, n, TAB, fade, quiet, mu, reach)
     info = {"splices": int(nj), "slip_ms": float(np.max(np.abs(path - np.arange(n)))) / SR * 1e3}

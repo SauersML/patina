@@ -18,7 +18,7 @@ if [ ! -s $W/voc/ok ]; then
   mkdir -p $W/voc; cd $W/voc
   curl -sSfL --retry 5 --retry-all-errors -o v.zip "https://zenodo.org/api/records/5578807/files/vocadito.zip/content" && unzip -q -o v.zip && echo ok > ok
 fi
-V=$(dirname "$(find $W/voc -type d -name Audio | head -1)")
+V=$(dirname "$(find $W/voc -type d -name Audio -not -path '*__MACOSX*' | head -1)")
 cd $here
 [ -z "$LIMIT" ] || export UNTIL=$((began + LIMIT))
 echo "built after $(($(date +%s) - began)) s"
