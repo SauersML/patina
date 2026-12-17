@@ -1,0 +1,71 @@
+# Lab only, not for main. The first start, the Dock and a pulled note, by hand, with the app before and after COMMIT.
+name: lab by hand
+on:
+  push:
+    branches: ["lab/by-hand"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: "6e5eb301e02edf9c4d35c2177c558b1bc740353d"
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 95
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # (first, because it takes seconds: a slip in these files shall not cost a build)
+      - name: The lab's own files can be read
+        timeout-minutes: 4
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"; cp -R lab "$RUNNER_TEMP/lab"
+          for f in three clear_away aim; do python3 -I -m py_compile "$RUNNER_TEMP/lab/$f.py"; done
+          for f in hand gone; do swiftc -O "$RUNNER_TEMP/lab/$f.swift" -o "$RUNNER_TEMP/$f"; done
+          "$RUNNER_TEMP/hand" screen; "$RUNNER_TEMP/hand" windows all
+          git checkout -q --detach "$COMMIT"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: The app, before and after
+        timeout-minutes: 60
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        run: |
+          # (for this Mac's own processor only, which is all this trial needs)
+          sed -i '' -e 's/ --target aarch64-apple-darwin//' -e 's#target/aarch64-apple-darwin/release/patina ##' scripts/bundle-app.sh
+          mkdir -p "$HOME/by-hand" "$HOME/kept"
+          for w in old new; do
+            [ $w = old ] && git checkout -q 6b032859 -- src || git checkout -q "$COMMIT" -- src
+            bash scripts/bundle-app.sh 2>&1 | tail -12
+            A=target/bundled/Patina.app
+            plutil -replace NSMicrophoneUsageDescription -string "Only a trial." $A/Contents/Info.plist
+            codesign --force --sign - $A; mv $A "$HOME/kept/$w"
+          done
+          # The new one as the next download will be: no sentence
+          ditto "$HOME/kept/new" $A
+          plutil -remove NSMicrophoneUsageDescription $A/Contents/Info.plist
+          plutil -p $A/Contents/Info.plist | grep -ci microphone || true
+          codesign --force --sign - $A; mv $A "$HOME/kept/plain"
+          ls -l "$HOME/kept/plain/Contents/Resources" | head; git status --short | head; shasum "$HOME"/kept/*/Contents/MacOS/Patina
+          ditto "$HOME/kept/plain" "$HOME/by-hand/Patina.app"
+          plutil -lint "$HOME/by-hand/Patina.app/Contents/Info.plist"
+      - name: By hand
+        timeout-minutes: 38
+        run: |
+          system_profiler SPAudioDataType | grep -B9 -A3 "Default Output" || true
+          python3 -I "$RUNNER_TEMP/lab/three.py" "$HOME/by-hand/Patina.app" "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out" \
+            songs/the-long-way-home.song songs/grid-runner.song "$HOME/kept" 2>&1 | tee "$RUNNER_TEMP/out/said.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() }}
+        with:
+          name: by-hand-mac-3
+          path: |
+            ${{ runner.temp }}/out/*.png
+            ${{ runner.temp }}/out/*.txt
