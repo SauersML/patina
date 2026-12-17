@@ -638,6 +638,81 @@ fn an_old_copy_with_something_new_in_it_takes_nothing_back() {
     }
 }
 
+/// Somebody has put in a line, and the next one has it in the file and changes it. It stands
+/// there once.
+#[test]
+fn a_new_line_that_is_changed_stands_there_once() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\n";
+    for (new, then) in [
+        ("C3:1 D3 E3 F3\n", "C3:1 D3 E3 G3\n"),
+        ("C3:1 D3 E3 F3\n", "C3:1 D3 E3 F3 G3:4\n"),
+        ("BD=x...x... SD=....x...\n", "BD=x...x.x. SD=....x..x\n"),
+        ("# low\n", "# low, and slow\n"),
+        // a line that was there already, once more
+        ("C4:1 D4 E4 F4\n", "C4:1 D4 E4 G4\n"),
+        // and one that is nearly like another
+        ("G4:1 A4 B4 D5\n", "G4:1 A4 B4 E5\n"),
+    ] {
+        for at in [text.len(), text.find("G4:1").unwrap()] {
+            let with = |line: &str| format!("{}{line}{}", &text[..at], &text[at..]);
+            // and something else is changed later, that the next one has too
+            for later in [false, true] {
+                let mut song = open("a.1", text);
+                song.edit(song.version(), &[splice(at, "", new)]).unwrap().unwrap();
+                assert!(song.save().is_some());
+                let also = |text: String| if later { text.replace("bpm 120", "bpm 90") } else { text };
+                if later {
+                    change(&mut song, "bpm 120", "bpm 90");
+                    assert!(song.save().is_some());
+                }
+                song.outside(&also(with(then))).unwrap().unwrap();
+                assert_eq!((song.text(), song.aside().len()), (also(with(then)).as_str(), 0), "{new:?} {at} {later}");
+            }
+        }
+    }
+}
+
+/// But whoever hasn't read it takes nothing back: another line in the same place is one
+/// more, and one that is changed is still the one from before.
+#[test]
+fn a_new_line_stays_if_an_old_copy_is_saved() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\n";
+    let new = "C4:1 D4 E4 G4\n";
+    let mut wrong = String::new();
+    for (theirs, both) in [
+        // somewhere else, and in the same place (there the one that came last stands first, for
+        // everybody: they all put in the same edits one after the other)
+        (text.replace("bpm 120", "bpm 90"), text.replace("bpm 120", "bpm 90") + new),
+        (format!("{text}E3:1 F3 G3 A3\n"), format!("{text}E3:1 F3 G3 A3\n{new}")),
+        (format!("{text}C3:4\n"), format!("{text}C3:4\n{new}")),
+        // a line that the new one is like
+        (text.replace("D4 E4 F4", "D4 E4 A4"), text.replace("D4 E4 F4", "D4 E4 A4") + new),
+        (text.replace("C4:1 D4 E4 F4\n", ""), text.replace("C4:1 D4 E4 F4\n", "") + new),
+        (text.to_string(), format!("{text}{new}")),
+    ] {
+        let mut song = open("a.1", text);
+        song.edit(song.version(), &[splice(text.len(), "", new)]).unwrap().unwrap();
+        assert!(song.save().is_some());
+        song.outside(&theirs).unwrap();
+        if (song.text(), song.aside().len()) != (both.as_str(), 0) {
+            wrong += &format!("saved:\n{theirs}now:\n{}wanted:\n{both}\n", song.text());
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    // (a line that is nearly the same can be either, and most of the time it's the new one, changed)
+    let mut song = open("a.1", text);
+    song.edit(song.version(), &[splice(text.len(), "", "C3:1 D3 E3 F3\n")]).unwrap().unwrap();
+    assert!(song.save().is_some());
+    song.outside(&format!("{text}C3:1 D3 E3 G3\n")).unwrap().unwrap();
+    assert_eq!(song.text(), format!("{text}C3:1 D3 E3 G3\n"));
+    // somebody has put another line in the place of one, and that one is changed
+    let mut song = open("a.1", text);
+    change(&mut song, "G4:1 A4 B4 C5\n", "C4:1 D4 G4 F4\n");
+    assert!(song.save().is_some());
+    song.outside(&text.replace("D4 E4 F4", "D4 F4 F4")).unwrap().unwrap();
+    assert_eq!(song.text(), "bpm 120\ntrack bass\nC4:1 D4 F4 F4\nC4:1 D4 G4 F4\n");
+}
+
 /// It was set aside because somebody else was first. Whoever saves it once more as
 /// it was wants it all the same, and takes nothing else back.
 #[test]
