@@ -117,7 +117,7 @@ impl Tape {
         }
         // (a system that doesn't let anybody listen says nothing, and gives silence)
         if self.x.iter().all(|x| *x == 0.0) {
-            return Err("the microphone gives only silence: may Patina use it? Then sing again, or open Patina once more".into());
+            return Err("the microphone gave only silence: if it isn't muted and Patina may use it, sing once more".into());
         }
         let ahead = self.began.after(&played.began).zip(played.song);
         let (mut ahead, (secs, count)) = ahead.ok_or("the song has to play while you sing")?;
