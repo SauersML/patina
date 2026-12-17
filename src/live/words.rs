@@ -216,8 +216,17 @@ fn join(text: &str, all: &mut Vec<Change>, i: usize) {
     range.end = next.end;
 }
 
-/// How many bytes before and behind belong to a change as well.
-fn growth(text: &str, range: &Range<usize>, new: &str) -> (usize, usize) {
+/// The words of the old text that the new one hasn't got there, or has otherwise.
+pub(super) fn changed(old: &str, new: &str) -> Vec<Range<usize>> {
+    let whole = |(range, new): Change| {
+        let (left, right) = cut_off(old, &range, &new);
+        range.start - left..range.end + right
+    };
+    differences(old, new).into_iter().map(whole).collect()
+}
+
+/// How many bytes before and behind are the rest of a word that this changes.
+fn cut_off(text: &str, range: &Range<usize>, new: &str) -> (usize, usize) {
     let (before, old, after) = (&text[..range.start], &text[range.clone()], &text[range.end..]);
     if steps(text, range, new) {
         return (0, 0);
@@ -234,13 +243,20 @@ fn growth(text: &str, range: &Range<usize>, new: &str) -> (usize, usize) {
     if is_letter(first("")) && (is_letter(last(old)) || is_letter(last(new))) {
         right = after.len() - after.trim_start_matches(letter).len();
     }
+    (left, right)
+}
+
+/// How many bytes before and behind belong to a change as well.
+fn growth(text: &str, range: &Range<usize>, new: &str) -> (usize, usize) {
+    let (before, old, after) = (&text[..range.start], &text[range.clone()], &text[range.end..]);
+    let (left, right) = cut_off(text, range, new);
     let comes_or_goes = old.is_empty() || new.is_empty();
     let sides = (before.bytes().next_back(), after.bytes().next());
     if left + right > 0 || !comes_or_goes || whole_lines(if old.is_empty() { new } else { old }, sides) {
         return (left, right);
     }
     let blank = |c: char| c == ' ' || c == '\t';
-    match (last(""), first("")) {
+    match (before.chars().next_back(), after.chars().next()) {
         // (the space that keeps it from others says more than what others are)
         (Some(l), f) if blank(l) && !f.is_some_and(blank) => (1, 0),
         (_, Some(c)) if !letter(c) => (0, c.len_utf8()),

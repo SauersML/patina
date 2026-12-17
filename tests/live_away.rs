@@ -84,6 +84,33 @@ fn an_old_file_takes_nothing_out_however_old_it_is() {
     }
 }
 
+/// Somebody has changed the same place in the file that wren has changed in the song since, and
+/// chose some of the same words. Nobody can tell whether wren's was read there, so it stays, and
+/// the other lies beside it. It comes in if all of wren's is still there, or if what it changes
+/// was saved in this file itself.
+#[test]
+fn who_changed_the_same_place_there_takes_nothing_back() {
+    for (who, theirs, comes_in) in [("wren", "E4:1 G4", false), ("wren", "E4:1 F4:2", true), ("file", "E4:1 G4", true)] {
+        let mut file = Song::open("file.aaaaa", SONG).unwrap();
+        let mut wren = Song::join("wren.aaaaa");
+        let ends = [file.connect(), wren.connect()];
+        talk(&mut file, &mut wren, ends);
+        let writes = if who == "wren" { &mut wren } else { &mut file };
+        let (old, new) = (SONG.to_string(), SONG.replace("C4:1 D4", "E4:1 F4"));
+        writes.edit(writes.version(), &[Splice { at: 0, old, new }]).unwrap().unwrap();
+        talk(&mut file, &mut wren, ends);
+        let mut next = Song::join("file.bbbbb");
+        let ends = [file.connect(), next.connect()];
+        talk(&mut file, &mut next, ends);
+        let found = SONG.replace("C4:1 D4", theirs) + "# there\n";
+        let now = next.text().to_string();
+        assert_eq!(adopt(&mut next, &found), Adopted::New);
+        next.outside(&found).unwrap().unwrap();
+        let then = if comes_in { &found } else { &now };
+        assert_eq!((next.text(), next.aside().is_empty()), (then.as_str(), comes_in), "{who}, {theirs}");
+    }
+}
+
 /// It has all that lark has written, and nothing of 150 lines that wren wrote between those.
 /// Nobody can tell whether they were taken out there or had never come. So nothing changes, and
 /// whoever has the file puts it beside the song. The same if it's still open somewhere and is

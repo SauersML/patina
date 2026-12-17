@@ -7,13 +7,16 @@
 // they stay, and what was to come instead is set aside: better that than the other way.) But
 // they had read what they have changed themselves, and all that this rests on.
 //
+// Two may change the same place and choose some of the same words for it. So words alone don't
+// tell that somebody had read the other's, unless all of those are still there (`surely`).
+//
 // The song's own file is nobody's. It may have lain on another computer since last week, and
 // what was saved in a file like it here never came there. So nothing in it was read for sure.
 // And if it's older than the last edits, the whole song is gone through from its beginning.
 
 use super::page::{Fate, Page};
 use super::past::{Knew, Past};
-use super::{called, hash, lines_beyond, Song, LATELY};
+use super::{called, hash, lines_beyond, words, Song, LATELY};
 use std::collections::{HashMap, HashSet};
 
 /// This goes back so many edits that they may not have heard of.
@@ -169,6 +172,44 @@ impl<'a> Unheard<'a> {
         past
     }
 
+    /// The same texts. But if the closest has something they may not have heard of, and the file
+    /// says that otherwise, only whole lines can tell that it was read. If they don't, this is
+    /// only the text without it. (What is added beside it leaves it as it is.)
+    pub fn surely(&self, mut past: Past, file: &str) -> Past {
+        // (how many of its lines the file hasn't got, and how many the file has beyond it)
+        let beyond = |text: &str| (lines_beyond(text, file).len(), lines_beyond(file, text).len());
+        let is_as_close = |before: &str, text: &str| {
+            let ((less, more), (now_less, now_more)) = (beyond(before), beyond(text));
+            more <= now_more && less + more <= now_less + now_more
+        };
+        for _ in 0..LATELY {
+            let Some((knew, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
+            let without = |i: usize| {
+                let less = self.without(&knew, &[i]);
+                let text = self.says(&less);
+                (less, text)
+            };
+            let mut before = self.said_otherwise(&knew, &text, file).into_iter().rev().map(without);
+            let Some((less, before)) = before.find(|(_, before)| is_as_close(before, &text)) else { break };
+            past = Past::default();
+            past.add(less, &before);
+        }
+        past
+    }
+
+    /// Those that they may not have heard of and that brought a word here which the file hasn't
+    /// got there, or has otherwise.
+    fn said_otherwise(&self, knew: &Knew, text: &str, file: &str) -> Vec<usize> {
+        let page = self.page(knew);
+        let stays = |i: usize| self.stays == Some(called(&self.song.edits[i].who));
+        let changed = words::changed(text, file).into_iter().flat_map(|range| page.standing(range));
+        let mut all: Vec<usize> = changed.map(|(_, chars)| chars.by).collect();
+        all.retain(|i| self.open[*i] && !self.early[*i] && !stays(*i));
+        all.sort();
+        all.dedup();
+        all
+    }
+
     /// Those of a maker's own edits that they may not have heard of, as far as this goes back.
     fn late(&self, own: &[usize], knew: &Knew) -> Vec<usize> {
         own.iter().copied().filter(|i| self.open[*i] && !self.early[*i] && knows(knew, *i)).collect()
@@ -281,7 +322,7 @@ pub(super) fn read_in_the_file(song: &Song, file: &str) -> (Past, bool) {
         let unheard = Unheard::in_the_file(song, &knew);
         let (mut past, text) = (Past::default(), unheard.says(&knew));
         past.add(knew, &text);
-        let past = unheard.less(past, file);
+        let past = unheard.surely(unheard.less(past, file), file);
         let is_sure = unheard.is_sure(&past, file);
         (past, is_sure)
     };

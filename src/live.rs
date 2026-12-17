@@ -699,7 +699,7 @@ impl Song {
             return None;
         }
         let unheard = Unheard::by(self, name);
-        let past = unheard.less(self.all_of_it(), file);
+        let past = unheard.surely(unheard.less(self.all_of_it(), file), file);
         if !unheard.is_sure(&past, file) {
             return None;
         }
@@ -880,12 +880,18 @@ impl Song {
         self.past = self.recalled();
         // (whoever has the file open goes on from there)
         read.iter().for_each(|(knew, text)| self.past.add(knew.clone(), text));
-        let what = match read {
-            _ if self.past.closest(file).is_none() => Adopted::Another,
+        let closest = self.past.closest(file);
+        let what = match &read {
+            _ if closest.is_none() => Adopted::Another,
             Some((_, text)) if text == file => Adopted::Behind,
             _ if is_sure => Adopted::New,
             _ => Adopted::Unclear,
         };
+        // (one that has more of its words may not have been read there)
+        if let Some((knew, text)) = read.filter(|read| what == Adopted::New && closest.as_ref() != Some(read)) {
+            self.past = Past::default();
+            self.past.add(knew, &text);
+        }
         self.file = if what == Adopted::Behind { file.to_string() } else { String::new() };
         if what == Adopted::Unclear {
             self.is_unclear(file);

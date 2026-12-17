@@ -184,6 +184,89 @@ fn a_line_that_was_read_after_one_that_is_gone_does_not_come_back() {
     }
 }
 
+/// wren changes something. crow hasn't heard of that yet, saves something else in the same place,
+/// and is killed. wren's stands, and crow's lies beside it for everybody to see, also if both
+/// chose some of the same words. If crow had heard of wren's and went on from there, crow's may
+/// come in, but nobody can tell that for sure. So it may lie beside it as well.
+#[test]
+fn who_changed_the_same_place_before_a_kill_had_not_read_the_new_one() {
+    let two = [("C4", "E4", "G4"), ("# two", "# x y", "# x z"), ("C4:1 D4", "E4:1 F4", "E4:1 G4")];
+    let mut wrong = Vec::new();
+    for ((place, wrens, crows), had_heard) in two.iter().flat_map(|it| [(*it, false), (*it, true)]) {
+        let (mut next, left) = both_change(place, wrens, crows, had_heard);
+        let now = next.text().to_string();
+        assert!(finds(&mut next, "crow", &left));
+        let is_beside = next.text() == now && next.aside().len() == 1;
+        if !is_beside && !(had_heard && next.text() == left && next.aside().is_empty()) {
+            wrong.push(format!("{wrens} and {crows}, had heard: {had_heard}, {:?}, {:?}", next.text(), next.aside()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// All that wren wrote there is still in crow's file, and something beside it. So that comes in,
+/// whether crow had heard of wren's or not.
+#[test]
+fn what_was_added_beside_a_new_one_before_a_kill_comes_in() {
+    for (place, wrens, crows) in [("D4", "E4", "E4:2"), ("D4", "E4", "E4 G4"), ("# two", "# x y", "# x y z")] {
+        for had_heard in [false, true] {
+            let (mut next, left) = both_change(place, wrens, crows, had_heard);
+            let then = with(&next.text().replace(wrens, crows), "# three\n", "# more\n");
+            assert!(finds(&mut next, "crow", &left));
+            assert_eq!((next.text(), next.aside().len()), (then.as_str(), 0), "{crows}, had heard: {had_heard}");
+        }
+    }
+}
+
+/// crow has changed one of wren's new notes before, and everybody knows that. So crow had read
+/// wren's for sure, and may change the other one as well.
+#[test]
+fn who_went_on_from_a_new_one_before_a_kill_may_change_it() {
+    let mut three = Three::new(SONG);
+    let new = three.songs[WREN].text().replace("C4:1 D4", "E4:1 F4");
+    writes(&mut three.songs[WREN], new);
+    three.meet(&EVERYBODY);
+    let new = three.songs[CROW].text().replace("E4", "A4");
+    writes(&mut three.songs[CROW], new);
+    let left = with(&three.songs[CROW].text().replace("F4", "G4"), "# three\n", "# more\n");
+    let mut next = three.next("crow.bbbbb");
+    assert!(finds(&mut next, "crow", &left));
+    assert_eq!((next.text(), next.aside().len()), (left.as_str(), 0));
+}
+
+/// wren writes two lines, one of them in place of another, and nobody knows whether crow has
+/// heard of that. crow's file has the one, and something else instead of the other. A whole line
+/// of wren's is there, so crow had read both.
+#[test]
+fn a_whole_line_that_came_with_it_says_that_it_was_read() {
+    let mut three = Three::new(SONG);
+    says(&mut three.songs[CROW], "# one\n", "# crow\n");
+    three.meet(&EVERYBODY);
+    let new = three.songs[WREN].text().replace("# two\n", "# wren\n");
+    writes(&mut three.songs[WREN], new);
+    says(&mut three.songs[WREN], "# crow\n", "# beside\n");
+    three.meet(&EVERYBODY);
+    let left = with(&three.songs[CROW].text().replace("# wren\n", "# mine\n"), "# three\n", "# more\n");
+    let mut next = three.next("crow.bbbbb");
+    assert!(finds(&mut next, "crow", &left));
+    assert_eq!((next.text(), next.aside().len()), (left.as_str(), 0));
+}
+
+/// wren writes something else in this place, and so does crow, whose program is killed: the next
+/// one of that name, and what crow's file says.
+fn both_change(place: &str, wrens: &str, crows: &str, had_heard: bool) -> (Song, String) {
+    let mut three = Three::new(SONG);
+    says(&mut three.songs[CROW], "# one\n", "# crow\n");
+    three.meet(&EVERYBODY);
+    let new = three.songs[WREN].text().replace(place, wrens);
+    writes(&mut three.songs[WREN], new);
+    if had_heard {
+        three.meet(&EVERYBODY);
+    }
+    let left = three.songs[CROW].text().replace(if had_heard { wrens } else { place }, crows);
+    (three.next("crow.bbbbb"), with(&left, "# three\n", "# more\n"))
+}
+
 /// 1. crow writes a line, and everybody hears it.
 /// 2. wren changes a note and writes a line. In everyone's order that comes before most of
 ///    lark's, but it's long on its way.

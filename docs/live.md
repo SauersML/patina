@@ -48,7 +48,8 @@ If the program is killed, start it again under the same name. What had been save
 and heard by nobody comes in then. If Patina can't tell what it was meant to change, it is put
 beside the song as `x.lark.before.song`, and the command says so, at every start until that file
 is gone. What others had written stays in the song, even if the last save had taken it out: that
-looks like a file it had never come to. The command lists the lines `x.lark.song` didn't have, so
+looks like a file it had never come to. If somebody else had changed the same place, and nobody can
+tell whether you had read that, theirs stays and yours is set aside. The command lists the lines `x.lark.song` didn't have, so
 whoever had taken one out can do it again.
 If nobody of that name comes back, look into `x.lark.song` for what was saved last.
 
