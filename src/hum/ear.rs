@@ -101,15 +101,22 @@ pub struct Recording {
 }
 
 impl Tape {
-    /// Lay it beside what was played. None: the song did not play.
-    pub fn beside(self, played: &Played) -> Option<Recording> {
-        let ahead = self.began.after(&played.began)?;
-        let (secs, count) = played.song?;
-        let from = secs - count as f64 / played.rate as f64 + ahead;
+    /// Lay it beside what was played, from the song's beginning on.
+    pub fn beside(mut self, played: &Played) -> Result<Recording, String> {
+        // (a system that doesn't let anybody listen says nothing, and gives silence)
+        if self.x.iter().all(|x| *x == 0.0) {
+            return Err("the microphone gives only silence: may Patina use it?".into());
+        }
+        let ahead = self.began.after(&played.began).zip(played.song);
+        let (mut ahead, (secs, count)) = ahead.ok_or("the song has to play while you sing")?;
+        let mut from = secs - count as f64 / played.rate as f64 + ahead;
+        let early = ((-from).max(0.0) * self.rate as f64).ceil() as usize;
+        self.x.drain(..early.min(self.x.len()));
+        (from, ahead) = (from + early as f64 / self.rate as f64, ahead + early as f64 / self.rate as f64);
         let at = |i: usize| (ahead + i as f64 / self.rate as f64) * played.rate as f64;
         let side = |x: &Vec<f32>| (0..self.x.len()).map(|i| read(x, at(i))).collect();
         let played = [side(&played.sides[0]), side(&played.sides[1])];
-        Some(Recording { played, from, rate: self.rate, x: self.x })
+        Ok(Recording { played, from, rate: self.rate, x: self.x })
     }
 }
 
@@ -148,9 +155,9 @@ impl Ear {
         Ok(Ear { tape, lost, stream: Some(stream) })
     }
 
-    /// It is gone, unplugged for example.
-    pub fn is_lost(&self) -> bool {
-        self.lost.load(Ordering::Relaxed)
+    /// It is gone, unplugged for example, or nobody has thought of it for so long.
+    pub fn is_over(&self) -> bool {
+        self.lost.load(Ordering::Relaxed) || self.len() >= LONGEST_S as f64 - 1.0
     }
 
     /// The last `secs` seconds, and the second of the take on which they begin.
@@ -254,7 +261,7 @@ mod tests {
             played.block(at(0.1 * block as f64 + late), Some(10.0 + 0.1 * block as f64));
             (0..100).for_each(|i| played.push(((100 * block + i) as f32, 0.0)));
         }
-        let mut tape = Tape { x: vec![0.0; 800], rate: 500, began: Began::default() };
+        let mut tape = Tape { x: vec![0.1; 800], rate: 500, began: Began::default() };
         for block in 0..16 {
             let late = [0.007, 0.003, 0.0][block % 3];
             tape.began.block(at(0.5 + 0.1 * block as f64 + late), 0.1 * block as f64);
@@ -269,7 +276,24 @@ mod tests {
     fn without_a_song_there_is_no_second() {
         let mut played = Played::new(1000.0);
         played.block(Instant::now(), None);
-        let tape = Tape { x: vec![0.0; 10], rate: 500, began: Began(Some(Instant::now())) };
-        assert!(tape.beside(&played).is_none());
+        let tape = |x: f32| Tape { x: vec![x; 10], rate: 500, began: Began(Some(Instant::now())) };
+        assert!(tape(0.1).beside(&played).is_err_and(|why| why.contains("has to play")));
+        assert!(tape(0.0).beside(&played).is_err_and(|why| why.contains("silence")));
+    }
+
+    /// Whoever sings before the song has begun isn't on any beat of it.
+    #[test]
+    fn a_take_begins_with_the_song() {
+        let began = Instant::now();
+        let mut played = Played::new(1000.0);
+        played.block(began, None);
+        (0..400).for_each(|i| played.push((i as f32, 0.0)));
+        played.block(began + Duration::from_millis(400), Some(0.0));
+        (0..1000).for_each(|i| played.push(((400 + i) as f32, 0.0)));
+        let x = (0..500).map(|i| 1.0 + i as f32).collect();
+        let take = Tape { x, rate: 500, began: Began(Some(began)) }.beside(&played).unwrap();
+        assert!((0.0..0.003).contains(&take.from), "{}", take.from);
+        assert!((take.played[0][0] - 400.0).abs() < 3.0 && (take.x[0] - 201.0).abs() < 1.5, "{}", take.x[0]);
+        assert_eq!(take.x.len(), take.played[0].len());
     }
 }

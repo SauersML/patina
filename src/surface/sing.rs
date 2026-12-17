@@ -52,7 +52,6 @@ pub(super) struct Voice {
 /// Where it goes, and the thread there.
 struct Into {
     track: String,
-    lane: usize,
     row: Option<i32>,
     thread: Vec<Mote>,
 }
@@ -78,7 +77,7 @@ impl Page {
         let now = self.now();
         let stops = matches!(self.coming, Some(Course::Silent));
         let Some(voice) = &mut self.voice else {
-            if down && self.drag.is_none() && self.sung.is_none() {
+            if down && self.drag.is_none() && self.sung.is_none() && !ui.ctx().wants_keyboard_input() {
                 self.open_ear(view);
             }
             return;
@@ -91,7 +90,7 @@ impl Page {
         let over = voice.plays && now.is_none();
         voice.plays |= now.is_some();
         let let_go = up && !voice.free && voice.since.elapsed() > HELD;
-        if let_go || (down && voice.free) || over || stops || voice.ear.is_lost() {
+        if let_go || (down && voice.free) || over || stops || voice.ear.is_over() {
             return self.close_ear();
         }
         // (without the window's focus nobody says when V is up)
@@ -110,7 +109,7 @@ impl Page {
             Ok(ear) => ear,
             Err(why) => return self.remark(&why, None),
         };
-        self.hears(ear, Into { track, lane, row, thread: Vec::new() });
+        self.hears(ear, Into { track, row, thread: Vec::new() });
         if self.now().is_none() && self.coming.is_none() {
             self.booth.stop();
             (self.new_here, self.told) = (false, true);
@@ -163,8 +162,8 @@ impl Page {
         let (track, row) = (into.track.clone(), into.row);
         let (send, heard) = channel();
         std::thread::spawn(move || {
-            let take = booth.heard().and_then(|played| tape.beside(&played));
-            let take = take.ok_or_else(|| "the song has to play while you sing".to_string());
+            let played = booth.heard().ok_or_else(|| "the sound has stopped".to_string());
+            let take = played.and_then(|played| tape.beside(&played));
             // (the window may be closed by now)
             let _ = send.send(take.and_then(|take| hum::hear(&hand, &take.take(late), &track, row)));
         });
@@ -211,7 +210,10 @@ impl Page {
     pub(super) fn draw_voice(&self, painter: &Painter, view: &View, now: Option<f64>) {
         let voice = self.voice.as_ref();
         let Some(into) = voice.map(|voice| &voice.into).or(self.sung.as_ref().map(|coming| &coming.into)) else { return };
-        let Some(band) = self.score.bands.get(into.lane) else { return };
+        // (somebody may have written a new track meanwhile)
+        let is_it = |band: &Band| self.tracks(band).any(|track| *track == into.track);
+        let Some(lane) = self.score.bands.iter().position(is_it) else { return };
+        let band = &self.score.bands[lane];
         // It lies where the notes are going to be: in the octave of the band, or in its row
         let mut keys: Vec<i32> = into.thread.iter().filter_map(|mote| Some(mote.key?.round() as i32)).collect();
         keys.sort_unstable();
@@ -222,7 +224,7 @@ impl Page {
         let semi = view.semi_of(band);
         let place = |mote: &Mote| {
             let high = if band.drums { row } else { mote.key? + up };
-            Some(pos2(view.x(mote.beat), view.lane_y(into.lane) - (high - band.middle) as f32 * semi))
+            Some(pos2(view.x(mote.beat), view.lane_y(lane) - (high - band.middle) as f32 * semi))
         };
         for pair in into.thread.windows(2) {
             let (Some(a), Some(b)) = (place(&pair[0]), place(&pair[1])) else { continue };
@@ -236,7 +238,7 @@ impl Page {
         }
         let (Some(voice), Some(now)) = (voice, now) else { return };
         let last = into.thread.last().filter(|mote| (0.0..APART).contains(&(now - mote.beat)));
-        let y = last.and_then(place).map_or(view.lane_y(into.lane), |at| at.y);
+        let y = last.and_then(place).map_or(view.lane_y(lane), |at| at.y);
         let (at, loud) = (pos2(view.x(now), y), last.map_or(0.0, |mote| mote.loud));
         painter.circle_filled(at, 9.0 + 9.0 * loud, YOU.gamma_multiply(0.18));
         painter.circle_filled(at, 3.5 + 1.5 * loud, YOU);
@@ -251,8 +253,7 @@ impl Page {
 impl Page {
     /// As if V had been pressed over this track, and the microphone had heard this.
     pub(super) fn is_sung(&mut self, ear: Ear, track: &str) {
-        let lane = self.score.bands.iter().position(|band| band.name == track).unwrap();
-        self.hears(ear, Into { track: track.into(), lane, row: None, thread: Vec::new() });
+        self.hears(ear, Into { track: track.into(), row: None, thread: Vec::new() });
     }
 
     /// Wait until the line is worked out.
