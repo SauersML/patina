@@ -364,6 +364,7 @@ fn a_file_saved_from_outside_is_an_edit() {
     // The editor still has the old text while b changes a note
     change(&mut room.songs[1], "C4", "E4");
     room.meet();
+    assert!(room.songs[0].save().is_some());
     let saved = a(&mut room, &BASS.replace("D4", "F4")).unwrap();
     assert_eq!(saved, "bpm 120\ntrack bass\nE4:1 F4\n");
     // Now it loads what is there, and adds a line
@@ -390,6 +391,74 @@ fn an_old_copy_saved_again_changes_nothing() {
         assert_eq!(room.songs[0].outside(&old), Ok(None));
         assert_eq!(room.songs[0].save(), Some(live.as_str()), "the file gets the song again");
     }
+}
+
+/// The same idea as somebody else had for a moment: what was never in the
+/// file is nobody's old copy, so it's an edit like any other.
+#[test]
+fn a_text_that_was_never_in_the_file_is_no_old_copy() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    for (old, new) in [("C4", "E4"), ("E4", "G4")] {
+        change(&mut room.songs[1], old, new);
+        room.meet();
+    }
+    let edit = room.songs[0].outside(&BASS.replace("C4", "E4")).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), BASS.replace("C4", "G4"));
+    assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
+}
+
+/// It has been saved so often since that whole copies of it all would be too
+/// much to keep.
+#[test]
+fn an_old_copy_of_a_long_song_is_still_known() {
+    let text: String = (0..1000).map(|i| format!("# {i} {}\n", "la ".repeat(60))).collect();
+    let mut song = open("a.1", &text);
+    for i in 0..120 {
+        change(&mut song, &format!("# {i} la"), &format!("# {i} do"));
+        assert!(song.save().is_some());
+    }
+    let now = song.text().to_string();
+    song.outside(&format!("# x\n{text}")).unwrap().unwrap();
+    assert!(song.text() == format!("# x\n{now}"), "{} were taken back", song.text().matches(" la ").count());
+}
+
+/// A script writes the whole song each time, and never looks at what others
+/// have done to it.
+#[test]
+fn a_script_that_never_reads_the_file_takes_nothing_back() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    let mut file = BASS.to_string();
+    for (old, new) in [("C4", "E4"), ("E4", "G4"), ("G4", "A4")] {
+        change(&mut room.songs[1], old, new);
+        room.meet();
+        assert!(room.songs[0].save().is_some());
+        file.push_str("R:2\n");
+        room.songs[0].outside(&file).unwrap().unwrap();
+        room.meet();
+        assert_eq!(room.text(), file.replace("C4", new));
+        assert!(room.songs[0].save().is_some());
+        assert_eq!(room.songs[0].outside(&file), Ok(None), "the same once more");
+        assert!(room.songs[0].save().is_some());
+    }
+}
+
+/// Somebody writes a new song over this one, or git brings it.
+#[test]
+fn another_song_in_the_file_replaces_this_one() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    for (old, new) in [("C4", "E4"), ("E4", "G#4")] {
+        change(&mut room.songs[1], old, new);
+        room.meet();
+        assert!(room.songs[0].save().is_some());
+    }
+    let other = "# Rain\nbpm 90\n\ntrack keys\nR:3 A5:2 B5:2 R C6:4\n";
+    room.songs[0].outside(other).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), other);
 }
 
 /// Undo in the editor, or git: what was saved from there goes, and what
@@ -783,6 +852,7 @@ impl Session {
                 None => Ok(None),
             },
             6 => {
+                song.save();
                 self.old[who] = (version, before);
                 return;
             }
