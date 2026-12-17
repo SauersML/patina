@@ -77,10 +77,6 @@ impl Run {
     fn stands(&self) -> bool {
         self.gone.is_none()
     }
-
-    fn overlaps(&self, c: &Chars) -> bool {
-        c.by == self.by && c.from < self.to && self.from < c.to
-    }
 }
 
 /// The song after some of the edits. What is gone keeps its place.
@@ -357,30 +353,81 @@ impl Page {
         all
     }
 
-    /// Where these characters are in the text, or what came in their place.
-    pub fn place(&self, chars: &[Chars]) -> Option<Range<usize>> {
-        let ours = |r: &Run| chars.iter().any(|c| r.overlaps(c));
-        let first = self.runs.iter().position(ours)?;
-        let mut last = self.runs.iter().rposition(ours)?;
-        let (top, tail) = (self.runs[first], self.runs[last]);
-        let mut heirs: Vec<usize> = self.runs[first..=last].iter().filter_map(|r| r.gone).collect();
-        while let Some(next) = self.runs.get(last + 1).filter(|r| heirs.contains(&r.by)) {
-            heirs.extend(next.gone);
-            last += 1;
+    /// Where these characters are in the text, or what came in their place, and whether that
+    /// is sure. None: they were never in it.
+    pub fn place(&self, chars: &[Chars], edits: &[Edit]) -> Option<(Range<usize>, bool)> {
+        // What was replaced as a whole became all of what came
+        let mut chars = chars.to_vec();
+        while let Some((was, now)) = chars.first().and_then(|c| self.replaced(c.by, c.from, edits)) {
+            if was != chars || now.is_empty() {
+                break;
+            }
+            chars = now;
         }
-        let size = |runs: &[Run]| runs.iter().filter(|r| r.stands()).map(Run::len).sum::<usize>();
-        let (mut start, mut end) = (size(&self.runs[..first]), size(&self.runs[..=last]));
-        // A run may hold more than these
-        if top.stands() {
-            let from = chars.iter().filter(|c| top.overlaps(c)).map(|c| c.from).min()?;
-            start += from.saturating_sub(top.from);
-        }
-        if tail.stands() {
-            let to = chars.iter().filter(|c| tail.overlaps(c)).map(|c| c.to).max()?;
-            end -= tail.to.saturating_sub(to);
-        }
-        Some(start..end.max(start))
+        let (start, first) = chars.iter().find_map(|c| self.edge(c.by, c.from, false, edits))?;
+        let (end, last) = chars.iter().rev().find_map(|c| self.edge(c.by, c.to - 1, true, edits))?;
+        Some((start..end.max(start), first && last))
     }
+
+    /// Where this byte of an edit is, or the `end` of it, or of the word that came in its place.
+    fn edge(&self, mut by: usize, mut byte: usize, mut end: bool, edits: &[Edit]) -> Option<(usize, bool)> {
+        let mut sure = true;
+        loop {
+            let k = self.at(by, byte)?;
+            let before: usize = self.runs[..k].iter().filter(|r| r.stands()).map(Run::len).sum();
+            let Some((was, now)) = self.replaced(by, byte, edits) else {
+                return Some((before + byte - self.runs[k].from + usize::from(end), sure));
+            };
+            let text = |chars: &[Chars]| chars.iter().map(|c| &edits[c.by].brings[c.from..c.to]).collect::<String>();
+            let (old, new) = (text(&was), text(&now));
+            if new.is_empty() {
+                return Some((before, false));
+            }
+            let (word, is) = words::became(&old, &new, offset(&was, by, byte)?);
+            sure &= is;
+            // Where nothing came it's before what is next, or behind the last
+            let mut to = if end { word.end.saturating_sub(1) } else { word.start };
+            if word.is_empty() {
+                end = word.start == new.len();
+                to = word.start - usize::from(end);
+            }
+            for c in now {
+                if to < c.to - c.from {
+                    (by, byte) = (c.by, c.from + to);
+                    break;
+                }
+                to -= c.to - c.from;
+            }
+        }
+    }
+
+    /// The run with this byte of an edit.
+    fn at(&self, by: usize, byte: usize) -> Option<usize> {
+        self.runs.iter().position(|r| r.by == by && r.from <= byte && byte < r.to)
+    }
+
+    /// If this byte is gone, all that went with it, and what came in its place.
+    fn replaced(&self, by: usize, byte: usize, edits: &[Edit]) -> Option<(Vec<Chars>, Vec<Chars>)> {
+        let gone = self.runs[self.at(by, byte)?].gone?;
+        let Some(Some(Fate::Stands { root, .. })) = self.fate.get(gone).copied() else { return None };
+        let both = edits[root].both(root);
+        let has = |chars: &[Chars]| offset(chars, by, byte).is_some();
+        let pair = both.chunks(2).find(|pair| has(&pair[0]) || has(&pair[1]))?;
+        let (was, now) = if has(&pair[0]) { (&pair[0], &pair[1]) } else { (&pair[1], &pair[0]) };
+        Some((was.clone(), now.clone()))
+    }
+}
+
+/// How far into these characters that byte is.
+fn offset(chars: &[Chars], by: usize, byte: usize) -> Option<usize> {
+    let mut before = 0;
+    for c in chars {
+        if c.by == by && c.from <= byte && byte < c.to {
+            return Some(before + byte - c.from);
+        }
+        before += c.to - c.from;
+    }
+    None
 }
 
 impl Piece {

@@ -242,6 +242,75 @@ fn two_changes_never_make_one_word() {
     }
 }
 
+/// Every two changes to one note, in both orders: whoever was second is in too, or is set
+/// aside whole. The line can always be read, and also once that is made again.
+#[test]
+fn every_two_changes_to_one_note_leave_a_song() {
+    let ways = [
+        "E2:1", "C2:2", "C2", "C2:1@0.6", "E2:0.5@0.6", "R:1", "R", "[C2 E2]:1", "C2>G2:1", "C2:1 D2:1", "D2:1 C2:1",
+        "(C2:1)x2", "|", ">8", "",
+    ];
+    let reads = |text: &str| Hand::read(text, None).is_ok();
+    let mut wrong = Vec::new();
+    for (before, after) in [("G2:1 ", " A2:1"), ("G2:1  ", "  A2:1"), ("", " A2:1"), ("G2:1 ", "")] {
+        let line = |note: &str| format!("bpm 120\ntrack bass\n{before}{note}{after}\n");
+        let text = line("C2:1");
+        for (first, second) in ways.iter().flat_map(|a| ways.iter().map(move |b| (*a, *b))).filter(|(a, b)| a != b) {
+            let (a, b) = (line(first), line(second));
+            assert!(reads(&a) && reads(&b), "{a}{b}");
+            let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+            let name = format!("{first:?}, then {second:?} in {:?}", line("_"));
+            if !reads(room.text()) {
+                wrong.push(format!("{name}: {:?}", room.text()));
+            }
+            let Some(aside) = room.songs[1].aside().pop() else { continue };
+            assert_eq!(room.text(), a, "{name}");
+            if room.songs[1].again(aside.edit).is_ok() && !reads(room.songs[1].text()) {
+                wrong.push(format!("{name}, made again: {:?}", room.songs[1].text()));
+            }
+        }
+    }
+    let all = wrong.len();
+    wrong.truncate(40);
+    assert!(wrong.is_empty(), "{all} can't be read:\n{}", wrong.join("\n"));
+}
+
+/// From a take. One save changes the last note of a bar, takes out the wish below it, which
+/// it answers, and writes the next bar anew. Meanwhile a hand has pulled the first note of
+/// that next bar.
+#[test]
+fn what_was_set_aside_stays_at_its_note() {
+    let head = "bpm 120\ntrack floor\nBb1:1.25 R:0.75 Bb1:0.5 F2:0.5@0.6 R:0.5 ";
+    let text = format!(
+        "{head}A1:0.5@0.7 |\n#? 5 higher\nG1:1.25 R:0.75 G1:0.5 D2:0.5@0.6 R:0.5 B1:0.5@0.7 |\n\
+         C2:1.25 R:0.75 C2:0.5 G2:0.5@0.6 R:0.5 G1:0.5@0.7 |\n"
+    );
+    let lark = format!(
+        "{head}A2:0.5@0.6 |\nG2:1.75 R:0.75 G2:0.5@0.9 D3:0.5@0.6 D2:0.5@0.7 |        # long, with the slow snap\n\
+         C2:0.5 R:0.25 C2:1@0.8 R:0.75 C2:0.5@0.9 G2:0.5@0.6 G1:0.5@0.7 |\n"
+    );
+    let pull = splice(text.find("G1:1.25").unwrap(), "G1", "E2");
+    let mut room = meet(&text, &[splice(0, &text, &lark)], &[pull.clone()]);
+    let aside = room.songs[1].aside().remove(0);
+    assert_eq!((room.text(), aside.at.start), (lark.as_str(), lark.find("G2:1.75").unwrap()));
+    assert_eq!(&lark[aside.at.clone()], "G2");
+    room.songs[1].again(aside.edit).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), lark.replace("G2:1.75", "E2:1.75"));
+
+    // Another note in a line of which that save changed only the end is no quarrel
+    let other = splice(text.find("F2").unwrap(), "F2", "C3");
+    let room = meet(&text, &[splice(0, &text, &lark)], &[other]);
+    assert_eq!((room.text(), room.songs[1].aside().len()), (lark.replace("F2:", "C3:").as_str(), 0));
+
+    // If the whole line went, nobody can say where the note would be
+    let short = format!("{head}A1:0.5@0.7 |\nC2:1.25 R:0.75 C2:0.5 G2:0.5@0.6 R:0.5 G1:0.5@0.7 |\n");
+    let mut room = meet(&text, &[splice(0, &text, &short)], &[pull]);
+    let aside = room.songs[1].aside().remove(0);
+    assert_eq!(room.songs[1].again(aside.edit), Err(Refused::NotThere));
+    assert_eq!((room.text(), aside.wanted.as_str()), (short.as_str(), "E2"));
+}
+
 /// The same at random: notes, chords, rests, glides, jumps, bars and groups. If each of two
 /// has a song that can be read, so is what they have together, whoever was first, and also
 /// after what was set aside is made again. And whatever one mistypes alone goes in.
