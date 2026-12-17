@@ -1158,3 +1158,30 @@ fn a_cable_passes_no_file_on_from_outside_the_folder() {
     assert!(why.starts_with("line 2: ../../mine.scl is not in the song's folder"), "{why}");
     assert!(passed.0.ended().is_none() && !window.news(0).text.contains("mine"));
 }
+
+/// A friend's computer was off while much was written here. Their file is as it was then, or
+/// has one line more by now. They come again, and nothing of what was written here goes.
+#[test]
+fn who_comes_back_to_the_cable_after_long_takes_nothing_back() {
+    let mut bad = Vec::new();
+    for (many, new) in [(20, ""), (60, ""), (200, ""), (20, "# there\n"), (60, "# there\n"), (200, "# there\n")] {
+        let (here, there) = (File::new("long", BASS), File::new("away", &format!("{BASS}{new}")));
+        let window = House::open(&here.path(), Some("ada")).unwrap();
+        for n in 1..=many {
+            change(&window, "track bass\n", &format!("track bass\n# {n}\n"));
+        }
+        let all = format!("{}{new}", window.news(0).text);
+        let ends = cable(&here, &there);
+        let since = Instant::now();
+        while (here.text() != all || there.text() != all) && since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let stays = here.text().lines().filter(|line| line.starts_with("# ")).count();
+        println!("{many} edits, {new:?}: {stays} lines stay, {}", ends[1].trouble().unwrap_or_default());
+        if here.text() != all || there.text() != all {
+            bad.push((many, new, stays));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:?}");
+}
