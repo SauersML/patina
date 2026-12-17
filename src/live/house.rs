@@ -625,6 +625,7 @@ impl Host {
             self.tried = Instant::now();
             self.doubt = (is_text && text.is_err()).then(|| self.doubt.unwrap_or(self.tried));
             if self.is_in_doubt() {
+                super::sheet::trace(&self.song, &format!("DOUBT {before} {text:?}"), "");
                 // (what it names may be missing for an instant only)
                 if let Paper::Open(sheet) = &mut self.paper {
                     sheet.unread();
@@ -638,6 +639,7 @@ impl Host {
                 Err(why) => Some(why),
             };
             let is_told = was.is_some() && was == room.broken;
+            super::sheet::trace(&self.song, &format!("taken, before {before}, broken {:?}, stale {}, version {}", room.broken, room.stale, room.song.version()), room.song.text());
             self.inner.send(&mut room);
             drop(room);
             if !is_told {
@@ -722,10 +724,12 @@ impl Host {
             Paper::Its(beginning) if found.is_some() => {
                 let Some((mut sheet, text)) = found else { return Ok(()) };
                 if beginning.old.as_ref() == Some(&text) || room.song.has_said(&text) {
+                    super::sheet::trace(&self.song, &format!("next keeper: behind, old {}", beginning.old.as_ref() == Some(&text)), &text);
                     room.song.is_behind(&text);
                 } else if beginning.since.elapsed() < KNOWS_MORE {
                     return Ok(());
                 } else if room.song.adopt(&text) || !far {
+                    super::sheet::trace(&self.song, "next keeper: adopted", &text);
                     // Somebody has written there since: `look` finds it
                     sheet.unread();
                 } else {
@@ -734,7 +738,10 @@ impl Host {
                 }
                 sheet
             }
-            Paper::Its(_) => Sheet::new(&self.song, room.song.save().unwrap_or_default())?,
+            Paper::Its(_) => {
+                super::sheet::trace(&self.song, "next keeper: no file", room.song.text());
+                Sheet::new(&self.song, room.song.save().unwrap_or_default())?
+            }
             Paper::Own(path) => {
                 if path.exists() {
                     put_away(path)?;

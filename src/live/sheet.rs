@@ -6,6 +6,13 @@
 // faster, and that is news like any other.
 
 use crate::watch::stamp;
+
+pub(super) fn trace(path: &Path, what: &str, text: &str) {
+    let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_micros() / 100 % 100_000_000;
+    let marks: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("# w00")).collect();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    eprintln!("~ {ms} {name} {} {what} [{}]", std::process::id(), marks.join(" "));
+}
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -75,6 +82,7 @@ impl Sheet {
     /// Take it away, if nobody has written there since.
     pub fn remove(&self) {
         if std::fs::read(&self.path).is_ok_and(|text| text == self.says.as_bytes()) {
+            trace(&self.path, "file taken away", &self.says);
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -94,6 +102,7 @@ impl Sheet {
                 return None;
             }
             let text = std::fs::read_to_string(&*path);
+            trace(&self.path, &format!("look before {:?}", text.as_ref().err()), text.as_deref().unwrap_or_default());
             let _ = std::fs::remove_file(&*path);
             self.was = None;
             return text.ok().filter(|text| !text.trim().is_empty()).map(|text| (Ok(text), true));
@@ -122,6 +131,7 @@ impl Sheet {
             return None;
         }
         self.says.clone_from(&text);
+        trace(&self.path, "look", &text);
         Some((Ok(text), false))
     }
 
@@ -158,6 +168,9 @@ impl Sheet {
         if matches!(done, Ok(true)) {
             // (nothing is there if this disk can't swap)
             let before = std::fs::read(&new);
+            trace(&self.path, "put", text);
+            let what = before.as_ref().map_or_else(|e| format!("{e}"), |b| format!("{} bytes, as read {}", b.len(), b == self.says.as_bytes()));
+            trace(&self.path, &format!("put away {what}"), &String::from_utf8_lossy(before.as_deref().unwrap_or_default()));
             if before.is_ok_and(|before| before != self.says.as_bytes()) {
                 self.was = Some((new, None));
             } else {
@@ -166,6 +179,7 @@ impl Sheet {
             self.says = text.to_string();
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
+            trace(&self.path, &format!("NOT put: {done:?}"), text);
             let _ = std::fs::remove_file(&new);
             self.sure = false;
         }
