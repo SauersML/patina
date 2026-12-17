@@ -160,24 +160,18 @@ impl View {
         (middle, 0.5 * self.thick * band.loud(beat, self.z))
     }
 
-    /// The height a note lies at. From afar all of a chord stays on its copper.
+    /// The height a note lies at. From afar a chord lies closer together where its band is
+    /// thin. (A drum stays in its row, and the band makes way for it: `Edges`.)
     pub fn y(&self, band: &Band, lane: usize, b: &Body) -> f32 {
         let semi = self.semi_of(band);
         let high = |high: f64| self.lane_y(lane) - (high - band.middle) as f32 * semi;
         let y = high(b.high);
-        if self.z >= 1.0 {
+        if self.z >= 1.0 || band.drums {
             return y;
         }
         let (middle, half) = self.band(band, lane, b.beat + (0.5 * (b.end - b.beat)).min(2.0));
-        let on_it = if band.drums {
-            // (their rows draw closer where the band is thinner)
-            let hit = 0.5 * DRUM * self.note;
-            let widest = 0.5 * self.thick * band.loudest(self.z);
-            ((half - hit) / (widest - hit).max(0.01)).clamp(0.0, 1.0)
-        } else {
-            let most = (high(b.chord.0) - middle).abs().max((high(b.chord.1) - middle).abs());
-            (0.78 * half / most.max(0.01)).min(1.0)
-        };
+        let most = (high(b.chord.0) - middle).abs().max((high(b.chord.1) - middle).abs());
+        let on_it = (0.78 * half / most.max(0.01)).min(1.0);
         middle + (y - middle) * lerp(on_it, 1.0, self.z)
     }
 
