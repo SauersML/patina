@@ -69,7 +69,7 @@ synth lockstep
   hit  = tanh(gain*amps + 0.7)
   room = mono(hit) + highpass(hit - mono(hit), 180hz) + 0.008*air
   box  = room | lowpass(2.8khz, 0.15) | lowpass(3.6khz) | lowpass(4.5khz)
-  cone = room | highpass(180hz) | bandpass(750hz, 0.6)    # what a small loudspeaker has of the wall
-  out  = (box + as_one*(0.9*low + 2.5*heat*cone))*mix(2.3, 1.3, as_one)*rest
+  cone = box | bandpass(750hz, 0.6)    # what a small loudspeaker has of the wall
+  out  = (box + as_one*(0.9*low + 2.0*heat*cone))*mix(2.3, 1.3, as_one)*rest
   attack = 20ms
   release = 250ms
