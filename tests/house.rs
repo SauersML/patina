@@ -457,7 +457,17 @@ fn what_never_got_into_the_file_comes_once() {
         if names.is_empty() {
             break;
         }
-        assert!(since.elapsed() < Duration::from_secs(10), "beside the song: {names:?}");
+        if since.elapsed() > Duration::from_secs(10) {
+            let left: Vec<_> = names.iter().map(|name| (name, says(&file.0.join(name)))).collect();
+            let (text, news) = (file.text(), next.news(0));
+            let late = Instant::now();
+            while std::fs::read_dir(&file.0).unwrap().count() > 1 && late.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let more = late.elapsed();
+            panic!("LEFT {left:?}\nTHE FILE {text:?}\nTHE SONG {:?}\nLEFT NOTE {:?}\nthree lines once: {}\nand {more:?} later: {} files",
+                news.text, news.left, text == all, std::fs::read_dir(&file.0).unwrap().count());
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(next.news(0).text == all && file.text() == all, "{}", file.text());
