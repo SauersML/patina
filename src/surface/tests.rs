@@ -1074,6 +1074,25 @@ fn a_note_changed_under_the_hand_is_still_drawn() {
     assert!(player.page.in_hand(&player.view()).is_some());
 }
 
+/// A note has no two rows in one place, however short it is and from however far: the light
+/// around it had a spike there, and the card got corners for nothing.
+#[test]
+fn no_two_rows_of_a_note_lie_in_one_place() {
+    let file = File::new("rows", "bpm 120\ntrack keys\nC4:0.125 D4:0.25 E4:0.5 F4:1 G4:2 A4:4 B4:8\n");
+    let player = Player::new(&file);
+    let (score, extent) = (&player.page.score, player.page.extent);
+    let band = &score.bands[0];
+    assert_eq!(band.bodies.len(), 7);
+    for part in 0..=20 {
+        let closer = paint::closest(SCREEN, score.end) * part as f64 / 20.0;
+        let view = View::new(SCREEN, extent, closer, 1.0);
+        for b in &band.bodies {
+            let rows = view.form(band, 0, b, score).rows;
+            assert!(rows.windows(2).all(|two| two[1][0] - two[0][0] > 0.01), "{part}: {rows:?}");
+        }
+    }
+}
+
 /// The hand's light over a picture is what painting in that light gives.
 #[test]
 fn the_light_of_a_hand_comes_over_a_picture() {
