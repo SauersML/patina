@@ -118,8 +118,12 @@ pub struct Oscillator {
     /// SH-101 mixer) — so mixed waveforms are phase-locked by
     /// construction. All zeros = classic selector mode (`waveform`).
     mix: [f32; 4],
-    /// Whether the saw, the pulse and the triangle sound (`rough`).
-    rough: [bool; 3],
+    /// Whether the saw, the pulse, the triangle and the Moog sine sound
+    /// (`rough`).
+    rough: [bool; 4],
+    /// Where in a cycle the Moog sine's second diode pair starts and stops
+    /// conducting (`diode_knees`).
+    knees: [f32; 4],
     /// 901-B residual tuning error, ADDITIVE IN HERTZ: the tracking
     /// resistors "lower the oscillator frequency by a given number of
     /// cycles, REGARDLESS of the magnitude of the control voltage"
@@ -176,6 +180,23 @@ fn corner(x: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Where the second diode pair of the 901-B's sine converter starts to
+/// conduct, on a unit without skew.
+const DIODE_KNEE: f32 = 0.72;
+
+/// The four places in a cycle where the sine of a unit with this skew
+/// crosses that knee: `diode_sine` and `fold_triangle` backwards.
+fn diode_knees(skew: f32) -> [f32; 4] {
+    // x (3 - x^2) / 2 = knee, as sin 3a = 3 sin a - 4 sin^3 a
+    let x = 2.0 * ((DIODE_KNEE + skew).asin() / 3.0).sin();
+    let [low, high] = [-x, x].map(|x| {
+        let over = x - skew;
+        let triangle = 2.0 * over / (1.0 + (1.0 - 4.0 * skew * over).sqrt());
+        0.25 * (triangle + 1.0)
+    });
+    [low, high, 1.0 - high, 1.0 - low]
 }
 
 /// One sample before its last edges. Under hard sync an edge is known only
@@ -241,7 +262,8 @@ impl Oscillator {
             curvature,
             hz_offset,
             mix: [0.0; 4],
-            rough: [true, false, false],
+            rough: [true, false, false, false],
+            knees: diode_knees(skew),
             last_hz: frequency,
             held: [Held::default(); 2],
             owed: 0.0,
@@ -360,7 +382,7 @@ impl Oscillator {
         let dt = if dt > 0.5 { 0.25 / dt } else { dt };
         let high = t < self.duty;
         let mut y = self.convert(t, high);
-        let [saw, pulse, triangle] = self.rough;
+        let [saw, pulse, triangle, moog_sine] = self.rough;
         if saw || pulse {
             let wrap = self.polyblep(t, dt);
             if wrap != 0.0 {
@@ -375,37 +397,47 @@ impl Oscillator {
                 y += fall * self.jump((self.duty, true), (self.duty, false));
             }
         }
-        if triangle {
+        if triangle || moog_sine {
             y += self.corners(t, dt);
         }
         y
     }
 
-    /// Whether the saw, the pulse and the triangle sound: the waves with
-    /// edges or corners of their own. A sine has neither, and a triangle or
-    /// a sine only jumps where hard sync resets it.
-    fn rough(&self) -> [bool; 3] {
-        if self.mix.iter().any(|&m| m > 0.0) {
-            [self.mix[0] > 0.0, self.mix[1] > 0.0, self.mix[2] > 0.0]
+    /// Whether the saw, the pulse, the triangle and the Moog sine sound: the
+    /// waves with edges or corners of their own. The other sines have
+    /// neither, and only a saw or a pulse jumps without hard sync.
+    fn rough(&self) -> [bool; 4] {
+        use Waveform::*;
+        let [saw, pulse, triangle, sine] = if self.mix.iter().any(|&m| m > 0.0) {
+            self.mix.map(|m| m > 0.0)
         } else {
-            [Waveform::Sawtooth, Waveform::Square, Waveform::Triangle].map(|w| w == self.waveform)
-        }
+            [Sawtooth, Square, Triangle, Sine].map(|w| w == self.waveform)
+        };
+        [saw, pulse, triangle, sine && self.model == CircuitModel::Moog]
     }
 
-    /// What rounds off the triangle's two corners, in volts, for a sample at
-    /// `t`. `dt` is how far the ramp goes in a sample.
+    /// What rounds off the corners of the triangle and the Moog sine, in
+    /// volts, for a sample at `t`. `dt` is how far the ramp goes in a sample.
     #[inline]
     fn corners(&self, t: f32, dt: f32) -> f32 {
         let mut y = 0.0;
-        if t < 2.0 * dt || t > 1.0 - 2.0 * dt {
-            let near = corner(t / dt) + corner((1.0 - t) / dt);
-            y += near * dt * self.turn((1.0, false), (0.0, true));
+        let mut round = |at: f32, before: (f32, bool), after: (f32, bool)| {
+            let far = (t - at).abs();
+            if far < 2.0 * dt || far > 1.0 - 2.0 * dt {
+                y += (corner(far / dt) + corner((1.0 - far) / dt)) * dt * self.turn(before, after);
+            }
+        };
+        let [.., triangle, moog_sine] = self.rough;
+        if triangle {
+            round(0.0, (1.0, false), (0.0, true));
+            let half = (0.5, 0.5 < self.duty);
+            round(0.5, half, half);
         }
-        let from_half = (t - 0.5).abs();
-        if from_half < 2.0 * dt {
-            let high = 0.5 < self.duty;
-            let near = corner(from_half / dt) + corner((1.0 - from_half) / dt);
-            y += near * dt * self.turn((0.5, high), (0.5, high));
+        if moog_sine {
+            for at in self.knees {
+                let knee = (at, at < self.duty);
+                round(at, knee, knee);
+            }
         }
         y
     }
@@ -533,7 +565,7 @@ impl Oscillator {
             return 0.0;
         }
         let mut y = self.convert(ready.t, ready.high) + round[0];
-        if self.rough[2] {
+        if self.rough[2] || self.rough[3] {
             y += self.corners(ready.t, ready.hz / self.sample_rate);
         }
         y
@@ -575,7 +607,7 @@ impl Oscillator {
         let tri_out = |o: &Self| amp_tri * o.fold_triangle(Self::triangle(t));
         let sine_out = |o: &Self| {
             // (both rounding networks lie flat at the triangle's tips, so
-            // behind them no corner is left)
+            // behind them no corner is left there)
             let shaped = match o.model {
                 // 901-B: the 1N34 diode-ladder rounding network
                 CircuitModel::Moog => o.diode_sine(o.fold_triangle(Self::triangle(t))),
@@ -636,7 +668,7 @@ impl Oscillator {
         let rounded = x * (1.5 - 0.5 * x * x);
         // Second diode pair conducts above the knee, shaving the crest with
         // a slightly harder (piecewise) characteristic than the cubic
-        let knee = 0.72 + self.skew;
+        let knee = DIODE_KNEE + self.skew;
         let over = (rounded.abs() - knee).max(0.0);
         (rounded - rounded.signum() * over * 0.35) * 1.06
     }
@@ -652,6 +684,7 @@ impl Oscillator {
 
     pub fn set_model(&mut self, model: CircuitModel) {
         self.model = model;
+        self.rough = self.rough();
     }
 
     /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
@@ -933,6 +966,22 @@ mod tests {
         }
     }
 
+    /// The corners of the Moog sine lie where they are rounded, on every
+    /// unit: that is where its diodes start to take something away.
+    #[test]
+    fn the_diode_knees_are_where_they_are_rounded() {
+        for skew in [-0.03f32, -0.01, 0.0, 0.02, 0.03] {
+            let mut osc = digital(Waveform::Sine, 440.0);
+            osc.set_model(CircuitModel::Moog);
+            osc.skew = skew;
+            for at in diode_knees(skew) {
+                let bent = osc.fold_triangle(Oscillator::triangle(at));
+                let crest = (bent * (1.5 - 0.5 * bent * bent)).abs();
+                assert!((crest - DIODE_KNEE - skew).abs() < 1e-5, "skew {skew}, {at} of a cycle: {crest}");
+            }
+        }
+    }
+
     /// `step` leaves out the jumps of waves that have none: they are zero,
     /// not just small.
     #[test]
@@ -947,7 +996,7 @@ mod tests {
                         osc.set_mix(mix);
                         let wrap = osc.jump((1.0, false), (0.0, true));
                         let fall = osc.jump((0.37, true), (0.37, false));
-                        let [saw, pulse, _] = osc.rough;
+                        let [saw, pulse, ..] = osc.rough;
                         assert_eq!(wrap != 0.0, saw || pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, wrap: {wrap} V");
                         assert_eq!(fall != 0.0, pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, fall: {fall} V");
                     }
