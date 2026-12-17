@@ -1,0 +1,39 @@
+name: studio
+
+# One machine that stays open and renders each song as it comes (studio.py),
+# instead of one waiting run for every version of every song.
+on:
+  push:
+    branches: ["lab/studio"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: studio
+  cancel-in-progress: false
+
+jobs:
+  studio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patina
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$(cat app-run)" -R "$GITHUB_REPOSITORY" -n app-linux -D app
+          tar -xzf app/*.tar.gz -C app
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2t64 ffmpeg >/dev/null
+          python3 -m pip install -q --break-system-packages numpy scipy matplotlib soundfile pyloudnorm
+          npm install --silent --no-save --no-audit --no-fund @actions/artifact@2
+      # (inside an action, because only actions may upload while the job still runs)
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const { spawnSync } = require('child_process');
+            const r = spawnSync('python3', ['studio.py'], { stdio: 'inherit', env: process.env });
+            if (r.status) core.setFailed(`studio.py: ${r.status}`);
