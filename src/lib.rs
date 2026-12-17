@@ -95,6 +95,7 @@ pub mod sources;
 pub mod spectral;
 pub mod spectral_fx;
 pub mod spring;
+pub mod stand;
 pub mod strings;
 pub mod substrate;
 pub mod synth;

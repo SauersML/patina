@@ -70,6 +70,18 @@ pub struct Knob {
     pub hi: f32,
 }
 
+impl Knob {
+    /// How far a hand turns it: its range, or where the block names none, from
+    /// nothing to twice what it says.
+    pub fn way(&self) -> (f32, f32) {
+        match self.hi - self.lo < 1e6 {
+            true => (self.lo, self.hi),
+            false if self.value == 0.0 => (-1.0, 1.0),
+            false => (self.value.min(0.0) * 2.0, self.value.max(0.0) * 2.0),
+        }
+    }
+}
+
 /// A compiled block.
 #[derive(Debug)]
 pub struct Synth {
@@ -179,6 +191,10 @@ impl Blocks {
         self.lines.iter().any(|r| r.contains(&i))
     }
 
+    pub fn first(&self) -> Option<&Arc<Synth>> {
+        self.synths.first()
+    }
+
     pub fn get(&self, name: &str) -> Option<&Arc<Synth>> {
         self.synths.iter().find(|s| s.name == name)
     }
@@ -200,7 +216,7 @@ impl Blocks {
             });
         };
         let file = Blocks::read(&text, &[]).map_err(|m| format!("{name}.patch, {m}"))?;
-        match file.synths.first() {
+        match file.first() {
             Some(s) => Ok(s.clone()),
             None => Err(format!("{name}.patch is a patch of the panel's synth, not a synth block: patch={name}")),
         }
