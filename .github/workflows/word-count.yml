@@ -1,0 +1,27 @@
+name: word count
+on:
+  push:
+    branches: ["lab/word-count"]
+concurrency: { group: word-count, cancel-in-progress: true }
+permissions: { contents: read }
+env: { CARGO_TERM_COLOR: never, HF_HUB_DISABLE_TELEMETRY: 1, PYTHONWARNINGS: ignore }
+defaults: { run: { shell: bash } }
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { ref: 4107f5ad7ac86cffdc1176de5dbaef349fd2781e, path: old }
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q numpy==2.5.5 scipy==1.18.1 faster-whisper==1.2.1
+      - uses: Swatinem/rust-cache@v2
+        with: { shared-key: word-count, cache-on-failure: true, workspaces: ". -> target" }
+      - name: both builds
+        run: |
+          cargo build --release --bin patina
+          (cd old && CARGO_TARGET_DIR=$PWD/../target-old cargo build --release --bin patina)
+          if cmp target/release/patina target-old/release/patina; then echo THE SAME PROGRAM TWICE; exit 1; fi
+      - name: the words
+        run: /tmp/v/bin/python lab/word-count/count.py target/release/patina target-old/release/patina old /tmp/words
