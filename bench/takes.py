@@ -1,7 +1,20 @@
 """Real singing (vocadito, CC BY 4.0) moved by two builds of the tuner. No
 truth here: what a move should leave alone is held against the take itself.
 
-takes.py OLD NEW VOCADITO OUT [count]
+takes.py OLD NEW VOCADITO OUT [count] [first]
+
+Written down before any of these takes was measured (17 Dec 2026):
+- Takes 1 to 12 choose (the filter's length, the edges). Takes 13 to 40
+  confirm, once, with the finished build.
+- What counts are the moves up to a semitone and scale=chromatic: the next
+  note of a major or minor scale is at most a semitone away, so an ordinary
+  correction moves no further. Every size is printed in a row of its own.
+- The new build is better if on the confirming takes, over those moves, it is
+  nearer to the take on the average and in more than half of the takes in
+  env, |air|, |flutter|, |mid1| and |air1|; if edges are not worse than
+  today's on the average; and if jitter (0.05 %), shimmer (0.05 dB) and the
+  notes' error (0.5 cents) are not worse by more than that.
+- Where a larger move is worse than today's in env or edges, it is said so.
 """
 import csv
 import os
@@ -17,9 +30,11 @@ import soundfile as sf
 import measure as M
 
 SR = 44100
+UNTIL = float(os.environ.get("UNTIL", "inf"))  # begin nothing new after it
 MOVES = ["pitch=+0.2", "pitch=-0.5", "pitch=+1", "pitch=-1", "scale=chromatic", "pitch=+3", "pitch=-5"]
 old, new, voc, out = sys.argv[1:5]
-count = int(sys.argv[5]) if len(sys.argv) > 5 else 16
+count = int(sys.argv[5]) if len(sys.argv) > 5 else 12
+first = int(sys.argv[6]) if len(sys.argv) > 6 else 1
 
 
 def load(p):
@@ -58,6 +73,8 @@ def numbers(text):
 
 def one(job):
     i, mv = job
+    if time.time() > UNTIL:
+        return i, mv, {}
     x = load(f"{voc}/Audio/vocadito_{i}.wav")
     f0, on = held(i, len(x))
     at = M.frames(f0, on, hop=0.02)
@@ -99,9 +116,10 @@ def one(job):
 
 
 def main():
-    jobs = [(i, mv) for mv in MOVES for i in range(1, count + 1)]
+    jobs = [(i, mv) for i in range(first, first + count) for mv in MOVES]
     with ThreadPoolExecutor(4) as ex:
         res = list(ex.map(one, jobs))
+    print("takes with both builds:", sum(len(r) == 2 for _, _, r in res), "of", len(res))
     keys = ["env", "colour", "edges", "air", "flutter", "low1", "mid1", "mid2", "air1", "jit",
             "shim", "hnr", "breath", "cents", "secs"]
     print("%-16s %-6s " % ("move", "build") + " ".join("%7s" % k for k in keys))

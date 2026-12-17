@@ -1,6 +1,7 @@
 #!/bin/bash
 # the real takes, today's build against the branch
 here="$(cd "$(dirname "$0")" && pwd)"
+began=$(date +%s)
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
 W=${WORK:-$PWD/w}; mkdir -p $W; O=${OUT:-$W/out}; mkdir -p $O
 [ -d $W/patina ] || git clone -q https://github.com/SauersML/patina $W/patina
@@ -19,5 +20,7 @@ if [ ! -s $W/voc/ok ]; then
 fi
 V=$(dirname "$(find $W/voc -type d -name Audio | head -1)")
 cd $here
+[ -z "$LIMIT" ] || export UNTIL=$((began + LIMIT))
+echo "built after $(($(date +%s) - began)) s"
 uv run -q --no-project --python 3.12 --with numpy,scipy,numba,soundfile python takes.py \
   $W/t-base/release/examples/tune $W/t-head/release/examples/tune "$V" $O ${TAKES:-16}
