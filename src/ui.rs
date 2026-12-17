@@ -18,6 +18,7 @@ use crate::pages::{tab, Panel, ParamHost, Sound};
 use crate::patch_shelf as shelf;
 use crate::settings;
 use crate::song::Param;
+use crate::surface;
 use crate::tune::roll;
 use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
 
@@ -276,6 +277,10 @@ pub struct SynthUI {
     /// the knobs.
     tuner: Option<roll::Page>,
     tuner_open: bool,
+    /// The song as one surface, in place of everything else (`--surface`), and the
+    /// key that a hand holds down on it.
+    surface: Option<surface::Page>,
+    finger: Option<(u16, u8)>,
     current_octave: i32,
     engine: Arc<Engine>,
     panel: Panel,
@@ -421,6 +426,8 @@ impl SynthUI {
             song_sets: None,
             tuner: None,
             tuner_open: false,
+            surface: None,
+            finger: None,
             panel: Panel::new(engine.clone()),
             engine,
             current_octave: 4,
@@ -524,8 +531,17 @@ impl SynthUI {
         self.tuner_open = open;
     }
 
-    /// The note editor's phrases go to this booth from now on.
-    pub fn move_tuner_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+    /// The window is this song now, and nothing else.
+    pub fn set_surface(&mut self, page: surface::Page) {
+        self.surface = Some(page);
+    }
+
+    /// The pages of notes hear the song in this booth from now on, and the tuner's
+    /// phrases go there.
+    pub fn move_notes_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+        if let Some(page) = &mut self.surface {
+            page.move_to(Arc::clone(&booth));
+        }
         if let Some(page) = &mut self.tuner {
             page.move_to(booth);
         }
@@ -594,6 +610,20 @@ impl SynthUI {
         self.plate = Some(Plate::paint(ctx, size));
     }
 
+    /// The song on the plate. (Keys on the computer play nothing here.)
+    fn show_surface(&mut self, ctx: &egui::Context) {
+        if let Some(plate) = &self.plate {
+            let behind = ctx.layer_painter(egui::LayerId::background());
+            behind.add(surface::plate(plate.texture.id(), ctx.screen_rect()));
+        }
+        let Some(page) = &mut self.surface else { return };
+        page.keep_up();
+        let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
+        bare.show(ctx, |ui| page.show(ui));
+        let finger = page.finger();
+        self.press(finger);
+    }
+
     pub fn update(&mut self, ctx: &egui::Context) {
         if !self.theme_applied {
             Self::apply_theme(ctx);
@@ -621,6 +651,9 @@ impl SynthUI {
             return;
         }
         self.fit_plate(ctx);
+        if self.surface.is_some() {
+            return self.show_surface(ctx);
+        }
         let sky = self.sky && self.can_draw_sky;
 
         // A display refresh never waits for an audio buffer. Retain the
@@ -1368,7 +1401,24 @@ impl SynthUI {
         None
     }
 
+    /// Hold this key of a track, and let go of the one held before.
+    fn press(&mut self, finger: Option<(u16, u8, f32)>) {
+        let key = finger.map(|(channel, key, _)| (channel, key));
+        if key == self.finger {
+            return;
+        }
+        let mut vm = self.voice_manager.lock();
+        if let Some((channel, key)) = self.finger {
+            vm.note_off_channel(key, channel);
+        }
+        if let Some((channel, key, velocity)) = finger {
+            vm.note_on_channel(key, velocity, channel);
+        }
+        self.finger = key;
+    }
+
     fn release_window_notes(&mut self) {
+        self.press(None);
         if !self.pressed_keys.is_empty() || self.active_mouse_note.is_some() {
             let mut vm = self.voice_manager.lock();
             for (_, note) in self.pressed_keys.drain() {
