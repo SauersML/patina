@@ -358,24 +358,35 @@ def save(name, body):
         if not body.strip():
             f.all["passed"][name] = bar_at(f.now() or 0)
             return "You left it."
-        for _ in range(3):
+        tally = f.all.setdefault("saves", {"arrived": 0, "late": 0, "again": 0, "never": 0})
+        for go in range(3):
             path = f.path(name)
             try:
                 text, new, did = play(name, body, job, text_of(path), f.now())
             except ValueError as why:
+                tally["never"] += go > 0
                 if not str(why).startswith("too late"):
                     f.all["claims"][name] = job
                 return f"Not played: {why}."
             with open(f"band.{name}.new", "w") as out:
                 out.write(text)
             os.replace(f"band.{name}.new", path)
-            if job[0] == "first":
-                f.all["start"] = time.time() + 3
-            since = time.time()
-            while time.time() - since < 2:
+            tally["again"] += go > 0
+            since = seen = time.time()
+            # Late is not lost: only what is in neither file for two seconds is written again
+            while time.time() - seen < 2 and time.time() - since < 8:
                 if all(line in text_of("band.song") for line in new):
+                    tally["arrived"] += 1
+                    tally["late"] += time.time() - since > 2
+                    if job[0] == "first":
+                        f.all["start"] = time.time() + 3
                     return f"Played, {did}."
+                if all(line in text_of(path) for line in new):
+                    seen = time.time()
                 time.sleep(0.1)
+            if time.time() - seen < 2:
+                break
+        tally["never"] += 1
         return "Not played: it never arrived in band.song. Is `patina join` running?"
 
 
@@ -521,6 +532,8 @@ def main():
         pretend(rest[0], rest[1] if len(rest) > 1 else "1")
     elif what == "account" and rest:
         print(vars(account(text_of(rest[0]))))
+        if os.path.exists("band.json"):
+            print("saves:", json.loads(text_of("band.json")).get("saves"))
     elif what == "rehearse":
         many = int(rest[0]) if rest else 1
         for how, slow in (("15 to 40 s", (15, 40)), ("8 to 20 s", (8, 20)), ("30 to 60 s", (30, 60))):
