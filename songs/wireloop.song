@@ -106,7 +106,7 @@ track ladder patch=glassdyad gain=0.5 pan=0.18 reverb_send=0.25
   C4:0.75@0.5 D4:0.75@0.45 C4:0.75@0.5 E4:0.75@0.55 D4:5@0.6
 
 # ---- kick/snare: every bar hand-placed -------------------------------
-track beat kit=909 len=0.25 vel=0.64 reverb_send=0.12
+track beat kit=909-first-kick len=0.25 vel=0.64 reverb_send=0.12
   BD:1.5 BD:1.75 BD:0.75
   BD:0.5 BD:0.25 BD:0.75 BD:2.5
   BD:1.5 BD:1.25 BD:1.25

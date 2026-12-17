@@ -98,9 +98,11 @@ pots centred.
 
 ## 2. Bass drum (IC11–IC13, Q1–Q12)
 
-A **self-oscillating bridged-T / twin-T resonator** (op-amps IC12a/b, IC13a/b,
-labelled "VCO") *rung* by a trigger pulse, with a **separate hard click/attack
-transient**, a downward **pitch sweep**, diode soft-clip, and a discrete VCA.
+A **triangle VCO** (IC12, IC13; the service notes say bass drum, snare and toms
+"operate basically in the same manner") reset by the trigger, shaped to a rough
+sine by diodes, with a downward **pitch sweep**, a discrete VCA, and a separate
+**attack path**: the trigger pulse plus low-passed noise under an envelope of
+its own (block diagram: G. Reid, Sound on Sound, Feb 2002).
 
 ```
 TRIG ─► pulse shaper (Q1,Q2,Q7 / R1 22K,R2 10K,R13 47K,R4/R3 47K)
@@ -108,7 +110,7 @@ TRIG ─► pulse shaper (Q1,Q2,Q7 / R1 22K,R2 10K,R13 47K,R4/R3 47K)
                  ├─► PITCH ENV (Q5/Q3/Q4, R33 1M,R32 47K,R20 6.8K,
                  │        R17/R18 470K, C7 0.033µ) ── pulls resonator freq down
                  │
-        ┌────────┴─ CV Gen (IC12a/b) ─► T-resonator (IC13a/b)
+        ┌────────┴─ CV Gen (IC12a/b) ─► triangle VCO (IC13a/b)
         │            C1 0.068µ, R26 330K, R27 1.5M, R29/R30 100K
         │            TUNE VR2 100K(A) + R23 47K, R57 2.7K, C9 0.33µ(T)
         │                                            │ decaying quasi-sine
@@ -122,13 +124,24 @@ TRIG ─► pulse shaper (Q1,Q2,Q7 / R1 22K,R2 10K,R13 47K,R4/R3 47K)
 - **Resonator caps/Rs:** C1 **0.068 µF**, R26 330K, R27 **1.5 M**, R29/R30 100K;
   IC13a/b feedback R31, R25 100K, R24 22K. Tune cap C9 **0.33 µF (T)**, plus
   C5 0.0068, C4 0.0033, C2 100 pF, C3 0.0047 µF.
-- **TUNE:** VR2 **100 kΩ(A)** varies the resonator charge current →
-  fundamental ≈ **20–90 Hz** (no explicit Hz printed; DERIVED). **After
-  S/N 381500, C9 0.22 → 0.33 µF "for expanding the TUNE range."**
+- **TUNE:** VR2 **100 kΩ(A)** discharges C9, so it sets how long the pitch
+  takes to fall (about 30 to 120 ms), not the final pitch, which is fixed
+  (C. Fraser, *909 Bass Drum Mod*, 2004). Patina's `bd_tune` is the pitch
+  itself, a common modification. **After S/N 381500, C9 0.22 → 0.33 µF "for
+  expanding the TUNE range."**
+- **Figures at the stock settings** (circuit simulation published by E. Heidt,
+  squares-and-circles, TR-909 notes): 262 Hz at 3 ms falling to 52.6 Hz with a
+  time constant near 13 ms, full level for about 65 ms and then a fast decay,
+  and a click of about 3 ms. We use these and have not measured a machine.
+  One is different on purpose (CHOICE): the pitch starts at the same 262 Hz
+  but falls in two stages, 80 % of the way with 3 ms and the rest with 20 ms.
+  With 13 ms the drum's bass comes so late that over a held bass the hit is
+  felt up to 31 ms after the beat (`src/feel.rs`'s model), with two stages up
+  to 16. Calculated, the first 50 ms are 2 to 3 dB weaker between 100 and 300 Hz.
 - **ATTACK:** VR3 **500 Ω(B)** — amount of the fast click/beater transient
   (click path Q11 + R51/R48 + D10–D12).
-- **DECAY:** VR5 **1 MΩ(A)** with R58/R35/R36 47K, D8/D9, C8 0.33 µF(T) — the
-  resonator ring-down time.
+- **DECAY:** VR5 **1 MΩ(A)** with R58/R35/R36 47K, D8/D9, C8 0.33 µF(T) — C8 holds
+  the VCA (Q12) open and discharges through VR5 and R58.
 - **LEVEL:** VR4 **100 kΩ(B)**. Output amp IC11a; R53 2.2K, R54 470K.
 - **VCA:** discrete Q6/Q12 (matched, "s"), control = decay envelope × accent
   (Q4 gated by TRIG). Waveshaping is the natural soft-clip of the VCA transistor
@@ -371,9 +384,9 @@ Pot part numbers (parts list): 100K(A)=EVJFDAF30A15, 1M(A)=EVJFDAF30A16,
 
 ## 10. Voice-by-voice modelling takeaways
 
-- **BD** = triggered self-resonant twin-T (C1 0.068 µF / R27 1.5 M), exponential
-  pitch drop over tens of ms + separate click transient + diode soft-clip + VCA
-  with 1 MΩ decay. Non-linearity lives in the VCA transistor + clamp diodes.
+- **BD** = trigger-reset triangle VCO + diode shaper, exponential pitch drop over
+  tens of ms + separate click (pulse and noise) + saturating VCA with 1 MΩ
+  decay. Non-linearity lives in the VCA transistor + clamp diodes.
 - **SD** = two reset-locked triangle VCOs (0.01 & 0.0068 µF → **1.47:1**,
   ~180/265 Hz) + ~20 ms pitch bend, summed with split HPF/LPF noise (snappy),
   transistor VCAs; TONE tilts, SNAPPY sets noise.

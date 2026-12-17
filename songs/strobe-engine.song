@@ -225,7 +225,7 @@ track riser patch=syncscream vel=0.85 len=1
 # DRUMS
 # ======================================================================
 
-track kick kit=909 vel=0.97
+track kick kit=909-first-kick vel=0.97
 # the heartbeat under the memory
 (BD@0.3 R BD@0.22 R)x4
 # every 4th bar breathes: the last beat doubles instead of repeating

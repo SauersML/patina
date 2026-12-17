@@ -1,21 +1,24 @@
-// The first 909 (`kit=909-first`): the snare, clap and hats Patina had before
-// they were modelled anew. Songs that were mixed on them keep them, so nothing
-// here may change by a bit. The knobs are those of the voices that came after;
-// kick, toms, rim, cymbals and bus are the board's own.
+// The first 909 (`kit=909-first`): the kick, snare, clap and hats Patina had
+// before they were modelled anew. Songs that were mixed on them keep them, so
+// nothing here may change by a bit. The knobs are those of the voices that
+// came after; toms, rim, cymbals and bus are the board's own.
+// `kit=909-first-kick` takes only the kick from here.
 
-use super::{accent_of, performance_gain, rc_coef, white, Clap, DrumVoice, Hats, Ring, Snare};
+use super::{accent_of, performance_gain, rc_coef, white, Clap, DrumVoice, Hats, Kick, Kit, Ring, Snare};
 use crate::adaa::AdaaTanh;
 use crate::hpf::HighPassLadder;
 use crate::smoothing::one_pole;
 use std::f32::consts::{PI, TAU};
 
-/// Where the knobs of the three are.
-type Knobs<'a> = (&'a Snare, &'a Clap, &'a Hats);
+/// Where the knobs of the four are.
+type Knobs<'a> = (&'a Kick, &'a Snare, &'a Clap, &'a Hats);
 
 pub(super) struct FirstKit {
-    /// Whether the board's next 909 hit is one of these.
-    pub(super) on: bool,
+    /// Which kit the board's next 909 hit is from: one without a drum here
+    /// plays the board's own.
+    pub(super) kit: Kit,
     sample_rate: f32,
+    kick: Bd,
     snare: Sd,
     clap: Cp,
     hats: Hh,
@@ -24,8 +27,9 @@ pub(super) struct FirstKit {
 impl FirstKit {
     pub(super) fn new(sample_rate: f32, board: u32) -> Self {
         Self {
-            on: false,
+            kit: Kit::Tr909,
             sample_rate,
+            kick: Bd { seed: 0x4daf_7183, ..Bd::default() },
             snare: Sd::default(),
             clap: Cp { air: Ring::new(sample_rate, 2260.0, 0.0035), ..Cp::default() },
             hats: Hh {
@@ -42,8 +46,16 @@ impl FirstKit {
     }
 
     /// Strike `voice` if this kit has one of its own for it.
-    pub(super) fn trigger(&mut self, voice: DrumVoice, velocity: f32, (sd, cp, hh): Knobs) -> bool {
+    pub(super) fn trigger(&mut self, voice: DrumVoice, velocity: f32, (bd, sd, cp, hh): Knobs) -> bool {
         let (accent, sr) = (accent_of(velocity), self.sample_rate);
+        match (self.kit, voice) {
+            (Kit::First | Kit::FirstKick, DrumVoice::Kick) => {
+                self.kick.trigger(accent, bd, sr);
+                return true;
+            }
+            (Kit::First, _) => {}
+            _ => return false,
+        }
         match voice {
             DrumVoice::Snare => self.snare.trigger(accent, sd, sr),
             DrumVoice::Clap => self.clap.trigger(accent, cp, sr),
@@ -56,12 +68,13 @@ impl FirstKit {
     }
 
     pub(super) fn is_awake(&self) -> bool {
-        !(self.snare.rests() && self.clap.rests() && self.hats.rests())
+        !(self.kick.rests() && self.snare.rests() && self.clap.rests() && self.hats.rests())
     }
 
     /// The pad's light.
     pub(super) fn voice_env(&self, voice: DrumVoice) -> f32 {
         match voice {
+            DrumVoice::Kick => (self.kick.amp + self.kick.click).min(1.0),
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
             DrumVoice::ClosedHat | DrumVoice::PedalHat => self.hats.closed.env,
@@ -70,11 +83,106 @@ impl FirstKit {
         }
     }
 
-    /// One sample of the snare, the clap and the hats, in volts.
+    /// One sample of the kick, the snare, the clap and the hats, in volts.
     #[inline]
-    pub(super) fn render(&mut self, noise: f32, (sd, cp, hh): Knobs) -> [f32; 3] {
+    pub(super) fn render(&mut self, noise: f32, (bd, sd, cp, hh): Knobs) -> [f32; 4] {
         let sr = self.sample_rate;
-        [self.snare.render(noise, sd, sr), self.clap.render(noise, cp, sr), self.hats.render(hh, sr)]
+        [
+            self.kick.render(bd, sr),
+            self.snare.render(noise, sd, sr),
+            self.clap.render(noise, cp, sr),
+            self.hats.render(hh, sr),
+        ]
+    }
+}
+
+/// A resonator swept by two discharges, 4 and 45 ms, into a waveshaper.
+#[derive(Default)]
+struct Bd {
+    accent: f32,
+    since: f32, // seconds since the trigger
+    phase: f32,
+    amp: f32,
+    amp_coef: f32,
+    sweep_fast: f32,
+    sweep_slow: f32,
+    sweep_x: f32, // the continuous glide's progress, 0..1
+    click: f32,
+    beater: [Ring; 3],
+    felt_lp: f32,
+    seed: u32,
+    shaper: AdaaTanh,
+}
+
+impl Bd {
+    fn rests(&self) -> bool {
+        self.amp < 1e-5 && self.click < 1e-5
+    }
+
+    fn trigger(&mut self, accent: f32, knobs: &Kick, sr: f32) {
+        self.accent = accent;
+        self.phase = 0.0;
+        self.amp = 0.55 + 0.45 * accent;
+        let t60 = 0.10 * 25.0f32.powf(knobs.decay);
+        self.amp_coef = rc_coef(t60 / 6.91, sr);
+        self.sweep_fast = 1.0;
+        self.sweep_slow = 1.0;
+        self.sweep_x = 0.0;
+        self.click = knobs.attack * (0.12 + 0.88 * accent * accent);
+        let base = 42.0 * (88.0f32 / 42.0).powf(knobs.tune);
+        self.beater = [
+            Ring::new(sr, base * 2.14, 0.081),
+            Ring::new(sr, base * 4.23, 0.041),
+            Ring::new(sr, 840.0 + 320.0 * accent, 0.014),
+        ];
+        for mode in &mut self.beater {
+            mode.step(self.click);
+        }
+        self.felt_lp = 0.0;
+        self.since = 0.0;
+    }
+
+    #[inline]
+    fn render(&mut self, knobs: &Kick, sr: f32) -> f32 {
+        if self.rests() {
+            return 0.0;
+        }
+        self.since += 1.0 / sr;
+        let f0 = 42.0 * (88.0f32 / 42.0).powf(knobs.tune);
+        let f = if knobs.sweep_time <= 0.0 {
+            let depth = knobs.sweep * 2.0;
+            self.sweep_fast *= rc_coef(0.004, sr);
+            self.sweep_slow *= rc_coef(0.045, sr);
+            f0 * (1.0 + depth * (2.2 * self.sweep_fast + 0.55 * self.sweep_slow))
+        } else if self.sweep_x < 1.0 {
+            let off = 4.0 * knobs.sweep * (1.0 - self.sweep_x).powf(knobs.sweep_power);
+            let inc = 1.0 / (knobs.sweep_time.max(1e-4) * sr);
+            self.sweep_x = (self.sweep_x + inc).min(1.0);
+            (f0 * off.exp2()).min(0.45 * sr)
+        } else {
+            f0
+        };
+        self.phase += f / sr;
+        if self.phase >= 1.0 {
+            self.phase -= 1.0;
+        }
+        self.amp *= self.amp_coef;
+        let ramp = (self.since / 0.0004).min(1.0);
+        let shell = (self.phase * TAU).sin() * self.amp * ramp;
+
+        self.click *= rc_coef(0.0021, sr);
+        let knock = 0.39 * self.beater[0].step(0.0)
+            + 0.32 * self.beater[1].step(0.0)
+            + 0.22 * self.beater[2].step(0.0);
+        let felt = white(&mut self.seed);
+        self.felt_lp += (1.0 - rc_coef(0.00009, sr)) * (felt - self.felt_lp);
+        let click = (knock + self.felt_lp * self.click * (0.6 + self.accent)) * ramp;
+
+        let gain = 0.55 * 16.0f32.powf(knobs.drive) * (0.8 + 0.4 * self.accent);
+        let bias = 0.06 * gain.min(3.0);
+        let shaped = self.shaper.process((shell + click * 0.7) * gain + bias) - bias.tanh();
+        let v = shaped * 8.0 / gain.max(1.0).sqrt() / gain.min(1.0).max(0.25);
+        v * knobs.level * performance_gain(self.accent)
     }
 }
 
@@ -324,14 +432,15 @@ impl Hh {
 
 #[cfg(test)]
 mod tests {
-    use crate::drums::DrumMachine;
+    use crate::drums::{DrumMachine, Kit};
     use crate::song::PARAM_DEFS;
     use crate::voice_manager::turn_knob;
 
-    /// Snare, clap and hats (44, the pedal, is a closed hat here).
-    const NOTES: [&[u8]; 3] = [&[38], &[39], &[42, 46, 44]];
+    /// Kick, snare, clap and hats (44, the pedal, is a closed hat here).
+    const NOTES: [&[u8]; 4] = [&[36], &[38], &[39], &[42, 46, 44]];
     /// What they gave when they were the board's only drums.
-    const WAS: [[f64; 2]; 3] = [[13776.107, 409033.72], [842.43141, 27593.01], [128.85228, 12242.277]];
+    const WAS: [[f64; 2]; 4] =
+        [[91692.342, 2223847.1], [13776.107, 409033.72], [842.43141, 27593.01], [128.85228, 12242.277]];
 
     /// A bar of each drum: the energy of its first half on the left, and of
     /// its second, with the knobs turned up, on the right. If this fails,
@@ -340,11 +449,11 @@ mod tests {
     fn the_first_909_stays_as_it_was() {
         let is = NOTES.map(|notes| {
             let mut board = DrumMachine::new(48000.0);
-            board.set_first(true);
+            board.set_first(Kit::First);
             let mut sums = [0.0f64; 2];
             for hit in 0..16 {
                 if hit == 8 {
-                    let own = |name: &str| ["sd_", "cp_", "hh_", "ch_", "oh_"].iter().any(|k| name.starts_with(k));
+                    let own = |name: &str| ["bd_", "sd_", "cp_", "hh_", "ch_", "oh_"].iter().any(|k| name.starts_with(k));
                     for def in PARAM_DEFS.iter().filter(|d| own(d.name)) {
                         let (lo, hi, _) = def.param.range();
                         turn_knob(&mut board, def.param, lo + 0.8 * (hi - lo));

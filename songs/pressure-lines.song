@@ -11,7 +11,7 @@ bpm 128
 gate 0.9
 
 # ---- kick: four to the floor, absent only in the break -------------------
-track kick kit=909 vel=0.95
+track kick kit=909-first-kick vel=0.95
   BD BD BD BD | BD BD BD BD | BD BD BD BD | BD BD BD BD
   BD BD BD BD | BD BD BD BD | BD BD BD BD | BD BD BD BD
   BD BD BD BD | BD BD BD BD | BD BD BD BD | BD BD BD BD

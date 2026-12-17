@@ -62,7 +62,7 @@ track cub growl grl_size=12 grl_fold=90 attack=0.008 release=0.04 vel=0.7 pan=0.
 automate cub.gain
 0.63 >PACK 0.63 R:13 0.355
 
-track kit kit=909 vel=0.8
+track kit kit=909-first-kick vel=0.8
 >HUNT
 (BD=X.....x...x..... SD=....X.......X... HH=x.x3x.x3x.x3x.x3)x8
 >PACK (BD=X.......X....... HH=..x...x...x...x.)x4

@@ -80,7 +80,7 @@ automate hh_level
 automate ch_decay
   0.3
 
-track beat kit=909 len=0.5 vel=0.8
+track beat kit=909-first-kick len=0.5 vel=0.8
   >32 (BD . CH . . . CH .)x10
 
 track bass patch=deepsine vel=0.55 len=1

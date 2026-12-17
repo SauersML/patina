@@ -445,8 +445,8 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
 }
 
 #[test]
-fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
-    let take = |comp: Option<f32>| {
+fn a_track_compressor_evens_its_part_and_out_is_transparent() {
+    let take = |vel: f32, comp: Option<f32>| {
         let mut vm = VoiceManager::new(48000.0, 8);
         vm.warm_up();
         if let Some(t) = comp {
@@ -455,33 +455,27 @@ fn a_track_compressor_densifies_its_part_and_out_is_transparent() {
         let mut out = Vec::new();
         for i in 0..96000 {
             if i % 12000 == 0 {
-                vm.note_on_channel(36, 1.0, DRUM_CHANNEL);
-                vm.note_on_channel(42, 0.5, DRUM_CHANNEL);
+                vm.note_on_channel(36, vel, DRUM_CHANNEL);
             }
             out.push(vm.render_next().0);
         }
         out
     };
-    let crest = |x: &[f32]| {
-        let peak = x.iter().fold(0f32, |m, v| m.max(v.abs()));
-        let rms = (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt();
-        20.0 * (peak / rms).log10()
+    assert_eq!(take(1.0, None), take(1.0, Some(0.0)), "comp 0 must leave the strip untouched");
+    // What it promises whatever the drum's shape: a loud loop and a soft one
+    // come out closer together. (Whether one loop gets more or less spiky
+    // depends on the drum: a kick that holds its level is dense already.)
+    // Judged in steady state: the detector starts from rest, so the very
+    // first hit is always let through at full level.
+    let range = |comp| {
+        let rms = |vel| {
+            let x = &take(vel, comp)[24000..];
+            10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).log10()
+        };
+        rms(1.0) - rms(0.3)
     };
-    let (dry, off, on) = (take(None), take(Some(0.0)), take(Some(-30.0)));
-    assert_eq!(dry, off, "comp 0 must leave the strip untouched");
-    // judged in steady state: the detector starts from rest, so the very
-    // first hit is always let through at full level
-    let (dry, on) = (&dry[24000..], &on[24000..]);
-    let rms = |x: &[f32]| 20.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt().log10();
-    // The compressed loop sits near 10.1 dB of crest. The dry loop with
-    // its full bass (the output keeps everything over 10 Hz) is about
-    // 10.9 dB, so the margin is half a dB, not the 1 dB that held while
-    // the output shaved the kick's body under 35 Hz.
-    assert!(
-        crest(on) < crest(dry) - 0.5,
-        "compressed crest {:.1} dB (rms {:.1}) vs dry {:.1} dB (rms {:.1})",
-        crest(on), rms(on), crest(dry), rms(dry)
-    );
+    let (dry, on) = (range(None), range(Some(-30.0)));
+    assert!(on < dry - 3.0, "loud over soft: {on:.1} dB compressed, {dry:.1} dB dry");
 }
 
 /// Width scales only the side signal of the finished mix: 0 folds it to

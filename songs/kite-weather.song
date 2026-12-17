@@ -244,7 +244,7 @@ R:16
 # --- the key: a 909 kick at zero level; it only tells the chords when to duck
 automate bd_level
 0
-track key kit=909 len=1
+track key kit=909-first-kick len=1
 >16
 (BD:0.75@1 BD:0.75@1 BD:0.75@1 BD:0.25@1 BD:1.5@1)x8
 R:16

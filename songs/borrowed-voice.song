@@ -28,5 +28,5 @@ track voice vox wav=renders/borrowed.wav vel=0.9
 track bass patch=heartbass vel=0.7 len=0.5
   (D2 . D2 D2 . D2 . . | D2 . C2 C2 . Bb1 . A1)x3
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH CH:0.25 CH:0.25 SD@0.5 CH BD CH | BD CH BD CH SD@0.6 CH OH@0.4 CH)x3

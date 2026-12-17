@@ -66,5 +66,5 @@ automate lead.resonance
 track bass patch=deepsine vel=0.7 len=0.5
   (A1 . . A1 . . A1 . | F1 . . F1 . G1 . .)x4 A1:2
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH:0.25 CH:0.25 CH SD@0.5 CH CH:0.25 CH:0.25 CH | BD CH BD CH SD@0.6 CH:0.25 CH:0.25 OH@0.5 CH)x4 [BD CP]:1

@@ -114,7 +114,7 @@ track dyads patch=glassdyad gain=0.45 pan=0.18 reverb_send=0.22
   ([E3 B3]:8@0.5 R:8 [D3 A3]:8@0.5 R:8)x5
 
 # ---- kick/snare: every bar unique, half-time backbone ----------------
-track beat kit=909 len=0.25 vel=0.64 reverb_send=0.1
+track beat kit=909-first-kick len=0.25 vel=0.64 reverb_send=0.1
   >P2
   BD:2 SD:2
   BD:1.75 BD:0.25 SD:1.5 BD:0.5

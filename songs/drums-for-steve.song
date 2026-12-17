@@ -2166,7 +2166,7 @@ automate reverb_wet
 >348 0.3:48@lin
 >420 0.4:48@lin
 
-track kick kit=909 vel=0.8 len=0.25
+track kick kit=909-first-kick vel=0.8 len=0.25
 >0 BD:0.25@0.63 R:1.5 BD:0.25@0.47
 >3 BD:0.25@0.68 R:1.5 BD:0.25@0.54
 >6 BD:0.25@0.74 R:1.5 BD:0.25@0.55

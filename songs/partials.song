@@ -48,7 +48,7 @@ automate bass.add_odd
 1 >COMB 0:16@smooth 1:16@smooth
 automate bass.add_stretch
 0 >COMB R:16 0.004:8@smooth 0:8@smooth
-track kit kit=909 gain=0.7
+track kit kit=909-first-kick gain=0.7
 >COMB (BD SD)x16
 >ORGAN (BD SD)x10 BD:4
 

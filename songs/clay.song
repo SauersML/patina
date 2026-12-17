@@ -60,7 +60,7 @@ R:15 A5 D5 (R:2.5 A5:0.25 A5:0.25 D5 R:3.5 A5 D5)x4 R:7 D5 A4
 track pond synth=frog gain=0.25 reverb_send=0.15 pan=-0.2
 R:32 (R:2 D3:2 | R:2 F3:1 A3:1)x2
 
-track beat kit=909 len=0.5 gain=0.8
+track beat kit=909-first-kick len=0.5 gain=0.8
 >DIG
 (BD CH CH SD@0.7 R CH BD CH | BD CH SD@0.3 SD@0.7 CH BD CH OH@0.4)x4
 BD R R SD@0.6 R R R R | BD:4

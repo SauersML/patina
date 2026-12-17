@@ -140,7 +140,7 @@ def bb(bar_idx):
 
 # ---------------------------------------------------------------- tracks
 
-kick  = Track("track kick kit=909 vel=0.9 len=0.25")
+kick  = Track("track kick kit=909-first-kick vel=0.9 len=0.25")
 snare = Track("track snare kit=kick vel=0.8 len=0.25")
 hats  = Track("track hats kit=kick vel=0.5 len=0.25")
 clock = Track("track clock kit=kick vel=0.3 len=0.25")

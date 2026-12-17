@@ -35,5 +35,5 @@ automate hook.smp_pitch
 track bass patch=deepsine vel=0.7 len=0.5
   (E1 . E1 . E1 . E1 G1 | E1 . E1 . D1 . B0 .)x2 E1:2
 
-track beat kit=909 len=0.5
+track beat kit=909-first-kick len=0.5
   (BD CH:0.25 CH:0.25 OH@0.5 BD CH SD@0.5 CH | BD CH:0.25 CH:0.25 OH@0.5 BD CH SD@0.6 [CH OH]@0.5)x2 [BD CP]:1

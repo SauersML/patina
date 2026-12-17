@@ -1,6 +1,6 @@
 use crate::buscomp::BusComp;
 use crate::chorus::{Chorus, ChorusMode};
-use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, DRUM_CHANNEL};
+use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, Kit, DRUM_CHANNEL};
 use crate::fuzz::Fuzz;
 use crate::lfo::Lfo;
 use crate::macros::{Gang, Wiring};
@@ -5930,12 +5930,17 @@ impl VoiceManager {
         let _ = self.kit_board(channel);
     }
 
-    /// The kit channels whose 909 is Patina's first one; every other
-    /// board's is not.
-    pub fn set_first_kits(&mut self, channels: &[u16]) {
-        self.drums.set_first(channels.contains(&DRUM_CHANNEL));
+    /// The kit channels whose 909 is Patina's first one, and those with only
+    /// its kick; every other board's is today's.
+    pub fn set_first_kits(&mut self, whole: &[u16], kicks: &[u16]) {
+        let kit = |channel: u16| match channel {
+            c if whole.contains(&c) => Kit::First,
+            c if kicks.contains(&c) => Kit::FirstKick,
+            _ => Kit::Tr909,
+        };
+        self.drums.set_first(kit(DRUM_CHANNEL));
         for (channel, board) in &mut self.kits {
-            board.set_first(channels.contains(channel));
+            board.set_first(kit(*channel));
         }
     }
 

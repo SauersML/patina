@@ -123,7 +123,7 @@ automate ghost.cutoff
 
 # --- heart: lub-dub, a skipped beat as things turn, racing into the
 # break, one lone beat in the silence, then slowing until it stops.
-track heart kit=909 vel=0.5 gain=0.6 reverb_send=0.45
+track heart kit=909-first-kick vel=0.5 gain=0.6 reverb_send=0.45
 >4
 (BD:0.28@0.55 BD:0.72@0.28)x14
 R:1

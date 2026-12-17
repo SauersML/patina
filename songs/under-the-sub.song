@@ -27,7 +27,7 @@ section OUTRO 120..128
 automate reverb_wet
 0.15
 
-track kick kit=909
+track kick kit=909-first-kick
 >16 (BD BD BD BD)x16
 >88 (BD BD BD BD)x8
 
