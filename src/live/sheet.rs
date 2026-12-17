@@ -175,21 +175,17 @@ impl Sheet {
         self.gone
     }
 
-    /// Something has only just given its place, or was only just written there.
-    pub fn is_young(&self) -> bool {
-        self.were.iter().any(|before| before.since.elapsed() < STAYS)
+    /// Is there still something that stood there before? It goes once `look` has read it
+    /// for the last time.
+    pub fn has_old(&self) -> bool {
+        !self.were.is_empty()
     }
 
-    /// Nobody has the file after us. What says nothing new goes. What does stands there
-    /// again, if nothing else does.
-    pub fn clear(&mut self) {
-        for before in self.were.drain(..).rev() {
-            let is_read = std::fs::read(&before.path).is_ok_and(|text| hash(&text) == before.read);
-            if is_read && before.since.elapsed() >= STAYS {
-                let _ = std::fs::remove_file(&before.path);
-            } else if self.gone {
-                let _ = place(&before.path, &self.path);
-            }
+    /// The file gave its place to none, but somebody still writes there. So it stands
+    /// there again.
+    pub fn come_back(&mut self) {
+        if let Some(last) = self.were.pop().filter(|_| self.gone) {
+            let _ = place(&last.path, &self.path);
         }
     }
 
@@ -497,7 +493,7 @@ fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{hash, patiently, place, put_away, swap, Sheet, BLINK, STAYS};
+    use super::{hash, patiently, place, put_away, swap, Sheet, STAYS};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::path::{Path, PathBuf};
@@ -535,6 +531,16 @@ mod tests {
         }
     }
 
+    /// Nobody writes there any more, and they say nothing new.
+    fn until_the_old_ones_go(sheet: &mut Sheet) {
+        let since = Instant::now();
+        while sheet.has_old() {
+            assert!(since.elapsed() < 3 * STAYS, "they never went");
+            assert_eq!(sheet.look(), None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     fn names(dir: &Path) -> Vec<String> {
         let files = std::fs::read_dir(dir).unwrap();
         let mut all: Vec<_> = files.map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
@@ -555,8 +561,7 @@ mod tests {
         assert!(!sheet.put_back("one?\n"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "three\n");
         std::fs::remove_file(&path).unwrap();
-        std::thread::sleep(BLINK);
-        sheet.clear();
+        until_the_old_ones_go(&mut sheet);
     }
 
     /// An editor has opened the file, something new comes there, and only then
@@ -572,8 +577,7 @@ mod tests {
         drop(editor);
         assert_eq!(heard(&mut sheet), (Ok("bpm 122\n".to_string()), Some(hash(b"bpm 120\n"))));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "bpm 121\n");
-        std::thread::sleep(BLINK);
-        sheet.clear();
+        until_the_old_ones_go(&mut sheet);
         assert_eq!(names(&dir), ["x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -605,8 +609,7 @@ mod tests {
         let to = next.set_aside().unwrap();
         assert_eq!(std::fs::read_to_string(to).unwrap(), "bpm 122\n");
         // (the other old one said nothing new)
-        std::thread::sleep(STAYS);
-        next.clear();
+        until_the_old_ones_go(&mut next);
         assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -359,10 +359,29 @@ fn what_is_saved_in_ones_own_file_while_it_goes_is_heard() {
     assert_eq!(own_files().count(), 0);
 }
 
+/// Everyone has left, and then an editor saves, in both ways editors have. It opens the
+/// file only now, so the next one finds it. It's the whole song then, as with any file: the
+/// editor had read it before the last change, and that one is gone.
+#[test]
+fn what_an_editor_saves_after_everyone_has_left_is_the_song() {
+    for name in ["saved", "replaced"] {
+        let file = File::new(name, BASS);
+        let last = House::open(&file.path(), None).unwrap();
+        change(&last, "C4", "E4");
+        wait("the new note in the file", || file.text().contains("E4"));
+        drop(last);
+        let new = BASS.replace("D4", "F4");
+        if name == "saved" { file.save(&new) } else { file.replace(&new) }
+        let next = House::open(&file.path(), None).unwrap();
+        wait("what the editor saved", || next.news(0).text == new && file.text() == new);
+        assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1);
+    }
+}
+
 /// Nobody else is there, and the editor writes a second after the last one has begun to
 /// leave. Whoever opens the song next has it, and nothing stays beside it.
 #[test]
-fn what_is_saved_once_everyone_has_left_can_be_found() {
+fn what_is_saved_while_the_last_one_leaves_is_heard() {
     let file = File::new("nobody", BASS);
     let last = House::open(&file.path(), None).unwrap();
     let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
@@ -431,8 +450,16 @@ fn what_never_got_into_the_file_comes_once() {
     wait("all three in the file", || file.text() == all);
     leave(&file, 1, BASS, &two, &two);
     drop(first);
-    let files = || std::fs::read_dir(&file.0).unwrap().count();
-    wait("nothing beside the song", || files() == 1);
+    let since = Instant::now();
+    loop {
+        let names = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name());
+        let names: Vec<_> = names.filter(|name| name != "x.song").collect();
+        if names.is_empty() {
+            break;
+        }
+        assert!(since.elapsed() < Duration::from_secs(10), "beside the song: {names:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(next.news(0).text == all && file.text() == all, "{}", file.text());
 }
 

@@ -852,13 +852,13 @@ impl Host {
         loop {
             // (an old file is looked at as long as ever. If somebody goes on and on writing
             // there it's left for the next one, before whoever comes gives up on us)
-            let young = began.elapsed() < COMES
-                && matches!(&self.paper, Paper::Open(sheet) if sheet.is_young())
+            let has_old = began.elapsed() < COMES
+                && matches!(&self.paper, Paper::Open(sheet) if sheet.has_old())
                 && is_last(&self.inner.room.lock());
             // (what stands in no file any more has to come in, however slow the disk
             // is, and then it has as long to be written)
             let is_late = self.late.is_some() || matches!(&self.paper, Paper::Open(sheet) if sheet.has_before());
-            if young || is_late {
+            if has_old || is_late {
                 since = Instant::now();
             }
             let unclear = match &self.paper {
@@ -866,7 +866,7 @@ impl Host {
                     let room = self.inner.room.lock();
                     let is_read = room.broken.is_none() && !sheet.is_gone();
                     let unsaved = is_read && room.song.unsaved().is_some();
-                    unsaved || young || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
+                    unsaved || has_old || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
                 }
                 // (the song has come, but isn't in its file yet)
                 Paper::Its(_) => self.inner.room.lock().song.version() > 0,
@@ -883,15 +883,12 @@ impl Host {
             looks += 1;
         }
         let mut room = self.inner.room.lock();
-        let is_last = is_last(&room);
         room.song.goodbye();
         self.inner.send(&mut room);
         let mut with = std::mem::take(&mut room.ways).len();
         drop(room);
         if let Paper::Open(sheet) = &mut self.paper {
-            if is_last {
-                sheet.clear();
-            }
+            sheet.come_back();
         }
         let since = Instant::now();
         while with > 0 {
