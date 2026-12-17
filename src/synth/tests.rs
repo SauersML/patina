@@ -531,3 +531,60 @@ fn synth_cost() {
         }
     }
 }
+
+/// Where the strokes of a drum begin, s: `strokes` starts again from 0.
+fn begins(lines: &str, hz: f64, seconds: f64) -> Vec<f64> {
+    let x = hear(lines, hz, seconds);
+    let mut at: Vec<f64> = Vec::new();
+    for i in 1..x.len() {
+        let t = i as f64 / SR as f64;
+        // (a fall takes two or three samples on its way down from the fast rate)
+        if x[i] < x[i - 1] - 0.2 && at.last().is_none_or(|last| t - last > 0.005) {
+            at.push(t);
+        }
+    }
+    at
+}
+
+/// Slow strokes keep time: none is further from its moment than half a
+/// swing, and they don't drift.
+#[test]
+fn slow_strokes_keep_time() {
+    let at = begins("out = strokes(7hz, pitch)/10", 55.0, 3.0);
+    assert!((19..=21).contains(&at.len()), "{at:?}");
+    for (i, t) in at.iter().enumerate() {
+        let late = t - (i + 1) as f64 / 7.0;
+        assert!(late.abs() < 0.5 / 55.0 + 0.001, "stroke {i}: {late}");
+    }
+}
+
+/// Fast ones wait a whole number of swings, always the same: together they
+/// are a tone 1/n of the pitch, and at the pitch itself they are the note.
+#[test]
+fn fast_strokes_are_a_note_in_tune() {
+    let drum = |rate: &str| format!("n = strokes({rate}, pitch)\n out = sine(n)*exp(-n/2)");
+    for (rate, n) in [("400hz", 1.0), ("110hz", 1.0), ("53hz", 2.0), ("38hz", 3.0), ("21hz", 5.0)] {
+        let x = hear(&drum(rate), 110.0, 1.2);
+        let x = &x[9600..];
+        let loudest = (1..40).map(|k| level(x, k as f64 * 110.0 / n)).fold(0.0, f64::max);
+        assert!(loudest > 0.2, "{rate}: {loudest}");
+        for k in 1..40 {
+            let between = level(x, (k as f64 + 0.5) * 110.0 / n) / loudest;
+            assert!(between < 1e-4, "{rate}: {between} between {k} and the next");
+        }
+    }
+}
+
+/// However the speed moves, no stroke clicks: each begins where the one
+/// before crosses zero.
+#[test]
+fn strokes_that_get_faster_do_not_click() {
+    let x = hear("n = strokes(2hz*exp(t/700ms), pitch)\n out = sine(n)*exp(-n/9)", 55.0, 3.0);
+    // (after the ramp every note begins with)
+    let step = x[480..].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max);
+    let steepest = 2.0 * std::f64::consts::TAU * 55.0 / SR as f64;
+    // (A stroke that began in the middle of a swing would jump by about the
+    // drum's whole height, some hundred times the usual step. This is a bend in
+    // the slope, and on the way down from the fast rate it overshoots by a sixth.)
+    assert!(step < 1.25 * steepest, "{step} against {steepest}");
+}
