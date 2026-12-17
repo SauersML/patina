@@ -1,0 +1,145 @@
+name: compare
+
+# Do two commits play the songs the same? Each song from its first beat to the end of its tail, on several machines side by side.
+#   gh workflow run compare.yml -f old=COMMIT -f new=COMMIT                       the eleven pieces that keep their sound
+#   gh workflow run compare.yml -f old=COMMIT -f new=COMMIT -f songs=all          every song in the repo
+#   ... -f takes=true     a song that moves: is it only another take of the same sound? (scripts/compare_songs.py says how that is told)
+# Neither commit needs a branch, it only has to be on GitHub (git push origin HEAD:refs/keep/NAME). The run is red if a song is to look at.
+on:
+  workflow_dispatch:
+    inputs:
+      old:
+        description: "the commit whose sound counts"
+        required: true
+      new:
+        description: "the commit to compare with it"
+        required: true
+      songs:
+        description: "which songs"
+        type: choice
+        options: [known, all]
+        default: known
+      takes:
+        description: "ask of a song that moves whether it is only another take"
+        type: boolean
+        default: false
+
+run-name: "compare ${{ inputs.old }} with ${{ inputs.new }} (${{ inputs.songs }}${{ inputs.takes && ', takes' || '' }})"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      old: ${{ steps.plan.outputs.old }}
+      new: ${{ steps.plan.outputs.new }}
+      parts: ${{ steps.plan.outputs.parts }}
+      of: ${{ steps.plan.outputs.of }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD: ${{ inputs.old }}
+          NEW: ${{ inputs.new }}
+          SONGS: ${{ inputs.songs }}
+        run: |
+          old=$(gh api "repos/$GITHUB_REPOSITORY/commits/$OLD" -q .sha)
+          new=$(gh api "repos/$GITHUB_REPOSITORY/commits/$NEW" -q .sha)
+          if [ "$SONGS" = all ]; then of=12; else of=6; fi
+          {
+            echo "old=$old"; echo "new=$new"; echo "of=$of"
+            echo "parts=$(seq 0 $((of - 1)) | jq -sc .)"
+          } >> "$GITHUB_OUTPUT"
+          echo "old $old, new $new, $of machines" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    strategy:
+      matrix:
+        side: [old, new]
+    name: Build the ${{ matrix.side }} one
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs[matrix.side] }}
+      - uses: dtolnay/rust-toolchain@stable
+      # The renderer alone, without the desktop app: the engine is the same
+      - run: cargo build --locked --release --no-default-features --example bounce
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bounce-${{ matrix.side }}
+          path: target/release/examples/bounce
+          retention-days: 3
+
+  songs:
+    needs: [plan, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.plan.outputs.parts) }}
+    name: Songs ${{ matrix.part }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      # The script is this workflow's own, whatever the two commits have
+      - uses: actions/checkout@v4
+        with:
+          path: tool
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.old }}
+          path: old
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.new }}
+          path: new
+      - uses: actions/download-artifact@v4
+        with:
+          name: bounce-old
+          path: old
+      - uses: actions/download-artifact@v4
+        with:
+          name: bounce-new
+          path: new
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q numpy scipy soundfile
+      - name: Render and compare
+        env:
+          SONGS: ${{ inputs.songs }}
+          PART: ${{ matrix.part }}/${{ needs.plan.outputs.of }}
+          TAKES: ${{ inputs.takes && '--takes' || '' }}
+          # (the takes are many threads already)
+          OPENBLAS_NUM_THREADS: 1
+        run: |
+          chmod +x old/bounce new/bounce
+          python3 tool/scripts/compare_songs.py play old new --songs "$SONGS" --part "$PART" $TAKES --out part.json --tmp "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: part-${{ matrix.part }}
+          path: part.json
+          retention-days: 7
+
+  together:
+    needs: songs
+    if: ${{ !cancelled() }}
+    name: All together
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: part-*
+          path: parts
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q numpy scipy
+      - run: python3 scripts/compare_songs.py tell parts/*/part.json
