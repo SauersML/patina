@@ -110,6 +110,9 @@ pub struct News {
     /// The last of these saves from which something came in, and what others had changed that
     /// wasn't in it. That stands as it did.
     pub missed: (usize, Vec<Change>),
+    /// My own file says all of this by now, if I have one. (Or it won't for a while: it can't
+    /// be written, or says something that can't be read.)
+    pub is_there: bool,
 }
 
 /// A save, so that no two are the same: its number, and the edits it didn't know.
@@ -425,6 +428,8 @@ impl House {
         let theirs = self.keeper(left);
         let undone = |room: &Room| room.undone.clone().filter(|(_, since)| since.elapsed() < LEFT);
         let undone_there = self.keeper(undone);
+        // (what the keeper tells may be on its way to me only now)
+        let there = self.keeper(|room| Some(room.song.text().to_string()));
         let room = self.0.inner.room.lock();
         if room.own {
             let theirs = broken.take().map(|why| format!("nothing is written in the song's own file: {why}"));
@@ -438,6 +443,8 @@ impl House {
         let undone = undone(&room).or(undone_there).map(|(what, _)| what);
         let mut missed = edits.iter().min().map_or(Vec::new(), |first| song.changes(*first));
         missed.retain(|change| edits.contains(&change.edit));
+        let is_written = song.unsaved().is_none() && there.is_none_or(|text| text == song.text());
+        let is_there = !room.own || is_written || room.broken.is_some() || room.trouble.is_some();
         News {
             me: song.me().to_string(),
             version: song.version(),
@@ -453,6 +460,7 @@ impl House {
             unheard: room.unheard.clone(),
             saves: room.saves,
             missed: (room.missed.0, missed),
+            is_there,
         }
     }
 

@@ -37,9 +37,9 @@ Tell it this, and what it is to play:
 
 It gets a file of its own next to the song, `x.lark.song`, and works on it with whatever it
 edits files with: each save is heard, and what the others do appears in it. The command prints
-a line for everything that happens. Every save gets one too within five seconds: `yours: line 3
-is in`, why it isn't, or that nothing of it has arrived. If none comes at all, save again. The
-[song language](songs.md) is all it has to know.
+a line for everything that happens, once it's in that file. Every save gets one too within five
+seconds: `yours: line 3 is in`, why it isn't, or that nothing of it has arrived. If none comes
+at all, save again. The [song language](songs.md) is all it has to know.
 An agent that can't keep a command open while it works asks with
 `patina join x.song --as lark --next`: that waits for the next lines and ends.
 `wren has left` also comes if Wren's program was stopped or can't be reached. Wren may come back
