@@ -1,0 +1,56 @@
+# A ruler for tuned singing (lab/ruler): damages public takes on purpose and checks that every measure sees its own damage.
+# vocadito (Bittner et al. 2021), CC BY 4.0, https://zenodo.org/records/5578807
+name: a ruler for singing
+on:
+  push:
+    branches: ["lab/a-ruler-for-singing*"]
+permissions:
+  contents: write
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {part: ["8-11", "12-15"]}
+    timeout-minutes: 60
+    env: {OMP_NUM_THREADS: 1, OPENBLAS_NUM_THREADS: 1}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q numpy scipy praat-parselmouth pyworld "setuptools<80"
+      - run: |
+          mkdir -p got out
+          curl -sSfL --retry 5 --retry-all-errors -o got/v.zip "https://zenodo.org/api/records/5578807/files/vocadito.zip/content"
+          unzip -q got/v.zip -d got/v
+      - shell: bash
+        run: python lab/ruler/prove.py got/v $(echo ${{ matrix.part }} | tr - ' ') out/${{ matrix.part }}.json 4
+      - uses: actions/upload-artifact@v4
+        with: {name: "rows-${{ matrix.part }}", path: out, retention-days: 14}
+  says:
+    needs: prove
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install -q numpy scipy praat-parselmouth pyworld "setuptools<80"
+      - uses: actions/download-artifact@v4
+        with: {pattern: "rows-*", path: out, merge-multiple: true}
+      - shell: bash
+        run: python lab/ruler/prove.py report out/*.json | tee out/proof.txt
+      - name: The result goes on a branch of its own
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "$GITHUB_SHA takes 8-11 12-15 ${{ job.status }}" > out/of.txt
+          git checkout -q --orphan says
+          git read-tree --empty
+          git add -f out
+          git commit -qm "lab: what the ruler says, takes 8-11 12-15"
+          git push -qf origin says:lab/ruler-says
