@@ -1278,37 +1278,45 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The same if we are stopped just as that is being put back. What lies there between
-    /// the two steps is all that the next one has.
+    /// We are stopped between the two steps, as the song's file gets a new text, or as an
+    /// unreadable one comes back. What lies there then is all that the next one has.
     #[test]
-    fn who_is_stopped_while_an_unreadable_text_comes_back_loses_nothing() {
-        let Some((dir, path)) = folder("odd-held", "bpm 120\n") else { return };
-        let path = std::fs::canonicalize(path).unwrap();
-        let (mut sheet, _) = Sheet::open(&path).unwrap();
-        put(&mut sheet, "bpm 121\n");
-        std::fs::write(&path, "bpm what\n").unwrap();
-        put(&mut sheet, "bpm 122\n");
-        assert_eq!(heard(&mut sheet).0, Ok("bpm what\n".to_string()));
-        HELD.lock().unwrap().push(path.clone());
-        let left: Vec<_> = std::thread::scope(|scope| {
-            let back = scope.spawn(|| sheet.put_back("bpm what\n"));
-            while path.exists() {
-                assert!(!back.is_finished(), "there was always a file");
-                std::thread::yield_now();
+    fn who_is_stopped_between_the_two_steps_loses_nothing() {
+        for comes_back in [false, true] {
+            let Some((dir, path)) = folder("stopped", "bpm 120\n") else { return };
+            let path = std::fs::canonicalize(path).unwrap();
+            let (mut sheet, _) = Sheet::open(&path).unwrap();
+            put(&mut sheet, "bpm 121\n");
+            if comes_back {
+                std::fs::write(&path, "bpm what\n").unwrap();
+                put(&mut sheet, "bpm 122\n");
+                assert_eq!(heard(&mut sheet).0, Ok("bpm what\n".to_string()));
             }
-            let left = names(&dir).into_iter().map(|name| (std::fs::read(dir.join(&name)).unwrap(), name)).collect();
-            assert!(back.join().unwrap());
-            left
-        });
-        HELD.lock().unwrap().retain(|held| *held != path);
-        std::fs::remove_dir_all(&dir).unwrap();
+            HELD.lock().unwrap().push(path.clone());
+            let left: Vec<_> = std::thread::scope(|scope| {
+                let done = scope.spawn(|| match comes_back {
+                    true => sheet.put_back("bpm what\n"),
+                    false => sheet.write("bpm 122\n") == Ok(true),
+                });
+                while path.exists() {
+                    assert!(!done.is_finished(), "there was always a file");
+                    std::thread::yield_now();
+                }
+                let read = |name: String| (std::fs::read(dir.join(&name)).unwrap(), name);
+                let left = names(&dir).into_iter().map(read).collect();
+                assert!(done.join().unwrap());
+                left
+            });
+            HELD.lock().unwrap().retain(|held| *held != path);
+            std::fs::remove_dir_all(&dir).unwrap();
 
-        std::fs::create_dir_all(&dir).unwrap();
-        left.iter().for_each(|(text, name)| std::fs::write(dir.join(name), text).unwrap());
-        assert!(!path.exists(), "that wasn't between the two steps");
-        bring_back(&path);
-        assert_eq!(Sheet::open(&path).unwrap().1, "bpm 122\n");
-        std::fs::remove_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            left.iter().for_each(|(text, name)| std::fs::write(dir.join(name), text).unwrap());
+            assert!(!path.exists(), "that wasn't between the two steps");
+            bring_back(&path);
+            assert_eq!(Sheet::open(&path).unwrap().1, "bpm 122\n");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     /// A file of somebody's own gives way just as an editor puts a new one there. What that
