@@ -114,6 +114,7 @@ pub(super) enum Op {
     Osc(Wave),
     Hiss,
     Harmonics(u16),
+    Metal,
     Filter(Pass),
     Ladder,
     Smooth,
@@ -141,7 +142,7 @@ pub(super) enum Pass {
 impl Op {
     fn is_machine(self) -> bool {
         use Op::*;
-        matches!(self, Osc(_) | Hiss | Harmonics(_) | Filter(_) | Ladder | Smooth | Delay | Env | Swap | Strokes)
+        matches!(self, Osc(_) | Hiss | Harmonics(_) | Metal | Filter(_) | Ladder | Smooth | Delay | Env | Swap | Strokes)
     }
 
     /// Numbers a machine keeps for each ear.
@@ -172,6 +173,8 @@ impl Op {
             Delay | Env | Strokes => 5.0,
             Hiss => 25.0,
             Harmonics(_) => 270.0,
+            // (for each ear; it is always two)
+            Metal => 250.0,
             _ => 0.5,
         }
     }
@@ -272,6 +275,7 @@ pub(super) struct Code {
     /// Every delay line's length, s.
     pub delays: Vec<f32>,
     pub risers: usize,
+    pub metals: usize,
     /// Something in it makes new overtones: run it at the fast rate.
     pub folds: bool,
     /// It has an `env`, which decides how long the note rings.
@@ -289,7 +293,7 @@ impl Code {
         let main = self.main.iter().map(|l| {
             ears(l)
                 * match (l.run, l.op) {
-                    (Run::Block, Op::Hiss | Op::Harmonics(_)) => 1.0,
+                    (Run::Block, Op::Hiss | Op::Harmonics(_) | Op::Metal) => 1.0,
                     (Run::Block, _) if self.folds => 4.0,
                     (Run::Block, _) => 1.0,
                     _ => 1.0 / block,
@@ -487,6 +491,7 @@ impl Maker {
         self.folds |= bends;
         let wide = match op {
             Op::Number([l, r]) => l != r,
+            Op::Metal => true,
             _ => any(|s| s.wide),
         };
         let step = Step {
@@ -496,7 +501,7 @@ impl Maker {
             clock,
             wide,
             power,
-            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Strokes) || any(|s| s.sound),
+            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Metal | Op::Strokes) || any(|s| s.sound),
             moves: matches!(op, Op::Time | Op::Beat | Op::Since | Op::Progress)
                 || op.is_machine()
                 || any(|s| s.moves),
@@ -978,7 +983,7 @@ impl Maker {
         let ids = args.iter().map(|a| self.node(a, at)).collect::<Result<Vec<_>, _>>()?;
         let machine = matches!(
             name,
-            "hiss" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap" | "strokes"
+            "hiss" | "metal" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap" | "strokes"
         );
         if machine {
             self.only_sound(&ids, name)?;
@@ -989,6 +994,12 @@ impl Maker {
             "hiss" => {
                 count(0, 1, "hiss(), or hiss(2) for another one, or hiss(side) for one in each ear")?;
                 self.step(Op::Hiss, &[or(0, zero)], 0)
+            }
+            "metal" => {
+                count(2, 3, "metal(pitch, how far it has locked, how hard it is hit)")?;
+                self.wants(ids[0], -1, "metal(pitch, ...)")?;
+                let hard = self.number(1.0, 0);
+                self.step(Op::Metal, &[ids[0], ids[1], or(2, hard)], 0)
             }
             "lowpass" | "highpass" | "bandpass" => {
                 count(2, 3, &format!("{name}(sound, 800hz, resonance)"))?;
@@ -1187,6 +1198,7 @@ impl Maker {
             cells: 0,
             delays: Vec::new(),
             risers: 0,
+            metals: 0,
             folds: self.folds,
             env: false,
             vel: false,
@@ -1241,6 +1253,12 @@ impl Maker {
                             }
                             Op::Hiss | Op::Harmonics(_) => {
                                 line.extra = code.risers;
+                                code.risers += 1;
+                            }
+                            Op::Metal => {
+                                line.cell = code.metals;
+                                line.extra = code.risers;
+                                code.metals += 1;
                                 code.risers += 1;
                             }
                             _ => {}

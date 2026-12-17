@@ -44,7 +44,7 @@ macro_rules! built_in {
 /// that a song plays wherever Patina is started. The list in the window and in
 /// a host is FACTORY, not this.
 pub const BUILT_IN: &[(&str, &str)] = built_in![
-    "909-kit" "acidline" "aerial-bass" "aerial-pad" "arpeggio" "arpwash" "aurora" "beacon" "bocuma"
+    "909-kit" "acidline" "aerial-bass" "aerial-pad" "anneal" "arpeggio" "arpwash" "aurora" "beacon" "bocuma"
     "break-kit" "cassette-choir" "claude-drive" "clavier" "cloud" "commonrail" "deepsine"
     "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit" "ember" "farvoice" "fathom"
     "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh" "glasslead" "glasswing"
