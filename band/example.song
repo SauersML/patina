@@ -4,7 +4,7 @@ meter 4/4
 tail 6
 set reverb_wet=0
 
-track keys piano=felt vel=0.5 reverb_send=0.25
+track keys piano=felt vel=0.5 gain=1.8 reverb_send=0.25
 >m1  D4:1 A4:3 | D4:1 C5:3 | D4:1 E5:3 |     # asks
 >m5  D4:1 A4:3 | D4:1 C5:3 | D4:1 E5:3 |     # asks
 >m9  D4:1 A4:3 | D4:1 C5:3 | D4:1 E5:3 |     # asks
@@ -14,8 +14,8 @@ track wood modal=bar vel=0.35 reverb_send=0.2
 >m9  R:2 E5:0.5 E5:0.5 G5:1 | R:2 E5:0.5 E5:0.5 C5:1 | R:2 E5:0.5 E5:0.5 A5:1 |  # asks
 >m13 R:2 E5:0.5 E5:0.5 G5:1 | R:2 E5:0.5 E5:0.5 C5:1 | R:2 E5:0.5 E5:0.5 A5:1 |  # asks
 
-track bow cello vel=0.6 reverb_send=0.25
+track bow cello vel=0.6 gain=0.8 reverb_send=0.25
 >m12 D3:1 C3:18@0.6                          # for keys
 
-track low patch=sunbass vel=0.7
+track low patch=sunbass vel=0.7 gain=2.2
 >m16 R:2 E2:0.5 E2:0.5 F1:17                 # for wood

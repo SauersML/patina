@@ -32,13 +32,13 @@ meter 4/4
 tail 6
 set reverb_wet=0
 
-track keys piano=felt vel=0.5 reverb_send=0.25
+track keys piano=felt vel=0.5 gain=1.8 reverb_send=0.25
 
-track bow cello vel=0.6 reverb_send=0.25
+track bow cello vel=0.6 gain=0.8 reverb_send=0.25
 
 track wood modal=bar vel=0.35 reverb_send=0.2
 
-track low patch=sunbass vel=0.7
+track low patch=sunbass vel=0.7 gain=2.2
 """
 PITCH = r"[A-G][#b]?-?\d"
 TOKEN = re.compile(rf"(\[[^\]]*\]|{PITCH}(?:>{PITCH})?|R|\.)(?::(\d+\.?\d*|\.\d+))?(.*)$")
