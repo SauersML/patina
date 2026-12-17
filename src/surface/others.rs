@@ -1,8 +1,9 @@
 // The others in the song: whose a change is, and where somebody is at work.
 //
 // Everyone has a colour. What is new of theirs glows in it, and their name stands
-// beside what they changed last, for ten seconds. If that is out of sight, the name
-// stands at that edge of the window and points there: the view is yours, and nobody
+// beside what they changed last, for ten seconds, or until nothing of that stands any
+// more. It rests while a sentence there says it already. If that is out of sight, the
+// name stands at that edge of the window and points there: the view is yours, and nobody
 // moves it.
 //
 // What was set aside stands in words where it would be. Yours is there as an outline
@@ -271,8 +272,16 @@ impl Others {
             let now = self.now;
             self.held.retain(|held| held.edit.is_some() && held.since.map_or(true, |since| now - since < STAYS));
         }
-        for change in changes.iter().filter(|change| !change.yours) {
-            let there = spots(&change.at, &self.was, hand, score);
+        if self.was.0.text != hand.text && !self.names.is_empty() {
+            let notes = hand.steps.iter().filter(|step| notes_of(step).is_some());
+            let there: HashSet<_> = notes.flat_map(|step| spots_of(step, score, false)).map(|spot| spot.id()).collect();
+            // (what is no note, a name just stands at)
+            let stands = |spot: &Spot| spot.body.key.is_none() || there.contains(&spot.id()) != spot.gone;
+            self.names.retain(|name| name.spots.iter().any(stands));
+        }
+        let gaps = gaps(changes, &self.was.0.text, &hand.text);
+        for (change, gaps) in changes.iter().zip(&gaps).filter(|(change, _)| !change.yours) {
+            let there = spots(&change.at, gaps, &self.was, hand, score);
             self.stand(&change.who, there, None);
         }
         self.set_aside(aside, hand, score);
@@ -286,7 +295,7 @@ impl Others {
 
     fn set_aside(&mut self, all: &[Aside], hand: &Arc<Hand>, score: &Arc<Score>) {
         let stands = |aside: &Aside| aside.puts.iter().map(|s| s.old.clone()).collect::<Vec<_>>();
-        let there = |aside: &Aside| spots(&[aside.at.clone()], &(Arc::clone(hand), Arc::clone(score)), hand, score);
+        let there = |aside: &Aside| spots(&[aside.at.clone()], &[], &(Arc::clone(hand), Arc::clone(score)), hand, score);
         // (what I took back can't be put in: it is no change of its own. Nor can a note
         // whose place isn't there any more)
         let would = |aside: &Aside| {
@@ -356,7 +365,7 @@ impl Others {
             edit: None,
             by: (named(by), self.color(by)),
             says: " has changed this since. Cmd-Z again for the one before.".into(),
-            spots: spots(&[at], &(Arc::clone(hand), Arc::clone(score)), hand, score),
+            spots: spots(&[at], &[], &(Arc::clone(hand), Arc::clone(score)), hand, score),
             would: None,
             stood: Vec::new(),
             since: None,
@@ -381,7 +390,7 @@ impl Others {
                 edits: stays.edits.clone(),
                 by: (self.owners(&stays.makers), self.color(ink)),
                 says: what_stays(&stays.at, hand),
-                spots: spots(&stays.at, &(Arc::clone(hand), Arc::clone(score)), hand, score),
+                spots: spots(&stays.at, &[], &(Arc::clone(hand), Arc::clone(score)), hand, score),
                 since,
                 beside,
                 seen,
@@ -447,6 +456,8 @@ impl Others {
         };
         let mut room = Room::around(view, score, keep_off);
         let mut reads = false;
+        // (who is named in a sentence already, and where)
+        let mut said = Vec::new();
         for held in &mut self.held {
             let Some(goal) = Goal::of(&held.spots, view, score) else { continue };
             if goal.away.is_none() {
@@ -460,8 +471,11 @@ impl Others {
             let says = if waits { first(&held.says) } else { &held.says };
             let words = words(painter, &[(&held.by.0, held.by.1.ink()), (says, YOU)], 16.0 + 4.0 * view.z);
             let shows = if held.would.is_some() { 1.0 } else { shows(held.since) };
-            let said = goal.say(painter, &mut room, words, held.by.1.ink(), shows, held.beside);
-            held.beside = said.map(|r| goal.beside(r));
+            let seen = goal.say(painter, &mut room, words, held.by.1.ink(), shows, held.beside);
+            held.beside = seen.map(|r| goal.beside(r));
+            if seen.is_some() {
+                said.push((held.by.0.clone(), goal.to.expand(SQUARE)));
+            }
         }
         for stood in &mut self.stood {
             let is_pointed = stood.seen.take().zip(self.pointer).is_some_and(|(r, at)| r.contains(at));
@@ -476,6 +490,9 @@ impl Others {
             let words = words(painter, &[(&stood.by.0, stood.by.1.ink()), (&stood.says, YOU)], 16.0 + 2.0 * view.z);
             stood.seen = goal.say(painter, &mut room, words, stood.by.1.ink(), shows(stood.since), stood.beside);
             stood.beside = stood.seen.map(|r| goal.beside(r));
+            if stood.seen.is_some() {
+                said.extend(stood.makers.iter().map(|who| (named(who), goal.to.expand(SQUARE))));
+            }
         }
         for name in &mut self.names {
             let shows = shows(name.since);
@@ -491,10 +508,14 @@ impl Others {
             for spot in name.spots.iter().filter(|spot| spot.gone) {
                 spot.outline(painter, view, score, ink.gamma_multiply(0.7 * shows));
             }
+            let who = named(&name.who);
+            if name.but.is_none() && said.iter().any(|(by, there)| *by == who && there.intersects(goal.to)) {
+                continue;
+            }
             let but = name.but.as_ref().map_or(String::new(), |but| format!(", but {but}"));
-            let words = words(painter, &[(&named(&name.who), ink), (&but, TXT_LOW)], 16.0 + 2.0 * view.z);
-            let said = goal.say(painter, &mut room, words, ink, shows, name.beside);
-            name.beside = said.map(|r| goal.beside(r));
+            let words = words(painter, &[(&who, ink), (&but, TXT_LOW)], 16.0 + 2.0 * view.z);
+            let seen = goal.say(painter, &mut room, words, ink, shows, name.beside);
+            name.beside = seen.map(|r| goal.beside(r));
         }
         if reads {
             next = next.min(0.033);
@@ -649,9 +670,49 @@ fn lost(was: &str, is: &str) -> Range<usize> {
     from..was.len() - behind
 }
 
-/// What stands in these places of the text; if there are no notes, those that were there;
-/// and otherwise the track that the line belongs to, or the song.
-fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score: &Score) -> Vec<Spot> {
+/// Where each of these changes took something out of the text that `was`.
+fn gaps(changes: &[Change], was: &str, is: &str) -> Vec<Vec<Range<usize>>> {
+    // (one of them has changed what another one brought: that never stood here)
+    let all_of_it = || vec![vec![lost(was, is)]; changes.len()];
+    if changes.iter().any(|change| change.at.len() != change.gone.len()) {
+        return all_of_it();
+    }
+    let pieces = |(i, change): (usize, &Change)| {
+        let all = change.at.iter().cloned().zip(change.gone.iter().cloned());
+        all.map(|(at, gone)| (i, at, gone)).collect::<Vec<_>>()
+    };
+    let mut all: Vec<_> = changes.iter().enumerate().flat_map(pieces).collect();
+    all.sort_by_key(|(_, at, _)| (at.start, at.end));
+    let (mut gaps, mut come, mut went) = (vec![Vec::new(); changes.len()], 0, 0);
+    for (i, at, gone) in all {
+        let from = (at.start + went).checked_sub(come);
+        (come, went) = (come + at.len(), went + gone.len());
+        let gap = from.map(|from| from..from + gone.len()).filter(|gap| was.get(gap.clone()) == Some(&gone[..]));
+        let Some(gap) = gap else { return all_of_it() };
+        gaps[i].push(with_its_group(was, gap));
+    }
+    gaps
+}
+
+/// Behind a group stands how often it is played, and whoever changes that takes out notes
+/// of the group.
+fn with_its_group(text: &str, gap: Range<usize>) -> Range<usize> {
+    let before = text[..gap.start].trim_end_matches(|c: char| c.is_ascii_digit());
+    let before = before.strip_suffix('x').unwrap_or(before);
+    let mut open = 0;
+    let bracket = before.char_indices().rev().find(|(_, c)| {
+        open += (*c == ')') as i32 - (*c == '(') as i32;
+        open == 0
+    });
+    match bracket.filter(|_| before.ends_with(')')) {
+        Some((at, _)) => at..gap.end,
+        None => gap,
+    }
+}
+
+/// What stands in these places of the text; if there are no notes, those that stood in the
+/// gaps; and otherwise the track that the line belongs to, or the song.
+fn spots(at: &[Range<usize>], gaps: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score: &Score) -> Vec<Spot> {
     let on = |step: &Step, at: &Range<usize>| at.start < step.place.to && step.place.from < at.end;
     let there: Vec<&Step> = hand.steps.iter().filter(|step| at.iter().any(|at| on(step, at))).collect();
     let all = |steps: &[&Step]| steps.iter().flat_map(|step| spots_of(step, score, false)).collect::<Vec<_>>();
@@ -661,9 +722,9 @@ fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score:
     }
     let (before, lay) = was;
     if before.text != hand.text {
-        let gap = lost(&before.text, &hand.text);
         let still: HashSet<Sign> = hand.steps.iter().filter_map(sign).collect();
-        let went = before.steps.iter().filter(|step| on(step, &gap) && sign(step).is_some_and(|sign| !still.contains(&sign)));
+        let went = before.steps.iter().filter(|step| gaps.iter().any(|gap| on(step, gap)));
+        let went = went.filter(|step| sign(step).is_some_and(|sign| !still.contains(&sign)));
         let gone: Vec<Spot> = went.flat_map(|step| spots_of(step, lay, true)).filter(|spot| spot.band(score).is_some()).collect();
         if !gone.is_empty() {
             return gone;
@@ -689,6 +750,13 @@ fn spots(at: &[Range<usize>], was: &(Arc<Hand>, Arc<Score>), hand: &Hand, score:
 }
 
 impl Spot {
+    /// The same for the same note, wherever it stands in the text.
+    fn id(&self) -> (Option<String>, [i64; 3], u32) {
+        let whole = |x: f64| (x * 1e4).round() as i64;
+        let body = &self.body;
+        (self.track.clone(), [body.beat, body.end, body.key.unwrap_or(-1.0)].map(whole), body.vel.to_bits())
+    }
+
     fn band<'a>(&self, score: &'a Score) -> Option<(usize, &'a Band)> {
         score.bands.iter().enumerate().find(|(_, band)| self.track.as_ref() == Some(&band.name))
     }
