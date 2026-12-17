@@ -17,7 +17,7 @@ writeFileSync(
   JSON.stringify({ "workbench.startupEditor": "none", "update.mode": "none", "telemetry.telemetryLevel": "off", "chat.disableAIFeatures": true }),
 );
 const port = 9300 + Math.floor(Math.random() * 600);
-let child, browser, page;
+let child, browser, page, version;
 
 async function start() {
   // (what it says goes to stderr: stdout is for the answers)
@@ -25,6 +25,8 @@ async function start() {
   console.log = (...what) => console.error(...what);
   const exe = await downloadAndUnzipVSCode({ version: process.env.CODE_VERSION || "stable", cachePath: process.env.CODE_CACHE, reporter: { report() {}, error: console.error } });
   console.log = log;
+  // (the folder it was put in is called after it)
+  version = /vscode-[a-z0-9-]*?-(\d+\.\d+\.\d+)/.exec(exe)?.[1] ?? exe;
   child = spawn(
     exe,
     [
@@ -48,7 +50,7 @@ async function start() {
 
 const texts = (what) => page.locator(what).evaluateAll((all) => all.map((e) => e.innerText.replace(/\s+/g, " ").trim()).filter(Boolean).join(" / "));
 const can = {
-  wait: async () => "",
+  wait: async () => version,
   screen: async () => (await page.locator(".monaco-editor .view-lines").first().innerText()).replaceAll("\u00a0", " "),
   question: async () => {
     const all = [await texts(".monaco-dialog-box"), await texts(".notifications-toasts .notification-list-item")].filter(Boolean).join(" / ");

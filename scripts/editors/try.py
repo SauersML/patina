@@ -16,9 +16,11 @@ VERSIONS = {name: os.path.abspath(path) for name, path in (v.split("=") for v in
 OUT, EDITORS = Path(sys.argv[2]).absolute(), sys.argv[3:]
 HERE = Path(__file__).parent
 SYSTEM = {"linux": "Linux", "darwin": "Mac", "win32": "Windows"}[sys.platform]
-ROOT = Path({"Linux": "/tmp/ed", "Mac": "/private/tmp/ed", "Windows": "C:/ed"}[SYSTEM])
+# (not in /tmp: there vim and Emacs save in another way, without a copy of the old file)
+ROOT = Path.home() / "ed"
 SONG = "# drums by hand\nbpm 120\ntrack bass\nC2:1 D2\ntrack lead\nC4:1 D4\n"
-LARKS = ("C4:1 D4", "C4:1 E4")
+# lark's note: one that leaves the file as long as it was, and one that doesn't
+NOTES = {"same length": ("C4:1 D4", "C4:1 E4"), "longer": ("C4:1 D4", "C4:1 D#4")}
 PAUSE = 10
 
 
@@ -155,7 +157,6 @@ class Terminal(Editor):
 
 class Vim(Terminal):
     argv, asks = ["vim"], r"\(y/n\)\??$|\(L\)oad File"
-    reload = "load the file"
 
     def version(self):
         return run("vim", "--version").stdout.splitlines()[0]
@@ -243,11 +244,11 @@ class Code(Editor):
     yes, no = "Overwrite", "leave it"
 
     def version(self):
-        return "VS Code " + os.environ.get("CODE_VERSION", "stable")
+        return "VS Code " + getattr(self, "is_version", "")
 
     def open(self, song, trace=None):
         self.talk = subprocess.Popen(["node", str(HERE / "code.mjs"), str(song)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
-        self.tell("wait")
+        self.is_version = self.tell("wait")
         time.sleep(3)
 
     def tell(self, what, text=""):
@@ -490,8 +491,9 @@ def alone(name, make):
             row[f"open_after_{n}"] = holders(song)
             row[f"steps_{n}"] = steps(told, since, song.parent)
             if trace.exists():
-                calls = trace.read_text(errors="replace")[at:].splitlines()
-                row[f"calls_{n}"] = [re.sub(r"^\d+ +\d+\.\d+ ", "", c) for c in calls if "x.song" in c or "4913" in c][:40]
+                calls = [re.sub(r"^\d+ +\d+\.\d+ ", "", c) for c in trace.read_text(errors="replace")[at:].splitlines()]
+                row[f"calls_{n}"] = [c for c in calls if str(song.parent) in c and ".swp" not in c][:40]
+        row["version"] = editor.version()
         row["left_behind"] = sorted(f.name for f in song.parent.iterdir())
     except Exception as e:
         row["failed"] = f"{type(e).__name__}: {e}"[:600]
@@ -503,12 +505,15 @@ def alone(name, make):
         except Exception:
             pass
         run("sudo", "-n", "kill", str(told.child.pid)) if SYSTEM == "Mac" else told.child.kill()
+    if trace.exists():
+        trace.write_text("\n".join(c for c in trace.read_text(errors="replace").splitlines() if str(song.parent) in c))
     return row
 
 
-def together(version, name, make, typed, stays, answer):
-    case = f"typed {typed} lark's change, Patina {'stays' if stays else 'has left'}"
-    song = fresh(f"{name}-{version}-{typed}-{'stays' if stays else 'left'}-{answer}")
+def together(version, name, make, typed, stays, note, answer):
+    LARKS = NOTES[note]
+    case = f"typed {typed} lark's change ({note}), Patina {'stays' if stays else 'has left'}"
+    song = fresh(f"{name}-{version}-{typed}-{'stays' if stays else 'left'}-{note[:4]}-{answer}")
     editor, lark, wren = make(), None, None
     row = {"editor": name, "system": SYSTEM, "patina": version, "case": case, "answer": answer, "asked": []}
     try:
@@ -575,13 +580,14 @@ def main():
         if not first.get("saved_1"):
             print(f"{name} can't be driven here: not tried", flush=True)
             continue
-        for version, typed, stays in ((v, t, s) for v in VERSIONS for t in ("after", "before") for s in (True, False)):
-            row = together(version, name, make, typed, stays, "yes")
+        cases = [("after", "same length"), ("before", "same length"), ("before", "longer")]
+        for version, (typed, note), stays in ((v, c, s) for v in VERSIONS for c in cases for s in (True, False)):
+            row = together(version, name, make, typed, stays, note, "yes")
             keep(row)
             if row["asked"]:
-                keep(together(version, name, make, typed, stays, "no"))
-                if make.reload:
-                    keep(together(version, name, make, typed, stays, "reload"))
+                keep(together(version, name, make, typed, stays, note, "no"))
+            if make.reload and any("really edit" in q for q, _ in row["asked"]):
+                keep(together(version, name, make, typed, stays, note, "reload"))
     say = lambda x: "failed" if x is None else "yes" if x else "NO"
     table = ["| editor | patina | case | asked | answer | my line in the song | lark's still there | said |", "|---|---|---|---|---|---|---|---|"]
     for r in rows:
