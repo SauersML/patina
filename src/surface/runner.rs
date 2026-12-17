@@ -9,8 +9,8 @@ use super::band::Score;
 use super::others::named;
 use super::{notes_of, same_tracks, sentence, sign, Glow, Sign};
 use crate::hand::{put, Also, Edit, Hand, Moved, Splice};
-use crate::live::house::House;
-use crate::live::{Aside, Change, Kept, Refused};
+use crate::live::house::{House, Save};
+use crate::live::{Aside, Change, Kept, Refused, Stays};
 use crate::song::places::Step;
 use eframe::egui;
 use parking_lot::Mutex;
@@ -46,6 +46,8 @@ pub(super) enum Errand {
     /// Take back what somebody did, and once more what was set aside.
     TakeBack(usize),
     Again(usize),
+    /// Bring back what was there before these, if nobody has changed it since.
+    PutBack(Vec<usize>),
 }
 
 /// What came of an errand.
@@ -58,6 +60,9 @@ pub(super) struct Came {
     /// What was done, and where that is in the text.
     pub changes: Vec<Change>,
     pub aside: Vec<Aside>,
+    /// What stands though the last save in the file still had what was there before. None:
+    /// that can't be said for this version. And whether that save is a new one.
+    pub stays: Option<(bool, Vec<Stays>)>,
     pub here: Vec<String>,
     /// Why there is a later version that can't be read, or what else is wrong with the
     /// song; and if two changes don't go together, the last of them.
@@ -67,7 +72,7 @@ pub(super) struct Came {
     pub said: Option<Result<Option<String>, String>>,
     /// It was to take my last change back, and that can't be: who has changed it since, and
     /// where it is.
-    pub stays: Option<(String, Range<usize>)>,
+    pub mine: Option<(String, Range<usize>)>,
     /// It was about the note that the hand let go of.
     pub landed: bool,
 }
@@ -101,7 +106,8 @@ impl Runner {
                 window.request_repaint();
             }
         });
-        let mut legs = Legs { house, now, aside: Vec::new(), undone: Vec::new(), holds: Arc::clone(&holds) };
+        let (_, save, _) = house.stays();
+        let mut legs = Legs { house, now, save, aside: Vec::new(), undone: Vec::new(), holds: Arc::clone(&holds) };
         let bell = Arc::clone(&window);
         let thread = std::thread::spawn(move || {
             // (until the page is gone)
@@ -174,6 +180,8 @@ impl Drop for Runner {
 struct Legs {
     house: House,
     now: Version,
+    /// The last save that was heard of.
+    save: Save,
     /// What was set aside in that version.
     aside: Vec<Aside>,
     /// What `Undo` has done, to be taken back by `Redo`.
@@ -185,7 +193,7 @@ impl Legs {
     fn run(&mut self, errand: Errand) -> Came {
         let why = |refused: Refused| refused.to_string();
         let landed = matches!(errand, Errand::Edit { .. });
-        let (mut read, mut stays) = (None, None);
+        let (mut read, mut mine) = (None, None);
         let said = match errand {
             Errand::Look => None,
             Errand::Edit { of, step, edit } => Some(self.edit(&of, step, edit, &mut read)),
@@ -197,7 +205,7 @@ impl Legs {
                 }
                 Err(Refused::Nothing) => Ok(None),
                 Err(Refused::Changed(by, at)) => {
-                    stays = Some((by, at));
+                    mine = Some((by, at));
                     Ok(None)
                 }
                 Err(refused) => Err(why(refused)),
@@ -208,8 +216,17 @@ impl Legs {
             }),
             Errand::TakeBack(edit) => Some(self.house.take_back(edit).map(|_| None).map_err(why)),
             Errand::Again(edit) => Some(self.house.again(edit).map(|_| None).map_err(why)),
+            Errand::PutBack(edits) => Some(match self.house.put_back(&edits) {
+                Ok(_) => {
+                    self.undone.clear();
+                    Ok(None)
+                }
+                // (somebody was faster, and what is newer stays)
+                Err(Refused::Nothing) => Ok(None),
+                Err(refused) => Err(why(refused)),
+            }),
         };
-        Came { said, landed, stays, ..self.look(read) }
+        Came { said, landed, mine, ..self.look(read) }
     }
 
     /// Change a step as it was in this version. `read` gets the song with that change.
@@ -260,11 +277,12 @@ impl Legs {
             fresh: Vec::new(),
             changes: Vec::new(),
             aside: Vec::new(),
+            stays: None,
             here: news.here,
             broken: broken.or(news.trouble.or(news.left).map(|why| sentence(&why))),
             torn: None,
             said: None,
-            stays: None,
+            mine: None,
             landed: false,
         };
         match hand {
@@ -277,6 +295,12 @@ impl Legs {
                     self.now.hand = hand;
                 }
                 self.aside = news.aside;
+                let (version, save, stays) = self.house.stays();
+                // (if something has come in between, it is looked at again)
+                if version == news.version {
+                    came.stays = Some((save != self.save, stays));
+                    self.save = save;
+                }
                 (came.now, came.changes) = (self.now.clone(), news.changes);
             }
             // Each of two changes fits, but nobody can read them together. What was there
