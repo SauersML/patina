@@ -22,13 +22,18 @@
 // are as long as the gap to each neighbouring output mark but never
 // longer than the analysis period on that side (a grain longer than its
 // period would carry its neighbour's pulse: an echo). In unvoiced
-// stretches the grain is read at tau itself (noise is not repeated
-// period by period, so a stretched breath does not buzz) and the marks
-// keep their analysis spacing. Every voiced run starts at its own place on
+// stretches the grain is read at tau itself and the marks keep their
+// analysis spacing. Where the clock runs slower than sung, that would lay
+// nearly the same noise every 5 ms, a buzz: there it is read on as it was
+// sung and jumps back now and then, by amounts that keep changing
+// ([`Held`]). Two different pieces of noise are laid together so that
+// their powers add up ([`alike_where_they_meet`]), as halves that sum to
+// one would lose 1.3 dB. Every voiced run starts at its own place on
 // the output clock: a corrected phrase ends up to half a period off the
 // marks, and without that start every later phrase would come out as much
 // too early or late. Half-windows are raised cosines whose
-// neighbours' halves sum to exactly one, so with no pitch or time change
+// neighbours' halves sum to exactly one where both read the same place, so
+// with no pitch or time change
 // the output is the take itself (to rounding): what nobody asked to
 // change is not touched.
 //
@@ -46,6 +51,13 @@ pub struct Mark {
 
 /// Seconds of spacing for unvoiced marks.
 const UNVOICED_S: f64 = 0.005;
+
+/// Held noise is read up to so many grains (of 5 ms) ahead of the clock,
+const AHEAD: f64 = 8.0;
+/// and jumps back by at least so many, and by at most twice [`AHEAD`].
+const BACK: f64 = 4.0;
+/// Noise whose level changes by so many dB within two grains is two sounds.
+const STEP_DB: f64 = 10.0;
 
 /// Place analysis marks. `f0_at(sample)` is the local f0 in Hz, 0 where
 /// unvoiced (the caller decides voicing, bridged gaps included).
@@ -407,6 +419,12 @@ impl TimeMap {
     pub fn to_take(&self, out: f64) -> f64 {
         Self::interp(&self.knots, out, false)
     }
+    /// The stretch of the take that sounds at `out`, if it runs slower than sung.
+    fn held(&self, out: f64) -> Option<(f64, f64)> {
+        let i = self.knots.partition_point(|k| k.0 <= out);
+        let ((o0, t0), (o1, t1)) = (*self.knots.get(i.checked_sub(1)?)?, *self.knots.get(i)?);
+        (t1 - t0 < (o1 - o0) * (1.0 - 1e-9)).then_some((t0, t1))
+    }
     /// Take sample -> output sample.
     pub fn to_out(&self, take: f64) -> f64 {
         Self::interp(&self.knots, take, true)
@@ -425,12 +443,80 @@ pub struct Controls<'a> {
 
 #[derive(Clone, Copy, Debug)]
 struct Grain {
+    voiced: bool,
     t: f64,
     src: f64,
     cap_l: f64,
     cap_r: f64,
     k: f64,
     gain: f64,
+}
+
+/// The last grain of held noise, and how often it has jumped back since it began.
+struct Held {
+    t: f64,
+    src: f64,
+    jumps: u32,
+}
+
+impl Held {
+    /// Where the grain at `t` is read, with the clock at `tau`: on from the grain
+    /// before, in the steady sound between `from` and `to` that the clock is in.
+    fn read(&mut self, channels: &[&[f32]], t: f64, tau: f64, (from, to): (f64, f64), grain: f64) -> f64 {
+        let level = |i: isize| {
+            let at = from + i as f64 * grain;
+            let (a, b) = ((at - grain).max(0.0) as usize, (at + grain).max(0.0) as usize);
+            let power = |c: &&[f32]| c[a.min(c.len())..b.min(c.len())].iter().map(|v| (v * v) as f64).sum::<f64>();
+            10.0 * (channels.iter().map(power).sum::<f64>() + 1e-9).log10()
+        };
+        let steady = |i: isize| (level(i + 1) - level(i - 1)).abs() < STEP_DB;
+        let reach = 2 * AHEAD as isize;
+        let now = ((tau - from) / grain) as isize;
+        let last = ((to - from) / grain) as isize;
+        let mut a = now;
+        while a > 0 && now - a < reach && steady(a) {
+            a -= 1;
+        }
+        let mut b = now + 1;
+        while b < last && b - now < reach && steady(b) {
+            b += 1;
+        }
+        // a grain reads one spacing to both sides
+        let first = from + (a + 1) as f64 * grain;
+        let end = (from + (b - 1) as f64 * grain).min(to - grain);
+        let on = self.src + (t - self.t);
+        self.src = if end - first < grain || on < first {
+            tau
+        } else if on > end.min(tau + AHEAD * grain) {
+            self.jumps += 1;
+            let room = on - first;
+            let (least, most) = ((BACK * grain).min(0.5 * room), (2.0 * AHEAD * grain).min(room));
+            // the golden ratio never comes back to the same amount
+            on - least - (most - least) * (self.jumps as f64 * 0.618_033_988_75).fract()
+        } else {
+            on
+        };
+        self.t = t;
+        self.src
+    }
+}
+
+/// How alike two grains of noise are where they overlap, 0 to 1. Voiced ones, and two that
+/// read the same place, count as the same sound.
+fn alike_where_they_meet(channels: &[&[f32]], a: &Grain, b: &Grain) -> f64 {
+    let on = a.src + (b.t - a.t) * a.k;
+    if a.voiced || b.voiced || (a.k == b.k && (on - b.src).abs() < 1e-6) {
+        return 1.0;
+    }
+    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+    for n in a.t.ceil() as usize..b.t.ceil() as usize {
+        for ch in channels {
+            let x = read(ch, a.src + (n as f64 - a.t) * a.k) as f64;
+            let y = read(ch, b.src + (n as f64 - b.t) * b.k) as f64;
+            (ab, aa, bb) = (ab + x * y, aa + x * x, bb + y * y);
+        }
+    }
+    (ab / (aa * bb).sqrt().max(1e-20)).clamp(0.0, 1.0)
 }
 
 const SINC_TAPS: usize = 12;
@@ -544,6 +630,7 @@ pub fn render(
             .collect();
         let mut coming = 0;
         let mut t = 0.0f64;
+        let mut held: Option<Held> = None;
         let end = out_len as f64;
         while t < end + 1.0 {
             while coming < starts.len() && starts[coming].1 <= t + 1e-6 {
@@ -569,11 +656,26 @@ pub fn render(
             } else {
                 // unvoiced: read where the clock is, keep the analysis spacing
                 let s = spacing(m).min(2048.0);
-                (tau, f64::INFINITY, f64::INFINITY, s)
+                let src = match map.held(t) {
+                    Some((from, to)) => {
+                        // nothing of the voices beside it
+                        let before = marks[..m].iter().rposition(|k| k.voiced).map_or(0, |i| i + 1);
+                        let after = marks[m..].iter().find(|k| k.voiced).map_or(take_len, |k| k.pos);
+                        let stretch = (from.max(marks[before].pos), to.min(after));
+                        let last = held.get_or_insert(Held { t, src: tau, jumps: 0 });
+                        last.read(channels, t, tau, stretch, s)
+                    }
+                    None => {
+                        held = None;
+                        tau
+                    }
+                };
+                (src, f64::INFINITY, f64::INFINITY, s)
             };
             let k = (ctl.formant)(src).clamp(0.25, 4.0);
             let gain = (ctl.gain)(src);
             grains.push(Grain {
+                voiced: mk.voiced,
                 t,
                 src,
                 cap_l,
@@ -592,6 +694,8 @@ pub fn render(
             };
         }
     }
+    let meet = |g: &[Grain]| alike_where_they_meet(channels, &g[0], &g[1]);
+    let met: Vec<f64> = grains.windows(2).map(meet).collect();
     let mut outs: Vec<Vec<f32>> = channels.iter().map(|_| vec![0.0f32; out_len]).collect();
     for (gi, g) in grains.iter().enumerate() {
         let prev = if gi > 0 {
@@ -613,13 +717,20 @@ pub fn render(
         }
         let a = ((g.t - l).ceil().max(0.0)) as usize;
         let b = ((g.t + r).ceil().max(0.0) as usize).min(out_len);
+        let before = if gi > 0 { met[gi - 1] } else { 1.0 };
+        let after = met.get(gi).copied().unwrap_or(1.0);
         for n in a..b {
             let x = n as f64 - g.t;
-            let w = if x < 0.0 {
-                0.5 * (1.0 + (PI * x / l).cos())
+            let (mut w, same) = if x < 0.0 {
+                (0.5 * (1.0 + (PI * x / l).cos()), before)
             } else {
-                0.5 * (1.0 + (PI * x / r).cos())
+                (0.5 * (1.0 + (PI * x / r).cos()), after)
             };
+            if same < 1.0 {
+                // as loud as either of the two pieces, however much they have in common
+                let v = 1.0 - w;
+                w /= (w * w + v * v + 2.0 * same * w * v).sqrt();
+            }
             if w <= 0.0 {
                 continue;
             }
@@ -844,6 +955,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `secs` of noise, `x[i]` leaning on `x[i-1]` by `pole`.
+    fn noise(secs: f64, rate: f32, pole: f32) -> Vec<f32> {
+        let mut rng = crate::rng::Rng::new(5);
+        let mut last = 0.0;
+        let next = |_| {
+            last = pole * last + 0.05 * rng.bipolar();
+            last
+        };
+        (0..(secs * rate as f64) as usize).map(next).collect()
+    }
+
+    /// A take without a voice in it, all of it at `speed`.
+    fn at_speed(channels: &[&[f32]], rate: f32, speed: f64) -> Vec<Vec<f32>> {
+        let long = channels[0].len();
+        let out = (long as f64 / speed) as usize;
+        let m = marks(channels[0], rate, &|_| 0.0, &[]);
+        let map = TimeMap { knots: vec![(0.0, 0.0), (out as f64, long as f64)] };
+        let one = |_: f64| 1.0;
+        render(channels, &m, &map, out, &Controls { ratio: &one, formant: &one, gain: &one })
+    }
+
+    fn power(x: &[f32]) -> f64 {
+        x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64
+    }
+
+    #[test]
+    fn noise_is_as_loud_at_any_speed() {
+        let rate = 24000.0;
+        for (pole, speeds) in [(0.0, vec![0.3, 0.8, 1.02, 1.25, 2.0]), (0.9, vec![0.98, 1.02])] {
+            let x = noise(3.0, rate, pole);
+            for speed in speeds {
+                let y = at_speed(&[&x], rate, speed);
+                let db = 10.0 * (power(&y[0]) / power(&x)).log10();
+                assert!(db.abs() < 0.5, "{:.2} dB at {} times its speed, pole {}", db, speed, pole);
+            }
+        }
+    }
+
+    #[test]
+    fn held_noise_does_not_buzz() {
+        // 100 ms of breath held for 300
+        let rate = 24000.0;
+        let left = noise(0.1, rate, 0.0);
+        let right: Vec<f32> = left.iter().map(|v| 0.5 * v).collect();
+        let y = at_speed(&[&left, &right], rate, 1.0 / 3.0);
+        for (l, r) in y[0].iter().zip(&y[1]) {
+            assert!((0.5 * l - r).abs() < 1e-6, "{} left, {} right", l, r);
+        }
+        // the same thing three times in the same rhythm, 2.5 to 50 ms apart
+        let y = &y[0];
+        let mut again = vec![false; y.len()];
+        for d in 60..1200 {
+            let long = (2 * d).max(240);
+            // what is added up to each place: the two together, and one alone
+            let (mut both, mut own) = (vec![0.0f64], vec![0.0f64]);
+            for i in 0..y.len() {
+                both.push(both[i] + y[i] as f64 * y.get(i + d).copied().unwrap_or(0.0) as f64);
+                own.push(own[i] + (y[i] as f64).powi(2));
+            }
+            for i in (0..y.len() - long - d).step_by(120) {
+                let dot = both[i + long] - both[i];
+                let (a, b) = (own[i + long] - own[i], own[i + d + long] - own[i + d]);
+                if dot > 0.5 * (a * b).sqrt() {
+                    again[i..i + long].fill(true);
+                }
+            }
+        }
+        let share = again.iter().filter(|a| **a).count() as f64 / y.len() as f64;
+        assert!(share < 0.5, "{:.2} of it comes three times", share);
+    }
+
+    #[test]
+    fn a_held_burst_is_played_once() {
+        // 50 ms of faint breath, a "t" of 20, 50 ms of breath; held three times as long
+        let rate = 24000.0;
+        let mut x = noise(0.12, rate, 0.0);
+        for (i, v) in x.iter_mut().enumerate() {
+            *v *= if (1200..1680).contains(&i) { 1.0 } else { 0.05 };
+        }
+        let y = at_speed(&[&x], rate, 1.0 / 3.0);
+        let loud: Vec<bool> = y[0].chunks(120).map(|c| power(c) > 0.02 * power(&x[1200..1680])).collect();
+        let starts = loud.windows(2).filter(|w| !w[0] && w[1]).count();
+        assert_eq!(starts, 1, "{:?}", loud);
     }
 
     #[test]

@@ -165,7 +165,8 @@ We chose TD-PSOLA, built as follows:
   consistent cycle to cycle, which matters more than hitting the exact
   glottal-closure instant.
 - **Unvoiced stretches** (breaths, s, t, k) are read where the clock is,
-  never repeated period by period, so a stretched breath does not buzz.
+  never repeated period by period: a stretched breath is read on as it was
+  sung and jumps back by changing amounts, so it does not buzz.
 - **Grains.** Half-windows are raised cosines whose neighbours sum to
   exactly 1. A grain is never longer than its own period, which would
   carry its neighbour's pulse as an echo.
