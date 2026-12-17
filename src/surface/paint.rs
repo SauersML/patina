@@ -11,7 +11,7 @@ use std::f32::consts::FRAC_PI_2;
 
 /// A metal in shade, in light and in glare.
 pub(super) type Metal = [u32; 3];
-const COPPER: Metal = [0x482618, 0xA9643A, 0xF0A066];
+pub(super) const COPPER: Metal = [0x482618, 0xA9643A, 0xF0A066];
 /// A note at rest, in your hand, changed by somebody else just now, and while it
 /// sounds. (Pale green light is always sound on this panel, and warm light a hand.)
 pub(super) const REST: Metal = [0x8F7142, 0xE4D09F, 0xFFFDF2];

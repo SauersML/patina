@@ -25,6 +25,7 @@
 // what is new glows, and cools down in a minute.
 
 mod band;
+mod others;
 mod paint;
 
 use crate::hand::{back, put, Also, Edit, Hand, Moved, Splice};

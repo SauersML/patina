@@ -242,7 +242,7 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     let answered = NOTES.replace("C4 D4 E4 F4", "C4:2 E4:2");
     assert_eq!(room.text(), answered);
     let aside = room.songs[1].aside().remove(0);
-    assert_eq!((aside.who.as_str(), aside.why.as_str()), ("b.1", "a was there first"));
+    assert_eq!((aside.who.as_str(), aside.why.as_str()), ("b.1", "a was first"));
     // The person throws the answer back: the notes and the wish return
     let person = &mut room.songs[2];
     let answer = person.writers(11..20)[0].1;
@@ -260,12 +260,12 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     // Throwing it back was my own last change, and before that comes the wish
     room.songs[2].undo().unwrap();
     assert_eq!(room.songs[2].text(), answered);
-    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string())));
+    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string(), 11..20)));
     room.meet();
     // Once somebody has gone on with it, it stays
     change(&mut room.songs[0], "C4:2", "C4:3");
     room.meet();
-    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string())));
+    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string(), 11..20)));
     // a takes back both, and b's answer from before can have its turn
     room.songs[0].undo().unwrap();
     room.songs[0].undo().unwrap();
@@ -866,7 +866,7 @@ impl Session {
             Ok(Some(edit)) => edit,
             // (Only two words of one edit made again can end up in one place)
             Err(Refused::NotThere) if act != 5 => panic!("{act}: the old text isn't there"),
-            Ok(None) | Err(Refused::Changed(_) | Refused::Nothing | Refused::NotThere) => {
+            Ok(None) | Err(Refused::Changed(..) | Refused::Nothing | Refused::NotThere) => {
                 assert!(song.text() == before, "something changed though nothing was done");
                 return;
             }

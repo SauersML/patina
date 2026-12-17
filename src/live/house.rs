@@ -140,6 +140,11 @@ impl House {
         self.0.inner.meet(ear, mouth);
     }
 
+    /// What I am called in the changes.
+    pub fn name(&self) -> String {
+        self.0.inner.room.lock().song.me().to_string()
+    }
+
     /// Goes up with every change. Quick enough to be asked in every frame.
     pub fn version(&self) -> usize {
         self.0.inner.version.load(Ordering::Acquire)
