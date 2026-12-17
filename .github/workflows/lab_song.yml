@@ -1,0 +1,86 @@
+# Lab only, not for main. Two apps on a Mac whose sound output has inputs too: do they ask for the microphone, does the window
+# wait for the answer, does the song sound, when is the window gone.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  COMMIT: eca0aac55832e1f5a266c95140053a8a9a83fbf3
+  MAIN: 0c8040fe3667bb3146e6251f14ae389a7a6d3a9c
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 70
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-and-app-${{ matrix.os }}
+          save-if: "false"
+      - name: The apps
+        timeout-minutes: 48
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out" "$RUNNER_TEMP/apps/live" "$RUNNER_TEMP/apps/main"
+          git fetch -q --depth 1 origin ${{ github.sha }}
+          for f in asks.swift asks.py asked.py opened.py clear_away.py hand.swift gone.swift owners.swift try_sound.sh; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          for a in live main; do
+            [ $a = live ] || { git checkout -q -f "$MAIN"; }
+            # (for this Mac's own processor only, which is all this trial needs)
+            if [ "$(uname -m)" = arm64 ]; then
+            sed -i '' -e 's/ --target x86_64-apple-darwin$//' -e 's# target/x86_64-apple-darwin/release/patina$##' scripts/bundle-app.sh
+            else
+            sed -i '' -e 's/ --target aarch64-apple-darwin//' -e 's#target/aarch64-apple-darwin/release/patina ##' scripts/bundle-app.sh
+            fi
+            bash scripts/bundle-app.sh 2>&1 | tail -30
+            mv target/bundled/Patina.app "$RUNNER_TEMP/apps/$a/"
+            echo "$a: $(git rev-parse --short=8 HEAD), $(ls "$RUNNER_TEMP/apps/$a")"
+            git checkout -q -f .
+          done
+      - name: What the system says about the microphone before and after an answer
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          cd "$RUNNER_TEMP"; mkdir -p states; cp lab/clear_away.py states/
+          swiftc -O lab/asks.swift -o states/ask; swiftc -O lab/hand.swift -o states/hand
+          python3 -I lab/asks.py states states/ask states/hand states-looked-no states-no states-looked-yes 2>&1 | tee out/states.txt
+      - name: Opened, on the Mac as it is
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          cd "$RUNNER_TEMP"; system_profiler SPAudioDataType | grep -B9 -A3 "Default Output"
+          TIMES=4 ENOUGH=4 PATIENCE=8 python3 -I lab/opened.py out lab bare live=apps/live/Patina.app main=apps/main/Patina.app 2>&1 | tee out/bare.txt
+      - name: A sound output that has inputs too and can be recorded
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: '[ "${{ matrix.os }}" = macos-15-intel ] || bash "$RUNNER_TEMP/lab/try_sound.sh" "$RUNNER_TEMP/out" 2>&1 | grep -v "In:0.00" || true'
+      - name: Asked
+        if: ${{ !cancelled() }}
+        timeout-minutes: 16
+        run: |
+          cd "$RUNNER_TEMP"; system_profiler SPAudioDataType | grep -B9 -A3 "Default Output"
+          for a in live main; do echo "######## $a"; python3 -I lab/asked.py apps/$a/Patina.app out/$a lab; done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: both-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/out/**/*.txt
+            ${{ runner.temp }}/out/**/*.png
+            ${{ runner.temp }}/out/*.txt
