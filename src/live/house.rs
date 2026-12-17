@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{clear_up, make_way, patiently, Sheet, BLINK, GONE};
+use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, Sheet, BLINK, GONE};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -175,7 +175,7 @@ impl House {
     /// Open the song at this path together with everyone who has it open.
     /// Without a name one is an animal.
     pub fn open(song: &Path, name: Option<&str>) -> Result<House, String> {
-        patiently(|| std::fs::metadata(song)).map_err(|e| format!("{}: {e}", song.display()))?;
+        find(song).map_err(|e| format!("{}: {e}", song.display()))?;
         Self::enter(song, name, COMES)
     }
 
@@ -808,7 +808,12 @@ impl Host {
         let mut sheet = match &self.paper {
             Paper::Nowhere | Paper::Open(_) => return Ok(()),
             Paper::Its(_) if !has && begin => {
-                let Some((sheet, text)) = found else { return Ok(()) };
+                let Some((sheet, text)) = found else {
+                    // (whoever had it may have been stopped while they wrote it. The next
+                    // look finds it)
+                    bring_back(&self.song);
+                    return Ok(());
+                };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
                 sheet
             }
@@ -998,6 +1003,12 @@ fn take(
     room.stale += usize::from(is_old);
     *old = is_old.then_some(text);
     Ok(())
+}
+
+/// The song's file is there, or whoever has it, or will have it, brings it back.
+fn find(song: &Path) -> std::io::Result<()> {
+    let there = patiently(|| std::fs::metadata(song).map(drop));
+    there.or_else(|e| if can_come_back(song) { Ok(()) } else { Err(e) })
 }
 
 /// Not the one that has the file, and not one with a cable.

@@ -722,6 +722,36 @@ fn a_file_that_says_nothing_new_after_a_kill_goes() {
     assert_eq!((window.news(0).text, says(&own), file.text()), (now.clone(), now.clone(), now));
 }
 
+/// A program was stopped just as the song's file had gone and the new one hadn't come.
+/// Whoever opens the song next has it all the same: as it was to be, or as it was if
+/// the new one isn't whole.
+#[test]
+fn a_song_whose_file_had_just_gone_comes_back() {
+    let new = BASS.replace("D4", "F4");
+    for (came, is) in [(Some(new.as_str()), new.as_str()), (Some("bpm 120\ntr"), BASS), (None, BASS)] {
+        for has_own in [false, true] {
+            let file = File::new("stopped", BASS);
+            std::fs::remove_file(file.path()).unwrap();
+            leave(&file, 1, "bpm 1\n", BASS, "bpm 1\n");
+            leave(&file, 2, BASS, &new, BASS);
+            came.into_iter().for_each(|text| std::fs::write(file.0.join(".x.song.1.tmp"), text).unwrap());
+            let house = match has_own {
+                true => House::join(&file.path(), None, SOON).unwrap().0,
+                false => House::open(&file.path(), None).unwrap(),
+            };
+            assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (is, is), "{came:?}");
+            drop(house);
+            let files = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+            let left: Vec<_> = files.filter(|name| name.starts_with(".x.song.")).collect();
+            assert!(left.is_empty(), "{left:?}");
+        }
+    }
+    // One that was never there doesn't come from anywhere
+    let file = File::new("never", BASS);
+    std::fs::remove_file(file.path()).unwrap();
+    assert!(House::open(&file.path(), None).is_err() && !file.path().exists());
+}
+
 /// A cable from one to the other, as islandmail lays it.
 fn cable(a: &File, b: &File) -> [House; 2] {
     let ((ear_a, mouth_b), (ear_b, mouth_a)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
