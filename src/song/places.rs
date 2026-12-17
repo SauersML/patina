@@ -56,9 +56,11 @@ pub struct Step {
     /// Where the part stood before and after it, in beats.
     pub beat: f64,
     pub end: f64,
-    /// How a phrase plays it: times its length, times its velocity.
+    /// How a phrase plays it: times its length, times its velocity, and so
+    /// many semitones up.
     pub stretch: f64,
     pub louder: f32,
+    pub higher: i32,
     pub channel: u16,
     pub what: What,
 }
@@ -99,6 +101,7 @@ impl Places {
             end: f64::NAN,
             stretch: played.stretch,
             louder: played.vel,
+            higher: played.semitones,
             channel,
             what,
         });

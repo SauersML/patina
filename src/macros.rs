@@ -525,9 +525,7 @@ impl Wiring {
     }
 }
 
-/// The macros of `channel` in `song`: a patch's, or the song's own. (What
-/// writes songs out for Logic asks, and only the app does that.)
-#[cfg(feature = "app")]
+/// The macros of `channel` in `song`: a patch's, or the song's own.
 pub(crate) fn of_channel(song: &crate::song::Song, channel: u16) -> Wiring {
     let own = song.mix.macros.iter().find(|m| m.0 == channel).map(|m| m.1);
     let patch = || song.channels.get((channel as usize).wrapping_sub(1)).map(|p| p.wiring);
