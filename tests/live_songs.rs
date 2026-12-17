@@ -877,6 +877,29 @@ fn a_second_save_right_after_the_first_takes_nothing_back() {
     assert!(room.songs[0].aside().is_empty());
 }
 
+/// Somebody saves at the very moment the file is written here, and reads it once more
+/// before the new text stands there. They haven't seen that one when they save again.
+#[test]
+fn what_stood_in_the_file_for_an_instant_may_have_been_read() {
+    for is_written in [false, true] {
+        let mut song = open("file.1", BASS);
+        change(&mut song, "D4", "D4\n# two");
+        song.save().unwrap();
+        let first = format!("# one\n{BASS}");
+        song.outside_before(&first, hash(BASS.as_bytes())).unwrap().unwrap();
+        if is_written {
+            song.save().unwrap();
+        }
+        song.outside(&first.replace("120\n", "120\n# more\n")).unwrap().unwrap();
+        let all = "# one\nbpm 120\n# more\ntrack bass\nC4:1 D4\n# two\n";
+        assert_eq!((song.text(), song.aside().len()), (all, 0), "{is_written}");
+        // Whoever saves next has read this
+        song.save().unwrap();
+        song.outside(&all.replace("# two\n", "")).unwrap().unwrap();
+        assert_eq!(song.text(), all.replace("# two\n", ""));
+    }
+}
+
 /// The file has got two new texts since somebody opened it, and they write where the
 /// first of the three stood. They can't have read either of the others.
 #[test]
