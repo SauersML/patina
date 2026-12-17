@@ -169,3 +169,15 @@ fn who_had_the_old_file_open_takes_nothing_out_of_the_new_one() {
     own.outside(&with(SONG, "# three\n", "# editor\n")).unwrap();
     all_there(&own, &["# crow\n", "# editor\n"]);
 }
+
+/// Two have nothing but the file open. One of them has read it before lark's line came,
+/// and saves after the other one, who had it.
+#[test]
+fn of_two_in_the_file_neither_takes_out_what_it_has_not_read() {
+    let mut song = Song::open("file.aaaaa", SONG).unwrap();
+    says(&mut song, "# one\n", "# lark\n");
+    let read = song.save().unwrap().to_string();
+    song.outside(&with(&read, "# two\n", "# first\n")).unwrap();
+    song.outside(&with(SONG, "# three\n", "# second\n")).unwrap();
+    all_there(&song, &["# lark\n", "# second\n"]);
+}
