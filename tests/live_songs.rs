@@ -996,6 +996,82 @@ fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
     assert_eq!(room.text(), format!("{text}# end\n"));
 }
 
+/// Somebody writes a line of comment, or something else in one that is there.
+fn scribble(song: &mut Song, mark: usize, at: usize) -> String {
+    let text = song.text().to_string();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let n = at % (lines.len() + 1);
+    let new = format!("# m{mark:05}\n");
+    let old = lines.get(n).filter(|line| line.starts_with("# m") && at % 3 > 0).unwrap_or(&"");
+    let start = lines[..n].concat().len();
+    song.edit(song.version(), &[splice(start, old, &new)]).unwrap().unwrap();
+    new
+}
+
+/// Newt's program is killed at any moment. Its file says what had come there by then, in the
+/// order in which it came. The next Newt hears the song in everyone's order. What the file
+/// lacks nobody has taken out, and what Newt has saved in it comes in, once.
+#[test]
+fn what_a_killed_program_had_not_heard_stays() {
+    let (mut told, mut bad) = (0, Vec::new());
+    for n in 0..300 {
+        let names = ["file.1", "newt.1", "wren.1", "lark.1"];
+        let mut room = Room::new(names.map(|name| open(name, BASS)).into(), n);
+        room.meet();
+        let wires = room.wires.len();
+        let mut mark = 0;
+        let mut write = |room: &mut Room, who: usize| {
+            let at = room.below(1000);
+            mark += 1;
+            scribble(&mut room.songs[who], mark, at)
+        };
+        for _ in 0..8 + n % 30 {
+            let who = room.below(4);
+            write(&mut room, who);
+            for _ in 0..3 {
+                let (w, from, most) = (room.below(wires), room.below(2), 1 + room.below(3));
+                room.carry(w, from, most);
+            }
+        }
+        // All that Newt has done is heard, and then the program is gone
+        for w in (0..wires).filter(|w| room.wires[*w].ends.contains(&1)).collect::<Vec<_>>() {
+            let from = usize::from(room.wires[w].ends[1] == 1);
+            room.carry(w, from, usize::MAX);
+            room.cut(w);
+        }
+        let mut file = room.songs[1].text().to_string();
+        room.songs[1] = Song::join("newt.2");
+        for _ in 0..n % 4 {
+            write(&mut room, 2);
+        }
+        room.meet();
+        let now = room.text().to_string();
+        let mut wanted = now.clone();
+        let mine = "# newt\n";
+        if n % 2 == 0 {
+            file.push_str(mine);
+            wanted.push_str(mine);
+        }
+        let newt = &mut room.songs[1];
+        if newt.remembers(hash(file.as_bytes())) {
+            continue;
+        }
+        let Some(stood) = newt.read_by("newt", &file) else { continue };
+        newt.save().unwrap();
+        newt.outside_left(&file, stood).unwrap();
+        told += 1;
+        let has = |text: &str| text.lines().map(str::to_string).collect::<BTreeSet<_>>();
+        let lost: Vec<_> = has(&wanted).difference(&has(newt.text())).cloned().collect();
+        let twice = newt.text().lines().count() != wanted.lines().count();
+        if !lost.is_empty() || twice {
+            bad.push(format!("{n}: {lost:?} lost, the file said\n{file}the song\n{now}and now\n{}", newt.text()));
+        }
+    }
+    println!("{told} files said something that nobody remembered");
+    assert!(told > 100, "only {told} files said something new");
+    assert!(bad.is_empty(), "{} of {told}: {}", bad.len(), bad[..bad.len().min(3)].join("\n"));
+}
+
 /// It has been saved so often since that whole copies of it all would be too
 /// much to keep.
 #[test]

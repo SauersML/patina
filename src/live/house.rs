@@ -686,10 +686,11 @@ impl Host {
                 }
                 _ => {}
             }
+            let left = stood.is_some() && sheet.is_left();
             let mut room = self.inner.room.lock();
             let was = room.broken.take();
             room.broken = match read.and(text) {
-                Ok(text) => take(&mut room, &mut self.old, text, stood, asks).err().map(|why| why.to_string()),
+                Ok(text) => take(&mut room, &mut self.old, text, stood, asks, left).err().map(|why| why.to_string()),
                 Err(why) => Some(why),
             };
             // (what can't be read in the song's file still stands there)
@@ -991,26 +992,30 @@ impl Host {
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
 /// it does nothing. But whoever saves it in their own file twice wants it back. One
-/// that `asks` is set aside first.
+/// that `asks` is set aside first. (What was `left` by somebody who was killed may lie there
+/// twice, and was saved once, or by nobody.)
 fn take(
     room: &mut Room,
     old: &mut Option<String>,
     text: String,
     stood: Option<u64>,
     asks: bool,
+    left: bool,
 ) -> Result<(), Refused> {
     let song = &mut room.song;
-    let made = if old.as_ref() == Some(&text) {
+    let made = if !left && old.as_ref() == Some(&text) {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
     } else if asks {
         song.ask(&text, stood.is_some())?
+    } else if let Some(stood) = stood.filter(|_| left) {
+        song.outside_left(&text, stood)?
     } else if let Some(stood) = stood {
         song.outside_before(&text, stood)?
     } else {
         song.outside(&text)?
     };
-    let is_old = room.own && made.is_none() && text != song.text();
+    let is_old = room.own && !left && made.is_none() && text != song.text();
     room.stale += usize::from(is_old);
     *old = is_old.then_some(text);
     Ok(())

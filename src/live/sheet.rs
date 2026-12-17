@@ -84,6 +84,8 @@ struct Before {
     news: bool,
     /// `look` has told of what was found here, and the song's file hasn't got it yet.
     only: bool,
+    /// Whoever had the file before us left it there.
+    left: bool,
 }
 
 /// The files beside this one that are called `.x.song.`, something, and `end`.
@@ -379,7 +381,8 @@ impl Sheet {
         for (number, stood, new, path) in all {
             self.number = self.number.max(number);
             let since = Instant::now();
-            self.were.push(Before { path, stood, read: stood, new, seen: None, since, news: true, only: false });
+            let (read, seen, news, only, left) = (stood, None, true, false, true);
+            self.were.push(Before { path, stood, read, new, seen, since, news, only, left });
         }
     }
 
@@ -433,6 +436,11 @@ impl Sheet {
     /// Who had the file before us may have ended just before it got there.
     pub fn is_own(&self) -> bool {
         self.were.iter().any(|before| before.path == self.told && before.read == before.new)
+    }
+
+    /// Has whoever had the file before us left what `look` has just found?
+    pub fn is_left(&self) -> bool {
+        self.were.iter().any(|before| before.path == self.told && before.left)
     }
 
     pub fn is_gone(&self) -> bool {
@@ -592,7 +600,8 @@ impl Sheet {
         // (first the time, then the text: what comes in between is seen later)
         let seen = stamp(&was.to_string_lossy());
         let news = !std::fs::read(&was).is_ok_and(|text| hash(&text) == stood);
-        self.were.push(Before { path: was, stood, read: stood, new, seen, since, news, only: false });
+        let (path, read, only, left) = (was, stood, false, false);
+        self.were.push(Before { path, stood, read, new, seen, since, news, only, left });
     }
 
     /// Put this text there, and what gives its place to it says these two in its name.

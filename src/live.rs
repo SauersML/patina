@@ -488,6 +488,16 @@ impl Song {
     /// read a later one, only what has been written there since. But whoever writes in the
     /// file next has, and doesn't know of this yet.
     pub fn outside_before(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
+        self.found_before(file, stood, false)
+    }
+
+    /// The same for what was left there by a program that was killed. Its song may have
+    /// known less than ours did by then.
+    pub fn outside_left(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
+        self.found_before(file, stood, true)
+    }
+
+    fn found_before(&mut self, file: &str, stood: u64, left: bool) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
@@ -498,6 +508,9 @@ impl Song {
                 None => return Ok(None),
             },
         };
+        if left {
+            past = self.without_what_was_unheard(past, file);
+        }
         let mut made = Ok(None);
         let (mut knew, text) = past.closest(file).unzip();
         // (whoever had the file before us may have heard it already)
@@ -540,6 +553,37 @@ impl Song {
             both.add(best.clone(), &text);
             if both.closest(file).is_some_and(|(knew, _)| knew != best) {
                 past.add((version, also), &more);
+            }
+        }
+        past
+    }
+
+    /// Everybody hears the edits in an order of their own. So whoever wrote this may not have
+    /// heard of one yet, though they had others that are later in ours. Only the text tells:
+    /// if the song without somebody's last edits is closer to it, those hadn't come there. (Or
+    /// they were taken out there just now. Then they stay: better that than the other way.)
+    fn without_what_was_unheard(&self, mut past: Past, file: &str) -> Past {
+        let first = *self.lately().start();
+        for _ in 0..LATELY {
+            let Some((best, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
+            let (version, also) = &best;
+            let knew = |i: &usize| i < version || also.binary_search(i).is_ok();
+            let mut all = Past::default();
+            for (_, own) in self.makers.iter().filter(|(who, _)| !who.is_empty() && called(who) != called(&self.me)) {
+                let own: Vec<usize> = own.iter().copied().filter(knew).collect();
+                // (of several that are as close it takes the last: the fewest edits less, or none)
+                for n in own.partition_point(|i| *i < first)..own.len() {
+                    let version = own[n].min(*version);
+                    let less = (version..self.version()).filter(|i| knew(i) && !own[n..].contains(i));
+                    let less: Vec<usize> = less.collect();
+                    let text = self.page_in(version, &less).text(&self.edits);
+                    all.add((version, less), &text);
+                }
+            }
+            all.add(best.clone(), &text);
+            match all.closest(file).filter(|(knew, _)| *knew != best) {
+                Some((knew, text)) => past.add(knew, &text),
+                None => break,
             }
         }
         past
