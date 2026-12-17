@@ -15,13 +15,14 @@
 // into another. A song with others needs an engine of its own, and `between` says so.
 
 use super::numbers::{builds_on, goes_down, Numbers};
-use super::{may_be_late, same_place};
+use super::{knobs_set, may_be_late, same_place};
 use crate::audition::Chase;
+use crate::drums::kit_for_channel;
 use crate::physical::instrument_for_channel;
 use crate::sampler::{slot_for_channel, PlayMode};
-use crate::song::{dispatch, end_seconds, sets_at_the_start, EventKind, Param, Player, Song, SongEvent};
+use crate::song::{dispatch, end_seconds, sets_at_the_start, EventKind, Param, Player, Song, SongEvent, PARAM_DEFS};
 use crate::strings::violin::VlnEvent;
-use crate::voice_manager::{ChannelMix, VoiceManager};
+use crate::voice_manager::{ChannelMix, ParamValues, VoiceManager};
 use crate::vox::VOX_CHANNEL;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -45,6 +46,9 @@ pub(super) struct Turn {
     sets: Option<Vec<(Param, f32)>>,
     /// The tracks that join.
     pub joining: Option<Box<VoiceManager>>,
+    /// The kits among them, and the panel's knobs that no text turns: they are the player's.
+    kits: Vec<u16>,
+    by_hand: Vec<Param>,
     /// `Numbers::strips`.
     strips: Vec<(u16, Option<ChannelMix>)>,
 }
@@ -159,7 +163,14 @@ impl Turn {
         let over = hits(old, sent).into_iter().filter(|hit| stays(hit.0) && !plays_on(hit));
         let over = over.map(|(channel, note, at)| (channel, note, sent - at)).collect();
         let sets = Some(sets_at_the_start(new));
-        Some(Turn { at, frame, over, now, later, end, sets, joining, strips })
+        let kits: Vec<u16> = numbers.fresh.iter().copied().filter(|c| kit_for_channel(*c).is_some()).collect();
+        let mut by_hand = Vec::new();
+        if !kits.is_empty() {
+            let (was, is, mut panel) = (knobs_set(old), knobs_set(new), ParamValues::default());
+            let all = PARAM_DEFS.iter().map(|def| def.param).filter(|&p| panel.drum_knob_mut(p).is_some());
+            by_hand.extend(all.filter(|p| !was.contains(p) && !is.contains(p)));
+        }
+        Some(Turn { at, frame, over, now, later, end, sets, joining, kits, by_hand, strips })
     }
 
     /// The audio callback calls this. It neither makes nor frees anything: the old
@@ -167,6 +178,7 @@ impl Turn {
     pub fn take_over(&mut self, player: &mut Player, vm: &mut VoiceManager) {
         if let Some(tracks) = &mut self.joining {
             vm.take_in(tracks);
+            vm.follow_panel(&self.kits, &self.by_hand);
         }
         vm.lend(&mut self.strips);
         self.over.iter().for_each(|&(channel, note, ago)| vm.stop_hit(channel, note, ago));
@@ -426,6 +438,31 @@ mod tests {
         let more = format!("{drums}automate drums.stutter\n16\nbus low tracks=drums gain=0.5\n");
         let turn = between(&more, SONG, 2.1).unwrap();
         assert!(matches!(turn.now[..], [EventKind::Param { param: Param::Stutter, value, .. }] if value == 0.0), "{:?}", turn.now);
+    }
+
+    /// A kit that joins has the panel's knobs where a player has turned them, unless a
+    /// text turns them.
+    #[test]
+    fn a_kit_that_joins_follows_the_panel() {
+        let old = "bpm 120\ntail 1\ntrack drums kit=909\nR:16\n";
+        let new = format!("{old}track more kit=909\n(BD:1)x16\n");
+        let bass_drum = |new: &str| {
+            let mut turn = between(old, new, 2.1).expect("a kit can join");
+            let mut vm = VoiceManager::new(RATE as f32, 10);
+            let mut player = Player::cut_in(&mut vm, song(old), 0.0);
+            Param::BdLevel.apply(&mut vm, 0.0);
+            let mut out = Vec::new();
+            for _ in 0..(4.0 * RATE) as usize {
+                if turn.at == player.frame() {
+                    turn.take_over(&mut player, &mut vm);
+                }
+                player.step(&mut vm);
+                out.push(vm.render_next().0);
+            }
+            level(&out[(2.4 * RATE) as usize..])
+        };
+        let (by_hand, by_text) = (bass_drum(&new), bass_drum(&format!("{new}automate bd_level\n1\n")));
+        assert!(by_hand < by_text - 40.0, "{by_hand} dB with the knob down, {by_text} dB where the text turns it up");
     }
 
     /// An insert that a track never had comes in while its note is held.
