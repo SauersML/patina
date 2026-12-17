@@ -499,6 +499,32 @@ fn an_edit_is_kept_until_it_is_taken_back() {
     assert_eq!(file.text(), text);
 }
 
+/// A disk may count in whole seconds, and another note is no longer than the one
+/// before it: then only the text tells that somebody has written there.
+#[test]
+fn a_change_within_a_tick_of_the_disks_clock_is_seen() {
+    let file = File::new("tick", SONG);
+    let mut player = Player::new(file.page());
+    let then = std::fs::metadata(file.path()).unwrap().modified().unwrap();
+    let write = |text: &str, at: SystemTime| {
+        file.write(text);
+        std::fs::File::options().write(true).open(file.path()).unwrap().set_modified(at).unwrap();
+    };
+    let theirs = SONG.replace("A4:1", "B4:1");
+    write(&theirs, then);
+    assert_eq!(stamp(file.path().to_str().unwrap()), player.page.seen);
+    player.look();
+    assert_eq!(player.page.hand.text, theirs);
+
+    // later nothing is read any more until the file has another time
+    player.page.new_since -= TICK;
+    player.look();
+    assert!(player.page.sure);
+    write(SONG, then + 2 * TICK);
+    player.look();
+    assert!(player.page.hand.text == SONG && !player.page.sure);
+}
+
 /// Somebody else has written in the file while the hand was on a note: both are
 /// in the file, theirs glows, and the pull can still be taken back.
 #[test]

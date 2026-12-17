@@ -63,6 +63,9 @@ const GRID: f64 = 0.25;
 const FINE_GRID: f64 = 1.0 / 32.0;
 /// One notch of a wheel is so much closer, as a logarithm.
 const NOTCH: f64 = 0.22;
+/// The longest tick of a disk's clock, and some more. Two changes within one leave the
+/// same time on a file, and if they are as long as each other, only its text tells.
+const TICK: Duration = Duration::from_millis(2500);
 /// How often the file is looked at.
 const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// What is new glows, stays coloured longer, and is as the others after a minute in
@@ -259,6 +262,9 @@ pub struct Page {
     glow: HashMap<Sign, Glow>,
     /// The file when it was last looked at.
     seen: Option<(SystemTime, u64)>,
+    /// When that was new, and whether the text was read once more after a `TICK`.
+    new_since: Instant,
+    sure: bool,
     looked: Instant,
     /// The thread has a text that it hasn't answered for.
     told: bool,
@@ -306,6 +312,8 @@ impl Page {
             redo: Vec::new(),
             glow: HashMap::new(),
             seen,
+            new_since: Instant::now(),
+            sure: false,
             looked: Instant::now(),
             told: false,
             course: Course::Silent,
@@ -348,13 +356,20 @@ impl Page {
         }
         self.looked = Instant::now();
         let seen = stamp(&self.path.to_string_lossy());
-        if seen == self.seen {
+        if seen != self.seen {
+            self.has_seen(seen);
+        } else if self.sure {
             return;
         }
+        let sure = self.new_since.elapsed() > TICK;
         // (an editor may be putting a new file in its place just now)
         let Ok(text) = desk::read(&self.path) else { return };
-        self.seen = seen;
+        self.sure = sure;
         self.go_on(text);
+    }
+
+    fn has_seen(&mut self, seen: Option<(SystemTime, u64)>) {
+        (self.seen, self.new_since, self.sure) = (seen, Instant::now(), false);
     }
 
     /// The file says this now. True if it can be read.
@@ -476,7 +491,7 @@ impl Page {
             return Ok(None);
         }
         desk::write(&self.path, &hand.text)?;
-        self.seen = stamp(&self.path.to_string_lossy());
+        self.has_seen(stamp(&self.path.to_string_lossy()));
         self.undo.push(back(&splices));
         self.redo.clear();
         let yours = Glow { age: 0.0, yours: true };
@@ -505,7 +520,7 @@ impl Page {
         desk::write(&self.path, &text)?;
         // (it is off the pile once it is in the file)
         to.extend(from.pop().map(|splices| back(&splices)));
-        self.seen = stamp(&self.path.to_string_lossy());
+        self.has_seen(stamp(&self.path.to_string_lossy()));
         self.has(hand);
         self.say();
         Ok(())
