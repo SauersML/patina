@@ -26,6 +26,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+#[cfg(test)]
+mod orders;
+
 /// How often a file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
 /// Nobody waits longer than about this for the thread, however much it hears.
