@@ -5909,10 +5909,41 @@ fn parse_slice_token(
     Ok((picks, dur, vel, shift))
 }
 
+/// Of what stopped sounding this long ago, seconds, nothing is heard any more.
+const QUIET_S: f64 = 30.0;
+
+/// What a bounce of frames `a` to `b` plays: `song`, and of its tracks only those
+/// heard (None: all). Where they have been silent for QUIET_S it starts, a second
+/// before they go on, and not at the first beat. Also how many frames come before `a`.
+fn part_to_bounce(song: &mut Song, heard: Option<&[u16]>, a: usize, b: usize, rate: f64) -> (Song, usize) {
+    let end = end_seconds(song).min((b + 1) as f64 / rate);
+    let mut part = song.copy_to_play();
+    if let Some(heard) = heard {
+        crate::audition::drop_unheard(&mut part, heard);
+    }
+    let sounds = |e: &SongEvent| !crate::keys::is_a_setting(&e.kind);
+    let span = a as f64 / rate;
+    let (mut last, mut goes_on) = (0.0, 0.0);
+    for t in part.events.iter().filter(|e| sounds(e)).map(|e| e.time).filter(|t| *t < span).chain([span]) {
+        if t - last >= QUIET_S {
+            goes_on = t;
+        }
+        last = t;
+    }
+    let start = ((goes_on - 1.0).max(0.0) * rate) as usize;
+    let mut late = part.clone();
+    crate::audition::seek(&mut late, start as f64 / rate, Some(end));
+    // (a note held all that time, or a recording under way, is no silence)
+    if late.lead.is_empty() && !late.events.iter().any(|e| e.time <= 0.0 && sounds(e)) {
+        return (late, a - start);
+    }
+    crate::audition::seek(&mut part, 0.0, Some(end));
+    (part, a)
+}
+
 /// Render every `bounce` and load its reels: in dependency order (a
 /// bounce that hears a track playing another bounce renders after it),
-/// each a render of its tracks alone, as with `--solo` (or of the whole mix),
-/// cut to its span.
+/// each a render of its tracks alone (or of the whole mix), cut to its span.
 fn resolve_bounces(song: &mut Song) -> Result<(), String> {
     if song.bounces.is_empty() {
         return Ok(());
@@ -5972,25 +6003,12 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
     let own: Vec<Vec<u16>> = (0..n).map(|k| channels.iter().copied().filter(|&ch| hears(k, ch)).collect()).collect();
     for k in order {
         let (from, to) = (song.bounces[k].from_s, song.bounces[k].to_s);
-        // (the song stays as long as it is, for what rings on in the span)
-        let (events, tail, end) = (song.events.clone(), song.tail_seconds, end_seconds(song));
-        if song.bounces[k].tracks.is_some() {
-            crate::audition::drop_unheard(song, &own[k]);
-        }
-        song.tail_seconds += end - end_seconds(song);
         let a = (from * RATE as f64).round() as usize;
         let b = (to * RATE as f64).round() as usize;
-        let (mut left, mut right) = (Vec::with_capacity(b - a), Vec::with_capacity(b - a));
-        for (i, (l, r)) in render_offline_threads(song, RATE, song.bounces[k].tracks.clone(), crate::render::default_threads())
-            .take(b)
-            .enumerate()
-        {
-            if i >= a {
-                left.push(l);
-                right.push(r);
-            }
-        }
-        (song.events, song.tail_seconds) = (events, tail);
+        let tracks = song.bounces[k].tracks.clone();
+        let (part, early) = part_to_bounce(song, tracks.is_some().then_some(&own[k][..]), a, b, RATE as f64);
+        let (mut left, mut right): (Vec<f32>, Vec<f32>) =
+            render_offline_threads(&part, RATE, tracks, crate::render::default_threads()).skip(early).take(b - a).unzip();
         // a span past the song's end bounces the silence after it
         left.resize(b - a, 0.0);
         right.resize(b - a, 0.0);
