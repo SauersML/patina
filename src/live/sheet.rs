@@ -445,9 +445,10 @@ impl Sheet {
     }
 
     /// Somebody has saved here, and a while later nothing new was found: it was gone
-    /// before it could be read, or it says what is known.
+    /// before it could be read, or it says what is known. (An editor may take longer to write.)
     pub fn came_to_nothing(&self) -> bool {
-        self.saved.is_some_and(|since| since.elapsed() > TICK)
+        let goes_on = self.blank || self.is_unclear();
+        !goes_on && self.saved.is_some_and(|since| since.elapsed() > TICK)
     }
 
     /// Whoever has saved here is told now what came of it. False: nobody has.
@@ -1372,6 +1373,24 @@ mod tests {
         assert_eq!((read(&theirs).as_str(), read(&path).as_str()), ("theirs", "new"));
         assert_eq!(names(&dir), ["x.before-2.song", "x.before.song", "x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An editor that writes for longer than anybody waits for an answer doesn't hear that
+    /// nothing came of it.
+    #[test]
+    fn a_save_that_goes_on_has_not_come_to_nothing() {
+        let Some((dir, path)) = folder("goes-on", "bpm 120\n") else { return };
+        let (mut sheet, mut text) = Sheet::open(&path).unwrap();
+        let since = Instant::now();
+        while since.elapsed() < TICK + BLINK {
+            text.push_str("# more\n");
+            std::fs::write(&path, &text).unwrap();
+            assert!(sheet.look().is_none() && !sheet.came_to_nothing());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(sheet.look(), Some((Ok(text), None)));
+        assert!(sheet.answered());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Somebody saves the whole file again and again, in both ways editors have,
