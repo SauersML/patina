@@ -725,7 +725,7 @@ impl Host {
         }
         let unsaved = room.song.unsaved();
         let before = self.before.take();
-        if let Some(before) = &before {
+        if let Some(before) = before.as_ref().filter(|_| false) {
             room.unheard = room.song.lacks(before);
         }
         drop(room);
