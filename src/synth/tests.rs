@@ -179,6 +179,24 @@ fn a_note_knows_its_length_and_the_beat() {
     assert!(rms(&x[..11000]) < 1e-3 && rms(&x[14000..34000]) > 1.0 && rms(&x[38000..]) < 3e-3);
 }
 
+/// `idle` counts from the track's last key, for every note that sounds: here
+/// a note falls silent after a while and any new key wakes it.
+#[test]
+fn a_new_key_reaches_the_notes_before_it() {
+    let mut s = synth("out = sine(pitch)*(idle < 100ms)");
+    let mut ring = |key, hz, seconds: f64| -> Vec<f64> {
+        s.note_on(key, hz, 1.0);
+        (0..(seconds * SR as f64) as usize).map(|_| s.render().0 as f64).collect()
+    };
+    let (alone, both) = (ring(60, 300.0, 0.5), ring(67, 500.0, 0.5));
+    let awake = level(&alone[480..4320], 300.0);
+    let asleep = |x: &[f64]| [300.0, 500.0].iter().all(|&hz| level(&x[7200..], hz) < 1e-3 * awake);
+    assert!(asleep(&alone), "after 100 ms");
+    let again = level(&both[480..4320], 300.0);
+    assert!((again / awake - 1.0).abs() < 0.02, "{again} of {awake}");
+    assert!(asleep(&both), "and once more");
+}
+
 #[test]
 fn a_knob_turns_and_stops_at_its_ends() {
     let mut s = synth("loud = 0.5 0..1\nout = sine(pitch)*loud");
