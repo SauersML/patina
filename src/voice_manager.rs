@@ -3211,6 +3211,11 @@ impl VoiceManager {
         }
     }
 
+    /// Has a note begun on this engine, on any channel?
+    pub(crate) fn has_sounded(&self) -> bool {
+        !self.sounded.is_empty()
+    }
+
     /// A guitar or a violin plays on `channel` (`ChannelMix::strokes`).
     fn plays_strokes(&mut self, channel: u16) {
         for ch in [Some(channel), bus_of(&self.buses, channel)].into_iter().flatten() {

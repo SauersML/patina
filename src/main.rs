@@ -90,7 +90,7 @@ struct Order {
     keys: Option<String>,
     /// Go on with the song's new text whenever its file is saved.
     watch: bool,
-    /// The window is the song.
+    /// The window is the song, and it stands still until Space plays it.
     surface: bool,
 }
 
@@ -120,11 +120,14 @@ impl Order {
             .map(|names| patina::keys::twins(&mut song, names).map_err(|e| format!("--keys {e}")))
             .transpose()?
             .unwrap_or_default();
-        let relay = (!osc).then(|| {
+        let mut relay = (!osc).then(|| {
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
             patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
-        let player = song::Player::new(&mut engine, song);
+        let player = match relay.as_mut().filter(|_| self.surface) {
+            Some(relay) => relay.stand(&mut engine, song),
+            None => song::Player::new(&mut engine, song),
+        };
         for sound in &sounds {
             println!("Keys: {}", sound.offer.name);
             if let Some(caution) = sound.offer.caution {
@@ -503,8 +506,10 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     // (before the audio callback has the relay)
     let line = deck.as_ref().and_then(|(_, relay)| Some(relay.as_ref()?.line()));
     let (mut line, mut read, mut song) = (line, read, None);
-    if let Some(path) = order.song.as_deref().filter(|_| order.surface) {
-        song = Some(surface::Page::open(path, Arc::clone(&booth), line.take())?);
+    if order.surface {
+        if let Some((path, line)) = order.song.as_deref().zip(line.take()) {
+            song = Some(surface::Page::open(path, Arc::clone(&booth), line)?);
+        }
         read = None;
     }
     let tuner = order.song.as_deref().zip(read).and_then(|(path, read)| {
@@ -1014,8 +1019,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if watch && (song_path.is_none() || osc.is_some()) {
         return Err("--watch follows a song that plays, without --osc: --play <song> --watch".into());
     }
-    if surface && song_path.is_none() {
-        return Err("--surface shows a song: patina <song> --surface".into());
+    if surface && (song_path.is_none() || osc.is_some()) {
+        return Err("--surface shows a song and plays it, without --osc: patina <song> --surface".into());
     }
     if patch.is_some() && song_path.is_none() {
         return Err("--patch voices a MIDI file: --play <file.mid> --patch NAME".into());
@@ -1257,6 +1262,60 @@ mod tests {
             booth.song().is_some()
         };
         assert_eq!([false, true].map(on_the_page), [true, true]);
+    }
+
+    /// A song that opens as a surface makes no sound at all, whoever writes in its file and
+    /// however its chorus hisses, until a hand strikes a note. Space plays it.
+    #[test]
+    fn the_surface_opens_silent() {
+        use super::*;
+        const SONG: &str = "bpm 120\nautomate chorus_mix\n0.5\ntrack organ additive release=0.05\n(A3:4)x16\n";
+        let path = std::env::temp_dir().join(format!("patina-opens-silent-{}.song", std::process::id()));
+        std::fs::write(&path, SONG).unwrap();
+        let open = || {
+            let song = Some(path.to_string_lossy().into_owned());
+            let order = Order { song, patch: None, keys: None, watch: true, surface: true };
+            let (vm, deck, _) = order.set_up(48_000.0, false).unwrap();
+            let deck = deck.unwrap();
+            let line = deck.1.as_ref().unwrap().line();
+            (Mutex::new(vm), deck, line)
+        };
+        let (booth, mut speaker) = booth::open(48_000.0, Arc::default());
+        let (bell, mut seen) = (Doorbell::default(), None);
+        // as fast as a sound card asks, for so many hundredths of a second
+        let mut loudest = |vm: &Mutex<VoiceManager>, deck: &mut Deck, hundredths: usize| {
+            let mut most = 0.0f32;
+            for _ in 0..hundredths {
+                let mut block = [0.0f32; 2 * 480];
+                write_data(&mut block, 2, vm, Some(&mut *deck), None, None, &mut speaker, &bell, &mut seen);
+                most = block.iter().fold(most, |most, x| most.max(x.abs()));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            most
+        };
+
+        let (vm, mut deck, line) = open();
+        assert_eq!(loudest(&vm, &mut deck, 50), 0.0);
+        std::fs::write(&path, SONG.replace("A3", "C4")).unwrap();
+        assert_eq!(loudest(&vm, &mut deck, 100), 0.0, "somebody has saved the file");
+        line.say(SONG.replace("A3", "D4"), None);
+        assert_eq!(loudest(&vm, &mut deck, 100), 0.0, "a text has started it");
+        assert!(line.answer().is_some_and(|said| said.is_err()));
+        // (its hiss comes with the first note)
+        let organ = song::load_song(&path.to_string_lossy()).unwrap().tracks[0].1;
+        vm.lock().note_on_channel(57, 0.8, organ);
+        assert!(loudest(&vm, &mut deck, 30) > 3e-3, "the hand strikes a note");
+        vm.lock().note_off_channel(57, organ);
+        assert!(booth.song().unwrap() > 32.0, "it isn't where it stood");
+
+        let (vm, mut deck, line) = open();
+        assert_eq!(loudest(&vm, &mut deck, 10), 0.0);
+        line.say(SONG.to_string(), Some(4.0));
+        let heard = (0..40).any(|_| loudest(&vm, &mut deck, 25) > 3e-3);
+        loudest(&vm, &mut deck, 20);
+        assert!(heard && line.answer() == Some(Ok(())), "Space plays nothing");
+        assert!((4.0..20.0).contains(&deck.0.place()), "{}", deck.0.place());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

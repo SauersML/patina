@@ -1990,6 +1990,16 @@ impl Player {
         Player { lead_in: 0, frame, ..Player::new(vm, song) }
     }
 
+    /// One whose song is over before it has begun: its sounds are there for the hands,
+    /// as it sets them at its downbeat, and nothing plays them.
+    pub(crate) fn still(vm: &mut VoiceManager, song: Song) -> Self {
+        let mut player = Player::new(vm, song);
+        player.events.retain(|e| e.time <= 0.0 && crate::keys::is_a_setting(&e.kind));
+        player.frame = (player.end * player.sample_rate) as u64 + 1;
+        player.lead_in = 0;
+        player
+    }
+
     /// How many samples of the song have been asked for.
     pub fn frame(&self) -> u64 {
         self.frame
