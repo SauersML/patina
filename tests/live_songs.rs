@@ -1015,14 +1015,14 @@ fn what_the_songs_file_never_had_is_not_taken_out_there() {
     assert_eq!(next.aside().iter().map(|aside| aside.by.as_str()).collect::<Vec<_>>(), ["lark.1"]);
 }
 
-/// Somebody writes a line of comment, or something else in one that is there. Gives back
-/// both.
+/// Somebody writes a line of comment, or something else in one that is there, or takes one
+/// out. Gives back both.
 fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
     let text = song.text().to_string();
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let n = at % (lines.len() + 1);
-    let new = format!("# m{mark:05}\n");
     let old = lines.get(n).filter(|line| line.starts_with("# m") && at % 3 > 0).unwrap_or(&"");
+    let new = if !old.is_empty() && at % 3 == 1 { String::new() } else { format!("# m{mark:05}\n") };
     let start = lines[..n].concat().len();
     song.edit(song.version(), &[splice(start, old, &new)]).unwrap().unwrap();
     [old.to_string(), new]
@@ -1093,15 +1093,19 @@ fn what_a_killed_program_had_not_heard_stays() {
         whole += usize::from(aside.contains("# newt"));
         // (what was changed once more by Newt is in the file no more)
         let is_aside = |line: &String| aside.contains(line.trim_start_matches("# ").trim_end());
-        let new = unheard.iter().map(|[_, new]| new).filter(|new| file.contains(*new) && !is_aside(new));
+        let wrote = || unheard.iter().map(|[_, new]| new).filter(|new| !new.is_empty());
+        let new = wrote().filter(|new| file.contains(*new) && !is_aside(new));
         let old = lines(&now).into_iter().filter(|line| !unheard.iter().any(|[old, _]| old == line));
         let there = lines(newt.text());
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
+        // (and nothing that somebody has taken out stands there again)
+        let was = lines(&now);
+        let back: Vec<_> = there.iter().filter(|line| !was.contains(line) && !wrote().any(|new| new == *line)).collect();
         let twice = there.iter().any(|line| line.starts_with('#') && there.iter().filter(|it| *it == line).count() > 1);
-        if !lost.is_empty() || twice {
+        if !lost.is_empty() || !back.is_empty() || twice {
             let short = |text: &str| text.replace('\n', "|").replace("# ", "");
             let (file, now, is) = (short(&file), short(&now), short(newt.text()));
-            bad.push(format!("{n}: lost {lost:?}, the file {file} the song {now} and then {is} set aside {aside:?}"));
+            bad.push(format!("{n}: lost {lost:?}, back {back:?}, the file {file} the song {now} and then {is} set aside {aside:?}"));
         }
     }
     println!("{told} files said something that nobody remembered, {whole} of them were set aside");
