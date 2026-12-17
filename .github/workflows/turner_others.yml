@@ -1,0 +1,30 @@
+# Lab only, not for main. page-turner: the others, seen (src/surface/others.rs), its tests and a few pictures.
+name: lab the others seen
+on:
+  push:
+    branches: ["lab/turner-others-*"]
+permissions:
+  contents: read
+concurrency:
+  group: lab-turner-others
+  cancel-in-progress: true
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - run: OUT=$RUNNER_TEMP/out bash .github/lab/others.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: out
+          path: ${{ runner.temp }}/out
+          retention-days: 7
