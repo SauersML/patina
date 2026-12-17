@@ -216,7 +216,7 @@ mod tests {
     #[test]
     fn a_late_lane_begins_every_round_anew() {
         let song = round(
-            "bpm 120\nround 2 bars\ntrack a patch=init cutoff=700\nA3:4 A3:4 C4:4\nautomate a.cutoff\n>4 3000\n",
+            "bpm 120\nround 2 bars\ntrack a patch=init\nA3:4 A3:4 C4:4\nautomate a.cutoff\n>4 3000\n",
         );
         let at = |secs: f64| {
             let on = song.events.iter().filter(|e| e.time <= secs + 1e-9);
@@ -226,7 +226,9 @@ mod tests {
             };
             on.filter_map(of).last()
         };
-        assert_eq!((at(0.0), at(3.0), at(4.0), at(7.0)), (Some(700.0), Some(3000.0), Some(700.0), Some(3000.0)));
+        let own = Param::Cutoff.read(&song.channels[0]);
+        assert!(own.is_some() && own != Some(3000.0));
+        assert_eq!((at(0.0), at(3.0), at(4.0), at(7.0)), (own, Some(3000.0), own, Some(3000.0)));
         assert!(!song.events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { note: 60, .. })));
     }
 
