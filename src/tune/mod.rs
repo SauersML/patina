@@ -22,6 +22,7 @@
 //               melody on the track, or an edit), how much of the drift
 //               and vibrato to keep, the transition into it, formant,
 //               gain, where it starts and ends in the output
+//   meant.rs    which note was meant, and the notes to look at first
 //   resynth.rs  TD-PSOLA on the take's own periods: new pitch curve and
 //               time map, the throat kept
 //   check.rs    the result re-tracked and measured against the plan
@@ -45,6 +46,7 @@ pub mod check;
 pub mod chords;
 pub mod cli;
 pub mod desk;
+pub mod meant;
 pub mod notes;
 pub mod pyin;
 pub mod resynth;

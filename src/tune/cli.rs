@@ -11,7 +11,7 @@
 //                                              before/after and the checks
 
 use super::{
-    analyze, check, chords, correct, mono_of, note_table, parse_grid, plan, Corrected, NoteSettings,
+    analyze, check, chords, correct, meant, mono_of, note_table, parse_grid, plan, Corrected, NoteSettings,
     Request, Scale,
 };
 
@@ -201,6 +201,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         let beat = bpm.map(|b| move |t: f64| at + t * b / 60.0);
         let beat_ref: Option<&dyn Fn(f64) -> f64> = beat.as_ref().map(|f| f as &dyn Fn(f64) -> f64);
         print!("{}", note_table(&an, beat_ref));
+        print!("{}", meant::report(&an.notes, req.scale.as_ref()));
         if !asked && out.is_none() {
             return Ok(());
         }
@@ -301,6 +302,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             print!("{}", chords::take::report(an, &r.corrected));
         } else {
             print!("{}", note_table(an, Some(&beat)));
+            print!("{}", meant::report(&an.notes, v.request.scale.as_ref()));
         }
         if checks && !v.request.chords {
             let c = check::run(an, &r.corrected, &r.take.left, &r.take.right);
