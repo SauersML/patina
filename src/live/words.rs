@@ -6,6 +6,13 @@
 // takes the space beside it too. Whole lines may come and go by themselves:
 // two new tracks at the end of a song are no quarrel. Nor are two steps of
 // one drum row.
+//
+// One hand may give a note its pitch and another its length. But if both give
+// it a length, or one puts a note where the other took the space away, then
+// both changes fit and nobody can read what comes out. So a word that several
+// edits have put together has to be a whole one (`broken` says if it isn't), or
+// the later edit is set aside. What somebody mistypes alone is no such case:
+// all of a broken word is their own change.
 
 use crate::hand::Splice;
 use std::ops::Range;
@@ -22,6 +29,82 @@ fn letter(c: char) -> bool {
     !c.is_whitespace() && !"()[]{}<>|:=,@".contains(c)
 }
 
+/// Part of a note with all that belongs to it, as in `C4>G3:1@0.5`, or of another word.
+pub(super) fn in_word(c: char) -> bool {
+    !c.is_whitespace() && !"()[]{}|,".contains(c)
+}
+
+/// The word at this place, if it is none that a song can have. It comes with what it
+/// leans on: the bracket or bar before it, the space where a length has no note, and
+/// what is behind a glide to nowhere.
+pub(super) fn broken(text: &str, at: usize) -> Option<Range<usize>> {
+    let from = text[..at].trim_end_matches(in_word).len();
+    let to = text.len() - text[at..].trim_start_matches(in_word).len();
+    let word = &text[from..to];
+    if word.is_empty() {
+        return None;
+    }
+    let before = text[..from].chars().next_back();
+    let leans = before.filter(|c| ")]}|".contains(*c) || word.starts_with([':', '@']));
+    let behind = text[to..].chars().next().filter(|_| word.len() > 1 && word.ends_with('>'));
+    let len = |c: Option<char>| c.map_or(0, char::len_utf8);
+    let meet = text[..at].ends_with(letter) && text[at..].starts_with(letter) && !steps(text, &(at..at), "");
+    (meet || behind.is_some() || !whole(leans, word)).then(|| from - len(leans)..to + len(behind))
+}
+
+/// What stands there now instead of `old`, without the space around it if that had none.
+pub(super) fn inside(text: &str, at: Range<usize>, old: &str) -> Range<usize> {
+    let now = &text[at.clone()];
+    if now.trim().is_empty() {
+        return at;
+    }
+    let left = if old.starts_with(char::is_whitespace) { 0 } else { now.len() - now.trim_start().len() };
+    let right = if old.ends_with(char::is_whitespace) { 0 } else { now.len() - now.trim_end().len() };
+    at.start + left..at.end - right
+}
+
+/// Where to put this once more, now that others have changed the text beside it, and how:
+/// my length in the place of theirs, and my note beside theirs with a space between.
+pub(super) fn beside(text: &str, mut at: Range<usize>, new: &str) -> (Range<usize>, String) {
+    let marks = [':', '@', '>'];
+    let mut new = new.to_string();
+    let then = |at: &Range<usize>, new: &str| [&text[..at.start], new, &text[at.end..]].concat();
+    let word = text[..at.start].trim_end_matches(in_word).len();
+    if word < at.start && broken(&then(&at, &new), at.start).is_some() {
+        let theirs = text[word..at.start].find(marks);
+        match theirs.filter(|_| new.starts_with(marks)) {
+            Some(theirs) => at.start = word + theirs,
+            None => new.insert(0, ' '),
+        }
+    }
+    let rest = &text[at.end..];
+    let joins = new.ends_with(in_word) && rest.starts_with(in_word);
+    if joins && broken(&then(&at, &new), at.start + new.len()).is_some() {
+        if rest.starts_with(marks) {
+            at.end += rest.find(|c: char| !in_word(c)).unwrap_or(rest.len());
+        } else {
+            new.push(' ');
+        }
+    }
+    (at, new)
+}
+
+/// Can this be a word of a song, behind this bracket, bar or space? A note has one
+/// length, one velocity and one glide, a rest has no glide and a jump none of them.
+fn whole(before: Option<char>, word: &str) -> bool {
+    let marks = [':', '@', '>'];
+    let suffix = matches!(before, Some(']' | '}'));
+    if before == Some(')') {
+        return !word.contains(marks);
+    }
+    if !suffix && word.starts_with(marks) {
+        return word.len() == 1 || word.starts_with('>') && !word[1..].contains(marks);
+    }
+    let rest = !suffix && matches!(word.split(marks).next(), Some("R" | "r" | "."));
+    let late = word.find('@').zip(word.find(':')).is_some_and(|(at, colon)| at < colon);
+    marks.iter().all(|c| word.matches(*c).count() < 2) && !late && !(rest && word.contains('>'))
+}
+
 /// What the splices change, or None if the text says something else there.
 pub(super) fn changes(text: &str, splices: &[Splice]) -> Option<Vec<Change>> {
     let mut all: Vec<Change> = Vec::new();
@@ -34,14 +117,22 @@ pub(super) fn changes(text: &str, splices: &[Splice]) -> Option<Vec<Change>> {
         done = end;
         all.extend(differences(&s.old, &s.new).into_iter().map(|(r, new)| (s.at + r.start..s.at + r.end, new)));
     }
+    let then = put(text, &all);
     let mut i = 0;
     while i < all.len() {
         let (left, right) = growth(text, &all[i].0, &all[i].1);
-        let (from, to) = (all[i].0.start - left, all[i].0.end + right);
-        if i > 0 && from <= all[i - 1].0.end {
+        // A broken word is all mine, or belongs to one change with the next
+        let start = all[..i].iter().fold(all[i].0.start, |at, (range, new)| at + new.len() - range.len());
+        let (over, under) = overhang(&then, start..start + all[i].1.len());
+        let last = i.checked_sub(1).map_or(0, |i| all[i].0.end);
+        let next = all.get(i + 1).map_or(text.len(), |(range, _)| range.start);
+        let from = all[i].0.start - left.max(over.min(all[i].0.start - last));
+        let to = all[i].0.end + right.max(under.min(next - all[i].0.end));
+        let (left, right) = (all[i].0.start - from, to - all[i].0.end);
+        if i > 0 && from <= last {
             i -= 1;
             join(text, &mut all, i);
-        } else if i + 1 < all.len() && to >= all[i + 1].0.start {
+        } else if i + 1 < all.len() && (to >= next || half_a_chord(text, &all[i], next)) {
             join(text, &mut all, i);
         } else if left + right > 0 {
             let (range, new) = &all[i];
@@ -52,6 +143,40 @@ pub(super) fn changes(text: &str, splices: &[Splice]) -> Option<Vec<Change>> {
     }
     all.retain(|(range, new)| text[range.clone()] != **new);
     Some(all)
+}
+
+/// The text with these changes.
+fn put(text: &str, all: &[Change]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (range, new) in all {
+        out.push_str(&text[done..range.start]);
+        out.push_str(new);
+        done = range.end;
+    }
+    out + &text[done..]
+}
+
+/// How far the broken words that a change has a part in reach beyond it.
+fn overhang(text: &str, own: Range<usize>) -> (usize, usize) {
+    let (mut over, mut under) = (0, 0);
+    for word in [own.start, own.end].into_iter().filter_map(|at| broken(text, at)) {
+        if word.start < own.end && own.start < word.end {
+            over = over.max(own.start.saturating_sub(word.start));
+            under = under.max(word.end.saturating_sub(own.end));
+        }
+    }
+    (over, under)
+}
+
+/// Whether this makes or undoes one end of a chord, and the other end is on the same
+/// line. Whoever does that claims all the chord: a rest or a jump can't be in one.
+fn half_a_chord(text: &str, (range, new): &Change, next: usize) -> bool {
+    open_chords(new) != open_chords(&text[range.clone()]) && !text[range.end..next].contains('\n')
+}
+
+fn open_chords(s: &str) -> isize {
+    s.matches('[').count() as isize - s.matches(']').count() as isize
 }
 
 /// Make one change of `i` and the next, with what stands between them.
