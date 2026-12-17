@@ -386,7 +386,7 @@ impl Page {
             self.broken = None;
             return true;
         }
-        let new = match Hand::read(&text, self.path.parent()) {
+        let new = match self.hand.again(&text) {
             Ok(new) => new,
             Err(e) => {
                 self.broken = Some(format!("The file can't be read right now: {e}"));
@@ -546,7 +546,7 @@ impl Page {
             from.pop();
             return Err("that place has changed since, so it stays as it is".into());
         };
-        let hand = Hand::read(&text, self.path.parent())?;
+        let hand = self.hand.again(&text)?;
         desk::write(&self.path, &text)?;
         // (it is off the pile once it is in the file)
         to.extend(from.pop().map(|splices| back(&splices)));

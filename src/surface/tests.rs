@@ -1,5 +1,5 @@
 use super::*;
-use crate::tune::booth;
+use crate::tune::{booth, cli};
 use eframe::egui::{Event, FullOutput, MouseWheelUnit, PointerButton, RawInput, Vec2};
 
 const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(1200.0, 700.0) };
@@ -588,6 +588,33 @@ fn two_can_write_in_one_song() {
     let down = player.up(-1.0);
     player.drag(at, down);
     assert_eq!(file.text(), "track keys\nH4");
+}
+
+/// A recording the song names is opened once, whoever writes in the song after that.
+#[test]
+fn a_recording_stays_open() {
+    let file = File::new("tape", SONG);
+    let tape = [0.1; 4410];
+    cli::write_wav(file.0.join("tape.wav").to_str().unwrap(), &tape, &tape, 44_100).unwrap();
+    let song = format!("{SONG}track tape sample=tape.wav root=C3\nC3:1\n");
+    file.write(&song);
+    let mut player = Player::new(file.page());
+    let tape = |player: &Player| Arc::clone(&player.page.hand.song.samplers.last().unwrap().data);
+    let opened = tape(&player);
+
+    let theirs = song.replace("C3:1", "D3:1");
+    file.write(&theirs);
+    player.look();
+    assert_eq!(player.page.hand.text, theirs);
+    assert!(Arc::ptr_eq(&opened, &tape(&player)), "opened again for their change");
+
+    let at = player.note(18.0, 69.0).center();
+    let down = player.up(-2.0);
+    player.drag(at, down);
+    assert_ne!(file.text(), theirs);
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), theirs);
+    assert!(Arc::ptr_eq(&opened, &tape(&player)), "opened again for Cmd-Z");
 }
 
 #[test]
