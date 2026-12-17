@@ -412,6 +412,9 @@ struct Visit {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Does {
+    /// Has just opened it: the song stands still.
+    Looks,
+    /// Presses Space at its beginning.
     Listens,
     /// Pulls a note up and holds it.
     Pulls,
@@ -419,8 +422,8 @@ enum Does {
     LetsGo,
 }
 
-/// The Long Way Home as a surface, while it plays its first bars. Somebody else has
-/// just written three notes in the lead.
+/// The Long Way Home as a surface. Somebody else has just written three notes in the
+/// lead.
 fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, visit: Visit) {
     use egui::{Event, Modifiers, MouseWheelUnit, PointerButton::Primary};
     let dir = std::env::temp_dir().join("patina-looking-glass");
@@ -431,12 +434,12 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     assert!(text.contains(theirs), "the song has changed");
     std::fs::write(&file, text.replace(theirs, "C5:1@0.9 R:0.5 B4:1@0.85 R:1 G4:2.5@0.9")).expect("write the song");
     let (booth, speaker) = booth::open(RATE, Default::default());
-    let page = surface::Page::open(&file.to_string_lossy(), booth, None).expect("a song that loads");
 
     let mut engine = VoiceManager::new(RATE, 10);
     let read = patina::song::load_song_with_patch(&file.to_string_lossy(), None).expect("a song that loads");
-    let mut player = patina::song::Player::new(&mut engine, read);
-    player.cue().store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut relay = patina::watch::follow(&file.to_string_lossy(), None, None, &read, &[], RATE, 10);
+    let mut player = relay.stand(&mut engine, read);
+    let page = surface::Page::open(&file.to_string_lossy(), booth, relay.line()).expect("a song that loads");
     let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
@@ -450,6 +453,7 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     let x = 92.0 + beat * (size[0] - 132.0) / 192.0;
     let there = 0.5 * (92.0 + size[1] - 36.0 - 6.0 * wide) + (lane as f32 + 0.5) * wide;
     let (y, found, since) = (Cell::new(there - 90.0), Cell::new(false), Cell::new(None));
+    let asked = Cell::new(false);
     let events = |n: usize| {
         if n == 12 {
             std::fs::write(&file, &text).expect("write the song");
@@ -459,6 +463,11 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
             return vec![];
         }
         let notch = || Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::NONE };
+        if n < 2 && hand == Does::Listens {
+            let key = Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            asked.set(n == 1);
+            return if n == 0 { vec![Event::PointerMoved(pos2(93.0, there))] } else { vec![key] };
+        }
         if n < 20 + closer {
             return if n < 20 { vec![Event::PointerMoved(pos2(x, there))] } else { vec![notch()] };
         }
@@ -491,11 +500,24 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
             let mut vm = vm.lock();
             for _ in 0..(RATE / FPS) as usize {
                 player.step(&mut vm);
-                vm.render_next();
+                let out = vm.render_next();
+                relay.cross(&mut player, &mut vm, out);
             }
             speaker.meet(&mut vm, &mut player);
         }
         ui.update(ctx);
+        if asked.take() {
+            // (a picture doesn't wait until the song has been made ready)
+            let (mut vm, was) = (vm.lock(), player.place());
+            while player.place() >= was {
+                for _ in 0..480 {
+                    player.step(&mut vm);
+                    let out = vm.render_next();
+                    relay.cross(&mut player, &mut vm, out);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
         found.set(ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Grab);
     });
 }
@@ -650,7 +672,7 @@ fn main() {
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
-    let whole = Visit { closer: 0, lane: 0, beat: 0.0, hand: Does::Listens };
+    let whole = Visit { closer: 0, lane: 0, beat: 0.0, hand: Does::Looks };
     let lead = Visit { closer: 13, lane: 0, beat: 101.0, hand: Does::Pulls };
     song(&dir.join("song-far@2x.png"), camera.as_mut(), live, WINDOW, 2.0, whole);
     song(&dir.join("song-closer.png"), camera.as_mut(), live, WINDOW, 1.0, Visit { closer: 5, ..lead });
