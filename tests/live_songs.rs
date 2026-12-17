@@ -7,7 +7,7 @@
 //! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
 
 use patina::hand::{put, Hand, Splice};
-use patina::live::{hash, new_name, LONGEST_LINE, Refused, Song};
+use patina::live::{hash, new_name, Aside, Refused, Song, LONGEST_LINE};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -1034,7 +1034,7 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
 /// Newt's program had read, but not told anybody yet.
 #[test]
 fn what_a_killed_program_had_not_heard_stays() {
-    let (mut told, mut bad) = (0, Vec::new());
+    let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
     for n in 0..300 {
         let names = ["file.1", "newt.1", "wren.1", "lark.1"];
         let mut room = Room::new(names.map(|name| open(name, BASS)).into(), n);
@@ -1087,7 +1087,10 @@ fn what_a_killed_program_had_not_heard_stays() {
         newt.outside_left(&file, stood).unwrap();
         told += 1;
         let lines = |text: &str| text.split_inclusive('\n').map(str::to_string).collect::<Vec<_>>();
-        let aside: String = newt.aside().into_iter().map(|aside| aside.wanted).collect();
+        // (a save that didn't fit in one place is set aside with all it has)
+        let all_of = |aside: Aside| aside.puts.into_iter().map(|put| put.new).chain(aside.lost).chain([aside.wanted]);
+        let aside: String = newt.aside().into_iter().flat_map(all_of).collect();
+        whole += usize::from(aside.contains("# newt"));
         // (what was changed once more by Newt is in the file no more)
         let is_aside = |line: &String| aside.contains(line.trim_start_matches("# ").trim_end());
         let new = unheard.iter().map(|[_, new]| new).filter(|new| file.contains(*new) && !is_aside(new));
@@ -1096,12 +1099,16 @@ fn what_a_killed_program_had_not_heard_stays() {
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
         let twice = there.iter().any(|line| line.starts_with('#') && there.iter().filter(|it| *it == line).count() > 1);
         if !lost.is_empty() || twice {
-            bad.push(format!("{n}: {lost:?} lost, the file said\n{file}the song\n{now}and now\n{}", newt.text()));
+            let short = |text: &str| text.replace('\n', "|").replace("# ", "");
+            let (file, now, is) = (short(&file), short(&now), short(newt.text()));
+            bad.push(format!("{n}: lost {lost:?}, the file {file} the song {now} and then {is} set aside {aside:?}"));
         }
     }
-    println!("{told} files said something that nobody remembered");
+    println!("{told} files said something that nobody remembered, {whole} of them were set aside");
     assert!(told > 100, "only {told} files said something new");
-    assert!(bad.is_empty(), "{} of {told}: {}", bad.len(), bad[..bad.len().min(3)].join("\n"));
+    assert!(whole * 20 < told, "{whole} of {told} were set aside");
+    bad.sort_by_key(String::len);
+    assert!(bad.is_empty(), "{} of {told}, the shortest:\n{}", bad.len(), bad[..bad.len().min(3)].join("\n"));
 }
 
 /// It has been saved so often since that whole copies of it all would be too
