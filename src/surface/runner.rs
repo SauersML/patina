@@ -88,7 +88,8 @@ impl Runner {
         let (done, came) = channel();
         let holds: Arc<Mutex<Option<String>>> = Arc::default();
         let window: Arc<OnceLock<egui::Context>> = Arc::default();
-        let rang: Arc<AtomicBool> = Arc::default();
+        // (somebody may have come before the bell hung there)
+        let rang = Arc::new(AtomicBool::new(true));
         let (bell, rings) = (Arc::clone(&window), Arc::clone(&rang));
         house.on_news(move || {
             rings.store(true, Ordering::Release);

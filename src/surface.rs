@@ -1090,8 +1090,9 @@ impl Page {
         // (or a round is over, and the next one begins)
         let begins = self.hand.song.clock.round.is_some() && (view.from..right).contains(&before) && now < view.from;
         if self.drag.is_none() && (goes_on || begins) && self.closer > 0.0 {
-            self.from = now - LEFT as f64 / view.zoom;
-            self.goal = None;
+            let mut along = *view;
+            along.go(now - LEFT as f64 / view.zoom, self.top, self.loose, &self.score);
+            (self.from, self.goal) = (along.from, None);
         }
     }
 

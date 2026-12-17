@@ -52,12 +52,14 @@ struct Player {
     file: PathBuf,
     time: f64,
     keys: Modifiers,
+    /// What stands in the file now can't be read.
+    torn: bool,
 }
 
 impl Player {
     fn new(file: &File) -> Player {
         let (page, file) = (file.page(), file.path());
-        let mut player = Player { ctx: egui::Context::default(), page, file, time: 0.0, keys: Modifiers::NONE };
+        let mut player = Player { ctx: egui::Context::default(), page, file, time: 0.0, keys: Modifiers::NONE, torn: false };
         player.frame(vec![]);
         player
     }
@@ -108,7 +110,8 @@ impl Player {
         let (lane, body) = found.unwrap_or_else(|| panic!("no {key} on beat {beat}"));
         self.page.closer = paint::closest(SCREEN, self.page.score.end) - 1.4;
         let near = View::new(SCREEN, self.page.extent, self.page.closer, 1.0);
-        (self.page.from, self.page.top) = (beat - 3.0, 350.0 - lane as f32 * near.lane);
+        // (as if nobody had looked yet, so that it is a place in the song)
+        (self.page.from, self.page.top, self.page.seen) = (beat - 3.0, 350.0 - lane as f32 * near.lane, None);
         self.view().around(&self.page.score.bands[lane], lane, &body)
     }
 
@@ -173,7 +176,8 @@ impl Player {
             let (page, news) = (&self.page, self.page.house.news(0));
             let there = !page.runner.is_out() && news.version == page.looked && news.text == page.hand.text;
             let file = std::fs::read_to_string(&self.file).is_ok_and(|text| text == news.text);
-            if there && if news.broken.is_some() { page.broken.is_some() } else { file && page.broken.is_none() } {
+            let known = [news.broken.is_some(), page.broken.is_some()] == [self.torn; 2];
+            if there && known && (file || self.torn) {
                 return;
             }
             assert!(since.elapsed() < Duration::from_secs(10), "it never came: {}", news.text);
@@ -284,6 +288,7 @@ fn a_band_stays_where_it_lies() {
     assert_eq!(high(&player.view(), band, 4.0, 57.0), in_hand);
     assert_eq!(high(&player.view(), band, 5.0, 64.0), before);
 
+    player.press(Modifiers::COMMAND, Key::Z);
     let far = SONG.replace("(C4:1", "(C6:1").replace("[E4 G4]", "[E6 G6]").replace("A4:1", "A6:1");
     file.write(&far);
     player.look();
@@ -552,6 +557,7 @@ fn two_can_write_in_one_song() {
     // does meanwhile is there when it can be read again
     let torn = without.replace("(B4:1", "(H4:1");
     file.write(&torn);
+    player.torn = true;
     player.look();
     assert!(player.find("The file can't be read right now").is_some());
     let at = player.note(18.0, 69.0).center();
@@ -559,6 +565,7 @@ fn two_can_write_in_one_song() {
     player.drag(at, down);
     assert_eq!((file.text(), player.page.hand.text.clone()), (torn, without.replace("A4:1 R:1", "G#4:1 R:1")));
     file.write(&without.replace("(B4:1", "(C4:1"));
+    player.torn = false;
     player.look();
     assert_eq!(file.text(), without.replace("A4:1 R:1", "G#4:1 R:1").replace("(B4:1", "(C4:1"));
     assert_eq!(player.find("The file can't be read right now"), None);
