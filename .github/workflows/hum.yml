@@ -41,4 +41,4 @@ jobs:
           target/release/examples/humming avp
       - name: Tests
         if: always()
-        run: cargo test --release --no-default-features --lib -- hum:: hand::
+        run: "cargo test --release --no-default-features --lib -- hum:: hand::"
