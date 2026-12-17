@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::Arc;
 
 fn read(song: &str) -> Result<Hand, String> {
     Hand::read(song, None)
@@ -382,4 +383,47 @@ fn somebody_elses_text_is_left_alone() {
     assert_eq!(put("track a\nC4 E4", &[splice.clone()]).as_deref(), Some("track a\nD4 E4"));
     assert_eq!(put("track a\nG4 E4", &[splice.clone()]), None);
     assert_eq!(put("track", &[splice]), None);
+}
+
+/// A recording is opened again only when its file is another one, and it goes
+/// when the song doesn't name it any more.
+#[test]
+fn recordings_are_kept() {
+    let path = std::env::temp_dir().join("patina-kept-recording-test.wav");
+    let write = |frames: u32| {
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + 2 * frames).to_le_bytes());
+        wav.extend(b"WAVEfmt \x10\0\0\0\x01\0\x01\0");
+        wav.extend(44_100u32.to_le_bytes());
+        wav.extend(88_200u32.to_le_bytes());
+        wav.extend(b"\x02\0\x10\0data");
+        wav.extend((2 * frames).to_le_bytes());
+        wav.resize(44 + 2 * frames as usize, 40);
+        std::fs::write(&path, wav).unwrap();
+    };
+    let keys = "bpm 120\ntrack keys\nC4:1 R:1\n";
+    let tape = format!("sample={} root=C3", path.display());
+    let text = format!("{keys}track a {tape}\nC3:1\ntrack b {tape} bits=12 rate=26040\nC3:1\n");
+    let same = |a: &Hand, b: &Hand| {
+        [0, 1].map(|k| Arc::ptr_eq(&a.song.samplers[k].data, &b.song.samplers[k].data))
+    };
+
+    write(4410);
+    let hand = read(&text).unwrap();
+    let moved = hand.edit(0, Edit::Longer(0.5)).unwrap().hand;
+    assert_eq!(same(&hand, &moved), [true, true]);
+    assert_eq!(same(&hand, &read(&text).unwrap()), [false, false], "read anew");
+    let coarser = hand.again(&text.replace("bits=12", "bits=8")).unwrap();
+    assert_eq!(same(&hand, &coarser), [true, false]);
+
+    write(8820);
+    let longer = moved.edit(0, Edit::Longer(0.25)).unwrap().hand;
+    assert_eq!(same(&moved, &longer), [false, false]);
+    assert_eq!(longer.song.samplers[0].data.frames(), 8820);
+
+    let tapes = [0, 1].map(|k| Arc::downgrade(&longer.song.samplers[k].data));
+    let without = longer.again(keys).unwrap();
+    drop(longer);
+    assert!(tapes.iter().all(|t| t.upgrade().is_none()), "nothing piles up");
+    assert!(without.song.samplers.is_empty());
 }
