@@ -20,11 +20,11 @@ BEAT = 60 / BPM
 THINK, MARGIN = 30, 1.0             # seconds
 BACK, LAST = 45, 48                 # the first sentence comes back, and all finish it
 LAST_ASK = 37                       # no sentence begins later
-PLAYERS = {
-    "keys": ("a small felt piano", "strike it again in every bar, softly"),
-    "bow": ("a cello", "one long bow"),
-    "wood": ("tuned wooden bars", "quiet eighths under everybody else"),
-    "low": ("a deep bass", "one long note"),
+PLAYERS = {                         # from, to
+    "keys": ("A1", "C7"),
+    "bow": ("C2", "A5"),
+    "wood": ("A3", "C7"),
+    "low": ("C1", "D3"),
 }
 HEAD = """\
 bpm 64
@@ -41,7 +41,7 @@ track wood modal=bar vel=0.35 reverb_send=0.2
 track low patch=sunbass vel=0.7 gain=2.2
 """
 PITCH = r"[A-G][#b]?-?\d"
-TOKEN = re.compile(rf"(\[[^\]]*\]|{PITCH}(?:>{PITCH})?|R|\.)(?::(\d+\.?\d*|\.\d+))?(.*)$")
+TOKEN = re.compile(rf"(\[[^\]]*\]|{PITCH}(?:>{PITCH})?|R|\.)(?::(\d+\.?\d*|\.\d+))?(@(?:0?\.\d+|1))?$")
 
 
 # ---- the song as text
@@ -70,7 +70,7 @@ def events(body, at):
             raise ValueError(f"{word} is no note. One looks like this: E5:0.5@0.4")
         beats = float(m[2] or 1)
         if m[1] not in ("R", "."):
-            out.append([at, beats, m[1], m[3]])
+            out.append([at, beats, m[1], m[3] or ""])
         at += beats
     return out, at
 
@@ -174,6 +174,19 @@ def begin_on(name, lines):
 
 # ---- playing
 
+def tidy(name, body):
+    """As Patina writes it, and playable on this instrument."""
+    body = re.sub(r"([:@])\.(\d)", r"\g<1>0.\2", " ".join(body.replace("|", " | ").split()))
+    low, high = PLAYERS[name]
+    for _, _, note, _ in events(body, 0)[0]:
+        if note[0] == "[" and name in ("bow", "low"):
+            raise ValueError("this instrument plays one note at a time")
+        for one in re.findall(PITCH, note):
+            if not midi(low) <= midi(one) <= midi(high):
+                raise ValueError(f"{one} is out of reach, you have {low} to {high}")
+    return body
+
+
 def held(name, start, note, rest, until):
     """A last note, held in this instrument's way."""
     step = {"keys": 4, "wood": 0.5}.get(name)
@@ -204,6 +217,7 @@ def cut(evs, at):
 
 def play(name, body, job, text, now):
     """The new text, and what was done. ValueError: why not."""
+    body = tidy(name, body)
     rows, lines, said = text.splitlines(), read(text), sentences(read(text))
     new, kind = [], job[0]
     if kind == "finish":
@@ -235,7 +249,6 @@ def play(name, body, job, text, now):
             raise ValueError("a sentence is three bars with notes, twelve beats, and the fourth stays empty")
         if bar > LAST_ASK:
             raise ValueError("too late for a new sentence")
-        body = " ".join(body.split())
         new += [f">m{b} {body}  # asks" for b in range(bar, bar + ROUND * TIMES, ROUND) if b < BACK]
         if kind == "first":
             new.append(f">m{BACK} {body}  # again")
@@ -341,8 +354,13 @@ def listen(name, wait=100):
             if now and now > beat(BARS + 1):
                 return None, "It's over. Thank you."
             lines = read(text_of("band.song"))
+            here = f.all.setdefault("here", [])
+            if name not in here:
+                here.append(name)
             job = claims.get(name) or turn(name, lines, now, claims, f.all["passed"])
-            if job:
+            if job and len(here) == len(PLAYERS):
+                if name not in claims:
+                    f.all.setdefault("asked", {})[name] = time.time()
                 claims[name] = job
                 return job, tell(name, job, lines, now)
         time.sleep(1)
@@ -358,7 +376,14 @@ def save(name, body):
         if not body.strip():
             f.all["passed"][name] = bar_at(f.now() or 0)
             return "You left it."
-        tally = f.all.setdefault("saves", {"arrived": 0, "late": 0, "again": 0, "never": 0})
+        tally = f.all.setdefault("saves", {"arrived": 0, "late": 0, "again": 0, "never": 0, "changed": 0})
+        act = {"who": name, "job": job, "played": body, "at": f.now(),
+               "thought": round(time.time() - f.all.get("asked", {}).get(name, time.time()), 1)}
+        # (nobody else writes, so the song says what it said after the last save)
+        if f.all.get("said") not in (None, text_of("band.song")):
+            tally["changed"] += 1
+            act["before"], act["found"] = f.all["said"], text_of("band.song")
+        f.all.setdefault("acts", []).append(act)
         for go in range(3):
             path = f.path(name)
             try:
@@ -367,7 +392,9 @@ def save(name, body):
                 tally["never"] += go > 0
                 if not str(why).startswith("too late"):
                     f.all["claims"][name] = job
+                act["not"] = str(why)
                 return f"Not played: {why}."
+            gone = [line for line in text_of(path).splitlines() if line.startswith(">m") and line not in text]
             with open(f"band.{name}.new", "w") as out:
                 out.write(text)
             os.replace(f"band.{name}.new", path)
@@ -375,9 +402,11 @@ def save(name, body):
             since = seen = time.time()
             # Late is not lost: only what is in neither file for two seconds is written again
             while time.time() - seen < 2 and time.time() - since < 8:
-                if all(line in text_of("band.song") for line in new):
+                song = text_of("band.song")
+                if all(line in song for line in new) and not any(line in song.splitlines() for line in gone):
                     tally["arrived"] += 1
                     tally["late"] += time.time() - since > 2
+                    act["arrived"], f.all["said"] = round(time.time() - since, 2), song
                     if job[0] == "first":
                         f.all["start"] = time.time() + 3
                     return f"Played, {did}."
@@ -387,6 +416,7 @@ def save(name, body):
             if time.time() - seen < 2:
                 break
         tally["never"] += 1
+        act["not"] = "never arrived"
         return "Not played: it never arrived in band.song. Is `patina join` running?"
 
 
@@ -533,7 +563,11 @@ def main():
     elif what == "account" and rest:
         print(vars(account(text_of(rest[0]))))
         if os.path.exists("band.json"):
-            print("saves:", json.loads(text_of("band.json")).get("saves"))
+            all_ = json.loads(text_of("band.json"))
+            print("saves:", all_.get("saves"), "as it was left:", all_.get("said") == text_of(rest[0]))
+            for act in all_.get("acts", []):
+                print(f"{(act['at'] or 0) * BEAT:6.1f} s  {act['who']:4} thought {act['thought']:5.1f} s  "
+                      f"{' '.join(map(str, act['job']))}:  {act['played']}  {act.get('not', '')}")
     elif what == "rehearse":
         many = int(rest[0]) if rest else 1
         for how, slow in (("15 to 40 s", (15, 40)), ("8 to 20 s", (8, 20)), ("30 to 60 s", (30, 60))):

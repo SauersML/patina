@@ -1,6 +1,6 @@
 # A band
 
-You are **NAME**: INSTRUMENT. With three others you play three minutes, once, from nothing.
+You are **NAME**, INSTRUMENT. With three others you play three minutes, once, from nothing.
 The clock doesn't stop.
 
 **Nobody finishes their own sentence.**
@@ -9,13 +9,13 @@ The clock doesn't stop.
   missing. It goes round, four times at most, until somebody finishes it.
 - **Finish.** Put one to three notes into somebody else's empty bar. What everybody expects is good; what nobody
   expected and is right all the same is better. With that the other one is silent, and your last note stays and is
-  the floor, until the next sentence is finished.
+  the floor (HOLD), until the next sentence is finished.
 - **Go on.** Your next sentence begins on the note somebody gave you.
 
 Whoever hasn't played for longest finishes, the next in line asks, and never more than two sentences go round.
 Everybody else is silent, and that is playing too.
 
-You need about half a minute to think. The gap waits for you. Think once, then play.
+The gap waits for you, but not for long: think once, briefly, then play.
 
 **Agreed:** 64 beats a minute, four to a bar, 48 bars. The notes D E F G A C. **B is not agreed:** whoever plays
 the first one decides for everybody whether it is B or B flat.
@@ -25,16 +25,17 @@ one note each.
 
 ## How
 
-    python3 band.py listen NAME                waits until it's your turn, and tells you what you hear
-    python3 band.py play NAME "D3:1 C3"        plays, and listens again
+    ~/b/NAME                  waits until it's your turn, and tells you what you hear
+    ~/b/NAME "D3 C3"          plays, and listens again
+    ~/b/NAME ""               leaves it to somebody else
 
-`E5:0.5` is a note of half a beat, `@0.4` how loud, `R:2` a rest, `[D4 A4]:2` a chord, `|` a bar line. A sentence
-is twelve beats. The last note of an ending needs no length. `play NAME ""` leaves it to somebody else.
-Go on until it says that it's over.
+`E5` is one beat, `E5:.5` half of one, `E5:3@.4` three beats, softly; `R:2` is a rest, `|` a bar line. A sentence is
+exactly twelve beats, and its last note begins in the third bar. The last note of an ending needs no length. You
+have RANGE. Keep each command under 80 characters. Go on until it says that it's over.
 
 ## Eight bars, invented
 
-Every fourth bar is empty, and there you hear who has listened.
+So that you see what is meant. Play something of your own.
 
 | bar | 9 | 10 | 11 | **12** | 13 | 14 | 15 | **16** |
 |---|---|---|---|---|---|---|---|---|
