@@ -10,7 +10,7 @@
 //
 // What they say to each other is text, a line a message:
 //
-//   patina 2 otter.k3x9 has 27 9f3c2a11d0e45b67 lark.9q2a/4
+//   patina 3 otter.k3x9 has 27 9f3c2a11d0e45b67 lark.9q2a/4
 //   song "bpm 120\ntrack bass\nC4:1 D4\n"
 //   edit 5 otter.k3x9/1 | start@19 "C4" => "E4" | after start@26 "\n" before end => "R:2\n"
 //   edit 6 lark.9q2a/5 | otter.k3x9/1@0 "E4" => "F4"
