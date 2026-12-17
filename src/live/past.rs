@@ -15,7 +15,7 @@ const MOST: usize = 1 << 24;
 /// The edits a text knew: the first so many, and these.
 pub(super) type Knew = (usize, Vec<usize>);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Past {
     lines: Vec<String>,
     numbers: HashMap<String, u32>,
@@ -57,14 +57,15 @@ impl Past {
         self.texts.iter().any(|(_, text)| hash(self.text(text).as_bytes()) == stood)
     }
 
-    /// Take out all that was added after the text with this hash. None: there is no
-    /// such text.
-    pub fn after(&mut self, stood: u64) -> Option<Vec<(Knew, String)>> {
+    /// The same without all that was added after the text with this hash. None: there is
+    /// no such text.
+    pub fn up_to(&self, stood: u64) -> Option<Past> {
         let is_it = |(_, text): &(Knew, Vec<u32>)| hash(self.text(text).as_bytes()) == stood;
         let at = self.texts.iter().rposition(is_it)?;
-        let later = self.texts.split_off(at + 1);
-        self.bytes -= later.iter().map(|(_, text)| 4 * text.len()).sum::<usize>();
-        Some(later.into_iter().map(|(knew, text)| (knew, self.text(&text))).collect())
+        let mut past = self.clone();
+        let later = past.texts.split_off(at + 1);
+        past.bytes -= later.iter().map(|(_, text)| 4 * text.len()).sum::<usize>();
+        Some(past)
     }
 
     fn text(&self, lines: &[u32]) -> String {

@@ -643,14 +643,17 @@ impl Host {
             if let (Ok(text), Some(stood)) = (&text, stood) {
                 let room = self.inner.room.lock();
                 // (it never got into the file, but the song has it from who made it)
-                if sheet.is_own(text) && room.song.has_said(text) {
+                if sheet.is_own() && room.song.has_said(text) {
                     return;
                 }
                 let is_known = room.song.remembers(stood);
                 drop(room);
                 if !is_known {
-                    return self.set_aside(text);
+                    return self.set_aside();
                 }
+            }
+            if text.is_err() && stood.is_some() {
+                return self.set_aside();
             }
             let read = match &text {
                 Ok(text) => self.can_be_read(text),
@@ -666,7 +669,7 @@ impl Host {
                 (Ok(_), None) if in_doubt => return sheet.unread(),
                 (Ok(text), Some(_)) if read.is_err() => {
                     if !sheet.put_back(text) {
-                        self.set_aside(text);
+                        self.set_aside();
                     }
                     return;
                 }
@@ -687,7 +690,7 @@ impl Host {
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
         let room = self.inner.room.lock();
-        if sheet.is_unclear() || room.broken.is_some() {
+        if sheet.is_unclear() || sheet.is_gone() || room.broken.is_some() {
             return;
         }
         let unsaved = room.song.unsaved();
@@ -704,9 +707,9 @@ impl Host {
     /// Somebody wrote this where the file stood before, and it can't go into the song: it
     /// can't be read, or the song doesn't remember what had been read there. But everybody
     /// can see that it's there.
-    fn set_aside(&mut self, text: &str) {
+    fn set_aside(&mut self) {
         let Paper::Open(sheet) = &mut self.paper else { return };
-        let to = match sheet.set_aside(text) {
+        let to = match sheet.set_aside() {
             Ok(to) => to,
             Err(why) => return self.trouble(Some(why)),
         };
@@ -854,7 +857,8 @@ impl Host {
             let unclear = match &self.paper {
                 Paper::Open(sheet) => {
                     let room = self.inner.room.lock();
-                    let unsaved = room.broken.is_none() && room.song.unsaved().is_some();
+                    let is_read = room.broken.is_none() && !sheet.is_gone();
+                    let unsaved = is_read && room.song.unsaved().is_some();
                     let young = is_last(&room) && sheet.is_young();
                     unsaved || young || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
                 }
@@ -863,7 +867,10 @@ impl Host {
                 Paper::Nowhere | Paper::Own(_) => break,
             };
             if looks >= 3 && !(unclear && since.elapsed() < LAST) {
-                break;
+                if !self.goes() {
+                    break;
+                }
+                (since, looks) = (Instant::now(), 0);
             }
             self.look();
             std::thread::sleep(LOOK_EVERY / 2);
@@ -874,13 +881,8 @@ impl Host {
         room.song.goodbye();
         self.inner.send(&mut room);
         let mut with = std::mem::take(&mut room.ways).len();
-        // (one's own file goes, unless it says something that nobody has heard)
-        let goes = room.own && room.broken.is_none() && room.song.unsaved().is_none();
         drop(room);
         if let Paper::Open(sheet) = &mut self.paper {
-            if goes {
-                sheet.remove();
-            }
             if is_last {
                 sheet.clear();
             }
@@ -893,6 +895,15 @@ impl Host {
                 Err(_) => break,
             }
         }
+    }
+
+    /// One's own file goes with its owner, unless it says something that nobody has heard.
+    /// False: it stays, or has gone already.
+    fn goes(&mut self) -> bool {
+        let Paper::Open(sheet) = &mut self.paper else { return false };
+        let room = self.inner.room.lock();
+        let goes = room.own && room.broken.is_none() && room.song.unsaved().is_none();
+        goes && !sheet.is_gone() && sheet.go()
     }
 }
 

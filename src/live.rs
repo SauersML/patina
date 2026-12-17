@@ -177,6 +177,9 @@ pub struct Song {
     /// What it was last changed to from outside, and what I have written there
     /// since.
     past: Past,
+    /// The same for the old file that was last written in, and the `hash` of what stood
+    /// there.
+    late: Option<(u64, Past)>,
     links: BTreeMap<usize, Link>,
     linked: usize,
     /// Own edits that `undo` has said others changed.
@@ -233,6 +236,7 @@ impl Song {
             text: String::new(),
             file: String::new(),
             past: Past::default(),
+            late: None,
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
@@ -455,42 +459,61 @@ impl Song {
 
     /// The same for what somebody wrote where the file stood before it was given the
     /// text it has now. This is the `hash` of what had been read there: they can't have
-    /// read a later one. But whoever writes in the file next has, and doesn't know of
-    /// this yet. Whoever had the file before us may have heard it already; then it does
-    /// nothing.
+    /// read a later one, only what has been written there since. But whoever writes in the
+    /// file next has, and doesn't know of this yet.
     pub fn outside_before(&mut self, file: &str, stood: u64) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
-        let (mut later, mut now) = (self.past.after(stood), None);
-        if later.is_none() {
-            let lately = self.recalled();
-            now = Some(std::mem::replace(&mut self.past, lately));
-            later = self.past.after(stood);
+        let mut past = match self.late.take() {
+            Some((what, past)) if what == stood => past,
+            _ => match self.past.up_to(stood).or_else(|| self.recalled().up_to(stood)) {
+                Some(past) => self.with_what_came(past, file),
+                None => return Ok(None),
+            },
+        };
+        let mut made = Ok(None);
+        // (whoever had the file before us may have heard it already)
+        if past.closest(file).map_or(true, |(_, text)| text != file) {
+            let now = std::mem::replace(&mut self.past, past.clone());
+            made = self.found(file);
+            let read = std::mem::replace(&mut self.past, now);
+            if let (Ok(Some(_)), Some(knew)) = (&made, read.last()) {
+                past.add(knew.clone(), file);
+            }
         }
-        let made = if later.is_none() || self.has_heard(file) { Ok(None) } else { self.found(file) };
-        match now {
-            Some(now) => self.past = now,
-            None => later.into_iter().flatten().for_each(|(knew, text)| self.past.add(knew, &text)),
-        }
+        self.late = Some((stood, past));
         made
+    }
+
+    /// What has come in from the file since may have been written in the old one, by the
+    /// same one who has now written this there: if that explains more of it.
+    fn with_what_came(&self, mut past: Past, file: &str) -> Past {
+        let since = past.last().map_or(0, |(version, _)| *version);
+        for edit in (since..self.version()).filter(|edit| called(self.who(*edit)) == called(&self.me)) {
+            let Some((best, text)) = past.closest(file) else { break };
+            let (version, mut also) = best.clone();
+            if edit < version || also.contains(&edit) {
+                continue;
+            }
+            also.push(edit);
+            also.sort();
+            let more = self.page_in(version, &also).text(&self.edits);
+            // (of two that are as close it takes the last)
+            let mut both = Past::default();
+            both.add((version, also.clone()), &more);
+            both.add(best.clone(), &text);
+            if both.closest(file).is_some_and(|(knew, _)| knew != best) {
+                past.add((version, also), &more);
+            }
+        }
+        past
     }
 
     /// Does the song remember the text with this `hash`? Without it nobody can tell
     /// what somebody has changed who had read that one.
     pub fn remembers(&self, stood: u64) -> bool {
         self.past.has(stood) || self.recalled().has(stood)
-    }
-
-    /// Is this the text that was added to the past last, with one single edit since?
-    fn has_heard(&self, file: &str) -> bool {
-        let Some((version, also)) = self.past.last() else { return false };
-        (*version..self.version()).filter(|edit| !also.contains(edit)).any(|edit| {
-            let mut also = also.clone();
-            also.push(edit);
-            also.sort();
-            self.page_in(*version, &also).text(&self.edits) == file
-        })
     }
 
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
