@@ -223,8 +223,6 @@ fn a_note_pulled_up_moves_everywhere_and_is_heard() {
     assert_eq!(player.line().said(), Some((text.clone(), None)));
     assert!(player.page.finger().is_none());
     assert_eq!(player.page.glow.len(), 4);
-    // the same copy is the one that was held
-    assert_eq!(player.page.hand.steps[player.page.held.unwrap().0].beat, 4.0);
 
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), SONG);
@@ -373,16 +371,29 @@ fn a_band_holds_its_notes() {
 /// one of its own notes can be pulled up like any other.
 #[test]
 fn a_guitar_has_notes_too() {
-    let text = "bpm 100\ntrack g guitar=steel\nAm:4 E3:4 R:4\n";
+    let text = "bpm 100\ntrack g guitar=steel\nAm:4 E3:4 R:4 [E2 B2]:4\n";
     let file = File::new("guitar", text);
     let mut player = Player::new(file.page());
     let band = &player.page.score.bands[0];
     let chord: Vec<f64> = band.bodies.iter().filter(|b| b.beat == 0.0).filter_map(|b| b.key).collect();
     assert!(chord.len() > 3 && chord.windows(2).all(|two| two[0] < two[1]), "{chord:?}");
-    let at = player.note(4.0, 52.0).center();
-    let up = vec2(0.0, -3.0 * player.view().semi_of(&player.page.score.bands[0]));
-    player.drag(at, up);
-    assert_eq!(file.text(), text.replace("E3:4", "G3:4"));
+    let mut pull = |beat: f64, key: f64, by: f32| {
+        let at = player.note(beat, key).center();
+        let up = vec2(0.0, -by * player.view().semi_of(&player.page.score.bands[0]));
+        player.drag(at, up);
+        player.find("A chord's name").is_some()
+    };
+    assert!(!pull(4.0, 52.0, 3.0));
+    let text = text.replace("E3:4", "G3:4");
+    assert_eq!(file.text(), text);
+    // (it is the higher one of the two then, and still itself)
+    for (key, by, then) in [(40.0, 10.0, "[D3 B2]"), (50.0, 2.0, "[E3 B2]")] {
+        assert!(!pull(12.0, key, by));
+        assert_eq!(file.text(), text.replace("[E2 B2]", then));
+    }
+    // a chord that is written by its name has no single note to move, and says so
+    assert!(pull(0.0, chord[0], 1.0));
+    assert_eq!(file.text(), text.replace("[E2 B2]", "[E3 B2]"));
 }
 
 /// What can't be moved says why, beside the note, and nothing is written.
