@@ -14,6 +14,7 @@
 //   a rest, to the right                 a new note, as long as one pulls
 //   a band by its upper edge             how loud its track is
 //   Space                                plays from where the pointer is, and stops
+//   Shift-Space                          only the track there; while it plays, at once
 //                                        (until then the song stands still)
 //   Cmd-Z                                takes your own last change back
 //
@@ -273,6 +274,8 @@ pub struct Page {
     course: Course,
     since: Instant,
     coming: Option<Course>,
+    /// The tracks that are heard alone. None: all of them.
+    alone: Vec<String>,
     /// Nobody has pressed Space yet.
     new_here: bool,
     /// The beat the song was on in the frame before this one.
@@ -319,6 +322,7 @@ impl Page {
             course: Course::Silent,
             since: Instant::now(),
             coming: None,
+            alone: Vec::new(),
             new_here: true,
             played: None,
             copper: None,
@@ -345,6 +349,10 @@ impl Page {
         self.score = Score::of(&hand, Some(&self.score));
         self.hand = hand;
         (self.copper, self.notes, self.goal) = (None, None, None);
+        // (with none of them left, all are heard)
+        if !self.hand.song.tracks.iter().any(|track| self.alone.contains(&track.0)) {
+            self.alone.clear();
+        }
     }
 
     // ---- the file, and the song that plays
@@ -412,9 +420,17 @@ impl Page {
         self.booth.song().filter(|now| *now < ends)
     }
 
-    /// Space: the song from where the pointer is. Once more, and it stops.
+    /// The names of the tracks on a band.
+    fn tracks<'a>(&'a self, band: &'a Band) -> impl Iterator<Item = &'a String> {
+        self.hand.song.tracks.iter().filter(move |track| track.1 == band.channel).map(|track| &track.0)
+    }
+
+    /// Space: the song from where the pointer is. Once more, and it stops. With Shift
+    /// only the track there is heard; while the song plays it goes on so, and once more
+    /// brings the others back.
     fn space(&mut self, ui: &egui::Ui, view: &View) {
-        if self.drag.is_some() || !space_struck(ui) {
+        let one = space_struck(ui, Modifiers::SHIFT);
+        if self.drag.is_some() || !(one || space_struck(ui, Modifiers::NONE)) {
             return;
         }
         self.booth.stop();
@@ -422,7 +438,19 @@ impl Page {
         self.new_here = false;
         self.told = true;
         let heard = self.coming.is_some() || self.booth.song().is_some();
-        if heard && matches!(self.coming.unwrap_or(self.course), Course::From { .. }) {
+        let plays = heard && matches!(self.coming.unwrap_or(self.course), Course::From { .. });
+        let there = self.pointed.and_then(|at| self.score.bands.get(view.lane_at(at.y, &self.score)));
+        let mut alone: Vec<String> = there.filter(|_| one).map_or(Vec::new(), |band| self.tracks(band).cloned().collect());
+        if one && plays {
+            if alone == self.alone {
+                alone.clear();
+            }
+            self.line.only(alone.clone());
+            self.alone = alone;
+            self.say();
+            return;
+        }
+        if plays {
             self.line.play(self.hand.song.copy_to_play(), None);
             self.coming = Some(Course::Silent);
             return;
@@ -432,6 +460,8 @@ impl Page {
         let bars = &self.hand.song.clock.bars;
         let beat = if view.zoom < BEAT_SEEN { bars.line_before(pointed) } else { (pointed + 1e-6).floor() };
         let secs = self.score.time.secs(beat);
+        self.line.only(alone.clone());
+        self.alone = alone;
         self.line.say(self.hand.text.clone(), Some((secs - BEFORE_BAR_S).max(0.0)));
         self.coming = Some(Course::From { beat, secs, ends: end_seconds(&self.hand.song) });
     }
@@ -1080,7 +1110,8 @@ impl Page {
 
     /// Where the song is, and what sounds there.
     fn draw_now(&self, mesh: &mut Mesh, view: &View, light: &Light, now: f64) {
-        for (lane, band) in self.score.bands.iter().enumerate() {
+        let heard = |band: &Band| self.alone.is_empty() || self.tracks(band).any(|track| self.alone.contains(track));
+        for (lane, band) in self.score.bands.iter().enumerate().filter(|(_, band)| heard(band)) {
             let from = band.bodies.partition_point(|b| b.beat < now - 64.0);
             for b in band.bodies[from..].iter().take_while(|b| b.beat <= now).filter(|b| self.sounds(b, now)) {
                 let form = self.form(view, band, lane, b);
