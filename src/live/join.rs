@@ -121,7 +121,9 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
 
 fn bell(house: &House) -> Receiver<()> {
     let (bell, rang) = sync_channel(1);
-    house.on_news(move || drop(bell.try_send(())));
+    house.on_news(move || {
+        let _ = bell.try_send(());
+    });
     rang
 }
 
