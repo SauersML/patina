@@ -144,6 +144,11 @@ impl View {
         self.semi.min(REACH * self.lane / reach)
     }
 
+    /// Above this height there are only the names of the parts.
+    pub fn edge(&self) -> f32 {
+        self.field.top() + 0.75 * OVER
+    }
+
     /// The band's middle at a beat, and half its thickness.
     pub fn band(&self, band: &Band, lane: usize, beat: f64) -> (f32, f32) {
         let middle = self.lane_y(lane) - band.bend(beat) * self.semi_of(band);
@@ -155,12 +160,19 @@ impl View {
         let semi = self.semi_of(band);
         let high = |high: f64| self.lane_y(lane) - (high - band.middle) as f32 * semi;
         let y = high(b.high);
-        if self.z >= 1.0 || band.drums {
+        if self.z >= 1.0 {
             return y;
         }
         let (middle, half) = self.band(band, lane, b.beat + (0.5 * (b.end - b.beat)).min(2.0));
-        let most = (high(b.chord.0) - middle).abs().max((high(b.chord.1) - middle).abs());
-        let on_it = (0.78 * half / most.max(0.01)).min(1.0);
+        let on_it = if band.drums {
+            // (their rows draw closer where the band is thinner)
+            let hit = 0.5 * DRUM * self.note;
+            let widest = 0.5 * self.thick * band.loudest(self.z);
+            ((half - hit) / (widest - hit).max(0.01)).clamp(0.0, 1.0)
+        } else {
+            let most = (high(b.chord.0) - middle).abs().max((high(b.chord.1) - middle).abs());
+            (0.78 * half / most.max(0.01)).min(1.0)
+        };
         middle + (y - middle) * lerp(on_it, 1.0, self.z)
     }
 
@@ -273,19 +285,36 @@ impl Form {
     }
 }
 
-/// The plate, `texture`, under the lamp that shines on the copper too.
+/// The plate, `texture`, under the lamp that shines on the copper too. The song lies
+/// on it.
 pub(super) fn plate(texture: TextureId, screen: Rect) -> Mesh {
+    let rows = (0..=16).map(|i| (lerp(screen.top(), screen.bottom(), i as f32 / 16.0), 1.0));
+    rows_of_plate(texture, screen, rows)
+}
+
+/// The plate once more, over what goes under the names of the parts and fades there.
+pub(super) fn upper_edge(texture: TextureId, screen: Rect) -> Mesh {
+    let rows = [(0.0, 1.0), (0.66, 1.0), (0.74, 0.8), (0.86, 0.3), (0.96, 0.0)];
+    rows_of_plate(texture, screen, rows.into_iter().map(|(v, there)| (screen.top() + v * OVER, there)))
+}
+
+/// Rows of the plate: at which height, and how much of it shows there.
+fn rows_of_plate(texture: TextureId, screen: Rect, rows: impl Iterator<Item = (f32, f32)>) -> Mesh {
     const FIELDS: u32 = 16;
     let light = Light { screen, lamps: &[] };
     let mut mesh = Mesh::with_texture(texture);
-    for i in 0..(FIELDS + 1) * (FIELDS + 1) {
-        let [u, v] = [i % (FIELDS + 1), i / (FIELDS + 1)].map(|k| k as f32 / FIELDS as f32);
-        let pos = screen.min + vec2(u, v) * screen.size();
-        mesh.vertices.push(Vertex { pos, uv: pos2(u, v), color: light.on(pos, [0.93; 3], 1.0) });
-        if u < 1.0 && v < 1.0 {
-            let below = i + FIELDS + 1;
-            mesh.add_triangle(i, i + 1, below);
-            mesh.add_triangle(below, i + 1, below + 1);
+    for (i, (y, there)) in rows.enumerate() {
+        for k in 0..=FIELDS {
+            let u = k as f32 / FIELDS as f32;
+            let pos = pos2(lerp(screen.left(), screen.right(), u), y);
+            let uv = pos2(u, (y - screen.top()) / screen.height());
+            mesh.vertices.push(Vertex { pos, uv, color: light.on(pos, [0.93; 3], there) });
+            if i > 0 && k > 0 {
+                let here = i as u32 * (FIELDS + 1) + k;
+                let over = here - FIELDS - 1;
+                mesh.add_triangle(over - 1, over, here - 1);
+                mesh.add_triangle(here - 1, over, here);
+            }
         }
     }
     mesh
@@ -348,8 +377,12 @@ impl Strip<'_> {
     }
 
     fn lay(&mut self, x: f32, points: impl Iterator<Item = (f32, Color32)>) {
+        self.row(points.map(|(y, color)| (pos2(x, y), color)));
+    }
+
+    fn row(&mut self, points: impl Iterator<Item = (Pos2, Color32)>) {
         let first = self.mesh.vertices.len() as u32;
-        points.for_each(|(y, color)| self.mesh.colored_vertex(pos2(x, y), color));
+        points.for_each(|(at, color)| self.mesh.colored_vertex(at, color));
         let count = self.mesh.vertices.len() as u32 - first;
         if let Some(before) = self.before {
             for i in 0..count.saturating_sub(1) {
@@ -531,23 +564,21 @@ pub(super) fn halo(mesh: &mut Mesh, form: &Form, color: u32, wide: f32, strength
         let [r, g, b] = rgb(color).map(|c| (c * a * strength * 255.0).clamp(0.0, 255.0) as u8);
         Color32::from_rgba_premultiplied(r, g, b, 0)
     };
-    let mut strip = Strip::on(mesh);
-    let mut column = |x: f32, half: f32, a: f32| {
-        let y = form.y;
-        let out = |part: f32| half + part * wide;
-        strip.column(x, [
-            (y - out(1.0), light(0.0)),
-            (y - out(0.4), light(0.4 * a)),
-            (y - out(0.0), light(a)),
-            (y + out(0.0), light(a)),
-            (y + out(0.4), light(0.4 * a)),
-            (y + out(1.0), light(0.0)),
-        ]);
-    };
-    let ends = |x: f32, out: f32| [(x + out * wide, 0.0), (x + 0.4 * out * wide, 0.4)];
-    ends(form.left(), -1.0).into_iter().for_each(|(x, a)| column(x, 0.0, a));
-    form.rows.iter().for_each(|row| column(row[0], row[1], row[2]));
-    ends(form.right(), 1.0).into_iter().rev().for_each(|(x, a)| column(x, 0.0, a));
+    let mut inside = Strip::on(mesh);
+    for &[x, half, there] in &form.rows {
+        inside.column(x, [(form.y - half, light(there)), (form.y + half, light(there))]);
+    }
+    // And out from its edge, all around
+    let edge = form.outline();
+    let there: Vec<f32> = form.rows.iter().chain(form.rows.iter().rev()).map(|row| row[2]).collect();
+    let count = edge.len();
+    let mut around = Strip::on(mesh);
+    for i in 0..=count {
+        let (at, a) = (edge[i % count], there[i % count]);
+        let along = (edge[(i + 1) % count] - edge[(i + count - 1) % count]).normalized();
+        let out = wide * vec2(along.y, -along.x);
+        around.row([(at, light(a)), (at + 0.4 * out, light(0.4 * a)), (at + out, light(0.0))].into_iter());
+    }
 }
 
 /// A light's own shine on the plate.
@@ -575,15 +606,6 @@ pub(super) fn shine(mesh: &mut Mesh, lamp: &Lamp) {
                 mesh.add_triangle(inner + i, own + next, inner + next);
             }
         }
-    }
-}
-
-/// The plate again over what lies under the names of the parts, down to `foot`.
-pub(super) fn shade(mesh: &mut Mesh, field: Rect, foot: f32, strength: f32) {
-    let mut strip = Strip::on(mesh);
-    for x in [field.left(), field.right()] {
-        let points = [(0.0, 0.9), (0.45, 0.8), (0.75, 0.35), (1.0, 0.0)];
-        strip.column(x, points.map(|(v, a)| (lerp(field.top(), foot, v), paint(rgb(0x24362F), a * strength))));
     }
 }
 

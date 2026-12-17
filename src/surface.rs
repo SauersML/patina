@@ -26,6 +26,7 @@ mod band;
 mod paint;
 
 use crate::hand::{back, put, Also, Edit, Hand, Moved, Splice};
+use crate::metal::lerp;
 use crate::panel::{TXT, TXT_LOW};
 use crate::song::end_seconds;
 use crate::song::places::{Step, What};
@@ -36,7 +37,7 @@ use crate::watch::{stamp, Line};
 use band::{Band, Body, Score};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect, Sense, Shape,
-    Stroke,
+    Stroke, TextureId,
 };
 use paint::{blend, Lamp, Light, View, BLUE, BRASS, LEFT, OVER, REST, SOUND, UNDER};
 use std::collections::{HashMap, HashSet};
@@ -68,6 +69,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(200);
 const HALO_S: f32 = 6.0;
 const COLOR_S: f32 = 20.0;
 const COLD_S: f32 = 60.0;
+/// Colours that change so slowly are painted so often.
+const COOLS_EVERY: Duration = Duration::from_millis(100);
 /// A hit is over before one sees it, so it shines so long at least.
 const SHINE_S: f64 = 0.1;
 /// A note is so thick when its name is on it.
@@ -148,6 +151,20 @@ fn same(step: &Step, hand: &Hand) -> Option<usize> {
 struct Glow {
     age: f32,
     yours: bool,
+}
+
+impl Glow {
+    /// How much is left of a light that is down to a third after so many seconds.
+    fn left(&self, third: f32) -> f32 {
+        (-1.1 * self.age / third).exp()
+    }
+}
+
+/// When the notes were painted, and whether one of them was still changing its colour.
+#[derive(Clone, Copy)]
+struct Paint {
+    at: Instant,
+    cooling: bool,
 }
 
 /// Words beside a note: why it can't move, or what moves with it.
@@ -242,7 +259,7 @@ pub struct Page {
     /// The copper and the notes on it, while nothing about them moves, and what they
     /// were painted for.
     copper: Option<(View, Arc<Mesh>)>,
-    notes: Option<(View, Arc<Mesh>)>,
+    notes: Option<(View, Arc<Mesh>, Paint)>,
 }
 
 impl Page {
@@ -473,7 +490,8 @@ impl Page {
 
     // ---- the hand
 
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    /// The song, on this plate.
+    pub fn show(&mut self, ui: &mut egui::Ui, plate: Option<TextureId>) {
         let field = ui.available_rect_before_wrap();
         let response = ui.allocate_rect(field, Sense::click_and_drag());
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()).filter(|at| field.contains(*at)) {
@@ -484,7 +502,7 @@ impl Page {
         self.space(ui, &view);
         self.keys(ui);
         self.pull(ui, &response, &view);
-        self.draw(ui, &view, response.hover_pos());
+        self.draw(ui, &view, response.hover_pos(), plate);
     }
 
     fn view(&self, field: Rect, px: f32) -> View {
@@ -605,7 +623,7 @@ impl Page {
         // The note is in the hand as soon as the button is down: it is heard then
         if down && response.contains_pointer() {
             self.said = None;
-            self.drag = press.and_then(|at| self.taken(view, at));
+            self.drag = press.filter(|at| at.y > view.edge()).and_then(|at| self.taken(view, at));
             let note = self.drag.as_ref().filter(|drag| !matches!(drag.pull, Some(Pull::New | Pull::Track)));
             self.held = note.map(|drag| (drag.was.step, drag.was.note));
         }
@@ -780,8 +798,11 @@ impl Page {
 
     // ---- the drawing
 
-    fn draw(&mut self, ui: &egui::Ui, view: &View, pointer: Option<Pos2>) {
+    fn draw(&mut self, ui: &egui::Ui, view: &View, pointer: Option<Pos2>, plate: Option<TextureId>) {
         let painter = ui.painter_at(view.field);
+        if let Some(plate) = plate {
+            painter.add(Shape::mesh(paint::plate(plate, view.field)));
+        }
         let now = self.booth.song().map(|secs| self.score.time.beat(secs));
         self.run_along(view, now);
 
@@ -801,26 +822,39 @@ impl Page {
         let quiet = self.drag.is_none();
         let known = self.copper.take().filter(|(of, _)| quiet && of == view);
         let copper = known.map_or_else(|| Arc::new(self.paint_copper(view, &light)), |(_, mesh)| mesh);
-        let known = self.notes.take().filter(|(of, _)| quiet && !cooling && of == view);
-        let notes = known.map_or_else(|| Arc::new(self.paint_notes(view, &light)), |(_, mesh)| mesh);
+        let known = self.notes.take().filter(|(of, _, paint)| {
+            let dry = !cooling && !paint.cooling;
+            quiet && of == view && (dry || paint.at.elapsed() < COOLS_EVERY)
+        });
+        let fresh = || (Arc::new(self.paint_notes(view, &light)), Paint { at: Instant::now(), cooling });
+        let (notes, paint) = known.map_or_else(fresh, |(_, mesh, paint)| (mesh, paint));
         for mesh in [&copper, &notes] {
             painter.add(Shape::mesh(Arc::clone(mesh)));
         }
         if quiet {
             self.copper = Some((*view, copper));
-            self.notes = (!cooling).then_some((*view, notes));
+            self.notes = Some((*view, notes, paint));
         }
 
         let mut over = Mesh::default();
         if let Some(now) = now {
             self.draw_now(&mut over, view, &light, now);
         }
+        let front = self.front(view, pointer);
+        if let Some((lane, i)) = front.filter(|_| self.drag.is_none() && view.note >= NAMED) {
+            let band = &self.score.bands[lane];
+            let b = &band.bodies[i];
+            let sounds = now.is_some_and(|now| self.sounds(b, now));
+            let metal = if sounds { blend(SOUND, SOUND, 0.0) } else { self.metal(b.step) };
+            paint::note(&mut over, view, &light, &view.form(band, lane, b, &self.score), metal);
+        }
         painter.add(Shape::mesh(over));
         self.draw_hand(&painter, view);
-        let mut shade = Mesh::default();
-        paint::shade(&mut shade, view.field, view.field.top() + 0.8 * OVER, view.z);
-        painter.add(Shape::mesh(shade));
-        self.draw_names(&painter, view);
+        self.draw_names(&painter, view, front);
+        if let Some(plate) = plate {
+            painter.add(Shape::mesh(paint::upper_edge(plate, view.field)));
+        }
+        self.draw_parts(&painter, view);
         self.draw_said(&painter, view);
         self.point(ui, view, pointer);
 
@@ -830,7 +864,7 @@ impl Page {
             // (egui's own clock wakes the window once a second at the latest)
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         } else if cooling {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            ui.ctx().request_repaint_after(COOLS_EVERY);
         }
     }
 
@@ -883,6 +917,28 @@ impl Page {
         self.glow.get(&sign(&self.hand.steps[step])?).copied()
     }
 
+    /// A note's metal while nobody holds it: what is new cools down to the others'.
+    fn metal(&self, step: usize) -> [crate::metal::Rgb; 3] {
+        self.glow(step).map_or(blend(REST, REST, 0.0), |glow| {
+            blend(REST, if glow.yours { BRASS } else { BLUE }, glow.left(COLOR_S))
+        })
+    }
+
+    /// Does it sound on this beat?
+    fn sounds(&self, b: &Body, now: f64) -> bool {
+        let time = &self.score.time;
+        b.beat <= now && now < b.end.max(time.beat(time.secs(b.beat) + SHINE_S))
+    }
+
+    /// The note in the hand or under the pointer: it lies in front, and its name with it.
+    fn front(&self, view: &View, pointer: Option<Pos2>) -> Option<(usize, usize)> {
+        if let Some(drag) = &self.drag {
+            return Some((drag.lane, drag.body?));
+        }
+        let at = pointer.filter(|at| at.y > view.edge())?;
+        self.under(view, at).map(|(lane, i, _)| (lane, i))
+    }
+
     /// The lanes in view.
     fn lanes<'a>(&self, view: &'a View) -> impl Iterator<Item = usize> + 'a {
         (0..self.score.bands.len()).filter(move |lane| {
@@ -916,18 +972,15 @@ impl Page {
                     continue;
                 }
                 let form = view.form(band, lane, b, &self.score);
-                let mut metal = blend(REST, REST, 0.0);
+                let mut metal = self.metal(b.step);
                 // (of a chord pulled higher only the one note moves)
                 let alone = held.filter(|drag| matches!(drag.pull, None | Some(Pull::Pitch)));
                 let moves = alone.map_or(true, |drag| drag.was.note == b.note);
                 if moves && place == Some(self.hand.steps[b.step].place) {
                     metal = blend(REST, BRASS, 0.55); // (it moves along)
                 } else if let Some(glow) = self.glow(b.step) {
-                    let cool = |third: f32| (-1.1 * glow.age / third).exp();
-                    let (own, color) = if glow.yours { (BRASS, 0xFFD98A) } else { (BLUE, 0x9ADBFF) };
-                    metal = blend(REST, own, cool(COLOR_S));
-                    let wide = 5.0 + 13.0 * view.z;
-                    paint::halo(&mut mesh, &form, color, wide, 0.5 * cool(HALO_S));
+                    let color = if glow.yours { 0xFFD98A } else { 0x9ADBFF };
+                    paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
                 }
                 paint::note(&mut mesh, view, light, &form, metal);
             }
@@ -962,9 +1015,7 @@ impl Page {
     fn draw_now(&self, mesh: &mut Mesh, view: &View, light: &Light, now: f64) {
         for (lane, band) in self.score.bands.iter().enumerate() {
             let from = band.bodies.partition_point(|b| b.beat < now - 64.0);
-            let time = &self.score.time;
-            let sounds = |b: &&Body| now < b.end.max(time.beat(time.secs(b.beat) + SHINE_S));
-            for b in band.bodies[from..].iter().take_while(|b| b.beat <= now).filter(sounds) {
+            for b in band.bodies[from..].iter().take_while(|b| b.beat <= now).filter(|b| self.sounds(b, now)) {
                 let form = view.form(self.band(lane), lane, b, &self.score);
                 if form.right() < view.field.left() || form.left() > view.field.right() || self.drag.is_some() {
                     continue;
@@ -997,8 +1048,8 @@ impl Page {
         painter.add(Shape::mesh(mesh));
     }
 
-    /// The names: of the parts, of the tracks, and of the notes that can hold one.
-    fn draw_names(&self, painter: &Painter, view: &View) {
+    /// The names of the parts, along the upper edge.
+    fn draw_parts(&self, painter: &Painter, view: &View) {
         let field = view.field;
         let clock = &self.hand.song.clock;
         let mut parts: Vec<_> = clock.sections.iter().map(|(name, span)| (span.0, name)).collect();
@@ -1026,44 +1077,43 @@ impl Page {
             }
         }
 
-        for lane in 0..self.score.bands.len() {
+    }
+
+    /// The names of the tracks, and of the notes that have room for one.
+    fn draw_names(&self, painter: &Painter, view: &View, front: Option<(usize, usize)>) {
+        let field = view.field;
+        for lane in self.lanes(view) {
             let band = self.band(lane);
-            let first = band.bodies.iter().map(|b| b.beat).fold(f64::INFINITY, f64::min);
-            let y = view.band(band, lane, first + 1.0).0;
-            let text = painter.layout_no_wrap(band.name.clone(), FontId::proportional(16.0), TXT_LOW);
-            let right = view.x(band.begins()) - 9.0;
-            let at = Align2::RIGHT_CENTER.anchor_size(pos2(right.max(field.left() + text.size().x + 6.0), y), text.size());
-            if right > field.left() && y > field.top() + OVER - 30.0 {
-                painter.galley(at.min, text, TXT_LOW);
-            }
+            let there = band.bodies.iter().enumerate().filter(|(_, b)| b.end > b.beat);
+            let there = there.map(|(i, b)| (i, b, view.around(band, lane, b)));
+            let seen: Vec<(usize, &Body, Rect)> =
+                there.filter(|(.., r)| r.right() > field.left() && r.left() < field.right()).collect();
+            draw_track(painter, view, band, lane, &seen);
             if view.note < NAMED {
                 continue;
             }
-            for b in &band.bodies {
-                let tall = b.vel * view.note;
-                let (left, right) = (view.x(b.beat), view.x(b.end));
-                if tall < NAMED || right < field.left() || left > field.right() {
-                    continue;
-                }
+            for (i, b, r) in seen.iter().filter(|(.., r)| r.height() >= NAMED) {
                 let Some(name) = band.name_of(b) else { continue };
-                let size = (0.62 * tall).round().min(21.0);
-                if b.tail.is_some() {
-                    // A hit is narrow. Its name is on it if there is room, or else over it
-                    let hit = view.around(band, lane, b);
-                    let on = painter.layout_no_wrap(name.clone(), FontId::proportional(size), INK);
-                    if on.size().x < hit.width() - 2.0 {
-                        painter.galley(hit.center() - 0.5 * on.size(), on, INK);
-                    } else {
-                        let over = pos2(hit.center().x, hit.top() - 1.0);
-                        painter.text(over, Align2::CENTER_BOTTOM, name, FontId::proportional(13.0), TXT_LOW);
-                    }
-                    continue;
-                }
-                let text = painter.layout_no_wrap(name, FontId::proportional(size), INK);
-                let slow = view.x(self.score.time.beat(self.score.time.secs(b.beat) + band.envelope.attack)) - left;
-                let x = left + 9.0 + (0.8 * slow).min(40.0);
-                if x + text.size().x < right - 4.0 {
-                    painter.galley(pos2(x, view.y(band, lane, b) - 0.5 * text.size().y), text, INK);
+                let (mut size, mut color, mut y) = ((0.62 * r.height()).round().min(21.0), INK, r.center().y);
+                let mut text = painter.layout_no_wrap(name.clone(), FontId::proportional(size), color);
+                let left = if b.tail.is_none() {
+                    let time = &self.score.time;
+                    let slow = view.x(time.beat(time.secs(b.beat) + band.envelope.attack)) - r.left();
+                    r.left() + 9.0 + (0.8 * slow).min(40.0)
+                } else if text.size().x < r.width() - 2.0 {
+                    r.center().x - 0.5 * text.size().x
+                } else {
+                    // (most hits are too narrow for their name: it stands over them)
+                    (size, color, y) = (13.0, TXT_LOW, r.top() - 8.0);
+                    text = painter.layout_no_wrap(name, FontId::proportional(size), color);
+                    r.center().x - 0.5 * text.size().x
+                };
+                let letters = Rect::from_min_size(pos2(left, y - 0.36 * size), vec2(text.size().x, 0.72 * size));
+                let fits = b.tail.is_some() || letters.right() < r.right() - 4.0;
+                // No name is better than half of one, except in front
+                let free = || seen.iter().all(|(k, _, other)| k == i || !other.intersects(letters));
+                if fits && (front == Some((lane, *i)) || free()) {
+                    painter.galley(pos2(left, y - 0.5 * text.size().y), text, color);
                 }
             }
         }
@@ -1096,6 +1146,7 @@ impl Page {
 
     /// The pointer says what the hand would take.
     fn point(&self, ui: &egui::Ui, view: &View, pointer: Option<Pos2>) {
+        let pointer = pointer.filter(|at| at.y > view.edge());
         let pull = match &self.drag {
             Some(drag) => drag.pull,
             None => match pointer.and_then(|at| self.under(view, at)) {
@@ -1122,9 +1173,27 @@ fn spoken(name: &str) -> String {
     first.chain(rest.chars()).map(|c| if c == '_' { ' ' } else { c }).collect()
 }
 
-/// The plate, `texture`, as it lies under the song.
-pub(crate) fn plate(texture: egui::TextureId, screen: Rect) -> Shape {
-    Shape::mesh(paint::plate(texture, screen))
+/// A track's name stands before its band. When that is out of sight, the name stays at
+/// the left edge, over all that one sees of the band.
+fn draw_track(painter: &Painter, view: &View, band: &Band, lane: usize, seen: &[(usize, &Body, Rect)]) {
+    let field = view.field;
+    let text = painter.layout_no_wrap(band.name.clone(), FontId::proportional(16.0), TXT_LOW);
+    let size = text.size();
+    let (left, inside) = (view.x(band.begins()) - 9.0 - size.x, field.left() + 14.0);
+    if left > field.right() {
+        return;
+    }
+    let first = band.bodies.iter().map(|b| b.beat).fold(f64::INFINITY, f64::min);
+    let beside = view.band(band, lane, first + 1.0).0;
+    let edge = (0..=(field.width() / 16.0) as i32).filter_map(|i| {
+        let (middle, half) = view.band(band, lane, view.beat(field.left() + 16.0 * i as f32));
+        (half > 1.0).then_some(middle - half)
+    });
+    let top = edge.chain(seen.iter().map(|(.., r)| r.top())).fold(view.lane_y(lane), f32::min);
+    let over = (top - 0.5 * size.y - 1.0).max(view.lane_y(lane) - 0.5 * (view.lane - size.y));
+    // (it goes there while the band's beginning goes out of sight)
+    let y = lerp(beside, over, ((inside - left) / 40.0).clamp(0.0, 1.0));
+    painter.galley(pos2(left.max(inside), y - 0.5 * size.y), text, TXT_LOW);
 }
 
 #[cfg(test)]

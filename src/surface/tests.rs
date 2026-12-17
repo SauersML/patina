@@ -75,7 +75,7 @@ impl Player {
         self.ctx.run(input, |ctx| {
             page.keep_up();
             let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
-            bare.show(ctx, |ui| page.show(ui));
+            bare.show(ctx, |ui| page.show(ui, None));
         })
     }
 
@@ -294,6 +294,33 @@ fn a_bands_edge_is_its_level() {
     assert_eq!(file.text(), SONG.replace("track keys\n", "track keys gain=1.5\n"));
     let (_, now) = player.view().band(&player.page.score.bands[1], 1, 4.6);
     assert!((now / half - 1.5).abs() < 0.02, "{now} {half}");
+}
+
+/// A track whose beginning is out of sight keeps its name, a note has one only where
+/// there is room, and the upper edge belongs to the parts.
+#[test]
+fn names_have_their_places() {
+    let file = File::new("names", &SONG.replace("A4:1", "[A4 A#4]:1"));
+    let mut player = Player::new(file.page());
+    let r = player.note(4.0, 60.0);
+    assert!(player.find("C4").is_some());
+    let at = player.find("keys").expect("the track has lost its name");
+    assert!((0.0..40.0).contains(&at.x) && at.y < r.top(), "{at:?}, and C4 is at {r:?}");
+    let r = player.note(18.0, 69.0);
+    assert!(r.height() >= NAMED && player.find("A4").is_none() && player.find("A#4").is_none());
+    // (under the pointer a note lies in front)
+    player.frame(vec![Event::PointerMoved(r.center() + vec2(0.0, 0.3 * r.height()))]);
+    assert!(player.find("A4").is_some() && player.find("A#4").is_none());
+
+    // a snare that has gone under the names of the parts can't be taken there
+    player.note(4.0, 60.0);
+    player.page.top = 30.0;
+    let (view, band) = (player.view(), &player.page.score.bands[0]);
+    let snare = band.bodies.iter().find(|b| b.beat == 3.0).unwrap();
+    let at = view.around(band, 0, snare).center();
+    assert!((5.0..60.0).contains(&at.y), "{at:?}");
+    player.take(at, vec2(0.0, -20.0));
+    assert!(player.page.drag.is_none());
 }
 
 /// What can't be moved says why, beside the note, and nothing is written.

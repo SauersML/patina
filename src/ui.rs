@@ -612,14 +612,11 @@ impl SynthUI {
 
     /// The song on the plate. (Keys on the computer play nothing here.)
     fn show_surface(&mut self, ctx: &egui::Context) {
-        if let Some(plate) = &self.plate {
-            let behind = ctx.layer_painter(egui::LayerId::background());
-            behind.add(surface::plate(plate.texture.id(), ctx.screen_rect()));
-        }
+        let plate = self.plate.as_ref().map(|plate| plate.texture.id());
         let Some(page) = &mut self.surface else { return };
         page.keep_up();
         let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
-        bare.show(ctx, |ui| page.show(ui));
+        bare.show(ctx, |ui| page.show(ui, plate));
         let finger = page.finger();
         self.press(finger);
     }
