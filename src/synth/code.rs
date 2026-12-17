@@ -120,6 +120,7 @@ pub(super) enum Op {
     Delay,
     Env,
     Swap,
+    Strokes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -140,14 +141,14 @@ pub(super) enum Pass {
 impl Op {
     fn is_machine(self) -> bool {
         use Op::*;
-        matches!(self, Osc(_) | Hiss | Harmonics(_) | Filter(_) | Ladder | Smooth | Delay | Env | Swap)
+        matches!(self, Osc(_) | Hiss | Harmonics(_) | Filter(_) | Ladder | Smooth | Delay | Env | Swap | Strokes)
     }
 
     /// Numbers a machine keeps for each ear.
     pub fn cells(self) -> usize {
         match self {
             Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Smooth | Op::Delay => 1,
-            Op::Filter(_) | Op::Env => 2,
+            Op::Filter(_) | Op::Env | Op::Strokes => 2,
             Op::Ladder => 4,
             _ => 0,
         }
@@ -162,12 +163,13 @@ impl Op {
             Number(_) | Vel | Key | Luck | BeatLength | K(_) => 0.0,
             Time | Beat | Since | Progress | Gate | Pitch | Knob(_) => 1.0,
             Sine | Exp2 | Log2 | Tanh => 2.0,
+            Slow(Func::Noise) => 4.0,
             Slow(_) => 15.0,
             Osc(_) => 10.0,
             Filter(_) => 6.0,
             Ladder => 40.0,
             Smooth => 4.0,
-            Delay | Env => 5.0,
+            Delay | Env | Strokes => 5.0,
             Hiss => 25.0,
             Harmonics(_) => 270.0,
             _ => 0.5,
@@ -179,7 +181,7 @@ impl Op {
     fn listens(self, i: usize) -> bool {
         match self {
             Op::Osc(_) | Op::Ladder | Op::Swap => true,
-            Op::Filter(_) | Op::Delay => i < 2,
+            Op::Filter(_) | Op::Delay | Op::Strokes => i < 2,
             Op::Harmonics(_) | Op::Smooth => i == 0,
             _ => false,
         }
@@ -494,7 +496,7 @@ impl Maker {
             clock,
             wide,
             power,
-            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_)) || any(|s| s.sound),
+            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Strokes) || any(|s| s.sound),
             moves: matches!(op, Op::Time | Op::Beat | Op::Since | Op::Progress)
                 || op.is_machine()
                 || any(|s| s.moves),
@@ -976,7 +978,7 @@ impl Maker {
         let ids = args.iter().map(|a| self.node(a, at)).collect::<Result<Vec<_>, _>>()?;
         let machine = matches!(
             name,
-            "hiss" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap"
+            "hiss" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap" | "strokes"
         );
         if machine {
             self.only_sound(&ids, name)?;
@@ -1026,6 +1028,12 @@ impl Maker {
                     self.wants(ids[i], 1, "env(5ms, 200ms, 0.5, 300ms)")?;
                 }
                 self.step(Op::Env, &ids, 0)
+            }
+            "strokes" => {
+                count(2, 2, "strokes(4hz, pitch)")?;
+                self.wants(ids[0], -1, "strokes(4hz, pitch)")?;
+                self.wants(ids[1], -1, "strokes(4hz, pitch)")?;
+                self.step(Op::Strokes, &[ids[0], ids[1]], 0)
             }
             "swap" => {
                 count(1, 1, "swap(sound)")?;

@@ -32,6 +32,20 @@ Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and fu
 
 `harmonics(pitch, how loud)` stacks sines and asks your formula how loud each one is: `k` is its number, `f` its frequency. `1/k` is a saw, `k % 2 / k` a square, `exp(-((f - 700hz)/200hz)^2)` a bump at 700 Hz, and since the formula can move, so can any filter you can think of. The whole keeps the strength of one sine. A third word scatters where the sines start (0..1).
 
+**A beat that is in tune.** `strokes(4hz, pitch)` strikes four times a second and tells you how often `pitch` has swung since the last stroke. A stroke only falls where a swing begins, so `sine` of it is a drum in tune, and however close the strokes come they add up instead of cutting each other off. Under 16 a second they keep time; faster ones each wait the same whole number of swings, which makes them an undertone of the key (its octave below, then the fifth under that, ...); as many a second as the pitch has swings, they are the note.
+
+```song
+bpm 110
+synth roll                    # a drum roll that ends as its own bass note
+  n   = strokes(path(p, 3hz, 60hz), pitch)
+  out = sine(n + 2*(1 - exp(-n/0.6)))*exp(-n/pitch/150ms) | drive(2)
+
+track low synth=roll
+A1:8
+```
+
+`synth=undertow` is such a drum, ready to play: hold a key, and its strokes get faster until they are the note. `speed` is how many a second (a lane from 3 to 60 goes all the way), `rush` how long a held key takes to get there by itself (0: it stays at `speed`), `bite` how hard the beater is, `ring` how long a stroke sounds. Demo: `songs/undertow.song`.
+
 **What sound goes through.** `x | f(a)` is `f(x, a)`, so a chain reads from left to right:
 
 | | |
@@ -64,3 +78,5 @@ Every synth starts equally loud: a few notes of it are measured when the song lo
 **How many notes fit.** While a note sounds it takes between 0.3 % (`twang`) and 2.3 % (`kettle`, noise in a delay and a filter, different in each ear) of one processor core. All five synths of `songs/clay.song` with eight notes each, forty at once, take about half of one. For the same chord a plain saw through a filter takes about a fifth of what the panel's synth does, a rich sound about as much as the panel's, and `kettle` half as much again. That was measured on a busy server, so take it as a rough guide.
 
 A block alone in `NAME.patch`, next to the song or in `patches/`, can be played by any song with `synth=NAME`. Oscillators, FM and distortion run at four times the song's rate, so that very little folds back into the sound, and nothing is allocated while it plays. Reverb, echo, ducking and the rest are [the track's](mixer.md), as for every instrument. Demo: `songs/clay.song`.
+
+**One that comes with Patina: `synth=midair`,** a dry pluck that turns into a pad because time stops inside it. Tap a key and it falls like any pluck. Hold the key and it stops in mid-air, about halfway down. Let go, and it falls the rest of its way as if nothing had happened. Inside it a wheel lights up one overtone after another, 25 rounds a second, which is a rough rattle; as time brakes, the rattle becomes single plinks, then slow waves, then an almost still chord, and only octaves and fifths stay. `stop` is the brake: 0 a plain pluck, 0.9 a long ring, 1 endless. A held note whose `stop` has gone down to 0 only comes back with a new key; a dip to about 0.9 just makes the pad quieter. `long` is how long the pluck is, `shine` how bright, and `colour` lets the other overtones stay. It is made for keys up to about C5; above that it gets bright. A held note takes about 4 % of a core. For now it plays through a song: `track pad synth=midair`. It is [`patches/midair.patch`](../patches/midair.patch), 23 lines to copy and change; demo: `songs/midair.song`.

@@ -184,7 +184,7 @@ mod tests {
         vm.set_solo(None);
         vm.warm_up();
         crate::song::register_part(&mut vm, song, crate::song::Part::Whole);
-        crate::song::lead_in(&mut vm, song, 48000.0);
+        crate::song::lead_in(&mut vm, song, 48000.0, crate::song::Part::Whole);
         let mut next = 0;
         let mut out = Vec::new();
         for n in 0..crate::song::offline_frames(song, 48000.0) {

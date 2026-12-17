@@ -1081,6 +1081,23 @@ impl EventKind {
         }
     }
 
+    /// The track it is for. None: all of them, or the voice box.
+    pub(crate) fn channel_mut(&mut self) -> Option<&mut u16> {
+        match self {
+            EventKind::NoteOn { channel, .. }
+            | EventKind::NoteOff { channel, .. }
+            | EventKind::Param { channel, .. }
+            | EventKind::Bend { channel, .. }
+            | EventKind::Tune { channel, .. }
+            | EventKind::Length { channel, .. }
+            | EventKind::DuckHit { channel }
+            | EventKind::SliceOn { channel, .. }
+            | EventKind::Guitar { channel, .. }
+            | EventKind::Violin { channel, .. } => Some(channel),
+            EventKind::VoxLead { .. } | EventKind::Clock { .. } => None,
+        }
+    }
+
     /// Whether the master chain could answer to this event: the clock, and
     /// every parameter but the ones a track's own strip keeps.
     pub(crate) fn is_for_master(&self) -> bool {
@@ -1160,6 +1177,9 @@ pub struct Song {
     /// (audition.rs) has its long recordings under way. Empty otherwise.
     pub lead: Vec<SongEvent>,
     pub lead_s: f64,
+    /// A bounce that starts late: `lead` is its kits' hits and every setting
+    /// from the first beat on, for the drum boards and the master chain.
+    pub runs_on: bool,
 }
 
 /// A song's time map as a renderer needs it after parsing.
@@ -1309,7 +1329,12 @@ pub fn load_song_with_patch(path: &str, patch: Option<&str>) -> Result<Song, Str
 /// The song this text says, if it stands in the file at `path`: it finds what
 /// lies next to that. What had to be clamped is printed.
 pub fn read_song(path: &str, text: &str) -> Result<Song, String> {
-    let song = parse_song_in(text, std::path::Path::new(path).parent())?;
+    read_song_on(path, text, &mut Recordings::default())
+}
+
+/// The same, with the recordings of the text that was read before.
+pub(crate) fn read_song_on(path: &str, text: &str, recordings: &mut Recordings) -> Result<Song, String> {
+    let song = parse_song_in(text, std::path::Path::new(path).parent(), recordings)?;
     // A generator's systematic slip can clamp thousands of values: the
     // first ones say what and where, the count says how many
     const SHOWN: usize = 20;
@@ -1383,7 +1408,11 @@ pub(crate) enum Part<'a> {
     Desk { ahead: &'a [usize] },
     /// One instrument; `open`: its strip on the desk runs through silence.
     Ahead { index: usize, open: bool },
-    Master,
+    /// The master chain; which halves of it this engine runs.
+    Master { effects: bool, out: bool },
+    /// These tracks, for an engine that plays already (`VoiceManager::take_in`), and
+    /// the buses.
+    Joining(&'a [u16]),
 }
 
 /// Does this put the master peak control in the song's path?
@@ -1395,24 +1424,81 @@ fn limits(e: &SongEvent) -> bool {
     }
 }
 
+/// What an engine has to build before a song begins because one of its events asks
+/// for it, and on which channel (0: for the whole song).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Need {
+    /// The voice box. (A song that never speaks goes without: in its default
+    /// circuit its silence is zeros.)
+    Voice,
+    /// A granular strip, or the bus engine, records from the downbeat, so its buffer
+    /// already holds the track when the first grain starts. And a track sending to
+    /// the granular send builds the send engine.
+    Grains,
+    /// A spectral insert delays its track by a frame: built at the downbeat, the
+    /// delay is there from the first sample, never mid-song.
+    Spectrum,
+    /// A song that limits or clips anywhere runs the master peak control from its
+    /// downbeat (see VoiceManager::arm_master_peak).
+    Limiter,
+    /// A throat lane on the voice box or a slot needs its recording's glottal epochs,
+    /// found once at the start rather than mid-song.
+    Throat,
+    /// A placed track is binaural from the downbeat: its pan never gives way to the
+    /// head mid-song.
+    Head,
+}
+
+impl Song {
+    pub(crate) fn needs(&self) -> std::collections::BTreeSet<(Need, u16)> {
+        use crate::granular::GRAN_SEND_CHANNEL;
+        use crate::vox::VOX_CHANNEL;
+        let speaks = |e: &SongEvent| match e.kind {
+            EventKind::VoxLead { .. } => true,
+            EventKind::NoteOn { channel, .. } => channel == VOX_CHANNEL,
+            EventKind::Param { param, value, .. } => param == Param::VoxModeSel && value != 0.0,
+            _ => false,
+        };
+        let mut needs = std::collections::BTreeSet::new();
+        if self.lead.iter().chain(&self.events).any(speaks) {
+            needs.insert((Need::Voice, 0));
+        }
+        for e in &self.events {
+            let EventKind::Param { param, value, channel } = e.kind else { continue };
+            let kinds = [
+                (param.is_granular(), Need::Grains, channel),
+                (param == Param::GranSend && value > 0.0, Need::Grains, GRAN_SEND_CHANNEL),
+                (param.is_spectral(), Need::Spectrum, channel),
+                (param.is_binaural(), Need::Head, channel),
+                (limits(e), Need::Limiter, 0),
+                (param == Param::VoxFormant, Need::Throat, VOX_CHANNEL),
+                (matches!(param, Param::SmpFormant | Param::SmpFormantKeep), Need::Throat, channel),
+            ];
+            needs.extend(kinds.iter().filter(|k| k.0).map(|k| (k.1, k.2)));
+        }
+        needs
+    }
+}
+
 fn register_channels(vm: &mut VoiceManager, song: &Song) {
     register_part(vm, song, Part::Whole)
 }
 
 pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     use crate::granular::GRAN_SEND_CHANNEL;
+    let joins = |channel: u16| !matches!(part, Part::Joining(tracks) if !tracks.contains(&channel));
     // (ahead of the macros: one that turns a tape up would build a machine
     // that plays as late as any can)
     if !matches!(part, Part::Ahead { .. }) {
-        for &(channel, steps) in &song.mix.worn {
+        for &(channel, steps) in song.mix.worn.iter().filter(|w| joins(w.0)) {
             vm.arm_worn(channel, steps);
         }
     }
-    for (i, p) in song.channels.iter().enumerate() {
-        vm.set_channel_params((i + 1) as u16, *p);
+    for (channel, p) in (1..).zip(&song.channels).filter(|p| joins(p.0)) {
+        vm.set_channel_params(channel, *p);
     }
     vm.set_song_sings(song.tracks.iter().any(|t| t.1 == crate::vox::VOX_CHANNEL));
-    for &(channel, wiring) in &song.mix.macros {
+    for &(channel, wiring) in song.mix.macros.iter().filter(|m| joins(m.0)) {
         let wiring = match part {
             // (its strip is on the desk)
             Part::Ahead { .. } if channel != 0 => wiring.only(|p| {
@@ -1433,78 +1519,33 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     // 0) and the send engine, the desk has every strip's
     let ours = |channel: u16| match part {
         Part::Whole => true,
-        Part::Master => matches!(channel, 0 | GRAN_SEND_CHANNEL),
-        _ => !matches!(channel, 0 | GRAN_SEND_CHANNEL),
+        Part::Master { .. } => matches!(channel, 0 | GRAN_SEND_CHANNEL),
+        _ => !matches!(channel, 0 | GRAN_SEND_CHANNEL) && joins(channel),
     };
-    // A song that speaks has the voice box from the first sample (one that
-    // never does goes without: in its default circuit its silence is zeros)
-    if !matches!(part, Part::Master)
-        && song.lead.iter().chain(&song.events).any(|e| match e.kind {
-            EventKind::VoxLead { .. } => true,
-            EventKind::NoteOn { channel, .. } => channel == crate::vox::VOX_CHANNEL,
-            EventKind::Param { param, value, .. } => param == Param::VoxModeSel && value != 0.0,
-            _ => false,
-        })
-    {
+    let needs = song.needs();
+    let on = |what: Need| needs.iter().filter(move |n| n.0 == what).map(|n| n.1);
+    if !matches!(part, Part::Master { .. }) && on(Need::Voice).next().is_some() {
         vm.wake_vox();
     }
     // Every kit track's board exists from the first sample, as board 0
     // always has, so unscoped drum automation at beat 0 reaches them all
-    if !matches!(part, Part::Master) {
-        for &(_, channel) in &song.tracks {
+    if !matches!(part, Part::Master { .. }) {
+        for &(_, channel) in song.tracks.iter().filter(|t| joins(t.1)) {
             vm.add_kit(channel);
         }
         vm.set_first_kits(&song.mix.first_kits);
     }
-    // A throat lane on the voice box or a slot needs its recording's
-    // glottal epochs, found once here rather than mid-song
-    let throat_lane = |on: &dyn Fn(Param, u16) -> bool| {
-        song.events.iter().any(|e| match e.kind {
-            EventKind::Param { param, channel, .. } => on(param, channel),
-            _ => false,
-        })
-    };
-    // A granular strip (or the bus engine) records from the downbeat, so
-    // its buffer already holds the track when the first grain starts
-    let mut gran_channels: Vec<u16> = song
-        .events
-        .iter()
-        .filter_map(|e| match e.kind {
-            EventKind::Param { param, channel, .. } if param.is_granular() => Some(channel),
-            _ => None,
-        })
-        .collect();
-    // ...and a track sending to the granular send builds the send engine
-    if song.events.iter().any(|e| {
-        matches!(e.kind, EventKind::Param { param: Param::GranSend, value, .. } if value > 0.0)
-    }) {
-        gran_channels.push(crate::granular::GRAN_SEND_CHANNEL);
-    }
-    gran_channels.sort_unstable();
-    gran_channels.dedup();
-    for channel in gran_channels.into_iter().filter(|&c| ours(c)) {
+    for channel in on(Need::Grains).filter(|&c| ours(c)) {
         vm.arm_granular(channel);
     }
     for (channel, set) in song.mix.gran_pitches.iter().filter(|g| ours(g.0)) {
         vm.set_gran_pitches(*channel, set);
     }
-    // A spectral insert delays its track by a frame: built at the
-    // downbeat, the delay is there from the first sample, never mid-song
-    let mut spec_channels: Vec<u16> = song
-        .events
-        .iter()
-        .filter_map(|e| match e.kind {
-            EventKind::Param { param, channel, .. } if param.is_spectral() => Some(channel),
-            _ => None,
-        })
-        .collect();
-    spec_channels.sort_unstable();
-    spec_channels.dedup();
-    for channel in spec_channels.into_iter().filter(|&c| ours(c)) {
+    for channel in on(Need::Spectrum).filter(|&c| ours(c)) {
         vm.arm_spectral(channel);
     }
-    if !matches!(part, Part::Master) {
-        for &(channel, source) in &song.mix.spec_sources {
+    if !matches!(part, Part::Master { .. }) {
+        for &(channel, source) in song.mix.spec_sources.iter().filter(|s| joins(s.0)) {
             vm.set_spec_source(channel, source);
         }
     }
@@ -1513,85 +1554,96 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for &(channel, a, b) in song.mix.bodies.iter().filter(|b| ours(b.0)) {
         vm.arm_body(channel, a, b);
     }
-    // A song that limits or clips anywhere runs the master peak control
-    // from its downbeat (see VoiceManager::arm_master_peak)
-    if song.events.iter().any(limits) {
+    if on(Need::Limiter).next().is_some() {
         vm.arm_master_peak();
         if song.mix.limit_holds_samples {
             vm.limit_holds_samples();
         }
     }
-    if matches!(part, Part::Master) {
+    if matches!(part, Part::Master { .. }) {
         return;
     }
-    // (needs its recording's glottal epochs, as a slot does below)
-    if throat_lane(&|p, _| p == Param::VoxFormant) {
+    let sings = joins(crate::vox::VOX_CHANNEL);
+    if sings && needs.contains(&(Need::Throat, crate::vox::VOX_CHANNEL)) {
         vm.vox.prepare_formant();
     }
-    // A placed track is binaural from the downbeat: its pan never gives
-    // way to the head mid-song
-    let mut placed: Vec<u16> = song
-        .events
-        .iter()
-        .filter_map(|e| match e.kind {
-            EventKind::Param { param, channel, .. } if param.is_binaural() => Some(channel),
-            _ => None,
-        })
-        .collect();
-    placed.sort_unstable();
-    placed.dedup();
-    for channel in placed {
+    for channel in on(Need::Head).filter(|&c| joins(c)) {
         vm.arm_binaural(channel);
     }
-    if let Some((samples, rate)) = song.vox_wav.as_deref() {
+    if let Some((samples, rate)) = song.vox_wav.as_deref().filter(|_| sings) {
         vm.set_vox_wav(samples, *rate);
     }
-    if let Some((samples, rate)) = song.vox_pitch.as_deref() {
+    if let Some((samples, rate)) = song.vox_pitch.as_deref().filter(|_| sings) {
         vm.set_vox_pitch(samples, *rate);
     }
     for (i, slot) in song.samplers.iter().enumerate() {
         let mut slot = slot.clone();
         let ch = crate::sampler::SAMPLER_CHANNEL_BASE + i as u16;
+        if !joins(ch) {
+            continue;
+        }
         slot.cfg.formant |= moves_throat(song, ch);
         vm.set_sampler_slot(i, slot);
     }
     for (i, spec) in song.instruments.iter().enumerate() {
         match part {
             Part::Desk { ahead } if ahead.contains(&i) => vm.set_ahead(i),
+            Part::Joining(_) if !joins(crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16) => {}
             _ => vm.set_instrument(i, spec),
         }
     }
     for (bus, members) in &song.mix.buses {
         vm.set_bus(*bus, members);
     }
-    for &(channel, key) in &song.mix.duck_keys {
+    for &(channel, key) in song.mix.duck_keys.iter().filter(|k| joins(k.0)) {
         vm.add_duck_key(channel, key);
     }
-    for &channel in &song.mix.duck_lists {
+    for &channel in song.mix.duck_lists.iter().filter(|&&c| joins(c)) {
         vm.set_duck_listed(channel);
     }
     for &channel in &song.mix.glide_from_any {
         vm.set_glide_from_any(channel);
     }
-    for (channel, shaper) in &song.mix.shapers {
+    for (channel, shaper) in song.mix.shapers.iter().filter(|s| joins(s.0)) {
         vm.set_shaper(*channel, shaper.clone());
     }
-    for &route in &song.mix.routes {
+    for &route in song.mix.routes.iter().filter(|r| joins(r.dst)) {
         vm.add_route(route);
     }
 }
 
-/// Run the recordings (tape deck, voice box) alone through a cut song's
-/// lead (`Song::lead`), so each is where it would be when the song starts.
-pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64) {
+/// Play a cut song's `lead` on `part`'s engine, unheard, before its first sample.
+pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64, part: Part) {
+    let (master, effects, out) = match part {
+        Part::Master { effects, out } => (true, effects, out),
+        Part::Desk { .. } => (false, false, false),
+        // (the engine it joins plays already)
+        Part::Joining(_) => return,
+        _ => (false, true, true),
+    };
+    if master && !song.runs_on {
+        return;
+    }
     let mut next = 0;
     for frame in 0..(song.lead_s * sample_rate).round() as usize {
         let t = frame as f64 / sample_rate;
         while next < song.lead.len() && song.lead[next].time <= t {
-            dispatch(vm, &song.lead[next].kind);
+            match song.lead[next].kind {
+                ref kind if master && !kind.is_for_master() => {}
+                EventKind::NoteOn { note, velocity, channel } if song.runs_on => vm.hit_board(channel, note, velocity),
+                ref kind => dispatch(vm, kind),
+            }
             next += 1;
         }
-        vm.run_recordings();
+        if !song.runs_on {
+            vm.run_recordings();
+            continue;
+        }
+        vm.turn_macros();
+        if !master {
+            vm.run_boards();
+        }
+        vm.run_master(effects, out);
     }
     for e in &song.lead[next..] {
         dispatch(vm, &e.kind);
@@ -1884,7 +1936,7 @@ pub fn render_offline_threads(
         }
         vm.warm_up();
         register_channels(&mut vm, song);
-        lead_in(&mut vm, song, sample_rate as f64);
+        lead_in(&mut vm, song, sample_rate as f64, Part::Whole);
         OfflineEngine::Serial(Box::new(Serial {
             vm,
             events: &song.events,
@@ -1958,7 +2010,7 @@ impl TakeOn {
 /// What `song` sets on the panel with its first event: for the whole song, and
 /// on the first kit, whose knobs are the panel's. (So are the voice box's, but no
 /// window has a knob for it.)
-fn sets_at_the_start(song: &Song) -> Vec<(Param, f32)> {
+pub(crate) fn sets_at_the_start(song: &Song) -> Vec<(Param, f32)> {
     // (a string is told of its note a little ahead)
     let first = song.events.first().map_or(0.0, |e| e.time.max(0.0));
     let set = |e: &SongEvent| {
@@ -1976,7 +2028,7 @@ impl Player {
         register_channels(vm, &song);
         vm.song_sets = Some(sets_at_the_start(&song));
         let sample_rate = vm.sample_rate() as f64;
-        self::lead_in(vm, &song, sample_rate);
+        self::lead_in(vm, &song, sample_rate, Part::Whole);
         let lead_in = (LEAD_IN_S * sample_rate) as u64;
         let end = end_seconds(&song);
         Player {
@@ -1998,6 +2050,20 @@ impl Player {
         song.events.iter_mut().for_each(|e| e.time += start);
         let frame = (start * vm.sample_rate() as f64).round() as u64;
         Player { lead_in: 0, frame, ..Player::new(vm, song) }
+    }
+
+    /// Go on at sample `frame` of another song with what comes there: `events`, which
+    /// has the old ones then. The audio callback calls this, and it neither makes nor
+    /// frees anything.
+    pub(crate) fn go_on(&mut self, events: &mut Vec<SongEvent>, frame: u64, end: f64) {
+        std::mem::swap(&mut self.events, events);
+        (self.next_event, self.frame, self.end) = (0, frame, end);
+    }
+
+    /// When it is over, seconds.
+    #[cfg(test)]
+    pub(crate) fn ends_at(&self) -> f64 {
+        self.end
     }
 
     /// How many samples of the song have been asked for.
@@ -2148,12 +2214,16 @@ pub(crate) fn moves_throat(song: &Song, channel: u16) -> bool {
 }
 
 fn parse_song(text: &str) -> Result<Song, String> {
-    parse_song_in(text, None)
+    parse_song_in(text, None, &mut Recordings::default())
 }
 
 /// `folder` is the song's own, where the files it names are looked for first.
-fn parse_song_in(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
-    let mut song = song_as_written(text, folder, &mut Places::default(), &mut Recordings::default())?;
+fn parse_song_in(
+    text: &str,
+    folder: Option<&std::path::Path>,
+    recordings: &mut Recordings,
+) -> Result<Song, String> {
+    let mut song = song_as_written(text, folder, &mut Places::default(), recordings)?;
     crate::tune::resolve(&mut song)?;
     crate::worn::even_out(&mut song);
     resolve_bounces(&mut song)?;
@@ -4693,7 +4763,8 @@ fn parse_song_pass(
         }
     }
 
-    if events.is_empty() && vocal_specs.is_empty() {
+    // (one that goes round waits for its first note)
+    if events.is_empty() && vocal_specs.is_empty() && round.is_none() {
         return Err("song contains no events".into());
     }
     share_panel_macros(&mut events, &mut macros, &bare)?;
@@ -5241,6 +5312,7 @@ fn parse_song_pass(
         clock: SongClock { sections, bars, round, time_of },
         lead: Vec::new(),
         lead_s: 0.0,
+        runs_on: false,
     })
 }
 
@@ -6079,10 +6151,52 @@ fn parse_slice_token(
     Ok((picks, dur, vel, shift))
 }
 
+/// A drum is hit.
+fn is_hit(kind: &EventKind) -> bool {
+    matches!(kind, EventKind::NoteOn { channel, .. } if crate::drums::kit_for_channel(*channel).is_some())
+}
+
+/// Of what stopped sounding this long ago, seconds, nothing is heard any more.
+const QUIET_S: f64 = 30.0;
+
+/// What a bounce of frames `a` to `b` plays: `song`, and of its tracks only those
+/// heard (None: all). Where they have been silent for QUIET_S it starts, a second
+/// before they go on, and not at the first beat. Also how many frames come before `a`.
+fn part_to_bounce(song: &mut Song, heard: Option<&[u16]>, a: usize, b: usize, rate: f64) -> (Song, usize) {
+    let end = end_seconds(song).min((b + 1) as f64 / rate);
+    let mut part = song.copy_to_play();
+    if let Some(heard) = heard {
+        crate::audition::drop_unheard(&mut part, heard);
+    }
+    let sounds = |e: &SongEvent| !crate::keys::is_a_setting(&e.kind);
+    let span = a as f64 / rate;
+    let (mut last, mut goes_on) = (0.0, 0.0);
+    for t in part.events.iter().filter(|e| sounds(e)).map(|e| e.time).filter(|t| *t < span).chain([span]) {
+        if t - last >= QUIET_S {
+            goes_on = t;
+        }
+        last = t;
+    }
+    let start = ((goes_on - 1.0).max(0.0) * rate) as usize;
+    let from = start as f64 / rate;
+    let mut late = part.clone();
+    crate::audition::seek(&mut late, from, Some(end));
+    // (a note held all that time, or a recording under way, is no silence)
+    if late.lead.is_empty() && !late.events.iter().any(|e| e.time <= 0.0 && sounds(e)) {
+        // No two hits of a kit are alike, and what one is like hangs on every hit
+        // before it; the room and the tape wander from the first sample on. So the
+        // boards and the master chain run alone, unheard, up to where it starts
+        part.events.retain(|e| e.time < from && (is_hit(&e.kind) || !sounds(e)));
+        (late.lead, late.lead_s, late.runs_on) = (part.events, from, true);
+        return (late, a - start);
+    }
+    crate::audition::seek(&mut part, 0.0, Some(end));
+    (part, a)
+}
+
 /// Render every `bounce` and load its reels: in dependency order (a
 /// bounce that hears a track playing another bounce renders after it),
-/// each a render of its tracks alone, as with `--solo` (or of the whole mix),
-/// cut to its span.
+/// each a render of its tracks alone (or of the whole mix), cut to its span.
 fn resolve_bounces(song: &mut Song) -> Result<(), String> {
     if song.bounces.is_empty() {
         return Ok(());
@@ -6142,25 +6256,12 @@ fn resolve_bounces(song: &mut Song) -> Result<(), String> {
     let own: Vec<Vec<u16>> = (0..n).map(|k| channels.iter().copied().filter(|&ch| hears(k, ch)).collect()).collect();
     for k in order {
         let (from, to) = (song.bounces[k].from_s, song.bounces[k].to_s);
-        // (the song stays as long as it is, for what rings on in the span)
-        let (events, tail, end) = (song.events.clone(), song.tail_seconds, end_seconds(song));
-        if song.bounces[k].tracks.is_some() {
-            crate::audition::drop_unheard(song, &own[k]);
-        }
-        song.tail_seconds += end - end_seconds(song);
         let a = (from * RATE as f64).round() as usize;
         let b = (to * RATE as f64).round() as usize;
-        let (mut left, mut right) = (Vec::with_capacity(b - a), Vec::with_capacity(b - a));
-        for (i, (l, r)) in render_offline_threads(song, RATE, song.bounces[k].tracks.clone(), crate::render::default_threads())
-            .take(b)
-            .enumerate()
-        {
-            if i >= a {
-                left.push(l);
-                right.push(r);
-            }
-        }
-        (song.events, song.tail_seconds) = (events, tail);
+        let tracks = song.bounces[k].tracks.clone();
+        let (part, early) = part_to_bounce(song, tracks.is_some().then_some(&own[k][..]), a, b, RATE as f64);
+        let (mut left, mut right): (Vec<f32>, Vec<f32>) =
+            render_offline_threads(&part, RATE, tracks, crate::render::default_threads()).skip(early).take(b - a).unzip();
         // a span past the song's end bounces the silence after it
         left.resize(b - a, 0.0);
         right.resize(b - a, 0.0);

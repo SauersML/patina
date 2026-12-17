@@ -500,27 +500,15 @@ impl Tape {
         }
     }
 
-    pub fn process(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
-        // Nothing non-finite gets onto the tape. The transport delay would
-        // otherwise hold it for ~12 ms and the print-through wind for 1.35 s
-        // (see `process_channel`), long after the fault that produced it.
-        let input_left = if input_left.is_finite() {
-            input_left
-        } else {
-            0.0
-        };
-        let input_right = if input_right.is_finite() {
-            input_right
-        } else {
-            0.0
-        };
+    /// Is anything recorded, or does the program only pass the heads?
+    fn records(&self) -> bool {
+        self.drive + self.age >= 5e-3
+    }
 
-        // Keep the transport rolling even when idle so turning a knob up
-        // never reads stale audio out of the delay line
-        self.buffer_left[self.write] = input_left;
-        self.buffer_right[self.write] = input_right;
-        self.write = (self.write + 1) % self.size;
-
+    /// The transport over one sample: how far behind the input the left head
+    /// reads, in samples. None while the deck is a wire.
+    #[inline]
+    fn roll(&mut self) -> Option<f32> {
         let transport_on = Self::delay_s(self.wow + self.flutter + self.drive + self.age + self.azimuth.abs()) > 0.0;
         self.transport_mix = if transport_on {
             (self.transport_mix + self.engage_step).min(1.0)
@@ -536,7 +524,7 @@ impl Tape {
             self.wow_heard = self.wow;
             self.flutter_heard = self.flutter;
             self.azimuth_heard = self.azimuth;
-            return (input_left, input_right);
+            return None;
         }
         let glide = |heard: f32, knob: f32, step: f32| {
             if knob > heard {
@@ -566,17 +554,73 @@ impl Tape {
             + flutter_sq * FLUTTER_DEPTH_S * (2.0 * PI * self.flutter_phase).sin()
             + flutter_sq * JITTER_DEPTH_S * self.jitter.next()
             + scrape_amp * SCRAPE_DEPTH_S * self.scrape.next();
-        let max_delay = self.size as f32 - 4.0;
-        let delay = (delay_seconds * self.sample_rate).clamp(2.0, max_delay);
-        let delay_right = (delay + self.azimuth_skew + self.azimuth_heard).clamp(2.0, max_delay);
+        Some((delay_seconds * self.sample_rate).clamp(2.0, self.size as f32 - 4.0))
+    }
+
+    /// Dropouts over one sample: the tape lifts across its full width.
+    #[inline]
+    fn drop_out(&mut self) {
+        if self.dropout_remaining > 0.0 {
+            self.dropout_remaining -= 1.0;
+            if self.dropout_remaining <= 0.0 {
+                self.dropout_target = 1.0;
+                self.next_dropout = self.sample_dropout_interval();
+            }
+        } else if self.next_dropout != f32::MAX {
+            self.next_dropout -= 1.0;
+            if self.next_dropout <= 0.0 {
+                self.dropout_target = 1.0 - self.sample_dropout_depth();
+                self.dropout_remaining = self.reel_rng.range(0.002, 0.045) * self.sample_rate;
+            }
+        }
+        self.dropout_env += self.dropout_k * (self.dropout_target - self.dropout_env);
+    }
+
+    /// One sample of the deck running unheard: its speed, its dropouts and its
+    /// noise go on as under silence, without the work of recording it.
+    pub(crate) fn run_on(&mut self) {
+        if self.roll().is_some() && self.records() {
+            self.drop_out();
+            // (what `Oxide::record` and `play` draw for two channels)
+            for _ in 0..2 * OS * N_LAYERS {
+                self.noise_rng.next_u32();
+            }
+            for _ in 0..2 {
+                self.head_rng.next_u32();
+            }
+        }
+    }
+
+    pub fn process(&mut self, input_left: f32, input_right: f32) -> (f32, f32) {
+        // Nothing non-finite gets onto the tape. The transport delay would
+        // otherwise hold it for ~12 ms and the print-through wind for 1.35 s
+        // (see `process_channel`), long after the fault that produced it.
+        let input_left = if input_left.is_finite() {
+            input_left
+        } else {
+            0.0
+        };
+        let input_right = if input_right.is_finite() {
+            input_right
+        } else {
+            0.0
+        };
+
+        // Keep the transport rolling even when idle so turning a knob up
+        // never reads stale audio out of the delay line
+        self.buffer_left[self.write] = input_left;
+        self.buffer_right[self.write] = input_right;
+        self.write = (self.write + 1) % self.size;
+
+        let Some(delay) = self.roll() else { return (input_left, input_right) };
+        let delay_right = (delay + self.azimuth_skew + self.azimuth_heard).clamp(2.0, self.size as f32 - 4.0);
 
         let left = read_fractional(&self.buffer_left, self.write, delay, self.size);
         let right = read_fractional(&self.buffer_right, self.write, delay_right, self.size);
 
         // Transport-only mode: nothing is being recorded, pass the wobbled
         // program straight through
-        let record_on = self.drive + self.age >= 5e-3;
-        self.record_mix = if record_on {
+        self.record_mix = if self.records() {
             (self.record_mix + self.engage_step).min(1.0)
         } else {
             (self.record_mix - self.engage_step).max(0.0)
@@ -592,21 +636,7 @@ impl Tape {
             return unrecorded;
         }
 
-        // --- Dropouts: the tape lifts across its full width ---
-        if self.dropout_remaining > 0.0 {
-            self.dropout_remaining -= 1.0;
-            if self.dropout_remaining <= 0.0 {
-                self.dropout_target = 1.0;
-                self.next_dropout = self.sample_dropout_interval();
-            }
-        } else if self.next_dropout != f32::MAX {
-            self.next_dropout -= 1.0;
-            if self.next_dropout <= 0.0 {
-                self.dropout_target = 1.0 - self.sample_dropout_depth();
-                self.dropout_remaining = self.reel_rng.range(0.002, 0.045) * self.sample_rate;
-            }
-        }
-        self.dropout_env += self.dropout_k * (self.dropout_target - self.dropout_env);
+        self.drop_out();
 
         // --- Per-layer Wallace spacing loss, f0 = v / (2 pi d). Dropout lift
         // raises d for every layer while it lasts; the six exp() calls only
@@ -1699,6 +1729,45 @@ mod tests {
         let image = tone_amplitude(&out[1024..], 47000.0, 96000.0);
         assert!((0.9..1.1).contains(&pass), "passband gain {}", pass);
         assert!(image < 0.01, "image must be rejected, leaked {}", image);
+    }
+
+    /// A deck that ran on unheard is where one that recorded the silence is.
+    #[test]
+    fn a_deck_runs_on_unheard() {
+        let sr = 48000.0;
+        let deck = || {
+            let mut t = Tape::new(sr);
+            t.set_wow(0.5);
+            t.set_flutter(0.5);
+            t.set_drive(0.3);
+            t.set_age(0.7);
+            // (its rounding alone, at 60 Hz in single precision, puts two decks
+            // 1e-4 apart whose input differs by one rounding step once)
+            t.head_bump = [PeakingFilter::new(); 2];
+            t
+        };
+        let (mut heard, mut unheard, mut fresh) = (deck(), deck(), deck());
+        for _ in 0..12 * 48000 {
+            heard.process(0.0, 0.0);
+            unheard.run_on();
+        }
+        let (mut off, mut wrong) = (0.0f32, 0.0f32);
+        for n in 0..2 * 48000 {
+            let x = 0.3 * (2.0 * PI * 440.0 * n as f32 / sr).sin();
+            let (a, b, c) = (heard.process(x, x), unheard.process(x, x), fresh.process(x, x));
+            if n > 4800 {
+                off = off.max((a.0 - b.0).abs()).max((a.1 - b.1).abs());
+                wrong = wrong.max((a.0 - c.0).abs());
+            }
+        }
+        let speed = |t: &Tape| [t.wow_phase, t.flutter_phase, t.drift.stage2, t.jitter.stage2, t.scrape.u];
+        assert_eq!(speed(&heard), speed(&unheard));
+        let dropouts = |t: &Tape| [t.next_dropout, t.dropout_remaining, t.dropout_env];
+        assert_eq!(dropouts(&heard), dropouts(&unheard));
+        assert_eq!(heard.noise_rng.next_u32(), unheard.noise_rng.next_u32(), "the oxide's noise");
+        assert_eq!(heard.head_rng.next_u32(), unheard.head_rng.next_u32(), "the head's noise");
+        assert!(off < 1e-4, "{off} off a deck that recorded the silence");
+        assert!(wrong > 1e-2, "a fresh deck is only {wrong} off");
     }
 
     #[test]
