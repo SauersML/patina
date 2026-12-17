@@ -663,12 +663,18 @@ pub(super) fn note(mesh: &mut Mesh, view: &View, light: &Light, form: &Form, [da
     let tones: &[(f32, Rgb)] = if r < 4.0 { &small } else { &large };
     // (all of a small note has the light of its middle)
     let one = light.at(pos2(0.5 * (form.left() + form.right()), y));
+    let ready: [Color32; 4] = small.map(|(_, tone)| one.on(tone, 1.0));
     let mut metal = Strip::on(mesh);
     for &[x, half, there] in &form.rows {
         let there = there * (2.4 * half).min(1.0);
         let inner = (half - px).max(0.0);
         let shine = if r < 4.0 { one } else { light.at(pos2(x, y)) };
         let edge = |v: f32| std::iter::once((y + v * (half + px), Color32::TRANSPARENT));
+        if r < 4.0 && there >= 1.0 {
+            let on = small.iter().zip(ready).map(|((v, _), color)| (y + v * inner, color));
+            metal.lay(x, edge(-1.0).chain(on).chain(edge(1.0)));
+            continue;
+        }
         let on = tones.iter().map(|(v, tone)| (y + v * inner, shine.on(*tone, there)));
         metal.lay(x, edge(-1.0).chain(on).chain(edge(1.0)));
     }
