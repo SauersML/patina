@@ -3,7 +3,6 @@
 use super::attack::{self, Attack};
 use super::score::name;
 use super::*;
-use crate::drums::kit_for_channel;
 use crate::physical::instrument_for_channel;
 use crate::sampler::slot_for_channel;
 
@@ -400,14 +399,51 @@ impl Heard {
         out
     }
 
-    /// Who hides whom: a track that hides several is told once.
+    /// Track `t` ducks under `by`: that it goes under there is meant.
+    fn makes_way(&self, t: usize, by: usize) -> bool {
+        self.tracks[t].makes_way_for.contains(&self.tracks[by].channel)
+    }
+
+    /// Who hides whom: a track that hides several is told once, and what makes
+    /// way for it is a question.
     fn masking(&self, left: &[Vec<Left>], hidden: &[Hidden], out: &mut Vec<Finding>) {
         for by in 0..self.tracks.len() {
             let mut under: Vec<&Hidden> = hidden.iter().filter(|h| h.by == by).collect();
             under.sort_by(|a, b| b.places().cmp(&a.places()));
+            let (meant, under): (Vec<&Hidden>, Vec<&Hidden>) =
+                under.into_iter().partition(|h| self.makes_way(h.track, by));
             let all = self.places.len().max(1) as f32;
             let share = under.iter().map(|h| h.places() as f32 * (1.0 - h.left)).sum::<f32>() / all;
             let name = |t: usize| self.tracks[t].name.clone();
+            let each = |them: &[&Hidden]| {
+                and(them.iter().map(|h| {
+                    let at = self.say(&h.worst, h.runs.len());
+                    format!("{} ({:.0} % gets through in {at})", name(h.track), 100.0 * h.left)
+                }))
+            };
+            if let Some(first) = meant.first() {
+                let (ducks, is) = if meant.len() > 1 { ("duck", "are") } else { ("ducks", "is") };
+                let tracks: Vec<usize> = meant.iter().map(|h| h.track).collect();
+                // (others may hide them as well: then the duck is not why)
+                let without = meant.iter().map(|h| 100.0 * self.share_if(h.track, &h.worst, (&[by], 0.0)));
+                let (least, most) = without.fold((f32::MAX, 0.0f32), |(a, b), s| (a.min(s), b.max(s)));
+                let share = match (format!("{least:.0}"), format!("{most:.0}")) {
+                    (a, b) if a == b => a,
+                    (a, b) => format!("{a} to {b}"),
+                };
+                let without = match self.drives(by, &tracks) {
+                    true => String::new(),
+                    false => format!(" Without {} {share} % would get through.", name(by)),
+                };
+                out.push(Finding {
+                    weight: 0.0,
+                    kind: "makes way",
+                    tracks: meant.iter().map(|h| name(h.track)).chain([name(by)]).collect(),
+                    at: Some(first.worst.clone()),
+                    text: format!("{} {ducks} under {} and {is} hidden there: meant?{without}", each(&meant), name(by)),
+                    advice: None,
+                });
+            }
             let text = match under.as_slice() {
                 [] => continue,
                 [h] => format!(
@@ -418,14 +454,7 @@ impl Heard {
                     name(by),
                     band(h.at_hz, 1.0),
                 ),
-                many => format!(
-                    "{} covers {}.",
-                    name(by),
-                    and(many.iter().map(|h| {
-                        let at = self.say(&h.worst, h.runs.len());
-                        format!("{} ({:.0} % gets through in {at})", name(h.track), 100.0 * h.left)
-                    })),
-                ),
+                many => format!("{} covers {}.", name(by), each(many)),
             };
             out.push(Finding {
                 weight: HIDDEN * share.min(1.0),
@@ -498,8 +527,11 @@ impl Heard {
         let near: Vec<&attack::Near> = self.tracks.iter().map(|t| &t.near).collect();
         let gain = attack::gain(&self.near, self.loudness());
         for (t, own) in attacks.iter().enumerate() {
-            // Not those that start with a kick that covers them (under_the_kick)
-            let told = |a: &(f64, Attack)| self.goes_with_its_track(t, a, hidden) || self.starts_with_the_kick(a);
+            // Not those that start with a kick that covers them (under_the_kick),
+            // nor those under what the track makes way for
+            let told = |a: &(f64, Attack)| {
+                self.goes_with_its_track(t, a, hidden) || self.starts_with_the_kick(a) || self.makes_way(t, a.1.by)
+            };
             let lost: Vec<&(f64, Attack)> = own.iter().filter(|a| !a.1.heard && !told(a)).collect();
             if lost.len() < 3 || lost.len() * 5 < own.len() {
                 continue;

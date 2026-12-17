@@ -95,7 +95,8 @@ strong in the same low band, sides that cancel in mono, a mix too hot for the ou
 stage, notes or tracks that make no sound, a track that sounds on after its last note, a
 song that stops while it still sounds, tracks out of tune with their score or with each
 other, and held notes lost to the voice cap. Two tracks a semitone apart for a second or
-more are a question, after everything else.
+more are a question, after everything else, and so is a track hidden by one it ducks
+under (`duck_from=lead`), with how much of it would be heard without that one.
 
 For a hidden track or lost attacks it turns that track up on paper, by at most 10 dB, and
 names the smallest step that lets at least 30 % of the track (or two thirds of the lost

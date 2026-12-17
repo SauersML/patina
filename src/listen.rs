@@ -32,12 +32,13 @@ mod say;
 mod score;
 
 use crate::audition::{Audition, Cut};
+use crate::drums::kit_for_channel;
 use crate::mastering::TruePeak;
 use crate::pipeline::Pipeline;
 use crate::render::Meter;
 use crate::shelf::Shelf;
 use crate::song::{EventKind, Param, Song};
-use crate::voice_manager::{bus_for_channel, BusFrame, MIX_CHANNEL};
+use crate::voice_manager::{bus_for_channel, BusFrame, DuckKey, KeyFilter, MIX_CHANNEL};
 use score::Note;
 use std::ops::Range;
 use std::sync::{mpsc::sync_channel, Arc};
@@ -341,6 +342,9 @@ struct Track {
     channel: u16,
     /// Something already ducks it.
     ducks: bool,
+    /// The tracks it ducks under as a whole. (A dip from a drum or from one
+    /// note is short: what it ducks is still to be heard.)
+    makes_way_for: Vec<u16>,
     /// It is a kit that plays its bass drum, which others can duck under.
     kick: bool,
     /// Where its fader stands at the start, whether the song moves it, and the
@@ -553,12 +557,22 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     let driven = song.instruments.iter().enumerate().filter(|(_, i)| i.excite.is_some());
     let driven = driven.map(|(k, _)| crate::physical::INSTRUMENT_CHANNEL_BASE + k as u16);
     let fed: Vec<u16> = mix.routes.iter().map(|r| r.dst).chain(driven).collect();
+    let ducks = |channel: u16| sets(|p, v| p == Param::DuckAmount && v > 0.0, Some(channel));
+    let whole = |k: &DuckKey| {
+        let all_of_it = matches!(k.filter, KeyFilter::Any | KeyFilter::Level) && k.band.is_none();
+        all_of_it && kit_for_channel(k.channel).is_none()
+    };
+    let makes_way_for = |channel: u16| {
+        let keys = mix.duck_keys.iter().filter(|(c, k)| *c == channel && whole(k) && ducks(channel));
+        keys.map(|(_, k)| k.channel).collect()
+    };
     let mut tracks: Vec<Track> = channels
         .iter()
         .map(|(name, channel)| Track {
             name: name.clone(),
             channel: *channel,
-            ducks: sets(|p, v| p == Param::DuckAmount && v > 0.0, Some(*channel)),
+            ducks: ducks(*channel),
+            makes_way_for: makes_way_for(*channel),
             kick: notes.iter().any(|n| n.kick && n.channel == *channel),
             fader: fader(*channel).0,
             rides: fader(*channel).1,
@@ -1003,7 +1017,6 @@ fn share(left: &[Left]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drums::kit_for_channel;
 
     const SECONDS: usize = 16;
 
@@ -1018,6 +1031,7 @@ mod tests {
             name: t.0.into(),
             channel: t.1,
             ducks: false,
+            makes_way_for: Vec::new(),
             kick: kit_for_channel(t.1).is_some(),
             fader: 1.0,
             rides: false,
@@ -1152,6 +1166,57 @@ mod tests {
         assert!(report.contains("\n   Turning pad up "), "{report}");
         // the organ away, the pad is all there is at its pitch
         assert!(report.contains("Let organ rest there (then 100 % of pad gets through), or try pad in"), "{report}");
+    }
+
+    /// What ducks under the organ is meant to: a question, and only the other
+    /// one is a finding.
+    #[test]
+    fn a_track_that_makes_way_is_only_a_question() {
+        let mut heard = song(&[
+            ("organ", 1, &|t| both(0.15 * sine(1000.0, t))),
+            ("a", 2, &|t| both(0.01 * sine(850.0, t))),
+            ("b", 3, &|t| both(0.01 * sine(1176.0, t))),
+        ]);
+        let report = heard.report(false, &[]);
+        assert!(report.contains("1. organ covers "), "{report}");
+        heard.tracks[1].makes_way_for = vec![1];
+        let report = heard.report(false, &[]);
+        assert!(report.contains("1. b is hidden") && report.contains(" - a ("), "{report}");
+        assert!(report.contains(") ducks under organ and is hidden there: meant?"), "{report}");
+        let without = |report: &str| -> f32 {
+            let share = report.split("Without organ ").nth(1).and_then(|s| s.split(' ').next()?.parse().ok());
+            share.unwrap_or_else(|| panic!("{report}"))
+        };
+        assert!(without(&report) > 50.0, "{report}");
+        heard.tracks[2].makes_way_for = vec![1];
+        let report = heard.report(false, &[]);
+        assert!(report.contains("Nothing stands out.") && report.contains(") duck under organ and are"), "{report}");
+        // a reed hides it as well: it is no more to be heard without the organ
+        let mut heard = song(&[
+            ("organ", 1, &|t| both(0.15 * sine(1000.0, t))),
+            ("a", 2, &|t| both(0.01 * sine(850.0, t))),
+            ("reed", 3, &|t| both(0.12 * sine(1000.0, t))),
+        ]);
+        heard.tracks[1].makes_way_for = vec![1];
+        let report = heard.report(false, &[]);
+        assert!(without(&report) < 15.0, "{report}");
+    }
+
+    #[test]
+    fn it_knows_what_a_track_makes_way_for() {
+        let ways = |line: &str| {
+            let text = format!(
+                "bpm 120\ntail 0\ntrack tune\nC5:4\ntrack beat kit=909\nBD BD BD BD\ntrack pad {line}\nC4:4\n"
+            );
+            let heard = hear(&crate::song::parse_song_text(&text).unwrap(), &Cut::default(), None);
+            let of = |name: &str| heard.tracks.iter().find(|t| t.name == name).unwrap();
+            assert!(!of("pad").makes_way_for.contains(&of("beat").channel), "{line}");
+            of("pad").makes_way_for.contains(&of("tune").channel)
+        };
+        assert!(ways("duck=0.5 duck_from=tune") && ways("duck=0.5 duck_from=beat.BD,tune.level"));
+        // (no depth, one note, one band, a drum)
+        assert!(!ways("") && !ways("duck_from=tune") && !ways("duck=0.5 duck_from=tune.C5"));
+        assert!(!ways("duck=0.5 duck_from=tune:..200") && !ways("duck=0.5 duck_from=beat.BD"));
     }
 
     /// What it says to try does what it says.
