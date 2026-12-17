@@ -377,6 +377,9 @@ impl Pipeline {
             let mut vm = VoiceManager::new(sample_rate, cards);
             vm.warm_up();
             register_part(&mut vm, song, part);
+            if matches!(part, Part::Master) {
+                lead_in(&mut vm, song, sample_rate as f64, part);
+            }
             Engine { vm, next_event: 0, kept: Kept::No }
         };
         let mut desk = VoiceManager::new(sample_rate, crate::song::OFFLINE_CARDS);
@@ -385,8 +388,9 @@ impl Pipeline {
             None => desk.set_solo(None),
         }
         desk.warm_up();
-        register_part(&mut desk, song, Part::Desk { ahead: &ahead });
-        lead_in(&mut desk, song, sample_rate as f64);
+        let part = Part::Desk { ahead: &ahead };
+        register_part(&mut desk, song, part);
+        lead_in(&mut desk, song, sample_rate as f64, part);
         if let Outputs::Stems(channels) | Outputs::Strips(channels) | Outputs::Heard(channels) = outputs {
             desk.tap_stems(channels);
         }
@@ -652,7 +656,7 @@ mod tests {
         vm.set_solo(None);
         vm.warm_up();
         register_part(&mut vm, &song, Part::Whole);
-        lead_in(&mut vm, &song, 48000.0);
+        lead_in(&mut vm, &song, 48000.0, Part::Whole);
         let (mut n, mut next, mut off, mut power) = (0, 0, 0.0f64, 0.0f64);
         while p.next_block(&mut blocks) {
             for k in 0..blocks[0].len() {

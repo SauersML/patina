@@ -4563,10 +4563,9 @@ fn a_bounce_after_a_silence_starts_there() {
     let level = |x: &[f32]| (x.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
     let mut unity = 0.0;
     for (tracks, early) in [("bell", 36), ("hum", 36), ("beat", 1), ("late", 1)] {
-        // (the room's echoes wander from the first sample on)
-        let room = if tracks == "beat" { 0.0 } else { 0.2 };
         let mut song = parse_song(&format!(
-            "bpm 120\ntail 0.5\nautomate reverb_wet\n{room}\ntrack hum\nC3:96\ntrack bell\n(C5:0.5 R:7.5)x12\n\
+            "bpm 120\ntail 0.5\nautomate reverb_wet\n0.2\nautomate chorus_mode\n1\nautomate tape_wow\n0.4\n\
+             automate tape_flutter\n0.4\nautomate tape_age\n0.6\nautomate tape_drive\n0.2 >20 0.4\ntrack hum\nC3:96\ntrack bell\n(C5:0.5 R:7.5)x12\n\
              track late piano\nC4:0.5 R:71.5 C3 E3 G3 B3 D4 F4 A4 C5 Bb3 Ab3 Gb3 Eb3 Db4 G4 E4 D3\n\
              track beat kit=break\n(BD CH SD OH)x2 R:64 (BD CH SD SD RD CH SD OH)x2\n\
              automate beat.bd_decay\n0.5 >4 0.7\n\
@@ -4583,13 +4582,16 @@ fn a_bounce_after_a_silence_starts_there() {
         let reel = song.samplers[0].data.left.clone();
         crate::audition::drop_unheard(&mut song, &heard);
         let whole: Vec<f32> =
-            render_offline_set(&song, 48000.0, Some(heard)).map(|x| x.0).skip(36 * 48000).take(reel.len()).collect();
+            render_offline_set(&song, 48000.0, Some(heard.clone())).map(|x| x.0).skip(36 * 48000).take(reel.len()).collect();
         let up = level(&reel) / level(&whole);
         if tracks != "late" {
             let off = whole.iter().zip(&reel).map(|(w, r)| (*w as f64 * up - *r as f64).abs()).fold(0.0, f64::max);
             assert!(off < 1e-5, "{tracks} is {off} off the song's own sound");
             unity = up;
         }
+        // and one thread runs it up as several do
+        let on = |threads| render_offline_threads(&part, 48000.0, Some(heard.clone()), threads).take(72000);
+        assert!(part.lead_s == 0.0 || on(1).eq(on(3)), "{tracks} hangs on the number of threads");
         // (sixteen notes, because a single one is louder or softer by chance)
         let db = 20.0 * (up / unity).log10();
         assert!(db.abs() < 0.5, "{tracks} is {db} dB off the song");

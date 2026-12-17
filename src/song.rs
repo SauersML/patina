@@ -1151,10 +1151,12 @@ pub struct Song {
     pub clock: SongClock,
     /// What the tape deck and the voice box play, alone, for `lead_s`
     /// seconds before the first sample: a song cut to start in its middle
-    /// (audition.rs) has its long recordings under way. Or what its kits
-    /// were hit with, for a bounce that starts late. Empty otherwise.
+    /// (audition.rs) has its long recordings under way. Empty otherwise.
     pub lead: Vec<SongEvent>,
     pub lead_s: f64,
+    /// A bounce that starts late: `lead` is its kits' hits and every setting
+    /// from the first beat on, for the drum boards and the master chain.
+    pub runs_on: bool,
 }
 
 /// A song's time map as a renderer needs it after parsing.
@@ -1574,25 +1576,33 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     }
 }
 
-/// Run the recordings (tape deck, voice box) alone through a cut song's
-/// lead (`Song::lead`), so each is where it would be when the song starts. Or
-/// the kits' boards, if the lead is theirs.
-pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64) {
+/// Play a cut song's `lead` on `part`'s engine, unheard, before its first sample.
+pub(crate) fn lead_in(vm: &mut VoiceManager, song: &Song, sample_rate: f64, part: Part) {
+    let master = matches!(part, Part::Master);
+    if master && !song.runs_on {
+        return;
+    }
     let mut next = 0;
-    let kits = song.lead.iter().any(|e| is_hit(&e.kind));
     for frame in 0..(song.lead_s * sample_rate).round() as usize {
         let t = frame as f64 / sample_rate;
         while next < song.lead.len() && song.lead[next].time <= t {
             match song.lead[next].kind {
-                EventKind::NoteOn { note, velocity, channel } if kits => vm.hit_board(channel, note, velocity),
+                ref kind if master && !kind.is_for_master() => {}
+                EventKind::NoteOn { note, velocity, channel } if song.runs_on => vm.hit_board(channel, note, velocity),
                 ref kind => dispatch(vm, kind),
             }
             next += 1;
         }
-        if kits {
-            vm.run_boards();
-        } else {
+        if !song.runs_on {
             vm.run_recordings();
+            continue;
+        }
+        vm.turn_macros();
+        if !master {
+            vm.run_boards();
+        }
+        if !matches!(part, Part::Desk { .. }) {
+            vm.run_master();
         }
     }
     for e in &song.lead[next..] {
@@ -1886,7 +1896,7 @@ pub fn render_offline_threads(
         }
         vm.warm_up();
         register_channels(&mut vm, song);
-        lead_in(&mut vm, song, sample_rate as f64);
+        lead_in(&mut vm, song, sample_rate as f64, Part::Whole);
         OfflineEngine::Serial(Box::new(Serial {
             vm,
             events: &song.events,
@@ -1978,7 +1988,7 @@ impl Player {
         register_channels(vm, &song);
         vm.song_sets = Some(sets_at_the_start(&song));
         let sample_rate = vm.sample_rate() as f64;
-        self::lead_in(vm, &song, sample_rate);
+        self::lead_in(vm, &song, sample_rate, Part::Whole);
         let lead_in = (LEAD_IN_S * sample_rate) as u64;
         let end = end_seconds(&song);
         Player {
@@ -5226,6 +5236,7 @@ fn parse_song_pass(
         clock: SongClock { sections, bars, time_of: Some(Arc::new(time_of)) },
         lead: Vec::new(),
         lead_s: 0.0,
+        runs_on: false,
     })
 }
 
@@ -6097,13 +6108,10 @@ fn part_to_bounce(song: &mut Song, heard: Option<&[u16]>, a: usize, b: usize, ra
     // (a note held all that time, or a recording under way, is no silence)
     if late.lead.is_empty() && !late.events.iter().any(|e| e.time <= 0.0 && sounds(e)) {
         // No two hits of a kit are alike, and what one is like hangs on every hit
-        // before it. So the boards play those alone, unheard, and go on from there
-        part.events.retain(|e| e.time < from);
-        if part.events.iter().any(|e| is_hit(&e.kind)) {
-            let knob = |param| ParamValues::default().drum_knob_mut(param).is_some();
-            part.events.retain(|e| is_hit(&e.kind) || matches!(e.kind, EventKind::Param { param, .. } if knob(param)));
-            (late.lead, late.lead_s) = (part.events, from);
-        }
+        // before it; the room and the tape wander from the first sample on. So the
+        // boards and the master chain run alone, unheard, up to where it starts
+        part.events.retain(|e| e.time < from && (is_hit(&e.kind) || !sounds(e)));
+        (late.lead, late.lead_s, late.runs_on) = (part.events, from, true);
         return (late, a - start);
     }
     crate::audition::seek(&mut part, 0.0, Some(end));

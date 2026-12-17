@@ -4608,6 +4608,14 @@ impl VoiceManager {
         }
     }
 
+    /// Run what wanders in the master chain, sound or no sound: the room's and
+    /// the chorus's slow turns, and the tape.
+    pub(crate) fn run_master(&mut self) {
+        self.reverb.process(0.0, 0.0);
+        self.chorus.process(0.0, 0.0);
+        self.tape.run_on();
+    }
+
     /// Hit a kit's board and nothing else: no strip, key or duck hears of it.
     pub(crate) fn hit_board(&mut self, channel: u16, note: u8, velocity: f32) {
         if let Some(board) = self.kit_board(channel) {
