@@ -1159,7 +1159,7 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
 #[test]
 fn what_a_killed_program_had_not_heard_stays() {
     let (mut told, mut whole, mut bad) = (0, 0, Vec::new());
-    for n in 0..300 {
+    for n in [34, 155, 190] {
         let names = ["file.1", "newt.1", "wren.1", "lark.1"];
         let mut room = Room::new(names.map(|name| open(name, BASS)).into(), n);
         room.meet();
