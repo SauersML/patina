@@ -16,7 +16,7 @@ use super::house::{House, News};
 use super::wish::{wishes, About, Wish};
 use super::{called, new_name, Aside, Change};
 use crate::hand::{Hand, Splice};
-use crate::look::tracks;
+use crate::look::{tracks, Track};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
@@ -258,6 +258,8 @@ struct Told<'a> {
     saves: usize,
     /// It was said that nobody else is here.
     alone: bool,
+    /// And how to ask how loud one's own track is.
+    loud: bool,
     /// The song as it could be read last, to see whether all that everybody wrote
     /// can be read together.
     hand: Option<Hand>,
@@ -290,6 +292,7 @@ impl<'a> Told<'a> {
             unheard: Vec::new(),
             saves: news.saves,
             alone: false,
+            loud: false,
             hand: None,
             unread: None,
             mine: false,
@@ -549,9 +552,16 @@ impl<'a> Told<'a> {
             written: &news.written,
         };
         let mut say = self.hand.as_ref().map_or(Vec::new(), |was| effect::said(was, now, &hands));
+        let all = tracks(now);
+        let is_own = |track: &&Track| !track.notes.is_empty() && track.notes.iter().all(|note| hands.wrote(note));
+        if let Some(own) = all.iter().find(is_own).filter(|_| self.mine && !self.loud && all.len() > 1) {
+            let file = Path::new(&self.song).with_extension(format!("{}.song", called(&news.me)));
+            say.push(format!("how loud {} is beside the others: `patina listen {}`", own.name, file.display()));
+            self.loud = true;
+        }
         // (what nobody hears is news to whoever comes, to whoever did it and to whose it is)
         let mut over = BTreeSet::new();
-        for track in tracks(now) {
+        for track in all {
             let Some(long) = track.too_long(now) else { continue };
             let is_told = self.hand.is_none() || self.mine || track.unheard(now).any(|note| hands.wrote(note));
             if is_told && !self.over.contains(&long) {
@@ -1018,7 +1028,7 @@ mod tests {
     }
 
     /// Whoever saves something hears if it sounds in other bars than before, and else
-    /// nothing.
+    /// nothing. Only with the first track of their own they hear how to ask for its loudness.
     #[test]
     fn a_save_with_nothing_to_say_about_it_is_silent() {
         let (mut lark, _, mut told) = at_the_table();
@@ -1029,7 +1039,11 @@ mod tests {
         let floor = "B3:4\ntrack floor\n#? 8 only the E\n(E2:4)x3 E2:16\n";
         assert_eq!(
             says("B3:4\n", floor),
-            ["yours: lines 5-7 are in:  track floor ...", "floor: bars 1-7 are new, bar 8 is empty",]
+            [
+                "yours: lines 5-7 are in:  track floor ...",
+                "floor: bars 1-7 are new, bar 8 is empty",
+                "how loud floor is beside the others: `patina listen x.lark.song`",
+            ]
         );
         let done = says("#? 8 only the E\n(E2:4)x3", "(E2:4)x2 [E2 B2]:4");
         assert_eq!(done[1..], ["no longer wished: 8 only the E (track floor)"]);
