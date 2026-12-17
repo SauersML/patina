@@ -807,16 +807,12 @@ fn what_one_points_at_stays_under_the_pointer() {
     }
 }
 
-/// What somebody sings while the song plays is a thread where the voice is, and then it
-/// stands there: one line, one text for the song that plays, and one step takes it back.
-#[test]
-fn what_is_sung_stands_in_the_song() {
+/// Somebody sings C, D and E onto this track, from the song's third second on.
+fn three_notes(player: &mut Player, track: &str) {
     use crate::hum::ear::{Ear, Played};
     const RATE: u32 = 24000;
-    let file = File::new("sung", SONG);
-    let mut player = Player::playing(file.page());
-    // C, D and E from the song's third second on: the take begins half a second before
     let mut phase = 0.0f64;
+    // (the take begins half a second before)
     let sample = |i: usize| {
         let t = i as f64 / RATE as f64 - 0.5;
         let key = [60.0, 62.0, 64.0].get((t / 0.5) as usize).copied().filter(|_| t >= 0.0 && t % 0.5 < 0.45);
@@ -826,7 +822,7 @@ fn what_is_sung_stands_in_the_song() {
     };
     let x: Vec<f32> = (0..(2.3 * RATE as f64) as usize).map(sample).collect();
     let began = Instant::now();
-    player.page.is_sung(Ear::has_heard(x, RATE, began, 0.5), "keys");
+    player.page.is_sung(Ear::has_heard(x, RATE, began, 0.5), track);
     player.page.booth.song_is_at(4.8);
     player.frame(vec![]);
     assert!(player.page.is_sung_to() && player.find("let V go").is_some());
@@ -840,12 +836,32 @@ fn what_is_sung_stands_in_the_song() {
     assert!(player.page.is_sung_to());
     player.press(Modifiers::NONE, Key::V);
     player.page.is_written();
+}
+
+/// What somebody sings stands there: one line, one text for the song that plays, and one
+/// step takes it back.
+#[test]
+fn what_is_sung_stands_in_the_song() {
+    let file = File::new("sung", SONG);
+    let mut player = Player::playing(file.page());
+    three_notes(&mut player, "keys");
     let text = SONG.replace("A4:1 R:1\n", "A4:1 R:1\n>6 C4:1 D4:1 E4:1\n");
     assert_eq!(file.text(), text);
     assert_eq!(player.line().said(), Some((text, None)));
     assert_eq!(player.page.glow.len(), 3);
     player.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(file.text(), SONG);
+}
+
+/// A new track has nothing on it yet, and its first notes can be sung.
+#[test]
+fn an_empty_track_can_be_sung_into() {
+    let text = format!("{SONG}track new patch=init\n");
+    let file = File::new("sung-new", &text);
+    let mut player = Player::playing(file.page());
+    assert!(player.find("new").is_some());
+    three_notes(&mut player, "new");
+    assert_eq!(file.text(), format!("{text}>6 C4:1 D4:1 E4:1\n"));
 }
 
 fn pyin_hz(key: f64) -> f64 {
