@@ -246,8 +246,6 @@ pub struct Page {
     /// Where the pointer was last.
     pointed: Option<Pos2>,
     goal: Option<Goal>,
-    /// The note last clicked or pulled: its step, and which of its notes.
-    held: Option<(usize, usize)>,
     drag: Option<Drag>,
     said: Option<Said>,
     /// The file has a text that can't be read. It is not written over.
@@ -293,7 +291,6 @@ impl Page {
             top: 0.0,
             pointed: None,
             goal: None,
-            held: None,
             drag: None,
             said: None,
             broken: None,
@@ -369,7 +366,6 @@ impl Page {
         let before: HashSet<Sign> = self.hand.steps.iter().filter_map(sign).collect();
         let fresh = new.steps.iter().filter_map(sign).filter(|s| !before.contains(s));
         self.glow.extend(fresh.map(|s| (s, Glow { age: 0.0, yours: false })));
-        self.held = self.held.and_then(|(i, note)| Some((same(&self.hand.steps[i], &new)?, note)));
         self.broken = None;
         self.has(new);
         self.say();
@@ -466,9 +462,6 @@ impl Page {
         self.seen = stamp(&self.path.to_string_lossy());
         self.undo.push(back(&splices));
         self.redo.clear();
-        let place = self.hand.copies(step).iter().position(|&k| k == step).unwrap_or(0);
-        let note = self.held.map_or(0, |held| held.1);
-        self.held = steps.get(place).map(|&step| (step, note));
         let yours = Glow { age: 0.0, yours: true };
         self.glow.extend(steps.iter().filter_map(|&k| Some((sign(&hand.steps[k])?, yours))));
         self.has(hand);
@@ -492,7 +485,6 @@ impl Page {
         desk::write(&self.path, &text)?;
         self.seen = stamp(&self.path.to_string_lossy());
         (if again { &mut self.undo } else { &mut self.redo }).push(back(&splices));
-        self.held = None;
         self.has(hand);
         self.say();
         Ok(())
@@ -634,8 +626,6 @@ impl Page {
         if down && response.contains_pointer() {
             self.said = None;
             self.drag = press.filter(|at| at.y > view.edge()).and_then(|at| self.taken(view, at));
-            let note = self.drag.as_ref().filter(|drag| !matches!(drag.pull, Some(Pull::New | Pull::Track)));
-            self.held = note.map(|drag| (drag.was.step, drag.was.note));
         }
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
             if let Some(mut drag) = self.drag.take() {
