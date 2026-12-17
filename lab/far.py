@@ -41,7 +41,7 @@ class Player:
         song = song_of(name)
         self.name, self.own = name, song.with_name(f"{song.stem}.{name}{song.suffix}")
         self.said, self.lock, self.seen, self.took, self.sent = "", threading.Lock(), "", "", None
-        self.texts = {}
+        self.texts, self.last = {}, None
         self.join = subprocess.Popen([patina, "join", str(song), "--as", name], cwd=song.parent, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         threading.Thread(target=self.hear, daemon=True).start()
@@ -81,7 +81,8 @@ class Player:
         self.seen = self.took = commit
 
     def show(self):
-        text = self.read()
+        # (join takes its file away when it ends: the last lines are still told, with the text as it was)
+        text = self.last = self.read() or self.last
         if text is None:
             return
         self.texts[sign(text)] = text
@@ -118,6 +119,8 @@ def main():
     for p in players.values():
         p.say(f"the song is over ({p.join.wait()})")
         p.show()
+        if p.last:
+            p.own.with_name(f"last.{p.name}.song").write_text(p.last)
 
 
 main()

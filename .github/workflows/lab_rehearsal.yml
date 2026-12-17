@@ -29,7 +29,13 @@ jobs:
           python3 -I lab/eyes.py
           cargo build --release --bin patina
       - name: The players read their page
-        run: sleep 150
+        # (the sign that they have begun is this run's number on a branch; without it nothing is filmed)
+        run: |
+          for i in $(seq 1 240); do
+            if git fetch -q origin lab/rack-ranger-go && [ "$(git show FETCH_HEAD:go)" = "$GITHUB_RUN_ID" ]; then sleep 60; exit 0; fi
+            sleep 5
+          done
+          exit 1
       - name: The minute
         shell: bash
         env:
