@@ -266,7 +266,9 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     // Once somebody has gone on with it, it stays
     change(&mut room.songs[0], "C4:2", "C4:3");
     room.meet();
-    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string(), 11..20)));
+    // (C4 and E4 were there before. The answer is what stands behind each)
+    assert_eq!(&room.text()[13..16], ":3 ");
+    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string(), 13..16)));
     // a takes back both, and b's answer from before can have its turn
     room.songs[0].undo().unwrap();
     room.songs[0].undo().unwrap();
