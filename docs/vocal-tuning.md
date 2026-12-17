@@ -340,6 +340,19 @@ notes of one phrase, by an independent pitch tracker, the middle note was 14 to
 17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
 So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
 
+### Which notes to move
+
+Which note was meant only the singer knows. On 40 public takes (vocadito), with
+wrong notes put in by us, moving every note to the scale was worse than moving
+none. The key was only guessed there, and everything the singers sang counted as
+meant, except the wrong notes we had put in. With the right key it was not
+tested.
+
+So name the notes that are wrong, and move those. Without `scale=`, or with
+`correct=0` beside it, all others stay as sung:
+
+    tune lead @5.80s pitch=A4
+
 ### An edit in the song that plays
 
 While a song plays, an edited take comes in over 10 ms, on a straight line
