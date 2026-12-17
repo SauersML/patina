@@ -10,18 +10,21 @@ The clock doesn't stop.
 - **Finish.** Put one to three notes into somebody else's empty bar. What everybody expects is good; what nobody
   expected and is right all the same is better. With that the other one is silent, and your last note stays and is
   the floor (HOLD), until the next sentence is finished.
-- **Go on.** Your next sentence begins on the note somebody gave you.
+- **Go on.** Your next sentence begins on the note somebody gave you, in any octave. Your very first begins on the
+  note where another sentence stops.
 
-Whoever hasn't played for longest finishes, the next in line asks, and never more than two sentences go round.
+Whoever hasn't finished one for longest finishes, whoever hasn't asked for longest asks, and never more than two
+sentences go round. Nobody plays two things at once. You're asked some bars ahead, and your
+sentence comes in when your floor has ended.
 Everybody else is silent, and that is playing too.
 
-The gap waits for you, but not for long: think once, briefly, then play.
+You hear only what has sounded. The gap waits for you, but not for long: think once, briefly, then play.
 
-**Agreed:** 64 beats a minute, four to a bar, 48 bars. The notes D E F G A C. **B is not agreed:** whoever plays
-the first one decides for everybody whether it is B or B flat.
+**Agreed:** 64 beats a minute, four to a bar, 48 bars. The notes D E F G A C. **B is not agreed.** Nobody
+plays it before bar 25; then whoever plays the first one decides for everybody whether it is B or B flat.
 
 **The end:** in bar 45 the very first sentence comes back, alone, and in bar 48 all four finish it together,
-one note each.
+one note each. You're asked for yours one after the other, low first, so that you hear the chord grow.
 
 ## How
 
@@ -29,7 +32,7 @@ one note each.
     ~/b/NAME "D3 C3"          plays, and listens again
     ~/b/NAME ""               leaves it to somebody else
 
-`E5` is one beat, `E5:.5` half of one, `E5:3@.4` three beats, softly; `R:2` is a rest, `|` a bar line. A sentence is
+`E5` is one beat, `E5:.5` half of one, `E5:3@.4` three beats, softly; `Bb4` is B flat, `R:2` a rest, `|` a bar line. A sentence is
 exactly twelve beats, and its last note begins in the third bar. The last note of an ending needs no length. You
 have RANGE. Keep each command under 80 characters. Go on until it says that it's over.
 
