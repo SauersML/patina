@@ -452,7 +452,7 @@ impl Gate {
     }
 }
 
-fn note_hz(note: u8, cents: f32) -> f64 {
+pub(crate) fn note_hz(note: u8, cents: f32) -> f64 {
     440.0 * ((note as f64 - 69.0 + cents as f64 / 100.0) / 12.0).exp2()
 }
 
@@ -1956,12 +1956,13 @@ impl Instrument {
     }
 
     /// The player's wheels: pitch, a ratio on every note (1 at rest), which
-    /// the additive voice and the growl follow, and mod, 0..1, which opens the
-    /// growl's mouth.
+    /// the additive voice, the growl and a synth block follow, and mod, 0..1,
+    /// which opens the growl's mouth.
     pub fn set_wheels(&mut self, pitch: f64, modulation: f64) {
         match &mut self.body {
             Body::Additive(a) => a.set_wheel(pitch),
             Body::Growl(g) => g.set_wheels(pitch, modulation),
+            Body::Synth(s) => s.set_wheel(pitch),
             _ => {}
         }
     }

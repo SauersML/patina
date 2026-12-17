@@ -29,7 +29,8 @@
 // it was really pressed, if that is in the pre-roll, else at its start. What
 // the hands do after that, in the last tenth of a second, the callback makes up
 // for as it swaps: such a key is heard twice. A key let go before the swap ends
-// with the old engine, its release too.
+// with the old engine, its release too. A synth block that the window has put
+// under the keys goes over to the new engine as it sounds, with a gap of FADE_S.
 //
 // The window can ask for something else on the same way (`Line::play`): a song
 // from one of its seconds on, or silence. That place stands still, so the new
@@ -612,6 +613,7 @@ impl Relay {
             let now = self.now;
             self.grip.look(vm, now, played);
             take.follow(&self.grip, || now);
+            take.vm.take_over_blocks(vm);
             std::mem::swap(vm, &mut take.vm);
             std::mem::swap(player, &mut take.player);
             self.still = false;
@@ -1378,6 +1380,36 @@ mod tests {
         // before the change it is the other way round
         let p = perform(STAGE, "organ", Some(STAGE), 5.01, &hands);
         assert_eq!(held(&p.vm), [(45, false), (47, true), (49, false)]);
+    }
+
+    /// A synth block that the window has put under the keys sounds on after the
+    /// change as before it, without a jump, until its key goes up.
+    #[test]
+    fn a_block_under_the_keys_goes_on() {
+        let hands: [(f64, fn(&mut VoiceManager)); 2] = [
+            (4.0, |vm| {
+                let text = "synth tone\nout = sine(pitch)\nrelease = 20ms\n";
+                vm.play_keys_on(0);
+                assert!(vm.play_block(crate::stand::Block::read(text, RATE).unwrap().0).is_none());
+                vm.note_on(69, 0.8);
+            }),
+            (6.0, |vm| vm.note_off(69)),
+        ];
+        let plain = perform(STAGE, "organ", None, 7.0, &hands);
+        let crossed = perform(STAGE, "organ", Some(STAGE), 7.0, &hands);
+        assert!(crossed.relay.handover.to_thread.lock().is_some(), "the new text came");
+        assert_eq!(crossed.vm.block().unwrap().synth().name, "tone");
+        for (a, b) in [(4.5, 5.1), (5.3, 6.0)] {
+            let (was, is) = (between(&plain, a, b), between(&crossed, a, b));
+            assert!((was - is).abs() < 0.5, "{a}..{b} s: {was} dB, then {is}");
+        }
+        let widest = |p: &Played| {
+            let x = &p.out[(4.5 * RATE) as usize..(5.9 * RATE) as usize];
+            x.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+        };
+        assert!(widest(&crossed) < 1.3 * widest(&plain), "{} after {}", widest(&crossed), widest(&plain));
+        assert!(between(&crossed, 6.5, 7.0) < between(&crossed, 5.3, 6.0) - 40.0, "it sounds on");
+        assert!(held(&crossed.vm).is_empty());
     }
 
     /// A drum hit just before the change is not hit again; and a track that is

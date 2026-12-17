@@ -1358,6 +1358,7 @@ fn is_piano(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u
 /// cards hold their own notes, a piano has its dampers, a drum just rings.
 fn waits_for_pedal(instruments: &[Option<Box<crate::physical::Instrument>>], channel: u16) -> bool {
     slot_for_channel(channel).is_some()
+        || crate::stand::place(channel).is_some()
         || (crate::physical::instrument_for_channel(channel).is_some() && !is_piano(instruments, channel))
 }
 
@@ -1369,6 +1370,7 @@ fn card_channel(ch: u16) -> bool {
         && kit_for_channel(ch).is_none()
         && slot_for_channel(ch).is_none()
         && crate::physical::instrument_for_channel(ch).is_none()
+        && crate::stand::place(ch).is_none()
         && bus_for_channel(ch).is_none()
         && ch != MIX_CHANNEL
 }
@@ -1983,6 +1985,8 @@ pub struct VoiceManager {
     /// Physical-model instruments (`string` and `modal=` tracks), slot i
     /// on channel physical::INSTRUMENT_CHANNEL_BASE + i.
     instruments: Vec<Option<Box<crate::physical::Instrument>>>,
+    /// The synth block the keyboard plays in place of the panel's sound.
+    stand: crate::stand::Stand,
     /// Channels whose raw output (before their strip) another track
     /// listens to this sample: an instrument's `excite=` source.
     taps: Vec<Tap>,
@@ -2174,6 +2178,7 @@ impl VoiceManager {
             vox: VoxBox::new(sample_rate),
             sampler: SamplerBank::new(sample_rate),
             instruments: Vec::new(),
+            stand: crate::stand::Stand::new(sample_rate),
             taps: Vec::new(),
             pending_tune: Vec::new(),
             held_tune: Vec::new(),
@@ -2433,6 +2438,52 @@ impl VoiceManager {
     /// panel's, or one of `keys_offers`.
     pub fn play_keys_on(&mut self, channel: u16) {
         self.hands.play_on(channel);
+    }
+
+    /// Where the keyboard plays the panel's sound, it plays `block` from its next
+    /// key on. The keys that are down keep the sound they have. What had to make
+    /// room for it comes back: free it once the engine is unlocked.
+    #[must_use]
+    pub fn play_block(&mut self, block: Box<crate::stand::Block>) -> Option<Box<crate::stand::Block>> {
+        let old = self.stand.put(block);
+        self.stand.set_clock(self.song_beat, self.beat_step);
+        self.hands.panel = self.stand.channel();
+        old
+    }
+
+    /// And the panel's own sound again. A block's notes ring on.
+    pub fn play_panel(&mut self) {
+        self.stand.leave();
+        self.hands.panel = 0;
+    }
+
+    /// The block that sounds in place of the panel.
+    pub fn block(&self) -> Option<&crate::stand::Block> {
+        self.stand.block()
+    }
+
+    /// A hand turns knob `i` of that block.
+    pub fn turn_block(&mut self, i: usize, value: f32) {
+        if let Some(b) = self.stand.block_mut() {
+            b.turn(i, value);
+        }
+    }
+
+    /// A block that is done with and has died away, for the caller to free, once
+    /// the engine is unlocked. None when there is none.
+    pub fn spare_block(&mut self) -> Option<Box<crate::stand::Block>> {
+        self.stand.spare()
+    }
+
+    /// Follow on `other`, whose place this engine takes: the blocks go on as they
+    /// sound, with the keys that hold them. It asks for no memory.
+    pub(crate) fn take_over_blocks(&mut self, other: &mut VoiceManager) {
+        if other.stand.is_empty() {
+            return;
+        }
+        self.stand.take_over(&mut other.stand);
+        self.stand.set_clock(self.song_beat, self.beat_step);
+        self.hands.take_over(&other.hands, self.samples_rendered, other.samples_rendered);
     }
 
     /// The channel whose sound the next key plays.
@@ -3218,6 +3269,7 @@ impl VoiceManager {
             for inst in self.instruments.iter_mut().flatten() {
                 inst.set_clock(self.song_beat, step);
             }
+            self.stand.set_clock(self.song_beat, step);
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
                 if let Some(g) = m.glitch.as_mut() {
@@ -3412,7 +3464,7 @@ impl VoiceManager {
 
     /// Has a note begun on this engine, on any channel?
     pub(crate) fn has_sounded(&self) -> bool {
-        !self.sounded.is_empty()
+        !self.sounded.is_empty() || self.stand.sounded
     }
 
     /// A guitar or a violin plays on `channel` (`ChannelMix::strokes`).
@@ -3443,6 +3495,10 @@ impl VoiceManager {
     pub fn note_on_channel(&mut self, note: u8, velocity: f32, channel: u16) {
         if self.nobody_listens && channel == DRUM_CHANNEL {
             return;
+        }
+        // (a block has no strip, and no song feeds or ducks it)
+        if let Some(place) = crate::stand::place(channel) {
+            return self.stand.note_on(place, note, 0.0, velocity, self.song_beat, self.beat_step);
         }
         self.open_feeds(channel);
         // A tuned note's cents (0 in 12-TET)
@@ -3862,6 +3918,9 @@ impl VoiceManager {
             }
             return;
         }
+        if let Some(place) = crate::stand::place(channel) {
+            return self.stand.note_off(place, note);
+        }
         // The voice hears the key lift (last one up speaks the coda);
         // the carrier voices release normally below
         if channel == VOX_CHANNEL {
@@ -3913,6 +3972,7 @@ impl VoiceManager {
         for instrument in self.instruments.iter_mut().flatten() {
             instrument.stop();
         }
+        self.stand.stop();
         // (nothing of a loop that sings by itself may stay)
         self.feeds_shut = true;
         self.channel_mix.values_mut().filter_map(|m| m.xmod.as_mut()).for_each(|x| x.stop());
@@ -4967,6 +5027,10 @@ impl VoiceManager {
                 }
             }
         }
+        if self.wheel_wait == 0 && !self.stand.is_empty() {
+            let modulation = if wheel_is_taken(&self.macros, 0) { 0.0 } else { self.mod_wheel };
+            self.stand.set_wheels(self.bend_ratio as f64, modulation);
+        }
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for (&id, channel) in self.channel_lfos.iter_mut() {
@@ -5371,6 +5435,16 @@ impl VoiceManager {
             }
             let (il, ir) = inst.render(input);
             self.instrument_out(ch, il, ir, &mut sends, &mut left, &mut right);
+        }
+
+        // A block under the keyboard has the panel's place: no strip, and the
+        // same effects behind it
+        if self.stand.sounds() {
+            let (l, r) = sound(self.stand.render());
+            if self.solo.as_ref().map_or(true, |s| s.contains(&0)) {
+                left += l;
+                right += r;
+            }
         }
 
         // The group buses: each member's strip output summed, through the

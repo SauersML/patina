@@ -112,6 +112,7 @@ pub fn init_value(param: Param) -> Option<f32> {
 /// selection: a 49-line patch clicked after Warehouse kept Warehouse's
 /// unison, reverb tone and mixer levels.
 pub fn load(vm: &mut VoiceManager, text: &str) -> Result<(), String> {
+    vm.play_panel();
     vm.set_macros(0, Wiring::default());
     apply(vm, FACTORY[0].1)?;
     apply(vm, text)
