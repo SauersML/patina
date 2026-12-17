@@ -1100,5 +1100,17 @@ fn how_long_a_frame_takes() {
         told("nothing new", still);
         told("for the card, in every frame", card);
         println!("  {corners} corners");
+
+        for (name, along, nearer) in [("it goes along", 8.0 / near.zoom, 0.0), ("it goes closer", 0.0, 0.01)] {
+            let go = |i: usize| {
+                let way = if i % 2 == 0 { 1.0 } else { -1.0 };
+                player.page.from += way * along;
+                player.page.closer += way * nearer;
+                let start = Instant::now();
+                player.frame(vec![]);
+                ms(start)
+            };
+            told(name, (0..60).map(go).collect());
+        }
     }
 }
