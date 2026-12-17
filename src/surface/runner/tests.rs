@@ -519,3 +519,19 @@ fn what_is_newer_stays_whatever_the_key_was_for() {
     assert!(player.page.said.is_none() && player.page.aside.is_empty());
     assert!(player.sign(LARKS_STAYS).is_none());
 }
+
+/// A note that somebody else changes while it is in the hand has no place in the text any
+/// more, and is drawn all the same.
+#[test]
+fn a_note_changed_under_the_hand_is_still_drawn() {
+    let file = File::new("under", SONG);
+    let mut player = Player::new(&file);
+    let at = player.note(18.0, 69.0).center();
+    let down = player.up(-2.0);
+    player.take(at, down);
+    file.write(&SONG.replace("A4:1", "B4:1"));
+    player.look();
+    let drag = player.page.held().unwrap();
+    assert!(drag.here.is_none() && drag.body.is_some());
+    assert!(player.page.in_hand(&player.view()).is_some());
+}
