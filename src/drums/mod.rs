@@ -122,15 +122,17 @@ pub fn kit_for_channel(channel: u16) -> Option<usize> {
 pub enum Kit {
     Tr909,
     Break,
-    /// Patina's first 909. Only a song's `kit=909-first` asks for it, and
-    /// `dr_kit` has no number for it.
+    /// Patina's first 909 (`kit=909-first`).
     First,
     /// The 909 with the first one's kick (`kit=909-first-kick`).
     FirstKick,
 }
 
 impl Kit {
+    /// By their numbers in `dr_kit`.
     pub const ALL: [Kit; 2] = [Kit::Tr909, Kit::Break];
+    /// By their numbers in `dr_909`.
+    pub const ALL_909: [Kit; 3] = [Kit::Tr909, Kit::FirstKick, Kit::First];
 
     pub fn from_name(s: &str) -> Option<Self> {
         Some(match s {
@@ -153,6 +155,10 @@ impl Kit {
         }
     }
 }
+
+/// Where `dr_909` stands in what was saved before there was such a knob: at the
+/// first 909, which was the only one.
+pub const SAVED_909: f32 = 2.0;
 
 /// Where the break kit's two knobs rest.
 pub const BR_ROOM: f32 = 0.35;
@@ -778,10 +784,12 @@ impl DrumMachine {
             self.kit = Kit::ALL[v.round().clamp(0.0, 1.0) as usize];
         }
     }
-    /// Which 909 this board's is: today's, the first one, or today's with the
-    /// first one's kick. A song says so (`kit=909-first`), no knob does.
-    pub fn set_first(&mut self, kit: Kit) {
-        self.first.kit = kit;
+    /// Which 909 the next hit is from: 0 today's, 1 today's with the first one's
+    /// kick, 2 the first one. What rings, rings on.
+    pub fn set_909(&mut self, v: f32) {
+        if !v.is_nan() {
+            self.first.kit = Kit::ALL_909[v.round().clamp(0.0, 2.0) as usize];
+        }
     }
     /// The break kit's air: 0 only the close microphones, 1 the whole room.
     pub fn set_br_room(&mut self, v: f32) {

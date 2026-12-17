@@ -2,7 +2,7 @@
 // before they were modelled anew. Songs that were mixed on them keep them, so
 // nothing here may change by a bit. The knobs are those of the voices that
 // came after; toms, rim, cymbals and bus are the board's own.
-// `kit=909-first-kick` takes only the kick from here.
+// `kit=909-first-kick` takes only the kick from here. As a knob: `dr_909`.
 
 use super::{accent_of, performance_gain, rc_coef, white, Clap, DrumVoice, Hats, Kick, Kit, Ring, Snare};
 use crate::adaa::AdaaTanh;
@@ -432,7 +432,7 @@ impl Hh {
 
 #[cfg(test)]
 mod tests {
-    use crate::drums::{DrumMachine, Kit};
+    use crate::drums::{DrumMachine, SAVED_909};
     use crate::song::PARAM_DEFS;
     use crate::voice_manager::turn_knob;
 
@@ -449,7 +449,7 @@ mod tests {
     fn the_first_909_stays_as_it_was() {
         let is = NOTES.map(|notes| {
             let mut board = DrumMachine::new(48000.0);
-            board.set_first(Kit::First);
+            board.set_909(SAVED_909);
             let mut sums = [0.0f64; 2];
             for hit in 0..16 {
                 if hit == 8 {

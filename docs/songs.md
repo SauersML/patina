@@ -98,7 +98,7 @@ and no two hits are alike. `br_room` is the air its drums share, `br_dust` the d
 an old tape and sampler, and `dr_kit` 0 or 1 switches a kit between the 909 and this
 one while it plays.
 
-`kit=909-first` is Patina's first 909, for songs that were mixed on it: its kick, snare, clap and hats stay as they were, and the hats have no pedal. `kit=909-first-kick` is today's 909 with only the kick from there.
+`kit=909-first` is Patina's first 909, for songs that were mixed on it: its kick, snare, clap and hats stay as they were, and the hats have no pedal. `kit=909-first-kick` is today's 909 with only the kick from there. `dr_909` 0, 1 or 2 switches between `909`, `909-first-kick` and `909-first` while the kit plays.
 
 ```song
 bpm 165
