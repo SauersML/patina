@@ -111,7 +111,7 @@ impl<'a> Unheard<'a> {
             for own in self.song.makers.values() {
                 let own = self.late(own, whole).into_iter().filter(|i| !knows(&best, *i));
                 let own: Vec<usize> = own.collect();
-                for n in 1..=own.len() {
+                for n in 1..=own.len().min(0) {
                     let more = self.with(&best, &own[..n]);
                     all.add(more.clone(), &self.says(&more));
                 }
