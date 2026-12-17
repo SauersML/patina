@@ -1085,6 +1085,37 @@ fn a_song_that_grows_takes_nothing_away() {
     assert!(open("a.1", BASS).takes_all(&more));
 }
 
+/// Comments are no song. All of them can be others and the notes still stand there, and what
+/// somebody else has written meanwhile stays too.
+#[test]
+fn whoever_changes_every_comment_takes_nothing_away() {
+    let notes = |from: usize| (from..from + 40).map(|n| format!("# w{n:05}\n")).collect::<String>();
+    let (old, new) = (format!("{}{BASS}", notes(0)), format!("{}{BASS}", notes(40)));
+    let mut room = Room::new(vec![open("a.1", &old), open("b.1", &old)], 1);
+    room.meet();
+    assert!(!room.songs[0].takes_all(&new));
+    change(&mut room.songs[1], "D4", "F4");
+    room.meet();
+    room.songs[0].outside(&new).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), new.replace("D4", "F4"));
+    assert!(room.songs.iter().all(|song| song.aside().is_empty()));
+}
+
+/// Many begin with a plan, and as long as nothing sounds it is all there is. Notes under it
+/// take nothing away.
+#[test]
+fn a_plan_is_a_song_until_something_sounds() {
+    let plan = "# Rain\n# slow, and only bass at first\n# it ends where it began\n#? 1-8 only bass\n";
+    let mut room = Room::new(vec![open("a.1", plan), open("b.1", plan)], 1);
+    room.meet();
+    assert!(!room.songs[0].takes_all(&format!("{plan}{BASS}")));
+    assert!(room.songs[0].takes_all(BASS));
+    room.songs[0].ask(BASS, false).unwrap();
+    room.meet();
+    assert_eq!(room.text(), plan);
+}
+
 /// Undo in the editor, or git: what was saved from there goes, and what
 /// others did since stays.
 #[test]
