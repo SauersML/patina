@@ -1,0 +1,29 @@
+name: lab-elbow-room
+on:
+  push:
+    branches: ["lab/elbow-room*"]
+permissions:
+  contents: read
+jobs:
+  together:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: JOBS=4 MANY=960000 HOUSE_TMP="$RUNNER_TEMP" bash dig/house.sh "$RUNNER_TEMP/work"
+  main:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a2d67a9be366376d111021f5bc0ef36d3d1729d5
+      - run: cargo test --test live_songs
+      - run: "cargo test --lib live::"
