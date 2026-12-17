@@ -290,6 +290,11 @@ impl<'a> Told<'a> {
         for aside in news.aside.iter().filter(|aside| !self.aside.contains(&aside.edit)) {
             let yours = aside.who == news.me;
             let who = if yours { "you" } else { self.name(&aside.who) };
+            if aside.asks {
+                let again = if yours { ". If you mean it, save it once more" } else { "" };
+                say.push(format!("set aside: what {who} wrote takes the whole song away, so the song stays{again}"));
+                continue;
+            }
             say.extend(set_aside(text, aside, who, yours, aside.by == news.me));
         }
         self.aside = news.aside.iter().map(|aside| aside.edit).collect();
@@ -674,6 +679,21 @@ mod tests {
         assert_eq!(wants(&[("G4\n", "", "A4\n")]), [is(5, "", "A4\n")]);
         // Somebody has put one word where two were
         assert_eq!(wants(&[("E4\n", "F4", "A4"), ("E4\n", "F4", "B4")]), [is(3, "F4", "A4 B4")]);
+    }
+
+    /// Whoever takes the whole song away hears that it is still there, and how to go on.
+    #[test]
+    fn who_takes_the_whole_song_away_is_told() {
+        let mut lark = Song::open("lark.1", BASS).unwrap();
+        let mut wren = Song::join("wren.2");
+        talk(&mut lark, &mut wren);
+        let mut told = [&lark, &wren].map(|song| Told::new(&news(song, 0, &[]), "x.song", None));
+        lark.ask("", false).unwrap();
+        talk(&mut lark, &mut wren);
+        let what = "wrote takes the whole song away, so the song stays";
+        let said = told[0].tell(news(&lark, told[0].version, &[]));
+        assert_eq!(said, [format!("set aside: what you {what}. If you mean it, save it once more")]);
+        assert_eq!(told[1].tell(news(&wren, told[1].version, &[])), [format!("set aside: what lark {what}")]);
     }
 
     /// A line that went is said where it was, not after all the others.

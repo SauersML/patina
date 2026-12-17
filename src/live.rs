@@ -54,7 +54,7 @@ pub use lines::hash;
 
 use crate::hand::Splice;
 use page::{said, Chars, Edit, Fate, Old, Page, Piece, What, Why};
-use past::Past;
+use past::{Knew, Past};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -132,6 +132,8 @@ pub struct Aside {
     /// Whose edit is in the way.
     pub by: String,
     pub why: String,
+    /// It would take the whole song away. Saved once more it does.
+    pub asks: bool,
 }
 
 /// What an edit did that still counts.
@@ -343,7 +345,7 @@ impl Song {
                 let at = self.root(last).and_then(|root| self.now_at(root, p));
                 Err(Refused::Changed(self.whose(by).to_string(), at.unwrap_or(0..0)))
             }
-            Err((_, Why::Rests(_))) => Err(Refused::Nothing),
+            Err((_, Why::Rests(_) | Why::Asks)) => Err(Refused::Nothing),
             Err((_, Why::TooLong)) => Err(Refused::TooLong),
         }
     }
@@ -549,12 +551,81 @@ impl Song {
         self.past.has(stood) || self.recalled().has(stood)
     }
 
+    /// Does the file leave nothing of the song, or next to nothing? An editor that has
+    /// tripped writes that as well as somebody who means it. Whoever saves the same
+    /// once more, or nearly the same, means it.
+    pub fn takes_all(&self, file: &str) -> bool {
+        let is_blank = |text: &str| text.trim().is_empty();
+        if is_blank(&self.text) {
+            return false;
+        }
+        if let Some((_, text)) = self.past.closest(file) {
+            return is_blank(file) && !is_blank(&text);
+        }
+        // (a song that has only grown a lot has little in common with it either)
+        let (mut left, mut stays) = (BTreeMap::new(), 0);
+        for line in file.split_inclusive('\n') {
+            *left.entry(line).or_insert(0) += 1;
+        }
+        for line in self.text.split_inclusive('\n') {
+            if let Some(n) = left.get_mut(line).filter(|n| **n > 0) {
+                *n -= 1;
+                stays += line.len();
+            }
+        }
+        stays * 4 <= self.text.len()
+    }
+
+    /// Set aside what somebody has written in the file, for everyone to see, and the song
+    /// stays. Found there once more, it counts (`outside`). `late`: it was written where
+    /// the file stood before, as in `outside_before`.
+    pub fn ask(&mut self, file: &str, late: bool) -> Result<Option<usize>, Refused> {
+        if file.len() > LONGEST_SONG {
+            return Err(Refused::TooLong);
+        }
+        // (whoever had the file before us may have asked already)
+        if late && self.edits.iter().any(|edit| edit.asks && edit.brings == file) {
+            return Ok(None);
+        }
+        let all = self.page.1.standing(0..self.text.len()).into_iter().map(|(_, chars)| chars).collect();
+        let what = What::Pieces(vec![Piece { old: Old::These(all), new: 0..file.len() }]);
+        let version = self.version();
+        let made = self.put_in(what, file.to_string(), true)?;
+        if !late {
+            self.past = Past::default();
+            self.file = file.to_string();
+        }
+        // (what the file says now stays the last that somebody can have read)
+        let now = self.past.pop();
+        self.past.add((version, vec![made]), file);
+        now.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
+        Ok(Some(made))
+    }
+
+    /// Somebody called this has written `file` from a text that nobody knows any more. They
+    /// had read all that was there when they last changed something, so it's the closest of
+    /// those that came since, and the oldest if several are as close: from one that is too old
+    /// they only seem to bring what the song has already, but from one that is too new they
+    /// would take something back. This gives its hash. None: they have changed nothing lately.
+    pub fn read_by(&self, name: &str, file: &str) -> Option<u64> {
+        let lately = self.lately();
+        let first = lately.clone().rev().find(|version| called(self.who(version - 1)) == name)?;
+        let mut past = Past::default();
+        // (of those that are as close it takes the last)
+        for version in (first..=*lately.end()).rev() {
+            past.add((version, Vec::new()), &self.page_in(version, &[]).text(&self.edits));
+        }
+        past.closest(file).map(|(_, text)| hash(text.as_bytes()))
+    }
+
     fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
         }
         let now = || ((self.version(), Vec::new()), self.text.clone());
-        let ((version, mut also), old) = self.past.closest(file).unwrap_or_else(now);
+        // (what was only asked never stood in the song: it's meant now, as it is)
+        let stood = |((_, also), _): &(Knew, String)| !also.last().is_some_and(|last| self.edits[*last].asks);
+        let ((version, mut also), old) = self.past.closest(file).filter(stood).unwrap_or_else(now);
         let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
             Some(aside) if old == file => self.again(aside).unwrap_or(None),
             _ => self.make_it_say(file, version, &also)?,
@@ -685,8 +756,12 @@ impl Song {
                 What::Back(_) => String::new(),
             };
             let (Why::Changed(by) | Why::Split(by) | Why::Rests(by)) = why else {
-                let why = "the song would be too long".to_string();
-                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, lost, by: String::new(), why });
+                let why = match edit.asks {
+                    true => "that takes the whole song away, and only counts if it's saved once more",
+                    false => "the song would be too long",
+                };
+                let (by, why, asks) = (String::new(), why.to_string(), edit.asks);
+                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, lost, by, why, asks });
                 continue;
             };
             // Who brought what stands there now
@@ -697,7 +772,7 @@ impl Song {
                 Why::Split(_) => format!("{} put something in the middle of it", called(&by)),
                 _ => format!("it builds on an edit by {} that was set aside", called(&by)),
             };
-            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, lost, by, why });
+            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, lost, by, why, asks: false });
         }
         all
     }
@@ -854,13 +929,18 @@ impl Song {
             return Err(Refused::TooLong);
         }
         let what = What::Pieces(vec![Piece { old: Old::Between(None, None), new: 0..text.len() }]);
-        self.keep(Edit { count: 0, who: String::new(), n: 1, what, brings: text.to_string() }, text.len())
+        let brings = text.to_string();
+        self.keep(Edit { count: 0, who: String::new(), n: 1, what, brings, asks: false }, text.len())
     }
 
     /// An edit of my own.
     fn make(&mut self, what: What, brings: String) -> Result<usize, Refused> {
+        self.put_in(what, brings, false)
+    }
+
+    fn put_in(&mut self, what: What, brings: String, asks: bool) -> Result<usize, Refused> {
         let n = self.makers.get(&self.me).map_or(0, Vec::len) + 1;
-        let edit = Edit { count: LATER, who: self.me.clone(), n, what, brings };
+        let edit = Edit { count: LATER, who: self.me.clone(), n, what, brings, asks };
         let long = self.line(&edit).len();
         if long > LONGEST_LINE {
             return Err(Refused::TooLong);

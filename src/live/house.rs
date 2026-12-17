@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{clear_up, make_way, patiently, Sheet, BLINK, GONE};
+use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, set_aside_before, Sheet, BLINK, GONE};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -175,7 +175,7 @@ impl House {
     /// Open the song at this path together with everyone who has it open.
     /// Without a name one is an animal.
     pub fn open(song: &Path, name: Option<&str>) -> Result<House, String> {
-        patiently(|| std::fs::metadata(song)).map_err(|e| format!("{}: {e}", song.display()))?;
+        find(song).map_err(|e| format!("{}: {e}", song.display()))?;
         Self::enter(song, name, COMES)
     }
 
@@ -306,7 +306,9 @@ impl House {
         };
         let (version, room) = (AtomicUsize::new(0), Mutex::new(room));
         let inner = Arc::new(Inner { version, room, post, bells: Mutex::new(Vec::new()) });
+        let guest = if let Paper::Its(beginning) = &paper { Weak::clone(&beginning.guest) } else { Weak::new() };
         let host = Host {
+            guest,
             inner: Arc::clone(&inner),
             place: place.clone(),
             words,
@@ -389,14 +391,13 @@ impl House {
             trouble = trouble.or(theirs);
         }
         let song = &room.song;
-        let is_somebody = |who: &String| ![FILE, CABLE].contains(&called(who));
         News {
             me: song.me().to_string(),
             version: song.version(),
             text: song.text().to_string(),
             changes: song.changes(since),
             aside: song.aside(),
-            here: song.here().into_iter().filter(is_somebody).collect(),
+            here: song.here().into_iter().filter(|who| is_somebody(who)).collect(),
             broken: room.broken.clone().or(broken),
             trouble,
             left: left(&room).or(theirs).map(|(files, _)| {
@@ -517,6 +518,8 @@ struct Host {
     words: Receiver<Word>,
     song: PathBuf,
     paper: Paper,
+    /// If this is the one that has the file: whose place it is.
+    guest: Weak<Inner>,
     /// The door knows that we could have the file next.
     has_song: bool,
     /// The song as it was read last, so that its recordings needn't be opened
@@ -662,9 +665,11 @@ impl Host {
                 return self.set_aside();
             }
             let read = match &text {
+                Ok(text) if text.trim().is_empty() => Ok(()),
                 Ok(text) => self.can_be_read(text),
                 Err(why) => Err(why.clone()),
             };
+            let asks = read.is_ok() && text.as_ref().is_ok_and(|text| self.has_to_ask(text));
             self.tried = Instant::now();
             self.doubt = (text.is_ok() && read.is_err()).then(|| self.doubt.unwrap_or(self.tried));
             let in_doubt = self.is_in_doubt();
@@ -684,10 +689,14 @@ impl Host {
             let mut room = self.inner.room.lock();
             let was = room.broken.take();
             room.broken = match read.and(text) {
-                Ok(text) => take(&mut room, &mut self.old, text, stood).err().map(|refused| refused.to_string()),
+                Ok(text) => take(&mut room, &mut self.old, text, stood, asks).err().map(|why| why.to_string()),
                 Err(why) => Some(why),
             };
-            let is_told = was.is_some() && was == room.broken;
+            // (what can't be read in the song's file still stands there)
+            if stood.is_some() && room.broken.is_none() {
+                room.broken.clone_from(&was);
+            }
+            let is_told = stood.is_none() && was.is_some() && was == room.broken;
             self.inner.send(&mut room);
             drop(room);
             if !is_told {
@@ -807,7 +816,12 @@ impl Host {
         let mut sheet = match &self.paper {
             Paper::Nowhere | Paper::Open(_) => return Ok(()),
             Paper::Its(_) if !has && begin => {
-                let Some((sheet, text)) = found else { return Ok(()) };
+                let Some((sheet, text)) = found else {
+                    // (whoever had it may have been stopped while they wrote it. The next
+                    // look finds it)
+                    bring_back(&self.song);
+                    return Ok(());
+                };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
                 sheet
             }
@@ -835,7 +849,8 @@ impl Host {
             Paper::Own(path) => {
                 if path.exists() {
                     let song = &room.song;
-                    make_way(path, song.text(), |text| song.remembers(text))
+                    let read = |text: &str| song.read_by(called(song.me()), text);
+                    make_way(path, song.text(), |text| song.remembers(text), read)
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
@@ -847,9 +862,36 @@ impl Host {
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
         drop(room);
+        let still = if let Paper::Own(path) = &self.paper { set_aside_before(path) } else { Vec::new() };
         self.paper = Paper::Open(sheet);
         self.inner.ring();
+        still.iter().for_each(|there| self.say_where(there));
         Ok(())
+    }
+
+    /// Does this text take the whole song away, and is it perhaps not meant? An empty one
+    /// always has to be saved twice. But whoever works alone may begin a new song with
+    /// one save, and where there is no note yet nobody loses any.
+    fn has_to_ask(&self, text: &str) -> bool {
+        let beside = self.guest.upgrade().is_some_and(|guest| guest.room.lock().own);
+        let room = self.inner.room.lock();
+        if !room.song.takes_all(text) {
+            return false;
+        }
+        if text.trim().is_empty() {
+            return true;
+        }
+        // (the window beside the song's own file belongs to whoever writes there)
+        let own = usize::from(!room.own && !beside);
+        let others = room.song.here().iter().filter(|who| is_somebody(who)).count() > own;
+        let now = room.song.text().to_string();
+        drop(room);
+        let has_notes = || match Hand::read(&now, self.song.parent()) {
+            Ok(hand) => (0..hand.steps.len()).any(|i| hand.is_grip(i)),
+            // (what else can't be read may have some)
+            Err(why) => !why.contains("song contains no events"),
+        };
+        others && has_notes()
     }
 
     /// Whether the song reader takes this text. What it didn't take before, a
@@ -891,8 +933,9 @@ impl Host {
                 && matches!(&self.paper, Paper::Open(sheet) if sheet.has_old())
                 && is_last(&self.inner.room.lock());
             // (what stands in no file any more has to come in, however slow the disk
-            // is, and then it has as long to be written)
-            let is_late = self.late.is_some() || matches!(&self.paper, Paper::Open(sheet) if sheet.has_before());
+            // is, and then it has as long to be written. And no empty file stays behind)
+            let waits = |sheet: &Sheet| sheet.has_before() || sheet.is_blank();
+            let is_late = self.late.is_some() || matches!(&self.paper, Paper::Open(sheet) if waits(sheet));
             if has_old || is_late {
                 since = Instant::now();
             }
@@ -901,7 +944,8 @@ impl Host {
                     let room = self.inner.room.lock();
                     let is_read = room.broken.is_none() && !sheet.is_gone();
                     let unsaved = is_read && room.song.unsaved().is_some();
-                    unsaved || has_old || sheet.is_unclear() || self.late.is_some() || self.is_in_doubt()
+                    let waits = has_old || sheet.is_unclear() || sheet.is_blank();
+                    unsaved || waits || self.late.is_some() || self.is_in_doubt()
                 }
                 // (the song has come, but isn't in its file yet)
                 Paper::Its(_) => self.inner.room.lock().song.version() > 0,
@@ -946,12 +990,21 @@ impl Host {
 }
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
-/// it does nothing. But whoever saves it in their own file twice wants it back.
-fn take(room: &mut Room, old: &mut Option<String>, text: String, stood: Option<u64>) -> Result<(), Refused> {
+/// it does nothing. But whoever saves it in their own file twice wants it back. One
+/// that `asks` is set aside first.
+fn take(
+    room: &mut Room,
+    old: &mut Option<String>,
+    text: String,
+    stood: Option<u64>,
+    asks: bool,
+) -> Result<(), Refused> {
     let song = &mut room.song;
     let made = if old.as_ref() == Some(&text) {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
+    } else if asks {
+        song.ask(&text, stood.is_some())?
     } else if let Some(stood) = stood {
         song.outside_before(&text, stood)?
     } else {
@@ -961,6 +1014,17 @@ fn take(room: &mut Room, old: &mut Option<String>, text: String, stood: Option<u
     room.stale += usize::from(is_old);
     *old = is_old.then_some(text);
     Ok(())
+}
+
+/// The song's file is there, or whoever has it, or will have it, brings it back.
+fn find(song: &Path) -> std::io::Result<()> {
+    let there = patiently(|| std::fs::metadata(song).map(drop));
+    there.or_else(|e| if can_come_back(song) { Ok(()) } else { Err(e) })
+}
+
+/// Not the one that has the file, and not one with a cable.
+fn is_somebody(who: &str) -> bool {
+    ![FILE, CABLE].contains(&called(who))
 }
 
 /// Is the song what its file says? Only if nobody has it: not the guest whose
