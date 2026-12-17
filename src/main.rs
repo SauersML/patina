@@ -58,9 +58,18 @@ impl eframe::App for SynthApp {
             }
         }
         self.ui.update(ctx);
+        // (its picture would stand still until the song has been left)
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
     }
 
+    /// It can take two seconds to leave a song that has just been changed: what somebody
+    /// is saving right now still counts. Nobody has to hear or see that.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sound.stream = None;
+        #[cfg(target_os = "macos")]
+        out_of_sight();
         self.ui.leave();
     }
 }
@@ -647,6 +656,14 @@ fn without_services() {
         }
         app.setServicesMenu(None);
     }
+}
+
+/// Cmd-Q ends the program without asking the window to close first.
+#[cfg(target_os = "macos")]
+fn out_of_sight() {
+    let Some(here) = objc2_foundation::MainThreadMarker::new() else { return };
+    // SAFETY: AppKit's own, on its own thread
+    unsafe { objc2_app_kit::NSApplication::sharedApplication(here).hide(None) };
 }
 
 /// Why there is no window, for whoever wanted one.
