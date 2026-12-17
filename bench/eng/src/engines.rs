@@ -1,11 +1,9 @@
 mod today;
-mod free;
-mod bare;
-mod half;
-mod halfbare;
-mod third;
-mod most;
-mod cap0;
+mod loop;
+mod plain;
+mod early;
+mod calm;
+mod short;
 macro_rules! each {
     ($x:ident, $f:ident, $r:ident, $q:ident, $o:ident, $s:ident) => {{
         {
@@ -15,46 +13,34 @@ macro_rules! each {
             $s("today", today::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
-            let mk = free::marks(&$x, 44100.0, &$f, &$r);
-            let c = free::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = free::TimeMap::identity();
-            $s("free", free::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
+            let mk = loop::marks(&$x, 44100.0, &$f, &$r);
+            let c = loop::Controls { ratio: &$q, formant: &$o, gain: &$o };
+            let map = loop::TimeMap::identity();
+            $s("loop", loop::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
-            let mk = bare::marks(&$x, 44100.0, &$f, &$r);
-            let c = bare::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = bare::TimeMap::identity();
-            $s("bare", bare::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
+            let mk = plain::marks(&$x, 44100.0, &$f, &$r);
+            let c = plain::Controls { ratio: &$q, formant: &$o, gain: &$o };
+            let map = plain::TimeMap::identity();
+            $s("plain", plain::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
-            let mk = half::marks(&$x, 44100.0, &$f, &$r);
-            let c = half::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = half::TimeMap::identity();
-            $s("half", half::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
+            let mk = early::marks(&$x, 44100.0, &$f, &$r);
+            let c = early::Controls { ratio: &$q, formant: &$o, gain: &$o };
+            let map = early::TimeMap::identity();
+            $s("early", early::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
-            let mk = halfbare::marks(&$x, 44100.0, &$f, &$r);
-            let c = halfbare::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = halfbare::TimeMap::identity();
-            $s("halfbare", halfbare::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
+            let mk = calm::marks(&$x, 44100.0, &$f, &$r);
+            let c = calm::Controls { ratio: &$q, formant: &$o, gain: &$o };
+            let map = calm::TimeMap::identity();
+            $s("calm", calm::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
         {
-            let mk = third::marks(&$x, 44100.0, &$f, &$r);
-            let c = third::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = third::TimeMap::identity();
-            $s("third", third::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
-        }
-        {
-            let mk = most::marks(&$x, 44100.0, &$f, &$r);
-            let c = most::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = most::TimeMap::identity();
-            $s("most", most::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
-        }
-        {
-            let mk = cap0::marks(&$x, 44100.0, &$f, &$r);
-            let c = cap0::Controls { ratio: &$q, formant: &$o, gain: &$o };
-            let map = cap0::TimeMap::identity();
-            $s("cap0", cap0::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
+            let mk = short::marks(&$x, 44100.0, &$f, &$r);
+            let c = short::Controls { ratio: &$q, formant: &$o, gain: &$o };
+            let map = short::TimeMap::identity();
+            $s("short", short::render(&[&$x], &mk, &map, $x.len(), &c).remove(0));
         }
     }};
 }

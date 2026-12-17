@@ -474,17 +474,14 @@ pub(super) fn read(x: &[f32], pos: f64) -> f32 {
     read_at(x, pos, 1.0)
 }
 
-/// The part of a cycle after which the head may change to another one, and
-/// how long the change takes: over before the next pulse begins.
+/// The part of a cycle after which the head may change its place, and the
+/// most it goes back in one step: the quiet half before the next pulse.
 const QUIET: f64 = 0.45;
+const BACK: f64 = 0.5;
+/// How much of a cycle a change takes, at most.
 const FADE: f64 = 0.5;
 /// What an unlike cycle costs against being off the clock.
 const UNLIKE: f64 = 1.0;
-/// The head runs at most so many times as fast as the voice was sung, or as
-/// slowly. What is missing to a larger move comes out of the quiet part of
-/// every cycle, or is added to it.
-const MOST: f64 = 8.0;
-
 /// The marks and what follows from them.
 struct Cycles<'a> {
     marks: &'a [Mark],
@@ -563,15 +560,17 @@ fn walk(x: &[f32], cycles: &Cycles, map: &TimeMap, out_len: usize, ctl: &Control
     };
     let mut p = map.to_take(0.0);
     let mut home = None; // the run it keeps the cycles of
-    let mut asked = usize::MAX;
+    let mut asked = usize::MAX; // the cycle it has decided about
+    let mut owed = 0.0; // what that one still has to give back
     let mut free = 0; // when the last splice is over
     for t in 0..out_len {
         let clock = map.to_take(t as f64);
         let mut i = cycles.at(p);
         let len = cycles.len(i);
+        // the pitch moves by the length of the cycles, the throat by the speed
         let asks = |p: f64, run: Option<usize>| {
-            let ratio = run.map_or(1.0, |_| (ctl.ratio)(p).clamp(0.25, 4.0));
-            (ratio, ratio.clamp(1.0 / MOST, MOST))
+            let speed = (ctl.formant)(p).clamp(0.25, 4.0);
+            (run.map_or(speed, |_| (ctl.ratio)(p).clamp(0.25, 4.0)), speed)
         };
         let (mut ratio, mut speed) = asks(p, cycles.run[i]);
         // the part of every cycle to leave out (below 0: to play twice)
@@ -587,30 +586,44 @@ fn walk(x: &[f32], cycles: &Cycles, map: &TimeMap, out_len: usize, ctl: &Control
             if cycles.run[i].is_none() || cycles.run[i] != home {
                 // out of its run: back to the clock
                 to = Some(clock);
-            } else if asked != i && p - marks[i].pos >= (QUIET + (-skip).max(0.0)) * len {
-                // once a cycle: which one to go on in?
-                asked = i;
-                let within = p - marks[i].pos + skip * len;
-                let near = cycles.at(clock - within + 0.5 * len);
-                let mut best = if skip == 0.0 { (slip / len).powi(2) } else { f64::MAX };
-                for j in near.saturating_sub(1)..=(near + 1).min(marks.len() - 1) {
-                    if (j == i && skip == 0.0) || cycles.run[j] != home {
-                        continue;
+            } else {
+                // once a cycle, and again while it still owes
+                let first = asked != i;
+                let skip = if first { skip } else { owed };
+                let step = skip.max(-BACK);
+                let quiet = (QUIET - step.min(0.0)).min(2.0 * QUIET * (1.0 - skip.max(0.0)));
+                if (first || owed != 0.0) && p - marks[i].pos >= quiet * len {
+                    asked = i;
+                    owed = skip - step;
+                    let within = p - marks[i].pos + step * len;
+                    if !first || step != 0.0 {
+                        to = Some(p + step * len);
                     }
-                    let q = marks[j].pos + within;
-                    let off = ((q - clock) / len).powi(2) + 0.02;
-                    if off < best {
-                        let cost = off + UNLIKE * (1.0 - likeness(x, p, q, 0.5 * len));
-                        if cost < best {
-                            best = cost;
-                            to = Some(q);
-                            asked = j;
+                    if first {
+                        // which cycle to go on in? one near the clock that
+                        // sounds alike
+                        let near = cycles.at(clock - within + 0.5 * len);
+                        let mut best = ((p + step * len - clock) / len).powi(2);
+                        for j in near.saturating_sub(1)..=(near + 1).min(marks.len() - 1) {
+                            if j == i || cycles.run[j] != home {
+                                continue;
+                            }
+                            let q = marks[j].pos + within;
+                            let off = ((q - clock) / len).powi(2) + 0.02;
+                            if off < best {
+                                let cost = off + UNLIKE * (1.0 - likeness(x, p, q, 0.5 * len));
+                                if cost < best {
+                                    best = cost;
+                                    to = Some(q);
+                                    asked = j;
+                                }
+                            }
                         }
                     }
+                    // over before the next pulse
+                    let room = FADE.min(1.0 - quiet - step.max(0.0));
+                    fade = room.max(0.1) * len / speed;
                 }
-                // over before the next pulse
-                let room = if skip == 0.0 { FADE } else { FADE.min(1.0 - QUIET - skip.abs()) };
-                fade = room.max(0.1) * len / speed;
             }
             if let Some(q) = to {
                 let n = (fade as usize).max(8);
@@ -637,7 +650,7 @@ fn walk(x: &[f32], cycles: &Cycles, map: &TimeMap, out_len: usize, ctl: &Control
     path
 }
 
-fn play(x: &[f32], path: &Path, ctl: &Controls) -> Vec<f32> {
+fn play(x: &[f32], path: &Path) -> Vec<f32> {
     let mut y: Vec<f32> = path
         .at
         .iter()
@@ -654,9 +667,6 @@ fn play(x: &[f32], path: &Path, ctl: &Controls) -> Vec<f32> {
             *y = (g * (new * *y as f64 + old * was as f64)) as f32;
         }
     }
-    for (y, &p) in y.iter_mut().zip(&path.at) {
-        *y *= (ctl.gain)(p) as f32;
-    }
     y
 }
 
@@ -669,10 +679,12 @@ const SIZE: usize = 2048;
 const AROUND: usize = 8;
 /// Cycles after which a filter has ended.
 const LASTS: f64 = 1.5;
+const COLOUR: f32 = 1.0;
 
-/// The level of every harmonic of the take around `p`, in nepers.
-fn levels(x: &[f32], p: f64, len: f64) -> Vec<f32> {
-    let half = (1.5 * len) as isize;
+/// The level of every harmonic around `p` in a voice of period `len`, in
+/// nepers, heard for `half` samples to each side.
+fn levels(x: &[f32], p: f64, len: f64, half: f64) -> Vec<f32> {
+    let half = half as isize;
     let n = (2 * half as usize + 2).next_power_of_two().max(4096);
     let (mut re, mut im) = (vec![0.0f32; n], vec![0.0f32; n]);
     let mid = p.round() as isize;
@@ -740,55 +752,58 @@ fn filter(lacks: &[f32], len: f64, ratio: f64) -> (Vec<f32>, Vec<f32>) {
     (re, im)
 }
 
-/// The filters that put the take's own colour back on what the read head
-/// played, one every HOP samples; None where it changed nothing.
+/// The filters that give the output `y` the take's own colour, one every HOP
+/// samples; None where nothing was asked.
 fn throat(
     x: &[f32],
+    y: &[f32],
     cycles: &Cycles,
     path: &Path,
-    ctl: &Controls,
 ) -> Vec<Option<(Vec<f32>, Vec<f32>)>> {
-    let places: Vec<(f64, f64, f64, f64)> = (0..path.at.len().div_ceil(HOP) + 1)
+    // the place in the take, the ratio and the throat's factor, every HOP
+    let places: Vec<(f64, f64, f64)> = (0..path.at.len().div_ceil(HOP) + 1)
         .map(|i| {
             let t = (i * HOP).min(path.at.len() - 1);
-            let p = path.at[t];
-            (p, path.ratio[t], path.speed[t], (ctl.formant)(p).clamp(0.25, 4.0))
+            (path.at[t], path.ratio[t], path.speed[t])
         })
         .collect();
-    let run = |p: f64| cycles.run[cycles.at(p)];
-    let len = |p: f64| cycles.len(cycles.at(p));
-    let mut known: Vec<Option<Vec<f32>>> = vec![None; places.len()];
+    let run = |i: usize| cycles.run[cycles.at(places[i].0)];
+    let len = |i: usize| cycles.len(cycles.at(places[i].0));
+    let asked = |i: usize| places[i].1 != 1.0 || places[i].2 != 1.0;
+    // what each harmonic lacks: the level the take has at its place, less
+    // its own, both heard through the same window
+    let lacks: Vec<Vec<f32>> = (0..places.len())
+        .map(|i| {
+            if !(i.saturating_sub(AROUND)..=(i + AROUND).min(places.len() - 1)).any(asked) {
+                return Vec::new();
+            }
+            let ((p, ratio, formant), len) = (places[i], len(i));
+            let half = 1.5 * len * (1.0 / ratio).max(1.0);
+            let sung = levels(x, p, len, half);
+            levels(y, (i * HOP) as f64, len / ratio, half)
+                .iter()
+                .enumerate()
+                .map(|(n, l)| between(&sung, (n + 1) as f64 * ratio / formant) - l)
+                .collect()
+        })
+        .collect();
     (0..places.len())
         .map(|i| {
-            let (p, ratio, speed, formant) = places[i];
-            if speed == formant {
+            if !asked(i) {
                 return None;
             }
-            // the levels here, averaged with those close by
-            let mut level: Vec<f32> = Vec::new();
+            let mut mean = vec![0.0f32; lacks[i].len()];
             let mut share = 0.0;
-            let near = i.saturating_sub(AROUND)..=(i + AROUND).min(places.len() - 1);
-            for j in near.filter(|&j| run(places[j].0) == run(p)) {
-                let q = places[j].0;
-                let l = known[j].get_or_insert_with(|| levels(x, q, len(q)));
-                let w = 1.0 - i.abs_diff(j) as f32 / (AROUND + 1) as f32;
-                if share == 0.0 {
-                    level = vec![0.0; l.len()];
+            for j in i.saturating_sub(AROUND)..=(i + AROUND).min(places.len() - 1) {
+                if run(j) == run(i) {
+                    let w = 1.0 - i.abs_diff(j) as f32 / (AROUND + 1) as f32;
+                    mean.truncate(lacks[j].len());
+                    mean.iter_mut().zip(&lacks[j]).for_each(|(m, l)| *m += w * l);
+                    share += w;
                 }
-                level.truncate(l.len());
-                level.iter_mut().zip(l).for_each(|(s, l)| *s += w * *l);
-                share += w;
             }
-            level.iter_mut().for_each(|l| *l /= share);
-            // what the take has where a harmonic comes out, over what the head
-            // brings there
-            let lacks: Vec<f32> = (1..=level.len())
-                .map(|n| {
-                    let out = n as f64 * ratio;
-                    between(&level, out / formant) - between(&level, out / speed)
-                })
-                .collect();
-            Some(filter(&lacks, len(p), ratio))
+            mean.iter_mut().for_each(|m| *m *= COLOUR / share);
+            Some(filter(&mean, len(i), places[i].1))
         })
         .collect()
 }
@@ -837,19 +852,25 @@ pub fn render(
     out_len: usize,
     ctl: &Controls,
 ) -> Vec<Vec<f32>> {
-    let take_len = channels.first().map_or(0, |c| c.len());
-    if marks.is_empty() || out_len == 0 {
+    if channels.is_empty() || marks.is_empty() || out_len == 0 {
         return channels.iter().map(|_| vec![0.0; out_len]).collect();
     }
-    let mono: Vec<f32> = (0..take_len)
-        .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() / channels.len() as f32)
-        .collect();
+    let mean = |of: &[&[f32]]| -> Vec<f32> {
+        (0..of[0].len()).map(|i| of.iter().map(|c| c[i]).sum::<f32>() / of.len() as f32).collect()
+    };
+    let mono = mean(channels);
     let cycles = Cycles::new(marks);
     let path = walk(&mono, &cycles, map, out_len, ctl);
-    let filters = throat(&mono, &cycles, &path, ctl);
-    let mut outs: Vec<Vec<f32>> = channels.iter().map(|x| play(x, &path, ctl)).collect();
+    let mut outs: Vec<Vec<f32>> = channels.iter().map(|x| play(x, &path)).collect();
+    let heard = mean(&outs.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let filters = throat(&mono, &heard, &cycles, &path);
     for pair in outs.chunks_mut(2) {
         colour(pair, &filters);
+    }
+    for y in &mut outs {
+        for (y, &p) in y.iter_mut().zip(&path.at) {
+            *y *= (ctl.gain)(p) as f32;
+        }
     }
     outs
 }
