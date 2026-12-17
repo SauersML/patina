@@ -211,13 +211,17 @@ fn turned(was: &[EventKind], is: &[EventKind], numbers: &Numbers) -> Option<Vec<
     // (these turn others, which the song may have turned back since)
     let gang = |p: Param| p.macro_slot().is_some() || p == Param::WaveformSel;
     let whole: HashSet<u16> = moved.iter().filter(|(_, p)| gang(*p)).map(|(channel, _)| *channel).collect();
+    // (without a track's name it turns every kit and every tape, those with their own too)
+    let shared: HashSet<Param> = moved.iter().map(|k| k.1).filter(|p| stands.contains_key(&(0, *p))).collect();
     let mut told = HashSet::new();
-    let mut now: Vec<EventKind> = is
-        .iter()
-        .rev()
-        .filter(|kind| knob(kind).is_some_and(|(k, _)| (moved.contains(&k) || whole.contains(&k.0)) && told.insert(k)))
-        .cloned()
-        .collect();
+    let mut tell = |kind: &EventKind| match *kind {
+        EventKind::Param { param, channel, .. } => {
+            let k = (channel, param);
+            (moved.contains(&k) || whole.contains(&channel) && knob(kind).is_some() || shared.contains(&param)) && told.insert(k)
+        }
+        _ => false,
+    };
+    let mut now: Vec<EventKind> = is.iter().rev().filter(|kind| tell(kind)).cloned().collect();
     now.reverse();
     Some(now)
 }
@@ -307,6 +311,24 @@ mod tests {
         let turn = between(SONG, &new, 2.1).unwrap();
         assert!(matches!(turn.now[..], [EventKind::Param { param: Param::TrackGain, .. }]), "{:?}", turn.now);
         assert!(between(&format!("{SONG}set reverb_wet=0.2\n"), SONG, 2.1).is_none());
+    }
+
+    /// One without a track's name turns every kit, and a kit that has its own keeps it.
+    #[test]
+    fn a_kits_own_knob_stays_its_own() {
+        let text = |all: f32, own: f32| {
+            format!("{SONG}track beat kit=909\n(BD:1)x16\nautomate bd_decay\n{all}\nautomate beat.bd_decay\n{own}\n")
+        };
+        let told = |new: &str| -> Vec<(bool, f32)> {
+            let decay = |e: &EventKind| match *e {
+                EventKind::Param { param: Param::BdDecay, value, channel } => Some((channel == 0, value)),
+                _ => None,
+            };
+            between(&text(0.5, 0.7), new, 2.1).unwrap().now.iter().filter_map(decay).collect()
+        };
+        assert_eq!(told(&text(0.6, 0.7)), [(true, 0.6), (false, 0.7)]);
+        assert_eq!(told(&text(0.5, 0.8)), [(true, 0.5), (false, 0.8)]);
+        assert!(told(&text(0.5, 0.7)).is_empty());
     }
 
     /// At another tempo it goes on from the same beat.
