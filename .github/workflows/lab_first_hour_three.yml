@@ -1,0 +1,107 @@
+# Lab only, not for main. Three small changes: Ember, Space, saved sounds.
+name: lab first hour three
+on:
+  push:
+    branches: ["lab/first-hour-three"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  BASE: "4586be0570cb04a0bd3b349fe8982374db972755"
+  EMBER: "f1b73864032968086b50961ebda1e75ad8a618a5"
+  SPACE: "693a3c28292a5926315c298bd3d71982cb0000d3"
+  ALL: "86ab0c180713dab42e80279114796ec68af44cbf"
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALL }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: What these changes are about
+        run: |
+          cargo test --locked --features editor --lib -- ui:: patch:: surface::
+          cargo test --locked --features editor --bin patina
+      - name: Everything
+        run: cargo test --locked --features editor
+      - name: Each commit by itself
+        run: |
+          git checkout -q "$EMBER"
+          cargo test --locked --features editor --lib -- ui::
+          cargo test --locked --features editor --bin patina
+          git checkout -q "$SPACE"
+          cargo test --locked --features editor --lib -- ui::
+
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALL }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal) and a software Vulkan driver
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: photograph
+          save-if: "false"
+      - name: The program with the changes, and without
+        run: |
+          for who in "after $ALL" "before $BASE"; do
+            set -- $who
+            git checkout -q "$2"
+            cargo build --locked --profile fast --features editor --bin patina
+            cp target/fast/patina "$RUNNER_TEMP/$1"
+          done
+          git checkout -q "$ALL"
+      - name: The first ten seconds
+        if: ${{ !cancelled() }}
+        run: |
+          sudo apt-get install -y -q python3-pil
+          git show "${{ github.sha }}:lab/ten.py" > "$RUNNER_TEMP/ten.py"
+          git show "4bcb01788e1732da0746a70145ed3c11690f32f2:README.md" | python3 -c 'import re, sys; print(re.search(r"^```song\n(.*?)^```", sys.stdin.read(), re.S | re.M)[1], end="")' > "$RUNNER_TEMP/first.song"
+          /usr/bin/python3 "$RUNNER_TEMP/ten.py" glass examples/looking_glass.rs
+          TEN="$RUNNER_TEMP/first.song" cargo run --locked --profile fast --features editor --example looking_glass -- "$PWD/pictures"
+          /usr/bin/python3 "$RUNNER_TEMP/ten.py" sheet "$PWD/pictures"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: ten-seconds
+          path: pictures/
+      - name: Songs and files sound the same, sample for sample
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP"
+          printf 'bpm 124\ntrack own\n(C3:0.5 E3:0.5 G3:1)x4\ntrack pad patch=aurora\n[A3 C4 E4]:8\ntrack kit kit=909\n(BD:1 SD:1)x4\n' > small.song
+          ./after --play small.song --export-midi small.mid
+          bad=0
+          same() {
+            for who in before after; do
+              timeout 600 "./$who" "$@" --render "$who.wav" > "$who.txt" 2>&1 || { cat "$who.txt"; bad=1; return; }
+            done
+            set -- "$*" $(sha256sum before.wav after.wav | cut -c1-16)
+            echo "$2 $3 $1"
+            [ "$2" = "$3" ] || bad=1
+          }
+          same --play small.song
+          same --play small.mid
+          same --play small.mid --patch ember
+          for song in songs/lockstep.song songs/talk-to-me.song songs/midair.song songs/first-light.song songs/kick-bass.song songs/strings.song; do same --play "$GITHUB_WORKSPACE/$song"; done
+          exit $bad
