@@ -343,6 +343,26 @@ impl Song {
     /// Put back what stood there before an edit, whoever made it. An `undo`
     /// can be taken back as well.
     pub fn take_back(&mut self, edit: usize) -> Result<usize, Refused> {
+        let last = self.last_of(edit)?;
+        match self.page.1.clone().take_back(self.edits.len(), last, &self.edits) {
+            Ok(_) => self.make(What::Back(last), String::new()),
+            Err((p, Why::Changed(by) | Why::Split(by))) => {
+                let at = self.root(last).and_then(|root| self.now_at(root, p));
+                Err(Refused::Changed(self.whose(by).to_string(), at.unwrap_or(0..0)))
+            }
+            Err((_, Why::Rests(_))) => Err(Refused::Nothing),
+            Err((_, Why::TooLong)) => Err(Refused::TooLong),
+        }
+    }
+
+    /// Would `take_back` do it now?
+    pub fn can_take_back(&self, edit: usize) -> bool {
+        let goes = |last| self.page.1.clone().take_back(self.edits.len(), last, &self.edits).is_ok();
+        self.last_of(edit).is_ok_and(goes)
+    }
+
+    /// The edit to take back, if this one is meant.
+    fn last_of(&self, edit: usize) -> Result<usize, Refused> {
         let out = |i: usize| match self.page.1.fate.get(i) {
             Some(Some(Fate::Stands { back, .. })) => Some(*back),
             _ => None,
@@ -359,15 +379,7 @@ impl Song {
         if edit == 0 || out(edit).is_none() || out(edit) != out(last) {
             return Err(Refused::Nothing);
         }
-        match self.page.1.clone().take_back(self.edits.len(), last, &self.edits) {
-            Ok(_) => self.make(What::Back(last), String::new()),
-            Err((p, Why::Changed(by) | Why::Split(by))) => {
-                let at = self.root(last).and_then(|root| self.now_at(root, p));
-                Err(Refused::Changed(self.whose(by).to_string(), at.unwrap_or(0..0)))
-            }
-            Err((_, Why::Rests(_))) => Err(Refused::Nothing),
-            Err((_, Why::TooLong)) => Err(Refused::TooLong),
-        }
+        Ok(last)
     }
 
     /// Make an edit that was set aside once more, on top of what stands
