@@ -275,15 +275,43 @@ impl Table {
             lines.insert(at, &new);
         }
         let text = lines.join("\n") + "\n";
-        if self.below(2) == 0 {
-            patiently(|| std::fs::write(&file, &text)).unwrap();
-        } else {
-            let beside = file.with_extension("new");
-            std::fs::write(&beside, &text).unwrap();
-            patiently(|| std::fs::rename(&beside, &file)).unwrap();
-        }
+        self.put(&file, &text);
         self.saves.push(save);
         text
+    }
+
+    /// In place, or as a new file where the old one was.
+    fn put(&mut self, file: &Path, text: &str) {
+        if self.below(2) == 0 {
+            patiently(|| std::fs::write(file, text)).unwrap();
+        } else {
+            let beside = file.with_extension("new");
+            std::fs::write(&beside, text).unwrap();
+            patiently(|| std::fs::rename(&beside, file)).unwrap();
+        }
+    }
+
+    /// Somebody adds a line. If their program runs, nobody goes on before the song on their
+    /// side has it, and everyone's file there.
+    fn add(&mut self, i: usize) {
+        let (file, song) = (self.people[i].file.clone(), self.people[i].song.clone());
+        let text = read(&file).unwrap();
+        let new = format!("# w{:05}", self.saves.len());
+        let mut lines: Vec<&str> = text.lines().collect();
+        let at = self.below(lines.len() + 1);
+        lines.insert(at, &new);
+        let now = Instant::now();
+        self.put(&file, &(lines.join("\n") + "\n"));
+        self.saves.push(Save { who: self.people[i].name, gone: None, new: Some(new.clone()), at: now, read: now });
+        let has = |file: &Path| read(file).is_some_and(|text| text.lines().any(|line| line == new));
+        let runs = |person: &&Person| person.song == song && person.program.is_some();
+        while self.people[i].program.is_some() {
+            self.rest(2);
+            if has(&song) && self.people.iter().filter(runs).all(|person| has(&person.file)) {
+                break;
+            }
+            assert!(now.elapsed() < Duration::from_secs(20), "{new} never came to everyone beside {}", file.display());
+        }
     }
 
     /// Everyone's file says what the watcher has, and so does the song's, for a while.
@@ -317,8 +345,12 @@ impl Table {
         let files = self.left();
         let there: BTreeSet<&str> = text.lines().filter(|line| line.starts_with("# w")).collect();
         let all = self.watcher.song.aside();
-        // (all of an edit is set aside, also what would have fitted)
-        let aside = |mark: &str| all.iter().any(|aside| self.watcher.edits[&aside.edit].contains(mark));
+        // (all that an edit brings is set aside, also what would have fitted. It names what it
+        // would have taken away too, and that is not kept by it)
+        let brings = |line: &str, mark: &str| {
+            line.split(" => ").skip(1).any(|new| new.split(" | ").next().is_some_and(|new| new.contains(mark)))
+        };
+        let aside = |mark: &str| all.iter().any(|aside| brings(&self.watcher.edits[&aside.edit], mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
         let (mut lost, mut away, mut twice) = (Vec::new(), 0, 0);
         for save in &self.saves {
@@ -406,6 +438,24 @@ fn table(song: &Path, far: &Path, people: Vec<Person>, n: usize) -> Table {
         said,
         when: Instant::now(),
     }
+}
+
+/// Some are here, the first of them before anyone else, and some at another machine.
+fn two_machines(song: &Path, far: &Path, here: &[&'static str], there: &[&'static str], n: usize) -> Table {
+    std::fs::write(song, BASS).unwrap();
+    let mut people: Vec<Person> = here.iter().map(|name| person(name, song)).collect();
+    people[0].program = Some(Program::start(song, &["--as", here[0]]).0);
+    soon("the first one's file", || read(&people[0].file).as_deref() == Some(BASS));
+    let mut table = table(song, far, people, n);
+    (1..here.len()).for_each(|i| table.sit(i));
+    // The other machine has no song yet: it comes through the cable
+    table.plug_in();
+    soon("the song on the other machine", || read(far).as_deref() == Some(BASS));
+    for name in there {
+        table.people.push(person(name, far));
+        table.sit(table.people.len() - 1);
+    }
+    table
 }
 
 fn soon(what: &str, is: impl Fn() -> bool) {
@@ -501,19 +551,7 @@ fn programs_come_and_go_and_nothing_is_lost() {
 fn a_cable_that_is_cut_and_mended_brings_everything() {
     let (here, there) = (Folder::new("near"), Folder::new("far"));
     let (song, far) = (here.0.join("x.song"), there.0.join("x.song"));
-    std::fs::write(&song, BASS).unwrap();
-    let mut people = vec![person("lark", &song), person("wren", &song)];
-    people[0].program = Some(Program::start(&song, &["--as", "lark"]).0);
-    soon("lark's file", || read(&people[0].file).as_deref() == Some(BASS));
-    let mut table = table(&song, &far, people, 2);
-    table.sit(1);
-    // The other machine has no song yet: it comes through the cable
-    table.plug_in();
-    soon("the song on the other machine", || read(&far).as_deref() == Some(BASS));
-    for name in ["crow", "newt"] {
-        table.people.push(person(name, &far));
-        table.sit(table.people.len() - 1);
-    }
+    let mut table = two_machines(&song, &far, &["lark", "wren"], &["crow", "newt"], 2);
     for step in 0..number("LIVE_STEPS", 120) {
         match step % 40 {
             20 => table.cut(),
@@ -529,6 +567,64 @@ fn a_cable_that_is_cut_and_mended_brings_everything() {
     let text = table.settle();
     assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
     table.count(&text);
+}
+
+/// The cable is cut, and newt goes on at the other machine. Here some more is saved too, then
+/// crow's program is killed, and crow saves once more. The cable is mended, so everyone but crow
+/// has what newt did. When crow comes back, their file lacks all of it, and that takes nothing out.
+fn crow_comes_back(name: &str, newts: usize, ours: &[usize], emptied: bool) {
+    let (here, there) = (Folder::new(&format!("{name}-near")), Folder::new(&format!("{name}-far")));
+    let (song, far) = (here.0.join("x.song"), there.0.join("x.song"));
+    let mut table = two_machines(&song, &far, &["lark", "crow", "wren"], &["newt"], 6);
+    let is_ready = |person: &Person| person.program.as_ref().is_some_and(Program::is_ready);
+    soon("everyone's file", || table.people.iter().all(is_ready));
+    table.add(CROW);
+    table.settle();
+    table.cut();
+    (0..newts).for_each(|_| table.add(NEWT));
+    ours.iter().for_each(|i| table.add(*i));
+    table.kill(CROW);
+    table.add(CROW);
+    table.plug_in();
+    table.settle();
+    if emptied {
+        // The last thing that happens before crow is back: a file is emptied, and stays so. It
+        // is asked about, which changes nothing, and the song is written into it again.
+        let (before, file) = (table.watcher.song.aside().len(), table.people[LARK].file.clone());
+        patiently(|| std::fs::write(&file, "")).unwrap();
+        table.settle();
+        let asides = table.watcher.song.aside().len();
+        assert_eq!(asides, before + 1, "the emptied file should be set aside, and nothing else");
+    }
+    table.sit(CROW);
+    soon("crow", || is_ready(&table.people[CROW]));
+    let text = table.settle();
+    assert_eq!((read(&song), read(&far)), (Some(text.clone()), Some(text.clone())));
+    table.count(&text);
+}
+
+const LARK: usize = 0;
+const CROW: usize = 1;
+const WREN: usize = 2;
+const NEWT: usize = 3;
+
+#[test]
+#[ignore = "not green everywhere yet, as docs/live.md says"]
+fn who_comes_back_takes_out_nothing_they_never_heard() {
+    crow_comes_back("back", 1, &[LARK; 5], false);
+}
+
+#[test]
+#[ignore = "not green everywhere yet, as docs/live.md says"]
+fn who_comes_back_after_a_file_was_emptied_takes_out_nothing() {
+    crow_comes_back("emptied", 1, &[LARK; 5], true);
+}
+
+/// More than the 32 edits that Patina looks through for what a file was made from.
+#[test]
+#[ignore = "not green everywhere yet, as docs/live.md says"]
+fn who_comes_back_after_very_much_takes_out_nothing() {
+    crow_comes_back("much", 40, &[WREN, CROW].repeat(6), false);
 }
 
 /// Three who think before they save. Two have files of their own and read them again before each
