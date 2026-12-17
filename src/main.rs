@@ -101,6 +101,14 @@ struct Order {
 }
 
 impl Order {
+    /// A song that is opened by its name alone shows itself: it stands still until Space
+    /// plays it, and goes on with what is saved in its file. (A MIDI file has no text to
+    /// pull at, and plays on the panel.)
+    fn just(path: &str, watch: bool) -> Self {
+        let surface = has_extension(path, &["song"]);
+        Order { song: Some(path.to_string()), patch: None, keys: None, watch: watch || surface, surface }
+    }
+
     /// An engine for `rate` with everything on it, and the song as it was read, for
     /// the note page. The song that plays is a copy, until an edit comes through the
     /// tray. `osc`: another program plays on the engine too.
@@ -159,6 +167,19 @@ impl Order {
         };
         Ok((engine, Some((player, relay)), read))
     }
+}
+
+fn has_extension(path: &str, any: &[&str]) -> bool {
+    let its = std::path::Path::new(path).extension().and_then(|e| e.to_str());
+    its.is_some_and(|its| any.iter().any(|e| its.eq_ignore_ascii_case(e)))
+}
+
+/// Does a track of this song play a recorded voice (`track lead vocal=take.wav`)?
+fn has_a_take(text: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split_whitespace().take_while(|word| !word.starts_with('#'));
+        words.next() == Some("track") && words.any(|word| word.starts_with("vocal="))
+    })
 }
 
 /// A sound output and how it wants its samples.
@@ -852,15 +873,15 @@ Patina: analog synth simulator
 
 USAGE:
     patina                                   open the synth (silent until played)
-    patina <song>                            open the synth and play a song file
-                                             (short for patina --play <song>)
+    patina <song>                            open a song as one picture: Space plays
+                                             it and stops it, the mouse pulls its
+                                             notes, straight into the file
+                                             (docs/playing.md)
+    patina --play <song>                     play it at once, in the synth's window
     patina --play <song> --watch             ... and go on with the new text, at the
                                              same beat, whenever the file is saved
                                              (the song's own file, not its patches
                                              and recordings)
-    patina <song> --surface                  the whole song as one picture: pull its
-                                             notes with the mouse, straight into the
-                                             file (docs/playing.md)
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on a patch, aurora say
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
@@ -941,8 +962,8 @@ const OPTIONS: &[(&str, &str)] = &[
 
 /// Every word of the command line has to mean something, or a slip would open
 /// an empty synth and nobody would say why. `patina x.song` becomes
-/// `patina --play x.song`.
-fn read_words(args: &mut Vec<String>) -> Result<(), String> {
+/// `patina --play x.song`, and true says that the song stood there by itself.
+fn read_words(args: &mut Vec<String>) -> Result<bool, String> {
     // (the Finder's number for the app it starts; not every macOS adds one)
     args.retain(|a| !a.starts_with("-psn_"));
     let (mut song, mut i) = (None, 1);
@@ -972,7 +993,7 @@ fn read_words(args: &mut Vec<String>) -> Result<(), String> {
     if let Some(i) = song {
         args.insert(i, "--play".into());
     }
-    Ok(())
+    Ok(song.is_some())
 }
 
 /// The word behind `flag`, if the flag is there.
@@ -1017,7 +1038,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let options = patina::render::RenderOptions::from_args(&mut args)?;
-    read_words(&mut args)?;
+    let by_itself = read_words(&mut args)?;
 
     // `patina --params`: the automatable parameter chart, straight from
     // the single source of truth (song::PARAM_DEFS + Param::range) — the
@@ -1132,9 +1153,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let own = |text: Option<&str>| text.map(String::from);
+    let alone = by_itself && !surface && [patch, osc, keys].iter().all(Option::is_none);
+    let order = match song_path {
+        Some(path) if alone => {
+            if std::fs::read_to_string(path).is_ok_and(|text| has_a_take(&text)) {
+                println!("The notes of its recorded voice are on the Tuner: patina --play {path}");
+            }
+            Order::just(path, watch)
+        }
+        _ => Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface },
+    };
     #[cfg(windows)]
     let unread = close_our_own_terminal();
-    let ended = run(Order { song: own(song_path), patch: own(patch), keys: own(keys), watch, surface }, osc);
+    let ended = run(order, osc);
     #[cfg(windows)]
     if let (true, Err(e)) = (unread, &ended) {
         show_in_a_box(&e.to_string());
@@ -1413,11 +1444,33 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    /// `patina x.song` is the song, still until Space and with its file followed.
+    #[test]
+    fn a_song_opened_by_its_name_shows_itself() {
+        use super::*;
+        for (path, watch, shows, follows) in [
+            ("a.song", false, true, true),
+            ("Some Folder/B.SONG", true, true, true),
+            ("c.mid", false, false, false),
+            ("c.mid", true, false, true),
+        ] {
+            let order = Order::just(path, watch);
+            assert_eq!((order.surface, order.watch), (shows, follows), "{path}");
+        }
+        let by_itself = |line: &str| read_words(&mut line.split(' ').map(String::from).collect());
+        assert_eq!(by_itself("patina x.song"), Ok(true));
+        assert_eq!(by_itself("patina --play x.song"), Ok(false));
+        assert_eq!(by_itself("patina"), Ok(false));
+
+        assert!(has_a_take("bpm 90\ntrack lead  gain=0.9 vocal=take.wav\n"));
+        assert!(!has_a_take("track vocal vox\nA2=AH\ntrack a # vocal=no.wav\nC4\n"));
+    }
+
     #[test]
     fn a_song_alone_plays_and_a_slip_is_said() {
         let read = |line: &str| {
             let mut args: Vec<String> = line.split(' ').map(String::from).collect();
-            super::read_words(&mut args).map(|()| args.join(" "))
+            super::read_words(&mut args).map(|_| args.join(" "))
         };
         for (line, means) in [
             ("patina", "patina"),
