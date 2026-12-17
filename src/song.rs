@@ -1002,11 +1002,13 @@ pub enum EventKind {
     /// A syllable for the voice box, fired `onset_lead_ms` BEFORE its
     /// note-on so the onset consonants speak early and the vowel lands
     /// on the beat (sung diction: the vowel owns the beat). `note` is
-    /// the pitch the onset approaches; the note-on holds the nucleus.
+    /// the pitch the onset approaches; the note-on holds the nucleus. The
+    /// next syllable is fired `next` seconds later.
     VoxLead {
         syl: crate::vox::Syllable,
         note: u8,
         velocity: f32,
+        next: f32,
     },
     /// A note bend (`C4:2>G3`): the note just struck on `channel` glides
     /// `semitones` from its own pitch over `seconds` (its held length),
@@ -1385,7 +1387,11 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             syl,
             note,
             velocity,
-        } => vm.vox_speak(&syl.phones, syl.boundary, *note, *velocity),
+            next,
+        } => {
+            vm.vox_speak(&syl.phones, syl.boundary, *note, *velocity);
+            vm.vox_next_in(*next);
+        }
         &EventKind::Bend {
             note,
             channel,
@@ -4333,6 +4339,7 @@ fn parse_song_pass(
                                     syl,
                                     note,
                                     velocity: vel,
+                                    next: f32::INFINITY,
                                 },
                             ));
                         }
@@ -5276,6 +5283,13 @@ fn parse_song_pass(
         .collect();
     // (stable: events sent at one time keep their order)
     events.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let mut spoken = f64::INFINITY;
+    for e in events.iter_mut().rev() {
+        if let EventKind::VoxLead { next, .. } = &mut e.kind {
+            *next = (spoken - e.time) as f32;
+            spoken = e.time;
+        }
+    }
     for (channel, wiring) in macros {
         // (a patch played on the keys may turn what in a song is everybody's)
         let turned = |m: Param, start: f32| {
