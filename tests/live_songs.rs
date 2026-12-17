@@ -6,7 +6,7 @@
 //! An ordinary run plays one short session a song. Longer ones, and more:
 //! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
 
-use patina::hand::{put, Splice};
+use patina::hand::{put, Hand, Splice};
 use patina::live::{new_name, Refused, Song, LONGEST_LINE};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -219,6 +219,106 @@ fn what_fits_and_what_does_not() {
     both(row, splice(5, ".", "x"), splice(9, ".", "5"), "BD=x.x.x.5.\n");
     first(row, splice(5, ".", "x"), splice(5, ".", "9"));
     first(row, splice(5, ".", "x"), splice(11, "", "x..."));
+}
+
+/// Two in one line at the same moment. Each change fits, but together they would leave a
+/// word that neither has written: then the first stands and the other is set aside, and
+/// made again it goes beside the first. (The first of these was seen in a take.)
+#[test]
+fn two_changes_never_make_one_word() {
+    for (text, a, b, again) in [
+        ("A2:1@0.6  C4", "F#3  E2 C4", "A2:1@0.6 A2:0.5@0.6 C4", "F#3  E2 A2:0.5@0.6 C4"),
+        ("E2 G2", "A2:0.5@0.6 G2", "E2:2 G2", "A2:2 G2"),
+        ("E2 G2", "E2:2 G2", "A2:0.5@0.6 G2", "A2:0.5@0.6 G2"),
+        ("C4:1 D4", "C4:1 [D4 F4]", "C4:1 R", "C4:1 R"),
+    ] {
+        let [text, a, b, again] = [text, a, b, again].map(|line| format!("bpm 120\ntrack bass\n{line}\n"));
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        assert_eq!((room.text(), room.songs[1].aside().len()), (a.as_str(), 1), "{b}");
+        let edit = room.songs[1].aside()[0].edit;
+        room.songs[1].again(edit).unwrap().unwrap();
+        room.meet();
+        assert_eq!(room.text(), again);
+    }
+}
+
+/// The same at random: notes, chords, rests, glides, jumps, bars and groups. If each of two
+/// has a song that can be read, so is what they have together, whoever was first, and also
+/// after what was set aside is made again. And whatever one mistypes alone goes in.
+#[test]
+fn two_in_one_line_always_leave_a_song() {
+    let mut rng = Rng::new(seed(79));
+    let mut below = |n: usize| (rng.next_u32() >> 8) as usize % n;
+    let pitch = ["E2", "A2", "G2", "C4", "F#3"];
+    let end = ["", "", "", ":0.5", ":1", ":2", "@0.6", ":0.5@0.6"];
+    let reads = |text: &str| Hand::read(text, None).is_ok();
+    let (mut tried, mut fit, mut wrong) = (0, 0, Vec::new());
+    for _ in 0..12000 {
+        let item = |below: &mut dyn FnMut(usize) -> usize| {
+            let (p, q, e) = (pitch[below(5)], pitch[below(5)], end[below(8)]);
+            match below(12) {
+                0 => format!("[{p} {q}]{e}"),
+                1 => format!("{p}>{}{e}", [q, "-12", "7"][below(3)]),
+                2 => "|".to_string(),
+                3 => [">8", ">4"][below(2)].to_string(),
+                4 => ["R", "R:1", "R:0.5"][below(3)].to_string(),
+                _ => format!("{p}{e}"),
+            }
+        };
+        let mut words: Vec<String> = Vec::new();
+        for _ in 0..1 + below(8) {
+            words.push(item(&mut below));
+            // (two spaces)
+            words.extend((below(5) == 0).then(String::new));
+        }
+        let [text, a, b] = [0, 1, 1].map(|changes| {
+            let mut words = words.clone();
+            for _ in 0..changes * (1 + below(3)) {
+                let (i, j) = (below(words.len()), below(words.len()));
+                let (i, j) = (i.min(j), i.max(j));
+                match below(11) {
+                    0 | 1 => words[i] = item(&mut below),
+                    2 if words.len() > 1 => drop(words.remove(i)),
+                    3 => words.insert(i, item(&mut below)),
+                    4 => words.insert(i + 1, item(&mut below)),
+                    n @ (5 | 6) => {
+                        words[i].insert(0, ['(', '['][n - 5]);
+                        words[j].push_str([")x2", "]"][n - 5]);
+                    }
+                    7 => words[i] = words[i].split([':', '@']).next().unwrap_or("").to_string(),
+                    8 => words[i].push_str(end[below(8)]),
+                    9 => words.insert(i, String::new()),
+                    _ => words[i] = words[i].replacen(pitch[below(5)], pitch[below(5)], 1),
+                }
+            }
+            format!("bpm 120\ntrack bass\n{}\n", words.join(" "))
+        });
+        if a == text || b == text || ![&text, &a, &b].iter().all(|text| reads(text)) {
+            continue;
+        }
+        tried += 1;
+        let mut room = meet(&text, &[splice(0, &text, &a)], &[splice(0, &text, &b)]);
+        let aside = room.songs[1].aside();
+        fit += aside.is_empty() as usize;
+        if !reads(room.text()) {
+            wrong.push(format!("{text}{a}{b}{}", room.text()));
+        } else if let [aside] = &aside[..] {
+            assert_eq!(room.text(), a);
+            if room.songs[1].again(aside.edit).is_ok() && !reads(room.songs[1].text()) {
+                wrong.push(format!("again\n{text}{a}{b}{}", room.songs[1].text()));
+            }
+        }
+        // Alone
+        let k = below(a.len() - 19) + 19;
+        let slip = ["", ":", "@", " ", "[", "]", ">", ":1"][below(8)];
+        let typed = [&a[..k], slip, &a[(k + below(3)).min(a.len())..]].concat();
+        let mut song = open("a.1", &text);
+        song.outside(&typed).unwrap();
+        assert_eq!((song.text(), song.aside().len()), (typed.as_str(), 0));
+    }
+    let short: Vec<String> = wrong.iter().map(|w| w.replace("bpm 120\ntrack bass\n", "")).take(25).collect();
+    assert!(wrong.is_empty(), "{} of {tried} can't be read ({fit} fit):\n{}", wrong.len(), short.join("\n"));
+    assert!(tried > 2000 && fit * 2 > tried, "{fit} of {tried} fit");
 }
 
 /// A wish is a line in the song. Who answers it changes the notes and takes

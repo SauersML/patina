@@ -380,12 +380,18 @@ impl Song {
         };
         for (p, piece) in pieces.iter().enumerate() {
             let mut at = self.spot(edit, p);
-            if let Old::Between(left, _) = piece.old {
-                at = if left.is_some() { at.end..at.end } else { at.start..at.start };
+            match &piece.old {
+                Old::Between(Some(_), _) => at.start = at.end,
+                Old::Between(None, _) => at.end = at.start,
+                Old::These(chars) => {
+                    let old = chars.iter().map(|c| &self.edits[c.by].brings[c.from..c.to]);
+                    at = words::inside(&self.text, at, &old.collect::<String>());
+                }
             }
             let new = brings[piece.new.clone()].to_string();
             // (what is there already stays, and doesn't come twice)
             at = self.says(&piece.old, &new).unwrap_or(at);
+            let (at, new) = words::beside(&self.text, at, &new);
             splices.push(Splice { at: at.start, old: self.text[at].to_string(), new });
         }
         splices

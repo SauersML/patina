@@ -126,6 +126,7 @@ impl Page {
             return Err((0, Why::TooLong));
         }
         let mut runs = Vec::with_capacity(self.runs.len() + pieces.len());
+        let mut ends = Vec::with_capacity(2 * pieces.len());
         let mut done = 0;
         for ((piece, cut), side) in pieces.iter().zip(&cut).zip(beside) {
             let point = match side {
@@ -136,14 +137,53 @@ impl Page {
                 cut.iter().for_each(|k| self.runs[*k].gone = Some(i));
             }
             runs.extend_from_slice(&self.runs[done..point]);
+            ends.push(runs.len());
             if !piece.new.is_empty() {
                 runs.push(Run { by: i, from: piece.new.start, to: piece.new.end, gone: None });
             }
+            ends.push(runs.len());
             done = point;
         }
         runs.extend_from_slice(&self.runs[done..]);
-        self.runs = runs;
+        let before = std::mem::replace(&mut self.runs, runs);
+        if let Some((end, by)) = self.torn(&ends, i, edits) {
+            self.runs = before;
+            self.runs.iter_mut().filter(|run| run.gone == Some(i)).for_each(|run| run.gone = None);
+            return Err((end / 2, Why::Changed(by)));
+        }
         Ok(Fate::Stands { root: i, back: false })
+    }
+
+    /// The first of these places where edit `i` and others have put a word together that
+    /// no song can have, and who brought the rest of it.
+    fn torn(&self, places: &[usize], i: usize, edits: &[Edit]) -> Option<(usize, usize)> {
+        let part = |run: &Run| &edits[run.by].brings[run.from..run.to];
+        places.iter().enumerate().find_map(|(place, k)| {
+            // The word around it, up to the first characters that aren't in it
+            let mut near: Vec<(char, usize)> = Vec::new();
+            let left = self.runs[..*k].iter().rev().filter(|r| r.stands());
+            for (c, by) in left.flat_map(|r| part(r).chars().rev().map(move |c| (c, r.by))) {
+                near.push((c, by));
+                if !words::in_word(c) {
+                    break;
+                }
+            }
+            near.reverse();
+            let at: usize = near.iter().map(|(c, _)| c.len_utf8()).sum();
+            let right = self.runs[*k..].iter().filter(|r| r.stands());
+            for (c, by) in right.flat_map(|r| part(r).chars().map(move |c| (c, r.by))) {
+                near.push((c, by));
+                if !words::in_word(c) {
+                    break;
+                }
+            }
+            let text: String = near.iter().map(|(c, _)| *c).collect();
+            let word = words::broken(&text, at)?;
+            let of_word = text.char_indices().zip(&near).filter(|((at, _), _)| word.contains(at));
+            let makers: Vec<usize> = of_word.map(|(_, (_, by))| *by).collect();
+            let other = makers.iter().copied().find(|by| *by != i)?;
+            makers.iter().any(|by| *by != other).then_some((place, other))
+        })
     }
 
     /// Put back what stood there before the edit `of`, which may have been
@@ -171,8 +211,16 @@ impl Page {
         if size > LONGEST_SONG {
             return Err((0, Why::TooLong));
         }
-        for (k, gone) in turns {
-            self.runs[k].gone = gone;
+        let mut ends = Vec::with_capacity(cut.len());
+        for pair in cut.chunks(2) {
+            let own = || pair.iter().flatten();
+            ends.extend([own().min().copied().unwrap_or(0), own().max().map_or(0, |k| k + 1)]);
+        }
+        let turn = |(k, gone): (usize, Option<usize>)| (k, std::mem::replace(&mut self.runs[k].gone, gone));
+        let before: Vec<_> = turns.into_iter().map(turn).collect();
+        if let Some((end, by)) = self.torn(&ends, i, edits) {
+            before.into_iter().for_each(|(k, gone)| self.runs[k].gone = gone);
+            return Err((end / 2, Why::Changed(by)));
         }
         Ok(Fate::Stands { root, back: !back })
     }
