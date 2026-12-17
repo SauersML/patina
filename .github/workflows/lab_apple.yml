@@ -1,0 +1,49 @@
+# Lab only, not for main: is one of GitHub's Macs with Apple's own chip a better place for the film? Stand-in takes, nobody plays.
+name: lab apple
+on:
+  push:
+    branches: ["lab/render-rocket-apple"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lab-apple
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  apple:
+    runs-on: macos-15
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: A sound output, and the tools
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools" "$RUNNER_TEMP/out/1" "$RUNNER_TEMP/up/1"
+          bash lab/sound.sh "$RUNNER_TEMP/tools"
+          python3 -m venv "$RUNNER_TEMP/tools/py"
+          "$RUNNER_TEMP/tools/py/bin/pip" install --quiet numpy pillow
+          defaults -currentHost write com.apple.screensaver idleTime 0
+          nohup caffeinate -dimsu > /dev/null 2>&1 &
+      # (every state the song of round 18 has been in: the same work as in that take)
+      - name: What gets played back
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17118404827/zip" > "$RUNNER_TEMP/18.zip"
+          mkdir -p "$RUNNER_TEMP/18" && unzip -q -j "$RUNNER_TEMP/18.zip" '*versions.txt' -d "$RUNNER_TEMP/18"
+          grep -c "^======== " "$RUNNER_TEMP/18/versions.txt"
+      - name: Stand-in takes
+        run: |
+          export TOOLS="$RUNNER_TEMP/tools" OUT="$RUNNER_TEMP/out/1" UP="$RUNNER_TEMP/up/1"
+          bash lab/apple.sh "$RUNNER_TEMP/18/versions.txt" 2>&1 | tee "$UP/log.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: apple
+          path: ${{ runner.temp }}/up/1
+          if-no-files-found: ignore
+          retention-days: 7
