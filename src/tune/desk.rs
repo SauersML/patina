@@ -695,12 +695,12 @@ fn left_behind(path: &Path) -> Option<(String, bool)> {
     Some((read(&beside).ok()?, newer))
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))
 }
 
 /// Write beside the song, then put it in the song's place.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     let replace = || -> std::io::Result<()> {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(path)?;
