@@ -17,6 +17,7 @@
 //                                        (until then the song stands still)
 //   Shift-Space                          only the track there; while it plays, at once
 //   Cmd-Z                                takes your own last change back
+//   a letter                             says what you would like there (surface/say.rs)
 //
 // What stands here is the song's text (hand.rs), and nothing is kept beside it. The
 // text is everybody's (live/house.rs): whoever has the song open changes it, each at
@@ -306,7 +307,7 @@ impl Page {
         let hand = Arc::new(Hand::read(&news.text, path.parent())?);
         let score = Arc::new(Score::of(&hand, None, None));
         let now = Version { number: news.version, hand: Arc::clone(&hand), score: Arc::clone(&score) };
-        Ok(Page {
+        let mut page = Page {
             runner: Runner::new(house.clone(), now),
             house,
             spots: VecDeque::new(),
@@ -345,7 +346,9 @@ impl Page {
             played: None,
             copper: None,
             notes: None,
-        })
+        };
+        page.heard_wishes(&news.changes);
+        Ok(page)
     }
 
     /// The sound comes from another device now.
@@ -400,7 +403,6 @@ impl Page {
     }
 
     /// Put these characters into the text as it is drawn now.
-    #[allow(dead_code)] // (for surface/say.rs)
     fn change(&mut self, splices: Vec<Splice>) {
         self.errand(Errand::Splices { of: self.now_drawn(), splices }, None);
     }
@@ -413,7 +415,6 @@ impl Page {
     }
 
     /// Put back what stood there before this change, whoever made it.
-    #[allow(dead_code)] // (for surface/others.rs)
     fn take_back(&mut self, edit: usize) {
         self.errand(Errand::TakeBack(edit), None);
     }
@@ -430,6 +431,7 @@ impl Page {
         let glow = came.fresh.into_iter().map(|(sign, who, yours)| (sign, Glow { age: 0.0, who, yours }));
         self.glow.extend(glow);
         self.others_did(&came.changes);
+        self.heard_wishes(&came.changes);
         let Some(said) = came.said else { return };
         let spot = self.spots.pop_front().flatten();
         match said {
@@ -774,7 +776,7 @@ impl Page {
         // The note is in the hand as soon as the button is down: it is heard then
         if down && response.contains_pointer() {
             self.said = None;
-            self.drag = press.filter(|at| at.y > view.edge()).and_then(|at| self.taken(view, at));
+            self.drag = press.filter(|at| at.y > view.edge() && !self.saying.is_at(*at)).and_then(|at| self.taken(view, at));
             self.runner.holds(self.drag.as_ref().map(|drag| drag.track.as_str()));
         }
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {

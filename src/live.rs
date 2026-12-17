@@ -47,7 +47,7 @@ pub mod wish;
 mod words;
 
 use crate::hand::Splice;
-use page::{Edit, Fate, Old, Page, Piece, What, Why};
+use page::{Chars, Edit, Fate, Old, Page, Piece, What, Why};
 use past::Past;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -130,6 +130,8 @@ pub struct Change {
     pub yours: bool,
     /// The places in the text now. One is empty where something went.
     pub at: Vec<Range<usize>>,
+    /// What stood there before, piece by piece. Empty where something is new.
+    pub gone: Vec<String>,
 }
 
 /// Somebody at the other end.
@@ -445,12 +447,15 @@ impl Song {
         let of = |edit: usize| {
             let Fate::Stands { root, back } = self.page.1.fate.get(edit).copied().flatten()? else { return None };
             let both = self.edits[root].both(root);
-            let places = both.chunks(2).filter_map(|pair| {
-                let (gone, now) = if back { (&pair[1], &pair[0]) } else { (&pair[0], &pair[1]) };
-                self.page.1.place(if now.is_empty() { gone } else { now })
-            });
+            let said = |chars: &[Chars]| chars.iter().map(|c| &self.edits[c.by].brings[c.from..c.to]).collect::<String>();
+            let (mut at, mut gone) = (Vec::new(), Vec::new());
+            for pair in both.chunks(2) {
+                let (old, now) = if back { (&pair[1], &pair[0]) } else { (&pair[0], &pair[1]) };
+                at.extend(self.page.1.place(if now.is_empty() { old } else { now }));
+                gone.push(said(old));
+            }
             let who = self.edits[edit].who.clone();
-            Some(Change { edit, yours: who == self.me, who, at: places.collect() })
+            Some(Change { edit, yours: who == self.me, who, at, gone })
         };
         (since.max(1)..self.edits.len()).filter_map(of).collect()
     }
