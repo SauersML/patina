@@ -1,6 +1,6 @@
 # Song files
 
-A song is plain text, and `patina x.song` plays it. All tracks start at beat
+A song is plain text, and `patina x.song` opens it. All tracks start at beat
 0 and run side by side. `#` starts a comment. The full reference is at the top of
 [`src/song.rs`](../src/song.rs), every knob in `patina --params`.
 
