@@ -12,6 +12,7 @@
 // away. If that program goes, one of the guests has door and file from then on,
 // and what the song is the new `file` hears from there.
 
+use super::disk::{self, sleep, Instant};
 use super::door::{Door, Knock};
 use super::sheet::{patiently, put_away, Sheet, BLINK};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often a file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
@@ -172,11 +173,18 @@ struct Beginning {
     gone: Option<Instant>,
 }
 
+impl Beginning {
+    fn of(_: &Path, guest: &Arc<Inner>) -> Self {
+        let known = guest.room.lock().song.known();
+        Beginning { guest: Arc::downgrade(guest), since: Instant::now(), known, spoke: None, gone: None }
+    }
+}
+
 impl House {
     /// Open the song at this path together with everyone who has it open.
     /// Without a name one is an animal.
     pub fn open(song: &Path, name: Option<&str>) -> Result<House, String> {
-        patiently(|| std::fs::metadata(song)).map_err(|e| format!("{}: {e}", song.display()))?;
+        patiently(|| disk::metadata(song)).map_err(|e| format!("{}: {e}", song.display()))?;
         Self::enter(song, name, COMES)
     }
 
@@ -209,7 +217,7 @@ impl House {
             if since.elapsed() > COMES {
                 return Err(format!("{}: whoever has it open doesn't answer", song.display()));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
         house.0.inner.meet(ear, mouth, Is::Cable);
         Ok(house)
@@ -221,13 +229,13 @@ impl House {
             house.go_in(song)?;
             house.wait_for_the_song(song, patience)?;
             // (who else is here is said right after the song)
-            std::thread::sleep(LOOK_EVERY);
+            sleep(LOOK_EVERY);
             let me = house.name();
             let is_taken = || house.news(0).here.iter().any(|who| called(who) == called(&me));
             // (whoever was killed is still here for an instant)
             let since = Instant::now();
             while name.is_some() && is_taken() && since.elapsed() < GHOST {
-                std::thread::sleep(LOOK_EVERY / 2);
+                sleep(LOOK_EVERY / 2);
             }
             if !is_taken() {
                 return Ok(house);
@@ -275,8 +283,7 @@ impl House {
 
     /// The one that has the file, with its first guest.
     fn keep(path: &Path, guest: &Arc<Inner>) -> House {
-        let known = guest.room.lock().song.known();
-        let beginning = Beginning { guest: Arc::downgrade(guest), since: Instant::now(), known, spoke: None, gone: None };
+        let beginning = Beginning::of(path, guest);
         let house = Self::start(Song::join(&new_name(FILE)), path, Paper::Its(beginning), None);
         let bell = Arc::downgrade(guest);
         house.on_news(move || bell.upgrade().into_iter().for_each(|guest| guest.ring()));
@@ -287,39 +294,8 @@ impl House {
     }
 
     fn start(song: Song, path: &Path, paper: Paper, place: Option<Arc<Place>>) -> House {
-        let (post, words) = sync_channel(256);
-        let room = Room {
-            song,
-            ways: Vec::new(),
-            own: false,
-            stale: 0,
-            broken: None,
-            trouble: None,
-            left: None,
-            home: None,
-            far: false,
-            cable: None,
-            ended: None,
-            fenced: false,
-            checked: 0,
-            shut: false,
-        };
-        let (version, room) = (AtomicUsize::new(0), Mutex::new(room));
-        let inner = Arc::new(Inner { version, room, post, bells: Mutex::new(Vec::new()) });
-        let host = Host {
-            inner: Arc::clone(&inner),
-            place: place.clone(),
-            words,
-            song: path.to_path_buf(),
-            paper,
-            has_song: false,
-            hand: None,
-            late: None,
-            old: None,
-            doubt: None,
-            tried: Instant::now(),
-            portion: 10,
-        };
+        let host = Host::new(song, path, paper, place.clone());
+        let inner = Arc::clone(&host.inner);
         let thread = std::thread::spawn(move || host.run());
         House(Arc::new(Roof { inner, thread: Some(thread), place }))
     }
@@ -336,10 +312,10 @@ impl House {
             }
             drop(room);
             if since.elapsed() > patience {
-                let why = if song.exists() { "nobody tells me the song" } else { "there is no such song yet" };
+                let why = if disk::exists(&song) { "nobody tells me the song" } else { "there is no such song yet" };
                 return Err(format!("{}: {why}", song.display()));
             }
-            std::thread::sleep(Duration::from_millis(1));
+            sleep(Duration::from_millis(1));
         }
     }
 
@@ -534,6 +510,42 @@ struct Host {
 }
 
 impl Host {
+    fn new(song: Song, path: &Path, paper: Paper, place: Option<Arc<Place>>) -> Host {
+        let (post, words) = sync_channel(256);
+        let room = Room {
+            song,
+            ways: Vec::new(),
+            own: false,
+            stale: 0,
+            broken: None,
+            trouble: None,
+            left: None,
+            home: None,
+            far: false,
+            cable: None,
+            ended: None,
+            fenced: false,
+            checked: 0,
+            shut: false,
+        };
+        let (version, room) = (AtomicUsize::new(0), Mutex::new(room));
+        let inner = Arc::new(Inner { version, room, post, bells: Mutex::new(Vec::new()) });
+        Host {
+            inner,
+            place,
+            words,
+            song: path.to_path_buf(),
+            paper,
+            has_song: false,
+            hand: None,
+            late: None,
+            old: None,
+            doubt: None,
+            tried: Instant::now(),
+            portion: 10,
+        }
+    }
+
     fn run(mut self) {
         let mut next = None;
         let mut looked = Instant::now();
@@ -764,7 +776,7 @@ impl Host {
             match Sheet::open(&self.song) {
                 Ok(sheet) => (found, beginning.gone) = (Some(sheet), None),
                 Err(_) if beginning.gone.get_or_insert_with(Instant::now).elapsed() < BLINK => return Ok(()),
-                Err(why) if self.song.exists() => return Err(why),
+                Err(why) if disk::exists(&self.song) => return Err(why),
                 Err(_) => {}
             }
             if let Some(guest) = beginning.guest.upgrade() {
@@ -805,7 +817,7 @@ impl Host {
                 sheet
             }
             Paper::Own(path) => {
-                if path.exists() {
+                if disk::exists(&path) {
                     put_away(path, path)?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
@@ -884,7 +896,7 @@ impl Host {
                 (since, looks) = (Instant::now(), 0);
             }
             self.look();
-            std::thread::sleep(LOOK_EVERY / 2);
+            sleep(LOOK_EVERY / 2);
             looks += 1;
         }
         let mut room = self.inner.room.lock();
