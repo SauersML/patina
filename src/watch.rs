@@ -369,7 +369,7 @@ pub struct Relay {
     now: i64,
     came: i64,
     grip: Grip,
-    /// The song stands still, as it was opened (`stand`).
+    /// The song was opened at rest, and no hand has struck a note yet.
     still: bool,
 }
 
@@ -461,7 +461,8 @@ fn find(path: &str) -> Option<Found> {
 
 /// Leave nothing of `song` but its sounds, for the keyboard. Given to `follow` and
 /// to a `Player` like this, it is silent until the window plays it, whatever is saved
-/// or said in the meantime.
+/// or said in the meantime. Until a hand strikes a note there is no sound at all, not
+/// even a chorus that hisses.
 pub fn at_rest(song: &mut Song) {
     song.events.retain(|e| e.time <= 0.0 && keys::is_a_setting(&e.kind));
     song.tail_seconds = 0.0;
@@ -494,7 +495,9 @@ pub fn follow(
         since: Instant::now(),
     };
     std::thread::spawn(move || watcher.run(seen));
-    Relay::new(handover)
+    let mut relay = Relay::new(handover);
+    relay.still = end_seconds(song) == 0.0;
+    relay
 }
 
 impl Drop for Relay {
@@ -506,16 +509,6 @@ impl Drop for Relay {
 impl Relay {
     fn new(handover: Arc<Handover>) -> Self {
         Self { handover, coming: None, done: None, now: 0, came: 0, grip: Grip::default(), still: false }
-    }
-
-    /// Set `vm` up for `song`, which stands still until the window plays it. Its
-    /// sounds are there for the hands, and until one of them strikes a note there is
-    /// no sound at all, not even a chorus that hisses.
-    pub fn stand(&mut self, vm: &mut VoiceManager, song: Song) -> Player {
-        let player = Player::still(vm, song);
-        self.handover.played.store(player.frame(), Ordering::Relaxed);
-        self.still = true;
-        player
     }
 
     /// For the window, before the audio callback has the relay.
