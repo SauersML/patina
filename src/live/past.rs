@@ -49,6 +49,11 @@ impl Past {
         }
     }
 
+    /// All of them, the oldest first.
+    pub fn all(&self) -> impl Iterator<Item = (Knew, String)> + '_ {
+        self.texts.iter().map(move |(knew, text)| (knew.clone(), self.text(text)))
+    }
+
     pub fn last(&self) -> Option<&Knew> {
         self.texts.last().map(|(knew, _)| knew)
     }
