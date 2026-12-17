@@ -38,18 +38,19 @@ A1:0.75@0.97 A1:0.75@0.62 C2:0.25@0.86 A1:0.75@0.5 D2:0.5@0.9 C2:1@0.78 | E2:2.5
 phrase bass                   # and its end: the bass opens into two strokes
 says A1:1 R:0.5
 
-track low synth=undertow rush=0 bite=0.35 gain=0.8
+track low synth=undertow rush=0 bite=0.6 gain=0.8
 says A1:11.5 R:2              # a drum, and then it doesn't stop
 bass bass+5 bass              # a bass
 
 automate low.speed            # strokes a second
-1 >6.48 4.5833 R:1 27.5:6.5@exp 56:1.5@exp
+1 >6.48 4.5833 R:1 13.75:4.5@exp     # every fourth swing of the A, and then in steps:
+>11.98 18.3333 >13.98 27.5 >15.98 55   # every third, every second, every one: the note
 >19.6 200 >26.48 4.5833
 >27.6 200 >34.48 4.5833
 >35.6 200 >42.48 4.5833
 
 automate low.bite
-0.35 >12 0.35 0.95:5@smooth >19.6 0.45
+0.6 >8 0.6 0.9:4@smooth >19.6 0.45
 
 track door synth=door gain=0.75 pan=-0.25 reverb_send=0.12
 >6.5  A3:0.5@0.86 A3:0.5
