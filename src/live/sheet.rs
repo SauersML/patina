@@ -111,15 +111,22 @@ fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
 /// then like any other. What had been read there is a text that the song `remembers`, or
 /// else the one that came there last. If nobody can tell, it's set aside.
 pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool) -> io::Result<()> {
-    let says = patiently(|| std::fs::read(path))?;
-    let last = were(path).pop();
-    // (killed between two steps: the new one never got there, and this is the old one)
-    if last.as_ref().is_some_and(|(.., was)| std::fs::read(was).is_ok_and(|was| was == says)) {
-        return std::fs::remove_file(path);
-    }
-    let (number, new) = last.map_or((0, 0), |(number, _, new, _)| (number, new));
-    let is = hash(&says);
-    let stood = if remembers(is) { is } else { new };
+    let is = hash(&patiently(|| std::fs::read(path))?);
+    let all = were(path);
+    let number = all.last().map_or(0, |(number, ..)| *number);
+    // (0: whoever put it there didn't know either)
+    let last = all.into_iter().rev().find(|(_, stood, new, _)| *stood != 0 && *new != 0);
+    let last = last.map(|(_, stood, new, was)| (stood, new, std::fs::read(was).map_or(0, |text| hash(&text))));
+    let stood = match last {
+        // (there is one file with two names, or two that say the same: that is read once)
+        Some((.., was)) if was == is => return std::fs::remove_file(path),
+        _ if remembers(is) => is,
+        // (killed before the two had changed places: the new one lies there, and this is
+        // still the one that stood here)
+        Some((stood, new, was)) if was == new => stood,
+        Some((_, new, _)) => new,
+        None => 0,
+    };
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
 }
 

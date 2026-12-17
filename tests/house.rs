@@ -19,7 +19,10 @@ struct File(PathBuf);
 
 impl File {
     fn new(name: &str, text: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("patina-house-{name}-{}", std::process::id()));
+        // (two tests may choose the same name)
+        static NUMBER: AtomicUsize = AtomicUsize::new(0);
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("patina-house-{name}-{}-{number}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("x.song"), text).unwrap();
         Self(dir)
@@ -560,6 +563,29 @@ fn what_was_saved_before_a_kill_comes_in_with_the_next_of_that_name() {
     wait("all of it in both files", || says(&own) == all && file.text() == all);
     file.has_only(&["x.newt.song", "x.song"]);
     assert!(newt.news(0).left.is_none() && window.news(0).text == all);
+}
+
+/// Newt's program was killed just before a new text got there. That one lies beside the
+/// file, which still says what stood there, or by now what Newt has saved on top of that.
+/// The song keeps what is new in either of them.
+#[test]
+fn what_never_got_there_before_a_kill_is_not_taken_back() {
+    for name in ["stood", "saved"] {
+        let file = File::new(name, BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        change(&window, "120", "100");
+        let read = BASS.replace("120", "100");
+        change(&window, "C4", "E4");
+        let now = window.news(0).text;
+        let own = if name == "saved" { read.replace("D4", "F4") } else { read.clone() };
+        std::fs::write(file.0.join("x.newt.song"), &own).unwrap();
+        leave_of("x.newt.song", &file, 1000, &read, &now, &now);
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        let all = if name == "saved" { now.replace("D4", "F4") } else { now };
+        wait("what is new", || window.news(0).text == all && says(&own) == all && file.text() == all);
+        file.has_only(&["x.newt.song", "x.song"]);
+        assert!(newt.news(0).left.is_none() && window.news(0).text == all, "{}", window.news(0).text);
+    }
 }
 
 /// Newt's old file says something, and nobody can tell what Newt had read by then. So it
