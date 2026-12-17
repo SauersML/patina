@@ -1,177 +1,303 @@
 // Bass drum
 
-use super::{accent_of, performance_gain, rc_coef, white, Ring};
+use super::{accent_of, fade, knob, performance_gain, rc_coef, white};
 use crate::adaa::AdaaTanh;
+use std::f32::consts::TAU;
 
-/// The 909 kick: a swept, kicked resonator into a waveshaper into a VCA.
+/// The 909 kick, in the board's own order: an oscillator whose pitch falls
+/// from a trigger-charged cap, a shaper that bites hard on the first
+/// cycles, a VCA that saturates (so the drum holds, then lets go), and a
+/// click made of the trigger pulse and low-passed noise. Figures and
+/// sources: docs/tr909-circuit-reference.md, section 2.
 ///
-/// The shell is modeled as the ringing mode of the bridged-T (a damped
-/// sinusoid whose instantaneous frequency follows the pitch-envelope
-/// transistor). Two RC discharges shape the sweep, as on the board: a fast
-/// one (the "impact", ~4 ms) and a slower settling one (~45 ms). The
-/// waveshaper AFTER the resonator is what turns the hottest early cycles
-/// into the knock — by the tail the level has fallen out of the diode
-/// knee and the sub ring is nearly pure. DRIVE moves the operating point:
-/// below stock the shaper barely engages (clean deep sub the hardware
-/// can't quite do), above stock every cycle folds (distorted techno kick).
+/// The accent does more than raise the level. A soft hit leaves the VCA
+/// unsaturated, so it has no hold, falls from a lower pitch, and has hardly
+/// any bite or click.
 pub(super) struct Kick {
     sample_rate: f32,
     phase: f32,
-    pub(super) amp: f32, // shell envelope, 0..1
+    since: f32,          // seconds since the trigger
+    pub(super) amp: f32, // the VCA's cap (C8), 0..1
     amp_coef: f32,
-    sweep_fast: f32, // pitch-envelope caps, 0..1 each
-    sweep_slow: f32,
+    sweep_env: [f32; 2], // the pitch cap (C9), 0..1, in its two stages
+    sweep_coef: [f32; 2],
     sweep_x: f32, // continuous glide progress, 0..1 (1 = landed)
-    pub(super) click: f32, // click resonator envelope
-    beater: [Ring; 3],
-    felt_lp: f32,
-    felt_seed: u32,
-    accent: f32,  // trigger voltage this hit, 0..1
-    t_since: f32, // seconds since trigger (for the short anti-thump ramp)
+    bite: f32,
+    bite_coef: f32,
+    pub(super) click: f32, // the click's VCA
+    click_coef: f32,
+    pulse: f32,
+    pulse_coef: f32,
+    click_lp: [f32; 2],
+    click_k: f32,
+    seed: u32,
+    accent: f32, // trigger voltage this hit, 0..1
+    last: f32,
+    carry: f32, // what the previous hit was still playing
+    carry_coef: f32,
     shaper: AdaaTanh,
+    // What the knobs and the accent come to, computed when they change
+    f0: f32,
+    gain: f32,
+    bias: f32,
+    bias_out: f32,
+    makeup: f32,
     // Panel
     pub(super) level: f32,
     pub(super) tune: f32,
     pub(super) attack: f32,
     pub(super) decay: f32,
     pub(super) sweep: f32,
-    pub(super) sweep_time: f32,  // seconds; 0 = stock 909 dual-RC (4 ms / 45 ms)
+    pub(super) sweep_time: f32,  // seconds; 0 = the 909's own fall
     pub(super) sweep_curve: f32, // -1..1; 0 = linear in octaves
     pub(super) sweep_power: f32, // cached curve_power(sweep_curve)
     pub(super) drive: f32,
 }
 
+/// TRIG stays high this long and keeps the pitch cap charged.
+const TRIGGER_S: f32 = 0.002;
+/// The stock fall starts at the published 262 Hz over 52.6: f0 * (1 + 4 e),
+/// with e going from 1 to 0.
+const SWEEP_DEPTH: f32 = 4.0;
+/// How e falls (CHOICE; published is one stage of 13 ms): most of it at once,
+/// the rest slowly. With 13 ms the bass comes so late that over a held bass
+/// a body feels the hit up to 31 ms after the beat, with this up to 16.
+const SWEEP_S: [f32; 2] = [0.003, 0.020];
+const SWEEP_SHARE: [f32; 2] = [0.8, 0.2];
+/// The cap voltage below which the VCA is shut (-125 dB).
+const SHUT: f32 = 1e-4;
+
 impl Kick {
     pub(super) fn new(sample_rate: f32) -> Self {
-        Self {
+        let mut kick = Self {
             sample_rate,
             phase: 0.0,
+            since: 0.0,
             amp: 0.0,
             amp_coef: 0.0,
-            sweep_fast: 0.0,
-            sweep_slow: 0.0,
+            sweep_env: [0.0; 2],
+            sweep_coef: SWEEP_S.map(|s| rc_coef(s, sample_rate)),
             sweep_x: 1.0,
+            bite: 0.0,
+            bite_coef: rc_coef(0.006, sample_rate),
             click: 0.0,
-            beater: [Ring::default(); 3],
-            felt_lp: 0.0,
-            felt_seed: 0x4daf_7183,
+            click_coef: rc_coef(0.0025, sample_rate),
+            pulse: 0.0,
+            pulse_coef: rc_coef(0.00012, sample_rate),
+            click_lp: [0.0; 2],
+            click_k: 1.0 - (-TAU * 6000.0 / sample_rate).exp(),
+            seed: 0x4daf_7183,
             accent: 0.0,
-            t_since: 1.0,
+            last: 0.0,
+            carry: 0.0,
+            carry_coef: rc_coef(0.0005, sample_rate),
             shaper: AdaaTanh::new(),
+            f0: 0.0,
+            gain: 0.0,
+            bias: 0.0,
+            bias_out: 0.0,
+            makeup: 0.0,
             level: 0.8,
-            tune: 0.35,
+            tune: 0.0,
             attack: 0.5,
             decay: 0.45,
             sweep: 0.5,
             sweep_time: 0.0,
             sweep_curve: 0.0,
             sweep_power: 1.0,
-            drive: 0.25,
+            drive: 0.0,
+        };
+        kick.set_tune(0.35);
+        kick.set_drive(0.25);
+        kick
+    }
+
+    /// TUNE: the pitch the drum settles on, 42 to 88 Hz.
+    pub(super) fn set_tune(&mut self, v: f32) {
+        let v = knob(self.tune, v);
+        if v == self.tune {
+            return;
         }
+        self.tune = v;
+        self.f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune);
+    }
+
+    /// DRIVE: how far into the diode curve the drum swings (CHOICE, a mixer
+    /// channel pushed).
+    pub(super) fn set_drive(&mut self, v: f32) {
+        let v = knob(self.drive, v);
+        if v == self.drive {
+            return;
+        }
+        self.drive = v;
+        self.bias_stage();
+    }
+
+    /// DRIVE and the accent set the gain into the shaper. The slight bias
+    /// gives the even harmonics of a single-ended stage and is taken off
+    /// again; makeup keeps DRIVE about character, not loudness.
+    fn bias_stage(&mut self) {
+        self.gain = 0.55 * 16.0f32.powf(self.drive) * (0.8 + 0.4 * self.accent);
+        self.bias = 0.06 * self.gain.min(3.0);
+        self.bias_out = self.bias.tanh();
+        self.makeup = 5.2 / self.gain.max(1.0).powf(0.38) / self.gain.clamp(0.25, 1.0);
     }
 
     pub(super) fn trigger(&mut self, vel: f32) {
         self.accent = accent_of(vel);
-        // The trigger pulse dumps into the bridged-T: the ring restarts
-        // from a defined phase every hit — the 909's machine-tight attack
-        // (unlike an 808 rung mid-swing)
+        let hard = self.accent * self.accent;
+        // The trigger resets the oscillator, so every hit starts alike. What
+        // was still ringing fades within a millisecond instead of stepping.
         self.phase = 0.0;
+        self.since = 0.0;
+        self.carry = self.last;
         self.amp = 0.55 + 0.45 * self.accent;
-        // Decay: stock panel spans ~0.1 s to ~0.5 s of T60; the top half
-        // of our extended knob stretches to 2.5 s (CHOICE: rumble kicks)
+        // DECAY: C8 0.33 µF through R58 47 k and VR5 0 to 1 M makes a T60 of
+        // 0.11 to 2.4 s (DERIVED).
         let t60 = 0.10 * 25.0f32.powf(self.decay);
         self.amp_coef = rc_coef(t60 / 6.91, self.sample_rate);
-        self.sweep_fast = 1.0;
-        self.sweep_slow = 1.0;
+        self.sweep_env = SWEEP_SHARE;
         self.sweep_x = 0.0;
-        // Click path: the attack knob's transient burst. Quadratic in the
-        // accent so ghost kicks are nearly clickless — low stick energy
-        // excites the shell, not the beater snap. This is what lets a
-        // velocity-ramped kick figure read as a player easing off.
-        self.click = self.attack * (0.12 + 0.88 * self.accent * self.accent);
-        // Drum head flexure, shell knock, then a much shorter beater mode.
-        // These and the wire modes below are voicing choices, not claims
-        // about the circuit. Low orders scale with the shell tuning.
-        let base = 42.0 * (88.0f32 / 42.0).powf(self.tune);
-        self.beater = [
-            Ring::new(self.sample_rate, base * 2.14, 0.081),
-            Ring::new(self.sample_rate, base * 4.23, 0.041),
-            Ring::new(self.sample_rate, 840.0 + 320.0 * self.accent, 0.014),
-        ];
-        for mode in &mut self.beater {
-            mode.step(self.click);
-        }
-        self.felt_lp = 0.0;
-        self.t_since = 0.0;
+        self.bite = 4.0 * self.attack * hard;
+        self.click = self.attack * (0.12 + 0.88 * hard);
+        self.pulse = self.click;
+        self.bias_stage();
+        // The old drum fades in `carry`; the shaper must not average it in too.
+        self.shaper.seed(self.bias);
     }
 
+    /// The oscillator's pitch now, in Hz.
     #[inline]
-    pub(super) fn render(&mut self) -> f32 {
-        if self.amp < 1e-5 && self.click < 1e-5 {
-            return 0.0;
-        }
-        self.t_since += 1.0 / self.sample_rate;
-
-        // Shell frequency. On the board the resonator is a twin-T tank
-        // (C1 0.068 µF) whose charge current is set by TUNE (VR2 100 kΩ(A))
-        // through C9 0.33 µF — the cap Roland enlarged from 0.22 µF after
-        // S/N 381500 "for expanding the TUNE range" (SCHEMATIC, Change
-        // Information). No absolute Hz is printed, so the ~42–88 Hz span is
-        // DERIVED (measured 909 fundamental, trimmed by ear). The two
-        // pitch-envelope discharges ride on top; SWEEP scales their depth
-        // (0.5 = stock). The 4 ms / 45 ms pair is DERIVED, bracketed by the
-        // documented accent/trigger envelope shapes F1–F3 (2–4.5 ms attack,
-        // 5–25 ms total, service notes sheet 3).
-        let f0 = 42.0 * (88.0f32 / 42.0).powf(self.tune);
-        let f = if self.sweep_time <= 0.0 {
-            let depth = self.sweep * 2.0; // 0.5 -> 1.0 = stock depths
-            self.sweep_fast *= rc_coef(0.004, self.sample_rate);
-            self.sweep_slow *= rc_coef(0.045, self.sample_rate);
-            f0 * (1.0 + depth * (2.2 * self.sweep_fast + 0.55 * self.sweep_slow))
+    fn pitch(&mut self) -> f32 {
+        let f0 = self.f0;
+        if self.sweep_time <= 0.0 {
+            if self.since > TRIGGER_S {
+                fade(&mut self.sweep_env[0], self.sweep_coef[0]);
+                fade(&mut self.sweep_env[1], self.sweep_coef[1]);
+            }
+            let depth = SWEEP_DEPTH * 2.0 * self.sweep * (0.7 + 0.3 * self.accent);
+            f0 * (1.0 + depth * (self.sweep_env[0] + self.sweep_env[1]))
         } else if self.sweep_x < 1.0 {
             // Continuous octave-space pitch glide (CHOICE): starts 4 * sweep
-            // octaves above f0 (0..4 octaves = 1x..16x; 0.5 = 2 oct = 4x,
-            // matching stock 3.75x within a semitone) and lands cleanly on f0
-            // after sweep_time seconds along (1 - x)^power, then holds f0.
+            // octaves above f0 (0..4 octaves = 1x..16x; 0.5 = 2 oct = 4x)
+            // and lands cleanly on f0 after sweep_time seconds along
+            // (1 - x)^power, then holds f0.
             let off = 4.0 * self.sweep * (1.0 - self.sweep_x).powf(self.sweep_power);
             let inc = 1.0 / (self.sweep_time.max(1e-4) * self.sample_rate);
             self.sweep_x = (self.sweep_x + inc).min(1.0);
             (f0 * off.exp2()).min(0.45 * self.sample_rate)
         } else {
             f0
-        };
-
-        self.phase += f / self.sample_rate;
-        if self.phase >= 1.0 {
-            self.phase -= 1.0;
         }
+    }
+
+    #[inline]
+    pub(super) fn render(&mut self) -> f32 {
+        if self.amp < SHUT {
+            self.amp = 0.0;
+            self.last = 0.0;
+            return 0.0;
+        }
+        self.phase = (self.phase + self.pitch() / self.sample_rate).fract();
+        self.since += 1.0 / self.sample_rate;
+
+        // The VCA is a saturated transistor: wide open while its cap is
+        // full, then closing fast as the cap nears the base-emitter drop.
         self.amp *= self.amp_coef;
-        // A ~0.4 ms rise so the VCA doesn't step (the hardware trigger
-        // shaping does the same); the audible snap comes from the click
-        let ramp = (self.t_since / 0.0004).min(1.0);
-        let shell = (self.phase * std::f32::consts::TAU).sin() * self.amp * ramp;
+        let base = 4.5 * self.amp * self.amp / (self.amp + 0.08);
+        let vca = base / (1.0 + base * base).sqrt();
+        fade(&mut self.bite, self.bite_coef);
+        let shell = (self.phase * TAU).sin() * vca * (1.0 + self.bite);
 
-        // The beater is a short, filtered scrape on the head, not the
-        // same 1.7 kHz sine ping every time. A hard hit reveals more edge.
-        self.click *= rc_coef(0.0021, self.sample_rate);
-        let knock = 0.39 * self.beater[0].step(0.0)
-            + 0.32 * self.beater[1].step(0.0)
-            + 0.22 * self.beater[2].step(0.0);
-        let felt = white(&mut self.felt_seed);
-        self.felt_lp += (1.0 - rc_coef(0.00009, self.sample_rate)) * (felt - self.felt_lp);
-        let click = (knock + self.felt_lp * self.click * (0.6 + self.accent)) * ramp;
+        let mut click = 0.0;
+        if self.click > 0.0 {
+            fade(&mut self.pulse, self.pulse_coef);
+            fade(&mut self.click, self.click_coef);
+            let edge = 6.0 * white(&mut self.seed) * self.click + 5.0 * self.pulse;
+            self.click_lp[0] += self.click_k * (edge - self.click_lp[0]);
+            self.click_lp[1] += self.click_k * (self.click_lp[0] - self.click_lp[1]);
+            click = self.click_lp[1];
+        }
 
-        // Waveshaper: DRIVE sets how far into the diode/transistor curve
-        // the shell swings. Accent-hot hits push deeper (SCHEMATIC: the
-        // accent voltage raises the level INTO the shaper, not after it).
-        // Slight positive bias -> even harmonics, like the single-ended
-        // stage; the bias is removed after so no DC reaches the VCA.
-        let gain = 0.55 * 16.0f32.powf(self.drive) * (0.8 + 0.4 * self.accent);
-        let x = (shell + click * 0.7) * gain + 0.06 * gain.min(3.0);
-        let shaped = self.shaper.process(x) - (0.06 * gain.min(3.0)).tanh();
+        let driven = (shell + click) * self.gain + self.bias;
+        let shaped = self.shaper.process(driven) - self.bias_out;
+        fade(&mut self.carry, self.carry_coef);
+        self.last = shaped * self.makeup * self.level * performance_gain(self.accent) + self.carry;
+        self.last
+    }
+}
 
-        // Back to volts; makeup keeps DRIVE about character, not loudness
-        let v = shaped * 8.0 / gain.max(1.0).sqrt() / gain.min(1.0).max(0.25);
-        v * self.level * performance_gain(self.accent)
+#[cfg(test)]
+mod tests {
+    use crate::drums::{DrumMachine, DrumVoice};
+
+    const SR: f32 = 48000.0;
+
+    fn hit(vel: f32) -> Vec<f32> {
+        let mut dm = DrumMachine::new(SR);
+        dm.trigger(DrumVoice::Kick, vel);
+        (0..SR as usize / 2).map(|_| dm.render_next().0).collect()
+    }
+
+    fn rms(x: &[f32], from_ms: f32, to_ms: f32) -> f32 {
+        let x = &x[(from_ms * SR / 1000.0) as usize..(to_ms * SR / 1000.0) as usize];
+        (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+    }
+
+    /// Share of the energy above `hz` (two one-pole high-passes), in dB.
+    fn above(x: &[f32], hz: f32) -> f32 {
+        let k = 1.0 - (-std::f32::consts::TAU * hz / SR).exp();
+        let (mut a, mut b, mut high) = (0.0, 0.0, 0.0);
+        for &v in x {
+            a += k * (v - a);
+            b += k * (v - a - b);
+            high += (v - a - b).powi(2);
+        }
+        10.0 * (high / x.iter().map(|v| v * v).sum::<f32>()).log10()
+    }
+
+    /// Most of the fall is over within 10 ms but the pitch hasn't landed yet;
+    /// the level holds past 60 ms, then lets go.
+    #[test]
+    fn the_kick_falls_holds_and_lets_go() {
+        let x = hit(1.0);
+        let ups: Vec<f32> = (1..x.len()).filter(|&i| x[i - 1] <= 0.0 && x[i] > 0.0).map(|i| i as f32 / SR).collect();
+        let hz = |t: f32| ups.windows(2).find(|w| w[1] > t).map(|w| 1.0 / (w[1] - w[0])).unwrap();
+        assert!((95.0..135.0).contains(&hz(0.010)), "{} Hz at 10 ms", hz(0.010));
+        assert!((50.0..60.0).contains(&hz(0.090)), "{} Hz at 90 ms", hz(0.090));
+        let db = |a, b| 20.0 * (rms(&x, a, b) / rms(&x, 5.0, 25.0)).log10();
+        assert!(db(45.0, 70.0) > -4.0, "the drum should hold: {} dB", db(45.0, 70.0));
+        assert!(db(200.0, 220.0) < -18.0, "and let go: {} dB", db(200.0, 220.0));
+    }
+
+    /// A soft kick is another sound: no edge, and it fades from the start.
+    #[test]
+    fn a_soft_kick_is_not_a_quiet_hard_one() {
+        let (hard, soft) = (hit(1.0), hit(0.3));
+        assert!(above(&hard, 2000.0) > -36.0, "no attack: {} dB", above(&hard, 2000.0));
+        assert!(above(&soft, 2000.0) < above(&hard, 2000.0) - 3.0);
+        let held = |x: &[f32]| rms(x, 80.0, 100.0) / rms(x, 5.0, 25.0);
+        let (soft, hard) = (held(&soft), held(&hard));
+        assert!(soft < 0.9 * hard, "a soft hit holds {soft}, a hard one {hard}");
+    }
+
+    /// Restarting under a ringing drum must not step, wherever in its cycle
+    /// the new hit falls.
+    #[test]
+    fn a_retriggered_kick_does_not_step() {
+        for again in (1500..3000).step_by(50) {
+            let mut dm = DrumMachine::new(SR);
+            dm.set_bd_attack(0.0);
+            dm.trigger(DrumVoice::Kick, 1.0);
+            let mut last = 0.0;
+            for n in 0..again + 100 {
+                if n == again {
+                    dm.trigger(DrumVoice::Kick, 1.0);
+                }
+                let x = dm.render_next().0;
+                assert!((x - last).abs() < 0.35, "a step of {} V at sample {n}, hit again at {again}", x - last);
+                last = x;
+            }
+        }
     }
 }

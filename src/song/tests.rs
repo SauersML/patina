@@ -1827,6 +1827,33 @@ fn the_first_909_plays_where_a_track_asks_for_it() {
     assert!(play(&[old, new.clone()]) == play(&[new]), "the first 909 stayed for the next song");
 }
 
+/// `kit=909-first-kick` is today's 909 but for the kick, which is the first
+/// 909's to the bit, and the engine's next song is rid of it.
+#[test]
+fn the_first_kick_plays_alone_where_a_track_asks_for_it() {
+    let stem = |kit: &str, hits: &str| {
+        let song = parse_song(&format!("bpm 120\ntail 0.5\ntrack a kit={kit}\n{hits}\n")).unwrap();
+        stem_bits(&song, channel_of(&song, "a"))
+    };
+    let kicks = "BD BD@0.4 BD";
+    assert!(stem("909-first-kick", kicks) == stem("909-first", kicks));
+    assert!(stem("909-first-kick", kicks) != stem("909", kicks));
+    let rest = "SD CP CH OH PH RS LT CR RD";
+    assert!(stem("909-first-kick", rest) == stem("909", rest));
+
+    let song = |kit: &str| parse_song(&format!("track a kit={kit}\nBD BD\n")).unwrap();
+    let mut vm = VoiceManager::new(48000.0, 4);
+    drop(Player::new(&mut vm, song("909-first-kick")));
+    let mut used = Player::new(&mut vm, song("909"));
+    let mut fresh_vm = VoiceManager::new(48000.0, 4);
+    let mut fresh = Player::new(&mut fresh_vm, song("909"));
+    for _ in 0..48000 {
+        used.step(&mut vm);
+        fresh.step(&mut fresh_vm);
+        assert!(vm.render_next() == fresh_vm.render_next(), "the first kick stayed for the next song");
+    }
+}
+
 /// The bank's kits put the drums on the keys. A track with one as its patch
 /// would play the synth behind it, so the error names the kit to write.
 #[test]

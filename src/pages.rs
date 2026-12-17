@@ -1627,7 +1627,7 @@ const DRAG: &str = "drag or scroll · shift for fine · double-click resets";
 /// room and its dust are its own. What it doesn't use is drawn dim.
 fn uses(kit: Kit, id: &str) -> bool {
     match kit {
-        Kit::Tr909 | Kit::First => !matches!(id, "br_room" | "br_dust"),
+        Kit::Tr909 | Kit::First | Kit::FirstKick => !matches!(id, "br_room" | "br_dust"),
         Kit::Break => !matches!(
             id,
             "tm_level"

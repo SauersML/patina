@@ -44,7 +44,7 @@ track bells modal=bell modal_bright=0.3 modal_spread=0.6 modal_decay=1.6 vel=0.9
 >PLATE R:7 A5:1 R:7 F5:1 R:7 G5:1 R:4 [D5 A5]:4
 
 # --- the kit strikes a plate; only the plate is heard
-track drums kit=909 gain=0
+track drums kit=909-first-kick gain=0
 >PLATE (BD:0.5 R:0.5 SD:0.5 R:0.5 BD:0.5 BD:0.5 SD:0.5 R:0.5)x7 BD:4
 track plate modal=plate excite=drums excite_gain=0.12 modal_decay=1.2 modal_damp=0.8 modal_spread=0.5 vel=0.8 reverb_send=0.3
 >PLATE [D2 A2]:8 [A#1 F2]:8 [C2 G2]:8 [A1 E2]:4 [D2 A2]:4

@@ -257,7 +257,7 @@ track ground patch=drone vel=0.5 gain=0.85 duck=0.2 duck_release=0.3
 >253 E2:7.68@0.37
 >261 E2:9.6@0.33
 
-track kick kit=909 vel=0.5
+track kick kit=909-first-kick vel=0.5
 >87 BD:0.5@0.27
 >91 BD:0.5@0.25
 >95 BD:0.5@0.27

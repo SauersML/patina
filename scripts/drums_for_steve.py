@@ -131,7 +131,7 @@ def bb(bar):
 
 # ---------------------------------------------------------------- tracks
 
-kick  = Track("track kick kit=909 vel=0.8 len=0.25")
+kick  = Track("track kick kit=909-first-kick vel=0.8 len=0.25")
 snare = Track("track snare kit=kick vel=0.7 len=0.25")
 hats  = Track("track hats kit=kick vel=0.4 len=0.25")
 m1    = Track("track m1 patch=musicbox vel=0.6 len=0.25")
