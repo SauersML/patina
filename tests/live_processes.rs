@@ -197,10 +197,9 @@ impl Table {
         paths.filter(|path| left(&name(path))).filter_map(|path| Some((name(&path), read(&path)?))).collect()
     }
 
-    /// Has a program named this file? Whoever has just come may need a moment for it.
-    fn is_told(&self, file: &str) -> bool {
+    /// Has a program named this file? Whoever has just come may need a moment for it, from `start`.
+    fn is_told(&self, file: &str, start: Instant) -> bool {
         let is_it = |word: &str| word.trim_end_matches(['.', ',', ':', ';']) == file;
-        let start = Instant::now();
         loop {
             if self.said.iter().any(|(_, _, said)| said.lock().unwrap().split_whitespace().any(is_it)) {
                 return true;
@@ -377,7 +376,7 @@ impl Table {
         };
         let aside = |mark: &str| all.iter().any(|aside| brings(&self.watcher.edits[&aside.edit], mark));
         let gone: BTreeSet<&str> = self.saves.iter().filter_map(|save| save.gone.as_deref()).collect();
-        let (mut lost, mut away, mut twice) = (Vec::new(), 0, 0);
+        let (mut lost, mut away, mut twice, start) = (Vec::new(), 0, 0, Instant::now());
         for save in &self.saves {
             let Some(new) = &save.new else { continue };
             // (an edit may be the word alone)
@@ -399,7 +398,7 @@ impl Table {
             }
             let its = files.iter().filter(|(_, text)| text.contains(new)).map(|(name, _)| name.as_str());
             let its: Vec<&str> = its.collect();
-            if its.iter().any(|file| self.is_told(file)) {
+            if its.iter().any(|file| self.is_told(file, start)) {
                 away += 1;
                 continue;
             }
@@ -667,6 +666,9 @@ fn who_comes_back_brings_nothing_back_that_was_taken_out() {
     soon("everyone's file", || table.people.iter().all(is_ready));
     table.add(LARK);
     let line = table.saves[0].new.clone().unwrap();
+    // (without one more, the song would say again what it once said when that line goes, and
+    // whoever saves such an old text has to do it twice)
+    table.add(LARK);
     table.settle();
     table.kill(CROW);
     table.take_out(WREN, &line);
