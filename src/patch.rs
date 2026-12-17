@@ -49,7 +49,7 @@ pub const BUILT_IN: &[(&str, &str)] = built_in![
     "depthcharge" "doorchime" "dreampad" "drone" "dusty-break-kit" "ember" "farvoice" "fathom"
     "feltkeys" "floor" "ghostpads" "glass-anemone" "glassdyad" "glasshigh" "glasslead" "glasswing"
     "glintbell" "gritlow" "growler" "hard-909-kit" "hardkick" "heartbass" "heliograph" "hollowpad" "init"
-    "kaini" "kaini-b" "kick808" "lantern" "livewire" "loopvoice" "lowglow" "mallet" "moths"
+    "kaini" "kaini-b" "kick808" "lantern" "livewire" "lockstep" "loopvoice" "lowglow" "mallet" "midair" "moths"
     "musicbox" "mutter" "nc-bass" "nc-bed" "nc-glass" "nc-keys" "nc-lead" "nc-pluck"
     "nostalgia-lead" "peppermint" "pingkit" "pulsechord" "quartz" "rawbass" "rawkick" "ringbell"
     "riser" "rust-engine" "sea-of-dials" "skynote" "slapbass" "slowkit" "softpad" "storylead"
@@ -204,7 +204,8 @@ pub fn save_user_patch(dir: &Path, p: &ParamValues) -> std::io::Result<String> {
 }
 
 /// The patches in `dir` that the factory bank does not hold, as (name,
-/// text): the player's own user-N first, then the others by name.
+/// text): the player's own user-N first, then the others by name. A file with
+/// a `synth` block is an instrument for a track, not a setting of the panel.
 pub fn saved_patches(dir: &Path) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = std::fs::read_dir(dir)
         .into_iter()
@@ -217,7 +218,7 @@ pub fn saved_patches(dir: &Path) -> Vec<(String, String)> {
                 .strip_suffix(".patch")?
                 .to_string();
             let text = std::fs::read_to_string(&path).ok()?;
-            (!FACTORY.iter().any(|(_, t)| *t == text)).then_some((name, text))
+            (!FACTORY.iter().any(|(_, t)| *t == text) && !crate::synth::is_block(&text)).then_some((name, text))
         })
         .collect();
     found.sort_by_key(|(name, _)| {
@@ -355,6 +356,7 @@ mod tests {
         std::fs::write(dir.join("ember.patch"), FACTORY[1].1).unwrap();
         std::fs::write(dir.join("aardvark.patch"), "cutoff 432\n").unwrap();
         std::fs::write(dir.join("notes.txt"), "not a patch").unwrap();
+        std::fs::write(dir.join("hum.patch"), "synth hum\n  out = sine(pitch)\n").unwrap();
 
         let found = saved_patches(&dir);
         std::fs::remove_dir_all(&dir).unwrap();

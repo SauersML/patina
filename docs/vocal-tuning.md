@@ -102,7 +102,11 @@ Notes come from an optimal piecewise-constant fit of the slow line:
 - A split must save as much as a 60-cent step held 100 ms either side.
 - Short pieces with no plateau, lying between their neighbours, are glides
   and are dissolved into them.
-- A 6 dB level dip splits a re-sung note.
+- A note sung again on the same pitch splits where the level dips by 5 dB
+  and comes back. Strong vibrato makes the level dip once a cycle too, so
+  under 10 dB a dip has to be twice as deep as its neighbours 90 to 300 ms
+  away. The border is halfway up from the bottom, where vocadito's
+  annotators put it.
 
 Tony's note HMM (Mauch et al. 2015) was the alternative. The DP is simpler,
 deterministic, and splits sung steps but not drift or vibrato in the tests.
@@ -235,8 +239,8 @@ vocadito: 40 solo takes marked by hand (Bittner et al. 2021, CC BY 4.0).
 
 | takes | frames within 50 cents | octave errors | note starts, F1 at 50 ms | with pitch |
 |---|---|---|---|---|
-| vocadito | 98.8% | 0.1% | 78.9 | 68.8 |
-| made-up singers and the voice box | 94.2% | 0.5% | 93.4 | 91.6 |
+| vocadito | 98.8% | 0.1% | 79.8 | 70.2 |
+| made-up singers and the voice box | 94.2% | 0.5% | 93.2 | 91.4 |
 
 vocadito's two annotators agree with each other to 80.5 and 72.8. That is
 the ceiling there, not 100. Its pitch and its notes were first estimated by
@@ -246,7 +250,13 @@ may be a little kind to us. The weak spots:
 - **Fry bass:** 40% of its frames go unheard. It sings below the 60 Hz floor.
 - **A raspy voice above 196 Hz:** can still be heard an octave low.
 - **Top soprano:** 5% octave errors, on notes above the 1100 Hz ceiling.
-- **A room or headphone bleed:** heard as voice between the notes.
+- **A room or headphone bleed:** heard as voice between the notes. 127 of the
+  2,236 notes listed in vocadito have no voice in them (113 of 2,207 before
+  second syllables were heard).
+- **Long held notes:** still cut. 40 recordings of them (VocalSet, Wilkins et
+  al. 2018, CC BY 4.0), about three notes in each, are listed as 282 notes.
+  Before the rule for vibrato above it was 358; 14 recordings are in fewer
+  pieces now and three in one more.
 
 ### Lowering: residual grains tried and dropped
 
@@ -339,6 +349,32 @@ that is far off lands, one that is close stays exactly as sung. On the held
 notes of one phrase, by an independent pitch tracker, the middle note was 14 to
 17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
 So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
+
+### Which notes to move
+
+Which note was meant only the singer knows. On 40 public takes (vocadito), with
+wrong notes put in by us, moving every note to the scale was worse than moving
+none. The key was only guessed there, and everything the singers sang counted as
+meant, except the wrong notes we had put in. With the right key it was not
+tested.
+
+So name the notes that are wrong, and move those. Without `scale=`, or with
+`correct=0` beside it, all others stay as sung:
+
+    tune lead @5.80s pitch=A4
+
+With a key that moves nothing by itself (`scale=A:minor correct=0`) `patina tune`
+names some to look at first: the tenth of the notes that lie furthest from the
+scale, each with the line that would move it.
+
+    ? @5.80s  A4+30c  30 cents over A4  tune lead @5.80s pitch=A4
+
+The list is a place to start, not a check. In a test with planted mistakes on 40
+public solo takes, with the key guessed, its first tenth held about 23 of 100
+mistakes on notes long enough to judge, against about 12 by chance. Most wrong
+notes are not in it. Without a key it did hardly better than chance, so there is
+none then. Notes under 0.13 s are only counted: from the centre alone nobody can
+tell which note they are. Singing with a band was not tested.
 
 ### An edit in the song that plays
 

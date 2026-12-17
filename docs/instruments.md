@@ -130,6 +130,26 @@ automate disc.plt_mode                                     # which figure sings
 
 A bowed plate costs about a tenth of a core and is much quieter than a struck one (give its track `gain=2` or 3). A loud, stretching plate costs around a third of a core on a 2.3 GHz AVX-512 machine, and next to nothing once it has settled; `modes=128` on the track line keeps only the lowest modes, for less.
 
+## Lockstep
+
+A room of humming amps turns into one wall. Ten amps hum the octave of the key and the fifth above it, each a hair off, so the hum throbs. Then they pull at each other: the throb gets slower, turns into single thuds, hangs, and the last thud doesn't end. That is the wall: heavy, rough, wide, with the key itself under it. For now it plays through a song: `track amps synth=lockstep`, and the notes under that line.
+
+```song
+bpm 80
+set reverb_wet=0
+track amps synth=lockstep by=6s gain=2 reverb_send=0.2
+E1:8 [E1 B1]:4                        # held: it falls into step on the ninth beat
+automate amps.pull                    # and from there on it's a wall at once
+0 >8 1
+```
+
+- `pull` is the transformation: 0 is the hum, at 0.7 they lock, 1 is the wall. Between 0.3 and 0.65 the wall flashes up in thuds, slower the higher it is. Use it as a lane, or set it and leave it there.
+- `by` lets a held key do it alone: that many seconds until they lock, so short notes stay hum and a long one tips over. `by=0` turns it off, which is what you want with a lane.
+- `apart` is how fast the hum throbs: `2.5hz` is eighths at 75 bpm. `heat` is how hard the wall drives the loudspeaker, and how rough it is.
+- The slipping is Adler's equation of 1946 for two oscillators that pull at each other, solved exactly, so it is the same on every render and at every speed of a lane. In tune at both ends, and nearly as loud before as after (a held E1 stays within 2.3 dB): what changes is where the sound sits. The key's own tone comes up by about 12 dB, 800 to 2500 Hz by about 15. Left and right only differ above 180 Hz, so the bass holds in mono.
+- It is made for the two lowest octaves. One note takes about 5 % of a processor core. The whole instrument is a [`synth` block](own-synth.md) in `patches/lockstep.patch`: copy it into a song and change it.
+- Demo: `songs/lockstep.song`.
+
 ## Additive voice
 
 `track NAME additive` plays each note as up to 512 sine partials (`src/additive.rs`). Nine knobs shape the spectrum, and every one is a track option and a click-free lane:
