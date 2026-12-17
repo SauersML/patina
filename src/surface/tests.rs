@@ -802,11 +802,24 @@ fn it_opens_silent_and_says_how_to_play() {
 #[test]
 fn a_round_comes_round() {
     let file = File::new("round", "bpm 120\nround 2 bars\ntrack a patch=init\nA3:1\n");
-    let mut player = Player::playing(file.page());
+    let mut player = Player::playing(&file);
     assert_eq!((player.page.now(), player.page.score.end), (Some(1.0), 8.0));
     player.page.booth.song_is_at(4.0 * 25.0 + 1.5);
     player.frame(vec![]);
     assert_eq!(player.page.now(), Some(1.5));
+
+    // close up, the view goes back to the beginning with the line, if that was in view
+    for (second, goes) in [(3.9, true), (1.5, false)] {
+        player.note(0.0, 57.0);
+        player.page.from = 7.0;
+        for at in [second, 4.05] {
+            player.page.booth.song_is_at(at);
+            player.frame(vec![]);
+            player.frame(vec![]);
+        }
+        let from = player.view().from;
+        assert!(if goes { from < 0.2 } else { from > 5.0 }, "from {second}: {from}");
+    }
 }
 
 /// Space plays from the bar the pointer is in, close up from the beat, with the

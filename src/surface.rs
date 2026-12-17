@@ -1086,7 +1086,10 @@ impl Page {
     fn run_along(&mut self, view: &View, now: Option<f64>) {
         let (Some(now), Some(before)) = (now, self.played) else { return };
         let right = view.beat(view.field.right() - 24.0);
-        if self.drag.is_none() && before < right && now >= right && now - before < 2.0 && self.closer > 0.0 {
+        let goes_on = before < right && now >= right && now - before < 2.0;
+        // (or a round is over, and the next one begins)
+        let begins = self.hand.song.clock.round.is_some() && (view.from..right).contains(&before) && now < view.from;
+        if self.drag.is_none() && (goes_on || begins) && self.closer > 0.0 {
             self.from = now - LEFT as f64 / view.zoom;
             self.goal = None;
         }
