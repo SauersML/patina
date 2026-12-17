@@ -1,0 +1,338 @@
+// The song after some of its edits, and the rule for the next one.
+
+use super::{words, LONGEST_SONG};
+use std::ops::Range;
+
+/// `from..to` of what the edit `by` brought.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Chars {
+    pub by: usize,
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Old {
+    These(Vec<Chars>),
+    /// Something new between two characters, or an end of the text.
+    Between(Option<Chars>, Option<Chars>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Piece {
+    pub old: Old,
+    /// In what the whole edit brings.
+    pub new: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum What {
+    Pieces(Vec<Piece>),
+    /// Takes back another edit.
+    Back(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Edit {
+    pub count: u64,
+    pub who: String,
+    /// Its maker's first is 1.
+    pub n: usize,
+    pub what: What,
+    pub brings: String,
+}
+
+/// What became of an edit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Fate {
+    /// It put the pieces of `root` in, or took them out again.
+    Stands { root: usize, back: bool },
+    /// This piece didn't fit.
+    Aside(usize, Why),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Why {
+    Changed(usize),
+    Split(usize),
+    /// It needs something that was set aside itself.
+    Rests(usize),
+    TooLong,
+}
+
+/// Characters that came together, and the edit that took them away.
+#[derive(Clone, Copy, Debug)]
+struct Run {
+    by: usize,
+    from: usize,
+    to: usize,
+    gone: Option<usize>,
+}
+
+impl Run {
+    fn len(&self) -> usize {
+        self.to - self.from
+    }
+
+    fn stands(&self) -> bool {
+        self.gone.is_none()
+    }
+
+    fn overlaps(&self, c: &Chars) -> bool {
+        c.by == self.by && c.from < self.to && self.from < c.to
+    }
+}
+
+/// The song after some of the edits. What is gone keeps its place.
+#[derive(Clone, Default)]
+pub(super) struct Page {
+    runs: Vec<Run>,
+    pub fate: Vec<Option<Fate>>,
+}
+
+impl Page {
+    pub fn apply(&mut self, i: usize, edits: &[Edit]) {
+        let fate = match &edits[i].what {
+            What::Pieces(pieces) => self.replace(i, pieces, edits),
+            What::Back(of) => self.take_back(i, *of, edits),
+        };
+        self.fate.resize(edits.len(), None);
+        self.fate[i] = Some(fate.unwrap_or_else(|(piece, why)| Fate::Aside(piece, why)));
+    }
+
+    fn replace(&mut self, i: usize, pieces: &[Piece], edits: &[Edit]) -> Result<Fate, (usize, Why)> {
+        let mut groups = Vec::new();
+        // For something new: does it go behind its neighbour, or before it
+        let mut beside = Vec::new();
+        for (p, piece) in pieces.iter().enumerate() {
+            let (chars, side) = match &piece.old {
+                Old::These(chars) => (chars.clone(), None),
+                Old::Between(left, right) => {
+                    let new = &edits[i].brings[piece.new.clone()];
+                    let (chars, behind) = self.between(*left, *right, new, edits).map_err(|why| (p, why))?;
+                    (chars, Some(behind))
+                }
+            };
+            groups.push(chars);
+            beside.push(side);
+        }
+        let cut = self.cut(&groups).map_err(|(p, by)| (p, Why::Rests(by)))?;
+        let mut size = self.size() + edits[i].brings.len();
+        for (p, runs) in cut.iter().enumerate().filter(|(p, _)| beside[*p].is_none()) {
+            self.in_one_piece(runs).map_err(|why| (p, why))?;
+            size -= runs.iter().map(|k| self.runs[*k].len()).sum::<usize>();
+        }
+        if size > LONGEST_SONG {
+            return Err((0, Why::TooLong));
+        }
+        let mut runs = Vec::with_capacity(self.runs.len() + pieces.len());
+        let mut done = 0;
+        for ((piece, cut), side) in pieces.iter().zip(&cut).zip(beside) {
+            let point = match side {
+                Some(false) => cut.first().map_or(self.runs.len(), |k| *k),
+                _ => cut.last().map_or(0, |k| k + 1),
+            };
+            if side.is_none() {
+                cut.iter().for_each(|k| self.runs[*k].gone = Some(i));
+            }
+            runs.extend_from_slice(&self.runs[done..point]);
+            if !piece.new.is_empty() {
+                runs.push(Run { by: i, from: piece.new.start, to: piece.new.end, gone: None });
+            }
+            done = point;
+        }
+        runs.extend_from_slice(&self.runs[done..]);
+        self.runs = runs;
+        Ok(Fate::Stands { root: i, back: false })
+    }
+
+    /// Put back what stood there before the edit `of`, which may have been
+    /// taking something back itself.
+    pub fn take_back(&mut self, i: usize, of: usize, edits: &[Edit]) -> Result<Fate, (usize, Why)> {
+        let Some(Some(Fate::Stands { root, back })) = self.fate.get(of).copied() else {
+            return Err((0, Why::Rests(of)));
+        };
+        let cut = self.cut(&edits[root].both(root)).map_err(|(g, by)| (g / 2, Why::Rests(by)))?;
+        let mut size = self.size();
+        let mut turns = Vec::new();
+        for (p, pair) in cut.chunks(2).enumerate() {
+            let (out, again) = if back { (&pair[0], &pair[1]) } else { (&pair[1], &pair[0]) };
+            self.in_one_piece(out).map_err(|why| (p, why))?;
+            if again.iter().any(|k| self.runs[*k].gone != Some(of)) {
+                // It only took something away, and that is back already
+                let stands = |k: &usize| matches!(self.fate.get(*k), Some(Some(Fate::Stands { .. })));
+                let by = (0..edits.len()).find(|k| edits[*k].what == What::Back(of) && stands(k));
+                return Err((p, Why::Changed(by.unwrap_or(of))));
+            }
+            size += again.iter().map(|k| self.runs[*k].len()).sum::<usize>();
+            size -= out.iter().map(|k| self.runs[*k].len()).sum::<usize>();
+            turns.extend(out.iter().map(|k| (*k, Some(i))).chain(again.iter().map(|k| (*k, None))));
+        }
+        if size > LONGEST_SONG {
+            return Err((0, Why::TooLong));
+        }
+        for (k, gone) in turns {
+            self.runs[k].gone = gone;
+        }
+        Ok(Fate::Stands { root, back: !back })
+    }
+
+    /// The runs with these characters, cut to fit: each group's own. The
+    /// groups are in the order they stand in. `Err` says which group isn't
+    /// in the song, and who would have brought it.
+    fn cut(&mut self, groups: &[Vec<Chars>]) -> Result<Vec<Vec<usize>>, (usize, usize)> {
+        let mut wanted = groups.iter().enumerate().flat_map(|(g, chars)| chars.iter().map(move |c| (g, *c)));
+        let mut next = wanted.next();
+        let mut found = vec![Vec::new(); groups.len()];
+        let mut runs = Vec::with_capacity(self.runs.len() + 2 * groups.len());
+        for mut run in std::mem::take(&mut self.runs) {
+            while let Some((g, c)) = next.filter(|(_, c)| c.by == run.by && run.from <= c.from && c.from < run.to) {
+                if run.from < c.from {
+                    runs.push(Run { to: c.from, ..run });
+                }
+                let to = c.to.min(run.to);
+                found[g].push(runs.len());
+                runs.push(Run { from: c.from, to, ..run });
+                run.from = to;
+                next = if to < c.to { Some((g, Chars { from: to, ..c })) } else { wanted.next() };
+            }
+            if run.from < run.to {
+                runs.push(run);
+            }
+        }
+        self.runs = runs;
+        next.map_or(Ok(found), |(g, c)| Err((g, c.by)))
+    }
+
+    /// The rule: all of it still stands, with nothing new in between.
+    fn in_one_piece(&self, runs: &[usize]) -> Result<(), Why> {
+        let (Some(first), Some(last)) = (runs.first(), runs.last()) else { return Ok(()) };
+        let mut own = runs.iter().peekable();
+        for k in *first..=*last {
+            let run = &self.runs[k];
+            match (own.next_if_eq(&&k).is_some(), run.gone) {
+                (true, Some(by)) => return Err(Why::Changed(by)),
+                (false, None) => return Err(Why::Split(run.by)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Where something new goes: behind its left neighbour, or before the
+    /// right one if only that still stands. It may not break a line.
+    fn between(
+        &mut self,
+        left: Option<Chars>,
+        right: Option<Chars>,
+        new: &str,
+        edits: &[Edit],
+    ) -> Result<(Vec<Chars>, bool), Why> {
+        // What is gone says more than what is in the way
+        let first = |why: Option<Why>, new: Why| why.filter(|w| !matches!(w, Why::Split(_))).or(Some(new));
+        let mut why = None;
+        for (side, behind) in [(left, true), (right, false)] {
+            let chars: Vec<Chars> = side.into_iter().collect();
+            let k = match self.cut(&[chars.clone()]) {
+                Ok(cut) => cut[0].first().copied(),
+                Err((_, by)) => {
+                    why = first(why, Why::Rests(by));
+                    continue;
+                }
+            };
+            if let Some(by) = k.and_then(|k| self.runs[k].gone) {
+                why = first(why, Why::Changed(by));
+                continue;
+            }
+            let point = if behind { k.map_or(0, |k| k + 1) } else { k.unwrap_or(self.runs.len()) };
+            let byte = |run: &Run, at: usize| edits[run.by].brings.as_bytes()[at];
+            let before = self.runs[..point].iter().rev().find(|r| r.stands()).map(|r| byte(r, r.to - 1));
+            let after = self.runs[point..].iter().find(|r| r.stands());
+            if words::whole_lines(new, (before, after.map(|r| byte(r, r.from)))) {
+                return Ok((chars, behind));
+            }
+            let by = self.runs[..point].iter().rev().find(|r| r.stands()).or(after).map_or(0, |r| r.by);
+            why = first(why, Why::Split(by));
+        }
+        Err(why.unwrap_or(Why::Split(0)))
+    }
+
+    fn size(&self) -> usize {
+        self.runs.iter().filter(|r| r.stands()).map(Run::len).sum()
+    }
+
+    pub fn text(&self, edits: &[Edit]) -> String {
+        self.runs.iter().filter(|r| r.stands()).map(|r| &edits[r.by].brings[r.from..r.to]).collect()
+    }
+
+    /// What stands in this part of the text, and who brought it.
+    pub fn standing(&self, range: Range<usize>) -> Vec<(usize, Chars)> {
+        let mut at = 0;
+        let mut all: Vec<(usize, Chars)> = Vec::new();
+        for run in self.runs.iter().filter(|r| r.stands()) {
+            let (from, to) = (range.start.max(at), range.end.min(at + run.len()));
+            if from < to {
+                let c = Chars { by: run.by, from: run.from + from - at, to: run.from + to - at };
+                match all.last_mut() {
+                    // (cut there once, for something beside it)
+                    Some((_, last)) if last.by == c.by && last.to == c.from => last.to = c.to,
+                    _ => all.push((from, c)),
+                }
+            }
+            at += run.len();
+        }
+        all
+    }
+
+    /// Where these characters are in the text, or what came in their place.
+    pub fn place(&self, chars: &[Chars]) -> Option<Range<usize>> {
+        let ours = |r: &Run| chars.iter().any(|c| r.overlaps(c));
+        let first = self.runs.iter().position(ours)?;
+        let mut last = self.runs.iter().rposition(ours)?;
+        let (top, tail) = (self.runs[first], self.runs[last]);
+        let mut heirs: Vec<usize> = self.runs[first..=last].iter().filter_map(|r| r.gone).collect();
+        while let Some(next) = self.runs.get(last + 1).filter(|r| heirs.contains(&r.by)) {
+            heirs.extend(next.gone);
+            last += 1;
+        }
+        let size = |runs: &[Run]| runs.iter().filter(|r| r.stands()).map(Run::len).sum::<usize>();
+        let (mut start, mut end) = (size(&self.runs[..first]), size(&self.runs[..=last]));
+        // A run may hold more than these
+        if top.stands() {
+            let from = chars.iter().filter(|c| top.overlaps(c)).map(|c| c.from).min()?;
+            start += from.saturating_sub(top.from);
+        }
+        if tail.stands() {
+            let to = chars.iter().filter(|c| tail.overlaps(c)).map(|c| c.to).max()?;
+            end -= tail.to.saturating_sub(to);
+        }
+        Some(start..end.max(start))
+    }
+}
+
+impl Piece {
+    /// What it replaces, or what it stands beside.
+    pub fn chars(&self) -> Vec<Chars> {
+        match &self.old {
+            Old::These(chars) => chars.clone(),
+            Old::Between(left, right) => left.or(*right).into_iter().collect(),
+        }
+    }
+}
+
+impl Edit {
+    pub fn name(&self) -> String {
+        format!("{}/{}", self.who, self.n)
+    }
+
+    /// The pieces of edit `i`: what stood there, what it brought, and so on.
+    pub fn both(&self, i: usize) -> Vec<Vec<Chars>> {
+        let What::Pieces(pieces) = &self.what else { return Vec::new() };
+        let pair = |piece: &Piece| {
+            let old = if matches!(piece.old, Old::These(_)) { piece.chars() } else { Vec::new() };
+            let new = Chars { by: i, from: piece.new.start, to: piece.new.end };
+            [old, if piece.new.is_empty() { Vec::new() } else { vec![new] }]
+        };
+        pieces.iter().flat_map(pair).collect()
+    }
+}
