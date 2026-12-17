@@ -636,6 +636,8 @@ const STRETCH: f64 = 1.5;
 /// What is sung right before a note keeps its own time, up to this long: its
 /// consonant, seconds.
 const CONSONANT: f64 = 0.12;
+/// A frame's level is that of the 20 ms around it, seconds.
+const LEVEL_S: f64 = 0.02;
 /// No note is planned shorter than this, seconds.
 const SHORTEST: f64 = 0.03;
 
@@ -940,8 +942,15 @@ fn time_map(an: &Analysis, plans: &[Plan], rate: f64) -> TimeMap {
                 let t = quietest(&an.track, from, n.start, cut, CONSONANT);
                 push(out + t - from, t, &mut knots);
                 knots.push((out + t - from, t + cut));
-            } else if pause > CONSONANT {
+            } else if pause > CONSONANT + LEVEL_S {
                 push(p.out_start - CONSONANT, n.start - CONSONANT, &mut knots);
+            } else if pause > LEVEL_S {
+                // longer, and hardly more than a consonant: the middle of its quietest
+                // 20 ms waits, where a grain reads nothing else
+                let wait = 0.5 * LEVEL_S;
+                let t = quietest(&an.track, from, n.start, wait, 0.0);
+                push(out + t - from, t, &mut knots);
+                push(p.out_start - (n.start - t - wait), t + wait, &mut knots);
             }
         }
         push(p.out_start, n.start, &mut knots);
@@ -2001,6 +2010,29 @@ mod tests {
             if left > 0.2 {
                 same(0.515 + plans[0].out_end - an.notes[0].end, 0.515, 0.08);
             }
+        }
+    }
+
+    #[test]
+    fn a_short_pause_that_gets_longer_keeps_its_consonant() {
+        // 100 ms between two notes, a "t" 35 ms before the second
+        let rate = 24000.0;
+        let len = |secs: f64| (secs * rate as f64).round() as usize;
+        let mut rng = crate::rng::Rng::new(3);
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend(vec![0.0f32; len(0.1)]);
+        x[len(0.565)..len(0.585)].iter_mut().for_each(|x| *x = 0.1 * rng.bipolar());
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        for edit in ["1 shift=-0.4", "2 shift=0.4"] {
+            let mut req = Request::default();
+            req.read_line(edit).unwrap();
+            let (plans, _) = plan(&an, &req, &|_| 0.5);
+            let c = correct(&x, &x, &an, &plans);
+            let from = len(0.56 + plans[1].out_start - an.notes[1].start) + c.lead;
+            let far = x[len(0.56)..len(0.59)].iter().zip(&c.left[from..]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+            assert!(far < 2e-3, "{}: {} apart", edit, far);
         }
     }
 
