@@ -14,10 +14,11 @@ sound at the top and play on Z to M and Q to ]. A Mac refuses the first start:
 
 ## 📜 A song is a text file
 
-Save this next to the app as `first.song` (plain text, without `.txt` at the end):
+Save this as `first.song` (plain text, without `.txt` at the end):
 
 ```song
 bpm 122
+round 4 bars             # they come again and again, until you stop them
 set reverb_wet=0.15      # the room; a song that doesn't say has 0.3
 
 phrase riff len=0.5
@@ -41,20 +42,25 @@ end moved to the pad's new chords, and dips under every kick (`duck=`). The numb
 after a chord is its length in beats. The last two lines open the bass's filter over
 16 beats.
 
-To hear it, open a terminal in that folder and type the line for your system:
+Drop it on Patina's window. On a Mac a double-click opens it too. (On Linux that takes an
+X11 desktop. Under Wayland, open it in a terminal, as below.)
+
+The song lies there as one picture. **Space** plays it and stops it, the mouse pulls its
+notes, and the wheel goes closer. The file is the song: what you pull is in it at once,
+and what you save in it with an editor lights up and is heard while the song plays on.
+
+There is more, in a terminal: open one in the folder that has the app and the song. Here
+and in the manual, `patina` stands for
 
 | | |
 |---|---|
-| Mac | `Patina.app/Contents/MacOS/Patina first.song` |
-| Windows | `.\patina first.song` |
-| Linux | `./patina first.song` |
-
-There is more. Here and in the manual, `patina` stands for what comes before
-`first.song` in your line:
+| Mac | `Patina.app/Contents/MacOS/Patina` |
+| Windows | `.\patina` |
+| Linux | `./patina` |
 
 ```
+patina first.song                       # open it
 patina first.song --keys bass           # play along on its bass
-patina first.song --watch               # hear every change you save
 patina first.song --render first.wav    # into a file
 patina listen first.song                # what a mixing engineer would notice
 patina --params                         # every knob a song can turn
