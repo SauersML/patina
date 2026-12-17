@@ -1,0 +1,68 @@
+# Lab only, not for main. The app as people get it on a Mac, closed right after a change, and opened again at once.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: 46889942e580b5e57ddb7c3f7adc28f2efc1ffd8
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # (named like main's job, so that it finds main's cache)
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-and-app
+          save-if: "false"
+      - name: The app
+        timeout-minutes: 50
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out"
+          for f in closing.py clicked.py hand.swift gone.swift try_sound.sh; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          bash scripts/bundle-app.sh 2>&1 | tail -20
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patina-mac
+          path: target/bundled/Patina-app-macos.zip
+          retention-days: 14
+      - name: A sound output that can be recorded
+        timeout-minutes: 7
+        continue-on-error: true
+        run: bash "$RUNNER_TEMP/lab/try_sound.sh" "$RUNNER_TEMP/out"
+      - name: Closed, and opened again
+        timeout-minutes: 10
+        run: python3 -I "$RUNNER_TEMP/lab/closing.py" target/bundled/Patina.app "$RUNNER_TEMP/closed" "$RUNNER_TEMP/lab"
+      # (another app, for the trial only: it hears of a double-click, and leaving always takes three seconds)
+      - name: The app that hears of a double-click
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: |
+          git checkout -q -f 0fc0526f9580d09ff204b0ac30ff32f359d8dea4
+          bash scripts/bundle-app.sh 2>&1 | tail -20
+      - name: Double-clicked while it leaves
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: python3 -I "$RUNNER_TEMP/lab/clicked.py" target/bundled/Patina.app "$RUNNER_TEMP/closed" 2>&1 | tee "$RUNNER_TEMP/closed/clicked.txt"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: closed-mac
+          path: |
+            ${{ runner.temp }}/closed/*.txt
+            ${{ runner.temp }}/closed/*.png
+            ${{ runner.temp }}/closed/*/*.song
