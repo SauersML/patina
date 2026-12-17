@@ -63,7 +63,7 @@ impl<'a> Unheard<'a> {
     /// look as if the file said it.)
     fn without(&self, knew: &Knew, these: &[usize]) -> Knew {
         let version = these.iter().fold(knew.0, |first, i| first.min(*i));
-        let stays = |i: &usize| knows(knew, *i) && !these.contains(i) && !self.song.edits[*i].asks;
+        let stays = |i: &usize| knows(knew, *i) && !these.contains(i);
         (version, (version..self.song.version()).filter(stays).collect())
     }
 
