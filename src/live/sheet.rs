@@ -121,8 +121,7 @@ fn now() -> u64 {
 /// than the last one's.)
 fn was(path: &Path, last: u64, stood: u64, new: u64) -> (u64, PathBuf) {
     let number = now().max(last + 1);
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    (number, path.with_file_name(format!(".{name}.{number}-{stood:016x}-{new:016x}.was")))
+    (number, named(path, number, stood, new))
 }
 
 /// One's own file is there already, so whoever had it was killed, and may not have come to
@@ -179,6 +178,11 @@ pub(super) fn clear_up(
 fn coming(path: &Path) -> PathBuf {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     path.with_file_name(format!(".{name}.{}.tmp", std::process::id()))
+}
+
+fn named(path: &Path, number: u64, stood: u64, new: u64) -> PathBuf {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    path.with_file_name(format!(".{name}.{number}-{stood:016x}-{new:016x}.was"))
 }
 
 /// Where the file would be: a link may point to one that is gone.
@@ -268,14 +272,28 @@ impl Sheet {
     /// `look` finds that first.
     pub fn inherit(&mut self) {
         let Ok(path) = std::fs::canonicalize(&self.path) else { return };
-        for (number, stood, new, path) in were(&path) {
+        let mut all = were(&path);
+        // (an editor's have other names)
+        for (_, ours) in beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u32>().is_ok()) {
+            let is_this = |file: &Path, new| std::fs::read(file).is_ok_and(|text| hash(&text) == new);
+            // Whole, and the last one has given its place to it: then somebody has saved
+            // before it came. Any other has got there, or may be half of a text
+            let last = all.last().map(|(number, stood, new, _)| (number + 1, *stood, *new));
+            if let Some((number, stood, new)) = last.filter(|last| is_this(&ours, last.2) && !is_this(&path, last.2)) {
+                let was = named(&path, number, stood, new);
+                // (if that fails it stays for whoever comes next)
+                if place(&ours, &was).is_ok() {
+                    all.push((number, stood, new, was));
+                }
+                continue;
+            }
+            let _ = std::fs::remove_file(ours);
+        }
+        for (number, stood, new, path) in all {
             self.number = self.number.max(number);
             let since = Instant::now();
             self.were.push(Before { path, stood, read: stood, new, seen: None, since, news: true, only: false });
         }
-        // (a text that never got there, perhaps half of it; an editor's have other names)
-        let ours = beside(&path, ".tmp").into_iter().filter(|(what, _)| what.parse::<u32>().is_ok());
-        ours.for_each(|(_, path)| drop(std::fs::remove_file(path)));
     }
 
     /// Nobody needs the file any more, so it gives its place to none. Who has it open can

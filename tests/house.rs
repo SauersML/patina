@@ -752,6 +752,25 @@ fn a_song_whose_file_had_just_gone_comes_back() {
     assert!(House::open(&file.path(), None).is_err() && !file.path().exists());
 }
 
+/// The same, but somebody has saved before anyone opened it. Theirs is the song, and what
+/// was to come gets a name that everybody sees. If it had come already, nothing is left.
+#[test]
+fn what_was_to_come_is_kept_if_somebody_was_quicker() {
+    let new = BASS.replace("D4", "F4");
+    for (song, is_kept) in [(BASS.replace("120", "90"), true), (new.clone(), false)] {
+        let file = File::new("quicker", &song);
+        leave(&file, 2, BASS, &new, BASS);
+        std::fs::write(file.0.join(".x.song.1.tmp"), &new).unwrap();
+        let house = House::open(&file.path(), None).unwrap();
+        if is_kept {
+            wait("word of it", || house.news(0).left.is_some_and(|said| said.ends_with("x.before.song")));
+            assert_eq!(std::fs::read_to_string(file.0.join("x.before.song")).unwrap(), new);
+        }
+        wait("the end of the old ones", || std::fs::read_dir(&file.0).unwrap().count() == 1 + usize::from(is_kept));
+        assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (song.as_str(), song.as_str()));
+    }
+}
+
 /// A cable from one to the other, as islandmail lays it.
 fn cable(a: &File, b: &File) -> [House; 2] {
     let ((ear_a, mouth_b), (ear_b, mouth_a)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
