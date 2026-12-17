@@ -7,9 +7,10 @@
 // they stay, and what was to come instead is set aside: better that than the other way.) But
 // they had read what they have changed themselves, and all that this rests on.
 
-use super::page::Page;
+use super::page::{Fate, Page};
 use super::past::{Knew, Past};
-use super::{called, Song, LATELY};
+use super::{called, hash, Song, LATELY};
+use std::collections::HashSet;
 
 /// This goes back so many edits that they may not have heard of.
 const FAR: usize = 4 * LATELY;
@@ -55,8 +56,12 @@ impl<'a> Unheard<'a> {
         Self { song, open, early, base: (first, page) }
     }
 
+    fn page(&self, knew: &Knew) -> Page {
+        self.song.page_from(&self.base, |i| knows(knew, i), |_| true)
+    }
+
     fn says(&self, knew: &Knew) -> String {
-        self.song.page_from(&self.base, |i| knows(knew, i), |_| true).text(&self.song.edits)
+        self.page(knew).text(&self.song.edits)
     }
 
     /// What they knew, without these. (Nor what was only asked: if that came last, it would
@@ -72,17 +77,28 @@ impl<'a> Unheard<'a> {
     pub fn less(&self, mut past: Past, file: &str) -> Past {
         for _ in 0..LATELY {
             let Some((best, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
-            let mut all = Past::default();
+            let (mut all, page) = (Past::default(), self.page(&best));
             all.add(best.clone(), &text);
+            // (without a line that somebody else has taken out since, the song says the same. But
+            // they may have had it, so of those the first counts, which has the most edits)
+            let mut seen = HashSet::from([hash(text.as_bytes())]);
             for own in self.song.makers.values() {
-                let is_late = |i: &usize| self.open[*i] && !self.early[*i] && knows(&best, *i);
-                let own: Vec<usize> = own.iter().copied().filter(is_late).collect();
+                let own = self.late(own, &best);
                 // (of several that are as close it takes the last, which has the fewest edits)
                 for n in (0..own.len()).rev() {
-                    let less = self.without(&best, &own[n..]);
-                    let without = self.says(&less);
-                    if without != text {
-                        all.add(less, &without);
+                    let mut less = self.without(&best, &own[n..]);
+                    loop {
+                        let next = self.page(&less);
+                        let without = next.text(&self.song.edits);
+                        if seen.insert(hash(without.as_bytes())) {
+                            all.add(less.clone(), &without);
+                        }
+                        // (if two have taken the same line out, it's only there without both)
+                        let instead = self.came_instead(&less, &page, &next);
+                        if instead.is_empty() {
+                            break;
+                        }
+                        less = self.without(&less, &instead);
                     }
                 }
             }
@@ -92,6 +108,23 @@ impl<'a> Unheard<'a> {
             }
         }
         past
+    }
+
+    /// Those of a maker's own edits that they may not have heard of, as far as this goes back.
+    fn late(&self, own: &[usize], knew: &Knew) -> Vec<usize> {
+        own.iter().copied().filter(|i| self.open[*i] && !self.early[*i] && knows(knew, *i)).collect()
+    }
+
+    /// What was set aside before and is in the song now, and all that the same ones did later.
+    fn came_instead(&self, knew: &Knew, before: &Page, now: &Page) -> Vec<usize> {
+        let is_in = |page: &Page, i: usize| matches!(page.fate.get(i), Some(Some(Fate::Stands { .. })));
+        let mut all = Vec::new();
+        for own in self.song.makers.values() {
+            let own = self.late(own, knew);
+            let first = own.iter().position(|i| !is_in(before, *i) && is_in(now, *i));
+            all.extend_from_slice(&own[first.unwrap_or(own.len())..]);
+        }
+        all
     }
 
     /// Had they heard of all that is older than this goes back to? They had, if the file
