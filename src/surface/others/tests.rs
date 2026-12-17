@@ -276,6 +276,32 @@ fn what_was_set_aside_stands_there_and_enter_puts_it_in() {
     assert_eq!(room.others.again(), None);
 }
 
+/// Three notes changed at once, and one of them was just taken: all three are shown, and
+/// Enter puts in all three.
+#[test]
+fn all_that_was_set_aside_is_shown() {
+    let mut room = Room::new("zoe.1", SONG);
+    room.change(1, "C5:4", "D5:4");
+    let new = [("G4:1", "B4:1"), ("C5:4", "G5:4"), ("B4:4", "B3:4")];
+    let with = |text: &str| new.iter().fold(text.to_string(), |text, (old, new)| text.replace(old, new));
+    let all = Splice { at: 0, old: SONG.into(), new: with(SONG) };
+    let song = &mut room.songs[0];
+    let mine = song.edit(song.version(), &[all]).unwrap().unwrap();
+    room.talk();
+    assert_eq!(room.hand.text, SONG.replace("C5:4", "D5:4"));
+    let seen = room.look(0.0);
+    assert_eq!(seen.said()[0], "Wren was first. Enter puts all 3 of yours there.");
+    let mut there: Vec<f32> = seen.outlines.iter().map(|outline| outline.center().x).collect();
+    there.sort_by(f32::total_cmp);
+    let notes: Vec<f32> = [2.0, 4.0, 20.0].map(|beat| room.note(beat).center().x).into();
+    assert_eq!(there.len(), 3, "{:?}", seen.outlines);
+    assert!(there.iter().zip(&notes).all(|(a, b)| (a - b).abs() < 10.0), "{there:?} and {notes:?}");
+    assert_eq!(room.others.again(), Some(mine));
+    room.songs[0].again(mine).unwrap().unwrap();
+    room.talk();
+    assert_eq!(room.hand.text, with(SONG));
+}
+
 #[test]
 fn what_was_set_aside_goes_when_it_matters_no_more() {
     // Both want the same
