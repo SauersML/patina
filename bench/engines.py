@@ -149,7 +149,7 @@ def _likeness(x, p, q, h):
 
 
 @njit(cache=True)
-def _head(x, speed, cyc, v, vm, out_n, tab, fade, quiet, mu, reach):
+def _head(x, speed, want, cyc, v, vm, out_n, tab, fade, quiet, mu, reach):
     """The path of the read head: position per output sample, and where it
     goes on after a splice."""
     n = len(x)
@@ -182,21 +182,22 @@ def _head(x, speed, cyc, v, vm, out_n, tab, fade, quiet, mu, reach):
         # phase since the last mark
         if left == 0 and abs(sp - 1) + abs(p - t) > 1e-9:
             ask = False
+            skip = 1 - sp / want[k]  # of a cycle, in every cycle
             if mi > 0 and mi < len(vm) and vm[mi] - vm[mi - 1] < 2.2 * c:
                 cl = vm[mi] - vm[mi - 1]
-                if p - vm[mi - 1] >= quiet * cl and i_last != mi:
+                if p - vm[mi - 1] >= (quiet + max(0.0, -skip)) * cl and i_last != mi:
                     ask = True
                     i_last = mi
             slip = p - t
             if ask:
-                best = (slip / c) ** 2
+                best = (slip / c) ** 2 if skip == 0 else 1e9
                 bj = 0
                 h = int(0.5 * c)
                 for j in range(-reach, reach + 1):
                     a = mi - 1 + j
-                    if j == 0 or a < 0 or a >= len(vm):
+                    if (j == 0 and skip == 0) or a < 0 or a >= len(vm):
                         continue
-                    q = vm[a] + (p - vm[mi - 1])
+                    q = vm[a] + (p - vm[mi - 1]) + skip * cl
                     if abs(vm[a] - vm[mi - 1]) > (abs(j) + 0.6) * c:
                         continue
                     s2 = q - t
@@ -206,11 +207,12 @@ def _head(x, speed, cyc, v, vm, out_n, tab, fade, quiet, mu, reach):
                     if cost < best:
                         best = cost
                         bj = j
-                if bj != 0:
+                if bj != 0 or skip != 0:
                     old = p
-                    p = vm[mi - 1 + bj] + (p - vm[mi - 1])
+                    p = vm[mi - 1 + bj] + (p - vm[mi - 1]) + skip * cl
                     rho = max(0.0, _likeness(x, old, p, h))
-                    total = max(8, int(fade * c / sp))
+                    room = min(fade, 1.0 - quiet - abs(skip)) if skip != 0 else fade
+                    total = max(8, int(max(room, 0.1) * c / sp))
                     left = total
                     nj += 1
                     mi = max(0, mi + bj - 1)
@@ -355,10 +357,13 @@ def _between(E, k, shape):
 
 
 def head(x, vm, runs, cents, fade=0.5, quiet=0.45, mu=1.0, reach=2, colour="line",
-         avg=3, cycles=3.0, ramp=0.0001, wide=0.0, own=False, lift=0.0, cut=0.0):
+         avg=3, cycles=3.0, ramp=0.0001, wide=0.0, own=False, lift=0.0, cut=0.0, cap=1e9):
     n = len(x)
     speed, cyc, v = tone_line(vm, runs, cents, n, ramp * SR)
-    y, path, nj = _head(x, speed, cyc, v, vm, n, TAB, fade, quiet, mu, reach)
+    want = speed
+    top = 2 ** (cap / 1200)
+    speed = np.clip(want, 1 / top, top) if cap < 5000 else want
+    y, path, nj = _head(x, speed, want, cyc, v, vm, n, TAB, fade, quiet, mu, reach)
     info = {"splices": int(nj), "slip_ms": float(np.max(np.abs(path - np.arange(n)))) / SR * 1e3}
     if colour:
         y = throat(y, path, x, vm, runs, cyc, speed, v, avg=avg, shape=colour, cycles=cycles,
