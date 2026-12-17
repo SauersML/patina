@@ -405,7 +405,7 @@ impl Oscillator {
                 y += fall * self.jump((self.duty, true), (self.duty, false));
             }
         }
-        if triangle || sine {
+        if (triangle || sine) && self.near_a_corner(t, dt) {
             y += self.corners(t, dt);
         }
         y
@@ -422,9 +422,22 @@ impl Oscillator {
         }
     }
 
+    /// Whether `corners` may have something to round at `t`. The second half
+    /// of a cycle is the first one backwards, corners and all.
+    #[inline]
+    fn near_a_corner(&self, t: f32, dt: f32) -> bool {
+        // (a hair more than the two samples `corner` reaches)
+        let reach = 2.0 * dt + 1e-5;
+        let t = if t < 0.5 { t } else { 1.0 - t };
+        let [.., triangle, sine] = self.sounds;
+        let [low, high, ..] = self.knees;
+        (triangle && t.min(0.5 - t) < reach)
+            || (sine && self.model == CircuitModel::Moog && (t - low).abs().min((t - high).abs()) < reach)
+    }
+
     /// What rounds off the corners of the triangle and the Moog sine, in
     /// volts, for a sample at `t`. `dt` is how far the ramp goes in a sample.
-    #[inline]
+    #[inline(never)]
     fn corners(&self, t: f32, dt: f32) -> f32 {
         let mut y = 0.0;
         let mut round = |at: f32, before: (f32, bool), after: (f32, bool)| {
@@ -990,6 +1003,28 @@ mod tests {
                 let bent = osc.fold_triangle(Oscillator::triangle(at));
                 let crest = (bent * (1.5 - 0.5 * bent * bent)).abs();
                 assert!((crest - DIODE_KNEE - skew).abs() < 1e-5, "skew {skew}, {at} of a cycle: {crest}");
+            }
+        }
+    }
+
+    /// `step` only asks for corners where one is near. It misses none, and on
+    /// low notes it seldom asks.
+    #[test]
+    fn no_corner_is_passed_by() {
+        for unit in 0..20 {
+            for wave in [Waveform::Triangle, Waveform::Sine] {
+                let mut osc = Oscillator::new(48000.0, 440.0, unit);
+                osc.set_model(CircuitModel::Moog);
+                osc.set_waveform(wave);
+                for dt in [0.0005, 0.005, 0.05, 0.2, 0.5] {
+                    let mut asked = 0;
+                    for t in (0..=4000).map(|k| k as f32 / 4000.0) {
+                        let (near, round) = (osc.near_a_corner(t, dt), osc.corners(t, dt));
+                        assert!(near || round == 0.0, "unit {unit}, {wave:?}, {dt} a sample: {round} V missing at {t}");
+                        asked += near as u32;
+                    }
+                    assert!(dt > 0.01 || asked < 500, "unit {unit}, {wave:?}, {dt} a sample: asked {asked} times");
+                }
             }
         }
     }
