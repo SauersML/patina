@@ -484,6 +484,8 @@ const UNLIKE: f64 = 1.0;
 /// slowly. What is missing to a larger move comes out of the quiet part of
 /// every cycle, or is added to it.
 const MOST: f64 = 8.0;
+const SHARE: f64 = 1.0;
+const COLOUR: f32 = 1.0;
 
 /// The marks and what follows from them.
 struct Cycles<'a> {
@@ -571,7 +573,7 @@ fn walk(x: &[f32], cycles: &Cycles, map: &TimeMap, out_len: usize, ctl: &Control
         let len = cycles.len(i);
         let asks = |p: f64, run: Option<usize>| {
             let ratio = run.map_or(1.0, |_| (ctl.ratio)(p).clamp(0.25, 4.0));
-            (ratio, ratio.clamp(1.0 / MOST, MOST))
+            (ratio, ratio.powf(SHARE).clamp(1.0 / MOST, MOST))
         };
         let (mut ratio, mut speed) = asks(p, cycles.run[i]);
         // the part of every cycle to leave out (below 0: to play twice)
@@ -785,7 +787,7 @@ fn throat(
             let lacks: Vec<f32> = (1..=level.len())
                 .map(|n| {
                     let out = n as f64 * ratio;
-                    between(&level, out / formant) - between(&level, out / speed)
+                    COLOUR * (between(&level, out / formant) - between(&level, out / speed))
                 })
                 .collect();
             Some(filter(&lacks, len(p), ratio))

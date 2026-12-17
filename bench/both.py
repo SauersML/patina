@@ -25,8 +25,8 @@ count = int(sys.argv[4]) if len(sys.argv) > 4 else 12
 NAMES = open("names.txt").read().split()
 UNTIL = float(os.environ.get("UNTIL", "inf"))
 T = os.environ.get("TMPDIR", "/tmp")
-SIZES = [20, -50, 100, -100, 200, -200, 300, -300, -500, -700]
-MADE = ["-20", "+50", "-100", "tuned", "+200", "-200", "+300", "-500", "-700"]
+SIZES = eval(os.environ.get("SIZES", "[20, -50, 100, -100, 200, -200, 300, -300, -500, -700]"))
+MADE = os.environ.get("MADE", "-20,+50,-100,tuned,+200,-200,+300,-500,-700").split(",")
 
 
 def go(key, x, f0, cents):
@@ -117,6 +117,14 @@ def table(res, keys, sizes, names):
                   + ("" if nm in ("today", "floor") else "   nearer in " + " ".join("%d" % w for w in won) + " of %d" % len(rs)))
 
 
+def signed(res, keys, sizes, names):  # SIGNED
+    print("with their signs")
+    for s in sizes:
+        rs = [r for _, _, m, r in res if m == s and r]
+        for nm in names:
+            print("%-8s %-10s " % (s, nm) + " ".join("%8.3f" % np.mean([r[nm][k] for r in rs]) for k in keys))
+
+
 def main():
     jobs = [("made", (s, m)) for m in MADE for s in V.SINGERS] if first == 1 else []
     jobs += [("real", (i, c)) for i in range(first, first + count) for c in SIZES]
@@ -127,11 +135,12 @@ def main():
         print("made-up singers against the truth; done", sum(bool(r[3]) for r in m), "of", len(m))
         print("the smallest anyone can ask for is the row floor")
         table(m, ["levels", "colour", "edges", "low1", "mid1", "mid2", "air1", "air2", "flutter", "worst", "air_level"],
-              [("-20", "+50", "-100", "tuned"), "+200", "-200", "+300", "-500", "-700"], ["floor"] + NAMES)
+              [("-20", "+50", "-100", "tuned")] + [m for m in MADE if m not in ("-20", "+50", "-100", "tuned")], ["floor"] + NAMES)
     r = [r for r in res if r[0] == "real"]
     print("real takes", first, "to", first + count - 1, "against the take; done", sum(bool(q[3]) for q in r), "of", len(r))
     table(r, ["env", "air", "flutter", "mid1", "air1", "edges", "outside", "colour", "low1", "mid2", "air2"],
           [(20, -50, 100, -100)] + SIZES, NAMES)
+    signed(r, ["air", "flutter", "low1", "mid1", "mid2", "air1", "air2"], SIZES, NAMES)
 
 
 def call(j):
