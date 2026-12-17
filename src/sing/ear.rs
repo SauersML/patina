@@ -16,7 +16,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// Nobody has a longer breath. What comes after that is not kept.
@@ -103,9 +104,12 @@ pub struct Recording {
 impl Tape {
     /// Lay it beside what was played, from the song's beginning on.
     pub fn beside(mut self, played: &Played) -> Result<Recording, String> {
+        if self.x.is_empty() {
+            return Err("the microphone wasn't open yet: once more, please".into());
+        }
         // (a system that doesn't let anybody listen says nothing, and gives silence)
         if self.x.iter().all(|x| *x == 0.0) {
-            return Err("the microphone gives only silence: may Patina use it?".into());
+            return Err("the microphone gives only silence: may Patina use it? Then sing again, or open Patina once more".into());
         }
         let ahead = self.began.after(&played.began).zip(played.song);
         let (mut ahead, (secs, count)) = ahead.ok_or("the song has to play while you sing")?;
@@ -127,37 +131,45 @@ impl Recording {
     }
 }
 
-/// The open microphone. It closes when this goes.
+/// The microphone. It closes when this goes.
+///
+/// A headset takes its time to open, and so does a system that asks first whether it may.
+/// So a thread opens it, keeps it and closes it, and the window doesn't wait.
 pub struct Ear {
     tape: Arc<Mutex<Tape>>,
     lost: Arc<AtomicBool>,
-    stream: Option<cpal::Stream>,
+    /// Why it can't be opened.
+    why: Arc<OnceLock<String>>,
+    since: Instant,
+    /// The thread keeps it open as long as this is here.
+    _open: Option<Sender<()>>,
 }
 
 impl Ear {
-    pub fn open() -> Result<Ear, String> {
-        let device = microphone().ok_or("there is no microphone")?;
-        let config = device.default_input_config().map_err(|e| format!("the microphone can't be used: {e}"))?;
-        let rate = config.sample_rate().0;
-        let tape = Tape { x: Vec::with_capacity((LONGEST_S * rate as f32) as usize), rate, began: Began::default() };
-        let (tape, lost) = (Arc::new(Mutex::new(tape)), Arc::new(AtomicBool::new(false)));
-        let stream = match config.sample_format() {
-            SampleFormat::F32 => listen::<f32>(&device, &config, &tape, &lost),
-            SampleFormat::I32 => listen::<i32>(&device, &config, &tape, &lost),
-            SampleFormat::I16 => listen::<i16>(&device, &config, &tape, &lost),
-            SampleFormat::U16 => listen::<u16>(&device, &config, &tape, &lost),
-            SampleFormat::I8 => listen::<i8>(&device, &config, &tape, &lost),
-            SampleFormat::U8 => listen::<u8>(&device, &config, &tape, &lost),
-            format => return Err(format!("the microphone speaks {format:?}, and nobody here does")),
-        };
-        let stream = stream.map_err(|e| format!("the microphone can't be opened: {e}"))?;
-        stream.play().map_err(|e| format!("the microphone can't be opened: {e}"))?;
-        Ok(Ear { tape, lost, stream: Some(stream) })
+    fn new(open: Option<Sender<()>>) -> Ear {
+        Ear { tape: Arc::default(), lost: Arc::default(), why: Arc::default(), since: Instant::now(), _open: open }
+    }
+
+    pub fn open() -> Ear {
+        let (open, gone) = channel();
+        let ear = Ear::new(Some(open));
+        let (tape, lost, why) = (Arc::clone(&ear.tape), Arc::clone(&ear.lost), Arc::clone(&ear.why));
+        std::thread::spawn(move || {
+            if let Err(e) = keep(&tape, &lost, &gone) {
+                let _ = why.set(e);
+            }
+        });
+        ear
+    }
+
+    /// Why nobody can be heard.
+    pub fn trouble(&self) -> Option<String> {
+        self.why.get().cloned()
     }
 
     /// It is gone, unplugged for example, or nobody has thought of it for so long.
     pub fn is_over(&self) -> bool {
-        self.lost.load(Ordering::Relaxed) || self.len() >= LONGEST_S as f64 - 1.0
+        self.lost.load(Ordering::Relaxed) || self.since.elapsed().as_secs_f32() >= LONGEST_S - 1.0
     }
 
     /// The last `secs` seconds, and the second of the take on which they begin.
@@ -173,12 +185,36 @@ impl Ear {
         tape.x.len() as f64 / tape.rate.max(1) as f64
     }
 
-    /// Close it.
+    /// Close it. While it does, nothing more is kept.
     pub fn close(self) -> Tape {
-        drop(self.stream);
         let mut tape = self.tape.lock();
         std::mem::take(&mut *tape)
     }
+}
+
+/// Open the microphone, and close it when nobody holds the other end any more.
+fn keep(tape: &Arc<Mutex<Tape>>, lost: &Arc<AtomicBool>, gone: &Receiver<()>) -> Result<(), String> {
+    let device = microphone().ok_or("there is no microphone")?;
+    let config = device.default_input_config().map_err(|e| format!("the microphone can't be used: {e}"))?;
+    let rate = config.sample_rate().0;
+    // (they may have let go already)
+    if gone.try_recv() == Err(TryRecvError::Disconnected) {
+        return Ok(());
+    }
+    *tape.lock() = Tape { x: Vec::with_capacity((LONGEST_S * rate as f32) as usize), rate, began: Began::default() };
+    let stream = match config.sample_format() {
+        SampleFormat::F32 => listen::<f32>(&device, &config, tape, lost),
+        SampleFormat::I32 => listen::<i32>(&device, &config, tape, lost),
+        SampleFormat::I16 => listen::<i16>(&device, &config, tape, lost),
+        SampleFormat::U16 => listen::<u16>(&device, &config, tape, lost),
+        SampleFormat::I8 => listen::<i8>(&device, &config, tape, lost),
+        SampleFormat::U8 => listen::<u8>(&device, &config, tape, lost),
+        format => return Err(format!("the microphone speaks {format:?}, and nobody here does")),
+    };
+    let stream = stream.map_err(|e| format!("the microphone can't be opened: {e}"))?;
+    stream.play().map_err(|e| format!("the microphone can't be opened: {e}"))?;
+    let _ = gone.recv();
+    Ok(())
 }
 
 /// The system's microphone. But a headset on Bluetooth plays like a telephone too as soon
@@ -241,7 +277,17 @@ impl Ear {
         let mut start = Began::default();
         start.block(began + Duration::from_secs_f64(after), 0.0);
         let tape = Tape { x, rate, began: start };
-        Ear { tape: Arc::new(Mutex::new(tape)), lost: Arc::default(), stream: None }
+        Ear { tape: Arc::new(Mutex::new(tape)), ..Ear::new(None) }
+    }
+
+    /// One that isn't open yet.
+    pub(crate) fn is_opening() -> Ear {
+        Ear::new(None)
+    }
+
+    /// One that can't be opened.
+    pub(crate) fn cannot(why: &str) -> Ear {
+        Ear { why: Arc::new(OnceLock::from(why.to_string())), ..Ear::new(None) }
     }
 }
 

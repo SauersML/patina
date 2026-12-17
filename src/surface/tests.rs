@@ -1099,6 +1099,32 @@ fn nobody_is_listened_to_unseen() {
     assert!(player.line().said().is_some());
 }
 
+/// A microphone may take its time to open, or not open at all: there is a light at once,
+/// and a sentence when nothing came of it.
+#[test]
+fn a_microphone_may_take_its_time() {
+    use crate::sing::ear::{Ear, Played};
+    let file = File::new("sung-slow", SONG);
+    let mut player = Player::new(&file);
+    let said = |player: &Player| player.page.said.as_ref().map(|said| said.text.clone()).unwrap_or_default();
+    player.page.is_sung(Ear::is_opening(), "keys");
+    assert!(player.find("The microphone opens").is_some());
+    // (they let go before it was open)
+    let mut played = Played::new(24000.0);
+    played.block(Instant::now(), Some(2.0));
+    played.push((0.0, 0.0));
+    player.page.booth.has_played(played);
+    player.press(Modifiers::NONE, Key::Tab);
+    player.press(Modifiers::NONE, Key::Tab);
+    player.page.is_written();
+    assert!(!player.page.is_sung_to() && said(&player).contains("wasn't open yet"), "{}", said(&player));
+
+    player.page.is_sung(Ear::cannot("there is no microphone"), "keys");
+    player.look();
+    assert!(!player.page.is_sung_to() && said(&player).contains("no microphone"), "{}", said(&player));
+    assert_eq!(file.text(), SONG);
+}
+
 /// A new track has nothing on it yet, and its first notes can be sung.
 #[test]
 fn an_empty_track_can_be_sung_into() {

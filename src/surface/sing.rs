@@ -7,8 +7,8 @@
 // It goes onto the band that the pointer is on. A song that stands still begins to play
 // from there. While somebody sings, a thread of light runs along the band where the voice
 // is, and then it falls into notes: one line of text (hand/line.rs), one change in
-// everybody's song, one step back. The microphone is open as long as the light is there,
-// and nothing of what it hears is kept.
+// everybody's song, one step back. The light is there before the microphone is open, a ring
+// until something is heard. What comes after it has gone isn't kept, and no recording is.
 
 use super::*;
 use crate::hand::Splice;
@@ -100,14 +100,13 @@ impl Page {
             return;
         };
         if escape {
-            self.voice = None;
-            self.booth.hush();
-            return;
+            return self.forget();
         }
-        if self.hand.song.tracks.iter().all(|track| track.0 != voice.into.track) {
-            self.voice = None;
-            self.booth.hush();
-            return self.remark("somebody has taken that track out", None);
+        let is_there = self.hand.song.tracks.iter().any(|track| track.0 == voice.into.track);
+        let gone = (!is_there).then(|| "somebody has taken that track out".to_string());
+        if let Some(why) = voice.ear.trouble().or(gone) {
+            self.forget();
+            return self.remark(&why, None);
         }
         let over = voice.plays && now.is_none();
         voice.plays |= now.is_some();
@@ -120,6 +119,12 @@ impl Page {
         self.follow(now);
     }
 
+    /// That was nothing.
+    fn forget(&mut self) {
+        self.voice = None;
+        self.booth.hush();
+    }
+
     fn open_ear(&mut self, view: &View) {
         let at = self.pointed.unwrap_or(view.field.center());
         let lane = view.lane_at(at.y, &self.score);
@@ -127,11 +132,7 @@ impl Page {
         let Some(track) = self.tracks(band).next().cloned() else { return };
         let high = band.middle + ((view.lane_y(lane) - at.y) / view.semi_of(band)) as f64;
         let row = band.key_at(high).filter(|_| band.drums).map(|(key, _)| key as i32);
-        let ear = match Ear::open() {
-            Ok(ear) => ear,
-            Err(why) => return self.remark(&why, None),
-        };
-        self.hears(ear, Into { track, row, thread: Vec::new() });
+        self.hears(Ear::open(), Into { track, row, thread: Vec::new() });
         if self.now().is_none() && self.coming.is_none() {
             self.booth.stop();
             (self.new_here, self.told) = (false, true);
@@ -257,9 +258,18 @@ impl Page {
         let seen = Rect::from_min_max(pos2(view.field.left(), view.edge()), view.field.max).shrink(LIGHT);
         let (at, loud) = (seen.clamp(pos2(view.x(now), y)), last.map_or(0.0, |mote| mote.loud));
         painter.circle_filled(at, 0.5 * LIGHT * (1.0 + loud), YOU.gamma_multiply(0.18));
-        painter.circle_filled(at, 3.5 + 1.5 * loud, YOU);
+        let is_open = voice.ear.len() > 0.0;
+        if is_open {
+            painter.circle_filled(at, 3.5 + 1.5 * loud, YOU);
+        } else {
+            painter.circle_stroke(at, 3.5, Stroke::new(1.5, YOU));
+        }
         if self.new_voice {
-            let words = if voice.free { "Tab when you are done" } else { "Sing, and let Tab go" };
+            let words = match (is_open, voice.free) {
+                (false, _) => "The microphone opens",
+                (true, false) => "Sing, and let Tab go",
+                (true, true) => "Tab when you are done",
+            };
             painter.text(at + vec2(16.0, -16.0), Align2::LEFT_BOTTOM, words, FontId::proportional(16.0), YOU);
         }
     }
