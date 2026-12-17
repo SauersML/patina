@@ -26,10 +26,10 @@ A1 A1 A2 A1 | R A1 G1 E1
 track drums kit=909 vel=0.8
 (BD=x... SD=....x... HH=..x.)x8
 
-track bass patch=sunbass duck=0.5
+track bass patch=sunbass gain=3 duck=0.5
 riff riff riff+3 riff-2
 
-track pad patch=aurora gain=0.5 reverb_send=0.4
+track pad patch=aurora gain=0.25 reverb_send=0.4
 [A3 C4 E4]:8 [C4 E4 G4]:4 [G3 B3 D4]:4
 
 automate bass.cutoff
