@@ -1,0 +1,67 @@
+name: lab-plug-otter-door
+# plug-otter: the door of a live song on all three systems, and whether another user of the machine gets in
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-door-*"]
+jobs:
+  door:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --no-default-features --test live_door
+      - name: Again and again
+        if: ${{ !cancelled() }}
+        run: |
+          for i in $(seq 15); do
+            cargo test -q --no-default-features --test live_door > "$RUNNER_TEMP/again.txt" 2>&1 || { echo "round $i"; cat "$RUNNER_TEMP/again.txt"; exit 1; }
+          done
+          tail -3 "$RUNNER_TEMP/again.txt"
+      - name: ALSA headers (cpal)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - name: The trial with real programs
+        if: ${{ !cancelled() }}
+        run: cargo test --test live_processes -- --nocapture
+      - name: The trial, twelve more times
+        if: ${{ !cancelled() }}
+        run: |
+          bad=0
+          for i in $(seq 2 13); do
+            LIVE_SEED=$i cargo test -q --test live_processes -- --nocapture > "$RUNNER_TEMP/seed.txt" 2>&1 || { echo "seed $i"; tail -60 "$RUNNER_TEMP/seed.txt"; bad=1; }
+            grep 'saves, ' "$RUNNER_TEMP/seed.txt" || true
+          done
+          exit $bad
+      - name: The House
+        if: ${{ !cancelled() }}
+        run: cargo test --no-default-features --test house
+      - name: The live songs, and the rest of the live part
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --no-default-features --test live_songs
+          cargo test --no-default-features --lib -- live::
+      - name: Somebody keeps a door
+        if: ${{ !cancelled() }}
+        run: .github/lab/keeps.sh
+      - name: Another user knocks
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          door=$(cat "$RUNNER_TEMP/door.txt"); ls -la "$(dirname "$door")"
+          python3 .github/lab/knock.py "$door" | tee "$RUNNER_TEMP/me.txt"
+          sudo cp .github/lab/knock.py /tmp/knock.py; sudo chmod 755 /tmp/knock.py
+          sudo -u nobody python3 /tmp/knock.py "$door" | tee "$RUNNER_TEMP/nobody.txt"
+          grep -q '^in$' "$RUNNER_TEMP/me.txt" && grep -q '^PermissionError' "$RUNNER_TEMP/nobody.txt"
+      - name: Another user knocks (Windows)
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: .github/lab/other.ps1
