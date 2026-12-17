@@ -84,8 +84,8 @@ rides the same anchor.
 Lyrics are dash-joined ARPAbet phonemes riding their note. Onsets speak at
 note-on, the vowel sustains while held (pitch = lowest held key), codas
 land on the release. A word starts on time and cuts what is left of the last
-one; in a song the glide of "go" or "my" begins early enough to be sung by
-then. `words=wait` on the track holds a word back until the last one is over,
+one; in a song the glide of "go" and the last consonant of "man" begin early
+enough to be sung by then, and get shorter with the note. `words=wait` on the track holds a word back until the last one is over,
 as Patina used to. Per phoneme: `:ms` fixed length, `@amp` loudness,
 stress digits on vowels (`OW1` primary, `AH0` reduced) shaping loudness,
 length, and pitch accents. A trailing `.` or `?` ends the phrase with a
