@@ -418,7 +418,8 @@ impl Voice {
     }
 
     /// The next block, into `out`.
-    fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], step: f64, idle: f64) {
+    #[allow(clippy::too_many_arguments)]
+    fn block(&mut self, code: &Code, desk: &mut Desk, r: &Rates, goals: &[f32], wheel: f64, step: f64, idle: f64) {
         let n = BLOCK * r.times;
         // where the pitch and the knobs are at the block's end
         let (first, start) = (self.t == 0.0, self.hz);
@@ -429,7 +430,7 @@ impl Voice {
         if self.bend.oct != 0.0 {
             self.bend.x += self.bend.inc * BLOCK as f64;
         }
-        self.hz = self.base * octaves(self.slide + self.bend.offset());
+        self.hz = self.base * octaves(self.slide + self.bend.offset()) * wheel;
         let follow = math::fall(BLOCK as f64 / (KNOB_S * r.song)) as f32;
         let [now, next] = &mut self.knobs;
         for ((now, next), &goal) in now.iter_mut().zip(next.iter_mut()).zip(goals) {
@@ -1161,6 +1162,8 @@ pub struct SynthInstrument {
     last_hz: Option<f64>,
     /// Samples since the last key.
     idle: u64,
+    /// The player's pitch wheel, a ratio on every note.
+    wheel: f64,
     /// With one voice: the keys held down, the newest last.
     keys: Vec<(u8, f64)>,
     count: u64,
@@ -1216,6 +1219,7 @@ impl SynthInstrument {
             length: None,
             last_hz: None,
             idle: 0,
+            wheel: 1.0,
             keys: Vec::with_capacity(128),
             count: 0,
             synth,
@@ -1235,6 +1239,11 @@ impl SynthInstrument {
         };
         *goal = v.clamp(k.lo, k.hi);
         true
+    }
+
+    /// Where the player's pitch wheel is, as a ratio: 1 at rest.
+    pub fn set_wheel(&mut self, ratio: f64) {
+        self.wheel = ratio;
     }
 
     pub fn set_gate(&mut self, gate: Gate) {
@@ -1364,7 +1373,7 @@ impl SynthInstrument {
         self.tail = self.tail.map(|x| flush(x * self.rates.tail));
         for v in self.voices.iter_mut().filter(|v| v.on) {
             if v.at == BLOCK {
-                v.block(code, &mut self.desk, &self.rates, &self.goals, self.step, idle);
+                v.block(code, &mut self.desk, &self.rates, &self.goals, self.wheel, self.step, idle);
             }
             let x = v.out[v.at];
             v.at += 1;

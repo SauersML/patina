@@ -17,6 +17,7 @@ use patina::{
     oscillator::CircuitModel,
     piano::{PianoInstrument, PianoSpec, Preset},
     song::{params_from_patch, parse_song_text, Param, Player, PARAM_DEFS},
+    stand::Block,
     voice_manager::VoiceManager,
     watch,
 };
@@ -268,6 +269,7 @@ fn a_saved_song_takes_over_without_allocating() {
     let sound = |start: usize| format!("macro far=0.{start:02} wheel gain=1..0.4 cutoff=4000..300\n");
     let picked: Vec<Wiring> = (0..100).map(|start| Wiring::of_patch(&sound(start)).unwrap()).collect();
     vm.set_macros(0, picked[0]);
+    let block = Block::read("synth tone\nout = saw(pitch)\n", 48_000.0).unwrap().0;
     // at half the tempo the same beat is at twice the time
     std::fs::write(&path, TEXT.replace("120", "60")).unwrap();
     let (began, before) = (Instant::now(), ALLOCATIONS.get());
@@ -275,6 +277,10 @@ fn a_saved_song_takes_over_without_allocating() {
     vm.note_on(45, 0.8);
     vm.note_on(52, 0.8);
     vm.note_off(52);
+    // (a key on the panel's place, where the window has put a synth block)
+    vm.play_keys_on(0);
+    assert!(vm.play_block(block).is_none());
+    vm.note_on(60, 0.8);
     let mut blocks_left = usize::MAX;
     while blocks_left > 0 {
         let place = player.frame();
@@ -299,7 +305,9 @@ fn a_saved_song_takes_over_without_allocating() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let allocations = ALLOCATIONS.get() - before;
-    assert_eq!(vm.keys_held().map(|k| (k.note, k.on_pedal)).collect::<Vec<_>>(), [(45, false), (52, true)]);
+    let held: Vec<_> = vm.keys_held().map(|k| (k.note, k.on_pedal)).collect();
+    assert_eq!(held, [(45, false), (52, true), (60, false)]);
+    assert_eq!(vm.block().unwrap().synth().name, "tone");
     assert_eq!(allocations, 0, "the change allocated");
     drop(relay);
     std::fs::remove_file(&path).unwrap();
@@ -850,6 +858,46 @@ fn a_synth_block_never_allocates() {
     }
     assert!(peak > 0.1 && peak.is_finite());
     assert_eq!(ALLOCATIONS.get() - before, 0, "a synth block allocated");
+}
+
+/// The window puts one block after another under the keys while they play, turns
+/// a knob, goes back to an ordinary patch, and frees what is done with: all the
+/// audio thread sees of it asks for no memory and frees none.
+#[test]
+fn blocks_under_the_keys_never_touch_the_heap() {
+    const BLOCKS: [&str; 3] = [
+        "synth one\nway = 1 0..2\nout = saw(pitch)*way\nrelease = 2s\n",
+        "synth two\nout = harmonics(pitch, 1/k) + delay(sine(pitch), 5ms, 0.4)\n",
+        "synth three\nvoices = 1\nglide = 50ms\nout = square(pitch) | lowpass(900hz, 0.5)\n",
+    ];
+    let mut vm = VoiceManager::new(48_000.0, 10);
+    let mut ready: Vec<_> = (0..30).map(|i| Block::read(BLOCKS[i % 3], 48_000.0).unwrap().0).rev().collect();
+    let mut done = Vec::with_capacity(ready.len());
+    let (allocated, held) = (ALLOCATIONS.get(), LIVE_BYTES.get());
+    let mut peak = 0.0f32;
+    for i in 0..300u32 {
+        match i % 10 {
+            0 => done.extend(vm.play_block(ready.pop().unwrap())),
+            7 if i % 40 == 7 => vm.play_panel(),
+            _ => done.extend(vm.spare_block()),
+        }
+        vm.turn_block(0, (i % 7) as f32 / 3.0);
+        vm.set_mod_wheel((i % 5) as f32 / 4.0);
+        vm.set_pitch_bend((i % 3) as f32 - 1.0);
+        vm.set_sustain_pedal(i % 16 > 8);
+        vm.note_on(36 + (i * 7 % 48) as u8, 0.8);
+        vm.note_off(36 + (i.saturating_sub(2) * 7 % 48) as u8);
+        if i == 200 {
+            vm.panic();
+        }
+        for _ in 0..480 {
+            let (l, r) = black_box(vm.render_next());
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+    }
+    assert_eq!((ALLOCATIONS.get() - allocated, LIVE_BYTES.get() - held), (0, 0));
+    assert!(peak > 0.01 && done.len() > 20, "{peak}, {} came back", done.len());
 }
 
 /// Mouths walk, folds swing and notes bend in the callback; prints what a
