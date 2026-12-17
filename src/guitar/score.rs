@@ -563,6 +563,37 @@ impl GuitarScore {
         (self.tuning[s] + self.capo).round() as i32
     }
 
+    /// How it stands before a token, for `heard_since`.
+    pub fn mark(&self) -> (usize, [Option<f32>; STRINGS]) {
+        (self.events.len(), self.cur)
+    }
+
+    /// What was played since: how hard, and the pitches it began with as MIDI
+    /// notes, low to high. None for a rest, a damp, a dead note or a harmonic.
+    pub fn heard_since(&self, (from, mut frets): (usize, [Option<f32>; STRINGS])) -> Option<(f32, Vec<f64>)> {
+        let mut heard = [None; STRINGS];
+        let mut first = None;
+        for (_, _, e) in &self.events[from..] {
+            match e {
+                GtrEvent::Fret { s, fret, .. } => frets[*s as usize] = Some(*fret).filter(|f| *f >= 0.0),
+                GtrEvent::Pluck { s, vel, dead: false, harm: None, .. } => {
+                    let s = *s as usize;
+                    heard[s] = heard[s].or(frets[s]);
+                    first = first.or(Some(*vel));
+                }
+                GtrEvent::Strum { frets: all, vel, chuck: false, .. } => {
+                    (0..STRINGS).for_each(|s| heard[s] = heard[s].or(all[s]));
+                    first = first.or(Some(*vel));
+                }
+                _ => {}
+            }
+        }
+        let strings = heard.iter().zip(self.tuning).filter_map(|(f, open)| Some((open + self.capo + (*f)?) as f64));
+        let mut pitches: Vec<f64> = strings.collect();
+        pitches.sort_by(f64::total_cmp);
+        first.filter(|_| !pitches.is_empty()).map(|vel| (vel, pitches))
+    }
+
     fn push(&mut self, beat: f64, order: u8, ev: GtrEvent) -> usize {
         self.events.push((beat.max(0.0), order, ev));
         self.events.len() - 1

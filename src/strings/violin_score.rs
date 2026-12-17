@@ -388,6 +388,32 @@ impl ViolinScore {
         self.players.map_or(true, |n| n == 1)
     }
 
+    /// How it stands before a token, for `heard_since`.
+    pub fn mark(&self) -> usize {
+        self.events.len()
+    }
+
+    /// What was played since: how hard, and the pitches it began with as MIDI
+    /// notes, low to high. None for a rest, a damp or a harmonic.
+    pub fn heard_since(&self, from: usize) -> Option<(f32, Vec<f64>)> {
+        let (mut first, mut pitches) = (None, Vec::new());
+        for (_, order, e) in &self.events[from..] {
+            match e {
+                VlnEvent::Desks { notes, vel, harmonic: None, .. } => {
+                    first = Some(*vel);
+                    pitches.extend(notes.iter().map(|n| n.midi as f64));
+                }
+                VlnEvent::Finger { s, stop, harmonic: None, .. } if *order == O_FINGER => {
+                    pitches.push((self.tuning[*s as usize] + stop.unwrap_or(0.0)) as f64);
+                }
+                VlnEvent::Bow { vel, .. } | VlnEvent::Pizz { vel, .. } => first = Some(*vel),
+                _ => {}
+            }
+        }
+        pitches.sort_by(f64::total_cmp);
+        first.filter(|_| !pitches.is_empty()).map(|vel| (vel, pitches))
+    }
+
     /// The notes of one token as a section takes them.
     fn desk_notes(&self, specs: &[NoteSpec]) -> Result<Vec<DeskNote>, String> {
         let low = self.tuning.iter().cloned().fold(f32::INFINITY, f32::min);

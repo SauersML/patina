@@ -4041,19 +4041,23 @@ fn parse_song_pass(
                         // A guitar track's tokens: guitar/score.rs
                         if let Some(g) = guitar {
                             let ctx = crate::guitar::score::Ctx { vel, len, swing };
+                            let before = places.on.then(|| guitars[g].2.mark());
                             track_beat += guitars[g]
                                 .2
                                 .token(&token, track_beat, ctx)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                            places.played(before.and_then(|b| guitars[g].2.heard_since(b)));
                             continue;
                         }
                         // A violin track's tokens: strings/violin_score.rs
                         if let Some(v) = violin {
                             let ctx = crate::strings::violin_score::Ctx { vel, len, swing };
+                            let before = places.on.then(|| violins[v].2.mark());
                             track_beat += violins[v]
                                 .2
                                 .token(&token, track_beat, ctx)
                                 .map_err(|m| err(format!("token '{}': {}", token, m)))?;
+                            places.played(before.and_then(|b| violins[v].2.heard_since(b)));
                             continue;
                         }
                         // A slice track's picks: `7`, `7r`, `7+3`, `[2 9]:0.5`

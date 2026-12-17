@@ -243,6 +243,11 @@ fn accidentals(text: &str) -> (bool, bool) {
     (has(b'#'), has(b'b'))
 }
 
+/// The MIDI note a player reads in a chord: `E4` in `E4>D4`.
+pub(super) fn key_at(name: &str) -> Option<f64> {
+    note_from_text(&name[..pitch_at(name)?]).ok()
+}
+
 /// The length of the pitch `text` starts with: `E4` in `E4h7`.
 fn pitch_at(text: &str) -> Option<usize> {
     let letter = text.starts_with(|c: char| matches!(c.to_ascii_uppercase(), 'A'..='G'));

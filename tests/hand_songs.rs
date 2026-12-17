@@ -58,7 +58,7 @@ fn key_near(hand: &Hand, i: usize) -> i32 {
     let step = &hand.steps[i];
     let near = |k: &usize| hand.steps[*k].part == step.part;
     let key = |k: usize| match &hand.steps[k].what {
-        What::Notes { pitches, .. } => pitches.first().map(|p| p.round() as i32),
+        What::Notes { pitches, .. } | What::Played { pitches, .. } => pitches.first().map(|p| p.round() as i32),
         _ => None,
     };
     let before = (0..=i).rev().take_while(near).find_map(key);
@@ -100,7 +100,7 @@ fn edits(hand: &Hand, i: usize) -> Vec<(&'static str, Edit, Turn)> {
     all.push(("longer", Edit::Longer(0.25), Box::new(turned)));
     all.push(("shorter", Edit::Longer(-length / 2.0), Box::new(turned)));
     let (notes, vel) = match &step.what {
-        What::Notes { pitches, vel, .. } => (pitches.len(), *vel),
+        What::Notes { pitches, vel, .. } | What::Played { pitches, vel } => (pitches.len(), *vel),
         _ => (1, 0.8),
     };
     all.push(("velocity", Edit::Velocity(0.35), Box::new(move |_| Some(Edit::Velocity(vel)))));
