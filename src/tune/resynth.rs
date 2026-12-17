@@ -366,7 +366,7 @@ fn align_to_closures(x: &[f32], ms: &mut [f64], rate: f32) {
 /// in samples; slope 1 outside its knots.
 #[derive(Clone, Debug, Default)]
 pub struct TimeMap {
-    /// (output, take) knots, both increasing.
+    /// (output, take) knots, both increasing; two at one output time are a cut.
     pub knots: Vec<(f64, f64)>,
 }
 
