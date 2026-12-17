@@ -137,12 +137,17 @@ impl Hand {
             return self.set_level(i, to);
         }
         let refused = |why| Refused { line: self.line(i), why };
-        let copies = self.copies(i);
+        // (behind the last step there is one new note, whatever its copies do)
+        let behind = self.is_behind(i, edit);
+        let copies = if behind { vec![i] } else { self.copies(i) };
         let (edit, splices) = self.splices(i, &copies, edit).map_err(refused)?;
         let splices = tidy(splices);
         let text = put(&self.text, &splices).ok_or_else(|| refused(Why::Elsewhere))?;
         let hand = Self::read(&text, self.folder.as_deref()).map_err(|said| refused(Why::Reader(said)))?;
-        let (steps, mut also) = self.check(&hand, i, &copies, edit).map_err(refused)?;
+        let (steps, mut also) = self.check(&hand, i, &copies, edit).map_err(|why| match why {
+            Why::Elsewhere if behind && self.copies(i).len() > 1 => refused(Why::Phrase),
+            why => refused(why),
+        })?;
         let pitches = matches!(edit, Edit::Pitch { .. } | Edit::Note { .. } | Edit::Out { .. });
         if pitches && matches!(self.steps[i].by, By::Guitar | By::Violin) {
             also.push(Also::Strings);

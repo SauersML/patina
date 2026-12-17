@@ -3,6 +3,7 @@
 //   C4:1 R:4 D4:1     E4 in the rest      C4:1 R:1 E4:0.5 R:2.5 D4:1
 //   C4:1 >8 D4:1      before a `>`        C4:1 >2 E4:0.5 >8 D4:1
 //   C4:1 D4:1         behind the last     C4:1 D4:1 R:2 E4:0.5
+//   (C4:1 D4:1)x8     and behind a repeat (C4:1 D4:1)x8 E4:0.5
 //
 // A new note takes its time from the rest it begins in, and ends with it at
 // the latest. One that is taken out gives its time to the rests beside it on
@@ -37,6 +38,15 @@ impl Hand {
         step.by != By::Lane && ((step.what == What::Seek && step.end > step.beat) || self.is_pause(i))
     }
 
+    /// Whether the new note `edit` comes after everything on its track, of
+    /// which `i` is the last step.
+    pub(super) fn is_behind(&self, i: usize, edit: Edit) -> bool {
+        let Edit::Note { after, .. } = edit else { return false };
+        let step = &self.steps[i];
+        let is_last = self.steps.get(i + 1).map_or(true, |next| next.part != step.part);
+        is_last && after > step.end - step.beat - SAME
+    }
+
     /// The new note `edit` in step `i` and its copies, as long as there is
     /// room for it.
     pub(super) fn new_note(&self, i: usize, edit: Edit) -> Result<(Edit, Vec<Splice>), Why> {
@@ -44,8 +54,7 @@ impl Hand {
         let step = &self.steps[i];
         let Place { from, to } = step.place;
         let all = step.end - step.beat;
-        let is_last = self.steps.get(i + 1).map_or(true, |next| next.part != step.part);
-        let behind = is_last && after > all - SAME;
+        let behind = self.is_behind(i, edit);
         if step.by == By::Lane || !(behind || self.is_room(i)) {
             return Err(Why::NoRest);
         }
@@ -64,7 +73,7 @@ impl Hand {
         }
         let left = room - beats;
 
-        let line = strip_comment(self.line_around(from));
+        let line = strip_comment(self.line_around(from)).trim_end();
         let name = named(step.by, key - step.higher, self.name_near(i), line)?;
         let mut note = format!("{name}:{}", number(beats));
         if let Some(level) = level {
@@ -79,7 +88,9 @@ impl Hand {
                 By::Violin | By::Section => format!(" >{}", number(step.beat + after)),
                 _ => format!(" R:{}", number(lead)),
             };
-            vec![insert(to, format!("{way} {note}"))]
+            // (at the end of the line: the last step may be in a repeat)
+            let end = line.as_ptr() as usize - self.text.as_ptr() as usize + line.len();
+            vec![insert(end, format!("{way} {note}"))]
         } else if step.what == What::Seek {
             let way = match seek_by(written, after - all) {
                 _ if lead < NONE => String::new(),

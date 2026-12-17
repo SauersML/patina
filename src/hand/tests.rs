@@ -88,9 +88,16 @@ fn a_new_note_takes_its_time_from_the_rest() {
         ("C4:1 D4:1", "D4:1", new(1.0, 1.0, 64), "C4:1 D4:1 E4:1"),
         ("C4:1 R:1", "R:1", new(2.0, 1.0, 64), "C4:1 R:1 R:1 E4:1"),
     ] {
-        let song = |line: &str| format!("track a  # C4\n   {line}   # C4:1 R:1\n\n# the end\n");
+        let song = |line: &str| format!("track a  # C4\n   {line}   # C4:1 R:1\n\n# the end\ntrack z\nC2\n");
         assert_eq!(edited(&song(line), token, 0, edit), Ok(song(then)), "{line}: {token} {edit:?}");
     }
+    // the last note is in a repeat, or in a phrase that is played twice
+    let hand = read("track a\n(C4:1 D4:1)x2  # twice\ntrack z\nC2\n").unwrap();
+    let moved = hand.edit(3, new(2.0, 1.0, 64)).unwrap();
+    assert_eq!(moved.hand.text, "track a\n(C4:1 D4:1)x2 R:1 E4:1  # twice\ntrack z\nC2\n");
+    assert_eq!(moved.steps, [5]);
+    let hand = read("phrase p\nC4:1\ntrack a\np p").unwrap();
+    assert_eq!(hand.edit(1, new(1.0, 1.0, 64)).err().map(|e| e.why), Some(Why::Phrase));
     let level = Edit::Note { after: 1.0, beats: 0.5, key: 64, level: Some(0.3) };
     for (played, nth, edit, then) in [
         ("p p+5", 1, new(1.0, 0.5, 69), "C4:1 R:1 E4:0.5 R:1.5"),
@@ -156,7 +163,7 @@ fn a_note_taken_out_gives_its_time_back() {
         ("C4:1 E4:0.5 R:2.5 D4:1", "E4:0.5", Edit::Longer(-0.5), "C4:1 R:3 D4:1"),
         ("C4:1 E4:0.5 R:2.5 D4:1", "E4:0.5", Edit::Longer(-9.0), "C4:1 R:3 D4:1"),
     ] {
-        let song = |line: &str| format!("track a  # C4\n   {line}   # C4:1 R:1\n\n# the end\n");
+        let song = |line: &str| format!("track a  # C4\n   {line}   # C4:1 R:1\n\n# the end\ntrack z\nC2\n");
         assert_eq!(edited(&song(line), token, 0, edit), Ok(song(then)), "{line}: {token} {edit:?}");
     }
     // a rest on another line stays there
@@ -283,6 +290,7 @@ fn what_cannot_be_moved_says_why() {
         ("track a\nC4:1 R:4", "R:4", new(1.0, 1.0, 128), "line 2: that is off the keyboard"),
         ("track g guitar\nE4:1 R:4", "R:4", new(1.0, 1.0, 88), "line 2: that is off the keyboard"),
         ("track a\nC4 R", "R", Out { note: None }, "line 2: there is nothing here"),
+        ("track a\nC4 R", "C4", Out { note: None }, "line 2: then the song would say: song contains no events"),
         ("track a\n[C4 E4]", "[C4 E4]", Out { note: Some(2) }, "line 2: there is nothing here"),
         ("track k kit=909\nBD=x...", "BD=x...", Out { note: None }, "line 2: this hit is one character"),
         ("track k kit=909\nBD SD", "BD", up, "line 2: a drum hit or a slice has no pitch"),
