@@ -54,36 +54,43 @@ impl Past {
 
     /// The text with the fewest changes from there to `file`, and of those the
     /// last. None: the file has another song than any of them.
+    ///
+    /// Lines and words are counted, however long they are: a note that somebody
+    /// tried and took back may look more like the new one than the note that
+    /// stands there, and who saved the new one has never seen it.
     pub fn closest(&self, file: &str) -> Option<(Knew, String)> {
         let mut has = vec![0u32; self.lines.len()];
         for n in file.split_inclusive('\n').filter_map(|line| self.numbers.get(line)) {
             has[*n as usize] += 1;
         }
-        // How long the lines are that only one of the two has
+        // How many lines a text shares with the file, and how long those are
         let mut left = has.clone();
-        let mut far = Vec::new();
-        for (_, text) in &self.texts {
-            let (mut long, mut same) = (0, 0);
+        let mut shares = |text: &[u32]| {
+            let (mut same, mut long) = (0, 0);
             for n in text.iter().map(|n| *n as usize) {
-                long += self.lines[n].len();
                 if left[n] > 0 {
                     left[n] -= 1;
-                    same += self.lines[n].len();
+                    same += 1;
+                    long += self.lines[n].len();
                 }
             }
             text.iter().for_each(|n| left[*n as usize] = has[*n as usize]);
-            far.push(long + file.len() - 2 * same);
-        }
+            (same, long)
+        };
+        let lines = file.split_inclusive('\n').count();
+        let far: Vec<usize> = self.texts.iter().map(|(_, text)| text.len() + lines - 2 * shares(text).0).collect();
         let least = *far.iter().min()?;
         let near = || self.texts.iter().zip(&far).rev().filter(|(_, far)| **far == least).map(|(text, _)| text);
-        let differs = |text: &str| words::differences(text, file).iter().map(words::size).sum::<usize>();
-        // With hardly a line in common, the closest would only be the shortest
-        let last = self.text(&near().next()?.1);
+        // With hardly anything in common, the closest would only be the shortest
+        let (_, last) = near().next()?;
+        let (_, same) = shares(last);
+        let last = self.text(last);
         let both = last.len() + file.len();
-        if least * 4 > both * 3 && differs(&last) * 2 > both {
+        let differs = || words::differences(&last, file).iter().map(words::size).sum::<usize>();
+        if same * 8 < both && differs() * 2 > both {
             return None;
         }
         // Words decide where whole lines don't
-        near().map(|(knew, text)| (knew.clone(), self.text(text))).min_by_key(|(_, text)| differs(text))
+        near().map(|(knew, text)| (knew.clone(), self.text(text))).min_by_key(|(_, text)| words::far(text, file))
     }
 }

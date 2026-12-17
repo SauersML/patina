@@ -393,6 +393,52 @@ fn an_old_copy_saved_again_changes_nothing() {
     }
 }
 
+/// A hand tries another note, and may take it back. What somebody saves then belongs to the
+/// note that stands there, however much more the other one looks like theirs.
+#[test]
+fn a_note_that_was_only_tried_is_nobodys_beginning() {
+    for (stands, tried, saved) in [("A3", "E4", "C4"), ("A#3", "A3", "C4"), ("C4", "E4", "E5"), ("C4", "A3", "C6")] {
+        let text = BASS.replace("C4", stands);
+        let theirs = BASS.replace("C4", saved);
+        for back in [true, false] {
+            let mut song = open("a.1", &text);
+            change(&mut song, stands, tried);
+            assert!(song.save().is_some());
+            if back {
+                song.undo().unwrap();
+                assert_eq!(song.save(), Some(text.as_str()));
+            }
+            song.outside(&theirs).unwrap().unwrap();
+            assert_eq!(song.text(), theirs, "{stands} {tried} {saved} {back}");
+            assert!(song.aside().is_empty());
+        }
+    }
+}
+
+/// But what has two notes as they once were comes from there, and takes neither back. In a
+/// drum row that goes for every step.
+#[test]
+fn what_has_more_of_an_old_copy_is_one() {
+    for (text, now, saved, then) in [
+        (["C4", "D4"], ["E4", "G4"], "C4:1 D4 B4\n", "E4:1 G4 B4\n"),
+        (["x.......", "...."], ["x.x.....", "o..."], "BD=x.....x. SD=....\n", "BD=x.x...x. SD=o...\n"),
+    ] {
+        let line = |notes: [&str; 2]| match notes[0].len() {
+            2 => format!("{}:1 {}\n", notes[0], notes[1]),
+            _ => format!("BD={} SD={}\n", notes[0], notes[1]),
+        };
+        let mut song = open("a.1", &format!("track a\n{}", line(text)));
+        for both in [[now[0], text[1]], now] {
+            let old = song.text().to_string();
+            change(&mut song, &old, &format!("track a\n{}", line(both)));
+            assert!(song.save().is_some());
+        }
+        song.outside(&format!("track a\n{saved}")).unwrap().unwrap();
+        assert_eq!(song.text(), format!("track a\n{then}"));
+        assert!(song.aside().is_empty());
+    }
+}
+
 /// The same idea as somebody else had for a moment: what was never in the
 /// file is nobody's old copy, so it's an edit like any other.
 #[test]

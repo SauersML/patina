@@ -159,6 +159,33 @@ fn in_a_line(at: usize, old: &str, new: &str, all: &mut Vec<Change>) {
     all.append(&mut found);
 }
 
+/// How many words only one of the two texts has. A long one counts like a short one, and
+/// C4 is as far from A3 as from E4. In a drum row every step is a word.
+pub(super) fn far(old: &str, new: &str) -> usize {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let differ = |(x, y): (Range<usize>, Range<usize>)| {
+        if x.len() == y.len() {
+            a[x].iter().zip(&b[y]).map(|(old, new)| far_in_a_line(old, new)).sum::<usize>()
+        } else {
+            far_in_a_line(&a[x].concat(), &b[y].concat())
+        }
+    };
+    compare(&a, &b).into_iter().map(differ).sum()
+}
+
+fn far_in_a_line(old: &str, new: &str) -> usize {
+    let (a, b) = (words(old), words(new));
+    let differ = |(x, y): (Range<usize>, Range<usize>)| {
+        let (start, both) = (length(&a[..x.start]), x.len() + y.len());
+        let (was, is) = (a[x].concat(), b[y].concat());
+        if steps(old, &(start..start + was.len()), &is) {
+            return 2 * was.chars().zip(is.chars()).filter(|(a, b)| a != b).count();
+        }
+        both
+    };
+    compare(&a, &b).into_iter().map(differ).sum()
+}
+
 /// How much a change changes.
 pub(super) fn size((range, new): &Change) -> usize {
     range.len() + new.len()
