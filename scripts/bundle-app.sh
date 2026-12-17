@@ -80,7 +80,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>What you sing becomes notes in the song. Patina listens only while you sing with Tab, and keeps no recording.</string>
+	<string>What you sing becomes notes in the song. Patina listens only while you sing with Tab, and keeps no recording. If your sound output has inputs too, macOS may ask as soon as Patina plays.</string>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
 		<dict>

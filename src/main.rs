@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 mod finder;
 mod outlet;
+#[cfg(target_os = "macos")]
+mod ports;
 
 use outlet::{Outlet, Over, Word};
 use patina::ferry::Ferry;
@@ -45,6 +47,7 @@ impl eframe::App for SynthApp {
                 self.ui.move_notes_to(booth);
             }
             self.ui.set_sound_missing(self.sound.is_missing());
+            self.ui.set_asked(self.sound.is_asked());
             self.scanned_at = Instant::now();
         }
         // Keep ticking even when the panel is idle so a hot-plugged keyboard
@@ -280,13 +283,26 @@ struct Output {
 impl Output {
     fn find() -> Result<Self, Box<dyn std::error::Error>> {
         let device = cpal::default_host().default_output_device().ok_or("there is no output")?;
-        let config = output_config(&device).ok_or("there is no output that can be used")?;
+        let config = takes(&device).and_then(output_config).ok_or("there is no output that can be used")?;
         Ok(Self { device, config })
     }
 
     fn rate(&self) -> f32 {
         self.config.sample_rate().0 as f32
     }
+}
+
+/// Will macOS ask for the microphone as soon as somebody plays? The output has inputs too,
+/// and nobody has said yet whether Patina may listen.
+#[cfg(target_os = "macos")]
+fn is_asked_about() -> bool {
+    use patina::sing::leave::{to_listen, Leave};
+    to_listen() == Leave::Open && ports::hears()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_asked_about() -> bool {
+    false
 }
 
 /// The sound output and all that plays on it. The window opens without one,
@@ -296,6 +312,8 @@ struct Sound {
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
     outlet: Option<Outlet>,
+    /// Opening it makes macOS ask for the microphone.
+    asks: Arc<AtomicBool>,
     /// The output it plays on.
     on: String,
     pulse: Pulse,
@@ -415,6 +433,11 @@ impl Sound {
         self.outlet.as_ref().is_none_or(Outlet::is_late)
     }
 
+    /// It is missing because macOS waits for an answer.
+    fn is_asked(&self) -> bool {
+        self.outlet.as_ref().is_some_and(Outlet::is_late) && self.asks.load(Ordering::Relaxed)
+    }
+
     /// Has the system chosen another output, headphones just plugged in? On
     /// Windows a stream stays where it was opened; on a Mac, and with a sound
     /// server on Linux, it moves by itself.
@@ -484,7 +507,13 @@ impl Sound {
             rate: self.rate,
             speaker,
         };
-        self.outlet = Some(Outlet::open(move |over| programme.play_on(&output, over)));
+        // (looked up on that thread too: here nothing waits for the system)
+        self.asks = Arc::default();
+        let asks = Arc::clone(&self.asks);
+        self.outlet = Some(Outlet::open(move |over| {
+            asks.store(is_asked_about(), Ordering::Relaxed);
+            programme.play_on(&output, over)
+        }));
     }
 }
 
@@ -723,6 +752,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
         bell: Arc::clone(&doorbell),
         outlet: None,
+        asks: Arc::default(),
         on: String::new(),
         pulse: Pulse::default(),
         rate,
@@ -963,11 +993,25 @@ fn write_data<T>(
     bell.ring(&vm, seen, peak > AUDIBLE);
 }
 
+/// What an output takes. (cpal would open it to say that, and a Mac may ask its owner for the
+/// microphone first.)
+#[cfg(target_os = "macos")]
+fn takes(_: &cpal::Device) -> Option<impl Iterator<Item = cpal::SupportedStreamConfigRange>> {
+    ports::takes().map(Vec::into_iter)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn takes(device: &cpal::Device) -> Option<impl Iterator<Item = cpal::SupportedStreamConfigRange>> {
+    device.supported_output_configs().ok()
+}
+
 /// The device configuration to open, of those in a sample format the app can
 /// write: stereo before more channels before mono, then 48 kHz, 44.1 kHz or
 /// the supported rate nearest 48, then the better format. (ALSA lists a
 /// device's mono configuration first.)
-fn output_config(device: &cpal::Device) -> Option<cpal::SupportedStreamConfig> {
+fn output_config(
+    ranges: impl Iterator<Item = cpal::SupportedStreamConfigRange>,
+) -> Option<cpal::SupportedStreamConfig> {
     const FORMATS: [SampleFormat; 6] = [
         SampleFormat::F32,
         SampleFormat::I32,
@@ -976,9 +1020,7 @@ fn output_config(device: &cpal::Device) -> Option<cpal::SupportedStreamConfig> {
         SampleFormat::I8,
         SampleFormat::U8,
     ];
-    device
-        .supported_output_configs()
-        .ok()?
+    ranges
         .filter_map(|range| {
             let format = FORMATS.iter().position(|f| *f == range.sample_format())?;
             let layout = match range.channels() {
@@ -1664,6 +1706,7 @@ mod tests {
             osc: None,
             bell: Arc::default(),
             outlet: None,
+            asks: Arc::default(),
             on: String::new(),
             pulse: Pulse::default(),
             rate: 48_000.0,
@@ -1674,6 +1717,22 @@ mod tests {
             missed: 0,
             why: String::new(),
         }
+    }
+
+    #[test]
+    fn an_output_plays_in_stereo_at_a_rate_songs_are_made_for() {
+        use cpal::{SampleRate, SupportedBufferSize, SupportedStreamConfigRange};
+        let best = |outs: &[(u16, u32)]| {
+            let range = |&(channels, rate): &(u16, u32)| {
+                let rate = SampleRate(rate);
+                SupportedStreamConfigRange::new(channels, rate, rate, SupportedBufferSize::Unknown, super::SampleFormat::F32)
+            };
+            super::output_config(outs.iter().map(range)).map(|config| (config.channels(), config.sample_rate().0))
+        };
+        assert_eq!(best(&[(2, 44_100), (2, 48_000), (2, 96_000)]), Some((2, 48_000)));
+        assert_eq!(best(&[(8, 48_000), (2, 44_100)]), Some((2, 44_100)));
+        assert_eq!(best(&[(1, 24_000)]), Some((1, 24_000)));
+        assert_eq!(best(&[]), None);
     }
 
     /// A Mac may ask for the microphone before an output opens, and the question can stand
@@ -1693,12 +1752,17 @@ mod tests {
             assert!(sound.look().is_none() && sound.on.is_empty() && sound.missed == 0);
             assert!(sound.voice_manager.lock().nobody_listens);
         }
+        // Then the window says whose answer it waits for
+        sound.asks.store(true, Ordering::Relaxed);
+        assert!(!sound.is_asked(), "it has only just been asked");
+        std::thread::sleep(Outlet::PATIENCE);
+        assert!(sound.is_missing() && sound.is_asked());
         answer.send(()).unwrap();
         let plays = (0..1000).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
             sound.look().is_none() && sound.on == "an interface"
         });
-        assert!(plays && !sound.is_missing());
+        assert!(plays && !sound.is_missing() && !sound.is_asked());
     }
 
     /// A song that comes into an open window: what was heard before is gone, the song is
@@ -1733,8 +1797,9 @@ mod tests {
             ..Default::default()
         };
         let ctx = egui::Context::default();
-        let mut says = |words: &[&str], missing: bool| {
+        let mut says = |words: &[&str], missing: bool, asked: bool| {
             ui.set_sound_missing(missing);
+            ui.set_asked(asked);
             // (a note is measured in one frame and drawn in the next)
             let drawn = (0..2).map(|_| ctx.run(input.clone(), |ctx| ui.update(ctx))).last().unwrap();
             let is_there = |word: &&str| {
@@ -1745,11 +1810,12 @@ mod tests {
             };
             words.iter().map(is_there).collect::<Vec<_>>()
         };
-        assert_eq!(says(&["Space", "Loudness"], false), [true, false], "the panel is still there");
+        assert_eq!(says(&["Space", "Loudness"], false, false), [true, false], "the panel is still there");
         // Space would play it, and nobody would hear why nothing plays
-        assert_eq!(says(&["Space", "No sound output"], false), [true, false]);
-        assert_eq!(says(&["Space", "No sound output"], true), [true, true]);
-        assert_eq!(says(&["Space", "No sound output"], false), [true, false]);
+        assert_eq!(says(&["Space", "No sound output"], false, false), [true, false]);
+        assert_eq!(says(&["Space", "No sound output"], true, false), [true, true]);
+        assert_eq!(says(&["macOS is asking", "No sound output"], true, true), [true, false]);
+        assert_eq!(says(&["macOS is asking", "No sound output"], false, false), [false, false]);
         drop(sound);
         std::fs::remove_dir_all(&dir).unwrap();
     }
