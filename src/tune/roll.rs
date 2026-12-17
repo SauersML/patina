@@ -196,7 +196,7 @@ impl Take {
             req.edits.iter().any(|(s, _)| matches!(s, Select::Some(_)) && s.has(k + 1, n))
         };
         self.own = self.an.notes.iter().enumerate().map(named).collect();
-        self.map = time_map(&self.an, &plans, 1.0);
+        self.map = time_map(&self.an.notes, &plans, 1.0);
         let changed = cut || plans != self.plans;
         (self.req, self.plans, self.target) = (req, plans, target);
         Ok(changed)

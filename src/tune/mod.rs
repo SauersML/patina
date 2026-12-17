@@ -636,8 +636,6 @@ const STRETCH: f64 = 1.5;
 /// What is sung right before a note keeps its own time, up to this long: its
 /// consonant, seconds.
 const CONSONANT: f64 = 0.12;
-/// A frame's level is that of the 20 ms around it, seconds.
-const LEVEL_S: f64 = 0.02;
 /// No note is planned shorter than this, seconds.
 const SHORTEST: f64 = 0.03;
 
@@ -893,17 +891,8 @@ pub fn plan(
     (plans, warnings)
 }
 
-/// The middle of the quietest 20 ms between two times of the take.
-fn quietest(track: &PitchTrack, from: f64, to: f64) -> f64 {
-    let frame = |t: f64| t / track.hop;
-    let frames = frame(from + 0.5 * LEVEL_S).ceil() as usize..=frame(to - 0.5 * LEVEL_S) as usize;
-    let quiet = frames.min_by(|&i, &j| track.level_db[i].total_cmp(&track.level_db[j]));
-    quiet.map_or(0.5 * (from + to), |j| j as f64 * track.hop)
-}
-
 /// The time map a plan asks for (seconds on both sides), as sample knots.
-fn time_map(an: &Analysis, plans: &[Plan], rate: f64) -> TimeMap {
-    let notes = &an.notes;
+fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
     let moved = notes
         .iter()
         .zip(plans)
@@ -923,18 +912,10 @@ fn time_map(an: &Analysis, plans: &[Plan], rate: f64) -> TimeMap {
     for (k, (n, p)) in notes.iter().zip(plans).enumerate() {
         // the consonant before an unjoined note keeps its own time
         if k > 0 && !n.joined {
-            let (from, out) = (notes[k - 1].end, plans[k - 1].out_end);
-            let gap_in = n.start - from;
-            let gap_out = p.out_start - out;
+            let gap_in = n.start - notes[k - 1].end;
+            let gap_out = p.out_start - plans[k - 1].out_end;
             let c = CONSONANT.min(gap_in).min(gap_out);
-            if gap_out > gap_in && (LEVEL_S..CONSONANT + LEVEL_S).contains(&gap_in) {
-                // hardly more than a consonant, and longer now: the middle of its
-                // quietest 20 ms waits, where a grain reads nothing else
-                let t = quietest(&an.track, from, n.start);
-                let (a, b) = (t - 0.25 * LEVEL_S, t + 0.25 * LEVEL_S);
-                push(out + a - from, a, &mut knots);
-                push(p.out_start - (n.start - b), b, &mut knots);
-            } else if c > 0.005 {
+            if c > 0.005 {
                 push(p.out_start - c, n.start - c, &mut knots);
             }
         }
@@ -1202,7 +1183,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
     };
     let mono = mono_of(left, right);
     let marks: Vec<Mark> = resynth::marks(&mono, an.rate as f32, &f0_at, &runs_s);
-    let map = time_map(an, plans, rate);
+    let map = time_map(&an.notes, plans, rate);
     let lead = (-map.to_out(0.0)).round().max(0.0);
     let out_len = (lead + map.to_out(left.len() as f64)).round().max(0.0) as usize;
     let from_lead = TimeMap {
@@ -1956,29 +1937,6 @@ mod tests {
         let plans = &song.vocals[0].result.as_ref().unwrap().corrected.plans;
         assert!(near(plans[0].out_start, 0.25), "{:?}", plans);
         let _ = std::fs::remove_file(&path);
-    }
-
-    #[test]
-    fn a_short_pause_that_gets_longer_keeps_its_consonant() {
-        // 100 ms between two notes, a "t" 35 ms before the second
-        let rate = 24000.0;
-        let len = |secs: f64| (secs * rate as f64).round() as usize;
-        let mut rng = crate::rng::Rng::new(3);
-        let mut x = sing(&|_| 6000.0, 0.5, rate);
-        x.extend(vec![0.0f32; len(0.1)]);
-        x[len(0.565)..len(0.585)].iter_mut().for_each(|x| *x = 0.1 * rng.bipolar());
-        x.extend(sing(&|_| 6000.0, 0.6, rate));
-        let an = analyze(&x, rate as u32);
-        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
-        for edit in ["1 shift=-0.4", "2 shift=0.4"] {
-            let mut req = Request::default();
-            req.read_line(edit).unwrap();
-            let (plans, _) = plan(&an, &req, &|_| 0.5);
-            let c = correct(&x, &x, &an, &plans);
-            let from = len(0.56 + plans[1].out_start - an.notes[1].start) + c.lead;
-            let far = x[len(0.56)..len(0.59)].iter().zip(&c.left[from..]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
-            assert!(far < 2e-3, "{}: {} apart", edit, far);
-        }
     }
 
     #[test]
