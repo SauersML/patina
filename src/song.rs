@@ -2928,6 +2928,7 @@ fn parse_song_pass(
                 let mut stage: Option<f32> = None;
                 let mut long_ring = false;
                 let mut light_stroke = false;
+                let mut hollow_body = false;
                 let mut gtr_capo: Option<u8> = None;
                 let mut raw_tune: Option<String> = None;
                 let mut gtr_grid: Option<f64> = None;
@@ -3229,6 +3230,11 @@ fn parse_song_pass(
                             return Err(err(format!("vln_stroke={v}: `light`, or leave it out")));
                         }
                         light_stroke = true;
+                    } else if let Some(v) = opt.strip_prefix("vln_body=") {
+                        if v != "hollow" {
+                            return Err(err(format!("vln_body={v}: `hollow`, or leave it out")));
+                        }
+                        hollow_body = true;
                     } else if let Some(v) = opt.strip_prefix("capo=") {
                         gtr_capo = Some(v.parse().ok().filter(|c| *c <= 12).ok_or_else(|| {
                             err(format!("capo={}: a fret 0-12", v))
@@ -3479,6 +3485,9 @@ fn parse_song_pass(
                 if long_ring && !matches!(bowed, Some(crate::strings::family::Family::Cello | crate::strings::family::Family::Bass)) {
                     return Err(err("vln_ring= belongs to a cello or contrabass track".into()));
                 }
+                if hollow_body && (vln_preset.is_some() || !matches!(bowed, Some(crate::strings::family::Family::Violin))) {
+                    return Err(err("vln_body= belongs to a plain violin track, not violin=".into()));
+                }
                 if light_stroke && (vln_preset.is_some() || bowed.is_none()) {
                     return Err(err("vln_stroke= belongs to a plain violin, viola, cello or contrabass track, not violin=".into()));
                 }
@@ -3558,6 +3567,7 @@ fn parse_song_pass(
                         width: stage.unwrap_or(0.5),
                         long_ring,
                         light_stroke,
+                        hollow_body,
                     }));
                 } else if let Some(preset) = vln_preset {
                     if inst_kind.is_some() {

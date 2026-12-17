@@ -115,6 +115,8 @@ pub struct SectionSpec {
     /// Whether the bow takes hold lightly (`vln_stroke=light`): less weight, a string
     /// that is slower to settle, and no swell into a soft note.
     pub light_stroke: bool,
+    /// A violin whose body gives little between its corpus modes and 1 kHz (`vln_body=hollow`).
+    pub hollow_body: bool,
 }
 
 impl SectionSpec {
@@ -151,9 +153,13 @@ fn envelope(f: Family, long: bool) -> [f32; 15] {
 /// Signature modes (Hz, Q, dB over the envelope). The violin's are the
 /// averages usually quoted for good instruments (Bissinger 2008; the solo
 /// model's body cites them too); the larger bodies' air and corpus modes are
-/// typical values from general knowledge.
-fn signature(f: Family) -> &'static [(f32, f32, f32)] {
+/// typical values from general knowledge. The crowd of overlapping modes begins
+/// above the last of them. On the violin that is right above the corpus modes: with
+/// two more here and the crowd from 970 Hz, 550 to 960 Hz came out 3.5 to 5 dB weaker
+/// than in four sets of recordings (two of the University of Iowa's, two of VSCO 2 CE).
+fn signature(f: Family, hollow: bool) -> &'static [(f32, f32, f32)] {
     match f {
+        Family::Violin if !hollow => &[(275.0, 12.0, 4.0), (405.0, 20.0, -4.0), (465.0, 18.0, 5.0), (535.0, 20.0, 5.0)],
         Family::Violin => &[(275.0, 12.0, 4.0), (405.0, 20.0, -4.0), (465.0, 18.0, 5.0), (535.0, 20.0, 5.0), (700.0, 16.0, 0.0), (850.0, 18.0, 0.0)],
         Family::Viola => &[(225.0, 12.0, 4.0), (330.0, 20.0, -3.0), (385.0, 18.0, 5.0), (445.0, 20.0, 4.0), (590.0, 16.0, 0.0), (720.0, 18.0, 0.0)],
         Family::Cello => &[(98.0, 11.0, 4.0), (145.0, 20.0, -3.0), (176.0, 18.0, 5.0), (203.0, 20.0, 4.0), (285.0, 16.0, 0.0), (360.0, 18.0, 0.0)],
@@ -222,7 +228,7 @@ impl Mode {
 fn build_body(modes: &mut [Mode], l: usize, spec: &SectionSpec, rng: &mut Rng, sr: f32) {
     let (fam, size) = (spec.family, spec.body_size as f32);
     let env = envelope(fam, spec.long_ring);
-    let sig = signature(fam);
+    let sig = signature(fam, spec.hollow_body);
     // one instrument is a few percent bigger, another a few percent brighter
     let scale = size * (1.0 + 0.035 * gauss(rng));
     let tilt = 1.2 * gauss(rng);
@@ -275,8 +281,9 @@ fn under(lane: Option<f32>, vel: f32) -> f32 {
 /// first, and the seconds in which that arrives, evenly. Fitted to the University of
 /// Iowa's single notes: a soft cello takes 0.15 to 0.28 s from -20 to -6 dB, a loud
 /// one up to 0.05; a contrabass 0.11 to 0.27 and 0.05 to 0.10; a soft violin 0.04 to
-/// 0.11. Their violist swells into every note, loud ones too; ours lies between its
-/// neighbours. After a short rest the last note still sounds, and less is held back.
+/// 0.11. Their violist takes up to 0.15 s into a soft note and 0.14 to 0.20 s into a
+/// loud one, which no other of them does; ours lies between its neighbours. After a
+/// short rest the last note still sounds, and less is held back.
 fn swell(fam: Family, vel: f32, secs: f32, rest: f32) -> (f32, f32) {
     let (held, long): (f32, f32) = match fam {
         Family::Violin => (0.75, 0.26),
@@ -1660,6 +1667,7 @@ mod tests {
                 width: 0.5,
                 long_ring: false,
                 light_stroke: false,
+                hollow_body: false,
             },
             SR,
         )

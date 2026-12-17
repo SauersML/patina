@@ -251,7 +251,7 @@ def song(path):
     for k,L in tracks().items():
         solo=k.startswith('s_'); d=k.split('_')[-1]; fam=FAM[d if d=='cb' else d[0]]; one=solo or k.startswith('q_')
         if solo and d[0]=='v': o.append(f"track {k} violin=strad vln_human=0.6 pan={SPAN[d]} eq_high=3 eq_high_freq=7000")
-        else: o.append(f"track {k} {fam} players={1 if one else PLAYERS[d]} stage={0 if one else .5} vln_human=0.45 pan={(SPAN if one else PAN)[d]}"+(' vln_ring=long' if fam in ('cello','contrabass') else '')+' vln_stroke=light'+(' eq_high=5 eq_high_freq=6500' if d[0]=='v' else ' eq_high=3 eq_high_freq=6000' if d[0]=='a' else ''))
+        else: o.append(f"track {k} {fam} players={1 if one else PLAYERS[d]} stage={0 if one else .5} vln_human=0.45 pan={(SPAN if one else PAN)[d]}"+(' vln_ring=long' if fam in ('cello','contrabass') else '')+' vln_stroke=light'+(' vln_body=hollow' if fam=='violin' else '')+(' eq_high=5 eq_high_freq=6500' if d[0]=='v' else ' eq_high=3 eq_high_freq=6000' if d[0]=='a' else ''))
         w=[]; prev=None
         for x in L: w.append(tok(x,prev,solo and d[0]=='v',fam)); prev=x['e']
         for i in range(0,len(w),6): o.append(' '.join(w[i:i+6]))
@@ -269,7 +269,7 @@ def song(path):
             if d!='cb': o.append(f'automate {k}.vln_mute'); o.append('0.55 >%.2f 0.55 0:9 >%.2f 0 0.35:3 >%.2f 0.35 0:4'%(Z('turn')-9,Z('inside')-2.5,Z('all')-3))
     # ---- wings that are strings: sixteen violins whispering a tremolo, each at its own speed (no desk, so the flock does not follow it)
     a,b,p0,p1=Z('inside')+.2,Z('all')-.2,Z('pour')+.3,Z('pour')+6.5
-    o.append('track wings violin players=16 stage=1 vln_human=0.8 vln_stroke=light vel=0.5 eq_low=-6 eq_low_freq=300'); m_=(a+b)/2
+    o.append('track wings violin players=16 stage=1 vln_human=0.8 vln_stroke=light vln_body=hollow vel=0.5 eq_low=-6 eq_low_freq=300'); m_=(a+b)/2
     o.append(f'>{a:.2f} [D5 E5 A5]:{m_-a:.2f}%t [D5 G5 A5]:{b-m_:.2f}%t >{p0:.2f} [A4 D5 A5]:{p1-p0:.2f}%t')
     o.append('automate wings.vln_dyn'); o.append(f'0 >{a:.2f} 0 0.34:{(m_-a):.2f} 0.22:1.5 0.42:{b-m_-2:.2f} 0:.4 >{p0:.2f} 0 0.5:1.2 0:{p1-p0-1.3:.2f}')
     # ---- air and wings: noise through a moving filter, two sides that never agree
