@@ -48,6 +48,7 @@ mod lines;
 mod page;
 mod past;
 mod sheet;
+mod since;
 pub mod wish;
 mod words;
 
@@ -544,6 +545,11 @@ impl Song {
             }
         }
         past
+    }
+
+    /// The text it began with.
+    fn began(&self) -> &str {
+        self.edits.first().map_or("", |edit| edit.brings.as_str())
     }
 
     /// Does the song remember the text with this `hash`? Without it nobody can tell
