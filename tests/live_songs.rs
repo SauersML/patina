@@ -478,6 +478,22 @@ fn a_text_that_was_never_in_the_file_is_no_old_copy() {
     assert_eq!(room.songs[0].aside().iter().map(|a| a.edit).collect::<Vec<_>>(), [edit]);
 }
 
+/// Two saves in one breath. When the first is looked at, the file says something
+/// else already, and whoever saved again has read that.
+#[test]
+fn a_second_save_right_after_the_first_takes_nothing_back() {
+    let mut room = Room::new(vec![open("a.1", BASS), open("b.1", BASS)], 1);
+    room.meet();
+    change(&mut room.songs[1], "C4", "E4");
+    room.meet();
+    let says = room.songs[0].save().unwrap().to_string();
+    room.songs[0].outside_before(&format!("# one\n{BASS}")).unwrap().unwrap();
+    room.songs[0].outside(&says.replace("D4", "F4")).unwrap().unwrap();
+    room.meet();
+    assert_eq!(room.text(), format!("# one\n{}", BASS.replace("C4", "E4").replace("D4", "F4")));
+    assert!(room.songs[0].aside().is_empty());
+}
+
 /// It has been saved so often since that whole copies of it all would be too
 /// much to keep.
 #[test]

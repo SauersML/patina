@@ -619,7 +619,7 @@ impl Host {
         if self.doubt.is_some() && self.tried.elapsed() > TRY_AGAIN {
             sheet.unread();
         }
-        if let Some(text) = sheet.look() {
+        if let Some((text, before)) = sheet.look() {
             let is_text = text.is_ok();
             let text = text.and_then(|text| self.can_be_read(&text).map(|()| text));
             self.tried = Instant::now();
@@ -632,12 +632,12 @@ impl Host {
                 return;
             }
             let mut room = self.inner.room.lock();
-            let before = room.broken.take();
+            let was = room.broken.take();
             room.broken = match text {
-                Ok(text) => take(&mut room, &mut self.old, text).err().map(|refused| refused.to_string()),
+                Ok(text) => take(&mut room, &mut self.old, text, before).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
-            let is_told = before.is_some() && before == room.broken;
+            let is_told = was.is_some() && was == room.broken;
             self.inner.send(&mut room);
             drop(room);
             if !is_told {
@@ -820,11 +820,13 @@ impl Host {
 
 /// Take what somebody has written in the file. An older text may be an old copy, so
 /// it does nothing. But whoever saves it in their own file twice wants it back.
-fn take(room: &mut Room, old: &mut Option<String>, text: String) -> Result<(), Refused> {
+fn take(room: &mut Room, old: &mut Option<String>, text: String, before: bool) -> Result<(), Refused> {
     let song = &mut room.song;
     let made = if old.as_ref() == Some(&text) {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
+    } else if before {
+        song.outside_before(&text)?
     } else {
         song.outside(&text)?
     };
