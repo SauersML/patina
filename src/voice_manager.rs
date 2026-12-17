@@ -1918,6 +1918,8 @@ const LIVE_CHANNELS: usize = 4;
 
 pub struct VoiceManager {
     pub voices: Vec<Voice>,
+    /// How many of them, from the last one back, are for held notes (`keep_for_held`).
+    for_held: usize,
     /// The rhythm section: 909-style analog drum boards sharing the
     /// chassis, the output bus, and the effects with the keyboard voices.
     /// This is board 0 on DRUM_CHANNEL: the live board (panel pads, MIDI
@@ -2119,6 +2121,7 @@ impl VoiceManager {
             voices: (0..num_voices)
                 .map(|i| Voice::new(sample_rate, i))
                 .collect(),
+            for_held: 0,
             drums: DrumMachine::new(sample_rate),
             kits: Vec::new(),
             vox: VoxBox::new(sample_rate),
@@ -2379,6 +2382,13 @@ impl VoiceManager {
             }
         }
         self.widen_solo();
+    }
+
+    /// The last `cards` cards are for held notes: a new note gets one of them only when
+    /// all that sounds is held, and takes over the card of a fading one before that.
+    /// (Fading notes are what a busy song has most of, and each costs as much as a held one.)
+    pub fn keep_for_held(&mut self, cards: usize) {
+        self.for_held = cards.min(self.voices.len());
     }
 
     /// Every track whose sound a new note cut because all the voice cards
@@ -3419,16 +3429,19 @@ impl VoiceManager {
             }
             // Prefer a fully idle voice, then the longest-releasing voice,
             // then steal the oldest held voice.
-            let idle = self.voices.iter().position(|v| !v.is_active());
+            // (Of the cards kept for held notes only when nothing is fading.)
+            let fading = self
+                .voices
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.is_active() && !v.is_held())
+                .min_by_key(|(_, v)| v.age())
+                .map(|(i, _)| i);
+            let sounding = self.voices.iter().filter(|v| v.is_active()).count();
+            let full = sounding >= self.voices.len() - self.for_held && fading.is_some();
+            let idle = self.voices.iter().position(|v| !v.is_active()).filter(|_| !full);
             let index = idle
-                .or_else(|| {
-                    self.voices
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, v)| !v.is_held())
-                        .min_by_key(|(_, v)| v.age())
-                        .map(|(i, _)| i)
-                })
+                .or(fading)
                 .or_else(|| {
                     self.voices
                         .iter()

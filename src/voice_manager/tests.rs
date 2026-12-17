@@ -2010,6 +2010,47 @@ fn a_stolen_note_is_recorded_once_per_track() {
     assert_eq!(tails, 1, "{s:?}");
 }
 
+/// Cards kept for held notes: fading notes never get one, and sound to the bit as on an
+/// engine without those cards. A chord that is held gets them all.
+#[test]
+fn some_cards_are_only_for_held_notes() {
+    let engine = |cards: usize, for_held: usize| {
+        let mut vm = VoiceManager::new(48000.0, cards);
+        vm.keep_for_held(for_held);
+        vm.set_release(2.0);
+        vm
+    };
+    let sounding = |vm: &VoiceManager| vm.voices.iter().filter(|v| v.is_active()).count();
+    let short_notes = |mut vm: VoiceManager| {
+        let (mut sound, mut most) = (Vec::new(), 0);
+        for note in 40..70 {
+            vm.note_on(note, 0.8);
+            sound.extend((0..300).map(|_| vm.render_next()));
+            vm.note_off(note);
+            sound.extend((0..100).map(|_| vm.render_next()));
+            most = most.max(sounding(&vm));
+        }
+        (sound, most)
+    };
+    let (few, kept, all) = (short_notes(engine(20, 0)), short_notes(engine(32, 12)), short_notes(engine(32, 0)));
+    assert_eq!((few.1, kept.1, all.1), (20, 20, 30));
+    assert!(few.0 == kept.0, "cards that nobody has been given are heard");
+    assert!(few.0 != all.0);
+
+    let mut vm = engine(32, 12);
+    for note in 40..70 {
+        vm.note_on(note, 0.8);
+        vm.render_next();
+    }
+    assert!(sounding(&vm) == 30 && vm.voice_steals().is_empty(), "{:?}", vm.voice_steals());
+    // The next one waits for no free card while one note is fading
+    vm.note_off(50);
+    vm.render_next();
+    vm.note_on(80, 0.8);
+    let cut: Vec<_> = vm.voice_steals().iter().map(|s| (s.held, s.tails)).collect();
+    assert_eq!((sounding(&vm), cut), (30, vec![(0, 1)]));
+}
+
 /// The tape deck's shared heads run out too, and say so.
 #[test]
 fn the_tape_deck_running_out_of_heads_is_recorded() {
