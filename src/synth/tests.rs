@@ -200,7 +200,7 @@ fn a_new_key_reaches_the_notes_before_it() {
 #[test]
 fn a_knob_turns_and_stops_at_its_ends() {
     let mut s = synth("loud = 0.5 0..1\nout = sine(pitch)*loud");
-    assert_eq!(s.synth().knobs, [Knob { name: "loud".into(), value: 0.5, lo: 0.0, hi: 1.0 }]);
+    assert_eq!(s.synth().knobs, [Knob { name: "loud".into(), value: 0.5, lo: 0.0, hi: 1.0, power: 0 }]);
     let half = rms(&play(&mut s, 500.0, 1e9, 0.2).iter().map(|x| x[0]).collect::<Vec<_>>()[4800..]);
     assert!(s.set_knob(0, 7.0) && !s.set_knob(1, 0.0));
     for _ in 0..9600 {
