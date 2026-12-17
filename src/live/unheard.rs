@@ -22,7 +22,7 @@ const FAR: usize = 4 * LATELY;
 const OLDER: usize = 8;
 /// An old file is compared with so many versions of the song, and then with all around the
 /// closest.
-const LOOKS: usize = 256;
+const LOOKS: usize = 1 << 20;
 
 pub(super) struct Unheard<'a> {
     song: &'a Song,
