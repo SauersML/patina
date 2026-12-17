@@ -665,11 +665,23 @@ impl Oscillator {
 
     fn polyblep_triangle(&self, t: f32, frequency: f32) -> f32 {
         let dt = frequency / self.sample_rate;
-        // The slope turns by 8 per cycle, up at phase 0 and down at a half
+        let naive = Self::triangle(t);
+        // Its height says how far the nearest corner is. Beyond two samples
+        // there is nothing to round (a shade more, so no last bit decides it)
+        if 1.0 - naive.abs() > 8.1 * dt {
+            return naive;
+        }
+        naive + Self::corners(t, dt)
+    }
+
+    /// What rounds off the triangle's corners: its slope turns by 8 per
+    /// cycle, up at phase 0 and down at a half.
+    #[inline]
+    fn corners(t: f32, dt: f32) -> f32 {
         let samples = 1.0 / dt;
         let round = |t: f32| corner(t * samples) + corner((1.0 - t) * samples);
         let from_half = if t < 0.5 { t + 0.5 } else { t - 0.5 };
-        Self::triangle(t) + 8.0 * dt * (round(t) - round(from_half))
+        8.0 * dt * (round(t) - round(from_half))
     }
 
     fn soft_clip(&self, x: f32) -> f32 {
@@ -935,6 +947,28 @@ mod tests {
                         assert_eq!(wrap != 0.0, saw || pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, wrap: {wrap} V");
                         assert_eq!(fall != 0.0, pulse, "{model:?} {wave:?} {mix:?} {hz} Hz, fall: {fall} V");
                     }
+                }
+            }
+        }
+    }
+
+    /// Away from its corners a triangle is left as it is. That may only be
+    /// where rounding them adds nothing, to the last bit.
+    #[test]
+    fn a_triangle_is_rounded_wherever_it_has_to_be() {
+        for hz in [0.01f32, 8.0, 55.0, 261.6, 2093.0, 5990.0, 9000.0, 23_999.0, 30_000.0, 90_000.0] {
+            let osc = digital(Waveform::Triangle, hz);
+            let dt = hz / 48_000.0;
+            let check = |t: f32| {
+                let want = Oscillator::triangle(t) + Oscillator::corners(t, dt);
+                let got = osc.polyblep_triangle(t, hz);
+                assert_eq!(got.to_bits(), want.to_bits(), "{hz} Hz at {t}: {got}, not {want}");
+            };
+            (0..=100_000).for_each(|k| check(k as f32 / 100_000.0));
+            // and bit by bit where the rounding begins
+            for begins in [2.0 * dt, 0.5 - 2.0 * dt, 0.5 + 2.0 * dt, 1.0 - 2.0 * dt] {
+                if (0.0..1.0).contains(&begins) {
+                    (0..400).for_each(|k| check(f32::from_bits(begins.to_bits() - 200 + k)));
                 }
             }
         }
