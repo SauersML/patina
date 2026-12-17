@@ -196,6 +196,10 @@ impl Song {
         if !is_name(who) || n == 0 || count == LATER {
             return Err(Refused::Unclear);
         }
+        let asks = !back && words.0.starts_with(" asks ");
+        if asks {
+            words.word();
+        }
         let mut brings = String::new();
         let what = if back {
             let (Some("of"), Some(name), None) = (words.word(), words.word(), words.word()) else {
@@ -241,7 +245,7 @@ impl Song {
             }
             What::Pieces(pieces)
         };
-        Ok(Edit { count, who: who.to_string(), n, what, brings })
+        Ok(Edit { count, who: who.to_string(), n, what, brings, asks })
     }
 
     /// `otter.k3x9/12`: an edit that came before the one with this count.
@@ -286,7 +290,8 @@ impl Song {
             What::Back(of) => return format!("back {} {} of {}", edit.count, edit.name(), named(*of)),
             What::Pieces(pieces) => pieces,
         };
-        let mut line = format!("edit {} {}", edit.count, edit.name());
+        let asks = if edit.asks { " asks" } else { "" };
+        let mut line = format!("edit {} {}{asks}", edit.count, edit.name());
         for piece in pieces {
             let old = match &piece.old {
                 Old::These(chars) => chars.iter().map(quoted).collect::<Vec<_>>().join(" + "),

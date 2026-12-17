@@ -8,6 +8,10 @@ that is saved at the very moment somebody else's change arrives can still vanish
 word. In our hardest trial, six of them with about twenty saves a second, that was none on
 Linux, fewer than one save in a hundred on a Mac and on Windows, and up to four in a hundred
 on network drives. So look once at the end whether what you saved is there.
+On network drives, on Windows and on some other disks the song's file is gone for an instant
+each time Patina writes it. An editor that opens it just then finds nothing; open it again.
+On a disk that can neither swap two files nor say that a name is taken, a save at the same
+instant as Patina's can get lost.
 A program that keeps the song's file open for more than two seconds after Patina has put a
 new one there, and only then writes, writes where nobody looks any more. Editors that open
 the file when they save aren't affected.
@@ -56,6 +60,7 @@ other: an editor that still shows an older text writes over what is new. So read
 - Two at the same note: the first stands. The other one is told, and can write it again. One may change its pitch and the other its length, but two never leave a word between them that no song can have, such as `E2A2` or `C4:1:2`. Put in again, a change takes only what it is about, the pitch, the length or the velocity, and leaves the note the rest that others gave it. If the note isn't there any more, nothing goes in, and whoever still wants the change has to write it again.
 - What is saved at once goes in whole or not at all. If one of its places was taken, you are told of every one of them, line by line.
 - A text that can't be read isn't sent to anybody. Its writer is told the line and the reason.
+- A save that leaves nothing of the song is set aside first, because an editor that trips does the same. Whoever means it saves it once more. Alone in a song you can write another over it at once; only an empty file has to be saved twice.
 - `patina listen x.lark.song` says in numbers how it sounds.
 
 For a song that is still being written, `round 8 bars` makes its first eight bars go round
