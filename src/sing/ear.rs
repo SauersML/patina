@@ -17,7 +17,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,9 @@ impl Began {
         Some(later(own, other) - later(other, own))
     }
 }
+
+/// While macOS waits for their answer, it is looked up so often.
+const ASKED_AGAIN: Duration = Duration::from_millis(300);
 
 /// They said no when macOS asked, perhaps long ago, and it doesn't ask again.
 const REFUSED: &str = "macOS doesn't let Patina listen. You can allow it in System Settings, \
@@ -229,7 +232,12 @@ fn keep(
     };
     let stream = stream.map_err(|e| format!("the microphone can't be opened: {e}"))?;
     stream.play().map_err(|e| format!("the microphone can't be opened: {e}"))?;
-    // (the system has asked just now, perhaps, and then gives silence)
+    // (a Mac may ask only now, and gives silence until they have answered)
+    while leave() == Leave::Open {
+        if gone.recv_timeout(ASKED_AGAIN) != Err(RecvTimeoutError::Timeout) {
+            return Ok(());
+        }
+    }
     refused()?;
     let _ = gone.recv();
     Ok(())

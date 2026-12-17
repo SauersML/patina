@@ -1,9 +1,11 @@
 //! A sound output, opened and held by a thread of its own.
 //!
 //! An audio interface has inputs too, and before a Mac lets a program play on one it may ask
-//! its owner for the microphone. Opening the output then returns only once they have
-//! answered. The window came after the sound, and so it never came at all: nothing that
-//! draws waits for an output.
+//! its owner for the microphone. What waits for their answer is the making of an audio unit,
+//! whatever it is for: cpal makes one to play, and another only to say which rates an output
+//! has. The window came after both, and so it never came at all. Nothing that draws waits
+//! for an output: it is opened here, and what it takes is read in src/ports.rs, which makes
+//! no unit.
 
 use parking_lot::Mutex;
 use std::error::Error;
