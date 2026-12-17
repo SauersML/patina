@@ -67,6 +67,8 @@ struct Answer {
     who: String,
     yours: bool,
     flag: Flag,
+    /// It can still be thrown back: nobody has changed since what was done.
+    stands: bool,
 }
 
 /// A press along the upper edge.
@@ -158,12 +160,16 @@ impl Page {
                 let here = done.iter().position(|flag| fits(flag) && abouts.contains(&flag.wish.about));
                 if let Some(k) = here.or_else(|| done.iter().position(fits)) {
                     let flag = done.remove(k).clone();
-                    answers.push(Answer { edit: change.edit, who: change.who.clone(), yours: change.yours, flag });
+                    let who = change.who.clone();
+                    answers.push(Answer { edit: change.edit, who, yours: change.yours, flag, stands: true });
                 }
             }
         }
         // Thrown back by somebody, or by who did it
         answers.retain(|answer| flags.iter().all(|flag| flag.key != answer.flag.key));
+        for answer in answers.iter_mut() {
+            answer.stands = self.house.can_take_back(answer.edit);
+        }
         were.clear();
     }
 
@@ -417,7 +423,8 @@ impl Page {
         let band = self.band_at(view, at);
         let here = |answer: &Answer| {
             let Flag { band: its, span, .. } = &answer.flag;
-            span.0 <= beat && beat < span.1 && (its.is_none() || band.map(|band| &band.name) == its.as_ref())
+            let on_it = its.is_none() || band.map(|band| &band.name) == its.as_ref();
+            answer.stands && on_it && span.0 <= beat && beat < span.1
         };
         let k = self.saying.answers.iter().rposition(here)?;
         // (one sign at a time, and a key does only what is written there)
@@ -862,9 +869,10 @@ mod tests {
         player.press(Modifiers::NONE, Key::Backspace);
         assert_eq!(file.text(), done, "a key did what is written nowhere");
 
-        // Enter, and one step back: theirs is there again, and nothing of yours waits
+        // Enter, and theirs is gone: there is nothing to undo. One step back, and it is there
         player.press(Modifiers::NONE, Key::Enter);
         assert_eq!(file.text(), SONG.replace("A4:4", "G4:4"));
+        assert_eq!(player.find("undoes it"), None);
         player.press(Modifiers::COMMAND, Key::Z);
         assert_eq!(file.text(), done);
         assert_eq!(player.find(mine), None);

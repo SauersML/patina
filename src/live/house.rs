@@ -408,6 +408,11 @@ impl House {
         self.0.inner.act(|song| song.take_back(edit))
     }
 
+    /// Would that be done now?
+    pub fn can_take_back(&self, edit: usize) -> bool {
+        self.0.inner.room.lock().song.can_take_back(edit)
+    }
+
     /// Make one that was set aside once more, on top of what is there now.
     pub fn again(&self, edit: usize) -> Result<Option<usize>, Refused> {
         self.0.inner.act(|song| song.again(edit))
