@@ -6,6 +6,11 @@
 // somebody was faster, and that is news like any other. Or somebody has only
 // opened it, and writes there now.
 //
+// Some disks, network drives above all, can't do that. There the old one goes first,
+// and the new one comes only if nobody has put another there meanwhile. Whoever opens
+// the song in that instant finds nothing. If this program is stopped just then, the
+// next one that opens the song brings it back.
+//
 // The old one keeps a name for that long, and it says what had been read there. So
 // if this program is gone by then, whoever has the file next reads it.
 
@@ -95,6 +100,33 @@ pub(super) fn were(path: &Path) -> Vec<(u64, u64, u64, PathBuf)> {
     let mut all: Vec<_> = beside(path, ".was").into_iter().filter_map(read).collect();
     all.sort();
     all
+}
+
+/// Where the file would be: a link may point to one that is gone.
+fn end_of(path: &Path) -> PathBuf {
+    let mut path = path.to_path_buf();
+    for _ in 0..8 {
+        let Ok(to) = std::fs::read_link(&path) else { break };
+        path.set_file_name(to);
+    }
+    path
+}
+
+/// There is no file, but one that has given its place to another: either whoever has it
+/// is between the two steps in which it changes, or they were stopped there.
+pub(super) fn can_come_back(path: &Path) -> bool {
+    !were(&end_of(path)).is_empty()
+}
+
+/// Somebody was stopped there, and the file is ours now. What was to come stands there
+/// again, or what stood there before if that isn't whole. (Whoever still has the file
+/// does that themselves, and would take ours for what somebody has saved.)
+pub(super) fn bring_back(path: &Path) {
+    let path = end_of(path);
+    let Some((_, _, new, was)) = were(&path).pop() else { return };
+    let is_whole = |file: &PathBuf| std::fs::read(file).is_ok_and(|text| hash(&text) == new);
+    let came = beside(&path, ".tmp").into_iter().map(|(_, file)| file).find(is_whole);
+    let _ = place(&came.unwrap_or(was), &path);
 }
 
 /// A file that was left there gets a name that everybody sees: `x.before.song`.
@@ -356,9 +388,11 @@ impl Sheet {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let new = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
         let fill = || -> io::Result<bool> {
+            // (one that was left there may be the song's file under a second name)
+            let _ = std::fs::remove_file(&new);
             std::fs::write(&new, text)?;
             std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
-            match swap(&new, &path, &was) {
+            match change_places(&new, &path, &was) {
                 // (this disk can't: a save in the same instant as ours can be lost)
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
                     if std::fs::read(&path)? != self.says.as_bytes() {
@@ -441,8 +475,12 @@ fn place(file: &Path, path: &Path) -> io::Result<()> {
 
 #[cfg(not(windows))]
 fn place(file: &Path, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let which = |path: &Path| std::fs::metadata(path).ok().map(|file| (file.dev(), file.ino()));
     match std::fs::hard_link(file, path) {
         Ok(()) => std::fs::remove_file(file),
+        // (a network drive may say no to what it has just done)
+        Err(_) if which(file).is_some_and(|file| Some(file) == which(path)) => std::fs::remove_file(file),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
         // (this disk has no such links)
         Err(_) if path.exists() => Err(io::ErrorKind::AlreadyExists.into()),
@@ -455,25 +493,7 @@ fn name(path: &Path) -> Vec<u16> {
     std::os::windows::ffi::OsStrExt::encode_wide(path.as_os_str()).chain([0]).collect()
 }
 
-#[cfg(windows)]
-fn swap(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
-    // (`ReplaceFileW` takes two steps as well, but in the second one it replaces what
-    // somebody has put there after the first)
-    place(path, was)?;
-    let since = Instant::now();
-    loop {
-        match place(new, path) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && since.elapsed() < BLINK => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            // What somebody else has put there stays, and the old one is read where it is
-            done => return done.inspect_err(|_| drop(place(was, path))),
-        }
-    }
-}
-
 #[cfg(not(any(
-    windows,
     target_os = "macos",
     all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
 )))]
@@ -481,13 +501,83 @@ fn swap(_: &Path, _: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+/// Put the new file in this one's place, which is called `was` from then on: in one step
+/// if this disk can, and else in two. After an error the old one is there, or what
+/// somebody else has put there. If that is `Unsupported` nothing has happened, and this
+/// disk can do neither.
+fn change_places(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    let swap = tests::swap_or_hold;
+    match swap(new, path, was) {
+        Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+            give_way(new, path, was)?;
+            #[cfg(test)]
+            tests::hold(path);
+            take_place(new, path, was)
+        }
+        done => done,
+    }
+}
+
+/// The first of two steps: the old file goes, and nothing is there for an instant.
+fn give_way(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+    // (only a disk where a file can have a second name puts one where nothing is and
+    // never replaces another. The new one is whole, so it may be found under this one)
+    if !cfg!(windows) && std::fs::hard_link(new, was).is_err() && !was.exists() {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // (in one go: between a second name and the end of the first somebody's save would
+    // go with it)
+    let away: fn(&Path, &Path) -> io::Result<()> = if cfg!(windows) { place } else { |a, b| std::fs::rename(a, b) };
+    match away(path, was) {
+        // (a network drive may have done it all the same)
+        Err(e) if path.exists() => {
+            if std::fs::read(was).is_ok_and(|text| std::fs::read(new).is_ok_and(|new| new == text)) {
+                let _ = std::fs::remove_file(was);
+            }
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The second: the new one comes, unless somebody has put another one there. That one
+/// stays, and the old one is read where it is.
+fn take_place(new: &Path, path: &Path, was: &Path) -> io::Result<()> {
+    let since = Instant::now();
+    loop {
+        match place(new, path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && since.elapsed() < BLINK => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done.inspect_err(|_| drop(place(was, path))),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{hash, patiently, place, put_away, swap, Sheet, STAYS};
+    use super::{change_places, give_way, hash, patiently, place, put_away, take_place, Sheet, BLINK, STAYS};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
+
+    /// The song that changes in two steps on every disk, with a second in between.
+    static HELD: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+    pub(super) fn swap_or_hold(new: &Path, path: &Path, was: &Path) -> std::io::Result<()> {
+        if HELD.lock().unwrap().as_deref() == Some(path) {
+            return Err(std::io::ErrorKind::Unsupported.into());
+        }
+        super::swap(new, path, was)
+    }
+
+    pub(super) fn hold(path: &Path) {
+        if HELD.lock().unwrap().as_deref() == Some(path) {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
 
     /// A folder with this song, unless two files can't change places on this disk.
     fn folder(name: &str, text: &str) -> Option<(PathBuf, PathBuf)> {
@@ -495,7 +585,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let [path, new, was] = ["x.song", "new", "was"].map(|name| dir.join(name));
         [&path, &new].into_iter().for_each(|file| std::fs::write(file, text).unwrap());
-        if swap(&new, &path, &was).is_err() {
+        if change_places(&new, &path, &was).is_err() {
             eprintln!("NOT TESTED: on this disk two files can't change places");
             std::fs::remove_dir_all(&dir).unwrap();
             return None;
@@ -601,6 +691,69 @@ mod tests {
         // (the other old one said nothing new)
         until_the_old_ones_go(&mut next);
         assert_eq!(names(&dir), [".x.song.save.tmp", "x.before.song", "x.song"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// In two steps, on every disk. Whoever saves between them has saved: also an editor
+    /// that finds nothing there, shows an empty new file and saves that.
+    #[test]
+    fn what_is_saved_between_the_two_steps_stays() {
+        for theirs in [None, Some("bpm 122\n"), Some("")] {
+            let Some((dir, path)) = folder("two-steps", "bpm 120\n") else { return };
+            let [new, was] = ["new", "was"].map(|name| dir.join(name));
+            let read = |file: &Path| std::fs::read_to_string(file).unwrap();
+            std::fs::write(&new, "bpm 121\n").unwrap();
+            if give_way(&new, &path, &was).is_err() {
+                assert_eq!((read(&path).as_str(), was.exists()), ("bpm 120\n", false), "nothing has happened");
+                eprintln!("NOT TESTED: on this disk a file has only one name");
+            } else {
+                assert!(!path.exists() && read(&was) == "bpm 120\n");
+                theirs.into_iter().for_each(|text| std::fs::write(&path, text).unwrap());
+                let done = take_place(&new, &path, &was).map_err(|e| e.kind());
+                let there = theirs.map_or(Ok(()), |_| Err(std::io::ErrorKind::AlreadyExists));
+                assert_eq!((done, read(&path).as_str()), (there, theirs.unwrap_or("bpm 121\n")));
+                assert_eq!((read(&was).as_str(), new.exists()), ("bpm 120\n", theirs.is_some()));
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    /// Somebody opens the song while its file is gone, on a disk that is slow. Whoever has
+    /// it is still there and puts the new one there, and what they hadn't written yet
+    /// comes in once.
+    #[test]
+    fn who_opens_the_song_between_the_two_steps_leaves_the_file_alone() {
+        let Some((dir, path)) = folder("held", "bpm 120\ntrack bass\nC4:1 D4\n") else { return };
+        let path = std::fs::canonicalize(path).unwrap();
+        let wait = |what: &str, is_so: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !is_so() {
+                assert!(since.elapsed() < Duration::from_secs(10), "{what}: it never came");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let first = House::open(&path, Some("ada")).unwrap();
+        let add = |n: usize| {
+            let splice = Splice { at: 0, old: String::new(), new: format!("# {n}\n") };
+            first.edit(first.news(0).version, &[splice]).unwrap().unwrap();
+        };
+        *HELD.lock().unwrap() = Some(path.clone());
+        add(1);
+        wait("the instant without a file", &|| !path.exists());
+        (add(2), add(3));
+        let second = House::open(&path, None).unwrap();
+        *HELD.lock().unwrap() = None;
+        let is_there = |text: &str| std::fs::read_to_string(&path).is_ok_and(|file| file == text);
+        let all = "# 3\n# 2\n# 1\nbpm 120\ntrack bass\nC4:1 D4\n";
+        wait("all three in the file", &|| is_there(all));
+        // (what came in twice would be there at the next look)
+        std::thread::sleep(2 * BLINK);
+        assert!(is_there(all), "{:?}", std::fs::read_to_string(&path));
+        for house in [&first, &second] {
+            assert_eq!((house.news(0).text.as_str(), house.news(0).aside.len()), (all, 0));
+        }
+        (drop(first), drop(second));
+        assert_eq!(names(&dir), ["x.song"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
