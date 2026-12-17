@@ -1,0 +1,71 @@
+# Lab only, not for main. Two apps on a Mac whose sound output has inputs too: do they ask for the microphone, does the window
+# wait for the answer, does the song sound, when is the window gone.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  COMMIT: 89a999a0b7966a2b29cfdd29be0d32932066123b
+  MAIN: d1a21ceb3fca476438e7609b06cbe71b6ea552d0
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: bundle-and-app
+          save-if: "false"
+      - name: The apps
+        timeout-minutes: 24
+        run: |
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out" "$RUNNER_TEMP/apps/live" "$RUNNER_TEMP/apps/main"
+          git fetch -q --depth 1 origin ${{ github.sha }}
+          for f in asked.py opened.py clear_away.py hand.swift gone.swift owners.swift try_sound.sh; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          for a in live main; do
+            [ $a = live ] || { git checkout -q -f "$MAIN"; }
+            # (for Apple's own processors only, which is all this trial needs)
+            sed -i '' -e 's/ --target x86_64-apple-darwin$//' -e 's# target/x86_64-apple-darwin/release/patina$##' scripts/bundle-app.sh
+            bash scripts/bundle-app.sh 2>&1 | tail -3
+            mv target/bundled/Patina.app "$RUNNER_TEMP/apps/$a/"
+            echo "$a: $(git rev-parse --short=8 HEAD), $(ls "$RUNNER_TEMP/apps/$a")"
+            git checkout -q -f .
+          done
+      - name: Opened, on the Mac as it is
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          cd "$RUNNER_TEMP"; system_profiler SPAudioDataType | grep -B9 -A3 "Default Output"
+          TIMES=4 ENOUGH=4 PATIENCE=8 python3 -I lab/opened.py out lab bare live=apps/live/Patina.app main=apps/main/Patina.app 2>&1 | tee out/bare.txt
+      - name: A sound output that has inputs too and can be recorded
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        continue-on-error: true
+        run: bash "$RUNNER_TEMP/lab/try_sound.sh" "$RUNNER_TEMP/out" 2>&1 | grep -v "In:0.00" || true
+      - name: Asked
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: |
+          cd "$RUNNER_TEMP"; system_profiler SPAudioDataType | grep -B9 -A3 "Default Output"
+          for a in live main; do echo "######## $a"; python3 -I lab/asked.py apps/$a/Patina.app out/$a lab; done
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: both-mac
+          path: |
+            ${{ runner.temp }}/out/**/*.txt
+            ${{ runner.temp }}/out/**/*.png
+            ${{ runner.temp }}/out/*.txt
