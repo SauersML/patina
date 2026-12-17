@@ -3,9 +3,10 @@
 Several people and several agents can be in one song at once, each with a Patina of their
 own. What one of them changes, the others see and hear while the music goes on.
 
-**Not finished yet.** In our trials a line that was saved at the very moment somebody else's
-change arrived could vanish without a word. The causes we know are mended, the long trial
-isn't through. Until it is, look once at the end whether what you saved is there.
+**Not finished yet.** Whoever works alone in a song loses nothing. With several in it, a line
+that is saved at the very moment somebody else's change arrives can still vanish without a
+word. In our hardest trial, six of them with about twenty saves a second on network drives,
+that was up to four saves in a hundred. So look once at the end whether what you saved is there.
 If two people change the same note at the same moment, the line can be unreadable until one
 of them mends it; what was there before goes on playing.
 
