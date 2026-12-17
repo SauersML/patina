@@ -344,6 +344,8 @@ fn names_have_their_places() {
         assert_eq!(player.count("CH"), count, "{at:?}");
     }
     assert!((0.0..40.0).contains(&player.find("BD").unwrap().x));
+    let (track, row) = (player.find("beat").unwrap(), player.find("CH").unwrap());
+    assert!(track.y + 18.0 < row.y, "{track:?} lies on {row:?}");
 
     // a snare that has gone under the names of the parts can't be taken there
     player.note(4.0, 60.0);
@@ -356,8 +358,21 @@ fn names_have_their_places() {
     assert!(player.page.drag.is_none());
 }
 
+/// Of a chord all notes have their names, or none of them.
+#[test]
+fn a_chord_has_all_its_names_or_none() {
+    let file = File::new("chord", &SONG.replace("A4:1", "[A3 C4 C#4 F4]:1"));
+    let mut player = Player::new(file.page());
+    player.note(18.0, 57.0);
+    for name in ["A3", "C#4", "F4"] {
+        assert_eq!(player.find(name), None, "{name}");
+    }
+    player.note(5.0, 64.0);
+    assert!(player.find("E4").is_some() && player.find("G4").is_some());
+}
+
 /// However quiet a track is and however far apart its notes are: at every distance they
-/// all lie on its band.
+/// all lie on its band, and each drum in a straight row.
 #[test]
 fn a_band_holds_its_notes() {
     let text = "bpm 100\ntrack a\n[C2 G5]:4@0.1 R:4 [C4 C6]:0.5@0.9 R:7.5 C3:16@0.2\n\
@@ -371,6 +386,8 @@ fn a_band_holds_its_notes() {
             let edges = Edges::of(&view, band, lane);
             for b in &band.bodies {
                 let r = view.around(band, lane, b);
+                let row = band.bodies.iter().find(|other| band.drums && other.key == b.key);
+                assert!(row.map_or(true, |other| view.y(band, lane, other) == view.y(band, lane, b)), "{b:?} from {part}");
                 for i in 0..=8 {
                     let x = r.left() + i as f32 / 8.0 * r.width();
                     if view.field.x_range().contains(x) {
