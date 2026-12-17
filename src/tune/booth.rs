@@ -14,12 +14,14 @@ use super::notes::{Curves, Note};
 use super::pyin::PitchTrack;
 use super::splice::{wait_for, Tray};
 use super::{correct, resynth, Analysis, Plan};
+use crate::sing::ear::Played;
 use crate::sampler::SampleData;
 use crate::song::Player;
 use crate::voice_manager::VoiceManager;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// A rest this long ends a phrase, seconds.
 const REST_S: f64 = 0.15;
@@ -153,6 +155,10 @@ pub struct Booth {
     tray: Arc<Tray>,
     /// The speaker is gone, and with it the device: nobody would play a clip.
     closed: AtomicBool,
+    /// Somebody sings: what is played meanwhile is kept. An empty one waits here for the
+    /// speaker, and comes back full.
+    listens: AtomicBool,
+    played: Mutex<Option<Played>>,
 }
 
 #[derive(Default)]
@@ -173,6 +179,8 @@ pub fn open(rate: f32, tray: Arc<Tray>) -> (Arc<Booth>, Speaker) {
         song: AtomicU64::new(f64::NAN.to_bits()),
         tray,
         closed: AtomicBool::new(false),
+        listens: AtomicBool::new(false),
+        played: Mutex::default(),
     });
     let speaker = Speaker {
         booth: Arc::clone(&booth),
@@ -182,6 +190,8 @@ pub fn open(rate: f32, tray: Arc<Tray>) -> (Arc<Booth>, Speaker) {
         leaving: false,
         song: 1.0,
         step: 1.0 / (FADE_S * rate).max(1.0),
+        played: None,
+        sounds: None,
     };
     (booth, speaker)
 }
@@ -231,6 +241,37 @@ impl Booth {
         (!song.is_nan()).then_some(song)
     }
 
+    /// Keep what is played from now on.
+    pub fn listen(&self) {
+        let old = wait_for(&self.played).replace(Played::new(self.rate));
+        self.listens.store(true, Ordering::Relaxed);
+        drop(old);
+    }
+
+    /// Nobody sings any more: the speaker gives the tape back with its next block.
+    pub fn hush(&self) {
+        self.listens.store(false, Ordering::Relaxed);
+    }
+
+    /// What was played since `listen`.
+    pub fn heard(&self) -> Option<Played> {
+        const PATIENCE: usize = 500;
+        self.hush();
+        for _ in 0..PATIENCE {
+            let full = wait_for(&self.played).take_if(|played| !played.is_new());
+            if full.is_some() || self.closed.load(Ordering::Relaxed) {
+                return full;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_played(&self, played: Played) {
+        *self.played.lock() = Some(played);
+    }
+
     #[cfg(test)]
     pub(crate) fn song_is_at(&self, second: f64) {
         self.song.store(second.to_bits(), Ordering::Relaxed);
@@ -269,6 +310,9 @@ pub struct Speaker {
     /// The song's level: a phrase is heard alone.
     song: f32,
     step: f32,
+    /// What is played while somebody sings, and when the next block is in the air.
+    played: Option<Played>,
+    sounds: Option<Instant>,
 }
 
 impl Drop for Speaker {
@@ -284,8 +328,24 @@ impl Speaker {
         self.clip.as_ref().map_or(false, |c| self.at < c.samples.len())
     }
 
+    /// The next block is in the air from this moment on.
+    pub fn sounds_at(&mut self, moment: Instant) {
+        self.sounds = Some(moment);
+    }
+
+    /// Take an empty tape when somebody begins to sing, and give it back at the end.
+    fn pass_played(&mut self) {
+        let Some(mut slot) = self.booth.played.try_lock() else { return };
+        let new = slot.as_ref().is_some_and(Played::is_new);
+        let done = !self.booth.listens.load(Ordering::Relaxed) && self.played.is_some() && slot.is_none();
+        if new || done {
+            std::mem::swap(&mut self.played, &mut *slot);
+        }
+    }
+
     /// Before the samples of each callback: take what the window has left.
     pub fn start_block(&mut self) {
+        self.pass_played();
         let playing = self.playing();
         if let Some(mut slot) = self.booth.slot.try_lock() {
             self.leaving = slot.fresh && playing && self.level > 0.0;
@@ -306,14 +366,26 @@ impl Speaker {
     }
 
     /// Then the song, if there is one: it gets the takes that were edited.
-    pub fn meet(&self, vm: &mut VoiceManager, song: &mut Player) {
+    pub fn meet(&mut self, vm: &mut VoiceManager, song: &mut Player) {
         self.booth.tray.pass(vm, song);
         self.booth.song.store(song.place().to_bits(), Ordering::Relaxed);
+        if let Some((played, moment)) = self.played.as_mut().zip(self.sounds) {
+            played.block(moment, Some(song.place()).filter(|place| place.is_finite()));
+        }
     }
 
     /// The next sample, given the song's.
     #[inline]
-    pub fn mix(&mut self, (left, right): (f32, f32)) -> (f32, f32) {
+    pub fn mix(&mut self, song: (f32, f32)) -> (f32, f32) {
+        let out = self.with_clip(song);
+        if let Some(played) = &mut self.played {
+            played.push(out);
+        }
+        out
+    }
+
+    #[inline]
+    fn with_clip(&mut self, (left, right): (f32, f32)) -> (f32, f32) {
         if !self.playing() {
             if self.song >= 1.0 {
                 return (left, right);

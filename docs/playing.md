@@ -74,18 +74,21 @@ there the song plays at once. Not together with `--osc`.
 
 ## Sing into it
 
-`patina sing x.song take.wav --track lead --at m5` hears what was sung in a recording, and
-writes it under that track as notes: in the key and on the beat of the song, as far as you
-sang roughly. Whoever sings exactly gets what they sang.
+On that picture, point at a track, hold Tab, sing, and let go. What you sang stands there as
+notes, on the track's own instrument, and is heard from the next time the music comes by. A
+tap on Tab does the same with free hands, until the next one. Escape forgets it, Cmd-Z takes
+it out again. If the song stands still, Tab starts it from where the pointer is.
 
 - **Notes** go to the octave the track plays in, so a bass line can be hummed where your voice is.
-- **On a drum machine's track** do the drums with your mouth. If all your hits sound alike, a pen on the table for example, they are the drum that `--drum` names.
-- **It is one line of text**, `>16 E4:0.5 G4:0.5 R:1 A4:2`, that can be changed like any other.
-- **Without headphones** say `--speakers`, and what the song played is taken out of the recording.
+- **On a drum machine's track** do the drums with your mouth. If all your hits sound alike, a pen on the table for example, they are the drum whose row you point at.
+- **In the key and on the beat**, as far as you sing roughly. Whoever sings exactly gets what they sang, notes outside the key too. That all of it is a little late or flat doesn't matter.
+- **It is one line of text** under the track, `>16 E4:0.5 G4:0.5 R:1 A4:2`, that can be changed like any other.
+- **The microphone** is open only while you sing, and no recording is kept. Patina takes what your loudspeakers play out of it; headphones are better still.
 
-A song may still be empty if it goes round: `bpm 120`, `round 8 bars`, `track lead`, and what
-you sing is its beginning. It can't be written for guitars and bowed strings yet. More with
-`patina sing --help`.
+The same from a recording: `patina sing x.song take.wav --track lead --at m5`. It can't be
+written for guitars and bowed strings yet. A new track needs only its first line, `track bass
+patch=init`, and can be sung into. So can a song that is still empty, if it goes round:
+`bpm 120`, `round 8 bars`, `track lead`.
 
 ## MIDI
 

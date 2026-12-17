@@ -16,6 +16,8 @@
 // end of the round stands at its start.
 
 pub mod cli;
+#[cfg(feature = "app")]
+pub mod ear;
 pub mod echo;
 pub mod hits;
 pub mod sung;
