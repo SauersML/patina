@@ -458,21 +458,20 @@ fn what_is_gone_leaves_its_outline() {
     assert!(gap(seen.grounds[0], was) < 12.0);
 }
 
-/// A change to a line that is no note stands at the beginning of its track, and one that
-/// is for the whole song over it.
+/// A change to a line that is no note stands at the beginning of its track. One that is for
+/// the whole song lies nowhere in it, and has no name.
 #[test]
-fn a_track_and_the_song_have_a_place_too() {
+fn a_track_has_a_place_too() {
     let mut room = Room::new("zoe.1", SONG);
     room.change(1, "gain=0.8", "gain=0.5");
     room.change(2, "bpm 120", "bpm 90");
     room.talk();
     let seen = room.look(0.0);
-    assert_eq!(seen.said(), ["Wren", "Lark"]);
+    assert_eq!(seen.said(), ["Wren"]);
     let view = room.view();
     let (lane, band) = room.score.bands.iter().enumerate().find(|(_, band)| band.drums).unwrap();
     let begins = pos2(view.x(band.begins().max(0.0)), view.lane_y(lane));
     assert!(seen.grounds[0].distance_to_pos(begins) < 60.0, "{:?} and {begins:?}", seen.grounds);
-    assert!(seen.grounds[1].bottom() <= STRIP, "{:?}", seen.grounds);
 }
 
 /// In the songs of this repo, wherever one is and however close: names lie on no note, on
