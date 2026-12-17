@@ -4487,6 +4487,26 @@ fn the_onset_detector_fires_once_per_transient() {
     }
 }
 
+/// A `bounce` of some tracks plays those alone: another track that plays along in
+/// the song changes nothing in the reel, not even which voice cards are free for
+/// it. One that ducks them still does.
+#[test]
+fn a_bounce_plays_only_its_tracks() {
+    let reel = |other: &str, duck: &str| {
+        let song = parse_song(&format!(
+            "bpm 120\ntail 0.5\ntrack pad {duck}\nR:1 [C4 E4 G4]:3\ntrack other\n{other}\n\
+             bounce b from 0..4 tracks=pad\ntrack mem sample=@b slice=1 vel=1\n>6 0\n"
+        ));
+        let data = song.unwrap().samplers[0].data.clone();
+        data.left.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    };
+    let alone = reel("R:4", "");
+    assert!(alone.len() == 96000 && alone.iter().any(|x| f32::from_bits(*x).abs() > 0.01));
+    assert!(reel("[C2 G2 C3 G3]:4", "") == alone, "a track that isn't in the bounce is in the reel");
+    let ducked = |other: &str| reel(other, "duck=0.5 duck_from=other");
+    assert!(ducked("[C2 G2 C3 G3]:4") != ducked("R:4"), "the duck is gone");
+}
+
 /// `bounce` renders a span of the song to a reel; a sampler track
 /// plays it (`sample=@NAME`) at the level it printed, and a slice
 /// track's picks play its slices.

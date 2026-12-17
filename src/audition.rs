@@ -209,7 +209,7 @@ pub(crate) fn channel_of(kind: &EventKind) -> u16 {
 
 /// Drop the events of every track that is neither heard nor needed by one
 /// that is.
-fn drop_unheard(song: &mut Song, heard: &[u16]) {
+pub(crate) fn drop_unheard(song: &mut Song, heard: &[u16]) {
     let mut need: HashSet<u16> = heard.iter().copied().collect();
     need.insert(0);
     need.insert(MIX_CHANNEL);
