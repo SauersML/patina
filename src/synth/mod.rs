@@ -29,8 +29,10 @@ mod code;
 mod math;
 mod metal;
 mod play;
+mod write;
 
 pub use play::SynthInstrument;
+pub(crate) use write::turned;
 
 use crate::song::Param;
 use std::ops::Range;
@@ -68,6 +70,8 @@ pub struct Knob {
     pub value: f32,
     pub lo: f32,
     pub hi: f32,
+    /// 1: seconds, -1: Hz, 0: a plain number.
+    pub power: i8,
 }
 
 impl Knob {
@@ -420,7 +424,7 @@ fn knob(name: &str, text: &str) -> Result<Option<(Knob, i8)>, String> {
             return Err(format!("{name} = {text}: it starts outside its own range"));
         }
     }
-    Ok(Some((Knob { name: name.to_string(), value: value as f32, lo, hi }, power)))
+    Ok(Some((Knob { name: name.to_string(), value: value as f32, lo, hi, power }, power)))
 }
 
 #[cfg(test)]
