@@ -278,6 +278,45 @@ fn an_agent_has_a_file_of_its_own_and_is_next() {
     assert!(file.text() == slow && !own.exists());
 }
 
+/// An editor has the song's file open, something new comes there, and whoever kept the
+/// file leaves before the editor writes. The next one hears it.
+#[test]
+fn what_is_saved_while_the_file_changes_hands_is_heard() {
+    let file = File::new("hands", BASS);
+    let first = House::open(&file.path(), Some("ada")).unwrap();
+    let next = House::open(&file.path(), Some("lark")).unwrap();
+    let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
+    change(&next, "C4", "E4");
+    wait("the new note in the file", || file.text().contains("E4"));
+    drop(first);
+    editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+    drop(editor);
+    let both = BASS.replace("C4", "E4").replace("D4", "F4");
+    wait("what the editor wrote", || next.news(0).text == both && file.text() == both);
+}
+
+/// The same when nobody is left. Whoever opens the song next hears it, or finds it in
+/// a file that isn't hidden.
+#[test]
+fn what_is_saved_once_everyone_has_left_can_be_found() {
+    let file = File::new("nobody", BASS);
+    let last = House::open(&file.path(), None).unwrap();
+    let mut editor = std::fs::File::options().write(true).open(file.path()).unwrap();
+    change(&last, "C4", "E4");
+    wait("the new note in the file", || file.text().contains("E4"));
+    drop(last);
+    editor.write_all(BASS.replace("D4", "F4").as_bytes()).unwrap();
+    drop(editor);
+    let next = House::open(&file.path(), None).unwrap();
+    let lies_there = || {
+        let files = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap());
+        let mut seen = files.filter(|file| !file.file_name().to_string_lossy().starts_with('.'));
+        seen.any(|file| says(&file.path()).contains("F4"))
+    };
+    wait("what the editor wrote", || next.news(0).text.contains("F4") || lies_there());
+    assert!(next.news(0).text.contains("E4"), "{}", next.news(0).text);
+}
+
 /// A cable from one to the other, as islandmail lays it.
 fn cable(a: &File, b: &File) -> [House; 2] {
     let ((ear_a, mouth_b), (ear_b, mouth_a)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
