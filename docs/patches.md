@@ -142,3 +142,9 @@ The falling electronic tom from every 1984 fill. For fills down the keyboard.
 ```
 112 | G3:0.25 G3:0.25 E3:0.25 E3:0.25 C3:0.5 C3:0.5 | A2:0.25 A2:0.25 G2:0.5 E2:0.5 C2:1.5
 ```
+
+## More names
+
+These go after `patch=` as well. They have no phrase and no picture yet.
+
+`acidline` · `aerial-bass` · `aerial-pad` · `arpeggio` · `arpwash` · `aurora` · `beacon` · `bocuma` · `cassette-choir` · `claude-drive` · `clavier` · `cloud` · `commonrail` · `deepsine` · `depthcharge` · `doorchime` · `dreampad` · `drone` · `ember` · `farvoice` · `fathom` · `feltkeys` · `floor` · `ghostpads` · `glass-anemone` · `glassdyad` · `glasshigh` · `glasslead` · `glasswing` · `glintbell` · `gritlow` · `growler` · `hardkick` · `heartbass` · `heliograph` · `hollowpad` · `init` · `kaini` · `kaini-b` · `kick808` · `lantern` · `livewire` · `loopvoice` · `lowglow` · `mallet` · `moths` · `musicbox` · `mutter` · `nc-bass` · `nc-bed` · `nc-glass` · `nc-keys` · `nc-lead` · `nc-pluck` · `nostalgia-lead` · `peppermint` · `pingkit` · `pulsechord` · `quartz` · `rawbass` · `rawkick` · `ringbell` · `riser` · `rust-engine` · `sea-of-dials` · `skynote` · `slapbass` · `slowkit` · `softpad` · `storylead` · `sunbass` · `sunbell` · `sunlead` · `sunpads` · `superwall` · `syncscream` · `tears` · `tessera-bass` · `tessera-bell` · `tessera-breath` · `tessera-marimba` · `tessera-organ` · `tessera-reed` · `thunder-organ` · `tidal` · `tidewater` · `tungsten` · `vellum` · `velvet-fracture-voice` · `warehouse` · `warmcore` · `warmvoice` · `whistle` · `wurly`

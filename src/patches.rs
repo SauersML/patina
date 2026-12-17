@@ -19,7 +19,7 @@ use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_line
 use std::sync::OnceLock;
 
 pub const USAGE: &str = "\
-patina patches                          every patch, by family
+patina patches                          the library by family, and every other name
 patina patches bass mono                those that match all the words
 patina patches tin-bell                 one patch: what it's for and its phrase
 patina patches tin-bell --render b.wav  hear the phrase (options as for --render)
@@ -98,6 +98,15 @@ pub fn library() -> impl Iterator<Item = (Card<'static>, &'static str)> {
     all.retain(|(c, _)| c.play.is_some());
     all.sort_by_key(|(c, _)| FAMILIES.iter().position(|f| *f == c.tags[0]));
     all.into_iter()
+}
+
+/// The other names a track can have after `patch=`: sounds without a phrase.
+/// (A synth block goes after `synth=`, and the drums on the keys after `kit=`.)
+fn others() -> Vec<&'static str> {
+    let shown: Vec<String> = library().map(|(c, _)| c.id).collect();
+    let drums = |text: &str| patch_lines(text).is_ok_and(|l| l.iter().any(|&(p, v)| p == Param::DrumKeys && v >= 0.5));
+    let sounds = BUILT_IN.iter().filter(|(_, text)| !crate::synth::is_block(text) && !drums(text));
+    sounds.map(|(name, _)| *name).filter(|name| !shown.iter().any(|id| id == name)).collect()
 }
 
 /// A built-in sound as the shelf shows it.
@@ -195,6 +204,20 @@ fn list(cards: &[(Card, &str)]) -> String {
     out
 }
 
+/// Names side by side, in lines of at most 78 letters.
+fn rows(names: &[&str]) -> String {
+    let (mut out, mut wide) = (String::new(), 78);
+    for name in names {
+        if wide + 1 + name.len() > 78 {
+            out += "\n ";
+            wide = 1;
+        }
+        out += &format!(" {name}");
+        wide += 1 + name.len();
+    }
+    out
+}
+
 fn whole(c: &Card) -> String {
     let (head, notes) = c.play.unwrap_or_default();
     let cards = if c.cards == 1 { "1 voice a note".into() } else { format!("{} voices a note", c.cards) };
@@ -236,7 +259,9 @@ fn page() -> String {
             c.tags.join(", "),
         );
     }
-    out
+    out += "\n## More names\n\nThese go after `patch=` as well. They have no phrase and no picture yet.\n\n";
+    out += &others().iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(" \u{b7} ");
+    out + "\n"
 }
 
 pub fn cli(args: &[String]) -> Result<(), String> {
@@ -279,7 +304,13 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             Err(format!("{} patches match '{}': name one", many.len(), words.join(" ")))
         }
         ([(card, _)], _) => Ok(print!("{}", whole(card))),
-        (many, _) => Ok(print!("{}", list(many))),
+        (many, _) => {
+            print!("{}", list(many));
+            if words.is_empty() {
+                println!("\nMORE NAMES FOR patch={}", rows(&others()));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -306,6 +337,18 @@ mod tests {
             }
         }
         assert!(seen >= 11, "{seen} patches in the library");
+    }
+
+    /// Whoever writes one of the other names gets a sound, and no name that works is left out.
+    #[test]
+    fn every_name_that_a_track_can_have_is_listed() {
+        let others = others();
+        for (name, _) in BUILT_IN {
+            let listed = others.contains(name) || library().any(|(c, _)| c.id == *name);
+            let song = parse_song_text(&format!("track a patch={name}\nC3\n"));
+            assert_eq!(listed, song.is_ok(), "{name}: {:?}", song.err());
+        }
+        assert!(rows(&others).lines().all(|line| line.len() <= 78));
     }
 
     fn note(e: &crate::song::SongEvent) -> Option<u8> {

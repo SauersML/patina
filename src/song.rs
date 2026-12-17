@@ -6669,7 +6669,7 @@ fn expand_groups(line: &Piece) -> Result<Piece, String> {
         }
         let close = s.text[open..]
             .find(')')
-            .ok_or_else(|| "unmatched '('".to_string())?
+            .ok_or_else(|| "unmatched '(': a group ends on the line it begins on".to_string())?
             + open;
         let content = s.text[open + 1..close].trim_start();
         let from = close - content.len();
