@@ -189,8 +189,9 @@ const MOST: [Sound; 4] = [
 const OWN: Sound = [0.2873, 0.4838, 0.5510];
 /// How common each drum is.
 const COMMON: [f64; 4] = [0.372, 0.251, 0.208, 0.169];
-/// Hits closer together than this, in what is usual for one drum, are all one sound.
-const ALIKE: f64 = 1.0;
+/// Hits closer together than this, in what is usual for one drum, are all one sound: true
+/// of 73 % of the takes with one drum and of 2 % of those with several (fit_drums.py).
+const ALIKE: f64 = 1.3;
 /// How often the drums move to where the hits are.
 const MOVES: usize = 15;
 
