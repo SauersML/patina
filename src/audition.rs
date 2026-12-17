@@ -347,10 +347,7 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
     } else {
         // Tracks whose sound is a recording under way: the deck itself is
         // run to `p` from the first head that could still be playing there
-        let deck = |ch: u16| {
-            crate::sampler::slot_for_channel(ch).is_some()
-                || (ch == VOX_CHANNEL && song.vox_wav.is_some())
-        };
+        let deck = |ch: u16| on_deck(ch, song.vox_wav.is_some());
         let mut lead_from = p;
         let mut down: HashMap<(u16, u8), f64> = HashMap::new();
         for e in events.iter().filter(|e| written(mix, e) < p) {
@@ -378,33 +375,9 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
         lead_from = down.values().copied().fold(lead_from, f64::min);
         let lead = lead_from < p;
 
-        let mut now: Vec<EventKind> = Vec::new();
+        let mut chase = Chase::new(song, p);
         let mut later: Vec<SongEvent> = Vec::new();
         let mut deck_events: Vec<SongEvent> = Vec::new();
-        // notes down at p: (channel, note) -> their note-on and its
-        // tuning and bend
-        let mut held: Vec<((u16, u8), Vec<SongEvent>)> = Vec::new();
-        // pianos with the pedal down, whose lifted keys ring on; a lane
-        // without a track's name (channel 0) is every piano's
-        let mut pedal: HashSet<u16> = HashSet::new();
-        let pianos: Vec<u16> = (INSTRUMENT_CHANNEL_BASE..)
-            .zip(&song.instruments)
-            .filter(|(_, i)| matches!(i.kind, InstrumentKind::Piano(_)))
-            .map(|(ch, _)| ch)
-            .collect();
-        // the synth's own pedal, one for every keyboard track: a key lifted
-        // over it is still held
-        let mut foot = false;
-        let keyboard = |ch: u16| {
-            !deck(ch) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
-        };
-        let mut tuned: Option<SongEvent> = None;
-        let mut length: Option<SongEvent> = None;
-        // physical strings: (channel, string) -> what its hands last did
-        let mut hands: Vec<((u16, u8, Hand), SongEvent)> = Vec::new();
-        let mut clock: Option<(f64, f64, f64)> = None;
-        // the syllable the voice is on, and whether its note has begun
-        let mut sung: Option<(EventKind, bool)> = None;
         for mut e in events {
             let on = written(mix, &e);
             if on >= p {
@@ -424,89 +397,9 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
                 }
                 continue;
             }
-            match e.kind {
-                EventKind::Param { param, value, channel } => {
-                    if param == Param::PnoPedal {
-                        for &piano in pianos.iter().filter(|&&c| channel == 0 || channel == c) {
-                            if value > 0.5 {
-                                pedal.insert(piano);
-                            } else if pedal.remove(&piano) {
-                                // the dampers come down on the lifted keys
-                                held.retain(|h| h.0 .0 != piano || h.1.last().is_some_and(|e| !is_off(e)));
-                            }
-                        }
-                    }
-                    if param == Param::SustainPedal {
-                        foot = value >= 0.5;
-                        if !foot {
-                            held.retain(|h| !keyboard(h.0 .0) || h.1.last().is_some_and(|e| !is_off(e)));
-                        }
-                    }
-                    now.push(e.kind)
-                }
-                EventKind::Clock { beat, bpm } => clock = Some((e.time, beat, bpm)),
-                EventKind::Tune { .. } => tuned = Some(e),
-                EventKind::Length { .. } => length = Some(e),
-                // a drum is hit, not held (and a MIDI file never lets go of it)
-                EventKind::NoteOn { channel, .. } if kit_for_channel(channel).is_some() => tuned = None,
-                EventKind::NoteOn { note, channel, .. } => {
-                    if let (VOX_CHANNEL, Some(s)) = (channel, &mut sung) {
-                        s.1 = true;
-                    }
-                    held.retain(|h| h.0 != (channel, note));
-                    let mut v: Vec<SongEvent> = tuned.take().into_iter().chain(length.take()).collect();
-                    v.push(e);
-                    held.push(((channel, note), v));
-                }
-                EventKind::Bend { note, channel, .. } => {
-                    if let Some(h) = held.iter_mut().find(|h| h.0 == (channel, note)) {
-                        h.1.push(e);
-                    }
-                }
-                EventKind::NoteOff { note, channel } => {
-                    let rings = pedal.contains(&channel);
-                    let stays = foot && keyboard(channel);
-                    held.retain_mut(|h| {
-                        let this = h.0 == (channel, note);
-                        if this && (stays || rings && p - h.1[0].time < RING_S) {
-                            h.1.push(e.clone());
-                            return true;
-                        }
-                        !this
-                    });
-                    // the last key up closes the syllable, unless it is the
-                    // next note's, begun early
-                    let down = |h: &((u16, u8), Vec<SongEvent>)| {
-                        h.0 .0 == channel && !h.1.last().is_some_and(is_off)
-                    };
-                    if channel == VOX_CHANNEL && !held.iter().any(down) {
-                        sung = sung.filter(|s| !s.1);
-                    }
-                }
-                EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut hands, e, p),
-                EventKind::VoxLead { .. } => sung = Some((e.kind, false)),
-                // hits and picks that have been and gone
-                EventKind::DuckHit { .. } | EventKind::SliceOn { .. } => {}
-            }
+            chase.tell(e);
         }
-        if let Some((t, beat, bpm)) = clock {
-            now.insert(0, EventKind::Clock { beat: beat + (p - t) * bpm / 60.0, bpm });
-        }
-        // (before the note-on that pitches and holds it)
-        now.extend(sung.map(|s| s.0));
-        for (_, evs) in held {
-            for mut e in evs {
-                // a glide that would be over by now is, and a note's
-                // length is what is left of it
-                if let EventKind::Bend { seconds, .. } | EventKind::Length { seconds, .. } = &mut e.kind {
-                    *seconds = (*seconds - (p - e.time)).max(1e-3);
-                }
-                now.push(e.kind);
-            }
-        }
-        // (left hands before right ones: fret, then pluck)
-        hands.sort_by_key(|h| h.0 .2 == Hand::Sound);
-        now.extend(hands.into_iter().map(|h| h.1.kind));
+        let now = chase.into_now();
         song.lead_s = if lead { p - lead_from } else { 0.0 };
         song.lead = deck_events;
         song.events = now.into_iter().map(|kind| SongEvent { time: 0.0, kind }).chain(later).collect();
@@ -518,13 +411,179 @@ fn seek(song: &mut Song, p: f64, to: Option<f64>) {
     song.tail_seconds = (total - last).max(0.0);
 }
 
+/// Is the sound of this channel a recording? The voice box may sing one.
+fn on_deck(channel: u16, sings_one: bool) -> bool {
+    crate::sampler::slot_for_channel(channel).is_some() || (channel == VOX_CHANNEL && sings_one)
+}
+
+/// What stands at one moment of a song: all that has been done by then and still
+/// counts. An engine that begins there is told it (`seek`); one that goes on with
+/// another text is told where that differs (watch/turn.rs).
+pub(crate) struct Chase {
+    p: f64,
+    /// Every knob turned so far, in order.
+    pub knobs: Vec<EventKind>,
+    /// The notes that are down: (channel, note), its note-on with its tuning, its
+    /// length and its bends, and its note-off if only a pedal holds it.
+    pub held: Vec<((u16, u8), Vec<SongEvent>)>,
+    /// Physical strings: (channel, string), and what its hands last did.
+    pub hands: Vec<((u16, u8, Hand), SongEvent)>,
+    clock: Option<(f64, f64, f64)>,
+    /// The syllable the voice is on, and whether its note has begun.
+    sung: Option<(EventKind, bool)>,
+    /// Pianos with the pedal down, whose lifted keys ring on; a lane without a
+    /// track's name (channel 0) is every piano's.
+    pedal: HashSet<u16>,
+    pianos: Vec<u16>,
+    /// The synth's own pedal, one for every keyboard track: a key lifted over it is
+    /// still held.
+    foot: bool,
+    sings_one: bool,
+    tuned: Option<SongEvent>,
+    length: Option<SongEvent>,
+}
+
+impl Chase {
+    pub fn new(song: &Song, p: f64) -> Self {
+        let is_piano = |i: &crate::physical::InstrumentSpec| matches!(i.kind, InstrumentKind::Piano(_));
+        let pianos = (INSTRUMENT_CHANNEL_BASE..).zip(&song.instruments).filter(|i| is_piano(i.1)).map(|i| i.0);
+        Self {
+            p,
+            knobs: Vec::new(),
+            held: Vec::new(),
+            hands: Vec::new(),
+            clock: None,
+            sung: None,
+            pedal: HashSet::new(),
+            pianos: pianos.collect(),
+            foot: false,
+            sings_one: song.vox_wav.is_some(),
+            tuned: None,
+            length: None,
+        }
+    }
+
+    /// The next thing done before that moment.
+    pub fn tell(&mut self, e: SongEvent) {
+        let sings_one = self.sings_one;
+        let keyboard = |ch: u16| {
+            !on_deck(ch, sings_one) && instrument_for_channel(ch).is_none() && kit_for_channel(ch).is_none()
+        };
+        let Self { p, held, pedal, sung, .. } = self;
+        match e.kind {
+            EventKind::Param { param, value, channel } => {
+                if param == Param::PnoPedal {
+                    for &piano in self.pianos.iter().filter(|&&c| channel == 0 || channel == c) {
+                        if value > 0.5 {
+                            pedal.insert(piano);
+                        } else if pedal.remove(&piano) {
+                            // the dampers come down on the lifted keys
+                            held.retain(|h| h.0 .0 != piano || h.1.last().is_some_and(|e| !is_off(e)));
+                        }
+                    }
+                }
+                if param == Param::SustainPedal {
+                    self.foot = value >= 0.5;
+                    if !self.foot {
+                        held.retain(|h| !keyboard(h.0 .0) || h.1.last().is_some_and(|e| !is_off(e)));
+                    }
+                }
+                self.knobs.push(e.kind)
+            }
+            EventKind::Clock { beat, bpm } => self.clock = Some((e.time, beat, bpm)),
+            EventKind::Tune { .. } => self.tuned = Some(e),
+            EventKind::Length { .. } => self.length = Some(e),
+            // a drum is hit, not held (and a MIDI file never lets go of it)
+            EventKind::NoteOn { channel, .. } if kit_for_channel(channel).is_some() => self.tuned = None,
+            EventKind::NoteOn { note, channel, .. } => {
+                if let (VOX_CHANNEL, Some(s)) = (channel, &mut *sung) {
+                    s.1 = true;
+                }
+                held.retain(|h| h.0 != (channel, note));
+                let mut v: Vec<SongEvent> = self.tuned.take().into_iter().chain(self.length.take()).collect();
+                v.push(e);
+                held.push(((channel, note), v));
+            }
+            EventKind::Bend { note, channel, .. } => {
+                if let Some(h) = held.iter_mut().find(|h| h.0 == (channel, note)) {
+                    h.1.push(e);
+                }
+            }
+            EventKind::NoteOff { note, channel } => {
+                let rings = pedal.contains(&channel);
+                let stays = self.foot && keyboard(channel);
+                held.retain_mut(|h| {
+                    let this = h.0 == (channel, note);
+                    if this && (stays || rings && *p - h.1[0].time < RING_S) {
+                        h.1.push(e.clone());
+                        return true;
+                    }
+                    !this
+                });
+                // the last key up closes the syllable, unless it is the
+                // next note's, begun early
+                let down = |h: &((u16, u8), Vec<SongEvent>)| h.0 .0 == channel && !h.1.last().is_some_and(is_off);
+                if channel == VOX_CHANNEL && !held.iter().any(down) {
+                    *sung = sung.take().filter(|s| !s.1);
+                }
+            }
+            EventKind::Guitar { .. } | EventKind::Violin { .. } => hand(&mut self.hands, e, *p),
+            EventKind::VoxLead { .. } => *sung = Some((e.kind, false)),
+            // hits and picks that have been and gone
+            EventKind::DuckHit { .. } | EventKind::SliceOn { .. } => {}
+        }
+    }
+
+    /// The beat at that moment, and the tempo.
+    pub fn clock(&self) -> Option<(f64, f64)> {
+        self.clock.map(|(t, beat, bpm)| (beat + (self.p - t) * bpm / 60.0, bpm))
+    }
+
+    /// A held note as it is struck now: a glide that would be over by now is, and
+    /// its length is what is left of it.
+    pub fn struck(&self, note: &[SongEvent]) -> Vec<EventKind> {
+        let left = |e: &SongEvent| {
+            let mut kind = e.kind.clone();
+            if let EventKind::Bend { seconds, .. } | EventKind::Length { seconds, .. } = &mut kind {
+                *seconds = (*seconds - (self.p - e.time)).max(1e-3);
+            }
+            kind
+        };
+        note.iter().map(left).collect()
+    }
+
+    /// What the hands do on these tracks, left ones before right ones: fret, then pluck.
+    pub fn hands_on(&self, tracks: &[u16]) -> Vec<EventKind> {
+        let mut hands: Vec<_> = self.hands.iter().filter(|h| tracks.contains(&h.0 .0)).collect();
+        hands.sort_by_key(|h| h.0 .2 == Hand::Sound);
+        hands.into_iter().map(|h| h.1.kind.clone()).collect()
+    }
+
+    /// All of it, in the order in which an engine has to be told.
+    fn into_now(mut self) -> Vec<EventKind> {
+        let mut now = std::mem::take(&mut self.knobs);
+        if let Some((beat, bpm)) = self.clock() {
+            now.insert(0, EventKind::Clock { beat, bpm });
+        }
+        // (before the note-on that pitches and holds it)
+        now.extend(self.sung.take().map(|s| s.0));
+        for (_, note) in &self.held {
+            now.extend(self.struck(note));
+        }
+        // (left hands before right ones: fret, then pluck)
+        self.hands.sort_by_key(|h| h.0 .2 == Hand::Sound);
+        now.extend(self.hands.into_iter().map(|h| h.1.kind));
+        now
+    }
+}
+
 fn is_off(e: &SongEvent) -> bool {
     matches!(e.kind, EventKind::NoteOff { .. })
 }
 
 /// What a hand last did to a string; one of each kind survives a seek.
 #[derive(Clone, Copy, PartialEq)]
-enum Hand {
+pub(crate) enum Hand {
     Fret,
     Bend,
     Vibrato,

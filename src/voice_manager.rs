@@ -2278,6 +2278,66 @@ impl VoiceManager {
         self.channel_mix.reserve(1);
     }
 
+    /// Set up tracks that are to join another engine: these of `song`, with their knobs
+    /// standing so.
+    pub(crate) fn joining(song: &crate::song::Song, tracks: &[u16], sample_rate: f32) -> Self {
+        let mut vm = VoiceManager::new(sample_rate, 0);
+        crate::song::register_part(&mut vm, song, crate::song::Part::Joining(tracks));
+        vm
+    }
+
+    /// Nothing but these tracks is wanted of this engine: the rest goes, and there is
+    /// room for `more` tracks beside them. Before `take_in`.
+    pub(crate) fn make_room_for(&mut self, tracks: &[u16], more: usize) {
+        fn only<V>(all: &mut ChannelMap<V>, tracks: &[u16], more: usize) {
+            all.retain(|channel, _| tracks.contains(channel));
+            all.reserve(more);
+        }
+        only(&mut self.channel_params, tracks, more);
+        only(&mut self.channel_lfos, tracks, more);
+        only(&mut self.channel_mix, tracks, more);
+        self.macros.retain(|gang| tracks.contains(&gang.channel));
+        self.macros.reserve(more);
+        self.kits.reserve(more);
+        self.taps.reserve(more);
+        self.spec_links.reserve(more);
+    }
+
+    /// The song on this engine goes on with more tracks: those that `with` was set up
+    /// for, on channels that nothing here has. The audio callback calls this, and it
+    /// neither makes nor frees anything: `with` has room for what is here, and takes
+    /// what is done with.
+    pub(crate) fn take_in(&mut self, with: &mut VoiceManager) {
+        fn join<V>(here: &mut ChannelMap<V>, with: &mut ChannelMap<V>) {
+            with.extend(here.drain());
+            std::mem::swap(here, with);
+        }
+        join(&mut self.channel_params, &mut with.channel_params);
+        join(&mut self.channel_lfos, &mut with.channel_lfos);
+        join(&mut self.channel_mix, &mut with.channel_mix);
+        // (in the order of their channels, and the new ones come last)
+        let new = with.kits.len();
+        with.kits.append(&mut self.kits);
+        with.kits.rotate_left(new);
+        std::mem::swap(&mut self.kits, &mut with.kits);
+        if with.instruments.len() > self.instruments.len() {
+            for (here, there) in self.instruments.iter_mut().zip(&mut with.instruments) {
+                std::mem::swap(here, there);
+            }
+            std::mem::swap(&mut self.instruments, &mut with.instruments);
+        }
+        self.sampler.take_in(&mut with.sampler);
+        with.macros.append(&mut self.macros);
+        std::mem::swap(&mut self.macros, &mut with.macros);
+        with.taps.retain(|tap| !self.taps.iter().any(|t| t.channel == tap.channel));
+        with.taps.append(&mut self.taps);
+        std::mem::swap(&mut self.taps, &mut with.taps);
+        with.spec_links.append(&mut self.spec_links);
+        std::mem::swap(&mut self.spec_links, &mut with.spec_links);
+        std::mem::swap(&mut self.glide_from_any, &mut with.glide_from_any);
+        std::mem::swap(&mut self.buses, &mut with.buses);
+    }
+
     /// The keyboard plays `channel`'s sound from its next key on: 0, the
     /// panel's, or one of `keys_offers`.
     pub fn play_keys_on(&mut self, channel: u16) {

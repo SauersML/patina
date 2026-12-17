@@ -37,10 +37,14 @@ track drums kit=909 gain=0.8
 /// is heard.
 struct Heard {
     at: Instant,
+    /// When the engine began with that block.
+    made: Instant,
 }
 
 struct Blocks {
     all: usize,
+    /// Those that took longer than they last. (Not those that this thread was woken too
+    /// late for: that is the machine's doing.)
     late: usize,
     /// The longest one took, seconds.
     worst: f64,
@@ -100,7 +104,7 @@ fn main() -> Result<(), String> {
             line.say(hand.text.clone(), None);
             next += every / hands as f64;
         }
-        texts.extend(line.song().map(|it| it.0));
+        texts.extend(line.song().map(|it| (it.0, Instant::now())));
         heard.extend(hear.try_iter());
         refused.extend(line.answer().and_then(Result::err));
         if now > lasts + 3.0 {
@@ -122,16 +126,15 @@ fn main() -> Result<(), String> {
     if said.is_empty() {
         return Ok(());
     }
-    if texts.len() != heard.len() {
-        println!("  {} texts took over, but {} changes were heard", texts.len(), heard.len());
-    }
-    // Every text is heard with the first that took over and is no older
+    // The text of a change is told right after it. (So is one that was given up, with
+    // no change before it.) Every text is heard with the first that took over and is
+    // no older.
     let mut waits = Vec::new();
-    let taken: Vec<(usize, Instant)> = texts
-        .iter()
-        .zip(&heard)
-        .filter_map(|(text, heard)| Some((said.iter().rposition(|it| it.0 == *text)?, heard.at)))
-        .collect();
+    let which = |heard: &Heard| {
+        let (text, _) = texts.iter().find(|(_, told)| *told >= heard.made)?;
+        Some((said.iter().rposition(|it| it.0 == *text)?, heard.at))
+    };
+    let taken: Vec<(usize, Instant)> = heard.iter().filter_map(which).collect();
     for (k, (_, at)) in said.iter().enumerate() {
         if let Some(there) = taken.iter().find(|t| t.0 >= k) {
             waits.push(there.1.saturating_duration_since(*at).as_secs_f64());
@@ -180,11 +183,11 @@ fn play(
         }
         let took = start.elapsed().as_secs_f64();
         out.all += 1;
-        out.late += usize::from(Instant::now() > asked + seconds(block));
+        out.late += usize::from(took > seconds(block).as_secs_f64());
         out.worst = out.worst.max(took);
         out.busy += took;
         if let Some(k) = news {
-            say.send(Heard { at: asked + seconds(block + k) }).ok();
+            say.send(Heard { at: asked + seconds(block + k), made: start }).ok();
         }
     }
     assert!(sum.is_finite(), "the engine broke");
@@ -216,7 +219,10 @@ fn changed(hand: Hand, what: &str, count: usize, dice: &mut u32) -> Result<Hand,
         }
         "tracks" => {
             let key = ["A4", "C5", "E5", "G5"][roll(4)];
-            hand.again(&format!("{}\ntrack new{count} patch=heartbass gain=0.3\n({key}:0.5 R:0.5)x64\n", hand.text))
+            // (six at most: the oldest goes)
+            let old = format!("track new{} ", count.wrapping_sub(6));
+            let text = hand.text.trim_end().split("\n\n").filter(|part| !part.starts_with(&old)).collect::<Vec<_>>().join("\n\n");
+            hand.again(&format!("{text}\n\ntrack new{count} patch=heartbass gain=0.3\n({key}:0.5 R:0.5)x64"))
         }
         _ => Err(format!("--what {what}: notes, knobs or tracks")),
     }
