@@ -13,8 +13,9 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, set_aside_before, Sheet, BLINK, GONE};
-use super::{called, fence, new_name, since, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
+use super::sheet::{bring_back, can_come_back, clear_up, keep_beside, make_way, patiently, set_aside_before};
+use super::sheet::{Sheet, BLINK, GONE};
+use super::{called, fence, new_name, since, Adopted, Aside, Change, Refused, Song, Stays, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -743,6 +744,21 @@ impl Host {
             if text.is_err() && stood.is_some() {
                 return self.set_aside();
             }
+            // (an editor may still have the file open that nobody could place)
+            let is_unclear = |text: &&String| stood.is_none() && self.inner.room.lock().song.is_from_unclear(text);
+            if let Some(text) = text.as_ref().ok().filter(is_unclear) {
+                match keep_beside(&self.song, text) {
+                    Ok(there) => {
+                        self.inner.room.lock().song.is_unclear(text);
+                        self.say_where(&there);
+                    }
+                    Err(why) => {
+                        sheet.unread();
+                        self.trouble(Some(why));
+                    }
+                }
+                return;
+            }
             let read = match &text {
                 Ok(text) if text.trim().is_empty() => Ok(()),
                 Ok(text) => self.can_be_read(text),
@@ -904,7 +920,7 @@ impl Host {
     /// file says.
     fn write_down(&mut self) -> Result<(), String> {
         let others = self.inner.room.lock().ways.len() > 1;
-        let (mut begin, mut far, mut found) = (false, false, None);
+        let (mut begin, mut far, mut found, mut beside) = (false, false, None, None);
         if let Paper::Its(beginning) = &mut self.paper {
             match Sheet::open(&self.song) {
                 Ok(sheet) => (found, beginning.gone) = (Some(sheet), None),
@@ -940,12 +956,23 @@ impl Host {
                     room.song.is_behind(&text);
                 } else if beginning.since.elapsed() < KNOWS_MORE {
                     return Ok(());
-                } else if room.song.adopt(&text) || !far {
-                    // Somebody has written there since: `look` finds it
-                    sheet.unread();
                 } else {
-                    let why = "is another song than the one that comes through the cable. Give it another name";
-                    return Err(format!("{} {why}", self.song.display()));
+                    // (in a long song that takes a while, and the window waits for the room at
+                    // every picture)
+                    let song = room.song.copy();
+                    drop(room);
+                    let placed = song.place(&text);
+                    room = self.inner.room.lock();
+                    match room.song.adopt(&text, placed) {
+                        Adopted::Behind => {}
+                        Adopted::Another if far => {
+                            let why = "is another song than the one that comes through the cable. Give it another name";
+                            return Err(format!("{} {why}", self.song.display()));
+                        }
+                        // (`look` finds it)
+                        Adopted::New | Adopted::Another => sheet.unread(),
+                        Adopted::Unclear => beside = Some(keep_beside(&self.song, &text)?),
+                    }
                 }
                 sheet
             }
@@ -970,7 +997,8 @@ impl Host {
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
         drop(room);
-        let still = if let Paper::Own(path) = &self.paper { set_aside_before(path) } else { Vec::new() };
+        let mut still = if let Paper::Own(path) = &self.paper { set_aside_before(path) } else { Vec::new() };
+        still.extend(beside);
         self.paper = Paper::Open(sheet);
         self.inner.ring();
         still.iter().for_each(|there| self.say_where(there));

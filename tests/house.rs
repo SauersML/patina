@@ -1105,6 +1105,56 @@ fn two_ends_with_nothing_but_a_file_agree() {
     assert!(ends.iter().all(|end| end.ended().is_none() && end.trouble().is_none()));
 }
 
+/// A friend's computer was off while two wrote much here. Their file is as it was then, or has
+/// one line more by now. They come again, nothing of what was written here goes, and theirs
+/// comes in. If nobody can tell what they had read, their file lies beside the song.
+#[test]
+fn who_comes_back_to_the_cable_after_long_takes_nothing_back() {
+    for (many, new) in [(20, ""), (60, ""), (200, ""), (20, "# there\n"), (60, "# there\n"), (200, "# there\n")] {
+        let (here, there) = (File::new("long", BASS), File::new("away", &format!("{BASS}{new}")));
+        let window = House::open(&here.path(), Some("ada")).unwrap();
+        for n in 1..=many {
+            change(&window, "track bass\n", &format!("track bass\n# {n}\n"));
+        }
+        let all = format!("{}{new}", window.news(0).text);
+        let _ends = cable(&here, &there);
+        wait("the same on both sides", || here.text() == all && there.text() == all);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(here.text() == all && there.text() == all, "{many}, {new:?}: {}", here.text());
+        there.has_only(&["x.song"]);
+    }
+
+    let here = File::new("two", BASS);
+    let two = ["ada", "bob"].map(|name| House::open(&here.path(), Some(name)).unwrap());
+    for n in 0..300 {
+        let after = ["track bass\n", "C4:1 D4\n"][n % 2];
+        change(&two[n % 2], after, &format!("{after}# {} {n}\n", ["ada", "bob"][n % 2]));
+    }
+    wait("both of them", || two.iter().all(|house| house.news(0).text.lines().count() == 303));
+    let all = two[0].news(0).text;
+    let old: String = all.split_inclusive('\n').filter(|line| !line.contains("bob")).collect::<String>() + "# there\n";
+    let there = File::new("unclear", &old);
+    let ends = cable(&here, &there);
+    wait("word of it", || ends[1].news(0).left.is_some_and(|said| said.ends_with(" x.before.song")));
+    wait("the song on both sides", || here.text() == all && there.text() == all);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((here.text(), says(&there.0.join("x.before.song"))), (all.clone(), old.clone()));
+    there.has_only(&["x.before.song", "x.song"]);
+
+    // Somebody still has it open there, and saves it as it was and then with one line more
+    there.save(&old);
+    wait("the song again", || there.text() == all);
+    there.has_only(&["x.before.song", "x.song"]);
+    there.save(&(old.clone() + "# later\n"));
+    wait("the song once more", || there.text() == all);
+    there.has_only(&["x.before-2.song", "x.before.song", "x.song"]);
+    assert_eq!((here.text(), says(&there.0.join("x.before-2.song"))), (all.clone(), old + "# later\n"));
+
+    // But what is written in the song as it is now comes in
+    there.save(&(all.clone() + "# now\n"));
+    wait("what was written then", || here.text() == all.clone() + "# now\n");
+}
+
 /// Two songs that only have the name in common stay two, and both ends hear why.
 #[test]
 fn two_songs_of_one_name_stay_two() {

@@ -321,7 +321,7 @@ impl Page {
         Err(why.unwrap_or(Why::Split(0)))
     }
 
-    fn size(&self) -> usize {
+    pub fn size(&self) -> usize {
         self.runs.iter().filter(|r| r.stands()).map(Run::len).sum()
     }
 
