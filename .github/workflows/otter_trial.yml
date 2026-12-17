@@ -1,0 +1,41 @@
+name: lab-plug-otter-trial
+# plug-otter: the trial with real programs on all three systems, and what each program does with its file
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-trial-*"]
+jobs:
+  trial:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: cargo test --no-run --test live_processes
+      - name: The file and the House
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --lib sheet; cargo test --test house --test live_door
+      - name: Twenty-five seeds
+        if: ${{ !cancelled() }}
+        run: |
+          n=0; o="$RUNNER_TEMP/seed.txt"
+          for i in $(seq 25); do
+            LIVE_SEED=$i cargo test -q --test live_processes -- --nocapture > "$o" 2>&1 || { n=$((n+1)); echo "== seed $i"
+              grep -hoE '[0-9]+ of [0-9]+ saves are lost' "$o" | sort | uniq -c
+              grep -A3 'has Some\|never came\|was next\|panicked' "$o" | grep -v 'saves are lost' | cut -c1-900 | head -12; }
+            grep -h 'saves, ' "$o" | sort -u || true
+            grep '^LOST\|^| \|^~' "$o" | cut -c1-420 | head -150 || true
+          done
+          echo "$n of 25 seeds failed"; exit $n

@@ -7,6 +7,13 @@
 // opened it, and writes there now.
 
 use crate::watch::stamp;
+
+pub(super) fn trace(path: &Path, what: &str, text: &str) {
+    let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_micros() / 100 % 100_000_000;
+    let marks: Vec<&str> = text.lines().filter_map(|line| line.strip_prefix("# w00")).collect();
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    eprintln!("~ {ms} {name} {} {what} [{}]", std::process::id(), marks.join(" "));
+}
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -96,6 +103,7 @@ impl Sheet {
     /// Take it away, if nobody has written there since.
     pub fn remove(&self) {
         if std::fs::read(&self.path).is_ok_and(|text| text == self.says.as_bytes()) {
+            trace(&self.path, "file taken away", &self.says);
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -126,6 +134,7 @@ impl Sheet {
             stays
         });
         if heard.is_some() || self.were.iter().any(|before| before.news) {
+            trace(&self.path, if heard.is_some() { "look before" } else { "wait before" }, heard.as_deref().unwrap_or_default());
             return heard.map(|text| (Ok(text), true));
         }
         let seen = stamp(&self.path.to_string_lossy());
@@ -152,6 +161,7 @@ impl Sheet {
             return None;
         }
         self.says.clone_from(&text);
+        trace(&self.path, "look", &text);
         Some((Ok(text), false))
     }
 
@@ -193,12 +203,15 @@ impl Sheet {
             let (path, seen) = (old.clone(), stamp(&old.to_string_lossy()));
             let mut before = Before { path, said: self.says.clone(), since: Instant::now(), seen, news: false };
             before.news = before.text().is_some();
+            trace(&self.path, "put", text);
+            trace(&self.path, &format!("put away {:?}, news {}", std::fs::metadata(&before.path).map(|m| m.len()), before.news), &before.text().unwrap_or_default());
             self.were.push(before);
         }
         if matches!(done, Ok((_, true))) {
             self.says = text.to_string();
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
+            trace(&self.path, &format!("NOT put: {done:?}"), text);
             let _ = std::fs::remove_file(&new);
             self.sure = false;
         }

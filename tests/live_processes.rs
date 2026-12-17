@@ -22,6 +22,13 @@ use std::time::{Duration, Instant};
 
 const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
 
+static EVERYONE: Mutex<Vec<Arc<Mutex<String>>>> = Mutex::new(Vec::new());
+
+fn now() -> u128 {
+    let since = std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH);
+    since.unwrap().as_micros() / 100 % 100_000_000
+}
+
 fn number(variable: &str, or: usize) -> usize {
     std::env::var(variable).map_or(or, |n| n.parse().unwrap())
 }
@@ -78,6 +85,7 @@ impl Program {
             .spawn()
             .unwrap();
         let said = Arc::new(Mutex::new(String::new()));
+        EVERYONE.lock().unwrap().push(Arc::clone(&said));
         let mut keep = |from: Box<dyn Read + Send>| {
             let said = Arc::clone(&said);
             std::thread::spawn(move || {
@@ -144,6 +152,7 @@ struct Save {
     gone: Option<String>,
     new: Option<String>,
     at: Instant,
+    ms: u128,
     /// Its program was killed right after: perhaps nobody has heard it.
     late: bool,
 }
@@ -171,6 +180,7 @@ impl Table {
     }
 
     fn kill(&mut self, i: usize) {
+        println!("~~ {} kill {} {}", now(), self.people[i].name, self.people[i].program.as_ref().unwrap().child.id());
         self.people[i].program.take().unwrap().kill();
         let name = self.people[i].name;
         let late = |save: &&mut Save| save.who == name && save.at.elapsed() < Duration::from_millis(400);
@@ -225,7 +235,7 @@ impl Table {
         let marks: Vec<usize> = (0..lines.len()).filter(|i| lines[*i].starts_with("# w")).collect();
         let new = format!("# w{:05}", self.saves.len());
         let who = self.people[i].name;
-        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), late: false };
+        let mut save = Save { who, gone: None, new: Some(new.clone()), at: Instant::now(), ms: now(), late: false };
         if marks.len() > 6 && self.below(3) > 0 {
             let at = marks[self.below(marks.len())];
             save.gone = Some(lines[at].to_string());
@@ -296,6 +306,27 @@ impl Table {
             };
             let taken = heard.len() > 1 && self.saves.iter().any(both);
             if !kept && !taken && !(save.late && left.contains(new)) {
+                let (who, at, late) = (save.who, save.ms, save.late);
+                println!("LOST {new} by {who} at {at}, gone {:?}, late {late}, heard {}", save.gone, heard.len());
+                heard.iter().for_each(|line| println!("| {line}"));
+                let file = match who {
+                    "editor" => "x.song".to_string(),
+                    who => format!("x.{who}.song"),
+                };
+                let all: Vec<String> = EVERYONE.lock().unwrap().iter().map(|said| said.lock().unwrap().clone()).collect();
+                let near = |line: &&str| {
+                    let ms: i128 = line.split(' ').nth(1).unwrap().parse().unwrap();
+                    (-1200..2500).contains(&(ms - at as i128))
+                };
+                let who = |line: &str| line.split(' ').nth(3).unwrap_or_default().to_string();
+                let its = |line: &str| line.split(' ').nth(2) == Some(&file);
+                let ids: BTreeSet<String> = all.iter().flat_map(|said| said.lines())
+                    .filter(|line| line.starts_with("~ ") && near(line) && its(line)).map(who).collect();
+                let near = |line: &&str| near(line) && ids.contains(&who(line));
+                let mut lines: Vec<&str> =
+                    all.iter().flat_map(|said| said.lines()).filter(|line| line.starts_with("~ ")).filter(near).collect();
+                lines.sort();
+                lines.iter().for_each(|line| println!("{line}"));
                 lost.push(format!("{save:?}: {heard:#?}"));
             }
         }
@@ -348,7 +379,9 @@ fn programs_come_and_go_and_nothing_is_lost() {
             // The first one goes, with the door and the song's file
             table.settle();
             let mut first = table.people.pop().unwrap();
+            println!("~~ {} the first leaves {}", now(), first.program.as_ref().unwrap().child.id());
             first.program.take().unwrap().leaves();
+            println!("~~ {} the first has left", now());
         } else if program && table.people[i].program.is_none() {
             table.sit(i);
         } else if program && table.below(12) == 0 {
