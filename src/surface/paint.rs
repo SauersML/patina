@@ -42,7 +42,7 @@ const CLOSER: f64 = 4.0;
 const DRUM: f32 = 1.35;
 
 /// Where everything is.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct View {
     pub field: Rect,
     /// The beat at the left edge, and points per beat.

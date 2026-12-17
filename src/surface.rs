@@ -33,7 +33,7 @@ use crate::tune::{desk, notes};
 use crate::watch::{stamp, Line};
 use band::{Band, Body, Score};
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect, Sense, Shape,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect, Sense, Shape,
     Stroke,
 };
 use paint::{blend, Lamp, Light, View, BLUE, BRASS, LEFT, OVER, REST, UNDER};
@@ -927,7 +927,7 @@ impl Page {
         let most = field.max - text.size();
         let place = place.min(most).max(field.min);
         let shade = Rect::from_min_size(place, text.size()).expand2(vec2(10.0, 6.0));
-        painter.rect_filled(shade, 8.0, Color32::from_black_alpha(150));
+        painter.rect_filled(shade, CornerRadius::same(8), Color32::from_black_alpha(150));
         painter.galley(place, text, YOU);
     }
 
