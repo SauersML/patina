@@ -1,0 +1,56 @@
+# Lab only, not for main. A real window is closed right after a change: sound off, window gone, program gone.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: 147faf1a1400f86583b9f03f0ebc1011b1e42a40
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev mesa-vulkan-drivers xvfb xdotool wmctrl openbox pulseaudio pulseaudio-utils libasound2-plugins libxkbcommon-x11-0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: "false"
+      - run: |
+          mkdir -p "$RUNNER_TEMP/lab"
+          for f in closing.py hand.swift gone.swift; do git show ${{ github.sha }}:lab/$f > "$RUNNER_TEMP/lab/$f"; done
+          cargo build --profile fast --features editor --bin patina
+          cp target/fast/patina "$RUNNER_TEMP/patina-now"
+          git checkout -q HEAD~1
+          cargo build --profile fast --features editor --bin patina
+          cp target/fast/patina "$RUNNER_TEMP/patina-before"
+      - name: A screen and an ear
+        run: |
+          printf 'pcm.!default pulse\nctl.!default pulse\n' > ~/.asoundrc
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=ear
+          pactl set-default-sink ear
+          (Xvfb :99 -screen 0 1420x960x24 > /dev/null 2>&1 &)
+          sleep 2
+          (DISPLAY=:99 openbox > /dev/null 2>&1 &)
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          echo "WGPU_BACKEND=vulkan" >> "$GITHUB_ENV"
+      - name: Closed
+        timeout-minutes: 6
+        run: python3 -I "$RUNNER_TEMP/lab/closing.py" "$RUNNER_TEMP/patina-now" "$RUNNER_TEMP/now"
+      - name: The same one commit earlier (should not be good)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: python3 -I "$RUNNER_TEMP/lab/closing.py" "$RUNNER_TEMP/patina-before" "$RUNNER_TEMP/before" || true
