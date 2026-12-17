@@ -757,6 +757,8 @@ pub fn plan(
         }
     }
     let mut plans: Vec<Plan> = Vec::with_capacity(notes.len());
+    // the note each one goes to, and how far of the way
+    let mut goals = Vec::with_capacity(notes.len());
     // what the hand asks of each note's time: later by, and how long, beats
     let mut by_hand = Vec::with_capacity(notes.len());
     for (k, n) in notes.iter().enumerate() {
@@ -783,6 +785,7 @@ pub fn plan(
             _ => 1.0,
         };
         let to = n.center + amount * (target - n.center);
+        goals.push((target, amount));
         plans.push(Plan {
             from: n.center,
             to,
@@ -836,6 +839,25 @@ pub fn plan(
         if let Some(l) = len {
             p.out_end = p.out_start + l * spb;
         }
+    }
+    // Legato pieces that go to the same note are one note to the ear and move
+    // together, by what their common center is off. If each landed by itself,
+    // a held note would bend wherever the tuner heard a border in it.
+    let mut k = 0;
+    while k < plans.len() {
+        let same = |i: usize| {
+            notes[i].joined && goals[i] == goals[k] && matches!(plans[i].why, "scale" | "melody")
+        };
+        let end = (k + 1..plans.len()).find(|&i| !same(i)).unwrap_or(plans.len());
+        if end > k + 1 && matches!(plans[k].why, "scale" | "melody") {
+            let secs: f64 = notes[k..end].iter().map(Note::len).sum();
+            let center = notes[k..end].iter().map(|n| n.len() * n.center).sum::<f64>() / secs;
+            let (goal, amount) = goals[k];
+            for i in k..end {
+                plans[i].to = plans[i].from + amount * (goal - center);
+            }
+        }
+        k = end;
     }
     // A short note slurred between neighbours (under 100 ms) is part of
     // the glide, not a note to land on: unless an edit names its pitch it
@@ -1573,6 +1595,24 @@ mod tests {
         let mut x = sing(&line, 0.57, rate);
         x.extend(std::iter::repeat(0.0).take((0.2 * rate) as usize));
         x
+    }
+
+    #[test]
+    fn pieces_of_one_held_note_move_together() {
+        let mut an = analyze(&close_pair(24000.0), 24000);
+        let one = an.notes[0].clone();
+        let piece = |start: f64, end: f64, center: f64, joined| Note { start, end, center, joined, ..one.clone() };
+        // a held A#3 that sags for a while, then the same note after a breath
+        an.notes = vec![
+            piece(0.0, 1.0, 5830.0, false),
+            piece(1.0, 1.5, 5770.0, true),
+            piece(2.0, 3.0, 5770.0, false),
+        ];
+        let req = Request { scale: Some(Scale::parse("chromatic").unwrap()), ..Default::default() };
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        let moves: Vec<f64> = plans.iter().map(|p| (p.to - p.from).round()).collect();
+        // the sag stays the singer's, the note as a whole lands
+        assert_eq!(moves, [-10.0, -10.0, 30.0]);
     }
 
     #[test]
