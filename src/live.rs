@@ -123,6 +123,9 @@ pub struct Aside {
     /// What `again` would change in the text as it is. Nothing, if that was
     /// to take an edit back.
     pub puts: Vec<Splice>,
+    /// What it brings for places that aren't there any more. Then it can't be made
+    /// `again`: whoever still wants it has to say where.
+    pub lost: Vec<String>,
     /// Whose edit is in the way.
     pub by: String,
     pub why: String,
@@ -365,22 +368,32 @@ impl Song {
     /// Make an edit that was set aside once more, on top of what stands
     /// there now.
     pub fn again(&mut self, edit: usize) -> Result<Option<usize>, Refused> {
-        let splices = self.puts(edit);
+        let (splices, lost) = self.puts(edit);
+        if !lost.is_empty() {
+            return Err(Refused::NotThere);
+        }
         if splices.is_empty() {
             return Err(Refused::Nothing);
         }
         self.edit(self.version(), &splices)
     }
 
-    /// The pieces of an edit, on top of what stands there now.
-    fn puts(&self, edit: usize) -> Vec<Splice> {
-        let mut splices = Vec::new();
+    /// The pieces of an edit, on top of what stands there now, and what has no place there
+    /// any more.
+    fn puts(&self, edit: usize) -> (Vec<Splice>, Vec<String>) {
+        let (mut splices, mut lost) = (Vec::new(), Vec::new());
         let Some(Edit { what: What::Pieces(pieces), brings, .. }) = self.edits.get(edit).filter(|_| edit > 0) else {
-            return splices;
+            return (splices, lost);
         };
         for (p, piece) in pieces.iter().enumerate() {
-            let mut at = self.spot(edit, p);
+            let new = brings[piece.new.clone()].to_string();
+            let there = self.says(&piece.old, &new);
+            let (mut at, sure) = self.spot(edit, p);
             match &piece.old {
+                Old::These(_) if !sure && there.is_none() => {
+                    lost.push(new);
+                    continue;
+                }
                 Old::Between(Some(_), _) => at.start = at.end,
                 Old::Between(None, _) => at.end = at.start,
                 Old::These(chars) => {
@@ -388,13 +401,12 @@ impl Song {
                     at = words::inside(&self.text, at, &old.collect::<String>());
                 }
             }
-            let new = brings[piece.new.clone()].to_string();
             // (what is there already stays, and doesn't come twice)
-            at = self.says(&piece.old, &new).unwrap_or(at);
+            at = there.unwrap_or(at);
             let (at, new) = words::beside(&self.text, at, &new);
             splices.push(Splice { at: at.start, old: self.text[at].to_string(), new });
         }
-        splices
+        (splices, lost)
     }
 
     /// What the file should say, if it says something else by now, and the version
@@ -505,7 +517,7 @@ impl Song {
 
     /// Where the song says already what somebody wants instead of this, or in between.
     fn says(&self, old: &Old, new: &str) -> Option<Range<usize>> {
-        let place = |chars: &[Chars]| self.page.1.place(chars);
+        let place = |chars: &[Chars]| self.page.1.place(chars, &self.edits).map(|(at, _)| at);
         let (left, right) = match old {
             Old::These(chars) => return place(chars).filter(|at| self.text[at.clone()] == *new),
             Old::Between(left, right) => (left, right),
@@ -575,14 +587,15 @@ impl Song {
         for i in &self.order {
             let Some(Some(Fate::Aside(p, why))) = self.page.1.fate.get(*i).copied() else { continue };
             let edit = &self.edits[*i];
-            let (at, puts) = (self.spot(*i, p), self.puts(*i));
+            let (at, _) = self.spot(*i, p);
+            let (puts, lost) = self.puts(*i);
             let wanted = match &edit.what {
                 What::Pieces(pieces) => edit.brings[pieces[p].new.clone()].to_string(),
                 What::Back(_) => String::new(),
             };
             let (Why::Changed(by) | Why::Split(by) | Why::Rests(by)) = why else {
                 let why = "the song would be too long".to_string();
-                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, by: String::new(), why });
+                all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, lost, by: String::new(), why });
                 continue;
             };
             // Who brought what stands there now
@@ -593,7 +606,7 @@ impl Song {
                 Why::Split(_) => format!("{} put something in the middle of it", called(&by)),
                 _ => format!("it builds on an edit by {} that was set aside", called(&by)),
             };
-            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, by, why });
+            all.push(Aside { edit: *i, who: edit.who.clone(), at, wanted, puts, lost, by, why });
         }
         all
     }
@@ -608,7 +621,8 @@ impl Song {
             let (mut at, mut gone) = (Vec::new(), Vec::new());
             for pair in both.chunks(2) {
                 let (old, now) = if back { (&pair[1], &pair[0]) } else { (&pair[0], &pair[1]) };
-                at.extend(self.page.1.place(if now.is_empty() { old } else { now }));
+                let place = self.page.1.place(if now.is_empty() { old } else { now }, &self.edits);
+                at.extend(place.map(|(at, _)| at));
                 gone.push(said(old));
             }
             let who = self.edits[edit].who.clone();
@@ -617,8 +631,10 @@ impl Song {
         (since.max(1)..self.edits.len()).filter_map(of).collect()
     }
 
-    /// Where piece `p` of an edit is in the text, or would have been.
-    fn spot(&self, mut i: usize, mut p: usize) -> Range<usize> {
+    /// Where piece `p` of an edit is in the text, or would have been, and whether that is
+    /// sure.
+    fn spot(&self, mut i: usize, mut p: usize) -> (Range<usize>, bool) {
+        let mut sure = true;
         loop {
             let (chars, on) = match &self.edits[i].what {
                 What::Pieces(pieces) => {
@@ -627,17 +643,28 @@ impl Song {
                     (chars, on)
                 }
                 What::Back(of) => match self.root(*of) {
-                    Some(root) => return self.now_at(root, p).unwrap_or(0..0),
+                    Some(root) => return (self.now_at(root, p).unwrap_or(0..0), sure),
                     None => (Vec::new(), Some(*of)),
                 },
             };
-            if let Some(range) = self.page.1.place(&chars) {
-                return range;
+            if let Some((range, found)) = self.page.1.place(&chars, &self.edits) {
+                return (range, sure && found);
             }
-            // It rests on one that was set aside, and is where that would be
+            // It rests on one that was set aside, and is where that would be: on all of one
+            // of its pieces, or only near it
             match on.and_then(|on| Some((on, self.page.1.fate.get(on).copied().flatten()?))) {
-                Some((on, Fate::Aside(q, _))) => (i, p) = (on, q),
-                _ => return 0..0,
+                Some((on, Fate::Aside(q, _))) => {
+                    let of = match (&self.edits[on].what, chars.first()) {
+                        (What::Pieces(all), Some(c)) => {
+                            all.iter().enumerate().find(|(_, piece)| piece.new.contains(&c.from))
+                        }
+                        _ => None,
+                    };
+                    let is_all = |new: &Range<usize>| chars[..] == [Chars { by: on, from: new.start, to: new.end }];
+                    sure &= of.is_some_and(|(_, piece)| is_all(&piece.new));
+                    (i, p) = (on, of.map_or(q, |(q, _)| q));
+                }
+                _ => return (0..0, false),
             }
         }
     }
@@ -653,7 +680,8 @@ impl Song {
     /// Where piece `p` of it is now, whether it is in or out.
     fn now_at(&self, root: usize, p: usize) -> Option<Range<usize>> {
         let both = self.edits[root].both(root);
-        self.page.1.place(&both.into_iter().skip(2 * p).take(2).flatten().collect::<Vec<_>>())
+        let both: Vec<Chars> = both.into_iter().skip(2 * p).take(2).flatten().collect();
+        self.page.1.place(&both, &self.edits).map(|(at, _)| at)
     }
 
     /// Who wrote what in this part of the text: the places, each with its

@@ -15,6 +15,7 @@
 // all of a broken word is their own change.
 
 use crate::hand::Splice;
+use std::cmp::Ordering;
 use std::ops::Range;
 
 /// A stretch of the text, and what stands there instead.
@@ -129,10 +130,14 @@ pub(super) fn changes(text: &str, splices: &[Splice]) -> Option<Vec<Change>> {
         let from = all[i].0.start - left.max(over.min(all[i].0.start - last));
         let to = all[i].0.end + right.max(under.min(next - all[i].0.end));
         let (left, right) = (all[i].0.start - from, to - all[i].0.end);
-        if i > 0 && from <= last {
+        // Two that meet are one, but not a line that goes and a word of the next line
+        let meet = |at: usize, other: &Change| !text[..at].ends_with('\n') || other.0.is_empty() || from == to;
+        if i > 0 && (from < last || from == last && meet(last, &all[i - 1])) {
             i -= 1;
             join(text, &mut all, i);
-        } else if i + 1 < all.len() && (to >= next || half_a_chord(text, &all[i], next)) {
+        } else if i + 1 < all.len()
+            && (to > next || to == next && meet(next, &all[i + 1]) || half_a_chord(text, &all[i], next))
+        {
             join(text, &mut all, i);
         } else if left + right > 0 {
             let (range, new) = &all[i];
@@ -242,24 +247,148 @@ fn steps(text: &str, range: &Range<usize>, new: &str) -> bool {
 
 /// From one text to another: line by line, and inside a line word by word.
 pub(super) fn differences(old: &str, new: &str) -> Vec<Change> {
-    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let (a, b) = (lines(old), lines(new));
     let mut all = Vec::new();
     let (mut at, mut line) = (0, 0);
     for (x, y) in compare(&a, &b) {
         at += length(&a[line..x.start]);
         line = x.end;
-        if x.len() == y.len() {
-            for (old, new) in a[x].iter().zip(&b[y]) {
-                in_a_line(at, old, new, &mut all);
-                at += old.len();
+        let (mut i, mut j) = (x.start, y.start);
+        let same = paired(&a[x.clone()], &b[y.clone()]).into_iter().map(|(p, q)| (x.start + p, y.start + q, true));
+        for (p, q, both) in same.chain([(x.end, y.end, false)]) {
+            if i < p || j < q {
+                let gone = a[i..p].concat();
+                all.push(trimmed(at, &gone, &b[j..q].concat()));
+                at += gone.len();
             }
-        } else {
-            let old = a[x].concat();
-            all.push(trimmed(at, &old, &b[y].concat()));
-            at += old.len();
+            if both {
+                in_a_line(at, a[p], b[q], &mut all);
+                at += a[p].len();
+            }
+            (i, j) = (p + 1, q + 1);
         }
     }
     all
+}
+
+fn lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n').collect()
+}
+
+/// Which of these lines became which, in their order, so that they have the most words in
+/// common. A line that has less than a third in common with another isn't that one, unless
+/// there are as many as before.
+fn paired(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    if a.len() == b.len() {
+        return (0..a.len()).map(|i| (i, i)).collect();
+    }
+    if a.len() * b.len() > MOST * MOST {
+        return Vec::new();
+    }
+    let (p, q): (Vec<_>, Vec<_>) = (a.iter().map(|s| in_order(s)).collect(), b.iter().map(|s| in_order(s)).collect());
+    let alike = |i: usize, j: usize| {
+        let (common, both) = (in_common(&p[i], &q[j]), p[i].len() + q[j].len());
+        if common > 0 && 6 * common >= both { 2000 * common / both } else { 0 }
+    };
+    // The most from these two lines on
+    let mut most = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            let here = alike(i, j);
+            let both = if here > 0 { here + most[i + 1][j + 1] } else { 0 };
+            most[i][j] = both.max(most[i + 1][j]).max(most[i][j + 1]);
+        }
+    }
+    let (mut i, mut j, mut all) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        let here = alike(i, j);
+        if here > 0 && most[i][j] == here + most[i + 1][j + 1] {
+            all.push((i, j));
+            (i, j) = (i + 1, j + 1);
+        } else if most[i][j] == most[i + 1][j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    all
+}
+
+/// The words of a line, sorted.
+fn in_order(line: &str) -> Vec<&str> {
+    let mut all: Vec<&str> = words(line).into_iter().filter(|word| word.starts_with(letter)).collect();
+    all.sort_unstable();
+    all
+}
+
+fn in_common(a: &[&str], b: &[&str]) -> usize {
+    let (mut i, mut j, mut n) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(b[j]) {
+            Ordering::Less => i += 1,
+            Ordering::Greater => j += 1,
+            Ordering::Equal => (i, j, n) = (i + 1, j + 1, n + 1),
+        }
+    }
+    n
+}
+
+/// `old` was replaced by `new`: what the word at this byte is there, and whether that is
+/// sure. If the word or its whole line went, or it is a step of a row that isn't as long
+/// any more, this is only near it.
+pub(super) fn became(old: &str, new: &str, at: usize) -> (Range<usize>, bool) {
+    let (a, b) = (lines(old), lines(new));
+    let i = old.bytes().take(at).filter(|b| *b == b'\n').count();
+    let hunks = compare(&a, &b);
+    let j = match hunks.iter().find(|(x, _)| i < x.end) {
+        None => b.len() - (a.len() - i),
+        Some((x, y)) if i < x.start => y.start - (x.start - i),
+        Some((x, y)) => {
+            let pairs = paired(&a[x.clone()], &b[y.clone()]);
+            let Some((p, q)) = pairs.iter().find(|(p, _)| x.start + p >= i) else {
+                let end = length(&b[..y.end]);
+                return (end..end, false);
+            };
+            if x.start + p > i {
+                let next = length(&b[..y.start + q]);
+                return (next..next, false);
+            }
+            y.start + q
+        }
+    };
+    let (at, start) = (at - length(&a[..i]), length(&b[..j]));
+    let (word, sure) = word_became(a[i], b[j], at);
+    (start + word.start..start + word.end, sure)
+}
+
+/// The same inside a line.
+fn word_became(old: &str, new: &str, at: usize) -> (Range<usize>, bool) {
+    let (a, b) = (words(old), words(new));
+    let (mut i, mut start) = (0, 0);
+    while start + a[i].len() <= at {
+        start += a[i].len();
+        i += 1;
+    }
+    let hunks = compare(&a, &b);
+    let j = match hunks.iter().find(|(x, _)| i < x.end) {
+        None => b.len() - (a.len() - i),
+        Some((x, y)) if i < x.start => y.start - (x.start - i),
+        Some((x, y)) if x.len() == y.len() => y.start + i - x.start,
+        Some((_, y)) => return (length(&b[..y.start])..length(&b[..y.end]), false),
+    };
+    let from = length(&b[..j]);
+    // Now it's in a chord: then that is what came
+    if open_chords(&b[..j].concat()) > open_chords(&a[..i].concat()) {
+        let open = b[..j].iter().rposition(|word| *word == "[").unwrap_or(j);
+        let close = b[j..].iter().position(|word| *word == "]").map_or(j, |n| j + n);
+        return (length(&b[..open])..length(&b[..=close]), a[i].starts_with(letter));
+    }
+    let row = start..start + a[i].len();
+    if steps(old, &row, a[i]) {
+        let step = from + at - start;
+        return if steps(old, &row, b[j]) { (step..step + 1, true) } else { (from..from + b[j].len(), false) };
+    }
+    (from..from + b[j].len(), true)
 }
 
 /// The words of a line that changed. If most of it did, it's one change.
@@ -297,7 +426,7 @@ pub(super) fn size((range, new): &Change) -> usize {
 /// How many words are others in the second text, however many letters of them. (In
 /// a drum row it's the steps that count.)
 pub(super) fn apart(old: &str, new: &str) -> usize {
-    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let (a, b) = (lines(old), lines(new));
     let many = |s: &str| words(s).iter().filter(|word| word.starts_with(letter)).count();
     let within = |old: &str, new: &str| -> usize {
         by_words(0, old, new).iter().map(|(range, new)| many(&old[range.clone()]).max(many(new)).max(1)).sum()

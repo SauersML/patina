@@ -287,7 +287,8 @@ impl<'a> Told<'a> {
 
         for aside in news.aside.iter().filter(|aside| !self.aside.contains(&aside.edit)) {
             let yours = aside.who == news.me;
-            say.extend(set_aside(text, aside, if yours { "you" } else { self.name(&aside.who) }, yours));
+            let who = if yours { "you" } else { self.name(&aside.who) };
+            say.extend(set_aside(text, aside, who, yours, aside.by == news.me));
         }
         self.aside = news.aside.iter().map(|aside| aside.edit).collect();
         if news.stale > self.stale {
@@ -386,10 +387,15 @@ fn describe(text: &str, (from, to, there): Place) -> String {
 }
 
 /// What was in the way, and every place that is set aside with it: whoever wrote there
-/// has it nowhere else. None: they wanted what is there already.
-fn set_aside(text: &str, aside: &Aside, who: &str, yours: bool) -> Option<String> {
-    let why = format!("set aside, line {}: {}", place(text, &aside.at).0, aside.why);
-    if aside.puts.is_empty() {
+/// has it nowhere else. If I was first, it's only so that I know. None: they wanted what is
+/// there already.
+fn set_aside(text: &str, aside: &Aside, who: &str, yours: bool, first: bool) -> Option<String> {
+    let line = place(text, &aside.at).0;
+    let why = match first && !yours {
+        true => format!("yours stands, line {line}: you were first, and what {who} wrote there is set aside"),
+        false => format!("set aside, line {line}: {}", aside.why),
+    };
+    if aside.puts.is_empty() && aside.lost.is_empty() {
         return Some(format!("{why}. {who} wanted to take something back"));
     }
     let all = wanted(text, &aside.puts);
@@ -405,9 +411,13 @@ fn set_aside(text: &str, aside: &Aside, who: &str, yours: bool) -> Option<String
     if all.len() > most {
         rows += &format!("\n  and {} more places", all.len() - most);
     }
+    for lost in &aside.lost {
+        let lost = if lost.trim().is_empty() { "(nothing)" } else { lost.trim() };
+        rows += &format!("\n  what it was for isn't there any more, {who} wrote  {lost}");
+    }
     let again = if yours { "\nWrite again what you still want" } else { "" };
     let whole = "What is saved at once goes in whole or not at all, so this isn't in";
-    (!all.is_empty()).then(|| format!("{why}. {whole}:{rows}{again}"))
+    (!all.is_empty() || !aside.lost.is_empty()).then(|| format!("{why}. {whole}:{rows}{again}"))
 }
 
 /// What an edit wanted, as whole lines: the number of the first, what they say now and
@@ -564,8 +574,8 @@ mod tests {
             [
                 "wren has left",
                 "yours: line 3 is in",
-                "set aside, line 3: lark was first. What is saved at once goes in whole or not at all, so this isn't \
-                 in:\n  3 now  A4:1 F4\n  3 wren  G4:1 F4",
+                "yours stands, line 3: you were first, and what wren wrote there is set aside. What is saved at once \
+                 goes in whole or not at all, so this isn't in:\n  3 now  A4:1 F4\n  3 wren  G4:1 F4",
             ]
         );
 
