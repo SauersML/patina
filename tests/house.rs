@@ -29,8 +29,16 @@ impl File {
         self.0.join("x.song")
     }
 
+    /// (On some disks it is gone for an instant while the House writes it.)
     fn text(&self) -> String {
-        std::fs::read_to_string(self.path()).unwrap()
+        let since = Instant::now();
+        loop {
+            match std::fs::read_to_string(self.path()) {
+                Ok(text) => return text,
+                Err(e) => assert!(since.elapsed() < Duration::from_secs(1), "{e}"),
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
     }
 
     fn save(&self, text: &str) {
@@ -138,40 +146,79 @@ fn who_leaves_leaves_a_whole_file() {
     assert_eq!(left, ["x.song"]);
 }
 
-/// Somebody saves the whole file again and again, in both ways editors have,
-/// while just as many changes come from the window.
+/// On a network drive a file can be gone for an instant while it is replaced.
+/// Nobody needs to hear of that. If it stays away, everyone does.
 #[test]
-fn a_save_at_the_very_moment_something_new_is_written_is_not_lost() {
-    const MANY: usize = 300;
-    let file = File::new("moment", &format!("{BASS}# the end\n"));
+fn a_file_that_is_gone_for_an_instant_is_no_trouble() {
+    let file = File::new("instant", BASS);
+    let (path, away) = (file.path(), file.0.join("away"));
+    let house = House::open(&path, None).unwrap();
+    let line = |n: usize| {
+        let splice = Splice { at: 0, old: String::new(), new: format!("# {n}\n") };
+        house.edit(house.news(0).version, &[splice]).unwrap().unwrap()
+    };
+    let mut in_time = 0;
+    for n in 0..10 {
+        let since = Instant::now();
+        std::fs::rename(&path, &away).unwrap();
+        line(n);
+        std::thread::sleep(Duration::from_millis(120));
+        let news = house.news(0);
+        // (a busy machine may have slept much longer than that)
+        if since.elapsed() < Duration::from_millis(200) {
+            assert_eq!((news.trouble, news.broken), (None, None));
+            in_time += 1;
+        }
+        std::fs::rename(&away, &path).unwrap();
+        wait("the line in the file", || file.text() == house.news(0).text);
+    }
+    assert!(in_time > 0, "this machine is too busy for this test");
+
+    std::fs::rename(&path, &away).unwrap();
+    line(10);
+    wait("word that the file is gone", || house.news(0).trouble.is_some());
+    std::fs::rename(&away, &path).unwrap();
+    wait("the last line too", || house.news(0).trouble.is_none() && file.text() == house.news(0).text);
+    let all: String = (0..11).rev().map(|n| format!("# {n}\n")).collect();
+    assert_eq!(file.text(), all + BASS);
+}
+
+/// A thousand frames, mono, 48 kHz, 32-bit float.
+fn write_tone(path: &Path) {
+    let mut wav = b"RIFF\xc4\x0f\0\0WAVEfmt \x10\0\0\0\x03\0\x01\0".to_vec();
+    wav.extend([48_000u32, 192_000].iter().flat_map(|n| n.to_le_bytes()));
+    wav.extend(b"\x04\0\x20\0data\xa0\x0f\0\0");
+    wav.extend((0..1000).flat_map(|i| ((i as f32 * 0.03).sin() * 0.5).to_le_bytes()));
+    std::fs::write(path, wav).unwrap();
+}
+
+/// The same with a recording that a song names. If it comes later, the song is
+/// read then, and nobody has to save it once more.
+#[test]
+fn a_recording_may_come_after_the_song_that_names_it() {
+    let file = File::new("recording", BASS);
     let house = House::open(&file.path(), None).unwrap();
-    std::thread::scope(|all| {
-        all.spawn(|| {
-            for n in 0..MANY {
-                let news = house.news(0);
-                let new = format!("# hand {n}\n");
-                house.edit(news.version, &[Splice { at: 0, old: String::new(), new }]).unwrap().unwrap();
-                std::thread::sleep(Duration::from_micros(n as u64 * 7919 % 17_000));
-            }
-        });
-        all.spawn(|| {
-            for n in 0..MANY {
-                let text = file.text();
-                assert!(text.ends_with("# the end\n"), "half a file: {text}");
-                let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
-                if n % 2 == 0 { file.save(&text) } else { file.replace(&text) }
-                // (the next save has to know this one: an editor that is faster
-                // than a look has it in its own text, but here it reads anew)
-                wait("the editor's line", || house.news(0).text.contains(&format!("# editor {n}\n")));
-                std::thread::sleep(Duration::from_micros(n as u64 * 104_729 % 9_000));
-            }
-        });
-    });
-    let text = house.news(0).text;
-    let count = |what: &str| text.lines().filter(|line| line.starts_with(what)).count();
-    assert_eq!((count("# hand"), count("# editor")), (MANY, MANY), "{text}");
-    assert!(house.news(0).aside.is_empty());
-    wait("all of it in the file", || file.text() == text);
+    let with = |n: usize| BASS.replace("track bass", &format!("track bass sample=tone{n}.wav root=C3"));
+    let is_read = |n: usize| house.news(0).broken.is_none() && house.news(0).text == with(n);
+    let mut in_time = 0;
+    for n in 0..5 {
+        let since = Instant::now();
+        file.save(&with(n));
+        std::thread::sleep(Duration::from_millis(150));
+        let broken = house.news(0).broken;
+        if since.elapsed() < Duration::from_millis(200) {
+            assert_eq!(broken, None);
+            in_time += 1;
+        }
+        write_tone(&file.0.join(format!("tone{n}.wav")));
+        wait("the song with its recording", || is_read(n));
+    }
+    assert!(in_time > 0, "this machine is too busy for this test");
+
+    file.save(&with(5));
+    wait("word that it isn't there", || house.news(0).broken.is_some_and(|why| why.contains("tone5.wav")));
+    write_tone(&file.0.join("tone5.wav"));
+    wait("the song with its recording", || is_read(5));
 }
 
 fn says(path: &Path) -> String {

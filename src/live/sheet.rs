@@ -13,6 +13,10 @@ use std::time::{Duration, Instant, SystemTime};
 /// Some disks say only every other second that a file has changed. Until then
 /// its text is read again.
 const TICK: Duration = Duration::from_millis(2100);
+/// On some disks, network drives above all, a file is gone for an instant while
+/// a new one is put in its place, or somebody else has it for themselves. Only
+/// what lasts longer than this is an error.
+pub(super) const BLINK: Duration = Duration::from_millis(250);
 
 type Stamp = Option<(SystemTime, u64)>;
 
@@ -27,6 +31,19 @@ pub(super) struct Sheet {
     says: String,
     /// What stood in its place when it was last written, if that was news.
     was: Option<(PathBuf, Stamp)>,
+    /// Since when nothing can be written there.
+    stuck: Option<Instant>,
+}
+
+/// Ask for a file, and again if that fails for an instant only (`BLINK`).
+pub(super) fn patiently<T>(ask: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let since = Instant::now();
+    loop {
+        match ask() {
+            Err(_) if since.elapsed() < BLINK => std::thread::sleep(Duration::from_millis(5)),
+            done => return done,
+        }
+    }
 }
 
 impl Sheet {
@@ -35,7 +52,7 @@ impl Sheet {
         let seen = stamp(&path.to_string_lossy());
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let (path, says) = (path.to_path_buf(), text.clone());
-        let sheet = Self { path, seen, since: Instant::now(), sure: false, moved: false, says, was: None };
+        let sheet = Self { path, seen, since: Instant::now(), sure: false, moved: false, says, was: None, stuck: None };
         Ok((sheet, text))
     }
 
@@ -107,10 +124,17 @@ impl Sheet {
         Some(Ok(text))
     }
 
-    /// Put this text there. False: somebody else has just written, so look
-    /// first.
+    /// Put this text there. False: somebody else has just written, or the file
+    /// isn't there for an instant, so look first.
     pub fn write(&mut self, text: &str) -> Result<bool, String> {
-        self.put(text).map_err(|e| format!("{}: {e}", self.path.display()))
+        match self.put(text) {
+            Ok(done) => {
+                self.stuck = None;
+                Ok(done)
+            }
+            Err(_) if self.stuck.get_or_insert_with(Instant::now).elapsed() < BLINK => Ok(false),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
     }
 
     fn put(&mut self, text: &str) -> io::Result<bool> {
@@ -148,8 +172,8 @@ impl Sheet {
     }
 }
 
-/// Let two files change places in one step. False: not here, and nothing has
-/// happened.
+/// Let two files change places in one step. False: this disk can't, and nothing
+/// has happened. (There a save in the same instant as ours can be lost.)
 #[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 fn swap(a: &Path, b: &Path) -> bool {
     use std::ffi::{c_char, CString};
@@ -209,4 +233,70 @@ fn swap(a: &Path, b: &Path) -> bool {
 )))]
 fn swap(_: &Path, _: &Path) -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swap;
+    use crate::hand::Splice;
+    use crate::live::house::House;
+    use std::time::{Duration, Instant};
+
+    /// Somebody saves the whole file again and again, in both ways editors have,
+    /// while just as many changes come from the window.
+    #[test]
+    fn a_save_at_the_very_moment_something_new_is_written_is_not_lost() {
+        const MANY: usize = 300;
+        let dir = std::env::temp_dir().join(format!("patina-moment-{}", std::process::id()));
+        let [path, new] = ["x.song", "new"].map(|name| dir.join(name));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&new, "").unwrap();
+        std::fs::write(&path, "").unwrap();
+        if !swap(&new, &path) {
+            eprintln!("NOT TESTED: on this disk two files can't change places");
+            return std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::write(&path, "bpm 120\ntrack bass\nC4:1 D4\n# the end\n").unwrap();
+        let house = House::open(&path, None).unwrap();
+        let wait = |what: &str, is_so: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !is_so() {
+                assert!(since.elapsed() < Duration::from_secs(10), "{what}: it never came");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                for n in 0..MANY {
+                    let splice = Splice { at: 0, old: String::new(), new: format!("# hand {n}\n") };
+                    house.edit(house.news(0).version, &[splice]).unwrap().unwrap();
+                    std::thread::sleep(Duration::from_micros(n as u64 * 7919 % 17_000));
+                }
+            });
+            all.spawn(|| {
+                for n in 0..MANY {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(text.ends_with("# the end\n"), "half a file: {text}");
+                    let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
+                    if n % 2 == 0 {
+                        std::fs::write(&path, text).unwrap();
+                    } else {
+                        std::fs::write(&new, text).unwrap();
+                        std::fs::rename(&new, &path).unwrap();
+                    }
+                    // (the next save has to know this one: an editor that is faster
+                    // than a look has it in its own text, but here it reads anew)
+                    wait("the editor's line", &|| house.news(0).text.contains(&format!("# editor {n}\n")));
+                    std::thread::sleep(Duration::from_micros(n as u64 * 104_729 % 9_000));
+                }
+            });
+        });
+        let news = house.news(0);
+        let count = |what: &str| news.text.lines().filter(|line| line.starts_with(what)).count();
+        assert_eq!((count("# hand"), count("# editor")), (MANY, MANY), "{}", news.text);
+        assert!(news.aside.is_empty());
+        wait("all of it in the file", &|| std::fs::read_to_string(&path).unwrap() == news.text);
+        drop(house);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

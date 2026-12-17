@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::Sheet;
+use super::sheet::{patiently, Sheet, BLINK};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -39,6 +39,9 @@ const KNOWS_MORE: Duration = Duration::from_millis(400);
 /// If there is only a file at both ends of a cable, how long the second waits
 /// for the first.
 const YOU_FIRST: Duration = Duration::from_secs(2);
+/// How often a text that can't be read is tried again: a recording it names may
+/// have come.
+const TRY_AGAIN: Duration = Duration::from_secs(1);
 /// What the one that has the file is called, and one with a cable.
 const FILE: &str = "file";
 const CABLE: &str = "cable";
@@ -151,13 +154,15 @@ struct Beginning {
     old: Option<String>,
     /// When the other end of the guest's cable was first heard.
     spoke: Option<Instant>,
+    /// Since when there is no file, or none that can be read.
+    gone: Option<Instant>,
 }
 
 impl House {
     /// Open the song at this path together with everyone who has it open.
     /// Without a name one is an animal.
     pub fn open(song: &Path, name: Option<&str>) -> Result<House, String> {
-        std::fs::metadata(song).map_err(|e| format!("{}: {e}", song.display()))?;
+        patiently(|| std::fs::metadata(song)).map_err(|e| format!("{}: {e}", song.display()))?;
         Self::enter(song, name, COMES)
     }
 
@@ -251,8 +256,8 @@ impl House {
     /// The one that has the file, with its first guest.
     fn keep(path: &Path, guest: &Arc<Inner>) -> House {
         let said = |text: &String| guest.room.lock().song.has_said(text);
-        let old = std::fs::read_to_string(path).ok().filter(said);
-        let beginning = Beginning { guest: Arc::downgrade(guest), since: Instant::now(), old, spoke: None };
+        let old = patiently(|| std::fs::read_to_string(path)).ok().filter(said);
+        let beginning = Beginning { guest: Arc::downgrade(guest), since: Instant::now(), old, spoke: None, gone: None };
         let house = Self::start(Song::join(&new_name(FILE)), path, Paper::Its(beginning), None);
         let bell = Arc::downgrade(guest);
         house.on_news(move || bell.upgrade().into_iter().for_each(|guest| guest.ring()));
@@ -289,6 +294,8 @@ impl House {
             has_song: false,
             hand: None,
             owed: None,
+            doubt: None,
+            tried: Instant::now(),
             portion: 10,
         };
         let thread = std::thread::spawn(move || host.run());
@@ -483,6 +490,9 @@ struct Host {
     hand: Option<Hand>,
     /// What still has to go into the file.
     owed: Option<String>,
+    /// Since when the file's text can't be read, and when that was last tried.
+    doubt: Option<Instant>,
+    tried: Instant,
     /// So many lines are heard in one step.
     portion: usize,
 }
@@ -589,16 +599,33 @@ impl Host {
             self.trouble(done.err());
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
+        if self.doubt.is_some() && self.tried.elapsed() > TRY_AGAIN {
+            sheet.unread();
+        }
         if let Some(text) = sheet.look() {
+            let is_text = text.is_ok();
             let text = text.and_then(|text| self.can_be_read(&text).map(|()| text));
+            self.tried = Instant::now();
+            self.doubt = (is_text && text.is_err()).then(|| self.doubt.unwrap_or(self.tried));
+            if self.is_in_doubt() {
+                // (what it names may be missing for an instant only)
+                if let Paper::Open(sheet) = &mut self.paper {
+                    sheet.unread();
+                }
+                return;
+            }
             let mut room = self.inner.room.lock();
+            let before = room.broken.take();
             room.broken = match text {
                 Ok(text) => room.song.outside(&text).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
+            let is_told = before.is_some() && before == room.broken;
             self.inner.send(&mut room);
             drop(room);
-            self.inner.ring();
+            if !is_told {
+                self.inner.ring();
+            }
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
         let mut room = self.inner.room.lock();
@@ -616,6 +643,11 @@ impl Host {
             self.owed = None;
         }
         self.trouble(done.err());
+    }
+
+    /// The file's text can't be read, but nobody has been told yet.
+    fn is_in_doubt(&self) -> bool {
+        self.doubt.is_some_and(|since| since.elapsed() < BLINK)
     }
 
     /// If the one that has the file goes, we can be next.
@@ -647,8 +679,14 @@ impl Host {
     /// file says.
     fn write_down(&mut self) -> Result<(), String> {
         let others = self.inner.room.lock().ways.len() > 1;
-        let (mut begin, mut far) = (false, false);
+        let (mut begin, mut far, mut found) = (false, false, None);
         if let Paper::Its(beginning) = &mut self.paper {
+            match Sheet::open(&self.song) {
+                Ok(sheet) => (found, beginning.gone) = (Some(sheet), None),
+                Err(_) if beginning.gone.get_or_insert_with(Instant::now).elapsed() < BLINK => return Ok(()),
+                Err(why) if self.song.exists() => return Err(why),
+                Err(_) => {}
+            }
             if let Some(guest) = beginning.guest.upgrade() {
                 let room = guest.room.lock();
                 (begin, far) = (may_begin(&room, others, &mut beginning.spoke), room.far);
@@ -659,16 +697,13 @@ impl Host {
         let sheet = match &self.paper {
             Paper::Nowhere | Paper::Open(_) => return Ok(()),
             Paper::Its(_) if !has && begin => {
-                if !self.song.exists() {
-                    return Ok(());
-                }
-                let (sheet, text) = Sheet::open(&self.song)?;
+                let Some((sheet, text)) = found else { return Ok(()) };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
                 sheet
             }
             _ if !has || !room.song.is_told() => return Ok(()),
-            Paper::Its(beginning) if self.song.exists() => {
-                let (mut sheet, text) = Sheet::open(&self.song)?;
+            Paper::Its(beginning) if found.is_some() => {
+                let Some((mut sheet, text)) = found else { return Ok(()) };
                 if beginning.old.as_ref() == Some(&text) || room.song.has_said(&text) {
                     room.song.is_behind(&text);
                 } else if beginning.since.elapsed() < KNOWS_MORE {
@@ -729,8 +764,16 @@ impl Host {
     fn leave(mut self) {
         let since = Instant::now();
         let mut looks = 0;
-        let unclear = |sheet: &Sheet| sheet.is_unclear() && since.elapsed() < LAST;
-        while matches!(&self.paper, Paper::Open(sheet) if looks < 3 || unclear(sheet)) {
+        loop {
+            let unclear = match &self.paper {
+                Paper::Open(sheet) => sheet.is_unclear() || self.owed.is_some() || self.is_in_doubt(),
+                // (the song has come, but isn't in its file yet)
+                Paper::Its(_) => self.inner.room.lock().song.version() > 0,
+                Paper::Nowhere | Paper::Own(_) => break,
+            };
+            if looks >= 3 && !(unclear && since.elapsed() < LAST) {
+                break;
+            }
             self.look();
             std::thread::sleep(LOOK_EVERY / 2);
             looks += 1;
