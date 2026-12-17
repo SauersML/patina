@@ -7,7 +7,7 @@
 //! `LIVE_STEPS=2000 LIVE_SEEDS=10 cargo test --release --test live_songs`
 
 use patina::hand::{put, Hand, Splice};
-use patina::live::{hash, new_name, Aside, Refused, Song, LONGEST_LINE};
+use patina::live::{hash, new_name, Adopted, Aside, Refused, Song, LONGEST_LINE};
 use patina::rng::{seed, Rng};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
@@ -1009,7 +1009,7 @@ fn what_the_songs_file_never_had_is_not_taken_out_there() {
     room.songs[0] = Song::join("file.2");
     room.meet();
     let next = &mut room.songs[0];
-    assert!(next.adopt(BASS));
+    assert_eq!(next.adopt(BASS), Adopted::New);
     next.outside(BASS).unwrap().unwrap();
     assert_eq!(next.text(), format!("{BASS}# two\n"));
     assert_eq!(next.aside().iter().map(|aside| aside.by.as_str()).collect::<Vec<_>>(), ["lark.1"]);
