@@ -605,6 +605,24 @@ fn what_nobody_can_place_after_a_kill_is_set_aside_and_said() {
     assert_eq!((window.news(0).text.as_str(), says(&own).as_str(), file.text().as_str()), (BASS, BASS, BASS));
 }
 
+/// Newt never comes back. After a minute what lay hidden is gone if it says nothing new,
+/// and otherwise there for everybody to see. It doesn't go into the song by itself.
+#[test]
+#[ignore = "takes a minute"]
+fn what_newt_left_is_shown_after_a_minute() {
+    let file = File::new("never", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    leave_of("x.newt.song", &file, 1000, BASS, BASS, BASS);
+    leave_of("x.newt.song", &file, 2000, BASS, BASS, BASS.replace("D4", "F4"));
+    std::thread::sleep(Duration::from_secs(55));
+    assert_eq!(file.names().len(), 3, "too early: {:?}", file.names());
+    wait("word of it", || window.news(0).left.is_some());
+    assert!(window.news(0).left.unwrap().ends_with(" x.newt.before.song"));
+    file.has_only(&["x.newt.before.song", "x.song"]);
+    assert_eq!(says(&file.0.join("x.newt.before.song")), BASS.replace("D4", "F4"));
+    assert_eq!((window.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
+}
+
 /// If Newt's old file says nothing that the song hasn't said, it goes and changes nothing.
 #[test]
 fn a_file_that_says_nothing_new_after_a_kill_goes() {
