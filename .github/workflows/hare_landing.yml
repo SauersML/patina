@@ -1,0 +1,47 @@
+name: hare landing
+# A throwaway: one whole song before and after a change to the oscillators,
+# counted and timed on ARM. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-landing"]
+permissions: { contents: read }
+concurrency: { group: hare-landing, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+jobs:
+  song:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Both builds
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config valgrind > /dev/null
+          lscpu | grep 'Model name'; valgrind --version
+          for s in old:128f460188e8d25fa26d908c6b8f062627a5fdae new:d25ac8e7c0a9ad2c8c4716988c0e577fdf17a048; do
+            n="${s%%:*}"; git worktree add -q --detach "../$n" "${s#*:}"
+            (cd "../$n" && CARGO_TARGET_DIR="$PWD/../target-$n" cargo build --release --no-default-features --example bounce 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+          done
+          sha256sum ../target-*/release/examples/bounce
+      - name: Timed, three times each in turn
+        run: |
+          for k in 1 2 3; do for n in old new; do
+            (cd "../$n" && "../target-$n/release/examples/bounce" songs/polaris.song "../$n.wav" --no-normalize --threads 1 | grep -oE '[0-9.]+s of CPU' | sed "s/^/$n $k: /")
+          done; done
+          ls -l ../old.wav ../new.wav
+      - name: Counted
+        run: |
+          for n in old new; do
+            (cd "../$n" && valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null "../target-$n/release/examples/bounce" songs/polaris.song "../$n-counted.wav" --no-normalize --threads 1 > "../$n.txt" 2>&1; echo "$n: exit $?") &
+          done; wait
+          for n in old new; do echo "$n: $(grep 'I *refs' "../$n.txt")"; cmp "../$n.wav" "../$n-counted.wav" && echo "$n: counted and timed sound the same"; done
+          python3 - << 'P'
+          import re
+          a, b = (int(re.search(r"I\s+refs:\s+([\d,]+)", open(f"../{n}.txt").read()).group(1).replace(",", "")) for n in ("old", "new"))
+          print(f"polaris on ARM: {a:,} -> {b:,} instructions, {100 * (b / a - 1):+.2f} %")
+          P
