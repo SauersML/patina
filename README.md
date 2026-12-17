@@ -47,7 +47,8 @@ X11 desktop. Under Wayland, open it in a terminal, as below.)
 
 The song lies there as one picture. **Space** plays it and stops it, the mouse pulls its
 notes, and the wheel goes closer. The file is the song: what you pull is in it at once,
-and what you save in it with an editor lights up and is heard while the song plays on.
+and what is saved in it lights up and is heard while the song plays on. So whoever can
+save the file plays along: a friend, an AI, or you with an editor.
 
 There is more, in a terminal: open one in the folder that has the app and the song. Here
 and in the manual, `patina` stands for

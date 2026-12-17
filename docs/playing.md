@@ -62,7 +62,8 @@ the pointer is heard. Go closer with the wheel or two fingers and pull a note: u
 for its pitch, sideways for its time, its right end for its length, its upper edge for how
 hard it is struck. In a rest, pull to the right for a new one. Every change goes straight
 into the file, so there is nothing to save; Cmd-Z (Ctrl-Z on Windows and Linux) takes your
-last one back, and what somebody else saves in the file appears here too. If that text is
+last one back. Anybody who can save the file plays along, a friend or an AI: what they
+save appears here too, glows for a while, and is heard while the song plays on. If that text is
 from before your last changes, in an editor that had the song open all along, the window
 says so, and Shift-Cmd-Z (Ctrl-Shift-Z) makes them again in what was saved.
 
