@@ -185,6 +185,8 @@ pub struct Song {
     /// What it was last changed to from outside, and what I have written there
     /// since.
     past: Past,
+    /// From this version on, what stands there is too new to have been read.
+    new: usize,
     /// What the song's file may have known when it became mine, the oldest first.
     before: Vec<Knew>,
     /// The same for the old file that was last written in, and the `hash` of what stood
@@ -246,6 +248,7 @@ impl Song {
             text: String::new(),
             file: String::new(),
             past: Past::default(),
+            new: usize::MAX,
             before: Vec::new(),
             late: None,
             links: BTreeMap::new(),
@@ -464,6 +467,12 @@ impl Song {
         Some(&self.text)
     }
 
+    /// What the song has said from this version on has only just come into its file. Whoever
+    /// saves there now can hardly have read it.
+    pub fn is_new_from(&mut self, version: usize) {
+        self.new = version;
+    }
+
     /// The file, as it was found on disk, and not half written. What an editor,
     /// a script or git has changed in it becomes an edit. It is compared with
     /// the closest text that was in the file lately, with what has been changed
@@ -611,7 +620,7 @@ impl Song {
         let now = || ((self.version(), Vec::new()), self.text.clone());
         // (what was only asked never stood in the song: it's meant now, as it is)
         let stood = |((_, also), _): &(Knew, String)| !also.last().is_some_and(|last| self.edits[*last].asks);
-        let ((version, mut also), old) = self.past.closest(file).filter(stood).unwrap_or_else(now);
+        let ((version, mut also), old) = self.past.closest_before(file, self.new).filter(stood).unwrap_or_else(now);
         let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
             Some(aside) if old == file => self.again(aside).unwrap_or(None),
             _ => self.make_it_say(file, version, &also)?,

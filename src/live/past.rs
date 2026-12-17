@@ -89,6 +89,13 @@ impl Past {
     /// word, however many letters of it are others. From E4 to C4 it's no shorter
     /// way than from A3. None: the file has another song than any of them.
     pub fn closest(&self, file: &str) -> Option<(Knew, String)> {
+        self.closest_before(file, usize::MAX)
+    }
+
+    /// The same, but what the song has said from this version on is too new to have been
+    /// read. If it's no closer than an older text, it was that one, and if all of them are
+    /// too new, the oldest: then nothing is taken out that wasn't seen.
+    pub fn closest_before(&self, file: &str, new: usize) -> Option<(Knew, String)> {
         let mut has = vec![0u32; self.lines.len()];
         for n in file.split_inclusive('\n').filter_map(|line| self.numbers.get(line)) {
             has[*n as usize] += 1;
@@ -125,7 +132,9 @@ impl Past {
         if apart[last] * 4 > both * 3 && size * 2 > both {
             return None;
         }
-        let near = self.texts.iter().zip(&far).rev().filter(|(_, far)| **far == least).map(|(text, _)| text);
+        let near = self.texts.iter().zip(&far).filter(|(_, far)| **far == least).map(|(text, _)| text);
+        let (new, read): (Vec<_>, Vec<_>) = near.partition(|((version, _), _)| *version >= new);
+        let near = read.into_iter().rev().chain(new);
         let differs = |text: &str| words::apart(text, file);
         // Words decide where whole lines don't
         let near = near.map(|(knew, text)| (knew.clone(), self.text(text))).min_by_key(|(_, text)| differs(text))?;

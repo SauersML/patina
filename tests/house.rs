@@ -230,6 +230,25 @@ fn two_who_have_only_the_songs_file_are_one() {
     assert!(change.gone.iter().any(|gone| gone.contains("E4 F4")), "{:?}", change.gone);
 }
 
+/// The window changes a note, and at once an editor saves another one there. It can't have
+/// read the new one, so that stands, and the editor's lies beside it. Later it has.
+#[test]
+fn who_saves_the_same_note_at_once_takes_nothing_out() {
+    let file = File::new("at-once", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "C4", "E4");
+    let hers = BASS.replace("C4", "E4");
+    wait("the E4 in the file", || file.text() == hers);
+    file.save(&BASS.replace("C4", "G4"));
+    wait("the G4 beside it", || window.news(0).aside.len() == 1);
+    wait("the E4 in the file again", || file.text() == hers);
+    assert_eq!(window.news(0).text, hers);
+    std::thread::sleep(Duration::from_millis(2100));
+    let theirs = BASS.replace("C4", "A4");
+    file.save(&theirs);
+    wait("their A4", || window.news(0).text == theirs);
+}
+
 /// What the hand has taken back is nobody's beginning any more.
 #[test]
 fn a_save_after_a_step_back_counts() {
