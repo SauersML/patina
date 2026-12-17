@@ -17,8 +17,8 @@ fn is_name(who: &str) -> bool {
 }
 
 /// FNV-1a, to tell two songs apart.
-fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+pub(super) fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
 impl Song {
@@ -28,7 +28,7 @@ impl Song {
         match self.edits.first() {
             None => hello.push_str(" nothing"),
             Some(start) => {
-                hello.push_str(&format!(" {} {:016x}", start.brings.len(), hash(&start.brings)));
+                hello.push_str(&format!(" {} {:016x}", start.brings.len(), hash(start.brings.as_bytes())));
                 for (who, own) in self.makers.iter().filter(|(who, _)| !who.is_empty()) {
                     match own.iter().filter(|i| self.edits[**i].count < LATER).count() {
                         0 => {}
@@ -153,7 +153,7 @@ impl Song {
         if size != "nothing" {
             let same = |start: &Edit| {
                 size.parse::<usize>() == Ok(start.brings.len())
-                    && words.word() == Some(format!("{:016x}", hash(&start.brings)).as_str())
+                    && words.word() == Some(format!("{:016x}", hash(start.brings.as_bytes())).as_str())
             };
             if !self.edits.first().map_or(true, same) {
                 return Err(Refused::OtherSong);

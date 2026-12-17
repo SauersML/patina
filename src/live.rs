@@ -38,6 +38,7 @@
 // wren's is wren's by lark's word. But an edit under my own name that I
 // didn't make is refused, and so are two under one number.
 
+pub mod door;
 pub mod house;
 mod lines;
 mod page;
