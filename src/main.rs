@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod finder;
+mod outlet;
 
+use outlet::{Outlet, Over, Word};
 use patina::ferry::Ferry;
 use patina::midi_handler::MidiHandler;
 use patina::osc;
@@ -42,7 +44,7 @@ impl eframe::App for SynthApp {
             if let Some(booth) = self.sound.look() {
                 self.ui.move_notes_to(booth);
             }
-            self.ui.set_sound_missing(self.sound.stream.is_none());
+            self.ui.set_sound_missing(self.sound.is_missing());
             self.scanned_at = Instant::now();
         }
         // Keep ticking even when the panel is idle so a hot-plugged keyboard
@@ -77,7 +79,7 @@ impl eframe::App for SynthApp {
     /// It can take two seconds to leave a song that has just been changed: what somebody
     /// is saving right now still counts. Nobody has to hear or see that.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.sound.stream = None;
+        self.sound.outlet = None;
         #[cfg(target_os = "macos")]
         out_of_sight();
         self.ui.leave();
@@ -293,7 +295,7 @@ struct Sound {
     voice_manager: Arc<Mutex<VoiceManager>>,
     osc: Option<Arc<Mutex<osc::Player>>>,
     bell: Arc<Doorbell>,
-    stream: Option<cpal::Stream>,
+    outlet: Option<Outlet>,
     /// The output it plays on.
     on: String,
     pulse: Pulse,
@@ -301,7 +303,7 @@ struct Sound {
     rate: f32,
     /// Edited takes for the song on this engine.
     tray: Arc<Tray>,
-    /// It stays when the stream goes.
+    /// It stays when the output goes.
     song: Option<Arc<Mutex<Deck>>>,
     /// Starts the song (`--play`), once the window has drawn.
     cue: Option<Arc<AtomicBool>>,
@@ -351,8 +353,7 @@ impl Sound {
     }
 
     /// Say why there is no sound, once for each reason.
-    fn explain(&mut self, e: Box<dyn std::error::Error>) {
-        let why = e.to_string();
+    fn explain(&mut self, why: String) {
         if why != self.why {
             eprintln!("No sound yet: {why}. Patina will ask again. (Into a file: --render, see --help)");
             self.why = why;
@@ -364,30 +365,54 @@ impl Sound {
     /// time.) One that asks for nothing any more is gone. A new one plays the
     /// phrases of this booth.
     fn look(&mut self) -> Option<Arc<Booth>> {
-        if self.stream.is_some() {
-            if self.pulse.is_gone() {
-                println!("The sound output is gone.");
-            } else if !self.should_move() {
-                if self.pulse.still > 0 {
-                    self.voice_manager.lock().nobody_listens = true;
+        if let Some(word) = self.outlet.as_mut().map(Outlet::word) {
+            match word {
+                // (asked once more, the system would put its question twice)
+                Word::Waits => {
+                    self.unheard();
+                    return None;
                 }
-                return None;
+                Word::Begins(on) => {
+                    self.on = on;
+                    self.pulse.begin();
+                    self.missed = 0;
+                    self.why.clear();
+                    return None;
+                }
+                Word::Fails(why) => self.explain(why),
+                Word::Plays if self.pulse.is_gone() => println!("The sound output is gone."),
+                Word::Plays if self.should_move() => {}
+                Word::Plays => {
+                    if self.pulse.still > 0 {
+                        self.voice_manager.lock().nobody_listens = true;
+                    }
+                    return None;
+                }
             }
-            self.stream = None;
+            self.outlet = None;
         }
+        self.unheard();
+        self.missed += 1;
+        if self.missed.is_power_of_two() || self.missed % 10 == 0 {
+            match self.come_late() {
+                Ok(booth) => return Some(booth),
+                Err(e) => self.explain(e.to_string()),
+            }
+        }
+        None
+    }
+
+    /// No output asks for the next block.
+    fn unheard(&mut self) {
         self.voice_manager.lock().nobody_listens = true;
         // What comes by OSC moves the panel all the same
         if let Some(osc) = &self.osc {
             osc.lock().pass(&mut self.voice_manager.lock());
         }
-        self.missed += 1;
-        if self.missed.is_power_of_two() || self.missed % 10 == 0 {
-            match self.come_late() {
-                Ok(booth) => return Some(booth),
-                Err(e) => self.explain(e),
-            }
-        }
-        None
+    }
+
+    fn is_missing(&self) -> bool {
+        self.outlet.as_ref().is_none_or(Outlet::is_late)
     }
 
     /// Has the system chosen another output, headphones just plugged in? On
@@ -422,14 +447,15 @@ impl Sound {
         let (booth, speaker) = booth::open(rate, Arc::clone(&tray));
         let Opened { engine, deck, surface, tuner } = order.open(self.rate, false, booth)?;
         put_away()?;
-        // (the old song's stream goes first: it holds the old song)
-        self.stream = None;
+        // (the old song's output goes first: it holds the old song)
+        self.outlet = None;
         *self.voice_manager.lock() = engine;
         self.tray = tray;
         self.cue = deck.as_ref().map(|(player, _)| player.cue());
         self.song = deck.map(|deck| Arc::new(Mutex::new(deck)));
-        if let Err(e) = output.and_then(|output| self.open(output, speaker)) {
-            self.explain(e);
+        match output {
+            Ok(output) => self.open(output, speaker),
+            Err(e) => self.explain(e.to_string()),
         }
         Ok((surface, tuner))
     }
@@ -439,50 +465,71 @@ impl Sound {
     fn come_late(&mut self) -> Result<Arc<Booth>, Box<dyn std::error::Error>> {
         let output = Output::find()?;
         let (booth, speaker) = booth::open(output.rate(), Arc::clone(&self.tray));
-        self.open(output, speaker)?;
+        self.open(output, speaker);
         Ok(booth)
     }
 
-    /// Play the song, the engine and the note page's phrases on `output`.
-    fn open(&mut self, output: Output, speaker: Speaker) -> Result<(), Box<dyn std::error::Error>> {
-        // (asked first: once the output has played, nothing here may fail)
-        let on = output.device.name()?;
+    /// Play the song, the engine and the note page's phrases on `output`, as soon as the
+    /// system lets it.
+    fn open(&mut self, output: Output, speaker: Speaker) {
         if self.drawn {
             self.start_song();
         }
+        let programme = Programme {
+            voice_manager: Arc::clone(&self.voice_manager),
+            song: self.song.clone(),
+            osc: self.osc.clone(),
+            bell: Arc::clone(&self.bell),
+            blocks: Arc::clone(&self.pulse.blocks),
+            rate: self.rate,
+            speaker,
+        };
+        self.outlet = Some(Outlet::open(move |over| programme.play_on(&output, over)));
+    }
+}
+
+/// All that goes out through one output.
+struct Programme {
+    voice_manager: Arc<Mutex<VoiceManager>>,
+    song: Option<Arc<Mutex<Deck>>>,
+    osc: Option<Arc<Mutex<osc::Player>>>,
+    bell: Arc<Doorbell>,
+    blocks: Arc<AtomicU32>,
+    rate: f32,
+    speaker: Speaker,
+}
+
+impl Programme {
+    fn play_on(self, output: &Output, over: Over) -> Result<(cpal::Stream, String), Box<dyn std::error::Error>> {
+        // (asked first: once the output has played, nothing here may fail)
+        let on = output.device.name()?;
         let stream = match output.config.sample_format() {
-            SampleFormat::F32 => self.play_on::<f32>(&output, speaker),
-            SampleFormat::I32 => self.play_on::<i32>(&output, speaker),
-            SampleFormat::I16 => self.play_on::<i16>(&output, speaker),
-            SampleFormat::U16 => self.play_on::<u16>(&output, speaker),
-            SampleFormat::I8 => self.play_on::<i8>(&output, speaker),
-            SampleFormat::U8 => self.play_on::<u8>(&output, speaker),
+            SampleFormat::F32 => self.stream::<f32>(output, over),
+            SampleFormat::I32 => self.stream::<i32>(output, over),
+            SampleFormat::I16 => self.stream::<i16>(output, over),
+            SampleFormat::U16 => self.stream::<u16>(output, over),
+            SampleFormat::I8 => self.stream::<i8>(output, over),
+            SampleFormat::U8 => self.stream::<u8>(output, over),
             format => return Err(format!("unsupported sample format {format:?}").into()),
         }?;
         stream.play()?;
-        self.on = on;
-        println!("Output device: {}", self.on);
+        println!("Output device: {on}");
         println!("Selected output config: {:?}", output.config);
-        self.stream = Some(stream);
-        self.pulse.begin();
-        self.missed = 0;
-        self.why.clear();
-        Ok(())
+        Ok((stream, on))
     }
 
-    fn play_on<T>(&self, output: &Output, mut speaker: Speaker) -> Result<cpal::Stream, cpal::BuildStreamError>
+    fn stream<T>(self, output: &Output, over: Over) -> Result<cpal::Stream, cpal::BuildStreamError>
     where
         T: Sample + SizedSample + FromSample<f32>,
     {
+        let Programme { voice_manager: vm, song, osc, bell, blocks, rate, mut speaker } = self;
         let config = output.config.config();
         let channels = config.channels as usize;
-        let (vm, song, osc) = (Arc::clone(&self.voice_manager), self.song.clone(), self.osc.clone());
-        let bell = Arc::clone(&self.bell);
-        let (blocks, blocks_so_far) = (Arc::clone(&self.pulse.blocks), Arc::clone(&self.pulse.blocks));
+        let blocks_so_far = Arc::clone(&blocks);
         let mut said_at = None;
-        let mut ferry = Ferry::new(self.rate, output.rate());
+        let mut ferry = Ferry::new(rate, output.rate());
         if ferry.is_some() {
-            println!("The engine stays at {} Hz.", self.rate);
+            println!("The engine stays at {rate} Hz.");
         }
         let (mut seen, mut begun) = (None, false);
         output.device.build_output_stream(
@@ -493,6 +540,11 @@ impl Sound {
                 speaker.sounds_at(std::time::Instant::now() + ahead);
                 if !std::mem::replace(&mut begun, true) {
                     the_sound_goes_first();
+                }
+                let over = over.lock();
+                if *over {
+                    data.fill(T::EQUILIBRIUM);
+                    return;
                 }
                 // (nobody else has these two while a stream runs)
                 let mut song = song.as_ref().map(|song| song.lock());
@@ -670,7 +722,7 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         voice_manager: Arc::clone(&voice_manager),
         osc: osc.map(|osc| Arc::new(Mutex::new(osc))),
         bell: Arc::clone(&doorbell),
-        stream: None,
+        outlet: None,
         on: String::new(),
         pulse: Pulse::default(),
         rate,
@@ -681,13 +733,14 @@ fn run(order: Order, osc: Option<&str>) -> Result<(), Box<dyn std::error::Error>
         missed: 0,
         why: String::new(),
     };
-    if let Err(e) = output.and_then(|output| sound.open(output, speaker)) {
-        sound.explain(e);
+    match output {
+        Ok(output) => sound.open(output, speaker),
+        Err(e) => sound.explain(e.to_string()),
     }
 
     let mut ui = window(voice_manager, sound.song.is_some());
     ui.remember_in(patina::settings::file());
-    ui.set_sound_missing(sound.stream.is_none());
+    ui.set_sound_missing(sound.is_missing());
     if let Some(page) = tuner {
         ui.set_tuner(page, false);
     }
@@ -1603,6 +1656,51 @@ mod tests {
         assert!(!has_a_take("track vocal vox\nA2=AH\ntrack a # vocal=no.wav\nC4\n"));
     }
 
+    /// A window's sound before any output is asked for.
+    fn without_an_output(engine: VoiceManager) -> super::Sound {
+        use super::*;
+        Sound {
+            voice_manager: Arc::new(Mutex::new(engine)),
+            osc: None,
+            bell: Arc::default(),
+            outlet: None,
+            on: String::new(),
+            pulse: Pulse::default(),
+            rate: 48_000.0,
+            tray: Arc::default(),
+            song: None,
+            cue: None,
+            drawn: true,
+            missed: 0,
+            why: String::new(),
+        }
+    }
+
+    /// A Mac may ask for the microphone before an output opens, and the question can stand
+    /// there for minutes. The window looks on once a second, and songs can be opened.
+    #[test]
+    fn nothing_waits_for_an_output_that_waits_for_an_answer() {
+        use super::*;
+        let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false };
+        let mut sound = without_an_output(empty.set_up(48_000.0, false).unwrap().0);
+        let (answer, answered) = std::sync::mpsc::channel::<()>();
+        sound.outlet = Some(Outlet::open(move |_| {
+            answered.recv()?;
+            Ok(((), "an interface".to_string()))
+        }));
+        assert!(!sound.is_missing(), "it has only just been asked");
+        for _ in 0..3 {
+            assert!(sound.look().is_none() && sound.on.is_empty() && sound.missed == 0);
+            assert!(sound.voice_manager.lock().nobody_listens);
+        }
+        answer.send(()).unwrap();
+        let plays = (0..1000).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            sound.look().is_none() && sound.on == "an interface"
+        });
+        assert!(plays && !sound.is_missing());
+    }
+
     /// A song that comes into an open window: what was heard before is gone, the song is
     /// still, and Space would play it. One that can't be read leaves everything as it was.
     #[test]
@@ -1618,21 +1716,7 @@ mod tests {
         let bad = file("bad.song", "bpm 120\ntrack a patch=nobody-has-this\nC4:4\n");
         let empty = Order { song: None, patch: None, keys: None, watch: false, surface: false };
         let engine = empty.set_up(48_000.0, false).unwrap().0;
-        let mut sound = Sound {
-            voice_manager: Arc::new(Mutex::new(engine)),
-            osc: None,
-            bell: Arc::default(),
-            stream: None,
-            on: String::new(),
-            pulse: Pulse::default(),
-            rate: 48_000.0,
-            tray: Arc::default(),
-            song: None,
-            cue: None,
-            drawn: true,
-            missed: 0,
-            why: String::new(),
-        };
+        let mut sound = without_an_output(engine);
         let mut ui = window(Arc::clone(&sound.voice_manager), false);
         sound.voice_manager.lock().nobody_listens = false;
         sound.voice_manager.lock().note_on(60, 0.8);
@@ -1648,14 +1732,24 @@ mod tests {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, patina::ui::WINDOW.into())),
             ..Default::default()
         };
-        let drawn = egui::Context::default().run(input, |ctx| ui.update(ctx));
-        let says = |word: &str| {
-            drawn.shapes.iter().any(|s| match &s.shape {
-                egui::Shape::Text(text) => text.galley.text().contains(word),
-                _ => false,
-            })
+        let ctx = egui::Context::default();
+        let mut says = |words: &[&str], missing: bool| {
+            ui.set_sound_missing(missing);
+            // (a note is measured in one frame and drawn in the next)
+            let drawn = (0..2).map(|_| ctx.run(input.clone(), |ctx| ui.update(ctx))).last().unwrap();
+            let is_there = |word: &&str| {
+                drawn.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Text(text) => text.galley.text().contains(*word),
+                    _ => false,
+                })
+            };
+            words.iter().map(is_there).collect::<Vec<_>>()
         };
-        assert!(says("Space") && !says("Loudness"), "the panel is still there");
+        assert_eq!(says(&["Space", "Loudness"], false), [true, false], "the panel is still there");
+        // Space would play it, and nobody would hear why nothing plays
+        assert_eq!(says(&["Space", "No sound output"], false), [true, false]);
+        assert_eq!(says(&["Space", "No sound output"], true), [true, true]);
+        assert_eq!(says(&["Space", "No sound output"], false), [true, false]);
         drop(sound);
         std::fs::remove_dir_all(&dir).unwrap();
     }
