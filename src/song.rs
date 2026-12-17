@@ -1012,6 +1012,8 @@ pub enum EventKind {
         note: u8,
         velocity: f32,
         next: f32,
+        /// When that note is, seconds from the song's start.
+        at: f64,
     },
     /// A note bend (`C4:2>G3`): the note just struck on `channel` glides
     /// `semitones` from its own pitch over `seconds` (its held length),
@@ -1393,6 +1395,7 @@ pub(crate) fn dispatch(vm: &mut VoiceManager, kind: &EventKind) {
             note,
             velocity,
             next,
+            ..
         } => {
             vm.vox_speak(&syl.phones, syl.boundary, *note, *velocity);
             vm.vox_next_in(*next);
@@ -4370,6 +4373,7 @@ fn parse_song_pass(
                                     note,
                                     velocity: vel,
                                     next: f32::INFINITY,
+                                    at: sound_beat,
                                 },
                             ));
                         }
@@ -5279,6 +5283,9 @@ fn parse_song_pass(
             // A bend's off beat becomes its length in seconds, a note's too
             if let EventKind::Bend { seconds, .. } | EventKind::Length { seconds, .. } = &mut kind {
                 *seconds = (time_of(*seconds) - time_of(beats)).max(0.0);
+            }
+            if let EventKind::VoxLead { at, .. } = &mut kind {
+                *at = time_of(*at);
             }
             let mut time = time_of(beats);
             if let EventKind::Guitar { ev, ahead, at, .. } = &mut kind {

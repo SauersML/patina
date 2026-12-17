@@ -8,7 +8,8 @@
 // round that is.
 //
 // What a round holds is what starts in it: a note still held at its end is let go in
-// the next round, or as soon as that strikes the same key. A knob that a lane moves
+// the next round, or as soon as that strikes the same key. A word starts with its note:
+// consonants before the first beat are sung in the round before. A knob that a lane moves
 // later in the round begins every round where the first one began.
 
 use super::{EventKind, Param, Song, SongEvent};
@@ -80,6 +81,14 @@ impl Song {
                 match &mut e.kind {
                     EventKind::Clock { beat, .. } => *beat += nth as f64 * round.beats,
                     EventKind::Guitar { at, .. } | EventKind::Violin { at, .. } => *at += start,
+                    EventKind::VoxLead { syl, at, .. } => {
+                        *at += start;
+                        // (the song's first word had no time before it, that of a later round has)
+                        if nth > 0 && e.time == start {
+                            let lead = crate::vox::onset_lead_ms(syl) as f64 * 0.001;
+                            e.time = (*at - lead).max(0.0);
+                        }
+                    }
                     _ => {}
                 }
                 events.push(e);
@@ -94,7 +103,10 @@ impl Song {
     /// The events of a round, each with the number of rounds it comes later: 1 for a
     /// note that is let go in the next.
     fn one_round(&self, round: Round) -> Vec<(usize, SongEvent)> {
-        let in_it = |e: &&SongEvent| e.at() < round.secs - NEAR_S;
+        let in_it = |e: &&SongEvent| {
+            let starts = if let EventKind::VoxLead { at, .. } = e.kind { at } else { e.at() };
+            starts < round.secs - NEAR_S
+        };
         let mut once: Vec<(usize, SongEvent)> =
             self.starts().into_iter().chain(self.events.iter().filter(in_it).cloned()).map(|e| (0, e)).collect();
         let struck = |e: &SongEvent| match e.kind {
@@ -244,6 +256,34 @@ mod tests {
         let words: Vec<(f64, f64)> = song.events.iter().filter_map(word).collect();
         assert!(words.len() >= 1800);
         assert!(words.windows(2).all(|w| (w[0].0 + w[0].1 - w[1].0).abs() < 1e-3), "{:?}", &words[..3]);
+    }
+
+    /// The consonant before the first beat comes before the seam, as in the bars written
+    /// out, and that of a word behind the round isn't heard.
+    #[test]
+    fn the_first_word_is_on_time_in_every_round() {
+        let bars = |times: usize, round: &str| {
+            format!("bpm 120\n{round}track v vox\n{}\n", "A2:2=S-AA A2:2=OW ".repeat(times))
+        };
+        let words = |song: &Song| -> Vec<(f64, f32)> {
+            let word = |e: &crate::song::SongEvent| match e.kind {
+                EventKind::VoxLead { next, .. } => Some((e.time, next)),
+                _ => None,
+            };
+            song.events.iter().filter_map(word).collect()
+        };
+        let once = bars(1, "round 1 bar\n");
+        let (rounds, written) = (words(&round(&once)), words(&parse_song_text(&bars(4, "")).unwrap()));
+        assert_eq!(written.len(), 8);
+        // (the last of those written out has none after it)
+        for (a, b) in rounds.iter().zip(&written[..7]) {
+            assert!((a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-5, "{:?} for {written:?}", &rounds[..7]);
+        }
+        let mut late = parse_song_text(&once).unwrap();
+        late.go_round(101.0, 105.0);
+        let lead = crate::vox::onset_lead_ms(&crate::vox::parse_lyric("S-AA").unwrap()) as f64 * 0.001;
+        assert!(lead > 0.05 && (words(&late)[0].0 - (98.0 - lead)).abs() < 1e-6, "{:?}", words(&late)[0]);
+        assert_eq!(words(&round(&format!("{once}A2:1=T-AA\n"))), rounds);
     }
 
     /// A bounce has it once, and a song without the line is left alone.

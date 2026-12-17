@@ -608,6 +608,7 @@ fn vox_tracks_sing() {
                 note,
                 velocity,
                 next,
+                ..
             } => Some((e.time, &syl.phones, *note, *velocity, *next)),
             _ => None,
         })
