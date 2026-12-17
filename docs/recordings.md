@@ -121,7 +121,7 @@ tune lead join @1.02s..2.1s                    # what is sung from 1.02 s to 2.1
 set reverb_wet=0 reverb_decay=0.6
 track lead vocal=take.wav at=8 scale=A:minor reverb_send=0.12
 ```
-- Natural by default: drift and vibrato are kept, slides are kept and re-aimed, a short slurred note rides its neighbours, consonants, attacks and breaths keep their own time and samples, and a note nobody asked to change comes out as it went in. A first note moved back starts the take that much before its `at=`, so the consonant before it is kept. A pause that gets shorter loses its quietest part, in one piece, and nothing of the last 120 ms before the next note; when less than that is left, it is the end of the pause that stays, as it was sung, and its start that goes.
+- Natural by default: drift and vibrato are kept, slides are kept and re-aimed, a short slurred note rides its neighbours, consonants, attacks and breaths keep their own time and samples, and a note nobody asked to change comes out as it went in. A first note moved back starts the take that much before its `at=`, so the consonant before it is kept. A pause that gets shorter loses its quietest part, in one piece, and nothing of the last 120 ms before the next note; when less than that is left, it is the end of the pause that stays, as it was sung, and its start that goes. A pause of 140 ms or less that gets longer waits in its quietest 20 ms, a "t" before its burst.
 - The track is a tape-deck track: it takes the mixer strip (`gain=`, `pan=`, sends, inserts) and renders as its own stem.
 
 ### By hand
