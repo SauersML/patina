@@ -274,7 +274,7 @@ impl Others {
         });
         for aside in all {
             // (who wanted the same has it)
-            let same = !aside.puts.is_empty() && aside.puts.iter().all(|s| s.old == s.new);
+            let same = aside.lost.is_empty() && !aside.puts.is_empty() && aside.puts.iter().all(|s| s.old == s.new);
             if !self.known.insert(aside.edit) || same {
                 continue;
             }
@@ -292,8 +292,10 @@ impl Others {
                 self.stand(&aside.who, there(aside), Some(why));
                 continue;
             }
-            // (what I took back can't be put in: it is no change of its own)
-            let text = put(&hand.text, &aside.puts).filter(|_| !aside.puts.is_empty());
+            // (what I took back can't be put in: it is no change of its own. Nor can a note
+            // whose place isn't there any more)
+            let can = !aside.puts.is_empty() && aside.lost.is_empty();
+            let text = put(&hand.text, &aside.puts).filter(|_| can);
             let says = match text {
                 Some(_) => format!("{why}. Enter puts {} there.", yours(&aside.puts, hand)),
                 None if by.is_empty() => why + ".",

@@ -21,10 +21,16 @@ pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
+/// The rules that everybody puts the edits together by. Each works out alone what fits, so
+/// two with different rules would end with two songs, and nobody would hear of it. Whoever
+/// changes what fits, or where it goes, raises this number: then the two don't meet, and
+/// both are told why.
+const RULES: &str = "2";
+
 impl Song {
     /// Who I am, and what I have.
     pub(super) fn hello(&self) -> String {
-        let mut hello = format!("patina 1 {} has", self.me);
+        let mut hello = format!("patina {RULES} {} has", self.me);
         match self.edits.first() {
             None => hello.push_str(" nothing"),
             Some(start) => {
@@ -137,7 +143,7 @@ impl Song {
 
     /// They say who they are and what they have, and hear what they lack.
     fn greet(&mut self, link: usize, mut words: Words) -> Result<(), Refused> {
-        if words.word() != Some("1") {
+        if words.word() != Some(RULES) {
             return Err(Refused::OtherVersion);
         }
         if self.links.get(&link).ok_or(Refused::Unclear)?.open {
