@@ -129,9 +129,53 @@ pub(super) fn differences(old: &str, new: &str) -> Vec<Change> {
                 at += old.len();
             }
         } else {
-            let old = a[x].concat();
-            all.push(trimmed(at, &old, &b[y].concat()));
-            at += old.len();
+            let (a, b) = (&a[x], &b[y]);
+            for (x, y) in pairs(a, b) {
+                let old = a[x].concat();
+                in_a_line(at, &old, &b[y].concat(), &mut all);
+                at += old.len();
+            }
+        }
+    }
+    all
+}
+
+/// Which line has become which, if there are more of them now, or fewer: in the same order,
+/// and so that the least changes. The others come or go as whole lines. So what somebody
+/// puts between two lines isn't in the way of who writes both of them anew.
+fn pairs(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
+    let (n, m) = (a.len(), b.len());
+    // How much changes from line `i` of the one and `j` of the other to their ends
+    let mut rest = vec![vec![0; m + 1]; n + 1];
+    (0..n).rev().for_each(|i| rest[i][m] = rest[i + 1][m] + a[i].len());
+    (0..m).rev().for_each(|j| rest[n][j] = rest[n][j + 1] + b[j].len());
+    let near = |i: usize, j: usize| match n * m > MOST * MOST / 16 {
+        true => a[i].len() + b[j].len(),
+        false => by_words(0, a[i], b[j]).iter().map(size).sum(),
+    };
+    let mut is_pair = vec![vec![false; m]; n];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            let alone = (rest[i + 1][j] + a[i].len()).min(rest[i][j + 1] + b[j].len());
+            let both = rest[i + 1][j + 1] + near(i, j);
+            is_pair[i][j] = both <= alone;
+            rest[i][j] = both.min(alone);
+        }
+    }
+    let mut all: Vec<(Range<usize>, Range<usize>)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < n || j < m {
+        let (x, y) = if i < n && j < m && is_pair[i][j] {
+            (i..i + 1, j..j + 1)
+        } else if j == m || i < n && rest[i][j] == rest[i + 1][j] + a[i].len() {
+            (i..i + 1, j..j)
+        } else {
+            (i..i, j..j + 1)
+        };
+        (i, j) = (x.end, y.end);
+        match all.last_mut() {
+            Some((p, q)) if p.is_empty() && x.is_empty() || q.is_empty() && y.is_empty() => (p.end, q.end) = (i, j),
+            _ => all.push((x, y)),
         }
     }
     all

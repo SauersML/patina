@@ -464,6 +464,56 @@ fn what_was_set_aside_and_is_saved_again_is_made_again() {
     assert_eq!(song.text(), "bpm 120\ntrack bass\nB3:1 F4\nR:2\n");
 }
 
+/// Somebody writes a whole block anew, with more lines than before, as many, or fewer, and
+/// meanwhile somebody else puts a wish between two of them. A wish is no note, so all of it
+/// goes in, whoever was first, and the wish stands above a line of that block. (Only between
+/// two lines that both go it's in the way.)
+#[test]
+fn a_wish_inside_a_block_is_in_nobodys_way() {
+    let song = |block: &str| format!("bpm 120\ntrack bass\n{block}track lead\nC5:16\n");
+    let old = ["C2:4\n", "D2:4\n", "E2:4\n", "F2:4\n"];
+    let wish = "#? 3 only the first note higher\n";
+    let blocks = [
+        "C2:2 G2\nC2:2 A2\nD2:2 A2\nD2:2 B2\nE2:1 E2 G2 E2\nE2:2 B2\nF2:2 C3\nF2:1 F2 A2 F2\nR:0\n",
+        "C2:2 G2\nD2:2 A2\nE2:2 B2\nF2:2 C3\n",
+        "C2:2 G2 D2 A2\nE2:2 B2 F2 C3\n",
+        "C2:2 G2\nD2:2 A2\nF2:2 C3\n",
+    ];
+    for block in blocks {
+        for at in 1..old.len() {
+            for wish_first in [true, false] {
+                let mut lark = open("lark.1", &song(&old.concat()));
+                let mut wren = Song::join("wren.2");
+                let (to_wren, to_lark) = (lark.connect(), wren.connect());
+                let talk = |lark: &mut Song, wren: &mut Song| loop {
+                    let (a, b) = (lark.lines(to_wren), wren.lines(to_lark));
+                    if a.is_empty() && b.is_empty() {
+                        break;
+                    }
+                    a.iter().for_each(|line| wren.hear(to_lark, line).unwrap());
+                    b.iter().for_each(|line| lark.hear(to_wren, line).unwrap());
+                };
+                talk(&mut lark, &mut wren);
+                let wished = [&old[..at], &[wish], &old[at..]].concat().concat();
+                let writes = |who: &mut Song| who.outside(&song(block)).unwrap().unwrap();
+                if wish_first {
+                    lark.outside(&song(&wished)).unwrap().unwrap();
+                    writes(&mut wren);
+                } else {
+                    writes(&mut lark);
+                    wren.outside(&song(&wished)).unwrap().unwrap();
+                }
+                talk(&mut lark, &mut wren);
+                let what = format!("{block:?}, wish above line {at}, first: {wish_first}\n{}", lark.text());
+                assert_eq!(lark.text(), wren.text(), "{what}");
+                assert!(lark.aside().is_empty(), "{what}");
+                assert_eq!(lark.text().matches(wish).count(), 1, "{what}");
+                assert_eq!(lark.text().replace(wish, ""), song(block), "{what}");
+            }
+        }
+    }
+}
+
 /// A hand tries another note, and may take it back. What somebody saves then belongs to the
 /// note that stands there, however much more the other one looks like theirs.
 #[test]
