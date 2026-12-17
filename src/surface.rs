@@ -19,37 +19,53 @@
 //   Tab, held                            what you sing meanwhile stands on the band there
 //                                        (surface/sing.rs)
 //   Cmd-Z                                takes your own last change back
+//   a letter                             says what you would like there (surface/say.rs)
+//   Enter                                what the words say: puts in what was set aside,
+//                                        or throws back what can't be read with the rest
 //
-// What stands here is the song's text (hand.rs), and nothing is kept beside it. A
-// note that is let go is in the file at once, and the song that plays goes on with
-// it (`Line::say`, watch.rs). A note that is written once and plays eight times
-// moves in all eight places. Somebody else who writes in the file is seen too:
-// what is new glows, and cools down in a minute. An editor that still has the text
-// from before your last changes writes over them: that is said, and Shift-Cmd-Z makes
-// them again in what was saved.
+// What stands here is the song's text (hand.rs), and nothing is kept beside it. A note
+// that is let go is in its file at once (surface/runner.rs brings it there), and the song
+// that plays goes on with it (`Line::say`, watch.rs). A note that is written once and plays
+// eight times moves in all eight places.
+//
+// What others do is seen too (surface/others.rs shows who did what): it glows, and cools
+// down in a minute. It moves nothing that is yours: not the place you look at, not what
+// you hear alone, and not the note in your hand. That one counts from the song as it was
+// when you took it, and whether it still fits is said when you let it go.
 
 mod band;
+mod errand;
+mod others;
 mod paint;
+mod runner;
+mod say;
 mod sing;
 
-use crate::hand::{back, put, Also, Edit, Hand, Moved, Splice};
+use crate::hand::{Edit, Hand, Splice};
+use crate::live::wish::sounds_same;
+use crate::live::Aside;
 use crate::metal::lerp;
 use crate::panel::{TXT, TXT_LOW};
 use crate::song::places::Step;
+use crate::song::Song;
 use crate::tune::booth::Booth;
-use crate::tune::desk;
 use crate::tune::roll::{space_struck, Course, BEFORE_BAR_S};
-use crate::watch::{stamp, Line};
+use crate::watch::Line;
 use band::{notes_of, Band, Body, Score};
+use errand::{Came, Errand, Version};
 use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect, Sense, Shape,
     Stroke, TextureId,
 };
-use paint::{blend, Edges, Lamp, Light, View, BLUE, BRASS, LEFT, OVER, REST, SOUND, UNDER};
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use others::Others;
+use paint::{blend, Edges, Extent, Lamp, Light, View, BRASS, LEFT, OVER, REST, SOUND, UNDER};
+use runner::Runner;
+use say::Say;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 /// A hand that holds a note still doesn't mean to move it.
 const STILL: f32 = 3.0;
@@ -68,11 +84,6 @@ const GRID: f64 = 0.25;
 const FINE_GRID: f64 = 1.0 / 32.0;
 /// One notch of a wheel is so much closer, as a logarithm.
 const NOTCH: f64 = 0.22;
-/// The longest tick of a disk's clock, and some more. Two changes within one leave the
-/// same time on a file, and if they are as long as each other, only its text tells.
-const TICK: Duration = Duration::from_millis(2500);
-/// How often the file is looked at.
-const LOOK_EVERY: Duration = Duration::from_millis(200);
 /// What is new glows, stays coloured longer, and is as the others after a minute in
 /// view.
 const HALO_S: f32 = 6.0;
@@ -113,11 +124,18 @@ enum Pull {
 
 /// A note in the hand, or a band's edge.
 struct Drag {
-    /// Its band, its place there (a new one's: where it will be; none: it is the
-    /// band's edge), and itself as it was taken.
+    /// The song as it was when the hand took it, the lane it was in there, and itself.
+    /// The pull counts from that, whatever others do meanwhile.
+    of: Version,
+    then: usize,
+    was: Body,
+    /// In the song as it is now: its track and that one's lane, its place on the band (a
+    /// new one's: where it will be; none: it is the band's edge), and its step. No step:
+    /// somebody else has changed it, and what the hand holds lies there by itself.
+    track: String,
     lane: usize,
     body: Option<usize>,
-    was: Body,
+    here: Option<usize>,
     from: Pos2,
     /// Which way it is pulled. Not said yet while the hand is still.
     pull: Option<Pull>,
@@ -125,6 +143,14 @@ struct Drag {
     /// The band as it would be. The page draws that itself: the text is asked once,
     /// when the note is let go.
     now: Option<Band>,
+}
+
+impl Drag {
+    /// Its band: the one that is there, or if that is gone the one it was taken from.
+    fn band<'a>(&'a self, score: &'a Score) -> &'a Band {
+        let there = score.bands.get(self.lane).filter(|band| band.name == self.track);
+        there.unwrap_or(&self.of.score.bands[self.then])
+    }
 }
 
 /// What one goes closer to: where the pointer is, and what was there. (On the way the
@@ -149,21 +175,29 @@ fn sign(step: &Step) -> Option<Sign> {
     Some((step.channel, whole(on), whole(step.end), vel.to_bits(), pitches))
 }
 
-/// The step that plays the same in `hand`: the same notes, or the same rest.
-fn same(step: &Step, hand: &Hand) -> Option<usize> {
-    let mine = sign(step);
-    let whole = |s: &Step| (s.channel, s.beat, s.end);
+/// The step of `hand` that plays the same on this channel: the same notes, or the same
+/// rest.
+fn same(step: &Step, channel: u16, hand: &Hand) -> Option<usize> {
+    let mine = sign(step).map(|sign| (channel, sign.1, sign.2, sign.3, sign.4));
     let is_it = |s: &Step| match &mine {
         Some(mine) => sign(s).as_ref() == Some(mine),
-        None => whole(s) == whole(step) && s.what == step.what,
+        None => (s.channel, s.beat, s.end) == (channel, step.beat, step.end) && s.what == step.what,
     };
     hand.steps.iter().position(is_it)
 }
 
+/// The channel that each one's track has in the song as it `is`: a track that somebody
+/// puts in front of the others moves theirs.
+fn same_tracks(was: &Song, is: &Song) -> impl Fn(u16) -> u16 {
+    let to = |track: &(String, u16)| Some((track.1, is.tracks.iter().find(|t| t.0 == track.0)?.1));
+    let moved: HashMap<u16, u16> = was.tracks.iter().filter_map(to).collect();
+    move |channel| moved.get(&channel).copied().unwrap_or(channel)
+}
+
 /// Something new, for how many seconds it has been in view, and whose it is.
-#[derive(Clone, Copy)]
 struct Glow {
     age: f32,
+    who: Arc<str>,
     yours: bool,
 }
 
@@ -188,138 +222,63 @@ struct Paint {
     cooling: bool,
 }
 
+/// A beat, a track and a height on it.
+type Spot = (f64, String, f64);
+
 /// Words beside a note: why it can't move, or what moves with it.
 struct Said {
     text: String,
-    /// The beat and the height they belong to; None: to all of the song.
-    at: Option<(f64, usize, f64)>,
-}
-
-/// What somebody else has changed in a text: from which byte on, how many there
-/// were, and how many there are.
-#[derive(Clone, Copy)]
-struct Gap {
-    from: usize,
-    was: usize,
-    is: usize,
-}
-
-impl Gap {
-    fn between(old: &str, new: &str) -> Gap {
-        let from = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
-        let rest = old.len().min(new.len()) - from;
-        let back = old.bytes().rev().zip(new.bytes().rev()).take(rest);
-        let after = back.take_while(|(a, b)| a == b).count();
-        Gap { from, was: old.len() - from - after, is: new.len() - from - after }
-    }
-
-    /// The edits that can be taken back (or made again) one after the other, the
-    /// last one first, when the text has this gap. One that meets it is gone, and
-    /// those before it too.
-    fn carry(mut self, edits: &mut Vec<Vec<Splice>>) {
-        let mut kept = Vec::new();
-        for mut splices in std::mem::take(edits).into_iter().rev() {
-            let before = |s: &Splice| s.at + s.old.len() <= self.from;
-            if !splices.iter().all(|s| before(s) || s.at >= self.from + self.was) {
-                break;
-            }
-            // (the edit under this one counts from the text without this one)
-            let mut longer = 0;
-            for s in &mut splices {
-                if before(s) {
-                    longer += s.new.len() as isize - s.old.len() as isize;
-                } else {
-                    s.at = s.at + self.is - self.was;
-                }
-            }
-            self.from = self.from.wrapping_add_signed(longer);
-            kept.push(splices);
-        }
-        kept.reverse();
-        *edits = kept;
-    }
-}
-
-/// How far one text is from another: how many lines only one of them has, and how long
-/// the piece is in which they differ.
-fn apart(a: &str, b: &str) -> (usize, usize) {
-    let mut lines: HashMap<&str, isize> = HashMap::new();
-    a.lines().for_each(|line| *lines.entry(line).or_default() += 1);
-    b.lines().for_each(|line| *lines.entry(line).or_default() -= 1);
-    let gap = Gap::between(a, b);
-    (lines.values().map(|n| n.unsigned_abs()).sum(), gap.was + gap.is)
-}
-
-/// These edits, which were made one after the other in `old`, in `new`: each counts from
-/// the text with those before it. With the text that they make. None if one of their
-/// places isn't there any more.
-fn again(old: &str, new: &str, edits: &[Vec<Splice>]) -> Option<(Vec<Vec<Splice>>, String)> {
-    let (mut old, mut new, mut made) = (old.to_string(), new.to_string(), Vec::new());
-    for splices in edits {
-        let there = |s: &Splice| Some(Splice { at: place(&old, &new, s)?, ..s.clone() });
-        let there = splices.iter().map(there).collect::<Option<Vec<_>>>()?;
-        (old, new) = (put(&old, splices)?, put(&new, &there)?);
-        made.push(there);
-    }
-    Some((made, new))
-}
-
-/// Where in `new` this place of `old` is. Between their first and their last difference
-/// it is found by its whole line, if just one line there is the same.
-fn place(old: &str, new: &str, s: &Splice) -> Option<usize> {
-    let gap = Gap::between(old, new);
-    if s.at + s.old.len() <= gap.from {
-        return Some(s.at);
-    }
-    if s.at >= gap.from + gap.was {
-        return Some(s.at + gap.is - gap.was);
-    }
-    let from = old[..s.at].rfind('\n').map_or(0, |i| i + 1);
-    let line = old[from..].lines().next()?;
-    let mut at = 0;
-    let starts = new.split_inclusive('\n').map(|l| {
-        at += l.len();
-        (at - l.len(), l)
-    });
-    let mut same = starts.filter(|(at, l)| at + l.len() > gap.from && *at < gap.from + gap.is && l.lines().next() == Some(line));
-    let (there, _) = same.next()?;
-    same.next().is_none().then_some(there + s.at - from)
+    /// Where they belong; None: to all of the song.
+    at: Option<Spot>,
 }
 
 pub struct Page {
-    path: PathBuf,
-    /// The song as the file has it, and as it is drawn.
-    hand: Hand,
-    score: Score,
+    /// Brings the hand's changes into the song, and what others have done here.
+    runner: Runner,
+    /// For each errand of the hand that is out: where words about it belong.
+    spots: VecDeque<Option<Spot>>,
+    /// The version that is drawn: its number, its text, and what that looks like.
+    version: usize,
+    hand: Arc<Hand>,
+    score: Arc<Score>,
     booth: Arc<Booth>,
     /// To the song that plays, or stands still.
     line: Line,
-    /// How close one is: 0 with the whole song in view, and so far still to go.
+    /// The song that is heard, and the one that the thread got last.
+    heard: Arc<Score>,
+    sent: Arc<Score>,
+    /// What the sizes are for. How close one is: 0 with all of that in view, and so far
+    /// still to go.
+    extent: Extent,
     closer: f64,
     to_go: f64,
     /// The beat at the left edge, and the middle of the upper lane.
     from: f64,
     top: f32,
+    /// How it was seen last: it stays so until somebody looks elsewhere or the window has
+    /// another size. And so far the song may lie from its middle, because others have
+    /// made it higher.
+    seen: Option<View>,
+    loose: f32,
     /// Where the pointer was last.
     pointed: Option<Pos2>,
     goal: Option<Goal>,
     drag: Option<Drag>,
+    /// What the hand has let go of, until it is in the song.
+    landing: Option<Drag>,
     said: Option<Said>,
-    /// The file has a text that can't be read. It is not written over.
+    /// There is a text that can't be read, in the file or because two changes don't go
+    /// together, and what was there before it stays. Or the song isn't in its file, or
+    /// the others don't hear what is done here.
     broken: Option<String>,
-    /// What takes an edit back, and what makes it again.
-    undo: Vec<Vec<Splice>>,
-    redo: Vec<Vec<Splice>>,
-    /// Among what can be made again is an edit that somebody has saved over. The next
-    /// pull doesn't throw it away.
-    owed: bool,
+    /// The last of two changes that don't go together: taken back, the rest can be read.
+    torn: Option<usize>,
     glow: HashMap<Sign, Glow>,
-    /// The file when it was last looked at.
-    seen: Option<(SystemTime, u64)>,
-    /// When that was new, and whether the text was read once more after a `TICK`.
-    new_since: Instant,
-    sure: bool,
-    looked: Instant,
+    /// What didn't fit, and who is there.
+    aside: Vec<Aside>,
+    here: Vec<String>,
+    others: Others,
+    saying: Say,
     /// The thread has a text that it hasn't answered for.
     told: bool,
     /// What Space has made of the song: it plays `From` a beat, since then, or it is
@@ -327,7 +286,8 @@ pub struct Page {
     course: Course,
     since: Instant,
     coming: Option<Course>,
-    /// The tracks that are heard alone. None: all of them.
+    /// The tracks that are heard alone. None: all of them, and so it is while none of
+    /// them is there.
     alone: Vec<String>,
     /// Nobody has pressed Space yet.
     new_here: bool,
@@ -362,35 +322,42 @@ impl Page {
     /// The surface for the song at `path`, which was opened at rest (`watch::at_rest`),
     /// with a line to it.
     pub fn open(path: &str, booth: Arc<Booth>, line: Line) -> Result<Page, String> {
-        let path = PathBuf::from(path);
+        let path = Path::new(path);
         if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("song")) {
             return Err(format!("{}: only a .song has a text that a hand could change", path.display()));
         }
-        let seen = stamp(&path.to_string_lossy());
-        let hand = Hand::read(&desk::read(&path)?, path.parent())?;
-        Ok(Page {
-            score: Score::of(&hand, None),
-            path,
+        let (runner, came) = Runner::open(path)?;
+        let Version { number, hand, score } = came.now;
+        let others = Others::new(runner.me(), &came.aside, &hand, &score);
+        let mut page = Page {
+            runner,
+            spots: VecDeque::new(),
+            version: number,
             hand,
             booth,
             line,
+            heard: Arc::clone(&score),
+            sent: Arc::clone(&score),
+            extent: Extent::of(&score),
+            score,
             closer: 0.0,
             to_go: 0.0,
             from: 0.0,
             top: 0.0,
+            seen: None,
+            loose: 0.0,
             pointed: None,
             goal: None,
             drag: None,
+            landing: None,
             said: None,
             broken: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
-            owed: false,
+            torn: None,
             glow: HashMap::new(),
-            seen,
-            new_since: Instant::now(),
-            sure: false,
-            looked: Instant::now(),
+            aside: came.aside,
+            here: came.here,
+            others,
+            saying: Say::default(),
             told: false,
             course: Course::Silent,
             since: Instant::now(),
@@ -405,7 +372,9 @@ impl Page {
             new_voice: true,
             copper: None,
             notes: None,
-        })
+        };
+        page.heard_wishes(&came.changes);
+        Ok(page)
     }
 
     /// The sound comes from another device now.
@@ -417,119 +386,162 @@ impl Page {
     /// (A note that is pulled in time would sound on and on.)
     pub fn finger(&self) -> Option<(u16, u8, f32)> {
         let drag = self.drag.as_ref().filter(|d| !matches!(d.pull, Some(Pull::Later | Pull::Longer)))?;
-        let band = drag.now.as_ref().unwrap_or(&self.score.bands[drag.lane]);
+        let band = drag.now.as_ref().unwrap_or(drag.band(&self.score));
         let body = band.bodies.get(drag.body?)?;
         Some((self.line.channel(band.channel), body.key?.round().clamp(0.0, 127.0) as u8, body.vel))
     }
 
-    /// The text is another one now. The surface stays where it is.
-    fn has(&mut self, hand: Hand) {
-        self.score = Score::of(&hand, Some(&self.score));
-        self.hand = hand;
-        (self.copper, self.notes, self.goal) = (None, None, None);
-        // (with none of them left, all are heard)
-        if !self.hand.song.tracks.iter().any(|track| self.alone.contains(&track.0)) {
-            self.alone.clear();
-        }
+    /// What is out of the metal: in the hand, or let go just now.
+    fn held(&self) -> Option<&Drag> {
+        self.drag.as_ref().or(self.landing.as_ref())
     }
 
-    // ---- the file, and the song that plays
+    // ---- everybody's song
 
-    /// Somebody else may have written in the file.
+    /// See what has come: the hand's own changes, and what others did.
     pub fn keep_up(&mut self) {
-        if self.drag.is_some() || self.looked.elapsed() < LOOK_EVERY {
-            return;
+        while let Some(came) = self.runner.came() {
+            self.takes(came);
         }
-        self.looked = Instant::now();
-        let seen = stamp(&self.path.to_string_lossy());
-        if seen != self.seen {
-            self.has_seen(seen);
-        } else if self.sure {
-            return;
+        // (a file that can't be read rings too, and is no new version)
+        if !self.runner.is_out() && self.runner.rang() {
+            self.runner.send(Errand::Look);
         }
-        let sure = self.new_since.elapsed() > TICK;
-        // (an editor may be putting a new file in its place just now)
-        let Ok(text) = desk::read(&self.path) else { return };
-        self.sure = sure;
-        // (some editors empty a file before they write it)
-        if text.is_empty() && !sure {
-            return;
-        }
-        self.go_on(text);
     }
 
-    fn has_seen(&mut self, seen: Option<(SystemTime, u64)>) {
-        (self.seen, self.new_since, self.sure) = (seen, Instant::now(), false);
+    /// The same, and wait for what is still on its way.
+    fn settle(&mut self) {
+        while let Some(came) = self.runner.comes() {
+            self.takes(came);
+        }
     }
 
-    /// The file says this now. How many of your last edits are not in it any more, or
-    /// None if it can't be read.
-    fn go_on(&mut self, text: String) -> Option<usize> {
-        if text == self.hand.text {
-            self.broken = None;
-            return Some(0);
-        }
-        let new = match self.hand.again(&text) {
-            Ok(new) => new,
-            Err(e) => {
-                self.broken = Some(format!("The file can't be read right now: {e}"));
-                return None;
-            }
-        };
-        let lost = self.carry(&text);
-        let before: HashSet<Sign> = self.hand.steps.iter().filter_map(sign).collect();
-        let fresh = new.steps.iter().filter_map(sign).filter(|s| !before.contains(s));
-        self.glow.extend(fresh.map(|s| (s, Glow { age: 0.0, yours: false })));
-        self.broken = None;
-        self.has(new);
-        self.say();
-        Some(lost)
+    /// The song as it is drawn now.
+    fn now_drawn(&self) -> Version {
+        Version { number: self.version, hand: Arc::clone(&self.hand), score: Arc::clone(&self.score) }
     }
 
-    /// Somebody has saved `new`, and your edits are carried over it. If it was read before
-    /// your last ones, it is closer to the text from before them than to yours, and has
-    /// lost them. That is said, and they wait to be made again. How many are they?
-    fn carry(&mut self, new: &str) -> usize {
-        let mut text = self.hand.text.clone();
-        let (mut least, mut lost, mut read) = (apart(&text, new), 0, text.clone());
-        for (i, splices) in self.undo.iter().rev().enumerate() {
-            let Some(before) = put(&text, splices) else { break };
-            text = before;
-            let far = apart(&text, new);
-            if far < least {
-                (least, lost, read) = (far, i + 1, text.clone());
-            }
+    /// An errand of the hand's own. Words about it belong to `spot`.
+    fn errand(&mut self, errand: Errand, spot: Option<Spot>) {
+        self.said = None;
+        self.spots.push_back(spot);
+        self.runner.send(errand);
+    }
+
+    /// Put these characters into the text as it is drawn now.
+    fn change(&mut self, splices: Vec<Splice>) {
+        self.errand(Errand::Splices { of: self.now_drawn(), splices }, None);
+    }
+
+    /// Once more what was set aside, over what stands there now.
+    fn again(&mut self, edit: usize) {
+        let spot = self.aside.iter().find(|aside| aside.edit == edit).and_then(|aside| self.spot(&aside.at));
+        self.errand(Errand::Again(edit), spot);
+    }
+
+    /// Put back what stood there before this change, whoever made it.
+    fn take_back(&mut self, edit: usize) {
+        self.errand(Errand::TakeBack(edit), None);
+    }
+
+    fn takes(&mut self, came: Came) {
+        (self.broken, self.torn) = (came.broken, came.torn);
+        (self.aside, self.here) = (came.aside, came.here);
+        if came.landed {
+            self.landing = None;
+            (self.copper, self.notes) = (None, None);
         }
-        let gone = self.undo.split_off(self.undo.len() - lost);
-        let gone: Vec<Vec<Splice>> = gone.iter().map(|splices| back(splices)).collect();
-        Gap::between(&read, new).carry(&mut self.undo);
-        let made = again(&read, new, &gone);
-        if lost > 0 {
-            let keys = if cfg!(target_os = "macos") { "Shift-Cmd-Z" } else { "Ctrl-Shift-Z" };
-            let (what, back) = match lost {
-                1 => ("change".to_string(), format!("{keys} brings it back.")),
-                _ => (format!("{lost} changes"), format!("{keys} brings them back, one by one.")),
-            };
-            let then = if made.is_some() { back } else { "It has something else in that place.".to_string() };
-            self.remark(&format!("The file was saved without your last {what}. {then}"), None);
+        self.has(came.now);
+        let glow = came.fresh.into_iter().map(|(sign, who, yours)| (sign, Glow { age: 0.0, who, yours }));
+        self.glow.extend(glow);
+        self.others_did(&came.changes);
+        if let Some((by, at)) = came.stays {
+            self.others.stays(&by, at, &self.hand, &self.score);
         }
-        match made {
-            Some((made, whole)) => {
-                Gap::between(&self.hand.text, &whole).carry(&mut self.redo);
-                self.redo.extend(made.into_iter().rev());
-                self.owed |= lost > 0;
-            }
-            None => self.redo.clear(),
+        self.heard_wishes(&came.changes);
+        if let Some(lost) = came.lost {
+            self.remark(&lost, None);
         }
-        lost
+        let Some(said) = came.said else { return };
+        let spot = self.spots.pop_front().flatten();
+        match said {
+            Ok(None) => {}
+            Ok(Some(also)) => self.remark(&also, spot),
+            Err(why) => self.remark(&why, spot),
+        }
+    }
+
+    /// The text is another one now. The surface stays where it is.
+    fn has(&mut self, now: Version) {
+        self.version = now.number;
+        if Arc::ptr_eq(&now.hand, &self.hand) {
+            return;
+        }
+        let was = std::mem::replace(&mut self.score, now.score);
+        let before = std::mem::replace(&mut self.hand, now.hand);
+        (self.copper, self.notes, self.goal) = (None, None, None);
+        self.stay(&was);
+        let channel = same_tracks(&before.song, &self.hand.song);
+        let glow = std::mem::take(&mut self.glow).into_iter();
+        self.glow = glow.map(|(sign, glow)| ((channel(sign.0), sign.1, sign.2, sign.3, sign.4), glow)).collect();
+        if let Some(mut drag) = self.drag.take() {
+            self.find_again(&mut drag);
+            self.drag = Some(drag);
+        }
+        if let Some(mut drag) = self.landing.take() {
+            self.find_again(&mut drag);
+            self.landing = Some(drag);
+        }
+        // (a wish is only a comment, and what plays goes on)
+        if !sounds_same(&before.text, &self.hand.text) {
+            self.say();
+        }
+    }
+
+    /// A lane that is new comes in beside the others: the one that the hand or the pointer
+    /// is on stays where it is.
+    fn stay(&mut self, was: &Score) {
+        let Some(view) = self.seen else { return };
+        let high = self.pointed.map_or(view.field.center().y, |at| at.y);
+        let mine = self.held().map_or(view.lane_at(high, was), |drag| drag.lane);
+        let now = |band: &Band| self.score.bands.iter().position(|b| b.name == band.name);
+        let stays = was.bands.iter().enumerate().filter_map(|(lane, band)| Some((lane, now(band)?)));
+        if let Some((lane, now)) = stays.min_by_key(|(lane, _)| lane.abs_diff(mine)) {
+            self.top += (lane as f32 - now as f32) * view.lane;
+        }
+        self.loose = (self.top - view.rest(&self.score)).abs();
+    }
+
+    /// Where the thing in the hand is in the song as it is now.
+    fn find_again(&self, drag: &mut Drag) {
+        let bands = &self.score.bands;
+        let lane = bands.iter().position(|band| band.name == drag.track);
+        drag.lane = lane.unwrap_or(drag.lane.min(bands.len().saturating_sub(1)));
+        let channel = lane.map(|lane| bands[lane].channel);
+        let step = &drag.of.hand.steps[drag.was.step];
+        // (a band's edge is there as long as its track plays a note)
+        let any = |channel| self.hand.steps.iter().position(|s| s.channel == channel && notes_of(s).is_some());
+        drag.here = channel.and_then(|channel| {
+            same(step, channel, &self.hand).or_else(|| any(channel).filter(|_| drag.pull == Some(Pull::Track)))
+        });
+        self.lay(drag);
+    }
+
+    /// The note that these characters are, or the first one after them.
+    fn spot(&self, at: &Range<usize>) -> Option<Spot> {
+        let bodies = self.score.bands.iter().flat_map(|band| band.bodies.iter().map(move |body| (band, body)));
+        let after = bodies.filter(|(_, body)| self.hand.steps[body.step].place.to > at.start);
+        let (band, body) = after.min_by_key(|(_, body)| self.hand.steps[body.step].place.from)?;
+        Some((body.beat, band.name.clone(), body.high))
     }
 
     /// The song that plays goes on with the text as it is. (One that stands still gets
     /// it from Space.)
     fn say(&mut self) {
-        let Course::From { secs, .. } = self.coming.unwrap_or(self.course) else { return };
-        let from = self.coming.map(|_| (secs - BEFORE_BAR_S).max(0.0));
+        let Course::From { beat, .. } = self.coming.unwrap_or(self.course) else { return };
+        let from = self.coming.map(|_| (self.score.time.secs(beat) - BEFORE_BAR_S).max(0.0));
         self.line.say(self.hand.text.clone(), from);
+        self.sent = Arc::clone(&self.score);
         self.told = true;
     }
 
@@ -572,7 +584,9 @@ impl Page {
             return;
         }
         if plays {
-            self.line.play(self.hand.song.copy_to_play(), None);
+            self.sent = Arc::clone(&self.score);
+            // (the hand's song has no tuned vocals that a copy would have to leave out)
+            self.line.play(self.hand.song.clone(), None);
             self.coming = Some(Course::Silent);
             return;
         }
@@ -590,6 +604,7 @@ impl Page {
         self.line.only(alone.clone());
         self.alone = alone;
         self.line.say(self.hand.text.clone(), Some((secs - BEFORE_BAR_S).max(0.0)));
+        self.sent = Arc::clone(&self.score);
         self.coming = Some(Course::From { beat, secs, ends: self.hand.song.is_over_at() });
     }
 
@@ -604,6 +619,7 @@ impl Page {
         self.told = false;
         match (answer, self.coming.take()) {
             (Ok(()), coming) => {
+                self.heard = Arc::clone(&self.sent);
                 if let Some(coming) = coming {
                     (self.course, self.since) = (coming, Instant::now());
                 }
@@ -619,83 +635,13 @@ impl Page {
         }
     }
 
-    fn remark(&mut self, text: &str, at: Option<(f64, usize, f64)>) {
+    fn remark(&mut self, text: &str, at: Option<Spot>) {
         // (the hand counts lines, and here is the note itself)
         let text = match text.split_once(": ") {
             Some((line, why)) if line.starts_with("line ") => why,
             _ => text,
         };
-        let mut letters = text.chars();
-        let first = letters.next().into_iter().flat_map(char::to_uppercase);
-        self.said = Some(Said { text: first.chain(letters).collect(), at });
-    }
-
-    /// Put an edit into the file, in what somebody else may have written there first.
-    fn write(&mut self, step: usize, edit: Edit) -> Result<Option<String>, String> {
-        let theirs = desk::read(&self.path)?;
-        let step = if theirs == self.hand.text {
-            step
-        } else {
-            let mine = self.hand.steps[step].clone();
-            if self.go_on(theirs).is_none() {
-                return Err(self.broken.clone().unwrap_or_default());
-            }
-            same(&mine, &self.hand).ok_or("somebody else has just changed this note, and this is how it is now")?
-        };
-        let moved = self.hand.edit(step, edit).map_err(|refused| refused.to_string())?;
-        let Moved { hand, steps, splices, also, .. } = moved;
-        if splices.is_empty() {
-            return Ok(None);
-        }
-        let new = steps.iter().filter_map(|&k| sign(&hand.steps[k])).collect();
-        self.keep(hand, &splices, new)?;
-        // (what shares a level is one band here, and one sees that)
-        let also = also.iter().filter(|also| **also != Also::SharedLevel);
-        let also: Vec<String> = also.map(ToString::to_string).collect();
-        Ok((!also.is_empty()).then(|| also.join(". ")))
-    }
-
-    /// The file has your change now, and the song that plays goes on with it. What is `new`
-    /// glows.
-    fn keep(&mut self, hand: Hand, splices: &[Splice], new: Vec<Sign>) -> Result<(), String> {
-        desk::write(&self.path, &hand.text)?;
-        self.has_seen(stamp(&self.path.to_string_lossy()));
-        self.undo.push(back(splices));
-        if self.owed {
-            Gap::between(&self.hand.text, &hand.text).carry(&mut self.redo);
-        } else {
-            self.redo.clear();
-        }
-        self.glow.extend(new.into_iter().map(|sign| (sign, Glow { age: 0.0, yours: true })));
-        self.has(hand);
-        self.say();
-        Ok(())
-    }
-
-    /// Take the last edit back, or make it again.
-    fn turn_back(&mut self, again: bool) -> Result<(), String> {
-        let theirs = desk::read(&self.path)?;
-        match self.go_on(theirs) {
-            None => return Err(self.broken.clone().unwrap_or_default()),
-            Some(0) => {}
-            // (the edit that was meant is gone already, and that is said)
-            Some(_) => return Ok(()),
-        }
-        let (from, to) = if again { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        let Some(splices) = from.last() else { return Ok(()) };
-        let Some(text) = put(&self.hand.text, splices) else {
-            from.pop();
-            return Err("that place has changed since, so it stays as it is".into());
-        };
-        let hand = self.hand.again(&text)?;
-        desk::write(&self.path, &text)?;
-        // (it is off the pile once it is in the file)
-        to.extend(from.pop().map(|splices| back(&splices)));
-        self.owed &= !self.redo.is_empty();
-        self.has_seen(stamp(&self.path.to_string_lossy()));
-        self.has(hand);
-        self.say();
-        Ok(())
+        self.said = Some(Said { text: sentence(text), at });
     }
 
     // ---- the hand
@@ -707,20 +653,41 @@ impl Page {
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()).filter(|at| field.contains(*at)) {
             self.pointed = Some(at);
         }
+        self.runner.wakes(ui.ctx());
+        // (the hand takes the next note from the song that has the last one)
+        if self.landing.is_some() && ui.input(|i| i.pointer.primary_pressed()) {
+            self.settle();
+        }
         self.touched |= ui.input(|i| i.events.iter().any(is_a_touch));
         self.hear();
         let view = self.look_around(ui, &response);
         self.sing(ui, &response, &view);
-        self.space(ui, &view);
-        self.keys(ui);
+        let free = self.drag.is_none();
+        let words = free || self.saying.is_typing();
+        if !(words && self.say_keys(ui, &view)) && !(free && self.others_keys(ui)) {
+            self.space(ui, &view);
+            self.keys(ui);
+        }
         self.pull(ui, &response, &view);
         self.draw(ui, &view, response.hover_pos(), plate);
     }
 
     fn view(&self, field: Rect, px: f32) -> View {
-        let mut view = View::new(field, &self.score, self.closer, px);
-        view.go(self.from, self.top, &self.score);
+        let mut view = View::new(field, self.extent, self.closer, px);
+        match &self.seen {
+            Some(seen) if seen.field == field => (view.from, view.top) = (self.from, self.top),
+            _ => view.go(self.from, self.top, self.loose, &self.score),
+        }
         view
+    }
+
+    /// Somebody goes closer or further away: from now on the sizes are for the song as it
+    /// has become. A beat stays as wide as it is.
+    fn measure(&mut self) {
+        let extent = Extent::of(&self.score);
+        self.closer += (extent.end / self.extent.end).ln();
+        self.extent = extent;
+        self.loose *= 0.7;
     }
 
     /// A wheel goes closer, to where the pointer is, and so do two fingers apart; two
@@ -728,8 +695,9 @@ impl Page {
     fn look_around(&mut self, ui: &egui::Ui, response: &egui::Response) -> View {
         let (field, px) = (response.rect, 1.0 / ui.ctx().pixels_per_point());
         let mut view = self.view(field, px);
+        (self.from, self.top, self.seen) = (view.from, view.top, Some(view));
         let Some(at) = response.hover_pos().or(self.pointed).filter(|_| self.drag.is_none()) else { return view };
-        let was = self.closer;
+        let mut closer = 0.0;
         let mut along = vec2(0.0, 0.0);
         if response.contains_pointer() {
             ui.input(|i| {
@@ -743,13 +711,18 @@ impl Page {
                         _ => self.to_go += NOTCH * delta.y as f64,
                     }
                 }
-                self.closer += (i.zoom_delta() as f64).ln();
+                closer = (i.zoom_delta() as f64).ln();
             });
         }
         // (a notch is not a jump)
         let now = if self.to_go.abs() < 0.004 { self.to_go } else { 0.35 * self.to_go };
         self.to_go -= now;
-        self.closer = (self.closer + now).clamp(0.0, paint::closest(field, self.score.end));
+        closer += now;
+        if closer != 0.0 {
+            self.measure();
+        }
+        let was = self.closer;
+        self.closer = (was + closer).clamp(0.0, paint::closest(field, self.extent.end));
         if self.to_go != 0.0 {
             ui.ctx().request_repaint();
         }
@@ -767,15 +740,14 @@ impl Page {
             Goal { at, beat: view.beat(at.x), lane, note: note.map(|note| note.1), under }
         });
         self.goal = (along == vec2(0.0, 0.0)).then_some(goal);
-        view = View::new(field, &self.score, self.closer, px);
-        view.top = 0.0;
+        view = View::new(field, self.extent, self.closer, px);
         let high = match (goal.note, self.score.bands.get(goal.lane)) {
             (Some(i), Some(band)) => view.y(band, goal.lane, &band.bodies[i]),
             _ => view.lane_y(goal.lane) + goal.under * view.semi,
         };
         let from = goal.beat - ((at.x - field.left() + along.x) as f64) / view.zoom;
-        view.go(from, at.y + along.y - high, &self.score);
-        (self.from, self.top) = (view.from, view.top);
+        view.go(from, at.y + along.y - high, self.loose, &self.score);
+        (self.from, self.top, self.seen) = (view.from, view.top, Some(view));
         view
     }
 
@@ -786,10 +758,7 @@ impl Page {
             (redo, i.consume_key(Modifiers::COMMAND, Key::Z))
         });
         if self.drag.is_none() && (redo || undo) {
-            self.said = None;
-            if let Err(e) = self.turn_back(redo) {
-                self.remark(&e, None);
-            }
+            self.errand(if redo { Errand::Redo } else { Errand::Undo }, None);
         }
     }
 
@@ -835,7 +804,8 @@ impl Page {
         // The note is in the hand as soon as the button is down: it is heard then
         if down && response.contains_pointer() {
             self.said = None;
-            self.drag = press.filter(|at| at.y > view.edge()).and_then(|at| self.taken(view, at));
+            self.drag = press.filter(|at| at.y > view.edge() && !self.saying.is_at(*at)).and_then(|at| self.taken(view, at));
+            self.runner.holds(self.drag.as_ref().map(|drag| drag.track.as_str()));
         }
         if let Some(at) = ui.input(|i| i.pointer.latest_pos()) {
             if let Some(mut drag) = self.drag.take() {
@@ -851,11 +821,26 @@ impl Page {
                 self.let_go(drag);
             }
         }
+        if self.drag.is_none() {
+            self.runner.holds(None);
+        }
     }
 
     /// What a hand takes at `at`: a note, a band's edge, or a rest.
     fn taken(&self, view: &View, at: Pos2) -> Option<Drag> {
-        let drag = |lane, body, was, pull| Drag { lane, body, was, from: at, pull, edit: None, now: None };
+        let drag = |lane: usize, body, was: Body, pull| Drag {
+            of: self.now_drawn(),
+            then: lane,
+            here: Some(was.step),
+            was,
+            track: self.score.bands[lane].name.clone(),
+            lane,
+            body,
+            from: at,
+            pull,
+            edit: None,
+            now: None,
+        };
         if let Some((lane, i, pull)) = self.under(view, at) {
             return Some(drag(lane, Some(i), self.score.bands[lane].bodies[i].clone(), pull));
         }
@@ -903,8 +888,9 @@ impl Page {
         let pull = *drag.pull.get_or_insert(if way.y.abs() > way.x.abs() { Pull::Pitch } else { Pull::Later });
         let grid = if fine { FINE_GRID } else { GRID };
         let beats = (way.x as f64 / view.zoom / grid).round() * grid;
-        let band = &self.score.bands[drag.lane];
-        let (before, behind) = self.room(drag.was.step);
+        // (what it was when it was taken counts, and what is beside it there)
+        let (hand, band) = (&drag.of.hand, drag.band(&self.score));
+        let (before, behind) = room(hand, drag.was.step);
         let edit = match pull {
             Pull::Pitch => {
                 // (a drum's rows are not semitones, and it says why it can't move)
@@ -914,7 +900,7 @@ impl Page {
             }
             Pull::Later => Some(beats.clamp(-before, behind)).filter(|b| *b != 0.0).map(Edit::Later),
             Pull::Longer => {
-                let step = &self.hand.steps[drag.was.step];
+                let step = &hand.steps[drag.was.step];
                 Some(beats.clamp(step.beat - step.end, behind)).filter(|b| *b != 0.0).map(Edit::Longer)
             }
             Pull::Level => {
@@ -925,7 +911,7 @@ impl Page {
                 (to != drag.was.vel).then_some(Edit::Velocity(to))
             }
             Pull::New => {
-                let rest = &self.hand.steps[drag.was.step];
+                let rest = &hand.steps[drag.was.step];
                 let after = drag.was.beat - rest.beat;
                 let most = if rest.end > drag.was.beat { rest.end - drag.was.beat } else { f64::INFINITY };
                 let beats = ((view.beat(at.x) - drag.was.beat) / grid).round() * grid;
@@ -937,7 +923,7 @@ impl Page {
             Pull::Track => {
                 let [top, bottom] = Edges::of(view, band, drag.lane).at(view, drag.from.x);
                 let half = 0.5 * (bottom - top);
-                let was = self.hand.level(self.hand.steps[drag.was.step].part).unwrap_or(1.0);
+                let was = hand.level(hand.steps[drag.was.step].part).unwrap_or(1.0);
                 let to = (was * (half - way.y).max(0.0) / half).min(4.0);
                 let to = (to * 100.0).round() / 100.0;
                 (to != was).then_some(Edit::Level(to))
@@ -945,8 +931,44 @@ impl Page {
         };
         if edit != drag.edit {
             drag.edit = edit;
-            drag.now = edit.map(|edit| self.with(band, drag.was.step, edit));
+            self.lay(drag);
         }
+    }
+
+    /// Lay what the hand holds into the song as it is now.
+    fn lay(&self, drag: &mut Drag) {
+        let there = self.score.bands.get(drag.lane).filter(|band| band.name == drag.track);
+        if let (Some(step), Some(band)) = (drag.here, there) {
+            drag.now = drag.edit.map(|edit| self.with(band, step, edit));
+            drag.body = match drag.pull {
+                Some(Pull::Track) => None,
+                Some(Pull::New) => {
+                    // (they come behind all others, one for each round of a repeat)
+                    let round = self.hand.copies(step).iter().position(|k| *k == step);
+                    round.map(|round| band.bodies.len() + round)
+                }
+                _ => band.bodies.iter().position(|b| b.step == step && b.note == drag.was.note),
+            };
+            return;
+        }
+        // Somebody has changed it: theirs lies there, and the hand still has its own
+        let mut band = there.cloned().unwrap_or_else(|| {
+            let mut band = drag.of.score.bands[drag.then].clone();
+            band.bodies.clear();
+            band
+        });
+        (drag.now, drag.body) = (None, None);
+        if drag.pull != Some(Pull::Track) {
+            let mut mine = Body { step: usize::MAX, ..drag.was.clone() };
+            if let Some(edit) = drag.edit {
+                bend(&mut mine, edit, drag.was.note, band.drums);
+            }
+            drag.body = Some(band.bodies.len());
+            band.bodies.push(mine);
+            band.gather();
+        }
+        band.flow(&self.score.time);
+        drag.now = Some(band);
     }
 
     /// The band with this edit made to a note and its copies.
@@ -967,16 +989,12 @@ impl Page {
             });
             band.bodies.extend(new);
         }
-        for b in band.bodies.iter_mut().filter(|b| self.hand.steps[b.step].place == place) {
-            match edit {
-                Edit::Pitch { note, by } if b.note == note && b.key.is_some() && !band.drums => {
-                    b.key = b.key.map(|key| key + by as f64);
-                    b.high += by as f64;
-                }
-                Edit::Later(by) => (b.beat, b.end) = (b.beat + by, b.end + by),
-                Edit::Longer(by) => b.end = (b.end + by).max(b.beat),
-                Edit::Velocity(to) => b.vel = to,
-                _ => {}
+        let drums = band.drums;
+        for b in band.bodies.iter_mut().filter(|b| steps[b.step].place == place) {
+            if let Edit::Pitch { note, .. } = edit {
+                bend(b, edit, note, drums);
+            } else if !matches!(edit, Edit::Note { .. }) {
+                bend(b, edit, b.note, drums);
             }
         }
         band.gather();
@@ -984,30 +1002,13 @@ impl Page {
         band
     }
 
-    /// The beats between a note and those before and behind it, wherever it plays.
-    fn room(&self, step: usize) -> (f64, f64) {
-        let steps = &self.hand.steps;
-        let plays = |s: &&Step| notes_of(s).is_some();
-        let (mut before, mut behind) = (f64::INFINITY, f64::INFINITY);
-        for i in self.hand.copies(step) {
-            let part = steps[i].part;
-            let left = steps[..i].iter().rev().take_while(|s| s.part == part).find(plays);
-            let right = steps[i + 1..].iter().take_while(|s| s.part == part).find(plays);
-            before = before.min(steps[i].beat - left.map_or(0.0, |s| s.end));
-            behind = behind.min(right.map_or(f64::INFINITY, |s| s.beat - steps[i].end));
-        }
-        (before.max(0.0), behind.max(0.0))
-    }
-
+    /// The change goes to everybody. Until it is in the song, the note stays where the
+    /// hand has put it.
     fn let_go(&mut self, drag: Drag) {
         let Some(edit) = drag.edit else { return };
-        let was = &drag.was;
-        let at = Some((was.beat, drag.lane, was.high));
-        match self.write(was.step, edit) {
-            Ok(None) => {}
-            Ok(Some(also)) => self.remark(&also, at),
-            Err(why) => self.remark(&why, at),
-        }
+        let spot = Some((drag.was.beat, drag.track.clone(), drag.was.high));
+        self.errand(Errand::Edit { of: drag.of.clone(), step: drag.was.step, edit }, spot);
+        self.landing = Some(drag);
     }
 
     // ---- the drawing
@@ -1017,7 +1018,8 @@ impl Page {
         if let Some(plate) = plate {
             painter.add(Shape::mesh(paint::plate(plate, view.field)));
         }
-        let now = self.now().map(|secs| self.score.time.beat(secs));
+        // (the song that is heard may have another tempo than the text that is on its way)
+        let now = self.now().map(|secs| self.heard.time.beat(secs));
         self.run_along(view, now);
 
         let mut lamps = Vec::new();
@@ -1033,7 +1035,7 @@ impl Page {
         painter.add(Shape::mesh(under));
 
         let cooling = self.cool(ui, view);
-        let quiet = self.drag.is_none();
+        let quiet = self.held().is_none();
         let known = self.copper.take().filter(|copper| quiet && copper.of == *view);
         let copper = known.unwrap_or_else(|| self.paint_copper(view, &light));
         let known = self.notes.take().filter(|(of, _, paint)| {
@@ -1051,7 +1053,7 @@ impl Page {
             self.draw_now(&mut over, view, &light, now);
         }
         let front = self.front(view, pointer);
-        if let Some((lane, i)) = front.filter(|_| self.drag.is_none() && view.note > HINTED) {
+        if let Some((lane, i)) = front.filter(|_| quiet && view.note > HINTED) {
             let band = &self.score.bands[lane];
             let b = &band.bodies[i];
             let sounds = now.is_some_and(|now| self.sounds(b, now));
@@ -1072,11 +1074,13 @@ impl Page {
         self.draw_parts(&painter, view);
         self.draw_said(&painter, view);
         self.draw_space(&painter, view);
+        self.draw_say(&painter, view);
+        self.draw_others(&painter, view);
         self.point(ui, view, pointer);
 
         let moves = now != self.played;
         self.played = now;
-        if moves || self.told || self.drag.is_some() || self.is_sung_to() {
+        if moves || self.told || !quiet || self.is_sung_to() {
             // (egui's own clock wakes the window once a second at the latest)
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         } else if cooling {
@@ -1107,22 +1111,26 @@ impl Page {
     fn run_along(&mut self, view: &View, now: Option<f64>) {
         let (Some(now), Some(before)) = (now, self.played) else { return };
         let right = view.beat(view.field.right() - 24.0);
-        if self.drag.is_none() && before < right && now >= right && now - before < 2.0 && self.closer > 0.0 {
-            self.from = now - LEFT as f64 / view.zoom;
-            self.goal = None;
+        let goes_on = before < right && now >= right && now - before < 2.0;
+        // (or a round is over, and the next one begins)
+        let begins = self.hand.song.clock.round.is_some() && (view.from..right).contains(&before) && now < view.from;
+        if self.drag.is_none() && (goes_on || begins) && self.closer > 0.0 {
+            let mut along = *view;
+            along.go(now - LEFT as f64 / view.zoom, self.top, self.loose, &self.score);
+            (self.from, self.goal) = (along.from, None);
         }
     }
 
     /// The band of a lane, as it is or as the hand would have it.
     fn band(&self, lane: usize) -> &Band {
-        let pulled = self.drag.as_ref().filter(|drag| drag.lane == lane).and_then(|drag| drag.now.as_ref());
-        pulled.unwrap_or(&self.score.bands[lane])
+        let held = self.held().filter(|drag| drag.lane == lane && drag.track == self.score.bands[lane].name);
+        held.and_then(|drag| drag.now.as_ref()).unwrap_or(&self.score.bands[lane])
     }
 
     /// The note in the hand, as it is drawn now.
     fn in_hand(&self, view: &View) -> Option<paint::Form> {
-        let drag = self.drag.as_ref()?;
-        let band = self.band(drag.lane);
+        let drag = self.held()?;
+        let band = drag.now.as_ref().unwrap_or(drag.band(&self.score));
         Some(view.form(band, drag.lane, band.bodies.get(drag.body?)?, &self.score))
     }
 
@@ -1138,17 +1146,17 @@ impl Page {
         form
     }
 
-    fn glow(&self, step: usize) -> Option<Glow> {
+    fn glow(&self, step: usize) -> Option<&Glow> {
         if self.glow.is_empty() {
             return None;
         }
-        self.glow.get(&sign(&self.hand.steps[step])?).copied()
+        self.glow.get(&sign(&self.hand.steps[step])?)
     }
 
     /// A note's metal while nobody holds it: what is new cools down to the others'.
     fn metal(&self, step: usize) -> [crate::metal::Rgb; 3] {
         self.glow(step).map_or(blend(REST, REST, 0.0), |glow| {
-            blend(REST, if glow.yours { BRASS } else { BLUE }, glow.left(COLOR_S))
+            blend(REST, if glow.yours { BRASS } else { self.others.color(&glow.who).metal }, glow.left(COLOR_S))
         })
     }
 
@@ -1160,7 +1168,7 @@ impl Page {
 
     /// The note in the hand or under the pointer: it lies in front, and its name with it.
     fn front(&self, view: &View, pointer: Option<Pos2>) -> Option<(usize, usize)> {
-        if let Some(drag) = &self.drag {
+        if let Some(drag) = self.held() {
             return Some((drag.lane, drag.body?));
         }
         let at = pointer.filter(|at| at.y > view.edge())?;
@@ -1189,9 +1197,9 @@ impl Page {
     /// The notes. (The one in the hand comes later.)
     fn paint_notes(&self, view: &View, light: &Light) -> Mesh {
         let mut mesh = Mesh::default();
-        let held = self.drag.as_ref();
+        let held = self.held();
         let note = held.filter(|drag| drag.pull != Some(Pull::Track));
-        let place = note.map(|drag| self.hand.steps[drag.was.step].place);
+        let place = note.and_then(|drag| Some(self.hand.steps[drag.here?].place));
         for lane in self.lanes(view) {
             let band = self.band(lane);
             // (where each drum was drawn last, and how hard it was)
@@ -1221,7 +1229,7 @@ impl Page {
                 if moves && place == Some(self.hand.steps[b.step].place) {
                     metal = blend(REST, BRASS, 0.55); // (it moves along)
                 } else if let Some(glow) = glow {
-                    let color = if glow.yours { 0xFFD98A } else { 0x9ADBFF };
+                    let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
                     paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
                 }
                 paint::note(&mut mesh, view, light, &form, metal);
@@ -1255,12 +1263,13 @@ impl Page {
 
     /// Where the song is, and what sounds there.
     fn draw_now(&self, mesh: &mut Mesh, view: &View, light: &Light, now: f64) {
-        let heard = |band: &Band| self.alone.is_empty() || self.tracks(band).any(|track| self.alone.contains(track));
+        let alone = self.hand.song.tracks.iter().any(|track| self.alone.contains(&track.0));
+        let heard = |band: &Band| !alone || self.tracks(band).any(|track| self.alone.contains(track));
         for (lane, band) in self.score.bands.iter().enumerate().filter(|(_, band)| heard(band)) {
             let from = band.bodies.partition_point(|b| b.beat < now - 64.0);
             for b in band.bodies[from..].iter().take_while(|b| b.beat <= now).filter(|b| self.sounds(b, now)) {
                 let form = self.form(view, band, lane, b);
-                if form.right() < view.field.left() || form.left() > view.field.right() || self.drag.is_some() {
+                if form.right() < view.field.left() || form.left() > view.field.right() || self.held().is_some() {
                     continue;
                 }
                 paint::halo(mesh, &form, PLAYS, 4.0 + 9.0 * view.z, 0.42);
@@ -1276,9 +1285,9 @@ impl Page {
     fn draw_hand(&self, painter: &Painter, view: &View) {
         // (it is out of the metal, and brass has its own colour)
         let light = &Light { screen: view.field, lamps: &[] };
-        let Some((drag, form)) = self.drag.as_ref().zip(self.in_hand(view)) else { return };
-        if drag.now.is_some() && drag.pull != Some(Pull::New) {
-            let was = view.form(&self.score.bands[drag.lane], drag.lane, &drag.was, &self.score);
+        let Some((drag, form)) = self.held().zip(self.in_hand(view)) else { return };
+        if drag.edit.is_some() && drag.pull != Some(Pull::New) {
+            let was = view.form(drag.band(&self.score), drag.lane, &drag.was, &self.score);
             painter.add(Shape::closed_line(was.outline(), Stroke::new(1.3_f32, YOU.gamma_multiply(0.5))));
         }
         let mut mesh = Mesh::default();
@@ -1379,7 +1388,7 @@ impl Page {
     /// Why a note can't move, right beside it.
     fn draw_said(&self, painter: &Painter, view: &View) {
         let (text, at) = match (&self.said, &self.broken) {
-            (Some(said), _) => (&said.text, said.at),
+            (Some(said), _) => (&said.text, said.at.as_ref()),
             (None, Some(broken)) => (broken, None),
             _ => return,
         };
@@ -1387,10 +1396,13 @@ impl Page {
         let text = painter.layout(text.clone(), FontId::proportional(size), YOU, 340.0);
         let field = view.field.shrink(14.0);
         // (the note may have been the last one of its track, and then there is no band)
-        let there = at.and_then(|(beat, lane, high)| Some((beat, lane, high, self.score.bands.get(lane)?)));
+        let there = at.and_then(|(beat, track, high)| {
+            let lane = self.score.bands.iter().position(|band| band.name == *track)?;
+            Some((*beat, lane, high - self.score.bands[lane].middle))
+        });
         let place = match there {
-            Some((beat, lane, high, band)) => {
-                let y = view.lane_y(lane) - (high - band.middle) as f32 * view.semi_of(band);
+            Some((beat, lane, high)) => {
+                let y = view.lane_y(lane) - high as f32 * view.semi_of(&self.score.bands[lane]);
                 pos2(view.x(beat), y + 0.5 * view.note + 12.0)
             }
             None => pos2(field.center().x - 0.5 * text.size().x, field.top() + OVER),
@@ -1428,6 +1440,49 @@ impl Page {
             _ => CursorIcon::Grab,
         });
     }
+}
+
+/// The beats between a note and those before and behind it, wherever it plays.
+fn room(hand: &Hand, step: usize) -> (f64, f64) {
+    let steps = &hand.steps;
+    let plays = |s: &&Step| notes_of(s).is_some();
+    let (mut before, mut behind) = (f64::INFINITY, f64::INFINITY);
+    for i in hand.copies(step) {
+        let part = steps[i].part;
+        let left = steps[..i].iter().rev().take_while(|s| s.part == part).find(plays);
+        let right = steps[i + 1..].iter().take_while(|s| s.part == part).find(plays);
+        before = before.min(steps[i].beat - left.map_or(0.0, |s| s.end));
+        behind = behind.min(right.map_or(f64::INFINITY, |s| s.beat - steps[i].end));
+    }
+    (before.max(0.0), behind.max(0.0))
+}
+
+/// What an edit makes of a body: of a chord only the one `note` goes up or down.
+fn bend(b: &mut Body, edit: Edit, note: usize, drums: bool) {
+    match edit {
+        Edit::Pitch { by, .. } if b.note == note && b.key.is_some() && !drums => {
+            b.key = b.key.map(|key| key + by as f64);
+            b.high += by as f64;
+        }
+        Edit::Later(by) => (b.beat, b.end) = (b.beat + by, b.end + by),
+        Edit::Longer(by) => b.end = (b.end + by).max(b.beat),
+        Edit::Velocity(to) => b.vel = to,
+        // (a new one, where somebody else has just put something)
+        Edit::Note { beats, key, .. } => {
+            b.end = b.beat + beats;
+            if !drums {
+                (b.key, b.high) = (Some(key as f64), key as f64);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// With a capital letter.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(letters).collect()
 }
 
 /// `INTRO` as somebody would write it in a sentence.

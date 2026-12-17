@@ -6,14 +6,14 @@
 //
 // It goes onto the band that the pointer is on. A song that stands still begins to play
 // from there. While somebody sings, a thread of light runs along the band where the voice
-// is, and then it falls into notes: one line of text (hand/line.rs), one change in the
-// file, one step back. The light is there before the microphone is open, a ring
+// is, and then it falls into notes: one line of text (hand/line.rs), one change in
+// everybody's song, one step back. The light is there before the microphone is open, a ring
 // until something is heard. What comes after it has gone isn't kept, and no recording is.
 
 use super::*;
-use crate::hand::Tone;
+use crate::hand::Splice;
 use crate::sing::ear::Ear;
-use crate::sing::{hear, sung, Heard};
+use crate::sing::{hear, sung};
 use crate::tune::pyin;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
@@ -63,11 +63,19 @@ struct Into {
 /// A line that is being worked out.
 pub(super) struct Coming {
     into: Into,
-    heard: Receiver<Result<Heard, String>>,
+    /// The song that it is worked out for.
+    of: Version,
+    written: Receiver<Result<Written, String>>,
+}
+
+/// The line as it goes into the text, and how late all of it was sung.
+struct Written {
+    splices: Vec<Splice>,
+    late: f64,
 }
 
 impl Page {
-    /// Tab, and Escape.
+    /// Tab. While words are being typed it is theirs, and Escape too.
     pub(super) fn sing(&mut self, ui: &egui::Ui, surface: &egui::Response, view: &View) {
         // (egui gives the keyboard to the next thing that takes clicks, and here is only one)
         ui.memory_mut(|m| m.surrender_focus(surface.id));
@@ -78,9 +86,10 @@ impl Page {
             }
             _ => false,
         };
+        let mine = !self.saying.is_typing();
         let (down, up, escape, focused) = ui.input(|i| {
             let any = |down: bool| i.events.iter().any(|event| is_tab(event, down));
-            (any(true), any(false), i.key_pressed(Key::Escape), i.focused)
+            (mine && any(true), any(false), mine && i.key_pressed(Key::Escape), i.focused)
         });
         let now = self.now();
         let stops = matches!(self.coming, Some(Course::Silent));
@@ -160,7 +169,7 @@ impl Page {
             let secs = now - (len - at);
             let secs = round.map_or(secs, |round| secs.rem_euclid(round.secs));
             let key = track.voiced(j).then(|| pyin::cents_of(track.f0[j]) / 100.0);
-            voice.into.thread.push(Mote { beat: self.score.time.beat(secs), key, loud });
+            voice.into.thread.push(Mote { beat: self.heard.time.beat(secs), key, loud });
         }
     }
 
@@ -168,49 +177,38 @@ impl Page {
     fn close_ear(&mut self) {
         let Some(Voice { ear, into, .. }) = self.voice.take() else { return };
         let tape = ear.close();
-        let (text, path) = (self.hand.text.clone(), self.path.clone());
-        let (booth, late, track, row) = (Arc::clone(&self.booth), self.late, into.track.clone(), into.row);
-        let work = move || -> Result<Heard, String> {
+        let (of, booth, late) = (self.now_drawn(), Arc::clone(&self.booth), self.late);
+        let (hand, track, row) = (Arc::clone(&of.hand), into.track.clone(), into.row);
+        let work = move || -> Result<Written, String> {
             let played = booth.heard().ok_or("the sound has stopped")?;
             let take = tape.beside(&played)?;
-            hear(&Hand::read(&text, path.parent())?, &take.take(late), &track, row)
+            let heard = hear(&hand, &take.take(late), &track, row)?;
+            Ok(Written { splices: hand.write_line(&track, &heard.tones)?.splices, late: heard.late })
         };
-        let (send, heard) = channel();
+        let (send, written) = channel();
         std::thread::spawn(move || {
             // (the window may be closed by now)
             let _ = send.send(work());
         });
-        self.sung = Some(Coming { into, heard });
+        self.sung = Some(Coming { into, of, written });
     }
 
-    /// Put the line into the song as soon as it is there, and nobody holds a note.
+    /// Put the line into the song as soon as it is there.
     fn write_down(&mut self) {
-        let Some(coming) = self.sung.as_ref().filter(|_| self.drag.is_none()) else { return };
-        let heard = match coming.heard.try_recv() {
+        let Some(coming) = &self.sung else { return };
+        let written = match coming.written.try_recv() {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => Err("that could not be understood".into()),
-            Ok(heard) => heard,
+            Ok(written) => written,
         };
-        let Some(Coming { into, .. }) = self.sung.take() else { return };
-        let written = heard.and_then(|Heard { tones, late }| {
-            (self.late, self.new_voice) = (late, false);
-            self.write_tones(&into.track, &tones)
-        });
-        if let Err(why) = written {
-            self.remark(&why, None);
+        let Some(Coming { of, .. }) = self.sung.take() else { return };
+        match written {
+            Ok(Written { splices, late }) => {
+                (self.late, self.new_voice) = (late, false);
+                self.errand(Errand::Splices { of, splices }, None);
+            }
+            Err(why) => self.remark(&why, None),
         }
-    }
-
-    /// The line goes into the file as it is now, also if somebody has written there since.
-    fn write_tones(&mut self, track: &str, tones: &[Tone]) -> Result<(), String> {
-        let theirs = desk::read(&self.path)?;
-        if self.go_on(theirs).is_none() {
-            return Err(self.broken.clone().unwrap_or_default());
-        }
-        let line = self.hand.write_line(track, tones)?;
-        let before: HashSet<Sign> = self.hand.steps.iter().filter_map(sign).collect();
-        let new = line.hand.steps.iter().filter_map(sign).filter(|s| !before.contains(s)).collect();
-        self.keep(line.hand, &line.splices, new)
     }
 
     /// Somebody sings, or did just now: the window has to look again soon.
