@@ -995,7 +995,7 @@ mod tests {
         assert!(clear().is_empty());
         let moth = dir.join("x.moth.song");
         make_way(&moth, "bpm 121\n", remembers, |_| None).unwrap();
-        let last = were(&moth).pop().unwrap();
+        let last = super::were(&moth).pop().unwrap();
         assert_eq!((last.1, last.2, std::fs::read_to_string(last.3).unwrap()), (had, new, "bpm 55\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
