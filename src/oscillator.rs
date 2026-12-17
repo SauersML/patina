@@ -869,10 +869,10 @@ impl Oscillator {
         y
     }
 
-    /// `lacking`, but over one sample on either side in FM. The one that is bent guesses its next edge from
-    /// the pitch of now, and two samples ahead that is too far off. The edges
-    /// of the one that bends it are part of the FM: spread wider, they make
-    /// it whistle.
+    /// `lacking`, but over one sample on either side in FM. The one that is
+    /// bent guesses its next edge from the pitch of now, and two samples ahead
+    /// that is too far off. The edges of the one that bends it are part of the
+    /// FM: spread wider, they make it whistle.
     #[inline]
     fn lacks(&self, x: f32) -> f32 {
         if self.in_fm {
