@@ -16,6 +16,8 @@ use std::f64::consts::TAU;
 use std::path::{Path, PathBuf};
 
 const RATE: u32 = 44100;
+/// How late people are, seconds.
+const LATE: f64 = 0.05;
 
 struct Singer {
     name: &'static str,
@@ -89,7 +91,7 @@ impl Clock for Steady {
 /// The line as this singer sings it from beat 16 on.
 fn sing(piece: &Piece, singer: &Singer, rng: &mut Rng) -> Vec<Sung> {
     let clock = Steady(piece.bpm);
-    let (off, late) = (0.12 * normal(rng), 0.05 + 0.025 * normal(rng));
+    let (off, late) = (0.12 * normal(rng), LATE + 0.025 * normal(rng));
     let mut last = 0.0f64;
     let note = |&(at, length, key, _): &(i64, i64, i32, bool)| {
         let start = clock.secs(16.0 + at as f64 / 12.0) + late + singer.time * normal(rng);
@@ -107,7 +109,8 @@ fn share(a: usize, b: usize) -> f64 {
 
 /// Only the notes: what is the key, and what is the beat?
 fn meant() {
-    println!("What was meant, in percent of all notes (rival: nearest semitone, nearest sixteenth)");
+    println!("What was meant, in percent of all notes (rival: nearest semitone, nearest sixteenth, and it");
+    println!("knows that people are {:.0} ms late)", 1e3 * LATE);
     println!("{:<8} {:>7} {:>7}   {:>7} {:>7}   {:>9} {:>7}", "singer", "key", "rival", "beat", "rival", "outsiders", "rival");
     for singer in &SINGERS {
         let mut rng = Rng::new(1);
@@ -129,7 +132,7 @@ fn meant() {
                 keys += (meant[k] == key) as usize;
                 near += (nearest == key) as usize;
                 beats += (places[k] == Some(16 * 12 + at)) as usize;
-                near_beat += ((clock.beat(sung[k].start) * 4.0).round() as i64 * 3 == 16 * 12 + at) as usize;
+                near_beat += ((clock.beat(sung[k].start - LATE) * 4.0).round() as i64 * 3 == 16 * 12 + at) as usize;
                 if is_out {
                     out += 1;
                     out_kept += (meant[k] == key) as usize;
@@ -184,9 +187,41 @@ fn voice(sung: &[Sung], from: f64, rng: &mut Rng) -> Vec<f32> {
     (0..(secs * RATE as f64) as usize).map(sample).collect()
 }
 
+/// What a microphone gets of the song from two loudspeakers in a room, `loud` dB over the
+/// voice; `late` seconds after it was played.
+fn room(played: &[Vec<f32>; 2], voice: &[f32], loud: f64, late: f64, rng: &mut Rng) -> Vec<f32> {
+    let mut out = vec![0.0f32; voice.len()];
+    for side in played {
+        // (the first sound, a few walls, and what is left of it after that)
+        for k in 0..160 {
+            let t = if k == 0 { 0.0 } else { 0.12 * rng.unipolar() as f64 };
+            let level = if k == 0 { 1.0 } else { 0.25 * rng.bipolar() * (-t / 0.03).exp() as f32 };
+            let at = ((late + t + 0.0004) * RATE as f64) as usize;
+            out[at..].iter_mut().zip(side).for_each(|(out, x)| *out += level * x);
+        }
+    }
+    let power = |x: &[f32]| x.iter().map(|x| (*x as f64).powi(2)).sum::<f64>();
+    let level = (power(voice) / power(&out).max(1e-12) * 10f64.powf(loud / 10.0)).sqrt() as f32;
+    out.iter_mut().for_each(|x| *x *= level);
+    out
+}
+
+/// How the song is heard while somebody sings.
+#[derive(Clone, Copy, PartialEq)]
+enum Song {
+    Headphones,
+    /// So many dB over the voice; and whether it is taken out again.
+    Loudspeakers(f64, bool),
+}
+
 /// With a voice, from the sound to the line in the text.
-fn heard() {
-    println!("\nWith a voice, from the sound to the text (40 lines each)");
+fn heard(how: Song) {
+    match how {
+        Song::Headphones => println!("\nWith a voice, from the sound to the text (40 lines each)"),
+        Song::Loudspeakers(loud, out) => {
+            println!("\nThe same, and the song from loudspeakers, {loud} dB over the voice{}", if out { ", taken out" } else { "" })
+        }
+    }
     println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", "singer", "notes", "right", "key off", "beat off", "missing", "invented");
     for singer in &SINGERS {
         let mut rng = Rng::new(5);
@@ -200,7 +235,20 @@ fn heard() {
             let chords: Vec<String> = piece.chords.iter().map(chord).collect();
             let text = format!("bpm {}\ntrack chords\n({})x4\ntrack lead\n", piece.bpm, chords.join(" "));
             let hand = Hand::read(&text, None).unwrap_or_else(|e| panic!("{e}\n{text}"));
-            let tones = match hum::write(&hand, &Take { x: &x, rate: RATE, from, late: 0.0 }, "lead", None) {
+            let mut x = x;
+            let mut played = None;
+            if let Song::Loudspeakers(loud, out) = how {
+                let song = patina::song::parse_song_text(&text).unwrap();
+                let from = (from * RATE as f64) as usize;
+                let (left, right): (Vec<f32>, Vec<f32>) =
+                    patina::song::render_offline(&song, RATE as f32).skip(from).take(x.len()).unzip();
+                let sides = [left, right];
+                let echo = room(&sides, &x, loud, 0.031, &mut rng);
+                x.iter_mut().zip(echo).for_each(|(x, echo)| *x += echo);
+                played = out.then_some(sides);
+            }
+            let played = played.as_ref().map(|sides| [sides[0].as_slice(), sides[1].as_slice()]);
+            let tones = match hum::write(&hand, &Take { x: &x, rate: RATE, played, from, late: 0.0 }, "lead", None) {
                 Ok(heard) => heard.tones,
                 Err(why) => {
                     println!("  {why}");
@@ -325,12 +373,42 @@ fn print_mouths(name: &str, kind: &str, score: &mut Mouths) {
     }
 }
 
+/// Every marked hit and what it sounds like, for the fit.
+fn sounds(folder: &Path) {
+    let mut paths = Vec::new();
+    files(folder, &mut paths);
+    paths.sort();
+    for (nth, path) in paths.iter().enumerate() {
+        let truth = marked(path);
+        if truth.is_empty() {
+            continue;
+        }
+        let take = patina::sampler::load_wav_stereo(&path.to_string_lossy()).unwrap();
+        let heard = hits::hits(&patina::tune::mono_of(&take.left, &take.right), take.rate);
+        let several = truth.iter().any(|t| t.1 != truth[0].1);
+        let fixed = path.to_string_lossy().contains("Fixed");
+        for hit in &heard {
+            let near = truth.iter().filter(|t| (t.0 - hit.at).abs() <= 0.05);
+            let drum = near.min_by(|a, b| (a.0 - hit.at).abs().total_cmp(&(b.0 - hit.at).abs())).map_or(-1, |t| t.1 as i32);
+            let all: Vec<String> = hit.all.iter().map(|x| format!("{x:.3}")).collect();
+            println!("{},{nth},{},{},{drum},{:.3},{:.2},{}", person(path), several as u8, fixed as u8, hit.at, hit.level, all.join(","));
+        }
+    }
+}
+
 fn main() {
+    if let Some(folder) = std::env::args().nth(2) {
+        return sounds(Path::new(&folder));
+    }
     match std::env::args().nth(1) {
         Some(folder) => mouths(Path::new(&folder)),
         None => {
             meant();
-            heard();
+            heard(Song::Headphones);
+            for loud in [-6.0, 6.0] {
+                heard(Song::Loudspeakers(loud, false));
+                heard(Song::Loudspeakers(loud, true));
+            }
         }
     }
 }

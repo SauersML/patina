@@ -60,7 +60,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 
     let take = crate::sampler::load_wav_stereo(wav)?;
     let x = crate::tune::mono_of(&take.left, &take.right);
-    let heard = write(&hand, &Take { x: &x, rate: take.rate, from, late }, track, drum)?;
+    let heard = write(&hand, &Take { x: &x, rate: take.rate, played: None, from, late }, track, drum)?;
     heard.line.splices.iter().for_each(|s| println!("{}", s.new.trim()));
     if print {
         return Ok(());

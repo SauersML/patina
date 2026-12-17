@@ -11,7 +11,7 @@
 // Someone who sings exactly gets what they sang, a note outside the key too; of someone who
 // sings roughly the song decides more. Nothing here is a switch.
 
-use crate::tune::notes::Note;
+use crate::tune::Analysis;
 
 /// A note as it was sung.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,15 +26,29 @@ pub struct Sung {
 }
 
 impl Sung {
-    /// `from` is the second of the song on which the take begins.
-    pub fn of(note: &Note, from: f64) -> Sung {
-        Sung { start: from + note.start, end: from + note.end, pitch: note.center / 100.0, level: note.level_db }
+    /// The notes of a take that begins on second `from` of the song.
+    pub fn all(take: &Analysis, from: f64) -> Vec<Sung> {
+        let one = |note: &crate::tune::notes::Note| {
+            // Where the voice wanted to go, and not how it came there: a scoop and the
+            // slide to the next note are no part of that
+            let len = (note.b - note.a) as f64;
+            let core = note.a + (INTO * len) as usize..note.a + (UP_TO * len).ceil() as usize;
+            let mut pitch: Vec<f64> = take.curves.pitch[core].iter().copied().filter(|p| !p.is_nan()).collect();
+            pitch.sort_by(f64::total_cmp);
+            let pitch = pitch.get(pitch.len() / 2).copied().unwrap_or(note.center) / 100.0;
+            Sung { start: from + note.start, end: from + note.end, pitch, level: note.level_db }
+        };
+        take.notes.iter().map(one).collect()
     }
 
     fn len(&self) -> f64 {
         self.end - self.start
     }
 }
+
+/// The part of a note that is on its pitch.
+const INTO: f64 = 0.35;
+const UP_TO: f64 = 0.9;
 
 // ---- keys
 
@@ -154,8 +168,8 @@ pub fn keys(sung: &[Sung], song: &[f64; 12], sounding: &[Vec<i32>]) -> Keys {
 }
 
 /// How many semitones up the line belongs on a track that plays from `low` to `high`:
-/// none if it lies there already, else the octave closest to the track's middle. Someone
-/// who hums a bass line hums it where they can.
+/// none if it lies there already, else to the nearest octave that does. Someone who hums a
+/// bass line hums it where they can.
 pub fn octave(keys: &[i32], range: Option<(i32, i32)>) -> i32 {
     const BESIDE: i32 = 5;
     let Some((low, high)) = range.filter(|_| !keys.is_empty()) else { return 0 };
@@ -165,8 +179,11 @@ pub fn octave(keys: &[i32], range: Option<(i32, i32)>) -> i32 {
     if (low - BESIDE..=high + BESIDE).contains(&middle) {
         return 0;
     }
-    let far = 0.5 * (low + high) as f64 - middle as f64;
-    12 * (far / 12.0).round() as i32
+    // (the nearest one that lies in it; a track of a few notes may have none)
+    let to = if middle > high { high } else { low };
+    let near = 12 * ((to - middle) as f64 / 12.0).round() as i32;
+    let into = near + if middle > high { -12 } else { 12 };
+    if (low..=high).contains(&(middle + near)) || !(low..=high).contains(&(middle + into)) { near } else { into }
 }
 
 // ---- beats
@@ -400,7 +417,7 @@ mod tests {
     #[test]
     fn what_sounds_at_that_moment_counts() {
         // between F and F#, over a D major chord in C major
-        let sung = held(&[62.1, 65.5, 69.05]);
+        let sung = held(&[62.1, 65.6, 69.05]);
         let chord = vec![vec![50, 54, 57]; 3];
         assert_eq!(keys(&sung, &c_major(), &chord).keys[1], 66);
         assert_eq!(keys(&sung, &c_major(), &[]).keys[1], 65);

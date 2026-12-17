@@ -6,7 +6,8 @@
 // stands under the track as notes, in the key and on the beat of the song unless they
 // meant otherwise:
 //
-//   the take      its notes (tune/pyin.rs, tune/notes.rs), or its hits (hum/hits.rs)
+//   the take      without what the loudspeakers played (hum/echo.rs)
+//   its notes     tune/pyin.rs and tune/notes.rs; or its hits, hum/hits.rs
 //   what is meant hum/sung.rs: a key, a beat, and how exactly this voice sings, at once
 //   the text      hand/line.rs: one line, one splice, one step back
 //
@@ -15,6 +16,7 @@
 // end of the round stands at its start.
 
 pub mod cli;
+pub mod echo;
 pub mod hits;
 pub mod sung;
 
@@ -28,6 +30,8 @@ use sung::{Clock, Sung};
 pub struct Take<'a> {
     pub x: &'a [f32],
     pub rate: u32,
+    /// What the loudspeakers played meanwhile, left and right, at the same rate.
+    pub played: Option<[&'a [f32]; 2]>,
     /// The second of the song that was heard when the take begins.
     pub from: f64,
     /// How late takes are here, seconds, as far as anyone knows.
@@ -82,17 +86,19 @@ pub fn write(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<
     let (block, by) = (hand.block(track).ok_or_else(none)?, hand.player(track).ok_or_else(none)?);
     let clock = Beats(hand.song.clock.time_of.clone().ok_or("this song has no beats")?);
     let (swing, vel) = (block.option("swing").unwrap_or(0.5), block.option("vel").unwrap_or(0.8) as f32);
+    let voice = take.played.map(|played| echo::without(take.x, played, take.rate));
+    let x = voice.as_deref().unwrap_or(take.x);
     let (sung, mut keys): (Vec<Sung>, Vec<i32>) = match by {
         By::Drums => {
-            let hits = hits::hits(take.x, take.rate);
+            let hits = hits::hits(x, take.rate);
             let one = |hit: &hits::Hit| Sung { start: take.from + hit.at, end: take.from + hit.at + 0.05, pitch: 0.0, level: hit.level };
             (hits.iter().map(one).collect(), hits::drums(&hits, row))
         }
         _ => {
-            let notes = tune::analyze(take.x, take.rate).notes;
-            let loudest = notes.iter().map(|n| n.level_db).fold(f64::NEG_INFINITY, f64::max);
-            let near = notes.iter().filter(|n| n.level_db > loudest - NEXT_ROOM);
-            (near.map(|n| Sung::of(n, take.from)).collect(), Vec::new())
+            let mut notes = Sung::all(&tune::analyze(x, take.rate), take.from);
+            let loudest = notes.iter().map(|n| n.level).fold(f64::NEG_INFINITY, f64::max);
+            notes.retain(|n| n.level > loudest - NEXT_ROOM);
+            (notes, Vec::new())
         }
     };
     let beats = sung::beats(&sung, &clock, swing, take.late);
@@ -203,7 +209,7 @@ mod tests {
         let hand = Hand::read(song, None).unwrap();
         let secs = notes.last().map_or(1.0, |n| n.0 + n.1 + 0.3);
         let x = voice(notes, secs);
-        let heard = write(&hand, &Take { x: &x, rate: RATE, from, late: 0.0 }, track, None)?;
+        let heard = write(&hand, &Take { x: &x, rate: RATE, played: None, from, late: 0.0 }, track, None)?;
         let line = heard.line.hand.text.lines().find(|line| line.starts_with('>'));
         Ok(line.unwrap_or("").to_string())
     }
@@ -229,7 +235,7 @@ mod tests {
     #[test]
     fn it_says_when_there_was_nothing() {
         let hand = Hand::read(SONG, None).unwrap();
-        let silence = Take { x: &vec![0.0; RATE as usize], rate: RATE, from: 0.0, late: 0.0 };
+        let silence = Take { x: &vec![0.0; RATE as usize], rate: RATE, played: None, from: 0.0, late: 0.0 };
         assert!(write(&hand, &silence, "lead", None).err().is_some_and(|e| e.contains("no note")));
         assert!(write(&hand, &silence, "nobody", None).err().is_some_and(|e| e.contains("no track")));
     }

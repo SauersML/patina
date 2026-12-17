@@ -39,6 +39,9 @@ jobs:
           curl -sSfL --retry 5 --retry-all-errors -o avp.zip "https://zenodo.org/api/records/5036529/files/AVP_Dataset.zip/content"
           unzip -q avp.zip -d avp
           target/release/examples/humming avp
+          target/release/examples/humming --sounds avp > sounds.csv
+          pip install -q numpy
+          python3 examples/fit_drums.py sounds.csv
       - name: Tests
         if: always()
         run: "cargo test --release --no-default-features --lib -- hum:: hand::"

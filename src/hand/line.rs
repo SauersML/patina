@@ -237,8 +237,8 @@ mod tests {
     fn three_thirds_are_a_beat() {
         let third = |k: i32| tone(4.0 + k as f64 / 3.0, 1.0 / 3.0, 60 + k, 0.8);
         let tones: Vec<Tone> = (0..6).map(third).collect();
-        let then = "track a\n>4 C4:0.3333 C#4:0.3334 D4:0.3333 D#4:0.3333 E4:0.3334 F4:0.3333\n";
-        assert_eq!(written("track a\n", "a", &tones), Ok(then.into()));
+        let then = "track a\n>4 C4:0.3333 C#4:0.3334 D4:0.3333 D#4:0.3333 E4:0.3334 F4:0.3333\ntrack z\nC2\n";
+        assert_eq!(written("track a\ntrack z\nC2\n", "a", &tones), Ok(then.into()));
     }
 
     #[test]
@@ -247,7 +247,8 @@ mod tests {
         assert_eq!(written("track a\nBb3:1\n", "a", &tones), Ok("track a\nBb3:1\n>4 Eb4:1\n".into()));
         assert_eq!(written("track a\nF#3:1\n", "a", &tones), Ok("track a\nF#3:1\n>4 D#4:1\n".into()));
         let hits = [tone(0.0, 0.5, 36, 0.8), tone(0.0, 0.5, 42, 0.8), tone(1.0, 0.5, 38, 0.8)];
-        assert_eq!(written("track k kit=909\n", "k", &hits), Ok("track k kit=909\n>0 [BD CH]:0.5 R:0.5 SD:0.5\n".into()));
+        let song = |line: &str| format!("track k kit=909\n{line}track z\nC2\n");
+        assert_eq!(written(&song(""), "k", &hits), Ok(song(">0 [BD CH]:0.5 R:0.5 SD:0.5\n")));
     }
 
     #[test]

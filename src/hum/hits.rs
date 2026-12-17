@@ -39,13 +39,14 @@ const LONGEST_S: f64 = 0.4;
 /// how long (octaves of a millisecond).
 pub type Sound = [f64; 3];
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     /// Seconds in the take.
     pub at: f64,
     /// dB.
     pub level: f64,
     pub sound: Sound,
+    pub all: Vec<f64>,
 }
 
 /// The power of each band, every HOP_S.
@@ -126,7 +127,21 @@ fn hear(power: &[[f64; BANDS]], quiet: &[f64; BANDS], at: f64) -> Hit {
     let longest = (LONGEST_S / HOP_S) as usize;
     let over = power[top..].iter().take(longest).position(|p| sum(p) < FALLEN * most);
     let frames = top + over.unwrap_or(power[top..].len().min(longest));
-    Hit { at, level: 10.0 * all.log10(), sound: [bright, (boom + 1e-3).log10(), (frames.max(1) as f64 * HOP_S * 1e3).log2()] }
+    let every = {
+        let slice = |from: usize, to: usize, b: usize| {
+            let part = &power[from.min(power.len() - 1)..to.min(power.len()).max(from.min(power.len() - 1) + 1)];
+            (part.iter().map(|p| p[b]).sum::<f64>() / part.len() as f64 - quiet[b]).max(0.0)
+        };
+        let mut every = Vec::new();
+        for (from, to) in [(0, 4), (4, 10), (10, 20)] {
+            for b in 0..BANDS {
+                every.push(10.0 * (slice(from, to, b) / all + 1e-4).log10());
+            }
+        }
+        every.push((frames.max(1) as f64 * HOP_S * 1e3).log2());
+        every
+    };
+    Hit { at, level: 10.0 * all.log10(), all: every, sound: [bright, (boom + 1e-3).log10(), (frames.max(1) as f64 * HOP_S * 1e3).log2()] }
 }
 
 /// Where most people's drums lie, in the order of DRUMS.
