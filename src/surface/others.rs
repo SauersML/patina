@@ -34,7 +34,7 @@ use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-/// Whoever writes in the file with an editor is called so (live/house.rs).
+/// Whoever writes in the file with an editor is called so.
 pub(super) const FILE: &str = "file";
 /// A name stands so long, and is gone so much later. Seconds.
 const STAYS: f64 = 10.0;
