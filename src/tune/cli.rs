@@ -29,6 +29,8 @@ USAGE:
 TAKE OPTIONS (the track line's, applied to every note):
     scale=A:minor  correct=0..1  pitch=E4|+1|-30c|keep  drift=0..1
     vibrato=0..1  transition=MS  formant=SEMIS  note_gain=DB|off
+    leave=0..10    with scale=: how much room a note has before it moves;
+                   0 moves every note, 2 is twice the usual room
     --edit \"LINE\"       a song's `tune` line without the track (repeatable):
                         --edit \"cut @1.42s\" --edit \"@1.6s pitch=E4\"
     --chords            several notes at once (a song's `chords=` track):

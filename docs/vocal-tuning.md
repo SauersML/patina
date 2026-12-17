@@ -340,7 +340,21 @@ notes of one phrase, by an independent pitch tracker, the middle note was 14 to
 17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
 So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
 
-### An edit in the song that plays
+### `leave=`: the room a note has
+
+With `scale=`, a note moves when it is at least this far from its scale note,
+and then all the way:
+
+    room = leave x sqrt(still^2 + short^2 / its length in seconds)   (cents)
+
+A voice is less exact on a short note, so a short one gets more room. The two
+numbers stand in `Room` (`src/tune/mod.rs`). A short note slurred between
+others still glides with them, and a string of a `chords=` track always moves.
+
+The trial above asked how near the notes come to the semitones, so every note
+that was left alone counted against the limit. This rule answers another
+question: which notes should be moved at all?
+
 
 While a song plays, an edited take comes in over 10 ms, on a straight line
 from the old take to the new one. Measured in the middle of sung notes, about

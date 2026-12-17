@@ -46,12 +46,12 @@ pub fn parse(line: &str) -> Result<Chord, String> {
 /// Tune a `chords=` take as its track line and its `tune` lines ask.
 pub fn tune(take: &SampleData, req: &Request) -> Result<(Analysis, Corrected), String> {
     let one_voice = |s: &NoteSettings| {
-        let given = [s.drift, s.vibrato, s.formant, s.shift, s.len];
+        let given = [s.leave, s.drift, s.vibrato, s.formant, s.shift, s.len];
         s.transition.is_some() || given.iter().any(|v| v.is_some())
     };
     if one_voice(&req.defaults) || req.edits.iter().any(|e| one_voice(&e.1)) {
         return Err(
-            "a chords= track knows scale=, pitch=, correct= and note_gain= (drift=, vibrato=, transition=, \
+            "a chords= track knows scale=, pitch=, correct= and note_gain= (leave=, drift=, vibrato=, transition=, \
              formant=, shift= and len= are for a vocal= track)"
                 .into(),
         );

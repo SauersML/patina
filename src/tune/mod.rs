@@ -188,6 +188,9 @@ pub struct NoteSettings {
     pub pitch: Option<PitchSet>,
     /// 0..1: how far the center moves to its target (1 = all the way).
     pub correct: Option<f64>,
+    /// How much of the `Room` counts: 1 as it is, 0 every note moves to
+    /// the scale, 2 twice as much room.
+    pub leave: Option<f64>,
     /// How much of the slow drift around the center is kept (1 = all,
     /// 0 = a steady center, -1 = mirrored). -1..2.
     pub drift: Option<f64>,
@@ -206,11 +209,35 @@ pub struct NoteSettings {
     pub len: Option<f64>,
 }
 
+/// How far from its scale note a sung note may lie and stay as it is, cents:
+/// `still` on a long note, and more on a short one, where a voice is less
+/// exact. With `short` at 0 it is the same for every length.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Room {
+    pub still: f64,
+    /// What a note of one second adds.
+    pub short: f64,
+}
+
+impl Default for Room {
+    /// Not chosen yet: with zeros every note moves to the scale.
+    fn default() -> Room {
+        Room { still: 0.0, short: 0.0 }
+    }
+}
+
+impl Room {
+    fn cents(&self, secs: f64) -> f64 {
+        self.still.hypot(self.short / secs.max(0.03).sqrt())
+    }
+}
+
 impl NoteSettings {
     fn over(&self, base: &NoteSettings) -> NoteSettings {
         NoteSettings {
             pitch: self.pitch.or(base.pitch),
             correct: self.correct.or(base.correct),
+            leave: self.leave.or(base.leave),
             drift: self.drift.or(base.drift),
             vibrato: self.vibrato.or(base.vibrato),
             transition: self.transition.or(base.transition),
@@ -239,6 +266,7 @@ impl NoteSettings {
         match k {
             "pitch" => self.pitch = Some(parse_pitch_set(v)?),
             "correct" => self.correct = Some(num(v, 0.0, 1.0)?),
+            "leave" => self.leave = Some(num(v, 0.0, 10.0)?),
             "drift" => self.drift = Some(num(v, -1.0, 2.0)?),
             "vibrato" => self.vibrato = Some(num(v, 0.0, 3.0)?),
             "transition" => {
@@ -456,6 +484,7 @@ pub struct Written {
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub scale: Option<Scale>,
+    pub room: Room,
     /// 0..1: how far onsets move to the written melody's, and those with no
     /// written note to the grid. Not set: 1 with a grid, else 0.
     pub timing: Option<f64>,
@@ -515,7 +544,7 @@ impl Request {
         for word in words {
             if !set.parse_option(word)? {
                 return Err(format!(
-                    "tune: unknown option '{}' (pitch= correct= drift= vibrato= transition= formant= note_gain= shift= len=)",
+                    "tune: unknown option '{}' (pitch= correct= leave= drift= vibrato= transition= formant= note_gain= shift= len=)",
                     word
                 ));
             }
@@ -546,7 +575,8 @@ pub struct Plan {
     /// The sung center and the new one, cents.
     pub from: f64,
     pub to: f64,
-    /// Where the target came from: "scale", "melody", "set", "keep", or
+    /// Where the target came from: "scale", "melody", "set", "keep", "near"
+    /// (close enough to the scale to stay as sung), or
     /// "glide" (a short slurred note riding its neighbours' moves).
     pub why: &'static str,
     pub drift: f64,
@@ -772,7 +802,16 @@ pub fn plan(
             Some(PitchSet::Keep) => (n.center, "keep"),
             None => match (written[k], &req.scale) {
                 (Some(i), _) => (req.melody[i].cents, "melody"),
-                (None, Some(sc)) => (sc.snap(n.center), "scale"),
+                (None, Some(sc)) => {
+                    let to = sc.snap(n.center);
+                    let room = s.leave.unwrap_or(1.0) * req.room.cents(n.len());
+                    // (a struck string is no voice: it always moves)
+                    if req.chords || (to - n.center).abs() >= room {
+                        (to, "scale")
+                    } else {
+                        (n.center, "near")
+                    }
+                }
                 (None, None) => (n.center, "keep"),
             },
         };
@@ -842,7 +881,7 @@ pub fn plan(
     // moves with its neighbours, by the mean of their moves.
     for k in 0..plans.len() {
         let n = &notes[k];
-        let snapped = matches!(plans[k].why, "scale" | "melody");
+        let snapped = matches!(plans[k].why, "scale" | "melody" | "near");
         let next_joined = k + 1 < notes.len() && notes[k + 1].joined;
         if !snapped || n.len() >= 0.1 || !(n.joined || next_joined) {
             continue;
@@ -1974,6 +2013,49 @@ mod tests {
         let (plans, warnings) = plan(&an, &req, &|_| 0.5);
         assert!(near(plans[1].out_start, 0.7), "{:?}", plans);
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
+    }
+
+    #[test]
+    fn a_note_close_enough_to_the_scale_stays_as_sung() {
+        // (numbers made up for this test)
+        let room = Room { still: 30.0, short: 20.0 };
+        assert!((room.cents(0.25) - 50.0).abs() < 1e-9 && room.cents(4.0) < 32.0);
+        assert_eq!(Room { short: 0.0, ..room }.cents(0.05), 30.0);
+        let an = analyze(&close_pair(24000.0), 24000);
+        let one = an.notes[0].clone();
+        // notes this far from C4, each as long as it says: where do they go?
+        let goes = |room: Room, line: &str, melody: bool, sung: &[(f64, f64, bool)]| {
+            let (mut an, mut t) = (an.clone(), 0.0);
+            an.notes.clear();
+            for &(cents, secs, joined) in sung {
+                an.notes.push(Note { start: t, end: t + secs, center: 6000.0 + cents, joined, ..one.clone() });
+                t += secs;
+            }
+            let mut req = Request { scale: Some(Scale::parse("C:major").unwrap()), room, ..Default::default() };
+            if melody {
+                req.melody = vec![Written { start: 0.0, end: t, cents: 6000.0 }];
+            }
+            if !line.is_empty() {
+                req.read_line(line).unwrap();
+            }
+            let plans = plan(&an, &req, &|_| 0.5).0;
+            plans.iter().map(|p| ((p.to - 6000.0).round(), p.why)).collect::<Vec<_>>()
+        };
+        let long = [(45.0, 4.0, false)];
+        let short = [(45.0, 0.25, false)];
+        assert_eq!(goes(room, "", false, &long), [(0.0, "scale")]);
+        assert_eq!(goes(room, "", false, &short), [(45.0, "near")]);
+        // by hand: no room for this note, or twice as much
+        assert_eq!(goes(room, "1 leave=0", false, &short), [(0.0, "scale")]);
+        assert_eq!(goes(room, "1 leave=2", false, &long), [(45.0, "near")]);
+        // where a melody is written, the note goes there
+        assert_eq!(goes(room, "", true, &short), [(0.0, "melody")]);
+        // no room at all: every note moves, however little
+        let none = Room { still: 0.0, short: 0.0 };
+        assert_eq!(goes(none, "", false, &[(3.0, 0.25, false)]), [(0.0, "scale")]);
+        // a short slurred note rides with its neighbour, near or not
+        let slur = [(45.0, 4.0, false), (10.0, 0.08, true)];
+        assert_eq!(goes(room, "", false, &slur), [(0.0, "scale"), (-35.0, "glide")]);
     }
 
     #[test]
