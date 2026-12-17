@@ -720,6 +720,33 @@ fn what_a_step_back_brings_back_is_its_writers() {
     assert_eq!(whose(&player), [("lark".to_string(), false)]);
 }
 
+/// The next song is there at once, while the window is still leaving the last one. What an
+/// editor saves there just then stays, and the window closes only once all of it is done.
+#[test]
+fn a_song_is_left_beside_the_next_one() {
+    let (file, next) = (File::new("left", SONG), File::new("left-for", SONG));
+    let engine = crate::voice_manager::VoiceManager::new(24000.0, 2);
+    let mut ui = crate::ui::SynthUI::over_a_song(Arc::new(parking_lot::Mutex::new(engine)));
+    let page = file.page();
+    change(&page.house, "A4:1 R:1", "B4:1 R:1");
+    let mine = SONG.replace("A4:1 R:1", "B4:1 R:1");
+    let since = Instant::now();
+    while file.text() != mine {
+        assert!(since.elapsed().as_secs() < 10, "it never came into the file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    ui.set_surface(page);
+    let next = next.page();
+    let since = Instant::now();
+    ui.turn_to_a_song(Some(next), None);
+    assert!(since.elapsed() < Duration::from_millis(500), "it took {:?}", since.elapsed());
+    file.write(&format!("{mine}# late\n"));
+    ui.leave();
+    assert_eq!(file.text(), format!("{mine}# late\n"));
+    let mut beside = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().path());
+    assert!(!beside.any(|file| file.extension().is_some_and(|e| e == "was")), "it wasn't done yet");
+}
+
 /// Somebody comes in by the song's door, while the hand holds a note: what they do is
 /// theirs by name, one step back is the hand's own, and when they go they are gone.
 #[test]
