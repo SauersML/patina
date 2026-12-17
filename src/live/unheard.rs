@@ -120,24 +120,23 @@ impl<'a> Unheard<'a> {
             // (without a line that somebody else has taken out since, the song says the same. But
             // they may have had it, so of those the first counts, which has the most edits)
             let mut seen = HashSet::from([hash(text.as_bytes())]);
+            let mut next = std::collections::BTreeSet::new();
             for own in self.song.makers.values() {
                 let own = self.late(own, &best);
-                // (of several that are as close it takes the last, which has the fewest edits)
-                for n in (0..own.len()).rev() {
-                    let mut less = self.without(&best, &own[n..]);
-                    loop {
-                        let next = self.page(&less);
-                        let without = next.text(&self.song.edits);
-                        if seen.insert(hash(without.as_bytes())) {
-                            all.add(less.clone(), &without);
-                        }
-                        // (if two have taken the same line out, it's only there without both)
-                        let instead = self.came_instead(&less, &page, &next);
-                        if instead.is_empty() {
-                            break;
-                        }
-                        less = self.without(&less, &instead);
-                    }
+                next.extend((0..own.len()).map(|n| (own.len() - n, own[n..].to_vec())));
+            }
+            while let Some((_, mut these)) = next.pop_first() {
+                let less = self.without(&best, &these);
+                let now = self.page(&less);
+                let without = now.text(&self.song.edits);
+                if seen.insert(hash(without.as_bytes())) {
+                    all.add(less.clone(), &without);
+                }
+                let instead = self.came_instead(&less, &page, &now);
+                if !instead.is_empty() {
+                    these.extend(instead);
+                    these.sort();
+                    next.insert((these.len(), these));
                 }
             }
             match all.closest(file).filter(|(knew, _)| *knew != best) {
