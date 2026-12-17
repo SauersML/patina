@@ -23,7 +23,7 @@ impl File {
         file.write(text);
         file
     }
-    fn path(&self) -> PathBuf {
+    pub(super) fn path(&self) -> PathBuf {
         self.0.join("a.song")
     }
     pub(crate) fn text(&self) -> String {
@@ -104,7 +104,7 @@ impl Player {
     }
 
     /// Go close to where the note stands that begins on `beat` with this key.
-    fn note(&mut self, beat: f64, key: f64) -> Rect {
+    pub fn note(&mut self, beat: f64, key: f64) -> Rect {
         let is_it = |b: &Body| (b.beat - beat).abs() < 1e-6 && b.key.is_some_and(|k| (k - key).abs() < 1e-3);
         let bands = &self.page.score.bands;
         let found = bands.iter().enumerate().find_map(|(lane, band)| Some((lane, band.bodies.iter().find(|b| is_it(b))?.clone())));
@@ -116,7 +116,7 @@ impl Player {
         self.view().around(&self.page.score.bands[lane], lane, &body)
     }
 
-    fn button(&mut self, pos: Pos2, pressed: bool) {
+    pub fn button(&mut self, pos: Pos2, pressed: bool) {
         let (button, modifiers) = (PointerButton::Primary, self.keys);
         self.frame(vec![Event::PointerButton { pos, button, pressed, modifiers }]);
         if !pressed {
@@ -125,7 +125,7 @@ impl Player {
     }
 
     /// Take what is at `from` along.
-    fn take(&mut self, from: Pos2, by: Vec2) {
+    pub fn take(&mut self, from: Pos2, by: Vec2) {
         self.frame(vec![Event::PointerMoved(from)]);
         self.button(from, true);
         for i in 1..=10 {
@@ -187,7 +187,7 @@ impl Player {
     }
 
     /// Until this is so.
-    fn until(&mut self, what: &str, is_so: impl Fn(&Page) -> bool) {
+    pub fn until(&mut self, what: &str, is_so: impl Fn(&Page) -> bool) {
         let since = Instant::now();
         while !is_so(&self.page) {
             assert!(since.elapsed() < Duration::from_secs(10), "{what}: it never came");
@@ -197,7 +197,7 @@ impl Player {
     }
 
     /// Up by so many semitones, for the keys.
-    fn up(&self, semitones: f32) -> Vec2 {
+    pub fn up(&self, semitones: f32) -> Vec2 {
         vec2(0.0, -semitones * self.view().semi_of(&self.page.score.bands[1]))
     }
 }
