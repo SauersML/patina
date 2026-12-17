@@ -2716,7 +2716,7 @@ fn pitch_curves_must_be_float32() {
         "bpm 120\ntrack v vox wav={modwav} pitch={f32wav} wav_at=0\nA2:2\n"
     ))
     .unwrap();
-    let (samples, _) = song.vox_pitch.as_ref().unwrap();
+    let (samples, _) = song.vox_pitch.as_deref().unwrap();
     assert!(
         (samples[100] - 62.0).abs() < 1e-3,
         "values pass through unnormalized"

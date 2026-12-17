@@ -51,7 +51,7 @@ impl Hand {
         };
         let splices = tidy(vec![splice]);
         let text = put(&self.text, &splices).ok_or_else(|| refused(Why::Elsewhere))?;
-        let hand = Self::read(&text, self.folder.as_deref()).map_err(|said| refused(Why::Reader(said)))?;
+        let hand = self.again(&text).map_err(|said| refused(Why::Reader(said)))?;
         let edit = Edit::Level(to as f32);
         let (steps, mut also) = self.check(&hand, i, &[], edit).map_err(refused)?;
         // A lane that begins with the song has the last word, or the line of

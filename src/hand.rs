@@ -29,6 +29,7 @@ pub use text::{back, put, Splice};
 pub use words::{Also, Refused, Why};
 
 use crate::song::places::{By, Place, Step, What};
+use crate::song::recordings::Recordings;
 use crate::song::{read_with_places, strip_comment, Song};
 use std::path::{Path, PathBuf};
 use text::{number, round, seek_by, tidy, Token};
@@ -67,6 +68,7 @@ pub struct Hand {
     /// played.
     pub steps: Vec<Step>,
     folder: Option<PathBuf>,
+    recordings: Recordings,
 }
 
 /// An edit that was made.
@@ -105,8 +107,18 @@ impl Hand {
     /// `folder` is where the song lies: the files it names are looked for
     /// there first.
     pub fn read(text: &str, folder: Option<&Path>) -> Result<Self, String> {
-        let (song, steps) = read_with_places(text, folder)?;
-        Ok(Self { text: text.to_string(), song, steps, folder: folder.map(Path::to_path_buf) })
+        Self::read_on(text, folder, Recordings::default())
+    }
+
+    /// The song after a change, whoever made it. A recording that it still
+    /// names is only opened again if its file is another one now.
+    pub fn again(&self, text: &str) -> Result<Self, String> {
+        Self::read_on(text, self.folder.as_deref(), self.recordings.clone())
+    }
+
+    fn read_on(text: &str, folder: Option<&Path>, mut recordings: Recordings) -> Result<Self, String> {
+        let (song, steps) = read_with_places(text, folder, &mut recordings)?;
+        Ok(Self { text: text.to_string(), song, steps, folder: folder.map(Path::to_path_buf), recordings })
     }
 
     /// Every step written with the same characters as step `i`, itself too.
@@ -143,7 +155,7 @@ impl Hand {
         let (edit, splices) = self.splices(i, &copies, edit).map_err(refused)?;
         let splices = tidy(splices);
         let text = put(&self.text, &splices).ok_or_else(|| refused(Why::Elsewhere))?;
-        let hand = Self::read(&text, self.folder.as_deref()).map_err(|said| refused(Why::Reader(said)))?;
+        let hand = self.again(&text).map_err(|said| refused(Why::Reader(said)))?;
         let (steps, mut also) = self.check(&hand, i, &copies, edit).map_err(|why| match why {
             Why::Elsewhere if behind && self.copies(i).len() > 1 => refused(Why::Phrase),
             why => refused(why),

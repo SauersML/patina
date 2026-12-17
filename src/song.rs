@@ -891,6 +891,7 @@
 
 mod params;
 pub mod places;
+pub(crate) mod recordings;
 pub use params::*;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -899,6 +900,7 @@ use std::sync::Arc;
 use crate::macros::Wiring;
 use crate::voice_manager::{ParamValues, VoiceManager};
 use places::{By, Piece, Place, Places};
+use recordings::{Mono, Recordings};
 
 // Automation curves are sampled at this many points per beat
 const AUTOMATION_STEPS_PER_BEAT: f64 = 32.0;
@@ -1116,10 +1118,10 @@ pub struct Song {
     pub channels: Vec<ParamValues>,
     /// A recorded vocoder modulator (`wav=` on a vox track): mono samples
     /// and their source rate, resampled by the engine on registration.
-    pub vox_wav: Option<(Vec<f32>, u32)>,
+    pub vox_wav: Option<Arc<Mono>>,
     /// The performance pitch line (`pitch=` on a vox track): MIDI note
     /// numbers in a float32 wav, on the modulator's clock.
-    pub vox_pitch: Option<(Vec<f32>, u32)>,
+    pub vox_pitch: Option<Arc<Mono>>,
     /// The tape deck: slot i (= channel SAMPLER_CHANNEL_BASE + i) holds a
     /// loaded reel and its transport, from `sample=` tracks.
     pub samplers: Vec<crate::sampler::SamplerSlot>,
@@ -1533,10 +1535,10 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for channel in placed {
         vm.arm_binaural(channel);
     }
-    if let Some((samples, rate)) = &song.vox_wav {
+    if let Some((samples, rate)) = song.vox_wav.as_deref() {
         vm.set_vox_wav(samples, *rate);
     }
-    if let Some((samples, rate)) = &song.vox_pitch {
+    if let Some((samples, rate)) = song.vox_pitch.as_deref() {
         vm.set_vox_pitch(samples, *rate);
     }
     for (i, slot) in song.samplers.iter().enumerate() {
@@ -2143,7 +2145,7 @@ fn parse_song(text: &str) -> Result<Song, String> {
 
 /// `folder` is the song's own, where the files it names are looked for first.
 fn parse_song_in(text: &str, folder: Option<&std::path::Path>) -> Result<Song, String> {
-    let mut song = song_as_written(text, folder, &mut Places::default())?;
+    let mut song = song_as_written(text, folder, &mut Places::default(), &mut Recordings::default())?;
     crate::tune::resolve(&mut song)?;
     crate::worn::even_out(&mut song);
     resolve_bounces(&mut song)?;
@@ -2151,9 +2153,15 @@ fn parse_song_in(text: &str, folder: Option<&std::path::Path>) -> Result<Song, S
 }
 
 /// A song as its text says it: no vocal tuned yet, nothing bounced.
-fn song_as_written(text: &str, folder: Option<&std::path::Path>, places: &mut Places) -> Result<Song, String> {
+fn song_as_written(
+    text: &str,
+    folder: Option<&std::path::Path>,
+    places: &mut Places,
+    recordings: &mut Recordings,
+) -> Result<Song, String> {
     // (some editors start a file with a byte order mark)
-    let song = parse_song_gens(text.trim_start_matches('\u{feff}'), folder, places)?;
+    let song = parse_song_gens(text.trim_start_matches('\u{feff}'), folder, places, recordings)?;
+    recordings.tidy();
     if song.mix.limit_holds_samples && !song.events.iter().any(limits) {
         return Err("limit_holds: nothing limits this song (e.g. automate limit, then -6 on the next line)".into());
     }
@@ -2161,13 +2169,14 @@ fn song_as_written(text: &str, folder: Option<&std::path::Path>, places: &mut Pl
 }
 
 /// The same, and each of its tokens as it was played, with its place in
-/// `text`: for hand.rs.
+/// `text`: for hand.rs, which keeps the `recordings` for the next reading.
 pub(crate) fn read_with_places(
     text: &str,
     folder: Option<&std::path::Path>,
+    recordings: &mut Recordings,
 ) -> Result<(Song, Vec<places::Step>), String> {
     let mut places = Places { on: true, ..Places::default() };
-    let song = song_as_written(text, folder, &mut places)?;
+    let song = song_as_written(text, folder, &mut places, recordings)?;
     let mark = text.len() - text.trim_start_matches('\u{feff}').len();
     for step in &mut places.steps {
         step.place.from += mark;
@@ -2176,19 +2185,24 @@ pub(crate) fn read_with_places(
     Ok((song, places.steps))
 }
 
-fn parse_song_gens(text: &str, folder: Option<&std::path::Path>, places: &mut Places) -> Result<Song, String> {
+fn parse_song_gens(
+    text: &str,
+    folder: Option<&std::path::Path>,
+    places: &mut Places,
+    recordings: &mut Recordings,
+) -> Result<Song, String> {
     if !text.contains('{') {
-        return parse_song_pass(text, folder, &mut GenClock::default(), places);
+        return parse_song_pass(text, folder, &mut GenClock::default(), places, recordings);
     }
     let mut scout = GenClock::default();
-    parse_song_pass(text, folder, &mut scout, &mut Places::default())?;
+    parse_song_pass(text, folder, &mut scout, &mut Places::default(), recordings)?;
     let (bpm, lane, end) = scout.scouted.take().expect("the scouting pass keeps its clock");
     let mut clock = GenClock {
         time_of: Some(Box::new(tempo_map(bpm, &lane, end))),
         end_beat: end,
         scouted: None,
     };
-    parse_song_pass(text, folder, &mut clock, places)
+    parse_song_pass(text, folder, &mut clock, places, recordings)
 }
 
 fn parse_song_pass(
@@ -2196,6 +2210,7 @@ fn parse_song_pass(
     folder: Option<&std::path::Path>,
     gen: &mut GenClock,
     places: &mut Places,
+    recordings: &mut Recordings,
 ) -> Result<Song, String> {
     let mut bpm = 120.0_f64;
     let mut bpm_line: Option<usize> = None;
@@ -2210,8 +2225,8 @@ fn parse_song_pass(
     let mut macros: Vec<(u16, Wiring)> = Vec::new();
     // `automate bpm` breakpoints, kept in beat-space until the end
     let mut tempo_lane: Vec<(f64, AutoToken)> = Vec::new();
-    let mut vox_wav: Option<(Vec<f32>, u32)> = None;
-    let mut vox_pitch: Option<(Vec<f32>, u32)> = None;
+    let mut vox_wav: Option<Arc<Mono>> = None;
+    let mut vox_pitch: Option<Arc<Mono>> = None;
     // `wav_at=`: the beat the vox recording's clock is anchored to
     let mut vox_wav_at: Option<f64> = None;
     let mut samplers: Vec<crate::sampler::SamplerSlot> = Vec::new();
@@ -2948,9 +2963,7 @@ fn parse_song_pass(
                             }
                             req.chords = kind == "chords";
                             *path = file_named(v, folder).map_err(err)?;
-                            smp_data = Some(std::sync::Arc::new(
-                                crate::sampler::load_wav_stereo(path).map_err(err)?,
-                            ));
+                            smp_data = Some(recordings.tape(path).map_err(err)?);
                             continue;
                         } else if let Some(v) = opt.strip_prefix("at=") {
                             *at = resolve_seek(v, &sections, &bars).map_err(&err)?;
@@ -3334,7 +3347,7 @@ fn parse_song_pass(
                         // A recorded modulator for the vocoder, instead of
                         // the built-in formant voice
                         let path = file_named(v, folder).map_err(err)?;
-                        vox_wav = Some(crate::vox::load_wav_mono(&path).map_err(err)?);
+                        vox_wav = Some(recordings.voice(&path).map_err(err)?);
                         channel = crate::vox::VOX_CHANNEL;
                     } else if let Some(v) = opt.strip_prefix("pitch=") {
                         // The performance line: sample-accurate carrier
@@ -3344,7 +3357,7 @@ fn parse_song_pass(
                         // would arrive normalized and transpose the
                         // melody to nonsense.
                         let path = file_named(v, folder).map_err(err)?;
-                        let line = crate::vox::load_wav_mono_float(&path).map_err(err)?;
+                        let line = recordings.pitches(&path).map_err(err)?;
                         let top = line.0.iter().fold(0.0f32, |top, &m| top.max(m));
                         if top > 127.0 {
                             warnings.push(err(format!(
@@ -3407,9 +3420,7 @@ fn parse_song_pass(
                         }));
                     } else if let Some(v) = opt.strip_prefix("sample=") {
                         let path = file_named(v, folder).map_err(err)?;
-                        smp_data = Some(std::sync::Arc::new(
-                            crate::sampler::load_wav_stereo(&path).map_err(err)?,
-                        ));
+                        smp_data = Some(recordings.tape(&path).map_err(err)?);
                     } else if smp.is_some() && opt.starts_with("bits=") {
                         let v = &opt[5..];
                         let n: u32 = v
@@ -3711,8 +3722,7 @@ fn parse_song_pass(
                     // Vintage converters: resample/truncate the reel once
                     // at load, and play it back through the ZOH DAC
                     if smp_bits.is_some() || smp_rate.is_some() {
-                        data =
-                            std::sync::Arc::new(crate::sampler::crunch(&data, smp_bits, smp_rate));
+                        data = recordings.crunched(&data, smp_bits, smp_rate);
                         cfg.zoh = true;
                     }
                     // beats=N: fit the playback region (the loop if there
