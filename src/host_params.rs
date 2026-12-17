@@ -2330,3 +2330,48 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod kick_probe {
+    use super::*;
+    const NOTES: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    const AT: &str = "/tmp/kick_probe_115";
+    /// Every drum by itself, on a fresh engine, at four strengths.
+    fn play(values: &[f32], note: u8) -> Vec<f32> {
+        let (defs, mut vm) = (param_defs(), engine(48000.0));
+        for (def, &value) in defs.iter().zip(values) {
+            def.apply(&mut vm, value);
+        }
+        let mut heard = Vec::new();
+        for velocity in [1.0, 0.3, 0.7, 0.5] {
+            note_on(&mut vm, 0, note, velocity);
+            for _ in 0..12000 {
+                let (l, r) = vm.render_next();
+                heard.extend([l, r]);
+            }
+        }
+        heard
+    }
+    fn energy(heard: &[f32]) -> f64 {
+        heard.iter().step_by(2).map(|&x| (x as f64).powi(2)).sum()
+    }
+
+    #[test]
+    fn probe() {
+        let defs = param_defs();
+        for kit in ["start", "turned"] {
+            let values = state_values(&defs, &std::fs::read_to_string(format!("{AT}/{kit}.txt")).unwrap());
+            for note in NOTES {
+                let raw = std::fs::read(format!("{AT}/{kit}-{note}.raw")).unwrap();
+                let then: Vec<f32> = raw.chunks(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+                let now = play(&values, note);
+                let differ = then.iter().zip(&now).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+                let most = then.iter().zip(&now).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                let first = then.iter().zip(&now).position(|(a, b)| a.to_bits() != b.to_bits());
+                let peak = then.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+                let said = if differ == 0 { "THE SAME" } else { "DIFFERENT" };
+                println!("NOW {kit} {note}: {said}, {differ} of {} samples, at most {most:e} of a peak of {peak}, first {first:?}, energy {:?} then {:?}", then.len(), energy(&now), energy(&then));
+            }
+        }
+    }
+}
