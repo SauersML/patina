@@ -404,9 +404,12 @@ impl Table {
         }
         let marks = text.lines().filter(|line| line.starts_with("# w")).count();
         println!(
-            "{} saves, {marks} stand, {} set aside, {away} in a file by themselves, {twice} where two changed a line",
+            "{}: {} saves, {marks} stand, {} set aside, {away} in a file by themselves, {twice} where two changed a \
+             line, {} there more than once",
+            std::thread::current().name().unwrap_or("a trial"),
             self.saves.len(),
-            all.len()
+            all.len(),
+            marks - there.len()
         );
         assert!(lost.is_empty(), "{} of {} saves are lost: {}", lost.len(), self.saves.len(), lost.join("\n"));
         for mark in &there {
@@ -665,7 +668,7 @@ fn three_at_a_human_pace_lose_nothing() {
         } else {
             shown = read(&song).map(|text| (text, Instant::now()));
         }
-        let ms = 300 + table.below(5000);
+        let ms = 300 + table.below(number("LIVE_PAUSE", 5000));
         table.rest(ms);
     }
     let text = table.settle();
