@@ -4600,6 +4600,21 @@ impl VoiceManager {
         }
     }
 
+    /// Run the drum boards alone, unheard.
+    pub(crate) fn run_boards(&mut self) {
+        self.drums.render_next();
+        for (_, board) in &mut self.kits {
+            board.render_next();
+        }
+    }
+
+    /// Hit a kit's board and nothing else: no strip, key or duck hears of it.
+    pub(crate) fn hit_board(&mut self, channel: u16, note: u8, velocity: f32) {
+        if let Some(board) = self.kit_board(channel) {
+            board.trigger_note(note, velocity);
+        }
+    }
+
     /// Run the voice box from now on. Until its first note or syllable it is
     /// left out: at rest it computes a silent throat through every band of
     /// the vocoder, twenty-odd filters a sample, to put out zero. (A song
