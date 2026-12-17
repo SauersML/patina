@@ -1,0 +1,56 @@
+name: lab-plug-otter-join
+# the trial with real programs: a hundred and twenty fast rounds, and as many at a human pace
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-join-*"]
+jobs:
+  join:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: cargo test --no-run --test live_processes
+      - name: Fast rounds
+        if: ${{ !cancelled() }}
+        run: |
+          n=0; o="$RUNNER_TEMP/seed.txt"; all="$RUNNER_TEMP/all.txt"; : > "$all"
+          for i in $(seq 26 145); do
+            LIVE_SEED=$i cargo test -q --test live_processes -- --include-ignored --nocapture --skip three_at > "$o" 2>&1 || { n=$((n+1)); echo "== seed $i"
+              grep -v '^warning' "$o" | grep -A40 'panicked' | cut -c1-2500 | head -80; }
+            cat "$o" >> "$all"
+          done
+          echo "$n of 120 fast rounds failed"
+          echo "TABLE saves in all:"; cat "$all" | grep -oE '[0-9]+ saves, ' | awk '{s+=$1} END {print "      " s+0}'
+          echo "TABLE where two changed a line:"; cat "$all" | grep -ohE '[1-9][0-9]* where two' | sort | uniq -c || true
+          echo "TABLE lost, told of nobody:"; grep -ohE '[0-9]+ of [0-9]+ saves are lost' "$all" | sort | uniq -c || true
+          echo "TABLE in a file that a program named:"; grep -ohE '[1-9][0-9]* in a file by themselves' "$all" | sort | uniq -c || true
+          exit $n
+      - name: Rounds at a human pace
+        if: ${{ !cancelled() }}
+        run: |
+          echo 'LIVE_SEED=$1 cargo test -q --test live_processes three_at -- --include-ignored --nocapture > "$RUNNER_TEMP/pace$1.txt" 2>&1' > "$RUNNER_TEMP/one.sh"
+          seq 1 120 | xargs -P 8 -n 1 bash "$RUNNER_TEMP/one.sh" || true
+          n=0
+          for i in $(seq 1 120); do o="$RUNNER_TEMP/pace$i.txt"
+            grep -q 'test result: ok. 1 passed' "$o" || { n=$((n+1)); echo "== human seed $i"
+              grep -v '^warning' "$o" | grep -A40 'panicked' | cut -c1-2500 | head -80; }
+          done
+          echo "$n of 120 human rounds failed"
+          echo "TABLE saves in all:"; cat "$RUNNER_TEMP"/pace*.txt | grep -oE '[0-9]+ saves, ' | awk '{s+=$1} END {print "      " s+0}'
+          echo "TABLE where two changed a line:"; cat "$RUNNER_TEMP"/pace*.txt | grep -ohE '[1-9][0-9]* where two' | sort | uniq -c || true
+          echo "TABLE lost, told of nobody:"; cat "$RUNNER_TEMP"/pace*.txt | grep -ohE '[0-9]+ of [0-9]+ saves are lost' | sort | uniq -c || true
+          echo "TABLE set aside:"; cat "$RUNNER_TEMP"/pace*.txt | grep -ohE '[0-9]+ set aside, [0-9]+ in a file' | sort | uniq -c || true
+          exit $n
