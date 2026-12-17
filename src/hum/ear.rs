@@ -169,7 +169,8 @@ impl Ear {
     /// Close it.
     pub fn close(self) -> Tape {
         drop(self.stream);
-        std::mem::take(&mut *self.tape.lock())
+        let mut tape = self.tape.lock();
+        std::mem::take(&mut *tape)
     }
 }
 

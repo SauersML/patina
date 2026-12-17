@@ -64,6 +64,22 @@ last one back, and what somebody else saves in the file appears here too.
 
 Tracks that are sung aren't shown yet. Not together with `--osc`.
 
+## Sing into it
+
+On that picture, point at a track, hold V, sing, and let go. What you sang stands there as
+notes, on the track's own instrument, and is heard from the next time the music comes by. A
+tap on V does the same with free hands, until the next one. Escape forgets it, Cmd-Z takes
+it out again. If the song stands still, V starts it from where the pointer is.
+
+- **Notes** go to the octave the track plays in, so a bass line can be hummed where your voice is.
+- **On a drum machine's track** do the drums with your mouth. If all your hits sound alike, a pen on the table for example, they are the drum whose row you point at.
+- **In the key and on the beat**, as far as you sing roughly. Whoever sings exactly gets what they sang, notes outside the key too. That all of it is a little late or flat doesn't matter.
+- **It is one line of text** under the track, `>16 E4:0.5 G4:0.5 R:1 A4:2`, that can be changed like any other.
+- **The microphone** is open only while you sing, and no recording is kept. Patina takes what your loudspeakers play out of it; headphones are better still.
+
+The same from a recording: `patina hum x.song take.wav --track lead --at m5`. It can't be
+written for guitars and bowed strings yet, nor into a song that has no note at all.
+
 ## MIDI
 
 Every knob answers to a controller, scaled like the knob on the screen. A MIDI file is

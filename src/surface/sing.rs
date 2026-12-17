@@ -85,6 +85,7 @@ impl Page {
         };
         if escape {
             self.voice = None;
+            self.booth.hush();
             return;
         }
         let over = voice.plays && now.is_none();

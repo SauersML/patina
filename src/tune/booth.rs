@@ -248,10 +248,15 @@ impl Booth {
         drop(old);
     }
 
-    /// What was played since then. The speaker gives it back with its next block.
+    /// Nobody sings any more: the speaker gives the tape back with its next block.
+    pub fn hush(&self) {
+        self.listens.store(false, Ordering::Relaxed);
+    }
+
+    /// What was played since `listen`.
     pub fn heard(&self) -> Option<Played> {
         const PATIENCE: usize = 500;
-        self.listens.store(false, Ordering::Relaxed);
+        self.hush();
         for _ in 0..PATIENCE {
             let full = wait_for(&self.played).take_if(|played| !played.is_new());
             if full.is_some() || self.closed.load(Ordering::Relaxed) {

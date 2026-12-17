@@ -8,7 +8,7 @@ name: hum
 on:
   push:
     branches: [main, "hum/**"]
-    paths: ["src/hum.rs", "src/hum/**", "src/hand/line.rs", "src/surface/sing.rs", "examples/humming.rs", ".github/workflows/hum.yml"]
+    paths: ["src/hum.rs", "src/hum/**", "src/hand/line.rs", "src/surface/sing.rs", "examples/humming.*", ".github/workflows/hum.yml"]
   workflow_dispatch:
 
 env:
@@ -30,18 +30,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Build
-        run: cargo build --release --no-default-features --example humming
-      - name: Made-up singers
-        run: target/release/examples/humming
-      - name: Real mouths
+      - name: Singers and mouths
         run: |
-          curl -sSfL --retry 5 --retry-all-errors -o avp.zip "https://zenodo.org/api/records/5036529/files/AVP_Dataset.zip/content"
-          unzip -q avp.zip -d avp
-          target/release/examples/humming avp
-          target/release/examples/humming --sounds avp > sounds.csv
           pip install -q numpy
-          python3 examples/fit_drums.py sounds.csv
+          bash examples/humming.sh "$RUNNER_TEMP/voices"
       - name: Tests
         if: always()
         run: |

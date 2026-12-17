@@ -65,7 +65,8 @@ fn piece(rng: &mut Rng, outside: f64) -> Piece {
         let rhythm: &[i64] = if kind < 0.1 { &[4, 4, 4, 12] } else { rhythms[below(rng, rhythms.len())] };
         for &length in rhythm {
             n = (n + [-2, -1, -1, 0, 1, 1, 2, 4, -3][below(rng, 9)]).clamp(-3, 11);
-            let mut key = 60 + root + step(n);
+            // (from F2 to F#5: that is where people hum)
+            let mut key = 48 + root + step(n);
             let is_out = (rng.unipolar() as f64) < outside && !MAJOR.contains(&(key + 1 - root).rem_euclid(12));
             key += is_out as i32;
             if rng.unipolar() > 0.08 {
@@ -230,6 +231,8 @@ fn heard(how: Song) {
     for singer in &SINGERS {
         let mut rng = Rng::new(5);
         let (mut notes, mut right, mut key_off, mut beat_off, mut missing, mut invented) = (0, 0, 0, 0, 0, 0);
+        // Of the wrong keys: an octave off, and in notes shorter than a fifth of a second
+        let (mut octaves, mut short, mut all_short) = (0, 0, 0);
         for _ in 0..if how == Song::Headphones { LINES } else { FEW } {
             let piece = piece(&mut rng, 0.04);
             let sung = sing(&piece, singer, &mut rng);
@@ -271,6 +274,13 @@ fn heard(how: Song) {
             let truth: Vec<(f64, i32)> = piece.line.iter().map(|n| (16.0 + n.0 as f64 / 12.0, n.2)).collect();
             let left: Vec<_> = truth.iter().filter(|(at, key)| !take(&|b, k| (b - at).abs() < 0.01 && k == *key)).collect();
             right += truth.len() - left.len();
+            for (at, key) in &left {
+                let there: Vec<i32> = tones.iter().filter(|t| (t.beat - at).abs() < 0.01).map(|t| t.key).collect();
+                let k = truth.iter().position(|n| n == &(*at, *key)).unwrap_or(0);
+                octaves += there.iter().any(|k| k != key && (k - key) % 12 == 0) as usize;
+                short += (!there.is_empty() && sung[k].end - sung[k].start < 0.2) as usize;
+            }
+            all_short += sung.iter().filter(|s| s.end - s.start < 0.2).count();
             let left: Vec<_> = left.into_iter().filter(|(at, _)| !take(&|b, _| (b - at).abs() < 0.01)).collect();
             let before = left.len();
             let left: Vec<_> = left.into_iter().filter(|(at, key)| !take(&|b, k| (b - at).abs() < 0.51 && k == *key)).collect();
@@ -281,6 +291,7 @@ fn heard(how: Song) {
         }
         key_off += notes - right - beat_off - missing;
         println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", singer.name, notes, right, key_off, beat_off, missing, invented);
+        println!("         wrong keys: {octaves} an octave off, {short} in short notes (of {all_short} short ones)");
     }
     println!("(ten seconds of singing are worked out in {:.2} s)", 10.0 * took / sung_for);
 }
