@@ -439,7 +439,7 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
     let theirs = "D5:1@0.9 R:0.5 C5:1@0.85 R:1 A4:2.5@0.9";
     assert!(text.contains(theirs), "the song has changed");
     std::fs::write(&file, text.replace(theirs, "C5:1@0.9 R:0.5 B4:1@0.85 R:1 G4:2.5@0.9")).expect("write the song");
-    let (booth, speaker) = booth::open(RATE, Default::default());
+    let (booth, mut speaker) = booth::open(RATE, Default::default());
 
     let mut engine = VoiceManager::new(RATE, 10);
     let mut read = patina::song::load_song_with_patch(&file.to_string_lossy(), None).expect("a song that loads");
