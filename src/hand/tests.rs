@@ -338,6 +338,32 @@ fn what_comes_along_is_said() {
     );
 }
 
+/// A guitar and a violin say what they play, from low to high.
+#[test]
+fn players_know_their_pitches() {
+    for (track, token, pitches) in [
+        ("guitar", "E4:1", vec![64.0]),
+        ("guitar", "3/5:1", vec![60.0]),
+        ("guitar capo=2", "3/5:1", vec![62.0]),
+        ("guitar", "[B2 E2]:2", vec![40.0, 47.0]),
+        ("guitar", "Am:4=d.du", vec![45.0, 52.0, 57.0, 60.0, 64.0]),
+        ("violin", "G4:2@0.5>0.8", vec![67.0]),
+        ("violin", "[A4 D4]:2", vec![62.0, 69.0]),
+        ("violin players=8", "[B4 G4]:2", vec![67.0, 71.0]),
+    ] {
+        let hand = read(&format!("track g {track}\nR:1 {token} R:1\n")).unwrap();
+        assert_eq!(hand.steps[0].what, What::Other, "{track}: a rest");
+        let What::Played { pitches: got, vel } = &hand.steps[1].what else { panic!("{track}: {token}") };
+        assert_eq!(*got, pitches, "{track}: {token}");
+        assert!(*vel > 0.0);
+    }
+    // (the note that is meant is the lower one, and it is written second)
+    let hand = read("track g guitar\n[B2 E2]:2 R:1\n").unwrap();
+    let text = |edit| hand.edit(0, edit).unwrap().hand.text;
+    assert_eq!(text(Edit::Pitch { note: 0, by: 3 }), "track g guitar\n[B2 G2]:2 R:1\n");
+    assert_eq!(text(Edit::Out { note: Some(0) }), "track g guitar\n[B2]:2 R:1\n");
+}
+
 /// What somebody else writes beside a splice is never in doubt.
 #[test]
 fn splices_do_not_touch() {
