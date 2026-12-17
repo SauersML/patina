@@ -285,13 +285,29 @@ pub(super) fn bring_back(path: &Path) {
 
 /// A file that was left there gets a name that everybody sees: `x.before.song`.
 fn put_away(from: &Path, path: &Path) -> Result<PathBuf, String> {
+    before(path, |to| place(from, to)).map_err(|e| format!("{}: {e}", from.display()))
+}
+
+/// The same for a text that still stands in the song's file and is about to be written over.
+/// Once is enough.
+pub(super) fn keep_beside(path: &Path, text: &str) -> Result<PathBuf, String> {
+    let path = end_of(path);
+    let says = |file: &PathBuf| std::fs::read_to_string(file).is_ok_and(|said| said == text);
+    if let Some(there) = set_aside_before(&path).into_iter().find(says) {
+        return Ok(there);
+    }
+    before(&path, |to| begin(to, text.as_bytes())).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Put something beside this file, under the first such name that is free.
+fn before(path: &Path, put: impl Fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
     let mut n = 1;
     loop {
         let to = path.with_extension(if n == 1 { "before.song".to_string() } else { format!("before-{n}.song") });
-        match place(from, &to) {
+        match put(&to) {
             Ok(()) => return Ok(to),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err(format!("{}: {e}", from.display())),
+            Err(e) => return Err(e),
         }
     }
 }

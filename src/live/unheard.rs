@@ -6,16 +6,23 @@
 // to it, those hadn't come there. (Or they were changed there just now, or taken out. Then
 // they stay, and what was to come instead is set aside: better that than the other way.) But
 // they had read what they have changed themselves, and all that this rests on.
+//
+// The song's own file is nobody's. It may have lain on another computer since last week, and
+// what was saved in a file like it here never came there. So nothing in it was read for sure.
+// And if it's older than the last edits, the whole song is gone through from its beginning.
 
 use super::page::{Fate, Page};
 use super::past::{Knew, Past};
-use super::{called, hash, Song, LATELY};
-use std::collections::HashSet;
+use super::{called, hash, lines_beyond, Song, LATELY};
+use std::collections::{HashMap, HashSet};
 
 /// This goes back so many edits that they may not have heard of.
 const FAR: usize = 4 * LATELY;
 /// Whether they had heard of what is older is seen from one of so many.
 const OLDER: usize = 8;
+/// An old file is compared with so many versions of the song, and then with all around the
+/// closest.
+const LOOKS: usize = 256;
 
 pub(super) struct Unheard<'a> {
     song: &'a Song,
@@ -25,6 +32,8 @@ pub(super) struct Unheard<'a> {
     early: Vec<bool>,
     /// So many of the song's `order` are, and the page after them.
     base: (usize, Page),
+    /// The edits of whoever is called this only go if the text is closer without them.
+    stays: Option<&'a str>,
 }
 
 fn knows((version, also): &Knew, edit: usize) -> bool {
@@ -44,8 +53,20 @@ impl<'a> Unheard<'a> {
                 before.into_iter().chain(edit.rests_on()).for_each(|before| read[before] = true);
             }
         }
+        let is_known = |i: usize| read[i] || called(&edits[i].who) == name;
+        Self::new(song, |i| !is_known(i), None)
+    }
+
+    /// By whoever wrote the song's file, if that knew no more than these. (What was saved in
+    /// this file itself is there for sure, if it's the same one.)
+    fn in_the_file(song: &'a Song, (version, also): &Knew) -> Self {
+        Self::new(song, |i| i < *version || also.binary_search(&i).is_ok(), Some(called(&song.me)))
+    }
+
+    fn new(song: &'a Song, is_unsure: impl Fn(usize) -> bool, stays: Option<&'a str>) -> Self {
+        let edits = &song.edits;
         // (what was only asked does nothing in the song, so nobody can miss it)
-        let is_open = |i: usize| i > 0 && !read[i] && !edits[i].asks && called(&edits[i].who) != name;
+        let is_open = |i: usize| i > 0 && is_unsure(i) && !edits[i].asks;
         let open: Vec<bool> = (0..edits.len()).map(is_open).collect();
         let far = song.order.iter().enumerate().rev().filter(|(_, i)| open[**i]).nth(FAR - 1);
         let first = far.map_or(1, |(at, _)| at);
@@ -53,7 +74,7 @@ impl<'a> Unheard<'a> {
         song.order[done..first].iter().for_each(|i| page.apply(*i, edits));
         let mut early = vec![false; edits.len()];
         song.order[..first].iter().for_each(|i| early[*i] = true);
-        Self { song, open, early, base: (first, page) }
+        Self { song, open, early, base: (first, page), stays }
     }
 
     fn page(&self, knew: &Knew) -> Page {
@@ -77,31 +98,12 @@ impl<'a> Unheard<'a> {
     pub fn less(&self, mut past: Past, file: &str) -> Past {
         for _ in 0..LATELY {
             let Some((best, text)) = past.closest(file).filter(|(_, text)| text != file) else { break };
-            let (mut all, page) = (Past::default(), self.page(&best));
+            // (of several that are as close it takes the last, which has the fewest edits)
+            let (mut all, mut seen) = (Past::default(), HashSet::from([hash(text.as_bytes())]));
+            let stays = |who: &str| self.stays == Some(called(who));
+            self.try_without((&mut all, &mut seen), &best, stays);
             all.add(best.clone(), &text);
-            // (without a line that somebody else has taken out since, the song says the same. But
-            // they may have had it, so of those the first counts, which has the most edits)
-            let mut seen = HashSet::from([hash(text.as_bytes())]);
-            for own in self.song.makers.values() {
-                let own = self.late(own, &best);
-                // (of several that are as close it takes the last, which has the fewest edits)
-                for n in (0..own.len()).rev() {
-                    let mut less = self.without(&best, &own[n..]);
-                    loop {
-                        let next = self.page(&less);
-                        let without = next.text(&self.song.edits);
-                        if seen.insert(hash(without.as_bytes())) {
-                            all.add(less.clone(), &without);
-                        }
-                        // (if two have taken the same line out, it's only there without both)
-                        let instead = self.came_instead(&less, &page, &next);
-                        if instead.is_empty() {
-                            break;
-                        }
-                        less = self.without(&less, &instead);
-                    }
-                }
-            }
+            self.try_without((&mut all, &mut seen), &best, |who| !stays(who));
             match all.closest(file).filter(|(knew, _)| *knew != best) {
                 Some((knew, text)) => past.add(knew, &text),
                 None => break,
@@ -125,6 +127,37 @@ impl<'a> Unheard<'a> {
             all.extend_from_slice(&own[first.unwrap_or(own.len())..]);
         }
         all
+    }
+
+    /// Add this text without the last edits of each of these makers: the last one, two and so on.
+    /// (Without a line that somebody else has taken out since, the song says the same. But they
+    /// may have had it, so of those the first counts, which has the most edits.)
+    fn try_without(
+        &self,
+        (all, seen): (&mut Past, &mut HashSet<u64>),
+        knew: &Knew,
+        is_one: impl Fn(&str) -> bool,
+    ) {
+        let page = self.page(knew);
+        for (_, own) in self.song.makers.iter().filter(|(who, _)| is_one(who)) {
+            let own = self.late(own, knew);
+            for n in (0..own.len()).rev() {
+                let mut less = self.without(knew, &own[n..]);
+                loop {
+                    let next = self.page(&less);
+                    let without = next.text(&self.song.edits);
+                    if seen.insert(hash(without.as_bytes())) {
+                        all.add(less.clone(), &without);
+                    }
+                    // (if two have taken the same line out, it's only there without both)
+                    let instead = self.came_instead(&less, &page, &next);
+                    if instead.is_empty() {
+                        break;
+                    }
+                    less = self.without(&less, &instead);
+                }
+            }
+        }
     }
 
     /// Had they heard of all that is older than this goes back to? They had, if the file
@@ -167,4 +200,72 @@ impl<'a> Unheard<'a> {
         // (nothing of theirs is in the song any more)
         older.len() <= OLDER
     }
+}
+
+/// The text from which somebody has made what the song's file says, as the closest in here, and
+/// whether that is sure.
+pub(super) fn read_in_the_file(song: &Song, file: &str) -> (Past, bool) {
+    let look = |knew: Knew| {
+        let unheard = Unheard::in_the_file(song, &knew);
+        let (mut past, text) = (Past::default(), unheard.says(&knew));
+        past.add(knew, &text);
+        let past = unheard.less(past, file);
+        let is_sure = unheard.is_sure(&past, file);
+        (past, is_sure)
+    };
+    let (past, is_sure) = look((song.version(), Vec::new()));
+    if is_sure {
+        return (past, true);
+    }
+    let (past, is_sure) = look(closest_of_all(song, file));
+    // (if it has a line that came later, it knew more than that. Then nobody can tell what)
+    let knew_more = |text: &str| {
+        let since = lines_beyond(&song.text, text);
+        lines_beyond(file, text).iter().any(|(_, line)| since.iter().any(|(_, later)| later == line))
+    };
+    let is_it = is_sure && past.closest(file).is_some_and(|(_, text)| !knew_more(&text));
+    (past, is_it)
+}
+
+/// What the song knew when it was closest to this text, going by whole lines. If that was
+/// several times, the first.
+fn closest_of_all(song: &Song, file: &str) -> Knew {
+    let (mut numbers, mut has) = (HashMap::new(), Vec::new());
+    for line in file.split_inclusive('\n') {
+        let n = *numbers.entry(line).or_insert(has.len());
+        has.resize(has.len().max(n + 1), 0usize);
+        has[n] += 1;
+    }
+    let long = file.split_inclusive('\n').count();
+    let far = |page: &Page| {
+        let (mut left, mut far) = (has.clone(), long);
+        for line in page.text(&song.edits).split_inclusive('\n') {
+            match numbers.get(line).filter(|n| left[**n] > 0) {
+                Some(n) => (left[*n], far) = (left[*n] - 1, far - 1),
+                None => far += 1,
+            }
+        }
+        far
+    };
+    let look = |from: usize, to: usize, step: usize| {
+        let (mut page, mut best) = (Page::default(), (usize::MAX, 0));
+        for (n, i) in song.order[..to].iter().enumerate() {
+            page.apply(*i, &song.edits);
+            // (one that says just this isn't missed: it's as long)
+            if n >= from && ((n - from) % step == 0 || page.size() == file.len()) {
+                best = best.min((far(&page), n + 1));
+            }
+        }
+        best
+    };
+    let all = song.order.len();
+    let step = all.div_ceil(LOOKS);
+    let (least, mut count) = look(0, all, step);
+    if least > 0 && step > 1 {
+        (_, count) = look(count.saturating_sub(step), all.min(count + step), 1);
+    }
+    let mut knew = vec![false; song.edits.len()];
+    song.order[..count].iter().for_each(|i| knew[*i] = true);
+    let version = knew.iter().take_while(|knew| **knew).count();
+    (version, (version..knew.len()).filter(|i| knew[*i]).collect())
 }

@@ -83,5 +83,10 @@ islandmail live open song --with bob --again -- patina join x.song --pipe      #
 islandmail live join alice/song --again -- patina join x.song --pipe           # Bob's
 ```
 
+If your x.song is from last week and the others have gone on without you, start this before you
+open it. It becomes what the song is now, and what you had written in it comes in. If Patina
+can't tell what that was, your file stays beside it as `x.before.song`. The same happens if an
+editor still has the old text open and saves it.
+
 Without `--as` you are given the name of an animal. Patina never sends the name of your computer
 or of its user.
