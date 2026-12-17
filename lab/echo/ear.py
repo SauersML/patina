@@ -49,23 +49,28 @@ VIEW, HZ, WORTH = layout()
 F = len(HZ)
 
 
-def power(x):
-    """(2, samples) -> (F, frames), frame t around t * HOP."""
-    out = []
+def power(x, block=512):
+    """(2, samples) -> (F, frames), frame t around t * HOP. In blocks, so that an hour fits."""
+    frames = x.shape[1] // HOP + 1
+    out = torch.empty(F, frames)
+    half = VIEWS[0][0] // 2
+    x = torch.nn.functional.pad(x, (half, half + HOP))
+    row = 0
     for win, low, high, n in VIEWS:
         w = torch.hann_window(win)
-        p = 0
-        for ch in x:
-            z = torch.stft(ch, win, HOP, window=w, center=True, pad_mode="constant", return_complex=True)
-            p = p + (z.real**2 + z.imag**2) / 2
-        p = p / (w.sum() / 2) ** 2  # a full sine reads 1
         a, b = int(np.ceil(low * win / RATE)), int(high * win / RATE) + 1
-        p = p[a:b]
+        groups = None
         if n is not None:
             f = np.arange(a, b) * RATE / win
             edge = np.geomspace(f[0], f[-1] * 1.0001, n + 1)
-            rows = [p[torch.from_numpy(g)].mean(0) for g in (np.flatnonzero((f >= l) & (f < h)) for l, h in zip(edge, edge[1:])) if len(g)]
-            p = torch.stack(rows)
-        out.append(p)
-    frames = min(p.shape[1] for p in out)
-    return torch.cat([p[:, :frames] for p in out]).float()
+            groups = [torch.from_numpy(g) for g in (np.flatnonzero((f >= l) & (f < h)) for l, h in zip(edge, edge[1:])) if len(g)]
+        rows = len(groups) if groups else b - a
+        for t in range(0, frames, block):
+            m = min(block, frames - t)
+            start = half + t * HOP - win // 2
+            piece = x[:, start:start + (m - 1) * HOP + win].unfold(1, win, HOP) * w
+            z = torch.fft.rfft(piece)[:, :, a:b]
+            p = (z.real**2 + z.imag**2).mean(0).T / (w.sum() / 2) ** 2  # a full sine reads 1
+            out[row:row + rows, t:t + m] = torch.stack([p[g].mean(0) for g in groups]) if groups else p
+        row += rows
+    return out
