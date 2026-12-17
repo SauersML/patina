@@ -43,6 +43,8 @@ pub(super) struct Sheet {
     sure: bool,
     /// The last look found another file than the one before.
     moved: bool,
+    /// Since when somebody has saved here and doesn't know yet what came of it.
+    saved: Option<Instant>,
     /// It is empty, and nobody has been told yet.
     blank: bool,
     /// What it said last, whoever wrote it. None: what it says is news, whatever it is.
@@ -325,8 +327,8 @@ impl Sheet {
     fn with(path: &Path, seen: Stamp, text: String) -> Self {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, blank, gone, half) = (false, false, false, false, false);
-        let (says, odd) = (Some(text), false);
-        Self { path, seen, since, sure, moved, blank, says, odd, were, number: 0, told, gone, half, stuck: None }
+        let (says, odd, saved) = (Some(text), false, None);
+        Self { path, seen, since, sure, moved, blank, saved, says, odd, were, number: 0, told, gone, half, stuck: None }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -442,6 +444,17 @@ impl Sheet {
         self.moved || self.were.iter().any(|before| before.news)
     }
 
+    /// Somebody has saved here, and a while later nothing new was found: it was gone
+    /// before it could be read, or it says what is known.
+    pub fn came_to_nothing(&self) -> bool {
+        self.saved.is_some_and(|since| since.elapsed() > TICK)
+    }
+
+    /// Whoever has saved here is told now what came of it. False: nobody has.
+    pub fn answered(&mut self) -> bool {
+        self.saved.take().is_some()
+    }
+
     /// Is there something that stood there before, and `look` hasn't said it yet?
     pub fn has_before(&self) -> bool {
         self.were.iter().any(|before| before.news)
@@ -461,6 +474,9 @@ impl Sheet {
             i += 1;
             let seen = stamp(&before.path.to_string_lossy());
             if seen != before.seen {
+                if before.seen.is_some() && seen.is_some() {
+                    self.saved.get_or_insert_with(Instant::now);
+                }
                 (before.seen, before.since, before.news) = (seen, Instant::now(), true);
                 continue;
             }
@@ -514,6 +530,9 @@ impl Sheet {
         self.moved = seen != self.seen;
         if self.moved {
             (self.seen, self.since, self.sure, self.blank) = (seen, Instant::now(), false, false);
+            if seen.is_some() {
+                self.saved.get_or_insert(self.since);
+            }
             return None;
         }
         if self.sure {
@@ -569,6 +588,7 @@ impl Sheet {
         }
         if is_back {
             self.unread();
+            self.saved.get_or_insert(self.since);
             if let Some(at) = told {
                 self.were[at].only = false;
             }

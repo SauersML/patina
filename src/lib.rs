@@ -68,6 +68,7 @@ pub mod lfo;
 pub mod limiter;
 pub mod listen;
 pub mod live;
+mod look;
 pub mod macros;
 mod mastering;
 pub mod multitrack;

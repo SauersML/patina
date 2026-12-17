@@ -16,6 +16,11 @@
 // silent. Whatever is put in above it, it stays with its line. The numbers are those of
 // `m17` in a `section` line: whoever puts in bars before them counts on in both.
 //
+// One that ends with a question mark asks for an answer and not for notes. The answer
+// goes behind it, in the same line, and whoever asked takes the line out.
+//
+//   #? 7 is the D5 meant to be here? yes, it answers the bass
+//
 // Whoever does it does all of it, takes the line out and puts the new notes in, in one
 // change: with the line gone nobody sees that something is missing. Of two who do, the
 // second finds the line gone, and the rule of live.rs sets all of that change aside.
@@ -56,11 +61,23 @@ impl fmt::Display for Wish {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         write!(f, "{}", said(self.bars, &self.words))?;
         match &self.about {
-            About::Song => Ok(()),
+            About::Song => write!(f, " (whole song)"),
             About::Part(name) => write!(f, " (section {name})"),
             About::Track(name) => write!(f, " (track {name})"),
             About::Phrase(name) => write!(f, " (phrase {name})"),
         }
+    }
+}
+
+impl Wish {
+    pub fn asks(&self) -> bool {
+        self.words.ends_with('?')
+    }
+
+    /// What is said behind this question.
+    pub fn answer(&self, question: &str) -> Option<&str> {
+        let said = self.words.strip_prefix(question)?.trim();
+        (question.ends_with('?') && !said.is_empty()).then_some(said)
     }
 }
 
@@ -194,17 +211,21 @@ pub(super) fn is_wish(line: &str) -> bool {
 }
 
 /// `text` without the wishes that `file` has done: their lines are gone there, and what
-/// each of them is about is another. None: it has done none, or one is only missing.
+/// each of them is about is another. None: it has done none, or one is only missing. A
+/// question changes no note: it is done with if nothing but such lines is gone.
 pub(super) fn done(text: &str, file: &str) -> Option<String> {
     let line = |wish: &Wish| text[wish.at.clone()].trim_end_matches(['\r', '\n']);
     let mut gone = wishes(text);
     gone.retain(|wish| !file.lines().any(|there| there == line(wish)));
-    let is_done = |wish: &Wish| matter(text, &wish.about) != matter(file, &wish.about);
+    let out: Vec<Splice> = gone.iter().filter_map(|wish| unsay(text, wish)).collect();
+    let rest = put(text, &out)?;
+    let is_done = |wish: &Wish| {
+        matter(text, &wish.about) != matter(file, &wish.about) || wish.words.contains('?') && rest == file
+    };
     if gone.is_empty() || !gone.iter().all(is_done) {
         return None;
     }
-    let out: Vec<Splice> = gone.iter().filter_map(|wish| unsay(text, wish)).collect();
-    put(text, &out)
+    Some(rest)
 }
 
 /// The lines that decide how this sounds. A track may play any phrase, and to a part or
@@ -388,6 +409,20 @@ mod tests {
         }
     }
 
+    /// Somebody else was at that note first, and not for the wish: what was written for it is
+    /// set aside, and with it that the line is gone. So it's still wished.
+    #[test]
+    fn a_wish_whose_notes_are_set_aside_stays() {
+        let wished = over("C2:2", "#? 1 lower");
+        let (mut songs, links) = together(&wished);
+        songs[0].outside(&wished.replace("C2:2 G2", "C2:2 A2")).unwrap().unwrap();
+        songs[1].outside(&SONG.replace("C2:2 G2", "C2:2 F2")).unwrap().unwrap();
+        talk(&mut songs, links);
+        let aside = songs[0].aside();
+        assert!(aside.len() == 1 && aside[0].who == "wren.1", "{aside:?}");
+        assert_eq!(songs[0].text(), wished.replace("C2:2 G2", "C2:2 A2"));
+    }
+
     /// Somebody has only the file. With the line gone and other notes there, it is done; a
     /// copy from before it was said takes nothing away, whatever else is new in it.
     #[test]
@@ -422,6 +457,35 @@ mod tests {
         let (mut song, file) = wished("C2:2", "bass");
         assert_eq!(song.outside(SONG).unwrap(), None);
         assert_eq!(song.text(), file);
+    }
+
+    /// Asked, answered in the same line, and gone, with not a note changed.
+    #[test]
+    fn a_question_is_answered_behind_it() {
+        let asked = over("C2:2", "#? 1 is the C2 meant to be here?");
+        let question = one(&asked);
+        assert!(question.asks() && question.answer(&question.words).is_none());
+        let (mut songs, links) = together(SONG);
+        songs[0].outside(&asked).unwrap().unwrap();
+        talk(&mut songs, links);
+        let file = songs[1].save().unwrap().to_string();
+        songs[1].outside(&file.replace("here?", "here? yes, it is")).unwrap().unwrap();
+        talk(&mut songs, links);
+        let there = one(songs[0].text());
+        assert_eq!((there.answer(&question.words), there.asks()), (Some("yes, it is"), false));
+        // whoever asked takes it out, and that is no old copy
+        songs[0].save().unwrap();
+        songs[0].outside(SONG).unwrap().unwrap();
+        talk(&mut songs, links);
+        assert_eq!(songs[1].text(), SONG);
+
+        // and so may somebody who has only read it, whose file said just that before
+        let (mut songs, links) = together(SONG);
+        songs[0].outside(&asked).unwrap().unwrap();
+        talk(&mut songs, links);
+        songs[1].save().unwrap();
+        songs[1].outside(SONG).unwrap().unwrap();
+        assert_eq!(songs[1].text(), SONG);
     }
 
     /// It stays with its line while somebody writes above it, and can still be done.
