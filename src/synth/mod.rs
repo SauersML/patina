@@ -59,7 +59,7 @@ const MOST_DELAY: f32 = 64.0;
 /// mixer strip's knobs come on top).
 const TRACK_WORDS: &[&str] = &[
     "vel", "len", "swing", "duck_from", "duck_at", "spec_from", "body", "gran_pitches", "shape", "shape_beats",
-    "tuning", "kit", "patch", "synth", "excite", "phase", "bpm", "glide_from",
+    "tuning", "kit", "patch", "synth", "excite", "phase", "bpm", "glide_from", "words",
 ];
 
 /// A number of the block's a track can set (`push=7`) and a lane can move

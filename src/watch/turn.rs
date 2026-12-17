@@ -274,6 +274,7 @@ fn same_setup(old: &Song, new: &Song) -> bool {
     same(&old.vox_wav, &new.vox_wav)
         && same(&old.vox_pitch, &new.vox_pitch)
         && old.mix.limit_holds_samples == new.mix.limit_holds_samples
+        && old.mix.words_wait == new.mix.words_wait
         && !takes(old)
         && !takes(new)
 }
@@ -597,5 +598,9 @@ mod tests {
         let down = SONG.to_string() + "automate pedal\n1\n";
         assert!(between(&down, &down.replace("C3:16", "D3:16"), 2.1).is_none());
         assert!(between(&pedal, &pedal, 2.1).is_some());
+        // (the voice box is told once how its words end)
+        let words = SONG.to_string() + "track v vox\nA2:16=OW\n";
+        assert!(between(&words, &words.replace("v vox", "v vox words=wait"), 2.1).is_none());
+        assert!(between(&words, &words, 2.1).is_some());
     }
 }

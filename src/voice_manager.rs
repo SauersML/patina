@@ -4689,6 +4689,11 @@ impl VoiceManager {
         self.vox.speak(phones, boundary, note, velocity);
     }
 
+    /// `words=wait` on a vox track.
+    pub fn set_words_wait(&mut self, wait: bool) {
+        self.vox.set_words_wait(wait);
+    }
+
     /// The syllable after it starts `seconds` from now.
     pub fn vox_next_in(&mut self, seconds: f32) {
         self.vox.next_syllable_in(seconds);
