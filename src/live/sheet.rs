@@ -148,7 +148,7 @@ pub(super) fn make_way(
         _ if remembers(is) => is,
         // (killed before the new one had come here: it lies there, or it still has its first
         // name. So this was made from the one that stood here)
-        Some((stood, new, was)) if was == new || waiting(path).iter().any(|text| hash(text) == new) => stood,
+        Some((stood, new, was)) if was == new => stood,
         Some((_, new, _)) => new,
         None => std::str::from_utf8(&says).ok().and_then(read).unwrap_or(0),
     };
