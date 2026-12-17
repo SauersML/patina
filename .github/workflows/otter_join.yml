@@ -1,0 +1,46 @@
+name: lab-plug-otter-join
+# the trial with real programs, sixty seeds, and on Windows how long the song's file is missing
+# (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-join-*"]
+jobs:
+  join:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: cargo test --no-run --test live_processes
+      - name: Sixty seeds
+        if: ${{ !cancelled() }}
+        run: |
+          n=0; o="$RUNNER_TEMP/seed.txt"; all="$RUNNER_TEMP/all.txt"; : > "$all"
+          for i in $(seq 26 85); do
+            LIVE_SEED=$i cargo test -q --test live_processes -- --include-ignored --nocapture > "$o" 2>&1 || { n=$((n+1)); echo "== seed $i"
+              grep -v '^warning' "$o" | grep -A25 'panicked' | cut -c1-900 | head -60; }
+            cat "$o" >> "$all"
+          done
+          echo "$n of 60 seeds failed"
+          echo "TABLE lost, told of nobody:"; grep -ohE '[0-9]+ of [0-9]+ saves are lost' "$all" | sort | uniq -c || true
+          echo "TABLE in a file that a program named:"; grep -ohE '[1-9][0-9]* in a file by themselves' "$all" | sort | uniq -c || true
+          exit $n
+      - name: How long the song's file is missing
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          git apply --ignore-whitespace .github/otter_gaps.patch
+          cargo test --no-run --test live_processes
+          for i in $(seq 101 110); do
+            LIVE_SEED=$i cargo test -q --test live_processes programs_come -- --include-ignored --nocapture 2>&1 | grep '^GAPS\|^EVERY\|saves are lost' | cut -c1-1500 || true
+          done

@@ -1,0 +1,46 @@
+diff --git a/tests/live_processes.rs b/tests/live_processes.rs
+index b1104a8d..d659c8ed 100644
+--- a/tests/live_processes.rs
++++ b/tests/live_processes.rs
+@@ -415,6 +415,28 @@ fn programs_come_and_go_and_nothing_is_lost() {
+     table.people.push(Person { name: "editor", song: song.clone(), file: song.clone(), program: None });
+     table.said.extend(first.program.iter().map(|program| Arc::clone(&program.said)));
+     table.people.push(first);
++    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
++    let gaps = std::thread::spawn({
++        let (stop, song) = (Arc::clone(&stop), song.clone());
++        move || {
++            let (mut gaps, mut since, mut looks) = (Vec::new(), None, 0u64);
++            let start = Instant::now();
++            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
++                let is_gone = song.symlink_metadata().is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
++                looks += 1;
++                match (is_gone, since) {
++                    (true, None) => since = Some(Instant::now()),
++                    (false, Some(start)) => {
++                        gaps.push(Instant::now() - start);
++                        since = None;
++                    }
++                    _ => {}
++                }
++                std::thread::yield_now();
++            }
++            (gaps, since.map(|at: Instant| at.elapsed()), start.elapsed() / looks.max(1) as u32)
++        }
++    });
+     let steps = number("LIVE_STEPS", 120);
+     for step in 0..steps {
+         let i = table.below(table.people.len());
+@@ -443,6 +465,12 @@ fn programs_come_and_go_and_nothing_is_lost() {
+         }
+     }
+     let text = table.settle();
++    stop.store(true, std::sync::atomic::Ordering::Relaxed);
++    let (mut gaps, open, look) = gaps.join().unwrap();
++    gaps.sort();
++    let (n, middle, longest) = (gaps.len(), gaps.get(gaps.len() / 2), gaps.last());
++    println!("GAPS {n}, median {middle:?}, longest {longest:?}, at the end {open:?}, one look takes {look:?}");
++    println!("EVERY {:?}", gaps.iter().map(|gap| gap.as_micros()).collect::<Vec<_>>());
+     assert_eq!(read(&song).as_deref(), Some(&text[..]));
+     table.count(&text);
+ }
