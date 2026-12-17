@@ -11,12 +11,11 @@ use std::f32::consts::FRAC_PI_2;
 
 /// A metal in shade, in light and in glare.
 pub(super) type Metal = [u32; 3];
-const COPPER: Metal = [0x482618, 0xA9643A, 0xF0A066];
-/// A note at rest, in your hand, changed by somebody else just now, and while it
-/// sounds. (Pale green light is always sound on this panel, and warm light a hand.)
+pub(super) const COPPER: Metal = [0x482618, 0xA9643A, 0xF0A066];
+/// A note at rest, in your hand, and while it sounds. (Pale green light is always sound on
+/// this panel, and warm light your hand. The others' colours are in others.rs.)
 pub(super) const REST: Metal = [0x8F7142, 0xE4D09F, 0xFFFDF2];
 pub(super) const BRASS: Metal = [0xC8861F, 0xFFC94F, 0xFFF3C4];
-pub(super) const BLUE: Metal = [0x4FA9D6, 0xA3E1FF, 0xF0FBFF];
 pub(super) const SOUND: Metal = [0x5FA98C, 0xB6F5DA, 0xF4FFFA];
 /// The green that has grown up to the copper's edge.
 const RIM: u32 = 0x7DB5A2;
@@ -50,6 +49,21 @@ const NEAR_BEAT: f64 = 104.0;
 const CLOSER: f64 = 4.0;
 /// A drum is a little thicker than a note.
 const DRUM: f32 = 1.35;
+
+/// The song that the sizes are for: so many beats, so many lanes. It gets longer under
+/// somebody's hands, and what one looks at stays as large as it was until one goes closer
+/// or further away oneself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Extent {
+    pub end: f64,
+    pub lanes: usize,
+}
+
+impl Extent {
+    pub fn of(score: &Score) -> Extent {
+        Extent { end: score.end, lanes: score.bands.len().max(1) }
+    }
+}
 
 /// Where everything is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,19 +100,18 @@ fn near(whole: f64) -> f64 {
 }
 
 impl View {
-    /// `closer` is 0 with the whole song in view. Its place comes from `rest`.
-    pub fn new(field: Rect, score: &Score, closer: f64, px: f32) -> View {
-        let whole = whole(field, score.end);
+    /// `closer` is 0 with the whole song in view. Its place comes from `go`.
+    pub fn new(field: Rect, extent: Extent, closer: f64, px: f32) -> View {
+        let whole = whole(field, extent.end);
         let z = (closer / (near(whole) / whole).ln()).clamp(0.0, 1.0) as f32;
-        let count = score.bands.len().max(1) as f32;
-        let far = ((field.height() - OVER - UNDER) / count).clamp(4.0, MOST_LANE);
+        let far = ((field.height() - OVER - UNDER) / extent.lanes as f32).clamp(4.0, MOST_LANE);
         let k = far / LANE[0];
         // Lanes are as high as the window lets them. A note grows with them only as far as
         // a beat is wide, or a short one would be thicker than long
         let fine = k.min((k * whole as f32 / FAR_BEAT).sqrt());
         // (what is large from afar isn't smaller close up)
         let between = |[a, b]: [f32; 2], k: f32| (a * k) * (b.max(a * k) / (a * k)).powf(z);
-        let mut view = View {
+        View {
             field,
             from: 0.0,
             zoom: whole * closer.exp(),
@@ -109,23 +122,27 @@ impl View {
             thick: between(THICK, k),
             note: between(NOTE, fine),
             px,
-        };
-        view.go(0.0, 0.0, score);
-        view
+        }
     }
 
-    /// Show this place, or the nearest that is in the song.
-    pub fn go(&mut self, from: f64, top: f32, score: &Score) {
+    /// Show this place, or the nearest that is in the song. A song that others have made
+    /// longer or higher may lie `loose` points from its middle.
+    pub fn go(&mut self, from: f64, top: f32, loose: f32, score: &Score) {
         let (left, right) = (-LEFT as f64 / self.zoom, score.end + RIGHT as f64 / self.zoom);
         self.from = from.min(right - self.field.width() as f64 / self.zoom).max(left);
         // From afar the song lies in the middle. Close up any note can come there, so
         // that what one goes closer to stays under the pointer
         let all = self.lane * score.bands.len().max(1) as f32;
-        let (over, under) = (self.field.top() + OVER, self.field.bottom() - UNDER);
-        let rest = 0.5 * (over + under - all + self.lane);
-        let hidden = 0.5 * (all - (under - over)).max(0.0);
-        let room = hidden.max(self.z * (0.5 * (all - self.lane) + REACH * self.lane));
+        let hidden = 0.5 * (all - (self.field.height() - OVER - UNDER)).max(0.0);
+        let room = hidden.max(self.z * (0.5 * (all - self.lane) + REACH * self.lane)).max(loose);
+        let rest = self.rest(score);
         self.top = top.clamp(rest - room, rest + room);
+    }
+
+    /// The upper lane's middle with the song in the middle of the window.
+    pub fn rest(&self, score: &Score) -> f32 {
+        let all = self.lane * score.bands.len().max(1) as f32;
+        0.5 * (self.field.top() + OVER + self.field.bottom() - UNDER - all + self.lane)
     }
 
     pub fn x(&self, beat: f64) -> f32 {

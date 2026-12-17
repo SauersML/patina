@@ -169,8 +169,9 @@ pub(super) struct Score {
 }
 
 impl Score {
-    /// `was` is the one before an edit: a band stays where it lay.
-    pub fn of(hand: &Hand, was: Option<&Score>) -> Score {
+    /// `was` is the one before an edit: a band stays where it lay. The one that a hand
+    /// `holds` something on does so in any case.
+    pub fn of(hand: &Hand, was: Option<&Score>, holds: Option<&str>) -> Score {
         let song = &hand.song;
         let parts = song.clock.sections.values().map(|span| span.1);
         let steps = hand.steps.iter().filter(|s| s.by != By::Lane && s.end.is_finite());
@@ -193,7 +194,7 @@ impl Score {
         for (name, channel) in &song.tracks {
             if bands.iter().all(|b| b.channel != *channel) {
                 let was = was.and_then(|was| was.bands.iter().find(|b| b.name == *name));
-                bands.push(Band::of(hand, name, *channel, &time, &offs, was));
+                bands.push(Band::of(hand, name, *channel, &time, &offs, was, holds));
             }
         }
         // (one without a note is there if somebody can sing into it)
@@ -212,6 +213,7 @@ impl Band {
         time: &Time,
         offs: &HashMap<(u16, u8), Vec<f64>>,
         was: Option<&Band>,
+        holds: Option<&str>,
     ) -> Band {
         let song = &hand.song;
         let drums = drums::kit_for_channel(channel).is_some();
@@ -266,12 +268,12 @@ impl Band {
             most: [0.0; 2],
             bend: Vec::new(),
         };
-        band.stack(was);
+        band.stack(was, holds == Some(name));
         band
     }
 
     /// Lay the notes out: a key as high as it is, drums one over the other.
-    fn stack(&mut self, was: Option<&Band>) {
+    fn stack(&mut self, was: Option<&Band>, held: bool) {
         let mut keys: Vec<f64> = self.bodies.iter().filter_map(|b| b.key).collect();
         if self.drums {
             let place = |key: f64| DRUMS.iter().position(|d| drums::note_from_name(d.0) == Some(key as u8)).unwrap_or(99);
@@ -299,7 +301,8 @@ impl Band {
             // much closer together than they have to
             let stays = was.filter(|was| {
                 let room = was.reach.max(ROOM);
-                !was.drums && farthest(was.middle) <= room * LANE_PER_REACH && room <= 1.5 * reach.max(ROOM)
+                let fits = farthest(was.middle) <= room * LANE_PER_REACH && room <= 1.5 * reach.max(ROOM);
+                !was.drums && (held || fits)
             });
             (self.middle, self.reach) = stays.map_or((middle, reach), |was| (was.middle, was.reach));
             for b in &mut self.bodies {
@@ -493,7 +496,7 @@ mod tests {
     use super::*;
 
     fn score(text: &str) -> Score {
-        Score::of(&Hand::read(text, None).unwrap(), None)
+        Score::of(&Hand::read(text, None).unwrap(), None, None)
     }
 
     /// Bands lie as the file has them, from its end to its beginning, and tracks on
