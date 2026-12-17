@@ -706,6 +706,47 @@ fn what_never_got_there_before_a_kill_is_not_taken_back() {
     }
 }
 
+/// It had been quiet for a while when Newt saved something and the program was killed. So
+/// nothing beside the file says what Newt had read. But Newt has changed the song before,
+/// and it's one of the texts that came since. Ada's changes from after the kill stay.
+#[test]
+fn what_was_saved_in_the_quiet_before_a_kill_comes_in() {
+    let file = File::new("quiet", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    std::fs::write(&own, format!("{BASS}# newt\n")).unwrap();
+    wait("Newt's line", || window.news(0).text.contains("# newt"));
+    drop(newt);
+    change(&window, "C4", "E4");
+    let read = window.news(0).text;
+    std::fs::write(&own, read.replace("D4", "F4")).unwrap();
+    change(&window, "120", "90");
+    change(&window, "track bass\n", "track bass\n# ada\n");
+
+    let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+    let all = "bpm 90\ntrack bass\n# ada\nE4:1 F4\n# newt\n";
+    wait("what Newt saved", || window.news(0).text == all && says(&own) == all && file.text() == all);
+    file.has_only(&["x.newt.song", "x.song"]);
+    assert!(newt.news(0).left.is_none() && window.news(0).text == all);
+}
+
+/// Something of Newt's was set aside, and the program was killed before anybody was told.
+/// The next Newt says so, however often one comes, as long as it's there.
+#[test]
+fn what_was_set_aside_and_not_said_is_said_by_the_next() {
+    let file = File::new("unsaid", BASS);
+    let _window = House::open(&file.path(), Some("ada")).unwrap();
+    for name in ["x.newt.before.song", "x.newt.before-2.song", "x.newt.before.that.song", "x.before.song"] {
+        std::fs::write(file.0.join(name), BASS).unwrap();
+    }
+    for _ in 0..2 {
+        let (newt, _) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        wait("word of both", || newt.news(0).left.is_some_and(|said| said.contains("before-2.song")));
+        let said = newt.news(0).left.unwrap();
+        assert!(said.ends_with(" x.newt.before-2.song and x.newt.before.song"), "{said}");
+    }
+}
+
 /// Newt's old file says something, and nobody can tell what Newt had read by then. So it
 /// changes nothing. It gets a name that everybody sees, and Newt is told.
 #[test]

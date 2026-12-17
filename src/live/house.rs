@@ -13,7 +13,7 @@
 // and what the song is the new `file` hears from there.
 
 use super::door::{Door, Knock};
-use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, Sheet, BLINK, GONE};
+use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, set_aside_before, Sheet, BLINK, GONE};
 use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
@@ -845,7 +845,8 @@ impl Host {
             Paper::Own(path) => {
                 if path.exists() {
                     let song = &room.song;
-                    make_way(path, song.text(), |text| song.remembers(text))
+                    let read = |text: &str| song.read_by(called(song.me()), text);
+                    make_way(path, song.text(), |text| song.remembers(text), read)
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
@@ -857,8 +858,10 @@ impl Host {
         room.own = matches!(self.paper, Paper::Own(_));
         self.inner.send(&mut room);
         drop(room);
+        let still = if let Paper::Own(path) = &self.paper { set_aside_before(path) } else { Vec::new() };
         self.paper = Paper::Open(sheet);
         self.inner.ring();
+        still.iter().for_each(|there| self.say_where(there));
         Ok(())
     }
 
