@@ -1021,8 +1021,8 @@ fn scribble(song: &mut Song, mark: usize, at: usize) -> [String; 2] {
     let text = song.text().to_string();
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let n = at % (lines.len() + 1);
-    let new = format!("# m{mark:05}\n");
     let old = lines.get(n).filter(|line| line.starts_with("# m") && at % 3 > 0).unwrap_or(&"");
+    let new = if !old.is_empty() && at % 3 == 1 { String::new() } else { format!("# m{mark:05}\n") };
     let start = lines[..n].concat().len();
     song.edit(song.version(), &[splice(start, old, &new)]).unwrap().unwrap();
     [old.to_string(), new]
@@ -1090,13 +1090,15 @@ fn what_a_killed_program_had_not_heard_stays() {
         let aside: String = newt.aside().into_iter().map(|aside| aside.wanted).collect();
         // (what was changed once more by Newt is in the file no more)
         let is_aside = |line: &String| aside.contains(line.trim_start_matches("# ").trim_end());
-        let new = unheard.iter().map(|[_, new]| new).filter(|new| file.contains(*new) && !is_aside(new));
+        let new = unheard.iter().map(|[_, new]| new).filter(|new| !new.is_empty() && file.contains(*new) && !is_aside(new));
         let old = lines(&now).into_iter().filter(|line| !unheard.iter().any(|[old, _]| old == line));
+        let file_new: Vec<String> = unheard.iter().map(|[_, new]| new.clone()).collect();
         let there = lines(newt.text());
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
+        let back: Vec<_> = there.iter().filter(|line| !lines(&now).contains(line) && !file_new.contains(line)).collect();
         let twice = there.iter().any(|line| line.starts_with('#') && there.iter().filter(|it| *it == line).count() > 1);
-        if !lost.is_empty() || twice {
-            bad.push(format!("{n}: {lost:?} lost, the file said\n{file}the song\n{now}and now\n{}", newt.text()));
+        if !lost.is_empty() || twice || !back.is_empty() {
+            bad.push(format!("{n}: {lost:?} lost, {back:?} back, twice: {twice}, the file said\n{file}the song\n{now}and now\n{}", newt.text()));
         }
     }
     println!("{told} files said something that nobody remembered");
