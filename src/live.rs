@@ -59,6 +59,7 @@ use past::Past;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+pub(crate) use words::Kept;
 
 /// The longest song, in bytes. All of Patina's own are below 0.25 MB.
 const LONGEST_SONG: usize = 1 << 20;
