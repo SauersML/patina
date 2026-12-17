@@ -285,8 +285,12 @@ impl Table {
             // (an edit may be the word alone)
             let word = new.trim_start_matches("# ");
             let kept = there.contains(&new[..]) || gone.contains(&new[..]) || aside(word);
-            if !kept && !(save.late && left.contains(new)) {
-                let heard: Vec<_> = self.watcher.edits.values().filter(|line| line.contains(word)).collect();
+            let heard: Vec<_> = self.watcher.edits.values().filter(|line| line.contains(word)).collect();
+            // Two changed the same line before either saw the other's. The later file says only
+            // what became of the line, so it goes for the one that stood there last.
+            let both = |other: &Save| save.gone.is_some() && other.gone == save.gone && other.who != save.who;
+            let taken = heard.len() > 1 && self.saves.iter().any(both);
+            if !kept && !taken && !(save.late && left.contains(new)) {
                 lost.push(format!("{save:?}: {heard:#?}"));
             }
         }
