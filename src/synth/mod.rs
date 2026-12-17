@@ -25,6 +25,7 @@
 // line never comes here.
 
 mod code;
+mod drops;
 mod math;
 mod play;
 

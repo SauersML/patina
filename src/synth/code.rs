@@ -114,6 +114,7 @@ pub(super) enum Op {
     Osc(Wave),
     Hiss,
     Harmonics(u16),
+    Drops,
     Filter(Pass),
     Ladder,
     Smooth,
@@ -140,7 +141,7 @@ pub(super) enum Pass {
 impl Op {
     fn is_machine(self) -> bool {
         use Op::*;
-        matches!(self, Osc(_) | Hiss | Harmonics(_) | Filter(_) | Ladder | Smooth | Delay | Env | Swap)
+        matches!(self, Osc(_) | Hiss | Harmonics(_) | Drops | Filter(_) | Ladder | Smooth | Delay | Env | Swap)
     }
 
     /// Numbers a machine keeps for each ear.
@@ -170,6 +171,7 @@ impl Op {
             Delay | Env => 5.0,
             Hiss => 25.0,
             Harmonics(_) => 270.0,
+            Drops => 60.0,
             _ => 0.5,
         }
     }
@@ -243,7 +245,8 @@ pub(super) struct Line {
     /// A block per ear, or a slot.
     pub out: [u16; 2],
     pub wide: bool,
-    /// Its first memory cell; its delay line, or its way up to the fast rate.
+    /// Its first memory cell (its pool, for `drops`); its delay line, or its
+    /// way up to the fast rate.
     pub cell: usize,
     pub extra: usize,
 }
@@ -270,6 +273,9 @@ pub(super) struct Code {
     /// Every delay line's length, s.
     pub delays: Vec<f32>,
     pub risers: usize,
+    /// How many `drops` it has. (With one, a key struck again leaves its last
+    /// stroke in the air.)
+    pub pools: usize,
     /// Something in it makes new overtones: run it at the fast rate.
     pub folds: bool,
     /// It has an `env`, which decides how long the note rings.
@@ -287,7 +293,7 @@ impl Code {
         let main = self.main.iter().map(|l| {
             ears(l)
                 * match (l.run, l.op) {
-                    (Run::Block, Op::Hiss | Op::Harmonics(_)) => 1.0,
+                    (Run::Block, Op::Hiss | Op::Harmonics(_) | Op::Drops) => 1.0,
                     (Run::Block, _) if self.folds => 4.0,
                     (Run::Block, _) => 1.0,
                     _ => 1.0 / block,
@@ -485,6 +491,7 @@ impl Maker {
         self.folds |= bends;
         let wide = match op {
             Op::Number([l, r]) => l != r,
+            Op::Drops => true,
             _ => any(|s| s.wide),
         };
         let step = Step {
@@ -494,7 +501,7 @@ impl Maker {
             clock,
             wide,
             power,
-            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_)) || any(|s| s.sound),
+            sound: matches!(op, Op::Osc(_) | Op::Hiss | Op::Harmonics(_) | Op::Drops) || any(|s| s.sound),
             moves: matches!(op, Op::Time | Op::Beat | Op::Since | Op::Progress)
                 || op.is_machine()
                 || any(|s| s.moves),
@@ -976,7 +983,7 @@ impl Maker {
         let ids = args.iter().map(|a| self.node(a, at)).collect::<Result<Vec<_>, _>>()?;
         let machine = matches!(
             name,
-            "hiss" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap"
+            "hiss" | "drops" | "lowpass" | "highpass" | "bandpass" | "ladder" | "smooth" | "delay" | "env" | "swap"
         );
         if machine {
             self.only_sound(&ids, name)?;
@@ -987,6 +994,14 @@ impl Maker {
             "hiss" => {
                 count(0, 1, "hiss(), or hiss(2) for another one, or hiss(side) for one in each ear")?;
                 self.step(Op::Hiss, &[or(0, zero)], 0)
+            }
+            "drops" => {
+                let how = "drops(pitch, burst from 0 to 1, how long it rains, how high the drops go)";
+                count(4, 4, how)?;
+                for (i, power) in [(0, -1), (2, 1), (3, -1)] {
+                    self.wants(ids[i], power, "drops(pitch, 0.5, 2s, 2khz)")?;
+                }
+                self.step(Op::Drops, &ids, 0)
             }
             "lowpass" | "highpass" | "bandpass" => {
                 count(2, 3, &format!("{name}(sound, 800hz, resonance)"))?;
@@ -1179,6 +1194,7 @@ impl Maker {
             cells: 0,
             delays: Vec::new(),
             risers: 0,
+            pools: 0,
             folds: self.folds,
             env: false,
             vel: false,
@@ -1231,9 +1247,13 @@ impl Maker {
                                 let long = self.known(s.args[1]).unwrap_or(MOVING_DELAY);
                                 code.delays.push(long.clamp(0.0, LONGEST_DELAY));
                             }
-                            Op::Hiss | Op::Harmonics(_) => {
+                            Op::Hiss | Op::Harmonics(_) | Op::Drops => {
                                 line.extra = code.risers;
                                 code.risers += 1;
+                                if s.op == Op::Drops {
+                                    line.cell = code.pools;
+                                    code.pools += 1;
+                                }
                             }
                             _ => {}
                         }

@@ -408,6 +408,62 @@ fn the_machines_work() {
     near(tone("out = sine(pitch*12st) * -6db", 500.0, 1000.0), 0.50119);
 }
 
+/// `drops`: one stroke in one instant, or rain that stays in tune with it; and
+/// a dry stroke comes down when the knob is turned long after.
+#[test]
+fn a_stroke_falls_apart_into_rain() {
+    const RAIN: &str = "burst = 0 0..1\nout = drops(pitch, burst, 2s, 3khz)\nrelease = 9s";
+    let sr = SR as usize;
+    let one = |burst: f32| {
+        let mut s = synth(RAIN);
+        s.set_knob(0, burst);
+        play(&mut s, 110.0, 0.1, 3.0)
+    };
+    let left = |x: &[[f64; 2]]| x.iter().map(|x| x[0]).collect::<Vec<_>>();
+    let (dry, wet) = (one(0.0), one(1.0));
+    let power = |x: &[[f64; 2]]| x.iter().map(|[l, r]| l * l + r * r).sum::<f64>();
+    let early = |x: &[[f64; 2]]| power(&x[..sr / 5]) / power(x);
+    assert!(early(&dry) > 0.8 && early(&wet) < 0.4, "{} {}", early(&dry), early(&wet));
+    assert!(dry.iter().all(|[l, r]| l == r) && wet.iter().any(|[l, r]| l != r));
+    // the rain neither swells nor sags in its first two seconds. The key is
+    // held, because a release fades, and the stroke's own drops are over by
+    // then. (The mean of 32 strokes: where a drop falls is chance.)
+    let mut s = synth(&RAIN.replace("9s", "10ms"));
+    s.set_knob(0, 1.0);
+    let many: Vec<_> = (0..32).map(|_| play(&mut s, 110.0, 2.4, 2.5)).collect();
+    let half = |i: usize| many.iter().map(|x| power(&x[sr / 4 + i * sr / 2..sr / 4 + (i + 1) * sr / 2])).sum::<f64>();
+    let all: Vec<f64> = (0..4).map(|i| 10.0 * half(i).log10()).collect();
+    let (low, high) = all.iter().fold((f64::MAX, f64::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+    assert!(high - low < 5.0, "{all:?}");
+    // root, fifth and ninth, and next to nothing between them
+    let rain: Vec<_> = many.iter().map(|x| left(&x[sr / 2..2 * sr])).collect();
+    let at = |semitones: f64| {
+        let hz = |o: i32| 110.0 * 2f64.powf(o as f64 + semitones / 12.0);
+        rain.iter().flat_map(|x| (2..5).map(move |o| level(x, hz(o)).powi(2))).sum::<f64>()
+    };
+    assert!(at(0.0) + at(7.02) > 20.0 * (at(1.0) + at(6.0)), "{} {} {} {}", at(0.0), at(7.02), at(1.0), at(6.0));
+    // struck dry, silent, and then the knob
+    let mut s = synth(RAIN);
+    play(&mut s, 110.0, 0.1, 1.5);
+    let silent = (0..sr / 10).map(|_| s.render().0.abs()).fold(0.0, f32::max);
+    s.set_knob(0, 1.0);
+    let after = (0..sr / 2).map(|_| s.render().0.abs()).fold(0.0, f32::max);
+    assert!(silent < 0.02 * after && after > 0.0, "{silent} {after}");
+}
+
+/// The same key again leaves the last stroke's rain in the air.
+#[test]
+fn a_new_stroke_does_not_end_the_rain() {
+    let voices = |text: &str| {
+        let mut s = synth(text);
+        play(&mut s, 110.0, 0.1, 0.3);
+        play(&mut s, 110.0, 0.1, 0.3);
+        s.active_voices()
+    };
+    assert_eq!(voices("out = drops(pitch, 1, 2s, 3khz)\nrelease = 4s"), 2);
+    assert_eq!(voices("out = sine(pitch)\nrelease = 4s"), 1);
+}
+
 #[test]
 fn errors_name_the_line_and_the_cure() {
     for (lines, line, says) in [
@@ -426,6 +482,7 @@ fn errors_name_the_line_and_the_cure() {
         ("out = saw(pitch)*sum(2, i) + i", 2, "`i` counts the copies"),
         ("out = saw(pitch) | lowpass()", 2, "lowpass(sound, 800hz, resonance)"),
         ("out = delay(saw(pitch), 2s)", 2, "echo_send="),
+        ("out = drops(pitch, 1)", 2, "how long it rains"),
         ("out saw(pitch)", 2, "`name = sound`"),
         ("gain = 3\nout = saw(pitch)", 2, "every track has"),
         ("pitch = 3\nout = saw(pitch)", 2, "a meaning of its own"),

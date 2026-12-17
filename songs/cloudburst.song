@@ -1,0 +1,31 @@
+# Cloudburst: eight bars for one drum. For nine seconds it is dry, tuned and
+# heavy, riff and bass in one. It stops on a stroke, half a beat of nothing,
+# and then one knob turns, once: the strokes that were already over come down
+# as rain, each on its own note, and what hangs in the air is the riff's chord.
+# Under it the drum goes on as single deep drops, and the last stroke is dry.
+#
+# (Each stroke rains its root, fifth and ninth, so the notes are chosen for
+# those: no E, whose ninth is an F sharp, and no A near the B flat.)
+bpm 96
+gate 1
+tail 0.6
+automate reverb_wet
+0
+
+track drum synth=cloudburst burst=0 rain=2.6 tone=0.93 skin=0.6
+# 1, 2: D, and the answer up to C and A
+D1:0.75 D1:0.25@0.6 R:0.5 F1:0.5 D1:0.5 A1:0.75@0.9 C2:0.25@0.7 A1:0.5@0.85
+D1:0.75 D1:0.25@0.6 R:0.5 F1:0.5 D1:0.5 G1:0.75@0.9 F1:0.25@0.7 C1:0.5@0.95
+# 3, 4: the same, and the way up; the last stroke stands alone
+D1:0.75 D1:0.25@0.6 R:0.5 F1:0.5 D1:0.5 A1:0.75@0.9 C2:0.25@0.7 A1:0.5@0.85
+D1:0.5 F1:0.25@0.8 G1:0.25@0.85 C2:0.25@0.85 D2:0.25@0.9 G1:0.5@0.9 D1:2
+# 5, 6: only the deep drops
+>16 D1:2.5 G1:1.5@0.8
+Bb0:2.5 F1:1.5@0.8
+# 7: the riff again, all water
+C1:0.75 C1:0.25@0.5 R:0.5 G1:0.5@0.8 C1:0.5@0.8 C2:0.75@0.9 G1:0.25@0.7 D2:0.5@0.8
+# 8: and dry
+>28 D1:4
+
+automate drum.burst
+0 0:14.5 >14.5 1:0.12 1:13.2 >27.9 0:0.02 0:4

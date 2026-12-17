@@ -1,0 +1,26 @@
+# A drum whose strokes fall apart into rain. For now it plays through a song:
+#   track drum synth=cloudburst burst=0
+synth cloudburst
+  burst = 0.7 0..1            # 0 a drum, 1 rain; turned up, it brings down the strokes already played
+  rain  = 2.5s 0.3s..8s       # how long a stroke goes on raining
+  tone  = 0.9 0..1            # large dark drops or small bright ones
+  skin  = 0.5 0..1            # how hard the drum is struck
+
+  # the largest drop is the drum's own low tone: always one, always on the beat.
+  # A drum falls onto its note, a drop rises onto it
+  down  = 3*exp(-t/10ms) + 0.4*exp(-t/45ms)
+  up    = -0.4*exp(-t/60ms)
+  big   = sine(pitch*(1 + mix(down, up, burst)))*exp(-t/mix(300ms, 450ms, burst))
+  low   = big | drive(3 - 1.8*burst)
+
+  # the skin: overtones from 200 to 800 Hz, so that small speakers tell the note
+  twice = 2*pitch*(1 + down)
+  body  = (sine(twice, 4*exp(-t/300ms)*sine(twice)) | highpass(200hz))*exp(-t/160ms)*(1 - burst)
+
+  # everything above it: in one instant, or each for itself
+  tops  = drops(pitch, burst, rain, 600hz*exp(1.4*tone))
+  slap  = (hiss()*exp(-t/7ms) | bandpass(700hz + 2600hz*skin, 0.7))*(1 - burst)*(0.3 + 1.4*skin)
+  out   = low + 1.6*body + mix(0.9, 0.5, 4*burst*(1 - burst))*tops + slap
+  attack = 0.3ms
+  release = 8s
+  voices = 16

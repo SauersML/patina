@@ -17,6 +17,7 @@
 // Everything is made in `new`; from then on nothing is allocated.
 
 use super::code::{Arg, Code, Line, Op, Pass, Run, Wave};
+use super::drops::{Pool, Rain};
 use super::math::{self, pick, sine};
 use super::Synth;
 use crate::oscillator::PROGRAM_V;
@@ -284,6 +285,8 @@ struct Desk {
     a: Vec<f32>,
     b: Vec<f32>,
     seen: Vec<f32>,
+    /// How many strokes rain at the moment (`drops`).
+    crowd: f32,
 }
 
 struct Voice {
@@ -312,6 +315,7 @@ struct Voice {
     tanks: Vec<Vec<f32>>,
     risers: Vec<[Half; 2]>,
     loud: Vec<Loudness>,
+    pools: Vec<Pool>,
     down: [Half; 2],
     /// The output's own high-pass (5 Hz): last in, last out.
     dc: [[f32; 2]; 2],
@@ -362,6 +366,7 @@ impl Voice {
                     scatter: 0.0,
                 })
                 .collect(),
+            pools: (0..code.pools).map(|_| Pool::new()).collect(),
             down: Default::default(),
             dc: [[0.0; 2]; 2],
             gate: 0.0,
@@ -446,6 +451,7 @@ impl Voice {
             tanks: &mut self.tanks,
             risers: &mut self.risers,
             loud: &mut self.loud,
+            pools: &mut self.pools,
         };
         let mut ringing = false;
         for line in &code.main {
@@ -499,6 +505,7 @@ struct Memory<'a> {
     tanks: &'a mut [Vec<f32>],
     risers: &'a mut [[Half; 2]],
     loud: &'a mut [Loudness],
+    pools: &'a mut [Pool],
 }
 
 fn tank_length(seconds: f32, r: &Rates) -> usize {
@@ -524,7 +531,7 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
         desk.end[line.out[0] as usize] = v;
         return;
     }
-    if let Op::Harmonics(_) | Op::Hiss = line.op {
+    if let Op::Harmonics(_) | Op::Hiss | Op::Drops = line.op {
         let mut slow = [[0.0; BLOCK]; 2];
         if line.op == Op::Hiss {
             let shelf = Shelf { note, end: &desk.end, blocks: &desk.blocks, n: now.n };
@@ -532,6 +539,14 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
                 let which = shelf.get(line.args[0], ear).last();
                 hiss(&mut m.cells[line.cell + ear], which, now, line.extra, &mut slow[ear]);
             }
+        } else if line.op == Op::Drops {
+            let shelf = Shelf { note, end: &desk.end, blocks: &desk.blocks, n: now.n };
+            let [hz, burst, rain, top] = line.args.map(|a| shelf.get(a, 0).last());
+            let (k, pool) = (Rain { hz, burst, rain, top, crowd: desk.crowd }, &mut m.pools[line.cell]);
+            if now.first {
+                pool.strike(now.luck, line.extra, k, r.song as f32);
+            }
+            pool.fill(now.t as f32, k, r.song as f32, &mut slow);
         } else {
             harmonics(line, code, desk, note, now, r, m, &mut slow);
         }
@@ -1037,6 +1052,8 @@ pub struct SynthInstrument {
     /// With one voice: the keys held down, the newest last.
     keys: Vec<(u8, f64)>,
     count: u64,
+    /// Samples since the strokes that rain were last counted.
+    turn: usize,
 }
 
 impl SynthInstrument {
@@ -1074,6 +1091,7 @@ impl SynthInstrument {
             a: vec![0.0; FAST],
             b: vec![0.0; FAST],
             seen: vec![0.0; most_read],
+            crowd: 1.0,
         };
         let mut instrument = SynthInstrument {
             // two more than play, for the ones on their way out
@@ -1090,6 +1108,7 @@ impl SynthInstrument {
             last_hz: None,
             keys: Vec::with_capacity(128),
             count: 0,
+            turn: 0,
             synth,
         };
         instrument.set_gate(gate);
@@ -1153,9 +1172,10 @@ impl SynthInstrument {
             }
         }
         self.count += 1;
-        // the same key again takes over from itself; a full house loses its
-        // oldest, those already let go first
-        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key) {
+        // the same key again takes over from itself (not from its rain); a full
+        // house loses its oldest, those already let go first
+        let rains = self.synth.code.pools > 0;
+        for v in self.voices.iter_mut().filter(|v| v.on && v.key == key && !rains) {
             v.leaving = true;
         }
         let playing = |v: &Voice| v.on && !v.leaving;
@@ -1229,6 +1249,13 @@ impl SynthInstrument {
     /// One stereo sample, volts.
     pub fn render(&mut self) -> (f32, f32) {
         let code = &self.synth.code;
+        if code.pools > 0 {
+            if self.turn == 0 {
+                let raining = |v: &Voice| v.pools.iter().map(|p| p.falling).sum::<f32>();
+                self.desk.crowd = self.voices.iter().filter(|v| v.on).map(raining).sum();
+            }
+            self.turn = (self.turn + 1) % BLOCK;
+        }
         let mut sum = self.tail;
         self.tail = self.tail.map(|x| flush(x * self.rates.tail));
         for v in self.voices.iter_mut().filter(|v| v.on) {

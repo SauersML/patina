@@ -32,6 +32,8 @@ Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and fu
 
 `harmonics(pitch, how loud)` stacks sines and asks your formula how loud each one is: `k` is its number, `f` its frequency. `1/k` is a saw, `k % 2 / k` a square, `exp(-((f - 700hz)/200hz)^2)` a bump at 700 Hz, and since the formula can move, so can any filter you can think of. The whole keeps the strength of one sine. A third word scatters where the sines start (0..1).
 
+`drops(pitch, burst, 2.5s, 2khz)` is what stands above a drum's low tone. With `burst` at 0 its overtones land in one instant, each falling onto its note, and that is a drum. At 1 they are drops of water, each rising onto its note, and it goes on raining for about as long as the third word says: on the note's root, fifth and ninth, in ever smaller and higher drops, up to the fourth word. Turned up later, `burst` brings down strokes that were struck dry and are long over, as far back as the synth's `release` reaches. In a synth with `drops`, a key struck again leaves its last stroke's rain in the air. The built-in `synth=cloudburst` is made with it: `burst=0` is a tuned drum, `burst=1` rain. For now it plays through a song, with `track drum synth=cloudburst burst=0`: the window can't load a sound with a `synth` block yet. Demo: `songs/cloudburst.song`.
+
 **What sound goes through.** `x | f(a)` is `f(x, a)`, so a chain reads from left to right:
 
 | | |
