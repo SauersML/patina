@@ -1854,6 +1854,18 @@ fn the_first_kick_plays_alone_where_a_track_asks_for_it() {
     }
 }
 
+/// The knob's positions are called what a song calls them, and `kit=` puts it there.
+#[test]
+fn the_909s_go_by_one_name() {
+    for (at, name) in crate::host_params::DRUM_909_NAMES.iter().enumerate() {
+        let song = parse_song(&format!("track a kit={name}\nBD\n")).unwrap();
+        let mut vm = VoiceManager::new(48000.0, 1);
+        let mut player = Player::new(&mut vm, song);
+        player.step(&mut vm);
+        assert_eq!(vm.params.dr_909, at as f32, "{name}");
+    }
+}
+
 /// The bank's kits put the drums on the keys. A track with one as its patch
 /// would play the synth behind it, so the error names the kit to write.
 #[test]

@@ -172,6 +172,16 @@ impl ParamDef {
         }
     }
 
+    /// Where this knob stood in everything that was saved before it existed:
+    /// where a new sound has it, too. But there are several 909s only since
+    /// there is a knob for them, and what is older was made with the first.
+    pub fn unsaid(&self) -> f32 {
+        match self.param() {
+            Param::Drum909 => crate::drums::SAVED_909,
+            _ => self.default_value(),
+        }
+    }
+
     /// A host value as text, and the value a typed text means.
     pub fn text(&self, value: f32) -> String {
         match self {
@@ -459,6 +469,8 @@ const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
 const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
 const DRUM_KIT_NAMES: &[&str] = &["909", "Break"];
 const KEYS_PLAY_NAMES: &[&str] = &["Synth", "Drums"];
+/// As a song calls them
+pub(crate) const DRUM_909_NAMES: &[&str] = &["909", "909-first-kick", "909-first"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
@@ -654,6 +666,7 @@ const PRESENTATION: &[Row] = &[
     flt (Param::Macro8,         "Macro 8",               Percent),
     sel (Param::EchoBeats,      "Echo Sync",             ECHO_SYNC_NAMES),
     flt (Param::TapeAzimuth,    "Tape Azimuth",          Plain(" us")),
+    sel (Param::Drum909,        "909 Version",           DRUM_909_NAMES),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -959,10 +972,11 @@ pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32, wiring: &Wiri
     knobs + &wiring.text(&wiring.starts())
 }
 
-/// Where every knob stands in a saved sound. One without a line is at its
-/// default. A line for no knob of ours, or without a number, says nothing.
+/// Where every knob stands in a saved sound. One without a line is where it was
+/// before it existed (`unsaid`). A line for no knob of ours, or without a number,
+/// says nothing.
 pub fn state_values(defs: &[ParamDef], text: &str) -> Vec<f32> {
-    let mut values: Vec<f32> = defs.iter().map(ParamDef::default_value).collect();
+    let mut values: Vec<f32> = defs.iter().map(ParamDef::unsaid).collect();
     for (id, value) in text.lines().filter_map(|line| line.split_once(' ')) {
         let knob = defs.iter().position(|def| def.id() == id);
         if let (Some(i), Ok(value)) = (knob, value.trim().parse()) {
@@ -1203,7 +1217,7 @@ mod tests {
 
     /// A sound may say little, or things nobody understands.
     #[test]
-    fn a_short_sound_has_the_rest_at_its_default() {
+    fn a_short_sound_has_the_rest_as_it_was() {
         let defs = param_defs();
         let at = |id: &str| defs.iter().position(|d| d.id() == id).unwrap();
         let values = state_values(&defs, "cutoff 02500.\n\nresonance much\nwarble 0.3\nalone\nwaveform 3\n");
@@ -1211,6 +1225,7 @@ mod tests {
             let want = match i {
                 _ if i == at("cutoff") => 2500.0,
                 _ if i == at("waveform") => 3.0,
+                _ if i == at("dr_909") => crate::drums::SAVED_909,
                 _ => def.default_value(),
             };
             assert_eq!(values[i], want, "`{}`", def.id());

@@ -152,6 +152,12 @@ of any channel: from C-2 (note 0) up kick, rim, snare, clap, closed hat, open ha
 three toms, crash, ride, bell, hand, pedal. "Keys play" on the Drums page (in a host's list
 "Keys Play", in a patch `dr_keys 1`) gives them the whole keyboard.
 
+There are three 909s: today's, today's with the kick of Patina's first one, and the
+first one. The switch is over the drums' picture on the Drums page (in a host's list
+"909 Version", in a patch `dr_909 0`, `1` or `2`). New sounds have today's. Projects and
+patches from 0.1.1 and before keep the first one; to give them the new drums, set the
+switch to 909.
+
 All sound off (CC 120) is a panic: everything stops, a playing song's notes too, and
 only echoes and the room fade out by themselves, and what a freeze or a stutter holds
 stays until it is switched off. The song goes on with its next notes.

@@ -522,7 +522,8 @@
 // semitones from their own), dr_drive, dr_tone (bus lowpass:
 // 1 = wire, 0 = felt blanket — the dusty-kit knob), dr_kit (0 = 909,
 // 1 = break, as kit= sets it; from the next hit on), br_room and
-// br_dust (the break kit's air and dirt). Per kit track via
+// br_dust (the break kit's air and dirt), dr_909 (0 = 909,
+// 1 = 909-first-kick, 2 = 909-first, as kit= sets it). Per kit track via
 // `automate <track>.<knob>` (that track's board alone), or unscoped to
 // turn every kit's board at once, as the panel does.
 //
@@ -1238,10 +1239,6 @@ pub struct SongMix {
     pub buses: Vec<(u16, Vec<u16>)>,
     /// `duck_at=`: strips keyed by the song's listed hits.
     pub duck_lists: Vec<u16>,
-    /// `kit=909-first`: the boards that play the first 909.
-    pub first_kits: Vec<u16>,
-    /// `kit=909-first-kick`: the boards that play only its kick.
-    pub first_kicks: Vec<u16>,
     /// `glide_from=any`: tracks that glide from the last note of any track.
     pub glide_from_any: Vec<u16>,
     /// `wow=` `flutter=` `age=` `hiss=`: (channel, how late its tape plays);
@@ -1539,7 +1536,6 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
         for &(_, channel) in song.tracks.iter().filter(|t| joins(t.1)) {
             vm.add_kit(channel);
         }
-        vm.set_first_kits(&song.mix.first_kits, &song.mix.first_kicks);
     }
     for channel in on(Need::Grains).filter(|&c| ours(c)) {
         vm.arm_granular(channel);
@@ -3410,12 +3406,9 @@ fn parse_song_pass(
                             // the panel's knobs stand
                             let turned = own == crate::drums::Kit::Break;
                             mix_opts.push((Param::DrumKit, turned as u8 as f32));
+                            let which = crate::drums::Kit::ALL_909.iter().position(|&k| k == own);
+                            mix_opts.push((Param::Drum909, which.unwrap_or(0) as f32));
                             let board = crate::drums::kit_channel(kit_boards - 1);
-                            match own {
-                                crate::drums::Kit::First => mix.first_kits.push(board),
-                                crate::drums::Kit::FirstKick => mix.first_kicks.push(board),
-                                _ => {}
-                            }
                             kits.push((board, own));
                             board
                         } else {
