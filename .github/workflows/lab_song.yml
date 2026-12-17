@@ -1,0 +1,64 @@
+# Lab only, not for main. Which way of playing makes macOS ask for the microphone, and three builds without its sentence.
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+  actions: read
+env:
+  COMMIT: 351bfbfd31cfd953bd3571ebd1166df84e9cc19b
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: What it needs
+        timeout-minutes: 3
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/lab" "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP"
+          for f in clear_away.py asks.swift asks.py opened.py sounds.py hand.swift gone.swift try_sound.sh; do
+            gh api "repos/$GITHUB_REPOSITORY/contents/lab/$f?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" > "lab/$f"
+          done
+          gh release download v0.1.1 -R "$GITHUB_REPOSITORY" -p 'Patina-app-macos.zip' -D down/people
+          gh run download 49963053659 -R "$GITHUB_REPOSITORY" -n first-try-app -D down/first
+          gh run download 50103228482 -R "$GITHUB_REPOSITORY" -n patina-mac -D down/live
+          for a in first people live; do
+            mkdir -p "apps/$a"
+            z=$(find "down/$a" -name '*.zip' | head -1)
+            if [ -n "$z" ]; then ditto -x -k "$z" "apps/$a"; else ditto "down/$a" "apps/$a"; fi
+            app=$(find "apps/$a" -maxdepth 4 -name '*.app' | head -1)
+            mkdir -p "plain/$a"; mv "$app" "plain/$a/Patina.app"; app="plain/$a/Patina.app"
+            chmod +x "$app"/Contents/MacOS/*; echo "$a=$app" | tee -a apps.txt
+          done
+          swiftc -O lab/asks.swift -o out/ask; swiftc -O lab/hand.swift -o out/hand; swiftc -O lab/gone.swift -o out/gone
+          system_profiler SPAudioDataType | head -40
+      - name: Asks
+        timeout-minutes: 4
+        run: cd "$RUNNER_TEMP" && cp lab/clear_away.py out/ && python3 -I lab/asks.py out out/ask out/hand
+      - name: Opened, on the Mac as it is
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: cd "$RUNNER_TEMP" && python3 -I lab/opened.py out lab bare $(cat apps.txt) 2>&1 | tee out/bare.txt
+      - name: Do they sound
+        if: ${{ !cancelled() && matrix.os == 'macos-15' }}
+        timeout-minutes: 5
+        run: |
+          bash "$RUNNER_TEMP/lab/try_sound.sh" "$RUNNER_TEMP/out" 2>&1 | grep -v "In:0.00" || true
+          cd "$RUNNER_TEMP" && python3 -I lab/sounds.py out lab $(cat apps.txt)
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: probe-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/out/*.txt
+            ${{ runner.temp }}/out/*.png
