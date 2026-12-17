@@ -86,6 +86,10 @@ const GRID: f64 = 0.25;
 const FINE_GRID: f64 = 1.0 / 32.0;
 /// One notch of a wheel is so much closer, as a logarithm.
 const NOTCH: f64 = 0.22;
+/// How fast the view goes where a wheel sends it, and to the next page, in 1/s: most of the
+/// way is done after four of these times.
+const FOLLOWS: f64 = 24.0;
+const TURNS: f64 = 16.0;
 /// What is new glows, stays coloured longer, and is as the others after a minute in
 /// view.
 const HALO_S: f32 = 6.0;
@@ -152,6 +156,28 @@ impl Drag {
     fn band<'a>(&'a self, score: &'a Score) -> &'a Band {
         let there = score.bands.get(self.lane).filter(|band| band.name == self.track);
         there.unwrap_or(&self.of.score.bands[self.then])
+    }
+}
+
+/// Something on its way: it sets off softly and comes to rest softly, and is there at the
+/// same moment however often it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Glide {
+    left: f64,
+    speed: f64,
+}
+
+impl Glide {
+    /// How far it goes in the next `dt` seconds. What is less than `least` is no way.
+    fn go(&mut self, dt: f64, soon: f64, least: f64) -> f64 {
+        let Glide { left, speed } = *self;
+        if left.abs() < least && speed.abs() < least * soon {
+            *self = Glide::default();
+            return left;
+        }
+        let (pull, fades) = (soon * left - speed, (-soon * dt).exp());
+        *self = Glide { left: (left + pull * dt) * fades, speed: (speed + soon * pull * dt) * fades };
+        left - self.left
     }
 }
 
@@ -370,11 +396,12 @@ pub struct Page {
     /// The song that is heard, and the one that the thread got last.
     heard: Arc<Score>,
     sent: Arc<Score>,
-    /// What the sizes are for. How close one is: 0 with all of that in view, and so far
-    /// still to go.
+    /// What the sizes are for. How close one is: 0 with all of that in view. And what is
+    /// still to go: closer, and along the song in beats.
     extent: Extent,
     closer: f64,
-    to_go: f64,
+    nearer: Glide,
+    along: Glide,
     /// The beat at the left edge, and the middle of the upper lane.
     from: f64,
     top: f32,
@@ -463,7 +490,8 @@ impl Page {
             extent: Extent::of(&score),
             score,
             closer: 0.0,
-            to_go: 0.0,
+            nearer: Glide::default(),
+            along: Glide::default(),
             from: f64::NEG_INFINITY, // (from the left margin on, once there is a window)
             top: 0.0,
             seen: None,
@@ -818,9 +846,24 @@ impl Page {
     fn look_around(&mut self, ui: &egui::Ui, response: &egui::Response) -> View {
         let (field, px) = (response.rect, 1.0 / ui.ctx().pixels_per_point());
         let mut view = self.view(field, px);
+        let dt = ui.input(|i| i.stable_dt).min(0.1) as f64;
+        // (whoever holds a note wants it to stay)
+        if self.drag.is_some() {
+            (self.nearer, self.along) = Default::default();
+        }
+        let on = self.along.go(dt, TURNS, 0.3 / view.zoom);
+        if on != 0.0 {
+            let to = view.from + on;
+            view.go(to, view.top, self.loose, &self.score);
+            if view.from != to {
+                self.along = Glide::default();
+            }
+            self.goal = None;
+            ui.ctx().request_repaint();
+        }
         (self.from, self.top, self.seen) = (view.from, view.top, Some(view));
         let Some(at) = response.hover_pos().or(self.pointed).filter(|_| self.drag.is_none()) else { return view };
-        let mut closer = 0.0;
+        let (mut closer, mut notches) = (0.0, 0.0);
         let mut along = vec2(0.0, 0.0);
         if response.contains_pointer() {
             ui.input(|i| {
@@ -830,24 +873,30 @@ impl Page {
                         // (egui makes a zoom of these)
                         _ if modifiers.command || modifiers.ctrl => {}
                         egui::MouseWheelUnit::Point => along += *delta,
-                        _ if modifiers.shift => along += vec2(delta.x + delta.y, 0.0) * 60.0,
-                        _ => self.to_go += NOTCH * delta.y as f64,
+                        _ if modifiers.shift => self.along.left -= (delta.x + delta.y) as f64 * 60.0 / view.zoom,
+                        _ => notches += NOTCH * delta.y as f64,
                     }
                 }
                 closer = (i.zoom_delta() as f64).ln();
             });
         }
-        // (a notch is not a jump)
-        let now = if self.to_go.abs() < 0.004 { self.to_go } else { 0.35 * self.to_go };
-        self.to_go -= now;
-        closer += now;
-        if closer != 0.0 {
+        if closer != 0.0 || notches != 0.0 || self.nearer != Glide::default() {
             self.measure();
         }
-        let was = self.closer;
-        self.closer = (was + closer).clamp(0.0, paint::closest(field, self.extent.end));
-        if self.to_go != 0.0 {
+        // (nothing piles up behind the closest and the farthest)
+        let (was, closest) = (self.closer, paint::closest(field, self.extent.end));
+        self.nearer.left = (self.nearer.left + notches).clamp(-was, (closest - was).max(-was));
+        let to = was + closer + self.nearer.go(dt, FOLLOWS, 0.0005);
+        self.closer = to.clamp(0.0, closest);
+        if self.closer != to {
+            self.nearer = Glide::default();
+        }
+        if self.nearer != Glide::default() || self.along != Glide::default() {
             ui.ctx().request_repaint();
+        }
+        // (the hand comes before the line that plays)
+        if notches != 0.0 || along != vec2(0.0, 0.0) {
+            self.along = Glide::default();
         }
 
         if self.closer == was && along == vec2(0.0, 0.0) {
@@ -1229,9 +1278,9 @@ impl Page {
         // (or a round is over, and the next one begins)
         let begins = self.hand.song.clock.round.is_some() && (view.from..right).contains(&before) && now < view.from;
         if self.drag.is_none() && (goes_on || begins) && self.closer > 0.0 {
-            let mut along = *view;
-            along.go(now - LEFT as f64 / view.zoom, self.top, self.loose, &self.score);
-            (self.from, self.goal) = (along.from, None);
+            let mut there = *view;
+            there.go(now - LEFT as f64 / view.zoom, self.top, self.loose, &self.score);
+            self.along.left = there.from - self.from;
         }
     }
 
