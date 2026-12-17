@@ -1982,6 +1982,31 @@ mod tests {
     }
 
     #[test]
+    fn an_s_without_a_break_gets_longer_evenly() {
+        let rate = 24000.0f32;
+        let mut rng = crate::rng::Rng::new(3);
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend((0..(0.1 * rate) as usize).map(|_| 0.1 * rng.bipolar()));
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let mut req = Request::default();
+        req.read_line("2 shift=0.16").unwrap();
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        let Corrected { left, .. } = correct(&x, &x, &an, &plans);
+        // 20 ms of it against what comes 2.5 to 5.5 ms later: alike is a buzz
+        let ms = |t: f64| (0.001 * t * rate as f64) as usize;
+        let (from, to) = (plans[0].out_end * rate as f64, plans[1].out_start * rate as f64);
+        // (10 ms away from the notes, which have a pitch of their own)
+        for j in (from as usize + ms(10.0)..to as usize - ms(35.5)).step_by(ms(5.0)) {
+            let dot = |p: usize, q: usize| (0..ms(20.0)).map(|i| left[p + i] * left[q + i]).sum::<f32>();
+            let alike = |d: usize| dot(j, j + d) / (dot(j, j) * dot(j + d, j + d)).sqrt();
+            let most = (ms(2.5)..=ms(5.5)).map(alike).fold(0.0, f32::max);
+            assert!(most < 0.5, "it repeats itself, {most:.2}, {:.3} s into the pause", (j as f64 - from) / rate as f64);
+        }
+    }
+
+    #[test]
     fn a_note_moved_on_to_the_next_makes_room_for_it() {
         // two notes with a 60 ms consonant between them, written closer
         let mut an = analyze(&close_pair(24000.0), 24000);
