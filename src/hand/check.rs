@@ -95,8 +95,10 @@ impl Step {
                 }
             }
             (Edit::Longer(by), _) => self.end += by * scale,
-            (Edit::Pitch { note, by }, What::Notes { pitches, .. }) => pitches[note] += by as f64,
-            (Edit::Out { note: Some(note) }, What::Notes { pitches, .. }) => {
+            (Edit::Pitch { note, by }, What::Notes { pitches, .. } | What::Played { pitches, .. }) => {
+                pitches[note] += by as f64;
+            }
+            (Edit::Out { note: Some(note) }, What::Notes { pitches, .. } | What::Played { pitches, .. }) => {
                 pitches.remove(note);
             }
             (Edit::Velocity(to), What::Notes { vel, .. }) => *vel = level_of(louder, meant, to),
@@ -110,13 +112,12 @@ impl Step {
     fn with_note(&self, meant: &Step, after: f64, beats: f64, key: i32, level: Option<f32>) -> Step {
         let scale = self.stretch / meant.stretch;
         let beat = self.beat + after * scale;
+        let vel = level.map_or(f32::NAN, |l| level_of(self.louder, meant, l));
+        let pitches = vec![(key + self.higher - meant.higher) as f64];
         let what = match self.by {
-            By::Keys | By::Drums => What::Notes {
-                on: beat,
-                vel: level.map_or(f32::NAN, |l| level_of(self.louder, meant, l)),
-                pitches: vec![(key + self.higher - meant.higher) as f64],
-            },
-            _ => What::Other,
+            By::Keys | By::Drums => What::Notes { on: beat, vel, pitches },
+            By::Guitar | By::Violin | By::Section => What::Played { vel, pitches },
+            By::Slices | By::Lane => What::Other,
         };
         Step { beat, end: beat + beats * scale, what, ..self.clone() }
     }
@@ -139,6 +140,15 @@ impl Step {
                     && (vel_a.is_nan() || (vel_a - vel_b).abs() < 1e-5)
                     && a.len() == b.len()
                     && a.iter().zip(b).all(|(a, b)| near(*a, *b))
+            }
+            // (a player has its own idea of how hard an accent is)
+            (What::Played { vel: vel_a, pitches: a }, What::Played { vel: vel_b, pitches: b }) => {
+                let mut a = a.clone();
+                a.sort_by(f64::total_cmp);
+                near(self.beat, other.beat)
+                    && (changed || vel_a == vel_b)
+                    && a.len() == b.len()
+                    && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
             }
             (a, b) => a == b && near(self.beat, other.beat),
         }

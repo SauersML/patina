@@ -136,7 +136,7 @@ impl Hand {
         let token = self.token(i)?;
         match note {
             Some(note) if token.names().count() > 1 => {
-                return Ok((Edit::Out { note: Some(note) }, vec![token.without_name(note)?]));
+                return Ok((Edit::Out { note: Some(note) }, vec![token.without_name(self.name_of(i, &token, note)?)?]));
             }
             Some(1..) => return Err(Why::Nothing),
             _ => {}
