@@ -39,6 +39,7 @@
 // didn't make is refused, and so are two under one number.
 
 pub mod door;
+pub(crate) mod fence;
 pub mod house;
 pub mod join;
 mod lines;

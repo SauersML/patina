@@ -3,8 +3,9 @@
 //! window, and nothing is lost if both happen at once.
 
 use patina::hand::Splice;
-use patina::live::called;
 use patina::live::house::House;
+use patina::live::{called, Song};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -273,4 +274,47 @@ fn two_songs_of_one_name_stay_two() {
     wait("that they are two", || ends.iter().any(|end| end.ended().is_some_and(|why| why.contains("two songs"))));
     drop((ends, windows));
     assert_eq!((here.text().as_str(), there.text().as_str()), (BASS, other));
+}
+
+/// Whoever is at the other end may say what they like, but no song here ever
+/// names a file outside its folder because of them. And from here nothing goes
+/// there that says where something lies.
+#[test]
+fn a_cable_passes_no_file_on_from_outside_the_folder() {
+    let file = File::new("fence", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    let far = |edit: &str| {
+        let ((ear, mut to_us), (from_us, mouth)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+        let end = House::cable(&file.path(), ear, mouth).unwrap();
+        let mut song = Song::join("stranger.1");
+        let link = song.connect();
+        let mut from_us = BufReader::new(from_us);
+        while !song.is_told() {
+            song.lines(link).iter().for_each(|line| writeln!(to_us, "{line}").unwrap());
+            let mut line = String::new();
+            from_us.read_line(&mut line).unwrap();
+            song.hear(link, line.trim_end()).unwrap();
+        }
+        let old = "track bass";
+        let splice = Splice { at: song.text().find(old).unwrap(), old: old.to_string(), new: format!("{old} {edit}") };
+        song.edit(song.version(), &[splice]).unwrap().unwrap();
+        song.lines(link).iter().for_each(|line| writeln!(to_us, "{line}").unwrap());
+        (end, song, to_us, from_us)
+    };
+    let kept = far("sample=/etc/x.wav");
+    wait("that the cable is cut", || kept.0.ended().is_some());
+    assert!(kept.0.ended().unwrap().starts_with("line 2: /etc/x.wav is not in the song's folder"));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!((window.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
+    drop(kept);
+
+    // Anything else gets through
+    let passed = far("pan=0.5");
+    wait("a stranger's change", || file.text().contains("track bass pan=0.5\n"));
+    // While they are here, what is saved here is looked at too
+    file.save(&BASS.replace("track bass", "track bass scl=../../mine.scl"));
+    wait("word that it can't be sent", || window.news(0).broken.is_some());
+    let why = window.news(0).broken.unwrap();
+    assert!(why.starts_with("line 2: ../../mine.scl is not in the song's folder"), "{why}");
+    assert!(passed.0.ended().is_none() && !window.news(0).text.contains("mine"));
 }

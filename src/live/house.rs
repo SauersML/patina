@@ -14,7 +14,7 @@
 
 use super::door::{Door, Knock};
 use super::sheet::Sheet;
-use super::{called, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
+use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -108,6 +108,12 @@ struct Room {
     far: bool,
     cable: Option<usize>,
     ended: Option<String>,
+    /// Somebody elsewhere has the song open too.
+    fenced: bool,
+    /// The cable has looked at the text of this version, and passes nothing on any
+    /// more.
+    checked: usize,
+    shut: bool,
 }
 
 /// Who is at the other end.
@@ -268,6 +274,9 @@ impl House {
             far: false,
             cable: None,
             ended: None,
+            fenced: false,
+            checked: 0,
+            shut: false,
         };
         let (version, room) = (AtomicUsize::new(0), Mutex::new(room));
         let inner = Arc::new(Inner { version, room, post, bells: Mutex::new(Vec::new()) });
@@ -410,6 +419,16 @@ impl Inner {
     /// Everyone hears what they should hear next. Who has said goodbye, or
     /// something that isn't so, hears nothing more.
     fn send(&self, room: &mut Room) {
+        if room.far && room.checked != room.song.version() {
+            room.checked = room.song.version();
+            if let Err(why) = fence::check(room.song.text()) {
+                (room.ended, room.shut) = (Some(why), true);
+            }
+        }
+        if room.shut {
+            room.ways.clear();
+            return;
+        }
         let Room { song, ways, .. } = room;
         for (link, way) in ways.iter() {
             let lines = song.lines(*link);
@@ -428,6 +447,9 @@ impl Inner {
     fn meet(&self, ear: impl Read + Send + 'static, mouth: impl Write + Send + 'static, is: Is) {
         let (to_them, lines) = channel();
         let mut room = self.room.lock();
+        if room.shut {
+            return;
+        }
         let link = room.song.connect();
         room.ways.push((link, to_them));
         match is {
@@ -527,6 +549,10 @@ impl Host {
             Ok(()) if home => room.trouble = None,
             Ok(()) if cable && !room.song.is_linked(link) => room.ended = Some(String::new()),
             _ => {}
+        }
+        if !room.fenced && (room.far || room.song.here().iter().any(|who| called(who) == CABLE)) {
+            room.fenced = true;
+            fence::put_up();
         }
         self.inner.send(&mut room);
         drop(room);
@@ -676,6 +702,9 @@ impl Host {
     /// recording that isn't on this machine for example, is not this writer's
     /// doing.
     fn can_be_read(&mut self, text: &str) -> Result<(), String> {
+        if self.inner.room.lock().fenced {
+            fence::check(text)?;
+        }
         let folder = self.song.parent();
         let read = |hand: &Option<Hand>, text: &str| match hand {
             Some(hand) => hand.again(text),
