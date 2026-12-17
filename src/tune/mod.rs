@@ -258,7 +258,7 @@ impl NoteSettings {
                 })
             }
             "shift" => self.shift = Some(num(v, -64.0, 64.0)?),
-            "len" => self.len = Some(num(v, 0.01, 256.0)?),
+            "len" => self.len = Some(num(v, 0.0, 256.0)?),
             _ => return Ok(false),
         }
         Ok(true)
@@ -829,6 +829,7 @@ pub fn plan(
             }
         }
     }
+    let mut asked = Vec::with_capacity(notes.len()); // seconds
     for ((p, n), (shift, len)) in plans.iter_mut().zip(notes).zip(by_hand) {
         let spb = secs_per_beat(n.start);
         if let Some(b) = shift {
@@ -838,6 +839,7 @@ pub fn plan(
         if let Some(l) = len {
             p.out_end = p.out_start + l * spb;
         }
+        asked.push(len.map(|l| l * spb));
     }
     // A short note slurred between neighbours (under 100 ms) is part of
     // the glide, not a note to land on: unless an edit names its pitch it
@@ -886,7 +888,19 @@ pub fn plan(
             }
             plans[k].out_start = plans[k - 1].out_end;
         }
-        plans[k].out_end = plans[k].out_end.max(plans[k].out_start + SHORTEST);
+        let start = plans[k].out_start;
+        let next = (k + 1 < notes.len()).then(|| (notes[k + 1].joined, plans[k + 1].out_start));
+        plans[k].out_end = match (asked[k], next) {
+            // (a note tied to the next one ends where that one starts)
+            (Some(len), None | Some((false, _))) if len < SHORTEST => {
+                let len_ms = 1000.0 * len;
+                let end = (start + SHORTEST).min(next.map_or(f64::INFINITY, |n| n.1.max(start)));
+                let gets = 1000.0 * (end - start);
+                warnings.push(format!("tune: note {} would be {len_ms:.0} ms long; it gets {gets:.0} ms", k + 1));
+                end
+            }
+            _ => plans[k].out_end.max(start + SHORTEST),
+        };
     }
     (plans, warnings)
 }
@@ -1976,6 +1990,30 @@ mod tests {
         let (plans, warnings) = plan(&an, &req, &|_| 0.5);
         assert!(near(plans[1].out_start, 0.7), "{:?}", plans);
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
+    }
+
+    #[test]
+    fn a_note_asked_to_be_very_short_gets_30_ms() {
+        let rate = 24000.0f32;
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend(vec![0.0f32; (0.3 * rate) as usize]);
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let apart = an.notes[1].start - an.notes[0].start;
+        // unless the next one starts earlier: that one goes first
+        for (len, next, gets) in [("0.008", apart, 0.03), ("0", apart, 0.03), ("0.008", 0.01, 0.01)] {
+            let mut req = Request::default();
+            req.read_line(&format!("1 len={len}")).unwrap();
+            req.read_line(&format!("2 shift={:.6}", next - apart)).unwrap();
+            let (plans, warnings) = plan(&an, &req, &|_| 1.0);
+            assert!((plans[0].out_end - plans[0].out_start - gets).abs() < 1e-5, "{:?}", plans);
+            assert!((plans[1].out_start - plans[0].out_start - next).abs() < 1e-5, "{:?}", plans);
+            assert_eq!(warnings.len(), 1, "{:?}", warnings);
+            assert!(warnings[0].contains(&format!("it gets {:.0} ms", 1000.0 * gets)), "{:?}", warnings);
+            let made = correct(&x, &x, &an, &plans).left;
+            assert!(made.iter().all(|v| v.is_finite()) && made.iter().any(|v| v.abs() > 0.05));
+        }
     }
 
     #[test]
