@@ -996,6 +996,25 @@ fn what_was_saved_late_twice_comes_in_once_for_the_next_one_too() {
     assert_eq!(room.text(), format!("{text}# end\n"));
 }
 
+/// Whoever had the song's file was killed. Lark changes a line, and somebody who still has
+/// the file open takes it out there, as it was before. The next one can't tell that from the
+/// text, but Lark's line stays, and the other one hears why.
+#[test]
+fn what_the_songs_file_never_had_is_not_taken_out_there() {
+    let text = format!("{BASS}# one\n");
+    let mut room = Room::new(vec![open("file.1", &text), open("lark.1", &text)], 1);
+    room.meet();
+    room.cut(0);
+    change(&mut room.songs[1], "# one", "# two");
+    room.songs[0] = Song::join("file.2");
+    room.meet();
+    let next = &mut room.songs[0];
+    assert!(next.adopt(BASS));
+    next.outside(BASS).unwrap().unwrap();
+    assert_eq!(next.text(), format!("{BASS}# two\n"));
+    assert_eq!(next.aside().iter().map(|aside| aside.by.as_str()).collect::<Vec<_>>(), ["lark.1"]);
+}
+
 /// It has been saved so often since that whole copies of it all would be too
 /// much to keep.
 #[test]

@@ -778,6 +778,42 @@ fn what_newt_had_not_heard_before_a_kill_stays() {
     }
 }
 
+/// Newt's program had read what Newt saved, and written it back with Ada's note in it. Then
+/// it was killed, before anybody had heard of it. So the file says what that program put
+/// there itself, but the song doesn't know Newt's line. It comes in, or if nobody can tell
+/// what Newt had read, everybody can see where it is.
+#[test]
+fn what_nobody_has_heard_before_a_kill_is_not_lost() {
+    for is_known in [true, false] {
+        let file = File::new("untold", BASS);
+        let window = House::open(&file.path(), Some("ada")).unwrap();
+        if is_known {
+            let (_newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+            std::fs::write(&own, format!("{BASS}# newt\n")).unwrap();
+            wait("Newt's line", || window.news(0).text.contains("# newt"));
+        }
+        file.has_only(&["x.song"]);
+        let read = format!("{}# late\n", window.news(0).text);
+        change(&window, "C4", "E4");
+        let (now, came) = (window.news(0).text, read.replace("C4", "E4"));
+        std::fs::write(file.0.join("x.newt.song"), &came).unwrap();
+        leave_of("x.newt.song", &file, 1000, &read, &came, &read);
+
+        let (newt, own) = House::join(&file.path(), Some("newt"), SOON).unwrap();
+        if is_known {
+            wait("Newt's last line", || window.news(0).text == came && says(&own) == came && file.text() == came);
+            file.has_only(&["x.newt.song", "x.song"]);
+            assert!(newt.news(0).left.is_none() && window.news(0).text == came);
+        } else {
+            let is_there = |said: String| said.ends_with(" x.newt.before.song");
+            wait("word of it", || newt.news(0).left.is_some_and(is_there));
+            file.has_only(&["x.newt.before.song", "x.newt.song", "x.song"]);
+            assert_eq!(says(&file.0.join("x.newt.before.song")), came);
+            assert_eq!((window.news(0).text, says(&own)), (now.clone(), now));
+        }
+    }
+}
+
 /// It had been quiet for a while when Newt saved something and the program was killed. So
 /// nothing beside the file says what Newt had read. But Newt has changed the song before,
 /// and it's one of the texts that came since. Ada's changes from after the kill stay.
