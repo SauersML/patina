@@ -469,6 +469,9 @@ impl Song {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
+        let last = self.past.pop();
+        self.past = Past::default();
+        last.into_iter().for_each(|(knew, text)| self.past.add(knew, &text));
         let made = self.found(file)?;
         if file == self.text {
             self.saved(self.version(), file.to_string());
