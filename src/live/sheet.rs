@@ -1,0 +1,302 @@
+// A song's file that somebody else writes in too, with whatever they like.
+//
+// Whoever saves at the very moment something new is written here must not lose
+// it. So the new file and the old one change places in one step, and then the
+// old one is looked at: if it doesn't say what was last read here, somebody was
+// faster, and that is news like any other.
+
+use crate::watch::stamp;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Some disks say only every other second that a file has changed. Until then
+/// its text is read again.
+const TICK: Duration = Duration::from_millis(2100);
+/// On some disks, network drives above all, a file is gone for an instant while
+/// a new one is put in its place, or somebody else has it for themselves. Only
+/// what lasts longer than this is an error.
+pub(super) const BLINK: Duration = Duration::from_millis(250);
+
+type Stamp = Option<(SystemTime, u64)>;
+
+pub(super) struct Sheet {
+    path: PathBuf,
+    seen: Stamp,
+    since: Instant,
+    sure: bool,
+    /// The last look found another file than the one before.
+    moved: bool,
+    /// What it said last, whoever wrote it.
+    says: String,
+    /// What stood in its place when it was last written, if that was news.
+    was: Option<(PathBuf, Stamp)>,
+    /// Since when nothing can be written there.
+    stuck: Option<Instant>,
+}
+
+/// Ask for a file, and again if that fails for an instant only (`BLINK`).
+pub(super) fn patiently<T>(ask: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    let since = Instant::now();
+    loop {
+        match ask() {
+            Err(_) if since.elapsed() < BLINK => std::thread::sleep(Duration::from_millis(5)),
+            done => return done,
+        }
+    }
+}
+
+impl Sheet {
+    /// The file and its text.
+    pub fn open(path: &Path) -> Result<(Self, String), String> {
+        let seen = stamp(&path.to_string_lossy());
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (path, says) = (path.to_path_buf(), text.clone());
+        let sheet = Self { path, seen, since: Instant::now(), sure: false, moved: false, says, was: None, stuck: None };
+        Ok((sheet, text))
+    }
+
+    /// A new one with this text. A file that is there already stays as it is.
+    pub fn new(path: &Path, text: &str) -> Result<Self, String> {
+        let fill = || -> io::Result<()> {
+            let mut file = std::fs::File::options().write(true).create_new(true).open(path)?;
+            io::Write::write_all(&mut file, text.as_bytes())
+        };
+        fill().map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::open(path).map(|(sheet, _)| sheet)
+    }
+
+    /// What it says is news, though it has been read.
+    pub fn unread(&mut self) {
+        self.says.clear();
+        self.sure = false;
+    }
+
+    /// Take it away, if nobody has written there since.
+    pub fn remove(&self) {
+        if std::fs::read(&self.path).is_ok_and(|text| text == self.says.as_bytes()) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+
+    /// Has somebody written something that `look` hasn't said yet?
+    pub fn is_unclear(&self) -> bool {
+        self.moved || self.was.is_some()
+    }
+
+    /// What somebody has written, once two looks in a row find the same file.
+    pub fn look(&mut self) -> Option<Result<String, String>> {
+        if let Some((path, seen)) = &mut self.was {
+            let now = stamp(&path.to_string_lossy());
+            if now != *seen {
+                *seen = now;
+                return None;
+            }
+            let text = std::fs::read_to_string(&*path);
+            let _ = std::fs::remove_file(&*path);
+            self.was = None;
+            return text.ok().filter(|text| !text.trim().is_empty()).map(Ok);
+        }
+        let seen = stamp(&self.path.to_string_lossy());
+        self.moved = seen != self.seen;
+        if self.moved {
+            (self.seen, self.since, self.sure) = (seen, Instant::now(), false);
+            return None;
+        }
+        if self.sure {
+            return None;
+        }
+        self.sure = self.since.elapsed() > TICK;
+        // (an editor may be putting a new file in its place just now)
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::InvalidData && !self.says.is_empty() => {
+                self.says.clear();
+                return Some(Err("this is no text".to_string()));
+            }
+            Err(_) => return None,
+        };
+        // (one that is empty has only just been opened to be written)
+        if text == self.says || text.trim().is_empty() && !self.sure {
+            return None;
+        }
+        self.says.clone_from(&text);
+        Some(Ok(text))
+    }
+
+    /// Put this text there. False: somebody else has just written, or the file
+    /// isn't there for an instant, so look first.
+    pub fn write(&mut self, text: &str) -> Result<bool, String> {
+        match self.put(text) {
+            Ok(done) => {
+                self.stuck = None;
+                Ok(done)
+            }
+            Err(_) if self.stuck.get_or_insert_with(Instant::now).elapsed() < BLINK => Ok(false),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
+    }
+
+    fn put(&mut self, text: &str) -> io::Result<bool> {
+        // (a link stays a link: what it points to is replaced)
+        let path = std::fs::canonicalize(&self.path)?;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let new = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+        let fill = || -> io::Result<bool> {
+            std::fs::write(&new, text)?;
+            std::fs::set_permissions(&new, std::fs::metadata(&path)?.permissions())?;
+            if swap(&new, &path) {
+                return Ok(true);
+            }
+            if std::fs::read(&path)? != self.says.as_bytes() {
+                return Ok(false);
+            }
+            std::fs::rename(&new, &path).map(|()| true)
+        };
+        let done = fill();
+        if matches!(done, Ok(true)) {
+            // (nothing is there if this disk can't swap)
+            let before = std::fs::read(&new);
+            if before.is_ok_and(|before| before != self.says.as_bytes()) {
+                self.was = Some((new, None));
+            } else {
+                let _ = std::fs::remove_file(&new);
+            }
+            self.says = text.to_string();
+            (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
+        } else {
+            let _ = std::fs::remove_file(&new);
+            self.sure = false;
+        }
+        done
+    }
+}
+
+/// Let two files change places in one step. False: this disk can't, and nothing
+/// has happened. (There a save in the same instant as ours can be lost.)
+#[cfg(any(target_os = "macos", all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
+fn swap(a: &Path, b: &Path) -> bool {
+    use std::ffi::{c_char, CString};
+    use std::os::unix::ffi::OsStrExt;
+    /// `RENAME_SWAP` on a Mac, `RENAME_EXCHANGE` on Linux.
+    const SWAP: u32 = 2;
+    #[cfg(target_os = "macos")]
+    unsafe fn change(a: *const c_char, b: *const c_char) -> bool {
+        extern "C" {
+            fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
+        }
+        renamex_np(a, b, SWAP) == 0
+    }
+    #[cfg(target_os = "linux")]
+    unsafe fn change(a: *const c_char, b: *const c_char) -> bool {
+        use std::ffi::{c_int, c_long};
+        /// `renameat2`, and "from where this program is".
+        const CALL: c_long = if cfg!(target_arch = "x86_64") { 316 } else { 276 };
+        const HERE: c_int = -100;
+        extern "C" {
+            fn syscall(number: c_long, ...) -> c_long;
+        }
+        syscall(CALL, HERE, a, HERE, b, SWAP) == 0
+    }
+    let name = |path: &Path| CString::new(path.as_os_str().as_bytes());
+    let (Ok(a), Ok(b)) = (name(a), name(b)) else { return false };
+    // SAFETY: both names end with a zero and live until the call is over.
+    unsafe { change(a.as_ptr(), b.as_ptr()) }
+}
+
+#[cfg(windows)]
+fn swap(a: &Path, b: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn ReplaceFileW(
+            file: *const u16,
+            by: *const u16,
+            old: *const u16,
+            flags: u32,
+            no: *mut std::ffi::c_void,
+            use_: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let name = |path: &Path| path.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let old = a.with_extension("old");
+    let none = std::ptr::null_mut();
+    // SAFETY: the three names end with a zero and live until the call is over.
+    let done = unsafe { ReplaceFileW(name(b).as_ptr(), name(a).as_ptr(), name(&old).as_ptr(), 0, none, none) != 0 };
+    done && std::fs::rename(&old, a).is_ok()
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
+fn swap(_: &Path, _: &Path) -> bool {
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swap;
+    use crate::hand::Splice;
+    use crate::live::house::House;
+    use std::time::{Duration, Instant};
+
+    /// Somebody saves the whole file again and again, in both ways editors have,
+    /// while just as many changes come from the window.
+    #[test]
+    fn a_save_at_the_very_moment_something_new_is_written_is_not_lost() {
+        const MANY: usize = 300;
+        let dir = std::env::temp_dir().join(format!("patina-moment-{}", std::process::id()));
+        let [path, new] = ["x.song", "new"].map(|name| dir.join(name));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&new, "").unwrap();
+        std::fs::write(&path, "").unwrap();
+        if !swap(&new, &path) {
+            eprintln!("NOT TESTED: on this disk two files can't change places");
+            return std::fs::remove_dir_all(&dir).unwrap();
+        }
+        std::fs::write(&path, "bpm 120\ntrack bass\nC4:1 D4\n# the end\n").unwrap();
+        let house = House::open(&path, None).unwrap();
+        let wait = |what: &str, is_so: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !is_so() {
+                assert!(since.elapsed() < Duration::from_secs(10), "{what}: it never came");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        std::thread::scope(|all| {
+            all.spawn(|| {
+                for n in 0..MANY {
+                    let splice = Splice { at: 0, old: String::new(), new: format!("# hand {n}\n") };
+                    house.edit(house.news(0).version, &[splice]).unwrap().unwrap();
+                    std::thread::sleep(Duration::from_micros(n as u64 * 7919 % 17_000));
+                }
+            });
+            all.spawn(|| {
+                for n in 0..MANY {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    assert!(text.ends_with("# the end\n"), "half a file: {text}");
+                    let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
+                    if n % 2 == 0 {
+                        std::fs::write(&path, text).unwrap();
+                    } else {
+                        std::fs::write(&new, text).unwrap();
+                        std::fs::rename(&new, &path).unwrap();
+                    }
+                    // (the next save has to know this one: an editor that is faster
+                    // than a look has it in its own text, but here it reads anew)
+                    wait("the editor's line", &|| house.news(0).text.contains(&format!("# editor {n}\n")));
+                    std::thread::sleep(Duration::from_micros(n as u64 * 104_729 % 9_000));
+                }
+            });
+        });
+        let news = house.news(0);
+        let count = |what: &str| news.text.lines().filter(|line| line.starts_with(what)).count();
+        assert_eq!((count("# hand"), count("# editor")), (MANY, MANY), "{}", news.text);
+        assert!(news.aside.is_empty());
+        wait("all of it in the file", &|| std::fs::read_to_string(&path).unwrap() == news.text);
+        drop(house);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

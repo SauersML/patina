@@ -865,6 +865,9 @@ USAGE:
     patina --sounds <dir>                    every sound of the bank as a preset of the
                                              Audio Unit, and patina.json: sounds and
                                              knobs for a program that sets them
+    patina join <song> [--as <NAME>]         write a song together with everyone
+                                             who has it open, in a file of your
+                                             own (patina join --help)
     patina feel <song | file.wav> [options]  what a body under the subwoofer would
                                              feel (patina feel --help)
     patina listen <song> [options]           a song in numbers and words: levels by
@@ -887,7 +890,7 @@ ENVIRONMENT:
     PATINA_LANES=N   --render runs its voice cards on N threads: the same samples,
                      sooner only where that many cores have nothing else to do
 
-Song format reference: the header of src/song.rs, and docs/songs.md.";
+Song format reference: patina songs, and the header of src/song.rs.";
 
 fn usage() -> String {
     USAGE
@@ -974,6 +977,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // note table, before/after and checks (src/tune)
     if args.get(1).map(String::as_str) == Some("tune") {
         return patina::tune::cli::cli(&args[2..]).map_err(Into::into);
+    }
+    // `patina songs`: how a song is written, for whoever has only the app
+    if args.get(1).map(String::as_str) == Some("songs") {
+        println!("{}", include_str!("../docs/songs.md").trim_end());
+        return Ok(());
+    }
+    // `patina join <x.song> --as lark`: one of several who write a song, with
+    // a file of its own or at the end of a pipe (src/live/join.rs)
+    if args.get(1).map(String::as_str) == Some("join") {
+        return patina::live::join::cli(&args[2..]).map_err(Into::into);
     }
     // `patina guitar-check ...`: objective checks of the modelled guitar
     // against published measurements (src/guitar/check.rs)

@@ -242,7 +242,7 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     let answered = NOTES.replace("C4 D4 E4 F4", "C4:2 E4:2");
     assert_eq!(room.text(), answered);
     let aside = room.songs[1].aside().remove(0);
-    assert_eq!((aside.who.as_str(), aside.why.as_str()), ("b.1", "a was there first"));
+    assert_eq!((aside.who.as_str(), aside.why.as_str()), ("b.1", "a was first"));
     // The person throws the answer back: the notes and the wish return
     let person = &mut room.songs[2];
     let answer = person.writers(11..20)[0].1;
@@ -260,12 +260,12 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     // Throwing it back was my own last change, and before that comes the wish
     room.songs[2].undo().unwrap();
     assert_eq!(room.songs[2].text(), answered);
-    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string())));
+    assert_eq!(room.songs[2].undo(), Err(Refused::Changed("a.1".to_string(), 11..20)));
     room.meet();
     // Once somebody has gone on with it, it stays
     change(&mut room.songs[0], "C4:2", "C4:3");
     room.meet();
-    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string())));
+    assert_eq!(room.songs[2].take_back(answer), Err(Refused::Changed("a.1".to_string(), 11..20)));
     // a takes back both, and b's answer from before can have its turn
     room.songs[0].undo().unwrap();
     room.songs[0].undo().unwrap();
@@ -336,7 +336,7 @@ fn undo_takes_back_my_own_and_nothing_else() {
     change(&mut room.songs[1], "E4", "G4");
     room.meet();
     // b has changed my last one: that stays, and is said once
-    assert_eq!(room.songs[0].undo(), Err(Refused::Changed("b.1".to_string())));
+    assert_eq!(room.songs[0].undo(), Err(Refused::Changed("b.1".to_string(), 19..21)));
     assert_eq!(room.text(), "bpm 120\ntrack bass\nG4:1 F4\n");
     room.songs[0].undo().unwrap();
     assert_eq!(room.text(), "bpm 120\ntrack bass\nG4:1 D4\n");
@@ -391,6 +391,74 @@ fn an_old_copy_saved_again_changes_nothing() {
         assert_eq!(room.songs[0].outside(&old), Ok(None));
         assert_eq!(room.songs[0].save(), Some(live.as_str()), "the file gets the song again");
     }
+}
+
+/// Two at one note, and one of them has only the file. They started from what it
+/// said last, and not from what it said for a moment, however alike the letters.
+#[test]
+fn whoever_writes_in_the_file_has_read_it_last() {
+    let with = |note: &str| BASS.replace("C4", note);
+    for between in ["E4", "C5", "C#4", "G#4:2 E4", "R"] {
+        let mut song = open("a.1", &with("A3"));
+        change(&mut song, "A3", between);
+        assert!(song.save().is_some());
+        song.undo().unwrap();
+        assert!(song.save().is_some());
+        song.outside(&with("C4")).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (BASS, 0), "{between}");
+    }
+    for now in ["A3", "Bb3", "A#3"] {
+        let mut song = open("a.1", BASS);
+        change(&mut song, "C4", now);
+        assert!(song.save().is_some());
+        let theirs = with("C6").replace("D4", "F4");
+        song.outside(&theirs).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (theirs.as_str(), 0), "{now}");
+    }
+}
+
+/// But whoever still has an older text takes nothing back, not even a step in the
+/// same drum row.
+#[test]
+fn an_old_copy_with_something_new_in_it_takes_nothing_back() {
+    for (text, theirs, mine, both) in [
+        ("BD=x...x...\n", "BD=x.o.x...\n", "BD=x...x.x.\n", "BD=x.o.x.x.\n"),
+        ("Bb3:1 D4\n", "Bb3:1 F#5\n", "C2:1 D4\n", "C2:1 F#5\n"),
+        ("C4\nD4\n", "C4\nG#4 A4 B4\n", "E4\nD4\n", "E4\nG#4 A4 B4\n"),
+    ] {
+        let [text, theirs, mine, both] = [text, theirs, mine, both].map(|end| format!("bpm 120\ntrack bass\n{end}"));
+        let mut song = open("a.1", &text);
+        song.edit(song.version(), &[splice(0, &text, &theirs)]).unwrap().unwrap();
+        assert!(song.save().is_some());
+        song.outside(&mine).unwrap().unwrap();
+        assert_eq!((song.text(), song.aside().len()), (both.as_str(), 0));
+    }
+}
+
+/// It was set aside because somebody else was first. Whoever saves it once more as
+/// it was wants it all the same, and takes nothing else back.
+#[test]
+fn what_was_set_aside_and_is_saved_again_is_made_again() {
+    let mut song = open("a.1", BASS);
+    for (old, new) in [("D4", "F4"), ("C4", "A3")] {
+        change(&mut song, old, new);
+        assert!(song.save().is_some());
+    }
+    let theirs = BASS.replace("C4", "C6");
+    song.outside(&theirs).unwrap().unwrap();
+    assert_eq!((song.text(), song.aside().len()), ("bpm 120\ntrack bass\nA3:1 F4\n", 1));
+    assert!(song.save().is_some());
+    song.outside(&theirs).unwrap().unwrap();
+    assert_eq!(song.text(), "bpm 120\ntrack bass\nC6:1 F4\n");
+    assert!(song.save().is_some());
+    // Once is enough
+    change(&mut song, "C6", "B3");
+    assert!(song.save().is_some());
+    assert_eq!(song.outside(&theirs), Ok(None));
+    assert_eq!(song.text(), "bpm 120\ntrack bass\nB3:1 F4\n");
+    // And they can go on from there
+    song.outside(&format!("{theirs}R:2\n")).unwrap().unwrap();
+    assert_eq!(song.text(), "bpm 120\ntrack bass\nB3:1 F4\nR:2\n");
 }
 
 /// The same idea as somebody else had for a moment: what was never in the
@@ -866,7 +934,7 @@ impl Session {
             Ok(Some(edit)) => edit,
             // (Only two words of one edit made again can end up in one place)
             Err(Refused::NotThere) if act != 5 => panic!("{act}: the old text isn't there"),
-            Ok(None) | Err(Refused::Changed(_) | Refused::Nothing | Refused::NotThere) => {
+            Ok(None) | Err(Refused::Changed(..) | Refused::Nothing | Refused::NotThere) => {
                 assert!(song.text() == before, "something changed though nothing was done");
                 return;
             }

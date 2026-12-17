@@ -178,6 +178,7 @@ fn dir_from(mac: bool, here: &Path, home: Option<PathBuf>) -> PathBuf {
 /// song (`beside` is the song's folder), right next to it, in `dir()`, or else
 /// the one built in.
 pub(crate) fn find(name: &str, beside: Option<&Path>) -> Result<String, String> {
+    crate::live::fence::lets(name)?;
     find_from(name, beside, &dir())
 }
 

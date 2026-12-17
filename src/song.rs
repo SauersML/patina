@@ -6540,7 +6540,9 @@ fn file_named(name: &str, folder: Option<&std::path::Path>) -> Result<String, St
         Some(rest) => rest.strip_suffix('"').ok_or_else(|| format!("{name}: no closing quote"))?,
         None => name,
     };
-    let beside = folder.map(|f| f.join(name)).filter(|p| p.exists());
+    crate::live::fence::lets(name)?;
+    // (behind the fence only the song's folder counts, even for what isn't there)
+    let beside = folder.map(|f| f.join(name)).filter(|p| crate::live::fence::is_up() || p.exists());
     Ok(beside.and_then(|p| Some(p.to_str()?.to_string())).unwrap_or_else(|| name.to_string()))
 }
 
