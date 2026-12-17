@@ -806,3 +806,48 @@ fn what_one_points_at_stays_under_the_pointer() {
         assert_eq!(player.view().top, whole.top);
     }
 }
+
+/// What somebody sings while the song plays is a thread where the voice is, and then it
+/// stands there: one line, one text for the song that plays, and one step takes it back.
+#[test]
+fn what_is_sung_stands_in_the_song() {
+    use crate::hum::ear::{Ear, Played};
+    const RATE: u32 = 24000;
+    let file = File::new("sung", SONG);
+    let mut player = Player::playing(file.page());
+    // C, D and E from the song's third second on: the take begins half a second before
+    let mut phase = 0.0f64;
+    let sample = |i: usize| {
+        let t = i as f64 / RATE as f64 - 0.5;
+        let key = [60.0, 62.0, 64.0].get((t / 0.5) as usize).copied().filter(|_| t >= 0.0 && t % 0.5 < 0.45);
+        let Some(key) = key else { return 0.0 };
+        phase += pyin_hz(key) / RATE as f64;
+        (1..6).map(|h| (std::f64::consts::TAU * h as f64 * phase).sin() / h as f64).sum::<f64>() as f32 * 0.2
+    };
+    let x: Vec<f32> = (0..(2.3 * RATE as f64) as usize).map(sample).collect();
+    let began = Instant::now();
+    player.page.is_sung(Ear::has_heard(x, RATE, began, 0.5), "keys");
+    player.page.booth.song_is_at(4.8);
+    player.frame(vec![]);
+    assert!(player.page.is_sung_to() && player.find("let V go").is_some());
+
+    let mut played = Played::new(24000.0);
+    played.block(began, Some(2.0));
+    (0..4 * RATE).for_each(|_| played.push((0.0, 0.0)));
+    player.page.booth.has_played(played);
+    // (tapped, it goes on until the next V)
+    player.press(Modifiers::NONE, Key::V);
+    assert!(player.page.is_sung_to());
+    player.press(Modifiers::NONE, Key::V);
+    player.page.is_written();
+    let text = SONG.replace("A4:1 R:1\n", "A4:1 R:1\n>6 C4:1 D4:1 E4:1\n");
+    assert_eq!(file.text(), text);
+    assert_eq!(player.line().said(), Some((text, None)));
+    assert_eq!(player.page.glow.len(), 3);
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), SONG);
+}
+
+fn pyin_hz(key: f64) -> f64 {
+    crate::tune::pyin::hz_of(100.0 * key)
+}

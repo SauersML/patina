@@ -16,11 +16,13 @@
 // end of the round stands at its start.
 
 pub mod cli;
+#[cfg(feature = "app")]
+pub mod ear;
 pub mod echo;
 pub mod hits;
 pub mod sung;
 
-use crate::hand::{Hand, Line, Tone};
+use crate::hand::{Hand, Tone};
 use crate::song::places::{By, Step, What};
 use crate::tune;
 use std::sync::Arc;
@@ -38,9 +40,8 @@ pub struct Take<'a> {
     pub late: f64,
 }
 
-/// The line that was written, and how it was sung.
+/// What was meant: the notes, for `Hand::write_line`.
 pub struct Heard {
-    pub line: Line,
     pub tones: Vec<Tone>,
     /// Seconds by which all of it was late: the next take is likely to be, too.
     pub late: f64,
@@ -80,8 +81,8 @@ impl Clock for Beats {
     }
 }
 
-/// Write what was sung under `track`. `row`: on a drum track, the drum that was pointed at.
-pub fn write(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<Heard, String> {
+/// The notes that were meant for `track`. `row`: on a drum track, the drum that was pointed at.
+pub fn hear(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<Heard, String> {
     let none = || format!("there is no track {track}");
     let (block, by) = (hand.block(track).ok_or_else(none)?, hand.player(track).ok_or_else(none)?);
     let clock = Beats(hand.song.clock.time_of.clone().ok_or("this song has no beats")?);
@@ -138,7 +139,7 @@ pub fn write(hand: &Hand, take: &Take, track: &str, row: Option<i32>) -> Result<
     if tones.is_empty() {
         return Err("there was no note in that".into());
     }
-    Ok(Heard { line: hand.write_line(track, &tones)?, tones, late: beats.late })
+    Ok(Heard { tones, late: beats.late })
 }
 
 /// What has a pitch in the song, but not the drums.
@@ -209,8 +210,9 @@ mod tests {
         let hand = Hand::read(song, None).unwrap();
         let secs = notes.last().map_or(1.0, |n| n.0 + n.1 + 0.3);
         let x = voice(notes, secs);
-        let heard = write(&hand, &Take { x: &x, rate: RATE, played: None, from, late: 0.0 }, track, None)?;
-        let line = heard.line.hand.text.lines().find(|line| line.starts_with('>'));
+        let heard = hear(&hand, &Take { x: &x, rate: RATE, played: None, from, late: 0.0 }, track, None)?;
+        let text = hand.write_line(track, &heard.tones)?.hand.text;
+        let line = text.lines().find(|line| line.starts_with('>'));
         Ok(line.unwrap_or("").to_string())
     }
 
@@ -236,7 +238,7 @@ mod tests {
     fn it_says_when_there_was_nothing() {
         let hand = Hand::read(SONG, None).unwrap();
         let silence = Take { x: &vec![0.0; RATE as usize], rate: RATE, played: None, from: 0.0, late: 0.0 };
-        assert!(write(&hand, &silence, "lead", None).err().is_some_and(|e| e.contains("no note")));
-        assert!(write(&hand, &silence, "nobody", None).err().is_some_and(|e| e.contains("no track")));
+        assert!(hear(&hand, &silence, "lead", None).err().is_some_and(|e| e.contains("no note")));
+        assert!(hear(&hand, &silence, "nobody", None).err().is_some_and(|e| e.contains("no track")));
     }
 }

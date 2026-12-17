@@ -206,6 +206,9 @@ fn room(played: &[Vec<f32>; 2], voice: &[f32], loud: f64, late: f64, rng: &mut R
     out
 }
 
+const LINES: usize = 40;
+const FEW: usize = 8;
+
 /// How the song is heard while somebody sings.
 #[derive(Clone, Copy, PartialEq)]
 enum Song {
@@ -217,16 +220,17 @@ enum Song {
 /// With a voice, from the sound to the line in the text.
 fn heard(how: Song) {
     match how {
-        Song::Headphones => println!("\nWith a voice, from the sound to the text (40 lines each)"),
+        Song::Headphones => println!("\nWith a voice, from the sound to the text ({LINES} lines each)"),
         Song::Loudspeakers(loud, out) => {
             println!("\nThe same, and the song from loudspeakers, {loud} dB over the voice{}", if out { ", taken out" } else { "" })
         }
     }
     println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", "singer", "notes", "right", "key off", "beat off", "missing", "invented");
+    let (mut sung_for, mut took) = (0.0, 0.0);
     for singer in &SINGERS {
         let mut rng = Rng::new(5);
         let (mut notes, mut right, mut key_off, mut beat_off, mut missing, mut invented) = (0, 0, 0, 0, 0, 0);
-        for _ in 0..40 {
+        for _ in 0..if how == Song::Headphones { LINES } else { FEW } {
             let piece = piece(&mut rng, 0.04);
             let sung = sing(&piece, singer, &mut rng);
             let from = Steady(piece.bpm).secs(15.0);
@@ -248,7 +252,11 @@ fn heard(how: Song) {
                 played = out.then_some(sides);
             }
             let played = played.as_ref().map(|sides| [sides[0].as_slice(), sides[1].as_slice()]);
-            let tones = match hum::write(&hand, &Take { x: &x, rate: RATE, played, from, late: 0.0 }, "lead", None) {
+            sung_for += x.len() as f64 / RATE as f64;
+            let clock = std::time::Instant::now();
+            let heard = hum::hear(&hand, &Take { x: &x, rate: RATE, played, from, late: 0.0 }, "lead", None);
+            took += clock.elapsed().as_secs_f64();
+            let tones = match heard {
                 Ok(heard) => heard.tones,
                 Err(why) => {
                     println!("  {why}");
@@ -274,6 +282,7 @@ fn heard(how: Song) {
         key_off += notes - right - beat_off - missing;
         println!("{:<8} {:>6} {:>6} {:>8} {:>8} {:>8} {:>9}", singer.name, notes, right, key_off, beat_off, missing, invented);
     }
+    println!("(ten seconds of singing are worked out in {:.2} s)", 10.0 * took / sung_for);
 }
 
 // ---- real mouths

@@ -353,7 +353,10 @@ impl Sound {
         let (mut seen, mut begun) = (None, false);
         output.device.build_output_stream(
             &config,
-            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+            move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                let time = info.timestamp();
+                let ahead = time.playback.duration_since(&time.callback).unwrap_or_default();
+                speaker.sounds_at(std::time::Instant::now() + ahead);
                 if !std::mem::replace(&mut begun, true) {
                     the_sound_goes_first();
                 }

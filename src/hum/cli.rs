@@ -1,7 +1,7 @@
 // `patina hum`: a take from a file becomes a line in a song, the same way as one that is
 // sung into the window.
 
-use super::{write, Take};
+use super::{hear, Take};
 use crate::drums::DrumVoice;
 use crate::hand::Hand;
 use crate::tune::desk;
@@ -60,10 +60,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 
     let take = crate::sampler::load_wav_stereo(wav)?;
     let x = crate::tune::mono_of(&take.left, &take.right);
-    let heard = write(&hand, &Take { x: &x, rate: take.rate, played: None, from, late }, track, drum)?;
-    heard.line.splices.iter().for_each(|s| println!("{}", s.new.trim()));
+    let heard = hear(&hand, &Take { x: &x, rate: take.rate, played: None, from, late }, track, drum)?;
+    let line = hand.write_line(track, &heard.tones)?;
+    line.splices.iter().for_each(|s| println!("{}", s.new.trim()));
     if print {
         return Ok(());
     }
-    desk::write(path, &heard.line.hand.text)
+    desk::write(path, &line.hand.text)
 }
