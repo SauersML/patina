@@ -1038,6 +1038,79 @@ fn space_starts_at_the_beginning_until_somebody_touches_the_song() {
     assert!(from(&player).is_some_and(|from| (from - (6.0 - BEFORE_BAR_S)).abs() < 1e-6), "it was clicked");
 }
 
+/// A lane's picture stays as long as it is what painting it anew would give: with a note in
+/// the hand, after a change, in another tempo, and if only the lines have moved.
+#[test]
+fn a_picture_that_stays_is_as_if_painted_anew() {
+    let file = File::new("pictures", SONG);
+    let mut player = Player::new(&file);
+    let meshes = |player: &mut Player| -> Vec<Shape> {
+        let shapes = player.frame(vec![]).shapes.into_iter().map(|clipped| clipped.shape);
+        shapes.filter(|shape| matches!(shape, Shape::Mesh(_))).collect()
+    };
+    let same = |player: &mut Player, when: &str| {
+        player.page.glow.clear();
+        std::thread::sleep(COOLS_EVERY);
+        player.frame(vec![]);
+        let kept = meshes(player);
+        player.page.pictures = None;
+        assert!(kept == meshes(player), "{when}");
+    };
+    same(&mut player, "from afar");
+    let at = player.note(18.0, 69.0).center();
+    player.frame(vec![Event::PointerMoved(at)]);
+    same(&mut player, "close up");
+
+    let beat = player.page.score.bands.iter().position(|band| band.drums).unwrap();
+    let drums = |player: &Player| {
+        let lane = player.page.pictures.as_ref().unwrap().lanes[beat].as_ref().expect("the drums aren't in view");
+        (Arc::clone(&lane.copper), Arc::clone(&lane.notes))
+    };
+    let before = drums(&player);
+    let by = player.up(3.0);
+    player.take(at, by);
+    let after = drums(&player);
+    assert!(Arc::ptr_eq(&before.0, &after.0) && Arc::ptr_eq(&before.1, &after.1), "the drums were painted again");
+    same(&mut player, "in the hand");
+    player.button(at + by, false);
+    assert_ne!(file.text(), SONG);
+    same(&mut player, "let go");
+    for (when, text) in [
+        ("another tempo", file.text().replace("bpm 120", "bpm 90")),
+        ("the lines have moved", file.text().replace("bpm 120", "bpm 90\n# a remark")),
+    ] {
+        file.write(&text);
+        player.look();
+        same(&mut player, when);
+    }
+}
+
+/// The hand's light over a picture is what painting in that light gives.
+#[test]
+fn the_light_of_a_hand_comes_over_a_picture() {
+    let file = File::new("light", SONG);
+    let mut player = Player::new(&file);
+    let at = player.note(18.0, 69.0).center();
+    let (view, bands) = (player.view(), &player.page.score.bands);
+    let lane = bands.iter().position(|band| !band.drums).unwrap();
+    let lamps = [Lamp { at, reach: 190.0, color: WARM, strength: 0.3 }];
+    let painted = |lamps: &[Lamp]| {
+        let mut mesh = Mesh::default();
+        let edges = Edges::of(&view, &bands[lane], lane);
+        paint::band(&mut mesh, &view, &Light { screen: view.field, lamps }, &edges, lane);
+        Arc::new(mesh)
+    };
+    let (dark, bright) = (painted(&[]), painted(&lamps));
+    let over = paint::lit(&dark, &Light { screen: view.field, lamps: &lamps });
+    let far = |a: &Mesh, b: &Mesh| {
+        let colors = a.vertices.iter().zip(&b.vertices).flat_map(|(a, b)| a.color.to_array().into_iter().zip(b.color.to_array()));
+        colors.map(|(a, b)| a.abs_diff(b)).max().unwrap()
+    };
+    assert!(far(&dark, &bright) > 20, "the light does nothing");
+    assert!(far(&over, &bright) <= 2, "{}", far(&over, &bright));
+    assert!(Arc::ptr_eq(&dark, &paint::lit(&dark, &Light { screen: view.field, lamps: &[] })));
+}
+
 /// How long a frame takes in a long song, from afar and close up: after a change, with
 /// nothing new, and with a note in the hand. And what the graphics card gets from it.
 #[test]
@@ -1137,7 +1210,10 @@ fn how_long_a_frame_takes() {
         }
         told("nothing new", still);
         told("for the card, in every frame", card);
-        println!("  {corners} corners");
+        let lanes = || player.page.pictures.iter().flat_map(|pictures| pictures.lanes.iter().flatten());
+        let copper: usize = lanes().map(|lane| lane.copper.vertices.len()).sum();
+        let notes: usize = lanes().map(|lane| lane.notes.vertices.len()).sum();
+        println!("  {corners} corners, {copper} of them copper and {notes} notes");
 
         for (name, along, nearer) in [("it goes along", 8.0 / near.zoom, 0.0), ("it goes closer", 0.0, 0.01)] {
             let go = |i: usize| {
