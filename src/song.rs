@@ -5390,10 +5390,10 @@ fn lane_param(channel: u16, name: &str, instruments: &[crate::physical::Instrume
         Some(s) => format!("unknown parameter '{name}': {}", s.knob_names()),
         None => format!("unknown parameter '{name}'"),
     })?;
-    // (the panel's voice knobs turn nothing on a synth track but its gate)
+    // (the panel's voice knobs turn nothing on a synth track but its gate and the shape of its glides)
     let panel = param.macro_slot().is_none() && param.apply_to_params(&mut ParamValues::default(), param.range().0);
     match synth {
-        Some(s) if panel && !matches!(param, Param::Attack | Param::Release) => {
+        Some(s) if panel && !matches!(param, Param::Attack | Param::Release | Param::BendCurve) => {
             Err(format!("'{name}' is a knob of the panel's synth, which this track doesn't play: {}", s.knob_names()))
         }
         _ => Ok(param),

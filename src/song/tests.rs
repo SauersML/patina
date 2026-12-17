@@ -4979,6 +4979,23 @@ fn a_synth_track_says_what_it_cannot_do() {
     assert!(song.warnings[0].contains("push goes from 0 to 16"), "{:?}", song.warnings);
 }
 
+/// `bend_curve` shapes a glide on a `synth` block too: the earlier it is up, the more often
+/// the sine turns on the way.
+#[test]
+fn a_synth_blocks_glide_has_its_curve() {
+    let turns = |curve: &str| {
+        let song = format!(
+            "bpm 60\nsynth glider\nout = sine(pitch)\ntrack a synth=glider\nR:1 C4:2>C5\nautomate a.bend_curve\n{curve}\n"
+        );
+        let song = parse_song(&song).unwrap();
+        let frames = render_offline_threads(&song, 48000.0, None, 1).skip(48000).take(2 * 48000);
+        let left: Vec<f32> = frames.map(|(l, _)| l).collect();
+        left.windows(2).filter(|x| x[0] < 0.0 && x[1] >= 0.0).count()
+    };
+    let [late, straight, early] = ["-0.8", "0", "0.8"].map(turns);
+    assert!(late + 30 < straight && straight + 30 < early, "{late} {straight} {early}");
+}
+
 /// Rendered ahead on a thread of its own or at the desk, a synth that reads
 /// the beat plays the same samples, through a tempo that moves.
 #[test]

@@ -33,13 +33,14 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 | `\|` | a bar line, for the reader |
 
 `automate TRACK.bend_curve` (−1 to 1) shapes glides: 0 is straight, positive moves
-early and settles, negative falls late. Synth, vox, sampler and instrument tracks
-glide.
+early and settles, negative falls late. Synth tracks glide, also those that play a
+`synth` block of your own, and so do vox, sampler and instrument tracks.
 
 `automate TRACK.glide` (seconds per octave, 0 is off) slides each note of a synth
 track in from the track's last one, and the notes of a chord start in tune. With
 `glide_from=any` on the track line the slide starts from the last note of any synth
 track, and the first note of a chord slides too: `songs/last-warm-room.song`.
+A `synth` block has a setting of its own for that, `glide = 60ms`.
 
 ## Phrases
 
