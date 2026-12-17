@@ -38,7 +38,7 @@ filter_release 0.3
 vel_filter 1.6
 
 # Amplifier
-attack 0.008
+attack 0.020
 decay 0.5
 sustain 1
 release 0.12
