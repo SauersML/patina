@@ -26,7 +26,7 @@ pub(super) type Change = (Range<usize>, String);
 const MOST: usize = 400;
 
 /// Part of a number or a name. `C4:1@0.5` is three of them.
-fn letter(c: char) -> bool {
+pub(super) fn letter(c: char) -> bool {
     !c.is_whitespace() && !"()[]{}<>|:=,@".contains(c)
 }
 
@@ -38,6 +38,11 @@ pub(super) fn in_word(c: char) -> bool {
 /// What comes before a note's length, its velocity and where it glides to.
 pub(super) const MARKS: [char; 3] = [':', '@', '>'];
 
+/// Whether this is a rest, whatever is behind it.
+pub(super) fn is_rest(note: &str) -> bool {
+    matches!(note.split(MARKS).next(), Some("R" | "r" | "."))
+}
+
 /// This part of the text with the rest of the words it begins and ends in.
 pub(super) fn around(text: &str, at: Range<usize>) -> Range<usize> {
     let behind = &text[at.end..];
@@ -45,8 +50,8 @@ pub(super) fn around(text: &str, at: Range<usize>) -> Range<usize> {
 }
 
 /// The word at this place, if it is none that a song can have. It comes with what it
-/// leans on: the bracket before it, the space where a length has no note, and what is
-/// behind a mark that says nothing.
+/// leans on: the bracket before it, the space where a length or a glide has no note, what is
+/// behind a mark that says nothing, and the rest of its chord.
 pub(super) fn broken(text: &str, at: usize) -> Option<Range<usize>> {
     let place = around(text, at..at);
     let word = &text[place.clone()];
@@ -54,11 +59,29 @@ pub(super) fn broken(text: &str, at: usize) -> Option<Range<usize>> {
         return None;
     }
     let before = text[..place.start].chars().next_back();
-    let leans = before.filter(|c| ")}".contains(*c) || word.starts_with([':', '@']));
+    let leans = before.filter(|c| ")}".contains(*c) || word.starts_with(MARKS));
     let behind = text[place.end..].chars().next().filter(|_| word.ends_with(MARKS));
     let len = |c: Option<char>| c.map_or(0, char::len_utf8);
     let meet = text[..at].ends_with(letter) && text[at..].starts_with(letter) && !steps(text, &(at..at), "");
-    (meet || !whole(before, word)).then(|| place.start - len(leans)..place.end + len(behind))
+    if meet || !whole(before, word) {
+        return Some(place.start - len(leans)..place.end + len(behind));
+    }
+    odd_chord(text, place)
+}
+
+/// The chord that this word belongs to, if it can't be one: a note in it glides and all of it
+/// does too, or nothing is in it that could have a length or a glide.
+fn odd_chord(text: &str, word: Range<usize>) -> Option<Range<usize>> {
+    let top = text[..word.start].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[word.end..].find('\n').map_or(text.len(), |i| word.end + i);
+    let mut opens = text[top..end].match_indices('[').map(|(i, _)| top + i).take_while(|open| *open < word.end);
+    opens.find_map(|open| {
+        let close = open + 1 + text[open + 1..end].find(['[', ']'])?;
+        let to = around(text, close..close).end;
+        let (notes, end) = (&text[open + 1..close], text[close..to].strip_prefix(']')?);
+        let odd = notes.contains('>') && end.contains('>') || notes.trim().is_empty() && end.starts_with(MARKS);
+        (word.start < to && odd).then_some(open..to)
+    })
 }
 
 /// What stands there now instead of `old`, without the space around it if that had none.
@@ -90,24 +113,24 @@ fn whole(before: Option<char>, word: &str) -> bool {
     if word.contains('|') {
         return false;
     }
-    let rest = |note: &str| matches!(note.split(MARKS).next(), Some("R" | "r" | "."));
     if word.contains(['[', ']']) {
         let (note, end) = word.split_once(']').unwrap_or((word, ""));
         let note = note.strip_prefix('[').unwrap_or(note);
-        return !(note.contains(['[', ':', '@']) || note.starts_with('>') || rest(note))
+        return !(note.contains(['[', ':', '@']) || note.starts_with('>') || is_rest(note))
             && once(note)
             && (end.is_empty() || end.starts_with(MARKS) && !end.contains(['[', ']']) && once(end));
     }
     let jump = word.starts_with('>') && (word.contains([':', '@']) || word[1..].starts_with(['+', '-']));
-    let note = !word.starts_with([':', '@']) && !jump && !(rest(word) && word.contains('>'));
+    let note = !word.starts_with([':', '@']) && !jump && !(is_rest(word) && word.contains('>'));
     once(word) && (note || before == Some('}'))
 }
 
 /// Whether there is at most one of each mark, in their order, and something behind each.
 fn once(word: &str) -> bool {
+    let nothing = word.ends_with(MARKS) || word.as_bytes().windows(2).any(|two| two.iter().all(|b| b":@>".contains(b)));
     let late = word.find('@').zip(word.find(':')).is_some_and(|(at, colon)| at < colon);
-    let to_rest = word.split_once('>').is_some_and(|(_, to)| matches!(to.split(MARKS).next(), Some("R" | "r" | ".")));
-    MARKS.iter().all(|c| word.matches(*c).count() < 2) && !late && !to_rest && !word.ends_with(MARKS)
+    let to_rest = word.split_once('>').is_some_and(|(_, to)| is_rest(to));
+    MARKS.iter().all(|c| word.matches(*c).count() < 2) && !late && !to_rest && !nothing
 }
 
 /// How many round and square brackets more this opens than what stood there.
@@ -148,6 +171,7 @@ pub(super) fn changes(text: &str, splices: &[Splice]) -> Option<Vec<Change>> {
             // A word I have broken is all mine, or belongs to one change with the next
             let start = all[..i].iter().fold(from, |at, (range, new)| at + new.len() - range.len());
             let (over, under) = overhang(&then, start..start + left + all[i].1.len() + right);
+            let under = under.max(glide(text, from..to, &all[i]));
             from -= over.min(from - last);
             to += under.min(next - to);
         }
@@ -196,6 +220,24 @@ fn overhang(text: &str, own: Range<usize>) -> (usize, usize) {
     (over, under)
 }
 
+/// So much behind a change says something else now, and belongs to it: a note has become what
+/// another one glides to, or the other way round, a glide has lost its note and is a jump, or
+/// a jump has got one.
+/// (`at` is the change as far as it has grown.)
+fn glide(text: &str, at: Range<usize>, (range, new): &Change) -> usize {
+    let (old, rest) = (&text[at.clone()], &text[at.end..]);
+    let new = [&text[at.start..range.start], new.as_str(), &text[range.end..at.end]].concat();
+    let goes_to = rest.len() - rest.trim_start_matches(letter).len();
+    if goes_to > 0 && old.ends_with('>') != new.ends_with('>') {
+        return goes_to;
+    }
+    let behind = |s: &str| if s.is_empty() { text[..at.start].ends_with(in_word) } else { s.ends_with(in_word) };
+    if rest.starts_with('>') && behind(old) != behind(&new) {
+        return rest.len() - rest.trim_start_matches(in_word).len();
+    }
+    0
+}
+
 /// Whether this makes or undoes one end of a chord, and the other end is on the same
 /// line. Whoever does that claims all the chord: a rest or a jump can't be in one.
 fn half_a_chord(text: &str, (range, new): &Change, next: usize) -> bool {
@@ -232,6 +274,15 @@ fn growth(text: &str, range: &Range<usize>, new: &str) -> (usize, usize) {
     let mut right = 0;
     if is_letter(first("")) && (is_letter(last(old)) || is_letter(last(new))) {
         right = after.len() - after.trim_start_matches(letter).len();
+    }
+    if left == 0 && new.starts_with(MARKS) && before.ends_with(in_word) {
+        // A length, or where it glides: that goes behind its note, or is one change with it
+        if old.is_empty() && right == 0 {
+            return (0, 0);
+        }
+        if !old.starts_with(MARKS) {
+            return (before.len() - before.trim_end_matches(in_word).len(), right);
+        }
     }
     let comes_or_goes = old.is_empty() || new.is_empty();
     let sides = (before.bytes().next_back(), after.bytes().next());
@@ -360,8 +411,9 @@ fn in_common(a: &[&str], b: &[&str]) -> usize {
 
 /// `old` was replaced by `new`: what the word at this byte is there, and whether that is
 /// sure. If the word or its whole line went, or it is a step of a row that isn't as long
-/// any more, this is only near it.
-pub(super) fn became(old: &str, new: &str, at: usize) -> (Range<usize>, bool) {
+/// any more, this is only near it. A note may be in a chord now, and then this is all of the
+/// chord, or its `own` place in it, if others are in there that weren't new.
+pub(super) fn became(old: &str, new: &str, at: usize, own: bool) -> (Range<usize>, bool) {
     let (a, b) = (lines(old), lines(new));
     let i = old.bytes().take(at).filter(|b| *b == b'\n').count();
     let hunks = compare(&a, &b);
@@ -382,12 +434,12 @@ pub(super) fn became(old: &str, new: &str, at: usize) -> (Range<usize>, bool) {
         }
     };
     let (at, start) = (at - length(&a[..i]), length(&b[..j]));
-    let (word, sure) = word_became(a[i], b[j], at);
+    let (word, sure) = word_became(a[i], b[j], at, own);
     (start + word.start..start + word.end, sure)
 }
 
 /// The same inside a line.
-fn word_became(old: &str, new: &str, at: usize) -> (Range<usize>, bool) {
+fn word_became(old: &str, new: &str, at: usize, own: bool) -> (Range<usize>, bool) {
     let (a, b) = (words(old), words(new));
     let (mut i, mut start) = (0, 0);
     while start + a[i].len() <= at {
@@ -409,7 +461,11 @@ fn word_became(old: &str, new: &str, at: usize) -> (Range<usize>, bool) {
     if open_chords(&b[..j].concat()) > open_chords(&a[..i].concat()) {
         let open = b[..j].iter().rposition(|word| *word == "[").unwrap_or(j);
         let close = b[j..].iter().position(|word| *word == "]").map_or(j, |n| j + n);
-        return (length(&b[..open])..length(&b[..=close]), a[i].starts_with(letter));
+        let came = |k: usize| hunks.iter().any(|(_, y)| y.contains(&k));
+        let others = close == j || (open..close).any(|k| k != j && b[k].starts_with(letter) && !came(k));
+        if !own || !others {
+            return (length(&b[..open])..length(&b[..=close]), a[i].starts_with(letter));
+        }
     }
     let row = start..start + a[i].len();
     if steps(old, &row, a[i]) {
