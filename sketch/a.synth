@@ -1,0 +1,18 @@
+synth NAME                    # wind that falls into step, and is a choir
+  together = 1 0..1           # 0 is wind, 1 a choir
+  wake  = 2.5s 0.02s..30s     # how long a new note takes to fall into step
+  mouth = 0.6 0..1            # from oo to ah
+  rise  = clamp(t/wake, 0, 1)
+  ease  = rise*rise*(3 - 2*rise)
+  when(n)  = clamp(1.25*together*ease - 0.25*rand(n), 0, 1)
+  shake(n) = path(when(n), 6, 0.012)*noise(t*pitch*1.37 + 50*rand(n + 20), n)
+  sway(n)  = 0.007*when(n)*sine(t*(4.8hz + 1.4hz*rand(n + 80)) + rand(n + 100))
+  tune(n)  = 1 + 0.006*(rand(n + 40) - 0.5) + 0.0035*noise(t*0.8hz, n + 60) + sway(n)
+  singer(n) = saw(pitch*tune(n), shake(n))
+  low  = max(path(mouth, 330hz, 640hz), pitch)
+  throat(x, size) = bandpass(x, low*size, 5) + 0.6*bandpass(x, path(mouth, 720hz, 1100hz)*size, 8)
+    + 0.4*bandpass(x, 2600hz*size, 12) + 0.3*bandpass(x, 3100hz*size, 14) + 0.3*lowpass(x, pitch)
+  group(g) = throat(sum(3, singer(i + 3*g)), 0.86 + 0.07*g) | pan(0.7*(g - 2))
+  out = sum(3, group(i))
+  attack = 250ms
+  release = 900ms

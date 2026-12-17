@@ -1,0 +1,43 @@
+name: lab
+
+# Sketches of a new instrument, rendered and measured. Lives on lab/** only and is never merged.
+on:
+  push:
+    branches: ["lab/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ears:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q numpy scipy soundfile
+      - uses: actions/cache@v4
+        id: bin
+        with:
+          path: ~/bin
+          key: sketch-bounce-${{ hashFiles('src/**', 'patches/**', 'examples/**', 'Cargo.toml', 'Cargo.lock', 'build.rs') }}
+      - if: steps.bin.outputs.cache-hit != 'true'
+        run: |
+          cargo build --release --no-default-features --example bounce
+          mkdir -p ~/bin && cp target/release/examples/bounce ~/bin/
+      - name: Render and measure
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/py/bin/python" sketch/bench.py ~/bin/bounce sketch out 2>&1 | tee table.txt
+          exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: table, path: table.txt, retention-days: 5 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: wavs, path: out/, retention-days: 5 }
