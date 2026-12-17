@@ -15,7 +15,7 @@
 
 use crate::patch::{BUILT_IN, FACTORY};
 use crate::render::{render_with, RenderOptions};
-use crate::song::{note_from_text, params_from_patch, parse_song_text, PARAM_DEFS};
+use crate::song::{note_from_text, params_from_patch, parse_song_text, patch_lines, Param, PARAM_DEFS};
 
 pub const USAGE: &str = "\
 patina patches                          every patch, by family
@@ -102,6 +102,11 @@ fn matches(card: &Card, words: &[String]) -> bool {
     words.iter().all(|w| all.contains(&w.to_lowercase()))
 }
 
+/// What a patch's lines say about `param`: the last one counts.
+fn last(lines: &[(Param, f32)], param: Param) -> Option<f32> {
+    lines.iter().rev().find(|(p, _)| *p == param).map(|(_, value)| *value)
+}
+
 /// The phrase as a song. A track's patch leaves the shared half (level,
 /// echo, chorus, reverb, tape) to the song, so that half goes on a `set` line:
 /// what the panel has, the patch over Init, wherever a song starts otherwise
@@ -112,11 +117,12 @@ fn phrase_song(card: &Card, text: &str) -> Result<String, String> {
     let bpm = head.next().ok_or("no tempo")?;
     let gate = head.find_map(|o| o.strip_prefix("gate=")).unwrap_or("0.92");
     let init = built_in("init").ok_or("no Init in the bank")?;
-    let (song, panel) = (params_from_patch("")?, params_from_patch(&format!("{init}\n{text}"))?);
+    let (start, panel) = (params_from_patch("")?, patch_lines(&format!("{init}\n{text}"))?);
     let shared = PARAM_DEFS.iter().filter(|d| !d.param.reaches_track(1));
     let set: Vec<String> = shared
-        .filter(|d| d.param.read(&panel) != d.param.read(&song))
-        .filter_map(|d| Some(format!("{}={}", d.name, d.param.read(&panel)?)))
+        .filter_map(|d| Some((d, last(&panel, d.param)?)))
+        .filter(|(d, value)| d.param.read(&start) != Some(*value))
+        .map(|(d, value)| format!("{}={value}", d.name))
         .collect();
     Ok(format!(
         "# {}: {}\nbpm {bpm}\ngate {gate}\ntail 3\nset {}\ntrack it patch={} vel=0.8\n{notes}\n",
@@ -239,7 +245,6 @@ pub fn cli(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::song::patch_lines;
 
     /// Every card is complete, its name is its file's, and its phrase is a
     /// song that stays inside the keys it names.
@@ -294,16 +299,22 @@ mod tests {
         for (c, text) in library() {
             let song = phrase_song(&c, text).unwrap();
             let set = song.lines().find_map(|l| l.strip_prefix("set ")).unwrap();
-            let shared = params_from_patch(&set.replace(' ', "\n").replace('=', " ")).unwrap();
-            let track = params_from_patch(text).unwrap();
-            let panel = params_from_patch(&format!("{init}\n{text}")).unwrap();
+            let set = patch_lines(&set.replace(' ', "\n").replace('=', " ")).unwrap();
+            let (start, track) = (params_from_patch("").unwrap(), params_from_patch(text).unwrap());
+            let all = format!("{init}\n{text}");
+            let (lines, panel) = (patch_lines(&all).unwrap(), params_from_patch(&all).unwrap());
             // What can't be read back would pass unseen, and miss the `set` line
             for (param, _) in patch_lines(text).unwrap() {
                 assert!(param.read(&panel).is_some(), "{} names {}", c.id, param.name());
             }
             for def in PARAM_DEFS {
-                let song = if def.param.reaches_track(1) { &track } else { &shared };
-                assert_eq!(def.param.read(song), def.param.read(&panel), "{}: {}", c.id, def.name);
+                let (song, panel) = if def.param.reaches_track(1) {
+                    (def.param.read(&track), def.param.read(&panel))
+                } else {
+                    let start = def.param.read(&start);
+                    (last(&set, def.param).or(start), last(&lines, def.param).or(start))
+                };
+                assert_eq!(song, panel, "{}: {}", c.id, def.name);
             }
         }
     }
