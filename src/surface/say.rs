@@ -922,4 +922,82 @@ mod tests {
             assert_eq!((flag.band.as_deref(), flag.span), (track, span), "{line} above {above}");
         }
     }
+
+    /// What a change costs the window when ten wishes are done and much has been written.
+    #[test]
+    #[ignore = "a clock"]
+    fn how_long_ten_answers_take() {
+        let song = std::fs::read_to_string("songs/one-note-at-a-time.song").unwrap();
+        assert!(song.ends_with('\n'));
+        let file = File::new("clock", &song);
+        let mut player = Player::new(&file);
+        let change = |player: &Player, at: usize, old: &str, new: &str| {
+            let (house, splice) = (&player.page.house, Splice { at, old: old.to_string(), new: new.to_string() });
+            house.edit(house.version(), &[splice]).unwrap().expect("nothing has changed");
+        };
+        let wishes: Vec<String> = (1..=10).map(|bar| format!("#? {bar} softer\n")).collect();
+        change(&player, song.len(), "", &wishes.concat());
+        player.look();
+        for (k, wish) in wishes.iter().enumerate() {
+            let at = player.page.hand.text.find(wish.as_str()).unwrap();
+            change(&player, at, wish, &format!("# softer now: {k}\n"));
+            player.look();
+        }
+
+        // One letter after the other in what the song says about itself
+        let (mut letters, mut begins): (Vec<(usize, char)>, usize) = (Vec::new(), 0);
+        for line in song.split_inclusive('\n') {
+            let small = line.char_indices().filter(|(_, c)| line.starts_with("# ") && c.is_ascii_lowercase());
+            letters.extend(small.map(|(at, c)| (begins + at, c)));
+            begins += line.len();
+        }
+        let mut turn = 0;
+        let mut write = |player: &Player| {
+            let k = turn % letters.len();
+            let (at, old) = letters[k];
+            let new = if old == 'z' { 'a' } else { (old as u8 + 1) as char };
+            change(player, at, &old.to_string(), &new.to_string());
+            (letters[k].1, turn) = (new, turn + 1);
+        };
+        for all in [100, 1000, 10000] {
+            while player.page.house.version() < all {
+                write(&player);
+            }
+            while player.page.looked != player.page.house.version() {
+                std::thread::sleep(Duration::from_millis(1));
+                player.frame(vec![]);
+            }
+            let mut frames = |player: &mut Player| {
+                let mut took = Vec::new();
+                for _ in 0..100 {
+                    write(player);
+                    while player.page.looked != player.page.house.version() {
+                        std::thread::sleep(Duration::from_millis(1));
+                        let start = Instant::now();
+                        player.frame(vec![]);
+                        let time = start.elapsed().as_secs_f64() * 1e3;
+                        if player.page.looked == player.page.house.version() {
+                            took.push(time);
+                        }
+                    }
+                }
+                took.sort_by(f64::total_cmp);
+                (took[took.len() / 2], took[took.len() - 1])
+            };
+            let answers = &player.page.saying.answers;
+            assert!(answers.len() == 10 && answers.iter().all(|answer| answer.stands));
+            let start = Instant::now();
+            for answer in answers {
+                assert!(std::hint::black_box(player.page.house.can_take_back(answer.edit)));
+            }
+            let asked = start.elapsed().as_secs_f64() * 1e3;
+            let with = frames(&mut player);
+            let answers = std::mem::take(&mut player.page.saying.answers);
+            let without = frames(&mut player);
+            player.page.saying.answers = answers;
+            println!("{all} changes, ten answers: {asked:.3} ms to ask for them");
+            println!("  a frame with a change: {:.2} ms, at most {:.2}", with.0, with.1);
+            println!("  the same with no answers: {:.2} ms, at most {:.2}", without.0, without.1);
+        }
+    }
 }
