@@ -325,6 +325,11 @@ impl Line {
         let Wish { what: What::Song(song), place } = self.0.asked.lock().wish.take()? else { return None };
         Some((*song, place.second()))
     }
+    /// The text that was said, once, and the second to play it from.
+    pub(crate) fn said(&self) -> Option<(String, Option<f64>)> {
+        let Wish { what: What::Text(text), place } = self.0.asked.lock().wish.take()? else { return None };
+        Some((text, place.second()))
+    }
     pub(crate) fn say_became(&self, answer: Result<(), String>) {
         self.0.asked.lock().answer = Some(answer);
     }
@@ -355,7 +360,7 @@ pub fn look(path: &str) -> Seen {
     Seen { stamp: stamp(path), text: std::fs::read(path).ok() }
 }
 
-fn stamp(path: &str) -> Option<(SystemTime, u64)> {
+pub(crate) fn stamp(path: &str) -> Option<(SystemTime, u64)> {
     let about = std::fs::metadata(path).ok()?;
     Some((about.modified().ok()?, about.len()))
 }
