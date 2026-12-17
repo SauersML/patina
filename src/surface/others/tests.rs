@@ -446,6 +446,57 @@ fn what_stays_is_said_at_its_note() {
     assert!(room.look(0.1 + STAYS + FADES).words.is_empty());
 }
 
+/// It is said as long as a name stands, but doesn't go from under the pointer. It is not
+/// said again for the same save, and it goes at once when there is nothing to choose.
+#[test]
+fn what_a_save_did_not_know_is_said_for_a_while() {
+    let mut room = Room::new("ada.1", SONG);
+    let edit = room.change(1, "C5:4", "G5:4");
+    room.talk();
+    let at = room.songs[0].text().find("G5:4").unwrap();
+    let stays = [Stays { makers: vec!["wren.1".into()], edits: vec![edit], at: vec![at..at + 4] }];
+    let says = format!("Wren's bar 2 stays: the file's save still had the old one. {} brings the old one back.", say::BACK);
+    let stand_by = |room: &mut Room, stays: &[Stays], is_new| room.others.stand_by(stays, is_new, &room.hand, &room.score);
+    let is_said = |room: &mut Room, now: f64| room.look(now).said().contains(&says.as_str());
+
+    stand_by(&mut room, &stays, true);
+    assert!(is_said(&mut room, 0.0));
+    let r = room.others.stood[0].seen.unwrap();
+    assert!(gap(r, room.note(4.0)) < 80.0, "{r:?}");
+    assert_eq!((room.others.stays_at(r.center()), room.others.stays_at(room.note(4.0).center())), (Some(vec![edit]), None));
+    stand_by(&mut room, &stays, false);
+    assert!(is_said(&mut room, 0.5 * STAYS));
+    assert!(!is_said(&mut room, 0.1 + STAYS + FADES));
+    stand_by(&mut room, &stays, false);
+    assert!(!is_said(&mut room, 0.2 + STAYS + FADES), "once more for the same save");
+
+    stand_by(&mut room, &stays, true);
+    assert!(is_said(&mut room, 100.0));
+    room.others.pointer = Some(room.others.stood[0].seen.unwrap().center());
+    for second in 1..30 {
+        assert!(is_said(&mut room, 100.0 + second as f64), "gone after {second}");
+    }
+    stand_by(&mut room, &[], false);
+    assert!(!is_said(&mut room, 130.0));
+}
+
+#[test]
+fn what_stays_is_named_by_its_bars() {
+    let hand = Hand::read("bpm 120\ntrack a patch=init\n(C4:1)x16\nD4:4 E4:4\n", None).unwrap();
+    let place = |words: &str| {
+        let at = hand.text.find(words).unwrap();
+        at..at + words.len()
+    };
+    let says = |at: &[Range<usize>]| what_stays(at, &hand).split(". ").next().unwrap().to_string();
+    let (one, more) = ("the file's save still had the old one", "the file's save still had the old ones");
+    assert_eq!(says(&[place("E4:4")]), format!(" bar 6 stays: {one}"));
+    assert_eq!(says(&[place("E4:4"), place("C4")]), format!(" bars 1-4 and 6 stay: {more}"));
+    // (something went from there)
+    let gone = place("E4:4").start;
+    assert_eq!(says(&[gone..gone]), format!(" bar 6 stays: {one}"));
+    assert_eq!(says(&[place("patch")]), " change stays: the file's save didn't have it");
+}
+
 #[test]
 fn what_is_gone_leaves_its_outline() {
     let mut room = Room::new("zoe.1", SONG);
