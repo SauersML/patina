@@ -1,0 +1,351 @@
+# Lab only, not for main (macos-14): one Mac that stays for the night and films what stands on lab/render-rocket-orders.
+name: lab shop macos-14
+on:
+  push:
+    branches: ["lab/render-rocket-shop-macos-14"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: lab-shop-macos-14
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  bundle:
+    runs-on: macos-14
+    timeout-minutes: 335
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # (also so that never two of them have the wire's key in use)
+      - name: Whose work it is
+        id: claim
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash lab/claim.sh
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.claim.outputs.mine == 'yes'
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        if: steps.claim.outputs.mine == 'yes'
+        with:
+          key: bundle-and-app
+          save-if: "false"
+      - name: A sound output, and the tools
+        if: steps.claim.outputs.mine == 'yes'
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cp lab/shop.py "$RUNNER_TEMP/tools/"
+          bash lab/sound.sh "$RUNNER_TEMP/tools"
+          python3 -m venv "$RUNNER_TEMP/tools/py"
+          "$RUNNER_TEMP/tools/py/bin/pip" install --quiet numpy pillow cryptography
+          defaults -currentHost write com.apple.screensaver idleTime 0
+          nohup caffeinate -dimsu > /dev/null 2>&1 &
+      # (only for the film with real players; the folder is never put up)
+      - name: The wire's key
+        if: steps.claim.outputs.mine == 'yes'
+        env:
+          WIRE: ${{ secrets.WIRE_WINDOW }}
+        run: umask 077 && mkdir -p "$RUNNER_TEMP/wire" && printf %s "$WIRE" > "$RUNNER_TEMP/wire/key"
+      - name: Round 1
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 1
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-1
+          path: ${{ runner.temp }}/up/1
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 2
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 2
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-2
+          path: ${{ runner.temp }}/up/2
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 3
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 3
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-3
+          path: ${{ runner.temp }}/up/3
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 4
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-4
+          path: ${{ runner.temp }}/up/4
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 5
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 5
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-5
+          path: ${{ runner.temp }}/up/5
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 6
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 6
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-6
+          path: ${{ runner.temp }}/up/6
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 7
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 7
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-7
+          path: ${{ runner.temp }}/up/7
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 8
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 8
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-8
+          path: ${{ runner.temp }}/up/8
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 9
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 9
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-9
+          path: ${{ runner.temp }}/up/9
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 10
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 10
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-10
+          path: ${{ runner.temp }}/up/10
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 11
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 11
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-11
+          path: ${{ runner.temp }}/up/11
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 12
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 12
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-12
+          path: ${{ runner.temp }}/up/12
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 13
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 13
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-13
+          path: ${{ runner.temp }}/up/13
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 14
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 14
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-14
+          path: ${{ runner.temp }}/up/14
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 15
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 15
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-15
+          path: ${{ runner.temp }}/up/15
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 16
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 16
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-16
+          path: ${{ runner.temp }}/up/16
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 17
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 17
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-17
+          path: ${{ runner.temp }}/up/17
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 18
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 18
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-18
+          path: ${{ runner.temp }}/up/18
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 19
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 19
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-19
+          path: ${{ runner.temp }}/up/19
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 20
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 20
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-20
+          path: ${{ runner.temp }}/up/20
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 21
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 21
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-21
+          path: ${{ runner.temp }}/up/21
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 22
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 22
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-22
+          path: ${{ runner.temp }}/up/22
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 23
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 23
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-23
+          path: ${{ runner.temp }}/up/23
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 24
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 24
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-24
+          path: ${{ runner.temp }}/up/24
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 25
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 25
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-25
+          path: ${{ runner.temp }}/up/25
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 26
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 26
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-26
+          path: ${{ runner.temp }}/up/26
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 27
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 27
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-27
+          path: ${{ runner.temp }}/up/27
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 28
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 28
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-28
+          path: ${{ runner.temp }}/up/28
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 29
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 29
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-29
+          path: ${{ runner.temp }}/up/29
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Round 30
+        if: always() && steps.claim.outputs.mine == 'yes'
+        run: python3 -I -u "$RUNNER_TEMP/tools/shop.py" 30
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.claim.outputs.mine == 'yes'
+        with:
+          name: round-30
+          path: ${{ runner.temp }}/up/30
+          if-no-files-found: ignore
+          retention-days: 7
