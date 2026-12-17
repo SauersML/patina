@@ -816,7 +816,7 @@ fn space_plays_from_where_the_pointer_is_and_stops() {
     // (the beat 13.4 is in the bar that begins on 12, at 120 bpm)
     let whole = player.view();
     assert!(whole.zoom < BEAT_SEEN, "{whole:?}");
-    player.frame(vec![Event::PointerMoved(pos2(whole.x(13.4), 300.0))]);
+    player.drag(pos2(whole.x(13.4), 300.0), Vec2::ZERO);
     player.press(Modifiers::NONE, Key::Space);
     assert_eq!(from(&player, 6.0), SONG);
 
@@ -844,6 +844,28 @@ fn space_plays_from_where_the_pointer_is_and_stops() {
     player.frame(vec![Event::PointerMoved(at)]);
     player.press(Modifiers::NONE, Key::Space);
     from(&player, 8.5);
+}
+
+/// A song that was just opened plays from its beginning, wherever the double-click has
+/// left the pointer, until somebody touches it.
+#[test]
+fn space_starts_at_the_beginning_until_somebody_touches_the_song() {
+    let file = File::new("untouched", SONG);
+    let mut player = Player::new(file.page());
+    let there = pos2(player.view().x(13.4), 300.0);
+    let from = |player: &Player| player.line().said().expect("nothing was said").1;
+    player.frame(vec![Event::PointerMoved(there)]);
+    for _ in 0..2 {
+        player.press(Modifiers::NONE, Key::Space);
+        assert_eq!(from(&player), Some(0.0));
+        player.is_at(1.0);
+        player.press(Modifiers::NONE, Key::Space);
+        assert_eq!(player.line().wished().map(|(_, from)| from), Some(None));
+        player.is_at(0.1);
+    }
+    player.drag(there, Vec2::ZERO);
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(from(&player).is_some_and(|from| (from - (6.0 - BEFORE_BAR_S)).abs() < 1e-6), "it was clicked");
 }
 
 /// With Shift, Space plays only the track under the pointer. While the song plays it
