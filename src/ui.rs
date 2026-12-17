@@ -671,7 +671,7 @@ impl SynthUI {
         let plate = self.plate.as_ref().map(|plate| plate.texture.id());
         let Some(page) = &mut self.surface else { return };
         page.keep_up();
-        let said = self.said.as_deref();
+        let said = self.said.as_deref().or(self.no_sound.said.then_some(NO_SOUND));
         let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
         let clicked = bare.show(ctx, |ui| {
             page.show(ui, plate);
@@ -679,8 +679,8 @@ impl SynthUI {
             said.is_some_and(|words| note(ui, corner, words))
         });
         let finger = page.finger();
-        if clicked.inner {
-            self.said = None;
+        if clicked.inner && self.said.take().is_none() {
+            self.no_sound.said = false;
         }
         self.press(finger);
     }
