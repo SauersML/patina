@@ -142,10 +142,13 @@ beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 under the `track` line they belong to. A lane written after it takes over.
 
 **The room is on unless the song turns it off.** `reverb_wet` starts at 0.3 and sends
-the whole mix into the reverb, dry recordings too. A render of a song that never
-mentions it says `room: on`. For a dry song write `set reverb_wet=0`; for reverb on
-one track only, write that and then `reverb_send=` on the track
-([more](mixer.md#sends-and-the-room)).
+the whole mix into the reverb, dry recordings too. Only a `vocal=` track gets a fifth
+of that, because the room swallows words: about one in eight, counted by a speech
+recogniser. A `reverb_send=` on the voice, or `reverb_wet` anywhere in the song, and it
+is in the room like everything else. A render of a song that never mentions
+`reverb_wet` says `room: on`, and what the voice gets. For a dry song write
+`set reverb_wet=0`; for reverb on one track only, write that and then `reverb_send=` on
+the track ([more](mixer.md#sends-and-the-room)).
 
 A value outside a knob's range is clamped and reported when the song loads:
 `warning: line 12: gain 6 clamped to 4`.
