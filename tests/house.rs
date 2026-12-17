@@ -45,6 +45,25 @@ impl File {
         std::fs::write(self.path(), text).unwrap();
     }
 
+    /// What is in the folder. (Some disks keep what is deleted under a name of their own,
+    /// for an instant or for good.)
+    fn names(&self) -> Vec<String> {
+        let files = std::fs::read_dir(&self.0).unwrap().map(|file| file.unwrap().file_name().into_string().unwrap());
+        let is_the_disks = |name: &String| name.starts_with(".fuse_hidden") || name.starts_with(".nfs");
+        let mut all: Vec<_> = files.filter(|name| !is_the_disks(name)).collect();
+        all.sort();
+        all
+    }
+
+    /// Soon these are in the folder, and nothing else.
+    fn has_only(&self, names: &[&str]) {
+        let since = Instant::now();
+        while self.names() != names {
+            assert!(since.elapsed() < Duration::from_secs(10), "in the folder: {:?}", self.names());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// As an editor does that puts a new file in the old one's place.
     fn replace(&self, text: &str) {
         std::fs::write(self.0.join("new"), text).unwrap();
@@ -169,9 +188,7 @@ fn who_leaves_leaves_a_whole_file() {
     change(&house, "C4", "E4");
     drop(house);
     assert_eq!(file.text(), BASS.replace("C4", "E4").replace("D4", "F4"));
-    // (some disks keep what is deleted for an instant, under a name of their own)
-    let left = || std::fs::read_dir(&file.0).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>();
-    wait("a folder with only the song in it", || left() == ["x.song"]);
+    assert_eq!(file.names(), ["x.song"]);
 }
 
 /// On a network drive a file can be gone for an instant while it is replaced.
@@ -353,10 +370,8 @@ fn what_is_saved_in_ones_own_file_while_it_goes_is_heard() {
     });
     let new = BASS.replace("D4", "F4");
     wait("what the editor wrote", || window.news(0).text == new && file.text() == new);
-    let own_files = || std::fs::read_dir(&file.0).unwrap().filter(|file| {
-        file.as_ref().unwrap().file_name().to_string_lossy().contains("lark")
-    });
-    assert_eq!(own_files().count(), 0);
+    let names = file.names();
+    assert!(!names.iter().any(|name| name.contains("lark")), "{names:?}");
 }
 
 /// Everyone has left, and then an editor saves, in both ways editors have. It opens the
@@ -374,7 +389,7 @@ fn what_an_editor_saves_after_everyone_has_left_is_the_song() {
         if name == "saved" { file.save(&new) } else { file.replace(&new) }
         let next = House::open(&file.path(), None).unwrap();
         wait("what the editor saved", || next.news(0).text == new && file.text() == new);
-        assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 1);
+        assert_eq!(file.names(), ["x.song"]);
     }
 }
 
@@ -394,7 +409,7 @@ fn what_is_saved_while_the_last_one_leaves_is_heard() {
         });
         drop(last);
     });
-    let files: Vec<_> = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name()).collect();
+    let files = file.names();
     let next = House::open(&file.path(), None).unwrap();
     let both = BASS.replace("C4", "E4").replace("D4", "F4");
     wait("what the editor wrote", || next.news(0).text == both && file.text() == both);
@@ -414,8 +429,7 @@ fn what_was_left_long_ago_is_set_aside_and_said() {
     let said = house.news(0).left.unwrap();
     assert!(said.ends_with(" x.before.song"), "{said}");
     assert_eq!(says(&file.0.join("x.before.song")), old.replace("D4", "A2"));
-    let files = || std::fs::read_dir(&file.0).unwrap().count();
-    wait("the other one gone", || files() == 2);
+    file.has_only(&["x.before.song", "x.song"]);
     assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
 }
 
@@ -432,7 +446,7 @@ fn what_is_no_text_where_the_file_stood_is_set_aside_and_said() {
     let read = |name: &str| std::fs::read(file.0.join(name)).unwrap();
     assert!(read("x.before.song") == odd && read("x.before-2.song").is_empty());
     assert_eq!((house.news(0).text.as_str(), file.text().as_str()), (BASS, BASS));
-    assert_eq!(std::fs::read_dir(&file.0).unwrap().count(), 3);
+    assert_eq!(file.names(), ["x.before-2.song", "x.before.song", "x.song"]);
 }
 
 /// Whoever kept the file was killed just before a text got there that has two changes
@@ -450,16 +464,7 @@ fn what_never_got_into_the_file_comes_once() {
     wait("all three in the file", || file.text() == all);
     leave(&file, 1, BASS, &two, &two);
     drop(first);
-    let since = Instant::now();
-    loop {
-        let names = std::fs::read_dir(&file.0).unwrap().map(|file| file.unwrap().file_name());
-        let names: Vec<_> = names.filter(|name| name != "x.song").collect();
-        if names.is_empty() {
-            break;
-        }
-        assert!(since.elapsed() < Duration::from_secs(10), "beside the song: {names:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    file.has_only(&["x.song"]);
     assert!(next.news(0).text == all && file.text() == all, "{}", file.text());
 }
 

@@ -543,7 +543,10 @@ mod tests {
 
     fn names(dir: &Path) -> Vec<String> {
         let files = std::fs::read_dir(dir).unwrap();
-        let mut all: Vec<_> = files.map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
+        let files = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        // (some disks keep what is deleted under a name of their own)
+        let is_the_disks = |name: &String| name.starts_with(".fuse_hidden") || name.starts_with(".nfs");
+        let mut all: Vec<_> = files.filter(|name| !is_the_disks(name)).collect();
         all.sort();
         all
     }
