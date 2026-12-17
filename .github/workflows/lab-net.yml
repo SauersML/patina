@@ -1,0 +1,45 @@
+# A sung note moved by a trained vocoder (lab/net) against `patina tune`, on public takes and the same target line.
+# vocadito (Bittner et al. 2021), CC BY 4.0, https://zenodo.org/records/5578807
+# BigVGAN v2 (NVIDIA), MIT, https://huggingface.co/nvidia/bigvgan_v2_44khz_128band_512x
+name: a net sings it
+on:
+  push:
+    branches: ["lab/a-net-sings-it*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  sing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: {part: [0, 1, 2, 3]}
+    env: {OMP_NUM_THREADS: 4, OPENBLAS_NUM_THREADS: 4}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: cargo build -q --profile fast --no-default-features --example tune && ls target/fast/examples
+      - run: pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -q numpy scipy soundfile librosa matplotlib huggingface_hub tqdm
+      - run: mkdir -p got out && python lab/net/get.py got
+      - if: matrix.part == 0
+        run: python lab/net/first.py got target/fast/examples/tune || echo FIRST FAILED
+      - run: python lab/net/table.py got target/fast/examples/tune out 35 ${{ matrix.part }} 4
+      - run: python lab/net/show.py out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "part-${{ matrix.part }}", path: out}
+  table:
+    needs: sing
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {path: all}
+      - run: pip install -q numpy
+      - run: python lab/net/show.py all
