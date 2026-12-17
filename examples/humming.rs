@@ -336,7 +336,6 @@ struct Mouths {
     late: Vec<f64>,
     /// marked as, heard as
     table: [[usize; 4]; 4],
-    sounds: [Vec<hits::Sound>; 4],
 }
 
 fn mouths(folder: &Path) {
@@ -344,52 +343,44 @@ fn mouths(folder: &Path) {
     files(folder, &mut paths);
     paths.sort();
     println!("{} files, the first: {:?}", paths.len(), paths.first());
-    // even: the people the numbers in hits.rs were set on. Odd: nobody has looked at them
-    for (name, half) in [("people it was set on", 0), ("other people", 1)] {
-        let (mut mixed, mut single) = (Mouths::default(), Mouths::default());
-        for path in paths.iter().filter(|p| person(p) % 2 == half) {
-            let truth = marked(path);
-            if truth.is_empty() {
-                continue;
-            }
-            let take = patina::sampler::load_wav_stereo(&path.to_string_lossy()).unwrap();
-            let heard = hits::hits(&patina::tune::mono_of(&take.left, &take.right), take.rate);
-            let drums = hits::drums(&heard, None);
-            let several = truth.iter().any(|t| t.1 != truth[0].1);
-            let score = if several { &mut mixed } else { &mut single };
-            score.marked += truth.len();
-            score.heard += heard.len();
-            let mut free = vec![true; heard.len()];
-            for &(at, drum) in &truth {
-                let near = (0..heard.len()).filter(|&k| free[k] && (heard[k].at - at).abs() <= 0.05);
-                let Some(k) = near.min_by(|a, b| (heard[*a].at - at).abs().total_cmp(&(heard[*b].at - at).abs())) else { continue };
-                free[k] = false;
-                score.found += 1;
-                score.late.push(heard[k].at - at);
-                score.table[drum][hits::DRUMS.iter().position(|d| *d == drums[k]).unwrap_or(0)] += 1;
-                score.sounds[drum].push(heard[k].sound);
-            }
+    // (the drums were fitted on these people: how well it does with others, fit_drums.py says)
+    let (mut mixed, mut single) = (Mouths::default(), Mouths::default());
+    for path in &paths {
+        let truth = marked(path);
+        if truth.is_empty() {
+            continue;
         }
-        for (kind, score) in [("several drums in a take", &mut mixed), ("one drum in a take", &mut single)] {
-            print_mouths(name, kind, score);
+        let take = patina::sampler::load_wav_stereo(&path.to_string_lossy()).unwrap();
+        let heard = hits::hits(&patina::tune::mono_of(&take.left, &take.right), take.rate);
+        let drums = hits::drums(&heard, None);
+        let several = truth.iter().any(|t| t.1 != truth[0].1);
+        let score = if several { &mut mixed } else { &mut single };
+        score.marked += truth.len();
+        score.heard += heard.len();
+        let mut free = vec![true; heard.len()];
+        for &(at, drum) in &truth {
+            let near = (0..heard.len()).filter(|&k| free[k] && (heard[k].at - at).abs() <= 0.05);
+            let Some(k) = near.min_by(|a, b| (heard[*a].at - at).abs().total_cmp(&(heard[*b].at - at).abs())) else { continue };
+            free[k] = false;
+            score.found += 1;
+            score.late.push(heard[k].at - at);
+            score.table[drum][hits::DRUMS.iter().position(|d| *d == drums[k]).unwrap_or(0)] += 1;
         }
     }
+    print_mouths("several drums in a take", &mut mixed);
+    print_mouths("one drum in a take", &mut single);
 }
 
-fn print_mouths(name: &str, kind: &str, score: &mut Mouths) {
+fn print_mouths(kind: &str, score: &mut Mouths) {
     score.late.sort_by(f64::total_cmp);
     let late = |q: f64| 1e3 * score.late.get((q * score.late.len() as f64) as usize).copied().unwrap_or(f64::NAN);
     let right: usize = (0..4).map(|k| score.table[k][k]).sum();
-    println!("\n{name}, {kind}: {} hits marked, {} heard, {} found", score.marked, score.heard, score.found);
+    println!("\n{kind}: {} hits marked, {} heard, {} found", score.marked, score.heard, score.found);
     println!("  F1 of the hits {:.1}", 200.0 * score.found as f64 / (score.marked + score.heard).max(1) as f64);
     println!("  late by {:.0} ms ({:.0} to {:.0} for 8 of 10)", late(0.5), late(0.1), late(0.9));
     println!("  the right drum {:.1} %", share(right, score.found));
     for (k, drum) in ["kick", "snare", "closed", "open"].iter().enumerate() {
-        let all = &score.sounds[k];
-        let mean = |i: usize| all.iter().map(|s| s[i]).sum::<f64>() / all.len().max(1) as f64;
-        let wide = |i: usize| (all.iter().map(|s| (s[i] - mean(i)).powi(2)).sum::<f64>() / all.len().max(1) as f64).sqrt();
-        let sound: Vec<String> = (0..3).map(|i| format!("{:.2}±{:.2}", mean(i), wide(i))).collect();
-        println!("  {drum:<7} heard as {:?}   sounds {}", score.table[k], sound.join("  "));
+        println!("  {drum:<7} heard as {:?}", score.table[k]);
     }
 }
 
@@ -410,7 +401,7 @@ fn sounds(folder: &Path) {
         for hit in &heard {
             let near = truth.iter().filter(|t| (t.0 - hit.at).abs() <= 0.05);
             let drum = near.min_by(|a, b| (a.0 - hit.at).abs().total_cmp(&(b.0 - hit.at).abs())).map_or(-1, |t| t.1 as i32);
-            let all: Vec<String> = hit.all.iter().map(|x| format!("{x:.3}")).collect();
+            let all: Vec<String> = hit.picture.iter().map(|x| format!("{x:.3}")).collect();
             println!("{},{nth},{},{},{drum},{:.3},{:.2},{}", person(path), several as u8, fixed as u8, hit.at, hit.level, all.join(","));
         }
     }

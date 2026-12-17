@@ -126,6 +126,49 @@ for dims in (2, 3):
             print(f"      with one hat {100 * three.mean():.1f} %")
     print(t)
 
+
+# Within + between is 1 in every direction, so one turn makes both diagonal
 W, means, within, between = fit(ok, 3)
-np.set_printoptions(precision=4, suppress=True, linewidth=140)
-print("\nW", repr(W), "\nmeans", repr(means), "\nwithin", repr(within), "\nbetween", repr(between))
+own, turn = np.linalg.eigh(within)
+W, means = W @ turn, means @ turn
+
+
+def rust(name, kind, rows):
+    print(f"const {name}: {kind} = [")
+    for row in np.atleast_2d(rows):
+        print("    [" + ", ".join(f"{v:.4f}" for v in row) + "],")
+    print("];")
+
+
+print("\nfor src/hum/hits.rs")
+rust("SEEN", "[Sound; PICTURE]", W)
+rust("MOST", "[Sound; 4]", means)
+rust("OWN", "Sound", own)
+rust("COMMON", "[f64; 4]", prior)
+
+# One sound or several? How far a take's hits lie from their middle, in people's own spreads
+Z = X @ W / np.sqrt(own)
+apart = {0: [], 1: []}
+for t in np.unique(take):
+    m = take == t
+    if m.sum() >= 4:
+        apart[int(several[m][0])].append(np.sqrt(((Z[m] - Z[m].mean(0)) ** 2).mean()))
+print("\nhow far apart hits lie, tenths of the takes")
+for kind, name in ((0, "one drum"), (1, "several")):
+    print(f"  {name:<9}", np.round(np.percentile(apart[kind], range(10, 100, 10)), 2))
+for edge in np.arange(0.6, 2.6, 0.1):
+    print(f"  under {edge:.1f}: {np.mean(np.array(apart[0]) < edge):.2f} of one drum, {np.mean(np.array(apart[1]) < edge):.2f} of several")
+
+# Hits that nobody marked: are they quieter, or closer after another?
+quiet, since = np.zeros(len(rows)), np.full(len(rows), 9.0)
+for t in np.unique(take):
+    m = np.flatnonzero(take == t)
+    quiet[m] = level[m] - np.percentile(level[m], 75)
+    since[m[1:]] = np.diff(at[m])
+print("\nmarked and unmarked hits: how loud against the take, and how long after the one before")
+for name, m in (("marked", ok), ("unmarked", ~ok)):
+    print(f"  {name:<9} dB {np.round(np.percentile(quiet[m], [10, 25, 50, 75, 90]), 1)}  s {np.round(np.percentile(since[m], [10, 25, 50, 75, 90]), 3)}")
+for soft in (-40, -30, -25, -20, -15, -12, -10):
+    for near in (0.0, 0.1, 0.15):
+        gone = (quiet < soft) & ((since < near) if near else True)
+        print(f"  quieter than {soft} dB{f' within {near} s' if near else '':<14} drops {100 * gone[ok].mean():5.1f} % of the marked, {100 * gone[~ok].mean():5.1f} % of the others")
