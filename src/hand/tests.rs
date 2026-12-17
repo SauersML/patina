@@ -296,6 +296,8 @@ fn what_cannot_be_moved_says_why() {
         ("track k kit=909\nBD SD", "BD", up, "line 2: a drum hit or a slice has no pitch"),
         ("track k kit=909\nBD=x...", "BD=x...", Later(1.0), "line 2: this hit is one character"),
         ("track g guitar\nAm:4=d.du", "Am:4=d.du", up, "line 2: a chord's name, a shape or a harmonic"),
+        ("track g guitar\nAm:4 E4", "Am:4", Out { note: Some(0) }, "line 2: a chord's name, a shape or a harmonic"),
+        ("track g guitar\nAm:4 E4", "Am:4", Out { note: Some(2) }, "line 2: a chord's name, a shape or a harmonic"),
         ("track g guitar\nA7:1", "A7:1", up, "line 2: a chord's name, a shape or a harmonic"),
         ("track g guitar\nx32010:1", "x32010:1", up, "line 2: a chord's name, a shape or a harmonic"),
         ("phrase p\nG9\ntrack a\np", "G9", up, "line 2: that is off the keyboard"),

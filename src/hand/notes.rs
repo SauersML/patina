@@ -134,10 +134,13 @@ impl Hand {
     ) -> Result<(Edit, Vec<Splice>), Why> {
         let step = &self.steps[i];
         let token = self.token(i)?;
+        let many = matches!(&step.what, What::Notes { pitches, .. } | What::Played { pitches, .. } if pitches.len() > 1);
         match note {
             Some(note) if token.names().count() > 1 => {
                 return Ok((Edit::Out { note: Some(note) }, vec![token.without_name(self.name_of(i, &token, note)?)?]));
             }
+            // (`Am` is one name for all its notes)
+            Some(_) if many => return Err(Why::Shape),
             Some(1..) => return Err(Why::Nothing),
             _ => {}
         }
