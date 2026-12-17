@@ -18,7 +18,7 @@ use super::numbers::{builds_on, goes_down, Numbers};
 use super::{may_be_late, same_place};
 use crate::audition::Chase;
 use crate::physical::instrument_for_channel;
-use crate::sampler::slot_for_channel;
+use crate::sampler::{slot_for_channel, PlayMode};
 use crate::song::{dispatch, end_seconds, sets_at_the_start, EventKind, Param, Player, Song, SongEvent};
 use crate::strings::violin::VlnEvent;
 use crate::voice_manager::{ChannelMix, VoiceManager};
@@ -35,6 +35,8 @@ pub(super) struct Turn {
     pub at: u64,
     /// That sample in the new song.
     pub frame: u64,
+    /// Hits of recordings that are gone: channel, key, and how many seconds ago they were.
+    over: Vec<(u16, u8, f64)>,
     /// What is different by then, to be sent at once.
     now: Vec<EventKind>,
     later: Vec<SongEvent>,
@@ -149,8 +151,15 @@ impl Turn {
             return None;
         }
         now.extend(is.hands_on(&numbers.fresh));
+        let still = hits(new, there + slack);
+        let plays_on = |&(channel, note, at): &(u16, u8, f64)| {
+            let at = same_place(&old.clock, &new.clock, at);
+            still.iter().any(|h| (h.0, h.1) == (channel, note) && (h.2 - at).abs() < 1e-6)
+        };
+        let over = hits(old, sent).into_iter().filter(|hit| stays(hit.0) && !plays_on(hit));
+        let over = over.map(|(channel, note, at)| (channel, note, sent - at)).collect();
         let sets = Some(sets_at_the_start(new));
-        Some(Turn { at, frame, now, later, end, sets, joining, strips })
+        Some(Turn { at, frame, over, now, later, end, sets, joining, strips })
     }
 
     /// The audio callback calls this. It neither makes nor frees anything: the old
@@ -160,6 +169,7 @@ impl Turn {
             vm.take_in(tracks);
         }
         vm.lend(&mut self.strips);
+        self.over.iter().for_each(|&(channel, note, ago)| vm.stop_hit(channel, note, ago));
         self.now.iter().for_each(|kind| dispatch(vm, kind));
         player.go_on(&mut self.later, self.frame, self.end);
         std::mem::swap(&mut vm.song_sets, &mut self.sets);
@@ -173,6 +183,21 @@ fn stand(song: &Song, sent: f64, slack: f64) -> (Chase, Vec<SongEvent>) {
     let is_past = |e: &&SongEvent| e.time <= sent + slack;
     song.events.iter().filter(is_past).for_each(|e| chase.tell(e.clone()));
     (chase, song.events.iter().filter(|e| !is_past(e)).cloned().collect())
+}
+
+/// What a recording does by itself once it was struck by second `sent`: hits that don't
+/// wait for their key, and the picks of a slice track. Channel, key, and when.
+fn hits(song: &Song, sent: f64) -> Vec<(u16, u8, f64)> {
+    let by_itself = |channel: u16| {
+        let slot = slot_for_channel(channel).and_then(|slot| song.samplers.get(slot));
+        slot.is_some_and(|slot| slot.cfg.mode == PlayMode::OneShot)
+    };
+    let hit = |e: &SongEvent| match e.kind {
+        EventKind::SliceOn { channel, hit } => Some((channel, hit.note, e.time)),
+        EventKind::NoteOn { channel, note, .. } if by_itself(channel) => Some((channel, note, e.time)),
+        _ => None,
+    };
+    song.events.iter().filter(|e| e.time <= sent).filter_map(hit).collect()
 }
 
 /// What a held note sounds like: how hard it is struck, its tuning, and where it has
@@ -464,6 +489,26 @@ mod tests {
         // (a short hit is heard the next time it comes)
         let hits = TAPE.replace("R:2 C4:6", "(C4:0.25)x32");
         assert!(between(&hits, &hits.replace("(C4:0.25)x32", "(D4:0.25)x32"), 2.1).is_some());
+    }
+
+    /// A hit that plays to its end by itself, and a slice, end when they are taken out;
+    /// another one on the same key plays on.
+    #[test]
+    fn a_hit_that_is_taken_out_ends() {
+        // (the pad itself is heard from second 4 on)
+        const HEAD: &str = "bpm 120\ntail 1\ntrack pad gain=0.5\nR:8 C3:8\nbounce b from 8..16 tracks=pad\n";
+        let end = |old: &str, new: &str| {
+            let (old, new) = (format!("{HEAD}{old}\n"), format!("{HEAD}{new}\n"));
+            level(&play(&old, Some(&new), 3.0).0[(2.5 * RATE) as usize..])
+        };
+        let hit = "track tape sample=@b mode=oneshot\nR:2 C4:0.25 R:1";
+        let holds = end(hit, hit);
+        assert!(holds > -60.0 && end(hit, &hit.replace("C4", "R")) < holds - 40.0, "it sounds on");
+        let two = hit.replace("R:1", "R:0.75 C4:0.25");
+        assert!((end(&two, hit) - holds).abs() < 0.5, "the other one is gone too");
+        let slice = "track tape sample=@b slice=2\nR:2 0:4";
+        let holds = end(slice, slice);
+        assert!(holds > -60.0 && end(slice, "track tape sample=@b slice=2\nR:6") < holds - 40.0, "the slice sounds on");
     }
 
     /// Gone and back again it is the same track; and more than a few that are gone

@@ -3128,6 +3128,13 @@ impl VoiceManager {
         })
     }
 
+    /// `SamplerBank::stop_hit` on the tape slot of this channel.
+    pub(crate) fn stop_hit(&mut self, channel: u16, note: u8, ago: f64) {
+        if let Some(slot) = slot_for_channel(channel) {
+            self.sampler.stop_hit(slot, note, ago);
+        }
+    }
+
     /// Key a strip's duck off another channel's note-ons (`duck_from=`),
     /// next to the keys it has, instead of every kit's kick.
     pub fn add_duck_key(&mut self, channel: u16, key: DuckKey) {
