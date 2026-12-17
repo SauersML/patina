@@ -5,6 +5,7 @@
 // That is what the text says, not a measurement: a filter or an effect that
 // makes a track quieter is not seen.
 
+use super::paint::{LANE_PER_REACH, ROOM};
 use crate::drums;
 use crate::hand::Hand;
 use crate::song::places::{By, Step, What};
@@ -168,7 +169,8 @@ pub(super) struct Score {
 }
 
 impl Score {
-    pub fn of(hand: &Hand) -> Score {
+    /// `was` is the one before an edit: a band stays where it lay.
+    pub fn of(hand: &Hand, was: Option<&Score>) -> Score {
         let song = &hand.song;
         let parts = song.clock.sections.values().map(|span| span.1);
         let steps = hand.steps.iter().filter(|s| s.by != By::Lane && s.end.is_finite());
@@ -188,7 +190,8 @@ impl Score {
         let mut bands: Vec<Band> = Vec::new();
         for (name, channel) in &song.tracks {
             if bands.iter().all(|b| b.channel != *channel) {
-                bands.push(Band::of(hand, name, *channel, &time, &offs));
+                let was = was.and_then(|was| was.bands.iter().find(|b| b.name == *name));
+                bands.push(Band::of(hand, name, *channel, &time, &offs, was));
             }
         }
         bands.retain(|b| !b.bodies.is_empty());
@@ -199,7 +202,14 @@ impl Score {
 }
 
 impl Band {
-    fn of(hand: &Hand, name: &str, channel: u16, time: &Time, offs: &HashMap<(u16, u8), Vec<f64>>) -> Band {
+    fn of(
+        hand: &Hand,
+        name: &str,
+        channel: u16,
+        time: &Time,
+        offs: &HashMap<(u16, u8), Vec<f64>>,
+        was: Option<&Band>,
+    ) -> Band {
         let song = &hand.song;
         let drums = drums::kit_for_channel(channel).is_some();
         let mut bodies = Vec::new();
@@ -253,12 +263,12 @@ impl Band {
             most: [0.0; 2],
             bend: Vec::new(),
         };
-        band.stack();
+        band.stack(was);
         band
     }
 
     /// Lay the notes out: a key as high as it is, drums one over the other.
-    fn stack(&mut self) {
+    fn stack(&mut self, was: Option<&Band>) {
         let mut keys: Vec<f64> = self.bodies.iter().filter_map(|b| b.key).collect();
         if self.drums {
             let place = |key: f64| DRUMS.iter().position(|d| drums::note_from_name(d.0) == Some(key as u8)).unwrap_or(99);
@@ -272,17 +282,27 @@ impl Band {
                 b.high = self.rows.iter().find(|row| Some(row.0) == b.key).map_or(0.0, |row| row.1);
             }
             self.middle = 0.0;
+            self.reach = self.rows.iter().map(|row| row.1.abs()).fold(0.0, f64::max);
         } else {
             // (a few low notes don't pull the whole band out of its lane)
             keys.sort_by(f64::total_cmp);
             let some = keys.len() / 10;
             let ends = keys.get(some).zip(keys.iter().rev().nth(some));
-            self.middle = ends.map_or(60.0, |(low, high)| 0.5 * (low + high));
+            let middle = ends.map_or(60.0, |(low, high)| 0.5 * (low + high));
+            let farthest = |middle: f64| keys.iter().map(|key| (key - middle).abs()).fold(0.0, f64::max);
+            let reach = farthest(middle);
+            // While somebody works on it, it stays where it lies, or all its notes would move
+            // when one is let go: as long as none is outside of its lane, and they don't lie
+            // much closer together than they have to
+            let stays = was.filter(|was| {
+                let room = was.reach.max(ROOM);
+                !was.drums && farthest(was.middle) <= room * LANE_PER_REACH && room <= 1.5 * reach.max(ROOM)
+            });
+            (self.middle, self.reach) = stays.map_or((middle, reach), |was| (was.middle, was.reach));
             for b in &mut self.bodies {
                 b.high = b.key.unwrap_or(self.middle);
             }
         }
-        self.reach = self.bodies.iter().map(|b| (b.high - self.middle).abs()).fold(0.0, f64::max);
         self.gather();
     }
 
@@ -470,7 +490,7 @@ mod tests {
     use super::*;
 
     fn score(text: &str) -> Score {
-        Score::of(&Hand::read(text, None).unwrap())
+        Score::of(&Hand::read(text, None).unwrap(), None)
     }
 
     /// Bands lie as the file has them, from its end to its beginning, and tracks on

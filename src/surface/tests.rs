@@ -247,6 +247,34 @@ fn a_note_pulled_up_moves_everywhere_and_is_heard() {
     assert_eq!(file.text(), text);
 }
 
+/// A note lies where it was let go, and the others of its band where they were. Only
+/// notes that have gone out of their lane bring it along.
+#[test]
+fn a_band_stays_where_it_lies() {
+    let file = File::new("stays", SONG);
+    let mut player = Player::new(file.page());
+    let high = |view: &View, band: &Band, beat: f64, key: f64| {
+        let is_it = |b: &&Body| (b.beat - beat).abs() < 1e-6 && b.key == Some(key);
+        view.y(band, 1, band.bodies.iter().find(is_it).unwrap_or_else(|| panic!("no {key} on {beat}")))
+    };
+    let at = player.note(4.0, 60.0).center();
+    let up = player.up(-3.0);
+    let before = high(&player.view(), &player.page.score.bands[1], 5.0, 64.0);
+    player.take(at, up);
+    let in_hand = high(&player.view(), player.page.drag.as_ref().unwrap().now.as_ref().unwrap(), 4.0, 57.0);
+    player.button(at + up, false);
+    assert_eq!(file.text(), SONG.replace("(C4:1", "(A3:1"));
+    let band = &player.page.score.bands[1];
+    assert_eq!(high(&player.view(), band, 4.0, 57.0), in_hand);
+    assert_eq!(high(&player.view(), band, 5.0, 64.0), before);
+
+    let far = SONG.replace("(C4:1", "(C6:1").replace("[E4 G4]", "[E6 G6]").replace("A4:1", "A6:1");
+    file.write(&far);
+    player.look();
+    assert_eq!(player.page.hand.text, far);
+    assert_eq!(player.page.score.bands[1].middle, 87.5);
+}
+
 #[test]
 fn sideways_by_its_end_by_its_edge_and_shut() {
     for (name, then) in [

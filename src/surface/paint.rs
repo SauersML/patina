@@ -36,6 +36,10 @@ const THICK: [f32; 2] = [44.0, 226.0];
 const NOTE: [f32; 2] = [6.6, 42.0];
 /// So much of a lane its notes may lie over or under its middle.
 const REACH: f32 = 0.42;
+/// With notes so many semitones from its middle a band needs no smaller ones, at any
+/// distance; and half a lane is so much more than its notes may lie over.
+pub(super) const ROOM: f64 = (REACH * LANE[1] / SEMI[1]) as f64;
+pub(super) const LANE_PER_REACH: f64 = 0.5 / REACH as f64;
 /// The widest lane from afar.
 const MOST_LANE: f32 = 112.0;
 /// The sizes from afar are for beats this wide.

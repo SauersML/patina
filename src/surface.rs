@@ -288,7 +288,7 @@ impl Page {
         let seen = stamp(&path.to_string_lossy());
         let hand = Hand::read(&desk::read(&path)?, path.parent())?;
         Ok(Page {
-            score: Score::of(&hand),
+            score: Score::of(&hand, None),
             path,
             hand,
             booth,
@@ -334,7 +334,7 @@ impl Page {
 
     /// The text is another one now. The surface stays where it is.
     fn has(&mut self, hand: Hand) {
-        self.score = Score::of(&hand);
+        self.score = Score::of(&hand, Some(&self.score));
         self.hand = hand;
         (self.copper, self.notes, self.goal) = (None, None, None);
     }
