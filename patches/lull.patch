@@ -1,0 +1,45 @@
+# Wind turns into a choir, as in `hush`, with one deep voice under it. Below
+# about 120 Hz the first singer who falls into step stands alone, right on the
+# key, so a long low note stays even. Above that all six sing. In a song:
+# track low synth=lull
+#
+# tags: morph wind choir
+# keys: G1..C5
+# wheel: together
+synth lull
+  together = 1 0..1           # how many are in step: 0 is wind, 1 a choir
+  wake  = 3s 0.02s..30s       # how long a held note takes to get there
+  mouth = 0.75 0..1           # from oo to ah
+
+  # Six singers. Each has a turn to fall into step, and all fall out of it
+  # when the key goes up.
+  rise     = 2.5*together*clamp(t/wake, 0, 1)*smooth(gate, 300ms)
+  loose(n) = clamp(1 + 0.3*(n*3 % 7 - 1) - rise, 0, 1)
+  wild(n)  = loose(n)*loose(n)*loose(n)*loose(n)*loose(n)*loose(n)
+
+  # A singer is a row of puffs whose timing is shaken by a noise of its own:
+  # by several periods it is wind, by a hundredth of one it is a breath.
+  shake(n) = (0.04 + (4 + 600hz/pitch)*wild(n))*noise(t*(pitch + 500hz), n)
+  blur     = 0.6*noise(t*40hz, 9)
+  drift(g) = noise(t*0.5hz, g + 20)
+  sway(n)  = 0.006*sine(t*(4.8hz + 1.4hz*rand(n + 80)) + rand(n + 100))
+  tune(n, g)   = 1 + (n == 5 ? 0 : 0.01*(rand(n + 40) - 0.5)) + sway(n) + 0.0025*drift(g) + wild(n)*blur
+  singer(n, g) = saw(pitch*tune(n, g), shake(n))
+
+  # Three throats, two singers in each. The wind's mouths wander about, the
+  # singers' stand almost still, and high voices sing no louder than low ones.
+  gust(g)   = exp((0.07 + 0.43*loose(g))*drift(g))
+  first(g)  = max(path(mouth, 320hz, 660hz)*gust(g), 0.85*pitch*(1 - loose(g)))
+  second(g) = path(mouth, 750hz, 1200hz)*gust(g)
+  even(g)   = (1.6 - 0.6*loose(g))/(1 + (1 - loose(g))*(pitch/520hz)^2)
+  bright(g) = (4.4 - 2.2*loose(g))/(1 + pitch/150hz)
+  throat(x, g, size) = even(g)*((x | lowpass(first(g)*size, 0.86) | lowpass(second(g)*size, 0.93))
+    + bright(g)*(bandpass(x, 2600hz*size, 2) - 0.6*bandpass(x, 6khz*size, 2)))
+
+  # As much in the deep as six voices have together that meet by chance.
+  choir = sum(3, throat(singer(i, i) + singer(i + 3, i), i, 0.86 + 0.07*i) | pan(0.7*(i - 2)))
+  air   = choir | highpass(120hz) | highpass(120hz)
+  deep  = 2.4*even(2)*singer(5, 2) | lowpass(120hz) | lowpass(120hz)
+  out   = air + deep
+  attack  = 250ms
+  release = 1.2s
