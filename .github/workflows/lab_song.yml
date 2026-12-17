@@ -1,0 +1,54 @@
+# Lab only, not for main. A save in the instant the song's file changes hands: is it heard?
+name: lab one song
+on:
+  push:
+    branches: ["lab/one-song-*"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  COMMIT: db48eb1a6e8ba23f59176be7eaf86e3ab3fd3748
+jobs:
+  gaps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.COMMIT }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - run: cargo test --no-run --lib --test house --test live_songs --test live_processes --test live_door
+      - name: The file, the song and the House
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --lib --no-fail-fast live:: -- --nocapture 2>&1 | grep -vE "\.\.\. ok$"
+          cargo test --no-fail-fast --test live_songs --test live_door --test house
+      - name: The gaps, ten rounds each
+        if: ${{ !cancelled() }}
+        run: |
+          red=0
+          for i in 1 2 3 4 5 6 7 8 9 10; do
+            for t in "house what_is_saved" "house what_was_left" "house what_never_got" "lib who_has_the_file_open" "live_processes what_is_saved_as"; do
+              set -- $t
+              if ! cargo test -q $([ $1 = lib ] && echo --lib || echo --test $1) $2 > out.txt 2>&1; then
+                red=$((red+1)); echo "round $i $2 RED"; grep -A3 panicked out.txt | head -8; fi
+            done
+          done
+          echo "$red of 50 red"; [ $red = 0 ]
+      - name: The trial with real programs, fifteen seeds
+        if: ${{ !cancelled() }}
+        run: |
+          n=0
+          for i in $(seq 15); do
+            LIVE_SEED=$i cargo test -q --test live_processes -- --ignored --nocapture > out.txt 2>&1 || { n=$((n+1)); echo "== seed $i"
+              grep -vE "^running|^$" out.txt | cut -c1-500 | head -14; }
+            grep -h 'saves, ' out.txt | sort -u || true
+          done
+          echo "$n of 15 seeds red"; [ $n = 0 ]
