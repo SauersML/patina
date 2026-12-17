@@ -345,8 +345,11 @@ impl Oscillator {
     /// above zero switches this core into mixer mode; all zeros returns
     /// it to the classic selector.
     pub fn set_mix(&mut self, mix: [f32; 4]) {
-        self.mix = mix.map(|m| m.clamp(0.0, 1.0));
-        self.settle();
+        let mix = mix.map(|m| m.clamp(0.0, 1.0));
+        if mix != self.mix {
+            self.mix = mix;
+            self.settle();
+        }
     }
 
     /// Trim culture differs by maker: the 4027-1 converter boards carry a
@@ -793,8 +796,10 @@ impl Oscillator {
     }
 
     pub fn set_model(&mut self, model: CircuitModel) {
-        self.model = model;
-        self.settle();
+        if model != self.model {
+            self.model = model;
+            self.settle();
+        }
     }
 
     /// What rounds off a jump by 1 at phase 0 (polyBLEP; Valimaki and
@@ -901,8 +906,10 @@ impl Oscillator {
     }
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
-        self.waveform = waveform;
-        self.settle();
+        if waveform != self.waveform {
+            self.waveform = waveform;
+            self.settle();
+        }
     }
 
     pub fn note_to_frequency(note: u8) -> f32 {
@@ -1118,6 +1125,23 @@ mod tests {
                 assert_eq!(osc.output(t, high), osc.convert(t, high), "{name}: {t} of a cycle");
             }
         }
+    }
+
+    /// A song sets every knob again at each step of a lane; only a change is
+    /// work.
+    #[test]
+    fn a_setting_that_stays_is_not_worked_out_again() {
+        let mut osc = Oscillator::new(48000.0, 440.0, 9);
+        let set = |osc: &mut Oscillator| {
+            osc.set_model(CircuitModel::Arp);
+            osc.set_waveform(Waveform::Triangle);
+            osc.set_mix([0.7, 0.0, 0.4, 0.0]);
+        };
+        set(&mut osc);
+        // (`settle` would forget this)
+        osc.fall = (0.5, 1.0);
+        set(&mut osc);
+        assert_eq!(osc.fall, (0.5, 1.0));
     }
 
     /// Where the pulse falls, the output jumps as far as the width, the mix

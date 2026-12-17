@@ -578,7 +578,8 @@ impl Voice {
     /// engine's per-track patches. Bus effects and noise stay shared;
     /// per-track LFO routing is resolved by the voice manager.
     pub fn apply_params(&mut self, p: &crate::voice_manager::ParamValues) {
-        self.set_waveform(p.waveform);
+        // (not `set_waveform`, which would turn the other two as well)
+        self.oscs[0].set_waveform(p.waveform);
         self.set_osc_waveform(1, p.osc2_wave);
         self.set_osc_waveform(2, p.osc3_wave);
         self.set_osc_pitch(1, p.osc2_pitch);
