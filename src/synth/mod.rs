@@ -20,12 +20,14 @@
 //   code.rs   from expressions to a flat list of steps
 //   play.rs   the steps run a block at a time, voices, `harmonics`
 //   metal.rs  `metal`, a cymbal that falls into step with the key
+//   drops.rs  `drops`, what stands above a drum's low tone, or rain
 //   math.rs   the arithmetic, branch-free
 //
 // The whole thing is compiled when the song loads. A song without a `synth`
 // line never comes here.
 
 mod code;
+mod drops;
 mod math;
 mod metal;
 mod play;
