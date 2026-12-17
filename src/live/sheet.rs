@@ -224,7 +224,14 @@ fn swap(a: &Path, b: &Path) -> bool {
     let none = std::ptr::null_mut();
     // SAFETY: the three names end with a zero and live until the call is over.
     let done = unsafe { ReplaceFileW(name(b).as_ptr(), name(a).as_ptr(), name(&old).as_ptr(), 0, none, none) != 0 };
-    done && std::fs::rename(&old, a).is_ok()
+    if done {
+        return patiently(|| std::fs::rename(&old, a)).is_ok();
+    }
+    // (it can stop halfway, and then the file has only its other name)
+    if !b.exists() {
+        let _ = patiently(|| std::fs::rename(&old, b));
+    }
+    false
 }
 
 #[cfg(not(any(
@@ -238,7 +245,7 @@ fn swap(_: &Path, _: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::swap;
+    use super::{patiently, swap};
     use crate::hand::Splice;
     use crate::live::house::House;
     use std::time::{Duration, Instant};
@@ -266,6 +273,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(2));
             }
         };
+        // (on Windows the file is somebody else's for an instant)
+        let read = || patiently(|| std::fs::read_to_string(&path)).unwrap();
         std::thread::scope(|all| {
             all.spawn(|| {
                 for n in 0..MANY {
@@ -276,14 +285,14 @@ mod tests {
             });
             all.spawn(|| {
                 for n in 0..MANY {
-                    let text = std::fs::read_to_string(&path).unwrap();
+                    let text = read();
                     assert!(text.ends_with("# the end\n"), "half a file: {text}");
                     let text = text.replace("# the end\n", &format!("# editor {n}\n# the end\n"));
                     if n % 2 == 0 {
-                        std::fs::write(&path, text).unwrap();
+                        patiently(|| std::fs::write(&path, &text)).unwrap();
                     } else {
                         std::fs::write(&new, text).unwrap();
-                        std::fs::rename(&new, &path).unwrap();
+                        patiently(|| std::fs::rename(&new, &path)).unwrap();
                     }
                     // (the next save has to know this one: an editor that is faster
                     // than a look has it in its own text, but here it reads anew)
@@ -296,7 +305,7 @@ mod tests {
         let count = |what: &str| news.text.lines().filter(|line| line.starts_with(what)).count();
         assert_eq!((count("# hand"), count("# editor")), (MANY, MANY), "{}", news.text);
         assert!(news.aside.is_empty());
-        wait("all of it in the file", &|| std::fs::read_to_string(&path).unwrap() == news.text);
+        wait("all of it in the file", &|| read() == news.text);
         drop(house);
         std::fs::remove_dir_all(&dir).unwrap();
     }
