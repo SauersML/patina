@@ -1,0 +1,34 @@
+name: rain
+
+# What `tone` does, whether a drop is ever louder than its stroke, and the rain beside a
+# reverb of the same length: lab-rain/rain6.py. Only on this branch: a push starts it.
+on:
+  push:
+    branches: [lab/cloudburst]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends libasound2-dev
+      - run: python3 -m venv ../py && ../py/bin/pip install -q numpy scipy soundfile
+      - run: cargo build --profile fast --example bounce
+      - run: ../../py/bin/python rain6.py ../target/fast/examples/bounce y z
+        working-directory: lab-rain
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+      - name: the synth's and the patches' own tests
+        if: always()
+        run: |
+          cargo test --profile fast --lib -- --nocapture synth:: patch::
+      - run: target/fast/examples/bounce songs/cloudburst.song clip.wav
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clip
+          path: clip.wav
