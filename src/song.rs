@@ -3296,7 +3296,15 @@ fn parse_song_pass(text: &str, folder: Option<&std::path::Path>, gen: &mut GenCl
                         // would arrive normalized and transpose the
                         // melody to nonsense.
                         let path = file_named(v, folder).map_err(err)?;
-                        vox_pitch = Some(crate::vox::load_wav_mono_float(&path).map_err(err)?);
+                        let line = crate::vox::load_wav_mono_float(&path).map_err(err)?;
+                        let top = line.0.iter().fold(0.0f32, |top, &m| top.max(m));
+                        if top > 127.0 {
+                            warnings.push(err(format!(
+                                "pitch={v} goes up to {top:.0}: the line is in MIDI notes \
+                                 (A4 is 69, the highest is 127), not in hertz or cents"
+                            )));
+                        }
+                        vox_pitch = Some(line);
                         channel = crate::vox::VOX_CHANNEL;
                     } else if let Some(v) = opt.strip_prefix("wav_at=") {
                         // The modulator clock, made explicit: the wav
