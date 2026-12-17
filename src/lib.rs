@@ -127,6 +127,8 @@ pub mod patch_shelf;
 #[cfg(feature = "app")]
 pub mod settings;
 #[cfg(feature = "app")]
+pub mod surface;
+#[cfg(feature = "app")]
 pub mod ui;
 
 #[cfg(any(feature = "app", feature = "plugin", feature = "editor", feature = "au"))]
