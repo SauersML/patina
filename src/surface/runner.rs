@@ -273,7 +273,7 @@ impl Legs {
                 if !Arc::ptr_eq(&hand, &was.hand) {
                     let holds = self.holds.lock().clone();
                     self.now.score = Arc::new(Score::of(&hand, Some(&was.score), holds.as_deref()));
-                    came.fresh = fresh(&was.hand, &hand, &news.changes);
+                    came.fresh = fresh(&was.hand, &hand, &news.changes, &news.me);
                     self.now.hand = hand;
                 }
                 self.aside = news.aside;
@@ -293,13 +293,13 @@ impl Legs {
     }
 }
 
-/// The notes of `is` that didn't play so in `was`, each with who did that: whose change
-/// stands closest to it in the text, and the last of those.
-fn fresh(was: &Hand, is: &Hand, changes: &[Change]) -> Vec<(Sign, Arc<str>, bool)> {
+/// The notes of `is` that didn't play so in `was`, each with whose it is: the change that
+/// stands closest to it in the text did that, and the last of those. If that was a step
+/// back, it's the one who wrote what came back.
+fn fresh(was: &Hand, is: &Hand, changes: &[Change], me: &str) -> Vec<(Sign, Arc<str>, bool)> {
     let now = same_tracks(&was.song, &is.song);
     let before = was.steps.iter().filter_map(sign);
     let before: HashSet<Sign> = before.map(|sign| (now(sign.0), sign.1, sign.2, sign.3, sign.4)).collect();
-    let makers: Vec<Arc<str>> = changes.iter().map(|change| Arc::from(change.who.as_str())).collect();
     let far = |step: &Step, at: &Range<usize>| {
         at.start.saturating_sub(step.place.to).max(step.place.from.saturating_sub(at.end))
     };
@@ -307,8 +307,10 @@ fn fresh(was: &Hand, is: &Hand, changes: &[Change]) -> Vec<(Sign, Arc<str>, bool
     let new = new.filter(|(_, sign)| !before.contains(sign));
     new.filter_map(|(step, sign)| {
         let to = |change: &Change| change.at.iter().map(|at| far(step, at)).min().unwrap_or(usize::MAX);
-        let (i, by) = changes.iter().enumerate().rev().min_by_key(|(_, change)| to(change))?;
-        Some((sign, Arc::clone(&makers[i]), by.yours))
+        let by = changes.iter().rev().min_by_key(|change| to(change))?;
+        let wrote = by.wrote.iter().find(|(at, _)| at.start < step.place.to && step.place.from < at.end);
+        let who = wrote.map_or(&by.who, |(_, who)| who);
+        Some((sign, Arc::from(who.as_str()), who == me))
     })
     .collect()
 }
