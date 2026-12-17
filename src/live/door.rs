@@ -21,11 +21,13 @@ use std::time::{Duration, Instant};
 
 /// Whoever reads nothing for so long is hung up on. They may come back.
 const DEAF: Duration = Duration::from_secs(10);
-/// How long a newcomer leaves a door without a keeper to those who have the
-/// song already. (They could all be stopped.)
+/// How long somebody without the song leaves a door without a keeper to those
+/// who have it. (They could all be stopped.)
 const AFTER_YOU: Duration = Duration::from_secs(3);
 /// How long closing the door may take.
 const LAST: Duration = Duration::from_secs(1);
+/// So many bytes the path of a socket may have on every system.
+const LONGEST: usize = 103;
 const SOON: Duration = Duration::from_millis(10);
 const LATER: Duration = Duration::from_millis(500);
 
@@ -123,7 +125,7 @@ impl Drop for Door {
 impl Post {
     /// Before the door or behind it, until it's closed.
     fn stand(self: &Arc<Self>, mut mine: Option<(Listener, File)>) {
-        let newcomer = Instant::now();
+        let mut without = Instant::now();
         let mut wait = SOON;
         loop {
             if let Some((listener, keeper)) = mine {
@@ -134,6 +136,7 @@ impl Post {
                 self.state.lock().linked = true;
                 (self.on)(Knock::Came(ear, mouth));
                 self.changed.wait_while(&mut self.state.lock(), |state| state.linked && !state.closed);
+                without = Instant::now();
             }
             let mut state = self.state.lock();
             if state.closed {
@@ -141,7 +144,7 @@ impl Post {
             }
             let have = state.other.is_some();
             drop(state);
-            mine = self.place.claim(have, newcomer.elapsed() < AFTER_YOU).unwrap_or(None);
+            mine = self.place.claim(have, without.elapsed() < AFTER_YOU).unwrap_or(None);
             if mine.is_none() {
                 // Whoever is turned away at once doesn't knock like mad
                 wait = if came.elapsed() > LATER { SOON } else { LATER.min(wait * 2) };
@@ -231,8 +234,12 @@ impl Place {
             Ok::<_, io::Error>(folder.unwrap_or(Path::new(".")).canonicalize()?.join(name))
         })?;
         let folder = folder()?;
-        // (a socket's path has room for about a hundred bytes)
         let name = format!("{:016x}", hash(whole.as_os_str().as_encoded_bytes()));
+        let long = folder.join(&name).as_os_str().len();
+        if long > LONGEST {
+            let why = format!("{} is too long a path, by {} bytes", folder.display(), long - LONGEST);
+            return Err(io::Error::other(why));
+        }
         Ok(Self {
             keeper: folder.join(format!("{name}.keeper")),
             others: folder.join(format!("{name}.others")),

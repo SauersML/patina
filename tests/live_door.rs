@@ -1,15 +1,15 @@
 //! The door of a song: who keeps it, who comes in, and who is next when the
 //! keeper leaves or is killed.
 
+mod guest;
+
+use guest::Guest;
 use patina::hand::Splice;
-use patina::live::door::{Door, Knock, Mouth};
-use patina::live::{new_name, Song};
-use std::collections::BTreeMap;
+use patina::live::door::Door;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 const BASS: &str = "bpm 120\ntrack bass\nC4:1 D4\n";
@@ -24,93 +24,7 @@ fn song_in(folder: &str) -> PathBuf {
     song
 }
 
-enum Event {
-    Mine,
-    Came(usize, Mouth),
-    Heard(usize, String),
-    Gone(usize),
-}
-
-/// Somebody at the door, with a song in the hand.
-struct Guest {
-    me: String,
-    song: Song,
-    door: Option<Door>,
-    events: Receiver<Event>,
-    ways: BTreeMap<usize, (Mouth, usize)>,
-    /// Everything that happened: `mine`, `came`, `gone`.
-    diary: Vec<&'static str>,
-    file: PathBuf,
-}
-
 impl Guest {
-    fn at(file: &Path, name: &str) -> Self {
-        let (tell, events) = channel();
-        let next = AtomicUsize::new(0);
-        let door = Door::at(file, move |knock| match knock {
-            Knock::Mine => drop(tell.send(Event::Mine)),
-            Knock::Came(ear, mouth) => {
-                let (id, tell) = (next.fetch_add(1, Ordering::Relaxed), tell.clone());
-                let _ = tell.send(Event::Came(id, mouth));
-                std::thread::spawn(move || {
-                    for line in BufReader::new(ear).lines().map_while(Result::ok) {
-                        let _ = tell.send(Event::Heard(id, line));
-                    }
-                    let _ = tell.send(Event::Gone(id));
-                });
-            }
-        });
-        let me = new_name(name);
-        Self {
-            song: Song::join(&me),
-            me,
-            door: Some(door.unwrap()),
-            events,
-            ways: BTreeMap::new(),
-            diary: Vec::new(),
-            file: file.to_path_buf(),
-        }
-    }
-
-    /// Whatever has happened by now, and what there is to say about it.
-    fn look(&mut self) {
-        let had = !self.song.text().is_empty();
-        while let Ok(event) = self.events.try_recv() {
-            match event {
-                Event::Mine => {
-                    self.diary.push("mine");
-                    if self.song.text().is_empty() {
-                        let text = std::fs::read_to_string(&self.file).unwrap();
-                        self.song = Song::open(&self.me, &text).unwrap();
-                    }
-                }
-                Event::Came(id, mouth) => {
-                    self.diary.push("came");
-                    self.ways.insert(id, (mouth, self.song.connect()));
-                }
-                Event::Heard(id, line) => {
-                    if let Some((_, link)) = self.ways.get(&id) {
-                        self.song.hear(*link, &line).unwrap();
-                    }
-                }
-                Event::Gone(id) => {
-                    self.diary.push("gone");
-                    let (_, link) = self.ways.remove(&id).expect("once for everyone");
-                    self.song.leave(link);
-                }
-            }
-        }
-        if !had && !self.song.text().is_empty() {
-            self.door.iter().for_each(Door::have_song);
-        }
-        for (mouth, link) in self.ways.values_mut() {
-            for line in self.song.lines(*link) {
-                // (they may be gone already)
-                let _ = writeln!(mouth, "{line}");
-            }
-        }
-    }
-
     fn add(&mut self, text: &str) {
         let end = self.song.text().len();
         let splice = Splice { at: end, old: String::new(), new: text.to_string() };
@@ -170,18 +84,23 @@ fn ten_at_once_are_one_company_and_so_are_those_who_stay() {
     let keepers = |guests: &[Guest]| guests.iter().filter(|g| g.diary.contains(&"mine")).count();
     assert_eq!(keepers(&guests), 1);
     let mut lines = BASS.lines().count();
-    while !guests.is_empty() {
+    let same = |guests: &[Guest], lines: usize| {
+        let text = guests[0].song.text();
+        text.lines().count() == lines && all_say(guests, text)
+    };
+    loop {
         guests.iter_mut().enumerate().for_each(|(i, g)| g.add(&format!("% {i} of {lines}\n")));
         lines += guests.len();
+        until(&mut guests, "what everyone says", |g| same(g, lines));
         // The keeper goes with its last words still in its mouth
         let keeper = guests.iter().position(|g| g.diary.contains(&"mine")).unwrap();
         guests[keeper].add("% good night\n");
         lines += 1;
         guests.remove(keeper).leave();
-        until(&mut guests, "the next keeper", |g| {
-            let same = g.iter().all(|a| a.song.text() == g[0].song.text() && a.song.text().lines().count() == lines);
-            same && (g.is_empty() || keepers(g) == 1)
-        });
+        if guests.is_empty() {
+            break;
+        }
+        until(&mut guests, "the next keeper", |g| same(g, lines) && keepers(g) == 1);
     }
     // nobody's left, and nothing
     let mut next = vec![Guest::at(&file, "next")];
