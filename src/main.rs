@@ -139,7 +139,7 @@ impl Order {
             patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
         if !self.surface {
-            song.go_round(0.0);
+            song.go_round(0.0, patina::watch::GOES_ROUND_S);
         }
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {

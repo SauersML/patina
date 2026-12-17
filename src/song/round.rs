@@ -17,10 +17,6 @@ use crate::voice_manager::ParamValues;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// How far ahead the rounds are laid out, seconds: each change to the song lays them
-/// out anew.
-const AHEAD_S: f64 = 3600.0;
-
 /// So close to the end of a round is on it, seconds.
 const NEAR_S: f64 = 1e-6;
 
@@ -66,16 +62,17 @@ impl Song {
         self.clock.round.map_or_else(|| super::end_seconds(self), |_| f64::INFINITY)
     }
 
-    /// Lay out the rounds of a song that goes round, to play it from second `from` on.
-    /// Any other song stays as it is.
-    pub fn go_round(&mut self, from: f64) {
+    /// Lay out the rounds of a song that goes round, to play it from second `from` on: from
+    /// the round before that, which has set every knob and may still hold a note, to the
+    /// end of the round that `until` is in. Seconds and beats count on through all of
+    /// them. Any other song stays as it is.
+    pub fn go_round(&mut self, from: f64, until: f64) {
         let Some(round) = self.clock.round else { return };
         let once = self.one_round(round);
-        // (what the round before `from` held may still be down)
         let first = ((from / round.secs).floor() - 1.0).max(0.0) as usize;
-        let count = (AHEAD_S / round.secs).ceil() as usize + 2;
-        let mut events = Vec::with_capacity(once.len() * count);
-        for nth in first..first + count {
+        let last = (until.max(from) / round.secs).floor() as usize;
+        let mut events = Vec::with_capacity(once.len() * (last + 1 - first));
+        for nth in first..=last {
             for (later, e) in &once {
                 let start = (nth + later) as f64 * round.secs;
                 let mut e = e.clone();
@@ -154,10 +151,11 @@ mod tests {
     use crate::voice_manager::VoiceManager;
 
     const RATE: f32 = 48000.0;
+    const HOUR: f64 = 3600.0;
 
     fn round(text: &str) -> Song {
         let mut song = parse_song_text(text).unwrap();
-        song.go_round(0.0);
+        song.go_round(0.0, HOUR);
         song
     }
 
@@ -203,14 +201,14 @@ mod tests {
         assert_eq!((clock.time_of.unwrap()(10.0), whole.place(5.0), song.is_over_at()), (5.0, 1.0, f64::INFINITY));
     }
 
-    /// From a later second on it has the round before that and what follows, at their
-    /// own times.
+    /// From a later second on it has the round before that and what follows up to the
+    /// seam after the end that was asked for, at their own times.
     #[test]
     fn it_starts_where_the_music_is() {
         let mut song = parse_song_text("bpm 120\nround 1 bar\ntrack a patch=init\nA3:1 R:3\n").unwrap();
-        song.go_round(101.0);
-        let first = song.events.iter().find(|e| matches!(e.kind, EventKind::NoteOn { .. })).unwrap();
-        assert_eq!(first.time, 98.0);
+        song.go_round(101.0, 105.0);
+        let ons = song.events.iter().filter(|e| matches!(e.kind, EventKind::NoteOn { .. }));
+        assert_eq!(ons.map(|e| e.time).collect::<Vec<_>>(), [98.0, 100.0, 102.0, 104.0]);
     }
 
     /// A knob that is moved halfway is back at its place when the next round starts, and
