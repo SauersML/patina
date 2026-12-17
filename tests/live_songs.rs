@@ -1096,12 +1096,15 @@ fn what_a_killed_program_had_not_heard_stays() {
         let lost: Vec<String> = old.chain(new.cloned()).filter(|line| !there.contains(line)).collect();
         let twice = there.iter().any(|line| line.starts_with('#') && there.iter().filter(|it| *it == line).count() > 1);
         if !lost.is_empty() || twice {
-            bad.push(format!("{n}: {lost:?} lost, the file said\n{file}the song\n{now}and now\n{}", newt.text()));
+            let short = |text: &str| text.replace('\n', "|").replace("# ", "");
+            let (file, now, is) = (short(&file), short(&now), short(newt.text()));
+            bad.push(format!("round {n}: lost {lost:?}, twice {twice}, FILE {file} SONG {now} THEN {is} UNHEARD {unheard:?} ASIDE {aside:?}"));
         }
     }
     println!("{told} files said something that nobody remembered");
     assert!(told > 100, "only {told} files said something new");
-    assert!(bad.is_empty(), "{} of {told}: {}", bad.len(), bad[..bad.len().min(3)].join("\n"));
+    bad.sort_by_key(String::len);
+    assert!(bad.is_empty(), "{} of {told}, error: the shortest\n{}", bad.len(), bad[..bad.len().min(6)].join("\n"));
 }
 
 /// It has been saved so often since that whole copies of it all would be too
