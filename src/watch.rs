@@ -682,9 +682,10 @@ impl Text {
         for (name, _) in keys {
             keys::twin(&mut self.song, name).ok();
         }
-        self.song.go_round(from, from + GOES_ROUND_S);
+        let ahead = goes_round_s(&self.song, &self.only);
+        self.song.go_round(from, from + ahead);
         if self.once.is_some() {
-            self.lay_on_at = from + 0.5 * GOES_ROUND_S;
+            self.lay_on_at = from + 0.5 * ahead;
         }
         self
     }
@@ -720,8 +721,17 @@ struct Kept {
     told: bool,
 }
 
-/// How far ahead a song that goes round is laid out. More is added in time.
-const GOES_ROUND_S: f64 = 600.0;
+/// How far ahead a song that goes round is laid out, seconds. More is added in time. (All of
+/// it is made anew with each change of the text, which is heard later the more there is. But
+/// half of it has to last while a text is read, and that may mean tuning a take.)
+const GOES_ROUND_S: f64 = 120.0;
+/// Where more means a new engine.
+const GOES_FAR_S: f64 = 600.0;
+
+fn goes_round_s(song: &Song, only: &[String]) -> f64 {
+    let tuned = song.samplers.iter().any(|slot| slot.cfg.placed.is_some());
+    if tuned || !song.bounces.is_empty() || !only.is_empty() { GOES_FAR_S } else { GOES_ROUND_S }
+}
 
 struct Watcher {
     path: String,
@@ -1010,7 +1020,7 @@ impl Watcher {
             return Err(SOMETHING_ELSE.into()); // (the song may have been read for seconds)
         }
         if let Some(from) = from {
-            song.go_round(from, from + GOES_ROUND_S);
+            song.go_round(from, from + goes_round_s(&song, &self.only));
         }
         let ends = end_seconds(&song);
         if from.is_some_and(|from| from >= ends) {
@@ -2053,7 +2063,14 @@ mod tests {
         live.line.say(ROUND.replace("R:3", "R:1 E4:1 R:1"), None);
         assert_eq!(live.hear_until(Line::answer), Ok(()));
         let laid_out = |live: &Live| live.player.ends_at() - live.player.place();
-        assert!((590.0..615.0).contains(&laid_out(&live)), "{} s", laid_out(&live));
+        assert!((110.0..125.0).contains(&laid_out(&live)), "{} s", laid_out(&live));
+        // (more is laid on once half of it has played)
+        live.hear(65.0);
+        while laid_out(&live) < 60.0 {
+            assert!(laid_out(&live) > 30.0, "nothing is laid on");
+            live.hear(0.01);
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(level(&live.hear(2.0)) > -50.0);
     }
 
