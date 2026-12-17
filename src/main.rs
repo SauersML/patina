@@ -79,8 +79,14 @@ impl eframe::App for SynthApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sound.stream = None;
         #[cfg(target_os = "macos")]
-        out_of_sight();
+        {
+            finder::write_down("leaves");
+            out_of_sight();
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
         self.ui.leave();
+        #[cfg(target_os = "macos")]
+        finder::write_down("has left");
     }
 }
 
@@ -89,6 +95,8 @@ impl SynthApp {
     /// was open, as if Patina had been started with it. One that is open stays as it is.
     /// What was changed in the window and not saved is saved first.
     fn turn_to(&mut self, path: String) {
+        #[cfg(target_os = "macos")]
+        finder::write_down(&format!("turns to {path}"));
         let place = |path: &str| std::fs::canonicalize(path).ok();
         if place(&path).is_some() && place(&path) == self.song.as_deref().and_then(place) {
             return;

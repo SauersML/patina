@@ -65,6 +65,7 @@ declare_class!(
                     msg_send_id![event, paramDescriptorForKeyword: THESE];
                 these.and_then(|these| these.descriptorAtIndex(1)?.fileURLValue()?.path())
             };
+            write_down(&format!("gets {path:?}"));
             let mut waits = WAITS.lock();
             if let Some(path) = path {
                 waits.0 = Some(path.to_string());
@@ -76,8 +77,17 @@ declare_class!(
     }
 );
 
+/// Lab only: what happens in which program, and when.
+pub fn write_down(what: &str) {
+    use std::io::Write;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    let file = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/patina-clicked.txt");
+    let _ = file.and_then(|mut file| writeln!(file, "{now:.3} {} {what}", std::process::id()));
+}
+
 /// To be called before winit runs.
 pub fn listen() {
+    write_down("starts");
     // SAFETY: the method takes a notification, and the door is never freed.
     unsafe {
         let door: Retained<Door> = msg_send_id![super(Door::alloc().set_ivars(())), init];
