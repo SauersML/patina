@@ -87,7 +87,8 @@ impl Hand {
     }
 
     /// Write these notes, in the order of their beats, as a line of their own under
-    /// `track`. They may go round: one that comes before the last one is gone back to.
+    /// `track`. They may go round: one that comes before the last one is gone back to. Notes
+    /// on one beat may each have their own length and strength.
     pub fn write_line(&self, track: &str, tones: &[Tone]) -> Result<Line, String> {
         let by = self.player(track).ok_or_else(|| format!("there is no track {track}"))?;
         if !matches!(by, By::Keys | By::Drums) {
@@ -103,36 +104,30 @@ impl Hand {
         let mut now: Option<f64> = None;
         let mut rest = tones;
         while let Some(first) = rest.first() {
-            // (notes on one beat are a chord)
             let many = rest.iter().take_while(|t| (t.beat - first.beat).abs() < SAME).count();
             let (chord, later) = rest.split_at(many);
             rest = later;
-            let at = match now.map(|now| (now, round(first.beat - now, 1e4))) {
-                Some((now, gap)) if gap.abs() < NO_REST => now,
-                Some((now, gap)) if gap > 0.0 && gap <= LONG_REST => {
-                    words.push(format!("R:{}", number(gap)));
-                    now + gap
-                }
-                _ => {
-                    let to = round(first.beat, 1e4);
-                    words.push(format!(">{}", number(to)));
-                    to
-                }
-            };
-            let mut names: Vec<String> = Vec::with_capacity(many);
-            for tone in chord {
-                let name = named(by, tone.key, "C", &notes).map_err(|_| "that is off the keyboard".to_string())?;
-                if !names.contains(&name) {
-                    names.push(name);
-                }
+            for (beats, level, keys) in together(chord) {
+                let at = match now.map(|now| (now, round(first.beat - now, 1e4))) {
+                    Some((now, gap)) if gap.abs() < NO_REST => now,
+                    Some((now, gap)) if gap > 0.0 && gap <= LONG_REST => {
+                        words.push(format!("R:{}", number(gap)));
+                        now + gap
+                    }
+                    _ => {
+                        let to = round(first.beat, 1e4);
+                        words.push(format!(">{}", number(to)));
+                        to
+                    }
+                };
+                let name = |key: &i32| named(by, *key, "C", &notes).map_err(|_| "that is off the keyboard".to_string());
+                let names = keys.iter().map(name).collect::<Result<Vec<_>, _>>()?;
+                let name = if names.len() == 1 { names[0].clone() } else { format!("[{}]", names.join(" ")) };
+                let beats = round(first.beat + beats - at, 1e4);
+                let level = if (level - own).abs() < AS_THE_TRACK { String::new() } else { format!("@{}", number(round(level as f64, 1e2))) };
+                words.push(format!("{name}:{}{level}", number(beats)));
+                now = Some(at + beats);
             }
-            let name = if names.len() == 1 { names.remove(0) } else { format!("[{}]", names.join(" ")) };
-            let end = first.beat + chord.iter().map(|t| t.beats).fold(0.0, f64::max);
-            let beats = round(end - at, 1e4);
-            let level = chord.iter().map(|t| t.level).fold(0.0, f32::max).clamp(0.0, 1.0);
-            let level = if (level - own).abs() < AS_THE_TRACK { String::new() } else { format!("@{}", number(round(level as f64, 1e2))) };
-            words.push(format!("{name}:{}{level}", number(beats)));
-            now = Some(at + beats);
         }
         if words.is_empty() {
             return Err("there is no note to write".into());
@@ -160,21 +155,47 @@ impl Hand {
         if !same {
             return Err("something else in the song would change with it".into());
         }
-        let mut want: Vec<(i64, i32)> = tones.iter().map(|t| (place(t.beat), t.key)).collect();
+        // (a key can't be struck twice at once)
+        let is_first = |(i, t): (usize, &Tone)| {
+            let again = tones[..i].iter().any(|o| (o.beat - t.beat).abs() < SAME && o.key == t.key);
+            (!again).then_some((place(t.beat), t.key, t.beats, t.level.clamp(0.0, 1.0)))
+        };
+        let mut want: Vec<(i64, i32, f64, f32)> = tones.iter().enumerate().filter_map(is_first).collect();
         let mut got = Vec::with_capacity(want.len());
         for k in mine {
-            if let What::Notes { pitches, .. } = &new.steps[k].what {
-                got.extend(pitches.iter().map(|p| (place(new.steps[k].beat), p.round() as i32)));
+            let step = &new.steps[k];
+            if let What::Notes { pitches, vel, .. } = &step.what {
+                got.extend(pitches.iter().map(|p| (place(step.beat), p.round() as i32, step.end - step.beat, *vel)));
             }
         }
-        want.sort_unstable();
-        want.dedup();
-        got.sort_unstable();
-        if want != got {
+        want.sort_by_key(|note| (note.0, note.1));
+        got.sort_by_key(|note| (note.0, note.1));
+        let same = |(a, b): (&(i64, i32, f64, f32), &(i64, i32, f64, f32))| {
+            (a.0, a.1) == (b.0, b.1) && (a.2 - b.2).abs() < 1e-3 && (a.3 - b.3).abs() < 1.5 * AS_THE_TRACK
+        };
+        if want.len() != got.len() || !want.iter().zip(&got).all(same) {
             return Err("the song would read these notes differently".into());
         }
         Ok(())
     }
+}
+
+/// The notes of one beat, those together that are as long and as strong as each other. The
+/// longest come first, so that the line goes on from where the shortest end.
+fn together(chord: &[Tone]) -> Vec<(f64, f32, Vec<i32>)> {
+    let mut all: Vec<(f64, f32, Vec<i32>)> = Vec::new();
+    for (i, tone) in chord.iter().enumerate() {
+        if chord[..i].iter().any(|other| other.key == tone.key) {
+            continue;
+        }
+        let level = round(tone.level.clamp(0.0, 1.0) as f64, 1e2) as f32;
+        match all.iter_mut().find(|one| (one.0 - tone.beats).abs() < SAME && one.1 == level) {
+            Some(one) => one.2.push(tone.key),
+            None => all.push((tone.beats, level, vec![tone.key])),
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all
 }
 
 /// A beat, so that two that are the same are equal.
@@ -225,6 +246,16 @@ mod tests {
         let tones = [tone(7.0, 1.0, 72, 0.8), tone(0.0, 1.0, 71, 0.8), tone(6.0, 0.5, 60, 0.8)];
         let then = song.replace(")x4", ")x4\n>7 C5:1 >0 B4:1 >6 C4:0.5");
         assert_eq!(written(song, "lead", &tones), Ok(then));
+    }
+
+    #[test]
+    fn each_note_of_a_chord_has_its_own_length() {
+        let chord = [tone(0.0, 2.0, 58, 0.7), tone(0.0, 2.0, 61, 0.7), tone(0.0, 3.5, 64, 0.5), tone(2.0, 1.5, 63, 0.7)];
+        let song = "track z\nC2\ntrack a\n";
+        assert_eq!(written(song, "a", &chord), Ok(format!("{song}>0 E4:3.5@0.5 >0 [A#3 C#4]:2@0.7 D#4:1.5@0.7\n")));
+        // and the same key twice at once is one note
+        let twice = [tone(4.0, 1.0, 60, 0.8), tone(4.0, 2.0, 60, 0.8)];
+        assert_eq!(written(song, "a", &twice), Ok(format!("{song}>4 C4:1\n")));
     }
 
     #[test]
