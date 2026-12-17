@@ -1117,7 +1117,7 @@ mod tests {
     }
 
     /// The clock's offset moves at every block, so the parts of a note that
-    /// arrive on both sides of one must not be timed apart. (page-turner's)
+    /// arrive on both sides of one must not be timed apart.
     #[test]
     fn a_block_between_the_halves_of_a_note_does_not_lose_it() {
         let mut rig = Rig::new();
@@ -1346,7 +1346,7 @@ mod tests {
         assert_eq!(rig.held().len(), 1);
     }
 
-    // ---- what a rude sender does (bug-badger's) ----
+    // ---- what a rude sender does ----
 
     /// The loudest sample after `seconds` more.
     fn left_after(rig: &mut Rig, seconds: f32) -> f32 {
