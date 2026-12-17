@@ -41,7 +41,7 @@ class Player:
         song = song_of(name)
         self.name, self.own = name, song.with_name(f"{song.stem}.{name}{song.suffix}")
         self.said, self.lock, self.seen, self.took, self.sent = "", threading.Lock(), "", "", None
-        self.texts, self.last = {}, None
+        self.texts, self.last, self.anew = {}, None, f"{time.time():.0f}\n"
         self.join = subprocess.Popen([patina, "join", str(song), "--as", name], cwd=song.parent, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         threading.Thread(target=self.hear, daemon=True).start()
@@ -76,6 +76,9 @@ class Player:
                 part = self.own.with_name(self.own.name + ".far")
                 part.write_text(both)
                 part.replace(self.own)
+            elif not lost:
+                # (join sees no change, and would say nothing)
+                self.say("yours: all of it is there already, somebody else has done the same")
             for place in lost:
                 self.say(aside(*place))
         self.seen = self.took = commit
@@ -89,7 +92,7 @@ class Player:
         with self.lock:
             now = (text, self.said, self.took)
         if now != self.sent:
-            store.send(f"lab/eyes-{self.name}", {"song": now[0], "said": now[1], "took": now[2] + "\n"})
+            store.send(f"lab/eyes-{self.name}", {"song": now[0], "said": now[1], "took": now[2] + "\n", "anew": self.anew})
             self.sent = now
 
 
