@@ -349,6 +349,8 @@ pub struct Relay {
     now: i64,
     came: i64,
     grip: Grip,
+    /// The song stands still, as it was opened (`stand`).
+    still: bool,
 }
 
 /// A file as it was at one moment.
@@ -406,7 +408,17 @@ impl Drop for Relay {
 
 impl Relay {
     fn new(handover: Arc<Handover>) -> Self {
-        Self { handover, coming: None, done: None, now: 0, came: 0, grip: Grip::default() }
+        Self { handover, coming: None, done: None, now: 0, came: 0, grip: Grip::default(), still: false }
+    }
+
+    /// Set `vm` up for `song`, which stands still until the window plays it. Its
+    /// sounds are there for the hands, and until one of them strikes a note there is
+    /// no sound at all, not even a chorus that hisses.
+    pub fn stand(&mut self, vm: &mut VoiceManager, song: Song) -> Player {
+        let player = Player::still(vm, song);
+        self.handover.played.store(player.frame(), Ordering::Relaxed);
+        self.still = true;
+        player
     }
 
     /// For the window, before the audio callback has the relay.
@@ -421,6 +433,8 @@ impl Relay {
         let played = player.frame();
         self.handover.played.store(played, Ordering::Relaxed);
         self.now += 1;
+        self.still = self.still && !vm.has_sounded();
+        let out = if self.still { (0.0, 0.0) } else { out };
         if self.coming.is_none() {
             if self.now % 64 == 0 {
                 self.trade(vm, played);
@@ -440,6 +454,7 @@ impl Relay {
             take.follow(&self.grip, || now);
             std::mem::swap(vm, &mut take.vm);
             std::mem::swap(player, &mut take.player);
+            self.still = false;
             self.done = self.coming.take();
         }
         mixed
