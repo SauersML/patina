@@ -1738,7 +1738,7 @@ pub(crate) mod tests {
     /// Another hand saves this text, and the song that plays goes on with it.
     fn saved_elsewhere(song: &Song, page: &Page, text: &str) {
         std::fs::write(song.path(), text).unwrap();
-        page.line.as_ref().unwrap().say(text, load_song(&song.path()).unwrap());
+        page.line.as_ref().unwrap().take_over(text, load_song(&song.path()).unwrap());
     }
 
     #[test]
@@ -1771,7 +1771,7 @@ pub(crate) mod tests {
 
         // News of a text the file no longer has: the page is further already
         let old = load_song(&song.path()).unwrap();
-        player.page.line.as_ref().unwrap().say(&first, old);
+        player.page.line.as_ref().unwrap().take_over(&first, old);
         player.frame(vec![]);
         assert!(player.page.desk.text() == theirs && player.page.ask.is_none());
 

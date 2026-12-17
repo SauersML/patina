@@ -305,18 +305,25 @@ fn a_saved_song_takes_over_without_allocating() {
     std::fs::remove_file(&path).unwrap();
 }
 
-/// The window sends the song to another place, then stops it, and the audio
-/// callback asks for no memory.
+/// The window sends the song to another place, gives it a new text, stops it and
+/// starts it with the old one, and the audio callback asks for no memory.
 #[test]
 fn a_song_sent_elsewhere_takes_over_without_allocating() {
-    let song = || parse_song_text("bpm 120\ntail 1\ntrack organ additive\n(A2:4)x40\n").unwrap();
+    const TEXT: &str = "bpm 120\ntail 1\ntrack organ additive\n(A2:4)x40\n";
+    let song = || parse_song_text(TEXT).unwrap();
     let first = song();
     let mut relay = watch::follow("", None, None, &first, &[], 48_000.0, 10);
     let line = relay.line();
     let mut vm = VoiceManager::new(48_000.0, 10);
     let mut player = Player::new(&mut vm, first);
-    for place in [Some(10.0), None] {
-        line.play(song(), place);
+    let wishes: [&dyn Fn(); 4] = [
+        &|| line.play(song(), Some(10.0)),
+        &|| line.say(TEXT.replace("A2", "C3"), None),
+        &|| line.play(song(), None),
+        &|| line.say(TEXT.into(), Some(1.0)),
+    ];
+    for (n, wish) in wishes.iter().enumerate() {
+        wish();
         let (began, mut allocations) = (Instant::now(), 0);
         let answer = loop {
             let before = ALLOCATIONS.get();
@@ -332,7 +339,7 @@ fn a_song_sent_elsewhere_takes_over_without_allocating() {
             assert!(began.elapsed() < Duration::from_secs(60), "it never came");
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert_eq!((answer, allocations), (Ok(()), 0), "{place:?}");
+        assert_eq!((answer, allocations), (Ok(()), 0), "wish {n}");
     }
 }
 
