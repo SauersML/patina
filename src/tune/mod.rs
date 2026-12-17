@@ -10,6 +10,9 @@
 //   tune lead @1.42s pitch=E4                        # the note sounding 1.42 s into the take
 //   tune lead cut @1.42s                             # a border here: one note becomes two
 //   tune lead join @1.02s..2.1s                      # what is sung from here to there is one note
+//   track gtr chords=strum.wav                       # several notes at once (chords/)
+//   tune gtr chord @1.42s E2,B2,E3,G#3               # what sounds after that strum
+//   tune gtr @1.42s:G#3 pitch=G3                     # one of them: E major turns minor
 //
 // Pipeline, all at song load (offline):
 //   pyin.rs     pitch track (pYIN: YIN candidates + HMM), 5 ms frames
@@ -25,6 +28,7 @@
 //   desk.rs     edits by hand, written into the song's text
 //   roll.rs     the page in the window where the hand makes them
 //   booth.rs    one phrase sung again and played alone, after an edit
+//   splice.rs   the edited take, for the song that is playing
 //
 // The new pitch of a note is its old pitch line moved and reshaped, never
 // a flat line drawn from scratch: target(t) = C + drift x (slow(t) - c)
@@ -38,6 +42,7 @@
 #[cfg(feature = "app")]
 pub mod booth;
 pub mod check;
+pub mod chords;
 pub mod cli;
 pub mod desk;
 pub mod notes;
@@ -45,7 +50,10 @@ pub mod pyin;
 pub mod resynth;
 #[cfg(feature = "app")]
 pub mod roll;
+#[cfg(feature = "app")]
+pub mod splice;
 
+use crate::sampler::{Placed, SampleData};
 use notes::{Curves, Cuts, Note};
 use pyin::PitchTrack;
 use resynth::{Mark, TimeMap};
@@ -461,18 +469,33 @@ pub struct Request {
     /// Where `tune` lines cut and join notes, before any note is named.
     pub cuts: Cuts,
     pub melody: Vec<Written>,
+    /// The take has several notes at once (a `chords=` track), and the
+    /// chords that `tune` lines write down.
+    pub chords: bool,
+    pub written: Vec<chords::hear::Chord>,
 }
 
 pub const LINE_USAGE: &str = "tune needs a track, the notes and what to do with them: \
     tune TRACK 3 pitch=E4 (notes: 3, 3..5, 2,4, @1.42s, @1.42s:E3, all), \
-    tune TRACK cut @1.42s, tune TRACK join @1.02s..2.1s";
+    tune TRACK cut @1.42s, tune TRACK join @1.02s..2.1s, \
+    tune TRACK chord @1.42s E2,B2,E3 (a chords= track)";
 
 impl Request {
     /// A `tune` line after its track's name: `NOTES key=value...`,
-    /// `cut @1.42s,@1.9s` or `join @1.02s..2.1s`.
+    /// `cut @1.42s,@1.9s`, `join @1.02s..2.1s` or `chord @1.42s E2,B2,E3`.
     pub fn read_line(&mut self, line: &str) -> Result<(), String> {
         let mut words = line.split_whitespace();
         let notes = words.next().ok_or(LINE_USAGE)?;
+        if self.chords && (notes == "cut" || notes == "join") {
+            return Err(format!("tune: {} is for a vocal= track; on a chords= track write chord @1.42s E2,B2,E3", notes));
+        }
+        if notes == "chord" {
+            if !self.chords {
+                return Err("tune: chord is for a chords= track; a vocal= track sings one note at a time".into());
+            }
+            self.written.push(chords::take::parse(line)?);
+            return Ok(());
+        }
         if notes == "cut" || notes == "join" {
             let wrong = || format!("tune: '{}': write cut @1.42s or join @1.02s..2.1s", line);
             let Ok(Select::Some(picks)) = Select::parse(words.next().ok_or_else(wrong)?) else {
@@ -845,6 +868,9 @@ pub fn plan(
             plans[k - 1].out_end = plans[k].out_start;
         }
     }
+    if req.chords {
+        return (plans, warnings); // notes of a chord sound together
+    }
     // keep order: no note too short, none before the end of the one before
     for k in 0..plans.len() {
         if k > 0 && plans[k].out_start < plans[k - 1].out_end - 1e-9 {
@@ -1184,6 +1210,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
 }
 
 /// A `track NAME vocal=take.wav` line and what came of it.
+#[derive(Clone)]
 pub struct Vocal {
     pub track: String,
     pub path: String,
@@ -1200,8 +1227,14 @@ pub struct Vocal {
     /// Filled once the song has parsed: the take, its analysis and the
     /// corrected reel.
     pub result: Option<VocalResult>,
+    /// A `bounce` of the song hears it, as it was when the song was read.
+    pub bounced: bool,
+    /// Its throat is moved by the deck, in grains cut when the song is read: no
+    /// edited take can come in while it plays.
+    pub in_grains: bool,
 }
 
+#[derive(Clone)]
 pub struct VocalResult {
     pub take: std::sync::Arc<crate::sampler::SampleData>,
     pub analysis: Analysis,
@@ -1209,6 +1242,14 @@ pub struct VocalResult {
 }
 
 impl Vocal {
+    /// What its track line calls it.
+    pub fn kind(&self) -> &'static str {
+        if self.request.chords {
+            "chords"
+        } else {
+            "vocal"
+        }
+    }
     /// Song seconds at a beat (linear past the table).
     pub fn secs_of(&self, beat: f64) -> f64 {
         let t = &self.beat_secs;
@@ -1234,6 +1275,22 @@ impl Vocal {
         let b = self.beat_of(secs);
         self.secs_of(b + 1.0 / 16.0) * 16.0 - self.secs_of(b) * 16.0
     }
+}
+
+/// What the song plays of a corrected take that starts at `at_s`, and how much of
+/// it falls before the song (frames). What a first onset moved back pushes before
+/// the take's beat is played before it, but not before the song.
+fn reel_of(corrected: &Corrected, rate: u32, at_s: f64) -> (SampleData, Placed, usize) {
+    let per_s = rate.max(1) as f64;
+    let early = at_s - corrected.lead as f64 / per_s;
+    let start = early.max(0.0);
+    let cut = (((start - early) * per_s).round() as usize).min(corrected.left.len());
+    let reel = SampleData {
+        left: corrected.left[cut..].to_vec(),
+        right: corrected.right[cut..].to_vec(),
+        rate,
+    };
+    (reel, Placed { start, zero: corrected.lead as f64 - cut as f64 }, cut)
 }
 
 /// Tune every vocal track of a parsed song: read the melody written on
@@ -1294,41 +1351,39 @@ pub fn resolve(song: &mut crate::song::Song) -> Result<(), String> {
         });
         v.request.melody = melody;
         let take = song.samplers[v.slot].data.clone();
-        let mono = mono_of(&take.left, &take.right);
-        let mut analysis = analyze(&mono, take.rate);
-        analysis.cut(&v.request.cuts);
         let at_s = v.at_s;
-        let secs = take.frames() as f64 / take.rate.max(1) as f64;
-        let mut request = std::mem::take(&mut v.request);
-        request.set_grid(v.at_beat, secs, &|beat| v.secs_of(beat) - at_s);
-        v.request = request;
-        let spb = |t: f64| v.secs_per_beat(at_s + t);
-        let (plans, warnings) = plan(&analysis, &v.request, &spb);
-        let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
-        corrected.warnings = warnings;
-        // what a first onset moved back pushes before the take's beat is
-        // played before it, but not before the song
-        let rate = take.rate.max(1) as f64;
-        let early = at_s - corrected.lead as f64 / rate;
-        let start = early.max(0.0);
-        let cut = (((start - early) * rate).round() as usize).min(corrected.left.len());
+        let (analysis, mut corrected) = if v.request.chords {
+            chords::take::tune(&take, &v.request).map_err(|e| format!("track {}: {}", v.track, e))?
+        } else {
+            let mut analysis = analyze(&mono_of(&take.left, &take.right), take.rate);
+            analysis.cut(&v.request.cuts);
+            let secs = take.frames() as f64 / take.rate.max(1) as f64;
+            let mut request = std::mem::take(&mut v.request);
+            request.set_grid(v.at_beat, secs, &|beat| v.secs_of(beat) - at_s);
+            v.request = request;
+            let spb = |t: f64| v.secs_per_beat(at_s + t);
+            let (plans, warnings) = plan(&analysis, &v.request, &spb);
+            let mut corrected = correct(&take.left, &take.right, &analysis, &plans);
+            corrected.warnings = warnings;
+            (analysis, corrected)
+        };
+        let (reel, placed, cut) = reel_of(&corrected, take.rate, at_s);
+        let start = placed.start;
         let lost = corrected.left[..cut].iter().chain(&corrected.right[..cut]);
         if lost.fold(0.0f32, |m, x| m.max(x.abs())) > 0.001 {
             corrected.warnings.push(format!(
                 "tune: the first {:.0} ms fall before the song starts and are cut off; a later at= keeps them",
-                1000.0 * cut as f64 / rate
+                1000.0 * cut as f64 / take.rate.max(1) as f64
             ));
         }
         for w in &corrected.warnings {
-            song.warnings.push(format!("vocal {}: {}", v.track, w));
+            song.warnings.push(format!("{} {}: {}", v.kind(), v.track, w));
         }
-        let reel = crate::sampler::SampleData {
-            left: corrected.left[cut..].to_vec(),
-            right: corrected.right[cut..].to_vec(),
-            rate: take.rate,
-        };
         let secs = reel.frames() as f64 / reel.rate.max(1) as f64;
         song.samplers[v.slot].data = std::sync::Arc::new(reel);
+        song.samplers[v.slot].cfg.placed = Some(placed);
+        let cfg = &song.samplers[v.slot].cfg;
+        v.in_grains = cfg.psola || cfg.formant || crate::song::moves_throat(song, ch);
         let root = song.samplers[v.slot].cfg.root;
         let on = SongEvent {
             time: start,

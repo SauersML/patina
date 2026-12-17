@@ -64,14 +64,14 @@ track pads vel=0.55 patch=hollowpad
 [C3 G3 D4]:8 [Ab2 Eb3 Bb3]:8 [E3 B3 F#4]:8
 [Ab2 Eb3 Bb3]:8@0.6 [E3 B3 F#4]:8@0.6
 
-track cantus vel=0.5 patch=warmvoice
+track cantus vel=0.5 patch=warmvoice glide_from=any
 R:32
 E4:8 Eb4:8 E4:8
 G4:8 G#4:8 Ab4:8
 E4:4 G4:4 Eb4:8 B3:8
 G#4:16
 
-track motif vel=0.72 patch=farvoice
+track motif vel=0.72 patch=farvoice glide_from=any
 R:32
 R:1 [C5 C6]:0.5 [G4 G5]:0.5 [E4 E5]:1 R:2 [E4 E5]:1@0.5 R:2
 R:8
@@ -85,7 +85,7 @@ R:1 [B4 B5]:0.5 [G#4 G#5]:0.5 [E4 E5]:1 R:2 [E4 E5]:1@0.5 R:2
 R:1 [C5 C6]:0.5 [Ab4 Ab5]:0.5 [Eb4 Eb5]:1 R:2 [Eb4 Eb5]:1@0.5 R:2
 R:1 G#5:1@0.42 R:2 B5:1@0.36 R:1.5 E5:1.5@0.3
 
-track beat kit=909
+track beat kit=909-first
 R:16
 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 CH:0.5@0.35 BD:0.5@0.7 SD:0.5@0.6 CH:0.5@0.35 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 CH:0.5@0.35 BD:0.5@0.7 SD:0.5@0.6 CH:0.5@0.35
 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 CH:0.5@0.35 BD:0.5@0.7 SD:0.5@0.6 CH:0.5@0.35 BD:0.5@0.8 CH:0.5@0.35 SD:0.5@0.6 CH:0.5@0.35 R:0.5 BD:0.5@0.7 SD:0.5@0.6 OH:0.5@0.35

@@ -26,11 +26,12 @@ mod ffi;
 
 use ffi::*;
 use parking_lot::Mutex;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::mem::size_of;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::host_params::{self, ChoiceDef, Display, HostClock, Knobs, ParamDef, Wheels};
+use crate::macros::{self, Wiring};
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
 
@@ -152,6 +153,10 @@ struct UnitState {
     engine: Option<Engine>,
     preset_number: i32,
     preset_name: String,
+    /// The macros of that preset.
+    wiring: Wiring,
+    /// Its lines that only a newer Patina can read (`host_params::unread_lines`).
+    unread: String,
     last_render_error: OSStatus,
     offline_render: u32,
     should_allocate: u32,
@@ -166,9 +171,10 @@ struct AuUnit {
     /// The host-side AudioComponentInstance, passed back to property listeners.
     comp_instance: usize,
     defs: Vec<ParamDef>,
-    /// Current value of each table entry (f32 bits), indexed like `defs`.
-    /// The entry index IS the AudioUnitParameterID.
-    values: Vec<AtomicU32>,
+    /// Current value of each table entry, indexed like `defs`: two f32s in one,
+    /// the upper as the host has it (`to_host`), bit for bit what it set, the
+    /// lower as the engine does. The entry index IS the AudioUnitParameterID.
+    values: Vec<AtomicU64>,
     /// The factory patches, numbered as in the bank. The host is handed
     /// pointers to these.
     presets: Vec<AUPreset>,
@@ -180,12 +186,34 @@ struct AuUnit {
 unsafe impl Send for AuUnit {}
 unsafe impl Sync for AuUnit {}
 
+/// The knobs and macros in a ClassInfo, as `AuUnit::save_state` wrote them
+/// (`host_params::state_text`).
+unsafe fn saved_text(state: CFPropertyListRef) -> Option<String> {
+    if state.is_null() || CFGetTypeID(state) != CFDictionaryGetTypeID() {
+        return None;
+    }
+    let key = cfstring("data");
+    let data = CFDictionaryGetValue(state, key);
+    CFRelease(key);
+    if data.is_null() || CFGetTypeID(data) != CFDataGetTypeID() {
+        return None;
+    }
+    // CFDataGetBytePtr can be null (empty CFData), and from_raw_parts with a
+    // null pointer is UB even for a zero length.
+    let bytes = CFDataGetBytePtr(data);
+    if bytes.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(bytes, CFDataGetLength(data).max(0) as usize);
+    String::from_utf8(bytes.to_vec()).ok()
+}
+
 impl AuUnit {
     fn new(comp_instance: AudioComponentInstance) -> Self {
         let defs = host_params::param_defs();
         let values = defs
             .iter()
-            .map(|d| AtomicU32::new(d.default_value().to_bits()))
+            .map(|d| AtomicU64::new(both(to_host(d, d.default_value()), d.default_value())))
             .collect();
         let presets = crate::patch::FACTORY
             .iter()
@@ -206,6 +234,8 @@ impl AuUnit {
                 engine: None,
                 preset_number: -1,
                 preset_name: "Untitled".to_string(),
+                wiring: Wiring::default(),
+                unread: String::new(),
                 last_render_error: noErr,
                 offline_render: 0,
                 should_allocate: 1,
@@ -219,27 +249,40 @@ impl AuUnit {
     }
 
     fn value(&self, id: usize) -> f32 {
-        f32::from_bits(self.values[id].load(Ordering::Relaxed))
+        f32::from_bits(self.values[id].load(Ordering::Relaxed) as u32)
     }
 
-    /// Store a host-supplied value, forced into the range we advertise.
+    /// The same as the host has it.
+    fn hosts_value(&self, id: usize) -> f32 {
+        f32::from_bits((self.values[id].load(Ordering::Relaxed) >> 32) as u32)
+    }
+
+    /// Store a value of ours (a preset, ClassInfo restore), forced into the
+    /// knob's range.
     ///
-    /// This is the ONLY door values come in through (SetParameter,
-    /// ScheduleParameters, ClassInfo restore), and a host can push anything
-    /// down it: an out-of-range automation curve, or a NaN parsed out of a
-    /// corrupted preset blob. NaN reaching a recursive filter's state makes
-    /// every later sample NaN for the life of the instance — the plugin
-    /// goes permanently silent and the host looks broken — so it never gets
-    /// stored in the first place.
+    /// This and `set_hosts_value` are the ONLY doors values come in through,
+    /// and a host can push anything down them: an out-of-range automation
+    /// curve, or a NaN parsed out of a corrupted preset blob. NaN reaching a
+    /// recursive filter's state makes every later sample NaN for the life of
+    /// the instance — the plugin goes permanently silent and the host looks
+    /// broken — so it never gets stored in the first place.
     fn set_value(&self, id: usize, v: f32) {
         let def = &self.defs[id];
-        let clean = if v.is_nan() {
-            def.default_value()
-        } else {
-            let (min, max) = param_range(def);
-            v.clamp(min, max)
-        };
-        self.values[id].store(clean.to_bits(), Ordering::Relaxed);
+        let v = if v.is_nan() { def.default_value() } else { v };
+        let (min, max) = param_range(def);
+        let v = v.clamp(min, max);
+        self.values[id].store(both(to_host(def, v), v), Ordering::Relaxed);
+    }
+
+    /// Store a value the host set (SetParameter, ScheduleParameters).
+    fn set_hosts_value(&self, id: usize, v: f32) {
+        let def = &self.defs[id];
+        if v.is_nan() {
+            return self.set_value(id, v);
+        }
+        let (min, max) = hosts_range(def);
+        let v = v.clamp(min, max);
+        self.values[id].store(both(v, from_host(def, v)), Ordering::Relaxed);
     }
 
     /// Whether the host plays, its song position in beats and its tempo, as far
@@ -262,7 +305,9 @@ impl AuUnit {
     }
 
     fn tail_seconds(&self) -> f64 {
-        host_params::tail_seconds(|p| self.value_of(p)) as f64
+        let bpm = self.state.lock().engine.as_ref().map_or(120.0, |e| e.vm.song_clock().1);
+        // (a switch's value is its position)
+        host_params::tail_seconds(|p| p.switch_value(self.value_of(p)), bpm) as f64
     }
 
     fn latency_seconds(&self) -> f64 {
@@ -270,8 +315,43 @@ impl AuUnit {
     }
 
     fn value_of(&self, param: Param) -> f32 {
-        let at = self.defs.iter().position(|d| d.param() == param);
-        at.map_or(0.0, |i| self.value(i))
+        let value = |param: Param| self.id_of(param).map_or(0.0, |i| self.value(i));
+        self.wiring().carry(param, value(param), &std::array::from_fn(|i| value(macros::PARAMS[i])))
+    }
+
+    fn id_of(&self, param: Param) -> Option<usize> {
+        self.defs.iter().position(|d| d.param() == param)
+    }
+
+    fn wiring(&self) -> Wiring {
+        self.state.lock().wiring
+    }
+
+    /// Take up a preset: where its knobs stand, and its macros. Both at once,
+    /// so that no block plays the one with the other's. Then tell the host what
+    /// the macros are called. Not from the render thread, and with no lock held.
+    fn set_sound(&self, values: &[f32], wiring: Wiring) {
+        let old = {
+            let mut st = self.state.lock();
+            for (i, &value) in values.iter().enumerate() {
+                self.set_value(i, value);
+            }
+            std::mem::replace(&mut st.wiring, wiring)
+        };
+        if old == wiring {
+            return;
+        }
+        self.notify_property(kAudioUnitProperty_ParameterList, kAudioUnitScope_Global, 0);
+        for id in macros::PARAMS.iter().filter_map(|&param| self.id_of(param)) {
+            self.notify_property(kAudioUnitProperty_ParameterInfo, kAudioUnitScope_Global, id as u32);
+        }
+    }
+
+    /// What a host calls parameter `id`: a macro goes by the name its preset
+    /// gives it. (Its place in the list never moves: hosts store automation
+    /// by it.)
+    fn title(&self, id: usize) -> String {
+        crate::host_params::title(&self.defs, id, &self.wiring())
     }
 
     /// Tell the host if the latency is not what it was last told. Not from the
@@ -286,7 +366,8 @@ impl AuUnit {
 
     /// Send the engine the parameter values that moved (render thread, or
     /// Initialize while the state lock is held).
-    fn apply_params(&self, engine: &mut Engine, frames: usize) {
+    fn apply_params(&self, engine: &mut Engine, frames: usize, wiring: &Wiring) {
+        engine.knobs.wire(&self.defs, &mut engine.vm, wiring);
         engine.knobs.turn(&self.defs, &mut engine.vm, frames, |i| self.value(i));
     }
 
@@ -315,22 +396,10 @@ impl AuUnit {
 
     // --- ClassInfo (preset/state) serialization -----------------------------
 
-    /// One line per table entry: `<id> <value>`. `{:?}` on f32 round-trips
-    /// exactly through str::parse.
-    fn serialize_params(&self) -> String {
-        let mut out = String::new();
-        for (i, def) in self.defs.iter().enumerate() {
-            out.push_str(def.id());
-            out.push(' ');
-            out.push_str(&format!("{:?}\n", self.value(i)));
-        }
-        out
-    }
-
     fn save_state(&self) -> CFMutableDictionaryRef {
-        let (number, name) = {
+        let (number, name, unread) = {
             let st = self.state.lock();
-            (st.preset_number, st.preset_name.clone())
+            (st.preset_number, st.preset_name.clone(), st.unread.clone())
         };
         unsafe {
             let dict = CFDictionaryCreateMutable(
@@ -358,7 +427,7 @@ impl AuUnit {
             CFRelease(k);
             CFRelease(v);
 
-            let blob = self.serialize_params();
+            let blob = crate::host_params::state_text(&self.defs, |i| self.value(i), &self.wiring()) + &unread;
             let k = cfstring("data");
             let d = CFDataCreate(kCFAllocatorDefault, blob.as_ptr(), blob.len() as CFIndex);
             CFDictionarySetValue(dict, k, d);
@@ -390,38 +459,14 @@ impl AuUnit {
 
             // A preset always describes the complete surface: reset to
             // defaults, then lay the saved values on top.
-            for (i, def) in self.defs.iter().enumerate() {
-                self.set_value(i, def.default_value());
-            }
-            let data = get("data");
-            // CFDataGetBytePtr can be null (empty CFData), and from_raw_parts
-            // with a null pointer is UB even for a zero length.
-            let ptr = if !data.is_null() && CFGetTypeID(data) == CFDataGetTypeID() {
-                CFDataGetBytePtr(data)
-            } else {
-                std::ptr::null()
-            };
-            if !ptr.is_null() {
-                let len = CFDataGetLength(data).max(0) as usize;
-                let bytes = std::slice::from_raw_parts(ptr, len);
-                if let Ok(text) = std::str::from_utf8(bytes) {
-                    for line in text.lines() {
-                        let mut parts = line.splitn(2, ' ');
-                        let (Some(id), Some(raw)) = (parts.next(), parts.next()) else {
-                            continue;
-                        };
-                        let Ok(v) = raw.trim().parse::<f32>() else {
-                            continue;
-                        };
-                        if let Some(idx) = self.defs.iter().position(|d| d.id() == id) {
-                            self.set_value(idx, v);
-                        }
-                    }
-                }
-            }
+            let text = saved_text(plist).unwrap_or_default();
+            let values = host_params::state_values(&self.defs, &text);
+            let unread = host_params::unread_lines(&self.defs, &text);
+            self.set_sound(&values, Wiring::of_state(&text).unwrap_or_default());
 
             {
                 let mut st = self.state.lock();
+                st.unread = unread;
                 if let Some(n) = cfnumber_to_i32(get("preset-number")) {
                     st.preset_number = n;
                 }
@@ -463,37 +508,63 @@ fn check_element(scope: AudioUnitScope, elem: u32) -> OSStatus {
     }
 }
 
+/// Every knob says its value in our own words, the unit among them. Logic writes
+/// the unit named here behind that ("9.0 kHz Hz"), so none is.
 fn param_unit_and_flags(def: &ParamDef) -> (u32, u32) {
-    let base = kAudioUnitParameterFlag_IsReadable
+    let flags = kAudioUnitParameterFlag_IsReadable
         | kAudioUnitParameterFlag_IsWritable
         | kAudioUnitParameterFlag_HasCFNameString
         | kAudioUnitParameterFlag_CFNameRelease
         | kAudioUnitParameterFlag_ValuesHaveStrings;
     match def {
-        ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, base),
-        ParamDef::Float(fd) => match fd.display {
-            // (the Percent unit runs to 100, and these knobs to 1)
-            Display::Percent | Display::Fraction => (kAudioUnitParameterUnit_Generic, base),
-            Display::Seconds => (
-                kAudioUnitParameterUnit_Seconds,
-                base | kAudioUnitParameterFlag_DisplayLogarithmic,
-            ),
-            Display::Hertz => (
-                kAudioUnitParameterUnit_Hertz,
-                base | kAudioUnitParameterFlag_DisplayLogarithmic,
-            ),
-            Display::Plain(unit) => match unit.trim() {
-                "ct" => (kAudioUnitParameterUnit_Cents, base),
-                "oct" => (kAudioUnitParameterUnit_Octaves, base),
-                _ => (kAudioUnitParameterUnit_Generic, base),
-            },
-        },
+        ParamDef::Choice(_) => (kAudioUnitParameterUnit_Indexed, flags),
+        ParamDef::Float(_) => (kAudioUnitParameterUnit_Generic, flags),
     }
 }
 
-/// The range we advertise to the host for a table entry — selectors span
-/// their variant indices. Used both to fill AudioUnitParameterInfo and to
-/// clamp what comes back in, so the two can't disagree.
+/// Whether the host has this knob as a place on its way, 0 to 1, and not in our
+/// unit: times and frequencies, which run logarithmically.
+///
+/// An Audio Unit can say so with `DisplayLogarithmic` instead, and Logic's own
+/// list of knobs gets that wrong: it places the slider evenly and reads the place
+/// back logarithmically. A cutoff of 9 kHz read as 446 Hz, and an attack of 5 ms
+/// was 0.1 ms once it had been put back where it stood. Without the flag, one
+/// step of that list, a thousandth, is 10 ms on a knob that reaches 10 s.
+fn runs_evenly_for_the_host(def: &ParamDef) -> bool {
+    matches!(def, ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz))
+}
+
+/// A value of ours as the host has it.
+fn to_host(def: &ParamDef, value: f32) -> f32 {
+    match runs_evenly_for_the_host(def) {
+        true => def.param().knob_place(value),
+        false => value,
+    }
+}
+
+/// A value of the host's as we have it.
+fn from_host(def: &ParamDef, value: f32) -> f32 {
+    let (min, max) = param_range(def);
+    match runs_evenly_for_the_host(def) {
+        true => def.param().midi_value(value).clamp(min, max),
+        false => value,
+    }
+}
+
+/// The two in one, for `AuUnit::values`.
+fn both(hosts: f32, ours: f32) -> u64 {
+    (hosts.to_bits() as u64) << 32 | ours.to_bits() as u64
+}
+
+/// The range we advertise to the host. Used both to fill AudioUnitParameterInfo
+/// and to clamp what comes back in, so the two can't disagree.
+fn hosts_range(def: &ParamDef) -> (f32, f32) {
+    let (min, max) = param_range(def);
+    (to_host(def, min), to_host(def, max))
+}
+
+/// A table entry's range in our own units — selectors span their variant
+/// indices.
 fn param_range(def: &ParamDef) -> (f32, f32) {
     match def {
         ParamDef::Float(fd) => (fd.min, fd.max),
@@ -501,12 +572,8 @@ fn param_range(def: &ParamDef) -> (f32, f32) {
     }
 }
 
-fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
-    let (min, max) = param_range(def);
-    let (name, default) = match def {
-        ParamDef::Float(fd) => (fd.name, fd.default),
-        ParamDef::Choice(cd) => (cd.name, cd.default as f32),
-    };
+fn fill_parameter_info(def: &ParamDef, name: &str, info: &mut AudioUnitParameterInfo) {
+    let (min, max) = hosts_range(def);
     let bytes = name.as_bytes();
     let n = bytes.len().min(51);
     for (i, b) in bytes[..n].iter().enumerate() {
@@ -518,7 +585,7 @@ fn fill_parameter_info(def: &ParamDef, info: &mut AudioUnitParameterInfo) {
     info.unit = unit;
     info.minValue = min;
     info.maxValue = max;
-    info.defaultValue = default;
+    info.defaultValue = to_host(def, def.default_value());
     info.flags = flags;
 }
 
@@ -711,7 +778,7 @@ unsafe extern "C" fn au_initialize(this: *mut c_void) -> OSStatus {
         interleaved: vec![0.0; max_frames * 2],
         pending: Vec::with_capacity(PENDING_EVENTS),
     };
-    unit.apply_params(&mut engine, 0);
+    unit.apply_params(&mut engine, 0, &st.wiring);
     st.engine = Some(engine);
     drop(st);
     unit.tell_latency();
@@ -799,7 +866,7 @@ unsafe extern "C" fn au_get_property(
         kAudioUnitProperty_ParameterInfo => {
             gate!(AudioUnitParameterInfo);
             let mut info: AudioUnitParameterInfo = std::mem::zeroed();
-            fill_parameter_info(&unit.defs[elem as usize], &mut info);
+            fill_parameter_info(&unit.defs[elem as usize], &unit.title(elem as usize), &mut info);
             write_out(info, out_data, io_size)
         }
         kAudioUnitProperty_ParameterValueStrings => {
@@ -924,7 +991,7 @@ unsafe extern "C" fn au_get_property(
             let value = if query.inValue.is_null() {
                 unit.value(query.inParamID as usize)
             } else {
-                *query.inValue
+                from_host(def, *query.inValue)
             };
             query.outString = cfstring(&def.text(value));
             noErr
@@ -937,7 +1004,7 @@ unsafe extern "C" fn au_get_property(
             };
             match def.parse(&cfstring_to_string(query.inString)) {
                 Some(value) => {
-                    query.outValue = value;
+                    query.outValue = to_host(def, value);
                     noErr
                 }
                 None => kAudioUnitErr_InvalidPropertyValue,
@@ -1071,15 +1138,14 @@ unsafe extern "C" fn au_set_property(
                 let Ok(values) = host_params::patch_values(&unit.defs, patch) else {
                     return kAudioUnitErr_InvalidPropertyValue;
                 };
-                for (i, value) in values.into_iter().enumerate() {
-                    unit.set_value(i, value);
-                }
+                unit.set_sound(&values, Wiring::of_patch(patch).unwrap_or_default());
                 Some(name.to_string())
             };
             {
                 let mut st = unit.state.lock();
                 st.preset_number = preset.presetNumber;
                 if let Some(name) = factory {
+                    st.unread.clear();
                     st.preset_name = name;
                 } else if !preset.presetName.is_null() {
                     st.preset_name = cfstring_to_string(preset.presetName);
@@ -1213,7 +1279,7 @@ unsafe extern "C" fn au_get_parameter(
     if (param as usize) >= unit.defs.len() || out_value.is_null() {
         return kAudioUnitErr_InvalidParameter;
     }
-    *out_value = unit.value(param as usize);
+    *out_value = unit.hosts_value(param as usize);
     noErr
 }
 
@@ -1235,7 +1301,7 @@ unsafe extern "C" fn au_set_parameter(
     if (param as usize) >= unit.defs.len() {
         return kAudioUnitErr_InvalidParameter;
     }
-    unit.set_value(param as usize, value);
+    unit.set_hosts_value(param as usize, value);
     noErr
 }
 
@@ -1256,7 +1322,7 @@ unsafe extern "C" fn au_schedule_parameters(
             return kAudioUnitErr_InvalidParameter;
         }
         // A ramp lands on its end value: the knob glides there over the block
-        unit.set_value(event.parameter as usize, event.target_value());
+        unit.set_hosts_value(event.parameter as usize, event.target_value());
     }
     noErr
 }
@@ -1276,13 +1342,14 @@ unsafe extern "C" fn au_reset(this: *mut c_void, _scope: AudioUnitScope, _elem: 
     let mut retired = None;
     {
         let mut st = unit.state.lock();
+        let wiring = st.wiring;
         if let Some(engine) = st.engine.as_mut() {
             retired = Some(std::mem::replace(&mut engine.vm, fresh));
             engine.pending.clear();
             engine.knobs.engine_changed();
             engine.wheels.engine_changed();
             engine.clock = HostClock::default();
-            unit.apply_params(engine, 0);
+            unit.apply_params(engine, 0, &wiring);
         }
     }
     drop(retired);
@@ -1327,12 +1394,12 @@ unsafe extern "C" fn au_render(
     let (playing, beat, bpm) = unit.song();
     let status = {
         let mut st = unit.state.lock();
-        let max_frames = st.max_frames;
+        let (max_frames, wiring) = (st.max_frames, st.wiring);
         match st.engine.as_mut() {
             None => Err(kAudioUnitErr_Uninitialized),
             Some(_) if in_frames > max_frames => Err(kAudioUnitErr_TooManyFramesToProcess),
             Some(engine) => {
-                unit.apply_params(engine, in_frames as usize);
+                unit.apply_params(engine, in_frames as usize, &wiring);
                 engine.clock.follow(&mut engine.vm, playing, beat, bpm);
 
                 let frames = in_frames as usize;
@@ -1635,6 +1702,20 @@ unsafe extern "C" fn au_lookup(selector: i16) -> AudioComponentMethod {
         kMusicDeviceStopNoteSelect => method!(au_stop_note),
         _ => None,
     }
+}
+
+/// The text of the bundle's patina.json, for the commit `build`, empty if nobody
+/// knows it: whoever packs the bundle asks the library that goes into it
+/// (scripts/knobs_and_sounds.py). Nobody frees it.
+///
+/// # Safety
+/// `build` is a C string.
+#[no_mangle]
+pub unsafe extern "C" fn patina_json(build: *const c_char) -> *mut c_char {
+    let build = CStr::from_ptr(build).to_string_lossy();
+    let known = Some(&*build).filter(|build| !build.is_empty());
+    let text = crate::sounds::json(known).ok().and_then(|text| CString::new(text).ok());
+    text.map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
 /// The entry point named by `factoryFunction` in the component's Info.plist.
@@ -2064,6 +2145,110 @@ mod tests {
         }
     }
 
+    fn info(u: &TestUnit, id: usize) -> AudioUnitParameterInfo {
+        unsafe {
+            let mut info: AudioUnitParameterInfo = std::mem::zeroed();
+            let mut size = size_of::<AudioUnitParameterInfo>() as u32;
+            let out = &mut info as *mut _ as *mut c_void;
+            let prop = kAudioUnitProperty_ParameterInfo;
+            assert_eq!(au_get_property(u.0, prop, kAudioUnitScope_Global, id as u32, out, &mut size), noErr);
+            CFRelease(info.cfNameString);
+            info
+        }
+    }
+
+    fn get(u: &TestUnit, id: usize) -> f32 {
+        let mut value = f32::NAN;
+        assert_eq!(unsafe { au_get_parameter(u.0, id as u32, kAudioUnitScope_Global, 0, &mut value) }, noErr);
+        value
+    }
+
+    fn set(u: &TestUnit, id: usize, value: f32) {
+        assert_eq!(unsafe { au_set_parameter(u.0, id as u32, kAudioUnitScope_Global, 0, value, 0) }, noErr);
+    }
+
+    /// Logic's plain list of knobs (View > Controls) places a slider evenly
+    /// between the knob's ends and keeps the place in thousandths. It reads it
+    /// back evenly too, or logarithmically if the knob says `DisplayLogarithmic`.
+    /// A slider put back where it stood must leave the sound as it was, whatever
+    /// patch is on. (Measured in Logic 13.0.1: an attack of 5 ms became 0.1 ms.)
+    #[test]
+    fn a_knob_put_back_where_it_stood_stays_there() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for (name, patch) in crate::patch::FACTORY.iter() {
+            let values = host_params::patch_values(&unit.defs, patch).unwrap();
+            for (id, value) in values.into_iter().enumerate() {
+                let def = &unit.defs[id];
+                unit.set_value(id, value);
+                let (want, info) = (unit.value(id), info(&u, id));
+                let (lo, hi) = (info.minValue, info.maxValue);
+                let place = ((get(&u, id) - lo) / (hi - lo) * 1000.0).round() / 1000.0;
+                let back = match info.flags & kAudioUnitParameterFlag_DisplayLogarithmic {
+                    0 => lo + (hi - lo) * place,
+                    _ => lo * (hi / lo).powf(place),
+                };
+                set(&u, id, back);
+                let (now, (min, max)) = (unit.value(id), param_range(def));
+                // half a thousandth of the way: 0.6 % of a time or a frequency at the most
+                // (by the knob's own unit: `runs_evenly_for_the_host` is what is tested here)
+                let off = match def {
+                    ParamDef::Float(f) if matches!(f.display, Display::Seconds | Display::Hertz) => {
+                        (now / want).ln().abs() / (max / min).ln()
+                    }
+                    _ => (now - want).abs() / (max - min),
+                };
+                assert!(off < 5.1e-4, "{name}: `{}` stood at {want}, was put back there, and is {now}", def.id());
+            }
+        }
+    }
+
+    /// A time or a frequency reads in its own unit, once, can be typed, and the
+    /// host finds every knob exactly where it set it.
+    #[test]
+    fn the_host_reads_and_types_times_and_frequencies() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for (id, value, text) in [("cutoff", 9000.0, "9.0 kHz"), ("attack", 0.005, "5.0 ms"), ("echo_time", 0.5, "500 ms")] {
+            let id = unit.defs.iter().position(|d| d.id() == id).unwrap();
+            unit.set_value(id, value);
+            assert_eq!(info(&u, id).unit, kAudioUnitParameterUnit_Generic);
+            let stands = get(&u, id);
+            let ask = |prop: u32, query: *mut c_void, size: usize| unsafe {
+                let mut size = size as u32;
+                assert_eq!(au_get_property(u.0, prop, kAudioUnitScope_Global, 0, query, &mut size), noErr);
+            };
+            for at in [&stands as *const f32, ptr::null()] {
+                let mut query = AudioUnitParameterStringFromValue { inParamID: id as u32, inValue: at, outString: ptr::null() };
+                let size = size_of::<AudioUnitParameterStringFromValue>();
+                ask(kAudioUnitProperty_ParameterStringFromValue, &mut query as *mut _ as *mut c_void, size);
+                unsafe {
+                    assert_eq!(cfstring_to_string(query.outString), text);
+                    CFRelease(query.outString);
+                }
+            }
+            let typed = cfstring(text);
+            let mut query = AudioUnitParameterValueFromString { inParamID: id as u32, inString: typed, outValue: f32::NAN };
+            let size = size_of::<AudioUnitParameterValueFromString>();
+            ask(kAudioUnitProperty_ParameterValueFromString, &mut query as *mut _ as *mut c_void, size);
+            unsafe { CFRelease(typed) };
+            assert_eq!(query.outValue, stands, "{text}");
+            set(&u, id, query.outValue);
+            assert!((unit.value(id) / value - 1.0).abs() < 1e-5, "{text} is {}", unit.value(id));
+        }
+        let u = TestUnit::open();
+        let unit = u.unit();
+        for id in 0..unit.defs.len() {
+            let info = info(&u, id);
+            assert_eq!(get(&u, id), info.defaultValue, "`{}`", unit.defs[id].id());
+            for part in [0.0, 0.123_456, 0.7, 1.0] {
+                let value = info.minValue + (info.maxValue - info.minValue) * part;
+                set(&u, id, value);
+                assert_eq!(get(&u, id), value, "`{}`", unit.defs[id].id());
+            }
+        }
+    }
+
     /// The host's preset menu lists the factory patches, and picking one sets
     /// the knobs to it.
     #[test]
@@ -2111,6 +2296,92 @@ mod tests {
         }
         assert_eq!(pick(crate::patch::FACTORY.len() as i32), kAudioUnitErr_InvalidPropertyValue);
         assert_eq!(pick(-1), noErr);
+    }
+
+    /// A host reads a preset's macros by their own names, where they always
+    /// stand, and a project brings them back.
+    #[test]
+    fn a_presets_macros_are_named_parameters() {
+        let u = TestUnit::initialized();
+        let unit = u.unit();
+        let names = || macros::PARAMS[..3].iter().map(|&p| unit.title(unit.id_of(p).unwrap())).collect::<Vec<_>>();
+        let named = ["Growl", "Hi mid", "Macro 3"];
+        assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
+        let patch = "macro growl=0.4 cutoff=200..6000\nmacro hi_mid resonance=0..1\n";
+        unit.set_sound(&[], Wiring::of_patch(patch).unwrap());
+        assert_eq!(names(), named);
+        unsafe {
+            let saved = unit.save_state();
+            unit.set_sound(&[], Wiring::default());
+            assert_eq!(names(), ["Macro 1", "Macro 2", "Macro 3"]);
+            assert_eq!(unit.restore_state(saved), noErr);
+            CFRelease(saved);
+        }
+        assert_eq!(names(), named);
+    }
+
+    /// What the bundle says it has is what a host finds: every knob under its number.
+    #[test]
+    fn the_bundle_says_what_a_host_finds() {
+        let u = TestUnit::open();
+        let ask = |build: &CStr| unsafe { CString::from_raw(patina_json(build.as_ptr())) }.into_string().unwrap();
+        let said = ask(c"0123abc-dirty");
+        let build = "\"build\": \"0123abc-dirty\",\n";
+        assert!(said.contains(build), "{said}");
+        assert_eq!(ask(c""), said.replace(build, ""), "without a commit only that line is missing");
+        for (number, def) in u.unit().defs.iter().enumerate() {
+            let knob = format!("\n{{\"number\": {number}, \"id\": \"{}\", ", def.id());
+            assert!(said.contains(&knob), "{knob}");
+        }
+    }
+
+    /// A project from a newer Patina, opened and saved in this one, still has what
+    /// only the newer one can read, and every knob of ours once. The next sound has
+    /// nothing of it, whether it comes from the bank or from a project.
+    #[test]
+    fn what_a_newer_patina_saved_is_saved_again() {
+        let u = TestUnit::open();
+        let unit = u.unit();
+        let newer = "cutoff 900.0\nwarble 0.3\nmacro growl=0.4 warble=0..1\n";
+        let kept = "\nwarble 0.3\nmacro growl=0.4 warble=0..1\n";
+        unsafe {
+            let plain = unit.save_state();
+            let state = unit.save_state();
+            let key = cfstring("data");
+            let data = CFDataCreate(kCFAllocatorDefault, newer.as_ptr(), newer.len() as CFIndex);
+            CFDictionarySetValue(state, key, data);
+            CFRelease(key);
+            CFRelease(data);
+            // (twice, as nothing may pile up)
+            for _ in 0..2 {
+                assert_eq!(unit.restore_state(state), noErr);
+                assert_eq!(unit.value(unit.id_of(Param::Cutoff).unwrap()), 900.0);
+                let again = unit.save_state();
+                let text = saved_text(again).unwrap();
+                assert!(text.ends_with(kept) && text.matches("warble").count() == 2, "{text}");
+                for def in &unit.defs {
+                    let lines = text.lines().filter(|line| line.split(' ').next() == Some(def.id()));
+                    assert_eq!(lines.count(), 1, "`{}`", def.id());
+                }
+                assert_eq!(unit.restore_state(again), noErr);
+                CFRelease(again);
+            }
+            let clean = |from: &str| {
+                let now = unit.save_state();
+                assert!(!saved_text(now).unwrap().contains("warble"), "carried into a sound from {from}");
+                CFRelease(now);
+            };
+            assert_eq!(unit.restore_state(plain), noErr);
+            clean("a project");
+            assert_eq!(unit.restore_state(state), noErr);
+            let ember = AUPreset { presetNumber: 1, presetName: ptr::null() };
+            let (given, size) = (&ember as *const AUPreset as *const c_void, size_of::<AUPreset>() as u32);
+            let global = kAudioUnitScope_Global;
+            assert_eq!(au_set_property(u.0, kAudioUnitProperty_PresentPreset, global, 0, given, size), noErr);
+            clean("the bank");
+            CFRelease(plain);
+            CFRelease(state);
+        }
     }
 
     /// The tape plays 6 ms behind. The next reset tells the host, once, and
@@ -2228,6 +2499,10 @@ mod tests {
             unit.set_value(at, value);
         }
         assert!(unit.tail_seconds() > 30.0);
+        // a dotted eighth, not the eighth position: 0.375 s at 120 bpm
+        let at = unit.defs.iter().position(|d| d.id() == "echo_beats").unwrap();
+        unit.set_value(at, crate::song::Param::EchoBeats.switch_index(0.75));
+        assert!((18.0..20.0).contains(&unit.tail_seconds()), "{}", unit.tail_seconds());
     }
 
     /// ClassInfo is what Logic writes into project files: every value has to
@@ -2280,6 +2555,50 @@ mod tests {
                 kAudioUnitErr_InvalidPropertyValue
             );
         }
+    }
+
+    /// A preset as `patina --export-logic` writes it (preset.rs) sets every knob, and is what the Audio Unit saves itself.
+    #[test]
+    fn a_preset_from_an_export_loads() {
+        extern "C" {
+            fn CFPropertyListCreateWithData(
+                allocator: *const c_void,
+                data: *const c_void,
+                options: u64,
+                format: *mut isize,
+                error: *mut *const c_void,
+            ) -> *const c_void;
+            fn CFEqual(a: *const c_void, b: *const c_void) -> u8;
+        }
+        let u = TestUnit::open();
+        let unit = u.unit();
+        let wanted: Vec<f32> = unit
+            .defs
+            .iter()
+            .map(|def| match def {
+                ParamDef::Float(f) => f.min + 0.3719 * (f.max - f.min),
+                ParamDef::Choice(c) => ((c.default + 1) % c.variants.len()) as f32,
+            })
+            .collect();
+        let subtype = String::from_utf8(AU_SUBTYPE.to_be_bytes().into()).unwrap();
+        let knobs = crate::host_params::state_text(&unit.defs, |i| wanted[i], &Wiring::default());
+        let preset = crate::aupreset::preset(&subtype, "pad & <co>", &knobs);
+        unsafe {
+            let data = CFDataCreate(kCFAllocatorDefault, preset.as_ptr(), preset.len() as CFIndex);
+            let (mut format, mut error) = (0, ptr::null());
+            let plist = CFPropertyListCreateWithData(kCFAllocatorDefault, data as _, 0, &mut format, &mut error);
+            assert!(!plist.is_null(), "no property list");
+            assert_eq!(unit.restore_state(plist as _), noErr);
+            let saved = unit.save_state();
+            assert_eq!(CFEqual(saved as _, plist), 1, "the Audio Unit saves something else");
+            CFRelease(saved as _);
+            CFRelease(plist as _);
+            CFRelease(data as _);
+        }
+        for (i, want) in wanted.iter().enumerate() {
+            assert_eq!(unit.value(i), *want, "`{}`", unit.defs[i].id());
+        }
+        assert_eq!(unit.state.lock().preset_name, "pad & <co>");
     }
 
     /// A corrupted or hand-edited .aupreset restores without ever storing an

@@ -89,7 +89,7 @@ pub fn link(vm: &mut VoiceManager) -> (Player, Reader) {
         claims: 0,
         epoch,
         rate: vm.sample_rate() as f64,
-        offset: f64::NAN,
+        offset: 0.0,
         frame: 0,
         wake: u64::MAX,
     };
@@ -204,7 +204,7 @@ pub struct Player {
     epoch: Instant,
     rate: f64,
     /// Frames the wall clock is ahead of `frame`, smoothed: callbacks come
-    /// in bursts, and the two clocks drift. NaN before the first block.
+    /// in bursts, and the two clocks drift.
     offset: f64,
     frame: u64,
     /// The next frame with anything to do.
@@ -212,23 +212,9 @@ pub struct Player {
 }
 
 impl Player {
-    /// Play on `vm` from now on, another engine than before. The voices so far
-    /// stay behind; what is not due yet comes along.
-    pub fn move_to(&mut self, vm: &mut VoiceManager) {
-        self.move_to_at(self.epoch.elapsed().as_secs_f64(), vm);
-    }
-
-    fn move_to_at(&mut self, now: f64, vm: &mut VoiceManager) {
-        vm.open_osc_channels();
-        self.slots = [Slot::default(); OSC_VOICES];
-        self.rate = vm.sample_rate() as f64;
-        // (it may be a while until the first block)
-        self.offset = now * self.rate;
-        self.frame = 0;
-        self.wake = u64::MAX;
-    }
-
-    /// Take in what has arrived. Call once at the start of every callback.
+    /// Take in what has arrived. Call once at the start of every callback, and
+    /// `pass` before the first one after a gap: a clock that has run and is less
+    /// than 0.1 s off isn't set, only drawn closer by a hundredth a block.
     pub fn start_block(&mut self) {
         self.start_block_at(self.epoch.elapsed().as_secs_f64());
     }
@@ -236,7 +222,7 @@ impl Player {
     fn start_block_at(&mut self, now: f64) {
         let seen = now * self.rate - self.frame as f64;
         let off_by = seen - self.offset;
-        self.offset = if off_by.abs() < 0.1 * self.rate {
+        self.offset = if self.frame > 0 && off_by.abs() < 0.1 * self.rate {
             self.offset + off_by * 0.01
         } else {
             seen
@@ -264,9 +250,6 @@ impl Player {
     }
 
     fn pass_until(&mut self, now: f64, vm: &mut VoiceManager) {
-        if self.offset.is_nan() {
-            self.start_block_at(now);
-        }
         let now = self.frame_of(now).max(self.frame);
         let mut spoke = false;
         loop {
@@ -808,7 +791,7 @@ impl<'a> Args<'a> {
         match self.next() {
             Some(Arg::Number(note)) => Ok(Pitch::new(note)?.key),
             Some(Arg::Text(name)) => crate::drums::note_from_name(name)
-                .ok_or_else(|| format!("no drum is called {name} (BD SD RS CP CH OH LT MT HT CR RD RB CX)")),
+                .ok_or_else(|| format!("no drum is called {name} (BD SD RS CP CH OH LT MT HT CR RD RB CX PH)")),
             None => Err("expected a drum".into()),
         }
     }
@@ -1025,39 +1008,6 @@ mod tests {
         assert!((target(&rig, 2) - (9.0f32 / 12.0).exp2()).abs() < 1e-4);
     }
 
-    /// The app opens without a sound output, and one with another sample rate
-    /// turns up later.
-    #[test]
-    fn a_new_engine_takes_over_at_its_own_rate() {
-        let mut rig = Rig::new();
-        let cutoff = |hz| packet("/patina/param", &[S("cutoff"), F(hz)]);
-        rig.send(&packet("/patina/on", &[I(7), F(60.0), F(0.9)]));
-        rig.send(&cutoff(500.0));
-        // one step a second: nothing is heard, the panel moves
-        rig.reader.forward(rig.now);
-        rig.player.start_block_at(rig.now);
-        rig.player.step(&mut rig.vm);
-        assert_eq!(rig.vm.params.cutoff, 500.0);
-
-        const NEW_RATE: f32 = 44_100.0;
-        rig.now += 1.0;
-        rig.vm = VoiceManager::new(NEW_RATE, 10);
-        rig.player.move_to(&mut rig.vm);
-        rig.send(&packet("/patina/play", &[I(64), F(0.8), F(0.01)]));
-        rig.reader.forward(rig.now);
-        rig.player.start_block_at(rig.now);
-        let heard: Vec<bool> = (0..900)
-            .map(|_| {
-                rig.player.step(&mut rig.vm);
-                rig.vm.render_next();
-                assert!(!rig.held().iter().any(|h| h.1 == 60), "a note from the silence");
-                !rig.held().is_empty()
-            })
-            .collect();
-        let long = heard.iter().filter(|h| **h).count();
-        assert_eq!(long, 441, "10 ms at the new rate");
-    }
-
     /// Headphones pulled out while a score plays, others found three seconds
     /// later, and almost another until they ask for sound. What began and ended
     /// meanwhile is over, and what goes on longer plays its rest.
@@ -1112,21 +1062,34 @@ mod tests {
         }
     }
 
-    /// The same for an app that opened without an output: from the moment the
-    /// first one is found, a new engine waits for its first block.
+    /// The same for an app that opened without an output, and nobody has asked
+    /// for a block yet. The panel moves all the same.
     #[test]
-    fn a_new_engine_that_waits_piles_nothing_up() {
+    fn an_engine_that_was_never_heard_piles_nothing_up() {
         let mut rig = Rig::new();
         rig.now = 5.0;
-        rig.player.move_to_at(rig.now, &mut rig.vm);
         rig.send(&packet("/patina/play", &[I(60), F(0.8), F(0.05)]));
+        rig.send(&packet("/patina/param", &[S("cutoff"), F(500.0)]));
         rig.now += 2.0;
         rig.reader.forward(rig.now);
         rig.player.pass_until(rig.now, &mut rig.vm);
         assert!(rig.held().is_empty(), "a note from before the first block");
+        assert_eq!(rig.vm.params.cutoff, 500.0);
         rig.send(&packet("/patina/play", &[I(62), F(0.8), F(0.05)]));
         rig.block(480);
         assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [62]);
+    }
+
+    /// An output opens a moment after the link, and its first block sets the
+    /// clock. A note sent then doesn't come that moment late.
+    #[test]
+    fn the_first_block_is_never_early() {
+        let mut rig = Rig::new();
+        rig.now = 0.05;
+        rig.block(480);
+        rig.send(&packet("/patina/play", &[I(60), F(0.8), F(0.05)]));
+        rig.block(480);
+        assert_eq!(rig.held().iter().map(|h| h.1).collect::<Vec<_>>(), [60]);
     }
 
     #[test]

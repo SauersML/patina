@@ -5,6 +5,7 @@
 //   SD=....6..2....6...
 //   HH@0.4=x5x5x5o.x5x5x5x5
 //   |
+//   SD@0.2>0.7=xxxxxxxxxxxxxxxx
 //
 // A piece of the song format (song.rs) that, like phrases (compose.rs),
 // only turns tokens into other tokens: a hit becomes the `BD:0.25` and a gap
@@ -14,6 +15,7 @@
 
 use crate::compose::{Played, Step};
 use crate::drums::DrumVoice;
+use crate::song::places::Place;
 
 /// The longest row of a bar, its repeats included.
 const MAX_STEPS: usize = 1024;
@@ -58,8 +60,11 @@ impl Bar {
 
     /// Add a row: the tokens that play it, and what earlier rows still have
     /// to play if this one makes the bar longer.
-    pub fn row(&mut self, token: &str) -> Result<Vec<Step>, String> {
-        let row = Row::parse(token, self.step)?;
+    pub fn row(&mut self, token: &str, place: Place) -> Result<Vec<Step>, String> {
+        let mut row = Row::parse(token, self.step)?;
+        for (_, played) in &mut row.steps {
+            played.place = place;
+        }
         let name = &row.name;
         if let Some(r) = self.rows.iter().find(|r| (r.drum, &r.pitch) == (row.drum, &row.pitch)) {
             return Err(format!("{name}= after {}= in one bar: put a | before it to start the next bar", r.name));
@@ -117,15 +122,19 @@ impl Bar {
 
 impl Row {
     /// `BD+5:4@0.7=x..x..x.`: pitch, beats and level can each be left out.
+    /// `@0.2>0.7` swells (or fades) from the row's first step to its last.
     fn parse(token: &str, step: f64) -> Result<Self, String> {
         let (head, written) = token.split_once('=').unwrap_or((token, ""));
         let (name, level) = head.split_once('@').unwrap_or((head, "1"));
         let (name, beats) = name.split_once(':').map_or((name, None), |(n, b)| (n, Some(b)));
         let (drum, pitch) = drum(name).ok_or_else(|| format!("'{name}' is not a drum"))?;
         let above_0 = |v: &str| v.parse::<f64>().ok().filter(|x| x.is_finite() && *x > 0.0);
-        let level = above_0(level)
-            .filter(|l| *l <= 1.0)
-            .ok_or_else(|| format!("{name}@{level}=: a row's level is above 0, up to 1"))?;
+        let loud = |v: &str| {
+            let refused = || format!("{name}@{level}=: a row's level is above 0, up to 1, or two of them: @0.2>0.7");
+            above_0(v).filter(|l| *l <= 1.0).ok_or_else(refused)
+        };
+        let (first, last) = level.split_once('>').unwrap_or((level, level));
+        let (first, last) = (loud(first)?, loud(last)?);
 
         let pattern = if written.contains('/') {
             even(written).ok_or_else(|| {
@@ -142,6 +151,7 @@ impl Row {
             None => step * pattern.len() as f64,
         };
         let step = length / pattern.len() as f64;
+        let swell = (last - first) / (pattern.len() - 1).max(1) as f64;
 
         let both_hats = name.to_ascii_uppercase().starts_with("HH");
         let open = format!("OH{pitch}");
@@ -167,6 +177,7 @@ impl Row {
             if c != '.' {
                 hits.push(i as f64 * step);
             }
+            let level = first + swell * i as f64;
             steps.push((token, Played { vel: level as f32, ..Played::AS_WRITTEN }));
         }
         Ok(Self { name: name.to_string(), drum, pitch: pitch.to_string(), length, hits, steps })
@@ -249,6 +260,9 @@ mod tests {
                 ),
                 ("BD:2=x.x. CP:1", "BD:0.5 R:0.5 BD:0.5 R:0.5 CP:1"),
                 ("HT=x...\nLT=..x.", "HT:0.25 R:0.75 >0 R:0.5 LT:0.25 R:0.25"),
+                // from the first step to the last, each time it plays
+                ("SD@0.25>1=x.xX\nBD=x.......", "SD:0.25@0.125 R:0.25 SD:0.25@0.375 SD:0.25@1 >0 BD:0.25 R:0.75 SD:0.25@0.125 R:0.25 SD:0.25@0.375 SD:0.25@1"),
+                ("SD@1>0.5=x", "SD:0.25@0.5"),
                 ("HH@0.5=xXoO", "CH:0.25@0.25 CH:0.25@0.5 OH:0.25@0.25 OH:0.25@0.5"),
                 ("BD=x...'x.x.", "BD:0.25 R:0.75 BD:0.25 R:0.25 BD:0.25 R:0.25"),
                 // a short row fills the bar, whichever comes first
@@ -298,6 +312,8 @@ mod tests {
             ("LEFT=x...", "line 2: token 'LEFT'"),
             ("BD=", "line 2: BD= has no steps"),
             ("BD@2=x", "line 2: BD@2=: a row's level"),
+            ("BD@0.2>2=x", "line 2: BD@0.2>2=: a row's level"),
+            ("BD@0.2>=x", "line 2: BD@0.2>=: a row's level"),
             ("BD:0=x", "line 2: BD:0=: the row's length"),
             ("BD=9/8", "line 2: BD=9/8: hits/steps"),
             ("BD=x\nSD:1000=x", "line 3: SD= makes a bar of over 1024 steps"),

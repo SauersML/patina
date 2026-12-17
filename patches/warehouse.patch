@@ -66,8 +66,8 @@ sd_snappy 0.7
 sd_decay 0.45
 rs_level 0.65
 rs_tune 0.5
-cp_level 0.8
-cp_decay 0.55
+cp_level 0.89
+cp_decay 0.24
 hh_level 0.65
 hh_tune 0.55
 hh_metal 0.7

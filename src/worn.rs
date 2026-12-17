@@ -499,6 +499,7 @@ fn plays(kind: &EventKind) -> Option<u16> {
         | EventKind::NoteOff { channel, .. }
         | EventKind::Bend { channel, .. }
         | EventKind::Tune { channel, .. }
+        | EventKind::Length { channel, .. }
         | EventKind::SliceOn { channel, .. }
         | EventKind::Guitar { channel, .. }
         | EventKind::Violin { channel, .. } => Some(channel),
@@ -519,7 +520,7 @@ fn bus_late(mix: &SongMix, channel: u16) -> f64 {
 }
 
 /// How much earlier than written `even_out` sends such an event.
-fn early(mix: &SongMix, kind: &EventKind) -> f64 {
+pub(crate) fn early(mix: &SongMix, kind: &EventKind) -> f64 {
     match *kind {
         EventKind::Param { param, channel, .. } if is_behind(param) => bus_late(mix, channel),
         EventKind::Param { channel, .. } => late(mix, channel) + bus_late(mix, channel),
@@ -556,10 +557,27 @@ pub(crate) fn as_written(song: &Song) -> Vec<(f64, &SongEvent)> {
 /// (A strip without notes of its own, a body rung by another track, keeps them all
 /// on the beat.)
 pub(crate) fn even_out(song: &mut Song) {
+    let turned = |e: &SongEvent| match e.kind {
+        EventKind::Param { param, value, channel } if is_worn(param) => Some((channel, param, value)),
+        _ => None,
+    };
+    let mut turns: Vec<(u16, Param, f32)> = song.events.iter().filter_map(turned).collect();
+    // (a macro takes its knob on from where the events have it, and no event
+    // says how far)
+    let tracks = song.channels.iter().enumerate().map(|(i, p)| (i as u16 + 1, &p.wiring));
+    let others = song.mix.macros.iter().map(|(channel, wiring)| (*channel, wiring));
+    for (channel, wiring) in tracks.chain(others) {
+        for param in [Param::TrackWow, Param::TrackFlutter, Param::TrackAge, Param::TrackHiss] {
+            if wiring.has(param) {
+                let own = turns.iter().filter(|t| (t.0, t.1) == (channel, param));
+                let stands = own.map(|t| t.2).fold(0.0, f32::max);
+                turns.push((channel, param, wiring.highest(param, stands)));
+            }
+        }
+    }
     let mut most: BTreeMap<u16, [f32; 2]> = BTreeMap::new();
-    for e in &song.events {
-        let EventKind::Param { param, value, channel } = e.kind else { continue };
-        if channel == 0 || !is_worn(param) || value <= 0.0 {
+    for (channel, param, value) in turns {
+        if channel == 0 || value <= 0.0 {
             continue;
         }
         let m = most.entry(channel).or_default();
@@ -807,6 +825,29 @@ mod tests {
         assert_eq!(times(&SONG.replace("gain=0.5", "gain=0.5 wow=0 age=0")).len(), plain.len() + 2);
         let song = parse_song_text(&SONG.replace("gain=0.5", "gain=0.5 wow=0 age=0")).unwrap();
         assert!(song.mix.worn.is_empty(), "a knob at 0 brings no machine");
+    }
+
+    /// A synth's sound can ask how far its note is (`p`). The note's length is
+    /// sent just before it, so it has to go out as early as the note does.
+    #[test]
+    fn a_note_takes_its_length_along() {
+        let lengths = |wow: &str| -> Vec<(f64, f64)> {
+            let text = format!("synth it\nout = sine(pitch)*(1 - p)\ntrack lead synth=it{wow}\nR:1 C3:2 R:1 E3:1\n");
+            let song = parse_song_text(&text).unwrap();
+            let pairs = song.events.windows(2).filter_map(|w| match (&w[0].kind, &w[1].kind) {
+                (&EventKind::Length { channel: a, seconds }, &EventKind::NoteOn { channel: b, .. }) => {
+                    (a == b && w[0].time == w[1].time).then_some((w[0].time, seconds))
+                }
+                _ => None,
+            });
+            pairs.collect()
+        };
+        let (plain, worn) = (lengths(""), lengths(" wow=0.5"));
+        assert_eq!((plain.len(), worn.len()), (2, 2), "{plain:?} {worn:?}");
+        let late = seconds(steps(0.5, 0.0));
+        for (a, b) in plain.iter().zip(&worn) {
+            assert!((a.0 - late - b.0).abs() < 1e-9 && a.1 == b.1, "{a:?} became {b:?}");
+        }
     }
 
     /// The first note finds its fader where the song has put it on that beat:

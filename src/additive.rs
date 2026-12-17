@@ -328,18 +328,20 @@ impl Voice {
         }
     }
 
-    /// Render the next block: the knobs now are its end's targets.
-    fn block(&mut self, sh: &Shared, p: &AdditiveParams, sr: f64) {
+    /// Render the next block: the knobs now are its end's targets, and so is
+    /// the pitch wheel, a ratio on the note's pitch.
+    fn block(&mut self, sh: &Shared, p: &AdditiveParams, wheel: f64, sr: f64) {
         if self.bend.oct != 0.0 {
             self.bend.x += self.bend.inc * BLOCK as f64;
             self.hz = self.base_hz * self.bend.offset().exp2();
         }
+        let hz = self.hz * wheel;
         // nothing moved: the block ends where it starts
-        if self.shaped == Some((*p, self.hz)) {
+        if self.shaped == Some((*p, hz)) {
             self.to.copy_from(&self.from);
         } else {
-            sh.shape(p, self.hz, sr, &mut self.to);
-            self.shaped = Some((*p, self.hz));
+            sh.shape(p, hz, sr, &mut self.to);
+            self.shaped = Some((*p, hz));
         }
         let n = sh.set.len();
         let live = self.from.live.max(self.to.live);
@@ -433,6 +435,8 @@ pub struct AdditiveInstrument {
     glide: f64,
     shared: Shared,
     gate_steps: (f64, f64),
+    /// the player's pitch wheel, a ratio on every note's pitch
+    wheel: f64,
     voices: Vec<Voice>,
     counter: u64,
 }
@@ -448,6 +452,7 @@ impl AdditiveInstrument {
             glide: 1.0 - (-1.0 / (0.015 * sr)).exp(),
             shared: Shared::new(set),
             gate_steps: steps(&Gate::default(), sr),
+            wheel: 1.0,
             voices: (0..VOICES).map(|_| Voice::new(n)).collect(),
             counter: 0,
         }
@@ -483,7 +488,7 @@ impl AdditiveInstrument {
                     .map(|(i, _)| i)
                     .unwrap()
             });
-        let (sr, p) = (self.sr, self.p);
+        let (sr, p, wheel) = (self.sr, self.p, self.wheel);
         let sh = &self.shared;
         let v = &mut self.voices[idx];
         let fresh = !v.active;
@@ -501,8 +506,8 @@ impl AdditiveInstrument {
             v.gate = 0.0;
             v.phase.iter_mut().for_each(|x| *x = 0.0);
             v.ran = 0;
-            sh.shape(&p, hz, sr, &mut v.from);
-            v.shaped = Some((p, hz));
+            sh.shape(&p, hz * wheel, sr, &mut v.from);
+            v.shaped = Some((p, hz * wheel));
             v.pos = BLOCK;
         }
     }
@@ -536,6 +541,12 @@ impl AdditiveInstrument {
 
     pub fn set_gate(&mut self, gate: Gate) {
         self.gate_steps = steps(&gate, self.sr);
+    }
+
+    /// The pitch wheel: a ratio on every note's pitch, 1 at rest. Read once a
+    /// block, and glided to like every knob.
+    pub fn set_wheel(&mut self, ratio: f64) {
+        self.wheel = ratio;
     }
 
     /// Set one knob; false when it is not the additive voice's.
@@ -585,11 +596,11 @@ impl AdditiveInstrument {
     pub fn render_raw(&mut self) -> (f64, f64) {
         self.glide();
         let (up, down) = self.gate_steps;
-        let (sr, p) = (self.sr, self.p);
+        let (sr, p, wheel) = (self.sr, self.p, self.wheel);
         let (mut l, mut r) = (0.0, 0.0);
         for v in self.voices.iter_mut().filter(|v| v.active) {
             if v.pos == BLOCK {
-                v.block(&self.shared, &p, sr);
+                v.block(&self.shared, &p, wheel, sr);
             }
             let (vl, vr) = v.buf[v.pos];
             v.pos += 1;
@@ -785,6 +796,23 @@ mod tests {
             wsum += w;
         }
         2.0 * (re * re + im * im).sqrt() / wsum
+    }
+
+    /// The wheel turns a held note and a new one, and at rest it is not there.
+    #[test]
+    fn the_wheel_turns_the_note_and_comes_back() {
+        let mut inst = AdditiveInstrument::new(48_000.0, PartialSet::harmonic());
+        inst.note_on(33, 55.0, 1.0);
+        for (ratio, hz) in [(1.0, 55.0), (1.5, 82.5), (1.0, 55.0)] {
+            inst.set_wheel(ratio);
+            (0..BLOCK).for_each(|_| {
+                inst.render_raw();
+            });
+            assert_eq!(inst.voices[0].from.freq[0], hz);
+        }
+        inst.set_wheel(2.0);
+        inst.note_on(45, 110.0, 1.0);
+        assert_eq!(inst.voices[1].from.freq[0], 220.0);
     }
 
     /// A partial table plays its own ratios, amplitudes and pans, under

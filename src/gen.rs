@@ -1,7 +1,8 @@
 // src/gen.rs
 //
 // Generative automation: a lane segment whose values come from an
-// expression, evaluated at control rate (song.rs `{expr}:D` tokens).
+// expression, evaluated at control rate (song.rs `{expr}:D` tokens). A
+// `synth` block's lines are the same language with more words (synth/).
 //
 // An expression reads the clock and computes a value:
 //
@@ -9,7 +10,8 @@
 //               b  song position, beats
 //               s  beats since the segment began, p its progress 0..1
 //               v  the lane's value when the segment began
-//   constants   pi  tau  e
+//   constants   pi  tau  e, and numbers with a unit: 9ms 2s 800hz 2khz 3k
+//               7st 50ct (ratios) -6db (a gain)
 //   operators   + - * / % ^ (power, right to left), unary -, comparisons
 //               < <= > >= == != (1 or 0), && || !, and c ? a : b
 //   math        sin cos tan asin acos atan atan2(y,x) sinh cosh tanh exp
@@ -59,7 +61,7 @@ pub struct Ctx {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Var {
+pub(crate) enum Var {
     T,
     B,
     S,
@@ -68,7 +70,7 @@ enum Var {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Op {
+pub(crate) enum Op {
     Add,
     Sub,
     Mul,
@@ -85,8 +87,8 @@ enum Op {
     Or,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Func {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Func {
     Sin,
     Cos,
     Tan,
@@ -136,7 +138,7 @@ enum Func {
 
 impl Func {
     /// Name, fewest and most arguments (None = any number).
-    fn table() -> &'static [(&'static str, Func, usize, Option<usize>)] {
+    pub(crate) fn table() -> &'static [(&'static str, Func, usize, Option<usize>)] {
         use Func::*;
         &[
             ("sin", Sin, 1, Some(1)),
@@ -195,9 +197,12 @@ impl Func {
     }
 }
 
-#[derive(Clone, Debug)]
-enum Node {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Node {
     Num(f64),
+    /// A number with a unit, in seconds^n: `9ms` is (0.009, 1), `2khz`
+    /// (2000, -1).
+    Unit(f64, i8),
     Var(Var),
     Neg(Box<Node>),
     Not(Box<Node>),
@@ -206,6 +211,42 @@ enum Node {
     /// A function call; `site` indexes the evaluator's state for the
     /// chaotic systems.
     Call(Func, Vec<Node>, usize),
+    /// A `synth` block's own words (synth/): a name, and a call.
+    Name(String),
+    Apply(String, Vec<Node>),
+}
+
+/// What may stand right behind a number: `9ms`, `2khz`, `-6db`, `7st`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Unit {
+    /// A factor, and the power of seconds it carries.
+    Times(f64, i8),
+    /// Decibels, semitones and cents: a ratio, base^n.
+    Ratio(f64),
+}
+
+impl Unit {
+    fn from_name(name: &str) -> Option<Unit> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "s" => Unit::Times(1.0, 1),
+            "ms" => Unit::Times(1e-3, 1),
+            "hz" => Unit::Times(1.0, -1),
+            "khz" => Unit::Times(1e3, -1),
+            "k" => Unit::Times(1e3, 0),
+            "db" => Unit::Ratio(10f64.powf(0.05)),
+            "st" => Unit::Ratio((1.0f64 / 12.0).exp2()),
+            "ct" => Unit::Ratio((1.0f64 / 1200.0).exp2()),
+            _ => return None,
+        })
+    }
+
+    fn of(self, x: f64) -> Node {
+        match self {
+            Unit::Times(k, 0) => Node::Num(x * k),
+            Unit::Times(k, power) => Node::Unit(x * k, power),
+            Unit::Ratio(base) => Node::Num(base.powf(x)),
+        }
+    }
 }
 
 /// A compiled expression.
@@ -225,6 +266,7 @@ impl fmt::Display for Expr {
 #[derive(Clone, Debug, PartialEq)]
 enum Tok {
     Num(f64),
+    Unit(f64, Unit),
     Ident(String),
     Op(&'static str),
     LParen,
@@ -263,7 +305,14 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             }
             let s: String = chars[start..i].iter().collect();
             let v: f64 = s.parse().map_err(|_| format!("bad number '{}'", s))?;
-            toks.push(Tok::Num(v));
+            let word: String = chars[i..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect();
+            toks.push(match Unit::from_name(&word) {
+                Some(unit) => {
+                    i += word.len();
+                    Tok::Unit(v, unit)
+                }
+                None => Tok::Num(v),
+            });
             continue;
         }
         if c.is_ascii_alphabetic() || c == '_' {
@@ -291,6 +340,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
             '<' => Tok::Op("<"),
             '>' => Tok::Op(">"),
             '!' => Tok::Op("!"),
+            '|' => Tok::Op("|"),
             '(' => Tok::LParen,
             ')' => Tok::RParen,
             ',' => Tok::Comma,
@@ -308,6 +358,8 @@ struct Parser {
     toks: Vec<Tok>,
     pos: usize,
     sites: usize,
+    /// A `synth` block's line: names and functions of its own, and `|`.
+    synth: bool,
 }
 
 impl Parser {
@@ -329,14 +381,32 @@ impl Parser {
         }
     }
 
-    // ternary, right to left: c ? a : b
+    // in a synth, x | f(a) is f(x, a), with everything on the left as x
     fn expr(&mut self) -> Result<Node, String> {
+        let mut x = self.choice()?;
+        while self.synth && self.peek() == Some(&Tok::Op("|")) {
+            self.next();
+            let Some(Tok::Ident(name)) = self.next() else {
+                return Err("after | comes what happens to the sound: | drive(3)".into());
+            };
+            let mut args = vec![x];
+            if self.peek() == Some(&Tok::LParen) {
+                self.next();
+                args.extend(self.args()?);
+            }
+            x = self.call(name, args)?;
+        }
+        Ok(x)
+    }
+
+    // ternary, right to left: c ? a : b
+    fn choice(&mut self) -> Result<Node, String> {
         let c = self.binary(0)?;
         if self.peek() == Some(&Tok::Question) {
             self.next();
-            let a = self.expr()?;
+            let a = self.choice()?;
             self.expect(Tok::Colon, "':' of a ? :")?;
-            let b = self.expr()?;
+            let b = self.choice()?;
             return Ok(Node::Cond(Box::new(c), Box::new(a), Box::new(b)));
         }
         Ok(c)
@@ -378,6 +448,11 @@ impl Parser {
         match self.peek() {
             Some(Tok::Op("-")) => {
                 self.next();
+                // (-6db is a half, not minus two)
+                if let Some(&Tok::Unit(x, unit @ Unit::Ratio(_))) = self.peek() {
+                    self.next();
+                    return Ok(unit.of(-x));
+                }
                 Ok(Node::Neg(Box::new(self.unary()?)))
             }
             Some(Tok::Op("+")) => {
@@ -404,9 +479,54 @@ impl Parser {
         Ok(base)
     }
 
+    /// A call's arguments, up to and with its closing parenthesis.
+    fn args(&mut self) -> Result<Vec<Node>, String> {
+        let mut args = Vec::new();
+        if self.peek() != Some(&Tok::RParen) {
+            loop {
+                args.push(self.expr()?);
+                if self.peek() == Some(&Tok::Comma) {
+                    self.next();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::RParen, "')' closing the call")?;
+        Ok(args)
+    }
+
+    fn call(&mut self, name: String, args: Vec<Node>) -> Result<Node, String> {
+        let Some(&(_, func, lo, hi)) = Func::table().iter().find(|(n, ..)| *n == name) else {
+            if self.synth {
+                return Ok(Node::Apply(name, args));
+            }
+            return Err(format!("unknown function '{}'", name));
+        };
+        // (in a synth the shapes are oscillators too, with more to say)
+        let shape = matches!(func, Func::Sine | Func::Tri | Func::Saw | Func::Square);
+        let hi = if self.synth && shape { Some(3) } else { hi };
+        if args.len() < lo || hi.map_or(false, |h| args.len() > h) {
+            let want = match hi {
+                Some(h) if h == lo => format!("{}", lo),
+                Some(h) => format!("{} to {}", lo, h),
+                None => format!("at least {}", lo),
+            };
+            return Err(format!("{}() takes {} arguments, got {}", name, want, args.len()));
+        }
+        let site = if func.stateful() {
+            self.sites += 1;
+            self.sites - 1
+        } else {
+            usize::MAX
+        };
+        Ok(Node::Call(func, args, site))
+    }
+
     fn atom(&mut self) -> Result<Node, String> {
         match self.next() {
             Some(Tok::Num(v)) => Ok(Node::Num(v)),
+            Some(Tok::Unit(v, unit)) => Ok(unit.of(v)),
             Some(Tok::LParen) => {
                 let e = self.expr()?;
                 self.expect(Tok::RParen, "')'")?;
@@ -415,37 +535,8 @@ impl Parser {
             Some(Tok::Ident(name)) => {
                 if self.peek() == Some(&Tok::LParen) {
                     self.next();
-                    let &(_, func, lo, hi) = Func::table()
-                        .iter()
-                        .find(|(n, ..)| *n == name)
-                        .ok_or_else(|| format!("unknown function '{}'", name))?;
-                    let mut args = Vec::new();
-                    if self.peek() != Some(&Tok::RParen) {
-                        loop {
-                            args.push(self.expr()?);
-                            if self.peek() == Some(&Tok::Comma) {
-                                self.next();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(Tok::RParen, "')' closing the call")?;
-                    if args.len() < lo || hi.map_or(false, |h| args.len() > h) {
-                        let want = match hi {
-                            Some(h) if h == lo => format!("{}", lo),
-                            Some(h) => format!("{} to {}", lo, h),
-                            None => format!("at least {}", lo),
-                        };
-                        return Err(format!("{}() takes {} arguments, got {}", name, want, args.len()));
-                    }
-                    let site = if func.stateful() {
-                        self.sites += 1;
-                        self.sites - 1
-                    } else {
-                        usize::MAX
-                    };
-                    return Ok(Node::Call(func, args, site));
+                    let args = self.args()?;
+                    return self.call(name, args);
                 }
                 match name.as_str() {
                     "t" => Ok(Node::Var(Var::T)),
@@ -456,6 +547,7 @@ impl Parser {
                     "pi" => Ok(Node::Num(std::f64::consts::PI)),
                     "tau" => Ok(Node::Num(std::f64::consts::TAU)),
                     "e" => Ok(Node::Num(std::f64::consts::E)),
+                    _ if self.synth => Ok(Node::Name(name)),
                     _ => Err(format!(
                         "unknown name '{}' (the clock is t, b, s, p and v; functions take parentheses)",
                         name
@@ -470,7 +562,7 @@ impl Parser {
 
 fn show(t: &Tok) -> String {
     match t {
-        Tok::Num(v) => format!("{}", v),
+        Tok::Num(v) | Tok::Unit(v, _) => format!("{}", v),
         Tok::Ident(s) => format!("'{}'", s),
         Tok::Op(o) => format!("'{}'", o),
         Tok::LParen => "'('".into(),
@@ -481,26 +573,44 @@ fn show(t: &Tok) -> String {
     }
 }
 
+/// The tree of an expression, and how many chaotic systems it runs.
+fn parse(src: &str, synth: bool) -> Result<(Node, usize), String> {
+    let toks = lex(src)?;
+    if toks.is_empty() {
+        return Err("empty expression".into());
+    }
+    let mut p = Parser { toks, pos: 0, sites: 0, synth };
+    let root = p.expr()?;
+    if let Some(t) = p.peek() {
+        return Err(format!("unexpected {} after the expression", show(t)));
+    }
+    Ok((root, p.sites))
+}
+
+/// One line of a `synth` block (synth/), in the same language with names,
+/// functions and `|` of its own.
+pub(crate) fn parse_synth(src: &str) -> Result<Node, String> {
+    parse(src, true).map(|(root, _)| root)
+}
+
+/// A number as a line writes it, unit and all: `800hz`, `-6db`.
+pub(crate) fn number(src: &str) -> Option<(f64, i8)> {
+    match parse_synth(src).ok()? {
+        Node::Num(v) => Some((v, 0)),
+        Node::Unit(v, power) => Some((v, power)),
+        Node::Neg(n) => match *n {
+            Node::Num(v) => Some((-v, 0)),
+            Node::Unit(v, power) => Some((-v, power)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 impl Expr {
     pub fn parse(src: &str) -> Result<Expr, String> {
-        let toks = lex(src)?;
-        if toks.is_empty() {
-            return Err("empty expression".into());
-        }
-        let mut p = Parser {
-            toks,
-            pos: 0,
-            sites: 0,
-        };
-        let root = p.expr()?;
-        if let Some(t) = p.peek() {
-            return Err(format!("unexpected {} after the expression", show(t)));
-        }
-        Ok(Expr {
-            root,
-            sites: p.sites,
-            text: src.trim().to_string(),
-        })
+        let (root, sites) = parse(src, false)?;
+        Ok(Expr { root, sites, text: src.trim().to_string() })
     }
 
     /// Whether the expression reads a variable: `t` needs the tempo map,
@@ -509,7 +619,7 @@ impl Expr {
         fn walk(n: &Node, var: Var) -> bool {
             match n {
                 Node::Var(v) => *v == var,
-                Node::Num(_) => false,
+                Node::Num(_) | Node::Unit(..) | Node::Name(_) | Node::Apply(..) => false,
                 Node::Neg(a) | Node::Not(a) => walk(a, var),
                 Node::Bin(_, a, b) => walk(a, var) || walk(b, var),
                 Node::Cond(c, a, b) => walk(c, var) || walk(a, var) || walk(b, var),
@@ -546,7 +656,7 @@ const MAX_STEPS: u64 = 40_000_000;
 const MAX_OSCILLATORS: usize = 64;
 
 #[derive(Clone, Debug)]
-enum Site {
+pub(crate) enum Site {
     Fresh,
     /// A flow: the time reached, the state there, steps taken.
     Flow { tau: f64, x: Vec<f64>, steps: u64 },
@@ -574,7 +684,8 @@ fn truth(x: f64) -> bool {
 
 fn eval_node(n: &Node, ctx: &Ctx, st: &mut [Site]) -> Result<f64, String> {
     Ok(match n {
-        Node::Num(v) => *v,
+        Node::Num(v) | Node::Unit(v, _) => *v,
+        Node::Name(n) | Node::Apply(n, _) => return Err(format!("'{n}' belongs in a synth block")),
         Node::Var(v) => match v {
             Var::T => ctx.t,
             Var::B => ctx.b,
@@ -642,7 +753,7 @@ fn eval_node(n: &Node, ctx: &Ctx, st: &mut [Site]) -> Result<f64, String> {
     })
 }
 
-fn call(
+pub(crate) fn call(
     f: Func,
     v: &[f64; 8],
     list: &[f64],
@@ -991,6 +1102,24 @@ mod tests {
 
     fn b(beat: f64) -> Ctx {
         Ctx { b: beat, t: beat * 0.5, ..Ctx::default() }
+    }
+
+    #[test]
+    fn units_and_pipes() {
+        let near = |src: &str, want: f64| {
+            let got = at(src, b(0.0));
+            assert!((got - want).abs() < 1e-9 * want.abs(), "{src}: {got}");
+        };
+        near("2khz + 250Hz", 2250.0);
+        near("9ms", 0.009);
+        near("-6db", 0.501_187_233_627_272_2);
+        near("12st * 1200ct", 4.0);
+        assert_eq!(number("-3"), Some((-3.0, 0)));
+        assert_eq!(number("800hz"), Some((800.0, -1)));
+        assert_eq!(number("3 + 1"), None);
+        // `x | f(a)` is f(x, a), in a synth block only
+        assert_eq!(parse_synth("a | f(2) | g").unwrap(), parse_synth("g(f(a, 2))").unwrap());
+        assert!(Expr::parse("b | sin").is_err() && Expr::parse("9 mz").is_err());
     }
 
     #[test]

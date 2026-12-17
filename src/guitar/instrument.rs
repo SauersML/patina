@@ -7,7 +7,9 @@
 // fretting hand moves, bends and damps strings.
 
 use super::body::GuitarBody;
-use super::string::{GString, PluckSpec, Touch};
+use super::presets::Preset;
+use super::scrape::Scrape;
+use super::string::{GString, PluckSpec, Touch, ROCK};
 use super::{DampHow, FretMove, GtrEvent, GtrParams, GuitarSpec, Stroke, STRINGS};
 use crate::rng::Rng;
 use crate::song::Param;
@@ -110,6 +112,10 @@ const PRESS_SCATTER: f64 = 0.33;
 /// 84.63, 52.64-52.68 for 52.72), with no trace of the new note before it.
 /// A finger's push starts earlier than this and moves the hand with it.
 const LH_LEAD_S: f64 = 0.05;
+/// Of the fretting hand's shifts along one wound string, the share in which
+/// the finger stays on it and squeaks (`gtr_squeak`). A guess: players lift,
+/// mostly, and a squeak on every shift is what gives a machine away.
+const SHIFT_CHANCE: f64 = 0.35;
 /// The palm mute at full `gtr_palm`, near the saddle (N s/m).
 const R_PALM: f64 = 12.0;
 
@@ -123,8 +129,9 @@ enum Action {
     /// A chuck: the strumming hand lies across the string.
     Mute { s: usize },
     /// The fretting hand leaves string `s` for fret `fret` ahead of its pick
-    /// (LH_LEAD_S): the finger on the old note eases off.
-    Prepare { s: usize, fret: f32 },
+    /// (LH_LEAD_S): the finger on the old note eases off. `onset`: the
+    /// note's time, for whether the finger squeaks.
+    Prepare { s: usize, fret: f32, onset: i64 },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -147,6 +154,12 @@ pub struct GuitarInstrument {
     spec: GuitarSpec,
     p: GtrParams,
     strings: Vec<GString>,
+    /// the fretting finger on each string's windings, and whether any squeaks
+    scrapes: [Scrape; STRINGS],
+    scraping: bool,
+    /// (string, the note's time) of every shift that squeaked
+    #[cfg(test)]
+    squeaks: Vec<(usize, i64)>,
     body: GuitarBody,
     bends: [BendState; STRINGS],
     /// the palm or a stop touching a string (cleared on its next pluck)
@@ -200,7 +213,7 @@ impl GuitarInstrument {
         let sr = sr as f64;
         let phys = spec.preset.strings_with(spec.gauge6);
         let neck = spec.preset.neck();
-        let strings = (0..STRINGS)
+        let strings: Vec<GString> = (0..STRINGS)
             .map(|i| {
                 let mut s = GString::new(phys[i], neck, spec.tuning[i], sr, i);
                 if spec.capo > 0 {
@@ -213,6 +226,10 @@ impl GuitarInstrument {
             sr,
             spec: spec.clone(),
             p: GtrParams::default(),
+            scrapes: std::array::from_fn(|i| Scrape::new(&phys[i], strings[i].scale(), sr)),
+            scraping: false,
+            #[cfg(test)]
+            squeaks: Vec::new(),
             strings,
             body: GuitarBody::with_size(spec.preset, sr, spec.mics, spec.body_size),
             bends: [BendState::default(); STRINGS],
@@ -276,6 +293,7 @@ impl GuitarInstrument {
                 }
             }
             Param::GtrSlide => self.p.slide = v,
+            Param::GtrSqueak => self.p.squeak = v,
             _ => return false,
         }
         true
@@ -343,6 +361,26 @@ impl GuitarInstrument {
         let t = onset_key(self.clock as f64 / self.sr);
         let h = mix(mix(self.human.track, PRESS_TAG), mix(mix(s as u64, f.to_bits() as u64), t as u64));
         Rng::new((h ^ (h >> 32)) as u32).bipolar() as f64
+    }
+
+    /// The fretting finger goes along string `s` to fret `to` (the capo
+    /// counted) within `secs`, `press` times as hard as in a slide: on a
+    /// wound string it squeaks.
+    fn squeak(&mut self, s: usize, to: f32, secs: f64, press: f64, onset: i64) {
+        let scale = self.strings[s].scale();
+        let at = |fret: f32| scale * 2f64.powf(-(fret.max(0.0) as f64) / 12.0);
+        let seed = Rng::new(self.squeak_key(s, to, onset)).next_u32();
+        let (from, to) = (at(self.strings[s].fret()), at(to));
+        self.scrapes[s].start(from, to, secs, press * self.p.squeak as f64, seed);
+        self.scraping |= self.scrapes[s].sounds();
+    }
+
+    /// A move's own seed: the track, the string, the fret it goes to and the
+    /// time (`onset_key`), so an edit to one note leaves every other note's
+    /// squeak as it was, and the same shifts squeak at any sample rate.
+    fn squeak_key(&self, s: usize, to: f32, onset: i64) -> u32 {
+        let h = mix(mix(self.human.track, SQUEAK_TAG), mix(mix(s as u64, to.to_bits() as u64), onset as u64));
+        (h ^ (h >> 32)) as u32
     }
 
     fn wake(&mut self) {
@@ -447,7 +485,7 @@ impl GuitarInstrument {
         if let (true, false, None, Some(fret)) = (hand, dead, harm, placed) {
             let at = due.saturating_sub((LH_LEAD_S * self.sr).round() as u64);
             if at > free && at < start {
-                self.queue.push((at, Action::Prepare { s, fret }));
+                self.queue.push((at, Action::Prepare { s, fret, onset: note_at }));
             }
         }
         let stick = (release - start) as f64 / self.sr;
@@ -480,7 +518,12 @@ impl GuitarInstrument {
                 // the hand takes at most gtr_slide seconds (half the
                 // segment otherwise)
                 let secs = secs.min(self.p.slide as f64).max(0.005);
-                self.strings[s as usize % STRINGS].slide_to(f, secs);
+                let s = s as usize % STRINGS;
+                if self.p.squeak > 0.0 {
+                    // (a slide always squeaks: the time only seeds its noise)
+                    self.squeak(s, f, secs, 1.0, onset_key(self.clock as f64 / self.sr));
+                }
+                self.strings[s].slide_to(f, secs);
             }
             // (plucks and strums are scheduled as they are heard)
             GtrEvent::Pluck { .. } | GtrEvent::Strum { .. } => unreachable!("plucks are scheduled, not pending"),
@@ -792,13 +835,26 @@ impl GuitarInstrument {
                             let x = 0.5 * self.strings[s].scale();
                             self.strings[s].touch(Touch::Mute, x, 0.06, R_DEAD);
                         }
-                        Action::Prepare { s, fret } => {
+                        Action::Prepare { s, fret, onset } => {
                             // still on another fret (or open): that finger
                             // eases off and lies on the string, as at a
                             // note's end; the new one presses as the push
                             // starts
                             let now = self.strings[s].fret();
-                            if now >= 0.0 && (now - self.fret_of(fret)).abs() > 0.01 {
+                            let to = self.fret_of(fret);
+                            if now >= 0.0 && (now - to).abs() > 0.01 {
+                                // now and then the finger stays on the string
+                                // as the hand moves
+                                let cap = self.spec.capo as f32 + 0.01;
+                                if self.p.squeak > 0.0 && now > cap && to > cap && (now - to).abs() > 1.5 {
+                                    let d = Rng::new(self.squeak_key(s, to, onset)).unipolar() as f64;
+                                    if d < SHIFT_CHANCE {
+                                        #[cfg(test)]
+                                        self.squeaks.push((s, onset));
+                                        // half to one and a half times as hard as in a slide (a guess)
+                                        self.squeak(s, to, LH_LEAD_S, 0.5 + d / SHIFT_CHANCE, onset);
+                                    }
+                                }
                                 self.damp(s, DampHow::Lift);
                             }
                         }
@@ -827,8 +883,16 @@ impl GuitarInstrument {
                         b.vib_phase = 0.0;
                     }
                     b.vib_phase = b.vib_phase.fract();
-                    // a steel-string vibrato is a small repeated bend: up only
-                    semis += b.vib_depth * (0.5 - 0.5 * (std::f64::consts::TAU * b.vib_phase).cos());
+                    let turn = std::f64::consts::TAU * b.vib_phase;
+                    semis += b.vib_depth
+                        * match self.spec.preset {
+                            // a steel-string vibrato is a small repeated bend: up only
+                            Preset::Steel => 0.5 - 0.5 * turn.cos(),
+                            // a classical player rocks the finger along the string,
+                            // which slackens it as much as it tightens it: both
+                            // ways round the note, as wide in all
+                            Preset::Nylon => 0.5 * turn.sin(),
+                        };
                 }
                 if (semis - b.sent).abs() > 1e-5 {
                     b.sent = semis;
@@ -845,6 +909,17 @@ impl GuitarInstrument {
             w[s] = self.body.bridge(s);
             f[s] = self.strings[s].bridge_force(w[s].0, w[s].1);
         }
+        // a finger moving along a winding: its knocks run along the string
+        // and rock the bridge as any change of tension does
+        if self.scraping {
+            self.scraping = false;
+            for (s, scrape) in self.scrapes.iter_mut().enumerate() {
+                if scrape.sounds() {
+                    f[s].0 += ROCK * scrape.step();
+                    self.scraping = true;
+                }
+            }
+        }
         self.bridge_fz = f.iter().map(|x| x.0).sum();
         // 2. the body moves
         self.body.step(&f);
@@ -858,7 +933,7 @@ impl GuitarInstrument {
         // sleep once everything has died away and nothing is pending
         if self.n % 256 == 0 {
             let e: f64 = self.strings.iter().map(|s| s.energy()).sum();
-            if e < 1e-13 && self.queue.is_empty() && self.pending.is_empty() && (l.abs() + r.abs()) < 1e-7 {
+            if e < 1e-13 && !self.scraping && self.queue.is_empty() && self.pending.is_empty() && (l.abs() + r.abs()) < 1e-7 {
                 self.quiet += 1;
                 if self.quiet > 8 {
                     self.asleep = true;
@@ -875,6 +950,7 @@ impl GuitarInstrument {
 const PLUCK_TAG: u64 = 0x706c_7563_6b00_0001;
 const STRUM_TAG: u64 = 0x7374_7275_6d00_0002;
 const PRESS_TAG: u64 = 0x7072_6573_7300_0003;
+const SQUEAK_TAG: u64 = 0x7371_7565_616b_0004;
 
 /// A note's time as its key holds it: song seconds to 0.1 ms (the same at
 /// any sample rate).
@@ -936,15 +1012,21 @@ mod tests {
     /// A song's first track (a guitar) through the instrument as the
     /// engine sends it: its scatter records and raw draws.
     fn play(text: &str) -> (Vec<HumanRec>, Vec<f32>) {
+        let g = play_at(text, SR);
+        (g.human_log, g.draws)
+    }
+
+    /// ... and the guitar after it, at `sr`.
+    fn play_at(text: &str, sr: f64) -> GuitarInstrument {
         let song = parse_song_text(text).unwrap();
         let crate::physical::InstrumentKind::Guitar(spec) = &song.instruments[0].kind else {
             panic!("not a guitar")
         };
-        let mut g = GuitarInstrument::new(spec, SR as f32);
+        let mut g = GuitarInstrument::new(spec, sr as f32);
         let end = song.events.iter().map(|e| e.at()).fold(0.0, f64::max) + 0.2;
         let mut next = 0;
-        for i in 0..(end * SR) as usize {
-            let t = i as f64 / SR;
+        for i in 0..(end * sr) as usize {
+            let t = i as f64 / sr;
             while next < song.events.len() && song.events[next].time <= t {
                 match &song.events[next].kind {
                     EventKind::Guitar { ev, ahead, at, .. } => g.event_song(ev, *ahead, *at),
@@ -957,7 +1039,59 @@ mod tests {
             }
             g.render();
         }
-        (g.human_log, g.draws)
+        g
+    }
+
+    /// Vibrato on steel only bends up from the note; on nylon it starts on
+    /// the note and swings as far below it as above, as wide in all.
+    #[test]
+    fn vibrato_bends_steel_up_and_rocks_nylon_both_ways() {
+        for (guitar, low, high) in [("steel", 0.0, 0.3), ("nylon", -0.15, 0.15)] {
+            let song = parse_song_text(&format!("bpm 60\ntrack g guitar={guitar}\n2/5:1\n")).unwrap();
+            let crate::physical::InstrumentKind::Guitar(spec) = &song.instruments[0].kind else {
+                panic!("not a guitar")
+            };
+            let mut g = GuitarInstrument::new(spec, SR as f32);
+            g.event(&GtrEvent::pluck(1, 0.5));
+            g.event(&GtrEvent::Vibrato { s: 1, depth: 0.3 });
+            let mut seen = Vec::new();
+            for _ in 0..SR as usize {
+                g.render();
+                seen.push(g.bends[1].sent);
+            }
+            let (lo, hi) = seen.iter().fold((0.0f64, 0.0f64), |(l, h), &x| (l.min(x), h.max(x)));
+            assert!(seen[0].abs() < 0.01, "{guitar} starts {} semitones off the note", seen[0]);
+            assert!((lo - low).abs() < 0.005 && (hi - high).abs() < 0.005, "{guitar}: {lo} to {hi}");
+        }
+    }
+
+    /// `gtr_squeak`: nothing at 0; a slide on a wound string squeaks, one on
+    /// a plain string doesn't, and the notes before it are left alone.
+    #[test]
+    fn a_slide_squeaks_on_wound_strings_only() {
+        let play = |notes: &str, squeak: &str| -> Vec<(f32, f32)> {
+            let song = parse_song_text(&format!("bpm 60\ntrack g guitar=steel{squeak}\n{notes}\n")).unwrap();
+            render_offline(&song, SR as f32).collect()
+        };
+        let wound = "R:0.5 5/3:1s10:1";
+        let (without, zero, one) = (play(wound, ""), play(wound, " gtr_squeak=0"), play(wound, " gtr_squeak=1"));
+        assert_eq!(without, zero, "gtr_squeak=0 is no squeak");
+        let first = without.iter().zip(&one).position(|(a, b)| a != b).expect("a slide up the A string squeaks");
+        let at = first as f64 / SR;
+        assert!((1.45..1.7).contains(&at), "the first difference is at {at:.2} s, the slide at 1.5");
+        assert_eq!(play("R:0.5 1/3:1s10:1", ""), play("R:0.5 1/3:1s10:1", " gtr_squeak=1"), "the top string is plain");
+    }
+
+    /// Some shifts squeak and some don't, the same ones at any sample rate.
+    #[test]
+    fn the_same_shifts_squeak_at_any_sample_rate() {
+        let notes: String = (0..40).map(|k| format!("6/{}:0.37 ", [3, 7, 5, 10][k % 4])).collect();
+        let text = format!("bpm 97\ntrack g guitar=steel gtr_squeak=1\n{notes}\n");
+        let here = play_at(&text, SR).squeaks;
+        assert!((4..=26).contains(&here.len()), "{} of 39 shifts squeak", here.len());
+        assert_eq!(here, play_at(&text, 44_100.0).squeaks, "at 44.1 kHz");
+        assert_eq!(here, play_at(&text, 96_000.0).squeaks, "at 96 kHz");
+        assert!(play_at(&text.replace("gtr_squeak=1", "gtr_squeak=0"), SR).squeaks.is_empty());
     }
 
     /// Each note's scatter by its identity (kind, string, time, fret, k-th

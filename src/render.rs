@@ -2,7 +2,7 @@
 // song through the full engine faster than realtime and writes a stereo
 // 32-bit float WAV — analysis-grade, so even the tape noise floor (well
 // below the 16-bit LSB) survives the file format. `--bits 16` writes
-// dithered 16-bit PCM instead, for delivery.
+// dithered 16-bit PCM instead, for delivery, and `--bits 24` the same at 24.
 
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Error, ErrorKind, Read, Result, Seek, SeekFrom, Write};
@@ -18,7 +18,7 @@ pub(crate) struct Meter {
     hops: [f64; 4],
     completed_hops: usize,
     frames: usize,
-    peak: f32,
+    pub(crate) peak: f32,
     square_sum: f64,
     blocks: Vec<f64>,
 }
@@ -91,12 +91,13 @@ impl Meter {
 
 /// What `--render`, `--render-stems` and `--say` write. Float32 is the
 /// default: analysis-grade, the tape noise floor survives. Pcm16 is the
-/// delivery format, half the size and readable by every tool: TPDF
-/// dither, applied once after normalization, so the bounce is quantized
-/// exactly once.
+/// delivery format, half the size and readable by every tool, and Pcm24
+/// what other studios ask for: TPDF dither, applied once after
+/// normalization, so the bounce is quantized exactly once.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SampleFormat {
     Float32,
+    Pcm24,
     Pcm16,
 }
 
@@ -173,7 +174,7 @@ fn render_stems_cut(
             total,
             threads,
             None,
-            Some(&channels),
+            crate::pipeline::Outputs::Stems(&channels),
             crate::song::card_lanes(),
         );
         let mut files = tapped
@@ -318,6 +319,9 @@ pub fn export_events(song: &crate::song::Song, path: &str) -> Result<()> {
             crate::song::EventKind::Violin { channel, ev, ahead, .. } => {
                 format!("\"type\":\"violin\",\"ev\":\"{:?}\",\"ch\":{},\"ahead\":{:.6}", ev, channel, ahead)
             }
+            crate::song::EventKind::Length { channel, seconds } => {
+                format!("\"type\":\"length\",\"secs\":{:.6},\"ch\":{}", seconds, channel)
+            }
             crate::song::EventKind::Tune {
                 note,
                 channel,
@@ -374,9 +378,10 @@ impl RenderOptions {
     --lufs <N>       a finished master: turn the mix up into a limiter until it
                      reads N LUFS (-14 suits streaming), true peak -1 dBTP
                      (--render, --say)
-    --bits <16|32>   sample format of --render, --render-stems and --say:
-                     32 = float (default, analysis-grade), 16 = PCM with
-                     TPDF dither (half the size, plays anywhere)
+    --bits <N>       sample format of --render, --render-stems, --multitrack
+                     and --say:
+                     32 = float (default, analysis-grade), 24 and 16 = PCM
+                     with TPDF dither (16: half the size, plays anywhere)
     --threads <N>    threads one render runs on (default: every core; the
                      samples are the same on any number)";
 
@@ -404,9 +409,10 @@ impl RenderOptions {
             args.remove(i);
             o.format = match (i < args.len()).then(|| args.remove(i)).as_deref() {
                 Some("32") => SampleFormat::Float32,
+                Some("24") => SampleFormat::Pcm24,
                 Some("16") => SampleFormat::Pcm16,
                 other => {
-                    return Err(format!("--bits takes 16 or 32, got {}", other.unwrap_or("nothing")))
+                    return Err(format!("--bits takes 16, 24 or 32, got {}", other.unwrap_or("nothing")))
                 }
             };
         }
@@ -425,7 +431,7 @@ impl RenderOptions {
 
 /// How fast `n` frames were rendered. On a shared machine the wall clock
 /// measures the neighbours, so the CPU time, this render's own, is beside it.
-fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>) {
+pub(crate) fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>) {
     let seconds = n as f64 / 48000.0;
     let elapsed = start.elapsed().as_secs_f64();
     let cpu = cpu_seconds().zip(cpu).map_or(String::new(), |(b, a)| format!(", {:.2}s of CPU", b - a));
@@ -436,7 +442,7 @@ fn print_speed(what: &str, n: usize, start: std::time::Instant, cpu: Option<f64>
 }
 
 /// CPU seconds this process has used, on every thread.
-fn cpu_seconds() -> Option<f64> {
+pub(crate) fn cpu_seconds() -> Option<f64> {
     #[cfg(unix)]
     {
         extern "C" {
@@ -576,16 +582,19 @@ fn write_wav(
 
 /// A bounce on its way to disk: written once, as float, and metered as it
 /// goes. Peak normalization then scales the file in bounded chunks,
-/// preserving the single stochastic engine performance; a 16-bit file is
+/// preserving the single stochastic engine performance; a 16- or 24-bit file is
 /// converted from it in place, the gain folded into that one pass.
-struct WavFile {
+pub(crate) struct WavFile {
     file: BufWriter<std::fs::File>,
     data_len: u32,
-    meter: Meter,
+    pub(crate) meter: Meter,
 }
 
+/// The seed of a bounce's dither.
+const DITHER: u32 = 0x16B1_D17E;
+
 impl WavFile {
-    fn create(path: &str, frames: usize) -> Result<Self> {
+    pub(crate) fn create(path: &str, frames: usize) -> Result<Self> {
         let data_len = frames
             .checked_mul(8)
             .and_then(|n| u32::try_from(n).ok())
@@ -608,16 +617,30 @@ impl WavFile {
     }
 
     #[inline]
-    fn push(&mut self, frame: (f32, f32)) -> Result<()> {
+    pub(crate) fn push(&mut self, frame: (f32, f32)) -> Result<()> {
         self.meter.push(frame);
         self.file.write_all(&frame.0.to_le_bytes())?;
         self.file.write_all(&frame.1.to_le_bytes())
     }
 
     fn finish(self, normalize: bool, format: SampleFormat) -> Result<(f32, f32, f32)> {
+        let mut gain = 1.0;
+        if normalize && self.meter.peak > 1e-6 {
+            gain = 0.891 / self.meter.peak;
+            println!(
+                "Normalized: peak {:.3} -> -1 dBFS ({:+.1} dB)",
+                self.meter.peak,
+                20.0 * gain.log10()
+            );
+        }
+        self.finish_at(gain, format, DITHER)
+    }
+
+    /// The same at a gain of the caller's, and with a dither of its own.
+    pub(crate) fn finish_at(self, gain: f32, format: SampleFormat, dither: u32) -> Result<(f32, f32, f32)> {
         let Self { file, data_len, meter } = self;
         let file = file.into_inner().map_err(|e| e.into_error())?;
-        finish_wav(file, data_len, meter, normalize, format)
+        finish_wav(file, data_len, meter, gain, format, dither)
     }
 }
 
@@ -625,40 +648,30 @@ fn finish_wav(
     mut file: std::fs::File,
     data_len: u32,
     meter: Meter,
-    normalize: bool,
+    gain: f32,
     format: SampleFormat,
+    dither: u32,
 ) -> Result<(f32, f32, f32)> {
-    let gain = if normalize && meter.peak > 1e-6 {
-        let gain = 0.891 / meter.peak;
-        if format == SampleFormat::Float32 {
-            let mut chunk = [0u8; 64 * 1024];
-            let mut offset = 44u64;
-            let end = offset + data_len as u64;
-            while offset < end {
-                let n = ((end - offset) as usize).min(chunk.len());
-                file.seek(SeekFrom::Start(offset))?;
-                file.read_exact(&mut chunk[..n])?;
-                for bytes in chunk[..n].chunks_exact_mut(4) {
-                    let sample = f32::from_le_bytes(bytes.try_into().unwrap()) * gain;
-                    bytes.copy_from_slice(&sample.to_le_bytes());
-                }
-                file.seek(SeekFrom::Start(offset))?;
-                file.write_all(&chunk[..n])?;
-                offset += n as u64;
+    if format == SampleFormat::Float32 && gain != 1.0 {
+        let mut chunk = [0u8; 64 * 1024];
+        let mut offset = 44u64;
+        let end = offset + data_len as u64;
+        while offset < end {
+            let n = ((end - offset) as usize).min(chunk.len());
+            file.seek(SeekFrom::Start(offset))?;
+            file.read_exact(&mut chunk[..n])?;
+            for bytes in chunk[..n].chunks_exact_mut(4) {
+                let sample = f32::from_le_bytes(bytes.try_into().unwrap()) * gain;
+                bytes.copy_from_slice(&sample.to_le_bytes());
             }
-            file.flush()?;
+            file.seek(SeekFrom::Start(offset))?;
+            file.write_all(&chunk[..n])?;
+            offset += n as u64;
         }
-        println!(
-            "Normalized: peak {:.3} -> -1 dBFS ({:+.1} dB)",
-            meter.peak,
-            20.0 * gain.log10()
-        );
-        gain
-    } else {
-        1.0
-    };
-    if format == SampleFormat::Pcm16 {
-        float_to_pcm16_in_place(&mut file, data_len, gain)?;
+        file.flush()?;
+    }
+    if format != SampleFormat::Float32 {
+        float_to_pcm_in_place(&mut file, data_len, gain, format, dither)?;
     }
     Ok(meter.levels(gain))
 }
@@ -668,6 +681,7 @@ fn write_header(w: &mut impl Write, data_len: u32, format: SampleFormat) -> Resu
     // (format tag, bytes per sample): 3 = IEEE float, 1 = integer PCM
     let (tag, bytes) = match format {
         SampleFormat::Float32 => (3u16, 4u16),
+        SampleFormat::Pcm24 => (1u16, 3u16),
         SampleFormat::Pcm16 => (1u16, 2u16),
     };
     w.write_all(b"RIFF")?;
@@ -684,36 +698,50 @@ fn write_header(w: &mut impl Write, data_len: u32, format: SampleFormat) -> Resu
     w.write_all(&data_len.to_le_bytes())
 }
 
-/// Turn a float WAV of `data_len` data bytes into 16-bit PCM in the same
-/// file, scaling by `gain` on the way. Each 4-byte float becomes a 2-byte
-/// sample, so the write position always trails the read position and no
-/// second file is needed. The dither is TPDF (two independent uniforms,
-/// a triangle one LSB either side) from a fixed seed, so a bounce is
+/// Turn a float WAV of `data_len` data bytes into 16- or 24-bit PCM in the
+/// same file, scaling by `gain` on the way. Each 4-byte float becomes a
+/// shorter sample, so the write position always trails the read position and
+/// no second file is needed. The dither is TPDF (two independent uniforms,
+/// a triangle one LSB either side) from the seed given, so a bounce is
 /// reproducible to the bit.
-fn float_to_pcm16_in_place(file: &mut std::fs::File, data_len: u32, gain: f32) -> Result<()> {
-    let mut rng = crate::rng::Rng::new(crate::rng::seed(0x16B1_D17E));
+fn float_to_pcm_in_place(
+    file: &mut std::fs::File,
+    data_len: u32,
+    gain: f32,
+    format: SampleFormat,
+    dither: u32,
+) -> Result<()> {
+    let bytes = if format == SampleFormat::Pcm24 { 3 } else { 2 };
+    let mut rng = crate::rng::Rng::new(crate::rng::seed(dither));
     let mut chunk = [0u8; 64 * 1024];
-    let mut out = [0u8; 32 * 1024];
+    let mut out = [0u8; 48 * 1024];
     let end = 44 + data_len as u64;
     let (mut read, mut write) = (44u64, 44u64);
     while read < end {
         let n = ((end - read) as usize).min(chunk.len());
         file.seek(SeekFrom::Start(read))?;
         file.read_exact(&mut chunk[..n])?;
-        for (src, dst) in chunk[..n].chunks_exact(4).zip(out.chunks_exact_mut(2)) {
-            let x = f32::from_le_bytes(src.try_into().unwrap()) * gain * 32767.0;
+        for (src, dst) in chunk[..n].chunks_exact(4).zip(out.chunks_exact_mut(bytes)) {
+            let x = f32::from_le_bytes(src.try_into().unwrap());
             let tpdf = rng.unipolar() - rng.unipolar();
-            let q = (x + tpdf).round().clamp(-32768.0, 32767.0) as i16;
-            dst.copy_from_slice(&q.to_le_bytes());
+            let q = if format == SampleFormat::Pcm24 {
+                // (in f64: an f32 near full scale has no digits left for it)
+                let x = x as f64 * gain as f64 * 8_388_607.0;
+                (x + tpdf as f64).round().clamp(-8_388_608.0, 8_388_607.0) as i32
+            } else {
+                (x * gain * 32767.0 + tpdf).round().clamp(-32768.0, 32767.0) as i32
+            };
+            dst.copy_from_slice(&q.to_le_bytes()[..bytes]);
         }
+        let short = n / 4 * bytes;
         file.seek(SeekFrom::Start(write))?;
-        file.write_all(&out[..n / 2])?;
+        file.write_all(&out[..short])?;
         read += n as u64;
-        write += n as u64 / 2;
+        write += short as u64;
     }
     file.set_len(write)?;
     file.seek(SeekFrom::Start(0))?;
-    write_header(file, data_len / 2, SampleFormat::Pcm16)?;
+    write_header(file, (write - 44) as u32, format)?;
     file.flush()
 }
 
@@ -988,6 +1016,36 @@ mod tests {
             assert!(dithered > frames.len() / 4, "no dither: {dithered}");
         }
     }
+
+    /// `--bits 24`: three bytes a sample, each within one LSB of dither of
+    /// the float it came from, up to full scale.
+    #[test]
+    fn pcm24_output_is_the_dithered_float() {
+        let frames: Vec<_> =
+            (0..20001).map(|i| ((i as f32 * 0.03).sin(), (i as f32 * 0.05).cos() * 0.25)).collect();
+        let path = std::env::temp_dir().join(format!("patina-pcm24-{}.wav", std::process::id()));
+        write_wav(path.to_str().unwrap(), frames.iter().copied(), false, SampleFormat::Pcm24).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let le32 = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+        assert_eq!(bytes.len(), 44 + frames.len() * 6);
+        assert_eq!(le32(4) as usize, 36 + frames.len() * 6, "RIFF size");
+        assert_eq!(le32(20), 1 | 2 << 16, "PCM tag, two channels");
+        assert_eq!(le32(28), 48000 * 6, "byte rate");
+        assert_eq!(le32(32), 6 | 24 << 16, "block align, bits");
+        assert_eq!(le32(40) as usize, frames.len() * 6, "data size");
+        let mut dithered = 0;
+        let floats = frames.iter().flat_map(|&(l, r)| [l, r]);
+        for (q, x) in bytes[44..].chunks_exact(3).zip(floats) {
+            // (the sign sits in the top byte)
+            let q = (i32::from_le_bytes([0, q[0], q[1], q[2]]) >> 8) as f64;
+            let want = x as f64 * 8_388_607.0;
+            assert!((q - want).abs() <= 1.5, "{q} vs {want}");
+            dithered += (q != want.round()) as usize;
+        }
+        assert!(dithered > frames.len() / 4, "no dither: {dithered}");
+    }
+
     fn reference_lufs(frames: &[(f32, f32)]) -> f32 {
         const B1: [f64; 3] = [1.53512485958697, -2.69169618940638, 1.19839281085285];
         const A1: [f64; 2] = [-1.69065929318241, 0.73248077421585];

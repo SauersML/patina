@@ -94,6 +94,7 @@ reverb_pre 0.012
 reverb_lowcut 20
 echo 0
 echo_time 0.5
+echo_beats 0
 echo_feedback 0.35
 echo_tone 3000
 echo_pingpong 0
@@ -113,6 +114,7 @@ tape_wow 0
 tape_flutter 0
 tape_drive 0
 tape_age 0
+tape_azimuth 0
 width 1
 
 # 909 panel at its factory-fresh detents
@@ -143,8 +145,15 @@ tm_decay 0.5
 lt_tune 0
 mt_tune 0
 ht_tune 0
+cr_level 0.8
+cr_tune 0
+cr_decay 0.5
+rd_level 0.8
+rd_tune 0
+rd_decay 0.5
 dr_drive 0
 dr_tone 1
 dr_kit 0
 br_room 0.35
 br_dust 0.25
+dr_keys 0

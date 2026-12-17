@@ -173,6 +173,12 @@ SNAPPY:
   (drum-tone/brightness tilt via Q42/D60); SNAPPY VR9 **10 kΩ(B)** (HF noise
   amount); LEVEL VR8 **50 kΩ(B)**.
 - Waveform (sheet 9): 0.5 V/div, 2 ms/div — pitched decaying tone + noise.
+- **Measured** (37 hits at mixed knob settings, median of the loudest third;
+  J. G:son Berg's TR-909, Freesound pack 1643, CC BY 4.0, from 128 kbps
+  previews): against the 250 Hz octave, the octaves at 500 Hz to 8 kHz lie at
+  −5, −17, −16, −11 and −9 dB. T60 is 0.13 s up to 500 Hz and 0.33 s from
+  1 kHz up. The pitch starts about a third above the shell and is down in
+  20 ms. With SNAPPY down, lines stand at 240 and 361 Hz.
 
 ---
 
@@ -260,14 +266,17 @@ NOISE ─► buffers (Q35/Q36, R215 22K, R216 10K, R210 22K, R211 10K, IC26a, R4
   band sits ~1 kHz.
 - **LEVEL:** VR20 50 kΩ(B). Q37, R234 470K, R203 47, C59/C61 0.1 µF at output.
 - Waveform (sheet 9): 500 mV/div, 10 ms/div — burst train + decaying noise tail.
+- **In Patina** the noise runs in two bands, each with a tail of its own, so the
+  room darkens as it fades; three or four palms land a little differently each
+  time (`src/drums/clap.rs`, fitted to recordings of a 909 and an 808).
 
 ---
 
 ## 7. Hi-hat (PCM sample + analog post-processing)
 
 6-bit PCM in mask ROM; everything after the DAC is analog and is the character.
-Patina replaces the PCM with a six-oscillator metal bank (a CHOICE) but keeps the
-analog post-processing modelled below.
+Patina models neither: its hats are the thing the ROM recorded, a pair of cymbals
+(src/drums/cymbal.rs, hats.rs). The circuit is documented here for completeness.
 
 **Digital front end.** ROM **IC69 = HN61256P (mask "C43")** (256 kbit); address
 counters **IC70 (4520) + IC71 (4040)**; on TRIG the counters reset to 0, gate

@@ -4,7 +4,7 @@
 //!
 //! Every case is a short song played one sample at a time by one thread, as
 //! the audio callback plays it, so every run does exactly the same work. (It
-//! has a bounce's 64 voice cards, where the app has 10 and a plugin 8: `idle`
+//! has a bounce's 64 voice cards, where the app has 20 and a plugin 8: `idle`
 //! counts more sleeping cards than anyone has live.) Each
 //! is played `--runs` times (default 5) and each buffer keeps its fastest
 //! time: what is left is the engine's own cost, spikes included, without the
@@ -52,6 +52,14 @@ const CASES: &[(&str, &str)] = &[
     ("tape-on", "automate tape_drive\n0 R:1.02 0.5:0.01@step\ntrack t\nC3:4"),
     ("tape-knob", "automate tape_drive\n0.2 0.6:4\ntrack t\nC3:4"),
     ("spectral", "track t spec_blur=0.6\nC3:4"),
+    (
+        "synth-8",
+        "synth it\nout = saw(pitch) | lowpass(900hz, 0.3)\ntrack t synth=it\n[C2 G2 C3 E3 G3 B3 D4 G4]:4",
+    ),
+    (
+        "stack-8",
+        "synth it\nout = harmonics(pitch, exp(-k*p)/k)\ntrack t synth=it\n[C2 G2 C3 E3 G3 B3 D4 G4]:4",
+    ),
     ("song", "songs/strobe-engine.song 174..184"),
 ];
 

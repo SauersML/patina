@@ -48,8 +48,9 @@ jobs:
             while IFS= read -r f; do
               case "$f" in
                 build.rs | Cargo.toml | Cargo.lock | .cargo/* | bundler.toml | xtask/* | .github/workflows/build.yml) elsewhere=true ;;
-                src/au/* | src/editor.rs | src/raster.rs | src/plugin.rs | src/host_params.rs | src/song/params.rs | scripts/bundle-au.sh | scripts/remove.py | scripts/thank_you_notes.py) elsewhere=true ;;
-                src/lanes.rs | src/plate/kernel.rs) elsewhere=true ;;
+                src/au/* | src/mac_view.rs | src/editor.rs | src/raster.rs | src/plugin.rs | src/plugin/* | src/host_params.rs) elsewhere=true ;;
+                src/song/params.rs | tests/window.rs | scripts/bundle-au.sh | scripts/remove.py | scripts/thank_you_notes.py) elsewhere=true ;;
+                src/lanes.rs | src/plate/kernel.rs | src/sounds.rs | scripts/knobs_and_sounds.py) elsewhere=true ;;
               esac
             done <<< "$files"
           fi
@@ -134,8 +135,9 @@ jobs:
           key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test
-      - run: cargo check --no-default-features --features plugin
-      - run: "cargo test --no-default-features --features au --lib -- au:: editor::"
+      # The plugins have a window on the Mac only: tests/window.rs and tests/au_window.rs open it as a host does
+      - run: "cargo test --no-default-features --features plugin,editor --lib --test window -- plugin::"
+      - run: "cargo test --no-default-features --features au --lib --test au_window -- au:: editor::"
       # Logic refuses an Audio Unit that Apple's validator fails (dev profile: its dependencies are built by now)
       - run: PROFILE=dev scripts/bundle-au.sh --validate
 
@@ -155,15 +157,26 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          # (a cache is saved once per key: these have the plugins', the Audio Unit's and the app's dependencies)
-          key: bundle-and-app
+          # (a cache is saved once per key: these have the plugins', the Audio Unit's and the app's dependencies, and
+          # on Windows the tests')
+          key: ${{ matrix.name == 'windows' && 'bundle-app-and-tests' || 'bundle-and-app' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Bundle (universal binary, Apple Silicon + Intel in one bundle)
         if: matrix.name == 'macos-universal'
         run: |
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo xtask bundle-universal patina --release --no-default-features --features plugin
-          python3 -I scripts/thank_you_notes.py plugin target/bundled/licenses aarch64-apple-darwin x86_64-apple-darwin
+          cargo xtask bundle-universal patina --release --no-default-features --features plugin,editor
+          # Finder shows this version (xtask/src/main.rs), and nothing may change once a plugin is signed
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          for plugin in target/bundled/Patina.clap target/bundled/Patina.vst3; do
+            for key in CFBundleShortVersionString CFBundleVersion; do
+              says=$(plutil -extract "$key" raw "$plugin/Contents/Info.plist")
+              [ "$says" = "$version" ] || { echo "::error::$plugin: $key is $says, but Cargo.toml says $version"; exit 1; }
+            done
+            codesign --verify --deep --strict "$plugin"
+            echo "$plugin: $version, and the signature holds"
+          done
+          python3 -I scripts/thank_you_notes.py plugin,editor target/bundled/licenses aarch64-apple-darwin x86_64-apple-darwin
       - name: Bundle
         if: matrix.name == 'windows'
         run: |
@@ -209,6 +222,52 @@ jobs:
         with:
           name: app-${{ matrix.name }}
           path: target/bundled/Patina-app-*
+      # Files, paths, threads and clocks are different there. Last, so that a red test still leaves the downloads; and
+      # in this job, because a job of its own would wait for a second machine
+      - name: Test suite (Windows)
+        if: matrix.name == 'windows' && github.event_name != 'pull_request'
+        run: cargo test
+
+  # Before there is a draft: a fresh machine per system that has only the app and the README, no checkout, so nothing the
+  # app needs can lie there by accident. The README's first five minutes have to work word for word
+  first-minutes:
+    name: First five minutes (${{ matrix.app }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-linux, bundle]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { app: app-linux, system: ubuntu-24.04 }
+          - { app: app-windows, system: windows-latest }
+          - { app: app-macos-universal, system: macos-latest }
+    runs-on: ${{ matrix.system }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}
+          path: download
+      - name: The README, with only the app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in README.md scripts/first_minutes.py; do
+            gh api -H "Accept: application/vnd.github.raw" "repos/$GITHUB_REPOSITORY/contents/$f?ref=$GITHUB_SHA" > "${f##*/}"
+          done
+          mkdir alone
+          python=python3
+          case "$RUNNER_OS" in
+            Linux)
+              # (what docs/install.md says for a Linux without a desktop)
+              sudo apt-get update -q && sudo apt-get install -y -q libasound2t64
+              tar -xzf download/Patina-app-linux.tar.gz -C alone ;;
+            macOS) ditto -x -k download/Patina-app-macos.zip alone ;;
+            Windows)
+              python=python
+              7z x -oalone download/Patina-app-windows.zip ;;
+          esac
+          PYTHONUTF8=1 $python -I first_minutes.py README.md alone
 
   # A draft: nobody sees it until somebody has read it, put the notes in and published it.
   # To make one: raise the version in Cargo.toml, let main's build turn green, tag that commit of main. Never an older
@@ -216,7 +275,7 @@ jobs:
   release:
     name: Draft a release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test-linux, test, bundle]
+    needs: [test-linux, test, bundle, first-minutes]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -253,7 +312,7 @@ jobs:
           body: |
             ## Which file?
 
-            - **No DAW:** `Patina-app-macos.zip` (Apple Silicon and Intel), `Patina-app-windows.zip` or `Patina-app-linux.tar.gz`. macOS refuses the first start; [here is what to do](https://github.com/SauersML/patina#the-app-from-a-release).
+            - **No DAW:** `Patina-app-macos.zip` (Apple Silicon and Intel), `Patina-app-windows.zip` or `Patina-app-linux.tar.gz`. macOS refuses the first start; [here is what to do](https://github.com/SauersML/patina/blob/main/docs/install.md).
             - **Logic, GarageBand:** `Patina-AudioUnit-macos.zip`.
             - **Any other DAW:** the CLAP and VST3 in `Patina-plugins-…`.
 

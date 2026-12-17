@@ -155,7 +155,7 @@ automate run.cutoff
 automate run.resonance
 1.5 R:24 2.3:12@smooth 1.7:12@smooth 1.6:12@smooth 2.1:12@smooth
 
-track lead vel=0.66 len=1 patch=bocuma reverb_send=0.28 pan=0.04
+track lead vel=0.66 len=1 patch=bocuma reverb_send=0.28 pan=0.04 glide_from=any
 R:12
 R:0.75 57:0.25 62:0.5 66:0.5 69:1.5 67:0.5 | 66:0.75 64:0.25 61:0.5 64:0.5 69 68:0.5 69:0.5 | 66:1.5 62:0.5 60:1.5 64:0.5
 71:0.5 74:0.5 R:0.25 76:0.25 78:0.5 79 74 | 78:0.75 76:0.25 74:0.5 69:0.5 66 69 | 74:1.5 76:0.5 73:2
@@ -172,7 +172,7 @@ automate lead.resonance
 automate lead.glide
 0.012 R:36 0.07:1.2@smooth R:10.8 0.02:1.2@smooth
 
-track bass vel=0.58 len=1 patch=nc-bass
+track bass vel=0.58 len=1 patch=nc-bass glide_from=any
 38:4@0.42 37:4@0.42 33:4@0.42
 38:1.5 38:0.5 45 41 | 42:1.5 42:0.5 49 36 | 35:1.5 35:0.5 42 32
 31:0.75 31:0.25 R:0.5 31:0.5 43:0.5 31:0.75 31:0.25 38:0.5 | 30:0.75 30:0.25 R:0.5 30:0.5 42:0.5 30:0.75 30:0.25 37:0.5 | 33:0.75 33:0.25 R:0.5 33:0.5 45:0.5 33:0.75 33:0.25 40:0.5
@@ -185,7 +185,7 @@ automate bass.cutoff
 automate bass.drive
 1.6 R:24 2.4:12@smooth 3.4:12@smooth 1.6:12@smooth 2.8:12@smooth
 
-track beat kit=909 len=0.25 swing=0.56
+track beat kit=909-first len=0.25 swing=0.56
 R:4 CH@0.1 CH@0.05 CH@0.07 CH@0.05 CH@0.1 CH@0.05 CH@0.08 CH@0.05 CH@0.1 CH@0.05 CH@0.07 CH@0.05 CH@0.1 CH@0.05 CH@0.08 CH@0.06 | CH@0.14 CH@0.05 CH@0.07 CH@0.05 CH@0.14 CH@0.05 CH@0.08 CH@0.05 CH@0.14 CH@0.05 CH@0.07 CH@0.05 CH@0.14 CH@0.05 CH@0.08 CH@0.06
 [BD CH]@0.5 CH@0.1 CH@0.18 BD@0.3 [RS CH]@0.34 CH@0.1 CH@0.18 CH@0.1 [BD CH]@0.4 CH@0.1 BD@0.26 CH@0.12 [RS CH]@0.4 CH@0.1 CH@0.2 RS@0.14 | [BD CH]@0.5 CH@0.1 CH@0.18 BD@0.3 [RS CH]@0.34 CH@0.1 CH@0.18 CH@0.1 [BD CH]@0.4 CH@0.1 BD@0.26 CH@0.12 [RS CH]@0.4 CH@0.1 CH@0.2 RS@0.14 | [BD CH]@0.5 CH@0.1 CH@0.18 BD@0.3 [RS CH]@0.34 CH@0.1 CH@0.18 CH@0.1 [SD CP]@0.20 SD@0.26 [SD CP]@0.31 SD@0.37 [SD CP]@0.43 SD@0.49 [SD CP]@0.54 SD@0.60
 [BD CH]@0.82 CH@0.16 CH@0.4 BD@0.46 [SD CP CH]@0.64 SD@0.1 CH@0.3 SD@0.14 CH@0.4 BD@0.5 [BD CH]@0.6 CH@0.18 [SD CP CH]@0.66 CH@0.16 OH@0.36 SD@0.16 | [BD CH]@0.8 CH@0.16 [BD CH]@0.46 CH@0.16 [SD CP CH]@0.62 SD@0.12 CH@0.3 BD@0.4 CH@0.4 SD@0.12 [BD CH]@0.64 SD@0.16 [SD CP CH]@0.66 RS@0.3 OH@0.38 CH@0.2 | [BD CH]@0.78 CH@0.18 CH@0.4 CH@0.18 [SD CH]@0.6 CH@0.2 BD@0.4 CH@0.2 [SD CP]@0.30 SD@0.37 [SD CP]@0.45 SD@0.52 [SD CP]@0.60 SD@0.67 [SD CP]@0.75 SD@0.82

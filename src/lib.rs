@@ -55,8 +55,10 @@ pub mod gen;
 pub mod glitch;
 pub mod granular;
 mod grid;
+pub mod growl;
 pub mod guitar;
 pub mod hammer;
+pub mod hand;
 pub mod hpf;
 pub mod inserts;
 pub mod keys;
@@ -64,7 +66,10 @@ mod lanes;
 pub mod lfo;
 pub mod limiter;
 pub mod listen;
+pub mod live;
+pub mod macros;
 mod mastering;
+pub mod multitrack;
 pub mod noise;
 pub mod osc;
 pub mod oscillator;
@@ -90,6 +95,7 @@ pub mod spectral_fx;
 pub mod spring;
 pub mod strings;
 pub mod substrate;
+pub mod synth;
 pub mod talker;
 pub mod tape;
 pub mod tune;
@@ -99,6 +105,7 @@ pub mod voice;
 pub mod voice_manager;
 pub mod vox;
 mod wav;
+pub mod watch;
 pub mod worn;
 pub mod xmod;
 
@@ -113,20 +120,39 @@ pub mod midi_write;
 #[cfg(any(feature = "app", feature = "editor"))]
 pub mod panel;
 #[cfg(any(feature = "app", feature = "editor"))]
-pub mod panel_render;
+mod metal;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod pages;
+#[cfg(any(feature = "app", feature = "editor"))]
+pub mod patch_shelf;
+#[cfg(feature = "app")]
+pub mod settings;
+#[cfg(feature = "app")]
+pub mod surface;
 #[cfg(feature = "app")]
 pub mod ui;
 
-#[cfg(any(feature = "plugin", feature = "editor", feature = "au"))]
+#[cfg(any(feature = "app", feature = "plugin", feature = "editor", feature = "au"))]
 pub mod host_params;
+#[cfg(feature = "app")]
+pub mod logic;
+#[cfg(any(feature = "app", feature = "au"))]
+mod json;
+#[cfg(any(feature = "app", feature = "au"))]
+pub mod sounds;
 
 #[cfg(feature = "editor")]
 pub mod editor;
 #[cfg(feature = "editor")]
 pub mod raster;
+#[cfg(all(target_os = "macos", any(feature = "au", all(feature = "plugin", feature = "editor"))))]
+mod mac_view;
 
 #[cfg(feature = "plugin")]
 mod plugin;
 
 #[cfg(all(feature = "au", target_os = "macos"))]
 pub mod au;
+#[cfg(any(feature = "app", feature = "au"))]
+#[path = "au/preset.rs"]
+pub mod aupreset;

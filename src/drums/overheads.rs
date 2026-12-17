@@ -9,7 +9,7 @@
 
 use super::bronze::{at, Alloy, Bronze, Spot, REACH_KHZ};
 use super::cymbal::Stick;
-use super::{accent_of, performance_gain, white};
+use super::{accent_of, knob, knob_in, level_knob, performance_gain, white};
 
 pub(super) struct Sound {
     pub(super) alloy: Alloy,
@@ -55,6 +55,7 @@ pub(super) const RIDE: Sound = Sound {
         ],
         loss: [0.15, 0.04],
         blur: 0.15,
+        haze: 0.0,
         steady: 3.0,
         seed: 21,
     },
@@ -104,6 +105,7 @@ pub(super) const CRASH: Sound = Sound {
         ],
         loss: [0.083, 0.0485],
         blur: 0.08,
+        haze: 0.0,
         steady: 1.0,
         seed: 22,
     },
@@ -128,6 +130,10 @@ pub(super) struct Overhead {
     bell: Spot,
     stick: Stick,
     rng: u32,
+    // The panel's knobs; the cymbal as fitted is at 0.8, 0 and 0.5
+    level: f32,
+    tune: f32,
+    decay: f32,
 }
 
 impl Overhead {
@@ -145,6 +151,32 @@ impl Overhead {
             plate,
             stick: Stick::new(sample_rate).lasting(sound.stick_s),
             rng: crate::rng::seed(sound.alloy.seed + 10 * board + 100),
+            level: 0.8,
+            tune: 0.0,
+            decay: 0.5,
+        }
+    }
+
+    pub(super) fn set_level(&mut self, v: f32) {
+        self.level = level_knob(self.level, v);
+    }
+
+    /// TUNE, in semitones from the cymbal's own pitch.
+    pub(super) fn set_tune(&mut self, v: f32) {
+        let was = self.tune;
+        self.tune = knob_in(was, v, -12.0, 12.0);
+        if self.tune != was {
+            self.plate.tune((self.tune / 12.0).exp2());
+        }
+    }
+
+    /// DECAY, as the toms': a third of the cymbal's own ring at 0 (tape on
+    /// it), all of it at 0.5, three times at 1.
+    pub(super) fn set_decay(&mut self, v: f32) {
+        let was = self.decay;
+        self.decay = knob(was, v);
+        if self.decay != was {
+            self.plate.damp(9.0f32.powf(0.5 - self.decay));
         }
     }
 
@@ -179,7 +211,7 @@ impl Overhead {
         }
         let (left, right) = self.plate.step();
         let stick = 0.5 * self.stick.step(white(&mut self.rng));
-        let (level, pan) = (self.sound.level, self.sound.pan);
+        let (level, pan) = (self.sound.level * (self.level / 0.8), self.sound.pan);
         (
             (left + stick) * level * (1.0 - pan),
             (right + stick) * level * (1.0 + pan),
@@ -328,6 +360,55 @@ pub(super) mod tests {
             assert!(power(&x, 0.0, 0.1) - power(&x, 1.0, 1.1) < 30.0);
             assert!(!o.plate.is_awake(), "still ringing after 30 s");
             assert_eq!(o.render(), (0.0, 0.0));
+        }
+    }
+
+    /// Half the level is half the sound, and the decay goes both ways.
+    #[test]
+    fn the_knobs_turn_what_they_say() {
+        let play = |sound: &'static Sound, [level, decay]: [f32; 2], seconds: f32| {
+            let mut o = Overhead::new(SR, sound, 0);
+            o.set_level(level);
+            o.set_decay(decay);
+            o.trigger(1.0, 1.0);
+            (0..(seconds * SR) as usize).map(|_| o.render().0).collect::<Vec<f32>>()
+        };
+        for sound in [&RIDE, &CRASH] {
+            let (full, half) = (play(sound, [0.8, 0.5], 0.3), play(sound, [0.4, 0.5], 0.3));
+            assert!(full.iter().zip(&half).all(|(a, b)| (0.5 * a - b).abs() < 1e-4));
+            let left = |decay| {
+                let x = play(sound, [0.8, decay], 1.6);
+                power(&x, 1.3, 1.6) - power(&x, 0.1, 0.4)
+            };
+            let (short, own, long) = (left(0.0), left(0.5), left(1.0));
+            assert!(short < own - 6.0 && own < long - 2.0, "after 1.3 s: {short:.1}, {own:.1}, {long:.1} dB");
+        }
+    }
+
+    /// One mode alone, because chance decides which of them a hit wakes: tuned,
+    /// it sounds at its new pitch, and as loud as before.
+    #[test]
+    fn a_tuned_cymbal_is_as_loud_at_its_new_pitch() {
+        let one = |tune: f32| -> Vec<f32> {
+            let mut o = Overhead::new(SR, &RIDE, 0);
+            o.set_tune(tune);
+            let (group, lane) = o.plate.nearest(2.0);
+            let mut spot = o.plate.spot(|_| 0.0);
+            spot[group][lane] = 1.0;
+            o.plate.strike(0.1, 1.0, &spot);
+            (0..(0.3 * SR) as usize).map(|_| o.plate.step()).map(|(l, r)| l + r).collect()
+        };
+        let near = |x: &[f32], hz: f32| {
+            let mut ring = Ring::new(SR, hz, 0.03);
+            power(&x.iter().map(|&v| ring.step(v)).collect::<Vec<f32>>(), 0.05, 0.3)
+        };
+        let own = power(&one(0.0), 0.05, 0.3);
+        for tune in [-12.0f32, 5.0] {
+            let x = one(tune);
+            let (new, old) = (near(&x, 2000.0 * (tune / 12.0).exp2()), near(&x, 2000.0));
+            assert!(new > old + 12.0, "{tune} semitones: {new:.1} dB there, {old:.1} where it was");
+            let louder = power(&x, 0.05, 0.3) - own;
+            assert!(louder.abs() < 1.0, "{tune} semitones: {louder:.1} dB louder");
         }
     }
 

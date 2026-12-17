@@ -68,6 +68,13 @@ fn gain(db: f32) -> f32 {
     10.0f32.powf(db / 20.0)
 }
 
+/// How much a hand holds back between its softest and its hardest hit, on top
+/// of what each part of a drum does by itself. It follows the loudness of a
+/// snare recorded at sixteen strengths, and only ever takes away.
+pub(super) fn held(strength: f32) -> f32 {
+    (((strength + 0.2) / 1.2).powf(2.3) / strength.powf(1.46)).min(1.0)
+}
+
 /// A head's lowest mode, a point going round a circle. The further a skin
 /// swings, the tighter it is: a hard hit starts sharp and settles.
 #[derive(Clone, Copy, Default)]
@@ -286,7 +293,7 @@ pub(super) struct BreakKit {
     kick: BreakKick,
     snare: BreakSnare,
     hats: BreakHats,
-    cymbals: BreakCymbals,
+    pub(super) cymbals: BreakCymbals,
     pub(super) room: BreakRoom,
 }
 
@@ -338,7 +345,9 @@ impl BreakKit {
                 self.snare.buzz(0.03 * strength, sd, sr);
             }
             DrumVoice::Snare => self.snare.trigger(strength, sd, rng, sr),
-            DrumVoice::ClosedHat => self.hats.strike(voice, strength, hh.tune, (hh.ch_decay + 0.15).min(1.0)),
+            DrumVoice::ClosedHat | DrumVoice::PedalHat => {
+                self.hats.strike(voice, strength, hh.tune, (hh.ch_decay + 0.15).min(1.0))
+            }
             DrumVoice::OpenHat => self.hats.strike(voice, strength, hh.tune, hh.oh_decay),
             DrumVoice::Ride | DrumVoice::Crash => self.cymbals.strike(voice, strength),
             _ => return false,
@@ -362,7 +371,7 @@ impl BreakKit {
                 let wires = self.snare.wires[0].now;
                 self.snare.drum.skin.re.hypot(self.snare.drum.skin.im).max(wires).min(1.0)
             }
-            DrumVoice::ClosedHat | DrumVoice::OpenHat => self.hats.level(voice),
+            DrumVoice::ClosedHat | DrumVoice::OpenHat | DrumVoice::PedalHat => self.hats.level(voice),
             DrumVoice::Ride | DrumVoice::Crash => self.cymbals.level(voice),
             _ => 0.0,
         }
@@ -418,8 +427,9 @@ impl BreakKick {
 
 impl BreakSnare {
     fn trigger(&mut self, strength: f32, knobs: &Snare, rng: &mut u32, sr: f32) {
+        let held = held(strength);
         let hit = Strike {
-            level: strength.powf(1.4),
+            level: held * strength.powf(1.4),
             contact: 0.0009 + 0.0013 * (1.0 - strength),
             quick: 0.0,
             // ghost notes are played nearer to the edge
@@ -433,9 +443,9 @@ impl BreakSnare {
         let head = (SNARE_HEAD.0, SNARE_HEAD.1, SNARE_HEAD.2 + 0.03 * strength, SNARE_HEAD.3);
         self.drum.strike(head, &SNARE_MODES, hit, rng, sr);
         self.crack_band.top(4200.0 * bright, sr);
-        self.crack.feed(0.35 * strength.powf(1.9), 0.0152, sr);
+        self.crack.feed(held * 0.35 * strength.powf(1.9), 0.0152, sr);
         self.wire_band.top((3000.0 + 2600.0 * strength) * bright, sr);
-        self.rattle(strength, 0.42 * strength * knobs.snappy / 0.6, long, sr);
+        self.rattle(strength, held * 0.42 * strength * knobs.snappy / 0.6, long, sr);
     }
 
     /// The kick goes through the wires too. Wires that ring already get a

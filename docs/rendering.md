@@ -6,14 +6,16 @@
 patina --play x.song --render out.wav               # the song as a WAV, its peak at -1 dBFS
 patina --play x.song --render out.wav --lufs -14    # ... at a loudness instead
 patina --play x.song --render-stems stems/          # one WAV for each track
+patina --play x.song --multitrack parts/            # files to mix somewhere else
 ```
 
 - **Loudness**: peak, RMS and LUFS are printed either way, and `--no-normalize` keeps the engine's own gain. `--lufs` (−40 to −5) turns the mix up into a look-ahead limiter with its true peak at −1 dBTP and prints how much that took off. −14 is what Spotify plays at; for louder masters they advise a true peak under −2 dBTP, which patina does not do for you. At most 12 dB come off a peak, then it warns. That is where patina stops, not a recommendation.
-- **Stems** go through the whole engine, each with its share of the sends and a master chain of its own, not normalized, with a table of their levels.
-- `--bits 16` writes dithered 16-bit PCM instead of 32-bit float. `--threads N` (default: every core) changes the time it takes, never a sample.
+- **Stems** go through the whole engine, each with its share of the sends and a master chain of its own, not normalized, with a table of their levels. Each has been through a compressor and a tape of its own, so they don't add up to the mix.
+- **`--multitrack`** writes what does: each track after its fader (a group bus stands for its tracks), and `rooms.wav` with what the reverb, the echo and the other effects made of them all. At unity they add up to what the mix's bus compressor hears, and patina prints how exactly. That compressor, the tape and all that follows are yours to redo; it lists which of them the song uses.
+- `--bits 16` and `--bits 24` write dithered PCM instead of 32-bit float. `--threads N` (default: every core) changes the time it takes, never a sample.
 - **Too many notes**: a render has 64 voices (and 24 tape heads). When a note finds them all sounding it cuts another, and patina says which track lost one, and when.
 
-These work with `--say` too, except stems.
+These work with `--say` too, except stems and `--multitrack`.
 
 ## Part of a song
 
@@ -39,7 +41,7 @@ music.
 
 ```
 patina --play x.song --export-midi x.mid       # the notes, for Logic or another sequencer
-patina --play x.song --export-logic x/         # the same as x/song.mid
+patina --play x.song --export-logic x/         # a folder to build the song from in Logic
 ```
 
 The file has the tempo with its glides, the meters, a marker for each section and a
@@ -61,6 +63,14 @@ automate bpm
 - A track's `pitch_shift` lane and its glides (`D5:2>E5`) turn the pitch wheel, over 2 semitones, or further where the file says so. Whatever plays the notes keeps its own `pitch_shift` at 0. The pedal is controller 64.
 - `--range ..m9` ends the file there; `--solo` and `--mute` choose its tracks.
 - What one MIDI channel can't say, such as notes tuned in cents or a glide inside a chord, is printed, and so are the tracks that aren't in the file: recordings, guitars and bowed strings, and silent ones.
+
+`--export-logic` writes what a song in Logic can be built from. Nothing opens the
+folder by itself yet:
+
+- `song.mid`: the notes of the tracks that play the synth, for Patina's Audio Unit.
+- `sounds/`: a preset of the Audio Unit for each of them. A track's [macros](synth.md) are in it by their names, with what they move of the voice.
+- `audio/`: every other track as a recording, without the song's reverb, echo, tape and master.
+- `song.json`: the tracks with their faders, pan and automation, in the names and units that the plug-in shows. Whatever Logic won't do by itself is in `leftOut`, in words: sends, buses, equalizers, silent tracks, what a macro moves on a track's strip, and all that lies over the whole mix.
 
 ## Listen
 
@@ -89,9 +99,9 @@ more are a question, after everything else.
 
 For a hidden track or lost attacks it turns that track up on paper, by at most 10 dB, and
 names the smallest step that lets at least 30 % of the track (or two thirds of the lost
-attacks) through and hides nobody else anywhere in the song. When none does, it says so, and how much would be
-heard if the one that covers it rested there. (Whether a fader costs another track its
-attacks is not looked at.)
+attacks) through and hides nobody else anywhere in the song. When none does, it says so,
+and how much would be heard if the one that covers it rested there. (Whether a fader
+costs another track its attacks is not looked at.)
 
 The second time is quicker: a guitar, piano, bowed string or plate whose notes and
 patch have not changed is read from disk, bit for bit the same. Synth voices and drums

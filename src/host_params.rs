@@ -23,9 +23,10 @@
 //
 // ORDER is the Audio Unit parameter-ID order (the AU uses each entry's index
 // as its AudioUnitParameterID) and the CLAP/VST3 display order. Saved projects
-// depend on it, and on the ids, ranges and switch positions:
+// depend on it, and on the ids, ranges, switch positions and defaults:
 // `host_params_shipped.txt` lists them, and a test compares.
 
+use crate::macros::Wiring;
 use crate::oscillator::Waveform;
 use crate::song::Param;
 use crate::voice_manager::VoiceManager;
@@ -60,6 +61,17 @@ pub enum Display {
 }
 
 impl Display {
+    /// The unit `text` writes, the same for a small value and a large one.
+    pub fn unit(self) -> &'static str {
+        match self {
+            Display::Percent => "%",
+            Display::Hertz => "Hz",
+            Display::Seconds => "s",
+            Display::Plain(unit) => unit.trim(),
+            Display::Fraction => "",
+        }
+    }
+
     /// `v` as every host and the plugin panel read it out.
     pub fn text(self, v: f32) -> String {
         // The next unit starts where the value rounds up to it: a typed 1 kHz can come back as 999.99 Hz
@@ -146,6 +158,13 @@ impl ParamDef {
         }
     }
 
+    pub fn name(&self) -> &'static str {
+        match self {
+            ParamDef::Float(f) => f.name,
+            ParamDef::Choice(c) => c.name,
+        }
+    }
+
     pub fn default_value(&self) -> f32 {
         match self {
             ParamDef::Float(f) => f.default,
@@ -184,8 +203,9 @@ impl ParamDef {
 }
 
 /// Whether a jump of this knob is heard as a click or a stair: the engine
-/// multiplies the sound by it, or tunes by it, as it stands. The other knobs
-/// are smoothed in the engine, or take hold at the next note.
+/// multiplies the sound by it, or tunes by it, as it stands. A macro may move
+/// such a knob, and the engine's own glide for it is shorter than most blocks.
+/// The other knobs are smoothed in the engine, or take hold at the next note.
 fn glides(param: Param) -> bool {
     use Param::*;
     matches!(
@@ -195,8 +215,8 @@ fn glides(param: Param) -> bool {
             | Supersaw | SupersawDetune | SupersawMix | NoiseOsc | NoiseCutoff | NoiseRes
             | KeyTrack | FilterEnvAmount | VelAmp | LfoPitch | LfoFilter | LfoPwm
             | EchoWet | EchoFeedback | EchoPingPong | EchoTone | ReverbWet | ReverbDecay | ReverbTone
-            | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel
-    )
+            | BdDrive | BdLevel | SdLevel | RsLevel | CpLevel | HhLevel | TomLevel | CrashLevel | RideLevel
+    ) || param.macro_slot().is_some()
 }
 
 /// Oscillator 1 plays its wave switch while these four are 0, and the mixer
@@ -247,6 +267,39 @@ impl Knobs {
         self.now.fill(f32::NAN);
         self.to.fill(f32::NAN);
         self.moving.clear();
+    }
+
+    /// Give `vm` the macros of the patch the host chose or its project saved.
+    /// It hears again of the knobs they move or moved, and of no others. One
+    /// that glides stays where it is heard, and `turn` takes it on from there:
+    /// a note may be held.
+    pub fn wire(&mut self, defs: &[ParamDef], vm: &mut VoiceManager, wiring: &Wiring) {
+        let old = vm.params.wiring;
+        if old == *wiring {
+            return;
+        }
+        // (a macro has moved it on from where the host was told it is)
+        for (i, def) in defs.iter().enumerate().filter(|(_, d)| old.has(d.param())) {
+            if let Some(heard) = vm.macros_have(def.param()).filter(|_| !self.now[i].is_nan()) {
+                self.now[i] = heard;
+            }
+        }
+        vm.set_macros(0, *wiring);
+        vm.macros_come_in();
+        for (i, def) in defs.iter().enumerate() {
+            let param = def.param();
+            let is_macro = param.macro_slot().is_some();
+            if !(is_macro || old.has(param) || wiring.has(param)) {
+                continue;
+            }
+            self.moving.retain(|m| m.0 != i);
+            if is_macro || !glides(param) {
+                self.now[i] = f32::NAN;
+            } else if !self.now[i].is_nan() {
+                def.apply(vm, self.now[i]);
+            }
+            self.to[i] = self.now[i];
+        }
     }
 
     /// Send `vm` every entry of `defs` whose `value` moved, at the start of a
@@ -315,8 +368,9 @@ impl Knobs {
 /// Seconds from a note to its sound, as `value` has the knobs set. A host that
 /// is told plays the track that much earlier, in time with the others.
 pub fn latency_seconds(value: impl Fn(Param) -> f32) -> f32 {
-    use Param::{TapeAge, TapeDrive, TapeFlutter, TapeWow};
-    crate::tape::Tape::delay_s([TapeWow, TapeFlutter, TapeDrive, TapeAge].map(value).iter().sum())
+    use Param::{TapeAge, TapeAzimuth, TapeDrive, TapeFlutter, TapeWow};
+    let knobs = [TapeWow, TapeFlutter, TapeDrive, TapeAge, TapeAzimuth];
+    crate::tape::Tape::delay_s(knobs.map(|knob| value(knob).abs()).iter().sum())
 }
 
 /// The host's song position and tempo, for the engine's beat clock.
@@ -347,20 +401,23 @@ impl HostClock {
 }
 
 /// Seconds until the sound is 60 dB down after the last key is up, as `value`
-/// has the knobs set: the note rings out, then its echoes, then the room after
-/// the last of those. A host that asks keeps the plugin running, or a bounce
-/// open, this long.
-pub fn tail_seconds(value: impl Fn(Param) -> f32) -> f32 {
+/// has the knobs set and at the tempo `bpm`: the note rings out, then its
+/// echoes, then the room after the last of those. A host that asks keeps the
+/// plugin running, or a bounce open, this long.
+pub fn tail_seconds(value: impl Fn(Param) -> f32, bpm: f64) -> f32 {
     // The envelope alone is 60 dB down after 1.73 release times, but a whole
     // voice was only 58 down after 1.75. (7 s: a drum or a cymbal rings on by
-    // itself, however short the release is, and a full crash for 6.)
-    let mut tail = (2.0 * value(Param::Release)).max(7.0);
+    // itself, however short the release is, and a full crash for 6, up to
+    // three times as long with its decay all the way up.)
+    let ring = 9.0f32.powf(value(Param::CrashDecay).max(value(Param::RideDecay)) - 0.5).max(1.0);
+    let mut tail = (2.0 * value(Param::Release)).max(7.0 * ring);
     if value(Param::SpringWet) > 0.0 {
         tail += 2.0;
     }
     if value(Param::EchoWet) > 0.0 {
         let lost_each_time = -value(Param::EchoFeedback).max(1e-3).log10();
-        tail += value(Param::EchoTime) * (1.0 + 3.0 / lost_each_time);
+        let delay = crate::echo::delay_s(value(Param::EchoTime), value(Param::EchoBeats), bpm);
+        tail += delay * (1.0 + 3.0 / lost_each_time);
     }
     if value(Param::ReverbWet) > 0.0 {
         tail += value(Param::ReverbPre) + crate::reverb::Reverb::t60(value(Param::ReverbDecay));
@@ -391,11 +448,17 @@ pub const COMP_IN_NAMES: &[&str] = &["Out", "In"];
 pub const COMP_RATIO_NAMES: &[&str] = &["2:1", "4:1", "10:1"];
 pub const COMP_ATTACK_NAMES: &[&str] = &["0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms"];
 pub const COMP_RELEASE_NAMES: &[&str] = &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "Auto"];
+/// The echo's note lengths, `echo::SYNC_BEATS` by name.
+pub const ECHO_SYNC_NAMES: &[&str] = &[
+    "Off", "1/32 triplet", "1/32", "1/16 triplet", "1/32 dotted", "1/16", "1/8 triplet", "1/16 dotted", "1/8",
+    "1/4 triplet", "1/8 dotted", "1/4", "1/2 triplet", "1/4 dotted", "1/2", "1/1 triplet", "1/2 dotted", "1/1",
+];
 const KEY_SYNC_NAMES: &[&str] = &["Free", "Sync"];
 const SHAPER_NAMES: &[&str] = &["Tanh", "Clip", "Fold"];
 const NOISE_MODE_NAMES: &[&str] = &["Lowpass", "Bandpass", "Highpass"];
 const SPREAD_MODE_NAMES: &[&str] = &["Rotate", "Fan"];
 const DRUM_KIT_NAMES: &[&str] = &["909", "Break"];
+const KEYS_PLAY_NAMES: &[&str] = &["Synth", "Drums"];
 
 /// One presentation row: an engine parameter plus its host cosmetics.
 struct Row {
@@ -574,6 +637,23 @@ const PRESENTATION: &[Row] = &[
     sel (Param::DrumKit,        "Drum Kit",              DRUM_KIT_NAMES),
     flt (Param::BreakRoom,      "Break Kit Room",        Fraction),
     flt (Param::BreakDust,      "Break Kit Dust",        Fraction),
+    sel (Param::DrumKeys,       "Keys Play",             KEYS_PLAY_NAMES),
+    flt (Param::CrashLevel,     "Crash Level",           Percent),
+    flt (Param::CrashTune,      "Crash Tune",            Plain(" st")),
+    flt (Param::CrashDecay,     "Crash Decay",           Fraction),
+    flt (Param::RideLevel,      "Ride Level",            Percent),
+    flt (Param::RideTune,       "Ride Tune",             Plain(" st")),
+    flt (Param::RideDecay,      "Ride Decay",            Fraction),
+    flt (Param::Macro1,         "Macro 1",               Percent),
+    flt (Param::Macro2,         "Macro 2",               Percent),
+    flt (Param::Macro3,         "Macro 3",               Percent),
+    flt (Param::Macro4,         "Macro 4",               Percent),
+    flt (Param::Macro5,         "Macro 5",               Percent),
+    flt (Param::Macro6,         "Macro 6",               Percent),
+    flt (Param::Macro7,         "Macro 7",               Percent),
+    flt (Param::Macro8,         "Macro 8",               Percent),
+    sel (Param::EchoBeats,      "Echo Sync",             ECHO_SYNC_NAMES),
+    flt (Param::TapeAzimuth,    "Tape Azimuth",          Plain(" us")),
 ];
 
 /// Parameters that are NOT host-automation knobs and are deliberately kept
@@ -731,6 +811,7 @@ const EXCLUDED: &[Param] = &[
     Param::GtrPush,
     Param::GtrLoss,
     Param::GtrSlide,
+    Param::GtrSqueak,
     Param::VlnBow,
     Param::VlnForce,
     Param::VlnPos,
@@ -801,6 +882,13 @@ const EXCLUDED: &[Param] = &[
     Param::AddCombFreq,
     Param::AddCombPhase,
     Param::AddWidth,
+    Param::GrlOpen,
+    Param::GrlRough,
+    Param::GrlFold,
+    Param::GrlSize,
+    Param::GrlBreath,
+    Param::GrlPath,
+    Param::GrlWalk,
 ];
 
 /// THE host parameter table, built from the presentation rows above with
@@ -861,6 +949,54 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
     Ok(defs.iter().map(value).collect())
 }
 
+/// The knobs as the Audio Unit saves them: one line for each, `<id> <value>`.
+/// `{:?}` on f32 round-trips exactly through str::parse. Then the `macro`
+/// lines, which an older Patina skips.
+pub fn state_text(defs: &[ParamDef], value: impl Fn(usize) -> f32, wiring: &Wiring) -> String {
+    let knobs: String = defs.iter().enumerate().map(|(i, def)| format!("{} {:?}\n", def.id(), value(i))).collect();
+    knobs + &wiring.text(&wiring.starts())
+}
+
+/// Where every knob stands in a saved sound. One without a line is at its
+/// default. A line for no knob of ours, or without a number, says nothing.
+pub fn state_values(defs: &[ParamDef], text: &str) -> Vec<f32> {
+    let mut values: Vec<f32> = defs.iter().map(ParamDef::default_value).collect();
+    for (id, value) in text.lines().filter_map(|line| line.split_once(' ')) {
+        let knob = defs.iter().position(|def| def.id() == id);
+        if let (Some(i), Ok(value)) = (knob, value.trim().parse()) {
+            values[i] = value;
+        }
+    }
+    values
+}
+
+/// The lines of a saved sound that this Patina can't read, as they stand there: a
+/// newer one wrote them. The Audio Unit saves them again, so that a project loses
+/// nothing on its way through an older Patina.
+pub fn unread_lines(defs: &[ParamDef], text: &str) -> String {
+    let macros_read = Wiring::of_state(text).is_ok();
+    let unread = |line: &&str| match line.split_once(' ') {
+        Some(("macro", _)) => !macros_read,
+        Some((id, _)) => !id.is_empty() && defs.iter().all(|def| def.id() != id),
+        None => false,
+    };
+    text.lines().filter(unread).map(|line| format!("{line}\n")).collect()
+}
+
+/// What a host calls entry `i` of `defs`: a macro goes by the name its patch
+/// gives it. (One that is called like a knob says what it is, because people
+/// and `--export-logic` find a knob by its name.)
+pub fn title(defs: &[ParamDef], i: usize, wiring: &Wiring) -> String {
+    let Some((_, name, _)) = wiring.macros().find(|m| m.0 == defs[i].param()) else {
+        return defs[i].name().to_string();
+    };
+    let title = name.title();
+    match defs.iter().any(|def| def.name().eq_ignore_ascii_case(&title)) {
+        true => format!("{title} (macro)"),
+        false => title,
+    }
+}
+
 /// Route one MIDI note-on to the keyboard voices or, on GM channel 10
 /// (0-indexed 9), the live 909 board (board 0; a song's further kit
 /// tracks have boards of their own). Velocity is 0..1.
@@ -868,7 +1004,8 @@ pub fn patch_values(defs: &[ParamDef], patch: &str) -> Result<Vec<f32>, String> 
 /// instruments (Logic) give the user no way to choose a MIDI channel — so
 /// the board also always answers the reserved sliver at the bottom of the
 /// range, on every channel. Those notes are below anything playable, so the
-/// keyboard voices lose nothing.
+/// keyboard voices lose nothing. With "Keys Play" on Drums every note is the
+/// board's, on every channel (`VoiceManager::note_on`).
 pub fn note_on(vm: &mut VoiceManager, channel: u8, note: u8, velocity: f32) {
     if channel == 9 || crate::drums::is_low_drum_note(note) {
         vm.note_on_channel(note, velocity, crate::drums::DRUM_CHANNEL);
@@ -976,18 +1113,79 @@ mod tests {
         );
     }
 
+    /// The kit patches: the usual drum notes on a track that is not on channel
+    /// 10, as none is in Logic. A key that was down before still comes up, and
+    /// the next patch gives the keyboard back.
+    #[test]
+    fn the_keys_play_the_drums_when_asked() {
+        use crate::drums::DrumVoice;
+        let held = |vm: &VoiceManager| vm.voices.iter().filter(|v| v.is_held()).count();
+        let hit = |vm: &VoiceManager| vm.drum_activity().iter().any(|&level| level > 0.0);
+        let mut vm = VoiceManager::new(48_000.0, 2);
+        note_on(&mut vm, 0, 36, 1.0);
+        assert!(held(&vm) > 0 && !hit(&vm), "a kick nobody asked for");
+        Param::DrumKeys.apply(&mut vm, 1.0);
+        note_off(&mut vm, 0, 36);
+        assert_eq!(held(&vm), 0, "the key from before hangs");
+        note_on(&mut vm, 0, 60, 1.0);
+        assert!(held(&vm) == 0 && !hit(&vm), "no drum has this note");
+        // (a hand on the crash makes no sound)
+        for voice in DrumVoice::ALL.into_iter().filter(|&v| v != DrumVoice::CrashChoke) {
+            let mut vm = VoiceManager::new(48_000.0, 2);
+            Param::DrumKeys.apply(&mut vm, 1.0);
+            note_on(&mut vm, 0, voice.gm_note(), 1.0);
+            for _ in 0..64 {
+                vm.render_next();
+            }
+            assert!(vm.drum_activity()[voice.pad_index()] > 0.0 && held(&vm) == 0, "{voice:?}");
+        }
+        crate::patch::load(&mut vm, crate::patch::FACTORY[1].1).unwrap();
+        note_on(&mut vm, 0, 36, 1.0);
+        assert!(held(&vm) > 0 && !hit(&vm), "the next patch still plays drums");
+    }
+
+    /// A kit from the bank, picked in a host, plays the drums on General MIDI's keys on an ordinary channel. Middle C,
+    /// which is no drum, changes nothing: the synth is not behind it. With the next sound the keys are the synth's again.
+    #[test]
+    fn a_kit_from_the_bank_plays_on_the_usual_drum_keys() {
+        const SR: f32 = 48000.0;
+        let defs = param_defs();
+        // How much a fifth of a second holds after a key, or after none
+        let heard = |patch: &str, key: Option<u8>| -> f32 {
+            let mut vm = engine(SR);
+            let values = patch_values(&defs, patch).unwrap();
+            Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| values[i]);
+            if let Some(note) = key {
+                note_on(&mut vm, 0, note, 0.9);
+            }
+            (0..9600).map(|_| vm.render_next()).map(|(l, r)| l * l + r * r).sum()
+        };
+        let kits: Vec<_> = crate::patch::FACTORY.iter().filter(|(name, _)| name.ends_with("Kit")).collect();
+        assert_eq!(kits.len(), 4);
+        for (name, patch) in kits {
+            let rest = heard(patch, None);
+            for note in [36, 38, 42, 46, 49, 51, 0] {
+                assert!(heard(patch, Some(note)) > rest + 1e-3, "{name}: note {note} is silent");
+            }
+            assert_eq!(heard(patch, Some(60)), rest, "{name}: middle C plays");
+        }
+        let (_, ember) = crate::patch::FACTORY[1];
+        assert!(heard(ember, Some(60)) > heard(ember, None) + 1e-3, "Ember's middle C is silent");
+    }
+
     /// Saved projects hold on to all of this. Settings are stored by id (a
     /// switch by its position), automation by the position in the table (Audio
-    /// Unit) or as a fraction of the range (CLAP, VST3). Change a line that
-    /// has shipped, and old projects play something else.
+    /// Unit) or as a fraction of the range (CLAP, VST3). A sound that leaves a
+    /// knob out has it at its default. Change a line that has shipped, and old
+    /// projects play something else.
     #[test]
     fn saved_projects_find_their_knobs() {
         let line = |def: &ParamDef| match def {
             ParamDef::Float(f) => {
-                let log = matches!(f.display, Display::Seconds | Display::Hertz);
-                format!("{} {} to {}{}", f.id, f.min, f.max, if log { " log" } else { "" })
+                let log = if matches!(f.display, Display::Seconds | Display::Hertz) { " log" } else { "" };
+                format!("{} {} to {}{log} (default {})", f.id, f.min, f.max, f.default)
             }
-            ParamDef::Choice(c) => format!("{}: {}", c.id, c.variants.join(", ")),
+            ParamDef::Choice(c) => format!("{}: {} (default {})", c.id, c.variants.join(", "), c.variants[c.default]),
         };
         let table: Vec<String> = param_defs().iter().map(line).collect();
         let shipped: Vec<&str> = include_str!("host_params_shipped.txt").lines().collect();
@@ -999,6 +1197,50 @@ mod tests {
             shipped.len(),
             "a new parameter goes at the end of PRESENTATION and of host_params_shipped.txt"
         );
+    }
+
+    /// A sound may say little, or things nobody understands.
+    #[test]
+    fn a_short_sound_has_the_rest_at_its_default() {
+        let defs = param_defs();
+        let at = |id: &str| defs.iter().position(|d| d.id() == id).unwrap();
+        let values = state_values(&defs, "cutoff 02500.\n\nresonance much\nwarble 0.3\nalone\nwaveform 3\n");
+        for (i, def) in defs.iter().enumerate() {
+            let want = match i {
+                _ if i == at("cutoff") => 2500.0,
+                _ if i == at("waveform") => 3.0,
+                _ => def.default_value(),
+            };
+            assert_eq!(values[i], want, "`{}`", def.id());
+        }
+    }
+
+    /// A sound from a later Patina: the knob and the macro that this one doesn't
+    /// know are kept, and of our own lines none.
+    #[test]
+    fn the_lines_of_a_newer_patina_are_kept() {
+        let defs = param_defs();
+        let ours = "cutoff 900.0\nresonance much\nmacro growl=0.4 cutoff=200..6000\n\nalone\n";
+        assert_eq!(unread_lines(&defs, ours), "");
+        let newer = "cutoff 900.0\nwarble 0.3\nmacro growl=0.4 warble=0..1\n";
+        assert_eq!(unread_lines(&defs, newer), "warble 0.3\nmacro growl=0.4 warble=0..1\n");
+    }
+
+    /// The same for the way in between. In an Audio Unit a time or a frequency
+    /// is its knob's place, 0 to 1, and lanes are drawn on that. (The CLAP and
+    /// the VST3 have a curve of their own: `plugin::tests`.)
+    #[test]
+    fn a_place_on_a_knob_means_the_same() {
+        for def in param_defs() {
+            let ParamDef::Float(f) = def else { continue };
+            if !matches!(f.display, Display::Seconds | Display::Hertz) {
+                continue;
+            }
+            for place in [0.0f32, 0.1, 0.25, 0.5, 0.75, 1.0] {
+                let (then, now) = (f.min * (f.max / f.min).powf(place), f.param.midi_value(place));
+                assert!((now / then - 1.0).abs() < 1e-5, "`{}` at {place} was {then} and is {now}", f.id);
+            }
+        }
     }
 
     use super::*;
@@ -1168,11 +1410,12 @@ mod tests {
         const SR: f32 = 48000.0;
         const PULSE: usize = 24;
         type Turn = fn(&mut crate::tape::Tape, f32);
-        let knobs: [(Param, Turn); 4] = [
+        let knobs: [(Param, Turn); 5] = [
             (Param::TapeWow, |t, v| t.set_wow(v)),
             (Param::TapeFlutter, |t, v| t.set_flutter(v)),
             (Param::TapeDrive, |t, v| t.set_drive(v)),
             (Param::TapeAge, |t, v| t.set_age(v)),
+            (Param::TapeAzimuth, |t, v| t.set_azimuth(v)),
         ];
         assert_eq!(latency_seconds(|_| 0.0), 0.0);
         for (knob, turn) in knobs {
@@ -1362,12 +1605,13 @@ mod tests {
     /// there cuts nothing off.
     #[test]
     fn the_tail_outlasts_the_sound() {
-        let settings: [&[(Param, f32)]; 5] = [
+        let settings: [&[(Param, f32)]; 6] = [
             &[],
             &[(Param::Release, 4.0)],
             &[(Param::EchoWet, 0.6), (Param::EchoTime, 0.5), (Param::EchoFeedback, 0.6)],
             &[(Param::ReverbWet, 0.8), (Param::ReverbDecay, 0.99), (Param::SpringWet, 0.8)],
             &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 2.5)],
+            &[(Param::EchoWet, 1.0), (Param::EchoFeedback, 0.0), (Param::EchoTime, 0.02), (Param::EchoBeats, 4.0)],
         ];
         const SR: f32 = 44100.0;
         for knobs in settings {
@@ -1378,7 +1622,7 @@ mod tests {
             for &(param, value) in knobs {
                 param.apply(&mut vm, value);
             }
-            let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+            let tail = tail_seconds(|p| p.read(&vm.params).unwrap(), vm.song_clock().1);
             let peak = |vm: &mut VoiceManager, seconds: f32| {
                 (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
                     let (l, r) = vm.render_next();
@@ -1403,7 +1647,7 @@ mod tests {
         for def in param_defs() {
             def.apply(&mut vm, def.default_value());
         }
-        let tail = tail_seconds(|p| p.read(&vm.params).unwrap());
+        let tail = tail_seconds(|p| p.read(&vm.params).unwrap(), vm.song_clock().1);
         note_on(&mut vm, 9, crate::drums::DrumVoice::Crash.gm_note(), 1.0);
         let mut peak = |seconds: f32| {
             (0..(seconds * SR) as usize).fold(0.0f32, |peak, _| {
@@ -1440,6 +1684,7 @@ mod tests {
                 if matches!(
                     f.param,
                     Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel
+                        | Param::CrashLevel | Param::RideLevel
                 ) {
                     assert_eq!((f.min, f.max), (0.0, 1.0), "{}", f.id);
                 }
@@ -1489,11 +1734,205 @@ mod tests {
             let mut app = VoiceManager::new(48000.0, 1);
             crate::patch::load(&mut app, text).unwrap();
             let mut plugin = VoiceManager::new(48000.0, 1);
+            Knobs::new(&defs).wire(&defs, &mut plugin, &Wiring::of_patch(text).unwrap());
             for (def, value) in defs.iter().zip(patch_values(&defs, text).unwrap()) {
                 def.apply(&mut plugin, value);
             }
             assert_eq!(panel(&plugin), panel(&app), "{name}");
         }
+    }
+
+    /// Another patch's macros send the engine the knobs they move, not all.
+    #[test]
+    fn new_macros_leave_the_other_knobs_alone() {
+        let defs = param_defs();
+        let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+        knobs.turn(&defs, &mut vm, 0, |i| defs[i].default_value());
+        let mut again = |patch: &str| -> Vec<&'static str> {
+            knobs.wire(&defs, &mut vm, &Wiring::of_patch(patch).unwrap());
+            let sent: Vec<&'static str> = (0..defs.len()).filter(|&i| knobs.to[i].is_nan()).map(|i| defs[i].id()).collect();
+            knobs.turn(&defs, &mut vm, 0, |i| defs[i].default_value());
+            sent.into_iter().filter(|id| !id.starts_with("macro")).collect()
+        };
+        assert_eq!(again("macro a cutoff=200..900\n"), ["cutoff"]);
+        assert!(again("macro a cutoff=200..900\n").is_empty());
+        assert_eq!(again("macro b resonance=0..1\n"), ["cutoff", "resonance"]);
+        assert_eq!(again(""), ["resonance"]);
+    }
+
+    /// No two entries of a host's list have one name, whatever a patch calls its
+    /// macros.
+    #[test]
+    fn a_macro_called_like_a_knob_says_so() {
+        let defs = param_defs();
+        let wiring = Wiring::of_patch("macro filter_cutoff cutoff=200..900\nmacro hi_mid resonance=0..1\n").unwrap();
+        let at = |param: Param| defs.iter().position(|d| d.param() == param).unwrap();
+        let titles = [Param::Macro1, Param::Macro2, Param::Macro3, Param::Cutoff].map(|p| title(&defs, at(p), &wiring));
+        assert_eq!(titles, ["Filter cutoff (macro)", "Hi mid", defs[at(Param::Macro3)].name(), "Filter Cutoff"]);
+    }
+
+    /// Under a held note a sound with a macro comes in, and goes, as one does
+    /// that has the same knobs in the same places and no macro. The mod wheel
+    /// may be up.
+    #[test]
+    fn a_macro_comes_in_without_a_click() {
+        let defs = param_defs();
+        const BLOCK: usize = 512;
+        let play = |sounds: [&str; 2], wheel: f32| -> Vec<f32> {
+            let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+            vm.set_mod_wheel(wheel);
+            let mut heard = Vec::new();
+            for (n, text) in sounds.iter().enumerate() {
+                let (values, wiring) = (patch_values(&defs, text).unwrap(), Wiring::of_patch(text).unwrap());
+                for block in 0..12 {
+                    knobs.wire(&defs, &mut vm, &wiring);
+                    knobs.turn(&defs, &mut vm, BLOCK, |i| values[i]);
+                    if n + block == 0 {
+                        vm.note_on(69, 0.8);
+                    }
+                    for _ in 0..BLOCK {
+                        knobs.glide(&defs, &mut vm);
+                        heard.push(vm.render_next().0);
+                    }
+                }
+            }
+            heard
+        };
+        let step = |a: &[f32]| a.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        for (knob, low, high) in [("osc1_level", 0.2, 1.0), ("noise_osc", 0.0, 1.0), ("reverb_wet", 0.0, 0.8)] {
+            // the noise has to be a dull one, or it hides the click
+            let base = "waveform 0\nsustain 1\nfilter_env 0\nlfo_pitch 0\nnoise_cutoff 200\n";
+            let plain = |at: f32| format!("{base}{knob} {at}\n");
+            let with = |macros: &str, at: f32| format!("{base}{knob} {at}\nmacro {macros}\n");
+            let low_up = with(&format!("a {knob}={low}..{high}"), low);
+            let high_up = with(&format!("b=1 {knob}={low}..{high}"), high);
+            for (what, sounds, same) in [
+                ("comes", [plain(low), high_up.clone()], [plain(low), plain(high)]),
+                ("goes", [high_up.clone(), plain(low)], [plain(high), plain(low)]),
+                ("changes", [low_up, high_up], [plain(low), plain(high)]),
+            ] {
+                let [a, b] = [&sounds, &same].map(|s| play([&s[0], &s[1]], 0.0));
+                let off = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                let loud = b.iter().fold(0.0f32, |top, s| top.max(s.abs()));
+                assert!(off < 1e-3 * loud, "{knob} {what}: {off} off, of {loud}");
+            }
+            // With the wheel up the macro is on its way at once: from its start
+            let wheel = with(&format!("c wheel {knob}={low}..{high}"), low);
+            for (what, sounds) in [("comes", [plain(low), wheel.clone()]), ("goes", [wheel, plain(low)])] {
+                let top = step(&play([&plain(high), &plain(high)], 0.0)).max(step(&play([&plain(low), &plain(low)], 0.0)));
+                let turned = step(&play([&sounds[0], &sounds[1]], 1.0));
+                assert!(turned < 1.5 * top, "{knob} {what} with the wheel up: a step of {turned}, the note has {top}");
+            }
+        }
+    }
+
+    /// A project from before its patch had macros holds no such lines. Its
+    /// knobs stay where it has them, also in a plugin that has just played a
+    /// patch with macros.
+    #[test]
+    fn a_project_without_macros_stays_without() {
+        let defs = param_defs();
+        let growler = crate::patch::FACTORY.iter().find(|(name, _)| *name == "Growler").unwrap().1;
+        // the patch as it was: the same knobs, no macro lines
+        let before: String = growler.lines().filter(|l| !crate::macros::is_line(l)).map(|l| format!("{l}\n")).collect();
+        let values = patch_values(&defs, &before).unwrap();
+        let play = |vm: &mut VoiceManager| -> Vec<(f32, f32)> {
+            vm.note_on(36, 0.8);
+            (0..4000).map(|_| vm.render_next()).collect()
+        };
+        let mut app = engine(48000.0);
+        for (def, &value) in defs.iter().zip(&values) {
+            def.apply(&mut app, value);
+        }
+        let mut host = engine(48000.0);
+        let mut knobs = Knobs::new(&defs);
+        knobs.wire(&defs, &mut host, &Wiring::default());
+        knobs.turn(&defs, &mut host, 0, |i| values[i]);
+        assert!(play(&mut app) == play(&mut host));
+
+        let (mut used, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+        let with = patch_values(&defs, growler).unwrap();
+        knobs.wire(&defs, &mut used, &Wiring::of_patch(growler).unwrap());
+        knobs.turn(&defs, &mut used, 0, |i| with[i]);
+        knobs.wire(&defs, &mut used, &Wiring::default());
+        knobs.turn(&defs, &mut used, 0, |i| values[i]);
+        // (what a macro has moved glides to its new place: a note may be held)
+        (0..4800).for_each(|_| knobs.glide(&defs, &mut used));
+        assert!(used.params == host.params);
+    }
+
+    /// A macro moves what a host has no knob for as it does in the app, and the
+    /// next patch finds all that at rest.
+    #[test]
+    fn a_macro_moves_what_a_host_has_no_knob_for() {
+        let defs = param_defs();
+        let seven = "macro far=0.5 gain=1..0.2 pan=0..0.8 reverb_send=0..1 spring_send=0..1 \
+                     chorus_send=0..1 echo_send=0..1 pitch_shift=0..12\n";
+        let play = |vm: &mut VoiceManager| -> Vec<(f32, f32)> {
+            vm.note_on(52, 0.8);
+            (0..12_000).map(|_| vm.render_next()).collect()
+        };
+        let app = |text: &str| {
+            let mut vm = engine(48000.0);
+            crate::patch::load(&mut vm, text).unwrap();
+            play(&mut vm)
+        };
+        let host = |texts: &[&str]| {
+            let (mut vm, mut knobs) = (engine(48000.0), Knobs::new(&defs));
+            for text in texts {
+                let values = patch_values(&defs, text).unwrap();
+                knobs.wire(&defs, &mut vm, &Wiring::of_patch(text).unwrap());
+                knobs.turn(&defs, &mut vm, 0, |i| values[i]);
+            }
+            play(&mut vm)
+        };
+        let far = |a: &[(f32, f32)], b: &[(f32, f32)]| {
+            a.iter().zip(b).map(|(a, b)| (a.0 - b.0).abs().max((a.1 - b.1).abs())).fold(0.0, f32::max)
+        };
+        let plain = app("");
+        let loud = plain.iter().fold(0.0f32, |top, s| top.max(s.0.abs()));
+        let moved = app(seven);
+        assert!(far(&moved, &plain) > 0.1 * loud, "the macro does nothing");
+        for (what, a, b) in [("host and app", host(&[seven]), moved), ("the next patch", host(&[seven, ""]), host(&[""]))] {
+            let off = far(&a, &b);
+            assert!(off < 1e-3 * loud, "{what}: {off} off, of {loud}");
+        }
+    }
+
+    /// A project keeps its knobs, its macros and what they move. Opened again,
+    /// it plays what it played, with a macro and one of its knobs turned.
+    #[test]
+    fn a_project_brings_its_macros_back() {
+        let defs = param_defs();
+        let (_, patch) = crate::patch::FACTORY.iter().find(|(name, _)| *name == "Growler").unwrap();
+        let wiring = Wiring::of_patch(patch).unwrap();
+        let mut values = patch_values(&defs, patch).unwrap();
+        let at = |param: Param| defs.iter().position(|d| d.param() == param).unwrap();
+        let play = |vm: &mut VoiceManager| -> Vec<(f32, f32)> {
+            vm.note_on(36, 0.8);
+            (0..4000).map(|_| vm.render_next()).collect()
+        };
+
+        let mut vm = engine(48000.0);
+        let mut knobs = Knobs::new(&defs);
+        knobs.wire(&defs, &mut vm, &wiring);
+        knobs.turn(&defs, &mut vm, 0, |i| values[i]);
+        values[at(wiring.find("growl").unwrap())] = 0.8;
+        knobs.turn(&defs, &mut vm, 0, |i| values[i]);
+        values[at(Param::Cutoff)] = 500.0;
+        knobs.turn(&defs, &mut vm, 0, |i| values[i]);
+        // (the macro glides to where the host has it)
+        for _ in 0..1024 {
+            knobs.glide(&defs, &mut vm);
+        }
+
+        let mut again = engine(48000.0);
+        let mut knobs = Knobs::new(&defs);
+        knobs.wire(&defs, &mut again, &Wiring::of_patch(&wiring.text(&wiring.starts())).unwrap());
+        knobs.turn(&defs, &mut again, 0, |i| values[i]);
+        let played = play(&mut vm);
+        assert!(played.iter().any(|s| s.0.abs() > 1e-3));
+        assert!(played == play(&mut again));
     }
 
     /// Bocuma reaches a host as narrow as its file says. Stereo Width once could
@@ -1521,6 +1960,7 @@ mod tests {
             Param::TapeFlutter,
             Param::TapeDrive,
             Param::TapeAge,
+            Param::TapeAzimuth,
             Param::CompIn,
             Param::Saturation,
             Param::Osc2Level,
@@ -1616,9 +2056,8 @@ mod tests {
 
     /// `Seconds` and `Hertz` mean "map this control logarithmically", and
     /// every front end acts on that: the editor knob converts with
-    /// `(v/min).ln() / (max/min).ln()`, the AU sets
-    /// kAudioUnitParameterFlag_DisplayLogarithmic, and the CLAP/VST3 build
-    /// uses a skewed range. A minimum of zero turns the knob's conversion
+    /// `(v/min).ln() / (max/min).ln()`, the AU hands the host that same place
+    /// (`Param::knob_place`), and the CLAP/VST3 build uses a skewed range. A minimum of zero turns the knob's conversion
     /// into inf/inf = NaN, and that NaN is written straight back to the host
     /// as the parameter's new value — which then reaches the engine. Pin the
     /// precondition here so a future log-displayed parameter cannot open
@@ -1638,6 +2077,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A host may keep such a knob in thousandths of its way, as Logic's own
+    /// list does. That has to be fine enough: half a thousandth of the longest
+    /// one, 0.1 ms to 10 s, is 0.6 %.
+    #[test]
+    fn a_time_or_a_frequency_survives_a_thousandth_of_its_way() {
+        let mut seen = 0;
+        for def in param_defs() {
+            let ParamDef::Float(f) = &def else { continue };
+            if !matches!(f.display, Display::Seconds | Display::Hertz) {
+                continue;
+            }
+            seen += 1;
+            assert_eq!((f.param.knob_place(f.min), f.param.knob_place(f.max)), (0.0, 1.0), "{}", f.id);
+            for place in (0..=1000).map(|n| n as f32 / 1000.0) {
+                let there = f.param.knob_place(f.param.midi_value(place));
+                assert!((there - place).abs() < 1e-5, "{}: {place} comes back as {there}", f.id);
+            }
+            let kept = f.param.midi_value((f.param.knob_place(f.default) * 1000.0).round() / 1000.0);
+            assert!((kept / f.default).ln().abs() < 0.006, "{}: {} becomes {kept}", f.id, f.default);
+        }
+        assert!(seen > 10, "only {seen}");
     }
 
     /// Single-frequency magnitude via Goertzel — enough to weigh a partial.
@@ -1702,6 +2164,42 @@ mod tests {
         );
     }
 
+    /// A sound's high-pass takes as much away in a host as on the panel, whatever channel the host plays on. (On a
+    /// song's track it once took nothing: a voice card that came from another channel kept the filter it had.)
+    #[test]
+    fn the_high_pass_comes_along_into_a_host() {
+        const SR: f32 = 44100.0;
+        // How loud the lowest tone of a held A2 is, in dB
+        let level = |vm: &mut VoiceManager| {
+            let heard: Vec<f32> = (0..17640).map(|_| vm.render_next().0).collect();
+            20.0 * goertzel(&heard[8820..], SR, 110.0).log10()
+        };
+        let on_the_panel = |patch: &str| {
+            let mut vm = engine(SR);
+            crate::patch::load(&mut vm, patch).unwrap();
+            vm.note_on(45, 1.0);
+            level(&mut vm)
+        };
+        let defs = param_defs();
+        let in_a_host = |patch: &str, channel: u8| {
+            let values = patch_values(&defs, patch).unwrap();
+            let mut vm = engine(SR);
+            Knobs::new(&defs).turn(&defs, &mut vm, 0, |i| values[i]);
+            note_on(&mut vm, channel, 45, 1.0);
+            level(&mut vm)
+        };
+        let panel = on_the_panel("hpf 16") - on_the_panel("hpf 110");
+        // (four poles take 12 dB at their own number, and 0.4 at 110 Hz from 16 Hz on)
+        assert!((panel - 11.7).abs() < 2.0, "the panel's takes {panel} dB");
+        for channel in [0, 4] {
+            let host = in_a_host("hpf 16", channel) - in_a_host("hpf 110", channel);
+            assert!(
+                (host - panel).abs() < 0.5,
+                "on channel {channel} a host's takes {host} dB, the panel's {panel}"
+            );
+        }
+    }
+
     /// The ratio switch keeps its three positions for a host and the
     /// panel, while the engine and a song speak the ratio: position 1
     /// (Init) is 4:1, position 2 is 10:1, and the nearest position shows a
@@ -1728,5 +2226,34 @@ mod tests {
         }
         // every other switch's positions are its values
         assert_eq!(Param::CompAttack.switch_value(3.0), 3.0);
+    }
+
+    /// The echo's switch holds the note lengths its names say, and shows the
+    /// nearest of them for any number of beats a song sets.
+    #[test]
+    fn the_echo_switch_holds_what_it_says() {
+        use crate::echo::SYNC_BEATS;
+        assert_eq!(ECHO_SYNC_NAMES.len(), SYNC_BEATS.len());
+        assert!(SYNC_BEATS.windows(2).all(|w| w[0] < w[1]), "shortest first");
+        assert_eq!((ECHO_SYNC_NAMES[0], SYNC_BEATS[0]), ("Off", 0.0));
+        for (name, beats) in ECHO_SYNC_NAMES.iter().zip(SYNC_BEATS).skip(1) {
+            let (note, kind) = name.split_once(' ').unwrap_or((*name, ""));
+            let part: f32 = note.strip_prefix("1/").unwrap().parse().unwrap();
+            let longer = match kind {
+                "" => 1.0,
+                "dotted" => 1.5,
+                "triplet" => 2.0 / 3.0,
+                _ => panic!("{name}"),
+            };
+            assert!((beats - 4.0 / part * longer).abs() < 1e-6, "{name} is {beats} beats");
+        }
+        let at = |beats| ECHO_SYNC_NAMES[Param::EchoBeats.switch_index(beats) as usize];
+        for (beats, name) in [(0.0, "Off"), (0.01, "1/32 triplet"), (0.75, "1/8 dotted"), (0.8, "1/8 dotted"), (4.0, "1/1")] {
+            assert_eq!(at(beats), name, "{beats}");
+        }
+        for i in 0..SYNC_BEATS.len() {
+            let i = i as f32;
+            assert_eq!(Param::EchoBeats.switch_index(Param::EchoBeats.switch_value(i)), i);
+        }
     }
 }

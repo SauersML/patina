@@ -1,37 +1,63 @@
-use eframe::egui::epaint::Mesh;
+use eframe::egui::epaint::RectShape;
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Rect, RichText,
-    Sense, Shape, Stroke, TextureOptions, Vec2,
+    self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Pos2, Rect, RichText,
+    Sense, Shape, Stroke, Vec2,
 };
 use parking_lot::Mutex;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::aurora_gpu;
-use crate::chorus::ChorusMode;
-use crate::oscillator::{CircuitModel, Waveform};
-use crate::panel_render;
-use crate::song::{Curve, Param};
+use crate::host_params::param_defs;
+use crate::macros::Wiring;
+use crate::pages::{tab, Panel, ParamHost, Sound};
+use crate::patch_shelf as shelf;
+use crate::settings;
+use crate::song::Param;
+use crate::surface;
+use crate::tune::roll;
 use crate::voice_manager::{ParamValues, VoiceManager, SCOPE_LEN};
 
-// The design system and widget set live in crate::panel, shared with the
-// plugin editor (src/editor.rs) so every surface speaks the same language.
+// The materials and the widgets, shared with the plugin (src/editor.rs)
 use crate::panel::{
-    card, drum_glyph, fmt_hz, fmt_pct, fmt_time, fmt_x, gloss_fill, gr_meter, gr_needle_step,
-    gradient_quad, knob, knob_sized, legend, rail_shapes, rotary_switch, segmented, step_button,
-    sublegend, tracked, vseparator, waveform_selector, Textures, BG0, BG2, BG2_HOVER, CYAN,
-    CYAN_BRIGHT, EBONY, EBONY_EDGE, GLASS_RECTS, GPU_ON, HAIRLINE, HAIRLINE_HI, INSET, IVORY,
-    IVORY_SHADE, TOUCH, TOUCH_DEEP, TOUCH_HI, TOUCH_INK, TXT, TXT_LOW, TXT_MID, WELL_LINE,
-    WELL_TXT, WELL_TXT_HOVER,
+    drum_glyph, gr_needle_step, gradient_quad, rail_shapes, step_button, well, Plate, EBONY,
+    EBONY_EDGE, INSET, IVORY, IVORY_SHADE, LAMPLIGHT, PHOSPHOR, TOUCH, TOUCH_DEEP, TOUCH_HI,
+    TOUCH_INK, TOUCH_TXT, TXT, TXT_MID, WELL_TXT,
 };
 
 mod sounds;
 
 /// The size the window opens with, and the smallest it can be made.
-pub const WINDOW: [f32; 2] = [1380.0, 980.0];
-pub const WINDOW_MIN: [f32; 2] = [1000.0, 640.0];
+pub const WINDOW: [f32; 2] = [1380.0, 900.0];
+pub const WINDOW_MIN: [f32; 2] = [1000.0, 624.0];
+
+/// What Windows puts around a window: its edges, and the title bar.
+const FRAME: Vec2 = vec2(16.0, 40.0);
+
+/// The corner of a new window and its size inside the frame, when this part of
+/// the screen is free.
+pub fn opening(free: Rect) -> Rect {
+    let room = free.size() - FRAME;
+    let size = room.min(WINDOW.into()).max(WINDOW_MIN.into());
+    let spare = ((room - size) / 2.0).max(Vec2::ZERO);
+    Rect::from_min_size(free.min + spare, size)
+}
+
+/// What a new window has behind its controls: the plate, or the sky.
+const SKY_BY_DEFAULT: bool = false;
+
+/// The computer keys' letters, on ivory.
+const KEY_HINT: Color32 = Color32::from_rgb(0x4f, 0x47, 0x37);
+
+/// How long the white keys are. In a window lower than 700 points they get
+/// shorter first, so that the page above them keeps its size.
+fn key_height(window: f32) -> f32 {
+    (94.0 - (700.0 - window).max(0.0)).max(62.0)
+}
 
 const OCTAVES: usize = 3;
 const WHITE_KEY_INDICES: [usize; 7] = [0, 2, 4, 5, 7, 9, 11];
@@ -73,6 +99,7 @@ struct DisplaySnapshot {
     params: ParamValues,
     scope: [f32; SCOPE_LEN],
     scope_len: usize,
+    sample_rate: f32,
     notes: [bool; 128],
     drums: [f32; crate::drums::DrumVoice::COUNT],
     /// The bus compressor's control voltage: what its meter reads.
@@ -87,6 +114,7 @@ impl DisplaySnapshot {
             params: ParamValues::default(),
             scope: [0.0; SCOPE_LEN],
             scope_len: 0,
+            sample_rate: 48_000.0,
             notes: [false; 128],
             drums: [0.0; crate::drums::DrumVoice::COUNT],
             comp_gr: 0.0,
@@ -95,7 +123,8 @@ impl DisplaySnapshot {
     }
 
     fn capture(&mut self, vm: &VoiceManager) {
-        self.params = vm.params;
+        self.params = vm.as_played();
+        self.sample_rate = vm.sample_rate();
         self.notes = vm.held_note_states();
         self.drums = vm.drum_activity();
         self.comp_gr = vm.comp_gain_reduction_db();
@@ -104,6 +133,15 @@ impl DisplaySnapshot {
         self.scope[..a.len()].copy_from_slice(a);
         self.scope[a.len()..a.len() + b.len()].copy_from_slice(b);
         self.scope_len = a.len() + b.len();
+    }
+
+    /// Without a sound output the engine stands still, and so would its last
+    /// wave, its keys and its meter. None of that is heard.
+    fn hush(&mut self) {
+        self.scope_len = 0;
+        self.notes = [false; 128];
+        self.drums = [0.0; crate::drums::DrumVoice::COUNT];
+        self.comp_gr = 0.0;
     }
 
     /// Is there anything to see on the scope or the drum pads?
@@ -168,107 +206,100 @@ struct Chosen {
     set: ParamValues,
 }
 
+impl Chosen {
+    /// Do the controls stand as the patch has them? The octave is where the
+    /// hands are, not part of the sound.
+    fn is_set(&self, knobs: ParamValues) -> bool {
+        let level = |p: ParamValues| ParamValues {
+            ui_octave: 0.0,
+            ..p
+        };
+        level(self.set) == level(knobs)
+    }
+}
+
+/// The engine as the panel's host: it shows what the last look at the engine
+/// found, and what the panel sets goes straight in.
+struct Engine {
+    vm: Arc<Mutex<VoiceManager>>,
+    shown: Mutex<ParamValues>,
+    params: Vec<Param>,
+    /// Where the song starts with each of `params`; None: there is no song.
+    starts: Mutex<Vec<Option<f32>>>,
+}
+
+impl Engine {
+    fn look_where_the_song_starts(&self, vm: &VoiceManager) {
+        let start = |&param: &Param| Some(param.switch_index(vm.song_start(param)?));
+        *self.starts.lock() = self.params.iter().map(start).collect();
+    }
+}
+
+impl ParamHost for Engine {
+    fn get(&self, index: usize) -> f32 {
+        let param = self.params[index];
+        let value = param.read(&self.shown.lock());
+        param.switch_index(value.expect("a host parameter is in the snapshot"))
+    }
+
+    fn set(&self, index: usize, value: f32) {
+        let param = self.params[index];
+        let mut vm = self.vm.lock();
+        let before = vm.params;
+        param.apply(&mut vm, param.switch_value(value));
+        if param == Param::WaveformSel {
+            // In a patch `waveform` sets all three oscillators. On the panel
+            // it is the first one's, and the others stay as they are.
+            Param::Osc2Wave.apply(&mut vm, before.osc2_wave as u8 as f32);
+            Param::Osc3Wave.apply(&mut vm, before.osc3_wave as u8 as f32);
+        }
+        *self.shown.lock() = vm.as_played();
+    }
+
+    fn begin_gesture(&self, _index: usize) {}
+    fn end_gesture(&self, _index: usize) {}
+
+    fn home(&self, index: usize) -> Option<f32> {
+        self.starts.lock()[index]
+    }
+
+    fn wiring(&self) -> Wiring {
+        self.shown.lock().wiring
+    }
+}
+
 pub struct SynthUI {
     /// The tracks the keyboard can play (`--keys`).
     offers: Vec<crate::keys::Offer>,
+    /// What the song sets as it begins, when the panel last asked where it starts.
+    song_sets: Option<Vec<(Param, f32)>>,
     /// The notes of the song's vocal, and whether they are shown in place of
     /// the knobs.
-    tuner: Option<crate::tune::roll::Page>,
+    tuner: Option<roll::Page>,
     tuner_open: bool,
+    /// The song as one surface, in place of everything else (`--surface`), and the
+    /// key that a hand holds down on it.
+    surface: Option<surface::Page>,
+    finger: Option<(u16, u8)>,
     current_octave: i32,
-    volume: f32,
-    waveform: Waveform,
-    attack: f32,
-    decay: f32,
-    sustain: f32,
-    release: f32,
-    filter_cutoff: f32,
-    filter_resonance: f32,
-    filter_drive: f32,
-    filter_saturation: f32,
-    hpf_cutoff: f32,
-    fuzz: f32,
-    noise: f32,
-    spring: f32,
-    echo: f32,
-    echo_time: f32,
-    echo_feedback: f32,
-    glide: f32,
-    sub: f32,
-    osc2_wave: Waveform,
-    osc2_pitch: f32,
-    osc2_level: f32,
-    osc3_wave: Waveform,
-    osc3_pitch: f32,
-    osc3_level: f32,
-    circuit: CircuitModel,
-    key_track: f32,
-    osc_fm: f32,
-    sync: bool,
-    ring: f32,
-    pulse_width: f32,
-    lfo_rate: f32,
-    lfo_shape: f32,
-    lfo_pitch: f32,
-    lfo_filter: f32,
-    lfo_pwm: f32,
-    detune: f32,
-    fenv_amount: f32,
-    fenv_attack: f32,
-    fenv_decay: f32,
-    fenv_sustain: f32,
-    fenv_release: f32,
+    engine: Arc<Engine>,
+    panel: Panel,
     active_mouse_note: Option<u8>,
     /// The patch last chosen or saved.
     patch: Option<Chosen>,
     /// What the patch menu found in patches/ when it was opened.
     saved: Vec<(String, String)>,
+    /// What somebody changed and left without saving it, until the window
+    /// closes: the patch it began as, and its text.
+    kept: Vec<(String, String)>,
     save_error: Option<String>,
+    /// A sound output, and the system's MIDI service.
+    no_sound: Missing,
+    no_midi: Missing,
     voice_manager: Arc<Mutex<VoiceManager>>,
-    chorus_rate: f32,
-    chorus_depth: f32,
-    chorus_mode: ChorusMode,
-    reverb_decay: f32,
-    reverb_wet: f32,
-    tape_wow: f32,
-    tape_flutter: f32,
-    tape_drive: f32,
-    tape_age: f32,
-    // The mix-bus compressor (mirrors ParamValues; switches as positions)
-    comp_in: bool,
-    comp_threshold: f32,
-    comp_ratio: usize,
-    comp_attack: usize,
-    comp_release: usize,
-    comp_makeup: f32,
-    comp_mix: f32,
-    comp_sc_hpf: f32,
     /// Where the gain-reduction meter's needle is, and how fast it swings.
     comp_needle: f32,
     comp_needle_vel: f32,
-    // The rhythm section's panel (mirrors ParamValues like everything else)
-    bd_level: f32,
-    bd_tune: f32,
-    bd_attack: f32,
-    bd_decay: f32,
-    bd_sweep: f32,
-    bd_drive: f32,
-    sd_level: f32,
-    sd_tune: f32,
-    sd_tone: f32,
-    sd_snappy: f32,
-    sd_decay: f32,
-    rs_level: f32,
-    rs_tune: f32,
-    cp_level: f32,
-    cp_decay: f32,
-    hh_level: f32,
-    hh_tune: f32,
-    hh_metal: f32,
-    ch_decay: f32,
-    oh_decay: f32,
-    dr_drive: f32,
-    dr_kit: f32,
     /// QWERTY keys currently sounding, mapped to the MIDI note each one
     /// started (so note-off always matches, even if the octave changed).
     pressed_keys: HashMap<Key, u8>,
@@ -282,11 +313,14 @@ pub struct SynthUI {
     /// main snare pad — it flashes only on its own strikes.
     ghost_flash: f32,
     theme_applied: bool,
-    /// There is no sound output; the scope says so.
-    sound_missing: bool,
-    notes_active: bool,
     display: DisplaySnapshot,
-    textures: Option<Textures>,
+    plate: Option<Plate>,
+    /// The animated sky behind the trays, for those who like it, and whether
+    /// this window can draw it.
+    sky: bool,
+    can_draw_sky: bool,
+    /// Where the choice of the sky is kept.
+    settings: Option<PathBuf>,
     /// Slow-smoothed engine signals feeding the sky: loudness, filter
     /// openness, and an integrated cloud-drift phase.
     mood_energy: f32,
@@ -294,226 +328,177 @@ pub struct SynthUI {
     sky_phase: f32,
     /// Seconds the sky has moved for; it rests while the window sleeps.
     sky_time: f32,
-    /// Resize debounce: the backdrop rebakes once the size holds still.
+    /// Resize debounce: the plate is painted again once the size holds.
     pending_size: [usize; 2],
     size_stable_frames: u32,
 }
 
-// ---------------------------------------------------------------------------
-// Widgets
-// ---------------------------------------------------------------------------
+/// Something the computer lacks, and whether the window still says so: until
+/// the note is clicked, or the thing is there.
+#[derive(Default)]
+struct Missing {
+    now: bool,
+    said: bool,
+}
 
-/// Rotary control in the language of hardware panel legends: etched tick
-/// marks, a dome-shaded cap, a thin amber value arc (grown from 12 o'clock
-/// for bipolar ranges), and a quiet tabular readout. Drag vertically or
-/// scroll; Shift for fine control; double-click to reset.
-/// A knob bound to a `Param`: range and taper come from THE range table
-/// (`Param::range`), and changes flow through `Param::apply` — the same
-/// path songs, patches, and MIDI use. The UI is just another performer.
-fn param_knob(
-    ui: &mut egui::Ui,
-    vm: &Arc<Mutex<VoiceManager>>,
-    label: &str,
-    param: Param,
-    value: &mut f32,
-    fmt: impl Fn(f32) -> String,
-) {
-    let (lo, hi, curve) = param.knob_range();
-    // Double-click returns a knob to where Init has it: the panel's reset
-    // position is the power-on patch, not a second list of defaults.
-    let default = crate::patch::init_value(param).unwrap_or(lo);
-    if knob(ui, label, value, lo, hi, default, curve == Curve::Log, fmt) {
-        param.apply(&mut vm.lock(), *value);
+impl Missing {
+    fn set(&mut self, missing: bool) {
+        if missing != self.now {
+            self.now = missing;
+            self.said = missing;
+        }
     }
 }
 
-/// Compact knob bound to a `Param` — the rhythm card's 21 controls fit a
-/// single row only at this density.
-fn param_knob_sm(
-    ui: &mut egui::Ui,
-    vm: &Arc<Mutex<VoiceManager>>,
-    label: &str,
-    param: Param,
-    value: &mut f32,
-) {
-    let (lo, hi, curve) = param.knob_range();
-    let default = crate::patch::init_value(param).unwrap_or(lo);
-    if knob_sized(
-        ui,
-        label,
-        value,
-        lo,
-        hi,
-        default,
-        curve == Curve::Log,
-        fmt_pct,
-        true,
-    ) {
-        param.apply(&mut vm.lock(), *value);
-    }
+const NO_SOUND: &str = "No sound output. Patina plays as soon as there is one.";
+const NO_MIDI: &str = "No MIDI yet: this computer's MIDI service doesn't answer. \
+     The keys in this window play.";
+
+/// A note under the rail that stays in sight. Returns whether it was clicked.
+fn note(ui: &egui::Ui, at: Pos2, words: &str) -> bool {
+    egui::Area::new(ui.id().with("note"))
+        .order(egui::Order::Foreground)
+        .pivot(Align2::RIGHT_TOP)
+        .fixed_pos(at)
+        .show(ui.ctx(), |ui| {
+            let words = RichText::new(words).size(14.0);
+            let words = egui::Label::new(words).sense(Sense::click());
+            egui::Frame::popup(ui.style())
+                .show(ui, |ui| ui.add(words))
+                .inner
+        })
+        .inner
+        .clicked()
 }
 
-/// The way to the notes of the song's vocal, and back to the knobs.
-fn tuner_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
-    let (cell, response) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::click());
+/// The tab of the vocal's notes, with the notes themselves as its map, gold
+/// where a hand has moved them. A dot by its name: some of it isn't saved.
+/// Returns whether it was clicked.
+fn tuner_tab(ui: &egui::Ui, corner: Pos2, width: f32, notes: &roll::Page, open: bool) -> bool {
+    let (response, map) = tab(ui, corner, width, "Tuner", open);
     let painter = ui.painter();
-    painter.rect_filled(cell, CornerRadius::same(6), INSET);
-    painter.rect_stroke(
-        cell,
-        CornerRadius::same(6),
-        Stroke::new(1.0_f32, WELL_LINE),
-        egui::StrokeKind::Inside,
-    );
-    if open {
-        gloss_fill(painter, cell.shrink(3.0), 5.0);
+    let plain = Stroke::new(1.4_f32, TXT.gamma_multiply(0.35));
+    for (moved, stroke) in [(false, plain), (true, Stroke::new(2.4_f32, TOUCH_HI))] {
+        for (ends, _) in notes.map().filter(|note| note.1 == moved) {
+            let ends = ends.map(|at| map.min + at.to_vec2() * map.size());
+            painter.line_segment(ends, stroke);
+        }
     }
-    let color = match (open, response.hovered()) {
-        (true, _) => TOUCH_INK,
-        (false, true) => WELL_TXT_HOVER,
-        (false, false) => WELL_TXT,
-    };
-    let font = FontId::proportional(10.5);
-    painter.text(cell.center(), Align2::CENTER_CENTER, "Tuner", font, color);
-    response.on_hover_text(if open {
-        "back to the knobs"
-    } else {
-        "the notes of the song's vocal, to be moved by hand"
-    })
+    let mut hint = "the notes of the song's vocal, to be moved by hand".to_string();
+    if notes.unsaved() {
+        painter.circle_filled(corner + vec2(width - 14.0, 9.0), 2.4, TOUCH);
+        hint += "\nedits not saved yet";
+    }
+    response.on_hover_text(hint).clicked()
 }
 
 impl SynthUI {
+    /// The window of a synth without a song. Hardware powers on IN a state —
+    /// the Polymoog test sheet notes "Preset 8 always comes on first". Patina
+    /// comes on in Init.
     pub fn new(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
-        let offers = voice_manager.lock().keys_offers().to_vec();
-        let ui = Self {
+        let mut ui = Self::over_a_song(voice_manager);
+        let (name, text) = crate::patch::FACTORY[0];
+        ui.select_patch(name, text);
+        ui
+    }
+
+    /// The window over an engine that has a song. It moves nothing, because the
+    /// song starts from the settings its render starts from: the controls show
+    /// what the engine has, and no patch is lit.
+    pub fn over_a_song(voice_manager: Arc<Mutex<VoiceManager>>) -> Self {
+        let mut display = DisplaySnapshot::new();
+        let offers = {
+            let vm = voice_manager.lock();
+            display.capture(&vm);
+            vm.keys_offers().to_vec()
+        };
+        let defs = param_defs();
+        let engine = Arc::new(Engine {
+            vm: Arc::clone(&voice_manager),
+            shown: Mutex::new(display.params),
+            params: defs.iter().map(|def| def.param()).collect(),
+            starts: Mutex::new(vec![None; defs.len()]),
+        });
+        Self {
             voice_manager,
             offers,
+            song_sets: None,
             tuner: None,
             tuner_open: false,
+            surface: None,
+            finger: None,
+            panel: Panel::new(engine.clone()),
+            engine,
             current_octave: 4,
-            volume: 0.5,
-            waveform: Waveform::Sawtooth,
-            attack: 0.1,
-            decay: 0.1,
-            sustain: 0.7,
-            release: 0.2,
-            filter_cutoff: 15000.0,
-            filter_resonance: 0.0,
-            filter_drive: 1.0,
-            filter_saturation: 1.0,
-            hpf_cutoff: 16.0,
-            fuzz: 0.0,
-            noise: 0.0,
-            spring: 0.0,
-            echo: 0.0,
-            echo_time: 0.5,
-            echo_feedback: 0.35,
-            glide: 0.0,
-            sub: 0.0,
-            osc2_wave: Waveform::Sawtooth,
-            osc2_pitch: 0.0,
-            osc2_level: 0.72,
-            osc3_wave: Waveform::Sawtooth,
-            osc3_pitch: 0.0,
-            osc3_level: 0.72,
-            circuit: CircuitModel::Moog,
-            key_track: 0.4,
-            osc_fm: 0.0,
-            sync: false,
-            ring: 0.0,
-            pulse_width: 0.5,
-            lfo_rate: 1.0,
-            lfo_shape: 0.5,
-            lfo_pitch: 0.0,
-            lfo_filter: 0.0,
-            lfo_pwm: 0.0,
-            detune: 7.0,
-            fenv_amount: 0.0,
-            fenv_attack: 0.005,
-            fenv_decay: 0.3,
-            fenv_sustain: 0.0,
-            fenv_release: 0.3,
             active_mouse_note: None,
             patch: None,
             saved: Vec::new(),
+            kept: Vec::new(),
             save_error: None,
-            chorus_rate: 0.5,
-            chorus_depth: 0.3,
-            chorus_mode: ChorusMode::Off,
-            reverb_decay: 0.5,
-            reverb_wet: 0.5,
-            tape_wow: 0.0,
-            tape_flutter: 0.0,
-            tape_drive: 0.0,
-            tape_age: 0.0,
-            comp_in: false,
-            comp_threshold: -20.0,
-            comp_ratio: 1,
-            comp_attack: 4,
-            comp_release: 4,
-            comp_makeup: 0.0,
-            comp_mix: 1.0,
-            comp_sc_hpf: 20.0,
+            no_sound: Missing::default(),
+            no_midi: Missing::default(),
             comp_needle: 0.0,
             comp_needle_vel: 0.0,
-            // 909 panel defaults, mirroring ParamValues::default()
-            bd_level: 0.8,
-            bd_tune: 0.35,
-            bd_attack: 0.5,
-            bd_decay: 0.45,
-            bd_sweep: 0.5,
-            bd_drive: 0.25,
-            sd_level: 0.75,
-            sd_tune: 0.4,
-            sd_tone: 0.5,
-            sd_snappy: 0.6,
-            sd_decay: 0.5,
-            rs_level: 0.7,
-            rs_tune: 0.5,
-            cp_level: 0.75,
-            cp_decay: 0.5,
-            hh_level: 0.7,
-            hh_tune: 0.5,
-            hh_metal: 0.65,
-            ch_decay: 0.35,
-            oh_decay: 0.5,
-            dr_drive: 0.0,
-            dr_kit: 0.0,
             pressed_keys: HashMap::new(),
             pressed_drum_keys: HashSet::new(),
             mouse_pad_down: None,
             ghost_flash: 0.0,
             theme_applied: false,
-            sound_missing: false,
-            notes_active: false,
-            display: DisplaySnapshot::new(),
-            textures: None,
+            display,
+            plate: None,
+            sky: SKY_BY_DEFAULT,
+            can_draw_sky: false,
+            settings: None,
             mood_energy: 0.0,
             mood_bright: 1.0,
             sky_phase: 0.0,
             sky_time: 0.0,
             pending_size: [0, 0],
             size_stable_frames: 0,
-        };
-        // Push the UI defaults into the engine so what you see is what you hear
-        ui.apply_all_settings();
-        // Hardware powers on IN a state — the Polymoog test sheet notes
-        // "Preset 8 always comes on first". Patina comes on in Init.
-        let mut ui = ui;
-        let (name, text) = crate::patch::FACTORY[0];
-        ui.select_patch(name, text);
-        ui
+        }
     }
 
     fn select_patch(&mut self, name: &str, text: &str) {
+        self.keep_changes(self.display.params);
         let mut vm = self.voice_manager.lock();
         if crate::patch::load(&mut vm, text).is_ok() {
+            vm.program = None; // a program change from before the click
             self.patch = Some(Chosen {
                 name: name.to_string(),
                 text: text.to_string(),
-                set: vm.params,
+                set: vm.as_played(),
             });
-            self.display.params = vm.params;
+            self.display.params = vm.as_played();
+            *self.engine.shown.lock() = vm.as_played();
         }
+    }
+
+    /// A MIDI program change has loaded the factory's patch at `place`, which
+    /// put the knobs as `set` says. They stood as in `before`.
+    fn follow_program(&mut self, place: usize, set: ParamValues, before: ParamValues) {
+        self.keep_changes(before);
+        let (name, text) = crate::patch::FACTORY[place];
+        self.patch = Some(Chosen {
+            name: name.to_string(),
+            text: text.to_string(),
+            set,
+        });
+    }
+
+    /// Before another patch takes its place: keep the one that played, if
+    /// somebody had changed it. The engine may already have the next one, so
+    /// `knobs` is how the last look at it found them. Writing them all down
+    /// takes a while: not while the engine is locked.
+    fn keep_changes(&mut self, knobs: ParamValues) {
+        let Some(patch) = &self.patch else { return };
+        if patch.is_set(knobs) {
+            return;
+        }
+        let began = shelf::began(&patch.name).to_string();
+        let text = crate::patch::serialize(&knobs);
+        self.kept.retain(|(other, _)| *other != began);
+        self.kept.push((began, text));
     }
 
     /// Is this the patch last chosen? The name alone does not say: an edited
@@ -525,202 +510,115 @@ impl SynthUI {
     }
 
     /// Is every control still where the chosen patch has it? A knob, a song
-    /// or a MIDI controller may have moved one since. The octave is where the
-    /// hands are, not part of the sound.
+    /// or a MIDI controller may have moved one since.
     fn patch_untouched(&self) -> bool {
-        let level = |p: ParamValues| ParamValues {
-            ui_octave: 0.0,
-            ..p
-        };
         self.patch
             .as_ref()
-            .is_some_and(|p| level(p.set) == level(self.display.params))
-    }
-
-    fn apply_all_settings(&self) {
-        let mut vm = self.voice_manager.lock();
-        vm.set_waveform(self.waveform);
-        vm.set_volume(self.volume);
-        vm.set_detune(self.detune);
-        vm.set_attack(self.attack);
-        vm.set_decay(self.decay);
-        vm.set_sustain(self.sustain);
-        vm.set_release(self.release);
-        vm.set_filter_env_amount(self.fenv_amount);
-        vm.set_filter_attack(self.fenv_attack);
-        vm.set_filter_decay(self.fenv_decay);
-        vm.set_filter_sustain(self.fenv_sustain);
-        vm.set_filter_release(self.fenv_release);
-        vm.set_filter_cutoff(self.filter_cutoff);
-        vm.set_filter_resonance(self.filter_resonance);
-        vm.set_filter_drive(self.filter_drive);
-        vm.set_filter_saturation(self.filter_saturation);
-        vm.set_hpf_cutoff(self.hpf_cutoff);
-        vm.set_fuzz(self.fuzz);
-        vm.set_noise(self.noise);
-        vm.set_spring(self.spring);
-        vm.set_echo(self.echo);
-        vm.set_echo_time(self.echo_time);
-        vm.set_echo_feedback(self.echo_feedback);
-        vm.set_glide(self.glide);
-        vm.set_sub(self.sub);
-        vm.set_osc_wave(1, self.osc2_wave);
-        vm.set_osc_pitch(1, self.osc2_pitch);
-        vm.set_osc_level(1, self.osc2_level);
-        vm.set_osc_wave(2, self.osc3_wave);
-        vm.set_osc_pitch(2, self.osc3_pitch);
-        vm.set_osc_level(2, self.osc3_level);
-        vm.set_circuit(self.circuit);
-        vm.set_key_track(self.key_track);
-        vm.set_osc_fm(self.osc_fm);
-        vm.set_sync(self.sync);
-        vm.set_ring(self.ring);
-        vm.set_pulse_width(self.pulse_width);
-        vm.set_lfo_rate(self.lfo_rate);
-        vm.set_lfo_shape(self.lfo_shape);
-        vm.set_lfo_pitch(self.lfo_pitch);
-        vm.set_lfo_filter(self.lfo_filter);
-        vm.set_lfo_pwm(self.lfo_pwm);
-        vm.set_reverb_decay(self.reverb_decay);
-        vm.set_reverb_wet(self.reverb_wet);
-        vm.set_chorus_mode(self.chorus_mode);
-        vm.set_chorus_rate(self.chorus_rate);
-        vm.set_chorus_depth(self.chorus_depth);
-        vm.set_tape_wow(self.tape_wow);
-        vm.set_tape_flutter(self.tape_flutter);
-        vm.set_tape_drive(self.tape_drive);
-        vm.set_tape_age(self.tape_age);
-        vm.set_comp_in(if self.comp_in { 1.0 } else { 0.0 });
-        vm.set_comp_threshold(self.comp_threshold);
-        vm.set_comp_ratio(Param::CompRatio.switch_value(self.comp_ratio as f32));
-        vm.set_comp_attack(self.comp_attack as f32);
-        vm.set_comp_release(self.comp_release as f32);
-        vm.set_comp_makeup(self.comp_makeup);
-        vm.set_comp_mix(self.comp_mix);
-        vm.set_comp_sc_hpf(self.comp_sc_hpf);
+            .is_some_and(|p| p.is_set(self.display.params))
     }
 
     fn apply_theme(ctx: &egui::Context) {
-        let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = vec2(10.0, 10.0);
-        style.spacing.button_padding = vec2(10.0, 4.0);
-
-        let v = &mut style.visuals;
-        *v = egui::Visuals::dark();
-        v.panel_fill = Color32::TRANSPARENT;
-        v.window_fill = BG0;
-        v.override_text_color = Some(TXT);
-        v.widgets.inactive.bg_fill = BG2;
-        v.widgets.hovered.bg_fill = BG2_HOVER;
-        v.widgets.active.bg_fill = INSET;
-        v.widgets.inactive.corner_radius = CornerRadius::same(6);
-        v.widgets.hovered.corner_radius = CornerRadius::same(6);
-        v.widgets.active.corner_radius = CornerRadius::same(6);
-        v.widgets.open.corner_radius = CornerRadius::same(6);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TXT_MID);
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TXT);
-        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, TOUCH);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, HAIRLINE);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, HAIRLINE_HI);
-        v.selection.bg_fill = Color32::from_rgb(0x10, 0x3a, 0x46);
-        v.selection.stroke = Stroke::new(1.0_f32, TOUCH);
-
-        ctx.set_style(style);
-    }
-
-    /// Tell the player whether there is a sound output.
-    pub fn set_sound_missing(&mut self, missing: bool) {
-        self.sound_missing = missing;
+        crate::panel::dress(ctx);
+        ctx.all_styles_mut(|style| {
+            style.spacing.item_spacing = vec2(10.0, 10.0);
+            style.spacing.button_padding = vec2(10.0, 4.0);
+        });
     }
 
     /// The song has a vocal, and this page edits its notes.
-    pub fn set_tuner(&mut self, page: crate::tune::roll::Page, open: bool) {
+    pub fn set_tuner(&mut self, page: roll::Page, open: bool) {
         self.tuner = Some(page);
         self.tuner_open = open;
     }
 
-    /// The note editor's phrases go to this booth from now on.
-    pub fn move_tuner_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+    /// The window is this song now, and nothing else.
+    pub fn set_surface(&mut self, page: surface::Page) {
+        self.surface = Some(page);
+    }
+
+    /// The pages of notes hear the song in this booth from now on, and the tuner's
+    /// phrases go there.
+    pub fn move_notes_to(&mut self, booth: std::sync::Arc<crate::tune::booth::Booth>) {
+        if let Some(page) = &mut self.surface {
+            page.move_to(Arc::clone(&booth));
+        }
         if let Some(page) = &mut self.tuner {
             page.move_to(booth);
         }
     }
 
-    /// The window closes: see to it that no edit is lost.
+    /// The window closes: see to it that no edit is lost, whichever tab is
+    /// open.
     pub fn leave(&mut self) {
         if let Some(Err(e)) = self.tuner.as_mut().map(|page| page.leave()) {
             eprintln!("the tuner's unsaved edits: {e}");
         }
     }
 
-    /// Announce that the WGSL sky/glass pipeline is installed; the CPU
-    /// frost path then stays dormant as a fallback.
+    /// The sky's shader is installed, so the player may choose it.
     pub fn set_gpu_available(&mut self, on: bool) {
-        GPU_ON.store(on, AtomicOrdering::Relaxed);
+        self.can_draw_sky = on;
     }
 
-    /// Bake (or rebake) the raster layers. The backdrop renders at window
-    /// size; frost panels derive from it, so they are dropped with it. A
-    /// resize debounce keeps drag-resizing cheap. When the GPU pipeline is
-    /// live, the backdrop bake shrinks to a placeholder — only the wood and
-    /// knob sprites are needed.
-    fn ensure_textures(&mut self, ctx: &egui::Context) {
-        if GPU_ON.load(AtomicOrdering::Relaxed) {
-            if self.textures.is_none() {
-                let rgb = panel_render::render_backdrop(8, 8);
-                let backdrop = ctx.load_texture(
-                    "patina-backdrop",
-                    panel_render::backdrop_image(8, 8, &rgb),
-                    TextureOptions::LINEAR,
-                );
-                self.textures = Some(Textures {
-                    backdrop,
-                    backdrop_rgb: rgb,
-                    backdrop_size: [8, 8],
-                    frost: HashMap::new(),
-                });
-            }
-            return;
-        }
-        let screen = ctx.screen_rect();
-        let size = [
-            (screen.width().max(320.0)) as usize,
-            (screen.height().max(240.0)) as usize,
-        ];
-        let stale = match &self.textures {
-            None => true,
-            Some(t) => {
-                (t.backdrop_size[0] as i32 - size[0] as i32).abs() > 8
-                    || (t.backdrop_size[1] as i32 - size[1] as i32).abs() > 8
-            }
-        };
-        if !stale {
-            return;
-        }
-        if self.pending_size == size {
-            self.size_stable_frames += 1;
-        } else {
-            self.pending_size = size;
-            self.size_stable_frames = 0;
-        }
-        // First bake happens immediately; rebakes wait for a stable size
-        if self.textures.is_some() && self.size_stable_frames < 12 {
-            ctx.request_repaint();
-            return;
-        }
+    /// Whether there is no sound output.
+    pub fn set_sound_missing(&mut self, missing: bool) {
+        self.no_sound.set(missing);
+    }
 
-        let rgb = panel_render::render_backdrop(size[0], size[1]);
-        let backdrop = ctx.load_texture(
-            "patina-backdrop",
-            panel_render::backdrop_image(size[0], size[1], &rgb),
-            TextureOptions::LINEAR,
-        );
-        self.textures = Some(Textures {
-            backdrop,
-            backdrop_rgb: rgb,
-            backdrop_size: size,
-            frost: HashMap::new(),
-        });
+    /// `MidiHandler::missing`.
+    pub fn set_midi_missing(&mut self, missing: bool) {
+        self.no_midi.set(missing);
+    }
+
+    /// Open the page that stands `page`th in `Panel::pages`.
+    pub fn show_page(&mut self, page: usize) {
+        self.panel.open(page);
+    }
+
+    pub fn show_sky(&mut self, on: bool) {
+        self.sky = on;
+    }
+
+    /// Start as `file` says, and keep later choices in it.
+    pub fn remember_in(&mut self, file: Option<PathBuf>) {
+        if let Some(on) = file.as_deref().and_then(settings::sky) {
+            self.sky = on;
+        }
+        self.settings = file;
+    }
+
+    /// Paint the plate at the window's size: at once the first time, and
+    /// after a resize as soon as the size has settled.
+    fn fit_plate(&mut self, ctx: &egui::Context) {
+        let screen = ctx.screen_rect().size().max(vec2(320.0, 240.0));
+        let size = [screen.x as usize, screen.y as usize];
+        if let Some(plate) = &self.plate {
+            if (0..2).all(|i| plate.size[i].abs_diff(size[i]) <= 8) {
+                return;
+            }
+            self.size_stable_frames = if self.pending_size == size {
+                self.size_stable_frames + 1
+            } else {
+                0
+            };
+            self.pending_size = size;
+            if self.size_stable_frames < 12 {
+                ctx.request_repaint();
+                return;
+            }
+        }
+        self.plate = Some(Plate::paint(ctx, size));
+    }
+
+    /// The song on the plate. (Keys on the computer play nothing here.)
+    fn show_surface(&mut self, ctx: &egui::Context) {
+        let plate = self.plate.as_ref().map(|plate| plate.texture.id());
+        let Some(page) = &mut self.surface else { return };
+        page.keep_up();
+        let bare = egui::CentralPanel::default().frame(egui::Frame::NONE);
+        bare.show(ctx, |ui| page.show(ui, plate));
+        let finger = page.finger();
+        self.press(finger);
     }
 
     pub fn update(&mut self, ctx: &egui::Context) {
@@ -730,6 +628,17 @@ impl SynthUI {
             // terminal otherwise leave key events with the terminal
             // until the window is clicked — "the keys don't work"
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            // On Linux nobody says how much the desktop's bars take. (On
+            // Windows main.rs asks before there is a window, and macOS fits it
+            // in above the Dock by itself)
+            let screen = ctx.input(|i| i.viewport().monitor_size);
+            if let Some(screen) = screen.filter(|_| cfg!(target_os = "linux")) {
+                let free = Rect::from_min_size(Pos2::ZERO, screen - vec2(0.0, 56.0));
+                let size = opening(free).size();
+                if size != Vec2::from(WINDOW) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+            }
             self.theme_applied = true;
         }
         // A minimized window needs no textures, shader passes or panel layout.
@@ -738,13 +647,40 @@ impl SynthUI {
             self.release_window_notes();
             return;
         }
-        self.ensure_textures(ctx);
+        self.fit_plate(ctx);
+        if self.surface.is_some() {
+            return self.show_surface(ctx);
+        }
+        let sky = self.sky && self.can_draw_sky;
 
         // A display refresh never waits for an audio buffer. Retain the
         // previous snapshot when audio owns the engine; controls and notes
         // still use their normal write path when the player interacts.
-        if let Some(vm) = self.voice_manager.try_lock() {
+        let mut program = None;
+        if let Some(mut vm) = self.voice_manager.try_lock() {
+            let before = self.display.params;
+            program = vm.program.take().map(|(place, set)| (place, set, before));
             self.display.capture(&vm);
+            // (`--watch` brings an engine whose tracks may have other numbers)
+            if vm.keys_offers() != self.offers {
+                self.offers = vm.keys_offers().to_vec();
+            }
+            // (and with a new text the song may start somewhere else)
+            if vm.song_sets != self.song_sets {
+                self.song_sets = vm.song_sets.clone();
+                self.engine.look_where_the_song_starts(&vm);
+            }
+            *self.engine.shown.lock() = vm.as_played();
+        }
+        if let Some((place, set, before)) = program {
+            self.follow_program(place, set, before);
+        }
+        if self.no_sound.now {
+            self.display.hush();
+            // (a key that is held in this window still goes down)
+            for &note in self.pressed_keys.values().chain(&self.active_mouse_note) {
+                self.display.notes[note as usize] = true;
+            }
         }
         // Delayed repaints make egui's stable_dt use its 60 Hz prediction.
         // Use elapsed time so metering and fades keep their duration at 10/30 Hz.
@@ -754,93 +690,9 @@ impl SynthUI {
         // once-a-second look for MIDI keyboards, does not nudge it
         let drift = if since < 0.15 { dt } else { 0.0 };
 
-        // Pull the engine's canonical parameter values so the controls follow
-        // song automation (and any other source) live
         {
             let p = self.display.params;
-            self.volume = p.volume;
-            self.waveform = p.waveform;
-            self.attack = p.attack;
-            self.decay = p.decay;
-            self.sustain = p.sustain;
-            self.release = p.release;
-            self.filter_cutoff = p.cutoff;
-            self.filter_resonance = p.resonance;
-            self.filter_drive = p.drive;
-            self.filter_saturation = p.saturation;
-            self.hpf_cutoff = p.hpf_cutoff;
-            self.fuzz = p.fuzz;
-            self.noise = p.noise;
-            self.spring = p.spring;
-            self.echo = p.echo;
-            self.echo_time = p.echo_time;
-            self.echo_feedback = p.echo_feedback;
-            self.glide = p.glide;
-            self.sub = p.sub;
-            self.osc2_wave = p.osc2_wave;
-            self.osc2_pitch = p.osc2_pitch;
-            self.osc2_level = p.osc2_level;
-            self.osc3_wave = p.osc3_wave;
-            self.osc3_pitch = p.osc3_pitch;
-            self.osc3_level = p.osc3_level;
-            self.circuit = p.circuit;
-            self.key_track = p.key_track;
-            self.osc_fm = p.osc_fm;
-            self.sync = p.sync;
-            self.ring = p.ring;
-            self.pulse_width = p.pulse_width;
-            self.lfo_rate = p.lfo_rate;
-            self.lfo_shape = p.lfo_shape;
-            self.lfo_pitch = p.lfo_pitch;
-            self.lfo_filter = p.lfo_filter;
-            self.lfo_pwm = p.lfo_pwm;
-            self.detune = p.detune;
-            self.fenv_amount = p.filter_env_amount;
-            self.fenv_attack = p.filter_attack;
-            self.fenv_decay = p.filter_decay;
-            self.fenv_sustain = p.filter_sustain;
-            self.fenv_release = p.filter_release;
-            self.reverb_decay = p.reverb_decay;
-            self.reverb_wet = p.reverb_wet;
-            self.chorus_mode = p.chorus_mode;
-            self.chorus_rate = p.chorus_rate;
-            self.chorus_depth = p.chorus_depth;
-            self.tape_wow = p.tape_wow;
-            self.tape_flutter = p.tape_flutter;
-            self.tape_drive = p.tape_drive;
-            self.tape_age = p.tape_age;
-            self.comp_in = p.comp_in >= 1.0;
-            self.comp_threshold = p.comp_threshold;
-            self.comp_ratio = Param::CompRatio.switch_index(p.comp_ratio) as usize;
-            self.comp_attack = p.comp_attack as usize;
-            self.comp_release = p.comp_release as usize;
-            self.comp_makeup = p.comp_makeup;
-            self.comp_mix = p.comp_mix;
-            self.comp_sc_hpf = p.comp_sc_hpf;
-            self.bd_level = p.bd_level;
-            self.bd_tune = p.bd_tune;
-            self.bd_attack = p.bd_attack;
-            self.bd_decay = p.bd_decay;
-            self.bd_sweep = p.bd_sweep;
-            self.bd_drive = p.bd_drive;
-            self.sd_level = p.sd_level;
-            self.sd_tune = p.sd_tune;
-            self.sd_tone = p.sd_tone;
-            self.sd_snappy = p.sd_snappy;
-            self.sd_decay = p.sd_decay;
-            self.rs_level = p.rs_level;
-            self.rs_tune = p.rs_tune;
-            self.cp_level = p.cp_level;
-            self.cp_decay = p.cp_decay;
-            self.hh_level = p.hh_level;
-            self.hh_tune = p.hh_tune;
-            self.hh_metal = p.hh_metal;
-            self.ch_decay = p.ch_decay;
-            self.oh_decay = p.oh_decay;
-            self.dr_drive = p.dr_drive;
-            self.dr_kit = p.dr_kit;
             self.current_octave = p.ui_octave.round() as i32;
-            self.notes_active = self.display.notes.iter().any(|&held| held);
 
             // The sky listens, slowly: loudness and filter openness ease in
             // over seconds, and cloud drift accelerates as an integral so
@@ -872,7 +724,7 @@ impl SynthUI {
         // immediately and the `Doorbell` reports the engine; only what is
         // still in motion asks for another frame here.
         let moving = self.display.sounding()
-            || self.mood_energy > 0.01
+            || (sky && self.mood_energy > 0.01)
             || self.display.comp_gr > 0.05
             || self.comp_needle.abs() > 0.05
             || self.ghost_flash > 0.01;
@@ -884,29 +736,14 @@ impl SynthUI {
         self.sky_time += drift;
         let time = self.sky_time;
 
-        // Backdrop on the panels' shared layer, before they run: the WGSL
-        // sky when the GPU pipeline is live, the baked image otherwise.
-        // Glass panes paint here too, from last frame's rects, so they are
-        // always under the controls.
-        if GPU_ON.load(AtomicOrdering::Relaxed) {
+        // Behind everything: the sky, or the plate
+        let behind = ctx.layer_painter(egui::LayerId::background());
+        if sky {
             let mood = [self.mood_energy, self.mood_bright, self.sky_phase];
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            painter.add(aurora_gpu::sky_shape(ctx.screen_rect(), time, mood));
-            let mut rects = GLASS_RECTS.lock();
-            for (i, rect) in rects.drain(..).enumerate() {
-                let slot = (i as u32 + 1) % 64;
-                painter.add(aurora_gpu::glass_shape(
-                    rect,
-                    ctx.screen_rect(),
-                    time,
-                    12.0,
-                    mood,
-                    slot,
-                ));
-            }
-        } else if let Some(tex) = &self.textures {
-            ctx.layer_painter(egui::LayerId::background()).image(
-                tex.backdrop.id(),
+            behind.add(aurora_gpu::sky_shape(ctx.screen_rect(), time, mood));
+        } else if let Some(plate) = &self.plate {
+            behind.image(
+                plate.texture.id(),
                 ctx.screen_rect(),
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
@@ -916,15 +753,19 @@ impl SynthUI {
         self.handle_keyboard_input(ctx);
 
         egui::TopBottomPanel::top("header")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                left: 86,
-                right: 20,
-                top: 12,
-                bottom: 10,
-            }))
+            .exact_height(58.0)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE)
             .show(ctx, |ui| self.draw_header(ui));
 
+        let keys = if self.offers.is_empty() {
+            0.0
+        } else {
+            sounds::HEIGHT + 8.0
+        };
+        let long = key_height(ctx.screen_rect().height());
         egui::TopBottomPanel::bottom("keyboard")
+            .exact_height(keys + long + 19.0) // with the margins below
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
                 left: 20,
                 right: 20,
@@ -937,6 +778,13 @@ impl SynthUI {
                 let screen = ui.ctx().screen_rect();
                 let painter = ui.painter().with_clip_rect(screen);
                 let bg_idx = painter.add(Shape::Noop);
+                if !self.offers.is_empty() {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    if let Some(channel) = sounds::row(ui, &self.offers, self.display.keys) {
+                        self.voice_manager.lock().play_keys_on(channel);
+                        self.display.keys = channel;
+                    }
+                }
                 self.draw_keyboard(ui);
                 let core = ui.min_rect();
                 let shelf = Rect::from_min_max(
@@ -946,1186 +794,187 @@ impl SynthUI {
                 painter.set(bg_idx, Shape::Vec(rail_shapes(shelf)));
             });
 
-        let mut tex = self.textures.take();
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-                left: 20,
-                right: 20,
-                top: 8,
-                bottom: 8,
-            }))
+            .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                if let Some(page) = self.tuner.as_mut().filter(|_| self.tuner_open) {
-                    page.show(ui);
+                let page = ui.max_rect().shrink2(vec2(24.0, 10.0));
+                if let (true, Some(plate)) = (sky, &self.plate) {
+                    // The page stands on a sheet of the plate, with the sky
+                    // around it
+                    let sheet = page.expand2(vec2(12.0, 4.0));
+                    let screen = ctx.screen_rect();
+                    let on_plate = |at: Pos2| ((at - screen.min) / screen.size()).to_pos2();
+                    let part = Rect::from_min_max(on_plate(sheet.min), on_plate(sheet.max));
+                    let round = CornerRadius::same(12);
+                    let sheet = RectShape::filled(sheet, round, Color32::WHITE);
+                    ui.painter()
+                        .add(sheet.with_texture(plate.texture.id(), part));
+                }
+                if let Some(notes) = self.tuner.as_mut().filter(|_| self.tuner_open) {
+                    notes.show(&mut ui.new_child(egui::UiBuilder::new().max_rect(page)));
                     return;
                 }
-                let room = ui.available_height();
-                let page = egui::ScrollArea::both().drag_to_scroll(false);
-                page.show(ui, |ui| {
-                    let bottom = ui.cursor().top() + room;
-                    ui.spacing_mut().item_spacing = vec2(11.0, 7.0);
-                    self.draw_preset_strip(ui);
-                    let top = egui::Layout::left_to_right(egui::Align::TOP);
-                    let full = ui.available_width();
-                    self.draw_oscillator_card(ui, tex.as_mut(), Some(full));
-                    ui.with_layout(top, |ui| {
-                        self.draw_envelope_card(ui, tex.as_mut(), None);
-                        self.draw_filter_card(ui, tex.as_mut(), None);
-                        let rest = ui.available_width();
-                        self.draw_filter_env_card(ui, tex.as_mut(), Some(rest));
-                    });
-                    ui.with_layout(top, |ui| {
-                        self.draw_lfo_card(ui, tex.as_mut(), None);
-                        let rest = ui.available_width();
-                        self.draw_effects_card(ui, tex.as_mut(), Some(rest));
-                    });
-                    self.draw_rhythm_card(ui, tex.as_mut(), Some(full));
-                    // The master section: the bus compressor beside the output
-                    // it feeds, as on the console's centre section
-                    ui.with_layout(top, |ui| {
-                        self.draw_mix_bus_card(ui, tex.as_mut(), None);
-                        self.draw_scope(ui, bottom);
-                    });
-                });
+                let sound = Sound {
+                    scope: &self.display.scope[..self.display.scope_len],
+                    sample_rate: self.display.sample_rate,
+                    drums: self.display.drums,
+                    needle: self.comp_needle,
+                };
+                self.panel.show(ui, page, Some(&sound));
             });
-        self.textures = tex;
     }
 
-    /// Preset strip, in the spirit of the Minitmoog's preset panel
-    /// (US 3,981,218): one click retunes every functional block at once.
-    /// Patches apply live, so you can morph a held chord between them.
-    fn draw_preset_strip(&mut self, ui: &mut egui::Ui) {
-        let height = 26.0;
-        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let painter = ui.painter().clone();
-        painter.rect_filled(bar, CornerRadius::same(8), INSET);
-
-        painter.text(
-            pos2(bar.left() + 12.0, bar.center().y),
+    /// The rail: the name, the pages, the patch, and the octave.
+    fn draw_header(&mut self, ui: &mut egui::Ui) {
+        let rail = ui.max_rect();
+        ui.painter().extend(rail_shapes(rail));
+        // macOS draws the window's three buttons in the left corner
+        let left = if cfg!(target_os = "macos") {
+            86.0
+        } else {
+            24.0
+        };
+        let name = ui.painter().text(
+            pos2(rail.left() + left, rail.center().y),
             Align2::LEFT_CENTER,
-            tracked("patch"),
-            FontId::proportional(9.0),
-            TXT_LOW,
+            "Patina",
+            FontId::proportional(24.0),
+            TOUCH_TXT,
         );
+        let mut corner = pos2(name.right() + 16.0, rail.top() + 6.0);
+        // In the smallest window seven tabs take no more than five do
+        let count = (self.panel.count() + self.tuner.is_some() as usize) as f32;
+        let width = ((rail.width() - 750.0) / count).clamp(400.0 / count, 110.0);
+        corner.x += self.panel.tabs(ui, corner, width, &mut self.tuner_open);
+        if let Some(notes) = &mut self.tuner {
+            notes.keep_up(); // the tab shows its notes while it is closed
+            self.tuner_open |= tuner_tab(ui, corner, width, notes, self.tuner_open);
+            corner.x += width;
+        }
+        let tabs = corner.x;
 
-        // As many factory names as fit; the others are in the menu with the
-        // player's own patches, under the name of the current one if it is
-        // not on the strip
-        let cell_w = |name: &str| 22.0 + name.chars().count() as f32 * 7.2;
-        let save_w = 54.0;
-        let end = bar.right() - save_w - 11.0;
-        let fitting = |menu_w: f32| {
-            let mut x = bar.left() + 72.0;
-            let fits = |(name, _): &&(&str, &str)| {
-                x += cell_w(name) + 5.0;
-                x <= end - menu_w
-            };
-            crate::patch::FACTORY.iter().take_while(fits).count()
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        let right = Rect::from_min_max(pos2(tabs, rail.top()), rail.max - vec2(24.0, 0.0));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(layout));
+        let ui = &mut ui;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if step_button(ui, "+")
+            .on_hover_text("octave up · arrow-up or +")
+            .clicked()
+        {
+            self.shift_octave(1);
+        }
+        let octave = format!("Octave {}", self.current_octave);
+        ui.label(RichText::new(octave).size(13.5).color(TXT))
+            .on_hover_text("octave · arrow keys or + / -");
+        if step_button(ui, "-")
+            .on_hover_text("octave down · arrow-down or -")
+            .clicked()
+        {
+            self.shift_octave(-1);
+        }
+        ui.add_space(4.0);
+        self.panel.volume(ui);
+        ui.add_space(8.0);
+        let word = |word: &str, on: bool| {
+            let color = if on { TOUCH } else { TXT_MID };
+            egui::Button::new(RichText::new(word).size(13.5).color(color)).frame(false)
         };
-        let mut menu_name = "more".to_string();
-        let mut shown = fitting(cell_w(&menu_name) + 14.0);
-        let on_strip = |n: usize| {
-            let mut names = crate::patch::FACTORY[..n].iter();
-            names.any(|(name, text)| self.is_chosen(name, text))
-        };
-        if let Some(patch) = self.patch.as_ref().filter(|_| !on_strip(shown)) {
-            menu_name = patch.name.chars().take(20).collect(); // a file name can be long
-            shown = fitting(cell_w(&menu_name) + 14.0);
-        }
-
-        let mut x = bar.left() + 72.0;
-        for (i, (name, text)) in crate::patch::FACTORY[..shown].iter().enumerate() {
-            let w = cell_w(name);
-            let cell = Rect::from_min_size(pos2(x, bar.top() + 4.0), vec2(w, height - 8.0));
-            let response = ui.interact(cell, ui.id().with(("preset", i)), Sense::click());
-            // Lit: what you hear is this patch. Outlined: it began as this
-            // patch and something moved since; a click brings it back.
-            let current = self.is_chosen(name, text);
-            let selected = current && self.patch_untouched();
-            let changed = current && !selected;
-            if response.clicked() && !selected {
-                self.select_patch(name, text);
-            }
-            if selected {
-                gloss_fill(&painter, cell, 6.0);
-            } else if changed {
-                painter.rect_stroke(
-                    cell,
-                    CornerRadius::same(6),
-                    Stroke::new(1.0_f32, TOUCH),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            // The strip is a dark inset: its names use the well palette,
-            // like every other selector on the panel
-            let color = if selected {
-                TOUCH_INK
-            } else if changed || response.hovered() {
-                WELL_TXT_HOVER
-            } else {
-                WELL_TXT
-            };
-            painter.text(
-                cell.center(),
-                Align2::CENTER_CENTER,
-                *name,
-                FontId::proportional(10.5),
-                color,
-            );
-            if changed {
-                response.on_hover_text("changed since you chose it · click to go back");
-            }
-            x += w + 5.0;
-        }
-
-        self.draw_patch_menu(ui, bar, end, &menu_name, shown);
-
-        // SAVE: snapshot the current knobs to user-N.patch
-        let cell = Rect::from_min_size(
-            pos2(bar.right() - save_w - 6.0, bar.top() + 4.0),
-            vec2(save_w, height - 8.0),
-        );
-        let response = ui.interact(cell, ui.id().with("preset-save"), Sense::click());
-        if response.clicked() {
-            let params = self.voice_manager.lock().params;
-            self.save_error = None;
-            let dir = crate::patch::dir();
-            match crate::patch::save_user_patch(&dir, &params) {
-                Ok(name) => {
-                    self.patch = Some(Chosen {
-                        name,
-                        text: crate::patch::serialize(&params),
-                        set: params,
-                    })
-                }
-                Err(e) => self.save_error = Some(format!("Not saved in {}: {e}", dir.display())),
+        if self.can_draw_sky
+            && ui
+                .add(word("Sky", self.sky))
+                .on_hover_text("a living sky behind the panel")
+                .clicked()
+        {
+            self.sky = !self.sky;
+            if let Some(file) = &self.settings {
+                // Where nothing can be written, the choice lasts as long as
+                // the window
+                let _ = settings::save_sky(file, self.sky);
             }
         }
+        let failed = self.save_error.is_some();
+        let save = ui.add(word(if failed { "Not saved" } else { "Save" }, failed));
+        if save.clicked() {
+            self.save_patch();
+        }
+        // A failed save is in sight until the next one works, or a click on it
+        let at = pos2(save.rect.right(), rail.bottom() + 8.0);
         if let Some(error) = &self.save_error {
-            // In sight until the next save works, or a click on it
-            let seen = egui::Area::new(ui.id().with("not-saved"))
-                .order(egui::Order::Foreground)
-                .pivot(Align2::RIGHT_TOP)
-                .fixed_pos(cell.right_bottom() + vec2(0.0, 8.0))
-                .show(ui.ctx(), |ui| {
-                    egui::Frame::popup(ui.style())
-                        .show(ui, |ui| ui.add(egui::Label::new(error).sense(Sense::click())))
-                        .inner
-                })
-                .inner;
-            if seen.clicked() {
+            if note(ui, at, error) {
                 self.save_error = None;
             }
+        } else if self.no_sound.said {
+            self.no_sound.said = !note(ui, at, NO_SOUND);
+        } else if self.no_midi.said {
+            self.no_midi.said = !note(ui, at, NO_MIDI);
         }
-        let color = if response.hovered() { TOUCH_HI } else { TOUCH };
-        painter.rect_stroke(
-            cell,
-            CornerRadius::same(6),
-            Stroke::new(1.0_f32, color),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(
-            cell.center(),
-            Align2::CENTER_CENTER,
-            tracked(if self.save_error.is_some() {
-                "failed"
-            } else {
-                "save"
-            }),
-            FontId::proportional(9.5),
-            color,
-        );
-
-        painter.rect_stroke(
-            bar,
-            CornerRadius::same(8),
-            Stroke::new(1.0_f32, HAIRLINE),
-            egui::StrokeKind::Inside,
-        );
+        ui.add_space(4.0);
+        let end = ui.cursor().right();
+        let start = (tabs + 8.0).max(end - 300.0);
+        let browser = Rect::from_x_y_ranges(start..=end, rail.top() + 12.0..=rail.bottom() - 12.0);
+        self.draw_patches(ui, browser);
     }
 
-    /// The patches that are not on the strip: factory names past the first
-    /// `shown`, then the player's own and whatever else is in patches/.
-    fn draw_patch_menu(
-        &mut self,
-        ui: &mut egui::Ui,
-        bar: Rect,
-        end: f32,
-        name: &str,
-        shown: usize,
-    ) {
-        let w = 36.0 + name.chars().count() as f32 * 7.2;
-        let cell = Rect::from_min_max(
-            pos2(end - w, bar.top() + 4.0),
-            pos2(end, bar.bottom() - 4.0),
-        );
-        let popup = ui.id().with("patch-menu");
-        let response = ui.interact(cell, popup.with("button"), Sense::click());
-        let on_strip = crate::patch::FACTORY[..shown]
-            .iter()
-            .any(|(name, text)| self.is_chosen(name, text));
-        let current = self.patch.is_some() && !on_strip;
-        let selected = current && self.patch_untouched();
-        let painter = ui.painter();
-        if selected {
-            gloss_fill(painter, cell, 6.0);
-        } else {
-            let edge = if current { TOUCH } else { WELL_LINE };
-            painter.rect_stroke(
-                cell,
-                CornerRadius::same(6),
-                Stroke::new(1.0_f32, edge),
-                egui::StrokeKind::Inside,
-            );
+    /// Keep the knobs as they stand as patches/user-N.patch.
+    fn save_patch(&mut self) {
+        let params = self.voice_manager.lock().as_played();
+        self.save_error = None;
+        let dir = crate::patch::dir();
+        match crate::patch::save_user_patch(&dir, &params) {
+            Ok(name) => {
+                self.patch = Some(Chosen {
+                    name,
+                    text: crate::patch::serialize(&params),
+                    set: params,
+                })
+            }
+            Err(e) => self.save_error = Some(format!("Not saved in {}: {e}", dir.display())),
         }
-        let color = if selected { TOUCH_INK } else { WELL_TXT_HOVER };
-        painter.text(
-            pos2(cell.left() + 11.0, cell.center().y),
-            Align2::LEFT_CENTER,
-            name,
-            FontId::proportional(10.5),
-            color,
-        );
-        let tip = pos2(cell.right() - 13.0, cell.center().y + 2.0);
-        painter.add(Shape::convex_polygon(
-            vec![tip + vec2(-4.0, -4.0), tip + vec2(4.0, -4.0), tip],
-            color,
-            Stroke::NONE,
-        ));
-        if response.clicked() {
-            self.saved = crate::patch::saved_patches(&crate::patch::dir());
-            ui.memory_mut(|m| m.toggle_popup(popup));
-        }
+    }
 
-        let mut pick = None;
-        let close = egui::PopupCloseBehavior::CloseOnClick;
-        egui::popup_below_widget(ui, popup, &response, close, |ui| {
-            ui.set_min_width(170.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            egui::ScrollArea::vertical()
-                .max_height(420.0)
-                .show(ui, |ui| {
-                    let factory = crate::patch::FACTORY[shown..].iter().copied();
-                    let saved = self.saved.iter().map(|(n, t)| (n.as_str(), t.as_str()));
-                    for (name, text) in factory.chain(saved) {
-                        let on = self.is_chosen(name, text);
-                        let ink = if on { CYAN_BRIGHT } else { TXT };
-                        if ui
-                            .selectable_label(on, RichText::new(name).color(ink))
-                            .clicked()
-                        {
-                            pick = Some((name.to_string(), text.to_string()));
-                        }
-                    }
-                });
-        });
+    /// Every patch for the shelf: its name, its text and its family. The
+    /// factory's, the player's own, and what somebody changed and left.
+    fn patches(&self) -> Vec<(Cow<'_, str>, &str, &'static str)> {
+        let factory = crate::patch::FACTORY.iter();
+        let factory = factory.map(|&(name, text)| (Cow::Borrowed(name), text, "sounds"));
+        let saved = self.saved.iter();
+        let saved = saved.map(|(name, text)| (Cow::Borrowed(&name[..]), &text[..], "yours"));
+        let mut all: Vec<(Cow<str>, &str, &'static str)> = factory.chain(saved).collect();
+        for (began, text) in &self.kept {
+            let at = all.iter().rposition(|(name, ..)| name == began);
+            let family = at.map_or("yours", |at| all[at].2);
+            let place = at.map_or(all.len(), |at| at + 1);
+            all.insert(place, (shelf::yours(began).into(), &text[..], family));
+        }
+        all
+    }
+
+    fn draw_patches(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let all = self.patches();
+        let about = "";
+        let sounds: Vec<shelf::Sound> = all
+            .iter()
+            .map(|(name, _, family)| shelf::Sound {
+                name,
+                family,
+                about,
+            })
+            .collect();
+        let chosen = all
+            .iter()
+            .position(|(name, text, _)| self.is_chosen(name, text));
+        let name = self.patch.as_ref().map(|patch| &patch.name[..]);
+        let changed = name.is_some() && !self.patch_untouched();
+        let touched = shelf::row(ui, rect, &sounds, chosen, name, changed);
+        let pick = touched.picked.map(|i| &all[i]);
+        let pick = pick.map(|(name, text, _)| (name.to_string(), text.to_string()));
+        if touched.used {
+            self.saved = crate::patch::saved_patches(&crate::patch::dir());
+        }
         if let Some((name, text)) = pick {
             self.select_patch(&name, &text);
         }
-    }
-
-    /// Wordmark on the walnut top rail, octave stepper right.
-    fn draw_header(&mut self, ui: &mut egui::Ui) {
-        let bg_idx = ui
-            .painter()
-            .with_clip_rect(ui.ctx().screen_rect())
-            .add(Shape::Noop);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(tracked("Patina"))
-                    .size(14.0)
-                    .strong()
-                    .color(Color32::from_rgb(0xe8, 0xf2, 0xf5)),
-            );
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if step_button(ui, "+")
-                    .on_hover_text("octave up · arrow-up or +")
-                    .clicked()
-                {
-                    self.shift_octave(1);
-                }
-                let (chip, chip_resp) = ui.allocate_exact_size(vec2(58.0, 24.0), Sense::hover());
-                chip_resp.on_hover_text("octave · arrow keys or + / -");
-                let painter = ui.painter();
-                painter.rect_filled(chip, CornerRadius::same(6), INSET);
-                painter.rect_stroke(
-                    chip,
-                    CornerRadius::same(6),
-                    Stroke::new(1.0_f32, WELL_LINE),
-                    egui::StrokeKind::Inside,
-                );
-                painter.text(
-                    chip.center(),
-                    Align2::CENTER_CENTER,
-                    format!("OCT {}", self.current_octave),
-                    FontId::monospace(10.5),
-                    CYAN,
-                );
-                if step_button(ui, "-")
-                    .on_hover_text("octave down · arrow-down or -")
-                    .clicked()
-                {
-                    self.shift_octave(-1);
-                }
-                if self.tuner.is_some() {
-                    ui.add_space(6.0);
-                    if tuner_button(ui, self.tuner_open).clicked() {
-                        self.tuner_open = !self.tuner_open;
-                    }
-                }
-                if !self.offers.is_empty() {
-                    if let Some(channel) = sounds::row(ui, &self.offers, self.display.keys) {
-                        self.voice_manager.lock().play_keys_on(channel);
-                        self.display.keys = channel;
-                    }
-                }
-            });
-        });
-        ui.add_space(10.0);
-        let screen = ui.ctx().screen_rect();
-        let core = ui.min_rect().expand2(vec2(0.0, 12.0));
-        let rail = Rect::from_min_max(
-            pos2(screen.left(), screen.top()),
-            pos2(screen.right(), core.bottom()),
-        );
-        ui.painter()
-            .with_clip_rect(screen)
-            .set(bg_idx, Shape::Vec(rail_shapes(rail)));
-    }
-
-    fn draw_oscillator_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Oscillator", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(legend("osc 1"));
-                ui.vertical(|ui| {
-                    ui.add_space(10.0);
-                    if waveform_selector(ui, "osc1wave", &mut self.waveform) {
-                        Param::WaveformSel
-                            .apply(&mut self.voice_manager.lock(), self.waveform as u8 as f32);
-                    }
-                });
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Level",
-                    Param::Volume,
-                    &mut self.volume,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Detune",
-                    Param::Detune,
-                    &mut self.detune,
-                    |v| format!("{:.0} ct", v),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Sub",
-                    Param::SubLevel,
-                    &mut self.sub,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Noise",
-                    Param::NoiseLevel,
-                    &mut self.noise,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Width",
-                    Param::PulseWidth,
-                    &mut self.pulse_width,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Glide",
-                    Param::Glide,
-                    &mut self.glide,
-                    |v| {
-                        if v < 0.001 {
-                            "off".into()
-                        } else {
-                            fmt_time(v)
-                        }
-                    },
-                );
-                // How many cards each note claims, how far apart they tune,
-                // and how wide the cards fan across the field. These read
-                // the engine snapshot directly: no copy of them to keep.
-                ui.add_space(28.0);
-                let p = self.display.params;
-                let (mut unison, mut unison_detune, mut spread) =
-                    (p.unison, p.unison_detune, p.spread);
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Unison",
-                    Param::Unison,
-                    &mut unison,
-                    |v| {
-                        if v < 1.5 {
-                            "off".into()
-                        } else {
-                            format!("{v:.0} cards")
-                        }
-                    },
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Spread",
-                    Param::UnisonDetune,
-                    &mut unison_detune,
-                    |v| format!("{v:.0} ct"),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Stereo",
-                    Param::Spread,
-                    &mut spread,
-                    fmt_pct,
-                );
-            });
-            // The other two oscillator sections: a voice is three
-            // independent oscillators (waveform / interval / level each),
-            // not three clones
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                for which in 1..=2usize {
-                    ui.label(legend(if which == 1 { "osc 2" } else { "osc 3" }));
-                    let (wave, pitch, level) = if which == 1 {
-                        (
-                            &mut self.osc2_wave,
-                            &mut self.osc2_pitch,
-                            &mut self.osc2_level,
-                        )
-                    } else {
-                        (
-                            &mut self.osc3_wave,
-                            &mut self.osc3_pitch,
-                            &mut self.osc3_level,
-                        )
-                    };
-                    let id = if which == 1 { "osc2wave" } else { "osc3wave" };
-                    ui.vertical(|ui| {
-                        ui.add_space(10.0);
-                        if waveform_selector(ui, id, wave) {
-                            let p = if which == 1 {
-                                Param::Osc2Wave
-                            } else {
-                                Param::Osc3Wave
-                            };
-                            p.apply(&mut self.voice_manager.lock(), *wave as u8 as f32);
-                        }
-                    });
-                    let (p_level, p_pitch) = if which == 1 {
-                        (Param::Osc2Level, Param::Osc2Pitch)
-                    } else {
-                        (Param::Osc3Level, Param::Osc3Pitch)
-                    };
-                    param_knob(ui, &self.voice_manager, "Level", p_level, level, fmt_pct);
-                    param_knob(ui, &self.voice_manager, "Pitch", p_pitch, pitch, |v| {
-                        format!("{v:+.0} st")
-                    });
-                    if which == 1 {
-                        ui.add_space(10.0);
-                    }
-                }
-                ui.add_space(10.0);
-                ui.label(legend("circuit"));
-                let circ_sel = match self.circuit {
-                    CircuitModel::Moog => 0,
-                    CircuitModel::Arp => 1,
-                    CircuitModel::Digital => 2,
-                };
-                if let Some(i) = segmented(ui, "circuit", &["MOOG", "ARP", "DIGI"], circ_sel) {
-                    self.circuit = CircuitModel::from_value(i as f32);
-                    Param::CircuitSel.apply(&mut self.voice_manager.lock(), i as f32);
-                }
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "FM",
-                    Param::OscFm,
-                    &mut self.osc_fm,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Ring",
-                    Param::RingAmount,
-                    &mut self.ring,
-                    fmt_pct,
-                );
-                if let Some(i) =
-                    segmented(ui, "sync", &["FREE", "SYNC"], if self.sync { 1 } else { 0 })
-                {
-                    self.sync = i == 1;
-                    Param::SyncSel.apply(&mut self.voice_manager.lock(), i as f32);
-                }
-            });
-        });
-    }
-
-    fn draw_envelope_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Envelope", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Attack",
-                    Param::Attack,
-                    &mut self.attack,
-                    fmt_time,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Decay",
-                    Param::Decay,
-                    &mut self.decay,
-                    fmt_time,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Sustain",
-                    Param::Sustain,
-                    &mut self.sustain,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Release",
-                    Param::Release,
-                    &mut self.release,
-                    fmt_time,
-                );
-            });
-        });
-    }
-
-    fn draw_filter_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Filter", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Cutoff",
-                    Param::Cutoff,
-                    &mut self.filter_cutoff,
-                    fmt_hz,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Reso",
-                    Param::Resonance,
-                    &mut self.filter_resonance,
-                    fmt_x,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Drive",
-                    Param::Drive,
-                    &mut self.filter_drive,
-                    fmt_x,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Shape",
-                    Param::Saturation,
-                    &mut self.filter_saturation,
-                    fmt_x,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Hi-Pass",
-                    Param::HpfCutoff,
-                    &mut self.hpf_cutoff,
-                    fmt_hz,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Track",
-                    Param::KeyTrack,
-                    &mut self.key_track,
-                    fmt_pct,
-                );
-            });
-        });
-    }
-
-    fn draw_filter_env_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Filter Env", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Amount",
-                    Param::FilterEnvAmount,
-                    &mut self.fenv_amount,
-                    |v| format!("{:+.1} oct", v),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Attack",
-                    Param::FilterAttack,
-                    &mut self.fenv_attack,
-                    fmt_time,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Decay",
-                    Param::FilterDecay,
-                    &mut self.fenv_decay,
-                    fmt_time,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Sustain",
-                    Param::FilterSustain,
-                    &mut self.fenv_sustain,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Release",
-                    Param::FilterRelease,
-                    &mut self.fenv_release,
-                    fmt_time,
-                );
-            });
-        });
-    }
-
-    fn draw_lfo_card(&mut self, ui: &mut egui::Ui, tex: Option<&mut Textures>, fill: Option<f32>) {
-        card(ui, "LFO", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Rate",
-                    Param::LfoRate,
-                    &mut self.lfo_rate,
-                    |v| format!("{:.2} Hz", v),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Shape",
-                    Param::LfoShape,
-                    &mut self.lfo_shape,
-                    |v| {
-                        if v < 0.15 {
-                            "saw".into()
-                        } else if v > 0.85 {
-                            "ramp".into()
-                        } else if (0.4..=0.6).contains(&v) {
-                            "tri".into()
-                        } else {
-                            format!("{:.2}", v)
-                        }
-                    },
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Pitch",
-                    Param::LfoPitch,
-                    &mut self.lfo_pitch,
-                    |v| format!("{:.0} ct", v),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Filter",
-                    Param::LfoFilter,
-                    &mut self.lfo_filter,
-                    |v| format!("{:.2} oct", v),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "PWM",
-                    Param::LfoPwm,
-                    &mut self.lfo_pwm,
-                    fmt_pct,
-                );
-            });
-        });
-    }
-
-    fn draw_effects_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Effects", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Chorus"));
-                    ui.add_space(4.0);
-                    let modes = ["OFF", "I", "II", "III", "IV"];
-                    let selected = match self.chorus_mode {
-                        ChorusMode::Off => 0,
-                        ChorusMode::I => 1,
-                        ChorusMode::II => 2,
-                        ChorusMode::III => 3,
-                        ChorusMode::IV => 4,
-                    };
-                    if let Some(i) = segmented(ui, "chorus", &modes, selected) {
-                        self.chorus_mode = [
-                            ChorusMode::Off,
-                            ChorusMode::I,
-                            ChorusMode::II,
-                            ChorusMode::III,
-                            ChorusMode::IV,
-                        ][i];
-                        Param::ChorusModeSel.apply(&mut self.voice_manager.lock(), i as f32);
-                    }
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Rate",
-                            Param::ChorusRate,
-                            &mut self.chorus_rate,
-                            |v| format!("{:.1} Hz", v),
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Depth",
-                            Param::ChorusDepth,
-                            &mut self.chorus_depth,
-                            fmt_pct,
-                        );
-                    });
-                });
-                vseparator(ui, 150.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    ui.label(sublegend("Reverb"));
-                    ui.horizontal(|ui| {
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Decay",
-                            Param::ReverbDecay,
-                            &mut self.reverb_decay,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Mix",
-                            Param::ReverbWet,
-                            &mut self.reverb_wet,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Spring",
-                            Param::SpringWet,
-                            &mut self.spring,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Echo",
-                            Param::EchoWet,
-                            &mut self.echo,
-                            fmt_pct,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Time",
-                            Param::EchoTime,
-                            &mut self.echo_time,
-                            fmt_time,
-                        );
-                        param_knob(
-                            ui,
-                            &self.voice_manager,
-                            "Repeat",
-                            Param::EchoFeedback,
-                            &mut self.echo_feedback,
-                            fmt_pct,
-                        );
-                    });
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(sublegend("Tape"));
-                            ui.horizontal(|ui| {
-                                param_knob(
-                                    ui,
-                                    &self.voice_manager,
-                                    "Wow",
-                                    Param::TapeWow,
-                                    &mut self.tape_wow,
-                                    fmt_pct,
-                                );
-                                param_knob(
-                                    ui,
-                                    &self.voice_manager,
-                                    "Flutter",
-                                    Param::TapeFlutter,
-                                    &mut self.tape_flutter,
-                                    fmt_pct,
-                                );
-                                param_knob(
-                                    ui,
-                                    &self.voice_manager,
-                                    "Drive",
-                                    Param::TapeDrive,
-                                    &mut self.tape_drive,
-                                    fmt_pct,
-                                );
-                                param_knob(
-                                    ui,
-                                    &self.voice_manager,
-                                    "Age",
-                                    Param::TapeAge,
-                                    &mut self.tape_age,
-                                    fmt_pct,
-                                );
-                            });
-                        });
-                        vseparator(ui, 90.0);
-                        ui.vertical(|ui| {
-                            ui.label(sublegend("Fuzz"));
-                            param_knob(
-                                ui,
-                                &self.voice_manager,
-                                "Germanium",
-                                Param::FuzzAmount,
-                                &mut self.fuzz,
-                                fmt_pct,
-                            );
-                        });
-                    });
-                });
-            });
-        });
-    }
-
-    /// The mix-bus compressor (buscomp.rs): IN switch, threshold, the three
-    /// stepped switches, make-up, the parallel mix, the sidechain high-pass,
-    /// and the moving-coil gain-reduction meter the card is known by.
-    fn draw_mix_bus_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Mix Bus", tex, fill, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.add_space(22.0);
-                    if let Some(i) = segmented(ui, "comp_in", &["OUT", "IN"], self.comp_in as usize)
-                    {
-                        self.comp_in = i == 1;
-                        Param::CompIn.apply(&mut self.voice_manager.lock(), i as f32);
-                    }
-                });
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Threshold",
-                    Param::CompThreshold,
-                    &mut self.comp_threshold,
-                    |v| format!("{:.0} dB", v),
-                );
-                for (label, param, position, names) in [
-                    (
-                        "Ratio",
-                        Param::CompRatio,
-                        &mut self.comp_ratio,
-                        &["2:1", "4:1", "10:1"][..],
-                    ),
-                    (
-                        "Attack",
-                        Param::CompAttack,
-                        &mut self.comp_attack,
-                        &["0.1 ms", "0.3 ms", "1 ms", "3 ms", "10 ms", "30 ms"][..],
-                    ),
-                    (
-                        "Release",
-                        Param::CompRelease,
-                        &mut self.comp_release,
-                        &["0.1 s", "0.3 s", "0.6 s", "1.2 s", "AUTO"][..],
-                    ),
-                ] {
-                    if let Some(i) = rotary_switch(ui, label, *position, names, false) {
-                        *position = i;
-                        param.apply(&mut self.voice_manager.lock(), param.switch_value(i as f32));
-                    }
-                }
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Make-Up",
-                    Param::CompMakeup,
-                    &mut self.comp_makeup,
-                    |v| format!("+{:.1} dB", v),
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "Mix",
-                    Param::CompMix,
-                    &mut self.comp_mix,
-                    fmt_pct,
-                );
-                param_knob(
-                    ui,
-                    &self.voice_manager,
-                    "S/C HPF",
-                    Param::CompScHpf,
-                    &mut self.comp_sc_hpf,
-                    fmt_hz,
-                );
-                gr_meter(ui, self.comp_needle, self.comp_in);
-            });
-        });
-    }
-
-    /// The rhythm section: the 909 board's 21 knobs in one dense row
-    /// (voice names ride the knob labels; the pads live on the keyboard
-    /// shelf, under the right hand where the QWERTY cluster is).
-    fn draw_rhythm_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        tex: Option<&mut Textures>,
-        fill: Option<f32>,
-    ) {
-        card(ui, "Rhythm 909", tex, fill, |ui| {
-            ui.spacing_mut().item_spacing.x = 3.0;
-            // Full-word group headers; the pictographic glyphs live only
-            // on the pads by the keyboard
-            let vm = self.voice_manager.clone();
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Kick"));
-                    ui.horizontal(|ui| {
-                        param_knob_sm(ui, &vm, "Level", Param::BdLevel, &mut self.bd_level);
-                        param_knob_sm(ui, &vm, "Tune", Param::BdTune, &mut self.bd_tune);
-                        param_knob_sm(ui, &vm, "Attack", Param::BdAttack, &mut self.bd_attack);
-                        param_knob_sm(ui, &vm, "Decay", Param::BdDecay, &mut self.bd_decay);
-                        param_knob_sm(ui, &vm, "Sweep", Param::BdSweep, &mut self.bd_sweep);
-                        param_knob_sm(ui, &vm, "Drive", Param::BdDrive, &mut self.bd_drive);
-                    });
-                });
-                vseparator(ui, 74.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Snare"));
-                    ui.horizontal(|ui| {
-                        param_knob_sm(ui, &vm, "Level", Param::SdLevel, &mut self.sd_level);
-                        param_knob_sm(ui, &vm, "Tune", Param::SdTune, &mut self.sd_tune);
-                        param_knob_sm(ui, &vm, "Tone", Param::SdTone, &mut self.sd_tone);
-                        param_knob_sm(ui, &vm, "Snappy", Param::SdSnappy, &mut self.sd_snappy);
-                        param_knob_sm(ui, &vm, "Decay", Param::SdDecay, &mut self.sd_decay);
-                    });
-                });
-                vseparator(ui, 74.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Rim"));
-                    ui.horizontal(|ui| {
-                        param_knob_sm(ui, &vm, "Level", Param::RsLevel, &mut self.rs_level);
-                        param_knob_sm(ui, &vm, "Tune", Param::RsTune, &mut self.rs_tune);
-                    });
-                });
-                vseparator(ui, 74.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Clap"));
-                    ui.horizontal(|ui| {
-                        param_knob_sm(ui, &vm, "Level", Param::CpLevel, &mut self.cp_level);
-                        param_knob_sm(ui, &vm, "Decay", Param::CpDecay, &mut self.cp_decay);
-                    });
-                });
-                vseparator(ui, 74.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Hi-Hat"));
-                    ui.horizontal(|ui| {
-                        param_knob_sm(ui, &vm, "Level", Param::HhLevel, &mut self.hh_level);
-                        param_knob_sm(ui, &vm, "Tune", Param::HhTune, &mut self.hh_tune);
-                        param_knob_sm(ui, &vm, "Metal", Param::HhMetal, &mut self.hh_metal);
-                        param_knob_sm(ui, &vm, "Closed", Param::ChDecay, &mut self.ch_decay);
-                        param_knob_sm(ui, &vm, "Open", Param::OhDecay, &mut self.oh_decay);
-                    });
-                });
-                vseparator(ui, 74.0);
-                ui.vertical(|ui| {
-                    ui.label(sublegend("Bus"));
-                    param_knob_sm(ui, &vm, "Drive", Param::DrumDrive, &mut self.dr_drive);
-                });
-                if let Some(i) = rotary_switch(ui, "Kit", self.dr_kit as usize, &["909", "BREAK"], true) {
-                    self.dr_kit = i as f32;
-                    Param::DrumKit.apply(&mut vm.lock(), self.dr_kit);
-                }
-            });
-        });
-    }
-
-    /// Output oscilloscope. The one place the interface goes cyan: the
-    /// signal itself, trigger-stabilized on a rising zero crossing.
-    fn draw_scope(&self, ui: &mut egui::Ui, bottom: f32) {
-        let width = ui.available_width().max(160.0);
-        let height = (bottom - ui.cursor().top()).clamp(90.0, 170.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-        let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(10), INSET);
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(10),
-            Stroke::new(1.0_f32, HAIRLINE),
-            egui::StrokeKind::Inside,
-        );
-
-        let inner = rect.shrink2(vec2(14.0, 10.0));
-        painter.line_segment(
-            [
-                pos2(inner.left(), inner.center().y),
-                pos2(inner.right(), inner.center().y),
-            ],
-            Stroke::new(1.0_f32, WELL_LINE),
-        );
-        painter.text(
-            pos2(rect.left() + 12.0, rect.top() + 6.0),
-            Align2::LEFT_TOP,
-            tracked("out"),
-            FontId::proportional(8.5),
-            WELL_TXT,
-        );
-        if self.notes_active {
-            painter.circle_filled(pos2(rect.left() + 40.0, rect.top() + 10.5), 2.0, CYAN);
-        }
-
-        if self.sound_missing {
-            let note = "No sound output. Patina plays as soon as there is one.";
-            let at = inner.center() - vec2(0.0, 14.0);
-            painter.text(at, Align2::CENTER_CENTER, note, FontId::proportional(12.0), WELL_TXT);
-        }
-
-        let samples = &self.display.scope[..self.display.scope_len];
-        if samples.len() < 64 {
-            return;
-        }
-
-        // Trigger on the rising zero crossing with the steepest slope in
-        // the first half — locks onto the fundamental instead of whichever
-        // harmonic crosses first, so the trace holds still
-        let window = samples.len() / 2;
-        let mut start = 0;
-        let mut best_slope = 0.0f32;
-        for i in 1..window {
-            if samples[i - 1] <= 0.0 && samples[i] > 0.0 {
-                let slope = samples[i] - samples[i - 1];
-                if slope > best_slope {
-                    best_slope = slope;
-                    start = i;
-                }
-            }
-        }
-
-        // Accurate rendering: per-pixel-column min/max envelope, so no
-        // peak between columns is ever lost to subsampling, plus the mean
-        // as a crisp centre trace
-        let cols = inner.width().floor().max(32.0) as usize;
-        let y_of = |s: f32| inner.center().y - s.clamp(-1.0, 1.0) * inner.height() * 0.5;
-        let mut band = Vec::with_capacity(cols * 2);
-        let mut mean_pts = Vec::with_capacity(cols);
-        for cx in 0..cols {
-            let s0 = start + cx * window / cols;
-            let s1 = (start + (cx + 1) * window / cols).max(s0 + 1);
-            let (mut lo, mut hi, mut sum) = (f32::MAX, f32::MIN, 0.0f32);
-            for s in &samples[s0..s1.min(samples.len())] {
-                lo = lo.min(*s);
-                hi = hi.max(*s);
-                sum += *s;
-            }
-            let x = inner.left() + inner.width() * cx as f32 / (cols - 1) as f32;
-            band.push((x, y_of(hi)));
-            mean_pts.push(pos2(x, y_of(sum / (s1 - s0) as f32)));
-            // Envelope must cover at least one pixel so silence stays visible
-            let (top_y, bot_y) = (y_of(hi), y_of(lo));
-            let bot_y = if bot_y - top_y < 1.0 {
-                top_y + 1.0
-            } else {
-                bot_y
-            };
-            band.push((x, bot_y));
-        }
-        // Filled min/max envelope as a translucent band
-        let mut mesh = Mesh::default();
-        let band_color = Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 70);
-        for (i, chunk) in band.chunks_exact(2).enumerate() {
-            let ((x, ty), (_, by)) = (chunk[0], chunk[1]);
-            mesh.colored_vertex(pos2(x, ty), band_color);
-            mesh.colored_vertex(pos2(x, by), band_color);
-            if i > 0 {
-                let b = (i * 2) as u32;
-                mesh.add_triangle(b - 2, b - 1, b);
-                mesh.add_triangle(b, b - 1, b + 1);
-            }
-        }
-        painter.add(Shape::mesh(mesh));
-        painter.add(Shape::line(
-            mean_pts.clone(),
-            Stroke::new(
-                3.0_f32,
-                Color32::from_rgba_unmultiplied(0x6f, 0xe3, 0xf2, 40),
-            ),
-        ));
-        painter.add(Shape::line(mean_pts, Stroke::new(1.3_f32, CYAN)));
     }
 
     // -----------------------------------------------------------------------
@@ -2165,7 +1014,7 @@ impl SynthUI {
 
     fn draw_keyboard(&mut self, ui: &mut egui::Ui) {
         let available_width = ui.available_width();
-        let white_key_height = 94.0;
+        let white_key_height = key_height(ui.ctx().screen_rect().height());
         // The shelf is split: piano on the left, the 909 pad grid under
         // the right hand — exactly the way the QWERTY layer is arranged
         let pads_width = 300.0f32.min(available_width * 0.26);
@@ -2229,17 +1078,13 @@ impl SynthUI {
                         painter.rect_filled(
                             key_rect.expand(2.0),
                             rounding,
-                            Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, 50),
+                            TOUCH.gamma_multiply(0.20),
                         );
                     }
                     let hovered = hovered_note == Some(note) && !pressed;
                     painter.rect_filled(key_rect, rounding, if pressed { TOUCH } else { IVORY });
                     if hovered {
-                        painter.rect_filled(
-                            key_rect,
-                            rounding,
-                            Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, 34),
-                        );
+                        painter.rect_filled(key_rect, rounding, TOUCH.gamma_multiply(0.13));
                     }
                     if !pressed {
                         // Ivory sheen: light falls from the top
@@ -2248,8 +1093,8 @@ impl SynthUI {
                                 key_rect.min,
                                 pos2(key_rect.right(), key_rect.top() + 30.0),
                             ),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 60),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0),
+                            LAMPLIGHT.gamma_multiply(0.35),
+                            Color32::TRANSPARENT,
                         ));
                     }
                     let shade = Rect::from_min_max(
@@ -2270,13 +1115,9 @@ impl SynthUI {
                         painter.text(
                             pos2(key_rect.center().x, key_rect.max.y - 28.0),
                             Align2::CENTER_CENTER,
-                            format!("C{}", self.current_octave + visual_octave as i32),
-                            FontId::proportional(8.5),
-                            if pressed {
-                                TOUCH_INK
-                            } else {
-                                Color32::from_rgb(0xb8, 0xb1, 0x9e)
-                            },
+                            format!("C{}", note as i32 / 12 - 1), // as in songs: C4 is 60
+                            FontId::proportional(11.0),
+                            if pressed { TOUCH_INK } else { KEY_HINT },
                         );
                     }
                     if let Some(hint) = self.key_hint(visual_octave, key_index) {
@@ -2284,12 +1125,8 @@ impl SynthUI {
                             pos2(key_rect.center().x, key_rect.max.y - 15.0),
                             Align2::CENTER_CENTER,
                             hint,
-                            FontId::proportional(10.0),
-                            if pressed {
-                                TOUCH_INK
-                            } else {
-                                Color32::from_rgb(0xa3, 0x9c, 0x88)
-                            },
+                            FontId::proportional(12.5),
+                            if pressed { TOUCH_INK } else { KEY_HINT },
                         );
                     }
                 }
@@ -2328,11 +1165,7 @@ impl SynthUI {
                         if pressed { TOUCH_DEEP } else { EBONY },
                     );
                     if hovered {
-                        painter.rect_filled(
-                            key_rect,
-                            rounding,
-                            Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, 60),
-                        );
+                        painter.rect_filled(key_rect, rounding, TOUCH.gamma_multiply(0.24));
                     }
                     if !pressed {
                         // Glossy ebony: lit top face
@@ -2341,8 +1174,8 @@ impl SynthUI {
                                 key_rect.min + vec2(1.0, 0.0),
                                 pos2(key_rect.right() - 1.0, key_rect.top() + 16.0),
                             ),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 34),
-                            Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0),
+                            LAMPLIGHT.gamma_multiply(0.2),
+                            Color32::TRANSPARENT,
                         ));
                         let edge = Rect::from_min_max(
                             pos2(key_rect.min.x, key_rect.max.y - 4.0),
@@ -2362,8 +1195,8 @@ impl SynthUI {
                             pos2(key_rect.center().x, key_rect.max.y - 12.0),
                             Align2::CENTER_CENTER,
                             hint,
-                            FontId::proportional(9.5),
-                            if pressed { TOUCH_INK } else { TXT_LOW },
+                            FontId::proportional(12.0),
+                            if pressed { TOUCH_INK } else { WELL_TXT },
                         );
                     }
                 }
@@ -2407,15 +1240,11 @@ impl SynthUI {
                 painter.rect_filled(
                     r,
                     CornerRadius::same(5),
-                    Color32::from_rgba_unmultiplied(0x2b, 0xc6, 0xe6, (lit * 110.0) as u8),
+                    PHOSPHOR.gamma_multiply(lit * 0.43),
                 );
             }
             if hovered {
-                painter.rect_filled(
-                    r,
-                    CornerRadius::same(5),
-                    Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 14),
-                );
+                painter.rect_filled(r, CornerRadius::same(5), LAMPLIGHT.gamma_multiply(0.06));
             }
             // Lit top face, like the ebony keys
             painter.add(gradient_quad(
@@ -2423,36 +1252,40 @@ impl SynthUI {
                     r.min + vec2(1.0, 0.0),
                     pos2(r.right() - 1.0, r.top() + 12.0),
                 ),
-                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 26),
-                Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0),
+                LAMPLIGHT.gamma_multiply(0.12),
+                Color32::TRANSPARENT,
             ));
             painter.rect_stroke(
                 r,
                 CornerRadius::same(5),
-                Stroke::new(1.0_f32, if lit > 0.3 { TOUCH } else { EBONY_EDGE }),
+                Stroke::new(1.0_f32, if lit > 0.3 { PHOSPHOR } else { EBONY_EDGE }),
                 egui::StrokeKind::Inside,
             );
-            let glyph_rect = Rect::from_center_size(
-                pos2(r.center().x, r.top() + r.height() * 0.42),
-                vec2(24.0, r.height() * 0.55),
-            );
+            // On a low pad the letter stands beside the picture, not under it
+            let (glyph_at, letter_at) = if r.height() < 36.0 {
+                (r.center() - vec2(9.0, 0.0), r.center() + vec2(14.0, 0.0))
+            } else {
+                let x = r.center().x;
+                (
+                    pos2(x, r.top() + r.height() * 0.42),
+                    pos2(x, r.bottom() - 8.0),
+                )
+            };
+            let glyph_rect =
+                Rect::from_center_size(glyph_at, vec2(24.0, (r.height() * 0.55).max(18.0)));
             drum_glyph(
                 painter,
                 glyph_rect,
                 glyph,
-                if lit > 0.25 {
-                    CYAN_BRIGHT
-                } else {
-                    Color32::from_rgb(0xd8, 0xdd, 0xe2)
-                },
+                if lit > 0.25 { Color32::WHITE } else { TXT_MID },
                 ghost,
             );
             painter.text(
-                pos2(r.center().x, r.bottom() - 8.0),
+                letter_at,
                 Align2::CENTER_CENTER,
                 hint,
-                FontId::monospace(8.5),
-                if lit > 0.25 { CYAN } else { WELL_TXT },
+                FontId::proportional(11.0),
+                if lit > 0.25 { PHOSPHOR } else { WELL_TXT },
             );
             if hovered && down {
                 struck = Some(idx);
@@ -2565,7 +1398,24 @@ impl SynthUI {
         None
     }
 
+    /// Hold this key of a track, and let go of the one held before.
+    fn press(&mut self, finger: Option<(u16, u8, f32)>) {
+        let key = finger.map(|(channel, key, _)| (channel, key));
+        if key == self.finger {
+            return;
+        }
+        let mut vm = self.voice_manager.lock();
+        if let Some((channel, key)) = self.finger {
+            vm.note_off_channel(key, channel);
+        }
+        if let Some((channel, key, velocity)) = finger {
+            vm.note_on_channel(key, velocity, channel);
+        }
+        self.finger = key;
+    }
+
     fn release_window_notes(&mut self) {
+        self.press(None);
         if !self.pressed_keys.is_empty() || self.active_mouse_note.is_some() {
             let mut vm = self.voice_manager.lock();
             for (_, note) in self.pressed_keys.drain() {
@@ -2826,39 +1676,245 @@ impl SynthUI {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_params::ParamDef;
 
-    /// At the size the window opens with, everything is in it. A low window
-    /// scrolls down to the rest, and only one under 1350 points wide has to
-    /// scroll sideways.
+    /// A new window and its frame lie in the free part of the screen: above a
+    /// taskbar of 48 points, or beside one.
     #[test]
-    fn everything_fits_in_the_window() {
-        for size in [WINDOW, [1350.0, WINDOW_MIN[1]]] {
-            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
-            let mut ui = SynthUI::new(vm);
-            let screen = Rect::from_min_size(pos2(0.0, 0.0), size.into());
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            // egui only learns in the first frame how high the keyboard is
-            let ctx = egui::Context::default();
-            let mut frame = || ctx.run(input.clone(), |ctx| ui.update(ctx));
-            frame();
-            frame();
-            let output = frame();
-            for clipped in &output.shapes {
-                let Shape::Text(text) = &clipped.shape else {
-                    continue;
-                };
-                let at = clipped.shape.visual_bounding_rect();
-                let fits = if size == WINDOW {
-                    clipped.clip_rect.contains_rect(at)
-                } else {
-                    at.right() <= screen.right()
-                };
-                assert!(fits, "{size:?}: `{}` is at {at:?}", text.galley.text());
+    fn a_new_window_is_in_view_as_a_whole() {
+        for (width, height) in [
+            (1024.0, 768.0),
+            (1280.0, 720.0),
+            (1366.0, 768.0),
+            (1920.0, 1080.0),
+        ] {
+            let whole = Rect::from_min_size(Pos2::ZERO, vec2(width, height));
+            for free in [
+                whole.with_max_y(height - 48.0),
+                whole.with_min_x((width - 1016.0).min(62.0)),
+            ] {
+                let place = opening(free);
+                let framed = Rect::from_min_size(place.min, place.size() + FRAME);
+                assert!(free.contains_rect(framed), "{free:?}: {place:?}");
             }
         }
+        let large = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1032.0));
+        assert_eq!(opening(large).size(), Vec2::from(WINDOW));
+    }
+
+    /// A sound with `count` macros that move 24 knobs between them, as many
+    /// as there can be.
+    fn macros(count: usize) -> String {
+        const KNOBS: [&str; 24] = [
+            "cutoff",
+            "resonance",
+            "drive",
+            "shaper",
+            "osc_fm",
+            "pulse_width",
+            "noise_cutoff",
+            "noise_res",
+            "supersaw_detune",
+            "supersaw_mix",
+            "filter_attack",
+            "filter_decay",
+            "filter_sustain",
+            "filter_release",
+            "reverb_wet",
+            "reverb_decay",
+            "echo_feedback",
+            "echo_tone",
+            "attack",
+            "decay",
+            "sustain",
+            "release",
+            "spring",
+            "echo",
+        ];
+        let defs = param_defs();
+        let way = |id: &&str| match defs.iter().find(|def| def.id() == *id) {
+            Some(ParamDef::Float(def)) => format!(" {}={}..{}", def.param.name(), def.min, def.max),
+            _ => panic!("{id} is no knob"),
+        };
+        let line = |i: usize| {
+            let own: String = KNOBS.iter().skip(i).step_by(count).map(way).collect();
+            format!("macro sixteen_letter_{i}=0.5{own}\n")
+        };
+        (0..count).map(line).collect()
+    }
+
+    /// Every word of every page is inside the window, also of the smallest,
+    /// where no word lies on another, with the row of a song's sounds and
+    /// without. The page Play is there with one macro, with eight, and some
+    /// between. (The last page is the tuner's.)
+    #[test]
+    fn everything_fits_in_the_window() {
+        let song = roll::tests::Song::new("fits");
+        let mut wrong = Vec::new();
+        let sounds = [("growl", 1), ("piano", 2)].map(|(name, channel)| crate::keys::Offer {
+            name: name.to_string(),
+            channel,
+            caution: None,
+        });
+        let (with, without) = (&sounds[..], &sounds[..0]);
+        for (size, offers) in [
+            (WINDOW, without),
+            (WINDOW_MIN, without),
+            (WINDOW_MIN, with),
+            ([1800.0, 1120.0], without),
+        ] {
+            let play = Panel::pages().position(|name| name == "Play").unwrap();
+            let few = (0..=play + 1)
+                .filter(|&page| page != play)
+                .map(|page| (page, 0));
+            for (page, count) in few.chain([1, 2, 3, 4, 6, 8].map(|count| (play, count))) {
+                let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+                let mut ui = SynthUI::new(vm);
+                ui.offers = offers.to_vec();
+                if count > 0 {
+                    ui.select_patch("macros", &macros(count));
+                    let wired = ui.panel.count();
+                    assert_eq!(wired, play + 1, "{count} macros: the patch doesn't load");
+                    ui.set_tuner(song.page(), false);
+                }
+                if page < Panel::pages().count() {
+                    ui.show_page(page);
+                } else {
+                    ui.set_tuner(song.page(), true);
+                }
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size.into())),
+                    ..Default::default()
+                };
+                // egui may still be finding its sizes in the first frame
+                let ctx = egui::Context::default();
+                let mut frame = || ctx.run(input.clone(), |ctx| ui.update(ctx));
+                frame();
+                frame();
+                let output = frame();
+                let mut words: Vec<(&str, Rect)> = Vec::new();
+                for clipped in &output.shapes {
+                    let Shape::Text(text) = &clipped.shape else {
+                        continue;
+                    };
+                    let at = clipped.shape.visual_bounding_rect();
+                    let word = text.galley.text();
+                    if !clipped.clip_rect.contains_rect(at) {
+                        let sounds = offers.len();
+                        wrong.push(format!(
+                            "page {page}, {size:?}, {sounds} sounds: `{word}` is at {at:?}"
+                        ));
+                    }
+                    if size == WINDOW_MIN {
+                        words.push((word, at.shrink(1.0)));
+                    }
+                }
+                for (i, (word, at)) in words.iter().enumerate() {
+                    if let Some(on) = words[..i].iter().find(|other| other.1.intersects(*at)) {
+                        let sounds = offers.len();
+                        wrong.push(format!(
+                            "page {page}, {sounds} sounds: `{word}` lies on {on:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The smallest window, with a mouse that clicks on words.
+    struct Hand {
+        ui: SynthUI,
+        ctx: egui::Context,
+        time: f64,
+    }
+
+    impl Hand {
+        fn new() -> Self {
+            let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+            Self {
+                ui: SynthUI::new(vm),
+                ctx: egui::Context::default(),
+                time: 0.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time += 0.02;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into())),
+                time: Some(self.time),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            self.ctx.run(input, |ctx| self.ui.update(ctx))
+        }
+
+        /// Where the window says `word`.
+        fn find(&mut self, word: &str) -> Option<Pos2> {
+            self.frame(vec![]);
+            let shapes = self.frame(vec![]).shapes;
+            shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(text) if text.galley.text() == word => {
+                    Some(s.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        }
+
+        fn click_on(&mut self, word: &str) {
+            let pos = self.find(word).unwrap_or_else(|| panic!("no `{word}`"));
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                self.frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_has_the_name_that_songs_give_it() {
+        let song = crate::song::parse_song_text("track t\nC4:1\n").unwrap();
+        let c4 = song.events.iter().find_map(|e| match e.kind {
+            crate::song::EventKind::NoteOn { note, .. } => Some(note),
+            _ => None,
+        });
+
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(vm);
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| ui.update(ctx))
+        };
+        frame(vec![]);
+        frame(vec![]);
+        let shapes = frame(vec![]).shapes;
+        let name = shapes.iter().find_map(|s| match &s.shape {
+            Shape::Text(text) if text.galley.text() == "C4" => Some(s.shape.visual_bounding_rect()),
+            _ => None,
+        });
+        let pos = name.expect("a key called C4").center();
+        frame(vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+        assert_eq!(ui.active_mouse_note, c4);
     }
 
     /// Runs the window for `seconds` at 10 Hz, with the engine alongside, and
@@ -2906,51 +1962,50 @@ mod tests {
     }
 
     #[test]
-    fn a_song_with_a_vocal_has_its_notes_behind_a_button() {
-        let ctx = egui::Context::default();
-        let mut ui = SynthUI::new(Arc::new(Mutex::new(VoiceManager::new(48000.0, 10))));
-        let mut time = 0.0;
-        let mut frame = |ui: &mut SynthUI, events: Vec<egui::Event>| -> Vec<(String, Rect)> {
-            time += 0.02;
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW_MIN.into())),
-                time: Some(time),
-                focused: true,
-                events,
-                ..Default::default()
-            };
-            let output = ctx.run(input, |ctx| ui.update(ctx));
-            let text = |s: &egui::epaint::ClippedShape| match &s.shape {
-                Shape::Text(t) => Some((t.galley.text().to_string(), s.shape.visual_bounding_rect())),
-                _ => None,
-            };
-            output.shapes.iter().filter_map(text).collect()
-        };
-        let find = |texts: &[(String, Rect)], word: &str| texts.iter().find(|t| t.0 == word).map(|t| t.1);
-        frame(&mut ui, vec![]);
-        assert!(find(&frame(&mut ui, vec![]), "Tuner").is_none(), "a tuner without a vocal");
-
-        let song = crate::tune::roll::tests::Song::new("window");
-        ui.set_tuner(song.page(), false);
-        frame(&mut ui, vec![]);
-        let (oscillator, beat) = (tracked("osc 1"), "beat");
-        for open in [true, false] {
-            let texts = frame(&mut ui, vec![]);
-            let pos = find(&texts, "Tuner").expect("no way to the tuner").center();
-            assert!(find(&texts, beat).is_some() != open);
-            let button = |pressed| egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed,
-                modifiers: egui::Modifiers::NONE,
-            };
-            frame(&mut ui, vec![egui::Event::PointerMoved(pos)]);
-            frame(&mut ui, vec![button(true)]);
-            frame(&mut ui, vec![button(false)]);
-            let texts = frame(&mut ui, vec![]);
-            assert_eq!(find(&texts, beat).is_some(), open, "the notes");
-            assert_eq!(find(&texts, &oscillator).is_some(), !open, "the knobs");
+    fn a_song_with_a_vocal_has_its_notes_on_a_tab() {
+        let mut hand = Hand::new();
+        assert_eq!(hand.find("Tuner"), None, "a tuner without a vocal");
+        let song = roll::tests::Song::new("window");
+        hand.ui.set_tuner(song.page(), false);
+        // "beat" stands under the notes, "Loudness" on the first page
+        for (tab, notes) in [("Tuner", true), ("Synth", false), ("Tuner", true)] {
+            hand.click_on(tab);
+            assert_eq!(hand.find("beat").is_some(), notes, "{tab}: the notes");
+            assert_eq!(hand.find("Loudness").is_some(), !notes, "{tab}: the knobs");
         }
+    }
+
+    #[test]
+    fn edits_outlive_a_window_that_closes_on_another_tab() {
+        let song = roll::tests::Song::new("leave");
+        assert!(!song.page().unsaved());
+        let mut hand = Hand::new();
+        hand.ui.set_tuner(song.edited(), true);
+        hand.click_on("Mix");
+        assert_eq!(hand.find("beat"), None);
+        hand.ui.leave();
+        assert!(song.page().unsaved(), "the edit is gone");
+    }
+
+    #[test]
+    fn the_tuner_takes_space_and_leaves_the_letters_to_the_keyboard() {
+        let song = roll::tests::Song::new("letters");
+        let mut hand = Hand::new();
+        hand.ui.set_tuner(song.page(), true);
+        hand.frame(vec![]);
+        let down = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        hand.frame(vec![down(egui::Key::Space)]);
+        assert!(hand.ui.pressed_keys.is_empty(), "Space plays a note");
+        // (a page without a line to the song says why it stays as it is)
+        assert!(hand.find("Space can't play the song together with --osc.").is_some());
+        hand.frame(vec![down(egui::Key::Q)]);
+        assert!(hand.ui.pressed_keys.contains_key(&egui::Key::Q), "Q plays none");
     }
 
     #[test]
@@ -2969,6 +2024,17 @@ mod tests {
         bell.ring(&vm, &mut seen, true);
         bell.ring(&vm, &mut seen, false);
         assert_eq!(bell.rung(), (true, true), "a ring waits to be answered");
+    }
+
+    #[test]
+    fn each_oscillator_has_its_own_wave() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let ui = SynthUI::new(Arc::clone(&vm));
+        let index = |id: &str| param_defs().iter().position(|d| d.id() == id).unwrap();
+        ui.engine.set(index("osc2_wave"), 3.0);
+        ui.engine.set(index("waveform"), 1.0);
+        let waves = ["waveform", "osc2_wave", "osc3_wave"].map(|id| ui.engine.get(index(id)));
+        assert_eq!(waves, [1.0, 3.0, 2.0]);
     }
 
     #[test]
@@ -2993,14 +2059,124 @@ mod tests {
     }
 
     #[test]
+    fn without_a_sound_output_nothing_seems_to_play() {
+        let mut hand = Hand::new();
+        {
+            let mut vm = hand.ui.voice_manager.lock();
+            vm.note_on(60, 0.9);
+            for _ in 0..4800 {
+                vm.render_next();
+            }
+        }
+        hand.frame(vec![]);
+        assert!(hand.ui.display.sounding() && hand.ui.display.notes[60]);
+        // The output is gone, in the middle of a note
+        hand.ui.set_sound_missing(true);
+        for _ in 0..50 {
+            hand.frame(vec![]);
+        }
+        let wait = hand.frame(vec![]).viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        assert!(!hand.ui.display.sounding() && !hand.ui.display.notes[60]);
+        assert!(wait > Duration::from_secs(1), "the next frame in {wait:?}");
+    }
+
+    /// What is missing is said, the sound first, until a click or until it is
+    /// there.
+    #[test]
+    fn what_is_missing_is_said_until_a_click() {
+        let mut hand = Hand::new();
+        assert_eq!(hand.find(NO_SOUND), None);
+        assert_eq!(hand.find(NO_MIDI), None);
+        hand.ui.set_sound_missing(true);
+        hand.ui.set_midi_missing(true);
+        // (a new area is only measured in its first frame)
+        hand.frame(vec![]);
+        assert_eq!(hand.find(NO_MIDI), None, "two notes on one spot");
+        hand.click_on(NO_SOUND);
+        hand.ui.set_sound_missing(true); // the app says it in every frame
+        hand.frame(vec![]);
+        assert_eq!(hand.find(NO_SOUND), None, "a click puts it away");
+        assert!(hand.find(NO_MIDI).is_some());
+        hand.ui.set_midi_missing(false);
+        assert_eq!(hand.find(NO_MIDI), None, "it is there now");
+        // Gone again, it is said again
+        hand.ui.set_sound_missing(false);
+        hand.ui.set_sound_missing(true);
+        hand.frame(vec![]);
+        assert!(hand.find(NO_SOUND).is_some());
+    }
+
+    #[test]
+    fn a_step_back_leads_to_what_you_had() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(Arc::clone(&vm));
+        let (name, text) = crate::patch::FACTORY[1];
+        let (next, next_text) = crate::patch::FACTORY[2];
+        ui.select_patch(name, text);
+        Param::Cutoff.apply(&mut vm.lock(), 432.0);
+        ui.display.capture(&vm.lock());
+        ui.select_patch(next, next_text);
+
+        let all = ui.patches();
+        let at = all.iter().position(|(name, ..)| *name == next).unwrap();
+        let (before, its_text) = (all[at - 1].0.to_string(), all[at - 1].1.to_string());
+        assert_eq!(before, format!("your {name}"));
+        ui.select_patch(&before, &its_text);
+        assert_eq!(vm.lock().params.cutoff, 432.0);
+
+        // Left as it is, it stays, and there is only one of it
+        ui.select_patch(next, next_text);
+        assert_eq!(ui.patches().len(), crate::patch::FACTORY.len() + 1);
+    }
+
+    #[test]
+    fn a_program_change_is_followed_like_a_click() {
+        let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
+        let mut ui = SynthUI::new(Arc::clone(&vm));
+        let ctx = egui::Context::default();
+        let look = |ui: &mut SynthUI| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| ui.update(ctx));
+        };
+        // As the MIDI handler does it
+        let program = |place: usize| {
+            let mut vm = vm.lock();
+            crate::patch::load(&mut vm, crate::patch::FACTORY[place].1).unwrap();
+            vm.program = Some((place, vm.params));
+        };
+        let playing = |ui: &SynthUI, place: usize| {
+            let (name, text) = crate::patch::FACTORY[place];
+            ui.is_chosen(name, text) && ui.patch_untouched()
+        };
+
+        Param::Cutoff.apply(&mut vm.lock(), 432.0);
+        look(&mut ui);
+        program(2);
+        look(&mut ui);
+        assert!(playing(&ui, 2));
+        let (began, text) = &ui.kept[0];
+        assert_eq!(began, crate::patch::FACTORY[0].0);
+        assert!(text.contains("cutoff 432"), "what was changed is kept");
+
+        // A click after it counts, not the program
+        program(3);
+        let (name, text) = crate::patch::FACTORY[1];
+        ui.select_patch(name, text);
+        look(&mut ui);
+        assert!(playing(&ui, 1));
+    }
+
+    #[test]
     fn the_strip_lights_a_patch_only_while_it_is_what_you_hear() {
         let vm = Arc::new(Mutex::new(VoiceManager::new(48000.0, 10)));
         let mut ui = SynthUI::new(Arc::clone(&vm));
         let (name, text) = crate::patch::FACTORY[1];
         let (init, init_text) = crate::patch::FACTORY[0];
-        let lit = |ui: &SynthUI, name: &str, text: &str| {
-            ui.is_chosen(name, text) && ui.patch_untouched()
-        };
+        let lit =
+            |ui: &SynthUI, name: &str, text: &str| ui.is_chosen(name, text) && ui.patch_untouched();
         assert!(lit(&ui, init, init_text), "the synth powers on in Init");
         ui.select_patch(name, text);
         assert!(lit(&ui, name, text) && !lit(&ui, init, init_text));
@@ -3020,6 +2196,85 @@ mod tests {
         let mine = format!("{text}\ncutoff 432\n");
         ui.select_patch(name, &mine);
         assert!(lit(&ui, name, &mine) && !lit(&ui, name, text));
+    }
+
+    #[test]
+    fn a_window_over_a_song_moves_nothing_and_shows_what_is_there() {
+        let mut vm = VoiceManager::new(48000.0, 10);
+        Param::Cutoff.apply(&mut vm, 432.0); // as `--keys` would
+        let before = vm.params;
+        let vm = Arc::new(Mutex::new(vm));
+        let ui = SynthUI::over_a_song(Arc::clone(&vm));
+        assert!(vm.lock().params == before, "the window turned a knob");
+        assert!(ui.display.params == before, "the window shows something else");
+        assert!(ui.patch.is_none(), "a patch is lit that nobody chose");
+    }
+
+    /// Over a song every control's home is where the song starts; without one it
+    /// is Init. (`pages.rs` tests the double-click itself.)
+    #[test]
+    fn a_double_click_goes_back_to_where_the_song_starts() {
+        use crate::song::{parse_song_text, Player};
+        let text = "bpm 120\nset volume=0.3 waveform=1\nautomate cutoff\n900 3000:8\n\
+                    track beat kit=909 comp_threshold=-30\nBD:4 BD:4\ntrack hats kit=909\nCH:4\n\
+                    set beat.bd_tune=0.8 hats.hh_tune=0.9\n";
+        let mut vm = VoiceManager::new(48000.0, 10);
+        let mut player = Player::new(&mut vm, parse_song_text(text).unwrap());
+        player.cue().store(true, AtomicOrdering::Relaxed);
+        let begun = (0..48_000).any(|_| {
+            player.step(&mut vm);
+            vm.params.volume == 0.3
+        });
+        assert!(begun, "the song never began");
+        let start = vm.params;
+        assert!((start.volume, start.bd_tune) == (0.3, 0.8));
+        let engine = |vm: VoiceManager| {
+            let mut ui = SynthUI::over_a_song(Arc::new(Mutex::new(vm)));
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+                ..Default::default()
+            };
+            let _ = egui::Context::default().run(input, |ctx| ui.update(ctx));
+            ui.engine.clone()
+        };
+        let over = engine(vm);
+        for (i, param) in over.params.iter().enumerate() {
+            let there = param.switch_index(param.read(&start).unwrap());
+            assert_eq!(over.home(i), Some(there), "{param:?}");
+        }
+        let alone = engine(VoiceManager::new(48000.0, 10));
+        assert!((0..alone.params.len()).all(|i| alone.home(i).is_none()));
+    }
+
+    /// Over a song with a chorus and no word on its rate, the window shows the rate and depth that its mode plays, and
+    /// a double-click goes back to them. The engine isn't told: a rate that is set sounds different.
+    #[test]
+    fn the_window_shows_the_chorus_that_plays() {
+        use crate::song::{parse_song_text, Player};
+        let mut vm = VoiceManager::new(48000.0, 10);
+        let text = "bpm 120\nset chorus_mode=2\ntrack pad patch=init\nC4:8\n";
+        let mut player = Player::new(&mut vm, parse_song_text(text).unwrap());
+        player.cue().store(true, AtomicOrdering::Relaxed);
+        let begun = (0..48_000).any(|_| {
+            player.step(&mut vm);
+            vm.params.chorus_mode == crate::chorus::ChorusMode::II
+        });
+        assert!(begun, "the song never began");
+        let vm = Arc::new(Mutex::new(vm));
+        let mut ui = SynthUI::over_a_song(Arc::clone(&vm));
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), WINDOW.into())),
+            ..Default::default()
+        };
+        let _ = egui::Context::default().run(input, |ctx| ui.update(ctx));
+        let engine = ui.engine.clone();
+        let [rate, depth] = [Param::ChorusRate, Param::ChorusDepth].map(|p| engine.params.iter().position(|q| *q == p).unwrap());
+        assert_eq!((engine.get(rate), engine.get(depth)), (0.863, 0.535));
+        assert_eq!((engine.home(rate), engine.home(depth)), (Some(0.863), Some(0.535)));
+        let told = vm.lock().params;
+        assert_eq!((told.chorus_rate, told.chorus_depth), (0.5, 0.3));
+        engine.set(rate, 1.5);
+        assert_eq!((engine.get(rate), engine.get(depth)), (1.5, 0.535));
     }
 
     #[test]

@@ -3,7 +3,10 @@
 ## The tape deck
 
 A `sample=` track puts a recording on the keys. Everything is optional but
-the file, a WAV (8 to 32 bit or float); times are seconds on the source recording:
+the file, a WAV (8 to 32 bit or float); times are seconds on the source recording.
+The file is looked for next to the song, then where you started Patina, and a
+name with spaces goes in quotes: `sample="my break.wav"`. The same goes for every
+file a song names (`vocal=`, `chords=`, `wav=`, `scl=`).
 
 ```
 track keys sample=renders/hold-on.wav root=A3 loop=46.5:52.5 xfade=1.5 attack=0.9
@@ -122,11 +125,30 @@ track lead vocal=take.wav at=8 scale=A:minor reverb_send=0.12
 
 ### By hand
 
-`patina --play song.song` shows a **Tuner** button at the top right when the song has a vocal. It opens the take's notes: each a body on the row of its semitone, as thick as it is loud, brass where a `tune` line names it. The bright line is the pitch you hear, the faint one what was sung.
+`patina --play song.song` shows a **Tuner** tab at the top when the song has a vocal. It opens the take's notes: each a body on the row of its semitone, as thick as it is loud, brass where a `tune` line names it. The bright line is the pitch you hear, the faint one what was sung.
 
-- Drag a note to another semitone; with Shift, by cents. When you let go, its phrase, from rest to rest, is sung again and played alone and dry. A click plays it as it is.
+- Drag a note to another semitone; with Shift, by cents. When you let go, the song that is playing gets the edited take. If it comes to that note within three seconds, you hear the edit there. Otherwise the phrase, from rest to rest, is sung again and played alone and dry. A click plays a phrase as it is.
+- Space plays the whole song with every edit, saved or not, from the bar before the phrase you last touched (before that, the first one in view). Space again stops it, and once more plays from the same place. In a busy song, or late in a long take, it takes a moment: the strip under the notes says at once where it is going. Not together with `--osc`.
 - Double-click a note to put it back. `tune TRACK all` lines stay.
 - Hold Alt (Option on a Mac) to see where a click would cut, and which border would move there. Two clicks on a cut take it away.
 - Cmd-Z and Shift-Cmd-Z undo and redo (Ctrl on Linux and Windows). The wheel moves along the take, pinching or Cmd with the wheel zooms, Escape lets go of a note without moving it.
 - Every edit is a word on a `tune` line, so the text can do all the window does. The file is written when you save (Cmd-S), and only this track's `tune` lines change in it. If somebody else has changed the file, the window asks. Edits you had not saved when you closed the window wait in `song.song.unsaved` and are there again the next time; if the song has been changed since, the window asks first. Once they are saved or taken back, that file is gone.
-- The song that is playing keeps the vocal it was opened with; open it again to hear the edits in it.
+- Two things wait until the song is opened again: what a `bounce` has of the vocal, and a vocal whose throat is automated (`smp_formant`). The window says so when you save. It also says so when somebody else has moved the take or changed the tempo in the file: the song that is playing then stays as it was.
+- With `--watch` the song has an edit once you save it, and then nothing waits, those two neither. Until then a note you let go plays its phrase alone, and Space plays the song with it. When somebody else saves the file, the window goes on with it as the song does. It asks only if you have edits that are not saved, and says so when keeping them would drop the file's own edits of that vocal.
+
+## Chord tuning
+
+One note inside a strummed guitar's or a piano's chord, on a track of its own (`src/tune/chords`, design and measurements in [chord-tuning.md](chord-tuning.md)):
+
+```
+track gtr chords=strum.wav at=4
+tune gtr chord @1.42s E2,B2,E3,G#3             # what sounds after the strum at 1.42 s
+tune gtr @1.42s:G#3 pitch=G3                   # E major turns into E minor
+tune gtr @1.42s:E2 note_gain=-6                # its bass note, softer
+tune gtr @1.42s:B2 note_gain=off               # its fifth, muted
+```
+
+- Only chords you write down are touched, two to four notes each, on guitar and piano. `patina tune strum.wav --chords --edit "chord @1.42s E2,B2,E3,G#3"` lists their notes with their pitch and level.
+- A `chords=` track takes `scale=`, `pitch=`, `correct=` and `note_gain=`. The notes must hold their pitch: no bends, no vibrato.
+- A note with its octave in the same chord is changed with a warning: it is the weak spot.
+- The Tuner window doesn't show these tracks: edit their notes in the text.

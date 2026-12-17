@@ -1,6 +1,6 @@
 # Song files
 
-A song is plain text, and `patina --play x.song` plays it. All tracks start at beat
+A song is plain text, and `patina x.song` plays it. All tracks start at beat
 0 and run side by side. `#` starts a comment. The full reference is at the top of
 [`src/song.rs`](../src/song.rs), every knob in `patina --params`.
 
@@ -36,6 +36,11 @@ automate reverb_wet: 0.5 during CH1 base 0.15
 early and settles, negative falls late. Synth, vox, sampler and instrument tracks
 glide.
 
+`automate TRACK.glide` (seconds per octave, 0 is off) slides each note of a synth
+track in from the track's last one, and the notes of a chord start in tune. With
+`glide_from=any` on the track line the slide starts from the last note of any synth
+track, and the first note of a chord slides too: `songs/last-warm-room.song`.
+
 ## Phrases
 
 `phrase NAME` names the tokens on the lines under it. Any track, and any lane, plays
@@ -63,9 +68,10 @@ automate lead.cutoff
 ## Drums
 
 `track NAME kit=909` is a drum machine of its own: `BD` `SD` `RS` `CP` `CH` `OH`, the
-toms `LT` `MT` `HT`, the ride `RD` and its bell `RB`, the crash `CR`, and `CX`, a hand
-that grabs the crash. Write hits as notes (`BD SD:0.5`), or as a grid with a row for
-each drum and a character for each sixteenth:
+toms `LT` `MT` `HT`, the ride `RD` and its bell `RB`, the crash `CR`, `CX`, a hand
+that grabs the crash, and `PH`, the hats' pedal without a stick. Write hits as notes
+(`BD SD:0.5`), or as a grid with a row for each drum and a character for each
+sixteenth:
 
 ```song
 bpm 126
@@ -79,17 +85,19 @@ automate beat.hh_level
 1.5
 ```
 
-- `x` is a hit at the track's `vel=`, `X` an accent at full velocity, `1`–`9` ninths of full, `.` a gap. In an `HH=` row, `o` and `O` are open hats, and the next hit closes them. `'` only groups a long row. `HH@0.6=` scales the row.
+- `x` is a hit at the track's `vel=`, `X` an accent at full velocity, `1`–`9` ninths of full, `.` a gap. In an `HH=` row, `o` and `O` are open hats, and the next hit closes them. `'` only groups a long row. `HH@0.6=` scales the row, and `SD@0.2>0.7=xxxx'xxxx'xxxx'xxxx` swells from its first step to its last: a roll. The other way round it fades.
 - `|` starts the next bar. A shorter row repeats if it fits a whole number of times, so `BD=x...` is four on the floor. A group or phrase is a bar of its own each time.
 - `grid=0.5` on the track (or phrase) makes a step an eighth. `SD:4=x..x..x..x..` spreads a row over 4 beats, for triplets. `RS=5/16+2` is five hits as evenly as they go over 16 steps, two steps later.
 - A grid mixes with notes and swings with `swing=`. What would play wrong is an error: a row twice in a bar, 15 steps against 16, a drum hit twice at once.
-- Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones. The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 28 dB softer to the ear than a kick, at 4 about 13.
+- Every `kit=909` track has its own knobs (`automate beat.sd_tune`), strip and stem; without a track's name a drum knob turns them all. `kit=beat` plays the drums of the track `beat` instead. `lt_tune` `mt_tune` `ht_tune` tune the toms in semitones, `cr_tune` and `rd_tune` the crash and the ride (they have a level and a decay too). The levels (`bd_level`, ...) are gains up to 4, `hh_level` up to 16, because a closed hat is short and high: at its default of 0.7 it is about 14 dB softer to the ear than a kick, at 4 about as loud.
 
 `kit=break` is another kit: small, acoustic, dry and close, for breaks. It has `BD`
-`SD` `CH` `OH` `RD` `CR`. A quiet hit is a ghost note, with more wires and less stick,
+`SD` `CH` `OH` `PH` `RD` `CR`. A quiet hit is a ghost note, with more wires and less stick,
 and no two hits are alike. `br_room` is the air its drums share, `br_dust` the dirt of
 an old tape and sampler, and `dr_kit` 0 or 1 switches a kit between the 909 and this
 one while it plays.
+
+`kit=909-first` is Patina's first 909, for songs that were mixed on it: its snare, clap and hats stay as they were, and the hats have no pedal.
 
 ```song
 bpm 165
@@ -120,10 +128,9 @@ reported.
 ## Lanes
 
 `automate TRACK.KNOB` turns a knob over time. Knobs of the whole song (`reverb_wet`,
-`tape_age`, `limit`) go without a track. A synth track's own knobs need its name:
-`automate cutoff` without one turns every note that sounds at that moment, on any
-track, and the next note is back at its track's own setting. The first token is where
-the lane starts. `V:D@shape` goes to V over D beats, `R:D` holds, `>16 V` jumps at
+`tape_age`, `limit`) go without a track. A synth's knob without one (`automate
+cutoff`) plays every synth track that has no `patch=` and no lane of its own for that
+knob; `automate lead.cutoff` is one track's. The first token is where the lane starts. `V:D@shape` goes to V over D beats, `R:D` holds, `>16 V` jumps at
 beat 16. Shapes: `lin`, `exp` (for frequencies), `log`, `smooth`, `step`.
 
 `set reverb_wet=0.2 lead.cutoff=900` sets knobs that stay put, any number on a line,
@@ -164,8 +171,9 @@ automate bass.pan
 - **Chaos**: `lorenz(time[,axis,rho,sigma,beta])`, `rossler(time[,axis,a,b,c])`, `logistic(n, r[,x0])` (period doubling from r = 3, chaos past 3.57; step `r`, since a slow sweep lingers on the old cycle), `henon(n[,axis,a,b])`, `kuramoto(time, k[,which,n,spread])` (n coupled oscillators: their mean, how far they agree with `which=-1`, or one of them), `pendulum(time[,axis,damping])` (a double one).
 - `automate x: {formula} during CH1` runs it through each section. The tempo and phase lanes take formulas of `b` with a length, not `t`.
 
-Jumps glide through the knob's smoothing and don't click; only a send lands at once. Demo:
-`songs/generative.song`.
+Jumps glide through the knob's smoothing and don't click. A send that jumps together
+with a note is there at once, so that the effect hears the whole note
+([more](mixer.md#sends-and-the-room)). Demo: `songs/generative.song`.
 
 ### Phase
 

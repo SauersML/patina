@@ -14,6 +14,7 @@
 //
 //   string.rs  one string: modes, damping, plucks, frets, touches
 //   body.rs    the body's modes, the bridge, the radiated sound
+//   scrape.rs  the squeak of a finger moving along a wound string
 //   presets.rs strings, necks and bodies (published data)
 //   score.rs   the song syntax of a guitar track (chords, strums,
 //              fingerpicking, hammer-ons, slides, bends, harmonics)
@@ -28,6 +29,7 @@ pub mod body;
 pub mod check;
 pub mod presets;
 pub mod score;
+mod scrape;
 pub mod string;
 
 use crate::song::Param;
@@ -156,6 +158,7 @@ pub fn is_guitar_param(p: Param) -> bool {
             | Param::GtrLoss
             | Param::GtrPush
             | Param::GtrSlide
+            | Param::GtrSqueak
     )
 }
 
@@ -191,6 +194,8 @@ pub struct GtrParams {
     /// the longest a slide takes to arrive, s (a slide arrives after half
     /// its segment, or this, whichever is sooner)
     pub slide: f32,
+    /// the squeak of a finger moving along a wound string, 0 none .. 1
+    pub squeak: f32,
 }
 
 impl Default for GtrParams {
@@ -207,6 +212,7 @@ impl Default for GtrParams {
             angle: None,
             push: 0.0,
             slide: 0.12,
+            squeak: 0.0,
         }
     }
 }

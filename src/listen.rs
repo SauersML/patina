@@ -56,8 +56,15 @@ const LISTENING_DB: f32 = 75.0;
 /// beats long, or seconds in a MIDI file.
 const PLACE_BEATS: usize = 4;
 const PLACE_S: usize = 2;
+/// What starts later than this before the end of what is heard, in seconds,
+/// can't be judged: an attack takes 64 ms, a spectrum 85.
+const TOO_LATE_S: f64 = 0.1;
 /// A track, or an attack, is lost when less of it than this is heard.
 const HEARD_LEAST: f32 = 0.15;
+/// A whole song below this, LUFS, may be bare notes that are mixed somewhere
+/// else. Of the 65 public songs that sound, half lie above -22, and all but
+/// one above -31.2 (dub-generation, at -34.6).
+const VERY_QUIET: f32 = -32.0;
 /// Samples handed from the engine to the ears at a time, and how many such
 /// blocks may wait.
 const BLOCK: usize = 8192;
@@ -465,6 +472,8 @@ struct Heard {
     sections: Vec<(String, Range<f64>)>,
     /// The song's own end was heard.
     ends: bool,
+    /// Every track was, from start to end.
+    whole: bool,
     warnings: Vec<String>,
     /// See `excited`.
     excited: std::cell::OnceCell<Vec<Vec<Spectrum>>>,
@@ -500,7 +509,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     let (zero, seconds) = (skip as f64 / RATE as f64, samples as f64 / RATE as f64);
     let mut notes = score::notes(song, zero);
     notes.retain(|n| n.start < seconds && n.end > 0.0);
-    let onsets = onsets(&notes);
+    let onsets = onsets(&notes, seconds);
     let moments = attack::Moments::new(onsets.iter().map(|o| o.1), samples);
 
     // A channel's knob: where it stands at the first sample, and whether it is
@@ -630,6 +639,7 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
         bars,
         sections,
         ends: cut.length_s.is_none(),
+        whole: *cut == Cut::default(),
         warnings: crate::song::steal_warnings(&steals, &song.tracks, crate::song::OFFLINE_CARDS),
         excited: Default::default(),
     };
@@ -637,11 +647,13 @@ fn hear(song: &Song, cut: &Cut, shelf: Option<&Shelf>) -> Heard {
     heard
 }
 
-/// When each channel starts something: notes within 15 ms are one chord.
-fn onsets(notes: &[Note]) -> Vec<(u16, f64)> {
+/// When each channel starts something in so many seconds: notes within 15 ms
+/// are one chord.
+fn onsets(notes: &[Note], seconds: f64) -> Vec<(u16, f64)> {
     let mut out: Vec<(u16, f64)> = Vec::new();
     // (one that starts with a range may come out a hair before it)
-    for n in notes.iter().filter(|n| n.start > -0.005) {
+    let judged = -0.005..seconds - TOO_LATE_S;
+    for n in notes.iter().filter(|n| judged.contains(&n.start)) {
         // (they come in order: a chord's first note is not far back)
         if !out.iter().rev().take_while(|o| n.start - o.1 < 0.015).any(|o| o.0 == n.channel) {
             out.push((n.channel, n.start.max(0.0)));
@@ -1000,7 +1012,7 @@ mod tests {
     /// A made-up song at 120 bpm, each track a function of the time,
     /// with these notes on paper.
     fn song_with(tracks: &[Sound], notes: Vec<Note>) -> Heard {
-        let onsets = onsets(&notes);
+        let onsets = onsets(&notes, SECONDS as f64);
         let moments = attack::Moments::new(onsets.iter().map(|o| o.1), SECONDS * RATE as usize);
         let track = |t: &Sound| Track {
             name: t.0.into(),
@@ -1033,6 +1045,7 @@ mod tests {
             bars: false,
             sections: Vec::new(),
             ends: false,
+            whole: false,
             warnings: Vec::new(),
             excited: Default::default(),
         };
@@ -1365,6 +1378,14 @@ mod tests {
         (three.tracks[0].fed, three.tracks[1].feeds) = (true, true);
         let report = three.report(true, &[]);
         assert!(report.contains("no room to turn harp up. Try harp in another octave."), "{report}");
+        // Where another organ covers them as well, the first one's rest brings
+        // none of them back
+        let other = |t: f32| both(if t < 8.0 { 0.12 } else { 0.0 } * sine(640.0, t));
+        let mut two = song_with(&[("harp", 1, &harp), ("organ", 2, &organ), ("other", 3, &other)], notes.clone());
+        two.tracks[0].top = 4.0;
+        let report = two.report(true, &[]);
+        let none = "no room to turn harp up. Even without organ none of the ones lost there are heard. Try harp in";
+        assert!(report.contains(none), "{report}");
         // The organ hides all of the harp and no fader helps; the attacks that
         // the reed covers are told with that, with their number and place
         let pipes = |t: f32| both(if t < 8.0 { 0.6 } else { 0.0 } * sine(640.0, t));
@@ -1377,6 +1398,24 @@ mod tests {
         let gone = song_with(&[("harp", 1, &alone), ("organ", 2, &organ)], notes).account();
         let of_the_harp = |f: &&findings::Finding| f.tracks.first().is_some_and(|t| t == "harp");
         assert_eq!(gone.findings.iter().filter(of_the_harp).count(), 1, "{:?}", gone.findings);
+    }
+
+    #[test]
+    fn another_octave_is_for_one_or_two_tunes() {
+        const TONES: [f32; 3] = [300.0, 800.0, 2000.0];
+        let organ = |t: f32| both(TONES.iter().map(|hz| 0.2 * sine(*hz, t)).sum());
+        let soft = TONES.map(|hz| move |t: f32| both(0.003 * sine(hz, t)));
+        let told = |channels: &[u16]| {
+            let mut sounds: Vec<Sound> = vec![("organ", 1, &organ)];
+            for (k, channel) in channels.iter().enumerate() {
+                sounds.push((["one", "two", "three"][k], *channel, &soft[k]));
+            }
+            let report = song(&sounds).report(true, &[]);
+            assert!(report.contains("Let organ rest there"), "{report}");
+            report.contains("in another octave")
+        };
+        assert_eq!([told(&[2]), told(&[2, 3]), told(&[2, 3, 4])], [true, true, false]);
+        assert!(!told(&[crate::drums::DRUM_CHANNEL]));
     }
 
     /// A bass note that starts with the kick is covered by it: no lost attack,
@@ -1463,6 +1502,10 @@ mod tests {
         assert!(granted.now.abs() < 0.5, "{}", granted.now);
         assert!((granted.either[0].2 - 1.0).abs() < 0.06 && (granted.either[1].2 - 0.5).abs() < 0.03);
         assert!(heard.report(false, &[granted]).contains("lead gain="));
+        // a fader ends at 4, so only the other one can do this
+        let far = heard.grant(&findings::Wish::read("lead over pads by 20").unwrap()).unwrap();
+        assert!(far.either.len() == 1 && far.either[0].0 == "pads", "{}", far.text);
+        assert!(far.text.contains("pads gain=") && !far.text.contains("lead gain="), "{}", far.text);
         assert!(heard.grant(&findings::Wish::read("lead over bass by 6").unwrap()).is_err());
     }
 
@@ -1518,6 +1561,35 @@ mod tests {
         assert!((heard.tracks[1].fader, heard.tracks[1].rides) == (0.25, true));
         assert_eq!(heard.onsets.iter().filter(|o| o.0 == heard.tracks[1].channel).count(), 4);
         assert!(heard.report(false, &[]).contains("LUFS"));
+    }
+
+    /// A note that starts 20 ms before a range ends has no time to be heard in
+    /// it, and is not called silent; nor is a track that has no other there.
+    #[test]
+    fn a_note_on_the_edge_of_a_range_is_not_missing() {
+        let text = "bpm 120\ntail 1\ntrack low gain=0.5\nA2:3.96 C3:4\ntrack high gain=0.5\nR:3.96 C5:4\n";
+        let mut song = crate::song::parse_song_text(text).unwrap();
+        let audition = Audition { range: Some("0..4".into()), ..Audition::default() };
+        let cut = audition.cut(&mut song).unwrap();
+        let heard = hear(&song, &cut, None);
+        assert_eq!((heard.notes.len(), heard.onsets.len()), (3, 1));
+        let report = heard.report(true, &[]);
+        assert!(!report.contains("no sound"), "{report}");
+    }
+
+    #[test]
+    fn a_very_quiet_song_may_be_mixed_elsewhere() {
+        let says = |gain: &str, range: Option<&str>| {
+            let text = format!("bpm 120\ntail 0\ntrack a gain={gain}\n(A2:1 E3:1)x8\n");
+            let mut song = crate::song::parse_song_text(&text).unwrap();
+            let audition = Audition { range: range.map(String::from), ..Audition::default() };
+            let cut = audition.cut(&mut song).unwrap();
+            let heard = hear(&song, &cut, None);
+            let quiet = heard.mix.meter.levels(1.0).2 < VERY_QUIET;
+            (quiet, heard.report(false, &[]).contains("This is very quiet."))
+        };
+        assert_eq!([says("4", None), says("0.02", None)], [(false, false), (true, true)]);
+        assert_eq!(says("0.02", Some("0..8")), (true, false));
     }
 
     #[test]

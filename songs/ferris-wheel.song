@@ -39,6 +39,31 @@ automate filter_sustain
 0.3
 automate filter_release
 0.4
+automate chorus_mode
+2
+automate tape_age
+0.2
+
+track oompah vel=0.62 len=0.85
+C3:1 [E4 G4]:1 [E4 G4]:1 | A2:1 [E4 A4]:1 [E4 A4]:1 | F2:1 [F4 A4]:1 [F4 A4]:1 | G2:1 [F4 G4 B4]:1 [F4 G4 B4]:1
+C3:1 [E4 G4]:1 [E4 G4]:1 | A2:1 [E4 A4]:1 [E4 A4]:1 | F2:1 [F4 A4]:1 [F4 A4]:1 | G2:1 [F4 G4 B4]:1 [F4 G4 B4]:1
+Eb3:1 [G4 Bb4]:1 [G4 Bb4]:1 | C3:1 [G4 C5]:1 [G4 C5]:1 | Ab2:1 [Ab4 C5]:1 [Ab4 C5]:1 | Bb2:1 [Ab4 Bb4 D5]:1 [Ab4 Bb4 D5]:1
+C3:1 [E4 G4]:1 [E4 G4]:1 | A2:1 [E4 A4]:1 [E4 A4]:1 | F2:1 [F4 A4]:1 [F4 A4]:1 | G2:1 [F4 G4 B4]:1 [F4 G4 B4]:1
+C3:1 [E4 G4]:1 [E4 G4]:1 | C3:3
+
+track musicbox vel=0.8 len=0.8
+R:12
+E5:0.5 G5:0.5 C6:1 G5:1 | E5:0.5 A5:0.5 C6:1.5 A5:0.5 | F5:0.5 A5:0.5 C6:1 A5:1 | D5:0.5 G5:0.5 B5:1.5 G5:0.5
+G5:0.5 Bb5:0.5 Eb6:1 Bb5:1 | G5:0.5 C6:0.5 Eb6:1.5 C6:0.5 | Ab5:0.5 C6:0.5 Eb6:1 C6:1 | F5:0.5 Bb5:0.5 D6:1.5 Bb5:0.5
+C6:0.5 B5:0.5 A5:1 G5:1 | A5:0.5 G5:0.5 E5:1.5 C5:0.5 | F5:0.5 E5:0.5 D5:1 F5:1 | E5:1 D5:1 C5:1
+[C5 E5 G5 C6]:6
+
+track sparkle vel=0.35 len=0.4
+R:24
+C6:0.5 R:2.5 E6:0.5 R:2.5 | G6:0.5 R:2.5 C6:0.5 R:2.5
+R:12
+E6:0.5 R:2.5 G6:0.5 R:2.5 | C7:0.5 R:5.5
+
 automate cutoff
 3200 5200:24@smooth | 7200:6@smooth R:6 | 5200:12@smooth 2600:6@smooth 900:6@exp
 

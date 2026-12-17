@@ -117,7 +117,7 @@ const PLUCKS: usize = 6;
 /// string pulls over a saddle the height of the bridge above the top, so
 /// a stretch also presses on it). An assumption, not a measured number:
 /// small, so it adds the 2f "tension" component without dominating.
-const ROCK: f64 = 0.05;
+pub(super) const ROCK: f64 = 0.05;
 
 /// Where the fretting fingertip presses, as a share of the fret gap behind
 /// the fret (players are taught to press just behind it).
@@ -665,7 +665,7 @@ impl GString {
         self.slide = Some(Slide { from: self.fret_pos, to: fret.max(0.0) as f64, t: 0.0, secs });
     }
 
-    /// Tension raised so the pitch is `semis` sharp (bends, vibrato); called at block rate.
+    /// Tension set so the pitch is `semis` sharp, or flat below 0 (bends, vibrato); called at block rate.
     pub fn set_bend(&mut self, semis: f64) {
         let t = self.t0 * 2f64.powf(semis / 6.0);
         if (t - self.tension).abs() > 1e-12 * self.t0 {

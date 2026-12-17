@@ -3,12 +3,20 @@
 // The plate and the stick are cymbal.rs, as for any hat here. What makes
 // these their own is how they answer a soft hit, since a break is mostly
 // soft hits: less plate, more stick, and much darker, over a range of about
-// 32 dB from the quietest digit to the loudest. The strength curve, the
+// 34 dB from the quietest digit to the loudest. The strength curve, the
 // darkening and the balance against the snare follow the overhead
 // recordings of a played jazz kit (Virtuosity Drums, CC0, used for measuring
-// only), digit by digit as that kit's own map lays its four strengths out.
+// only), halfway between that kit's own map of its four strengths and a
+// smooth line, so that a crescendo has no step.
 // The top octaves are held back below theirs, for the record's sake (CHOICE).
+//
+// The foot alone is another gesture: the pair swells shut over some 10 ms
+// instead of starting with a click, and is 20 dB down some 70 ms later. It has
+// about half a stick's range in dB and hardly changes its colour. Level,
+// swell and length follow that kit's pedal hits above 700 Hz; below, they
+// are mostly the foot on the floor.
 
+use super::breaks::held;
 use super::cymbal::{Curve, Cymbal, Stick};
 use super::{white, DrumVoice};
 use crate::smoothing::{flush, one_pole};
@@ -40,7 +48,8 @@ pub(super) struct BreakHats {
     /// 1 open.
     pedal: f32,
     gap: f32,
-    /// 1 when a stick presses the shut pair together, 0 when it rests.
+    /// How hard the shut pair is pressed together: 1 under a stick, more
+    /// under the foot, 0 when it rests.
     press: f32,
     /// The last hit's knobs, as factors on pitch and time.
     tune: f32,
@@ -65,9 +74,10 @@ impl BreakHats {
         }
     }
 
-    /// Strike the open pair, or for any other voice the shut one, which
-    /// chokes what still rings. `strength` 0..1, the knobs 0..1 with 0.5 as
-    /// built: `tune` a fifth down to a fifth up, `decay` half to twice as long.
+    /// Strike the open pair, clap it shut with the pedal, or for any other
+    /// voice strike the shut one. A pair that shuts chokes what still rings.
+    /// `strength` 0..1, the knobs 0..1 with 0.5 as built: `tune` a fifth down
+    /// to a fifth up, `decay` half to twice as long.
     pub(super) fn strike(&mut self, voice: DrumVoice, strength: f32, tune: f32, decay: f32) {
         if strength.is_nan() || strength <= 0.0 {
             return;
@@ -81,12 +91,35 @@ impl BreakHats {
         // is the caller's to vary. A dark hit would also change its level
         // with its colour, so that is taken out again
         let place = (0.25 * white(&mut self.rng)).exp2();
+        if matches!(voice, DrumVoice::PedalHat) {
+            self.press = 1.8;
+            self.plate.reach(4000.0 * (1.0 + 2.0 * strength) * place);
+            let loud = strength.powf(0.8);
+            self.plate.strike(0.226 * loud, 0.33 * loud);
+            return;
+        }
         let hit = strength.powf(if open { 0.95 } else { 1.1 });
         let even = place.powf(hit - 1.0);
-        // Against the snare the middle digits hold back and a full hit lets
-        // go, the open pair most of all
-        let (low, high) = if open { (0.58, 0.75) } else { (0.62, 0.38) };
-        let loud = even * (low + high * strength.powi(4));
+        // The middle digits hold back with the snare's, and an open pair
+        // speaks at the lightest touch. From about a 6 on the pair lets go,
+        // spread over three digits: the recorded pair changes there from one
+        // stroke to the next, which would stick out of a crescendo
+        let (low, high, touch) = if open {
+            (0.54, 0.35, 0.15)
+        } else {
+            (0.56, 0.42, 0.0)
+        };
+        let (go, from, to) = if open {
+            (0.50, 0.62, 0.90)
+        } else {
+            (0.20, 0.52, 0.91)
+        };
+        let hard = ((strength - from) / (to - from)).clamp(0.0, 1.0);
+        let lets_go = go * hard * hard * (3.0 - 2.0 * hard);
+        let loud = even
+            * held(strength)
+            * strength.powf(-touch)
+            * (low + high * strength.powi(4) + lets_go);
         // Softer is darker. (A floor, or the faintest hit would freeze the
         // filters on what they hold)
         let bright = strength.powf(1.1).max(0.01);
@@ -117,8 +150,8 @@ impl BreakHats {
             return (0.0, 0.0);
         }
         if self.plate.turn_due() {
-            // The pair closes in about 4 ms, and the stick's press on it is
-            // gone after 35
+            // The pair closes in about 4 ms, and the press on it is gone
+            // after 35
             self.gap = flush(self.gap + (self.pedal - self.gap) * 0.153);
             self.press *= 0.981;
             let (gap, long) = (self.gap, self.length);
@@ -170,7 +203,7 @@ mod tests {
         10.0 * (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 + 1e-20).log10()
     }
 
-    /// A 1 is about 32 dB under a 9, and darker, not only quieter.
+    /// A 1 is about 34 dB under a 9, and darker, not only quieter.
     #[test]
     fn a_soft_hit_is_quieter_and_darker() {
         let (mut range, mut darker) = (0.0, 0.0);
@@ -199,7 +232,7 @@ mod tests {
     /// From 5 to 9 the recorded pair climbs by about 14 dB shut and 17 open.
     #[test]
     fn a_full_hit_lets_go() {
-        for (voice, least) in [(DrumVoice::ClosedHat, 9.0), (DrumVoice::OpenHat, 11.0)] {
+        for (voice, least) in [(DrumVoice::ClosedHat, 10.0), (DrumVoice::OpenHat, 12.0)] {
             let climb = (0..4)
                 .map(|board| {
                     let hit = |strength| db(&play(board, &[(0.0, voice, strength)], 0.1));
@@ -216,29 +249,89 @@ mod tests {
     /// Equal digits are not equal hits, but a second bounce is the first.
     #[test]
     fn no_two_hits_are_alike_and_every_bounce_is() {
-        let roll: Vec<_> = (0..8)
-            .map(|i| (0.2 * i as f32, DrumVoice::ClosedHat, 0.4))
-            .collect();
-        let x = play(0, &roll, 1.6);
-        assert!(x == play(0, &roll, 1.6), "a bounce differs from the last");
-        assert!(x != play(1, &roll, 1.6), "two boards share their hits");
-        let hits: Vec<&[f32]> = x.chunks(9600).map(|hit| &hit[..4800]).collect();
-        for pair in hits.windows(2) {
-            let same: f32 = pair[0].iter().zip(pair[1]).map(|(a, b)| a * b).sum();
-            let power = |h: &[f32]| h.iter().map(|v| v * v).sum::<f32>();
-            let alike = same / (power(pair[0]) * power(pair[1])).sqrt();
-            assert!(alike.abs() < 0.5, "two hits correlate at {alike:.2}");
-            let apart = (db(pair[0]) - db(pair[1])).abs();
-            assert!(apart < 4.0, "two equal digits lie {apart:.1} dB apart");
+        for voice in [DrumVoice::ClosedHat, DrumVoice::PedalHat] {
+            let roll: Vec<_> = (0..8).map(|i| (0.2 * i as f32, voice, 0.4)).collect();
+            let x = play(0, &roll, 1.6);
+            assert!(x == play(0, &roll, 1.6), "a bounce differs from the last");
+            assert!(x != play(1, &roll, 1.6), "two boards share their hits");
+            let hits: Vec<&[f32]> = x.chunks(9600).map(|hit| &hit[..4800]).collect();
+            for pair in hits.windows(2) {
+                let same: f32 = pair[0].iter().zip(pair[1]).map(|(a, b)| a * b).sum();
+                let power = |h: &[f32]| h.iter().map(|v| v * v).sum::<f32>();
+                let alike = same / (power(pair[0]) * power(pair[1])).sqrt();
+                assert!(alike.abs() < 0.5, "two hits correlate at {alike:.2}");
+                let apart = (db(pair[0]) - db(pair[1])).abs();
+                assert!(apart < 4.0, "two equal digits lie {apart:.1} dB apart");
+            }
         }
     }
 
     #[test]
-    fn a_closed_hat_chokes_the_open_one() {
+    fn a_shut_pair_chokes_the_open_one() {
         let open = (0.0, DrumVoice::OpenHat, 1.0);
         let late = |hits: &[_]| db(&play(0, hits, 0.35)[12_000..]);
-        let cut = late(&[open]) - late(&[open, (0.1, DrumVoice::ClosedHat, 0.4)]);
-        assert!(cut > 25.0, "the open hat is only {cut:.1} dB down");
+        for voice in [DrumVoice::ClosedHat, DrumVoice::PedalHat] {
+            let cut = late(&[open]) - late(&[open, (0.1, voice, 0.4)]);
+            assert!(cut > 25.0, "{voice:?}: the open hat is only {cut:.1} dB down");
+        }
+    }
+
+    /// The foot has no stick: it swells, lies well under a closed hit, and is
+    /// soon over. Harder is louder and a little brighter.
+    #[test]
+    fn the_pedal_swells_softly_and_is_short() {
+        let hit = |board, voice, strength| play(board, &[(0.0, voice, strength)], 0.3);
+        let mean = |f: &dyn Fn(u32) -> f32| (0..4).map(f).sum::<f32>() / 4.0;
+        let under = mean(&|b| {
+            let level = |voice| db(&hit(b, voice, 1.0)[..4800]);
+            level(DrumVoice::ClosedHat) - level(DrumVoice::PedalHat)
+        });
+        assert!((7.0..16.0).contains(&under), "{under:.1} dB under a closed hat");
+        // How far the first 3 ms and the end lie over what comes in between
+        let shape = |voice, part: std::ops::Range<usize>| {
+            mean(&|b| {
+                let x = hit(b, voice, 1.0);
+                db(&x[part.clone()]) - db(&x[384..960])
+            })
+        };
+        let (foot, stick) = (shape(DrumVoice::PedalHat, 0..144), shape(DrumVoice::ClosedHat, 0..144));
+        assert!(foot < -3.0 && stick > 0.0, "start: foot {foot:.1} dB, stick {stick:.1}");
+        let end = shape(DrumVoice::PedalHat, 9600..14_400);
+        assert!(end < -35.0, "only {end:.1} dB after 0.2 s");
+        // Level, and how much of it is above a gentle split at 8 kHz
+        let colour = |b, strength| {
+            let x = hit(b, DrumVoice::PedalHat, strength);
+            let (k, mut low) = (one_pole(8000.0, SR), 0.0);
+            let high: Vec<f32> = x[..4800]
+                .iter()
+                .map(|&v| {
+                    low += k * (v - low);
+                    v - low
+                })
+                .collect();
+            (db(&x[..4800]), db(&high) - db(&x[..4800]))
+        };
+        let louder = mean(&|b| colour(b, 1.0).0 - colour(b, 2.0 / 9.0).0);
+        let brighter = mean(&|b| colour(b, 1.0).1 - colour(b, 2.0 / 9.0).1);
+        assert!((8.0..18.0).contains(&louder), "a 9 is {louder:.1} dB over a 2");
+        assert!(brighter > 0.2, "a 9 is only {brighter:.2} dB brighter than a 2");
+    }
+
+    /// The other hats don't know that there is a pedal until it is pressed.
+    #[test]
+    fn a_pedal_left_alone_changes_no_bit() {
+        let groove = [
+            (0.0, DrumVoice::ClosedHat, 0.8),
+            (0.1, DrumVoice::OpenHat, 0.6),
+            (0.3, DrumVoice::ClosedHat, 0.3),
+        ];
+        let touched = [groove[0], groove[1], (0.2, DrumVoice::PedalHat, 0.0), groove[2]];
+        let pressed = [groove[0], groove[1], (0.2, DrumVoice::PedalHat, 0.5), groove[2]];
+        let x = play(0, &groove, 0.5);
+        assert!(x == play(0, &touched, 0.5), "strength 0 is a hit");
+        let y = play(0, &pressed, 0.5);
+        assert!(x[..9600] == y[..9600], "the pedal is heard before it is pressed");
+        assert!(x[9600..] != y[9600..], "the pedal is silent");
     }
 
     /// Finite and in the snare's shadow at every rate and knob, then
@@ -249,7 +342,7 @@ mod tests {
             for knob in [0.0, 0.5, 1.0] {
                 let mut hats = BreakHats::new(sr, 0);
                 let mut peak = 0.0f32;
-                for voice in [DrumVoice::OpenHat, DrumVoice::ClosedHat] {
+                for voice in [DrumVoice::OpenHat, DrumVoice::PedalHat, DrumVoice::ClosedHat] {
                     hats.strike(voice, 1.0, knob, knob);
                     for _ in 0..(0.05 * sr) as usize {
                         let (l, r) = hats.step();

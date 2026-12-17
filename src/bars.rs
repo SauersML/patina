@@ -100,6 +100,20 @@ impl Bars {
         (m.bar + bars as u32, m.beat + bars * m.length)
     }
 
+    /// The beat to play from so that what comes on `beat` has a bar before it: the
+    /// start of the bar before its own, or of the song.
+    pub fn bar_before(&self, beat: f64) -> f64 {
+        let own = self.line_before(beat);
+        if own > 0.0 { self.line_before(own - 2.0 * NEAR) } else { 0.0 }
+    }
+
+    /// The beat of the last bar line at or before `beat`.
+    pub fn line_before(&self, beat: f64) -> f64 {
+        let at = (beat + NEAR).max(0.0);
+        let m = self.meters.iter().rfind(|m| m.beat <= at).unwrap_or(&self.meters[0]);
+        m.beat + ((at - m.beat) / m.length).floor() * m.length
+    }
+
     /// What is wrong with a `|` on this beat, if the song has a meter line.
     pub fn misplaced(&self, beat: f64) -> Option<String> {
         let m = self.meters.iter().rfind(|m| m.beat <= beat + NEAR).filter(|_| self.written)?;
@@ -131,6 +145,20 @@ mod tests {
         // no meter line is 4/4, and a section may be called what it likes
         assert_eq!(events("track a\n>m3 C4"), events("track a\n>8 C4"));
         assert_eq!(events("section m3 1..2\ntrack a\n>m3 C4"), events("track a\n>1 C4"));
+    }
+
+    #[test]
+    fn a_place_to_play_from_is_a_bar_early() {
+        let bars = |text: &str| parse_song_text(text).unwrap().clock.bars;
+        // bars of 3.5 beats up to m5 on beat 14, then of 4
+        let odd = bars("meter 7/8\nmeter 4/4 from m5\ntrack a\nC4\n");
+        for (beat, from) in [(-1.0, 0.0), (3.0, 0.0), (3.6, 0.0), (7.0, 3.5), (13.9, 7.0), (13.99, 10.5), (17.0, 10.5), (18.0, 14.0)] {
+            assert!((odd.bar_before(beat) - from).abs() < 1e-9, "beat {beat}: {}", odd.bar_before(beat));
+        }
+        assert_eq!(bars("track a\nC4\n").bar_before(9.0), 4.0);
+        for (beat, line) in [(-1.0, 0.0), (3.4, 0.0), (3.5, 3.5), (13.9, 10.5), (14.0, 14.0), (19.0, 18.0)] {
+            assert!((odd.line_before(beat) - line).abs() < 1e-9, "beat {beat}: {}", odd.line_before(beat));
+        }
     }
 
     /// Without a meter line a song plays as it always has: a `|` may stand

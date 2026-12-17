@@ -12,7 +12,7 @@
 // one needs nothing here.
 //
 // Bundle with:
-//   cargo xtask bundle patina --release --no-default-features --features plugin
+//   cargo xtask bundle patina --release --no-default-features --features plugin,editor
 
 use nice_plug::midi::{Channel, Key, VoiceID};
 use nice_plug::plugin::ParamValue;
@@ -23,6 +23,9 @@ use std::sync::Arc;
 
 use crate::host_params::{self, ChoiceDef, Display, FloatDef, HostClock, Knobs, ParamDef, Wheels};
 use crate::voice_manager::VoiceManager;
+
+#[cfg(all(feature = "editor", any(target_os = "macos", test)))]
+mod window;
 
 // ---------------------------------------------------------------------------
 // nice-plug params derived from the shared table
@@ -41,9 +44,11 @@ fn build_float_param(def: &FloatDef) -> FloatParam {
         },
     };
     let (display, min, max) = (def.display, def.min, def.max);
-    FloatParam::new(def.name, def.default, range)
+    let param = FloatParam::new(def.name, def.default, range)
         .with_value_to_string(Arc::new(move |v| display.text(v)))
-        .with_string_to_value(Arc::new(move |s| display.parse(s, min, max)))
+        .with_string_to_value(Arc::new(move |s| display.parse(s, min, max)));
+    // (a macro moves nothing without a preset, and this front end has none)
+    if def.param.macro_slot().is_some() { param.hide() } else { param }
 }
 
 fn build_choice_param(def: &ChoiceDef) -> IntParam {
@@ -78,6 +83,22 @@ impl PatinaParams {
             Control::Choice(p) => p.value() as f32,
         }
     }
+
+    fn pointer(&self, index: usize) -> ParamPtr {
+        match &self.controls[index] {
+            Control::Float(p) => p.as_ptr(),
+            Control::Choice(p) => p.as_ptr(),
+        }
+    }
+
+    /// Where the knob itself is, without a host's modulation on top.
+    #[cfg(all(feature = "editor", any(target_os = "macos", test)))]
+    fn reading(&self, index: usize) -> f32 {
+        match &self.controls[index] {
+            Control::Float(p) => p.unmodulated_plain_value(),
+            Control::Choice(p) => p.unmodulated_plain_value() as f32,
+        }
+    }
 }
 
 impl Default for PatinaParams {
@@ -99,17 +120,8 @@ impl Default for PatinaParams {
 // same Arc the plugin returns from `params()`.
 unsafe impl Params for PatinaParams {
     fn param_map(&self) -> Vec<(String, ParamPtr, String)> {
-        self.defs
-            .iter()
-            .zip(&self.controls)
-            .map(|(def, control)| {
-                let ptr = match control {
-                    Control::Float(p) => p.as_ptr(),
-                    Control::Choice(p) => p.as_ptr(),
-                };
-                (def.id().to_string(), ptr, String::new())
-            })
-            .collect()
+        let knobs = self.defs.iter().enumerate();
+        knobs.map(|(i, def)| (def.id().to_string(), self.pointer(i), String::new())).collect()
     }
 }
 
@@ -219,7 +231,8 @@ impl PatinaPlugin {
     }
 
     fn tail_samples(&self) -> usize {
-        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0));
+        let (_, bpm) = self.vm.song_clock();
+        let tail = host_params::tail_seconds(|p| p.read(&self.vm.params).unwrap_or(0.0), bpm);
         (tail * self.sample_rate) as usize
     }
 
@@ -265,6 +278,9 @@ impl Plugin for PatinaPlugin {
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
     type SysExMessage = ();
+    #[cfg(all(feature = "editor", target_os = "macos"))]
+    type Editor = window::Opener;
+    #[cfg(not(all(feature = "editor", target_os = "macos")))]
     type Editor = ();
     /// Rebuild the spare engine at this sample rate.
     type BackgroundTask = f32;
@@ -286,6 +302,11 @@ impl Plugin for PatinaPlugin {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
+    }
+
+    #[cfg(all(feature = "editor", target_os = "macos"))]
+    fn editor(&mut self, _: AsyncExecutor<Self>) -> Option<Self::Editor> {
+        Some(window::Opener::new(self.params.clone()))
     }
 
     /// A saved state describes every knob: one that is newer than the file goes to its default, where it was when the
@@ -553,6 +574,34 @@ mod tests {
                 let position = param.preview_normalized(i as i32);
                 assert_eq!(param.normalized_value_to_string(position, true), *name);
                 assert_eq!(param.string_to_normalized_value(name), Some(position));
+            }
+        }
+    }
+
+    /// A host keeps a lane as a share of the knob's way, so the way can't change after a release: times and frequencies
+    /// go with its fourth power, the other knobs evenly, and a switch from position to position.
+    #[test]
+    fn a_saved_lane_means_the_same() {
+        let params = PatinaParams::default();
+        for (def, control) in params.defs.iter().zip(&params.controls) {
+            match (def, control) {
+                (ParamDef::Float(def), Control::Float(param)) => {
+                    let slow = matches!(def.display, Display::Seconds | Display::Hertz);
+                    for place in [0.0f32, 0.1, 0.25, 0.5, 0.75, 1.0] {
+                        let share = if slow { place.powi(4) } else { place };
+                        let then = def.min + (def.max - def.min) * share;
+                        let now = param.preview_plain(place);
+                        let near = 1e-5 * (def.max - def.min);
+                        assert!((now - then).abs() <= near, "`{}` at {place} was {then} and is {now}", def.id);
+                    }
+                }
+                (ParamDef::Choice(def), Control::Choice(param)) => {
+                    let last = def.variants.len() - 1;
+                    for i in 0..=last {
+                        assert_eq!(param.preview_plain(i as f32 / last as f32), i as i32, "{}", def.id);
+                    }
+                }
+                _ => unreachable!("a knob and its row differ"),
             }
         }
     }

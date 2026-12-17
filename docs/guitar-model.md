@@ -93,5 +93,9 @@ can act:
   a guitar", JASA 114 (2003); F. Pavlidou, PhD thesis (1997), via
   D. Chadefaux et al., JASA 131 (2012) 844.
 - S. Freire et al., "Strumming on an acoustic nylon guitar", SMC 2018.
+- J. Pakarinen, H. Penttinen, B. Bank, "Analysis of handling noises on wound
+  strings", JASA 122 (2007) EL197 (abstract only); J. Pakarinen, V. Välimäki,
+  T. Puputti, "Slide guitar synthesizer with gestural control", NIME 2008
+  (the squeak, `gtr_squeak`).
 - D'Addario string tension charts (EJ16, EJ45); C. F. Martin service
   specifications (action, relief).

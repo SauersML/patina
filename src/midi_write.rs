@@ -39,6 +39,8 @@ const WHEEL_LEAD: u32 = 24;
 pub struct Written {
     pub bytes: Vec<u8>,
     pub bars: u32,
+    /// The last bar line, in ticks.
+    pub end: u32,
     /// Every track of the song, in its order.
     pub tracks: Vec<Track>,
 }
@@ -244,7 +246,7 @@ pub fn write_tracks(
     }
     let mut bytes = Vec::new();
     file.write_std(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(Written { bytes, bars: bar_count, tracks })
+    Ok(Written { bytes, bars: bar_count, end, tracks })
 }
 
 /// A note as the file has it.
@@ -277,12 +279,14 @@ fn one_track<'a>(
     if crate::sampler::slot_for_channel(channel).is_some() {
         return absent("recordings, audio only");
     }
-    // A fader that is down all along: a track that only keys a duck, say
+    // A fader that is down all along: a track that only keys a duck, say (and
+    // not one that a macro fades in)
     let mut fader = song_events.iter().take_while(|e| ticks.at(e.0) < end).filter_map(|e| match e.1.kind {
         EventKind::Param { param: Param::TrackGain, value, channel: c } if c == channel => Some((e.0, value)),
         _ => None,
     });
-    if fader.next() == Some((0.0, 0.0)) && fader.all(|f| f.1 == 0.0) {
+    let fades = crate::macros::of_channel(song, channel).has(Param::TrackGain);
+    if !fades && fader.next() == Some((0.0, 0.0)) && fader.all(|f| f.1 == 0.0) {
         return absent("silent, its gain is 0");
     }
     // The patch of a track the synth's own voices play: the pedal and the
@@ -342,11 +346,14 @@ fn one_track<'a>(
             EventKind::Param { param: Param::PnoPedal, value, channel: c } if piano && (c == channel || c == 0) => {
                 pedal.push((at, (value * 127.0).round().clamp(0.0, 127.0) as u8));
             }
-            // (one pedal and one `bend` under every track)
+            // (one pedal under every track, and one `bend`, but for an imported
+            // file's instruments: each has its own)
             EventKind::Param { param: Param::SustainPedal, value, .. } if patch.is_some() => {
                 pedal.push((at, if value >= 0.5 { 127 } else { 0 }));
             }
-            EventKind::Param { param: Param::PitchBendSemis, value, .. } if patch.is_some() => {
+            EventKind::Param { param: Param::PitchBendSemis, value, channel: c }
+                if patch.is_some() && (c == channel || c == 0) =>
+            {
                 lean.push((at, value));
             }
             EventKind::Param { param, value, channel: c } if c == channel && patch.is_some() => match param {
@@ -682,12 +689,16 @@ mod tests {
             midi_of(&format!(
                 "bpm 97\ngate 1\ntrack pno piano=felt {knobs}\n[C4 E4]:1 C4:1 C5:2 | R:3 G4:1\n\
                  automate pno.pno_pedal\n0 R:1 1 R:1 0.5\n\
-                 track lead {knobs}\nC4:2 D4:2>G4 | E4:0.3333 R:0.6667 F4:3\n{bus}"
+                 track lead {knobs}\nC4:2 D4:2>G4 | E4:0.3333 R:0.6667 F4:3\n\
+                 synth it\n  out = sine(pitch)*(1 - p)\n\
+                 track own synth=it {knobs}\nR:1 C3:2 R:1 | E3:4\n{bus}"
             ))
         };
         let plain = song("", "");
         assert_eq!(plain.bars, 2);
-        for (knobs, bus) in [("wow=0.8", ""), ("", "bus old tracks=pno,lead wow=0.8 flutter=0.3\n")] {
+        let own = plain.tracks.iter().find(|t| t.name == "own").unwrap();
+        assert_eq!((own.notes, &own.absent), (2, &None));
+        for (knobs, bus) in [("wow=0.8", ""), ("", "bus old tracks=pno,lead,own wow=0.8 flutter=0.3\n")] {
             let taped = song(knobs, bus);
             assert_eq!(taped.bars, 2, "{knobs}{bus}");
             let (a, b) = (read(&plain.bytes), read(&taped.bytes));

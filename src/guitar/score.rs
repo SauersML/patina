@@ -239,6 +239,10 @@ enum Pick {
     Alt,
 }
 
+/// The most slots a pattern fills in one chord. They are all written out, so a
+/// typo in a length or in `grid=` would fill the memory.
+const MOST_SLOTS: f64 = 100_000.0;
+
 #[derive(Clone, Debug)]
 enum Step {
     Rest,
@@ -557,6 +561,37 @@ impl GuitarScore {
 
     fn open(&self, s: usize) -> i32 {
         (self.tuning[s] + self.capo).round() as i32
+    }
+
+    /// How it stands before a token, for `heard_since`.
+    pub fn mark(&self) -> (usize, [Option<f32>; STRINGS]) {
+        (self.events.len(), self.cur)
+    }
+
+    /// What was played since: how hard, and the pitches it began with as MIDI
+    /// notes, low to high. None for a rest, a damp, a dead note or a harmonic.
+    pub fn heard_since(&self, (from, mut frets): (usize, [Option<f32>; STRINGS])) -> Option<(f32, Vec<f64>)> {
+        let mut heard = [None; STRINGS];
+        let mut first = None;
+        for (_, _, e) in &self.events[from..] {
+            match e {
+                GtrEvent::Fret { s, fret, .. } => frets[*s as usize] = Some(*fret).filter(|f| *f >= 0.0),
+                GtrEvent::Pluck { s, vel, dead: false, harm: None, .. } => {
+                    let s = *s as usize;
+                    heard[s] = heard[s].or(frets[s]);
+                    first = first.or(Some(*vel));
+                }
+                GtrEvent::Strum { frets: all, vel, chuck: false, .. } => {
+                    (0..STRINGS).for_each(|s| heard[s] = heard[s].or(all[s]));
+                    first = first.or(Some(*vel));
+                }
+                _ => {}
+            }
+        }
+        let strings = heard.iter().zip(self.tuning).filter_map(|(f, open)| Some((open + self.capo + (*f)?) as f64));
+        let mut pitches: Vec<f64> = strings.collect();
+        pitches.sort_by(f64::total_cmp);
+        first.filter(|_| !pitches.is_empty()).map(|vel| (vel, pitches))
     }
 
     fn push(&mut self, beat: f64, order: u8, ev: GtrEvent) -> usize {
@@ -1192,6 +1227,15 @@ impl GuitarScore {
                 dur
             ));
         }
+        if pattern.is_some() && dur / self.grid > MOST_SLOTS {
+            return Err(format!(
+                "pattern '{}' over {} beats in slots of {}: at most {} slots fit one chord",
+                pattern.unwrap(),
+                dur,
+                self.grid,
+                MOST_SLOTS
+            ));
+        }
         let on0 = t + shift + Self::lean(t, swing);
         let tf = t.min(on0);
         for s in 0..STRINGS {
@@ -1775,6 +1819,9 @@ mod tests {
         assert!(err("3/5:1z").contains("'z' is not a technique"), "{}", err("3/5:1z"));
         assert!(err("C:1=d.du.udu").contains("longer than"), "{}", err("C:1=d.du.udu"));
         assert!(err("C:4=dq").contains("'q' is not a pattern step"), "{}", err("C:4=dq"));
+        assert!(err("C:60000=b3a2").contains("at most 100000 slots"), "{}", err("C:60000=b3a2"));
+        let e = GuitarScore::new(STANDARD, 0, 1e-5).token("C:4=b3a2", 0.0, ctx()).unwrap_err();
+        assert!(e.contains("at most 100000 slots"), "{e}");
         assert!(err("Cblah").contains("unknown chord quality"), "{}", err("Cblah"));
         assert!(err("E2/1").contains("not on string 1"), "{}", err("E2/1"));
         assert!(err("x3201").contains("shape"), "{}", err("x3201"));

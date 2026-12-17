@@ -3,7 +3,9 @@
 use super::attack::{self, Attack};
 use super::score::name;
 use super::*;
+use crate::drums::kit_for_channel;
 use crate::physical::instrument_for_channel;
+use crate::sampler::slot_for_channel;
 
 /// What is told first: how bad a kind of finding is, times the share of the
 /// song it holds in (0 to 1). What is broken, whatever the taste, comes before
@@ -142,8 +144,9 @@ pub(super) struct Wish {
 pub(super) struct Granted {
     /// How far `a` stands over `b` now, while both play, dB.
     pub now: f32,
-    /// The one fader or the other: track, where it is, where it should be.
-    pub either: [(String, f32, f32); 2],
+    /// The one fader or the other, if it goes that far: track, where it is,
+    /// where it should be.
+    pub either: Vec<(String, f32, f32)>,
     pub text: String,
 }
 
@@ -197,6 +200,11 @@ fn cooler(db: f32) -> f32 {
         hi
     };
     (into(SHAVED_DB) / into(db)).min(1.0)
+}
+
+/// Track `t` can be turned up by `db`, wherever its fader is in the song.
+fn has_room(t: &Track, db: f32) -> bool {
+    t.top * 10f32.powf(db / 20.0) <= FADER_TOP
 }
 
 /// A fader value, short.
@@ -289,9 +297,7 @@ impl Heard {
         under: &[usize],
         heard: impl Fn(Turned) -> (f32, bool),
     ) -> Option<Raised> {
-        let room = |db: &f32| {
-            under.iter().all(|t| self.tracks[*t].top * 10f32.powf(db / 20.0) <= FADER_TOP)
-        };
+        let room = |db: &f32| under.iter().all(|t| has_room(&self.tracks[*t], *db));
         let mut most: Option<Raised> = None;
         for db in STEPS_DB.into_iter().filter(room) {
             let up = (under, 10f32.powf(db / 10.0));
@@ -328,17 +334,27 @@ impl Heard {
         self.tracks[by].feeds && them.iter().any(|t| self.tracks[*t].fed)
     }
 
-    /// The last word when turning `them` up is not enough: the most that it
-    /// does, and what is heard of them where `by` rests, and whether that is
-    /// enough. (What another octave does is not worked out.)
+    /// The last word when turning the tracks `who` up is not enough: the most
+    /// that it does, and what is heard of them where `by` rests, and whether
+    /// that is enough. (What another octave does is not worked out. A drum has
+    /// none to go to, and three tracks at once nobody moves.)
     fn nothing_helps(
         &self,
         up: Option<&Raised>,
         brings: &str,
-        them: &str,
+        who: &[usize],
         by: usize,
         rest: Option<(bool, String)>,
     ) -> Advice {
+        let them = match who {
+            [one] => self.tracks[*one].name.as_str(),
+            _ => "them",
+        };
+        let has_octaves = |t: &usize| {
+            let channel = self.tracks[*t].channel;
+            kit_for_channel(channel).is_none() && slot_for_channel(channel).is_none()
+        };
+        let octave = who.len() < 3 && who.iter().all(has_octaves);
         let up = match up {
             None => format!("There is no room to turn {them} up."),
             Some(Raised { db, hides: Some(hides), .. }) => {
@@ -349,9 +365,22 @@ impl Heard {
         };
         let by = &self.tracks[by].name;
         Advice::Tried(match rest {
-            Some((true, heard)) => format!("{up} Let {by} rest there (then {heard}), or try {them} in another octave."),
-            Some((false, heard)) => format!("{up} Even without {by} only {heard}. Try {them} in another octave."),
-            None => format!("{up} Try {them} in another octave."),
+            Some((true, heard)) => {
+                let or = if octave { format!(", or try {them} in another octave") } else { String::new() };
+                format!("{up} Let {by} rest there (then {heard}){or}.")
+            }
+            rest => {
+                let without = rest.map_or(String::new(), |(_, heard)| {
+                    let only = if heard.starts_with("none") { "" } else { "only " };
+                    format!(" Even without {by} {only}{heard}.")
+                });
+                let last = match who.len() {
+                    _ if octave => format!(" Try {them} in another octave."),
+                    3.. => " Too much plays there at once.".to_string(),
+                    _ => String::new(),
+                };
+                format!("{up}{without}{last}")
+            }
         })
     }
 
@@ -431,15 +460,12 @@ impl Heard {
             let lets = if tracks.len() > 1 { "let" } else { "lets" };
             return Advice::Try(format!("{} {lets} {brings} through", self.turn_all(&tracks, up.db)));
         }
-        let (them, gets) = match tracks.as_slice() {
-            [one] => (self.tracks[*one].name.as_str(), "gets"),
-            _ => ("them", "get"),
-        };
+        let gets = if tracks.len() > 1 { "get" } else { "gets" };
         let rest = (!self.drives(by, &tracks)).then(|| {
             let rest = shares((&[by], 0.0));
             (judge(&rest).1, format!("{} {gets} through", each(&rest)))
         });
-        self.nothing_helps(up.as_ref(), &brings, them, by, rest)
+        self.nothing_helps(up.as_ref(), &brings, &tracks, by, rest)
     }
 
     /// How every attack of every track fares.
@@ -533,9 +559,10 @@ impl Heard {
                         let there: Vec<f64> =
                             lost_at.iter().copied().filter(|at| worst.contains(&self.place(*at))).collect();
                         let (heard, enough) = try_on(&there, (&[by], 0.0));
-                        (enough, format!("{:.0} % of the ones lost there are heard", 100.0 * heard))
+                        let share = if heard > 0.0 { format!("{:.0} %", 100.0 * heard) } else { "none".into() };
+                        (enough, format!("{share} of the ones lost there are heard"))
                     });
-                    self.nothing_helps(up.as_ref(), &brings, name, by, rest)
+                    self.nothing_helps(up.as_ref(), &brings, &[t], by, rest)
                 }
             };
             out.push(Finding {
@@ -1071,20 +1098,21 @@ impl Heard {
         let together = n >= 10;
         let now = if together { db(sum.0 / sum.1) } else { db(la / lb) };
         let need = wish.db - now;
-        let moved = |t: &Track, by: f32| (t.name.clone(), t.fader, t.fader * 10f32.powf(by / 20.0));
+        // (the one that goes down always fits)
+        let ways: Vec<(&Track, f32)> = [(a, need), (b, -need)].into_iter().filter(|w| has_room(w.0, w.1)).collect();
+        let moved = |(t, by): &(&Track, f32)| (t.name.clone(), t.fader, t.fader * 10f32.powf(by / 20.0));
         Ok(Granted {
             text: format!(
-                "{} is {:+.1} dB over {}{}. For {:+.1}: {}, or {}",
+                "{} is {:+.1} dB over {}{}. For {:+.1}: {}",
                 a.name,
                 tidy(now, 0.1),
                 b.name,
                 if together { " while both play" } else { " (they never play together)" },
                 wish.db,
-                self.turn(a, need),
-                self.turn(b, -need),
+                ways.iter().map(|(t, by)| self.turn(t, *by)).collect::<Vec<_>>().join(", or "),
             ),
             now,
-            either: [moved(a, need), moved(b, -need)],
+            either: ways.iter().map(moved).collect(),
         })
     }
 }

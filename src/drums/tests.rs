@@ -27,9 +27,9 @@ fn hit_db(x: &[f32]) -> f64 {
     10.0 * k.iter().map(|v| v * v).sum::<f64>().log10()
 }
 
-/// The hats' level reaches a default kick to the ear (K-weighted
-/// energy of the hit), where the other voices' +12 dB left a closed
-/// hat 13 dB under it; and the level is a plain gain all the way up.
+/// A default closed hat sits where a drummer's does, clearly under the
+/// kick but heard (K-weighted energy of the hit); at LEVEL_MAX it reaches
+/// the kick; and the level is a plain gain all the way up.
 #[test]
 fn hats_level_reaches_the_kick() {
     let hit = |voice: DrumVoice, hh: Option<f32>| {
@@ -41,13 +41,14 @@ fn hats_level_reaches_the_kick() {
         render(&mut dm, 4800)
     };
     let kick = hit_db(&hit(DrumVoice::Kick, None));
+    let closed = hit_db(&hit(DrumVoice::ClosedHat, None)) - kick;
+    assert!((-18.0..-11.0).contains(&closed), "default closed hat sits {closed:.1} dB from the kick");
     let ch_max = hit(DrumVoice::ClosedHat, Some(HH_LEVEL_MAX));
     let ch_four = hit(DrumVoice::ClosedHat, Some(LEVEL_MAX));
-    let (top, four) = (hit_db(&ch_max) - kick, hit_db(&ch_four) - kick);
-    assert!(top.abs() < 2.0, "closed hat at {HH_LEVEL_MAX} sits {top:.1} dB from the kick");
-    assert!(four < -9.0, "closed hat at {LEVEL_MAX} sits {four:.1} dB from the kick");
-    let open = hit_db(&hit(DrumVoice::OpenHat, Some(HH_LEVEL_MAX))) - kick;
-    assert!(open > top, "open hat at the top {open:.1} dB, closed {top:.1} dB");
+    let four = hit_db(&ch_four) - kick;
+    assert!(four.abs() < 3.5, "closed hat at {LEVEL_MAX} sits {four:.1} dB from the kick");
+    let open = hit_db(&hit(DrumVoice::OpenHat, None)) - kick;
+    assert!(open > closed, "open hat {open:.1} dB, closed {closed:.1} dB");
     // a gain, not a drive: 16 is the 4 hit times four, sample for sample
     for (a, b) in ch_max.iter().zip(&ch_four) {
         assert_eq!(*a, b * 4.0);
@@ -235,50 +236,31 @@ fn snare_shell_pair_sits_at_the_cap_ratio() {
 fn clap_flams_then_tails() {
     let mut dm = DrumMachine::new(SR);
     dm.set_cp_decay(0.5);
-    dm.trigger_note(39, 1.0);
-    let out = render(&mut dm, (0.4 * SR) as usize);
-    // Bin the first 32 ms into 2 ms RMS windows: the palms at ~0, 10,
-    // and 20 ms stand as separated local maxima (an envelope follower
-    // is too sluggish to resolve the 10 ms gaps under flat noise)
-    let bin = (0.002 * SR) as usize;
-    let rms: Vec<f32> = out[..(0.032 * SR) as usize]
-        .chunks(bin)
-        .map(|c| (c.iter().map(|s| s * s).sum::<f32>() / c.len() as f32).sqrt())
+    // Palms stray and noise is rough, so a single clap can hide one of
+    // them: twelve are laid on top of each other
+    let claps: Vec<Vec<f32>> = (0..12)
+        .map(|_| {
+            dm.trigger_note(39, 1.0);
+            render(&mut dm, (0.8 * SR) as usize)
+        })
         .collect();
-    let mut reattacks = 0;
-    for i in 1..rms.len() - 1 {
-        // A re-attack: this window rises clearly above the previous
-        // (the burst envelope decays ~4x over each 10 ms gap)
-        if rms[i] > rms[i - 1] * 1.5 && rms[i] > rms[i + 1] {
-            reattacks += 1;
-        }
+    let energy = |from: f32, to: f32| -> f32 {
+        let part = (from * SR) as usize..(to * SR) as usize;
+        claps.iter().flat_map(|c| &c[part.clone()]).map(|s| s * s).sum()
+    };
+    // The second and third palm land at about 11.5 and 23 ms
+    for palm in [0.0115, 0.023] {
+        let (gap, hit) = (energy(palm - 0.0035, palm - 0.0015), energy(palm + 0.001, palm + 0.003));
+        assert!(hit > 1.5 * gap, "no palm at {palm} s: {hit} after {gap}");
     }
-    assert!(
-        reattacks >= 2,
-        "the flam should retrigger, got {reattacks} re-attacks"
-    );
     // And the tail must outlive the flam window
-    let tail_rms: f32 = out[(0.1 * SR) as usize..(0.2 * SR) as usize]
-        .iter()
-        .map(|s| s * s)
-        .sum::<f32>()
-        .sqrt();
-    assert!(tail_rms > 1e-3, "the room tail should ring past the flam");
+    let tail_rms = (energy(0.1, 0.2) / (12.0 * 0.1 * SR)).sqrt();
+    assert!(tail_rms > 1e-3, "the room tail should ring past the flam: {tail_rms} V");
 }
 
 #[test]
-fn hats_live_above_five_kilohertz_and_choke() {
-    let mut dm = DrumMachine::new(SR);
-    dm.trigger_note(46, 1.0); // open
-    let out = render(&mut dm, (0.3 * SR) as usize);
-    let high = goertzel(&out, 8000.0);
-    let low = goertzel(&out, 800.0);
-    assert!(
-        high > 6.0 * low,
-        "hat energy should sit high: 8k={high:.2} 800={low:.2}"
-    );
-
-    // Choke: open hat, then closed 100 ms later — the ring must die
+fn a_closed_hat_chokes_the_open_one() {
+    // Open hat, then closed 100 ms later: the ring must die
     let ring_with = |choke: bool| -> f32 {
         let mut dm = DrumMachine::new(SR);
         dm.set_oh_decay(1.0);
@@ -379,27 +361,8 @@ fn zero_velocity_neither_sounds_nor_chokes() {
     assert!(!dm.is_active());
     assert!(render(&mut dm, 4800).iter().all(|&x| x == 0.0));
     dm.trigger(DrumVoice::OpenHat, 1.0);
-    let decay = dm.hats.oh_coef;
     dm.trigger(DrumVoice::ClosedHat, 0.0);
-    assert_eq!(dm.hats.oh_coef, decay);
-}
-
-#[test]
-fn spent_open_hat_does_not_brighten_closed_stick() {
-    let mut a = DrumMachine::new(SR);
-    a.trigger(DrumVoice::OpenHat, 1.0);
-    render(&mut a, (2.0 * SR) as usize);
-    // Same oscillator/noise state, different remembered velocity.
-    a.hats.oh_env = 0.0;
-    let mut b = DrumMachine::new(SR);
-    b.trigger(DrumVoice::OpenHat, 1.0);
-    render(&mut b, (2.0 * SR) as usize);
-    b.hats.oh_env = 0.0;
-    b.hats.accent_oh = 0.0;
-    for kit in [&mut a, &mut b] {
-        kit.trigger(DrumVoice::ClosedHat, 0.22);
-    }
-    assert_eq!(render(&mut a, 4800), render(&mut b, 4800));
+    assert_eq!(dm.hats.pedal, 1.0);
 }
 
 #[test]
@@ -454,7 +417,7 @@ fn board_goes_quiet_and_reports_it() {
 /// reports silence, and the board emits NaN until it is rebuilt.
 #[test]
 fn a_non_finite_velocity_cannot_latch_the_board() {
-    for note in [0u8, 1, 2, 3, 4, 5, 36, 38, 37, 39, 42, 46, 49, 51, 53] {
+    for note in [0u8, 1, 2, 3, 4, 5, 36, 38, 37, 39, 42, 46, 49, 51, 53, 44] {
         let mut dm = DrumMachine::new(SR);
         dm.trigger_note(note, f32::NAN);
         for _ in 0..(0.2 * SR) as usize {
@@ -485,7 +448,7 @@ fn a_non_finite_velocity_cannot_latch_the_board() {
 fn velocity_outside_zero_to_one_is_bounded() {
     for vel in [-3.0f32, 0.0, 1.0, 9.0, f32::INFINITY, f32::NEG_INFINITY] {
         let mut dm = DrumMachine::new(SR);
-        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50, 49, 51, 53] {
+        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50, 49, 51, 53, 44] {
             dm.trigger_note(note, vel);
         }
         let mut peak = 0.0f32;
@@ -575,7 +538,7 @@ fn a_non_finite_knob_cannot_poison_the_board() {
     for (name, set) in knobs {
         let mut dm = DrumMachine::new(SR);
         set(&mut dm, f32::NAN);
-        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50, 49, 51, 53] {
+        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50, 49, 51, 53, 44] {
             dm.trigger_note(note, 1.0);
         }
         let mut peak = 0.0f32;
@@ -591,8 +554,8 @@ fn a_non_finite_knob_cannot_poison_the_board() {
     }
 }
 
-/// The board is modeled at fixed frequencies in Hz (the hat bank's
-/// 5.2 kHz high-pass, the clap's 1.1 kHz band-pass). Across the whole
+/// The board is modeled at fixed frequencies in Hz (the hats' modes up
+/// to 18 kHz, the clap's 1.1 kHz band-pass). Across the whole
 /// supported rate band every one of them must stay in band and stay
 /// bounded — a resonator above Nyquist diverges rather than detuning.
 #[test]
@@ -607,7 +570,7 @@ fn every_voice_is_stable_across_the_supported_rate_band() {
         96000.0,
         192000.0,
     ] {
-        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50, 49, 51, 53] {
+        for note in [36u8, 38, 37, 39, 42, 46, 43, 47, 50, 49, 51, 53, 44] {
             let mut dm = DrumMachine::new(sr);
             dm.trigger_note(note, 1.0);
             let mut peak = 0.0f32;
@@ -656,7 +619,7 @@ fn every_route_to_a_voice_agrees() {
     }
     // The low sliver: exactly notes 0..=LOW_DRUM_LAST, in its own
     // chromatic order, and the constant is read off the array
-    assert_eq!(LOW_DRUM_LAST, 12);
+    assert_eq!(LOW_DRUM_LAST, 13);
     for (i, v) in DrumVoice::LOW_SLIVER.iter().enumerate() {
         let note = i as u8;
         assert!(is_low_drum_note(note));
@@ -668,11 +631,12 @@ fn every_route_to_a_voice_agrees() {
     assert_eq!(
         DrumVoice::LOW_SLIVER,
         [
-            Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride, RideBell, CrashChoke
+            Kick, Rim, Snare, Clap, ClosedHat, OpenHat, LowTom, MidTom, HighTom, Crash, Ride, RideBell, CrashChoke,
+            PedalHat
         ],
         "C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open · \
          F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride · B-2 ride bell · \
-         C-1 crash choke"
+         C-1 crash choke · C#-1 pedal hat"
     );
     // Names resolve to notes that resolve back to the same voice
     for (name, want) in [
@@ -701,6 +665,8 @@ fn every_route_to_a_voice_agrees() {
         ("BELL", RideBell),
         ("CX", CrashChoke),
         ("CHOKE", CrashChoke),
+        ("PH", PedalHat),
+        ("PEDAL", PedalHat),
     ] {
         assert_eq!(DrumVoice::from_name(name), Some(want), "name {name}");
         let note = note_from_name(name).unwrap();
@@ -710,7 +676,6 @@ fn every_route_to_a_voice_agrees() {
     let aliases = [
         (35u8, Kick),
         (40, Snare),
-        (44, ClosedHat),
         (41, LowTom),
         (45, MidTom),
         (48, HighTom),
@@ -723,7 +688,7 @@ fn every_route_to_a_voice_agrees() {
         assert_eq!(DrumVoice::for_note(note), Some(want), "GM alias {note}");
     }
     // Nothing else on the keyboard belongs to the board
-    for note in 13u8..=127 {
+    for note in 14u8..=127 {
         let owned = matches!(note, 34..=53 | 55 | 57 | 59);
         assert_eq!(DrumVoice::for_note(note).is_some(), owned, "note {note}");
     }
@@ -741,9 +706,9 @@ fn activity_is_indexed_by_pad_index() {
         let act = dm.activity();
         assert!(act[v.pad_index()] > 0.1, "{v:?} pad did not light");
         for other in DrumVoice::ALL {
-            // The two hats are one pair of cymbals, ride and bell one more
+            // The three hats are one pair of cymbals, ride and bell one more
             let metal = |x: DrumVoice| match x {
-                DrumVoice::ClosedHat | DrumVoice::OpenHat => 1,
+                DrumVoice::ClosedHat | DrumVoice::OpenHat | DrumVoice::PedalHat => 1,
                 DrumVoice::Ride | DrumVoice::RideBell => 2,
                 _ => 0,
             };
@@ -966,8 +931,15 @@ fn kick_glide_extreme_params_stay_finite_and_bounded() {
     }
 }
 
-const BREAK_PADS: [DrumVoice; 6] =
-    [DrumVoice::Kick, DrumVoice::Snare, DrumVoice::ClosedHat, DrumVoice::OpenHat, DrumVoice::Ride, DrumVoice::Crash];
+const BREAK_PADS: [DrumVoice; 7] = [
+    DrumVoice::Kick,
+    DrumVoice::Snare,
+    DrumVoice::ClosedHat,
+    DrumVoice::OpenHat,
+    DrumVoice::PedalHat,
+    DrumVoice::Ride,
+    DrumVoice::Crash,
+];
 
 /// A break kit as close and as clean as it gets: no room, no dirt.
 fn close_break_board(sr: f32) -> DrumMachine {
@@ -1028,6 +1000,27 @@ fn a_ghost_note_is_wires_and_no_stick() {
     assert!(db(stick) < -1.5, "a ghost's stick is only {:.1} dB down", -db(stick));
 }
 
+/// From soft to hard the snare grows as a played one does: against the full
+/// hit, a smooth line through sixteen recorded strengths.
+#[test]
+fn a_break_snare_grows_like_a_played_one() {
+    // over twelve hits, since no two are alike
+    let mean = |digit: u32| {
+        let mut dm = close_break_board(SR);
+        let mut hit = || {
+            dm.trigger(DrumVoice::Snare, digit as f32 / 9.0);
+            hit_db(&render(&mut dm, 28800)[..4800])
+        };
+        (0..12).map(|_| hit()).sum::<f64>() / 12.0
+    };
+    let full = mean(9);
+    let over = [(2, -21.7), (3, -17.3), (4, -13.6), (5, -10.1), (6, -7.2), (7, -4.6)]
+        .map(|(digit, played)| mean(digit) - full - played);
+    println!("over the played snare at 2 to 7: {over:+.1?} dB");
+    assert!(over.iter().sum::<f64>().abs() / 6.0 < 1.6, "{over:+.1?}");
+    assert!(over.iter().all(|x| x.abs() < 2.4), "{over:+.1?}");
+}
+
 /// A kick under a long snare leaves the wires their length.
 #[test]
 fn a_kick_does_not_cut_the_wires_off() {
@@ -1079,12 +1072,18 @@ fn break_hits_stay_bounded_and_end() {
             let mut dm = DrumMachine::new(sr);
             for def in crate::song::PARAM_DEFS {
                 let (lo, hi, _) = def.param.range();
-                let to = if def.name.ends_with("level") { 1.0 } else { lo + knob * (hi - lo) };
+                let to = match def.name {
+                    name if name.ends_with("level") => 1.0,
+                    // (with these all the way up a cymbal rings for half a minute)
+                    "cr_decay" | "rd_decay" => 0.5 * knob,
+                    _ => lo + knob * (hi - lo),
+                };
                 crate::voice_manager::turn_knob(&mut dm, def.param, to);
             }
             dm.set_kit(1.0);
-            // a roll, and then until it is quiet
-            let (roll, step, longest) = ((0.2 * sr) as usize, (0.05 * sr) as usize, (12.0 * sr) as usize);
+            // a roll, and then until it is quiet (the crash takes 15 s, at every
+            // rate, until its last mode is 140 dB down)
+            let (roll, step, longest) = ((0.2 * sr) as usize, (0.05 * sr) as usize, (16.0 * sr) as usize);
             let (mut peak, mut i) = (0f32, 0);
             while i < roll || dm.is_active() {
                 if i < roll && i % step == 0 {

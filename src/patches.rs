@@ -13,7 +13,7 @@
 // The engine reads none of this. `play` is written in the song language and
 // is all it takes to make a song: `patina patches tin-bell --song` prints it.
 
-use crate::patch::FACTORY;
+use crate::patch::{BUILT_IN, FACTORY};
 use crate::render::{render_with, RenderOptions};
 use crate::song::{note_from_text, params_from_patch, parse_song_text, PARAM_DEFS};
 
@@ -91,16 +91,9 @@ pub fn library() -> impl Iterator<Item = (Card<'static>, &'static str)> {
     all.into_iter()
 }
 
-/// A bank patch's text by the name songs use, for a song that runs where
-/// there is no `patches/` folder.
-pub(crate) fn built_in(id: &str) -> Option<&'static str> {
-    // These two have a longer file name than menu name
-    let id = match id {
-        "cassette-choir" => "choir",
-        "thunder-organ" => "thunder",
-        _ => id,
-    };
-    FACTORY.iter().find(|(name, _)| name.to_lowercase().replace(' ', "-") == id).map(|(_, text)| *text)
+/// A patch's text by the name songs use.
+fn built_in(id: &str) -> Option<&'static str> {
+    BUILT_IN.iter().find(|(name, _)| *name == id).map(|(_, text)| *text)
 }
 
 /// Every word is in the name, the description, the purpose or the tags.
@@ -255,10 +248,6 @@ mod tests {
         let mut seen = 0;
         for (c, text) in library() {
             seen += 1;
-            // The file itself: `read_patch_file` would fall back to the bank
-            let file = std::fs::read_to_string(format!("patches/{}.patch", c.id));
-            let file = file.unwrap_or_else(|e| panic!("patches/{}.patch: {e}", c.id));
-            assert_eq!(file, text, "{}", c.id);
             assert_eq!(built_in(&c.id), Some(text), "{}", c.id);
             assert!(!c.about.is_empty() && !c.purpose.is_empty() && !c.wheel.is_empty(), "{}", c.id);
             assert!(c.tags.len() >= 2, "{}", c.id);
@@ -295,17 +284,6 @@ mod tests {
         for (name, text) in FACTORY {
             assert!(card(name, text).is_some(), "{name} has no `# tags:` line");
         }
-    }
-
-    /// Songs name a patch by its file, and two files are named otherwise
-    /// than the menu.
-    #[test]
-    fn the_bank_knows_its_files_by_name() {
-        for file in ["cassette-choir", "thunder-organ", "ember", "sea-of-dials"] {
-            let text = std::fs::read_to_string(format!("patches/{file}.patch")).unwrap();
-            assert_eq!(built_in(file), Some(text.as_str()), "{file}");
-        }
-        assert_eq!(built_in("nobody"), None);
     }
 
     /// The phrase plays a patch as the panel does: the track has the voice

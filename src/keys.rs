@@ -17,7 +17,7 @@ use crate::vox::VOX_CHANNEL;
 use crate::xmod::Dest;
 
 /// A sound within the keyboard's reach.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Offer {
     /// The track's name.
     pub name: String,
@@ -25,6 +25,9 @@ pub struct Offer {
     /// What a player should know about this sound.
     pub caution: Option<&'static str>,
 }
+
+/// What a twin's name has behind its track's.
+pub(crate) const TWIN: &str = " (keys)";
 
 /// A track's sound for the keyboard, waiting for its song to be set up on the
 /// engine.
@@ -100,17 +103,29 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         song.channels.push(song.channels[track as usize - 1]);
         song.channels.len() as u16
     };
-    song.tracks.push((format!("{name} (keys)"), channel));
+    song.tracks.push((format!("{name}{TWIN}"), channel));
 
     // Its lanes and its place on the desk. Not what another track feeds into
     // it, nor what it morphs into: that would be heard with no key down.
     let feeds_itself = song.mix.routes.iter().any(|r| (r.dest, r.src, r.dst) == (Dest::Feed, track, track));
     let left_out = |param: Param| {
-        // (on the keys, the piano's pedal is the player's foot; and a tape that
-        // wanders plays late, which a song makes up for and a hand can't)
-        matches!(param, Param::PnoPedal | Param::SpecMorph | Param::TrackWow | Param::TrackFlutter)
-            || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
+        // (on the keys, the piano's pedal is the player's foot, and the wheels
+        // are the player's too; and a tape that wanders plays late, which a
+        // song makes up for and a hand can't)
+        matches!(
+            param,
+            Param::PnoPedal
+                | Param::PitchBendSemis
+                | Param::ModWheel
+                | Param::SpecMorph
+                | Param::TrackWow
+                | Param::TrackFlutter
+        ) || Dest::of_param(param) == Some(Dest::Feed) && !feeds_itself
     };
+    // (nor by a macro)
+    if let Some(p) = song.channels.get_mut((channel as usize).wrapping_sub(1)) {
+        p.wiring = p.wiring.only(|knob| !left_out(knob));
+    }
     let mut events = Vec::with_capacity(song.events.len());
     for event in std::mem::take(&mut song.events) {
         let twins = match event.kind {
@@ -125,9 +140,15 @@ fn twin_of(song: &mut Song, name: &str, track: u16) -> Result<Sound, String> {
         events.extend(twins.map(|kind| SongEvent { time, kind }));
     }
     song.events = events;
+    // (not `glide_from_any`: a player's keys glide from the player's last)
     let mix = &mut song.mix;
     also(&mut mix.duck_keys, track, channel, |k| &mut k.0);
     also(&mut mix.duck_lists, track, channel, |c| c);
+    also(&mut mix.first_kits, track, channel, |c| c);
+    also(&mut mix.macros, track, channel, |m| &mut m.0);
+    for (_, wiring) in mix.macros.iter_mut().filter(|m| m.0 == channel) {
+        *wiring = wiring.only(|knob| !left_out(knob));
+    }
     also(&mut mix.shapers, track, channel, |s| &mut s.0);
     also(&mut mix.routes, track, channel, |r| &mut r.dst);
     also(&mut mix.gran_pitches, track, channel, |g| &mut g.0);
@@ -163,19 +184,22 @@ fn find(song: &Song, name: &str) -> Result<u16, String> {
     }
 }
 
+/// Does what a song does at its downbeat belong to its sounds?
+pub(crate) fn is_a_setting(kind: &EventKind) -> bool {
+    match kind {
+        // (a stutter or a tape stop is a move)
+        EventKind::Param { param, .. } => !matches!(param, Param::Stutter | Param::Reverse | Param::TapeStop),
+        EventKind::Clock { .. } => true,
+        _ => false,
+    }
+}
+
 fn sound(song: &Song, name: &str, channel: u16) -> Sound {
     let downbeat = song
         .events
         .iter()
         .take_while(|e| e.time <= 0.0)
-        .filter(|e| match e.kind {
-            // (a stutter or a tape stop is a move, not a setting)
-            EventKind::Param { param, .. } => {
-                !matches!(param, Param::Stutter | Param::Reverse | Param::TapeStop)
-            }
-            EventKind::Clock { .. } => true,
-            _ => false,
-        })
+        .filter(|e| is_a_setting(&e.kind))
         .map(|e| e.kind.clone())
         .collect();
     let piano = instrument_for_channel(channel)
@@ -258,19 +282,61 @@ enum Key {
     OnPedal,
 }
 
+/// A key that sounds because a player holds it, for an engine that goes on
+/// where this one stops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeldKey {
+    pub note: u8,
+    /// What it plays: 0, the panel's sound, or an offer's.
+    pub channel: u16,
+    pub velocity: f32,
+    /// Samples since it was pressed.
+    pub age: u64,
+    /// The key is up, and only the pedal holds its note.
+    pub on_pedal: bool,
+}
+
+/// Where the player's wheels and pedal stand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wheels {
+    /// The pitch wheel, as a ratio.
+    pub bend: f32,
+    pub modulation: f32,
+    pub pedal: bool,
+}
+
+impl Default for Wheels {
+    fn default() -> Self {
+        Self { bend: 1.0, modulation: 0.0, pedal: false }
+    }
+}
+
+/// How a key was last pressed.
+#[derive(Clone, Copy, Default)]
+struct Strike {
+    velocity: f32,
+    /// The engine's sample.
+    at: u64,
+    /// Let go since, while the pedal was down, and that is down still. (Also
+    /// where the sound has the pedal to itself, as a piano does.)
+    on_pedal: bool,
+}
+
 /// The keyboard's hands: the channel they play (0, the panel's own sound),
 /// the others they could, and for each key the channel it was last pressed on.
 pub(crate) struct Hands {
     channel: u16,
     offers: Vec<Offer>,
     keys: [(u16, Key); 256],
+    strikes: [Strike; 256],
     /// The voice box sings the song's words, not the player's.
     pub song_sings: bool,
 }
 
 impl Default for Hands {
     fn default() -> Self {
-        Self { channel: 0, offers: Vec::new(), keys: [(0, Key::Up); 256], song_sings: false }
+        let (keys, strikes) = ([(0, Key::Up); 256], [Strike::default(); 256]);
+        Self { channel: 0, offers: Vec::new(), keys, strikes, song_sings: false }
     }
 }
 
@@ -301,19 +367,22 @@ impl Hands {
         }
     }
 
-    /// `note` goes down: the channel it plays, and the one it played before.
-    pub fn press(&mut self, note: u8) -> (u16, u16) {
+    /// `note` goes down at sample `now`: the channel it plays, and the one it
+    /// played before.
+    pub fn press(&mut self, note: u8, velocity: f32, now: u64) -> (u16, u16) {
+        self.strikes[note as usize] = Strike { velocity, at: now, on_pedal: false };
         let key = &mut self.keys[note as usize];
         let before = key.0;
         *key = (self.channel, Key::Down);
         (self.channel, before)
     }
 
-    /// `note` goes up, onto the pedal if that is down and `waits` says its
+    /// `note` goes up, onto the pedal if that is `down` and `waits` says its
     /// channel needs it: the channel whose note ends now.
-    pub fn lift(&mut self, note: u8, waits: impl Fn(u16) -> bool) -> Option<u16> {
+    pub fn lift(&mut self, note: u8, down: bool, waits: impl Fn(u16) -> bool) -> Option<u16> {
         let key = &mut self.keys[note as usize];
-        if waits(key.0) {
+        self.strikes[note as usize].on_pedal |= down && key.1 == Key::Down;
+        if down && waits(key.0) {
             if key.1 == Key::Down {
                 key.1 = Key::OnPedal;
             }
@@ -325,6 +394,7 @@ impl Hands {
 
     /// The pedal goes up: the channel whose `note` it held until now.
     pub fn off_pedal(&mut self, note: u8) -> Option<u16> {
+        self.strikes[note as usize].on_pedal = false;
         let key = &mut self.keys[note as usize];
         (key.1 == Key::OnPedal).then(|| {
             key.1 = Key::Up;
@@ -337,6 +407,19 @@ impl Hands {
     pub fn holds(&self, note: u8) -> bool {
         let (channel, key) = self.keys[note as usize];
         channel != 0 && key != Key::Up
+    }
+
+    /// `note`, if a finger or the pedal holds it at sample `now`.
+    pub fn held(&self, note: u8, now: u64) -> Option<HeldKey> {
+        let (channel, key) = self.keys[note as usize];
+        let Strike { velocity, at, on_pedal } = self.strikes[note as usize];
+        (key == Key::Down || on_pedal).then(|| HeldKey { note, channel, velocity, age: now - at, on_pedal })
+    }
+
+    /// No key is down any more.
+    pub fn let_go(&mut self) {
+        self.keys.iter_mut().for_each(|key| key.1 = Key::Up);
+        self.strikes = [Strike::default(); 256];
     }
 }
 
@@ -440,6 +523,20 @@ automate lead.release
         x.iter().fold(0.0, |p, s| p.max(s.0.abs()).max(s.1.abs()))
     }
 
+    /// `automate mod_wheel` at the downbeat comes before the copy is on offer.
+    #[test]
+    fn the_songs_wheel_leaves_a_copys_macro_alone() {
+        let listen = |lane: &str| {
+            let song = format!("bpm 120\ntrack lead\n  A3:1\nmacro lead.open wheel cutoff=300..4800\n{lane}");
+            let (mut vm, ..) = stage(&song, "lead");
+            vm.note_on(57, 0.8);
+            hear(&mut vm, 0.2)
+        };
+        let still = listen("");
+        assert!(peak(&still) > 1e-3, "silent");
+        assert!(listen("automate mod_wheel\n  1\n") == still);
+    }
+
     #[test]
     fn a_twin_sounds_like_its_track() {
         for (name, note) in KINDS {
@@ -521,6 +618,120 @@ track tape sample=@reel root=A3
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_wheel_bends_the_growl_on_the_keys_and_not_the_songs() {
+        // The period of an A2, in samples, once the wheel has come to rest
+        let period = |on_keys: bool, semitones: f32| {
+            let (mut vm, _, track) = stage(SONG, "growl");
+            match on_keys {
+                true => vm.note_on(45, 0.8),
+                false => vm.note_on_channel(45, 0.8, track),
+            }
+            vm.set_pitch_bend(semitones);
+            hear(&mut vm, 0.3);
+            let x = hear(&mut vm, 0.1);
+            let alike = |lag: usize| x.iter().zip(&x[lag..]).map(|(a, b)| a.0 * b.0).sum::<f32>();
+            (340..480usize).max_by(|a, b| alike(*a).total_cmp(&alike(*b))).unwrap()
+        };
+        for (on_keys, semitones, samples) in [(true, 0.0, 436), (true, 2.0, 389), (false, 2.0, 436)] {
+            let heard = period(on_keys, semitones);
+            assert!(
+                heard.abs_diff(samples) <= 3,
+                "keys {on_keys}, wheel at {semitones}: a period of {heard} samples, not {samples}"
+            );
+        }
+    }
+
+    /// A track of a .mid file has wheels of its own, and what the file does to
+    /// them stays on the track. The twin's are the player's, to the bit.
+    #[test]
+    fn a_twin_leaves_the_files_wheels_to_its_track() {
+        const WHEELS: [Param; 2] = [Param::PitchBendSemis, Param::ModWheel];
+        let listen = |on_keys: bool, by_file: bool, by_player: bool| {
+            let mut song = parse_song_text("bpm 120\nautomate reverb_wet\n  0\ntrack lead\n  A3:1\n").unwrap();
+            let channel = find(&song, "lead").unwrap();
+            if by_file {
+                let turn = |param| SongEvent { time: 0.0, kind: EventKind::Param { param, value: 1.0, channel } };
+                song.events.splice(0..0, WHEELS.map(turn));
+            }
+            let twin = twin(&mut song, "lead").unwrap();
+            let mut vm = VoiceManager::new(48_000.0, 10);
+            let _set_up = Player::new(&mut vm, song);
+            twin.open(&mut vm);
+            if by_player {
+                for param in WHEELS {
+                    param.apply(&mut vm, 1.0);
+                }
+            }
+            match on_keys {
+                true => vm.note_on(57, 0.8),
+                false => vm.note_on_channel(57, 0.8, channel),
+            }
+            hear(&mut vm, 0.3)
+        };
+        let still = listen(true, false, false);
+        assert!(peak(&still) > 1e-3, "the twin is silent");
+        assert!(listen(true, true, false) == still, "the file turns the twin");
+        let turned = listen(true, false, true);
+        assert!(turned != still, "the player's wheels do nothing");
+        assert!(listen(true, true, true) == turned, "the player's wheels are dead on the twin");
+        assert!(listen(false, true, false) != listen(false, false, false), "the file doesn't turn its track");
+    }
+
+    /// What another engine has to know to go on where this one stops: the keys
+    /// under a finger and those on the pedal, on the panel's sound and on any
+    /// other, and none of the song's notes.
+    #[test]
+    fn the_engine_tells_what_the_hands_hold() {
+        let key = |note, channel, velocity, age, on_pedal| HeldKey { note, channel, velocity, age, on_pedal };
+        for name in ["growl", "lead", "tape", "grand"] {
+            let (mut vm, _player, track) = stage(SONG, name);
+            let twin = vm.keys_channel();
+            let held = |vm: &VoiceManager| vm.keys_held().collect::<Vec<_>>();
+            vm.note_on_channel(50, 0.9, track);
+            vm.note_on(57, 0.3);
+            hear(&mut vm, 0.1);
+            vm.play_keys_on(0);
+            vm.note_on(60, 0.7);
+            vm.set_sustain_pedal(true);
+            vm.note_off(57);
+            vm.note_off(60);
+            vm.note_on(64, 0.5);
+            hear(&mut vm, 0.1);
+            let finger = key(64, 0, 0.5, 4_800, false);
+            assert_eq!(held(&vm), [key(57, twin, 0.3, 9_600, true), key(60, 0, 0.7, 4_800, true), finger], "{name}");
+            vm.set_sustain_pedal(false);
+            assert_eq!(held(&vm), [finger], "{name}");
+            vm.all_notes_off();
+            assert!(held(&vm).is_empty(), "{name}");
+        }
+    }
+
+    /// The mod wheel opens a growl's mouth, and only the one on the keys; not
+    /// when a macro has taken it.
+    #[test]
+    fn the_mod_wheel_opens_the_mouth_on_the_keys() {
+        const BEAST: &str = "bpm 120\nautomate reverb_wet\n0\ntrack beast growl=a grl_open=0.1\nR:1 E1:64\n";
+        // (what a step from sample to sample is worth against the sound: how bright it is)
+        let bright = |song: &str, on_keys: bool, wheel: f32| {
+            let (mut vm, _, track) = stage(song, "beast");
+            match on_keys {
+                true => vm.note_on(33, 0.8),
+                false => vm.note_on_channel(33, 0.8, track),
+            }
+            vm.set_mod_wheel(wheel);
+            hear(&mut vm, 0.3);
+            let x = hear(&mut vm, 0.3);
+            let steps: f32 = x.windows(2).map(|w| (w[1].0 - w[0].0).powi(2)).sum();
+            (steps / x.iter().map(|x| x.0 * x.0).sum::<f32>()).sqrt()
+        };
+        let (shut, open) = (bright(BEAST, true, 0.0), bright(BEAST, true, 1.0));
+        assert!(open > 3.0 * shut, "shut {shut}, open {open}");
+        assert_eq!(bright(BEAST, false, 1.0), bright(BEAST, false, 0.0));
+        let taken = bright(&format!("{BEAST}macro beast.size wheel grl_size=17.5..18\n"), true, 1.0);
+        assert!(taken < 1.5 * shut, "shut {shut}, taken {taken}");
     }
 
     /// Tracks that listen to themselves, and to each other.
@@ -694,6 +905,7 @@ track glass fm_from=hum fm=2
     fn a_lone_track_line_can_be_played() {
         for (line, note) in [
             ("additive release=0.05", 45),
+            ("growl", 33),
             ("modal=bell", 69),
             ("kit=909", 36),
             ("guitar=steel", 57),

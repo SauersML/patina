@@ -60,4 +60,5 @@ lane('sand.gain',[(0,0)]+[(float(x),float(.55*y)) for x,y in zip(T[1:-20],a[1:-2
 w('automate volume'); w('0.8')
 w('automate limit'); w('-3')
 w('automate limit_ceiling'); w('-1.2')
+w('limit_holds samples') # the limiter this film was mixed with
 open(H+'/grain.song','w').write('\n'.join(o)+'\n'); print(len(o),'lines')

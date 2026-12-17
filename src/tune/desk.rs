@@ -546,7 +546,7 @@ impl Desk {
             f.write_all(edits.as_bytes())?;
             // somebody else changed the song while it was open here: what
             // waits has to be older than that, so that `open` asks
-            if read(&self.path).as_ref() != Ok(&self.saved) {
+            if !self.is_current() {
                 f.set_modified(std::time::UNIX_EPOCH)?;
             }
             Ok(())
@@ -564,6 +564,25 @@ impl Desk {
     /// Is there an edit that isn't in the file?
     pub fn unsaved(&self) -> bool {
         self.text != self.saved
+    }
+
+    /// Is this the song as it was read or last saved?
+    pub fn has_read(&self, text: &str) -> bool {
+        self.saved == text
+    }
+
+    /// Is that what the file still says?
+    pub fn is_current(&self) -> bool {
+        read(&self.path).as_ref() == Ok(&self.saved)
+    }
+
+    /// A vocal that was edited here and in the file too: `save_into_theirs`
+    /// would take the file's edits of it away.
+    pub fn clash(&self) -> Option<String> {
+        let theirs = read(&self.path).ok()?;
+        let there = edited(&theirs, &self.saved);
+        let here = edited(&self.text, &self.saved);
+        here.into_iter().find(|track| there.contains(track)).map(String::from)
     }
 
     /// Make a change. False when it changes nothing.
@@ -635,6 +654,17 @@ impl Desk {
         Ok(())
     }
 
+    /// Somebody else has saved this text, and no edit was in the way. What was
+    /// undone here can still be redone in it.
+    pub fn go_on(&mut self, text: String) {
+        // (one that the new text has already would be a key that does nothing)
+        let again = |mine: &String| merge(mine, &self.saved, &text).ok().filter(|new| *new != text);
+        let redo = self.redo.iter().filter_map(again).collect();
+        self.start_from(text);
+        self.redo = redo;
+    }
+
+    /// The song is this text now, and nothing in it was edited here.
     fn start_from(&mut self, text: String) {
         self.saved = text.clone();
         self.text = text;
@@ -665,12 +695,12 @@ fn left_behind(path: &Path) -> Option<(String, bool)> {
     Some((read(&beside).ok()?, newer))
 }
 
-fn read(path: &Path) -> Result<String, String> {
+pub(crate) fn read(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path.display(), e))
 }
 
 /// Write beside the song, then put it in the song's place.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     let replace = || -> std::io::Result<()> {
         // (a link stays a link: what it points to is replaced)
         let path = std::fs::canonicalize(path)?;
@@ -1088,6 +1118,12 @@ mod tests {
             assert_eq!(desk.save(), Ok(Saved::Changed));
             assert_eq!(file.text(), theirs);
             assert!(desk.unsaved() && desk.text().contains("pitch=G4"), "the edit is gone");
+            // both have edited this vocal; undone, only they have
+            assert!(!desk.is_current() && desk.clash().as_deref() == Some("lead"));
+            assert!(desk.undo() && desk.clash().is_none() && desk.redo());
+            std::fs::write(file.path(), SONG.replace("120", "90")).unwrap();
+            assert!(!desk.is_current() && desk.clash().is_none(), "they changed the tempo only");
+            std::fs::write(file.path(), &theirs).unwrap();
             desk
         };
         // theirs

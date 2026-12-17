@@ -11,21 +11,18 @@
 //               clips the hottest early cycles into the "knock".
 //   SNARE       TWO triangle-core oscillators tuned a fixed ~1.47 apart
 //               (~180 Hz and ~265 Hz — the cap ratio C69 0.01µF : C71
-//               0.0068µF, a deliberate non-harmonic pair) plus a noise path
-//               with its own filter and envelope; TUNE moves both shells,
-//               SNAPPY is the noise VCA.
+//               0.0068µF, a deliberate non-harmonic pair) plus noise in
+//               two bands under a longer envelope: the wires. TUNE moves
+//               both shells, TONE darkens the wires, SNAPPY is their level.
 //   RIM SHOT    A stack of bridged-T resonators rung hard for milliseconds
 //               and clipped — all attack, no body.
-//   HAND CLAP   Noise through a ~1 kHz band-pass, gated by a multi-pulse
-//               retrigger envelope (the "flam" of many palms) into a longer
-//               reverb-tail envelope.
-//   HI-HATS     On the hardware these are 6-bit ROM samples — the one part
-//               of the 909 everyone agrees sounds "mid". Per the brief we
-//               DON'T sample: the hats here are a six-oscillator metal bank
-//               (the 808/606 lineage) pushed through the 909's own analog
-//               post-processing — steep high-pass, VCA, and the shared
-//               choke between closed and open — with a METAL knob to blend
-//               the clangy bank against pure filtered noise.
+//   HAND CLAP   Noise in two bands, the hollow of the hands and the slap,
+//               under three or four palms that land a little differently
+//               each time, into a room whose highs die first.
+//   HI-HATS     On the hardware these are 6-bit recordings of real hats.
+//               No recordings here: a modelled pair of cymbals instead
+//               (cymbal.rs, hats.rs), with one pedal between closed and
+//               open. METAL goes from a wash to ringing lines.
 //   TOMS        On the hardware three oscillators apiece. Not here: a
 //               modelled drum skin (tom.rs).
 //   (The sequencer is deliberately omitted; songs and MIDI are the
@@ -41,6 +38,8 @@
 //     gated-short snares)
 //   - a second kit, BREAK (`dr_kit 1`, breaks.rs): a small acoustic kit in a
 //     room, for breaks
+//   - the snare, clap and hats of Patina's first 909 (first.rs), for songs
+//     mixed on them
 //   - a bus DRIVE (the "mixer channel slammed into the red" that half of
 //     techno is built on), ADAA-antialiased
 //
@@ -54,7 +53,7 @@
 // service notes); the resonator center frequencies, envelope time
 // constants, and sweep depths are the documented/measured values for the
 // circuit blocks, trimmed by ear inside their service tolerances; knob
-// range extensions and the hat metal bank are labeled CHOICE.
+// range extensions are labeled CHOICE.
 
 mod break_cymbals;
 mod break_hats;
@@ -63,6 +62,7 @@ mod breaks;
 mod bronze;
 mod clap;
 mod cymbal;
+mod first;
 mod hats;
 mod kick;
 mod overheads;
@@ -74,6 +74,7 @@ mod tom;
 
 use breaks::BreakKit;
 use clap::Clap;
+use first::FirstKit;
 use hats::Hats;
 use kick::Kick;
 use overheads::{Overhead, CRASH, RIDE};
@@ -121,6 +122,9 @@ pub fn kit_for_channel(channel: u16) -> Option<usize> {
 pub enum Kit {
     Tr909,
     Break,
+    /// Patina's first 909. Only a song's `kit=909-first` asks for it, and
+    /// `dr_kit` has no number for it.
+    First,
 }
 
 impl Kit {
@@ -130,6 +134,7 @@ impl Kit {
         Some(match s {
             "909" => Kit::Tr909,
             "break" => Kit::Break,
+            "909-first" => Kit::First,
             _ => return None,
         })
     }
@@ -138,7 +143,11 @@ impl Kit {
     /// gets an error, a MIDI note stays silent.
     pub fn has(self, voice: DrumVoice) -> bool {
         use DrumVoice::*;
-        self == Kit::Tr909 || !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke)
+        match self {
+            Kit::Tr909 => true,
+            Kit::Break => !matches!(voice, LowTom | MidTom | HighTom | RideBell | CrashChoke),
+            Kit::First => voice != PedalHat,
+        }
     }
 }
 
@@ -174,10 +183,11 @@ pub enum DrumVoice {
     RideBell,
     /// A hand on the crash: no sound of its own.
     CrashChoke,
+    PedalHat,
 }
 
 impl DrumVoice {
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
 
     /// Panel order: the LED row, and the index of `activity()`. The panel
     /// shows the first six; new voices go at the end.
@@ -195,6 +205,7 @@ impl DrumVoice {
         DrumVoice::Ride,
         DrumVoice::RideBell,
         DrumVoice::CrashChoke,
+        DrumVoice::PedalHat,
     ];
 
     /// The reserved bottom sliver, chromatically from C-2 (note 0). NOT
@@ -215,6 +226,7 @@ impl DrumVoice {
         DrumVoice::Ride,
         DrumVoice::RideBell,
         DrumVoice::CrashChoke,
+        DrumVoice::PedalHat,
     ];
 
     /// Which voice a note strikes, by either route. `None` = not ours.
@@ -228,7 +240,8 @@ impl DrumVoice {
             37 => DrumVoice::Rim,
             38 | 40 => DrumVoice::Snare,
             39 => DrumVoice::Clap,
-            42 | 44 => DrumVoice::ClosedHat,
+            42 => DrumVoice::ClosedHat,
+            44 => DrumVoice::PedalHat,
             46 => DrumVoice::OpenHat,
             41 | 43 => DrumVoice::LowTom,
             45 | 47 => DrumVoice::MidTom,
@@ -258,6 +271,7 @@ impl DrumVoice {
             "RD" | "RIDE" => DrumVoice::Ride,
             "RB" | "BELL" => DrumVoice::RideBell,
             "CX" | "CHOKE" => DrumVoice::CrashChoke,
+            "PH" | "PEDAL" => DrumVoice::PedalHat,
             _ => return None,
         })
     }
@@ -270,7 +284,8 @@ impl DrumVoice {
             DrumVoice::Snare => 38,     // D1  (40 accepted too)
             DrumVoice::Rim => 37,       // C#1
             DrumVoice::Clap => 39,      // D#1
-            DrumVoice::ClosedHat => 42, // F#1 (44 pedal hat accepted too)
+            DrumVoice::ClosedHat => 42, // F#1
+            DrumVoice::PedalHat => 44,  // G#1
             DrumVoice::OpenHat => 46,   // A#1
             DrumVoice::LowTom => 43,    // G1  (41 accepted too)
             DrumVoice::MidTom => 47,    // B1  (45 accepted too)
@@ -299,11 +314,12 @@ impl DrumVoice {
             DrumVoice::Ride => 10,
             DrumVoice::RideBell => 11,
             DrumVoice::CrashChoke => 12,
+            DrumVoice::PedalHat => 13,
         }
     }
 }
 
-/// The board also owns a sliver at the very bottom of MIDI: thirteen semitones
+/// The board also owns a sliver at the very bottom of MIDI: fourteen semitones
 /// from C-2 (note 0) up. Hosts aimed at software instruments — Logic above
 /// all — hide MIDI channel selection entirely, so "put the drums on channel
 /// 10" is not something a user can actually do there. These notes sit below
@@ -311,7 +327,7 @@ impl DrumVoice {
 /// costing the keyboard a single usable key.
 ///     C-2 kick · C#-2 rim · D-2 snare · D#-2 clap · E-2 closed · F-2 open
 ///     F#-2 low tom · G-2 mid tom · G#-2 high tom · A-2 crash · A#-2 ride
-///     B-2 ride bell · C-1 crash choke
+///     B-2 ride bell · C-1 crash choke · C#-1 pedal hat
 pub const LOW_DRUM_LAST: u8 = (DrumVoice::LOW_SLIVER.len() - 1) as u8;
 
 /// Is this one of the reserved bottom-of-range drum notes?
@@ -320,7 +336,7 @@ pub fn is_low_drum_note(note: u8) -> bool {
 }
 
 /// Drum names for the song DSL (`track beat kit=909`): BD SD RS CP CH OH
-/// LT MT HT CR (or CC) RD RB CX.
+/// LT MT HT CR (or CC) RD RB CX PH.
 pub fn note_from_name(s: &str) -> Option<u8> {
     DrumVoice::from_name(s).map(DrumVoice::gm_note)
 }
@@ -391,13 +407,8 @@ pub const SWEEP_TIME_MAX: f32 = 2.0;
 /// brought up against the kick. Same NaN rule as `knob`.
 pub const LEVEL_MAX: f32 = 4.0;
 
-/// The hats' level reaches four times further: +24 dB over the panel's
-/// full level of 1. A closed hat is a 20-50 ms burst above 6 kHz, so
-/// matching the kick's PEAK leaves it far quieter to the ear: at
-/// LEVEL_MAX it peaked 1 dB under a default kick but its hit carried
-/// 13 dB less K-weighted energy (the loudness measure, over the hit's
-/// first 100 ms). At 16 the closed hat is within about 1 dB of the kick
-/// and the open hat has room above it.
+/// The hats' level reaches four times further, to +24 dB: old songs were
+/// written against a much quieter hat.
 pub const HH_LEVEL_MAX: f32 = 16.0;
 
 #[inline]
@@ -419,6 +430,13 @@ fn level_knob_to(current: f32, v: f32, max: f32) -> f32 {
 #[inline]
 fn rc_coef(tau: f32, sample_rate: f32) -> f32 {
     (-1.0 / (tau.max(1e-4) * sample_rate)).exp()
+}
+
+/// One sample of that discharge, landing on zero at -120 dB: left alone, a
+/// millisecond envelope is denormal (and slow) long before the drum stops.
+#[inline]
+fn fade(v: &mut f32, coef: f32) {
+    *v = if v.abs() > 1e-6 { *v * coef } else { 0.0 };
 }
 
 /// Short damped modes excited by a strike (or the changing wire contact).
@@ -449,6 +467,69 @@ impl Ring {
     }
 }
 
+/// The board's VCA: a transistor in saturation. It is wide open while its
+/// control cap (0..1) is full, then closes fast as the cap nears the
+/// base-emitter drop, so a drum holds and then lets go.
+#[inline]
+fn vca(cap: f32) -> f32 {
+    let base = 4.5 * cap * cap / (cap + 0.08);
+    base / (1.0 + base * base).sqrt()
+}
+
+/// What a voice was still playing when a new hit reset it. It fades within
+/// a millisecond under the new hit instead of stepping to zero.
+struct Carry {
+    last: f32,
+    rest: f32,
+    coef: f32,
+}
+
+impl Carry {
+    fn new(sample_rate: f32) -> Self {
+        Self { last: 0.0, rest: 0.0, coef: rc_coef(0.0005, sample_rate) }
+    }
+
+    fn catch(&mut self) {
+        self.rest = self.last;
+    }
+
+    #[inline]
+    fn step(&mut self, x: f32) -> f32 {
+        fade(&mut self.rest, self.coef);
+        self.last = x + self.rest;
+        self.last
+    }
+}
+
+/// A two-pole filter with resonance, as an op-amp and two caps make it
+/// (trapezoidal state-variable form, stable at every rate).
+struct TwoPole {
+    g: f32,
+    k: f32,
+    a: f32,
+    band: f32,
+    low: f32,
+}
+
+impl TwoPole {
+    fn new(sample_rate: f32, hz: f32, q: f32) -> Self {
+        let g = (std::f32::consts::PI * (hz / sample_rate).min(0.45)).tan();
+        let k = 1.0 / q;
+        Self { g, k, a: 1.0 / (1.0 + g * (g + k)), band: 0.0, low: 0.0 }
+    }
+
+    /// The low-pass and the high-pass output.
+    #[inline]
+    fn process(&mut self, x: f32) -> (f32, f32) {
+        let high = (x - self.low - (self.g + self.k) * self.band) * self.a;
+        let band = self.band + self.g * high;
+        let low = self.low + self.g * band;
+        self.band = band + self.g * high;
+        self.low = low + self.g * band;
+        (low, high)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The board
 // ---------------------------------------------------------------------------
@@ -468,6 +549,7 @@ pub struct DrumMachine {
     /// plays them never runs them.
     breaks: BreakKit,
     kit: Kit,
+    first: FirstKit,
     br_room: f32,
     br_dust: f32,
     /// The 909's noise generator is DIGITAL: two 4006 18-bit shift
@@ -512,12 +594,13 @@ impl DrumMachine {
             snare: Snare::new(sample_rate),
             rim: Rim::new(sample_rate),
             clap: Clap::new(sample_rate),
-            hats: Hats::new(sample_rate),
+            hats: Hats::new(sample_rate, n),
             toms: tom::set(sample_rate, n),
             ride: Overhead::new(sample_rate, &RIDE, n),
             crash: Overhead::new(sample_rate, &CRASH, n),
             breaks: BreakKit::new(sample_rate, n),
             kit: Kit::Tr909,
+            first: FirstKit::new(sample_rate, n),
             br_room: BR_ROOM,
             br_dust: BR_DUST,
             noise_rng: 0x6D2B_79F5,
@@ -533,7 +616,7 @@ impl DrumMachine {
         };
         if n > 0 {
             board.noise_rng = crate::rng::seed(board.noise_rng.wrapping_add(n));
-            board.hats.rng = crate::rng::seed(board.hats.rng.wrapping_add(n));
+            board.clap.rng = crate::rng::seed(board.clap.rng.wrapping_add(n));
         }
         board
     }
@@ -558,6 +641,10 @@ impl DrumMachine {
         {
             return;
         }
+        let knobs = (&self.snare, &self.clap, &self.hats);
+        if self.first.on && self.first.trigger(voice, velocity, knobs) {
+            return;
+        }
         match voice {
             DrumVoice::Kick => self.kick.trigger(velocity),
             DrumVoice::Snare => self.snare.trigger(velocity),
@@ -572,18 +659,21 @@ impl DrumMachine {
             DrumVoice::Ride => self.ride.trigger(velocity, 0.0),
             DrumVoice::RideBell => self.ride.trigger(velocity, 1.0),
             DrumVoice::CrashChoke => self.crash.choke(),
+            DrumVoice::PedalHat => self.hats.trigger_pedal(velocity),
         }
     }
 
     /// This voice's momentary VCA level, 0..1 — the truth behind one pad.
     pub fn voice_env(&self, voice: DrumVoice) -> f32 {
-        self.breaks.voice_env(voice).max(match voice {
+        self.breaks.voice_env(voice).max(self.first.voice_env(voice)).max(match voice {
             DrumVoice::Kick => (self.kick.amp + self.kick.click).min(1.0),
             DrumVoice::Snare => self.snare.amp.max(self.snare.noise_env),
             DrumVoice::Rim => self.rim.amps[0],
             DrumVoice::Clap => (self.clap.burst + self.clap.tail).min(1.0),
-            DrumVoice::ClosedHat => self.hats.ch_env,
-            DrumVoice::OpenHat => self.hats.oh_env,
+            DrumVoice::ClosedHat | DrumVoice::PedalHat => {
+                self.hats.plate.level() * (1.0 - self.hats.pedal)
+            }
+            DrumVoice::OpenHat => self.hats.plate.level() * self.hats.pedal,
             DrumVoice::LowTom => self.toms[0].level_now(),
             DrumVoice::MidTom => self.toms[1].level_now(),
             DrumVoice::HighTom => self.toms[2].level_now(),
@@ -609,14 +699,13 @@ impl DrumMachine {
             || self.snare.amp > 1e-4
             || self.snare.noise_env > 1e-4
             || self.rim.amps[0] > 1e-4
-            || self.clap.burst > 1e-4
-            || self.clap.tail > 1e-4
-            || self.hats.ch_env > 1e-4
-            || self.hats.oh_env > 1e-4
+            || self.clap.is_ringing()
+            || self.hats.plate.is_awake()
             || self.toms.iter().any(Tom::is_awake)
             || self.ride.plate.is_awake()
             || self.crash.plate.is_awake()
             || self.breaks.is_active()
+            || self.first.is_awake()
     }
 
     /// One sample of the whole board, in volts, placed on a narrow stereo
@@ -627,17 +716,23 @@ impl DrumMachine {
         let noise = white(&mut self.noise_rng);
 
         let bd = self.kick.render();
-        let sd = self.snare.render(noise);
+        let mut sd = self.snare.render(noise);
         let rs = self.rim.render();
-        let cp = self.clap.render(noise);
-        let hh = self.hats.render();
+        let mut cp = self.clap.render(noise);
+        let (mut hh_l, mut hh_r) = self.hats.render();
+        if self.first.is_awake() {
+            let knobs = (&self.snare, &self.clap, &self.hats);
+            let [snare, clap, hats] = self.first.render(noise, knobs);
+            (sd, cp) = (sd + snare, cp + clap);
+            (hh_l, hh_r) = (hh_l + hats * 0.46, hh_r + hats * 0.54);
+        }
         let toms: f32 = self.toms.iter_mut().map(Tom::render).sum();
         let (rd_l, rd_r) = self.ride.render();
         let (cr_l, cr_r) = self.crash.render();
 
         // Equal-power-ish constant pans (CHOICE, desk layout)
-        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh * 0.46 + toms + rd_l + cr_l;
-        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh * 0.54 + toms + rd_r + cr_r;
+        let mut l = bd + sd + rs * 0.62 + cp * 0.44 + hh_l + toms + rd_l + cr_l;
+        let mut r = bd + sd + rs * 0.38 + cp * 0.56 + hh_r + toms + rd_r + cr_r;
         if self.breaks.is_active() {
             let (bl, br) = self.breaks.render(&self.kick, &self.snare, &self.hats);
             l += bl;
@@ -680,6 +775,11 @@ impl DrumMachine {
             self.kit = Kit::ALL[v.round().clamp(0.0, 1.0) as usize];
         }
     }
+    /// Whether this board's 909 is the first one. A song says so
+    /// (`kit=909-first`), no knob does.
+    pub fn set_first(&mut self, on: bool) {
+        self.first.on = on;
+    }
     /// The break kit's air: 0 only the close microphones, 1 the whole room.
     pub fn set_br_room(&mut self, v: f32) {
         self.br_room = knob(self.br_room, v);
@@ -719,10 +819,10 @@ impl DrumMachine {
         self.snare.level = level_knob(self.snare.level, v);
     }
     pub fn set_sd_tune(&mut self, v: f32) {
-        self.snare.tune = knob(self.snare.tune, v);
+        self.snare.set_tune(v);
     }
     pub fn set_sd_tone(&mut self, v: f32) {
-        self.snare.tone = knob(self.snare.tone, v);
+        self.snare.set_tone(v);
     }
     pub fn set_sd_snappy(&mut self, v: f32) {
         self.snare.snappy = knob(self.snare.snappy, v);
@@ -770,6 +870,37 @@ impl DrumMachine {
     /// Semitones from the drum's own note: E2, A2 and D3 for 0, 1 and 2.
     pub fn set_tom_tune(&mut self, tom: usize, v: f32) {
         self.toms[tom].set_tune(v);
+    }
+    // The crash's and the ride's knobs turn the cymbal of either kit
+    pub fn set_crash_level(&mut self, v: f32) {
+        for crash in [&mut self.crash, &mut self.breaks.cymbals.crash] {
+            crash.set_level(v);
+        }
+    }
+    pub fn set_crash_tune(&mut self, v: f32) {
+        for crash in [&mut self.crash, &mut self.breaks.cymbals.crash] {
+            crash.set_tune(v);
+        }
+    }
+    pub fn set_crash_decay(&mut self, v: f32) {
+        for crash in [&mut self.crash, &mut self.breaks.cymbals.crash] {
+            crash.set_decay(v);
+        }
+    }
+    pub fn set_ride_level(&mut self, v: f32) {
+        for ride in [&mut self.ride, &mut self.breaks.cymbals.ride] {
+            ride.set_level(v);
+        }
+    }
+    pub fn set_ride_tune(&mut self, v: f32) {
+        for ride in [&mut self.ride, &mut self.breaks.cymbals.ride] {
+            ride.set_tune(v);
+        }
+    }
+    pub fn set_ride_decay(&mut self, v: f32) {
+        for ride in [&mut self.ride, &mut self.breaks.cymbals.ride] {
+            ride.set_decay(v);
+        }
     }
     pub fn set_drive(&mut self, v: f32) {
         self.drive_target = knob(self.drive_target, v);

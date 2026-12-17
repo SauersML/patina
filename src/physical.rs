@@ -90,11 +90,12 @@ pub fn is_instrument_param(p: Param) -> bool {
     is_string_param(p)
         || is_modal_param(p)
         || crate::additive::is_additive_param(p)
+        || crate::growl::is_growl_param(p)
         || crate::guitar::is_guitar_param(p)
         || crate::strings::violin::is_violin_param(p)
         || crate::piano::is_piano_param(p)
         || crate::plate::is_plate_param(p)
-        || p == Param::ExciteGain
+        || matches!(p, Param::ExciteGain | Param::Knob(_))
 }
 
 /// The track option of the body a knob belongs to, for errors.
@@ -105,6 +106,8 @@ pub fn param_owner(p: Param) -> &'static str {
         "modal="
     } else if crate::additive::is_additive_param(p) {
         "additive"
+    } else if crate::growl::is_growl_param(p) {
+        "growl"
     } else if crate::guitar::is_guitar_param(p) {
         "guitar"
     } else if crate::strings::violin::is_violin_param(p) {
@@ -113,6 +116,8 @@ pub fn param_owner(p: Param) -> &'static str {
         "piano"
     } else if crate::plate::is_plate_param(p) {
         "plate"
+    } else if matches!(p, Param::Knob(_)) {
+        "synth="
     } else {
         "string or modal="
     }
@@ -298,12 +303,15 @@ pub enum InstrumentKind {
     String,
     Modal(ModeSet),
     Additive(crate::additive::PartialSet),
+    Growl(crate::growl::GrowlSpec),
     Guitar(crate::guitar::GuitarSpec),
     Violin(crate::strings::violin::ViolinSpec),
     Piano(crate::piano::PianoSpec),
     /// A viola, cello or contrabass, or any number of violins (strings/section.rs).
     Section(crate::strings::section::SectionSpec),
     Plate(crate::plate::PlateSpec),
+    /// A sound the song describes itself (synth/).
+    Synth(std::sync::Arc<crate::synth::Synth>),
 }
 
 impl InstrumentKind {
@@ -313,10 +321,12 @@ impl InstrumentKind {
             InstrumentKind::String => is_string_param(p) || p == Param::ExciteGain,
             InstrumentKind::Modal(_) => is_modal_param(p) || p == Param::ExciteGain,
             InstrumentKind::Additive(_) => crate::additive::is_additive_param(p),
+            InstrumentKind::Growl(_) => crate::growl::is_growl_param(p),
             InstrumentKind::Guitar(_) => crate::guitar::is_guitar_param(p),
             InstrumentKind::Violin(_) | InstrumentKind::Section(_) => crate::strings::violin::is_violin_param(p),
             InstrumentKind::Piano(_) => crate::piano::is_piano_param(p),
             InstrumentKind::Plate(_) => crate::plate::is_plate_param(p) || p == Param::ExciteGain,
+            InstrumentKind::Synth(s) => matches!(p, Param::Knob(i) if (i as usize) < s.knobs.len()),
         }
     }
 
@@ -324,7 +334,7 @@ impl InstrumentKind {
     pub fn excitable(&self) -> bool {
         !matches!(
             self,
-            InstrumentKind::Additive(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_)
+            InstrumentKind::Additive(_) | InstrumentKind::Growl(_) | InstrumentKind::Guitar(_) | InstrumentKind::Violin(_) | InstrumentKind::Piano(_) | InstrumentKind::Section(_) | InstrumentKind::Synth(_)
         )
     }
 }
@@ -955,8 +965,15 @@ impl StringVoice {
                 // contact time shrinks with a harder felt and a harder
                 // blow; the impulse (the pulse's area) follows the velocity
                 let tc = (0.0045 - 0.004 * hard as f64) * (1.25 - 0.5 * vel as f64);
-                self.exc_len = (tc * sr).round().max(2.0) as usize;
-                self.exc_amp = vel * 4.0 * (0.0005 * sr) as f32 / self.exc_len as f32;
+                let samples = |t: f64| (t * sr).round().max(2.0) as usize;
+                self.exc_amp = vel * 4.0 * (0.0005 * sr) as f32 / samples(tc) as f32;
+                // and never reaches a whole period: a pulse of two or more
+                // has next to nothing at the note's own pitch, so the string
+                // hardly rings and the slow push is what one hears. A high
+                // note's hammer pushes as hard and lets go sooner, a soft
+                // one still later than a hard one
+                let periods = tc * hz;
+                self.exc_len = samples(if periods > 0.6 { (1.0 - 0.24 / periods) / hz } else { tc });
                 // the pulse's area, spread back out over one period
                 self.exc_dc = self.exc_amp * 0.5 * self.exc_len as f32 / (sr / hz) as f32;
             }
@@ -1801,11 +1818,13 @@ pub enum Body {
     String(StringInstrument),
     Modal(ModalInstrument),
     Additive(crate::additive::AdditiveInstrument),
+    Growl(Box<crate::growl::GrowlInstrument>),
     Guitar(Box<crate::guitar::GuitarInstrument>),
     Violin(Box<crate::strings::violin::ViolinInstrument>),
     Piano(Box<crate::piano::PianoInstrument>),
     Section(Box<crate::strings::section::Section>),
     Plate(Box<crate::plate::PlateInstrument>),
+    Synth(Box<crate::synth::SynthInstrument>),
 }
 
 pub struct Instrument {
@@ -1823,6 +1842,9 @@ impl Instrument {
             InstrumentKind::Additive(set) => {
                 Body::Additive(crate::additive::AdditiveInstrument::new(sr, set.clone()))
             }
+            InstrumentKind::Growl(spec) => {
+                Body::Growl(Box::new(crate::growl::GrowlInstrument::new(sr, spec.clone())))
+            }
             InstrumentKind::Guitar(spec) => {
                 Body::Guitar(Box::new(crate::guitar::GuitarInstrument::new(spec, sr)))
             }
@@ -1836,6 +1858,7 @@ impl Instrument {
                 Body::Section(Box::new(crate::strings::section::Section::new(spec, sr)))
             }
             InstrumentKind::Plate(spec) => Body::Plate(Box::new(crate::plate::PlateInstrument::new(spec, sr))),
+            InstrumentKind::Synth(s) => Body::Synth(Box::new(crate::synth::SynthInstrument::new(s.clone(), sr))),
         };
         let mut inst = Instrument {
             body,
@@ -1848,7 +1871,7 @@ impl Instrument {
                 Body::String(s) => s.p.excite = 3,
                 Body::Modal(m) => m.p.excite = 3,
                 Body::Plate(p) => p.p.excite = 2,
-                Body::Additive(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
+                Body::Additive(_) | Body::Growl(_) | Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) | Body::Synth(_) => {}
             }
         }
         inst
@@ -1860,11 +1883,13 @@ impl Instrument {
             Body::String(s) => s.note_on(key, hz, vel),
             Body::Modal(m) => m.note_on(key, hz, vel),
             Body::Additive(a) => a.note_on(key, hz, vel),
+            Body::Growl(g) => g.note_on(key, hz, vel),
             Body::Guitar(g) => g.note_on(key, hz, vel),
             Body::Violin(v) => v.note_on(key, hz, vel),
             Body::Piano(p) => p.note_on(key, cents, vel),
             Body::Section(v) => v.note_on(key, vel),
             Body::Plate(p) => p.note_on(key, hz, vel),
+            Body::Synth(s) => s.note_on(key, hz, vel),
         }
     }
 
@@ -1873,11 +1898,13 @@ impl Instrument {
             Body::String(s) => s.note_off(key),
             Body::Modal(m) => m.note_off(key),
             Body::Additive(a) => a.note_off(key),
+            Body::Growl(g) => g.note_off(key),
             Body::Guitar(g) => g.note_off(key),
             Body::Violin(v) => v.note_off(key),
             Body::Piano(p) => p.note_off(key),
             Body::Section(v) => v.note_off(key),
             Body::Plate(p) => p.note_off(key),
+            Body::Synth(s) => s.note_off(key),
         }
     }
 
@@ -1887,11 +1914,13 @@ impl Instrument {
             Body::String(s) => s.stop(),
             Body::Modal(m) => m.stop(),
             Body::Additive(a) => a.stop(),
+            Body::Growl(g) => g.stop(),
             Body::Guitar(g) => g.stop(),
             Body::Violin(v) => v.stop(),
             Body::Piano(p) => p.stop(),
             Body::Section(v) => v.stop(),
             Body::Plate(p) => p.stop(),
+            Body::Synth(s) => s.stop(),
         }
     }
 
@@ -1900,11 +1929,13 @@ impl Instrument {
             Body::String(s) => s.bend(key, semitones, seconds, power),
             Body::Modal(m) => m.bend(key, semitones, seconds, power),
             Body::Additive(a) => a.bend(key, semitones, seconds, power),
+            Body::Growl(g) => g.bend(key, semitones, seconds, power),
             Body::Guitar(g) => g.bend_key(key, semitones, seconds),
             Body::Violin(v) => v.bend_key(key, semitones, seconds),
             Body::Piano(p) => p.bend_key(key, semitones, seconds),
             Body::Section(_) => {}
             Body::Plate(p) => p.bend(key, semitones, seconds, power),
+            Body::Synth(s) => s.bend(key, semitones, seconds, power),
         }
     }
 
@@ -1914,8 +1945,21 @@ impl Instrument {
             Body::String(s) => s.set_gate(gate),
             Body::Modal(m) => m.set_gate(gate),
             Body::Additive(a) => a.set_gate(gate),
+            Body::Growl(g) => g.set_gate(gate),
             Body::Plate(p) => p.set_gate(gate),
+            Body::Synth(s) => s.set_gate(gate),
             Body::Guitar(_) | Body::Violin(_) | Body::Piano(_) | Body::Section(_) => {}
+        }
+    }
+
+    /// The player's wheels: pitch, a ratio on every note (1 at rest), which
+    /// the additive voice and the growl follow, and mod, 0..1, which opens the
+    /// growl's mouth.
+    pub fn set_wheels(&mut self, pitch: f64, modulation: f64) {
+        match &mut self.body {
+            Body::Additive(a) => a.set_wheel(pitch),
+            Body::Growl(g) => g.set_wheels(pitch, modulation),
+            _ => {}
         }
     }
 
@@ -1980,11 +2024,13 @@ impl Instrument {
                 true
             }
             Body::Additive(a) => a.set_param(param, v),
+            Body::Growl(g) => g.set_param(param, v),
             Body::Guitar(g) => g.set_param(param, v),
             Body::Violin(vln) => vln.set_param(param, v),
             Body::Piano(p) => p.set_param(param, v),
             Body::Section(s) => s.set_param(param, v),
             Body::Plate(p) => p.set_param(param, v),
+            Body::Synth(s) => matches!(param, Param::Knob(i) if s.set_knob(i as usize, v)),
         }
     }
 
@@ -2002,11 +2048,13 @@ impl Instrument {
                 (l as f32 * MODAL_V, r as f32 * MODAL_V)
             }
             Body::Additive(a) => a.render(),
+            Body::Growl(g) => g.render(),
             Body::Guitar(g) => g.render(),
             Body::Violin(v) => v.render(),
             Body::Piano(p) => p.render(),
             Body::Section(v) => v.render(),
             Body::Plate(p) => p.render(x as f64),
+            Body::Synth(s) => s.render(),
         };
         (guard(l), guard(r))
     }
@@ -2028,6 +2076,25 @@ impl Instrument {
         }
     }
 
+    /// The song's beat at this sample, and how many beats a sample is: what
+    /// a synth block's `b`, `s` and `beat` count, and a growl's mouth walks by.
+    pub fn set_clock(&mut self, beat: f64, step: f64) {
+        match &mut self.body {
+            Body::Synth(s) => s.set_clock(beat, step),
+            Body::Growl(g) => g.set_clock(step),
+            _ => {}
+        }
+    }
+
+    /// How long the next note is written, s (song.rs EventKind::Length).
+    pub fn set_length(&mut self, seconds: f64) {
+        match &mut self.body {
+            Body::Synth(s) => s.set_length(seconds),
+            Body::Growl(g) => g.set_length(seconds),
+            _ => {}
+        }
+    }
+
     /// A plate track's modes as they ring now (plate/export.rs).
     pub fn plate(&self) -> Option<&crate::plate::PlateInstrument> {
         match &self.body {
@@ -2041,11 +2108,13 @@ impl Instrument {
             Body::String(s) => s.active_voices() == 0,
             Body::Modal(m) => m.active_voices() == 0,
             Body::Additive(a) => a.active_voices() == 0,
+            Body::Growl(g) => g.active_voices() == 0,
             Body::Guitar(g) => g.is_silent(),
             Body::Violin(v) => v.is_silent(),
             Body::Piano(p) => p.is_silent(),
             Body::Section(v) => v.is_silent(),
             Body::Plate(p) => p.is_silent(),
+            Body::Synth(s) => s.active_voices() == 0,
         }
     }
 }
@@ -2235,6 +2304,47 @@ pub(crate) mod tests {
                 20.0 * (around / notch).log10() > 15.0,
                 "harmonic {k} should sit in the pluck point's notch: {notch} vs {around}"
             );
+        }
+    }
+
+    /// A struck string is a note and not a thud, soft hammer or hard, high
+    /// up as in the middle: its fundamental keeps its level, and what a
+    /// running mean one period long leaves of it (the note cancels, the push
+    /// of the hammer doesn't) stays under the note.
+    #[test]
+    fn a_struck_string_rings_louder_than_it_thuds() {
+        for hard in [0.0, 0.5] {
+            let mut middle = 0.0;
+            for hz in [261.63, 523.25, 880.0, 1046.5, 1568.0, 2093.0] {
+                let mut s = string_with(StringParams { excite: 1, hard, ..Default::default() });
+                let x = play_string(&mut s, hz, 0.2, 0.2);
+                let note = 20.0 * level_at(&x, SR, hz, 0.05).log10();
+                if middle == 0.0 {
+                    middle = note;
+                }
+                assert!((note - middle).abs() < 5.0, "hardness {hard}, {hz} Hz: {:.1} dB from C4", note - middle);
+                let period = (SR as f64 / hz).round() as usize;
+                let push = x[..(0.08 * SR) as usize].windows(period).map(|w| w.iter().sum::<f32>().abs()).fold(0.0, f32::max)
+                    / period as f32;
+                let ring = &x[(0.05 * SR) as usize..(0.15 * SR) as usize];
+                let ring = (ring.iter().map(|v| v * v).sum::<f32>() / ring.len() as f32).sqrt();
+                let thud = 20.0 * (push / ring).log10();
+                assert!(thud < -4.0, "hardness {hard}, {hz} Hz: a thud of {thud:.1} dB against the note");
+            }
+        }
+    }
+
+    /// The hammer's hardness is heard high up too: more second partial.
+    #[test]
+    fn a_harder_hammer_is_brighter_on_high_notes_too() {
+        for hz in [880.0, 1046.5, 1318.5] {
+            let second = |hard: f32| {
+                let mut s = string_with(StringParams { excite: 1, hard, ..Default::default() });
+                let x = play_string(&mut s, hz, 0.2, 0.2);
+                20.0 * (level_at(&x, SR, 2.0 * hz, 0.05) / level_at(&x, SR, hz, 0.05)).log10()
+            };
+            let (soft, hard) = (second(0.0), second(0.8));
+            assert!(hard > soft + 4.0, "{hz} Hz: second partial {soft:.1} dB soft, {hard:.1} dB hard");
         }
     }
 
@@ -2437,6 +2547,7 @@ pub(crate) mod tests {
         let string = InstrumentKind::String;
         let bow = [(Param::StrExcite, 2.0), (Param::StrDecay, 8.0)];
         let add = InstrumentKind::Additive(crate::additive::PartialSet::harmonic());
+        let growl = InstrumentKind::Growl(crate::growl::GrowlSpec::parse("a").unwrap());
         let cases: Vec<(&str, &InstrumentKind, &[(Param, f32)], (Param, f32), u8)> = vec![
             ("bell spread", &bell, &bowed, (Param::ModalSpread, 1.0), 60),
             ("bell modes", &bell, &bowed, (Param::ModalModes, 2.0), 60),
@@ -2454,6 +2565,11 @@ pub(crate) mod tests {
             ("additive comb", &add, &[], (Param::AddCombDepth, 1.0), 45),
             ("additive width", &add, &[], (Param::AddWidth, 1.0), 45),
             ("additive stretch", &add, &[], (Param::AddStretch, 0.05), 45),
+            ("growl shut", &growl, &[], (Param::GrlOpen, 0.0), 45),
+            ("growl rough", &growl, &[], (Param::GrlRough, 1.0), 45),
+            ("growl folds", &growl, &[], (Param::GrlFold, 200.0), 45),
+            ("growl size", &growl, &[], (Param::GrlSize, 60.0), 45),
+            ("growl breath", &growl, &[], (Param::GrlBreath, 1.0), 45),
         ];
         for (name, kind, knobs, turn, key) in cases {
             let j = jump(kind, knobs, turn, key);
@@ -2471,6 +2587,7 @@ pub(crate) mod tests {
             InstrumentKind::Modal(ModeSet::preset("cymbal").unwrap()),
             InstrumentKind::Modal(ModeSet::preset("bar").unwrap()),
             InstrumentKind::Additive(crate::additive::PartialSet::harmonic()),
+            InstrumentKind::Growl(crate::growl::GrowlSpec::parse("roar").unwrap()),
         ];
         let params: Vec<Param> = crate::song::PARAM_DEFS
             .iter()

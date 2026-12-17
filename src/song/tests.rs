@@ -100,6 +100,9 @@ fn scoped_automation_must_land_on_its_track() {
         "lead.spring",
         "lead.tape_wow",
         "lead.volume",
+        "lead.bend",
+        "lead.mod_wheel",
+        "lead.pedal",
         "lead.bd_tune",
         "beat.vox_level",
         "lead.smp_pitch",
@@ -311,7 +314,7 @@ fn automation() {
             EventKind::Param {
                 param: Param::Cutoff,
                 value,
-                ..
+                channel: 0,
             } => Some((e.time, value)),
             _ => None,
         })
@@ -1198,11 +1201,50 @@ fn bundled_songs_parse() {
         include_str!("../../songs/pressure-lines.song"),
     ] {
         let events = parse_song(text).unwrap().events;
-        assert!(!events.is_empty());
+        assert!(events.iter().any(|e| matches!(e.kind, EventKind::NoteOn { .. })));
         for pair in events.windows(2) {
             assert!(pair[0].time <= pair[1].time);
         }
     }
+}
+
+/// Whether a song's text has a note, a hit or a phrase under a `track` line.
+fn has_notes(text: &str) -> bool {
+    let rest = |token: &str| {
+        let token = token.trim_start_matches('(');
+        token.starts_with(['|', '.', '>'])
+            || token.strip_prefix('R').is_some_and(|t| !t.starts_with(char::is_alphabetic))
+    };
+    let mut on_track = false;
+    text.lines().any(|line| {
+        let line = strip_comment(line);
+        match line.split_whitespace().next() {
+            Some("track") => on_track = true,
+            Some("automate" | "set" | "section" | "bus" | "bounce" | "bpm" | "gate" | "tail") => {
+                on_track = false
+            }
+            _ => return on_track && line.split_whitespace().any(|token| !rest(token)),
+        }
+        false
+    })
+}
+
+/// Every song in songs/ has notes. Two of them had lost theirs for months:
+/// a knob that moves is an event too, so they still loaded. This one only
+/// reads, and so covers the songs whose recordings are not in the repo.
+#[test]
+fn no_song_is_without_notes() {
+    let mut songs = 0;
+    for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/songs")).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_some_and(|e| e == "song") {
+            assert!(has_notes(&std::fs::read_to_string(&path).unwrap()), "{path:?} has no notes");
+            songs += 1;
+        }
+    }
+    assert!(songs > 50, "{songs} songs");
+    assert!(!has_notes("track a\nR:4 | (R)x2 # C4\nautomate cutoff\n900 300:4\n"));
+    assert!(has_notes("track a kit=909\nR:4 RS\n"));
 }
 
 #[test]
@@ -1724,13 +1766,13 @@ fn drum_params_automate_globally() {
     );
 }
 
-/// `kit=break` plays its six drums from a grid, with 1 to 9 as strengths and
+/// `kit=break` plays its seven drums from a grid, with 1 to 9 as strengths and
 /// CC as the crash's other name, beside a 909 that keeps every bit. It has no
 /// toms, and a song that wants one is told so.
 #[test]
 fn a_break_kit_plays_its_own_drums() {
     let song = |tracks: &str| parse_song(&format!("bpm 156\ntail 0.5\n{tracks}")).unwrap();
-    let grid = "BD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nOH=......5.\nRD=3...3...\nCC=9.......\n";
+    let grid = "BD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nOH=......5.\nPH=.......5\nRD=3...3...\nCC=9.......\n";
     let stem = |s: &Song, track: &str| stem_bits(s, channel_of(s, track));
     let alone = song("track a kit=909\nBD SD CH\n");
     let both = song(&format!("track a kit=909\nBD SD CH\ntrack b kit=break\n{grid}"));
@@ -1744,6 +1786,51 @@ fn a_break_kit_plays_its_own_drums() {
         assert_eq!(parse_song(&duck).is_ok(), fine, "{kit}");
     }
     assert!(parse_song("track a kit=break\nRD CC\ntrack b duck=0.5 duck_from=a.RD\nC4\n").is_ok());
+}
+
+/// `kit=909-first` is Patina's first 909, on a board of its own beside any
+/// other kit. It has no pedal, and the engine's next song is rid of it.
+#[test]
+fn the_first_909_plays_where_a_track_asks_for_it() {
+    let text = |a: &str, b: &str| {
+        format!("bpm 120\ntail 0.5\ntrack a kit={a}\nBD SD CP OH\ntrack b kit={b}\nSD CH BD CP\n")
+    };
+    let stems = |a: &str, b: &str| {
+        let song = parse_song(&text(a, b)).unwrap();
+        ["a", "b"].map(|track| stem_bits(&song, channel_of(&song, track)))
+    };
+    let [a, b] = stems("909", "909");
+    let [first, beside] = stems("909-first", "909");
+    assert!(first != a && beside == b);
+    let [beside, first] = stems("909", "909-first");
+    assert!(first != b && beside == a);
+    assert!(parse_song("track a kit=909-first\nBD PH\n").is_err());
+
+    let play = |songs: &[String]| -> Vec<(u32, u32)> {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        let mut players: Vec<Player> = songs.iter().map(|s| Player::new(&mut vm, parse_song(s).unwrap())).collect();
+        let mut player = players.pop().unwrap();
+        let frames = (0..((LEAD_IN_S + 2.0) * 48000.0) as usize).map(|_| {
+            player.step(&mut vm);
+            vm.render_next()
+        });
+        frames.map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    let (old, new) = (text("909-first", "909-first"), text("909", "909"));
+    assert!(play(&[old.clone()]) != play(&[new.clone()]));
+    assert!(play(&[old, new.clone()]) == play(&[new]), "the first 909 stayed for the next song");
+}
+
+/// The bank's kits put the drums on the keys. A track with one as its patch
+/// would play the synth behind it, so the error names the kit to write.
+#[test]
+fn a_kit_from_the_bank_on_a_track_names_its_kit() {
+    for (file, kit) in
+        [("909-kit", "909"), ("hard-909-kit", "909"), ("break-kit", "break"), ("dusty-break-kit", "break")]
+    {
+        let said = parse_song(&format!("track a patch={file}\nC1\n")).err().expect(file);
+        assert!(said.ends_with(&format!("kit={kit}")), "{file}: {said}");
+    }
 }
 
 /// `kit=909` is a 909 even where the panel, or a patch, left the switch on
@@ -1890,6 +1977,59 @@ fn additive_tracks_parse_and_sound() {
     }
 }
 
+/// A growl stands beside a synth, knows how long its notes are and what the
+/// tempo is, and its letters are grl_path and grl_walk at the note's beat, in
+/// phrases too; a word the track line doesn't have joins the others.
+#[test]
+fn growl_tracks_parse_and_sound() {
+    let song = parse_song(
+        "automate reverb_wet\n0\ntail 0.1\ntrack synth vel=1\nC2:4\n\
+         track beast growl vel=1 attack=0.01\nC2:4\n",
+    )
+    .unwrap();
+    let rms = |t: &str| {
+        let x = stem_of(&song, t);
+        10.0 * (energy_of(&x[24000..72000]) / 96000.0).log10()
+    };
+    let (synth, beast) = (rms("synth"), rms("beast"));
+    println!("a growl at {beast:.1} dB beside a synth at {synth:.1} dB");
+    assert!((beast - synth).abs() < 3.0, "growl {beast:.1} dB vs synth {synth:.1} dB");
+
+    let lanes = "bpm 90\ntrack beast growl=roar,wow,mia\nR:1 E1:2@0.5 G1:1 [E1 B1]:1>-12 E1\n\
+                 automate beast.grl_path\n>1 1 >3 2 >4 3 >5 2\nautomate beast.grl_walk\n>1 0 >3 3 >4 -2.5 >5 0\n";
+    let lanes = parse_song(lanes).unwrap();
+    let written = parse_song(
+        "bpm 90\nphrase p\nE1:2@0.5=roar G1:1=wow*3 [E1 B1]:1>-12=mia*-2.5 E1=wow\n\
+         track beast growl\nR:1 p\n",
+    )
+    .unwrap();
+    // (only the order within a beat differs)
+    let sorted = |song: &Song| {
+        let mut all: Vec<String> = song.events.iter().map(|e| format!("{e:?}")).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(sorted(&written), sorted(&lanes));
+    assert_eq!(written.instruments, lanes.instruments);
+    let lengths = written.events.iter().filter(|e| matches!(e.kind, EventKind::Length { .. })).count();
+    assert_eq!(lengths, 5);
+
+    for (song, said) in [
+        ("track a growl\nC2=rawr!", "line 2: token 'C2=rawr!': 'rawr!': a growl walks by"),
+        ("track a growl\nC2=roar*fast", "line 2: token 'C2=roar*fast': '*fast' is not"),
+        ("track a growl\nC2=roar*99", "line 2: token 'C2=roar*99': '*99' is not"),
+        ("track a growl\nR:2=roar", "line 2: token 'R:2=roar': a rest has nothing"),
+        ("track a growl=grr\nC2", "line 1: growl=grr: 'grr': a growl walks by"),
+        ("track a string grl_open=1\nC2", "line 1: grl_open= belongs to a growl track"),
+    ] {
+        let e = parse_song(song).err().unwrap_or_else(|| panic!("{song:?} was accepted"));
+        assert!(e.starts_with(said), "{song:?}: {e}");
+    }
+    for bad in ["track a growl additive\nC2\n", "track d kit=909\nBD\ntrack a growl excite=d\nC2\n"] {
+        assert!(parse_song(bad).is_err(), "accepted: {bad:?}");
+    }
+}
+
 /// String and modal tracks, a `modes` body of the song's own and an
 /// excited body: each plays on its own instrument channel and sounds
 /// in its own stem.
@@ -2012,7 +2152,7 @@ fn two_bodies_that_excite_each_other_stay_bounded() {
              bus one tracks=a,kick\nbus two tracks=b\n",
     )
     .unwrap();
-    assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+    assert!(song.warnings.len() == 1 && song.warnings[0].contains("in a circle"), "{:?}", song.warnings);
     let x = stem_of(&song, "a");
     assert!(x.iter().all(|s| s.0.is_finite() && s.1.is_finite()));
     // (the ceiling, 16 times a note's level, is 5.6 at the default volume)
@@ -2024,6 +2164,36 @@ fn two_bodies_that_excite_each_other_stay_bounded() {
     let (held, over) = (energy_of(&x[..n / 4]), energy_of(&x[3 * n / 4..]));
     assert!(held > 1e-3, "nothing goes around: {held}");
     assert!(over < 1e-3 * held, "it goes on without its notes: {held}, then {over}");
+}
+
+/// Bodies that excite each other in a circle are told so, once and by name. A
+/// chain that doesn't close is no circle, nor is the bus a body is on itself.
+#[test]
+fn a_circle_of_bodies_is_told_so() {
+    let told = |lines: &str| -> Vec<String> {
+        let song = parse_song(&format!("bpm 120\ntrack kick kit=909\nBD\n{lines}")).unwrap();
+        song.warnings.into_iter().filter(|w| w.contains("in a circle")).collect()
+    };
+    let (a, b, c) = ("track a modal=plate", "track b string", "track c modal=bell");
+    for (lines, names) in [
+        (format!("{a} excite=b\nC3:4\n{b} excite=a\nC3:4\n"), "'a' and 'b' excite"),
+        (
+            format!("{a} excite=two\nC3:4\n{b} excite=one\nC3:4\nbus one tracks=a,kick\nbus two tracks=b\n"),
+            "'a' and 'b' excite",
+        ),
+        (format!("{a} excite=b\nC3:4\n{b} excite=c\nC3:4\n{c} excite=a\nC3:4\n"), "'a' and 'b' and 'c' excite"),
+        // (c only listens)
+        (format!("{a} excite=b\nC3:4\n{b} excite=a\nC3:4\n{c} excite=a\nC3:4\n"), "'a' and 'b' excite"),
+    ] {
+        let told = told(&lines);
+        assert!(told.len() == 1 && told[0].starts_with(names), "{lines}{told:?}");
+    }
+    for lines in [
+        format!("{a} excite=b\nC3:4\n{b} excite=kick\nC3:4\n"),
+        format!("{a} excite=one\nC3:4\n{b} excite=a\nC3:4\nbus one tracks=a,b\n"),
+    ] {
+        assert!(told(&lines).is_empty(), "{lines}{:?}", told(&lines));
+    }
 }
 
 fn tunes_of(song: &Song) -> Vec<(u8, f32)> {
@@ -2546,7 +2716,7 @@ fn pitch_curves_must_be_float32() {
         "bpm 120\ntrack v vox wav={modwav} pitch={f32wav} wav_at=0\nA2:2\n"
     ))
     .unwrap();
-    let (samples, _) = song.vox_pitch.as_ref().unwrap();
+    let (samples, _) = song.vox_pitch.as_deref().unwrap();
     assert!(
         (samples[100] - 62.0).abs() < 1e-3,
         "values pass through unnormalized"
@@ -2558,6 +2728,23 @@ fn pitch_curves_must_be_float32() {
     .err()
     .unwrap();
     assert!(e.contains("float32"), "{e}");
+}
+
+/// A pitch line in hertz plays far over what anyone hears. The song says so
+/// and plays on; one that stays within the MIDI notes is no matter.
+#[test]
+fn a_pitch_line_in_hertz_is_told_so() {
+    let said = |name: &str, line: &[f32]| {
+        let file = write_fixture_wav(name, 48000, true, line);
+        let song = parse_song(&format!("bpm 120\ntrack v vox pitch={file}\nA2:1\n")).unwrap();
+        song.warnings.join("\n")
+    };
+    let hertz = said("patina-pitch-hertz.wav", &[0.0, 196.0, 220.0]);
+    for word in ["line 2", "patina-pitch-hertz.wav", "220", "MIDI"] {
+        assert!(hertz.contains(word), "no {word} in: {hertz}");
+    }
+    let notes = said("patina-pitch-notes.wav", &[0.0, 55.0, 127.0]);
+    assert!(!notes.contains("MIDI"), "{notes}");
 }
 
 /// gate carves "a small separation": proportional on short notes,
@@ -2772,6 +2959,54 @@ fn bare_tracks_get_private_channels() {
         "no bare track may sit on the live panel"
     );
     assert_eq!(song.channels.len(), 2);
+}
+
+/// A song's every sample, to compare to the bit.
+fn samples(text: &str) -> Vec<(u32, u32)> {
+    let song = parse_song(text).unwrap_or_else(|e| panic!("{e}"));
+    render_offline(&song, 48000.0).map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+}
+
+/// A voice knob's lane with no track name plays every track without a
+/// patch, as if it had been written out for each. Such a lane used to be
+/// undone by the next note.
+#[test]
+fn a_lane_without_a_track_plays_the_tracks_without_a_patch() {
+    let song = parse_song("track lead\nC4:8\nautomate cutoff\n500 7000:4@exp\n").unwrap();
+    let opens = lane(&song, Param::Cutoff, channel_of(&song, "lead"));
+    assert_eq!(opens[0], (0.0, 500.0));
+    assert!(opens.iter().any(|&(_, v)| (v - 7000.0).abs() < 1.0));
+
+    let notes = "bpm 120\ntail 0.2\ntrack lead\n(C4:0.5 G4:0.5)x4\ntrack pad\n[C3 E3]:2 [D3 F3]:2\n";
+    let lanes = [
+        ("waveform", "0"),
+        ("cutoff", "300 4000:3@exp"),
+        ("attack", "0.2"),
+        ("lfo_rate", "6"),
+        ("lfo_filter", "0 2:3"),
+    ];
+    let (mut once, mut each) = (notes.to_string(), notes.to_string());
+    for (knob, values) in lanes {
+        once += &format!("automate {knob}\n{values}\n");
+        for track in ["lead", "pad"] {
+            each += &format!("automate {track}.{knob}\n{values}\n");
+        }
+    }
+    let heard = samples(&once);
+    assert!(heard == samples(&each), "not the lanes written out");
+    assert!(heard != samples(notes), "the lanes do nothing");
+}
+
+/// Every other track goes on as if the lane were not there: one with a
+/// patch or a lane of its own for the knob, a kit, an instrument. A note
+/// that was sounding used to be bent until the track's next one.
+#[test]
+fn a_lane_without_a_track_leaves_the_other_tracks_alone() {
+    let song = "bpm 120\ntail 0.2\ntrack pad patch=tidewater\n[C3 E3]:4\n\
+                track lead\nC4:4\nautomate lead.cutoff\n500 1500:3@exp\nautomate lead.drive\n1\n\
+                track beat kit=909\nBD SD BD SD\ntrack bell modal=bell\nG4:4\n";
+    let lanes = "automate cutoff\n3000 200:3@exp\nautomate drive\n0.5 3:3\n";
+    assert!(samples(song) == samples(&format!("{song}{lanes}")));
 }
 
 #[test]
@@ -3024,7 +3259,8 @@ fn out_of_range_values_are_clamped_with_a_warning() {
 /// full is hh_level 1.
 #[test]
 fn drum_levels_reach_four_in_a_song_but_a_knob_turns_the_panel() {
-    for p in [Param::BdLevel, Param::SdLevel, Param::RsLevel, Param::CpLevel, Param::HhLevel, Param::TomLevel] {
+    use Param::*;
+    for p in [BdLevel, SdLevel, RsLevel, CpLevel, HhLevel, TomLevel, CrashLevel, RideLevel] {
         let top = if p == Param::HhLevel { crate::drums::HH_LEVEL_MAX } else { crate::drums::LEVEL_MAX };
         assert_eq!(p.range().1, top, "{}", p.name());
         assert_eq!(p.midi_value(1.0), 1.0, "{}", p.name());
@@ -3677,8 +3913,9 @@ fn strip_filter_cuts_drum_highs_and_bypasses_cleanly_at_mix_zero() {
     assert!(db < -15.0, "LP24 at 1.5 kHz only cut OH by {db:.1} dB");
 }
 
-/// The master limiter's ceiling is the bounce's true peak (the DC
-/// blocker runs before it and no tanh after), it lowers a dense loop's
+/// The master limiter's ceiling is the bounce's true peak (it hears what
+/// lies between the samples, the DC blocker runs before it and no tanh
+/// after), it lowers a dense loop's
 /// crest, and a threshold first set mid-song lands without a dropout:
 /// the song is armed at its downbeat.
 #[test]
@@ -3699,7 +3936,10 @@ fn the_master_limiter_holds_its_ceiling_in_a_bounce() {
     let limited = take("automate limit\n-16\nautomate limit_ceiling\n-2\n");
     let ceiling = 10f32.powf(-2.0 / 20.0);
     assert!(peak(&limited) <= ceiling, "peak {} over {ceiling}", peak(&limited));
-    assert!(peak(&limited) > ceiling * 0.99, "the ceiling is reached: {}", peak(&limited));
+    let mut reader = crate::limiter::PeakReader::new();
+    let true_peak = limited.iter().fold(0f32, |m, &(l, r)| m.max(reader.read(l, r)));
+    let over = 20.0 * (true_peak / ceiling).log10();
+    assert!(over.abs() < 0.05, "true peak {over:+.2} dB from the ceiling");
     assert!(
         crest(&limited) < crest(&plain) - 4.0,
         "crest {:.1} -> {:.1}",
@@ -3713,6 +3953,25 @@ fn the_master_limiter_holds_its_ceiling_in_a_bounce() {
         .windows(24)
         .any(|w| w.iter().all(|&(l, r)| l == 0.0 && r == 0.0));
     assert!(!quiet, "engaging the limiter dropped a run of silence into the mix");
+}
+
+/// `limit_holds samples` reaches the limiter, which then comes that much
+/// sooner, and is refused where nothing limits.
+#[test]
+fn a_song_can_have_its_samples_held_only() {
+    let song = |lines: &str| parse_song(&format!("bpm 120\ntail 0\n{lines}\ntrack k kit=909\nBD:1\n"));
+    let starts = |lines: &str| {
+        let song = song(lines).unwrap();
+        let at = render_offline(&song, 48000.0).position(|(l, _)| l != 0.0);
+        at.unwrap()
+    };
+    let limit = "automate limit\n-6";
+    assert_eq!(starts(&format!("limit_holds samples\n{limit}")) + crate::limiter::LATE, starts(limit));
+    // (a limiter that only an expression turns up is one)
+    assert!(song("limit_holds samples\nautomate limit\n0 {-6}:1").is_ok());
+    let refused = |lines: &str| song(lines).err().unwrap_or_default();
+    assert!(refused("limit_holds samples").contains("nothing limits this song"));
+    assert!(refused(&format!("limit_holds peaks\n{limit}")).contains("takes `samples`"));
 }
 
 /// A note that finds all 64 cards sounding cuts one, and the bounce
@@ -4275,6 +4534,26 @@ fn the_onset_detector_fires_once_per_transient() {
     }
 }
 
+/// A `bounce` of some tracks plays those alone: another track that plays along in
+/// the song changes nothing in the reel, not even which voice cards are free for
+/// it. One that ducks them still does.
+#[test]
+fn a_bounce_plays_only_its_tracks() {
+    let reel = |other: &str, duck: &str| {
+        let song = parse_song(&format!(
+            "bpm 120\ntail 0.5\ntrack pad {duck}\nR:1 [C4 E4 G4]:3\ntrack other\n{other}\n\
+             bounce b from 0..4 tracks=pad\ntrack mem sample=@b slice=1 vel=1\n>6 0\n"
+        ));
+        let data = song.unwrap().samplers[0].data.clone();
+        data.left.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+    };
+    let alone = reel("R:4", "");
+    assert!(alone.len() == 96000 && alone.iter().any(|x| f32::from_bits(*x).abs() > 0.01));
+    assert!(reel("[C2 G2 C3 G3]:4", "") == alone, "a track that isn't in the bounce is in the reel");
+    let ducked = |other: &str| reel(other, "duck=0.5 duck_from=other");
+    assert!(ducked("[C2 G2 C3 G3]:4") != ducked("R:4"), "the duck is gone");
+}
+
 /// `bounce` renders a span of the song to a reel; a sampler track
 /// plays it (`sample=@NAME`) at the level it printed, and a slice
 /// track's picks play its slices.
@@ -4456,6 +4735,7 @@ fn a_panic_silences_every_kind_of_track() {
         ("cello players=2", ""),
         ("piano", "automate x.pno_pedal\n  1\n"),
         ("plate plt_mute=0", ""),
+        ("synth=long", "synth long\n  out = sine(pitch)*env(1ms, 1ms, 1, 5s)\n"),
     ] {
         let notes = if kind == "vox" { "A3:3=AA1 A3:1=AA1" } else { "A3:3 A3:1" };
         let song = format!("bpm 120\nautomate reverb_wet\n  0\ntrack x {kind}\n  {notes}\n{lanes}");
@@ -4509,4 +4789,148 @@ fn all_notes_off_leaves_a_playing_song_alone() {
     let alone = hear(false);
     assert!(alone.iter().any(|x| x.0.abs() > 0.01));
     assert!(hear(true) == alone, "it took something of the song's");
+}
+
+const GROAN: &str = "synth groan\n  push = 5 0..16\n  attack = 9ms\n  out = saw(pitch) | drive(push)\n";
+
+#[test]
+fn a_synth_block_is_an_instrument() {
+    // (the block may stand below the track that plays it, `meter` is a word
+    // like any other in it, and the lines after it are the song's again)
+    let song = parse_song(concat!(
+        "bpm 60\n",
+        "track bass synth=groan push=7 gain=0.8 release=0.3\n",
+        "C2:2 E2\n",
+        "synth groan   # it does\n",
+        "  push = 5 0..16\n",
+        "  meter = sine(b*2)\n",
+        "  attack = 9ms\n",
+        "\n",
+        "  out = saw(pitch)*meter | drive(push)\n",
+        "automate bass.push\n",
+        "5 5:2 12:4\n",
+        "set bass.push=3\n",
+    ))
+    .unwrap();
+    assert!(song.warnings.is_empty(), "{:?}", song.warnings);
+    assert!(matches!(&song.instruments[0].kind, crate::physical::InstrumentKind::Synth(s) if s.name == "groan"));
+    let at_start = |p: Param| -> Vec<f32> {
+        song.events
+            .iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Param { param, value, .. } if param == p && e.time == 0.0 => Some(value),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(at_start(Param::Attack), [0.009]);
+    assert_eq!(at_start(Param::Release), [0.015, 0.3]);
+    assert_eq!(at_start(Param::Knob(0))[0], 7.0);
+    let top = song.events.iter().filter_map(|e| match e.kind {
+        EventKind::Param { param: Param::Knob(0), value, .. } => Some(value),
+        _ => None,
+    });
+    assert_eq!(top.last(), Some(12.0));
+    // each note is told how long it is held (all of it but the gap before the
+    // next one, which is 80 ms at most), and the engine the beat
+    let lengths: Vec<f64> = song
+        .events
+        .iter()
+        .filter_map(|e| match e.kind {
+            EventKind::Length { seconds, .. } => Some(seconds),
+            _ => None,
+        })
+        .collect();
+    let times = |wanted: fn(&EventKind) -> bool| -> Vec<f64> {
+        song.events.iter().filter(|e| wanted(&e.kind)).map(|e| e.time).collect()
+    };
+    let on = times(|k| matches!(k, EventKind::NoteOn { .. }));
+    let off = times(|k| matches!(k, EventKind::NoteOff { .. }));
+    assert_eq!((lengths.len(), on.len(), off.len()), (2, 2, 2));
+    for (i, want) in [1.92, 0.92].into_iter().enumerate() {
+        assert!((lengths[i] - want).abs() < 1e-9, "{lengths:?}");
+        assert!((off[i] - on[i] - lengths[i]).abs() < 1e-9, "{on:?} {off:?} {lengths:?}");
+    }
+    assert!(song.events.iter().any(|e| matches!(e.kind, EventKind::Clock { .. })));
+    // no other instrument is told a length
+    let plain = parse_song("track a additive\nC2\n").unwrap();
+    assert!(!plain.events.iter().any(|e| matches!(e.kind, EventKind::Length { .. })));
+}
+
+#[test]
+fn a_synth_track_says_what_it_cannot_do() {
+    for (tail, line, says) in [
+        ("track a synth=grown\nC2\n", 5, "this song's synths are groan"),
+        ("track a synth\nC2\n", 5, "synth=NAME"),
+        ("track a synth=groan pish=3\nC2\n", 5, "synth groan's knobs are push"),
+        ("track a synth=groan push=x\nC2\n", 5, "not a number"),
+        ("track a synth=groan additive\nC2\n", 5, "one instrument"),
+        ("track a synth=groan excite=b\nC2\n", 5, "excite="),
+        ("track a synth=groan\nC2\nautomate a.pish\n0:1\n", 7, "knobs are push"),
+        ("track a synth=groan\nC2\nautomate a.cutoff\n0:900\n", 7, "panel's synth"),
+        ("track a synth=groan\nC2\nset a.pish=1\n", 7, "knobs are push"),
+        ("track a synth=groan\nC2\nmacro a.far cutoff=200..900\n", 7, "panel's synth"),
+        // (a knob of the block's own that has the name of one of the panel's)
+        (
+            "synth moan\nresonance = 0.3 0..0.9\nout = saw(pitch) | lowpass(900hz, resonance)\n\
+             track a synth=moan\nC2\nmacro a.far resonance=0..0.9\n",
+            10,
+            "can't move that yet",
+        ),
+        ("track a synth=groan\nC2\nmacro a.far reverb_send=0..1\nautomate a.fur\n0:1\n", 8, "unknown parameter 'fur'"),
+        ("synth groan\nout = saw(pitch)\n", 5, "there is a synth groan above"),
+    ] {
+        let Err(m) = parse_song(&format!("{GROAN}{tail}")) else { panic!("this should not parse: {tail}") };
+        assert!(m.starts_with(&format!("line {line}: ")) && m.contains(says), "{tail}gave: {m}");
+    }
+    // (a macro moves the track's strip and its gate, by lane and by `set`)
+    let far = "track a synth=groan\nC2\nmacro a.far=0.2 reverb_send=0..0.5 attack=0.01..0.1 release=0.1..0.4\nset a.far=0.4\nautomate a.far\n0.4 1:4\n";
+    let song = parse_song(&format!("{GROAN}{far}")).unwrap();
+    let sent = |kind: &EventKind| matches!(kind, EventKind::Param { param: Param::Macro1, value, .. } if *value == 1.0);
+    assert!(song.events.iter().any(|e| sent(&e.kind)), "the lane sends nothing");
+    let song = parse_song(&format!("{GROAN}track a synth=groan push=99\nC2\n")).unwrap();
+    assert!(song.warnings[0].contains("push goes from 0 to 16"), "{:?}", song.warnings);
+}
+
+/// Rendered ahead on a thread of its own or at the desk, a synth that reads
+/// the beat plays the same samples, through a tempo that moves.
+#[test]
+fn a_synth_keeps_the_beat_on_any_thread() {
+    let text = concat!(
+        "bpm 140\n",
+        "synth step\n",
+        "  out = saw(pitch) | lowpass(seq(b*4, 400hz, 2khz, 900hz), 0.4)\n",
+        "track a synth=step\n",
+        "C2:3 E2 R:0.5 G2:1.5\n",
+        "track b modal=bell\n",
+        "R C5 R C5\n",
+        "automate bpm\n",
+        "140 90:4\n",
+    );
+    let song = parse_song(text).unwrap();
+    let render = |threads: usize| -> Vec<(u32, u32)> {
+        let r = render_offline_threads(&song, 48000.0, None, threads);
+        r.map(|(l, r)| (l.to_bits(), r.to_bits())).collect()
+    };
+    let one = render(1);
+    assert!(one.len() > 48000);
+    assert!(one == render(4), "threads change the sound");
+}
+
+#[test]
+fn a_long_ring_and_a_light_stroke_are_only_for_the_strings_they_change() {
+    let plays = |track: &str| parse_song(&format!("track a {track}\nA3:1\n")).is_ok();
+    for (track, ring, stroke) in [
+        ("cello", true, true),
+        ("contrabass players=4", true, true),
+        ("violin", false, true),
+        ("viola players=4", false, true),
+        ("violin=strad", false, false),
+        ("modal=bell", false, false),
+    ] {
+        assert!(plays(track), "{track}");
+        assert_eq!(plays(&format!("{track} vln_ring=long")), ring, "{track} vln_ring=long");
+        assert_eq!(plays(&format!("{track} vln_stroke=light")), stroke, "{track} vln_stroke=light");
+    }
+    assert!(!plays("cello vln_ring=short") && !plays("cello vln_stroke=heavy"));
 }

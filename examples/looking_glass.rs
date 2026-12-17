@@ -22,6 +22,7 @@ use std::time::Instant;
 
 use patina::editor::{EditorState, ParamHost, EDITOR_HEIGHT, EDITOR_WIDTH};
 use patina::raster::Raster;
+use patina::surface;
 use patina::tune::{booth, cli::write_wav, roll};
 use patina::ui::{SynthUI, WINDOW, WINDOW_MIN};
 use patina::voice_manager::VoiceManager;
@@ -193,12 +194,64 @@ fn write_png(path: &Path, px: [u32; 2], rgba: &[u8]) {
     png.write_image_data(rgba).expect("write picture");
 }
 
-/// The app's window. `playing` holds a chord over a kick with the filter
-/// down and the bus compressor in, so every meter has something to say.
-fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, playing: bool) {
-    let vm = Arc::new(Mutex::new(VoiceManager::new(RATE, 10)));
+/// A picture of the app's window.
+struct Scene {
+    name: &'static str,
+    /// Which of `Panel::pages` is open.
+    page: usize,
+    size: [f32; 2],
+    scale: f32,
+    /// A chord over a kick with the filter down and the bus compressor in,
+    /// so every meter has something to say.
+    playing: bool,
+    sky: bool,
+    /// The text of the sound that is chosen, if not Init.
+    patch: &'static str,
+    /// Opened with this song. It plays, or waits if `--keys` offers its tracks.
+    song: &'static str,
+    /// Opened with `--keys`, on a computer without MIDI.
+    keys: &'static str,
+    click: Option<egui::Pos2>,
+}
+
+const OPENING: Scene = Scene {
+    name: "app-quiet",
+    page: 0,
+    size: WINDOW,
+    scale: 1.0,
+    playing: false,
+    sky: false,
+    patch: "",
+    song: "",
+    keys: "",
+    click: None,
+};
+
+fn app(dir: &Path, camera: &mut dyn Camera, gpu: bool, scene: &Scene) {
+    let playing = scene.playing;
+    let mut engine = VoiceManager::new(RATE, 10);
+    let mut player = None;
+    if !scene.song.is_empty() {
+        let mut song = patina::song::parse_song_text(scene.song).expect("a song");
+        if scene.keys.is_empty() {
+            let song = patina::song::Player::new(&mut engine, song);
+            song.cue().store(true, std::sync::atomic::Ordering::Relaxed);
+            player = Some(song);
+        } else {
+            let sounds = patina::keys::twins(&mut song, scene.keys).expect("its tracks");
+            patina::song::Player::new(&mut engine, song);
+            patina::keys::open(sounds, &mut engine);
+        }
+    }
+    let vm = Arc::new(Mutex::new(engine));
     let mut ui = SynthUI::new(vm.clone());
     ui.set_gpu_available(gpu);
+    ui.show_sky(scene.sky);
+    ui.set_midi_missing(!scene.keys.is_empty());
+    ui.show_page(scene.page);
+    if !scene.patch.is_empty() {
+        patina::patch::load(&mut vm.lock(), scene.patch).expect("a patch the engine knows");
+    }
     if playing {
         let mut vm = vm.lock();
         let knobs = "cutoff 1800\nresonance 0.35\nfilter_env 2\nunison 3\nreverb_wet 0.3\n\
@@ -208,14 +261,24 @@ fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f3
             vm.note_on(note, 0.8);
         }
     }
-    let frames = if playing { 46 } else { 90 };
+    let frames = if playing || player.is_some() { 46 } else { 90 };
+    let click = |frame| match (scene.click, frame) {
+        (Some(pos), 40) => vec![egui::Event::PointerMoved(pos)],
+        (Some(pos), 42 | 44) => vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: frame == 42,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        _ => Vec::new(),
+    };
     photograph(
-        out,
+        &dir.join(format!("{}.png", scene.name)),
         camera,
-        size,
-        scale,
+        scene.size,
+        scene.scale,
         frames,
-        |_| Vec::new(),
+        click,
         |ctx| {
             {
                 let mut vm = vm.lock();
@@ -225,6 +288,9 @@ fn app(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f3
                     vm.note_on_channel(kick, 0.9, patina::drums::DRUM_CHANNEL);
                 }
                 for _ in 0..(RATE / FPS) as usize {
+                    if let Some(player) = &mut player {
+                        player.step(&mut vm);
+                    }
                     vm.render_next();
                 }
             }
@@ -292,8 +358,9 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
     );
     std::fs::write(&song, &text).expect("write the song");
     let song = song.to_string_lossy();
-    let vocals = patina::song::load_song(&song).expect("a song that loads").vocals;
-    let page = roll::Page::open(&song, vocals, booth::open(RATE).0).expect("a song on disk");
+    let read = patina::song::load_song(&song).expect("a song that loads");
+    let booth = booth::open(RATE, Default::default()).0;
+    let page = roll::Page::open(&song, read, booth, None).expect("a song on disk");
 
     let mut ui = SynthUI::new(Arc::new(Mutex::new(VoiceManager::new(RATE, 10))));
     ui.set_gpu_available(gpu);
@@ -333,6 +400,130 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
     assert_eq!(written != text, saved, "{written}");
 }
 
+/// Where somebody goes on the surface: so many notches of the wheel closer, on this lane
+/// and this beat; and what they do there.
+#[derive(Clone, Copy)]
+struct Visit {
+    closer: usize,
+    lane: usize,
+    beat: f32,
+    hand: Does,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    /// Has just opened it: the song stands still.
+    Looks,
+    /// Presses Space at its beginning.
+    Listens,
+    /// Pulls a note up and holds it.
+    Pulls,
+    /// Pulls it and lets it go.
+    LetsGo,
+}
+
+/// The Long Way Home as a surface. Somebody else has just written three notes in the
+/// lead.
+fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, visit: Visit) {
+    use egui::{Event, Modifiers, MouseWheelUnit, PointerButton::Primary};
+    let dir = std::env::temp_dir().join("patina-looking-glass");
+    std::fs::create_dir_all(&dir).expect("create the song's folder");
+    let file = dir.join("the-long-way-home.song");
+    let text = std::fs::read_to_string("songs/the-long-way-home.song").expect("the song, from the repo's folder");
+    let theirs = "D5:1@0.9 R:0.5 C5:1@0.85 R:1 A4:2.5@0.9";
+    assert!(text.contains(theirs), "the song has changed");
+    std::fs::write(&file, text.replace(theirs, "C5:1@0.9 R:0.5 B4:1@0.85 R:1 G4:2.5@0.9")).expect("write the song");
+    let (booth, speaker) = booth::open(RATE, Default::default());
+
+    let mut engine = VoiceManager::new(RATE, 10);
+    let mut read = patina::song::load_song_with_patch(&file.to_string_lossy(), None).expect("a song that loads");
+    patina::watch::at_rest(&mut read);
+    let mut relay = patina::watch::follow(&file.to_string_lossy(), None, None, &read, &[], RATE, 10);
+    let mut player = patina::song::Player::new(&mut engine, read);
+    let page = surface::Page::open(&file.to_string_lossy(), booth, relay.line()).expect("a song that loads");
+    let vm = Arc::new(Mutex::new(engine));
+    let mut ui = SynthUI::new(vm.clone());
+    ui.set_gpu_available(gpu);
+    ui.set_surface(page);
+
+    // From afar the song is 192 beats wide between its margins, and the lead is the
+    // upper one of six bands, the drums the lowest. Then down to where a note must be,
+    // until the pointer says so
+    let Visit { closer, lane, beat, hand } = visit;
+    let wide = ((size[1] - 128.0) / 6.0).min(112.0);
+    let x = 92.0 + beat * (size[0] - 132.0) / 192.0;
+    let there = 0.5 * (92.0 + size[1] - 36.0 - 6.0 * wide) + (lane as f32 + 0.5) * wide;
+    let (y, found, since) = (Cell::new(there - 90.0), Cell::new(false), Cell::new(None));
+    let asked = Cell::new(false);
+    let events = |n: usize| {
+        if n == 12 {
+            std::fs::write(&file, &text).expect("write the song");
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        if closer == 0 {
+            return vec![];
+        }
+        let notch = || Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, 1.0), modifiers: Modifiers::NONE };
+        if n < 2 && hand == Does::Listens {
+            let key = Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            asked.set(n == 1);
+            return if n == 0 { vec![Event::PointerMoved(pos2(93.0, there))] } else { vec![key] };
+        }
+        if n < 20 + closer {
+            return if n < 20 { vec![Event::PointerMoved(pos2(x, there))] } else { vec![notch()] };
+        }
+        if n < 60 + closer {
+            return vec![];
+        }
+        if hand == Does::Listens {
+            // two fingers along, so that where the song is comes to the middle
+            let along = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(390.0, 0.0), modifiers: Modifiers::NONE };
+            return if n == 60 + closer { vec![along] } else { vec![] };
+        }
+        if found.get() && since.get().is_none() {
+            since.set(Some(n));
+        }
+        let at = |up: usize| pos2(x, y.get() - up as f32);
+        match since.get().map(|since| n - since) {
+            None => {
+                y.set(y.get() + 5.0);
+                vec![Event::PointerMoved(at(0))]
+            }
+            Some(0) => vec![Event::PointerButton { pos: at(0), button: Primary, pressed: true, modifiers: Modifiers::NONE }],
+            Some(k @ 1..=9) => vec![Event::PointerMoved(at(2 * k))],
+            Some(10) if hand == Does::LetsGo => vec![Event::PointerButton { pos: at(18), button: Primary, pressed: false, modifiers: Modifiers::NONE }],
+            Some(_) => vec![],
+        }
+    };
+    let frames = if closer == 0 { 40 } else { 130 };
+    photograph(out, camera, size, scale, frames, events, |ctx| {
+        {
+            let mut vm = vm.lock();
+            for _ in 0..(RATE / FPS) as usize {
+                player.step(&mut vm);
+                let out = vm.render_next();
+                relay.cross(&mut player, &mut vm, out);
+            }
+            speaker.meet(&mut vm, &mut player);
+        }
+        ui.update(ctx);
+        if asked.take() {
+            // (a picture doesn't wait until the song has been made ready)
+            let (mut vm, mut was) = (vm.lock(), player.place() - 0.01);
+            while (player.place() - was - 0.01).abs() < 1e-3 {
+                was = player.place();
+                for _ in 0..480 {
+                    player.step(&mut vm);
+                    let out = vm.render_next();
+                    relay.cross(&mut player, &mut vm, out);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        found.set(ctx.output(|o| o.cursor_icon) == egui::CursorIcon::Grab);
+    });
+}
+
 /// A plugin host that remembers what the panel sets.
 struct Shelf(Mutex<Vec<f32>>);
 
@@ -347,10 +538,11 @@ impl ParamHost for Shelf {
     fn end_gesture(&self, _index: usize) {}
 }
 
-fn plugin(out: &Path, scale: f32, pointer: Option<egui::Pos2>) {
+fn plugin(out: &Path, page: usize, scale: f32, pointer: Option<egui::Pos2>) {
     let defs = patina::host_params::param_defs();
     let values = defs.iter().map(|d| d.default_value()).collect();
     let mut editor = EditorState::new(Arc::new(Shelf(Mutex::new(values))));
+    editor.show_page(page);
     let size = [EDITOR_WIDTH as f32, EDITOR_HEIGHT as f32];
     let hover = |_| pointer.map(egui::Event::PointerMoved).into_iter().collect();
     photograph(out, &mut Raster::new(), size, scale, 30, hover, |ctx| {
@@ -369,23 +561,135 @@ fn main() {
     if let Some(gpu) = gpu {
         camera = Box::new(gpu);
     }
-    // The window as it opens, as small as it goes, and on a Retina display
-    for (name, size, scale, playing) in [
-        ("app-quiet", WINDOW, 1.0, false),
-        ("app-small", WINDOW_MIN, 1.0, true),
-        ("app-large", [1800.0, 1120.0], 1.0, true),
-        ("app-playing@2x", WINDOW, 2.0, true),
+    let playing = Scene {
+        playing: true,
+        ..OPENING
+    };
+    for scene in [
+        OPENING,
+        Scene {
+            name: "app-small",
+            size: WINDOW_MIN,
+            ..playing
+        },
+        // (the longest name that Sync can show, in the narrowest room)
+        Scene {
+            name: "app-small-effects",
+            page: 2,
+            size: WINDOW_MIN,
+            patch: "echo 0.6\necho_beats 0.0833\necho_feedback 0.7\n",
+            ..OPENING
+        },
+        Scene {
+            name: "app-small-details",
+            page: 1,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-drums",
+            page: 3,
+            size: WINDOW_MIN,
+            ..playing
+        },
+        Scene {
+            name: "app-small-keys",
+            size: WINDOW_MIN,
+            song: "track growl additive\n A2:1\ntrack grand piano\n A3:1\ntrack lead\n A4:1\n",
+            keys: "growl,grand,lead",
+            ..OPENING
+        },
+        Scene {
+            name: "app-large",
+            size: [1800.0, 1120.0],
+            ..playing
+        },
+        Scene {
+            name: "app-playing@2x",
+            scale: 2.0,
+            ..playing
+        },
+        Scene {
+            name: "app-details",
+            page: 1,
+            ..playing
+        },
+        Scene {
+            name: "app-effects",
+            page: 2,
+            ..playing
+        },
+        Scene {
+            name: "app-drums",
+            page: 3,
+            ..playing
+        },
+        Scene {
+            name: "app-drums-break",
+            page: 3,
+            song:
+                "bpm 156\ntrack kit kit=break\nBD=9.5.....\nSD=....9.2.\nCH=7.4.6...\nRD=3...3...\n\
+                   track old wow=0.5 flutter=0.3 age=0.6 hiss=0.2\n [C4 E4 G4]:8\n",
+            ..OPENING
+        },
+        Scene {
+            name: "app-mix",
+            page: 4,
+            ..playing
+        },
+        Scene {
+            name: "app-play",
+            page: 5,
+            patch: include_str!("../patches/growler.patch"),
+            click: Some(pos2(640.0, 250.0)), // in the first macro's window
+            ..OPENING
+        },
+        Scene {
+            name: "app-small-play",
+            page: 5,
+            size: WINDOW_MIN,
+            patch: "macro bright=0.6 cutoff=200..9000 resonance=0.2..0.8 filter_env=0..4\n\
+                    macro dirt=0.3 drive=1..4 shaper=0..18 fuzz=0..0.6\n\
+                    macro air=0.5 noise_osc=0..0.3 noise_cutoff=400..12000\n\
+                    macro far=0.4 reverb_wet=0..0.6 reverb_decay=0.4..0.95 echo=0..0.4 spring=0..0.3\n\
+                    macro slow=0.2 attack=0.002..2 release=0.05..6\n\
+                    macro hollow=0.7 pulse_width=0.5..0.9\n\
+                    macro wide=0.5 supersaw_detune=0..1 supersaw_mix=0..1\n\
+                    macro short=0.4 decay=2..0.05 sustain=1..0\n",
+            ..OPENING
+        },
+        Scene {
+            name: "app-sky",
+            sky: true,
+            ..playing
+        },
+        Scene {
+            name: "app-menu",
+            click: Some(pos2(1000.0, 29.0)), // the patch's name
+            ..OPENING
+        },
     ] {
-        let out = dir.join(format!("{name}.png"));
-        app(&out, camera.as_mut(), live, size, scale, playing);
+        app(dir, camera.as_mut(), live, &scene);
     }
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
-    plugin(&dir.join("plugin.png"), 1.0, None);
+    let whole = Visit { closer: 0, lane: 0, beat: 0.0, hand: Does::Looks };
+    let lead = Visit { closer: 13, lane: 0, beat: 101.0, hand: Does::Pulls };
+    song(&dir.join("song-far@2x.png"), camera.as_mut(), live, WINDOW, 2.0, whole);
+    song(&dir.join("song-closer.png"), camera.as_mut(), live, WINDOW, 1.0, Visit { closer: 5, ..lead });
+    song(&dir.join("song-near@2x.png"), camera.as_mut(), live, WINDOW, 2.0, lead);
+    let drums = Visit { lane: 5, beat: 98.0, hand: Does::LetsGo, ..lead };
+    song(&dir.join("song-drums@2x.png"), camera.as_mut(), live, WINDOW, 2.0, drums);
+    let intro = Visit { lane: 3, beat: 4.0, hand: Does::Listens, ..lead };
+    song(&dir.join("song-plays@2x.png"), camera.as_mut(), live, WINDOW, 2.0, intro);
+    song(&dir.join("song-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, whole);
+    plugin(&dir.join("plugin.png"), 0, 1.0, None);
+    plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(
         &dir.join("plugin-hover@2x.png"),
+        0,
         2.0,
-        Some(pos2(255.0, 105.0)),
+        Some(pos2(1093.0, 254.0)), // the first Sustain
     );
 }

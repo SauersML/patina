@@ -143,6 +143,13 @@ automate dr_drive
 automate oh_decay
   0.5 R:128 R:48 0.65:16@lin R:64
 
+# The hats stay as loud as they were mixed, and the snare's wires a little darker.
+automate hh_level
+  0.245
+
+automate sd_tone
+  0.24
+
 # The room appears at the break and stays for the drop
 automate reverb_wet
   0.22 R:96 0.5:8@smooth R:24 0.3:4@lin R:100

@@ -45,16 +45,38 @@ sung down to 40 dB under that: soft endings are. The rougher it is, the
 louder it has to be: 10 dB under at an aperiodicity of 0.6 (the median of
 seven frames), and nothing rougher than that is sung. The limits are loose
 on purpose: a breath that became a note can be ignored, but a note that
-isn't shown can't be edited. A clean end on the
-same pitch (under 0.15, less than half a semitone a frame) stays with its
-note however faint it gets: passed through at the old pitch, it would sound
-beside a note that was moved. The rest is passed through as it was.
+isn't shown can't be edited. A clean end on the same pitch (under 0.15, less
+than half a semitone a frame) stays with its note however faint it gets:
+passed through at the old pitch, it would sound beside a note that was
+moved. The rest is passed through as it was.
 
 One change from textbook YIN: the difference function is taken
 symmetrically about the frame's centre. A one-sided window dates each
 estimate half a lag late, which lagged a 5.5 Hz vibrato by about 12 cents
 in our test. Tests hold a steady tone within 2 cents from 82 to 880 Hz,
 and a ±50-cent vibrato within 8 cents.
+
+A raspy voice has a weaker pulse every second time. Then two periods fit
+better than one, and pYIN hears it an octave too low. So wherever a dip has
+another one at half its lag, we compare the odd harmonics of the longer
+period with the even ones (the subharmonic-to-harmonic ratio, Sun 2002).
+Under 0.28 the odd ones are no harmonics, and the chance goes to the shorter
+period. 0.28 is our choice: made-up sopranos with a weak fundamental are
+heard an octave too high from about 0.3 on.
+
+This only holds while the longer period is below 196 Hz. On higher notes the
+harmonics lie so far apart that an open vowel can lift every second one, and
+a clean note looks raspy. In 40 marked takes nearly all the right moves
+(10,717 of 10,912 frames) lie below 196 Hz, but only 39 of the 411 wrong
+ones. The limit was chosen on half of the singers and counted on the other
+half, both ways: 196 and 220 Hz, and we took the lower. The finished rule
+was then checked on the same 40 takes, so no fresh voice has tested it.
+
+There it moves ten stretches up an octave, 1.6 s in two takes, and both
+annotators agree with all ten. The price is in the raspiest take, number 34.
+Two short marked notes, at 1.99 s (35 ms) and 6.68 s (111 ms), are no longer
+listed. Each was marked by only one annotator, and both had been heard an
+octave low. The note at 2.11 s now has the right pitch but starts 0.1 s late.
 
 ### Notes: the Melodyne decomposition
 
@@ -213,8 +235,8 @@ vocadito: 40 solo takes marked by hand (Bittner et al. 2021, CC BY 4.0).
 
 | takes | frames within 50 cents | octave errors | note starts, F1 at 50 ms | with pitch |
 |---|---|---|---|---|
-| vocadito | 98.7% | 0.4% | 77.2 | 66.6 |
-| made-up singers and the voice box | 93.2% | 1.6% | 93.3 | 90.0 |
+| vocadito | 98.8% | 0.1% | 78.9 | 68.8 |
+| made-up singers and the voice box | 94.2% | 0.5% | 93.4 | 91.6 |
 
 vocadito's two annotators agree with each other to 80.5 and 72.8. That is
 the ceiling there, not 100. Its pitch and its notes were first estimated by
@@ -222,7 +244,7 @@ Tony, which uses pYIN as we do, and then corrected by hand, so both scores
 may be a little kind to us. The weak spots:
 
 - **Fry bass:** 40% of its frames go unheard. It sings below the 60 Hz floor.
-- **Raspy tenor:** 10% octave errors, when every second pulse is weaker.
+- **A raspy voice above 196 Hz:** can still be heard an octave low.
 - **Top soprano:** 5% octave errors, on notes above the 1100 Hz ceiling.
 - **A room or headphone bleed:** heard as voice between the notes.
 
@@ -281,10 +303,71 @@ and keeps the old pitch: 9.8 dB from the ideal on a raspy voice, 2.0 as it is.
 Shifting there and back can't judge this: what is left alone scores best.
 Open: a high voice, 520 Hz, is 4.5 dB off there (0.7 is chance), in its vowel.
 
+### Reading a melody in order: tried and left out
+
+With a melody written on the track, a sung note goes to the written note it
+overlaps most. A singer who is 80 ms off the beat gets a wrong pitch
+that way in one note of nine. We tried reading the whole take in order, as
+one follows a score: the cheapest path through all notes, where being late, a
+wrong pitch, a note left out, sung in pieces or written nowhere, and two
+written notes heard as one each have a price (dynamic programming, as in
+R. Dannenberg, "An On-Line Algorithm for Real-Time Accompaniment", ICMC 1984).
+Notes that went to a wrong pitch, of about 3,000 in each row, before and after
+(20 vocadito takes, three melodies each, made from the marked notes):
+
+| the singer is | all marked notes | without those under 80 ms |
+|---|---|---|
+| in time | 24, 24 | 0, 15 |
+| about 40 ms off | 119, 57 | 61, 25 |
+| about 80 ms off | 350, 84 | 266, 43 |
+| about 40 ms off, and one note in five is written otherwise | 96, 48 | 50, 20 |
+
+It helps a singer who is off the beat and harms one who is in time: one take
+went from no wrong note to 6, and the limit set beforehand was 3. So the
+simple rule stays. The prices were chosen on these same takes; the other 20
+were not tried with them. To go on from here: `src/tune/follow.rs` at 5b6e8fd1
+(branch `tune/follow-the-singer-6`), the search at a6e6cb55
+(`lab/who-wrote-that-7`). It chose LATE_S 0.12, PROMPT_S 0.03, OFF_CENTS 45,
+WRONG_PITCH 4.5, UNWRITTEN 3, UNSUNG 2.25, TWO_IN_ONE 1.5, PIECE 1, APART 1.6
+and CLEAR 0.3, an unclear note always goes to the written note it is sung over,
+and a piece no longer pays for what it reaches into the next note.
+
+### `correct=` as a threshold: tried and left out
+
+`correct=` moves every note by the same share. We tried a limit instead: a note
+that is far off lands, one that is close stays exactly as sung. On the held
+notes of one phrase, by an independent pitch tracker, the middle note was 14 to
+17 cents off as sung, 7 to 8 with the limit at 0.7 and 5 with the share of 0.7.
+So the share stays (branch `tune/good-enough-for-jazz`, pull request 84).
+
+### An edit in the song that plays
+
+While a song plays, an edited take comes in over 10 ms, on a straight line
+from the old take to the new one. Measured in the middle of sung notes, about
+2500 changes in each row (vocadito's takes 1 to 10), against the two takes
+played alone. The levels are against the quieter of the two in the same
+moment: the middle case, one in ten, the worst.
+
+| Every note up by | Largest step | Level over the 10 ms | Its quietest 5 ms |
+|---|---|---|---|
+| 1 semitone | 1.02 times | −1.5, −3.1, −9.5 dB | −3.3, −6.5, −14.6 dB |
+| 12 semitones | 1.00 times | −0.2, −1.1, −4.6 dB | −1.1, −3.0, −13.2 dB |
+
+The step is the worst case, against the largest one that either take makes by
+itself within 10 ms around. So nothing jumps, but the level dips for a moment.
+On a straight line two equally loud sounds with nothing in common lose 1.8 dB
+on average. It was chosen because it changes no bit where the two takes are
+the same. Nobody has listened to it yet.
+
+In a song that nobody edits, the question whether a new take is there costs
+0.20 % more instructions with one vocal and nothing else, 0.06 % with 8 synth
+voices beside it, and at most 0.02 % with no recording playing (x86). It is
+most with 4 or 8 sampler notes and nothing else: 0.33 to 0.61 %.
+
 ## Not done yet
 
-- A note editor in the GUI.
-- Polyphonic material: PSOLA needs one voice.
+- Several voices at once: PSOLA needs one. Struck strings have
+  [chord tuning](chord-tuning.md).
 - Shifts beyond about an octave, and a better lowering than plain TD-PSOLA
   (HNR still drops about 1 to 2 dB at −4 to −7).
 - A true-envelope formant correction for very large shifts.
@@ -315,6 +398,8 @@ Open: a high voice, 520 Hz, is 4.5 dB off there (0.7 is chance), in its vowel.
   high-quality speech synthesis system", IEICE E99-D(7), 2016.
 - M. Morrison et al., "Controllable neural prosody synthesis",
   Interspeech 2020: copy-synthesis MOS for PSOLA and WORLD.
+- X. Sun, "Pitch determination and voice quality analysis using
+  subharmonic-to-harmonic ratio", ICASSP 2002.
 - Celemony, Melodyne 5 manual: pitch center, modulation, drift,
   Correct Pitch.
 - US patent 8,022,286.

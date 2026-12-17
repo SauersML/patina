@@ -7,13 +7,16 @@
 // all that `correct` needs. Every voiced run starts at its own place in the
 // output, so the phrase alone comes out as it does in the whole take. It is
 // sung on a thread of its own. `Booth` hands the finished clip to the audio
-// callback, whose end is the `Speaker`: it only ever tries the lock, and
-// clips are made and freed on the window's side.
+// callback, whose end is the `Speaker`: it only ever tries the lock, nobody
+// sleeps on it (splice.rs), and clips are made and freed on the window's side.
 
 use super::notes::{Curves, Note};
 use super::pyin::PitchTrack;
+use super::splice::{wait_for, Tray};
 use super::{correct, resynth, Analysis, Plan};
 use crate::sampler::SampleData;
+use crate::song::Player;
+use crate::voice_manager::VoiceManager;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -27,7 +30,7 @@ const AROUND_S: f64 = 0.25;
 const FADE_S: f32 = 0.005;
 
 /// The notes sung in one breath with note `k`: the first and the last.
-fn phrase(notes: &[Note], k: usize) -> (usize, usize) {
+pub(super) fn phrase(notes: &[Note], k: usize) -> (usize, usize) {
     let rest = |i: usize| notes[i].start - notes[i - 1].end >= REST_S;
     let first = (1..=k).rev().find(|&i| rest(i)).unwrap_or(0);
     let last = (k + 1..notes.len()).find(|&i| rest(i)).unwrap_or(notes.len()) - 1;
@@ -144,6 +147,10 @@ pub struct Booth {
     /// What is heard now, in seconds of the tuned take (the bits of an f64,
     /// NaN in silence).
     now: AtomicU64,
+    /// Where the song is, in its own seconds (NaN without one).
+    song: AtomicU64,
+    /// Whole takes for the song.
+    tray: Arc<Tray>,
     /// The speaker is gone, and with it the device: nobody would play a clip.
     closed: AtomicBool,
 }
@@ -154,14 +161,17 @@ struct Slot {
     fresh: bool,
 }
 
-/// A booth and the audio callback's end of it, for a device at `rate`.
-pub fn open(rate: f32) -> (Arc<Booth>, Speaker) {
+/// A booth and the audio callback's end of it, for a device at `rate` and the
+/// engine that `tray` belongs to.
+pub fn open(rate: f32, tray: Arc<Tray>) -> (Arc<Booth>, Speaker) {
     let booth = Arc::new(Booth {
         rate,
         slot: Mutex::default(),
         asked: AtomicU64::new(0),
         through: AtomicU64::new(0),
         now: AtomicU64::new(f64::NAN.to_bits()),
+        song: AtomicU64::new(f64::NAN.to_bits()),
+        tray,
         closed: AtomicBool::new(false),
     });
     let speaker = Speaker {
@@ -202,7 +212,7 @@ impl Booth {
     }
 
     fn put(&self, clip: Option<Clip>) {
-        let mut slot = self.slot.lock();
+        let mut slot = wait_for(&self.slot);
         let old = std::mem::replace(&mut slot.clip, clip);
         slot.fresh = true;
         drop(slot);
@@ -215,12 +225,36 @@ impl Booth {
         (!now.is_nan()).then_some(now)
     }
 
+    /// The song's second, if one is playing here.
+    pub fn song(&self) -> Option<f64> {
+        let song = f64::from_bits(self.song.load(Ordering::Relaxed));
+        (!song.is_nan()).then_some(song)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn song_is_at(&self, second: f64) {
+        self.song.store(second.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Does a phrase wait for the speaker, once all that was asked is sung?
+    #[cfg(test)]
+    pub(super) fn has_clip(&self) -> bool {
+        while self.through.load(Ordering::Relaxed) < self.asked.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        self.slot.lock().clip.is_some()
+    }
+
+    pub fn tray(&self) -> &Arc<Tray> {
+        &self.tray
+    }
+
     /// Is a phrase being sung or played?
     pub fn busy(&self) -> bool {
         !self.closed.load(Ordering::Relaxed)
             && (self.now().is_some()
                 || self.through.load(Ordering::Relaxed) < self.asked.load(Ordering::Relaxed)
-                || self.slot.lock().fresh)
+                || self.slot.try_lock().map_or(true, |slot| slot.fresh))
     }
 }
 
@@ -241,6 +275,7 @@ impl Drop for Speaker {
     fn drop(&mut self) {
         self.booth.closed.store(true, Ordering::Relaxed);
         self.booth.now.store(f64::NAN.to_bits(), Ordering::Relaxed);
+        self.booth.song.store(f64::NAN.to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -268,6 +303,12 @@ impl Speaker {
             _ => f64::NAN,
         };
         self.booth.now.store(now.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Then the song, if there is one: it gets the takes that were edited.
+    pub fn meet(&self, vm: &mut VoiceManager, song: &mut Player) {
+        self.booth.tray.pass(vm, song);
+        self.booth.song.store(song.place().to_bits(), Ordering::Relaxed);
     }
 
     /// The next sample, given the song's.
@@ -348,7 +389,7 @@ mod tests {
 
     #[test]
     fn a_booth_without_a_speaker_is_never_busy() {
-        let (booth, mut speaker) = open(1000.0);
+        let (booth, mut speaker) = open(1000.0, Arc::default());
         booth.put(Some(Clip { samples: vec![(0.5, 0.5); 100], from: 2.0 }));
         speaker.start_block();
         assert!(booth.busy() && booth.now() == Some(2.0));
@@ -364,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_phrase_is_heard_alone_and_the_song_comes_back() {
-        let (booth, mut speaker) = open(1000.0); // fades of 5 samples
+        let (booth, mut speaker) = open(1000.0, Arc::default()); // fades of 5 samples
         let song = (0.5, -0.5);
         speaker.start_block();
         assert_eq!(speaker.mix(song), song, "the song is touched while nothing plays");

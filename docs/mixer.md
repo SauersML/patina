@@ -37,6 +37,7 @@ track drums kit=909 gain=0.7
 - The part stays on the beat, because its notes go out early by as much as the tape is late (27 ms at most). Only a note on the song's very first beat comes late; a short rest at the start avoids that. What listens to the track ahead of its tape hears it early (`duck_from=`, `excite=`), and what modulates it (`fm_from=` and the others) arrives late.
 - Under your own hands (`--keys`) the track has no wow and no flutter, so that it answers at once; a tape on its bus stays.
 - `tape_wow`, `tape_age` and the other `tape_` knobs are the machine of the whole mix.
+  `tape_azimuth=30` there is a head that stands askew: the right channel plays 30 µs late (−100 to 100) and nothing else changes. Above a few kHz that alone makes the mix wide.
 
 ## Drive
 
@@ -158,6 +159,12 @@ track pad patch=aurora reverb_send=0.4   # only for the pad
 [D3 A3 F4]:8
 ```
 
+A lane can throw one note into an effect (`automate lead.spring_send`, then
+`0 >8 0.8 >9 0`). A send that opens on the beat of a note takes in all of that
+note, on a bus too. One that opens under a held note glides in, most of the way
+within 60 ms, so that it doesn't click. On a guitar or a violin, and on a bus with
+one of them, it jumps.
+
 ## Buses
 
 `bus NAME tracks=a,b,c` mixes tracks, after their faders and pans, into a strip of
@@ -216,9 +223,13 @@ runs at 4x oversampling and the ring modulator at 2x. Demo: `songs/cross-mod.son
 
 `automate limit` sets the threshold of a look-ahead limiter (dBFS): the mix comes
 up by as much and is held under `limit_ceiling` (−1 dBFS), let go over
-`limit_release` seconds. `automate clip` (dB) drives a soft clipper into the same
-ceiling first. A song that uses either runs this stage from its first beat, in
-place of the engine's soft limit. How much it takes off depends on how hot the raw
+`limit_release` seconds. The ceiling holds for the wave between the samples too (the
+true peak, read at four times the rate; a finer reading can find a little more).
+`automate clip` (dB) drives a soft clipper into the same ceiling first. A song that
+uses either runs this stage from its first beat, in place of the engine's soft limit.
+`limit_holds samples`, on a line of its own, holds the samples only, 12 of them
+sooner. That is the limiter patina had until 16 December 2026, and a song finished
+with it keeps its sound that way. How much it takes off depends on how hot the raw
 mix is, about raw peak − threshold − ceiling (a render prints it:
 `Normalized: peak 0.447` is −7 dBFS). On a dense loop with that peak and a crest of
 15.6 dB, `limit -12` leaves 11.9 dB of crest, `-16` 9.6, `-20` 8.3. For a loudness

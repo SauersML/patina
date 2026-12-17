@@ -28,9 +28,12 @@ pub struct ParamDef {
 /// disagree — the mismatch is unrepresentable, not merely tested-for.
 macro_rules! param_table {
     ($( $(#[$meta:meta])* $variant:ident : $name:literal, $cc:expr, ($lo:expr, $hi:expr, $curve:ident); )+) => {
-        #[derive(Clone, Copy, Debug, PartialEq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Param {
             $( $(#[$meta])* $variant, )+
+            /// Knob n of the `synth` block a track plays (synth/). The block
+            /// names it, so it has no row below.
+            Knob(u8),
         }
 
         /// Every parameter's name/cc row, in table order (`--params`,
@@ -46,6 +49,8 @@ macro_rules! param_table {
             pub fn range(self) -> (f32, f32, Curve) {
                 match self {
                     $( Param::$variant => ($lo, $hi, Curve::$curve), )+
+                    // (the synth holds it in the range its block gives)
+                    Param::Knob(_) => (-1e6, 1e6, Curve::Lin),
                 }
             }
         }
@@ -151,10 +156,11 @@ param_table! {
     ReverbPre:       "reverb_pre",     None,      (0.0, 0.08, Lin);
     // the tank's input low cut, Hz; 20 (its floor) = out of the path
     ReverbLowcut:    "reverb_lowcut",  None,      (20.0, 2000.0, Log);
-    // The echo (echo.rs): insert level, time in seconds, feedback, the
-    // loop lowpass, and how far repeats cross sides
+    // The echo (echo.rs): insert level, time in seconds or, above 0, in
+    // beats, feedback, the loop lowpass, and how far repeats cross sides
     EchoWet:         "echo",           None,      (0.0, 1.0, Lin);
     EchoTime:        "echo_time",      None,      (0.02, 2.5, Log);
+    EchoBeats:       "echo_beats",     None,      (0.0, 4.0, Lin);
     EchoFeedback:    "echo_feedback",  None,      (0.0, 0.95, Lin);
     EchoTone:        "echo_tone",      None,      (500.0, 12000.0, Log);
     EchoPingPong:    "echo_pingpong",  None,      (0.0, 1.0, Lin);
@@ -178,6 +184,8 @@ param_table! {
     TapeFlutter:     "tape_flutter",   Some(94),  (0.0, 1.0, Lin);
     TapeDrive:       "tape_drive",     Some(118), (0.0, 1.0, Lin);
     TapeAge:         "tape_age",       Some(119), (0.0, 1.0, Lin);
+    // (microseconds the right channel is late: the head askew)
+    TapeAzimuth:     "tape_azimuth",   None,      (-100.0, 100.0, Lin);
     // The mix-bus compressor (buscomp.rs): the console's centre section,
     // printing to the tape. Attack and release are stepped like the card's
     // switches (0.1..30 ms, 0.1..1.2 s + AUTO); the ratio is N:1 itself,
@@ -228,6 +236,13 @@ param_table! {
     LowTomTune:      "lt_tune",        None,      (-12.0, 12.0, Lin);
     MidTomTune:      "mt_tune",        None,      (-12.0, 12.0, Lin);
     HighTomTune:     "ht_tune",        None,      (-12.0, 12.0, Lin);
+    // The cymbals of either kit; the tuning in semitones from their own
+    CrashLevel:      "cr_level",       None,      (0.0, 4.0, Lin);
+    CrashTune:       "cr_tune",        None,      (-12.0, 12.0, Lin);
+    CrashDecay:      "cr_decay",       None,      (0.0, 1.0, Lin);
+    RideLevel:       "rd_level",       None,      (0.0, 4.0, Lin);
+    RideTune:        "rd_tune",        None,      (-12.0, 12.0, Lin);
+    RideDecay:       "rd_decay",       None,      (0.0, 1.0, Lin);
     DrumDrive:       "dr_drive",       Some(60),  (0.0, 1.0, Lin);
     DrumTone:        "dr_tone",        Some(61),  (0.0, 1.0, Lin);
     // The kit on the board: 0 the 909, 1 break (drums/breaks.rs), and the
@@ -235,6 +250,9 @@ param_table! {
     DrumKit:         "dr_kit",         None,      (0.0, 1.0, Step);
     BreakRoom:       "br_room",        None,      (0.0, 1.0, Lin);
     BreakDust:       "br_dust",        None,      (0.0, 1.0, Lin);
+    // What the player's keys play: 0 the panel's sound, 1 the drums, each
+    // on its General MIDI note (the kit patches)
+    DrumKeys:        "dr_keys",        None,      (0.0, 1.0, Step);
     // The voice box (vox.rs). vox_level reaches 2: the band vocoder's
     // per-band tanh caps its own output (see vocoder.rs's gain-staging
     // contract), so headroom above unity is the only push a song can
@@ -378,6 +396,15 @@ param_table! {
     NoiseModeSel:    "noise_mode",     None,      (0.0, 2.0, Step);
     // The shape of a note bend (`C4:2>G3`): 0 straight, + early, - late
     BendCurve:       "bend_curve",     None,      (-1.0, 1.0, Lin);
+    // The macros a patch names (macros.rs): one knob, many moved
+    Macro1:          "macro1",         Some(44),  (0.0, 1.0, Lin);
+    Macro2:          "macro2",         Some(45),  (0.0, 1.0, Lin);
+    Macro3:          "macro3",         Some(46),  (0.0, 1.0, Lin);
+    Macro4:          "macro4",         Some(47),  (0.0, 1.0, Lin);
+    Macro5:          "macro5",         Some(48),  (0.0, 1.0, Lin);
+    Macro6:          "macro6",         Some(49),  (0.0, 1.0, Lin);
+    Macro7:          "macro7",         Some(50),  (0.0, 1.0, Lin);
+    Macro8:          "macro8",         Some(51),  (0.0, 1.0, Lin);
     // The throat (sampler.rs, vox.rs): formants moved without moving the
     // pitch, in semitones, on a tape-deck slot or the voice box's voice;
     // and how much of each note's varispeed a slot's throat refuses
@@ -437,6 +464,8 @@ param_table! {
     GtrPush:         "gtr_push",       None,      (0.0, 0.1, Lin);
     GtrLoss:         "gtr_loss",       None,      (0.0, 1.0, Lin);
     GtrSlide:        "gtr_slide",      None,      (0.005, 1.0, Log);
+    // the squeak of a finger moving along a wound string (0: none)
+    GtrSqueak:       "gtr_squeak",     None,      (0.0, 1.0, Lin);
     // The violin (strings/violin.rs, `track NAME violin`): signed bow velocity
     // (m/s, + down-bow / - up-bow when automated), normal force (N), contact
     // point beta from bridge, vibrato depth (semitones), vibrato rate (Hz),
@@ -594,6 +623,20 @@ param_table! {
     AddCombFreq:     "add_comb_freq",  None,      (0.0, 1.0, Lin);
     AddCombPhase:    "add_comb_phase", None,      (-10000.0, 10000.0, Lin);
     AddWidth:        "add_width",      None,      (-1.0, 1.0, Lin);
+    // The growl (growl.rs, `track NAME growl`): how far the mouth is open
+    // (0 an `m`, 1 the vowels as they are; the mod wheel opens the rest), how
+    // far the folds above the glottis shut and how unsteady the glottis is,
+    // those folds' own rate in Hz, the throat's length in cm (a man's is
+    // 17.5), breath, which of the track's paths the next note takes, and
+    // walks a beat (0 once over the note, below 0 from the first letter
+    // each time)
+    GrlOpen:         "grl_open",       None,      (0.0, 1.0, Lin);
+    GrlRough:        "grl_rough",      None,      (0.0, 1.0, Lin);
+    GrlFold:         "grl_fold",       None,      (5.0, 200.0, Log);
+    GrlSize:         "grl_size",       None,      (10.0, 60.0, Log);
+    GrlBreath:       "grl_breath",     None,      (0.0, 1.0, Lin);
+    GrlPath:         "grl_path",       None,      (1.0, 256.0, Step);
+    GrlWalk:         "grl_walk",       None,      (-32.0, 32.0, Lin);
 }
 
 pub(crate) fn waveform_from_value(value: f32) -> Waveform {
@@ -625,31 +668,38 @@ impl Param {
     }
 
     /// The span a knob sweeps: a MIDI controller, a plugin's host
-    /// parameter, the app's panel. The table range, except the six drum
+    /// parameter, the app's panel. The table range, except the eight drum
     /// voice levels: a song line reaches 4 (+12 dB, the desk channel's
     /// trim; the hats 16), while a knob turns the stock panel's 0..1, as it always has
     /// (CC 55 at full is hh_level 1, a saved plugin session holds its
     /// levels, a .mid file's level CCs render as they did).
     pub fn knob_range(self) -> (f32, f32, Curve) {
         match self {
-            Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel => {
+            Param::BdLevel | Param::SdLevel | Param::RsLevel | Param::CpLevel | Param::HhLevel | Param::TomLevel
+            | Param::CrashLevel | Param::RideLevel => {
                 (0.0, 1.0, Curve::Lin)
             }
             // The card's ratio switch: three positions (2, 4, 10:1); a
             // song or patch writes the ratio itself (see `switch_value`)
             Param::CompRatio => (0.0, (crate::buscomp::RATIOS.len() - 1) as f32, Curve::Step),
+            // Note lengths; a song or patch writes any number of beats
+            Param::EchoBeats => (0.0, (crate::echo::SYNC_BEATS.len() - 1) as f32, Curve::Step),
             _ => self.range(),
         }
     }
 
     /// The engine value a panel or host switch position stands for: the
     /// position itself, except the compressor's ratio switch, whose
-    /// positions are the ratios 2, 4 and 10.
+    /// positions are the ratios 2, 4 and 10, and the echo's note lengths.
     pub fn switch_value(self, index: f32) -> f32 {
         match self {
             Param::CompRatio => {
                 let i = (index.round().max(0.0) as usize).min(crate::buscomp::RATIOS.len() - 1);
                 crate::buscomp::RATIOS[i]
+            }
+            Param::EchoBeats => {
+                let i = (index.round().max(0.0) as usize).min(crate::echo::SYNC_BEATS.len() - 1);
+                crate::echo::SYNC_BEATS[i]
             }
             _ => index,
         }
@@ -660,6 +710,7 @@ impl Param {
     pub fn switch_index(self, value: f32) -> f32 {
         match self {
             Param::CompRatio => crate::buscomp::ratio_switch_index(value) as f32,
+            Param::EchoBeats => crate::echo::sync_index(value) as f32,
             _ => value,
         }
     }
@@ -673,6 +724,16 @@ impl Param {
             Curve::Lin => lo + (hi - lo) * t,
             Curve::Log => lo * (hi / lo).powf(t),
             Curve::Step => self.switch_value((lo + (hi - lo) * t).round()),
+        }
+    }
+
+    /// Where `value` stands on this parameter's knob, 0..1: `midi_value` the
+    /// other way round (a switch by its position).
+    pub fn knob_place(self, value: f32) -> f32 {
+        let (lo, hi, curve) = self.knob_range();
+        match curve {
+            Curve::Log => (value.max(lo) / lo).ln() / (hi / lo).ln(),
+            _ => (value - lo) / (hi - lo),
         }
     }
 }
@@ -755,6 +816,7 @@ impl Param {
             Param::ReverbLowcut => v.reverb_lowcut,
             Param::EchoWet => v.echo,
             Param::EchoTime => v.echo_time,
+            Param::EchoBeats => v.echo_beats,
             Param::EchoFeedback => v.echo_feedback,
             Param::EchoTone => v.echo_tone,
             Param::EchoPingPong => v.echo_pingpong,
@@ -770,6 +832,7 @@ impl Param {
             Param::TapeFlutter => v.tape_flutter,
             Param::TapeDrive => v.tape_drive,
             Param::TapeAge => v.tape_age,
+            Param::TapeAzimuth => v.tape_azimuth,
             Param::CompIn => v.comp_in,
             Param::CompThreshold => v.comp_threshold,
             Param::CompRatio => v.comp_ratio,
@@ -805,11 +868,18 @@ impl Param {
             Param::LowTomTune => v.lt_tune,
             Param::MidTomTune => v.mt_tune,
             Param::HighTomTune => v.ht_tune,
+            Param::CrashLevel => v.cr_level,
+            Param::CrashTune => v.cr_tune,
+            Param::CrashDecay => v.cr_decay,
+            Param::RideLevel => v.rd_level,
+            Param::RideTune => v.rd_tune,
+            Param::RideDecay => v.rd_decay,
             Param::DrumDrive => v.dr_drive,
             Param::DrumTone => v.dr_tone,
             Param::DrumKit => v.dr_kit,
             Param::BreakRoom => v.br_room,
             Param::BreakDust => v.br_dust,
+            Param::DrumKeys => v.dr_keys,
             Param::VoxLevel => v.vox_level,
             Param::VoxDry => v.vox_dry,
             Param::VoxBreath => v.vox_breath,
@@ -832,8 +902,13 @@ impl Param {
             Param::NoiseRes => v.noise_res,
             Param::NoiseModeSel => v.noise_mode,
             Param::BendCurve => v.bend_curve,
-            _ => return None,
+            _ => return self.macro_slot().map(|i| v.macros[i]),
         })
+    }
+
+    /// Which of a patch's macros this is.
+    pub fn macro_slot(self) -> Option<usize> {
+        crate::macros::PARAMS.iter().position(|&p| p == self)
     }
 
     /// Look a parameter up by its song-file name (the table is PARAM_DEFS).
@@ -851,6 +926,9 @@ impl Param {
     }
 
     pub(crate) fn apply(self, vm: &mut VoiceManager, value: f32) {
+        if vm.macros_take(0, self, value) {
+            return;
+        }
         match self {
             Param::Volume => vm.set_volume(value),
             Param::Output => vm.set_output(value),
@@ -1000,6 +1078,7 @@ impl Param {
             Param::ReverbLowcut => vm.set_reverb_lowcut(value),
             Param::EchoWet => vm.set_echo(value),
             Param::EchoTime => vm.set_echo_time(value),
+            Param::EchoBeats => vm.set_echo_beats(value),
             Param::EchoFeedback => vm.set_echo_feedback(value),
             Param::EchoTone => vm.set_echo_tone(value),
             Param::EchoPingPong => vm.set_echo_pingpong(value),
@@ -1008,16 +1087,7 @@ impl Param {
             Param::Spread => vm.set_spread(value),
             Param::SpreadMode => vm.set_spread_mode(value),
             Param::SpreadCard => vm.set_spread_card(value),
-            Param::ChorusModeSel => {
-                let mode = match value.round() as i32 {
-                    i32::MIN..=0 => ChorusMode::Off,
-                    1 => ChorusMode::I,
-                    2 => ChorusMode::II,
-                    3 => ChorusMode::III,
-                    _ => ChorusMode::IV,
-                };
-                vm.set_chorus_mode(mode);
-            }
+            Param::ChorusModeSel => vm.set_chorus_mode(ChorusMode::of(value)),
             Param::ChorusRate => vm.set_chorus_rate(value),
             Param::ChorusDepth => vm.set_chorus_depth(value),
             Param::ChorusHiss => vm.set_chorus_hiss(value),
@@ -1025,6 +1095,7 @@ impl Param {
             Param::TapeFlutter => vm.set_tape_flutter(value),
             Param::TapeDrive => vm.set_tape_drive(value),
             Param::TapeAge => vm.set_tape_age(value),
+            Param::TapeAzimuth => vm.set_tape_azimuth(value),
             Param::CompIn => vm.set_comp_in(value),
             Param::CompThreshold => vm.set_comp_threshold(value),
             Param::CompRatio => vm.set_comp_ratio(value),
@@ -1060,11 +1131,18 @@ impl Param {
             | Param::LowTomTune
             | Param::MidTomTune
             | Param::HighTomTune
+            | Param::CrashLevel
+            | Param::CrashTune
+            | Param::CrashDecay
+            | Param::RideLevel
+            | Param::RideTune
+            | Param::RideDecay
             | Param::DrumDrive
             | Param::DrumTone
             | Param::DrumKit
             | Param::BreakRoom
             | Param::BreakDust => vm.set_drum_knob(self, value),
+            Param::DrumKeys => vm.set_drum_keys(value),
             Param::VoxLevel => vm.set_vox_level(value),
             Param::VoxDry => vm.set_vox_dry(value),
             Param::VoxBreath => vm.set_vox_breath(value),
@@ -1100,6 +1178,14 @@ impl Param {
             | Param::NoiseRes
             | Param::NoiseModeSel
             | Param::BendCurve => vm.set_source_param(self, value),
+            Param::Macro1
+            | Param::Macro2
+            | Param::Macro3
+            | Param::Macro4
+            | Param::Macro5
+            | Param::Macro6
+            | Param::Macro7
+            | Param::Macro8 => {} // (taken above)
             // Un-addressed, an instrument knob turns every instrument
             // that has it (a track prefix routes by channel first)
             Param::StrExcite
@@ -1132,6 +1218,13 @@ impl Param {
             | Param::AddCombFreq
             | Param::AddCombPhase
             | Param::AddWidth
+            | Param::GrlOpen
+            | Param::GrlRough
+            | Param::GrlFold
+            | Param::GrlSize
+            | Param::GrlBreath
+            | Param::GrlPath
+            | Param::GrlWalk
             | Param::GtrPos
             | Param::GtrFinger
             | Param::GtrEdge
@@ -1144,6 +1237,7 @@ impl Param {
             | Param::GtrLoss
             | Param::GtrPush
             | Param::GtrSlide
+            | Param::GtrSqueak
             | Param::VlnBow
             | Param::VlnForce
             | Param::VlnPos
@@ -1185,7 +1279,14 @@ impl Param {
             | Param::PltSpread
             | Param::PltSplit
             | Param::PltMute => vm.set_instrument_all(self, value),
+            // (one track's own: there is none for all of them)
+            Param::Knob(_) => {}
         }
+    }
+
+    /// Whether this knob is part of a voice's patch.
+    pub(crate) fn is_voice(self) -> bool {
+        self.apply_to_params(&mut ParamValues::default(), self.range().0)
     }
 
     /// Whether automation addressed to one track's channel lands on that
@@ -1223,7 +1324,7 @@ impl Param {
         if crate::voice_manager::bus_for_channel(channel).is_some() {
             return glitch || self.is_strip() || self.is_strip_comp_knob();
         }
-        if self.apply_to_params(&mut ParamValues::default(), self.range().0) {
+        if self.is_voice() {
             return true;
         }
         if self.is_strip() || self.is_strip_comp_knob() || self.is_strip_insert() {
@@ -1268,6 +1369,12 @@ impl Param {
             | P::LowTomTune
             | P::MidTomTune
             | P::HighTomTune
+            | P::CrashLevel
+            | P::CrashTune
+            | P::CrashDecay
+            | P::RideLevel
+            | P::RideTune
+            | P::RideDecay
             | P::DrumDrive
             | P::DrumTone
             | P::DrumKit
@@ -1531,7 +1638,10 @@ impl Param {
             Param::NoiseRes => p.noise_res = self.clamp(value),
             Param::NoiseModeSel => p.noise_mode = self.clamp(value).round(),
             Param::BendCurve => p.bend_curve = self.clamp(value),
-            _ => return false,
+            _ => match self.macro_slot() {
+                Some(i) => p.macros[i] = self.clamp(value),
+                None => return false,
+            },
         }
         true
     }
@@ -1561,6 +1671,7 @@ impl ParseFinite for str {
 /// the shared effects.
 pub fn params_from_patch(text: &str) -> Result<ParamValues, String> {
     let mut p = ParamValues::neutral();
+    p.wiring = crate::macros::Wiring::of_patch(text)?;
     for (param, value) in patch_lines(text)? {
         param.apply_to_params(&mut p, value);
     }
@@ -1571,9 +1682,14 @@ pub fn params_from_patch(text: &str) -> Result<ParamValues, String> {
 /// halves: the voice lines a snapshot keeps and the bus lines it does not.
 pub(crate) fn patch_lines(text: &str) -> Result<Vec<(Param, f32)>, String> {
     let mut lines = Vec::new();
+    let wiring = crate::macros::Wiring::of_patch(text)?;
     for (no, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
+            continue;
+        }
+        if crate::macros::is_line(line) {
+            lines.extend(wiring.settings(line));
             continue;
         }
         let mut it = line.split_whitespace();

@@ -94,7 +94,7 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
                 let off = cents.remove(&key).unwrap_or(0.0);
                 let bell = matches!(kind(channel), Some(InstrumentKind::Modal(_) | InstrumentKind::Plate(_)));
                 let drum = kit_for_channel(channel).is_some() || slot_for_channel(channel).is_some();
-                let rings = matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_)));
+                let rings = matches!(kind(channel), Some(k) if !matches!(k, InstrumentKind::Additive(_) | InstrumentKind::Growl(_)));
                 let struck = drum || rings && !bowed.contains(&channel);
                 s.begin(key, t, (!drum && !bell).then(|| note as f32 + off / 100.0), !struck);
                 if let (Some(n), Some(_)) = (s.notes.last_mut(), kit_for_channel(channel)) {
@@ -202,7 +202,7 @@ pub(super) fn notes(song: &Song, zero: f64) -> Vec<Note> {
 /// The tracks that move through the air (binaural.rs): a Doppler shift bends
 /// their notes, so their pitch is not the written one, and should not be.
 fn flying(song: &Song) -> Vec<u16> {
-    let mut at: HashMap<(u16, usize), f32> = HashMap::new();
+    let mut at: HashMap<(u16, Param), f32> = HashMap::new();
     let (mut out, mut still) = (Vec::new(), Vec::new());
     for e in &song.events {
         let EventKind::Param { param, value, channel } = e.kind else { continue };
@@ -210,7 +210,7 @@ fn flying(song: &Song) -> Vec<u16> {
             Param::Doppler if value == 0.0 => still.push(channel),
             Param::Orbit if value != 0.0 => out.push(channel),
             Param::Distance | Param::PosX | Param::PosY | Param::PosZ => {
-                if at.insert((channel, param as usize), value).is_some_and(|before| before != value) {
+                if at.insert((channel, param), value).is_some_and(|before| before != value) {
                     out.push(channel);
                 }
             }

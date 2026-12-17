@@ -156,7 +156,7 @@ for d,top,low,u,st in [('v1',m('E6'),m('A3'),.25,0),('v2',m('E5'),m('A3'),.42,.1
     N[d][-1]['d']+=.3
 # =========================================================================== empty: the question once more, alone. and then the only note
 e=SEC['empty']
-line('v1',e+4.5,'D5:3 E5:1 | A5:2 G5:3.6',(.15,.17),solo=1)
+line('v1',e+4.5,'D5:3 E5:1 | A5:2 G5:3.6',(.15,.17),solo=1); N['v1'][-1]['let']=1   # the bow leaves as the G is reached, and it dies away
 FSH=e+4.5+12.0                                                             # after the G has died away
 add('v1',FSH,11,'F#5',.26,solo=1,slur=False,last=1)
 add('a1',FSH+3.5,7.5,'A3',.09,slur=False,last=1); add('c1',FSH+3.2,8,'D3',.17,slur=False,last=1)
@@ -243,7 +243,7 @@ def tok(x,prev,solo,fam):
         else: dyn=f'@{lv(a):.2f}'
         if x.get('pont'): mod+='P'
     c='-3c' if x.get('last') and x['p']%12==6 else ''                          # with the bow's own -11 cents: a pure third over the D that comes in under it
-    return f">{x['t']:.4f} {nm(x['p'])}{c}:{du:.4f}{mod}v{vb:.2f}{dyn}"
+    return f">{x['t']:.4f} {nm(x['p'])}{c}:{.0001 if x.get('let') else du:.4f}{mod}v{vb:.2f}{dyn}"
 def song(path):
     T=sec(END)+7; Z=lambda k: sec(SEC[k])
     o=['# None of Them Knows, V: bird. Written by compose.py; edit that.','bpm 60','gate 1','tail 6','body cathedral','automate body_mix',
@@ -251,7 +251,7 @@ def song(path):
     for k,L in tracks().items():
         solo=k.startswith('s_'); d=k.split('_')[-1]; fam=FAM[d if d=='cb' else d[0]]; one=solo or k.startswith('q_')
         if solo and d[0]=='v': o.append(f"track {k} violin=strad vln_human=0.6 pan={SPAN[d]} eq_high=3 eq_high_freq=7000")
-        else: o.append(f"track {k} {fam} players={1 if one else PLAYERS[d]} stage={0 if one else .5} vln_human=0.45 pan={(SPAN if one else PAN)[d]}"+(' eq_high=5 eq_high_freq=6500' if d[0]=='v' else ' eq_high=3 eq_high_freq=6000' if d[0]=='a' else ''))
+        else: o.append(f"track {k} {fam} players={1 if one else PLAYERS[d]} stage={0 if one else .5} vln_human=0.45 pan={(SPAN if one else PAN)[d]}"+(' vln_ring=long' if fam in ('cello','contrabass') else '')+' vln_stroke=light'+(' eq_high=5 eq_high_freq=6500' if d[0]=='v' else ' eq_high=3 eq_high_freq=6000' if d[0]=='a' else ''))
         w=[]; prev=None
         for x in L: w.append(tok(x,prev,solo and d[0]=='v',fam)); prev=x['e']
         for i in range(0,len(w),6): o.append(' '.join(w[i:i+6]))
@@ -269,7 +269,7 @@ def song(path):
             if d!='cb': o.append(f'automate {k}.vln_mute'); o.append('0.55 >%.2f 0.55 0:9 >%.2f 0 0.35:3 >%.2f 0.35 0:4'%(Z('turn')-9,Z('inside')-2.5,Z('all')-3))
     # ---- wings that are strings: sixteen violins whispering a tremolo, each at its own speed (no desk, so the flock does not follow it)
     a,b,p0,p1=Z('inside')+.2,Z('all')-.2,Z('pour')+.3,Z('pour')+6.5
-    o.append('track wings violin players=16 stage=1 vln_human=0.8 vel=0.5 eq_low=-6 eq_low_freq=300'); m_=(a+b)/2
+    o.append('track wings violin players=16 stage=1 vln_human=0.8 vln_stroke=light vel=0.5 eq_low=-6 eq_low_freq=300'); m_=(a+b)/2
     o.append(f'>{a:.2f} [D5 E5 A5]:{m_-a:.2f}%t [D5 G5 A5]:{b-m_:.2f}%t >{p0:.2f} [A4 D5 A5]:{p1-p0:.2f}%t')
     o.append('automate wings.vln_dyn'); o.append(f'0 >{a:.2f} 0 0.34:{(m_-a):.2f} 0.22:1.5 0.42:{b-m_-2:.2f} 0:.4 >{p0:.2f} 0 0.5:1.2 0:{p1-p0-1.3:.2f}')
     # ---- air and wings: noise through a moving filter, two sides that never agree

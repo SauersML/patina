@@ -53,21 +53,25 @@ fn at_log(t: &[(f64, f64)], k: f64) -> f64 {
     (va.ln() + (vb / va).ln() * (k - a) / (b - a)).exp()
 }
 
-/// The two instruments.
+/// The instruments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Preset {
     /// a concert grand, lid up
     #[default]
     Grand,
+    /// the same grand, but its notes die away sooner than a real one's: how it
+    /// was before its decay was fitted
+    Brief,
     /// a small piano, close, with the practice felt between hammers and strings
     Felt,
 }
 
 impl Preset {
-    pub const NAMES: &'static str = "grand, felt";
+    pub const NAMES: &'static str = "grand, brief, felt";
     pub fn from_name(s: &str) -> Option<Self> {
         Some(match s {
             "grand" => Self::Grand,
+            "brief" => Self::Brief,
             "felt" => Self::Felt,
             _ => return None,
         })
@@ -102,6 +106,33 @@ pub struct KeyScale {
     pub damp_t60: f64,
     /// where along the bridge it stands, 0 bass end .. 1 treble end
     pub bridge: f64,
+    pub sway: Sway,
+    /// which drawing of its unison's small faults it has
+    pub draw: u32,
+}
+
+/// Keys of the grand whose unison was drawn again, and the drawing they got.
+/// How long a note lasts hangs on fractions of a cent between its strings, so
+/// some keys are drawn unlucky. One rule for every key from A0 to C7, and no
+/// recording looked at: if at most one of 24 other drawings is louder after
+/// 3.9 s than the key's own, or at most one quieter, it gets the middle one of
+/// the 24 (docs/piano-model.md).
+const DRAWN_AGAIN: [(usize, u32); 11] =
+    [(21, 9), (22, 2), (25, 24), (26, 23), (33, 19), (57, 13), (59, 20), (60, 12), (78, 12), (86, 15), (87, 20)];
+
+/// A string's motion along the board, beside its motion up and down: what
+/// makes the aftersound.
+#[derive(Clone, Copy, Debug)]
+pub struct Sway {
+    /// how much of it pushes the bridge
+    pub grip: f64,
+    /// its share of a blow
+    pub slant: f64,
+    /// what rocking the bridge costs it, against pushing
+    pub rock: f64,
+    /// how loudly the board speaks for it: the level of the aftersound.
+    /// None: it is heard only as far as it pushes
+    pub lean: Option<f64>,
 }
 
 pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
@@ -166,6 +197,16 @@ pub fn key_scale(key: usize, preset: Preset) -> KeyScale {
         ],
         damp_t60: at_log(&[(21.0, 0.75), (36.0, 0.50), (60.0, 0.24), (89.0, 0.13)], k),
         bridge: ((k - 21.0) / 87.0).clamp(0.0, 1.0),
+        sway: if preset == Preset::Grand {
+            let lean = at(&[(36.0, 0.73), (60.0, 0.36), (84.0, 0.70)], k.clamp(36.0, 84.0));
+            Sway { grip: 0.08, slant: 0.25, rock: 0.1, lean: Some(lean) }
+        } else {
+            Sway { grip: 0.23, slant: 0.17, rock: 0.0, lean: None }
+        },
+        draw: match preset {
+            Preset::Grand => DRAWN_AGAIN.iter().find(|d| d.0 == key).map_or(0, |d| d.1),
+            Preset::Brief | Preset::Felt => 0,
+        },
     }
 }
 

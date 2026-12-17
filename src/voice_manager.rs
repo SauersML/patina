@@ -3,6 +3,7 @@ use crate::chorus::{Chorus, ChorusMode};
 use crate::drums::{kit_for_channel, DrumMachine, DrumVoice, DRUM_CHANNEL};
 use crate::fuzz::Fuzz;
 use crate::lfo::Lfo;
+use crate::macros::{Gang, Wiring};
 use crate::noise::NoiseSource;
 use crate::oscillator::{CircuitModel, Waveform, PROGRAM_V};
 use crate::reverb::Reverb;
@@ -105,10 +106,11 @@ pub struct ParamValues {
     pub reverb_pre: f32,
     /// The reverb's input low cut, Hz (`reverb::LOW_CUT_OFF` = out).
     pub reverb_lowcut: f32,
-    /// The echo (echo.rs): insert level, time (s), feedback, loop
-    /// lowpass (Hz), ping-pong crossfeed.
+    /// The echo (echo.rs): insert level, time (s, or beats if above 0),
+    /// feedback, loop lowpass (Hz), ping-pong crossfeed.
     pub echo: f32,
     pub echo_time: f32,
+    pub echo_beats: f32,
     pub echo_feedback: f32,
     pub echo_tone: f32,
     pub echo_pingpong: f32,
@@ -134,6 +136,7 @@ pub struct ParamValues {
     pub tape_flutter: f32,
     pub tape_drive: f32,
     pub tape_age: f32,
+    pub tape_azimuth: f32,
     // The mix-bus compressor (buscomp.rs). Switches hold their position
     // index: comp_in 0/1; comp_attack 0..5 = 0.1..30 ms; comp_release
     // 0..3 = 0.1..1.2 s, 4 = AUTO. comp_ratio is the ratio itself, N:1
@@ -178,11 +181,19 @@ pub struct ParamValues {
     pub lt_tune: f32,
     pub mt_tune: f32,
     pub ht_tune: f32,
+    pub cr_level: f32,
+    pub cr_tune: f32,
+    pub cr_decay: f32,
+    pub rd_level: f32,
+    pub rd_tune: f32,
+    pub rd_decay: f32,
     pub dr_drive: f32,
     pub dr_tone: f32,
     pub dr_kit: f32,
     pub br_room: f32,
     pub br_dust: f32,
+    /// The player's keys: 0 play the panel's sound, 1 the drums.
+    pub dr_keys: f32,
     // The voice box's panel (bus-level, like the effects)
     pub vox_level: f32,
     pub vox_dry: f32,
@@ -221,6 +232,9 @@ pub struct ParamValues {
     /// The shape of a note bend (`C4:2>G3`), -1..1: 0 a straight line in
     /// pitch, + moves early, - holds and falls late.
     pub bend_curve: f32,
+    /// The patch's `macro` lines and where its macros are turned (macros.rs).
+    pub wiring: Wiring,
+    pub macros: [f32; crate::macros::MACROS],
 }
 
 impl ParamValues {
@@ -279,6 +293,12 @@ impl ParamValues {
             Param::LowTomTune => &mut self.lt_tune,
             Param::MidTomTune => &mut self.mt_tune,
             Param::HighTomTune => &mut self.ht_tune,
+            Param::CrashLevel => &mut self.cr_level,
+            Param::CrashTune => &mut self.cr_tune,
+            Param::CrashDecay => &mut self.cr_decay,
+            Param::RideLevel => &mut self.rd_level,
+            Param::RideTune => &mut self.rd_tune,
+            Param::RideDecay => &mut self.rd_decay,
             Param::DrumDrive => &mut self.dr_drive,
             Param::DrumTone => &mut self.dr_tone,
             Param::DrumKit => &mut self.dr_kit,
@@ -350,6 +370,7 @@ impl Default for ParamValues {
             reverb_lowcut: crate::reverb::LOW_CUT_OFF,
             echo: 0.0,
             echo_time: 0.5,
+            echo_beats: 0.0,
             echo_feedback: 0.35,
             echo_tone: 3000.0,
             echo_pingpong: 0.0,
@@ -367,6 +388,7 @@ impl Default for ParamValues {
             tape_flutter: 0.0,
             tape_drive: 0.0,
             tape_age: 0.0,
+            tape_azimuth: 0.0,
             // Out of the path; the rest is where the unit is usually left
             // on a mix bus (4:1, 10 ms, AUTO), ready for the IN switch
             comp_in: 0.0,
@@ -406,11 +428,18 @@ impl Default for ParamValues {
             lt_tune: 0.0,
             mt_tune: 0.0,
             ht_tune: 0.0,
+            cr_level: 0.8,
+            cr_tune: 0.0,
+            cr_decay: 0.5,
+            rd_level: 0.8,
+            rd_tune: 0.0,
+            rd_decay: 0.5,
             dr_drive: 0.0,
             dr_tone: 1.0,
             dr_kit: 0.0,
             br_room: crate::drums::BR_ROOM,
             br_dust: crate::drums::BR_DUST,
+            dr_keys: 0.0,
             vox_level: 0.8,
             vox_dry: 0.0,
             vox_breath: 0.12,
@@ -433,6 +462,8 @@ impl Default for ParamValues {
             noise_res: 0.0,
             noise_mode: 0.0,
             bend_curve: 0.0,
+            wiring: Default::default(),
+            macros: [0.0; crate::macros::MACROS],
         }
     }
 }
@@ -542,10 +573,24 @@ pub struct ChannelMix {
     pub gain: f32,
     pub pan: f32,
     /// The sends into the spring, the echo, the reverb, the chorus and the
-    /// granular send engine. They land at once: a send thrown open on a hit
-    /// has all of the hit in it.
+    /// granular send engine: where they are set, and where they stand on
+    /// their way there.
     sends: [f32; 5],
+    cur_sends: [f32; 5],
+    /// Samples until every send has arrived; at 0 they stand where they are
+    /// set.
+    gliding: u32,
+    /// When a note last started on this track, or on one of this bus's, in
+    /// samples rendered.
+    struck: u64,
+    /// A guitar or a violin plays here, or on this bus. Its strokes are sent
+    /// ahead of their beat, so the desk can't tell when one starts, and the
+    /// sends jump.
+    strokes: bool,
     pub duck: f32,
+    /// It has a key, or something has fired its duck. Until then the envelope
+    /// rests at 0, and so does `dip`, whatever `duck` says.
+    ducks: bool,
     duck_times: DuckTimes,
     /// The level, dBFS, from which a `.level` key dips all the way.
     duck_level: f32,
@@ -553,8 +598,8 @@ pub struct ChannelMix {
     cur_pan: f32,
     /// Fired by the kick, the listed hits, and every key at full depth.
     duck_env: DuckEnv,
-    /// Nothing has sounded on this channel yet. While that holds, a fader
-    /// or pan move lands where it is set instead of gliding there from
+    /// Nothing has sounded on this channel yet. While that holds, a fader,
+    /// pan or send move lands where it is set instead of gliding there from
     /// unity: the de-zipper is for moves under sound, and gliding from 1
     /// let a kit track's first hit (`gain=0.2`, or `gain=0` meant to mute
     /// it) through at full level. A strip first set after its channel has
@@ -572,6 +617,9 @@ pub struct ChannelMix {
     duck_listed: bool,
     /// The strip's own compressor (`comp=`), out when None.
     comp: Option<Box<crate::buscomp::BusComp>>,
+    /// Where it waits while it is out: a lane or a macro may bring it back
+    /// while the song plays, when nothing may ask for memory.
+    comp_spare: Option<Box<crate::buscomp::BusComp>>,
     /// Its threshold (0 = out) and any knob a song has turned on it.
     comp_threshold: f32,
     comp_knobs: StripCompKnobs,
@@ -615,6 +663,9 @@ pub struct ChannelMix {
     /// Runs through silence like a strip with a ringing insert, for an
     /// engine that stands in for the desk (`hold_strip_open`).
     held_open: bool,
+    /// Someone has fetched the strip to put an insert on it (`strip_mut`).
+    /// Until then it has none, and no sample asks after them one by one.
+    inserts: bool,
 }
 
 /// The duck envelope's stage. Release is where it rests (decaying toward
@@ -809,8 +860,20 @@ struct StripCompKnobs {
 struct ChannelLfo {
     generator: Lfo,
     depths: (f32, f32, f32),
+    /// The full mod wheel's vibrato, cents.
+    wheel_cents: f32,
     modulation: (f32, f32, f32),
     per_beat: f32,
+    own: Option<OwnWheels>,
+}
+
+/// A pitch wheel and a mod wheel that are one channel's alone, as every
+/// instrument of a .mid file has them. A channel without follows the song's.
+#[derive(Clone, Copy)]
+struct OwnWheels {
+    bend: f32,
+    bend_target: f32,
+    vibrato: f32,
 }
 
 impl ChannelLfo {
@@ -821,8 +884,10 @@ impl ChannelLfo {
         Self {
             generator,
             depths: (params.lfo_pitch, params.lfo_filter, params.lfo_pwm),
+            wheel_cents: WHEEL_CENTS,
             modulation: (1.0, 0.0, 0.0),
             per_beat: params.lfo_per_beat,
+            own: None,
         }
     }
 
@@ -834,13 +899,26 @@ impl ChannelLfo {
     }
 }
 
+/// A send set this soon after a note's start belongs to that note, s. (A note
+/// goes out ahead of its beat where it plays off a worn tape, by 27 ms at most
+/// for its track's and as much again for its bus's.)
+const WITH_A_NOTE_S: f32 = 0.06;
+/// How long a send glides, s: twelve times the glide's time constant. Before
+/// that `f32` has stopped getting nearer, 90 dB under the send, and it lands.
+const SEND_GLIDE_S: f32 = 0.25;
+
 impl ChannelMix {
     fn new(sample_rate: f32) -> Self {
         ChannelMix {
             gain: 1.0,
             pan: 0.0,
             sends: [0.0; 5],
+            cur_sends: [0.0; 5],
+            gliding: 0,
+            struck: 0,
+            strokes: false,
             duck: 0.0,
+            ducks: false,
             duck_times: DuckTimes {
                 attack_step: 0.0,
                 hold: 0,
@@ -856,6 +934,7 @@ impl ChannelMix {
             duck_split: None,
             duck_listed: false,
             comp: None,
+            comp_spare: None,
             comp_threshold: 0.0,
             comp_knobs: StripCompKnobs::default(),
             eq: None,
@@ -878,7 +957,37 @@ impl ChannelMix {
             image: None,
             mono_below: crate::inserts::MonoBelow::new(sample_rate),
             held_open: false,
+            inserts: false,
         }
+    }
+
+    /// False: nothing that `stateful` or `rings_on` asks after is there.
+    #[inline]
+    fn may_have_inserts(&self) -> bool {
+        #[cfg(test)]
+        assert!(self.inserts || self.comp.is_none() && !self.any_that_ring(), "an insert came in by `plain_strip`");
+        self.inserts
+    }
+
+    /// Set a send (in `sends`' order) at the sample `now`. Under a held sound
+    /// it glides, or the room would ring with the click. Set together with a
+    /// note it lands: that note's attack is what a throw on the beat is for,
+    /// and it covers the step. (A legato note has none; there it just jumps.)
+    fn set_send(&mut self, i: usize, value: f32, now: u64, sample_rate: f32) {
+        self.sends[i] = value;
+        let since = now.saturating_sub(self.struck) as f32;
+        if self.fresh || self.strokes || since < WITH_A_NOTE_S * sample_rate {
+            self.cur_sends[i] = value;
+        } else if self.cur_sends[i] != value {
+            self.gliding = (SEND_GLIDE_S * sample_rate) as u32;
+        }
+    }
+
+    /// A note starts at the sample `now`: a send still on its way lands.
+    fn land_sends(&mut self, now: u64) {
+        self.struck = now;
+        self.cur_sends = self.sends;
+        self.gliding = 0;
     }
 
     /// Put the strip's compressor in at `threshold` dBFS (0 = out).
@@ -900,13 +1009,22 @@ impl ChannelMix {
     fn apply_comp(&mut self, sample_rate: f32) {
         let threshold = self.comp_threshold;
         if threshold >= -0.01 {
-            self.comp = None;
+            self.comp_spare = self.comp.take().or(self.comp_spare.take());
             return;
         }
         let k = self.comp_knobs;
         let comp = self
             .comp
-            .get_or_insert_with(|| Box::new(crate::buscomp::BusComp::new(sample_rate)));
+            .get_or_insert_with(|| {
+                let new = crate::buscomp::BusComp::new(sample_rate);
+                match self.comp_spare.take() {
+                    Some(mut spare) => {
+                        *spare = new;
+                        spare
+                    }
+                    None => Box::new(new),
+                }
+            });
         comp.set_threshold(threshold);
         comp.set_ratio_value(k.ratio.unwrap_or(crate::buscomp::RATIOS[1]));
         comp.set_attack(k.attack.unwrap_or(0));
@@ -931,13 +1049,17 @@ impl ChannelMix {
     /// for all of them, +2.5 dB), and its nonlinearity would distort each
     /// note alone instead of the chord.
     fn stateful(&self) -> bool {
-        self.comp.is_some() || self.rings_on()
+        self.may_have_inserts() && (self.comp.is_some() || self.any_that_ring())
     }
 
     /// The inserts that keep sounding after their input stops (filters
     /// ringing, a recorded slice, a grain cloud, a routed feedback loop):
     /// a sampler slot's strip with one runs on through the slot's silence.
     fn rings_on(&self) -> bool {
+        self.may_have_inserts() && self.any_that_ring()
+    }
+
+    fn any_that_ring(&self) -> bool {
         self.held_open
             || self.duck_split.is_some()
             || self.eq.is_some()
@@ -957,6 +1079,7 @@ impl ChannelMix {
 
     /// The kick, or a listed hit: the strip's duck fires.
     fn trigger_duck(&mut self) {
+        self.ducks = true;
         self.duck_env.trigger(self.duck_times);
     }
 
@@ -973,6 +1096,9 @@ impl ChannelMix {
     /// One sample of the duck envelopes.
     #[inline]
     fn advance_duck(&mut self) {
+        if !self.ducks {
+            return;
+        }
         self.duck_env.advance(self.duck_times);
         for k in &mut self.duck_keys {
             match (&mut k.env, &k.ear) {
@@ -1061,8 +1187,8 @@ pub(crate) struct BusFrame {
 /// One sample between the master chain's two halves.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct MasterFrame {
-    left: f32,
-    right: f32,
+    pub(crate) left: f32,
+    pub(crate) right: f32,
     mix_gain: Option<f32>,
 }
 
@@ -1105,6 +1231,25 @@ fn onto_desk(
         }
     };
     mix_out(buses, ch, l, r, left, right);
+}
+
+/// A source's sample as the desk takes it, in volts. One that isn't a number,
+/// or lies 100 dB over anything a source plays, is silence: the filters behind
+/// it would keep it to the end of the song, and over the bleed it would break
+/// one voice card after the other.
+#[inline(always)]
+fn sound((l, r): (f32, f32)) -> (f32, f32) {
+    match l.abs() + r.abs() < 1e6 {
+        true => (l, r),
+        false => silence(),
+    }
+}
+
+/// (Kept out of the way: a sample that is a number never gets here.)
+#[cold]
+#[inline(never)]
+fn silence() -> (f32, f32) {
+    (0.0, 0.0)
 }
 
 /// Pass one channel's contribution through its mixer strip: ducked gain,
@@ -1151,6 +1296,12 @@ fn by_hand(hands: &crate::keys::Hands, channel: u16) -> bool {
     hands.own(channel) || is_osc_channel(channel) || channel == VOX_CHANNEL && !hands.song_sings
 }
 
+/// Whether a macro of `channel`'s has its mod wheel, which then does nothing
+/// else there.
+fn wheel_is_taken(macros: &[Gang], channel: u16) -> bool {
+    macros.iter().any(|g| g.channel == channel && g.takes_wheel())
+}
+
 fn bend_ratio(semitones: f32) -> f32 {
     (semitones.clamp(-24.0, 24.0) / 12.0).exp2()
 }
@@ -1180,18 +1331,13 @@ fn card_channel(ch: u16) -> bool {
         && ch != MIX_CHANNEL
 }
 
-/// One strip, one stereo sample (see `strip`).
-#[inline]
-fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f32) {
-    // Strips run in volts; thresholds and drive are dBFS at the bus (after
-    // the summing amp converts volts to sample units at unity volume).
-    // Detecting in volts read every part ~20 dB hot.
-    const TO_BUS: f32 = 0.7 / PROGRAM_V;
-    let (mut l, mut r) = (l, r);
-    // Not every track plays notes: a guitar and a violin send events, ahead
-    // of their beat, and the voice box speaks. They have entered once they
-    // are heard.
-    m.fresh &= l == 0.0 && r == 0.0;
+/// Strips run in volts; thresholds and drive are dBFS at the bus (after the
+/// summing amp converts volts to sample units at unity volume). Detecting in
+/// volts read every part ~20 dB hot.
+const TO_BUS: f32 = 0.7 / PROGRAM_V;
+
+/// The inserts a strip's fader comes after.
+fn ahead_of_the_fader(m: &mut ChannelMix, mut l: f32, mut r: f32) -> (f32, f32) {
     // A routed feed comes in and the ring modulator multiplies, ahead of
     // every insert (xmod.rs)
     if let Some(x) = m.xmod.as_mut() {
@@ -1249,15 +1395,11 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     if let Some(x) = m.xmod.as_mut() {
         x.tap = (l, r);
     }
-    let mut g = m.cur_gain;
-    match m.duck_split.as_mut() {
-        Some(split) => (l, r) = split.process(l, r),
-        None => g *= 1.0 - m.dip,
-    }
-    if let Some(sh) = m.shaper.as_ref() {
-        g *= sh.1;
-    }
-    let (mut l, mut r) = (l * g, r * g);
+    (l, r)
+}
+
+/// The inserts between a strip's fader and its pan.
+fn behind_the_fader(m: &mut ChannelMix, mut l: f32, mut r: f32) -> (f32, f32) {
     // the strip's compressor sits after the fader and before pan and sends,
     // so the rooms hear the compressed part
     if let Some(c) = m.comp.as_mut() {
@@ -1271,6 +1413,32 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
     }
     if m.mono_below.is_active() {
         (l, r) = m.mono_below.process(l, r);
+    }
+    (l, r)
+}
+
+/// One strip, one stereo sample (see `strip`).
+#[inline]
+fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f32) {
+    let (mut l, mut r) = (l, r);
+    // Not every track plays notes: a guitar and a violin send events, ahead
+    // of their beat, and the voice box speaks. They have entered once they
+    // are heard.
+    m.fresh &= l == 0.0 && r == 0.0;
+    if m.may_have_inserts() {
+        (l, r) = ahead_of_the_fader(m, l, r);
+    }
+    let mut g = m.cur_gain;
+    match m.duck_split.as_mut() {
+        Some(split) => (l, r) = split.process(l, r),
+        None => g *= 1.0 - m.dip,
+    }
+    if let Some(sh) = m.shaper.as_ref() {
+        g *= sh.1;
+    }
+    let (mut l, mut r) = (l * g, r * g);
+    if m.may_have_inserts() {
+        (l, r) = behind_the_fader(m, l, r);
     }
     // A placed track goes to its point around the head instead of the
     // pan, and its sends hear the source at a constant level (the room
@@ -1291,7 +1459,7 @@ fn strip_one(m: &mut ChannelMix, l: f32, r: f32, sends: &mut SendBus) -> (f32, f
         bus.0 += room.0 * amount;
         bus.1 += room.1 * amount;
     };
-    let [spring, echo, reverb, chorus, gran] = m.sends;
+    let [spring, echo, reverb, chorus, gran] = m.cur_sends;
     tap(&mut sends.spring, spring);
     tap(&mut sends.echo, echo);
     tap(&mut sends.reverb, reverb);
@@ -1656,6 +1824,24 @@ pub const MIX_CHANNEL: u16 = BUS_CHANNEL_BASE + MAX_BUSES as u16;
 pub const OSC_VOICES: usize = 16;
 pub const OSC_CHANNEL_BASE: u16 = BUS_CHANNEL_BASE - OSC_VOICES as u16;
 
+/// The note a player struck last: where the next one glides from, the "hold
+/// capacitor" of US 3,991,645.
+#[derive(Clone, Copy)]
+struct LastNote {
+    /// Octaves from A440.
+    cv: f32,
+    /// When it was struck, on the clock of `samples_rendered`.
+    at: u64,
+    /// The age of its cards.
+    age: u64,
+}
+
+/// Whose last note a note on `channel` glides from: its own track's. The voices
+/// played by id are one player, though each has a channel of its own.
+fn glide_hand(channel: u16) -> u16 {
+    if is_osc_channel(channel) { OSC_CHANNEL_BASE } else { channel }
+}
+
 fn is_osc_channel(channel: u16) -> bool {
     (OSC_CHANNEL_BASE..OSC_CHANNEL_BASE + OSC_VOICES as u16).contains(&channel)
 }
@@ -1722,6 +1908,10 @@ fn tap_add(taps: &mut [Tap], channel: u16, l: f32, r: f32) {
 /// 48 kHz.
 const BEND_SLEW: f32 = 96.0;
 
+/// What the full mod wheel adds to the vibrato, cents, unless the patch gives
+/// the wheel to a macro.
+const WHEEL_CENTS: f32 = 75.0;
+
 /// The channels a live engine sounds without a song (the panel and its 909
 /// board), with room to spare.
 const LIVE_CHANNELS: usize = 4;
@@ -1764,15 +1954,21 @@ pub struct VoiceManager {
     noise_gain: f32, // smoothed
     spring: SpringReverb,
     echo: Echo,
+    /// The seconds the echo was last given: by the knob, or by a macro that has
+    /// it, and then `params` says where the knob stands instead.
+    echo_time: f32,
     lfo: Lfo,
     substrate: Substrate,
     prev_current: f32,
     slew_left: SlewLimiter,
     slew_right: SlewLimiter,
     sample_rate: f32,
-    /// CV (octaves from A440) of the most recently triggered note — the
-    /// "hold capacitor" that glide charges from (US 3,991,645).
-    last_note_cv: Option<f32>,
+    /// By `glide_hand`.
+    last_notes: ChannelMap<LastNote>,
+    /// Whoever struck it.
+    last_note: Option<LastNote>,
+    /// Tracks that glide from `last_note` (`glide_from=any`).
+    glide_from_any: Vec<u16>,
     // Performance controllers (live playing state, not patch parameters):
     // pitch bend as a slewed frequency ratio, mod wheel adding vibrato
     // depth, and the sustain pedal with its held-note bookkeeping
@@ -1780,11 +1976,15 @@ pub struct VoiceManager {
     bend_ratio: f32,
     bend_smooth_k: f32,
     mod_wheel: f32,
+    /// Samples since the tracks on the keys last heard of the wheels.
+    wheel_wait: u32,
     /// The song's own wheels (`automate bend`, `automate mod_wheel`); those
     /// above are the player's.
     song_bend_target: f32,
     song_bend_ratio: f32,
     song_mod_wheel: f32,
+    /// `WHEEL_CENTS` for the panel's voices, or 0.
+    wheel_cents: f32,
     pedal_down: bool,
     /// The song's own sustain pedal (`automate pedal`).
     song_pedal: bool,
@@ -1800,7 +2000,6 @@ pub struct VoiceManager {
     note_counter: u64,
     /// Sample clock, for the chord-detection window on glide.
     samples_rendered: u64,
-    last_note_on_sample: u64,
     /// Per-song-channel parameter snapshots (the per-track patches).
     channel_params: ChannelMap<ParamValues>,
     channel_lfos: ChannelMap<ChannelLfo>,
@@ -1864,12 +2063,22 @@ pub struct VoiceManager {
     /// Every track that lost a sounding voice card or tape head to a new
     /// note because all of them were busy (see `voice_steals`).
     steals: Vec<VoiceSteal>,
+    /// The macros at work, a gang for each channel that has some.
+    macros: Vec<Gang>,
+    /// The channel whose macros are turning their knobs right now.
+    turning: Option<u16>,
     /// Offline bounces may render the cards on several cores (see
     /// CardPool); the audio callback never does.
     card_pool: Option<CardPool>,
     card_in: Vec<CardIn>,
     card_out: Vec<Option<(f32, f32)>>,
     pub params: ParamValues,
+    /// What the song on this engine sets on the panel as it begins; None: there
+    /// is no song.
+    pub(crate) song_sets: Option<Vec<(Param, f32)>>,
+    /// The place in `patch::FACTORY` a MIDI program change last loaded, and
+    /// the knobs as it left them. For the panel, which takes it.
+    pub program: Option<(usize, ParamValues)>,
     pub scope: VecDeque<f32>,
     gain: f32, // smoothed master gain
     output_gain: f32,
@@ -1927,20 +2136,25 @@ impl VoiceManager {
             noise_gain: 0.0,
             spring: SpringReverb::new(sample_rate),
             echo: Echo::new(sample_rate),
+            echo_time: params.echo_time,
             lfo: Lfo::new(sample_rate),
             substrate: Substrate::new(sample_rate),
             prev_current: 0.0,
             slew_left: SlewLimiter::new(sample_rate),
             slew_right: SlewLimiter::new(sample_rate),
             sample_rate,
-            last_note_cv: None,
+            last_notes: ChannelMap::with_capacity_and_hasher(128, Default::default()),
+            last_note: None,
+            glide_from_any: Vec::new(),
             bend_target: 1.0,
             bend_ratio: 1.0,
             bend_smooth_k: BEND_SLEW / sample_rate,
             mod_wheel: 0.0,
+            wheel_wait: 0,
             song_bend_target: 1.0,
             song_bend_ratio: 1.0,
             song_mod_wheel: 0.0,
+            wheel_cents: WHEEL_CENTS,
             pedal_down: false,
             song_pedal: false,
             hands: crate::keys::Hands::default(),
@@ -1948,10 +2162,12 @@ impl VoiceManager {
             held_keys,
             note_counter: 0,
             samples_rendered: 0,
-            last_note_on_sample: u64::MAX,
             channel_params,
             channel_lfos,
-            channel_mix: ChannelMap::default(),
+            // (room for the panel's strip, and no more than the first strip
+            // would ask for: with more, the strips would be summed in another
+            // order)
+            channel_mix: ChannelMap::with_capacity_and_hasher(1, Default::default()),
             sounded: ChannelMap::with_capacity_and_hasher(LIVE_CHANNELS, Default::default()),
             song_beat: 0.0,
             beat_step: 120.0 / 60.0 / sample_rate as f64,
@@ -1973,10 +2189,14 @@ impl VoiceManager {
             solo: None,
             solo_asked: Vec::new(),
             steals: Vec::with_capacity(LIVE_CHANNELS),
+            macros: Vec::with_capacity(LIVE_CHANNELS),
+            turning: None,
             card_pool: None,
             card_in: vec![CardIn::default(); num_voices],
             card_out: vec![None; num_voices],
             params,
+            song_sets: None,
+            program: None,
             scope: VecDeque::with_capacity(SCOPE_LEN),
             gain: params.volume,
             output_gain: params.output,
@@ -1992,6 +2212,11 @@ impl VoiceManager {
     /// Skip the chassis warm-up (offline bounces record a warmed instrument).
     pub fn warm_up(&mut self) {
         self.substrate.force_warm();
+    }
+
+    /// The chassis is as warm as after so many seconds.
+    pub(crate) fn on_for(&mut self, seconds: f64) {
+        self.substrate.on_for(seconds);
     }
 
     /// Sample rate the engine runs at, for UI time-axis labeling.
@@ -2015,13 +2240,17 @@ impl VoiceManager {
         states
     }
 
-    /// A key of the keyboard goes down: the panel's sound, or the track's
-    /// that `play_keys_on` chose.
+    /// A key of the keyboard goes down: the panel's sound (with `dr_keys` its
+    /// drums), or the track's that `play_keys_on` chose.
     pub fn note_on(&mut self, note: u8, velocity: f32) {
         if self.nobody_listens {
             return;
         }
-        let (channel, before) = self.hands.press(note);
+        // (a drum is hit, not held: its key has nothing to let go of)
+        if self.params.dr_keys > 0.5 && self.hands.channel() == 0 {
+            return self.note_on_channel(note, velocity, DRUM_CHANNEL);
+        }
+        let (channel, before) = self.hands.press(note, velocity, self.samples_rendered);
         if before != channel {
             self.note_off_channel(note, before);
         }
@@ -2037,6 +2266,16 @@ impl VoiceManager {
         self.sounded.reserve(128);
         self.steals.reserve(64);
         self.hands.offer(offer);
+        // (it was the song's until now, and so was its wheel)
+        self.wheel_to_macros(true);
+    }
+
+    /// Room for a strip of the panel's own, however many the song has: the macros
+    /// of a sound picked while it plays may be the first to turn it. (Not for every
+    /// song: in a list that has grown the strips are summed in another order, which
+    /// would change the last bits of a render.)
+    pub(crate) fn make_room_for_the_panel(&mut self) {
+        self.channel_mix.reserve(1);
     }
 
     /// The keyboard plays `channel`'s sound from its next key on: 0, the
@@ -2050,6 +2289,12 @@ impl VoiceManager {
         self.hands.channel()
     }
 
+    /// The keys a player holds, with a finger or with the pedal. None of the
+    /// song's notes. By note, and it asks for no memory.
+    pub fn keys_held(&self) -> impl Iterator<Item = crate::keys::HeldKey> + '_ {
+        (0..=u8::MAX).filter_map(|note| self.hands.held(note, self.samples_rendered))
+    }
+
     /// The tracks' sounds within the keyboard's reach.
     pub fn keys_offers(&self) -> &[crate::keys::Offer] {
         self.hands.offers()
@@ -2061,9 +2306,14 @@ impl VoiceManager {
         self.channel_params.insert(channel, p);
         self.channel_lfos
             .entry(channel)
-            .and_modify(|lfo| lfo.configure(&p))
+            .and_modify(|lfo| {
+                lfo.configure(&p);
+                // (they were the last song's)
+                lfo.own = None;
+            })
             .or_insert_with(|| ChannelLfo::new(self.sample_rate, &p));
         self.update_channel_pitch_shift(channel, p.pitch_shift);
+        self.set_gang(channel, &p);
     }
 
     /// Solo one channel for a stem bounce (None restores the full mix).
@@ -2109,7 +2359,7 @@ impl VoiceManager {
     /// of the dry mix; `MIX_CHANNEL` (no members) puts a strip across the
     /// finished mix. A member already on a bus moves.
     pub fn set_bus(&mut self, bus: u16, members: &[u16]) {
-        self.strip_mut(bus);
+        self.plain_strip(bus);
         if bus == MIX_CHANNEL {
             self.mix_strip = true;
             return;
@@ -2186,7 +2436,29 @@ impl VoiceManager {
             eq.set(knob, value);
             return;
         }
-        let m = self.strip_mut(channel);
+        let now = self.samples_rendered;
+        // (these build nothing; one missing here only has its strip asked)
+        let plain = matches!(
+            param,
+            P::TrackGain
+                | P::TrackPan
+                | P::SpringSend
+                | P::EchoSend
+                | P::ReverbSend
+                | P::ChorusSend
+                | P::GranSend
+                | P::DuckAmount
+                | P::DuckRelease
+                | P::DuckAttack
+                | P::DuckHold
+                | P::DuckLevel
+                | P::ShapeDepth
+                | P::ShapeSmooth
+        );
+        let m = match plain {
+            true => self.plain_strip(channel),
+            false => self.strip_mut(channel),
+        };
         fn dist(m: &mut ChannelMix, sr: f32) -> &mut crate::inserts::Dist {
             m.dist
                 .get_or_insert_with(|| Box::new(crate::inserts::Dist::new(sr)))
@@ -2217,11 +2489,11 @@ impl VoiceManager {
                 }
             }
             P::MonoBelow => m.mono_below.set(value, m.fresh),
-            P::SpringSend => m.sends[0] = value,
-            P::EchoSend => m.sends[1] = value,
-            P::ReverbSend => m.sends[2] = value,
-            P::ChorusSend => m.sends[3] = value,
-            P::GranSend => m.sends[4] = value,
+            P::SpringSend => m.set_send(0, value, now, sr),
+            P::EchoSend => m.set_send(1, value, now, sr),
+            P::ReverbSend => m.set_send(2, value, now, sr),
+            P::ChorusSend => m.set_send(3, value, now, sr),
+            P::GranSend => m.set_send(4, value, now, sr),
             P::DuckAmount => m.duck = value,
             P::DuckRelease => m.duck_times.decay = duck_decay_for(value, sr),
             P::DuckAttack => {
@@ -2590,7 +2862,8 @@ impl VoiceManager {
         a: crate::body::BodyKind,
         b: Option<crate::body::BodyKind>,
     ) {
-        let body = Box::new(crate::body::Body::new(self.sample_rate, a, b));
+        let mut body = Box::new(crate::body::Body::new(self.sample_rate, a, b));
+        body.sit(usize::from(channel));
         if channel == 0 {
             self.bus_body = Some(body);
         } else {
@@ -2641,10 +2914,21 @@ impl VoiceManager {
         }
     }
 
-    /// A channel's strip, set up at unity on first use.
+    /// A channel's strip, to put an insert on it.
     fn strip_mut(&mut self, channel: u16) -> &mut ChannelMix {
+        let m = self.plain_strip(channel);
+        m.inserts = true;
+        m
+    }
+
+    /// A channel's strip, set up at unity on first use, for what is not an
+    /// insert: fader, pan, sends, duck and shaper.
+    fn plain_strip(&mut self, channel: u16) -> &mut ChannelMix {
         let sr = self.sample_rate;
         let fresh = !self.sounded.contains_key(&channel);
+        if let Some(slot) = slot_for_channel(channel) {
+            self.sampler.use_slot(slot);
+        }
         self.channel_mix.entry(channel).or_insert_with(|| {
             let mut m = ChannelMix::new(sr);
             m.fresh = fresh;
@@ -2670,19 +2954,27 @@ impl VoiceManager {
         let whole = key.depth == 1.0 && key.band.is_none() && key.filter != KeyFilter::Level;
         let env = (!whole).then(DuckEnv::new);
         let sr = self.sample_rate;
-        let m = self.strip_mut(channel);
+        let m = self.plain_strip(channel);
         if let Some(band) = key.band {
+            m.inserts = true;
             m.duck_split
                 .get_or_insert_with(|| Box::new(crate::inserts::SplitDuck::new(sr)))
                 .split(band);
         }
         m.duck_keys.push(KeyedDuck { key, env, ear });
+        m.ducks = true;
+    }
+
+    /// The track glides from the last note of any synth track, not from its
+    /// own (`glide_from=any`).
+    pub fn set_glide_from_any(&mut self, channel: u16) {
+        self.glide_from_any.push(channel);
     }
 
     /// The strip's duck fires on the song's listed hits (`duck_at=`), not
     /// on every kick.
     pub fn set_duck_listed(&mut self, channel: u16) {
-        self.strip_mut(channel).duck_listed = true;
+        self.plain_strip(channel).duck_listed = true;
     }
 
     /// One listed hit (`duck_at=`): the strip's duck fires now.
@@ -2695,7 +2987,7 @@ impl VoiceManager {
     /// Give a strip a tempo-synced volume shaper (`shape=`).
     pub fn set_shaper(&mut self, channel: u16, shaper: crate::inserts::Shaper) {
         let beat = self.song_beat;
-        let m = self.strip_mut(channel);
+        let m = self.plain_strip(channel);
         let start = 1.0 - m.shape_depth * (1.0 - shaper.level(beat));
         m.shaper = Some(Box::new((shaper, start)));
     }
@@ -2723,6 +3015,10 @@ impl VoiceManager {
                 return;
             }
             self.beat_step = step;
+            self.time_echo();
+            for inst in self.instruments.iter_mut().flatten() {
+                inst.set_clock(self.song_beat, step);
+            }
             let spb = 1.0 / self.beat_step;
             for m in self.channel_mix.values_mut() {
                 if let Some(g) = m.glitch.as_mut() {
@@ -2741,6 +3037,11 @@ impl VoiceManager {
     /// the look-ahead's 1.5 ms of silence into the middle of the mix.
     pub fn arm_master_peak(&mut self) {
         self.master_peak.arm();
+    }
+
+    /// `limit_holds samples`: see MasterPeak::hold_samples.
+    pub fn limit_holds_samples(&mut self) {
+        self.master_peak.hold_samples();
     }
 
     /// The master clipper's drive, dB (0 = out).
@@ -2769,6 +3070,7 @@ impl VoiceManager {
         self.steals.reserve(room);
         self.pending_tune.reserve(room);
         self.held_tune.reserve(room);
+        self.macros.reserve(room + 1);
         self.held_keys.insert(VOX_CHANNEL, Vec::with_capacity(128));
         for i in 0..OSC_VOICES as u16 {
             self.held_keys.insert(OSC_CHANNEL_BASE + i, Vec::with_capacity(8));
@@ -2780,7 +3082,7 @@ impl VoiceManager {
     pub fn reset_channel(&mut self, channel: u16) {
         self.set_channel_params(channel, self.params);
         let strip = ChannelMix::new(self.sample_rate);
-        *self.strip_mut(channel) = strip;
+        *self.plain_strip(channel) = strip;
     }
 
     /// Update one parameter on a channel and re-assert it on that
@@ -2788,6 +3090,9 @@ impl VoiceManager {
     /// and noise fall through to the global path; LFO routing is local.
     pub fn set_channel_param(&mut self, channel: u16, param: crate::song::Param, value: f32) {
         use crate::song::Param as P;
+        if self.macros_take(channel, param, value) {
+            return;
+        }
         // The glitch inserts: on the track's strip, or unscoped on the bus
         if matches!(
             param,
@@ -2819,7 +3124,21 @@ impl VoiceManager {
             return;
         }
         if channel == 0 {
-            param.apply(self, value);
+            // A song's voice knob with no track name. The tracks that play
+            // it have it on their own channels (song.rs), so here it turns
+            // the panel's cards and no other track's sounding notes.
+            let mut p = self.params;
+            if !param.apply_to_params(&mut p, value) {
+                param.apply(self, value);
+                return;
+            }
+            self.params = p;
+            self.lfo.set_rate(p.lfo_rate);
+            self.lfo.set_shape(p.lfo_shape);
+            for voice in self.voices.iter_mut().filter(|v| v.channel() == 0 && v.is_active()) {
+                voice.apply_params(&p);
+            }
+            self.update_channel_pitch_shift(0, p.pitch_shift);
             return;
         }
         // A sampler track's transport automation lands on its own slot
@@ -2877,15 +3196,40 @@ impl VoiceManager {
         }
     }
 
+    /// A note starts on `channel`: from its first one on, the channel's fader
+    /// moves glide, and the sends of its strip and of its bus's land.
+    fn note_starts(&mut self, channel: u16) {
+        self.sounded.insert(channel, ());
+        let now = self.samples_rendered;
+        if let Some(m) = self.channel_mix.get_mut(&channel) {
+            m.fresh = false;
+            m.land_sends(now);
+        }
+        let bus = bus_of(&self.buses, channel);
+        if let Some(m) = bus.and_then(|bus| self.channel_mix.get_mut(&bus)) {
+            m.land_sends(now);
+        }
+    }
+
+    /// Has a note begun on this engine, on any channel?
+    pub(crate) fn has_sounded(&self) -> bool {
+        !self.sounded.is_empty()
+    }
+
+    /// A guitar or a violin plays on `channel` (`ChannelMix::strokes`).
+    fn plays_strokes(&mut self, channel: u16) {
+        for ch in [Some(channel), bus_of(&self.buses, channel)].into_iter().flatten() {
+            if let Some(m) = self.channel_mix.get_mut(&ch) {
+                m.strokes = true;
+            }
+        }
+    }
+
     /// One pick on a slice track (`slice=N`): a tape head on that slice,
     /// keying any strip ducked off this track as a note-on would.
     pub fn slice_on(&mut self, channel: u16, hit: &crate::sampler::SliceHit) {
         self.open_feeds(channel);
-        if self.sounded.insert(channel, ()).is_none() {
-            if let Some(m) = self.channel_mix.get_mut(&channel) {
-                m.fresh = false;
-            }
-        }
+        self.note_starts(channel);
         for m in self.channel_mix.values_mut() {
             m.key_duck(|k| k.key.hears(channel, hit.note));
         }
@@ -2904,11 +3248,7 @@ impl VoiceManager {
         self.open_feeds(channel);
         // A tuned note's cents (0 in 12-TET)
         let cents = self.take_tune(channel, note);
-        // From its first note on, a channel's fader moves glide
-        self.sounded.insert(channel, ());
-        if let Some(m) = self.channel_mix.get_mut(&channel) {
-            m.fresh = false;
-        }
+        self.note_starts(channel);
         // `duck_from=` keys: any strip keyed off this channel's notes
         for m in self.channel_mix.values_mut() {
             m.key_duck(|k| k.key.hears(channel, note));
@@ -2949,6 +3289,7 @@ impl VoiceManager {
         // An instrument track's notes strike, pluck or bow its body
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
+                inst.set_clock(self.song_beat, self.beat_step);
                 inst.note_on(note, cents, velocity);
             }
             return;
@@ -2972,19 +3313,27 @@ impl VoiceManager {
             self.restart_beat_lfo(channel);
         }
 
-        // Glide starts from the most recently played note, mono-synth
+        // Glide starts from the track's most recently played note, mono-synth
         // style — EXCEPT within a chord: notes struck together (within
         // ~25 ms) must not swoop in formation from one pitch, which was
-        // the old glissando-comedy bug. Chord members start in tune.
+        // the old glissando-comedy bug. Chord members start in tune, and
+        // the first one, which couldn't know, lands when the second comes.
         let chord_window = (self.sample_rate * 0.025) as u64;
-        let is_chord = self
-            .samples_rendered
-            .checked_sub(self.last_note_on_sample)
-            .map(|d| d < chord_window)
-            .unwrap_or(false);
-        let glide_from = if is_chord { None } else { self.last_note_cv };
-        self.last_note_on_sample = self.samples_rendered;
-        self.last_note_cv = Some(crate::voice::note_cv(note) + cents / 1200.0);
+        let struck = LastNote { cv: crate::voice::note_cv(note) + cents / 1200.0, at: self.samples_rendered, age };
+        let own = self.last_notes.insert(glide_hand(channel), struck);
+        let anyones = self.last_note.replace(struck);
+        let from_any = self.glide_from_any.contains(&channel);
+        let last = if from_any { anyones } else { own };
+        let glide_from = match last {
+            Some(last) if self.samples_rendered.wrapping_sub(last.at) < chord_window => {
+                // (anyone's last note may be another track's: it slides on)
+                for voice in self.voices.iter_mut().filter(|v| !from_any && v.age() == last.age) {
+                    voice.end_glide();
+                }
+                None
+            }
+            last => last.map(|last| last.cv),
+        };
 
         let chan_params = self.channel_patch(channel);
 
@@ -3044,7 +3393,7 @@ impl VoiceManager {
         if reused {
             let shift = chan_params
                 .as_ref()
-                .map_or(self.params.pitch_shift, |p| p.pitch_shift);
+                .map_or_else(|| self.with_macros(0, &self.params).pitch_shift, |p| p.pitch_shift);
             self.update_channel_pitch_shift(channel, shift);
             return;
         }
@@ -3101,7 +3450,7 @@ impl VoiceManager {
                 } else if channel == 0 {
                     // Panel voices follow the live global params; a voice
                     // previously claimed by a song channel comes home here
-                    let p = self.params;
+                    let p = self.with_macros(0, &self.params);
                     self.voices[i].apply_params(&p);
                 }
                 if handed_over {
@@ -3116,7 +3465,7 @@ impl VoiceManager {
         }
         let shift = chan_params
             .as_ref()
-            .map_or(self.params.pitch_shift, |p| p.pitch_shift);
+            .map_or_else(|| self.with_macros(0, &self.params).pitch_shift, |p| p.pitch_shift);
         self.update_channel_pitch_shift(channel, shift);
     }
 
@@ -3137,7 +3486,7 @@ impl VoiceManager {
     /// (channel 0), whose voices follow `self.params`.
     fn channel_patch(&self, channel: u16) -> Option<ParamValues> {
         if channel > 0 {
-            self.channel_params.get(&channel).copied()
+            self.channel_params.get(&channel).map(|p| self.with_macros(channel, p))
         } else {
             None
         }
@@ -3224,6 +3573,7 @@ impl VoiceManager {
         if matches!(ev, crate::guitar::GtrEvent::Pluck { .. } | crate::guitar::GtrEvent::Strum { .. }) {
             self.open_feeds(channel);
         }
+        self.plays_strokes(channel);
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 inst.guitar_event(ev, ahead, at);
@@ -3243,6 +3593,7 @@ impl VoiceManager {
         if matches!(ev, VlnEvent::Bow { .. } | VlnEvent::Pizz { .. } | VlnEvent::Desks { .. }) {
             self.open_feeds(channel);
         }
+        self.plays_strokes(channel);
         if let Some(i) = crate::physical::instrument_for_channel(channel) {
             if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
                 inst.violin_event(ev, ahead, at);
@@ -3329,7 +3680,7 @@ impl VoiceManager {
     /// note of a song playing along.
     pub fn note_off(&mut self, note: u8) {
         let (down, instruments) = (self.pedal_down, &self.instruments);
-        if let Some(channel) = self.hands.lift(note, |c| down && waits_for_pedal(instruments, c)) {
+        if let Some(channel) = self.hands.lift(note, down, |c| waits_for_pedal(instruments, c)) {
             self.note_off_channel(note, channel);
         }
     }
@@ -3342,6 +3693,7 @@ impl VoiceManager {
         for note in 0..128 {
             self.note_off(note);
         }
+        self.hands.let_go();
     }
 
     /// Silence: MIDI's all-sound-off, OSC's panic. Every key comes up, the
@@ -3418,7 +3770,10 @@ impl VoiceManager {
         }
         if moved {
             // The hold capacitor now carries the key it fell back to
-            self.last_note_cv = Some(crate::voice::note_cv(back_to) + back_cents / 1200.0);
+            let own = self.last_notes.get_mut(&glide_hand(channel));
+            for last in own.into_iter().chain(&mut self.last_note) {
+                last.cv = crate::voice::note_cv(back_to) + back_cents / 1200.0;
+            }
         }
         moved
     }
@@ -3446,14 +3801,55 @@ impl VoiceManager {
     }
 
     /// The player's mod wheel (CC1, 0..1): performance vibrato on top of the
-    /// LFO>Pitch knob — full wheel adds 75 cents of swing.
+    /// LFO>Pitch knob — full wheel adds 75 cents of swing — or the macros of
+    /// a patch that wants them there.
     pub fn set_mod_wheel(&mut self, value: f32) {
         self.mod_wheel = Param::ModWheel.clamp(value);
+        self.wheel_to_macros(true);
     }
 
     /// The song's (`automate mod_wheel`).
     pub fn set_song_mod_wheel(&mut self, value: f32) {
         self.song_mod_wheel = Param::ModWheel.clamp(value);
+        self.wheel_to_macros(false);
+    }
+
+    /// The player's wheel, or the song's, turns the macros that are on it.
+    fn wheel_to_macros(&mut self, by_player: bool) {
+        let value = if by_player { self.mod_wheel } else { self.song_mod_wheel };
+        for at in 0..self.macros.len() {
+            let channel = self.macros[at].channel;
+            let own = !by_player && self.channel_lfos.get(&channel).is_some_and(|lfo| lfo.own.is_some());
+            if by_hand(&self.hands, channel) == by_player && !own {
+                let silent = self.is_silent(channel);
+                self.macros[at].turn_wheel(value, silent);
+                self.turn_gang(at);
+            }
+        }
+    }
+
+    /// One channel's own pitch wheel. From its first turn on, or that of its
+    /// mod wheel, the song's two leave the channel alone.
+    pub fn set_channel_bend(&mut self, channel: u16, semitones: f32) {
+        self.own_wheels(channel).bend_target = bend_ratio(semitones);
+    }
+
+    /// One channel's own mod wheel.
+    pub fn set_channel_mod_wheel(&mut self, channel: u16, value: f32) {
+        let value = Param::ModWheel.clamp(value);
+        self.own_wheels(channel).vibrato = value;
+        if let Some(at) = self.macros.iter().position(|g| g.channel == channel) {
+            let silent = self.is_silent(channel);
+            self.macros[at].turn_wheel(value, silent);
+            self.turn_gang(at);
+        }
+    }
+
+    fn own_wheels(&mut self, channel: u16) -> &mut OwnWheels {
+        let p = self.channel_params.get(&channel).unwrap_or(&self.params);
+        // (a song's channels all have their LFO before it plays)
+        let lfo = self.channel_lfos.entry(channel).or_insert_with(|| ChannelLfo::new(self.sample_rate, p));
+        lfo.own.get_or_insert(OwnWheels { bend: 1.0, bend_target: 1.0, vibrato: 0.0 })
     }
 
     /// Whether the song has words for the voice box, which is then the song's:
@@ -3492,13 +3888,15 @@ impl VoiceManager {
         }
     }
 
-    /// Take over from another engine what the player's hands and foot left
-    /// standing and no patch holds: the wheels, the pedal, the pitch shift.
-    pub fn take_hands_of(&mut self, from: &Self) {
-        self.bend_target = from.bend_target;
-        self.set_mod_wheel(from.mod_wheel);
-        self.set_sustain_pedal(from.pedal_down);
-        self.set_pitch_shift(from.params.pitch_shift);
+    /// Where the player's wheels and pedal stand.
+    pub fn wheels(&self) -> crate::keys::Wheels {
+        crate::keys::Wheels { bend: self.bend_target, modulation: self.mod_wheel, pedal: self.pedal_down }
+    }
+
+    pub fn set_wheels(&mut self, to: crate::keys::Wheels) {
+        self.bend_target = to.bend;
+        self.set_mod_wheel(to.modulation);
+        self.set_sustain_pedal(to.pedal);
     }
 
     /// Let go of the cards that only a pedal still holds: the player's, or
@@ -3818,6 +4216,177 @@ impl VoiceManager {
         }
     }
 
+    // --- Macros (macros.rs) ---------------------------------------------
+
+    /// Give `channel` these macros, each at its start. The knobs of the ones
+    /// it had go back to where they stand, and on the panel to rest where the
+    /// next patch doesn't say. (A track's come before the song plays: on a strip
+    /// that has sounded, a compressor that is out at one end starts anew.)
+    pub fn set_macros(&mut self, channel: u16, wiring: Wiring) {
+        if let Some(at) = self.macros.iter().position(|g| g.channel == channel) {
+            self.macros[at].rest();
+            self.turn_gang(at);
+            for i in 0..self.macros[at].knobs() {
+                if let Some((param, rest)) = self.macros[at].left_behind(i).filter(|_| channel == 0) {
+                    self.set_channel_param(0, param, rest);
+                }
+            }
+        }
+        let mut p = match self.channel_params.get(&channel) {
+            Some(p) if channel != 0 => *p,
+            _ => self.params,
+        };
+        p.wiring = wiring;
+        p.macros = wiring.starts();
+        // (a host has no knob that would say so)
+        if let Some(begins) = wiring.begins(Param::PitchShift) {
+            p.pitch_shift = begins;
+        }
+        if channel == 0 {
+            self.params = p;
+        } else if let Some(kept) = self.channel_params.get_mut(&channel) {
+            *kept = p;
+        }
+        self.set_gang(channel, &p);
+    }
+
+    /// Where the panel's macros have `param` at this moment, if one moves it.
+    pub(crate) fn macros_have(&self, param: Param) -> Option<f32> {
+        self.macros.iter().find(|g| g.channel == 0)?.place_of(param, &self.params)
+    }
+
+    /// The panel has new macros, and each knob is where it was heard before.
+    /// Under a note they go from their starts to where the wheel has them.
+    pub(crate) fn macros_come_in(&mut self) {
+        let sounds = self.voices.iter().any(|v| v.channel() == 0 && v.is_active());
+        if let Some(gang) = self.macros.iter_mut().find(|g| sounds && g.channel == 0) {
+            gang.come_in();
+        }
+    }
+
+    fn set_gang(&mut self, channel: u16, p: &ParamValues) {
+        self.macros.retain(|g| g.channel != channel);
+        if !p.wiring.is_empty() {
+            let wheel = if by_hand(&self.hands, channel) { self.mod_wheel } else { self.song_mod_wheel };
+            // (a track's come before the song plays, the panel's at any time)
+            self.macros.reserve(if channel == 0 { 1 } else { 2 });
+            self.macros.push(Gang::new(channel, p, wheel, self.sample_rate));
+            let at = self.macros.len() - 1;
+            // What a strip builds at a knob's first move it builds now: the
+            // macro may make that move while the song plays
+            let outer = self.turning.replace(channel);
+            for i in 0..self.macros[at].knobs() {
+                let Some((param, ends)) = self.macros[at].ends(i) else { continue };
+                ends.into_iter().for_each(|end| self.turn_on_desk(channel, param, end));
+            }
+            self.turning = outer;
+            self.turn_gang(at);
+            // (once more before the first sample: what it turns may be made
+            // after this)
+            self.macros[at].forget();
+        }
+        let cents = if p.wiring.takes_wheel() { 0.0 } else { WHEEL_CENTS };
+        if channel == 0 {
+            self.wheel_cents = cents;
+        } else if let Some(lfo) = self.channel_lfos.get_mut(&channel) {
+            lfo.wheel_cents = cents;
+        }
+    }
+
+    /// `param` is about to be turned on `channel`. True if that is done with
+    /// it: it was a macro, or a knob off the cards that a macro moves.
+    pub(crate) fn macros_take(&mut self, channel: u16, param: Param, value: f32) -> bool {
+        if value.is_nan() {
+            return param.macro_slot().is_some();
+        }
+        if self.turning == Some(channel) {
+            return false; // (that's the macro's own hand)
+        }
+        let value = param.clamp(value);
+        let at = self.macros.iter().position(|g| g.channel == channel);
+        let Some(slot) = param.macro_slot() else {
+            let Some(moved) = at.and_then(|at| self.macros[at].notice(param, value)) else {
+                return false;
+            };
+            // (now: a note may come with it)
+            let outer = self.turning.replace(channel);
+            if channel == 0 {
+                self.set_channel_param(0, param, value);
+            }
+            self.turn_on_desk(channel, param, moved);
+            self.turning = outer;
+            return true;
+        };
+        if channel == 0 {
+            self.params.macros[slot] = value;
+        } else if let Some(p) = self.channel_params.get_mut(&channel) {
+            p.macros[slot] = value;
+        }
+        if let Some(at) = at {
+            let silent = self.is_silent(channel);
+            self.macros[at].turn(slot, value, silent);
+            self.turn_gang(at);
+        }
+        true
+    }
+
+    /// Nothing has sounded on this track yet, so its macros go to their places
+    /// at once, as its fader does: the first note finds them there. The panel's
+    /// move what all tracks share, and always glide.
+    fn is_silent(&self, channel: u16) -> bool {
+        let strip = self.channel_mix.get(&channel);
+        channel != 0 && strip.map_or(!self.sounded.contains_key(&channel), |m| m.fresh)
+    }
+
+    /// `p`, the patch of `channel`, as its macros have it now.
+    fn with_macros(&self, channel: u16, p: &ParamValues) -> ParamValues {
+        self.macros.iter().find(|g| g.channel == channel).map_or(*p, |g| g.heard(p))
+    }
+
+    /// Before each sample: the macros on their way move on, and their knobs
+    /// with them.
+    pub(crate) fn turn_macros(&mut self) {
+        for at in 0..self.macros.len() {
+            if self.macros[at].is_moving() {
+                self.macros[at].step();
+                self.turn_gang(at);
+            }
+        }
+    }
+
+    fn turn_gang(&mut self, at: usize) {
+        let channel = self.macros[at].channel;
+        let outer = self.turning.replace(channel);
+        for i in 0..self.macros[at].knobs() {
+            let p = if channel == 0 { Some(&self.params) } else { self.channel_params.get(&channel) };
+            let Some((param, value)) = self.macros[at].knob(i, p) else { continue };
+            if crate::macros::on_card(param) {
+                for voice in self.voices.iter_mut().filter(|v| v.channel() == channel) {
+                    voice.turn(param, value);
+                }
+                // an instrument's gate follows its track's attack and release
+                let inst = crate::physical::instrument_for_channel(channel)
+                    .filter(|_| matches!(param, Param::Attack | Param::Release))
+                    .and_then(|i| self.instruments.get_mut(i)?.as_mut());
+                if let (Some(inst), Some(p)) = (inst, self.channel_params.get(&channel)) {
+                    let ParamValues { attack, release, .. } = self.macros[at].heard(p);
+                    inst.set_gate(crate::physical::Gate { attack, release });
+                }
+            } else {
+                self.turn_on_desk(channel, param, value);
+            }
+        }
+        self.turning = outer;
+    }
+
+    /// Turn a knob where a macro has it. The panel's values go on saying where
+    /// it stands.
+    fn turn_on_desk(&mut self, channel: u16, param: Param, value: f32) {
+        let stand = self.params;
+        self.set_channel_param(channel, param, value);
+        self.params = stand;
+    }
+
     /// Mono voice mode for the panel. Nothing is cut when it flips: the
     /// key stack is consulted only while the channel is mono, so notes
     /// already sounding release by whichever rule holds at their key-up.
@@ -3903,6 +4472,14 @@ impl VoiceManager {
 
     // --- The tape deck --------------------------------------------------
 
+    /// How long the next note on an instrument's channel is written, s.
+    pub fn set_note_length(&mut self, channel: u16, seconds: f64) {
+        let i = crate::physical::instrument_for_channel(channel);
+        if let Some(inst) = i.and_then(|i| self.instruments.get_mut(i)).and_then(|s| s.as_mut()) {
+            inst.set_length(seconds);
+        }
+    }
+
     /// Build instrument `index` (channel INSTRUMENT_CHANNEL_BASE + index)
     /// for a song's `string` / `modal=` track, and tap its excite source.
     pub fn set_instrument(&mut self, index: usize, spec: &crate::physical::InstrumentSpec) {
@@ -3936,8 +4513,14 @@ impl VoiceManager {
 
     /// An instrument knob with no track prefix: every instrument that has it.
     pub fn set_instrument_all(&mut self, param: Param, value: f32) {
-        for inst in self.instruments.iter_mut().flatten() {
-            inst.set_param(param, value);
+        for i in 0..self.instruments.len() {
+            // (a macro of the track's takes it on from there)
+            if self.macros_take(crate::physical::INSTRUMENT_CHANNEL_BASE + i as u16, param, value) {
+                continue;
+            }
+            if let Some(inst) = &mut self.instruments[i] {
+                inst.set_param(param, value);
+            }
         }
     }
 
@@ -3949,7 +4532,9 @@ impl VoiceManager {
     /// Un-addressed (global / MIDI CC) sampler automation: every slot.
     pub fn set_sampler_all(&mut self, param: crate::song::Param, value: f32) {
         for i in 0..crate::sampler::MAX_SLOTS {
-            self.sampler.set_param(i, param, value);
+            if !self.macros_take(SAMPLER_CHANNEL_BASE + i as u16, param, value) {
+                self.sampler.set_param(i, param, value);
+            }
         }
     }
 
@@ -4009,7 +4594,10 @@ impl VoiceManager {
         let mut out = [(0.0f32, 0.0f32); crate::sampler::MAX_SLOTS];
         let bend = self.song_bend_ratio;
         self.sampler.render_next_slots(|_| bend, &mut out);
-        self.vox.process(0.0);
+        // (asleep, nobody will hear it: a song that speaks has woken it)
+        if self.vox_awake {
+            self.vox.process(0.0);
+        }
     }
 
     /// Run the voice box from now on. Until its first note or syllable it is
@@ -4044,6 +4632,8 @@ impl VoiceManager {
     /// it ahead of the desk; the same skip the desk itself makes.
     #[inline]
     pub(crate) fn instrument_next(&mut self, index: usize) -> Option<(f32, f32)> {
+        // (the desk's own clock, for a synth block that reads the beat)
+        self.song_beat += self.beat_step;
         let inst = self.instruments[index].as_mut()?;
         let ch = crate::physical::INSTRUMENT_CHANNEL_BASE + index as u16;
         if inst.is_silent() && !self.channel_mix.get(&ch).map_or(false, |m| m.rings_on()) {
@@ -4083,6 +4673,7 @@ impl VoiceManager {
     }
 
     pub fn render_next(&mut self) -> (f32, f32) {
+        self.turn_macros();
         let desk = self.desk_next();
         let master = self.master_effects(desk);
         self.master_out(master)
@@ -4122,35 +4713,69 @@ impl VoiceManager {
         // Pitch bend slews (~10 ms) toward its target; mod wheel adds
         // performance vibrato on top of the patch's own LFO>Pitch depth
         self.bend_ratio += (self.bend_target - self.bend_ratio) * self.bend_smooth_k;
+        // (the slew alone stops a twentieth of a cent short: too small a step
+        // to add. This is a sixth of one)
+        if (self.bend_target - self.bend_ratio).abs() < 1e-4 {
+            self.bend_ratio = self.bend_target;
+        }
         self.song_bend_ratio += (self.song_bend_target - self.song_bend_ratio) * self.bend_smooth_k;
         // The song's, and the player's: `by_hand` says whose turn a channel
         let wheels = [(self.song_bend_ratio, self.song_mod_wheel), (self.bend_ratio, self.mod_wheel)];
+        // (mostly both rest, and it doesn't matter whose turn it is)
+        let alike = wheels[0] == wheels[1];
+        // (an additive track and a growl follow the player's, on the keys. The
+        // song's never reach them: where `automate bend` turns the synths, they
+        // stay, and a growl has lanes of its own. An additive voice
+        // reads the wheel once in 64 samples, each from its own start on, so it
+        // is told once in 16: what a voice finds is a third of a millisecond old
+        // at most)
+        self.wheel_wait = (self.wheel_wait + 1) % 16;
+        if self.wheel_wait == 0 {
+            for offer in self.hands.offers() {
+                if let Some(i) = crate::physical::instrument_for_channel(offer.channel) {
+                    if let Some(inst) = self.instruments.get_mut(i).and_then(|s| s.as_mut()) {
+                        let taken = wheel_is_taken(&self.macros, offer.channel);
+                        let modulation = if taken { 0.0 } else { self.mod_wheel };
+                        inst.set_wheels(self.bend_ratio as f64, modulation as f64);
+                    }
+                }
+            }
+        }
         // Each channel computes its modulation once, shared by all its
         // voices. Keep advancing generators even while their cards sleep.
         for (&id, channel) in self.channel_lfos.iter_mut() {
-            let (bend, wheel) = wheels[by_hand(&self.hands, id) as usize];
+            let (bend, wheel) = match channel.own.as_mut() {
+                None => wheels[(!alike && by_hand(&self.hands, id)) as usize],
+                Some(own) => {
+                    own.bend += (own.bend_target - own.bend) * self.bend_smooth_k;
+                    (own.bend, own.vibrato)
+                }
+            };
             let sample = if channel.per_beat > 0.0 {
                 channel.generator.step((channel.per_beat as f64 * self.beat_step) as f32)
             } else {
                 channel.generator.next()
             };
-            let cents = channel.depths.0 + wheel * 75.0;
+            let cents = channel.depths.0 + wheel * channel.wheel_cents;
+            // (few tracks have vibrato, and without it this is 2^0)
+            let vibrato = if cents == 0.0 { 1.0 } else { (sample * cents / 1200.0).exp2() };
             channel.modulation = (
-                (sample * cents / 1200.0).exp2() * bend,
+                vibrato * bend,
                 sample * channel.depths.1,
                 sample * channel.depths.2,
             );
         }
         // (samples, and what has no LFO of its own, swing with the panel's)
         let panel_lfo_pitch = self.params.lfo_pitch;
-        let pitch_mults = wheels.map(|(bend, wheel)| {
-            let vibrato_cents = panel_lfo_pitch + wheel * 75.0;
+        let swing = move |(bend, wheel): (f32, f32), full: f32| {
+            let vibrato_cents = panel_lfo_pitch + wheel * full;
             if vibrato_cents > 0.01 {
                 (lfo * vibrato_cents / 1200.0).exp2() * bend
             } else {
                 bend
             }
-        });
+        };
+        let pitch_mults = [swing(wheels[0], WHEEL_CENTS), swing(wheels[1], self.wheel_cents)];
         let lfo_cutoff_oct = lfo * self.params.lfo_filter;
         // Each voice holds its own base width (per-channel patches); only
         // the shared LFO's swing travels from here
@@ -4167,6 +4792,10 @@ impl VoiceManager {
         for (i, voice) in self.voices.iter().enumerate().take(16) {
             deltas[i] = voice.prefilter_delta();
         }
+        // (one look at all of them together: as a rule they are all numbers)
+        if !deltas.iter().fold(true, |all, d| all & (d.abs() < 1e6)) {
+            deltas = deltas.map(|d| sound((d, 0.0)).0);
+        }
 
         // Listening strips get their sources' sound from the last sample
         // (whatever order the channels render in)
@@ -4177,18 +4806,26 @@ impl VoiceManager {
             }
         }
 
-        // Advance every mixer strip once per sample: smoothed gain and pan
-        // (no zipper under automation), duck envelopes breathing back
+        // Advance every mixer strip once per sample: smoothed gain, pan and
+        // sends (no zipper under automation), duck envelopes breathing back
         let knob_k = self.knob_smooth_k;
         let beat = self.song_beat;
         for m in self.channel_mix.values_mut() {
             m.cur_gain += (m.gain - m.cur_gain) * knob_k;
             m.cur_pan += (m.pan - m.cur_pan) * knob_k;
+            if m.gliding > 0 {
+                m.gliding -= 1;
+                for (cur, to) in m.cur_sends.iter_mut().zip(m.sends) {
+                    *cur = crate::smoothing::flush(*cur + (to - *cur) * knob_k);
+                }
+                if m.gliding == 0 {
+                    m.cur_sends = m.sends;
+                }
+            }
             // an onset or a level key hears its source's last whole sample
             let taps = &self.taps;
             let full = m.duck_level;
             m.key_duck(|k| {
-                const TO_BUS: f32 = 0.7 / PROGRAM_V;
                 if matches!(k.ear, Ear::Notes) {
                     return false;
                 }
@@ -4277,7 +4914,7 @@ impl VoiceManager {
         // did: the strips (their compressors, the sends) and the bus see
         // exactly the same sequence of additions.
         for i in 0..count {
-            let Some((l, r)) = self.card_out[i] else {
+            let Some((l, r)) = self.card_out[i].map(sound) else {
                 continue;
             };
             let ch = self.voices[i].channel();
@@ -4339,7 +4976,7 @@ impl VoiceManager {
         // center — one mouth (with its own strip on the desk).
         // (left out until something speaks: it would add zeros)
         if self.vox_awake {
-            let vox_out = self.vox.process(carrier);
+            let (vox_out, _) = sound((self.vox.process(carrier), 0.0));
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, VOX_CHANNEL, vox_out, vox_out);
             }
@@ -4365,7 +5002,7 @@ impl VoiceManager {
         // reverbs, chorus, tape — and its current draw loads the same
         // rail, so a hard kick microscopically sags every oscillator:
         // the drum machine is IN the instrument, not beside it.
-        let (dl, dr) = self.drums.render_next();
+        let (dl, dr) = sound(self.drums.render_next());
         if !self.taps.is_empty() {
             tap_add(&mut self.taps, DRUM_CHANNEL, dl, dr);
         }
@@ -4386,7 +5023,7 @@ impl VoiceManager {
         }
         // Every further kit track's board, each through its own strip
         for (ch, board) in self.kits.iter_mut() {
-            let (dl, dr) = board.render_next();
+            let (dl, dr) = sound(board.render_next());
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, *ch, dl, dr);
             }
@@ -4414,12 +5051,22 @@ impl VoiceManager {
         // Every sample track gets a REAL strip: per-slot buckets, each
         // through its own channel's gain/pan/sends/duck.
         let mut slot_out = [(0.0f32, 0.0f32); crate::sampler::MAX_SLOTS];
-        let hands = &self.hands;
+        let (hands, macros) = (&self.hands, &self.macros);
         self.sampler.render_next_slots(
-            |slot| pitch_mults[by_hand(hands, SAMPLER_CHANNEL_BASE + slot as u16) as usize],
+            |slot| {
+                let channel = SAMPLER_CHANNEL_BASE + slot as u16;
+                let whose = by_hand(hands, channel) as usize;
+                if macros.is_empty() {
+                    return pitch_mults[whose];
+                }
+                // (a tape's wheel is given away by its own macros, not the panel's)
+                swing(wheels[whose], if wheel_is_taken(macros, channel) { 0.0 } else { WHEEL_CENTS })
+            },
             &mut slot_out,
         );
-        for (i, &(sl, sr)) in slot_out.iter().enumerate() {
+        for (i, &out) in slot_out.iter().enumerate().take(self.sampler.in_use()) {
+            // (most slots are silent, and that is a number)
+            let (sl, sr) = if out == (0.0, 0.0) { out } else { sound(out) };
             let ch = crate::sampler::SAMPLER_CHANNEL_BASE + i as u16;
             if !self.taps.is_empty() {
                 tap_add(&mut self.taps, ch, sl, sr);
@@ -4560,6 +5207,7 @@ impl VoiceManager {
         left: &mut f32,
         right: &mut f32,
     ) {
+        let (il, ir) = sound((il, ir));
         if !self.taps.is_empty() {
             tap_add(&mut self.taps, ch, il, ir);
         }
@@ -4580,6 +5228,13 @@ impl VoiceManager {
         }
     }
 
+    /// What the summing amp's volts are worth on the bus, at the gliding
+    /// volume of this sample.
+    #[inline]
+    pub(crate) fn bus_gain(&self) -> f32 {
+        self.gain * 0.7 / PROGRAM_V
+    }
+
     /// The summing amp and the effects: the master chain's first half.
     #[inline]
     pub(crate) fn master_effects(&mut self, desk: BusFrame) -> MasterFrame {
@@ -4592,7 +5247,7 @@ impl VoiceManager {
         left = self.slew_left.process(left);
         right = self.slew_right.process(right);
         self.gain += (self.params.volume - self.gain) * self.gain_smooth_k;
-        let g = self.gain * 0.7 / PROGRAM_V;
+        let g = self.bus_gain();
         left *= g;
         right *= g;
 
@@ -4702,7 +5357,7 @@ impl VoiceManager {
             // ceiling), and the tanh soft limit gives way to a plain
             // safety clamp (tanh took a -1 dBFS ceiling down to -3 dBFS
             // and saturated everything held near it). The trim is at most
-            // 1, so the ceiling is the output's true peak.
+            // 1, so the limiter's ceiling is the output's true peak.
             let (left, right) = self.master_peak.process(left, right);
             (
                 (left * self.output_gain).clamp(-1.0, 1.0),
@@ -4769,8 +5424,21 @@ impl VoiceManager {
     }
 
     pub fn set_echo_time(&mut self, seconds: f32) {
-        self.params.echo_time = Param::EchoTime.clamp(seconds);
-        self.echo.set_time(self.params.echo_time);
+        self.echo_time = Param::EchoTime.clamp(seconds);
+        self.params.echo_time = self.echo_time;
+        self.time_echo();
+    }
+
+    /// The echo's time in beats of the song's or the host's tempo (0: the
+    /// time in seconds counts).
+    pub fn set_echo_beats(&mut self, beats: f32) {
+        self.params.echo_beats = Param::EchoBeats.clamp(beats);
+        self.time_echo();
+    }
+
+    fn time_echo(&mut self) {
+        let (_, bpm) = self.song_clock();
+        self.echo.set_time(crate::echo::delay_s(self.echo_time, self.params.echo_beats, bpm));
     }
 
     pub fn set_echo_feedback(&mut self, feedback: f32) {
@@ -4852,6 +5520,11 @@ impl VoiceManager {
         self.tape.set_age(self.params.tape_age);
     }
 
+    pub fn set_tape_azimuth(&mut self, us: f32) {
+        self.params.tape_azimuth = Param::TapeAzimuth.clamp(us);
+        self.tape.set_azimuth(self.params.tape_azimuth);
+    }
+
     // --- The mix-bus compressor --------------------------------------------
 
     pub fn set_comp_in(&mut self, v: f32) {
@@ -4907,6 +5580,12 @@ impl VoiceManager {
 
     // --- The rhythm section's panel ---------------------------------------
 
+    /// What the player's next keys play: the panel's sound, or from 0.5 up
+    /// the drums.
+    pub fn set_drum_keys(&mut self, v: f32) {
+        self.params.dr_keys = Param::DrumKeys.clamp(v).round();
+    }
+
     /// A 909 knob, unaddressed: the live panel, a patch line, a MIDI CC,
     /// or unscoped song automation (`automate bd_tune`). It turns the
     /// panel and every kit's board, as un-addressed sampler automation
@@ -4917,10 +5596,45 @@ impl VoiceManager {
             return;
         };
         *knob = v;
-        turn_knob(&mut self.drums, param, v);
-        for (_, board) in self.kits.iter_mut() {
-            turn_knob(board, param, v);
+        if !self.macros_take(DRUM_CHANNEL, param, v) {
+            turn_knob(&mut self.drums, param, v);
         }
+        for i in 0..self.kits.len() {
+            let channel = self.kits[i].0;
+            if !self.macros_take(channel, param, v) {
+                turn_knob(&mut self.kits[i].1, param, v);
+            }
+        }
+    }
+
+    /// The panel's values for somebody to look at: `params`, but a chorus whose
+    /// rate or depth nobody has turned shows its mode's own. They don't go back
+    /// into the engine: a rate that is set draws the lines' speeds anew.
+    pub fn as_played(&self) -> ParamValues {
+        let mut p = self.params;
+        if let Some((rate, depth)) = p.chorus_mode.own() {
+            let untouched = self.chorus.untouched();
+            p.chorus_rate = if untouched.0 { rate } else { p.chorus_rate };
+            p.chorus_depth = if untouched.1 { depth } else { p.chorus_depth };
+        }
+        p
+    }
+
+    /// Where the song on this engine has `param` as it begins, if there is one.
+    pub fn song_start(&self, param: Param) -> Option<f32> {
+        // (`waveform` turns the other two oscillators as well)
+        let all = matches!(param, Param::Osc2Wave | Param::Osc3Wave).then_some(Param::WaveformSel);
+        let set = self.song_sets.as_ref()?.iter().rev().find(|s| s.0 == param || Some(s.0) == all);
+        let own = || {
+            let is_rate = match param {
+                Param::ChorusRate => true,
+                Param::ChorusDepth => false,
+                _ => return None,
+            };
+            let (rate, depth) = ChorusMode::of(self.song_start(Param::ChorusModeSel)?).own()?;
+            Some(if is_rate { rate } else { depth })
+        };
+        set.map(|s| s.1).or_else(own).or_else(|| param.read(&ParamValues::default()))
     }
 
     /// A 909 knob addressed to one kit track (`automate beat.bd_tune`):
@@ -4968,6 +5682,15 @@ impl VoiceManager {
     /// player registers every kit track), so no board is built mid-song.
     pub fn add_kit(&mut self, channel: u16) {
         let _ = self.kit_board(channel);
+    }
+
+    /// The kit channels whose 909 is Patina's first one; every other
+    /// board's is not.
+    pub fn set_first_kits(&mut self, channels: &[u16]) {
+        self.drums.set_first(channels.contains(&DRUM_CHANNEL));
+        for (channel, board) in &mut self.kits {
+            board.set_first(channels.contains(channel));
+        }
     }
 
     /// How many 909 boards the engine runs (board 0 always).
@@ -5019,6 +5742,12 @@ pub(crate) fn turn_knob(board: &mut DrumMachine, param: Param, v: f32) {
         Param::LowTomTune => board.set_tom_tune(0, v),
         Param::MidTomTune => board.set_tom_tune(1, v),
         Param::HighTomTune => board.set_tom_tune(2, v),
+        Param::CrashLevel => board.set_crash_level(v),
+        Param::CrashTune => board.set_crash_tune(v),
+        Param::CrashDecay => board.set_crash_decay(v),
+        Param::RideLevel => board.set_ride_level(v),
+        Param::RideTune => board.set_ride_tune(v),
+        Param::RideDecay => board.set_ride_decay(v),
         Param::DrumDrive => board.set_drive(v),
         Param::DrumTone => board.set_tone(v),
         Param::DrumKit => board.set_kit(v),

@@ -783,14 +783,40 @@ impl MicArray {
 // ============================================================================
 
 /// The bridge's rocking force on the modes of a line-saddle body
-/// (`AcousticBody::step_rocking_coupled`), and those modes' four moments in rows.
+/// (`AcousticBody::step_rocking_coupled`), and the modes themselves in fours.
 #[derive(Clone, Debug, Default)]
 struct Rock {
     gains: (f64, f64),
-    phi: Vec<f64>,
-    u: Vec<f64>,
     compliance: f64,
-    moments: Vec<[f64; 4]>,
+    fours: Vec<Four>,
+}
+
+/// What a rocking step reads of four modes. Where the last four aren't full,
+/// silent modes make them up: all zeros.
+#[derive(Clone, Copy, Debug, Default)]
+struct Four {
+    a1: [f64; LANES],
+    a2: [f64; LANES],
+    b0: [f64; LANES],
+    b1: [f64; LANES],
+    /// What each of the bridge force's four moments pushes them with.
+    push: [[f64; LANES]; 4],
+    /// Their shapes under the rocking pair, its push on them, and that times `b0`.
+    phi: [f64; LANES],
+    u: [f64; LANES],
+    b0_u: [f64; LANES],
+    /// Mode by mode: its four moments along the saddle.
+    moments: [[f64; 4]; LANES],
+}
+
+/// Four modes' values, each worked out by itself.
+#[inline(always)]
+fn each(f: impl Fn(usize) -> f64) -> [f64; LANES] {
+    let mut r = [0.0; LANES];
+    for (l, r) in r.iter_mut().enumerate() {
+        *r = f(l);
+    }
+    r
 }
 
 /// Generalized coupled acoustic body resonator for `N` strings.
@@ -808,6 +834,7 @@ pub struct AcousticBody<const N: usize> {
     inv_m: Vec<f64>,
     phis: [Vec<f64>; N],
     psis: [Vec<f64>; N],
+    // (the state's length is rounded up to whole fours)
     q: Vec<f64>,
     q1: Vec<f64>,
     u1: Vec<f64>,
@@ -906,10 +933,10 @@ impl<const N: usize> AcousticBody<N> {
             inv_m,
             phis,
             psis,
-            q: vec![0.0; n_modes],
-            q1: vec![0.0; n_modes],
-            u1: vec![0.0; n_modes],
-            qdd: vec![0.0; n_modes],
+            q: vec![0.0; n_modes.next_multiple_of(LANES)],
+            q1: vec![0.0; n_modes.next_multiple_of(LANES)],
+            u1: vec![0.0; n_modes.next_multiple_of(LANES)],
+            qdd: vec![0.0; n_modes.next_multiple_of(LANES)],
             line,
             rock: Rock::default(),
             by_src: SparseSums::new(&by_src_at, &by_src),
@@ -959,7 +986,7 @@ impl<const N: usize> AcousticBody<N> {
     /// Advance the body by one sample under bridge forces `(Fz, Fy)` per string, N.
     pub fn step(&mut self, f: &[(f64, f64); N]) {
         let inv_dt2 = 1.0 / (self.dt * self.dt);
-        let n = self.q.len();
+        let n = self.modes.len();
 
         if let Some(line) = &self.line {
             let (mut fa, mut fb, mut ga, mut gb) = (0.0, 0.0, 0.0, 0.0);
@@ -1040,9 +1067,9 @@ impl<const N: usize> AcousticBody<N> {
     /// after that this returns at once.
     #[inline]
     pub(super) fn fit_rock(&mut self, g_bass: f64, g_treble: f64) {
-        let n = self.q.len();
+        let n = self.modes.len();
         let Some(line) = &self.line else { return };
-        if self.rock.gains == (g_bass, g_treble) && self.rock.phi.len() == n {
+        if self.rock.gains == (g_bass, g_treble) && self.rock.fours.len() == n.div_ceil(LANES) {
             return;
         }
         let fa_r = g_bass - g_treble;
@@ -1051,14 +1078,21 @@ impl<const N: usize> AcousticBody<N> {
         } else {
             g_bass * self.saddle_xi[N - 1] - g_treble * self.saddle_xi[0]
         };
-        let phi: Vec<f64> = (0..n).map(|j| line.a[j] * fa_r + line.b[j] * fb_r).collect();
-        let u: Vec<f64> = (0..n).map(|j| line.ua[j] * fa_r + line.ub[j] * fb_r).collect();
+        let mut fours = vec![Four::default(); n.div_ceil(LANES)];
         let mut compliance = 0.0;
         for j in 0..n {
-            compliance += self.b0[j] * phi[j] * u[j];
+            let (f, l) = (&mut fours[j / LANES], j % LANES);
+            (f.a1[l], f.a2[l], f.b0[l], f.b1[l]) = (self.a1[j], self.a2[j], self.b0[j], self.b1[j]);
+            for (push, of) in f.push.iter_mut().zip([&line.ua, &line.ub, &line.uta, &line.utb]) {
+                push[l] = of[j];
+            }
+            f.phi[l] = line.a[j] * fa_r + line.b[j] * fb_r;
+            f.u[l] = line.ua[j] * fa_r + line.ub[j] * fb_r;
+            f.b0_u[l] = f.b0[l] * f.u[l];
+            f.moments[l] = [line.a[j], line.b[j], line.ta[j], line.tb[j]];
+            compliance += f.b0[l] * f.phi[l] * f.u[l];
         }
-        let moments = (0..n).map(|j| [line.a[j], line.b[j], line.ta[j], line.tb[j]]).collect();
-        self.rock = Rock { gains: (g_bass, g_treble), phi, u, compliance, moments };
+        self.rock = Rock { gains: (g_bass, g_treble), compliance, fours };
     }
 
     /// Advance the body by one sample with exact 1-step implicit coupling to a
@@ -1080,7 +1114,7 @@ impl<const N: usize> AcousticBody<N> {
         F: FnOnce(f64, f64, f64) -> f64,
     {
         let inv_dt2 = 1.0 / (self.dt * self.dt);
-        let n = self.q.len();
+        let n = self.modes.len();
         let w_r_prev = if N == 1 {
             (g_bass - g_treble) * self.w[0][0]
         } else {
@@ -1088,62 +1122,59 @@ impl<const N: usize> AcousticBody<N> {
         };
         self.fit_rock(g_bass, g_treble);
 
-        let f_rock = if let Some(line) = &self.line {
-            let (mut fa, mut fb, mut ga, mut gb) = (0.0, 0.0, 0.0, 0.0);
+        let f_rock = if self.line.is_some() {
+            let mut f = [0.0; 4];
             for s in 0..N {
                 let x = self.saddle_xi[s];
-                fa += f_base[s].0;
-                fb += x * f_base[s].0;
-                ga += f_base[s].1;
-                gb += x * f_base[s].1;
+                f[0] += f_base[s].0;
+                f[1] += x * f_base[s].0;
+                f[2] += f_base[s].1;
+                f[3] += x * f_base[s].1;
             }
 
-            let (a1, a2, b0, b1) = (&self.a1[..n], &self.a2[..n], &self.b0[..n], &self.b1[..n]);
+            // Four modes are read whole before any of them is written, so they
+            // go through at once. The sums over the modes ride along, one mode
+            // after the other as ever, so songs keep their bits
+            // (docs/performance.md has what reordering them costs and gives).
+            let fours = &self.rock.fours[..];
+            let m = fours.len();
             let (q, q1, u1, qdd) = (
-                &mut self.q[..n],
-                &mut self.q1[..n],
-                &mut self.u1[..n],
-                &mut self.qdd[..n],
+                &mut self.q.as_chunks_mut::<LANES>().0[..m],
+                &mut self.q1.as_chunks_mut::<LANES>().0[..m],
+                &mut self.u1.as_chunks_mut::<LANES>().0[..m],
+                &mut self.qdd.as_chunks_mut::<LANES>().0[..m],
             );
-            let (ua, ub, uta, utb) = (&line.ua[..n], &line.ub[..n], &line.uta[..n], &line.utb[..n]);
-
-            let (phi, u_r) = (&self.rock.phi[..n], &self.rock.u[..n]);
-
-            // The two passes are elementwise, so they run as SIMD; the sums
-            // over the modes are kept out of them and in mode order, so
-            // songs keep their bits (docs/performance.md has what
-            // reordering them costs and gives).
 
             // Pass 1: free modal step under f_base, into qdd, its drive into u1
-            for j in 0..n {
-                let u_base = ua[j] * fa + ub[j] * fb + uta[j] * ga + utb[j] * gb;
-                qdd[j] = a1[j] * q[j] - a2[j] * q1[j] + b0[j] * u_base + b1[j] * u1[j];
-                u1[j] = u_base;
-            }
             let mut w_r_free = 0.0;
-            for j in 0..n {
-                w_r_free += phi[j] * qdd[j];
+            for i in 0..m {
+                let (c, qi, q1i, u1i) = (&fours[i], q[i], q1[i], u1[i]);
+                let u = each(|l| c.push[0][l] * f[0] + c.push[1][l] * f[1] + c.push[2][l] * f[2] + c.push[3][l] * f[3]);
+                let free = each(|l| c.a1[l] * qi[l] - c.a2[l] * q1i[l] + c.b0[l] * u[l] + c.b1[l] * u1i[l]);
+                (qdd[i], u1[i]) = (free, u);
+                for l in 0..LANES {
+                    w_r_free += c.phi[l] * free[l];
+                }
             }
 
             let f_rock = solve_f_rock(w_r_free, w_r_prev, self.rock.compliance.max(0.0));
 
-            // Pass 2: add exact f_rock response and finalize state
-            for j in 0..n {
-                let (qj, q1j) = (q[j], q1[j]);
-                let qn = qdd[j] + b0[j] * u_r[j] * f_rock;
-                qdd[j] = (qn - 2.0 * qj + q1j) * inv_dt2;
-                q1[j] = qj;
-                q[j] = qn;
-                u1[j] += u_r[j] * f_rock;
-            }
-            // the saddle's four moments, side by side
-            let mut m = [0.0; 4];
-            for (c, &qn) in self.rock.moments[..n].iter().zip(&*q) {
-                for l in 0..4 {
-                    m[l] += c[l] * qn;
+            // Pass 2: add exact f_rock response and finalize state; the saddle's
+            // four moments side by side
+            let mut moments = [0.0; 4];
+            for i in 0..m {
+                let (c, qi, q1i, free, u) = (&fours[i], q[i], q1[i], qdd[i], u1[i]);
+                let qn = each(|l| free[l] + c.b0_u[l] * f_rock);
+                qdd[i] = each(|l| (qn[l] - 2.0 * qi[l] + q1i[l]) * inv_dt2);
+                u1[i] = each(|l| u[l] + c.u[l] * f_rock);
+                (q1[i], q[i]) = (qi, qn);
+                for l in 0..LANES {
+                    for k in 0..4 {
+                        moments[k] += c.moments[l][k] * qn[l];
+                    }
                 }
             }
-            let [m0, m1, m2, m3] = m;
+            let [m0, m1, m2, m3] = moments;
             self.w2 = self.w1;
             self.w1 = self.w;
             for s in 0..N {
@@ -1238,7 +1269,7 @@ impl<const N: usize> AcousticBody<N> {
     }
 
     fn step_general(&mut self, f: &[(f64, f64); N], inv_dt2: f64) {
-        let n = self.q.len();
+        let n = self.modes.len();
         {
             let (a1, a2, b0, b1, inv_m) = (
                 &self.a1[..n],
@@ -2369,10 +2400,79 @@ mod tests {
         let bridge = BridgeCoupling::StandingBridge(StandingBridge::new(StandingBridgeSpec::violin_strad(), 48_000.0, 1.0));
         let body = AcousticBody::new(&BodySpec::<4>::violin_strad(), 48_000.0, 1.0, None, [MicPattern::Omni; 2]);
         let mut bank = StringBank::new(strings, bridge, body);
-        let at = |b: &AcousticBody<4>| (b.rock.phi.as_ptr(), b.rock.u.as_ptr(), b.rock.moments.as_ptr());
-        let built = at(&bank.body);
-        assert_eq!(bank.body.rock.phi.len(), bank.body.q.len());
+        let built = bank.body.rock.fours.as_ptr();
+        assert_eq!(bank.body.rock.fours.len() * LANES, bank.body.q.len());
         bank.bridge.step_into_body(&mut bank.body, &[(0.1, 0.2); 4]);
-        assert_eq!(at(&bank.body), built);
+        assert_eq!(bank.body.rock.fours.as_ptr(), built);
+    }
+
+    /// The rocking step as it is written down, one mode after the other.
+    fn rock_one_by_one(
+        b: &mut AcousticBody<4>,
+        f: &[(f64, f64); 4],
+        (bass, treble): (f64, f64),
+        solve: impl FnOnce(f64, f64, f64) -> f64,
+    ) -> f64 {
+        let (n, k) = (b.modes.len(), 1.0 / (b.dt * b.dt));
+        let l = b.line.as_ref().unwrap();
+        let before = bass * b.w[3][0] - treble * b.w[0][0];
+        let (fa, fb) = (bass - treble, bass * b.saddle_xi[3] - treble * b.saddle_xi[0]);
+        let mut m = [0.0; 4];
+        for (f, x) in f.iter().zip(b.saddle_xi) {
+            (m[0], m[1], m[2], m[3]) = (m[0] + f.0, m[1] + x * f.0, m[2] + f.1, m[3] + x * f.1);
+        }
+        let (mut free, mut compliance) = (0.0, 0.0);
+        for j in 0..n {
+            let u = l.ua[j] * m[0] + l.ub[j] * m[1] + l.uta[j] * m[2] + l.utb[j] * m[3];
+            b.qdd[j] = b.a1[j] * b.q[j] - b.a2[j] * b.q1[j] + b.b0[j] * u + b.b1[j] * b.u1[j];
+            b.u1[j] = u;
+            let phi = l.a[j] * fa + l.b[j] * fb;
+            free += phi * b.qdd[j];
+            compliance += b.b0[j] * phi * (l.ua[j] * fa + l.ub[j] * fb);
+        }
+        let rock = solve(free, before, compliance.max(0.0));
+        let mut w = [0.0; 4];
+        for j in 0..n {
+            let u = l.ua[j] * fa + l.ub[j] * fb;
+            let q = b.qdd[j] + b.b0[j] * u * rock;
+            b.qdd[j] = (q - 2.0 * b.q[j] + b.q1[j]) * k;
+            (b.q1[j], b.q[j]) = (b.q[j], q);
+            b.u1[j] += u * rock;
+            for (w, of) in w.iter_mut().zip([&l.a, &l.b, &l.ta, &l.tb]) {
+                *w += of[j] * q;
+            }
+        }
+        (b.w2, b.w1) = (b.w1, b.w);
+        b.w = b.saddle_xi.map(|x| [w[0] + x * w[1], w[2] + x * w[3]]);
+        b.by_src.run(&b.qdd, &mut b.vacc);
+        b.p = b.mics.step(&b.vacc);
+        rock
+    }
+
+    /// Four modes at once give every bit that one after the other gives, also
+    /// when the last four aren't full.
+    #[test]
+    fn four_modes_at_once_are_four_modes() {
+        let gains = (0.9, 0.35);
+        let mut left_over = Vec::new();
+        // (a low rate has fewer modes: they end below its Nyquist frequency)
+        for (sr, size) in [(48_000.0, 1.0), (44_100.0, 0.9), (24_000.0, 1.0), (22_050.0, 1.0), (20_000.0, 1.1), (16_000.0, 1.0)] {
+            let new = || AcousticBody::new(&BodySpec::<4>::violin_strad(), sr, size, None, [MicPattern::Omni; 2]);
+            let (mut body, mut slow) = (new(), new());
+            assert!(body.uses_line_fast_path());
+            left_over.push(body.modes.len() % LANES);
+            let mut rng = crate::rng::Rng::new(11);
+            for n in 0..3_000 {
+                let f: [(f64, f64); 4] = std::array::from_fn(|_| (rng.bipolar() as f64, 0.3 * rng.bipolar() as f64));
+                let solve = |free: f64, before: f64, c: f64| -(free - 0.5 * before) / (c + 1e-6);
+                let got = body.step_rocking_coupled(&f, gains.0, gains.1, solve);
+                let want = rock_one_by_one(&mut slow, &f, gains, solve);
+                let all = |b: &AcousticBody<4>| (b.w.map(|w| w.map(f64::to_bits)), b.p.0.to_bits(), b.p.1.to_bits());
+                assert!(got.is_finite() && got != 0.0, "step {n}: {got}");
+                assert_eq!((got.to_bits(), all(&body)), (want.to_bits(), all(&slow)), "step {n}, {sr} Hz, size {size}");
+            }
+            assert!(body.q.iter().zip(&slow.q).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+        assert!(left_over.iter().any(|n| *n != 0), "every body here has whole fours: {left_over:?}");
     }
 }

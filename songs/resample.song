@@ -21,9 +21,13 @@ automate reverb_wet
 
 track kick kit=909
 (BD R:0.5 BD:0.5 SD R BD:0.5 BD:0.5 SD)x2
+automate kick.sd_level
+0.67
 
 track hats kit=909 len=0.5 vel=0.5
 (CH CH OH CH)x4
+automate hats.hh_level
+0.56
 
 track bass patch=deepsine vel=0.9 len=0.5
 E2:0.75 R:0.25 E2:0.5 E3:0.5 R:0.5 E2:0.5 D2:1 | C2:0.75 R:0.25 C2:0.5 C3:0.5 R:0.5 C2:0.5 D2:1

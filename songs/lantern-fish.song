@@ -42,6 +42,8 @@ automate bd_attack
 0.3
 automate bd_drive
 0.05
+automate sd_level
+0.624
 automate sd_tone
 0.3
 automate sd_snappy

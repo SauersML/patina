@@ -83,9 +83,263 @@ fn a_finished_note_leaves_silence_not_denormals() {
     }
 }
 
+/// The desk asks after a sampler slot once it has a strip or a reel, whichever
+/// comes first, and not before.
+#[test]
+fn an_empty_reel_is_not_asked() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    assert_eq!(vm.sampler.in_use(), 0);
+    vm.set_track_mix(crate::sampler::SAMPLER_CHANNEL_BASE + 3, crate::song::Param::ReverbSend, 0.5);
+    assert_eq!(vm.sampler.in_use(), 4);
+    let data = std::sync::Arc::new(crate::sampler::SampleData { left: vec![0.5; 100], right: vec![0.5; 100], rate: 48000 });
+    for (slot, in_use) in [(1, 4), (5, 6)] {
+        vm.set_sampler_slot(slot, crate::sampler::SamplerSlot { data: data.clone(), cfg: Default::default() });
+        assert_eq!(vm.sampler.in_use(), in_use, "slot {slot}");
+    }
+}
+
+/// Fader, pan, sends, duck and shaper leave a strip bare, so no sample asks it
+/// after inserts. Whatever builds one says so: `stateful` fails here if not.
+#[test]
+fn a_bare_strip_is_not_asked_and_an_insert_always_is() {
+    use crate::song::{Param as P, PARAM_DEFS};
+    let mut vm = VoiceManager::new(48000.0, 1);
+    let bare = [
+        P::TrackGain, P::TrackPan, P::SpringSend, P::EchoSend, P::ReverbSend, P::ChorusSend, P::GranSend,
+        P::DuckAmount, P::DuckRelease, P::DuckAttack, P::DuckHold, P::DuckLevel, P::ShapeDepth, P::ShapeSmooth,
+    ];
+    for def in PARAM_DEFS {
+        let (lo, hi, _) = def.param.range();
+        vm.reset_channel(1);
+        for value in [lo, hi] {
+            vm.set_channel_param(1, def.param, value);
+            vm.channel_mix[&1].stateful();
+        }
+        assert!(!vm.channel_mix[&1].inserts || !bare.contains(&def.param), "{} is no insert", def.name);
+    }
+    let key = |band| DuckKey { channel: 2, filter: KeyFilter::Any, depth: 1.0, band };
+    vm.reset_channel(1);
+    vm.add_duck_key(1, key(None));
+    vm.set_duck_listed(1);
+    assert!(!vm.channel_mix[&1].stateful() && !vm.channel_mix[&1].inserts);
+    vm.add_duck_key(1, key(Some((0.0, 200.0))));
+    assert!(vm.channel_mix[&1].stateful());
+    vm.reset_channel(1);
+    assert!(!vm.channel_mix[&1].inserts);
+    vm.hold_strip_open(1);
+    assert!(vm.channel_mix[&1].rings_on());
+}
+
+/// However many strips a song has, the panel's own fits in without asking for
+/// memory.
+#[test]
+fn there_is_room_for_the_panels_strip() {
+    let mut vm = VoiceManager::new(48_000.0, 1);
+    for channel in 1..=30 {
+        vm.plain_strip(channel);
+        vm.make_room_for_the_panel();
+        assert!(vm.channel_mix.capacity() > vm.channel_mix.len(), "{channel} strips fill the list");
+    }
+}
+
+/// A voice card that breaks falls silent, and the one beside it plays on and
+/// is heard.
+#[test]
+fn a_broken_card_leaves_its_neighbour_alone() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    // (dry: the room rings on for a while when both have fallen silent)
+    vm.set_reverb_wet(0.0);
+    vm.set_sustain(1.0);
+    vm.note_on(45, 1.0);
+    vm.note_on(57, 1.0);
+    run(&mut vm, 0.2);
+    let level = vm.params.osc2_level;
+    vm.voices[0].set_osc_level(1, f32::NAN);
+    vm.render_next();
+    vm.voices[0].set_osc_level(1, level);
+    // (the summing amp holds its last value where a NaN comes in, and the
+    // output's DC blocker takes half a second to forget it)
+    run(&mut vm, 0.5);
+    let mut heard = 0.0f32;
+    for _ in 0..4800 {
+        let (l, r) = vm.render_next();
+        let [Some(broken), Some(beside)] = [vm.card_out[0], vm.card_out[1]] else {
+            panic!("a card went to sleep");
+        };
+        assert!(!broken.0.is_finite(), "the card did not break");
+        assert!(beside.0.is_finite() && beside.1.is_finite(), "it broke the one beside it");
+        assert!(l.is_finite() && r.is_finite(), "it got out");
+        heard = heard.max(l.abs());
+    }
+    assert!(heard > 0.01, "the one beside it isn't heard: {heard}");
+}
+
+/// A recording with one broken value in it plays on behind it, through its
+/// strip's filter: as loud as without.
+#[test]
+fn a_broken_recording_plays_on() {
+    use crate::song::Param;
+    const TAPE: u16 = crate::sampler::SAMPLER_CHANNEL_BASE;
+    let peak = |broken: bool| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.set_reverb_wet(0.0);
+        let right: Vec<f32> = (0..48000).map(|i| (i as f32 * 0.05).sin()).collect();
+        let mut left = right.clone();
+        if broken {
+            left[4800] = f32::NAN;
+        }
+        let data = std::sync::Arc::new(crate::sampler::SampleData { left, right, rate: 48000 });
+        vm.set_sampler_slot(0, crate::sampler::SamplerSlot { data, cfg: Default::default() });
+        vm.set_track_mix(TAPE, Param::EqLow, 6.0);
+        vm.note_on_channel(60, 1.0, TAPE);
+        run(&mut vm, 0.6);
+        let after: Vec<_> = (0..4800).map(|_| vm.render_next()).collect();
+        assert!(after.iter().all(|s| s.0.is_finite() && s.1.is_finite()), "it got out");
+        after.iter().fold(0.0f32, |m, s| m.max(s.0.abs()))
+    };
+    let (whole, broken) = (peak(false), peak(true));
+    assert!(whole > 0.01 && (broken / whole - 1.0).abs() < 0.1, "{broken}, and without it {whole}");
+}
+
+/// One sample that isn't a number is silence for that sample. The song goes on
+/// to the same bits, through the strip's filter, the room and the master.
+#[test]
+fn a_broken_sample_stops_at_the_desk() {
+    use crate::song::Param;
+    const BODY: u16 = crate::physical::INSTRUMENT_CHANNEL_BASE;
+    let take = |broken: (f32, f32)| {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        vm.set_ahead(0);
+        vm.set_track_mix(BODY, Param::EqLow, 6.0);
+        vm.set_track_mix(BODY, Param::ReverbSend, 0.5);
+        vm.note_on(57, 1.0);
+        let play = |i| {
+            vm.feed_ahead(0, Some(if i == 4800 { broken } else { (0.5, -0.4) }));
+            vm.render_next()
+        };
+        (0..9600).map(play).collect::<Vec<_>>()
+    };
+    let silent = take((0.0, 0.0));
+    assert!(silent[4801..].iter().any(|s| s.0.abs() > 0.01));
+    for broken in [(f32::NAN, 0.1), (0.1, f32::INFINITY), (f32::INFINITY, f32::NEG_INFINITY), (-1e38, 0.0)] {
+        assert!(take(broken) == silent, "{broken:?} gets through");
+    }
+    // everything else passes as it is, to the bit
+    for x in [0.0f32, -0.0, 1e-42, -30.0, 9e5] {
+        let (l, r) = sound((x, -0.5));
+        assert_eq!((l.to_bits(), r), (x.to_bits(), -0.5));
+    }
+}
+
+/// A send opened or shut under a sounding note glides like the fader (it
+/// used to jump, and the room rang with the click), and one set before the
+/// first note is there from its first sample. On the keys a macro turns it, and
+/// it glides as well.
+#[test]
+fn a_send_glides_under_a_note() {
+    use crate::song::Param;
+    const TRACK: u16 = 3;
+    // where the echo send stands, read against the reverb's, which stays
+    let step = |vm: &mut VoiceManager| {
+        vm.turn_macros();
+        let f = vm.desk_next();
+        let (dry, room) = (f.left + f.right, f.sends.reverb.0 + f.sends.reverb.1);
+        (dry.abs() > 0.05).then(|| {
+            assert!((room / dry - 0.5).abs() < 0.01, "the reverb's: {}", room / dry);
+            0.5 * (f.sends.echo.0 + f.sends.echo.1) / room
+        })
+    };
+    for channel in [TRACK, 0] {
+        let mut vm = VoiceManager::new(48000.0, 8);
+        match channel {
+            0 => crate::patch::load(&mut vm, "macro room=1 reverb_send=0..0.5\nmacro far echo_send=0..1\n").unwrap(),
+            _ => vm.set_track_mix(channel, Param::ReverbSend, 0.5),
+        }
+        vm.set_sustain(1.0);
+        vm.note_on_channel(57, 1.0, channel);
+        let mut heard = 0;
+        let mut last = 0.0f32;
+        for (to, samples) in [(0.0, 4800), (1.0, 14400), (0.0, 48000)] {
+            match channel {
+                0 => Param::Macro2.apply(&mut vm, to),
+                _ => vm.set_track_mix(channel, Param::EchoSend, to),
+            }
+            let mut since = 0;
+            for _ in 0..samples {
+                since += 1;
+                if let Some(echo) = step(&mut vm) {
+                    // (0.001 of the way each sample)
+                    assert!((echo - last).abs() < 0.0011 * since as f32, "channel {channel}: {last} -> {echo}");
+                    last = echo;
+                    since = 0;
+                    heard += 1;
+                }
+            }
+            assert!((last - to).abs() < 1e-3, "channel {channel} gets there: {last} for {to}");
+        }
+        assert!(heard > 20000, "channel {channel}: {heard}");
+    }
+}
+
+/// A send that moves together with a note has all of that note: on the
+/// track's own strip and on its bus's, set just ahead of the note or up to a
+/// tape's delay after it.
+#[test]
+fn a_send_thrown_on_a_note_lands_with_it() {
+    use crate::song::Param;
+    const TRACK: u16 = 3;
+    const OTHER: u16 = 4;
+    for on_a_bus in [false, true] {
+        for late in [0usize, 1300] {
+            let mut vm = VoiceManager::new(48000.0, 8);
+            vm.set_sustain(1.0);
+            let (strip, second) = match on_a_bus {
+                false => (TRACK, TRACK),
+                true => (BUS_CHANNEL_BASE, OTHER),
+            };
+            if on_a_bus {
+                vm.set_bus(BUS_CHANNEL_BASE, &[TRACK, OTHER]);
+            }
+            vm.set_track_mix(strip, Param::ReverbSend, 0.5);
+            // one note rings on, and the throw comes with the next
+            vm.note_on_channel(57, 1.0, TRACK);
+            run(&mut vm, 0.2);
+            for to in [1.0f32, 0.0, 0.7] {
+                if late == 0 {
+                    vm.set_track_mix(strip, Param::EchoSend, to);
+                }
+                vm.note_on_channel(64, 1.0, second);
+                for _ in 0..late {
+                    vm.desk_next();
+                }
+                if late > 0 {
+                    vm.set_track_mix(strip, Param::EchoSend, to);
+                }
+                let mut heard = 0;
+                for i in 0..2400 {
+                    let s = vm.desk_next().sends;
+                    // the reverb's send stays at a half, so the strip is twice that
+                    for (echo, room) in [(s.echo.0, s.reverb.0), (s.echo.1, s.reverb.1)] {
+                        let want = to * 2.0 * room;
+                        assert!(
+                            (echo - want).abs() < 1e-5,
+                            "bus {on_a_bus}, {late} late, sample {i}, send {to}: {echo} for {want}"
+                        );
+                        heard += (room.abs() > 0.025) as usize;
+                    }
+                }
+                assert!(heard > 1000, "{heard}");
+                vm.note_off_channel(64, second);
+                run(&mut vm, 0.2);
+            }
+        }
+    }
+}
+
 /// A fader moved together with a track's first sound is there with it, and
 /// one moved while the track sounds glides. That holds for a guitar and a
 /// violin too, whose events come ahead of their beat. (Theirs used to jump.)
+/// A send goes along with the fader, but under strokes it jumps.
 #[test]
 fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
     use crate::song::{dispatch, parse_song_text, register_part, Part};
@@ -96,7 +350,7 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
     ] {
         let lane = "0.25 >2 0.5 >4 0.1";
         let song = parse_song_text(&format!(
-            "bpm 120\n{track}automate it.gain\n{lane}\n"
+            "bpm 120\n{track}automate it.gain\n{lane}\nautomate it.echo_send\n{lane}\n"
         ))
         .unwrap();
         let channel = song.tracks.iter().find(|t| t.0 == "it").unwrap().1;
@@ -110,6 +364,13 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
             }
             vm.desk_next();
             let strip = &vm.channel_mix[&channel];
+            let echo = match track.contains('=') {
+                true => strip.sends[1],
+                false => strip.cur_gain,
+            };
+            // (the send arrives in the end, the fader stays a hair away)
+            let off = (strip.cur_sends[1] - echo).abs();
+            assert!(off < 1e-4, "{track:?}, sample {i}: the send is off by {off}");
             if !strip.fresh && !heard {
                 heard = true;
                 // (a hand on the strings can be heard before the beat)
@@ -124,6 +385,8 @@ fn a_fader_glides_once_a_track_is_heard_however_it_plays() {
             last = strip.cur_gain;
         }
         assert!(heard && (last - 0.1).abs() < 1e-3, "{track:?} ends at {last}");
+        let strip = &vm.channel_mix[&channel];
+        assert_eq!(strip.cur_sends, strip.sends, "{track:?}: the send has arrived");
     }
 }
 
@@ -534,6 +797,39 @@ fn the_deepest_key_ducks_the_strip() {
     assert!(deepest.iter().all(|&n| n > 1000), "each has its turn: {deepest:?}");
 }
 
+/// A duck turned up late, by automation, dips as far as if it had been up all
+/// along: its keys and its listed hits ran the envelope meanwhile.
+#[test]
+fn a_duck_turned_up_late_is_where_it_would_have_been() {
+    let mut vm = VoiceManager::new(48000.0, 8);
+    let key = DuckKey { channel: 9, filter: KeyFilter::Any, depth: 0.7, band: None };
+    let (early, late) = ([1, 2], [3, 4]);
+    for channel in early.into_iter().chain(late) {
+        vm.set_channel_param(channel, Param::DuckRelease, 0.3);
+        vm.set_channel_param(channel, Param::DuckAmount, if channel < 3 { 0.8 } else { 0.0 });
+    }
+    for keyed in [early[0], late[0]] {
+        vm.add_duck_key(keyed, key);
+    }
+    let dips = |vm: &VoiceManager| [1, 2, 3, 4].map(|c| vm.channel_mix[&c].dip);
+    run(&mut vm, 0.01);
+    assert_eq!(dips(&vm), [0.0; 4], "nothing has fired");
+    vm.note_on_channel(60, 1.0, 9);
+    for listed in [early[1], late[1]] {
+        vm.duck_hit(listed);
+    }
+    run(&mut vm, 0.05);
+    let [keyed, hit, ..] = dips(&vm);
+    assert!(keyed > 0.3 && hit > 0.5, "{keyed} {hit}");
+    assert_eq!(dips(&vm)[2..], [0.0; 2], "no amount, no dip");
+    for channel in late {
+        vm.set_channel_param(channel, Param::DuckAmount, 0.8);
+    }
+    vm.render_next();
+    let [keyed, hit, keyed_late, hit_late] = dips(&vm);
+    assert_eq!([keyed_late, hit_late], [keyed, hit]);
+}
+
 /// With no attack and no hold the envelope is the original kick duck,
 /// sample for sample: snap to 1, then `env *= decay` from the very
 /// next render.
@@ -851,7 +1147,7 @@ fn glide_slews_linearly_and_chords_stay_in_tune() {
     vm.note_on(60, 0.8);
     vm.note_on(64, 0.8);
     vm.note_on(67, 0.8);
-    for &n in &[64u8, 67u8] {
+    for n in [60u8, 64, 67] {
         let v = vm.voices.iter().find(|v| v.note == Some(n)).unwrap();
         assert_eq!(
             v.glide_remaining(),
@@ -859,9 +1155,126 @@ fn glide_slews_linearly_and_chords_stay_in_tune() {
             "chord member {n} must start in tune, not glide in formation"
         );
     }
-    // ...but the chord's FIRST note may glide from the previous line
-    let v60 = vm.voices.iter().find(|v| v.note == Some(60)).unwrap();
-    assert!(v60.glide_remaining().abs() > 0.0);
+}
+
+/// The first note of a chord slides until the second one shows that it is a
+/// chord. Then it is in tune, and nobody else's slide is cut short.
+#[test]
+fn a_chords_first_note_lands_with_the_second() {
+    let (lead, stabs) = (1, 2);
+    let mut vm = VoiceManager::new(44100.0, 8);
+    let patch = ParamValues { glide: 0.2, unison: 2.0, ..ParamValues::neutral() };
+    vm.set_channel_params(lead, patch);
+    vm.set_channel_params(stabs, patch);
+    let wait = |vm: &mut VoiceManager, seconds: f32| {
+        for _ in 0..(44100.0 * seconds) as usize {
+            vm.render_next();
+        }
+    };
+    let slides = |vm: &VoiceManager, note: u8| -> Vec<bool> {
+        let cards = vm.voices.iter().filter(|v| v.note == Some(note));
+        cards.map(|v| v.glide_remaining() != 0.0).collect()
+    };
+    vm.note_on_channel(45, 0.8, lead);
+    vm.note_on_channel(48, 0.8, stabs);
+    wait(&mut vm, 0.1);
+    vm.note_on_channel(69, 0.8, lead);
+    vm.note_on_channel(60, 0.8, stabs);
+    wait(&mut vm, 0.01);
+    assert_eq!(slides(&vm, 60), [true, true], "alone, it slides from the last note");
+    vm.note_on_channel(64, 0.8, stabs);
+    assert_eq!(slides(&vm, 60), [false, false], "a chord's first note is in tune with the others");
+    assert_eq!(slides(&vm, 64), [false, false]);
+    assert_eq!(slides(&vm, 69), [true, true], "another track's note slides on");
+    wait(&mut vm, 0.05);
+    vm.note_on_channel(71, 0.8, lead);
+    assert_eq!(slides(&vm, 69), [true, true], "a line's note slides on under the next one");
+}
+
+/// A track glides from its own last note, whatever another track struck since,
+/// and also when another track strikes on the same beat.
+#[test]
+fn a_track_glides_from_its_own_last_note() {
+    let (bass, pad) = (1, 2);
+    let mut vm = VoiceManager::new(44100.0, 8);
+    let mut patch = ParamValues::neutral();
+    vm.set_channel_params(pad, patch);
+    patch.glide = 0.2;
+    vm.set_channel_params(bass, patch);
+    let wait = |vm: &mut VoiceManager| {
+        for _ in 0..4410 {
+            vm.render_next();
+        }
+    };
+    let slide = |vm: &VoiceManager, note: u8, channel: u16| {
+        let voice = vm.voices.iter().find(|v| v.channel() == channel && v.note == Some(note)).unwrap();
+        voice.glide_remaining()
+    };
+
+    vm.note_on_channel(33, 0.8, bass);
+    assert_eq!(slide(&vm, 33, bass), 0.0, "the first note has nothing to glide from");
+    wait(&mut vm);
+    vm.note_on_channel(81, 0.8, pad);
+    wait(&mut vm);
+    vm.note_on_channel(45, 0.8, bass);
+    assert_eq!(slide(&vm, 45, bass), -1.0, "an octave up, from the bass's own note and not from the pad's");
+    wait(&mut vm);
+    vm.note_on_channel(76, 0.8, pad);
+    vm.note_on_channel(57, 0.8, bass);
+    assert_eq!(slide(&vm, 57, bass), -1.0, "the pad's note on the same beat is no chord with the bass's");
+
+    let (first, second) = (OSC_CHANNEL_BASE, OSC_CHANNEL_BASE + 1);
+    vm.set_channel_params(first, patch);
+    vm.set_channel_params(second, patch);
+    vm.note_on_channel(45, 0.8, first);
+    wait(&mut vm);
+    vm.note_on_channel(57, 0.8, second);
+    assert_eq!(slide(&vm, 57, second), -1.0, "the voices played by id are one player");
+}
+
+/// Three tracks have the panel's sound. Two glide each from its own last note,
+/// the third, by `glide_from=any`, from whatever was struck last.
+#[test]
+fn tracks_on_the_panels_sound_glide_each_from_its_own_note() {
+    use crate::song::{dispatch, parse_song_text, register_part, EventKind, Part};
+    let song = parse_song_text(
+        "bpm 60\n\
+         track a\nA1 A2\nautomate a.glide\n0.5\n\
+         track b\n>0.1 A4 A5\nautomate b.glide\n0.5\n\
+         track c glide_from=any\n>0.2 [E3 B3] [E2 B2]\nautomate c.glide\n0.5\n",
+    )
+    .unwrap();
+    let mut vm = VoiceManager::new(48000.0, 12);
+    register_part(&mut vm, &song, Part::Whole);
+    let mut events = song.events.iter().peekable();
+    let mut slides = Vec::new();
+    for i in 0..60_000 {
+        let mut struck = Vec::new();
+        while let Some(e) = events.next_if(|e| e.time <= i as f64 / 48000.0) {
+            dispatch(&mut vm, &e.kind);
+            if let EventKind::NoteOn { note, channel, .. } = e.kind {
+                struck.push((note, channel));
+            }
+        }
+        for (note, channel) in struck {
+            let card = vm.voices.iter().find(|v| v.note == Some(note) && v.channel() == channel).unwrap();
+            slides.push((note, (card.glide_remaining() * 12.0).round()));
+        }
+        vm.render_next();
+    }
+    let first = [(33, 0.0), (69, 0.0), (52, 17.0), (59, 0.0)];
+    assert_eq!(slides[..4], first, "nothing of its own to glide from yet, and E3 comes from b's A4");
+    let second = [(45, -12.0), (81, -12.0), (40, 41.0), (47, 0.0)];
+    assert_eq!(slides[4..], second, "A2 and A5 an octave from their own, E2 from b's A5");
+
+    for bad in [
+        "track a glide_from=b\nA1\n",
+        "track a kit=909 glide_from=any\nBD\n",
+        "track a guitar=steel glide_from=any\nC:6=d...........\n",
+    ] {
+        let said = parse_song_text(bad).err().unwrap_or_default();
+        assert!(said.contains("glide_from="), "{bad:?}: {said:?}");
+    }
 }
 
 /// Channel isolation: a dark channel patch and the bright panel must
@@ -1057,6 +1470,78 @@ fn a_key_up_leaves_the_songs_note_alone() {
     }
 }
 
+/// A channel with wheels of its own sounds as it would under the song's, to
+/// the bit, and the song's leave it alone. Channels without don't notice.
+#[test]
+fn a_channel_can_have_its_own_wheels() {
+    let hear = |channel: u16, turn: &dyn Fn(&mut VoiceManager)| -> Vec<(f32, f32)> {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        for ch in [1, 2] {
+            vm.set_channel_params(ch, ParamValues::default());
+        }
+        vm.note_on_channel(57, 0.8, channel);
+        turn(&mut vm);
+        (0..9600).map(|_| vm.render_next()).collect()
+    };
+    let still = hear(1, &|_| ());
+    let songs = hear(1, &|vm| {
+        vm.set_song_bend(-2.0);
+        vm.set_song_mod_wheel(0.7);
+    });
+    let own = |vm: &mut VoiceManager| {
+        vm.set_channel_bend(1, -2.0);
+        vm.set_channel_mod_wheel(1, 0.7);
+    };
+    assert!(songs != still, "the wheels do nothing");
+    assert!(hear(1, &own) == songs, "its own wheels sound otherwise");
+    let both = |vm: &mut VoiceManager| {
+        own(vm);
+        vm.set_song_bend(5.0);
+        vm.set_song_mod_wheel(1.0);
+    };
+    assert!(hear(1, &both) == songs, "the song's wheels turn it too");
+    assert!(hear(2, &own) == hear(2, &|_| ()), "another channel hears them");
+    // the next song starts with none
+    let again = |vm: &mut VoiceManager| {
+        own(vm);
+        vm.set_channel_params(1, ParamValues::default());
+    };
+    assert!(hear(1, &again) == still, "they are still there");
+}
+
+/// A note struck with its channel's wheel already up starts where the wheel
+/// is. (With the channel's `pitch_shift` in the wheel's place it would start as
+/// written and slide there: a chirp on every note.)
+#[test]
+fn a_note_struck_under_a_turned_wheel_starts_bent() {
+    // the cycles in a sine's first 25 ms
+    let cycles = |key: u8, semitones: f32| {
+        let mut vm = VoiceManager::new(48000.0, 4);
+        vm.set_reverb_wet(0.0);
+        let mut sine = ParamValues::neutral();
+        (sine.waveform, sine.cutoff, sine.attack, sine.sustain) = (Waveform::Sine, 20_000.0, 0.002, 1.0);
+        vm.set_channel_params(1, sine);
+        vm.set_channel_bend(1, semitones);
+        for _ in 0..12_000 {
+            vm.render_next();
+        }
+        vm.note_on_channel(key, 0.8, 1);
+        let heard: Vec<f32> = (0..1200).map(|_| vm.render_next().0).collect();
+        let edge = heard.iter().fold(0.0f32, |a, x| a.max(x.abs())) * 0.2;
+        let (mut low, mut count) = (true, 0i32);
+        for x in heard {
+            if low && x > edge {
+                count += 1;
+            }
+            low = if low { x <= edge } else { x < -edge };
+        }
+        count
+    };
+    let (written, bent, there) = (cycles(69, 0.0), cycles(69, 12.0), cycles(81, 0.0));
+    assert!((10..=12).contains(&written) && (20..=23).contains(&there), "{written} and {there} cycles");
+    assert!((bent - there).abs() <= 1, "{bent} cycles, and {there} where the wheel is");
+}
+
 /// The player's foot and the song's `automate pedal` are two pedals: each
 /// holds its own notes, and neither lifts the other's.
 #[test]
@@ -1121,6 +1606,20 @@ fn the_pedal_holds_a_card_not_a_key() {
     vm.note_off_channel(60, 2);
     vm.set_song_pedal(false);
     assert_eq!(held(&vm), [1], "1's key is still down");
+}
+
+/// Let go, the wheel comes to rest at exactly 1, not a hair beside it.
+#[test]
+fn the_pitch_wheel_comes_home() {
+    let mut vm = VoiceManager::new(48_000.0, 4);
+    for semitones in [2.0, 0.0, -2.0, 0.0] {
+        vm.set_pitch_bend(semitones);
+        (0..9_600).for_each(|_| {
+            vm.render_next();
+        });
+        assert_eq!(vm.bend_ratio, vm.bend_target);
+    }
+    assert_eq!(vm.bend_ratio, 1.0);
 }
 
 #[test]
@@ -1539,6 +2038,65 @@ fn the_tape_deck_running_out_of_heads_is_recorded() {
     assert!(s[0].head && s[0].victim == ch && s[0].held == 1, "{s:?}");
 }
 
+/// An echo in beats is the echo in seconds that the tempo makes of it, and
+/// moves with the tempo. Back at 0 beats, the seconds count again.
+#[test]
+fn an_echo_in_beats_keeps_time() {
+    let mut beats = VoiceManager::new(48000.0, 1);
+    let mut seconds = VoiceManager::new(48000.0, 1);
+    for vm in [&mut beats, &mut seconds] {
+        vm.set_echo(0.5);
+        vm.set_echo_time(0.3);
+        vm.note_on(69, 0.8);
+    }
+    let same_for_a_second = |beats: &mut VoiceManager, seconds: &mut VoiceManager, what: &str| {
+        for i in 0..48000 {
+            assert_eq!(beats.render_next(), seconds.render_next(), "{what}, sample {i}");
+        }
+    };
+    beats.set_echo_beats(0.625);
+    beats.set_tempo(50.0);
+    seconds.set_echo_time(0.75);
+    same_for_a_second(&mut beats, &mut seconds, "at 50");
+    beats.set_tempo(100.0);
+    seconds.set_echo_time(0.375);
+    same_for_a_second(&mut beats, &mut seconds, "at 100");
+    beats.set_echo_beats(0.0);
+    seconds.set_echo_time(0.3);
+    same_for_a_second(&mut beats, &mut seconds, "back in seconds");
+}
+
+/// A macro has the echo's time away from where the knob stands. A new tempo
+/// leaves it there, and so does an echo in beats that is switched off again.
+#[test]
+fn a_new_tempo_leaves_a_macros_echo_alone() {
+    let [mut moved, mut still] = [(); 2].map(|_| {
+        let mut vm = VoiceManager::new(48000.0, 1);
+        vm.set_echo(0.5);
+        vm.set_echo_time(0.15);
+        vm.set_macros(0, Wiring::of_patch("macro far echo_time=0.15..0.6").unwrap());
+        vm.set_channel_param(0, Param::Macro1, 1.0);
+        vm.note_on(69, 0.8);
+        // (the macro glides there)
+        for _ in 0..48000 {
+            vm.render_next();
+        }
+        assert!((vm.echo_time - 0.6).abs() < 0.001, "the macro has it: {}", vm.echo_time);
+        assert_eq!(vm.params.echo_time, 0.15, "the knob stands where it stood");
+        vm
+    });
+    let mut same_for_a_second = |moved: &mut VoiceManager, what: &str| {
+        for i in 0..48000 {
+            assert_eq!(moved.render_next(), still.render_next(), "{what}, sample {i}");
+        }
+    };
+    moved.set_tempo(50.0);
+    same_for_a_second(&mut moved, "a new tempo");
+    moved.set_echo_beats(0.625);
+    moved.set_echo_beats(0.0);
+    same_for_a_second(&mut moved, "in beats and back");
+}
+
 /// `lfo_per_beat 3` turns three times a beat at any tempo, begins at its low
 /// end with a note struck from silence, and runs on through a slurred one.
 #[test]
@@ -1611,22 +2169,4 @@ fn a_level_key_sets_in_without_a_step() {
     }
     assert!(most < 0.005, "a step of {most}");
     assert!(down.is_some_and(|i| i < 480), "all the way down at sample {down:?}");
-}
-
-/// A sound output that turns up late gets an engine of its own.
-#[test]
-fn the_wheels_and_the_pedal_stay_where_they_were_left() {
-    let mut before = VoiceManager::new(48_000.0, 4);
-    for (param, value) in [
-        (Param::PitchBendSemis, -1.5),
-        (Param::ModWheel, 0.6),
-        (Param::SustainPedal, 1.0),
-        (Param::PitchShift, 3.0),
-    ] {
-        param.apply(&mut before, value);
-    }
-    let mut after = VoiceManager::new(44_100.0, 4);
-    after.take_hands_of(&before);
-    assert_eq!(after.bend_target, bend_ratio(-1.5));
-    assert_eq!((after.mod_wheel, after.pedal_down, after.params.pitch_shift), (0.6, true, 3.0));
 }

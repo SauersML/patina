@@ -59,6 +59,7 @@ if $ship; then
 else
     cp "target/$out/libpatina.dylib" "$bundle/Contents/MacOS/Patina"
 fi
+python3 -I scripts/knobs_and_sounds.py "$bundle/Contents/MacOS/Patina" "$bundle/Contents/Resources/patina.json"
 printf 'BNDL????' > "$bundle/Contents/PkgInfo"
 
 cat > "$bundle/Contents/Info.plist" <<PLIST
@@ -141,6 +142,10 @@ if $validate; then
     auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
 fi
 if $ship; then
-    echo "And the Intel half, through Rosetta:"
-    arch -x86_64 auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
+    if [ "$(uname -m)" = arm64 ]; then
+        echo "And the Intel half, through Rosetta:"
+        arch -x86_64 auval -v "$AU_TYPE" "$AU_SUBTYPE" "$AU_MANU"
+    else
+        echo "NOT VALIDATED: the Apple Silicon half, which an Intel Mac cannot run"
+    fi
 fi
