@@ -333,12 +333,15 @@ impl Sheet {
 
     /// A new one with this text. A file that is there already stays as it is.
     pub fn new(path: &Path, text: &str) -> Result<Self, String> {
+        let began = Instant::now();
         make(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         #[cfg(test)]
         tests::hold(path);
         // (not read again: if it says something else by now, somebody has saved, and that
         // is news)
-        Ok(Self::with(path, None, text.to_string()))
+        let mut sheet = Self::with(path, None, text.to_string());
+        sheet.has_come(began);
+        Ok(sheet)
     }
 
     /// What it says is news, though it has been read.
@@ -575,7 +578,10 @@ impl Sheet {
         if !is_news || self.blank {
             return None;
         }
-        self.says = Some(text.clone());
+        // (it may have been written before the first look)
+        if self.says.replace(text.clone()).is_some() {
+            self.saved.get_or_insert(self.since);
+        }
         Some((Ok(text), None))
     }
 
@@ -1251,6 +1257,7 @@ mod tests {
             Sheet::new(&path, "bpm 120\n").unwrap()
         });
         assert_eq!(heard(&mut sheet), (Ok("bpm 121\n".to_string()), None));
+        assert!(sheet.answered());
         assert!(Sheet::new(&path, "bpm 122\n").is_err());
         assert_eq!((names(&dir), std::fs::read_to_string(&path).unwrap()), (vec!["x.song".to_string()], "bpm 121\n".to_string()));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1530,7 +1537,8 @@ mod tests {
         assert_eq!(said, [Ok("theirs\n".to_string())], "{order}");
         let _ = std::fs::remove_file(dir.join("theirs"));
         assert_eq!(names(&dir), ["x.song"], "{order}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        // (a network drive may still hold a file that somebody had open)
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One save and one change of ours, in every order that their steps can take, where two
