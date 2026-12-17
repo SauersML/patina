@@ -480,6 +480,44 @@ fn a_wish_is_answered_once_and_an_answer_can_be_thrown_back() {
     assert_eq!(room.text(), NOTES.replace("C4 D4 E4 F4", "C4:4"));
 }
 
+/// Somebody writes a whole block anew, with more lines than before, as many, or fewer, and
+/// meanwhile somebody else puts a wish between two of its lines. A wish is no note: all of
+/// that block goes in, whoever was first, and the wish stays. (If the lines above and below
+/// had gone before it came, it has no place, and whoever wished is told.)
+#[test]
+fn a_wish_inside_a_block_is_in_nobodys_way() {
+    const WISH: &str = "#? 3 only the first note higher\n";
+    let song = |block: &str| format!("bpm 120\ntrack bass\n{block}track lead\nC5:16\n");
+    let old = ["C2:4\n", "D2:4\n", "E2:4\n", "F2:4\n"];
+    let blocks = [
+        "C2:2 G2\nC2:2 A2\nD2:2 A2\nD2:2 B2\nE2:1 E2 G2 E2\nE2:2 B2\nF2:2 C3\nF2:1 F2 A2 F2\nR:0\n",
+        "A2:2 G2\nB2:2 G2\nA2:2 B2\nG2:2 B2\nA2:4\n",
+        "C2:2 G2\nD2:2 A2\nE2:2 B2\nF2:2 C3\n",
+        "C2:2 G2 D2 A2\nE2:2 B2 F2 C3\n",
+        "C2:2 G2\nD2:2 A2\nF2:2 C3\n",
+        "A2:16\n",
+    ];
+    let text = song(&old.concat());
+    let mut wrong = Vec::new();
+    for block in blocks {
+        for at in 1..old.len() {
+            let anew = [splice(0, &text, &song(block))];
+            let wish = [splice(text.find(old[at]).unwrap(), "", WISH)];
+            for (first, a, b) in [("block", &anew, &wish), ("wish", &wish, &anew)] {
+                let room = meet(&text, a, b);
+                let aside: Vec<_> = room.songs[0].aside().into_iter().map(|aside| aside.wanted).collect();
+                let has_no_place = first == "block" && block.lines().count() < at && aside == [WISH];
+                let wishes = room.text().matches(WISH).count();
+                let is_in = has_no_place && wishes == 0 || wishes == 1 && aside.is_empty();
+                if !is_in || room.text().replace(WISH, "") != song(block) {
+                    wrong.push(format!("{first} first, wish above line {at}, {block:?}: {:?}", room.text()));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of 36:\n{}", wrong.len(), wrong.join("\n"));
+}
+
 /// Input that ends looks the same either way, so goodbye is a line.
 #[test]
 fn a_goodbye_is_no_break() {

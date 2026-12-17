@@ -283,8 +283,16 @@ pub(super) fn differences(old: &str, new: &str) -> Vec<Change> {
         let same = paired(&a[x.clone()], &b[y.clone()]).into_iter().map(|(p, q)| (x.start + p, y.start + q, true));
         for (p, q, both) in same.chain([(x.end, y.end, false)]) {
             if i < p || j < q {
-                let gone = a[i..p].concat();
-                all.push(trimmed(at, &gone, &b[j..q].concat()));
+                // (here too line by line, and the last one brings the rest: what somebody puts
+                // between two of these lines is in nobody's way)
+                let (gone, new) = (&a[i..p], &b[j..q]);
+                let single = if gone.len() > MOST { 0 } else { gone.len().saturating_sub(1) };
+                for (n, line) in gone[..single].iter().enumerate() {
+                    all.push(trimmed(at, line, new.get(n).unwrap_or(&"")));
+                    at += line.len();
+                }
+                let gone = gone[single..].concat();
+                all.push(trimmed(at, &gone, &new[single.min(new.len())..].concat()));
                 at += gone.len();
             }
             if both {
