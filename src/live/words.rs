@@ -509,6 +509,32 @@ fn by_words(at: usize, old: &str, new: &str) -> Vec<Change> {
     found
 }
 
+/// Where the characters of one text stand in another, if they still do.
+pub(crate) struct Kept {
+    /// What was changed, and by how much all behind it has moved.
+    changes: Vec<(Range<usize>, isize)>,
+}
+
+impl Kept {
+    pub fn new(old: &str, new: &str) -> Kept {
+        let mut by = 0;
+        let changes = differences(old, new).into_iter().map(|(range, new)| {
+            by += new.len() as isize - range.len() as isize;
+            (range, by)
+        });
+        Kept { changes: changes.collect() }
+    }
+
+    pub fn to(&self, at: Range<usize>) -> Option<Range<usize>> {
+        let next = self.changes.partition_point(|(range, _)| range.end <= at.start);
+        if self.changes.get(next).is_some_and(|(range, _)| range.start < at.end) {
+            return None;
+        }
+        let by = next.checked_sub(1).map_or(0, |last| self.changes[last].1);
+        Some(at.start.checked_add_signed(by)?..at.end.checked_add_signed(by)?)
+    }
+}
+
 /// How much a change changes.
 pub(super) fn size((range, new): &Change) -> usize {
     range.len() + new.len()
@@ -616,4 +642,21 @@ fn compare(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     }
     all.reverse();
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Characters that nobody has changed are found again, each at its own place.
+    #[test]
+    fn what_was_kept_is_found_again() {
+        let (old, new) = ("(C4)x4 D5:1 D5:1\nE4\nF4\n", "(C4)x12 D5:1 D5:2\nE4\n# low\nF4\n");
+        let kept = Kept::new(old, new);
+        let to = |at: Range<usize>| kept.to(at).map(|at| (at.start, &new[at]));
+        assert_eq!([to(1..3), to(7..11)], [Some((1, "C4")), Some((8, "D5:1"))]);
+        assert_eq!([to(17..19), to(20..22)], [Some((18, "E4")), Some((27, "F4"))]);
+        assert_eq!([to(4..6), to(12..16)], [None, None]);
+        assert_eq!(Kept::new(old, old).to(12..16), Some(12..16));
+    }
 }
