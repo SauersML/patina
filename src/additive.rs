@@ -1,6 +1,6 @@
 // The additive voice (`track NAME additive`): one note is up to 512 sine
 // partials, each with a ratio, an amplitude and a pan, shaped by nine
-// automatable spectral knobs. A port of Hypha's numpy reference
+// automatable spectral knobs. A port of the numpy reference
 // (tests/data/spec/additive.py), checked against its renders.
 //
 // Partial k (1..N) of a note at f0, from its table entry (ratio r, amp a,
@@ -727,7 +727,7 @@ mod tests {
     }
 
     /// Every case of the reference, sample for sample: its first 4096
-    /// samples (Hypha's own files) and its last 2048 (rendered by the
+    /// samples (files of their own) and its last 2048 (rendered by the
     /// same script), within float32 rounding of the reference.
     #[test]
     fn additive_matches_the_reference_renders() {

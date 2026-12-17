@@ -1,4 +1,4 @@
-"""Reference: additive voice with per-partial spectral control (hypha, 4 Nov 2026). Spec for patina-phys.
+"""Reference: additive voice with per-partial spectral control (4 Nov 2026).
 
 One note = up to 512 sine partials. Partial k (1..N) has
   freq_k = f0 * k * (1 + stretch * (k - 1)) * 2 ** (spread * d_k / 1200)    d_k: fixed random detune in [-1, 1] per partial
