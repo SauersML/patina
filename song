@@ -54,7 +54,9 @@ track snap synth=snap gain=1.1 reverb_send=0.2
 (R:2 C4:2@0.7)x8
 
 track tick synth=tick gain=0.45 pan=0.2
-R:32
+(R:0.5 C6:3@0.35 C6:0.5@0.7)x2
+(R:0.5 C6:0.25@0.35 C6:0.25@0.2 C6:0.75@0.5 C6:0.5@0.2 C6:0.25@0.2 C6:0.75@0.6 C6:0.25@0.25 C6:0.5@0.8)x5
+R:0.5 C6:1@0.4 C6:1@0.6 C6:1.5@0.9
 
 track floor synth=floor gain=1.9 duck=0.6 duck_from=thud duck_release=0.12
 # The bass goes down a step a bar, so the E counts up: 5th, 6th, 7th, 8th, 9th, 10th, 11th.
