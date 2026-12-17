@@ -1,0 +1,66 @@
+name: hare kept
+# A throwaway: a triangle whose corners are rounded behind the output stage,
+# counted and timed on ARM. Never merged.
+on:
+  push:
+    branches: ["lab/speed-hare-kept"]
+permissions: { contents: read }
+concurrency: { group: hare-kept, cancel-in-progress: true }
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+jobs:
+  count:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: edge, name: c, builds: "edge0:8d8228c50607dcaf6b2edfb5f5706130d38092d5 edge1:1c2a513927fc7e122766217e4de7bfde973f9bd5" }
+          - { group: edge, name: k, builds: "edge0:8d8228c50607dcaf6b2edfb5f5706130d38092d5 edge1:15b07c1752510621d8623a45dec60642209a0155" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - name: What the build and the count need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2-dev pkg-config valgrind > /dev/null
+          lscpu | grep 'Model name'
+          python3 lab/tapes.py
+      - name: The builds, with the same cases
+        env: { BUILDS: "${{ matrix.builds }}", GROUP: "${{ matrix.group }}" }
+        run: |
+          mkdir ../exe
+          for s in $BUILDS; do
+            n="${s%%:*}"; git worktree add -q --detach "../$n" "${s#*:}"
+            python3 lab/cases.py "$GROUP" "../$n/examples/performance.rs"
+            (cd "../$n" && CARGO_TARGET_DIR="$PWD/../target-$n" cargo build --release --no-default-features --example performance 2>&1 | tail -1; exit "${PIPESTATUS[0]}")
+            cp "../target-$n/release/examples/performance" "../exe/$n"
+          done
+          echo "different programs: $(sha256sum ../exe/* | cut -c1-64 | sort -u | wc -l) of $(ls ../exe | wc -l)"
+      - name: Counted, each against the one before it
+        env: { GROUP: "${{ matrix.group }}" }
+        run: |
+          bad=0
+          for k in 1 2; do
+            [ -e "../exe/$GROUP$k" ] || continue
+            echo "== $GROUP$k against $GROUP$((k - 1))"
+            python3 bench/live.py --count "../exe/$GROUP$k" "../exe/$GROUP$((k - 1))" || bad=1
+          done
+          exit $bad
+      - name: Timed, and whether the sound is the same
+        if: always()
+        env: { GROUP: "${{ matrix.group }}" }
+        run: |
+          bad=0
+          for k in 1 2; do
+            [ -e "../exe/$GROUP$k" ] || continue
+            echo "== $GROUP$k against $GROUP$((k - 1))"
+            python3 bench/live.py "../exe/$GROUP$k" "../exe/$GROUP$((k - 1))" || bad=1
+          done
+          exit $bad
