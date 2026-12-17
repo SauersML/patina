@@ -455,7 +455,7 @@ fn what_cannot_be_moved_says_why_beside_it() {
 /// can come back.
 #[test]
 fn a_song_without_a_note_is_still_a_song() {
-    let text = "bpm 100\nautomate volume\n0.5\ntrack g guitar=steel\nE3:4\n";
+    let text = "bpm 100\nsection A 0..32\nautomate volume\n0.5\ntrack g guitar=steel\nE3:4\n";
     let file = File::new("last", text);
     let mut player = Player::new(file.page());
     let r = player.note(0.0, 52.0);
