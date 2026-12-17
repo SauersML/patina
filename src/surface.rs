@@ -452,8 +452,11 @@ impl Page {
         self.has(came.now);
         self.glow.extend(came.fresh);
         self.others_did(&came.changes);
-        if let Some((by, at)) = came.stays {
+        if let Some((by, at)) = came.mine {
             self.others.stays(&by, at, &self.hand, &self.score);
+        }
+        if let Some((is_new, stays)) = came.stays {
+            self.others.stand_by(&stays, is_new, &self.hand, &self.score);
         }
         self.heard_wishes(&came.changes);
         let Some(said) = came.said else { return };
