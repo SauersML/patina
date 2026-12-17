@@ -909,6 +909,15 @@ const WITH_A_NOTE_S: f32 = 0.06;
 /// that `f32` has stopped getting nearer, 90 dB under the send, and it lands.
 const SEND_GLIDE_S: f32 = 0.25;
 
+/// Take the glitch from `there`, or the stages that this one doesn't have.
+fn take_glitch(here: &mut Option<Box<crate::glitch::Glitch>>, there: &mut Option<Box<crate::glitch::Glitch>>) {
+    if here.is_none() {
+        std::mem::swap(here, there);
+    } else if let (Some(here), Some(there)) = (here, there) {
+        here.take_missing(there);
+    }
+}
+
 impl ChannelMix {
     fn new(sample_rate: f32) -> Self {
         ChannelMix {
@@ -991,6 +1000,31 @@ impl ChannelMix {
         self.struck = now;
         self.cur_sends = self.sends;
         self.gliding = 0;
+    }
+
+    /// Take the inserts from `with` that are missing here, as they were built.
+    fn take_missing(&mut self, with: &mut ChannelMix) {
+        fn take<T>(here: &mut Option<T>, there: &mut Option<T>) {
+            if here.is_none() {
+                std::mem::swap(here, there);
+            }
+        }
+        take(&mut self.eq, &mut with.eq);
+        take(&mut self.dist, &mut with.dist);
+        take(&mut self.filter, &mut with.filter);
+        take(&mut self.image, &mut with.image);
+        take_glitch(&mut self.glitch, &mut with.glitch);
+        if self.comp.is_none() {
+            let one = if with.comp.is_some() { &mut with.comp } else { &mut with.comp_spare };
+            take(&mut self.comp_spare, one);
+        }
+        self.inserts |= with.inserts;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_built(&self) -> bool {
+        let glitch = self.glitch.as_ref().is_some_and(|g| g.stages().contains(&true));
+        self.eq.is_some() || self.dist.is_some() || self.filter.is_some() || self.image.is_some() || self.comp_spare.is_some() || glitch
     }
 
     /// Put the strip's compressor in at `threshold` dBFS (0 = out).
@@ -2285,6 +2319,106 @@ impl VoiceManager {
     /// would change the last bits of a render.)
     pub(crate) fn make_room_for_the_panel(&mut self) {
         self.channel_mix.reserve(1);
+    }
+
+    /// Set up tracks that are to join another engine: these of `song`, with their knobs
+    /// standing so.
+    pub(crate) fn joining(song: &crate::song::Song, tracks: &[u16], sample_rate: f32) -> Self {
+        let mut vm = VoiceManager::new(sample_rate, 0);
+        crate::song::register_part(&mut vm, song, crate::song::Part::Joining(tracks));
+        vm
+    }
+
+    /// A strip at rest for a track that plays on another engine, with the inserts on it
+    /// that these knobs ask for (`lend`). Channel 0's carries the whole mix's glitch.
+    pub(crate) fn strip_with<'a>(
+        &mut self,
+        channel: u16,
+        knobs: impl Iterator<Item = &'a crate::song::EventKind>,
+    ) -> ChannelMix {
+        knobs.for_each(|kind| crate::song::dispatch(self, kind));
+        let mut strip = ChannelMix::new(self.sample_rate);
+        // (its track may be sounding)
+        strip.fresh = false;
+        if channel == 0 {
+            strip.glitch = self.bus_glitch.take();
+        } else if let Some(mut set) = self.channel_mix.remove(&channel) {
+            strip.take_missing(&mut set);
+        }
+        strip
+    }
+
+    /// Put the inserts of these strips on the tracks on these channels, where they are
+    /// missing, or the strip itself. After `take_in`, which has brought room for them. The
+    /// audio callback calls this, and it neither makes nor frees anything.
+    pub(crate) fn lend(&mut self, strips: &mut [(u16, Option<ChannelMix>)]) {
+        for (channel, strip) in strips {
+            let Some(lent) = strip else { continue };
+            if *channel == 0 {
+                take_glitch(&mut self.bus_glitch, &mut lent.glitch);
+            } else if let Some(here) = self.channel_mix.get_mut(channel) {
+                here.take_missing(lent);
+            } else if let Some(strip) = strip.take() {
+                self.channel_mix.insert(*channel, strip);
+            }
+        }
+    }
+
+    /// Nothing but these tracks is wanted of this engine: the rest goes, and there is
+    /// room for `more` tracks beside them. Before `take_in`.
+    pub(crate) fn make_room_for(&mut self, tracks: &[u16], more: usize) {
+        fn only<V>(all: &mut ChannelMap<V>, tracks: &[u16], more: usize) {
+            all.retain(|channel, _| tracks.contains(channel));
+            all.reserve(more);
+        }
+        only(&mut self.channel_params, tracks, more);
+        only(&mut self.channel_lfos, tracks, more);
+        only(&mut self.channel_mix, tracks, more);
+        self.held_keys = tracks.iter().map(|channel| (*channel, Vec::with_capacity(16))).collect();
+        self.held_keys.reserve(more);
+        self.sounded.reserve(more);
+        self.macros.retain(|gang| tracks.contains(&gang.channel));
+        self.macros.reserve(more);
+        self.kits.reserve(more);
+        self.taps.reserve(more);
+        self.spec_links.reserve(more);
+    }
+
+    /// The song on this engine goes on with more tracks: those that `with` was set up
+    /// for, on channels that nothing here has. The audio callback calls this, and it
+    /// neither makes nor frees anything: `with` has room for what is here, and takes
+    /// what is done with.
+    pub(crate) fn take_in(&mut self, with: &mut VoiceManager) {
+        fn join<V>(here: &mut ChannelMap<V>, with: &mut ChannelMap<V>) {
+            with.extend(here.drain());
+            std::mem::swap(here, with);
+        }
+        join(&mut self.channel_params, &mut with.channel_params);
+        join(&mut self.channel_lfos, &mut with.channel_lfos);
+        join(&mut self.channel_mix, &mut with.channel_mix);
+        join(&mut self.held_keys, &mut with.held_keys);
+        join(&mut self.sounded, &mut with.sounded);
+        // (in the order of their channels, and the new ones come last)
+        let new = with.kits.len();
+        with.kits.append(&mut self.kits);
+        with.kits.rotate_left(new);
+        std::mem::swap(&mut self.kits, &mut with.kits);
+        if with.instruments.len() > self.instruments.len() {
+            for (here, there) in self.instruments.iter_mut().zip(&mut with.instruments) {
+                std::mem::swap(here, there);
+            }
+            std::mem::swap(&mut self.instruments, &mut with.instruments);
+        }
+        self.sampler.take_in(&mut with.sampler);
+        with.macros.append(&mut self.macros);
+        std::mem::swap(&mut self.macros, &mut with.macros);
+        with.taps.retain(|tap| !self.taps.iter().any(|t| t.channel == tap.channel));
+        with.taps.append(&mut self.taps);
+        std::mem::swap(&mut self.taps, &mut with.taps);
+        with.spec_links.append(&mut self.spec_links);
+        std::mem::swap(&mut self.spec_links, &mut with.spec_links);
+        std::mem::swap(&mut self.glide_from_any, &mut with.glide_from_any);
+        std::mem::swap(&mut self.buses, &mut with.buses);
     }
 
     /// The keyboard plays `channel`'s sound from its next key on: 0, the
