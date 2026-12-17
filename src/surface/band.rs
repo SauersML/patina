@@ -148,6 +148,8 @@ pub(super) struct Band {
     pub middle: f64,
     pub reach: f64,
     pub bodies: Vec<Body>,
+    /// The beat on which its round is over. What begins later isn't heard.
+    round: f64,
     /// The drums it plays: each one's key, and how high its row lies.
     pub rows: Vec<(f64, f64)>,
     /// The gain, and from which second on.
@@ -164,8 +166,10 @@ pub(super) struct Band {
 pub(super) struct Score {
     pub bands: Vec<Band>,
     pub time: Time,
-    /// The beat on which the last note or part is over.
+    /// The beat on which the last note or part is over, or the round.
     pub end: f64,
+    /// The same with what lies behind the round.
+    pub last: f64,
 }
 
 impl Score {
@@ -176,10 +180,11 @@ impl Score {
         let parts = song.clock.sections.values().map(|span| span.1);
         let steps = hand.steps.iter().filter(|s| s.by != By::Lane && s.end.is_finite());
         let notes = steps.filter(|s| notes_of(s).is_some());
-        let end = notes.map(|s| s.end).chain(parts).fold(4.0, f64::max);
+        let last = notes.map(|s| s.end).chain(parts).fold(4.0, f64::max);
         // (one that goes round is as long as a round)
-        let end = song.clock.round.map_or(end, |round| round.beats);
-        let time = Time::of(song, end);
+        let end = song.clock.round.map_or(last, |round| round.beats);
+        let last = last.max(end);
+        let time = Time::of(song, last);
 
         // When each key of each track is let go
         let mut offs: HashMap<(u16, u8), Vec<f64>> = HashMap::new();
@@ -201,7 +206,7 @@ impl Score {
         bands.retain(|b| !b.bodies.is_empty() || matches!(hand.player(&b.name), Some(By::Keys | By::Drums)));
         bands.reverse();
         bands.iter_mut().for_each(|b| b.flow(&time));
-        Score { bands, time, end }
+        Score { bands, time, end, last }
     }
 }
 
@@ -261,6 +266,7 @@ impl Band {
             middle: 0.0,
             reach: 0.0,
             bodies,
+            round: song.clock.round.map_or(f64::INFINITY, |round| round.beats),
             rows: Vec::new(),
             gain: gain(song, channel),
             far: Vec::new(),
@@ -349,6 +355,11 @@ impl Band {
         self.bodies.iter_mut().for_each(|b| b.chord = chords[&b.step]);
     }
 
+    /// Is a note ever heard? One behind the round's end isn't: it has no copper under it.
+    pub fn hears(&self, b: &Body) -> bool {
+        b.beat < self.round - 1e-3
+    }
+
     /// How loud a note is `t` seconds in, of its own strength.
     pub fn level(&self, b: &Body, t: f64, held: f64) -> f64 {
         match b.tail {
@@ -361,7 +372,7 @@ impl Band {
     pub fn flow(&mut self, time: &Time) {
         let count = time.0.len();
         let (mut power, mut pitch) = (vec![0.0f32; count], vec![0.0f32; count]);
-        for b in &self.bodies {
+        for b in self.bodies.iter().filter(|b| self.hears(b)) {
             let struck = time.secs(b.beat);
             let held = time.secs(b.end) - struck;
             let rings = b.tail.map_or(held + self.envelope.release, |tail| 4.0 * tail as f64);
@@ -497,6 +508,20 @@ mod tests {
 
     fn score(text: &str) -> Score {
         Score::of(&Hand::read(text, None).unwrap(), None, None)
+    }
+
+    /// A line longer than the round: what begins behind its end is there to be seen, and has
+    /// no copper under it.
+    #[test]
+    fn copper_ends_with_the_round() {
+        let score = score("bpm 120\nround 2 bars\ntrack a patch=init\nA3:4 B3:4 [C4 E4]:4\n");
+        let band = &score.bands[0];
+        assert_eq!((score.end, score.last), (8.0, 12.0));
+        let hears: Vec<bool> = band.bodies.iter().map(|b| band.hears(b)).collect();
+        assert_eq!(hears, [true, true, false, false]);
+        for z in [0.0, 1.0] {
+            assert!(band.loud(6.0, z) > 0.1 && band.loud(11.5, z) < 0.01, "{} {}", band.loud(6.0, z), band.loud(11.5, z));
+        }
     }
 
     /// Bands lie as the file has them, from its end to its beginning, and tracks on

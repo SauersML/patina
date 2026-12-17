@@ -129,7 +129,7 @@ reported.
 `round 8 bars` makes a song go round: played live, its first eight bars come again and
 again until you stop it, for an hour after the last change, and what rings at the end
 rings into the next round. A bounce has them once. Notes behind the round aren't heard
-live.
+live, and the window shows them pale.
 
 ## Lanes
 
