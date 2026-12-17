@@ -301,6 +301,20 @@ fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').collect()
 }
 
+/// Which lines of a text became which others: the how-manieth it was and what it said, where the
+/// new one begins, and what that says.
+pub(super) fn turned<'a>(old: &'a str, new: &'a str) -> Vec<(usize, &'a str, usize, &'a str)> {
+    let (a, b) = (lines(old), lines(new));
+    let mut all = Vec::new();
+    for (x, y) in compare(&a, &b) {
+        for (p, q) in paired(&a[x.clone()], &b[y.clone()]) {
+            let (p, q) = (x.start + p, y.start + q);
+            all.push((p, a[p].trim_end_matches(['\n', '\r']), length(&b[..q]), b[q].trim_end_matches(['\n', '\r'])));
+        }
+    }
+    all
+}
+
 /// Which of these lines became which, in their order, so that they have the most words in
 /// common. A line that has less than a third in common with another isn't that one, unless
 /// there are as many as before.
