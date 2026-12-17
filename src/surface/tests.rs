@@ -508,6 +508,45 @@ fn space_plays_from_where_the_pointer_is_and_stops() {
     from(&player, 8.5);
 }
 
+/// With Shift, Space plays only the track under the pointer. While the song plays it
+/// goes on so where it is, and once more brings the others back.
+#[test]
+fn with_shift_one_track_is_heard() {
+    let file = File::new("one-track", SONG);
+    let mut player = Player::new(file.page());
+    let whole = player.view();
+    let at = |lane: usize| pos2(whole.x(13.4), whole.lane_y(lane));
+    player.frame(vec![Event::PointerMoved(at(1))]);
+    player.press(Modifiers::SHIFT, Key::Space);
+    assert_eq!(player.line().chosen(), ["keys"]);
+    assert_eq!(player.line().said().map(|(text, from)| (text, from.is_some())), Some((SONG.to_string(), true)));
+    player.line().say_became(Ok(()));
+    player.page.booth.song_is_at(6.6);
+    player.frame(vec![]);
+
+    // the drums instead, without a stop; and then all of it again
+    player.frame(vec![Event::PointerMoved(at(0))]);
+    for chosen in [&["beat"][..], &[]] {
+        player.press(Modifiers::SHIFT, Key::Space);
+        assert_eq!(player.line().chosen(), chosen);
+        assert_eq!(player.line().said(), Some((SONG.to_string(), None)));
+        player.line().say_became(Ok(()));
+        player.frame(vec![]);
+    }
+
+    // Space stops it, and then plays everything
+    player.press(Modifiers::SHIFT, Key::Space);
+    assert!(player.line().said().is_some() && player.line().chosen() == ["beat"]);
+    player.line().say_became(Ok(()));
+    player.frame(vec![]);
+    player.press(Modifiers::NONE, Key::Space);
+    assert_eq!(player.line().wished().map(|(_, from)| from), Some(None));
+    player.line().say_became(Ok(()));
+    player.frame(vec![]);
+    player.press(Modifiers::NONE, Key::Space);
+    assert!(player.line().said().is_some() && player.line().chosen().is_empty());
+}
+
 /// One note is a surface too, and beside it there is nothing to take.
 #[test]
 fn a_song_of_one_note_can_be_looked_at() {
