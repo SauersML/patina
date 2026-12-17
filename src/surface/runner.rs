@@ -6,10 +6,11 @@
 // in another order than it was sent.
 
 use super::band::Score;
+use super::others::named;
 use super::{same_tracks, sentence, sign, Sign};
 use crate::hand::{put, Also, Edit, Hand, Moved, Splice};
 use crate::live::house::House;
-use crate::live::{called, Aside, Change, Refused};
+use crate::live::{Aside, Change, Refused};
 use crate::song::places::Step;
 use eframe::egui;
 use parking_lot::Mutex;
@@ -64,6 +65,9 @@ pub(super) struct Came {
     pub torn: Option<usize>,
     /// The hand's own errand: what is there to say about it, or why it was not done.
     pub said: Option<Result<Option<String>, String>>,
+    /// It was to take my last change back, and that can't be: who has changed it since, and
+    /// where it is.
+    pub stays: Option<(String, Range<usize>)>,
     /// It was about the note that the hand let go of.
     pub landed: bool,
 }
@@ -181,7 +185,7 @@ impl Legs {
     fn run(&mut self, errand: Errand) -> Came {
         let why = |refused: Refused| refused.to_string();
         let landed = matches!(errand, Errand::Edit { .. });
-        let mut read = None;
+        let (mut read, mut stays) = (None, None);
         let said = match errand {
             Errand::Look => None,
             Errand::Edit { of, step, edit } => Some(self.edit(&of, step, edit, &mut read)),
@@ -192,6 +196,10 @@ impl Legs {
                     Ok(None)
                 }
                 Err(Refused::Nothing) => Ok(None),
+                Err(Refused::Changed(by, at)) => {
+                    stays = Some((by, at));
+                    Ok(None)
+                }
                 Err(refused) => Err(why(refused)),
             }),
             Errand::Redo => Some(match self.undone.pop() {
@@ -201,7 +209,7 @@ impl Legs {
             Errand::TakeBack(edit) => Some(self.house.take_back(edit).map(|_| None).map_err(why)),
             Errand::Again(edit) => Some(self.house.again(edit).map(|_| None).map_err(why)),
         };
-        Came { said, landed, ..self.look(read) }
+        Came { said, landed, stays, ..self.look(read) }
     }
 
     /// Change a step as it was in this version. `read` gets the song with that change.
@@ -256,6 +264,7 @@ impl Legs {
             broken: broken.or(news.trouble.map(|why| sentence(&why))),
             torn: None,
             said: None,
+            stays: None,
             landed: false,
         };
         match hand {
@@ -275,8 +284,8 @@ impl Legs {
             Err(why) => {
                 let who = news.changes.iter().rev().find(|change| !change.yours).or(news.changes.last());
                 came.torn = who.map(|change| change.edit);
-                let who = who.map_or("Somebody", |change| called(&change.who));
-                came.broken = Some(format!("{who} wrote something that can't be read together with the rest: {why}"));
+                let who = who.map_or("Somebody".to_string(), |change| named(&change.who));
+                came.broken = Some(format!("{who} wrote something that can't be read with the rest. Enter takes it back. ({why})"));
             }
         }
         came.aside.clone_from(&self.aside);

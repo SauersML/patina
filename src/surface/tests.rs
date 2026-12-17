@@ -651,10 +651,35 @@ fn of_two_who_take_one_note_the_first_has_it() {
     assert_eq!(file.text(), theirs);
     let [aside] = &player.page.aside[..] else { panic!("{:?}", player.page.aside) };
     assert_eq!((aside.wanted.as_str(), &theirs[aside.at.clone()]), ("G4", "B4"));
-    let edit = aside.edit;
-    player.page.again(edit);
-    player.look();
+    let says = "The file was first. Enter puts yours there.";
+    let words = player.find(says).expect("nothing says so");
+    assert!(words.distance(at) < 160.0, "{words:?}, and the note is at {at:?}");
+    player.press(Modifiers::NONE, Key::Enter);
     assert_eq!(file.text(), SONG.replace("A4:1", "G4:1"));
+    assert_eq!(player.find(says), None);
+}
+
+/// What somebody has changed since stays when one goes back, and that is said once, at its
+/// note. Then it is the change before.
+#[test]
+fn going_back_leaves_what_others_have_changed_since() {
+    let file = File::new("since", SONG);
+    let mut player = Player::new(&file);
+    let at = player.note(4.0, 60.0).center();
+    let up = player.up(2.0);
+    player.drag(at, up);
+    let at = player.note(18.0, 69.0).center();
+    player.drag(at, up);
+    let theirs = file.text().replace("B4:1", "C5:1");
+    file.write(&theirs);
+    player.look();
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), theirs);
+    let words = player.find("The file has changed this since. Cmd-Z again for the one before.").expect("nothing says so");
+    assert!(words.distance(at) < 160.0, "{words:?}, and the note is at {at:?}");
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), theirs.replace("(D4:1", "(C4:1"));
+    assert_eq!(player.find("has changed this since"), None);
 }
 
 /// Somebody comes in by the song's door, while the hand holds a note: what they do is
@@ -762,10 +787,9 @@ fn what_cannot_be_read_together_is_nobodys_loss() {
     let torn = player.page.house.edit(whole.number, &[splice(at, "section B 16..20", "section B 16..x")]).unwrap();
     player.until("the last of the two", |page| page.torn.is_some());
     assert_eq!((player.page.torn, player.page.hand.text.as_str()), (torn, SONG));
-    assert!(player.find("can't be read together with the rest").is_some());
+    assert!(player.find("can't be read with the rest. Enter takes it back.").is_some());
     assert_eq!(player.line().said(), None);
-    player.page.take_back(torn.unwrap());
-    player.look();
+    player.press(Modifiers::NONE, Key::Enter);
     assert_eq!((player.page.torn, player.page.broken.clone(), file.text()), (None, None, SONG.to_string()));
 }
 
