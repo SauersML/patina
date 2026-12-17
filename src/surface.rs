@@ -14,8 +14,8 @@
 //   a rest, to the right                 a new note, as long as one pulls
 //   a band by its upper edge             how loud its track is
 //   Space                                plays from where the pointer is, and stops
-//   Shift-Space                          only the track there; while it plays, at once
 //                                        (until then the song stands still)
+//   Shift-Space                          only the track there; while it plays, at once
 //   Cmd-Z                                takes your own last change back
 //
 // What stands here is the song's text (hand.rs), and nothing is kept beside it. A

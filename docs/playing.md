@@ -51,6 +51,19 @@ reported there too, and the song plays on as it was.
 - **Once the song is over**, a change is heard the next time you play it.
 - Only the song's own file is watched, not its patches and recordings. Not together with `--osc`.
 
+## The whole song as one picture
+
+`patina x.song --surface` shows all of a song at once: time goes to the right, each track
+is a band, and its notes lie on it, the thicker the louder. It is silent until you press
+Space, which plays from where the pointer is, and stops; with Shift only the track under
+the pointer is heard. Go closer with the wheel or two fingers and pull a note: up or down
+for its pitch, sideways for its time, its right end for its length, its upper edge for how
+hard it is struck. In a rest, pull to the right for a new one. Every change goes straight
+into the file, so there is nothing to save; Cmd-Z (Ctrl-Z on Windows and Linux) takes your
+last one back, and what somebody else saves in the file appears here too.
+
+Tracks that are sung aren't shown yet. Not together with `--osc`.
+
 ## MIDI
 
 Every knob answers to a controller, scaled like the knob on the screen. A MIDI file is

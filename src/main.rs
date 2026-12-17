@@ -825,6 +825,9 @@ USAGE:
                                              same beat, whenever the file is saved
                                              (the song's own file, not its patches
                                              and recordings)
+    patina <song> --surface                  the whole song as one picture: pull its
+                                             notes with the mouse, straight into the
+                                             file (docs/playing.md)
     patina --play <tune.mid> --patch <NAME>  play a MIDI file on a patch, aurora say
     patina --play <song> --keys <TRACK>      ... and play the sound of one of its
                                              tracks on the keyboard, or over MIDI
