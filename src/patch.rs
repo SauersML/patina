@@ -163,33 +163,46 @@ pub const DIR: &str = "patches";
 /// the player's Music folder, which gets its Patina folder with the first one.
 pub fn dir() -> PathBuf {
     let here = std::env::current_dir().unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    dir_from(cfg!(target_os = "macos"), &here, home)
+    dir_from(&here, in_music())
 }
 
-fn dir_from(mac: bool, here: &Path, home: Option<PathBuf>) -> PathBuf {
-    match home {
-        Some(home) if mac && here == Path::new("/") => home.join("Music/Patina").join(DIR),
-        _ => PathBuf::from(DIR),
-    }
+/// Where a Mac app opened from the Finder keeps its patches.
+fn in_music() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|_| cfg!(target_os = "macos"))?;
+    Some(Path::new(&home).join("Music/Patina").join(DIR))
+}
+
+fn dir_from(here: &Path, in_music: Option<PathBuf>) -> PathBuf {
+    in_music.filter(|_| here == Path::new("/")).unwrap_or_else(|| PathBuf::from(DIR))
 }
 
 /// The text of the patch or synth a song calls `name`: in `patches` next to the
 /// song (`beside` is the song's folder), right next to it, in `dir()`, or else
-/// the one built in.
+/// the one built in. A name that is nowhere there may be a sound that somebody
+/// saved in the Mac app, and the song is played from a terminal. (That comes
+/// last, so that every song keeps the sounds it has.)
 pub(crate) fn find(name: &str, beside: Option<&Path>) -> Result<String, String> {
-    find_from(name, beside, &dir())
+    find_from(name, beside, &dir(), in_music().as_deref())
 }
 
-fn find_from(name: &str, beside: Option<&Path>, dir: &Path) -> Result<String, String> {
+fn find_from(name: &str, beside: Option<&Path>, dir: &Path, in_music: Option<&Path>) -> Result<String, String> {
     let beside = beside.into_iter().flat_map(|song| [song.join(DIR), song.to_path_buf()]);
     let file = format!("{name}.patch");
+    let read = |path: PathBuf| std::fs::read_to_string(&path).map_err(|e| format!("patch '{}': {e}", path.display()));
     if let Some(path) = beside.chain([dir.to_path_buf()]).map(|d| d.join(&file)).find(|p| p.exists()) {
-        return std::fs::read_to_string(&path).map_err(|e| format!("patch '{}': {e}", path.display()));
+        return read(path);
     }
-    BUILT_IN.iter().find(|(n, _)| *n == name).map(|(_, text)| text.to_string()).ok_or_else(|| {
-        format!("patch '{name}': there is no {file} next to the song or in {}, and none built in", dir.display())
-    })
+    if let Some((_, text)) = BUILT_IN.iter().find(|(n, _)| *n == name) {
+        return Ok(text.to_string());
+    }
+    if let Some(path) = in_music.map(|d| d.join(&file)).filter(|p| p.exists()) {
+        return read(path);
+    }
+    let mut places = dir.display().to_string();
+    if let Some(more) = in_music.filter(|more| *more != dir) {
+        places += &format!(" or {}", more.display());
+    }
+    Err(format!("patch '{name}': there is no {file} next to the song or in {places}, and none built in"))
 }
 
 /// Save the current sound to `dir`/user-N.patch, N = first free slot.
@@ -240,13 +253,14 @@ mod tests {
 
     #[test]
     fn an_app_from_the_finder_keeps_its_patches_in_the_music_folder() {
-        let home = || Some(PathBuf::from("/Users/me"));
+        let music = || Some(PathBuf::from("/Users/me/Music/Patina/patches"));
         let root = Path::new("/");
-        assert_eq!(dir_from(true, root, home()), Path::new("/Users/me/Music/Patina/patches"));
+        assert_eq!(dir_from(root, music()), music().unwrap());
         // From a terminal, on another system or without a home: where it was
-        assert_eq!(dir_from(true, Path::new("/Users/me/patina"), home()), Path::new(DIR));
-        assert_eq!(dir_from(false, root, home()), Path::new(DIR));
-        assert_eq!(dir_from(true, root, None), Path::new(DIR));
+        assert_eq!(dir_from(Path::new("/Users/me/patina"), music()), Path::new(DIR));
+        assert_eq!(dir_from(root, None), Path::new(DIR));
+        let there = in_music().is_some_and(|dir| dir.ends_with("Music/Patina/patches"));
+        assert_eq!(there, cfg!(target_os = "macos") && std::env::var_os("HOME").is_some());
     }
 
     #[test]
@@ -265,19 +279,40 @@ mod tests {
         let (song, start) = (root.join("song"), root.join("start"));
         std::fs::create_dir_all(song.join(DIR)).unwrap();
         std::fs::create_dir_all(&start).unwrap();
-        let sunbass = || find_from("sunbass", Some(&song), &start).unwrap();
+        let sunbass = || find_from("sunbass", Some(&song), &start, None).unwrap();
         let built_in = BUILT_IN.iter().find(|(n, _)| *n == "sunbass").unwrap().1;
         assert_eq!(sunbass(), built_in, "a folder without patches");
         for (dir, text) in [(start.clone(), "cutoff 1\n"), (song.clone(), "cutoff 2\n"), (song.join(DIR), "cutoff 3\n")] {
             std::fs::write(dir.join("sunbass.patch"), text).unwrap();
             assert_eq!(sunbass(), text);
         }
-        assert_eq!(find_from("sunbass", None, &start).unwrap(), "cutoff 1\n", "a song without a file");
-        let e = find_from("sunbas", Some(&song), &start).unwrap_err();
+        assert_eq!(find_from("sunbass", None, &start, None).unwrap(), "cutoff 1\n", "a song without a file");
+        let e = find_from("sunbas", Some(&song), &start, None).unwrap_err();
         assert!(e.contains("sunbas.patch"), "{e}");
         // One that is there and can't be read is said, not passed over
         std::fs::write(song.join(DIR).join("aurora.patch"), [0xff, 0xfe]).unwrap();
-        assert!(find_from("aurora", Some(&song), &start).is_err());
+        assert!(find_from("aurora", Some(&song), &start, None).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The window of the Mac app saves in the Music folder. A song that names such a sound
+    /// finds it from everywhere, and no song that has its sounds gets others.
+    #[test]
+    fn a_song_finds_what_the_mac_app_saved() {
+        let root = std::env::temp_dir().join(format!("patina-find-saved-{}", std::process::id()));
+        let (start, music) = (root.join("start"), root.join("music"));
+        std::fs::create_dir_all(&start).unwrap();
+        let look = |name: &str| find_from(name, None, &start, Some(&music));
+        let e = look("user-1").unwrap_err();
+        assert!(e.contains("start or ") && e.contains("music, and none"), "{e}");
+
+        let name = save_user_text(&music, "cutoff 4\n").unwrap();
+        assert_eq!(look(&name).unwrap(), "cutoff 4\n");
+        std::fs::write(music.join("sunbass.patch"), "cutoff 5\n").unwrap();
+        let built_in = BUILT_IN.iter().find(|(n, _)| *n == "sunbass").unwrap().1;
+        assert_eq!(look("sunbass").unwrap(), built_in, "a song gets another sound than before");
+        std::fs::write(start.join("user-1.patch"), "cutoff 6\n").unwrap();
+        assert_eq!(look("user-1").unwrap(), "cutoff 6\n");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
