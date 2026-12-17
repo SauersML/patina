@@ -464,6 +464,38 @@ fn what_was_set_aside_and_is_saved_again_is_made_again() {
     assert_eq!(song.text(), "bpm 120\ntrack bass\nB3:1 F4\nR:2\n");
 }
 
+/// A save is in, until somebody is heard who was earlier at one of its places. Then it goes
+/// with whoever wrote it as if it had been set aside at once.
+#[test]
+fn what_is_set_aside_later_is_nobodys_beginning_either() {
+    let text = "bpm 120\ntrack bass\nC4:1 D4 E4 F4\nG4:1 A4 B4 C5\nR:4\n";
+    let with = |first: &str| text.replace("D4", first).replace("A4", "A3").replace("R:4\n", "R:4\nC3:4\n");
+    let begin = || {
+        let mut room = Room::new(vec![open("a.1", text), open("b.1", text)], 1);
+        change(&mut room.songs[0], "D4", "D5");
+        room.songs[1].outside(&with("D3")).unwrap().unwrap();
+        assert_eq!(room.songs[1].text(), with("D3"));
+        assert_eq!(room.songs[1].save(), None);
+        room.meet();
+        assert_eq!((room.text(), room.songs[1].aside().len()), (text.replace("D4", "D5").as_str(), 1));
+        assert!(room.songs[1].save().is_some());
+        room
+    };
+    // They have read the D5, or put back the D4: the other two are in
+    for first in ["D5", "D4"] {
+        let mut room = begin();
+        room.songs[1].outside(&with(first)).unwrap().unwrap();
+        room.meet();
+        assert_eq!((room.text(), room.songs[1].aside().len()), (with("D5").as_str(), 1), "{first}");
+    }
+    // They haven't read it, and write something else: that is in, and the rest still waits
+    let mut room = begin();
+    room.songs[1].outside(&with("D3").replace("B4", "B5")).unwrap().unwrap();
+    room.meet();
+    let end = text.replace("D4", "D5").replace("B4", "B5");
+    assert_eq!((room.text(), room.songs[1].aside().len()), (end.as_str(), 1));
+}
+
 /// Three places in one save, and one of them was just taken, so none of them is in. What
 /// they save next is one change to what they had read, however much of the first is in it.
 #[test]
