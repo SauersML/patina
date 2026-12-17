@@ -242,3 +242,19 @@ fn what_was_read_can_be_taken_out_after_another_save() {
         }
     }
 }
+
+/// Two change the same note, and lark's has only just come into the file when the other one
+/// is saved there. So they hadn't read it: lark's stands, and theirs lies beside it. If it
+/// has stood there for a while they had, and theirs takes its place.
+#[test]
+fn who_saves_the_same_note_at_once_has_not_read_the_new_one() {
+    for (new, says, aside) in [(2, "E4", 1), (usize::MAX, "G4", 0)] {
+        let mut song = Song::open("file.aaaaa", SONG).unwrap();
+        let splice = crate::hand::Splice { at: 0, old: SONG.to_string(), new: SONG.replace("C4", "E4") };
+        song.edit(song.version(), &[splice]).unwrap().unwrap();
+        song.save().unwrap();
+        song.is_new_from(new);
+        song.outside(&SONG.replace("C4", "G4")).unwrap();
+        assert_eq!((song.text(), song.aside().len()), (&SONG.replace("C4", says)[..], aside));
+    }
+}
