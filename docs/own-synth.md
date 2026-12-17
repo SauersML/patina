@@ -32,6 +32,20 @@ Numbers take units: `9ms 2s 800hz 2khz -6db 7st 10ct`. All the arithmetic and fu
 
 `harmonics(pitch, how loud)` stacks sines and asks your formula how loud each one is: `k` is its number, `f` its frequency. `1/k` is a saw, `k % 2 / k` a square, `exp(-((f - 700hz)/200hz)^2)` a bump at 700 Hz, and since the formula can move, so can any filter you can think of. The whole keeps the strength of one sine. A third word scatters where the sines start (0..1).
 
+**A beat that is in tune.** `strokes(4hz, pitch)` strikes four times a second and tells you how often `pitch` has swung since the last stroke. A stroke only falls where a swing begins, so `sine` of it is a drum in tune, and however close the strokes come they add up instead of cutting each other off. Under 16 a second they keep time; faster ones each wait the same whole number of swings, which makes them an undertone of the key (its octave below, then the fifth under that, ...); as many a second as the pitch has swings, they are the note.
+
+```song
+bpm 110
+synth roll                    # a drum roll that ends as its own bass note
+  n   = strokes(path(p, 3hz, 60hz), pitch)
+  out = sine(n + 2*(1 - exp(-n/0.6)))*exp(-n/pitch/150ms) | drive(2)
+
+track low synth=roll
+A1:8
+```
+
+`synth=undertow` is such a drum, ready to play: hold a key, and its strokes get faster until they are the note. `speed` is how many a second (a lane from 3 to 60 goes all the way), `rush` how long a held key takes to get there by itself (0: it stays at `speed`), `bite` how hard the beater is, `ring` how long a stroke sounds. Demo: `songs/undertow.song`.
+
 **What sound goes through.** `x | f(a)` is `f(x, a)`, so a chain reads from left to right:
 
 | | |

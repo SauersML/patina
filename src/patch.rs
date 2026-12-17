@@ -55,7 +55,7 @@ pub const BUILT_IN: &[(&str, &str)] = built_in![
     "riser" "rust-engine" "sea-of-dials" "skynote" "slapbass" "slowkit" "softpad" "storylead"
     "sunbass" "sunbell" "sunlead" "sunpads" "superwall" "syncscream" "tears" "tessera-bass"
     "tessera-bell" "tessera-breath" "tessera-marimba" "tessera-organ" "tessera-reed" "thunder-organ"
-    "tidal" "tidewater" "tungsten" "vellum" "velvet-fracture-voice" "warehouse" "warmcore"
+    "tidal" "tidewater" "tungsten" "undertow" "vellum" "velvet-fracture-voice" "warehouse" "warmcore"
     "warmvoice" "whistle" "wurly"
 ];
 

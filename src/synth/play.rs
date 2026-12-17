@@ -581,6 +581,7 @@ fn run(line: &Line, code: &Code, desk: &mut Desk, note: &[[f32; 2]], now: &Now, 
                 let times = [x.last(), y.last(), z.last(), w.last()].map(|v| v as f64);
                 envelope(&mut m.cells[cell..cell + 2], times, now, out);
             }
+            Op::Strokes => strokes(&mut m.cells[cell..cell + 2], x, y, now, out),
             Op::Swap => map(out, shelf.get(line.args[0], 1 - ear), |x| x),
             op => pure(op, out, x, y, z),
         }
@@ -755,6 +756,35 @@ fn ladder(s: &mut [f64], x: In, hz: In, res: In, dt: f64, g: &mut [f32], out: &m
         }
         *o = u as f32;
     }
+}
+
+/// Strokes a second below which they keep time, and above which each waits
+/// the same number of swings, so that together they are a tone.
+const IN_TIME_HZ: f64 = 16.0;
+
+/// A beat whose every stroke falls where a swing of `pitch` begins: how many
+/// swings ago the last one was. What is made of it (`sine` of it is a drum in
+/// tune) starts each stroke where the one before crosses zero, so strokes
+/// add up however close they come, and as fast as the pitch they are a note.
+fn strokes(s: &mut [f64], rate: In, hz: In, now: &Now, out: &mut [f32]) {
+    if now.first {
+        s.fill(0.0);
+    }
+    // swings since the last stroke, and how much of the way to the next is done
+    let (mut swings, mut way) = (s[0], s[1]);
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = swings as f32;
+        let (rate, hz) = (rate.at(i).max(0.0) as f64, hz.at(i).max(0.0) as f64);
+        let before = swings.floor();
+        swings += hz * now.dt;
+        way += rate * now.dt;
+        // (the swing that begins nearest to the stroke's own moment)
+        if swings.floor() > before && way * hz >= hz - 0.5 * rate {
+            swings -= swings.floor();
+            way = if rate < IN_TIME_HZ { (way - 1.0).clamp(-0.5, 0.5) } else { 0.0 };
+        }
+    }
+    (s[0], s[1]) = (swings, way);
 }
 
 fn delay(cell: &mut f64, tank: &mut [f32], x: In, time: In, back: f32, now: &Now, out: &mut [f32]) {
