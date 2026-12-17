@@ -286,6 +286,21 @@ fn an_empty_file_takes_the_song_from_nobody() {
     wait("an empty song", || house.news(0).text.is_empty());
 }
 
+/// The same if it is emptied just after a save that nobody could read, and before anyone
+/// has been told of that one.
+#[test]
+fn a_file_emptied_after_a_save_that_cannot_be_read_gets_the_song_back() {
+    for ms in [100, 150, 200] {
+        let file = File::new("emptied", BASS);
+        let house = House::open(&file.path(), None).unwrap();
+        file.save(&BASS.replace("D4", "what"));
+        std::thread::sleep(Duration::from_millis(ms));
+        file.save("");
+        wait("the song in its file again", || file.text() == BASS);
+        assert_eq!((house.news(0).text.as_str(), house.news(0).broken), (BASS, None), "{ms} ms");
+    }
+}
+
 /// Alone in a song, one save is enough for another one. With somebody else in it the
 /// first is set aside, whole, and the song's file and theirs stay as they are.
 #[test]

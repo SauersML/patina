@@ -45,8 +45,10 @@ pub(super) struct Sheet {
     moved: bool,
     /// It is empty, and nobody has been told yet.
     blank: bool,
-    /// What it said last, whoever wrote it.
-    says: String,
+    /// What it said last, whoever wrote it. None: what it says is news, whatever it is.
+    says: Option<String>,
+    /// It's no text, and `look` has said so.
+    odd: bool,
     /// What stood in its place before, the oldest first.
     were: Vec<Before>,
     /// The number of the last of them.
@@ -293,10 +295,11 @@ impl Sheet {
         Ok((Self::with(path, seen, text.clone()), text))
     }
 
-    fn with(path: &Path, seen: Stamp, says: String) -> Self {
+    fn with(path: &Path, seen: Stamp, text: String) -> Self {
         let (path, since, were, told) = (path.to_path_buf(), Instant::now(), Vec::new(), PathBuf::new());
         let (sure, moved, blank, gone, half) = (false, false, false, false, false);
-        Self { path, seen, since, sure, moved, blank, says, were, number: 0, told, gone, half, stuck: None }
+        let (says, odd) = (Some(text), false);
+        Self { path, seen, since, sure, moved, blank, says, odd, were, number: 0, told, gone, half, stuck: None }
     }
 
     /// A new one with this text. A file that is there already stays as it is.
@@ -311,8 +314,12 @@ impl Sheet {
 
     /// What it says is news, though it has been read.
     pub fn unread(&mut self) {
-        self.says.clear();
-        self.sure = false;
+        (self.says, self.odd, self.sure) = (None, false, false);
+    }
+
+    /// The hash of what it said last. (0: it hasn't been read)
+    fn stood(&self) -> u64 {
+        self.says.as_ref().map_or(0, |says| hash(says.as_bytes()))
     }
 
     /// Whoever had the file before may not have come to all that was written there.
@@ -489,18 +496,20 @@ impl Sheet {
         // (an editor may be putting a new file in its place just now)
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::InvalidData && !self.says.is_empty() => {
-                self.says.clear();
+            Err(e) if e.kind() == io::ErrorKind::InvalidData && !self.odd => {
+                (self.says, self.odd) = (None, true);
                 return Some((Err("this is no text".to_string()), None));
             }
             Err(_) => return None,
         };
+        self.odd = false;
         // (one that is empty has only just been opened to be written)
-        self.blank = text != self.says && text.trim().is_empty() && !self.sure;
-        if text == self.says || self.blank {
+        let is_news = self.says.as_ref() != Some(&text);
+        self.blank = is_news && text.trim().is_empty() && !self.sure;
+        if !is_news || self.blank {
             return None;
         }
-        self.says.clone_from(&text);
+        self.says = Some(text.clone());
         Some((Ok(text), None))
     }
 
@@ -520,7 +529,7 @@ impl Sheet {
     /// What was found to have stood there before can't be read. So it has to stand
     /// there again, for its writer to mend. False: somebody has written since.
     pub fn put_back(&mut self, text: &str) -> bool {
-        let [ours, back] = [&self.says, text].map(|text| hash(text.as_bytes()));
+        let (ours, back) = (self.stood(), hash(text.as_bytes()));
         let is_ours = std::fs::read(&self.path).is_ok_and(|now| hash(&now) == ours);
         let is_back = is_ours && matches!(self.put(text), Ok(true));
         if is_back {
@@ -546,15 +555,14 @@ impl Sheet {
 
     /// What the file is called once it has given its place to one with this text.
     fn was(&mut self, path: &Path, new: &str) -> PathBuf {
-        let [stood, new] = [&self.says, new].map(|text| hash(text.as_bytes()));
-        let (number, was) = was(path, self.number, stood, new);
+        let (number, was) = was(path, self.number, self.stood(), hash(new.as_bytes()));
         self.number = number;
         was
     }
 
     /// The file is here now, and one with the text `new` has its place.
     fn gave_way(&mut self, was: PathBuf, new: &str, since: Instant) {
-        let [stood, new] = [&self.says, new].map(|text| hash(text.as_bytes()));
+        let (stood, new) = (self.stood(), hash(new.as_bytes()));
         // (first the time, then the text: what comes in between is seen later)
         let seen = stamp(&was.to_string_lossy());
         let news = !std::fs::read(&was).is_ok_and(|text| hash(&text) == stood);
@@ -585,7 +593,7 @@ impl Sheet {
             match change_places(&new, &path, &was, &half) {
                 // (this disk can't: a save in the same instant as ours can be lost)
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                    if std::fs::read(&path)? != self.says.as_bytes() {
+                    if hash(&std::fs::read(&path)?) != self.stood() {
                         return Ok(false);
                     }
                     std::fs::rename(&new, &path).map(|()| true)
@@ -606,7 +614,7 @@ impl Sheet {
         }
         self.half = half.get();
         if matches!(done, Ok(true)) {
-            self.says = text.to_string();
+            self.says = Some(text.to_string());
             (self.seen, self.since, self.sure) = (stamp(&self.path.to_string_lossy()), Instant::now(), false);
         } else {
             self.sure = false;
