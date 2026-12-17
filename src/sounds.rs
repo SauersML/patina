@@ -153,6 +153,6 @@ mod tests {
         std::fs::write(&json, "mine").unwrap();
         assert!(write(path).unwrap_err().contains("isn't empty"));
         assert_eq!(std::fs::read_to_string(&json).unwrap(), "mine");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
