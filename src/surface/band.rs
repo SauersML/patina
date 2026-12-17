@@ -137,6 +137,8 @@ pub(super) struct Band {
     pub middle: f64,
     pub reach: f64,
     pub bodies: Vec<Body>,
+    /// The drums it plays: each one's key, and how high its row lies.
+    pub rows: Vec<(f64, f64)>,
     /// The gain, and from which second on.
     gain: Vec<(f64, f32)>,
     /// How loud it is, seen from afar and close up, and how high.
@@ -234,6 +236,7 @@ impl Band {
             middle: 0.0,
             reach: 0.0,
             bodies,
+            rows: Vec::new(),
             gain: gain(song, channel),
             far: Vec::new(),
             near: Vec::new(),
@@ -253,9 +256,10 @@ impl Band {
             keys.dedup();
             let most = keys.len().max(2) as f64 - 1.0;
             let apart = DRUM_ROW.min(DRUM_ROWS / most);
+            let high = |row: usize| (row as f64 - 0.5 * (keys.len() as f64 - 1.0)) * apart;
+            self.rows = keys.iter().enumerate().map(|(row, key)| (*key, high(row))).collect();
             for b in &mut self.bodies {
-                let row = keys.iter().position(|k| Some(*k) == b.key).unwrap_or(0) as f64;
-                b.high = (row - 0.5 * (keys.len() as f64 - 1.0)) * apart;
+                b.high = self.rows.iter().find(|row| Some(row.0) == b.key).map_or(0.0, |row| row.1);
             }
             self.middle = 0.0;
         } else {
@@ -275,15 +279,15 @@ impl Band {
     /// The key that lies so high, and how high that is. A drum machine has only the
     /// drums it plays, and a guitar's keys are not known.
     pub fn key_at(&self, high: f64) -> Option<(f64, f64)> {
-        let keys = self.bodies.iter().filter_map(|b| Some((b.key?, b.high)));
-        let near = keys.min_by(|a, b| (a.1 - high).abs().total_cmp(&(b.1 - high).abs()))?;
+        if self.drums {
+            return self.rows.iter().copied().min_by(|a, b| (a.1 - high).abs().total_cmp(&(b.1 - high).abs()));
+        }
         let key = high.round().clamp(0.0, 127.0);
-        Some(if self.drums { near } else { (key, key) })
+        self.bodies.iter().any(|b| b.key.is_some()).then_some((key, key))
     }
 
-    /// What a note is called, if it has a name.
-    pub fn name_of(&self, b: &Body) -> Option<String> {
-        let key = b.key?;
+    /// What a key is called here, if it has a name.
+    pub fn name_of(&self, key: f64) -> Option<String> {
         if !self.drums {
             return Some(notes::name_of(100.0 * key));
         }
@@ -413,7 +417,7 @@ fn gain(song: &Song, of: u16) -> Vec<(f64, f32)> {
 }
 
 /// The largest value within `wide` places on either side.
-fn loudest(of: &[f32], wide: usize) -> Vec<f32> {
+pub(super) fn loudest(of: &[f32], wide: usize) -> Vec<f32> {
     let mut best: VecDeque<usize> = VecDeque::new();
     let mut out = Vec::with_capacity(of.len());
     for i in 0..of.len() + wide {
@@ -435,7 +439,7 @@ fn loudest(of: &[f32], wide: usize) -> Vec<f32> {
 }
 
 /// Smooth over `sigma` places: three boxes one after the other are nearly a bell.
-fn blur(mut of: Vec<f32>, sigma: f64) -> Vec<f32> {
+pub(super) fn blur(mut of: Vec<f32>, sigma: f64) -> Vec<f32> {
     let half = (0.5 * ((4.0 * sigma * sigma + 1.0).sqrt() - 1.0)).round() as usize;
     let last = of.len().saturating_sub(1);
     for _ in 0..3 {

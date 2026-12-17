@@ -39,7 +39,7 @@ use eframe::egui::{
     self, pos2, vec2, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Mesh, Modifiers, Painter, Pos2, Rect, Sense, Shape,
     Stroke, TextureId,
 };
-use paint::{blend, Lamp, Light, View, BLUE, BRASS, LEFT, OVER, REST, SOUND, UNDER};
+use paint::{blend, Edges, Lamp, Light, View, BLUE, BRASS, LEFT, OVER, REST, SOUND, UNDER};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -73,8 +73,11 @@ const COLD_S: f32 = 60.0;
 const COOLS_EVERY: Duration = Duration::from_millis(100);
 /// A hit is over before one sees it, so it shines so long at least.
 const SHINE_S: f64 = 0.1;
-/// A note is so thick when its name is on it.
+/// A note is so thick when its name is on it, and so thick when it begins to show.
 const NAMED: f32 = 18.0;
+const HINTED: f32 = 14.0;
+/// So wide are the names of a drum machine's rows at the left edge.
+const ROW_NAMES: f32 = 46.0;
 /// Bars this far apart have a line, and beats this far apart count for Space.
 const BAR_SEEN: f32 = 64.0;
 const BEAT_SEEN: f64 = 64.0;
@@ -158,6 +161,13 @@ impl Glow {
     fn left(&self, third: f32) -> f32 {
         (-1.1 * self.age / third).exp()
     }
+}
+
+/// The bands as they were painted, and the edges of those in view.
+struct Copper {
+    of: View,
+    mesh: Arc<Mesh>,
+    edges: Vec<Option<Edges>>,
 }
 
 /// When the notes were painted, and whether one of them was still changing its colour.
@@ -258,7 +268,7 @@ pub struct Page {
     played: Option<f64>,
     /// The copper and the notes on it, while nothing about them moves, and what they
     /// were painted for.
-    copper: Option<(View, Arc<Mesh>)>,
+    copper: Option<Copper>,
     notes: Option<(View, Arc<Mesh>, Paint)>,
 }
 
@@ -675,8 +685,11 @@ impl Page {
     /// The band whose upper edge is there, if it is thick enough to be taken by it.
     fn edge_at(&self, view: &View, at: Pos2) -> Option<usize> {
         let lane = view.lane_at(at.y, &self.score);
-        let (middle, half) = view.band(self.score.bands.get(lane)?, lane, view.beat(at.x));
-        (half >= EDGE_OF && (middle - half - at.y).abs() < EDGE).then_some(lane)
+        let own = || Some(Edges::of(view, self.score.bands.get(lane)?, lane).at(view, at.x));
+        let known = self.copper.as_ref().filter(|copper| copper.of == *view);
+        let known = known.and_then(|copper| Some(copper.edges.get(lane)?.as_ref()?.at(view, at.x)));
+        let [top, bottom] = known.or_else(own)?;
+        (bottom - top >= 2.0 * EDGE_OF && (top - at.y).abs() < EDGE).then_some(lane)
     }
 
     /// The hand is at `at` now.
@@ -722,7 +735,8 @@ impl Page {
                 (beats > 0.0).then_some(Edit::Note { after, beats: beats.min(most), key, level: None })
             }
             Pull::Track => {
-                let half = view.band(band, drag.lane, view.beat(drag.from.x)).1;
+                let [top, bottom] = Edges::of(view, band, drag.lane).at(view, drag.from.x);
+                let half = 0.5 * (bottom - top);
                 let was = self.hand.level(self.hand.steps[drag.was.step].part).unwrap_or(1.0);
                 let to = (was * (half - way.y).max(0.0) / half).min(4.0);
                 let to = (to * 100.0).round() / 100.0;
@@ -820,20 +834,16 @@ impl Page {
 
         let cooling = self.cool(ui, view);
         let quiet = self.drag.is_none();
-        let known = self.copper.take().filter(|(of, _)| quiet && of == view);
-        let copper = known.map_or_else(|| Arc::new(self.paint_copper(view, &light)), |(_, mesh)| mesh);
+        let known = self.copper.take().filter(|copper| quiet && copper.of == *view);
+        let copper = known.unwrap_or_else(|| self.paint_copper(view, &light));
         let known = self.notes.take().filter(|(of, _, paint)| {
             let dry = !cooling && !paint.cooling;
             quiet && of == view && (dry || paint.at.elapsed() < COOLS_EVERY)
         });
         let fresh = || (Arc::new(self.paint_notes(view, &light)), Paint { at: Instant::now(), cooling });
         let (notes, paint) = known.map_or_else(fresh, |(_, mesh, paint)| (mesh, paint));
-        for mesh in [&copper, &notes] {
+        for mesh in [&copper.mesh, &notes] {
             painter.add(Shape::mesh(Arc::clone(mesh)));
-        }
-        if quiet {
-            self.copper = Some((*view, copper));
-            self.notes = Some((*view, notes, paint));
         }
 
         let mut over = Mesh::default();
@@ -841,7 +851,7 @@ impl Page {
             self.draw_now(&mut over, view, &light, now);
         }
         let front = self.front(view, pointer);
-        if let Some((lane, i)) = front.filter(|_| self.drag.is_none() && view.note >= NAMED) {
+        if let Some((lane, i)) = front.filter(|_| self.drag.is_none() && view.note > HINTED) {
             let band = &self.score.bands[lane];
             let b = &band.bodies[i];
             let sounds = now.is_some_and(|now| self.sounds(b, now));
@@ -850,7 +860,11 @@ impl Page {
         }
         painter.add(Shape::mesh(over));
         self.draw_hand(&painter, view);
-        self.draw_names(&painter, view, front);
+        self.draw_names(&painter, view, front, &copper.edges);
+        if quiet {
+            self.copper = Some(copper);
+            self.notes = Some((*view, notes, paint));
+        }
         if let Some(plate) = plate {
             painter.add(Shape::mesh(paint::upper_edge(plate, view.field)));
         }
@@ -910,6 +924,18 @@ impl Page {
         Some(view.form(band, drag.lane, band.bodies.get(drag.body?)?, &self.score))
     }
 
+    /// A note as it lies on its band. A hit fades before it gets to the names of the
+    /// rows at the left edge.
+    fn form(&self, view: &View, band: &Band, lane: usize, b: &Body) -> paint::Form {
+        let mut form = view.form(band, lane, b, &self.score);
+        if band.drums {
+            let clear = ((form.left() - view.field.left() - ROW_NAMES) / 12.0).clamp(0.0, 1.0);
+            let there = 1.0 - rows_show(view) * (1.0 - clear);
+            form.rows.iter_mut().for_each(|row| row[2] *= there);
+        }
+        form
+    }
+
     fn glow(&self, step: usize) -> Option<Glow> {
         if self.glow.is_empty() {
             return None;
@@ -947,12 +973,15 @@ impl Page {
         })
     }
 
-    fn paint_copper(&self, view: &View, light: &Light) -> Mesh {
+    fn paint_copper(&self, view: &View, light: &Light) -> Copper {
         let mut mesh = Mesh::default();
+        let mut edges: Vec<Option<Edges>> = self.score.bands.iter().map(|_| None).collect();
         for lane in self.lanes(view) {
-            paint::band(&mut mesh, view, light, self.band(lane), lane);
+            let own = Edges::of(view, self.band(lane), lane);
+            paint::band(&mut mesh, view, light, &own, lane);
+            edges[lane] = Some(own);
         }
-        mesh
+        Copper { of: *view, mesh: Arc::new(mesh), edges }
     }
 
     /// The notes. (The one in the hand comes later.)
@@ -963,6 +992,8 @@ impl Page {
         let place = note.map(|drag| self.hand.steps[drag.was.step].place);
         for lane in self.lanes(view) {
             let band = self.band(lane);
+            // (where each drum was drawn last, and how hard it was)
+            let mut last: HashMap<i64, (f32, f32)> = HashMap::new();
             for (i, b) in band.bodies.iter().enumerate() {
                 let (left, right) = (view.x(b.beat), view.x(b.end));
                 if right < view.field.left() - 60.0 || left > view.field.right() || b.end <= b.beat {
@@ -971,14 +1002,23 @@ impl Page {
                 if held.is_some_and(|drag| drag.lane == lane && drag.body == Some(i)) {
                     continue;
                 }
-                let form = view.form(band, lane, b, &self.score);
+                let glow = self.glow(b.step);
+                if let (Some(key), Some(_), None) = (b.key, b.tail, glow) {
+                    // Of hits that lie on one another from afar, one is enough
+                    let last = last.entry(key as i64).or_insert((f32::NEG_INFINITY, 0.0));
+                    if left - last.0 < 1.2 && b.vel <= last.1 {
+                        continue;
+                    }
+                    *last = (left, b.vel);
+                }
+                let form = self.form(view, band, lane, b);
                 let mut metal = self.metal(b.step);
                 // (of a chord pulled higher only the one note moves)
                 let alone = held.filter(|drag| matches!(drag.pull, None | Some(Pull::Pitch)));
                 let moves = alone.map_or(true, |drag| drag.was.note == b.note);
                 if moves && place == Some(self.hand.steps[b.step].place) {
                     metal = blend(REST, BRASS, 0.55); // (it moves along)
-                } else if let Some(glow) = self.glow(b.step) {
+                } else if let Some(glow) = glow {
                     let color = if glow.yours { 0xFFD98A } else { 0x9ADBFF };
                     paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
                 }
@@ -1016,7 +1056,7 @@ impl Page {
         for (lane, band) in self.score.bands.iter().enumerate() {
             let from = band.bodies.partition_point(|b| b.beat < now - 64.0);
             for b in band.bodies[from..].iter().take_while(|b| b.beat <= now).filter(|b| self.sounds(b, now)) {
-                let form = view.form(self.band(lane), lane, b, &self.score);
+                let form = self.form(view, band, lane, b);
                 if form.right() < view.field.left() || form.left() > view.field.right() || self.drag.is_some() {
                     continue;
                 }
@@ -1080,20 +1120,22 @@ impl Page {
     }
 
     /// The names of the tracks, and of the notes that have room for one.
-    fn draw_names(&self, painter: &Painter, view: &View, front: Option<(usize, usize)>) {
+    fn draw_names(&self, painter: &Painter, view: &View, front: Option<(usize, usize)>, edges: &[Option<Edges>]) {
         let field = view.field;
         for lane in self.lanes(view) {
             let band = self.band(lane);
-            let there = band.bodies.iter().enumerate().filter(|(_, b)| b.end > b.beat);
-            let there = there.map(|(i, b)| (i, b, view.around(band, lane, b)));
-            let seen: Vec<(usize, &Body, Rect)> =
-                there.filter(|(.., r)| r.right() > field.left() && r.left() < field.right()).collect();
-            draw_track(painter, view, band, lane, &seen);
-            if view.note < NAMED {
+            draw_track(painter, view, band, lane, edges[lane].as_ref().and_then(Edges::top));
+            if view.note < HINTED {
                 continue;
             }
-            for (i, b, r) in seen.iter().filter(|(.., r)| r.height() >= NAMED) {
-                let Some(name) = band.name_of(b) else { continue };
+            // (a drum's name stands in its row, and on a hit only in front)
+            draw_rows(painter, view, band, lane);
+            let named = |i: usize| !band.drums || front == Some((lane, i));
+            let there = band.bodies.iter().enumerate().filter(|(_, b)| b.end > b.beat);
+            let there = there.filter(|(_, b)| view.x(b.end) > field.left() && view.x(b.beat) < field.right());
+            let seen: Vec<(usize, &Body, Rect)> = there.map(|(i, b)| (i, b, view.around(band, lane, b))).collect();
+            for (i, b, r) in seen.iter().filter(|(i, _, r)| r.height() > HINTED && named(*i)) {
+                let Some(name) = b.key.and_then(|key| band.name_of(key)) else { continue };
                 let (mut size, mut color, mut y) = ((0.62 * r.height()).round().min(21.0), INK, r.center().y);
                 let mut text = painter.layout_no_wrap(name.clone(), FontId::proportional(size), color);
                 let left = if b.tail.is_none() {
@@ -1104,7 +1146,7 @@ impl Page {
                     r.center().x - 0.5 * text.size().x
                 } else {
                     // (most hits are too narrow for their name: it stands over them)
-                    (size, color, y) = (13.0, TXT_LOW, r.top() - 8.0);
+                    (size, color, y) = (14.0, TXT, r.top() - 8.0);
                     text = painter.layout_no_wrap(name, FontId::proportional(size), color);
                     r.center().x - 0.5 * text.size().x
                 };
@@ -1112,8 +1154,11 @@ impl Page {
                 let fits = b.tail.is_some() || letters.right() < r.right() - 4.0;
                 // No name is better than half of one, except in front
                 let free = || seen.iter().all(|(k, _, other)| k == i || !other.intersects(letters));
-                if fits && (front == Some((lane, *i)) || free()) {
-                    painter.galley(pos2(left, y - 0.5 * text.size().y), text, color);
+                let front = front == Some((lane, *i));
+                let shows = if front { 1.0 } else { ((r.height() - HINTED) / (NAMED - HINTED)).min(1.0) };
+                if fits && (front || free()) {
+                    let at = pos2(left, y - 0.5 * text.size().y);
+                    painter.galley_with_override_text_color(at, text, color.gamma_multiply(shows));
                 }
             }
         }
@@ -1174,8 +1219,8 @@ fn spoken(name: &str) -> String {
 }
 
 /// A track's name stands before its band. When that is out of sight, the name stays at
-/// the left edge, over all that one sees of the band.
-fn draw_track(painter: &Painter, view: &View, band: &Band, lane: usize, seen: &[(usize, &Body, Rect)]) {
+/// the left edge, over all that one sees of the band (`top`).
+fn draw_track(painter: &Painter, view: &View, band: &Band, lane: usize, top: Option<f32>) {
     let field = view.field;
     let text = painter.layout_no_wrap(band.name.clone(), FontId::proportional(16.0), TXT_LOW);
     let size = text.size();
@@ -1185,15 +1230,35 @@ fn draw_track(painter: &Painter, view: &View, band: &Band, lane: usize, seen: &[
     }
     let first = band.bodies.iter().map(|b| b.beat).fold(f64::INFINITY, f64::min);
     let beside = view.band(band, lane, first + 1.0).0;
-    let edge = (0..=(field.width() / 16.0) as i32).filter_map(|i| {
-        let (middle, half) = view.band(band, lane, view.beat(field.left() + 16.0 * i as f32));
-        (half > 1.0).then_some(middle - half)
-    });
-    let top = edge.chain(seen.iter().map(|(.., r)| r.top())).fold(view.lane_y(lane), f32::min);
+    let top = top.unwrap_or(view.lane_y(lane));
     let over = (top - 0.5 * size.y - 1.0).max(view.lane_y(lane) - 0.5 * (view.lane - size.y));
     // (it goes there while the band's beginning goes out of sight)
     let y = lerp(beside, over, ((inside - left) / 40.0).clamp(0.0, 1.0));
     painter.galley(pos2(left.max(inside), y - 0.5 * size.y), text, TXT_LOW);
+}
+
+/// How much of the names of a drum machine's rows shows: from afar nothing.
+fn rows_show(view: &View) -> f32 {
+    ((view.note - NAMED) / 8.0).clamp(0.0, 1.0)
+}
+
+/// Each drum's name at the beginning of its row, or at the left edge when that is out of
+/// sight.
+fn draw_rows(painter: &Painter, view: &View, band: &Band, lane: usize) {
+    let apart = band.rows.get(1).map_or(f64::INFINITY, |row| row.1 - band.rows[0].1);
+    let size = (0.9 * apart as f32 * view.semi_of(band)).min(14.0);
+    if size < 8.0 {
+        return;
+    }
+    let first = band.bodies.iter().map(|b| b.beat).fold(f64::INFINITY, f64::min);
+    for &(key, high) in &band.rows {
+        let Some(name) = band.name_of(key) else { continue };
+        let text = painter.layout_no_wrap(name, FontId::proportional(size), TXT);
+        let left = (view.x(first) - 10.0 - text.size().x).max(view.field.left() + 14.0);
+        let y = view.lane_y(lane) - (high - band.middle) as f32 * view.semi_of(band);
+        let at = pos2(left, y - 0.5 * text.size().y);
+        painter.galley_with_override_text_color(at, text, TXT.gamma_multiply(0.85 * rows_show(view)));
+    }
 }
 
 #[cfg(test)]

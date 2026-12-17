@@ -123,6 +123,13 @@ impl Player {
         self.keys = old;
     }
 
+    /// How many texts say just this.
+    fn count(&mut self, words: &str) -> usize {
+        let output = self.frame(vec![]);
+        let says = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.text() == words);
+        output.shapes.iter().filter(says).count()
+    }
+
     /// Where a text with these words stands on the surface.
     fn find(&mut self, words: &str) -> Option<Pos2> {
         let output = self.frame(vec![]);
@@ -289,10 +296,14 @@ fn a_bands_edge_is_its_level() {
     let mut player = Player::new(file.page());
     player.note(4.0, 60.0);
     let (view, x) = (player.view(), player.view().x(4.6));
-    let (middle, half) = view.band(&player.page.score.bands[1], 1, 4.6);
-    player.drag(pos2(x, middle - half), vec2(0.0, -0.5 * half));
+    let thick = |player: &Player| {
+        let [top, bottom] = Edges::of(&view, &player.page.score.bands[1], 1).at(&view, x);
+        (top, 0.5 * (bottom - top))
+    };
+    let (top, half) = thick(&player);
+    player.drag(pos2(x, top), vec2(0.0, -0.5 * half));
     assert_eq!(file.text(), SONG.replace("track keys\n", "track keys gain=1.5\n"));
-    let (_, now) = player.view().band(&player.page.score.bands[1], 1, 4.6);
+    let now = thick(&player).1;
     assert!((now / half - 1.5).abs() < 0.02, "{now} {half}");
 }
 
@@ -312,6 +323,14 @@ fn names_have_their_places() {
     player.frame(vec![Event::PointerMoved(r.center() + vec2(0.0, 0.3 * r.height()))]);
     assert!(player.find("A4").is_some() && player.find("A#4").is_none());
 
+    // a drum has its name once, in its row, and once more on the hit under the pointer
+    let hat = player.note(5.5, 42.0).center();
+    for (at, count) in [(pos2(600.0, 95.0), 1), (hat, 2)] {
+        player.frame(vec![Event::PointerMoved(at)]);
+        assert_eq!(player.count("CH"), count, "{at:?}");
+    }
+    assert!((0.0..40.0).contains(&player.find("BD").unwrap().x));
+
     // a snare that has gone under the names of the parts can't be taken there
     player.note(4.0, 60.0);
     player.page.top = 30.0;
@@ -321,6 +340,33 @@ fn names_have_their_places() {
     assert!((5.0..60.0).contains(&at.y), "{at:?}");
     player.take(at, vec2(0.0, -20.0));
     assert!(player.page.drag.is_none());
+}
+
+/// However quiet a track is and however far apart its notes are: at every distance they
+/// all lie on its band.
+#[test]
+fn a_band_holds_its_notes() {
+    let text = "bpm 100\ntrack a\n[C2 G5]:4@0.1 R:4 [C4 C6]:0.5@0.9 R:7.5 C3:16@0.2\n\
+                track b kit=909\nBD:4@0.2 CH:4 [BD CR]:4@0.05 R:4 (CH:0.25)x16\n";
+    let file = File::new("holds", text);
+    let mut player = Player::new(file.page());
+    for part in 0..=8 {
+        player.page.closer = part as f64 / 8.0 * paint::closest(SCREEN, player.page.score.end);
+        let view = player.view();
+        for (lane, band) in player.page.score.bands.iter().enumerate() {
+            let edges = Edges::of(&view, band, lane);
+            for b in &band.bodies {
+                let r = view.around(band, lane, b);
+                for i in 0..=8 {
+                    let x = r.left() + i as f32 / 8.0 * r.width();
+                    if view.field.x_range().contains(x) {
+                        let [top, bottom] = edges.at(&view, x);
+                        assert!(top < r.top() && bottom > r.bottom(), "{b:?} at {x} from {part}: {r:?}, {top} {bottom}");
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What can't be moved says why, beside the note, and nothing is written.

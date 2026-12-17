@@ -4,7 +4,7 @@
 // up, and every size goes with it; a note's name is there as soon as the note is
 // thick enough to hold it. The lamp and the metals are the panel's (metal.rs).
 
-use super::band::{Band, Body, Score};
+use super::band::{blur, loudest, Band, Body, Score};
 use crate::metal::{clouds, lerp, mix, rgb, speck, Rgb};
 use eframe::egui::{epaint::Vertex, pos2, vec2, Color32, Mesh, Pos2, Rect, TextureId};
 use std::f32::consts::FRAC_PI_2;
@@ -38,6 +38,8 @@ const NOTE: [f32; 2] = [6.6, 42.0];
 const REACH: f32 = 0.42;
 /// The widest lane from afar.
 const MOST_LANE: f32 = 112.0;
+/// The sizes from afar are for beats this wide.
+const FAR_BEAT: f32 = 8.55;
 /// Close up a beat is at least so wide.
 const NEAR_BEAT: f64 = 104.0;
 /// One can go so much closer still; then only time grows.
@@ -87,18 +89,21 @@ impl View {
         let count = score.bands.len().max(1) as f32;
         let far = ((field.height() - OVER - UNDER) / count).clamp(4.0, MOST_LANE);
         let k = far / LANE[0];
+        // Lanes are as high as the window lets them. A note grows with them only as far as
+        // a beat is wide, or a short one would be thicker than long
+        let fine = k.min((k * whole as f32 / FAR_BEAT).sqrt());
         // (what is large from afar isn't smaller close up)
-        let between = |[a, b]: [f32; 2]| (a * k) * (b.max(a * k) / (a * k)).powf(z);
+        let between = |[a, b]: [f32; 2], k: f32| (a * k) * (b.max(a * k) / (a * k)).powf(z);
         let mut view = View {
             field,
             from: 0.0,
             zoom: whole * closer.exp(),
             z,
             top: 0.0,
-            lane: between(LANE),
-            semi: between(SEMI),
-            thick: between(THICK),
-            note: between(NOTE),
+            lane: between(LANE, k),
+            semi: between(SEMI, fine),
+            thick: between(THICK, k),
+            note: between(NOTE, fine),
             px,
         };
         view.go(0.0, 0.0, score);
@@ -336,19 +341,35 @@ pub(super) struct Light<'a> {
 }
 
 impl Light<'_> {
-    fn on(&self, at: Pos2, color: Rgb, there: f32) -> Color32 {
+    fn at(&self, at: Pos2) -> Shine {
         let part = (at - self.screen.min) / self.screen.size();
         let far = ((part.x - 0.34) / 0.95).powi(2) + ((part.y - 0.22) / 1.1).powi(2);
-        let room = 0.62 + 0.5 * (-far).exp();
-        let mut lit = color.map(|c| c * room);
+        let mut lamps = [0.0; 3];
         for lamp in self.lamps {
             let far = (at - lamp.at).length_sq() / (lamp.reach * lamp.reach);
             if far < 4.0 {
-                let light = rgb(lamp.color).map(|c| c * lamp.strength * (-1.6 * far).exp());
-                lit = std::array::from_fn(|c| lit[c] + light[c] * (color[c] + 0.035));
+                let light = lamp.strength * (-1.6 * far).exp();
+                lamps = std::array::from_fn(|c| lamps[c] + light * rgb(lamp.color)[c]);
             }
         }
-        paint(lit, there)
+        Shine { room: 0.62 + 0.5 * (-far).exp(), lamps }
+    }
+
+    fn on(&self, at: Pos2, color: Rgb, there: f32) -> Color32 {
+        self.at(at).on(color, there)
+    }
+}
+
+/// The light at one place: the room's, and what the lamps add to it.
+#[derive(Clone, Copy)]
+struct Shine {
+    room: f32,
+    lamps: Rgb,
+}
+
+impl Shine {
+    fn on(&self, color: Rgb, there: f32) -> Color32 {
+        paint(std::array::from_fn(|c| color[c] * self.room + self.lamps[c] * (color[c] + 0.035)), there)
     }
 }
 
@@ -409,41 +430,94 @@ struct Grain {
 
 impl Grain {
     fn of(view: &View) -> Grain {
-        let octave = (view.zoom as f32 / 8.55).max(1e-3).log2();
+        let octave = (view.zoom as f32 / FAR_BEAT).max(1e-3).log2();
         Grain { scale: octave.floor().exp2(), fade: octave.fract().rem_euclid(1.0) }
     }
 
     /// `of` a place `x` (beats) and `y` (points under the lane's middle).
     fn at(&self, view: &View, x: f64, y: f32, of: impl Fn(f32, f32) -> f32) -> f32 {
-        let (x, y) = ((x * 8.55) as f32 * self.scale, y * self.scale * 8.55 / view.zoom as f32);
+        let (x, y) = (x as f32 * FAR_BEAT * self.scale, y * self.scale * FAR_BEAT / view.zoom as f32);
         lerp(of(x, y), of(2.0 * x, 2.0 * y), self.fade)
     }
 }
 
+/// A band is drawn in columns, so many points apart.
+const ACROSS: f32 = 4.0;
+
+/// The upper and the lower edge of a band.
+pub(super) struct Edges(Vec<[f32; 2]>);
+
+impl Edges {
+    /// As far apart as the track is loud, and so far that all its notes lie on it.
+    pub fn of(view: &View, band: &Band, lane: usize) -> Edges {
+        // (so softly, in columns, the edge makes way for a note; and so early, that it is
+        // out of its way where the note begins)
+        let soft = lerp(5.0, 22.0, view.z) / ACROSS;
+        let early = (2.3 * soft).ceil() as usize;
+        let beside = 3 * early;
+        let left = view.field.left() - beside as f32 * ACROSS;
+        let count = (view.field.width() / ACROSS).ceil() as usize + 1 + 2 * beside;
+        let level = |i: usize| {
+            let (middle, half) = view.band(band, lane, view.beat(left + i as f32 * ACROSS));
+            [middle - half, middle + half]
+        };
+        let mut edges: Vec<[f32; 2]> = (0..count).map(level).collect();
+        let mut more = [vec![0.0f32; count], vec![0.0f32; count]];
+        let pad = lerp(1.2, 5.0, view.z);
+        for b in band.bodies.iter().filter(|b| b.end > b.beat) {
+            let (from, to) = ((view.x(b.beat) - left) / ACROSS, (view.x(b.end) - left) / ACROSS);
+            if to < 0.0 || from > (count - 1) as f32 {
+                continue;
+            }
+            let r = view.around(band, lane, b);
+            let to = ((r.right() - left) / ACROSS).ceil() as usize;
+            for i in from.max(0.0) as usize..=to.min(count - 1) {
+                more[0][i] = more[0][i].max(edges[i][0] - r.top() + pad);
+                more[1][i] = more[1][i].max(r.bottom() + pad - edges[i][1]);
+            }
+        }
+        let [up, down] = more.map(|more| blur(loudest(&more, early), soft as f64));
+        for (i, edge) in edges.iter_mut().enumerate() {
+            *edge = [edge[0] - up[i], edge[1] + down[i]];
+        }
+        Edges(edges[beside..count - beside].to_vec())
+    }
+
+    /// The edges at `x`.
+    pub fn at(&self, view: &View, x: f32) -> [f32; 2] {
+        let i = ((x - view.field.left()) / ACROSS).round().max(0.0) as usize;
+        self.0.get(i.min(self.0.len().saturating_sub(1))).copied().unwrap_or([0.0; 2])
+    }
+
+    /// The highest place in view, if there is any copper.
+    pub fn top(&self) -> Option<f32> {
+        self.0.iter().filter(|edge| edge[1] - edge[0] > 2.0).map(|edge| edge[0]).reduce(f32::min)
+    }
+}
+
 /// The copper that shows where a track sounds.
-pub(super) fn band(mesh: &mut Mesh, view: &View, light: &Light, band: &Band, lane: usize) {
-    // (so many points from column to column, and from row to row)
-    const ACROSS: f32 = 4.0;
+pub(super) fn band(mesh: &mut Mesh, view: &View, light: &Light, edges: &Edges, lane: usize) {
+    // (so many points from row to row)
     const DOWN: f32 = 11.0;
     let k = lerp(1.0, 1.7, view.z);
     let grain = Grain::of(view);
     let seed = 31.0 * lane as f32;
     let lane_y = view.lane_y(lane);
-    let count = (view.field.width() / ACROSS).ceil() as i32;
-    let most = (0..=count).map(|i| view.band(band, lane, view.beat(view.field.left() + i as f32 * ACROSS)).1);
+    let most = edges.0.iter().map(|edge| edge[1] - edge[0]).fold(0.0, f32::max);
     // Each column has as many rows, so that they join
-    let rows = ((2.0 * most.fold(0.0, f32::max) / DOWN).ceil() as usize).clamp(2, 24);
+    let rows = ((most / DOWN).ceil() as usize).clamp(2, 24);
 
-    let columns: Vec<_> = (0..=count)
-        .map(|i| {
+    let columns: Vec<_> = (0..)
+        .zip(&edges.0)
+        .map(|(i, &[top, bottom])| {
             let x = view.field.left() + i as f32 * ACROSS;
             let beat = view.beat(x);
-            let (middle, half) = view.band(band, lane, beat);
+            let half = 0.5 * (bottom - top);
             let rough = |side: f32| {
                 let edge = |x: f32, y: f32| clouds(x / 24.0 + 40.0, y / 14.0 + side + seed, 2) - 0.5;
                 2.0 * grain.at(view, beat, 0.0, edge) * (half / 4.0).min(1.0)
             };
-            (x, beat, middle - half - rough(3.0), middle + half + rough(9.0), half)
+            (x, beat, top - rough(3.0), bottom + rough(9.0), half)
         })
         .collect();
 
@@ -542,18 +616,19 @@ pub(super) fn note(mesh: &mut Mesh, view: &View, light: &Light, form: &Form, [da
             mix(middle, dark, 0.8 * v * v)
         }
     };
+    let small = [-1.0, -0.55, 0.1, 1.0].map(|v| (v, color(v)));
+    let large = [-1.0, -0.8, -0.58, -0.36, -0.1, 0.4, 0.75, 1.0].map(|v| (v, color(v)));
+    let tones: &[(f32, Rgb)] = if r < 4.0 { &small } else { &large };
+    // (all of a small note has the light of its middle)
+    let one = light.at(pos2(0.5 * (form.left() + form.right()), y));
     let mut metal = Strip::on(mesh);
     for &[x, half, there] in &form.rows {
         let there = there * (2.4 * half).min(1.0);
         let inner = (half - px).max(0.0);
-        let on = |v: f32| (y + v * inner, light.on(pos2(x, y), color(v), there));
-        let edge = |v: f32| (y + v * (half + px), light.on(pos2(x, y), color(v), 0.0));
-        if r < 4.0 {
-            metal.column(x, [edge(-1.0), on(-1.0), on(-0.55), on(0.1), on(1.0), edge(1.0)]);
-        } else {
-            let row = [-1.0, -0.8, -0.58, -0.36, -0.1, 0.4, 0.75, 1.0].map(on);
-            metal.lay(x, std::iter::once(edge(-1.0)).chain(row).chain([edge(1.0)]));
-        }
+        let shine = if r < 4.0 { one } else { light.at(pos2(x, y)) };
+        let edge = |v: f32| std::iter::once((y + v * (half + px), Color32::TRANSPARENT));
+        let on = tones.iter().map(|(v, tone)| (y + v * inner, shine.on(*tone, there)));
+        metal.lay(x, edge(-1.0).chain(on).chain(edge(1.0)));
     }
 }
 

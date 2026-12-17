@@ -400,10 +400,28 @@ fn tuner(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: 
     assert_eq!(written != text, saved, "{written}");
 }
 
+/// Where somebody goes on the surface: so many notches of the wheel closer, on this lane
+/// and this beat; and what they do there.
+#[derive(Clone, Copy)]
+struct Visit {
+    closer: usize,
+    lane: usize,
+    beat: f32,
+    hand: Does,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Listens,
+    /// Pulls a note up and holds it.
+    Pulls,
+    /// Pulls it and lets it go.
+    LetsGo,
+}
+
 /// The Long Way Home as a surface, while it plays its first bars. Somebody else has
-/// just written three notes in it. `closer`: so many notches of the wheel at the lead
-/// in its PEAK; there a hand pulls a note two semitones up.
-fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, closer: usize, lane: usize) {
+/// just written three notes in the lead.
+fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f32, visit: Visit) {
     use egui::{Event, Modifiers, MouseWheelUnit, PointerButton::Primary};
     let dir = std::env::temp_dir().join("patina-looking-glass");
     std::fs::create_dir_all(&dir).expect("create the song's folder");
@@ -426,12 +444,13 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
 
     // From afar the song is 192 beats wide between its margins, and the lead is the
     // upper one of six bands, the drums the lowest. Then down to where a note must be,
-    // until the pointer says so. (A drum is let go again: it says why it can't move)
+    // until the pointer says so
+    let Visit { closer, lane, beat, hand } = visit;
     let wide = ((size[1] - 128.0) / 6.0).min(112.0);
-    let x = 92.0 + if lane == 0 { 101.0 } else { 98.0 } * (size[0] - 132.0) / 192.0;
+    let x = 92.0 + beat * (size[0] - 132.0) / 192.0;
     let there = 0.5 * (92.0 + size[1] - 36.0 - 6.0 * wide) + (lane as f32 + 0.5) * wide;
     let (y, found, since) = (Cell::new(there - 90.0), Cell::new(false), Cell::new(None));
-    let hand = |n: usize| {
+    let events = |n: usize| {
         if n == 12 {
             std::fs::write(&file, &text).expect("write the song");
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -446,6 +465,11 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
         if n < 60 + closer {
             return vec![];
         }
+        if hand == Does::Listens {
+            // two fingers along, so that where the song is comes to the middle
+            let along = Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(390.0, 0.0), modifiers: Modifiers::NONE };
+            return if n == 60 + closer { vec![along] } else { vec![] };
+        }
         if found.get() && since.get().is_none() {
             since.set(Some(n));
         }
@@ -457,12 +481,12 @@ fn song(out: &Path, camera: &mut dyn Camera, gpu: bool, size: [f32; 2], scale: f
             }
             Some(0) => vec![Event::PointerButton { pos: at(0), button: Primary, pressed: true, modifiers: Modifiers::NONE }],
             Some(k @ 1..=9) => vec![Event::PointerMoved(at(2 * k))],
-            Some(10) if lane > 0 => vec![Event::PointerButton { pos: at(18), button: Primary, pressed: false, modifiers: Modifiers::NONE }],
+            Some(10) if hand == Does::LetsGo => vec![Event::PointerButton { pos: at(18), button: Primary, pressed: false, modifiers: Modifiers::NONE }],
             Some(_) => vec![],
         }
     };
     let frames = if closer == 0 { 40 } else { 130 };
-    photograph(out, camera, size, scale, frames, hand, |ctx| {
+    photograph(out, camera, size, scale, frames, events, |ctx| {
         {
             let mut vm = vm.lock();
             for _ in 0..(RATE / FPS) as usize {
@@ -618,11 +642,16 @@ fn main() {
     tuner(&dir.join("tuner@2x.png"), camera.as_mut(), live, WINDOW, 2.0, false);
     tuner(&dir.join("tuner-saved.png"), camera.as_mut(), live, WINDOW, 1.0, true);
     tuner(&dir.join("tuner-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, false);
-    song(&dir.join("song-far@2x.png"), camera.as_mut(), live, WINDOW, 2.0, 0, 0);
-    song(&dir.join("song-closer.png"), camera.as_mut(), live, WINDOW, 1.0, 5, 0);
-    song(&dir.join("song-near@2x.png"), camera.as_mut(), live, WINDOW, 2.0, 13, 0);
-    song(&dir.join("song-drums@2x.png"), camera.as_mut(), live, WINDOW, 2.0, 13, 5);
-    song(&dir.join("song-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, 0, 0);
+    let whole = Visit { closer: 0, lane: 0, beat: 0.0, hand: Does::Listens };
+    let lead = Visit { closer: 13, lane: 0, beat: 101.0, hand: Does::Pulls };
+    song(&dir.join("song-far@2x.png"), camera.as_mut(), live, WINDOW, 2.0, whole);
+    song(&dir.join("song-closer.png"), camera.as_mut(), live, WINDOW, 1.0, Visit { closer: 5, ..lead });
+    song(&dir.join("song-near@2x.png"), camera.as_mut(), live, WINDOW, 2.0, lead);
+    let drums = Visit { lane: 5, beat: 98.0, hand: Does::LetsGo, ..lead };
+    song(&dir.join("song-drums@2x.png"), camera.as_mut(), live, WINDOW, 2.0, drums);
+    let intro = Visit { lane: 3, beat: 4.0, hand: Does::Listens, ..lead };
+    song(&dir.join("song-plays@2x.png"), camera.as_mut(), live, WINDOW, 2.0, intro);
+    song(&dir.join("song-small.png"), camera.as_mut(), live, WINDOW_MIN, 1.0, whole);
     plugin(&dir.join("plugin.png"), 0, 1.0, None);
     plugin(&dir.join("plugin-drums.png"), 3, 1.0, None);
     plugin(
