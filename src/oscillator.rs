@@ -671,7 +671,7 @@ impl Oscillator {
 
     /// What rounds off the triangle's corners: its slope turns by 8 per
     /// cycle, up at phase 0 and down at a half.
-    #[inline]
+    #[inline(never)]
     fn corners(t: f32, dt: f32) -> f32 {
         let samples = 1.0 / dt;
         let round = |t: f32| corner(t * samples) + corner((1.0 - t) * samples);
