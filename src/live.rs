@@ -61,6 +61,7 @@ use past::{Knew, Past};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
+use std::time::SystemTime;
 use unheard::Unheard;
 pub(crate) use words::Kept;
 
@@ -463,10 +464,21 @@ impl Song {
         self.file = text;
     }
 
-    /// Both at once.
-    pub fn save(&mut self) -> Option<&str> {
-        let (version, text) = self.unsaved()?;
+    /// The same, and it came there `when` the disk says.
+    pub fn came(&mut self, version: usize, text: String, when: SystemTime) {
         self.saved(version, text);
+        self.past.came(when);
+    }
+
+    /// Both at once, and whoever writes there next has read it.
+    pub fn save(&mut self) -> Option<&str> {
+        self.save_at(SystemTime::UNIX_EPOCH)
+    }
+
+    /// The same for one that has come there at this moment.
+    pub fn save_at(&mut self, when: SystemTime) -> Option<&str> {
+        let (version, text) = self.unsaved()?;
+        self.came(version, text, when);
         Some(&self.text)
     }
 
@@ -479,10 +491,16 @@ impl Song {
     /// aside, though, it is made `again`. Another song altogether replaces what is
     /// there now.
     pub fn outside(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+        self.outside_at(file, SystemTime::now())
+    }
+
+    /// The same for a file that was saved `when` the disk says: what had only just come into
+    /// it then, nobody had read.
+    pub fn outside_at(&mut self, file: &str, when: SystemTime) -> Result<Option<usize>, Refused> {
         if self.edits.is_empty() || file == self.file {
             return Ok(None);
         }
-        let made = self.found(file)?;
+        let made = self.found(file, Some(when))?;
         if file == self.text {
             self.saved(self.version(), file.to_string());
         } else {
@@ -524,7 +542,7 @@ impl Song {
         // (whoever had the file before us may have heard it already)
         if text.map_or(true, |text| text != file) {
             let now = std::mem::replace(&mut self.past, past.clone());
-            made = self.found(file);
+            made = self.found(file, None);
             let read = std::mem::replace(&mut self.past, now);
             if let (Ok(Some(_)), Some(new)) = (&made, read.last()) {
                 past.add(new.clone(), file);
@@ -664,14 +682,14 @@ impl Song {
         all
     }
 
-    fn found(&mut self, file: &str) -> Result<Option<usize>, Refused> {
+    fn found(&mut self, file: &str, when: Option<SystemTime>) -> Result<Option<usize>, Refused> {
         if file.len() > LONGEST_SONG {
             return Err(Refused::TooLong);
         }
         let now = || ((self.version(), Vec::new()), self.text.clone());
         // (what was only asked never stood in the song: it's meant now, as it is)
         let stood = |((_, also), _): &(Knew, String)| !also.last().is_some_and(|last| self.edits[*last].asks);
-        let ((version, mut also), old) = self.past.closest(file).filter(stood).unwrap_or_else(now);
+        let ((version, mut also), old) = self.past.closest_at(file, when).filter(stood).unwrap_or_else(now);
         let is_new = |edit: &usize| !also.contains(edit) && self.edits[*edit].who != self.me;
         self.missed = (version..self.version()).filter(is_new).collect();
         let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {

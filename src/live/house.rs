@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock, Weak};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often a file is looked at. A text counts once two looks agree.
 const LOOK_EVERY: Duration = Duration::from_millis(40);
@@ -740,12 +740,16 @@ impl Host {
             }
             let left = stood.is_some() && sheet.is_left();
             let is_saved = sheet.answered() || stood.is_some() && !left;
+            let when = sheet.when();
             let mut room = self.inner.room.lock();
             room.saves += usize::from(is_saved);
             let was = room.broken.take();
             let before = room.song.text().to_string();
             room.broken = match read.and(text) {
-                Ok(text) => take(&mut room, &mut self.old, text, stood, asks, left).err().map(|why| why.to_string()),
+                Ok(text) => {
+                    let made = take(&mut room, &mut self.old, text, (stood, when), asks, left);
+                    made.err().map(|why| why.to_string())
+                }
                 Err(why) => Some(why),
             };
             room.has_come_back(&self.song, &before);
@@ -786,7 +790,7 @@ impl Host {
         // (what can't be written now is tried again at the next look)
         let done = sheet.write(&text);
         if done == Ok(true) {
-            self.inner.room.lock().song.saved(version, text);
+            self.inner.room.lock().song.came(version, text, sheet.came());
         }
         self.trouble(done.err());
     }
@@ -920,7 +924,7 @@ impl Host {
             }
             Paper::Its(_) => {
                 let sheet = Sheet::new(&self.song, room.song.text())?;
-                room.song.save();
+                room.song.save_at(sheet.came());
                 sheet
             }
             Paper::Own(path) => {
@@ -931,7 +935,7 @@ impl Host {
                         .map_err(|e| format!("{}: {e}", path.display()))?;
                 }
                 let sheet = Sheet::new(path, room.song.text())?;
-                room.song.save();
+                room.song.save_at(sheet.came());
                 sheet
             }
         };
@@ -1078,7 +1082,7 @@ fn take(
     room: &mut Room,
     old: &mut Option<String>,
     text: String,
-    stood: Option<u64>,
+    (stood, when): (Option<u64>, SystemTime),
     asks: bool,
     left: bool,
 ) -> Result<(), Refused> {
@@ -1094,7 +1098,7 @@ fn take(
     } else if let Some(stood) = stood {
         song.outside_before(&text, stood)?
     } else {
-        song.outside(&text)?
+        song.outside_at(&text, when)?
     };
     let is_old = room.own && !left && made.is_none() && text != song.text();
     room.stale += usize::from(is_old);
