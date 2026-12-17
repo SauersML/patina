@@ -1,0 +1,46 @@
+# Tin Bell: an FM bell with a real clang. Small and proud.
+#
+# for: signals, calls to dinner, a melody that should carry
+# tags: bell fm metal decay
+# keys: C4..C6
+# wheel: vibrato
+# play: 100 | G4:1 D5:1 B4:1 G5:1 | E5:1 C5:1 D5:2 | G4:0.5 B4:0.5 D5:0.5 G5:2.5
+
+# Oscillators
+circuit 2
+waveform 0
+osc2_wave 0
+osc2_pitch 6
+osc3_wave 0
+osc3_level 0.5
+osc_fm 0.42
+spread 0.4
+spread_mode 1
+
+# LFO (the wheel uses its rate)
+lfo_rate 5
+
+# Filter
+cutoff 3800
+resonance 0
+key_track 0.35
+hpf 140
+filter_env 1.4
+filter_attack 0.001
+filter_decay 0.5
+filter_sustain 0.05
+filter_release 0.8
+vel_filter 2.2
+
+# Amplifier
+attack 0.001
+decay 2.4
+sustain 0
+release 1.6
+vel_amp 0.75
+volume 0.550
+octave 5
+
+# Effects
+reverb_wet 0.24
+reverb_decay 0.7

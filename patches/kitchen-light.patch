@@ -1,0 +1,57 @@
+# Kitchen Light: a tine piano that barks when you mean it and hums when you
+# don't.
+#
+# for: chords and fills; play it like you're tired and happy
+# tags: keys tine warm velocity decay
+# keys: A1..E6
+# wheel: vibrato
+# play: 82 | [F3 A3 C4 E4]:1.5@0.6 [F3 A3 C4 E4]:0.5@0.4 G4:0.5@0.7 E4:0.5@0.5 C4:1@0.6 | [E3 G3 B3 D4]:1.5@0.65 B4:0.5@0.8 A4:0.5@0.6 G4:0.5@0.5 E4:1@0.5 | [D3 F3 A3 C4]:2@0.95 [G2 F3 B3 E4]:2@0.7 | [C3 G3 B3 E4]:3@0.55
+
+# Oscillators
+circuit 0
+waveform 0
+osc2_wave 0
+osc2_pitch 24
+osc2_level 0.05
+osc3_wave 3
+osc3_level 0.22
+osc_fm 0.07
+key_sync 1
+spread 0.6
+spread_mode 1
+
+# Drive and pitch envelope
+shaper 5
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.2
+
+# Filter
+cutoff 1100
+resonance 0.15
+key_track 0.5
+drive 2.3
+saturation 0.6
+hpf 40
+filter_env 1.5
+filter_attack 0.001
+filter_decay 0.5
+filter_sustain 0.2
+filter_release 0.3
+vel_filter 3.8
+
+# Amplifier
+attack 0.002
+decay 2.6
+sustain 0.06
+release 0.24
+vel_amp 0.75
+volume 0.427
+octave 3
+
+# Effects
+chorus_mode 1
+chorus_rate 0.6
+chorus_depth 0.25
+reverb_wet 0.12
+tape_drive 0.12

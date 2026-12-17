@@ -30,6 +30,22 @@ text, a knob and its value on each line, with the names that songs use. In a son
 from right beside it, else from `patches` where you started Patina, else the one
 built in: everything in [`patches/`](../patches) is.
 
+Behind them begins a library: eleven patches so far, in families (basses, a lead, a
+pluck, a bell, a pad, strings, keys, brass, a drum). Each says what it is for and
+which keys it was made for, and has a short phrase that shows it, at −24 LUFS.
+[All of them, with pictures](patches.md). From a terminal:
+
+```
+patina patches                          # by family
+patina patches bass mono                # those that match both words
+patina patches tin-bell                 # one of them: what it's for, its phrase
+patina patches tin-bell --render b.wav  # hear the phrase
+patina patches tin-bell --song          # the phrase as a song, to go on from
+```
+
+A patch introduces itself in its opening comment (`# for:`, `# tags:`, `# keys:`,
+`# wheel:`, `# play:`). With those lines, yours reads the same way.
+
 Every knob below can stand in a patch, be set for a track (`set bass.cutoff=900`)
 or move in a lane (`automate bass.cutoff`).
 

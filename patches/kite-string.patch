@@ -1,0 +1,50 @@
+# Kite String: a soft lead that lives where others get shrill.
+#
+# for: high, slow melodies over pads
+# tags: lead soft high clean mono glide
+# keys: C4..C7
+# wheel: vibrato
+# play: 76 | E6:1.5 G6:0.5 B6:2 | A6:1 G6:0.5 D6:0.5 E6:2 | C7:1.5 B6:0.5 G6:1 A6:1 | E6:3
+
+# Oscillators
+circuit 1
+waveform 3
+osc2_wave 0
+osc2_pitch 12
+osc2_level 0.12
+mono 1
+glide 0.045
+
+# LFO (the wheel uses its rate)
+lfo_rate 5.1
+lfo_pitch 5
+
+# Filter
+cutoff 1500
+resonance 0.2
+key_track 0.75
+hpf 120
+filter_env 0.5
+filter_attack 0.08
+filter_decay 0.8
+filter_sustain 0.6
+filter_release 0.4
+vel_filter 1.6
+
+# Amplifier
+attack 0.035
+decay 0.5
+sustain 0.92
+release 0.28
+vel_amp 0.6
+volume 0.457
+octave 5
+
+# Effects
+echo 0.16
+echo_time 0.395
+echo_feedback 0.35
+echo_tone 2400
+reverb_wet 0.24
+reverb_decay 0.62
+reverb_tone 4500
