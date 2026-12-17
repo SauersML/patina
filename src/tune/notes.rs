@@ -54,6 +54,14 @@ impl Note {
     pub fn len(&self) -> f64 {
         self.end - self.start
     }
+
+    /// How far a voice usually is from the note it means, once its slow drift
+    /// is taken off, cents: 15 on a
+    /// held note, and more on a short one. Both numbers were learned on the
+    /// odd takes of vocadito (singers alone, notes marked by hand).
+    pub fn usual_error(&self) -> f64 {
+        15f64.hypot(11.0 / self.len().max(0.03).sqrt())
+    }
 }
 
 /// Does `from..to` (take seconds, or one moment) name the note sung from
