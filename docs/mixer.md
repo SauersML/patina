@@ -42,6 +42,10 @@ track drums kit=909 gain=0.7
 
 ## Drive
 
+A driven chord brings notes that nobody played. Octaves stay clear, fifths nearly,
+low ones less. If a chord turns to mud, try its third on a track of its own, or
+`drive()` [inside your own synth](own-synth.md), which hears each note alone.
+
 `dist_mode=` is 0 tanh, 1 hard clip, 2 foldback (these three antialiased), 3
 bitcrush (16 down to 2 bits) or 4 a lower sample rate (down 7 octaves). The first
 three drive by up to 36 dB and give half of it back, so they thicken more than
