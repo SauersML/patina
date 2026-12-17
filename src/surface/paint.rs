@@ -249,24 +249,29 @@ impl View {
         let body = |run: f32| last + (r - last) * (1.0 - (run / wide).clamp(0.0, 1.0)).powf(1.6);
         let round = last.min(0.5 * wide);
         let slow = self.x(score.time.beat(struck + band.envelope.attack)) - x;
-        let (front, high) = if slow < r {
+        let (front, high, bright) = if slow < r {
             let front = r.min(0.5 * wide);
             for i in 0..=fine {
                 let (sin, cos) = (FRAC_PI_2 * i as f32 / fine as f32).sin_cos();
                 let run = front * (1.0 - cos);
                 add(run, sin * body(run), 1.0);
             }
-            (front, body(front))
+            (front, body(front), 1.0)
         } else {
-            let (front, mut high) = (slow.min(wide - round), 0.0);
+            let front = slow.min(wide - round);
+            let level = |run: f32| band.envelope.level(band.envelope.attack * (run / slow) as f64, f64::INFINITY) as f32;
+            // One that ends on its way up goes into its round end as high and as bright as it
+            // got, though not so pale that nobody sees it. The less of the way up lies in the
+            // round end, the more it looks like all others, so that nothing jumps under a hand
+            // that pulls at it
+            let high = lerp(body(front), last, ((slow - front) / round).min(1.0));
+            let bright = level(slow.min(wide)).powf(1.3).max(0.4);
             for i in 0..=8 {
                 let run = front * i as f32 / 8.0;
-                let secs = band.envelope.attack * (run / slow) as f64;
-                let level = band.envelope.level(secs, f64::INFINITY) as f32;
-                high = level * body(run);
-                add(run, high, level.powf(1.3));
+                let level = level(run) / level(front);
+                add(run, level * body(run) * (high / body(front)), bright * level.powf(1.3));
             }
-            (front, high)
+            (front, high, bright)
         };
         // (between its ends a row every four points is enough. In a short note one end begins
         // where the other stops, and with a step if that has another height)
@@ -278,15 +283,23 @@ impl View {
         }
         for i in usize::from(room < 0.1 && (high - last).abs() < 0.1)..=fine {
             let (sin, cos) = (FRAC_PI_2 * i as f32 / fine as f32).sin_cos();
-            add(wide - round * (1.0 - sin), last * cos, 1.0);
+            add(wide - round * (1.0 - sin), last * cos, bright);
         }
         // What still sounds after it
         if r > 5.0 && band.hears(b) {
             for i in 0..=8 {
                 let secs = off + band.envelope.release * i as f64 / 8.0;
                 let level = band.envelope.level(secs - struck, held) as f32;
-                let x = self.x(score.time.beat(secs)) - if i == 0 { round } else { 0.0 };
-                form.tail.push([x, 0.8 * r * level, 0.38 * level]);
+                let x = self.x(score.time.beat(secs));
+                let (high, there) = (0.8 * r * level, 0.38 * level);
+                if i == 0 {
+                    // (it begins under the round end. Through a pale one that would be seen, so
+                    // there it comes up only towards the end)
+                    form.tail.push([x - round, high, there * bright.powi(8)]);
+                }
+                if i > 0 || bright < 1.0 {
+                    form.tail.push([x, high, there]);
+                }
             }
         }
         form

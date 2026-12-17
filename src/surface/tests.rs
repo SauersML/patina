@@ -1155,8 +1155,8 @@ fn a_picture_that_stays_is_as_if_painted_anew() {
 }
 
 /// A note has no two rows in one place, however short it is and from however far: the light
-/// around it had a spike there, and the card got corners for nothing. Only where one that ends
-/// on its way up has a step, there are the two ends of that.
+/// around it had a spike there, and the card got corners for nothing. Only where one end is
+/// higher than the other there are two, one for each.
 #[test]
 fn no_two_rows_of_a_note_lie_in_one_place() {
     let file = File::new("rows", "bpm 120\ntrack keys\nC4:0.125 D4:0.25 E4:0.5 F4:1 G4:2 A4:4 B4:8\n");
@@ -1172,6 +1172,52 @@ fn no_two_rows_of_a_note_lie_in_one_place() {
             let apart = |a: &[f32; 3], b: &[f32; 3]| b[0] - a[0] > 0.01;
             assert!(rows.windows(2).all(|two| apart(&two[0], &two[1]) || (two[1][1] - two[0][1]).abs() > 0.09), "{part}: {rows:?}");
             assert!(rows.windows(3).all(|three| apart(&three[0], &three[2])), "{part}: {rows:?}");
+        }
+    }
+}
+
+/// A note that ends on its way up looks like that: it goes into its round end without a step,
+/// as high and as bright as it got, and one can always see it. Whoever pulls its end across the
+/// place where it comes to its height sees nothing jump.
+#[test]
+fn a_note_that_ends_on_its_way_up_grows_up_to_its_end() {
+    let file = File::new("slow", "bpm 100\ntrack slow\nA4:2 R:6\n");
+    let player = Player::new(&file);
+    let (score, extent) = (&player.page.score, player.page.extent);
+    // (a beat until it comes to its height)
+    let mut band = score.bands[0].clone();
+    (band.envelope.attack, band.envelope.decay, band.envelope.sustain) = (0.6, 1.0, 0.8);
+    let closest = paint::closest(SCREEN, score.end);
+    for closer in [0.0, 0.5 * closest, closest] {
+        let view = View::new(SCREEN, extent, closer, 1.0);
+        let form = |cents: u32| {
+            let mut b = band.bodies[0].clone();
+            b.end = b.beat + cents as f64 / 100.0;
+            view.form(&band, 0, &b, score).rows
+        };
+        // How high and how bright it is at so much of its length
+        let at = |rows: &[[f32; 3]], part: f32| {
+            let x = rows[0][0] + part * (rows[rows.len() - 1][0] - rows[0][0]);
+            let i = rows.iter().position(|row| row[0] >= x).unwrap().max(1);
+            let (a, b) = (rows[i - 1], rows[i]);
+            let t = ((x - a[0]) / (b[0] - a[0]).max(1e-6)).clamp(0.0, 1.0);
+            [1, 2].map(|k| a[k] + (b[k] - a[k]) * t)
+        };
+        let mut before = form(10);
+        for cents in 11..200 {
+            let rows = form(cents);
+            let bright = rows[rows.len() - 1][2];
+            assert!(bright >= 0.4 && rows.iter().all(|row| row[2] <= bright + 1e-4), "{cents}: {rows:?}");
+            if cents <= 100 {
+                let steps = |two: &[[f32; 3]]| two[1][0] - two[0][0] < 0.01 && (two[1][1] - two[0][1]).abs() > 0.1;
+                assert!(!rows.windows(2).any(steps), "{cents}: {rows:?}");
+            }
+            for part in [0.2, 0.4, 0.6, 0.8] {
+                let ([high, bright], [was_high, was_bright]) = (at(&rows, part), at(&before, part));
+                let jumps = (high - was_high).abs() > 0.8 || (bright - was_bright).abs() > 0.05;
+                assert!(!jumps, "{cents} at {part}: {was_high} to {high}, {was_bright} to {bright}");
+            }
+            before = rows;
         }
     }
 }
