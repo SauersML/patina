@@ -314,7 +314,7 @@ mod tests {
         t.frame(vec![]);
         let (next, next_text) = crate::patch::FACTORY[2];
         t.choose(next, next_text);
-        let kept = t.ui.patches().iter().find(|p| p.0 == "your tone").map(|p| p.1.to_string());
+        let kept = t.ui.patches().iter().find(|p| p.0.name == "your tone").map(|p| p.1.to_string());
         let kept = kept.expect("it is on the shelf");
         assert!(kept.contains("loud = 0.5 0..1   # the way\n") && kept.contains("reverb_wet 0.31\n"), "{kept}");
         t.choose("your tone", &kept);
@@ -392,7 +392,7 @@ mod tests {
     fn every_block_on_the_shelf_plays_in_the_window() {
         let mut t = Table::new();
         for &(name, text) in crate::patch::blocks() {
-            assert!(t.ui.patches().iter().any(|p| p.0 == name), "{name} is not on the shelf");
+            assert!(t.ui.patches().iter().any(|p| p.1 == text), "{name} is not on the shelf");
             t.choose(name, text);
             assert!(t.ui.block_error.is_none(), "{:?}", t.ui.block_error);
             t.vm.lock().note_on(45, 0.8);
