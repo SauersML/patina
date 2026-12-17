@@ -238,6 +238,10 @@ fn diode_knees(skew: f32) -> [f32; 4] {
 /// What follows from the wave, the mix and the circuit alone (`settle`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Settled {
+    /// `trim`, `walk` and `amps` of the circuit.
+    trim: f32,
+    walk: f32,
+    amps: [f32; 4],
     /// The source mixer is on.
     mixed: bool,
     /// Which waves sound: saw, pulse, triangle, sine. Only the first two have
@@ -375,6 +379,33 @@ impl Oscillator {
         }
     }
 
+    /// How far a unit drifts in a sample. The 4027-1 is internally
+    /// temperature-compensated (service manual 3.2.3, plus the T.C. resistor
+    /// in the expo converter); the 901 walks wider — its own manual demands a
+    /// 30-minute warm-up before adjusting.
+    fn walk(&self) -> f32 {
+        match self.model {
+            CircuitModel::Moog => 1.2e-5,
+            CircuitModel::Arp => 0.45e-5,
+            CircuitModel::Digital => 0.0,
+        }
+    }
+
+    /// The output levels of saw, pulse, triangle and sine, a circuit fact per
+    /// maker. Moog 901B alignment targets are deliberately UNEQUAL (saw 0.50
+    /// Vac, sine 0.50, tri 0.65, pulse 1.2 — peak ratios below), so switching
+    /// waveforms changes how hard the filter is driven. The 4027-1 converter
+    /// boards normalize EVERY output to "about 10 volts, peak to peak" (2600
+    /// service manual 2.3.1-2.3.2): equal drive, pulse unipolar 0..+10 V.
+    fn amps(&self) -> [f32; 4] {
+        match self.model {
+            CircuitModel::Moog => [AMP_SAW, AMP_PULSE, AMP_TRI, AMP_SINE],
+            CircuitModel::Arp => [PROGRAM_V, 2.0 * PROGRAM_V, PROGRAM_V, PROGRAM_V],
+            // One level for every wave, the pulse swinging +/- like the saw
+            CircuitModel::Digital => [PROGRAM_V; 4],
+        }
+    }
+
     /// Fraction of the last sample period since this core's ramp wrapped,
     /// if it did — the sync signal a slave oscillator locks to.
     pub fn wrap_frac(&self) -> Option<f32> {
@@ -484,8 +515,9 @@ impl Oscillator {
         } else {
             [Sawtooth, Square, Triangle, Sine].map(|w| w == self.waveform)
         };
-        // (first, because `convert` asks for it)
-        self.settled = Settled { mixed, sounds, ..Settled::default() };
+        // (first, because `convert` asks for these)
+        let (trim, walk, amps) = (self.trim(), self.walk(), self.amps());
+        self.settled = Settled { trim, walk, amps, mixed, sounds, ..Settled::default() };
         self.fall = (f32::NAN, 0.0);
         let (end, start) = ((1.0, false), (0.0, true));
         self.settled.wrap = self.jump(end, start);
@@ -593,7 +625,7 @@ impl Oscillator {
     /// Where the pulse's comparator flips, this unit's duty error included.
     #[inline]
     fn threshold(&self, pulse_width: f32) -> f32 {
-        (pulse_width + self.duty_error * self.trim()).clamp(0.03, 0.97)
+        (pulse_width + self.duty_error * self.settled.trim).clamp(0.03, 0.97)
     }
 
     /// This step's pitch: drift, tolerances and modulation in. Returns the
@@ -603,17 +635,9 @@ impl Oscillator {
         let frequency = f32::from_bits(self.frequency.load(Ordering::Relaxed));
 
         // Small individual drift; the larger, shared component comes in from
-        // the voice so all three oscillators move together. The 4027-1 is
-        // internally temperature-compensated (service manual 3.2.3, plus
-        // the T.C. resistor in the expo converter); the 901 walks wider —
-        // its own manual demands a 30-minute warm-up before adjusting.
-        let walk = match self.model {
-            CircuitModel::Moog => 1.2e-5,
-            CircuitModel::Arp => 0.45e-5,
-            CircuitModel::Digital => 0.0,
-        };
-        self.drift =
-            (self.drift + (rand01(&mut self.rng) - 0.5) * (walk * self.drift_walk_scale)) * self.drift_leak;
+        // the voice so all three oscillators move together.
+        let walk = self.settled.walk * self.drift_walk_scale;
+        self.drift = (self.drift + (rand01(&mut self.rng) - 0.5) * walk) * self.drift_leak;
         // The 901B's additive-Hz tracking residue (see hz_offset)
         let f_off = match self.model {
             CircuitModel::Moog => self.hz_offset,
@@ -721,19 +745,7 @@ impl Oscillator {
     /// in front of a bend comes out bent.
     #[inline(always)]
     fn convert(&self, t: f32, high: bool) -> f32 {
-        // Output levels are a circuit fact per maker. Moog 901B alignment
-        // targets are deliberately UNEQUAL (saw 0.50 Vac, sine 0.50, tri
-        // 0.65, pulse 1.2 — peak ratios below), so switching waveforms
-        // changes how hard the filter is driven. The 4027-1 converter
-        // boards normalize EVERY output to "about 10 volts, peak to peak"
-        // (2600 service manual 2.3.1-2.3.2): equal drive, pulse unipolar
-        // 0..+10 V.
-        let (amp_saw, amp_sine, amp_tri, amp_pulse) = match self.model {
-            CircuitModel::Moog => (AMP_SAW, AMP_SINE, AMP_TRI, AMP_PULSE),
-            CircuitModel::Arp => (PROGRAM_V, PROGRAM_V, PROGRAM_V, 2.0 * PROGRAM_V),
-            // One level for every wave, the pulse swinging +/- like the saw
-            CircuitModel::Digital => (PROGRAM_V, PROGRAM_V, PROGRAM_V, PROGRAM_V),
-        };
+        let [amp_saw, amp_pulse, amp_tri, amp_sine] = self.settled.amps;
         // The four converters, each computed only when audible. They all
         // read the SAME ramp (t), so every mixed combination is
         // phase-locked — one core, parallel converter boards, exactly the
@@ -743,7 +755,7 @@ impl Oscillator {
             // Integrator sag is a 901-era discrete-core trait; the
             // 4027-1 generation rides a cleaner, more linear ramp —
             // scaled by the same trim culture as skew and duty
-            amp_saw * (s + o.curvature * o.trim() * (s * s - 1.0 / 3.0))
+            amp_saw * (s + o.curvature * o.settled.trim * (s * s - 1.0 / 3.0))
         };
         let pulse_out = |o: &Self| {
             let (hi, lo) = o.rails();
@@ -797,7 +809,7 @@ impl Oscillator {
     /// scaled by the maker's trim culture (R115 symmetry trimmer on ARP).
     #[inline]
     fn fold_triangle(&self, tri: f32) -> f32 {
-        tri + self.skew * self.trim() * (1.0 - tri * tri)
+        tri + self.skew * self.settled.trim * (1.0 - tri * tri)
     }
 
     /// The sine shaper, per the 901-B schematic (drawing 1101): the triangle
