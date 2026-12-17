@@ -87,6 +87,7 @@ pub mod reverb;
 pub mod rng;
 pub mod sampler;
 pub mod shaper;
+pub mod sing;
 pub mod smoothing;
 pub mod song;
 pub mod sources;

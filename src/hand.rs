@@ -21,10 +21,12 @@
 
 mod check;
 mod level;
+mod line;
 mod notes;
 mod text;
 mod words;
 
+pub use line::{Line, Tone};
 pub use text::{back, put, Splice};
 pub use words::{Also, Refused, Why};
 
