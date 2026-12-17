@@ -1,0 +1,46 @@
+# Lab only, not for main. The whole suite with all of the change, and the first commit by itself.
+name: lab first hour linux
+on:
+  push:
+    branches: ["lab/first-hour-linux"]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  ALL: "4bcb01788e1732da0746a70145ed3c11690f32f2"
+  FIRST: "777722f942702152f2ad0ad05173e4315e310b6a"
+jobs:
+  # (named like main's job, so that it finds main's cache)
+  test-linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALL }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: ALSA headers (cpal)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libasound2-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ubuntu-24.04
+          save-if: "false"
+      - name: What this change is about
+        run: |
+          cargo test --locked --features editor --lib -- surface:: ui:: patch::
+          cargo test --locked --features editor --bin patina
+      - name: Everything
+        run: cargo test --locked --features editor
+      - name: The README's lines, with only the program
+        run: |
+          mkdir "$RUNNER_TEMP/alone" && cp target/debug/patina "$RUNNER_TEMP/alone/"
+          python3 -I scripts/first_minutes.py README.md "$RUNNER_TEMP/alone"
+      - name: The first commit by itself
+        run: |
+          git checkout -q "$FIRST"
+          cargo test --locked --features editor --lib -- surface::
+          cargo test --locked --features editor --bin patina
