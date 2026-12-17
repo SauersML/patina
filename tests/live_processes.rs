@@ -73,6 +73,7 @@ impl Program {
             .arg("join")
             .arg(song)
             .args(how)
+            .env("PATINA_CACHE", song.with_file_name("cache"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -475,4 +476,40 @@ fn what_is_saved_as_the_keeper_is_killed_is_heard() {
     drop(editor);
     let both = BASS.replace("C4", "E4").replace("D4", "F4");
     soon("what the editor wrote", || [&song, &own].iter().all(|file| read(file).as_ref() == Some(&both)));
+}
+
+/// Everybody has left, and an editor that has had the song open all along saves its old
+/// text. Whoever comes next hears it once, and the text stays as it is. If a save like that
+/// takes nobody's line away, nobody hears anything.
+#[test]
+fn an_old_copy_saved_after_everybody_left_is_said_once() {
+    if cfg!(windows) {
+        return; // (no program can be told to leave there)
+    }
+    let folder = Folder::new("since");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    // Somebody comes, changes this, hears that it's in, and leaves
+    let visit = |name: &'static str, old: &str, new: &str| {
+        let mut program = Program::start(&song, &["--as", name]).0;
+        soon(name, || program.is_ready());
+        let own = person(name, &song).file;
+        let text = read(&own).unwrap();
+        assert!(text.contains(old), "{name}: {text}");
+        patiently(|| std::fs::write(&own, text.replace(old, new))).unwrap();
+        soon("the answer to a save", || program.said.lock().unwrap().contains("yours: "));
+        program.leaves();
+        let said = program.said.lock().unwrap().clone();
+        said
+    };
+    visit("lark", "D4", "E4");
+    assert_eq!(read(&song), Some(BASS.replace("D4", "E4")));
+    std::fs::write(&song, format!("{BASS}G4:2\n")).unwrap();
+    let said = visit("wren", "G4:2", "A4:2");
+    let what = "`C4:1 D4` again in line 3, where lark had written `C4:1 E4`";
+    assert_eq!(said.matches(what).count(), 1, "{said}");
+    std::fs::write(&song, format!("# mine\n{BASS}A4:2\n")).unwrap();
+    let said = visit("robin", "# mine", "# ours");
+    assert!(!said.contains("again in line"), "{said}");
+    assert_eq!(read(&song), Some(format!("# ours\n{BASS}A4:2\n")));
 }

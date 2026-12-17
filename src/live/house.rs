@@ -14,7 +14,7 @@
 
 use super::door::{Door, Knock};
 use super::sheet::{bring_back, can_come_back, clear_up, make_way, patiently, set_aside_before, Sheet, BLINK, GONE};
-use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE};
+use super::{called, fence, new_name, since, Aside, Change, Refused, Song, LONGEST_LINE};
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -132,6 +132,8 @@ struct Room {
     trouble: Option<String>,
     /// Files with what came too late for the song, and since when.
     left: Option<(Vec<String>, Instant)>,
+    /// What an old copy has undone since everybody left, and since when we are here again.
+    undone: Option<(String, Instant)>,
     /// The way to the one that has the file.
     home: Option<usize>,
     /// This is one with a cable, the way there, and why it ended.
@@ -313,6 +315,7 @@ impl House {
             broken: None,
             trouble: None,
             left: None,
+            undone: None,
             home: None,
             far: false,
             cable: None,
@@ -403,6 +406,8 @@ impl House {
         let mut broken = self.keeper(|room| room.broken.clone());
         let left = |room: &Room| room.left.clone().filter(|(_, since)| since.elapsed() < LEFT);
         let theirs = self.keeper(left);
+        let undone = |room: &Room| room.undone.clone().filter(|(_, since)| since.elapsed() < LEFT);
+        let undone_there = self.keeper(undone);
         let room = self.0.inner.room.lock();
         if room.own {
             let theirs = broken.take().map(|why| format!("nothing is written in the song's own file: {why}"));
@@ -410,6 +415,10 @@ impl House {
         }
         let song = &room.song;
         let (_, edits) = &room.missed;
+        let left = left(&room).or(theirs).map(|(files, _)| {
+            format!("somebody saved too late, and that isn't in the song. It's in {}", files.join(" and "))
+        });
+        let undone = undone(&room).or(undone_there).map(|(what, _)| what);
         let mut missed = edits.iter().min().map_or(Vec::new(), |first| song.changes(*first));
         missed.retain(|change| edits.contains(&change.edit));
         News {
@@ -422,9 +431,7 @@ impl House {
             here: song.here().into_iter().filter(|who| is_somebody(who)).collect(),
             broken: room.broken.clone().or(broken),
             trouble,
-            left: left(&room).or(theirs).map(|(files, _)| {
-                format!("somebody saved too late, and that isn't in the song. It's in {}", files.join(" and "))
-            }),
+            left: [left, undone].into_iter().flatten().reduce(|a, b| format!("{a}. {b}")),
             stale: room.stale,
             unheard: room.unheard.clone(),
             saves: room.saves,
@@ -876,6 +883,7 @@ impl Host {
                     return Ok(());
                 };
                 room.song.start(&text).map_err(|why| format!("{}: {why}", self.song.display()))?;
+                room.undone = since::come(&self.song, &text).map(|what| (what, Instant::now()));
                 sheet
             }
             _ if !has || !room.song.is_told() => return Ok(()),
@@ -1015,6 +1023,9 @@ impl Host {
             looks += 1;
         }
         let mut room = self.inner.room.lock();
+        if matches!(self.paper, Paper::Open(_)) && !room.own && is_last(&room) {
+            since::leave(&self.song, room.song.began(), room.song.text(), &room.song.written());
+        }
         room.song.goodbye();
         self.inner.send(&mut room);
         let mut with = std::mem::take(&mut room.ways).len();
@@ -1088,7 +1099,7 @@ fn find(song: &Path) -> std::io::Result<()> {
 }
 
 /// Not the one that has the file, and not one with a cable.
-fn is_somebody(who: &str) -> bool {
+pub(super) fn is_somebody(who: &str) -> bool {
     ![FILE, CABLE].contains(&called(who))
 }
 

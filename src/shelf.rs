@@ -29,6 +29,8 @@ use std::time::SystemTime;
 /// Bytes on disk, at most: three quarters of an hour of one instrument.
 const KEEP: u64 = 1 << 30;
 const ENDING: &str = "patina-played";
+/// What the last ones who had a song open have changed in it (live/since.rs).
+const LEFT: &str = "patina-left";
 /// An instrument asleep, whose strip is skipped.
 const ASLEEP: [u8; 8] = [0xff; 8];
 
@@ -69,6 +71,11 @@ impl Shelf {
         Some(Self(dir))
     }
 
+    /// Where that is written down for this song.
+    pub fn note(&self, song: u64) -> PathBuf {
+        self.0.join(format!("{song:016x}.{LEFT}"))
+    }
+
     /// `frames` samples of instrument `index`: from here, or on their way.
     pub fn find(&self, song: &Song, index: usize, open: bool, rate: f32, frames: usize) -> Kept {
         let Some(name) = name(song, index, open, rate) else { return Kept::No };
@@ -95,7 +102,8 @@ impl Shelf {
         let mut files: Vec<(SystemTime, u64, PathBuf)> = all
             .filter_map(|e| {
                 let (path, about) = (e.as_ref().ok()?.path(), e.as_ref().ok()?.metadata().ok()?);
-                (path.extension()? == ENDING).then_some((about.modified().ok()?, about.len(), path))
+                let is_ours = [ENDING, LEFT].iter().any(|ending| path.extension().is_some_and(|it| it == *ending));
+                is_ours.then_some((about.modified().ok()?, about.len(), path))
             })
             .collect();
         files.sort_by(|a, b| b.0.cmp(&a.0));
