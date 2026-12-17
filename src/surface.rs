@@ -42,7 +42,7 @@ use crate::live::Aside;
 use crate::metal::lerp;
 use crate::panel::{TXT, TXT_LOW};
 use crate::song::places::Step;
-use crate::song::{end_seconds, Song};
+use crate::song::Song;
 use crate::tune::booth::Booth;
 use crate::tune::roll::{space_struck, Course, BEFORE_BAR_S};
 use crate::watch::Line;
@@ -528,7 +528,8 @@ impl Page {
     /// The song's second, while it plays.
     fn now(&self) -> Option<f64> {
         let Course::From { ends, .. } = self.course else { return None };
-        self.booth.song().filter(|now| *now < ends)
+        let now = self.booth.song().filter(|now| *now < ends)?;
+        Some(self.hand.song.clock.round.map_or(now, |round| round.place(now)))
     }
 
     /// The names of the tracks on a band.
@@ -576,7 +577,7 @@ impl Page {
         self.alone = alone;
         self.line.say(self.hand.text.clone(), Some((secs - BEFORE_BAR_S).max(0.0)));
         self.sent = Arc::clone(&self.score);
-        self.coming = Some(Course::From { beat, secs, ends: end_seconds(&self.hand.song) });
+        self.coming = Some(Course::From { beat, secs, ends: self.hand.song.is_over_at() });
     }
 
     /// What became of the text that the thread got, or of Space.
@@ -596,7 +597,7 @@ impl Page {
                 }
                 // (with a note behind the last one it ends later)
                 if let Course::From { ends, .. } = &mut self.course {
-                    *ends = end_seconds(&self.hand.song);
+                    *ends = self.hand.song.is_over_at();
                 }
             }
             (Err(e), Some(_)) => self.remark(&e, None),

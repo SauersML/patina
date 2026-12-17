@@ -138,6 +138,9 @@ impl Order {
             let offers: Vec<_> = sounds.iter().map(|s| s.offer.clone()).collect();
             patina::watch::follow(path, seen, self.patch.as_deref(), &song, &offers, rate, VOICES)
         });
+        if !self.surface {
+            song.go_round(0.0);
+        }
         let player = song::Player::new(&mut engine, song);
         for sound in &sounds {
             println!("Keys: {}", sound.offer.name);
