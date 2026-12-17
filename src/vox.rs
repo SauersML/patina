@@ -493,6 +493,8 @@ pub struct VoxSource {
     armed: bool,
     /// Samples until the next syllable starts, as far as anyone knows.
     due: usize,
+    /// `words=wait`: a syllable waits for the end of a glide or a coda.
+    waits: bool,
     /// Final phoneme of the last syllable, for geminate re-articulation.
     last_ph: Option<Phoneme>,
     /// Coda-final stop (phoneme, amp) awaiting a phrase-edge release.
@@ -551,6 +553,7 @@ impl VoxSource {
             shift: 0.0,
             armed: false,
             due: usize::MAX,
+            waits: false,
             last_ph: None,
             coda_release: None,
             intonation: 0.12,
@@ -648,7 +651,9 @@ impl VoxSource {
     /// The next syllable starts `seconds` from now: a held diphthong turns in
     /// time to be over by then.
     pub fn next_syllable_in(&mut self, seconds: f32) {
-        self.due = (seconds * self.sample_rate) as usize;
+        if !self.waits {
+            self.due = (seconds * self.sample_rate) as usize;
+        }
     }
 
     /// How long the glide of the syllable being sung takes, in samples.
@@ -706,7 +711,9 @@ impl VoxSource {
             // hurried singer)
             self.queue.clear();
             if let Some(cur) = &mut self.cur {
-                cur.dur = self.pos;
+                if cur.dur == SUSTAIN || !self.waits {
+                    cur.dur = self.pos;
+                }
             }
             // Geminate junction ("pale light"): the articulator must let
             // go and re-attack, or the two L's fuse into one
@@ -1396,6 +1403,11 @@ impl VoxBox {
     /// The next syllable starts `seconds` from now.
     pub fn next_syllable_in(&mut self, seconds: f32) {
         self.source.next_syllable_in(seconds);
+    }
+
+    /// `words=wait`: a syllable waits for the end of a glide or a coda.
+    pub fn set_words_wait(&mut self, wait: bool) {
+        self.source.waits = wait;
     }
 
     /// Stop mid-syllable, with every key up.

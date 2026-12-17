@@ -176,7 +176,10 @@
 //                                # and `@amp`: `=S:200@0.6-IH-NG-Z`.
 //                                # Onsets speak at note-on, the vowel
 //                                # sustains while held (pitch = lowest held
-//                                # note), the coda speaks at note-off.
+//                                # note), the coda speaks at note-off. A
+//                                # word starts on time and cuts what is left
+//                                # of the last one; with `words=wait` on the
+//                                # track it waits for it, as it used to.
 //                                # `wav=file.wav` on the track replaces the
 //                                # built-in voice with a recording as the
 //                                # vocoder's modulator (any voice you like).
@@ -1246,6 +1249,8 @@ pub struct SongMix {
     pub first_kicks: Vec<u16>,
     /// `glide_from=any`: tracks that glide from the last note of any track.
     pub glide_from_any: Vec<u16>,
+    /// `words=wait`: a word of the voice box waits for the last one's end.
+    pub words_wait: bool,
     /// `wow=` `flutter=` `age=` `hiss=`: (channel, how late its tape plays);
     /// found by worn::even_out.
     pub worn: Vec<(u16, u32)>,
@@ -1617,6 +1622,7 @@ pub(crate) fn register_part(vm: &mut VoiceManager, song: &Song, part: Part) {
     for &channel in &song.mix.glide_from_any {
         vm.set_glide_from_any(channel);
     }
+    vm.set_words_wait(song.mix.words_wait);
     for (channel, shaper) in song.mix.shapers.iter().filter(|s| joins(s.0)) {
         vm.set_shaper(*channel, shaper.clone());
     }
@@ -2992,6 +2998,7 @@ fn parse_song_pass(
                 let mut track_body: Option<String> = None;
                 let mut track_pitches: Option<Vec<f32>> = None;
                 let mut glide_from_any = false;
+                let mut words_wait = false;
                 let mut shape_spec: Option<String> = None;
                 let mut shape_beats: Option<f64> = None;
                 // A physical-model instrument: its body, its excite source
@@ -3159,6 +3166,14 @@ fn parse_song_pass(
                             )));
                         }
                         glide_from_any = true;
+                    } else if let Some(v) = opt.strip_prefix("words=") {
+                        if v != "wait" {
+                            return Err(err(format!(
+                                "words={v}: only words=wait is known, a word waits for the end of the last \
+                                 one; without it every word starts on time"
+                            )));
+                        }
+                        words_wait = true;
                     } else if let Some(v) = opt.strip_prefix("shape=") {
                         shape_spec = Some(v.to_string());
                     } else if let Some(v) = opt.strip_prefix("shape_beats=") {
@@ -3891,6 +3906,10 @@ fn parse_song_pass(
                     }
                     mix.glide_from_any.push(channel);
                 }
+                if words_wait && channel != crate::vox::VOX_CHANNEL {
+                    return Err(err("words= needs a vox track, no other sings words".into()));
+                }
+                mix.words_wait |= words_wait;
                 if let Some(spec) = shape_spec {
                     let shaper = crate::inserts::Shaper::parse(&spec, shape_beats).map_err(err)?;
                     // one strip per channel: a later shape on a shared
