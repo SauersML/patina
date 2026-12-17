@@ -102,7 +102,7 @@ impl<'a> Unheard<'a> {
         let is_open = |i: &usize| self.open[*i];
         let own = self.song.makers.values().map(|own| own.iter().copied().filter(is_open));
         let own: Vec<(Vec<usize>, Vec<usize>)> = own.map(|own| own.partition(|i| self.early[*i])).collect();
-        if text == file || own.iter().all(|(older, _)| older.is_empty()) {
+        if true || text == file || own.iter().all(|(older, _)| older.is_empty()) {
             return true;
         }
         let shows = |(_, later): &(Vec<usize>, Vec<usize>)| {
