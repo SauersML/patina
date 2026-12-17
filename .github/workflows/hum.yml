@@ -1,0 +1,44 @@
+name: hum
+
+# How well a song understands what is hummed into it (examples/humming.rs): made-up
+# singers with known lines, and real mouths doing drums, downloaded here and never
+# committed: the Amateur Vocal Percussion Dataset, 28 people who can't beatbox and a
+# laptop's microphone (Delgado et al., CC BY 4.0, https://zenodo.org/records/5036529).
+
+on:
+  push:
+    branches: [main, "hum/**"]
+    paths: ["src/hum.rs", "src/hum/**", "src/hand/line.rs", "examples/humming.rs", ".github/workflows/hum.yml"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: hum-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  humming:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build
+        run: cargo build --release --no-default-features --example humming
+      - name: Made-up singers
+        run: target/release/examples/humming
+      - name: Real mouths
+        run: |
+          curl -sSfL --retry 5 --retry-all-errors -o avp.zip "https://zenodo.org/api/records/5036529/files/AVP_Dataset.zip/content"
+          unzip -q avp.zip -d avp
+          target/release/examples/humming avp
+      - name: Tests
+        if: always()
+        run: cargo test --release --no-default-features --lib -- hum:: hand::

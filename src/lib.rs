@@ -61,6 +61,7 @@ pub mod guitar;
 pub mod hammer;
 pub mod hand;
 pub mod hpf;
+pub mod hum;
 pub mod inserts;
 pub mod keys;
 mod lanes;
