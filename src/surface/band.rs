@@ -197,7 +197,8 @@ impl Score {
                 bands.push(Band::of(hand, name, *channel, &time, &offs, was, holds));
             }
         }
-        bands.retain(|b| !b.bodies.is_empty());
+        // (one without a note is there if somebody can sing into it)
+        bands.retain(|b| !b.bodies.is_empty() || matches!(hand.player(&b.name), Some(By::Keys | By::Drums)));
         bands.reverse();
         bands.iter_mut().for_each(|b| b.flow(&time));
         Score { bands, time, end }
