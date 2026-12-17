@@ -233,6 +233,8 @@ struct Asked {
     wish: Option<Wish>,
     /// Where the window has sent the song, until it is there.
     place: Place,
+    /// The tracks that are to be heard. None: all of them.
+    only: Vec<String>,
     answer: Option<Result<(), String>>,
 }
 
@@ -295,10 +297,17 @@ impl Line {
         self.ask(What::Text(text), from.map(Place::From));
     }
 
+    /// Only these tracks are heard from what plays next on, until the choice is
+    /// another one; an empty list is all of them. What hands play is heard too, and a
+    /// track that is no longer there doesn't count.
+    pub fn only(&self, tracks: Vec<String>) {
+        self.0.asked.lock().only = tracks;
+    }
+
     fn ask(&self, what: What, place: Option<Place>) {
         let mut asked = self.0.asked.lock();
         let place = place.unwrap_or(asked.place);
-        *asked = Asked { wish: Some(Wish { what, place }), place, answer: None };
+        (asked.wish, asked.place, asked.answer) = (Some(Wish { what, place }), place, None);
         drop(asked);
         self.0.bell.notify_one();
     }
@@ -456,6 +465,7 @@ pub fn follow(
         patch: patch.map(str::to_string),
         plays: Text::of(song),
         kept: None,
+        only: Vec::new(),
         keys: keys.iter().map(|o| (o.name.clone(), Some(o.channel))).collect(),
         sample_rate,
         voices,
@@ -537,6 +547,8 @@ impl Relay {
 struct Text {
     /// None: only the song is known.
     text: Option<String>,
+    /// `Line::only`.
+    only: Vec<String>,
     clock: SongClock,
     score: Score,
     /// `knobs_set`.
@@ -548,7 +560,7 @@ struct Text {
 impl Text {
     fn of(song: &Song) -> Self {
         let (clock, score, sets, ends) = (song.clock.clone(), score(song), knobs_set(song), end_seconds(song));
-        Self { text: None, clock, score, sets, ends }
+        Self { text: None, only: Vec::new(), clock, score, sets, ends }
     }
 }
 
@@ -588,6 +600,8 @@ struct Watcher {
     /// The song that plays.
     plays: Text,
     kept: Option<Kept>,
+    /// `Line::only`, for what plays next.
+    only: Vec<String>,
     keys: Named,
     sample_rate: f32,
     voices: usize,
@@ -650,11 +664,12 @@ impl Watcher {
     }
 
     /// What the window asks for, if it does so within this time.
-    fn wish(&self, within: Duration) -> Option<Wish> {
+    fn wish(&mut self, within: Duration) -> Option<Wish> {
         let mut asked = self.handover.asked.lock();
         if asked.wish.is_none() {
             self.handover.bell.wait_for(&mut asked, within);
         }
+        self.only.clone_from(&asked.only);
         asked.wish.take()
     }
 
@@ -679,7 +694,8 @@ impl Watcher {
             What::Text(text) => text,
         };
         let here = place == Place::Here;
-        if here && !self.is_over() && self.plays.text.as_ref() == Some(&text) {
+        let same = self.plays.text.as_ref() == Some(&text) && self.plays.only == self.only;
+        if here && same && !self.is_over() {
             return Ok(()); // (it was in the file first)
         }
         let song = self.read(text.clone())?;
@@ -737,7 +753,7 @@ impl Watcher {
         if self.is_over() {
             return Err("the song is over; the new text is heard when it is played again".into());
         }
-        let new = Text::of(&song);
+        let new = Text { only: self.only.clone(), ..Text::of(&song) };
         let what = differences(&self.plays.score, &new.score, &new.clock);
         let rate = self.sample_rate as f64;
         let handover = Arc::clone(&self.handover);
@@ -760,7 +776,7 @@ impl Watcher {
     /// Put `song` in the place of the one that plays, from this second on, or
     /// only its sounds.
     fn play(&mut self, song: Song, from: Option<f64>) -> Result<(), String> {
-        let mut new = Text::of(&song);
+        let mut new = Text { only: self.only.clone(), ..Text::of(&song) };
         if from.is_none() {
             // (it is over: a new text in the file doesn't start it again)
             new.ends = 0.0;
@@ -817,6 +833,7 @@ impl Watcher {
         // (0 is the panel's own sound)
         let mut reach = vec![Reach { old: 0, new: 0, late: f64::INFINITY }];
         let (mut sounds, mut named) = (Vec::new(), Named::new());
+        let tracks = song.tracks.len();
         for (name, old) in &self.keys {
             let sound = keys::twin(&mut song, name).map_err(|e| eprintln!("--keys {e}")).ok();
             let new = sound.as_ref().map(|s| s.offer.channel);
@@ -826,11 +843,24 @@ impl Watcher {
             named.push((name.clone(), new));
             sounds.extend(sound);
         }
+        let (own, twins) = song.tracks.split_at(tracks);
+        let there = |name: &&String| own.iter().any(|t| t.0 == **name);
+        let mut solo: Vec<String> = self.only.iter().filter(there).cloned().collect();
+        let mut heard = None;
+        if from.is_some() && !solo.is_empty() {
+            solo.extend(twins.iter().map(|t| t.0.clone()));
+            heard = Audition { solo, ..Audition::default() }.cut(&mut song)?.heard;
+        }
         let mut vm = VoiceManager::new(self.sample_rate, self.voices);
         vm.on_for(self.since.elapsed().as_secs_f64());
         let player = Player::cut_in(&mut vm, song, start);
         keys::open(sounds, &mut vm);
         vm.make_room_for_the_panel();
+        // (what a heard track listens to plays as well, unheard)
+        if let Some(mut heard) = heard {
+            heard.push(0);
+            vm.set_solo_set(heard);
+        }
         Ok(Box::new(Take {
             vm,
             player,
@@ -1010,6 +1040,7 @@ mod tests {
             patch: None,
             plays: Text::of(&song(text)),
             kept: None,
+            only: Vec::new(),
             keys: Named::new(),
             sample_rate: RATE,
             voices: 10,
@@ -1550,6 +1581,37 @@ mod tests {
         assert_eq!(live.hear_until(Line::answer), Ok(()));
         assert!((6.03..7.0).contains(&live.player.place()), "{}", live.player.place());
         assert!(live.line.song().is_none(), "the window has this song");
+    }
+
+    /// Some tracks play alone, where the song is, until the choice is another one:
+    /// a track that ducks them isn't heard, but hands are.
+    #[test]
+    fn some_tracks_play_alone() {
+        const TWO: &str = "bpm 120\ntail 1\nautomate reverb_wet\n0\ntrack a additive release=0.05\n(A3:4)x8\n\
+                           track b additive release=0.05 duck=0.5 duck_from=a\nC3:1\n";
+        let mut live = Live::new(TWO, "a", None);
+        live.hear(2.0);
+        let ahead = |live: &Live| live.relay.now as f64 / RATE as f64 - live.player.place();
+        let before = ahead(&live);
+        let say = |live: &mut Live, text: &str, from: Option<f64>| {
+            live.line.say(text.into(), from);
+            assert_eq!(live.hear_until(Line::answer), Ok(()));
+            live.hear(0.2);
+            level(&live.hear(0.5))
+        };
+        // (it has nothing to play here, and the song goes on)
+        live.line.only(vec!["b".into()]);
+        assert!(say(&mut live, TWO, None) < -80.0, "the other track is heard");
+        assert!((ahead(&live) - before).abs() < 0.001, "the music has moved");
+        live.vm.note_on(45, 0.8);
+        assert!(level(&live.hear(0.5)) > -60.0, "the hand isn't heard");
+        live.vm.note_off(45);
+        let new = TWO.replace("A3", "F#3");
+        assert!(say(&mut live, &new, None) < -80.0, "a new text has brought the other track back");
+        live.line.only(Vec::new());
+        assert!(say(&mut live, &new, None) > -60.0, "the other track hasn't come back");
+        live.line.only(vec!["c".into()]);
+        assert!(say(&mut live, TWO, Some(3.0)) > -60.0, "there is no such track, and nothing plays");
     }
 
     /// The song is on its way to another place, or to silence, when a text comes:
