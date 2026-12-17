@@ -48,6 +48,11 @@ impl Past {
         }
     }
 
+    /// What was added last.
+    pub fn last(&self) -> Option<(Knew, String)> {
+        self.texts.last().map(|(knew, text)| (knew.clone(), self.text(text)))
+    }
+
     fn text(&self, lines: &[u32]) -> String {
         lines.iter().map(|n| self.lines[*n as usize].as_str()).collect()
     }

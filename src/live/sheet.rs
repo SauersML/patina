@@ -84,8 +84,9 @@ impl Sheet {
         self.moved || self.was.is_some()
     }
 
-    /// What somebody has written, once two looks in a row find the same file.
-    pub fn look(&mut self) -> Option<Result<String, String>> {
+    /// What somebody has written, once two looks in a row find the same file. And
+    /// whether that was before what the file says now.
+    pub fn look(&mut self) -> Option<(Result<String, String>, bool)> {
         if let Some((path, seen)) = &mut self.was {
             let now = stamp(&path.to_string_lossy());
             if now != *seen {
@@ -95,7 +96,7 @@ impl Sheet {
             let text = std::fs::read_to_string(&*path);
             let _ = std::fs::remove_file(&*path);
             self.was = None;
-            return text.ok().filter(|text| !text.trim().is_empty()).map(Ok);
+            return text.ok().filter(|text| !text.trim().is_empty()).map(|text| (Ok(text), true));
         }
         let seen = stamp(&self.path.to_string_lossy());
         self.moved = seen != self.seen;
@@ -112,7 +113,7 @@ impl Sheet {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::InvalidData && !self.says.is_empty() => {
                 self.says.clear();
-                return Some(Err("this is no text".to_string()));
+                return Some((Err("this is no text".to_string()), false));
             }
             Err(_) => return None,
         };
@@ -121,7 +122,7 @@ impl Sheet {
             return None;
         }
         self.says.clone_from(&text);
-        Some(Ok(text))
+        Some((Ok(text), false))
     }
 
     /// Put this text there. False: somebody else has just written, or the file
