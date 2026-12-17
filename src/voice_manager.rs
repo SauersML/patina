@@ -5793,6 +5793,18 @@ impl VoiceManager {
         }
     }
 
+    /// Turn these 909 knobs on these kits to where they stand on the panel.
+    pub(crate) fn follow_panel(&mut self, kits: &[u16], knobs: &[Param]) {
+        for &param in knobs {
+            let Some(v) = param.read(&self.params) else { continue };
+            for &channel in kits {
+                if !self.macros_take(channel, param, v) {
+                    self.set_kit_knob(channel, param, v);
+                }
+            }
+        }
+    }
+
     /// The panel's values for somebody to look at: `params`, but a chorus whose
     /// rate or depth nobody has turned shows its mode's own. They don't go back
     /// into the engine: a rate that is set draws the lines' speeds anew.
