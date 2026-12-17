@@ -40,6 +40,7 @@
 
 mod again;
 pub mod door;
+mod effect;
 pub(crate) mod fence;
 pub mod house;
 pub mod join;
@@ -196,6 +197,8 @@ pub struct Song {
     linked: usize,
     /// Own edits that `undo` has said others changed.
     passed: Vec<usize>,
+    /// What others had changed, and the text that came in last from the file didn't know.
+    missed: Vec<usize>,
 }
 
 /// A name nobody else has: `otter` becomes something like `otter.k3x9a`.
@@ -252,6 +255,7 @@ impl Song {
             links: BTreeMap::new(),
             linked: 0,
             passed: Vec::new(),
+            missed: Vec::new(),
         }
     }
 
@@ -598,6 +602,7 @@ impl Song {
         let what = What::Pieces(vec![Piece { old: Old::These(all), new: 0..file.len() }]);
         let version = self.version();
         let made = self.put_in(what, file.to_string(), true)?;
+        self.missed.clear();
         if !late {
             self.past = Past::default();
             self.file = file.to_string();
@@ -661,6 +666,8 @@ impl Song {
         // (what was only asked never stood in the song: it's meant now, as it is)
         let stood = |((_, also), _): &(Knew, String)| !also.last().is_some_and(|last| self.edits[*last].asks);
         let ((version, mut also), old) = self.past.closest(file).filter(stood).unwrap_or_else(now);
+        let is_new = |edit: &usize| !also.contains(edit) && self.edits[*edit].who != self.me;
+        self.missed = (version..self.version()).filter(is_new).collect();
         let made = match also.last().copied().filter(|edit| self.is_aside(*edit)) {
             Some(aside) if old == file => self.again(aside).unwrap_or(None),
             _ => self.make_it_say(file, version, &also)?,
@@ -846,6 +853,12 @@ impl Song {
         (since.max(1)..self.edits.len()).filter_map(of).collect()
     }
 
+    /// What others had changed by then, and whoever wrote in the file last didn't have it.
+    /// Or they had it and took it back: from the file nobody can tell.
+    pub fn missed(&self) -> &[usize] {
+        &self.missed
+    }
+
     /// Where piece `p` of an edit is in the text, or would have been, and whether that is
     /// sure.
     fn spot(&self, mut i: usize, mut p: usize) -> (Range<usize>, bool) {
@@ -904,6 +917,20 @@ impl Song {
     pub fn writers(&self, range: Range<usize>) -> Vec<(Range<usize>, usize)> {
         let parts = self.page.1.standing(range).into_iter().filter(|(_, c)| c.by != 0);
         parts.map(|(at, c)| (at..at + c.to - c.from, c.by)).collect()
+    }
+
+    /// The same for all of the text, with the names: what somebody wrote in one piece
+    /// is one.
+    pub fn written(&self) -> Vec<(Range<usize>, String)> {
+        let mut all: Vec<(Range<usize>, String)> = Vec::new();
+        for (at, edit) in self.writers(0..self.text().len()) {
+            let who = self.who(edit);
+            match all.last_mut() {
+                Some((last, same)) if last.end == at.start && same == who => last.end = at.end,
+                _ => all.push((at, who.to_string())),
+            }
+        }
+        all
     }
 
     /// Somebody is there. The number stands for them from now on.
