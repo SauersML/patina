@@ -144,28 +144,36 @@ pub(super) fn make_way(path: &Path, text: &str, remembers: impl Fn(u64) -> bool)
     patiently(|| std::fs::rename(path, was(path, number, stood, hash(text.as_bytes())).1))
 }
 
-/// What still lies beside somebody's own file, a minute after they were killed. It goes if
-/// it says what they had read there, or what the song `remembers`. Otherwise it gets a name
-/// that everybody sees.
+/// What still lies beside somebody's own file, a minute after they were killed: what had
+/// given its place, and what never got there. It goes if it says what they had read there,
+/// or what the song `remembers`, or if it's half of a text and the song begins with it.
+/// Otherwise it gets a name that everybody sees.
 pub(super) fn clear_up(
     song: &Path,
     is_here: impl Fn(&str) -> bool,
     remembers: impl Fn(u64) -> bool,
 ) -> Vec<PathBuf> {
-    let show = |(what, was): (String, PathBuf)| {
+    let show = |(what, left): (String, PathBuf)| {
         let (name, what) = what.rsplit_once(".song.")?;
-        let (number, stood, _) = texts(what)?;
+        let (number, stood, meant) = match texts(what) {
+            Some((number, stood, _)) => (number, Some(stood), None),
+            None => meant(what).map(|(number, meant)| (number, None, Some(meant)))?,
+        };
         if is_here(name) || now() < number.saturating_add(GONE.as_millis() as u64) {
             return None;
         }
-        let text = hash(&std::fs::read(&was).ok()?);
-        if text == stood || remembers(text) {
-            let _ = std::fs::remove_file(&was);
+        let text = std::fs::read(&left).ok()?;
+        let is = hash(&text);
+        let is_half = || meant.is_some_and(|meant| meant != is);
+        let begins = || std::fs::read(song).is_ok_and(|song| song.starts_with(&text));
+        if stood == Some(is) || remembers(is) || is_half() && begins() {
+            let _ = std::fs::remove_file(&left);
             return None;
         }
-        put_away(&was, &song.with_extension(format!("{name}.song"))).ok()
+        put_away(&left, &song.with_extension(format!("{name}.song"))).ok()
     };
-    let mut all = beside(&song.with_extension(""), ".was");
+    let own = song.with_extension("");
+    let mut all = [beside(&own, ".was"), beside(&own, ".tmp")].concat();
     all.sort();
     all.into_iter().filter_map(show).collect()
 }
@@ -182,11 +190,11 @@ fn waiting(path: &Path) -> Vec<Vec<u8>> {
     beside(path, ".tmp").into_iter().filter_map(|(_, file)| std::fs::read(file).ok()).collect()
 }
 
-/// The hash in that name, if it is one of ours. (An editor's have other names)
-fn meant(what: &str) -> Option<u64> {
+/// The number and the hash in that name, if it is one of ours. (An editor's have other names)
+fn meant(what: &str) -> Option<(u64, u64)> {
     let (number, text) = what.split_once('-')?;
-    number.parse::<u64>().ok()?;
-    u64::from_str_radix(text, 16).ok().filter(|_| text.len() == 16)
+    let text = u64::from_str_radix(text, 16).ok().filter(|_| text.len() == 16)?;
+    Some((number.parse().ok()?, text))
 }
 
 /// A file that wasn't there before, with this text or not at all.
@@ -315,7 +323,7 @@ impl Sheet {
         let song = std::fs::read(&path).unwrap_or_default();
         // A text that never came because whoever was to put it there was stopped.
         for (what, ours) in beside(&path, ".tmp") {
-            let (Some(meant), Ok(text)) = (meant(&what), std::fs::read(&ours)) else { continue };
+            let (Some((_, meant)), Ok(text)) = (meant(&what), std::fs::read(&ours)) else { continue };
             let new = hash(&text);
             // (the song has all of it. It may also be its file, under a second name. But if a
             // whole one is only how the song begins, somebody has deleted the end)
@@ -907,8 +915,8 @@ mod tests {
     }
 
     /// Newt and Crow were killed a while ago and haven't come back. What says nothing new
-    /// goes, and what does gets a name that everybody sees. What Lark has is Lark's, who is
-    /// here, and Wren may come back any moment.
+    /// goes, and what does gets a name that everybody sees, also if it never got its place.
+    /// What Lark has is Lark's, who is here, and Wren may come back any moment.
     #[test]
     fn what_was_left_by_those_who_never_came_back_is_cleared_up() {
         let dir = std::env::temp_dir().join(format!("patina-cleared-{}", std::process::id()));
@@ -924,13 +932,21 @@ mod tests {
         leave("x.song", 1000, "bpm 77\n");
         let just_now = now();
         leave("x.wren.song", just_now, "bpm 77\n");
+        let begun = |own: &str, number, new: &str| coming(&dir.join(own), number, new.as_bytes());
+        std::fs::write(begun("x.newt.song", 3000, "bpm 90\n"), "bpm 90\n").unwrap();
+        std::fs::write(begun("x.newt.song", 4000, "bpm 91\n"), "bp").unwrap();
+        std::fs::write(begun("x.crow.song", 3000, "bpm 66\n"), "bpm 66\n").unwrap();
+        let larks = begun("x.lark.song", 3000, "bpm 66\n");
+        std::fs::write(&larks, "bpm 66\n").unwrap();
 
         let (is_here, remembers) = (|name: &str| name == "lark", |text: u64| text == hash(b"bpm 90\n"));
         let clear = || clear_up(&dir.join("x.song"), is_here, remembers);
-        assert_eq!(clear(), [dir.join("x.crow.before.song")]);
-        assert_eq!(std::fs::read_to_string(dir.join("x.crow.before.song")).unwrap(), "bpm 77\n");
-        let mut left = [name("x.lark.song", 1000), name("x.song", 1000), name("x.wren.song", just_now)].to_vec();
-        left.extend(["x.crow.before.song", "x.song"].map(String::from));
+        let crows = ["x.crow.before.song", "x.crow.before-2.song"].map(|name| dir.join(name));
+        assert_eq!(clear(), crows);
+        assert_eq!(crows.map(|path| std::fs::read_to_string(path).unwrap()), ["bpm 77\n", "bpm 66\n"]);
+        let larks = larks.file_name().unwrap().to_string_lossy().into_owned();
+        let mut left = [name("x.lark.song", 1000), larks, name("x.song", 1000), name("x.wren.song", just_now)].to_vec();
+        left.extend(["x.crow.before-2.song", "x.crow.before.song", "x.song"].map(String::from));
         assert_eq!(names(&dir), left);
         assert!(clear().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
