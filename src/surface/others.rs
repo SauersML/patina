@@ -6,8 +6,9 @@
 // moves it.
 //
 // What was set aside stands in words where it would be. Yours is there as an outline
-// too, and Enter puts it in; it goes when something else comes there, or when you have
-// had time to read it and have gone on.
+// too, just as Enter would put it in; it goes when something else comes there, or when you
+// have had time to read it and have gone on. If its place isn't there any more, the words
+// say so, and there is no outline.
 //
 // If two changes fit one by one and nobody can read them together, Enter throws the last
 // one back, whoever made it. The words at the top say so.
@@ -44,6 +45,7 @@ const SQUARE: f32 = 4.0;
 const STRIP: f32 = 28.0;
 /// A name stays where it is, if another place is not nearer by so much.
 const NEARER: f32 = 24.0;
+const NOWHERE: &str = " Yours has no place there any more.";
 
 /// What somebody's own changes look like.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,8 +116,6 @@ struct Held {
     spots: Vec<Spot>,
     /// The notes it would bring, once they have been read. None: it can't be put in.
     would: Option<Arc<OnceLock<Vec<Spot>>>>,
-    /// So many beats later than when they were read, because of what others did before it.
-    later: f64,
     /// What stood there instead of it.
     stood: Vec<String>,
     since: Option<f64>,
@@ -263,12 +263,24 @@ impl Others {
     fn set_aside(&mut self, all: &[Aside], hand: &Arc<Hand>, score: &Arc<Score>) {
         let stands = |aside: &Aside| aside.puts.iter().map(|s| s.old.clone()).collect::<Vec<_>>();
         let there = |aside: &Aside| spots(&[aside.at.clone()], &(Arc::clone(hand), Arc::clone(score)), hand, score);
+        // (what I took back can't be put in: it is no change of its own. Nor can a note
+        // whose place isn't there any more)
+        let would = |aside: &Aside| {
+            let text = put(&hand.text, &aside.puts).filter(|_| !aside.puts.is_empty() && aside.lost.is_empty())?;
+            Some(read(text, own(&aside.puts), Arc::clone(hand), Arc::clone(score)))
+        };
+        let is_new = self.was.0.text != hand.text;
         self.held.retain_mut(|held| {
             let Some(edit) = held.edit else { return true };
             let Some(aside) = all.iter().find(|aside| aside.edit == edit) else { return false };
-            let was = std::mem::replace(&mut held.spots, there(aside));
-            if let (Some(was), Some(is)) = (was.first(), held.spots.first()) {
-                held.later += is.body.beat - was.body.beat;
+            held.spots = there(aside);
+            if held.would.is_none() || !is_new {
+                return stands(aside) == held.stood || !aside.lost.is_empty();
+            }
+            held.would = would(aside);
+            if !aside.lost.is_empty() {
+                (held.says, held.since) = (first(&held.says).to_string() + NOWHERE, None);
+                return true;
             }
             stands(aside) == held.stood
         });
@@ -292,12 +304,10 @@ impl Others {
                 self.stand(&aside.who, there(aside), Some(why));
                 continue;
             }
-            // (what I took back can't be put in: it is no change of its own. Nor can a note
-            // whose place isn't there any more)
-            let can = !aside.puts.is_empty() && aside.lost.is_empty();
-            let text = put(&hand.text, &aside.puts).filter(|_| can);
-            let says = match text {
+            let would = would(aside);
+            let says = match would {
                 Some(_) => format!("{why}. Enter puts {} there.", yours(&aside.puts, hand)),
+                None if !aside.lost.is_empty() => why + "." + NOWHERE,
                 None if by.is_empty() => why + ".",
                 None => " has changed this since.".into(),
             };
@@ -306,8 +316,7 @@ impl Others {
                 by: (by, self.color(&aside.by)),
                 says,
                 spots: there(aside),
-                would: text.map(|text| read(text, Arc::clone(hand), Arc::clone(score))),
-                later: 0.0,
+                would,
                 stood: stands(aside),
                 since: None,
                 beside: None,
@@ -325,7 +334,6 @@ impl Others {
             says: " has changed this since. Cmd-Z again for the one before.".into(),
             spots: spots(&[at], &(Arc::clone(hand), Arc::clone(score)), hand, score),
             would: None,
-            later: 0.0,
             stood: Vec::new(),
             since: None,
             beside: None,
@@ -384,10 +392,10 @@ impl Others {
             }
             reads |= held.would.as_ref().is_some_and(|would| would.get().is_none());
             for spot in held.would.iter().filter_map(|would| would.get()).flatten() {
-                spot.outline(painter, view, score, held.later, YOU.gamma_multiply(0.8));
+                spot.outline(painter, view, score, YOU.gamma_multiply(0.8));
             }
             let waits = held.would.is_some() && enter != held.edit;
-            let says = if waits { held.says.split_inclusive('.').next().unwrap_or("") } else { &held.says };
+            let says = if waits { first(&held.says) } else { &held.says };
             let words = words(painter, &[(&held.by.0, held.by.1.ink()), (says, YOU)], 16.0 + 4.0 * view.z);
             let shows = if held.would.is_some() { 1.0 } else { shows(held.since) };
             held.beside = goal.say(painter, &mut room, words, held.by.1.ink(), shows, held.beside);
@@ -404,7 +412,7 @@ impl Others {
                 painter.add(Shape::mesh(mesh));
             }
             for spot in name.spots.iter().filter(|spot| spot.gone) {
-                spot.outline(painter, view, score, 0.0, ink.gamma_multiply(0.7 * shows));
+                spot.outline(painter, view, score, ink.gamma_multiply(0.7 * shows));
             }
             let but = name.but.as_ref().map_or(String::new(), |but| format!(", but {but}"));
             let words = words(painter, &[(&named(&name.who), ink), (&but, TXT_LOW)], 16.0 + 2.0 * view.z);
@@ -433,16 +441,54 @@ fn yours(puts: &[Splice], hand: &Hand) -> String {
     }
 }
 
-/// The notes that this text has and the song hasn't. A long song takes a while to read, so
-/// that is done beside the window.
-fn read(text: String, hand: Arc<Hand>, score: Arc<Score>) -> Arc<OnceLock<Vec<Spot>>> {
+/// The first sentence of it.
+fn first(says: &str) -> &str {
+    says.split_inclusive('.').next().unwrap_or("")
+}
+
+/// Where these changes are in the text that they make.
+fn own(puts: &[Splice]) -> Vec<Range<usize>> {
+    let (mut come, mut gone) = (0, 0);
+    let mut place = |put: &Splice| {
+        let from = put.at + come - gone;
+        (come, gone) = (come + put.new.len(), gone + put.old.len());
+        (put.old != put.new).then(|| from..from + put.new.len())
+    };
+    puts.iter().filter_map(&mut place).collect()
+}
+
+/// The notes in these places of the text that the song hasn't got. (What only moves along
+/// with them is nobody's change.) A long song takes a while to read, so that is done beside
+/// the window.
+fn read(text: String, own: Vec<Range<usize>>, hand: Arc<Hand>, score: Arc<Score>) -> Arc<OnceLock<Vec<Spot>>> {
     let there = Arc::new(OnceLock::new());
     let put = Arc::clone(&there);
     std::thread::spawn(move || {
         let before: HashSet<Sign> = hand.steps.iter().filter_map(sign).collect();
-        let would = hand.again(&text).map_or(Vec::new(), |would| would.steps);
-        let new = would.iter().filter(|step| sign(step).is_some_and(|sign| !before.contains(&sign)));
-        let _ = put.set(new.flat_map(|step| spots_of(step, &score, false)).collect());
+        let Ok(would) = hand.again(&text) else {
+            let _ = put.set(Vec::new());
+            return;
+        };
+        let is_own = |step: &Step| {
+            let (from, to) = (step.place.from, step.place.to);
+            // (what has lost its length or its velocity has changed too)
+            own.iter().any(|at| from < at.end && (at.start < to || at.is_empty() && at.start == to))
+        };
+        let new = |step: &Step| is_own(step) && sign(step).is_some_and(|sign| !before.contains(&sign));
+        // (when each is let go, the drawn song knows)
+        let drawn = Score::of(&would, None, None);
+        let ends = |k: usize, spot: &Spot| {
+            let mut all = drawn.bands.iter().flat_map(|band| &band.bodies);
+            all.find(|body| (body.step, body.note) == (k, spot.body.note)).map_or(spot.body.end, |body| body.end)
+        };
+        let mut all = Vec::new();
+        for (k, step) in would.steps.iter().enumerate().filter(|(_, step)| new(step)) {
+            for mut spot in spots_of(step, &score, false) {
+                spot.body.end = ends(k, &spot);
+                all.push(spot);
+            }
+        }
+        let _ = put.set(all);
     });
     there
 }
@@ -529,12 +575,10 @@ impl Spot {
         Some(Rect::from_center_size(r.center(), vec2(r.width(), r.height().max(LEAST))))
     }
 
-    /// Its outline, so many beats later.
-    fn outline(&self, painter: &Painter, view: &View, score: &Score, later: f64, color: Color32) {
+    fn outline(&self, painter: &Painter, view: &View, score: &Score, color: Color32) {
         let Some((lane, band)) = self.band(score).filter(|_| self.body.key.is_some()) else { return };
-        let body = Body { beat: self.body.beat + later, end: self.body.end + later, ..self.body.clone() };
-        if view.around(band, lane, &body).intersects(view.field) {
-            let form = view.form(band, lane, &body, score);
+        if view.around(band, lane, &self.body).intersects(view.field) {
+            let form = view.form(band, lane, &self.body, score);
             painter.add(Shape::closed_line(form.outline(), Stroke::new(1.5_f32, color)));
         }
     }
