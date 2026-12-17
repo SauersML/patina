@@ -42,6 +42,8 @@ pub mod door;
 pub(crate) mod fence;
 pub mod house;
 pub mod join;
+#[cfg(test)]
+mod hands;
 mod lines;
 mod page;
 mod past;
@@ -53,7 +55,7 @@ pub use lines::hash;
 
 use crate::hand::Splice;
 use page::{Chars, Edit, Fate, Old, Page, Piece, What, Why};
-use past::Past;
+use past::{Knew, Past};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Range;
@@ -177,6 +179,8 @@ pub struct Song {
     /// What it was last changed to from outside, and what I have written there
     /// since.
     past: Past,
+    /// What the song's file may have known when it became mine, the oldest first.
+    before: Vec<Knew>,
     /// The same for the old file that was last written in, and the `hash` of what stood
     /// there.
     late: Option<(u64, Past)>,
@@ -236,6 +240,7 @@ impl Song {
             text: String::new(),
             file: String::new(),
             past: Past::default(),
+            before: Vec::new(),
             late: None,
             links: BTreeMap::new(),
             linked: 0,
@@ -543,26 +548,82 @@ impl Song {
         known.max(self.version().saturating_sub(LATELY)).max(1)..=self.version()
     }
 
-    /// Has the song said this lately, to me or to somebody who hadn't heard of my
-    /// last edits by then?
-    pub fn has_said(&self, text: &str) -> bool {
-        self.lately().rev().any(|version| {
+    /// What the song has known lately, the newest first, and each time also without my own
+    /// last edits: somebody may not have heard of them by then.
+    fn knew(&self) -> impl Iterator<Item = Knew> + '_ {
+        self.lately().rev().flat_map(move |version| {
             let own = (*self.lately().start()..version).rev().filter(|i| self.edits[*i].who == self.me);
             let unheard: Vec<usize> = own.take(4).collect();
-            (0..=unheard.len()).any(|n| {
+            let without = |n: usize| {
                 let first = if n == 0 { version } else { unheard[n - 1] };
-                let others: Vec<usize> = (first..version).filter(|i| !unheard[..n].contains(i)).collect();
-                self.page_in(first, &others).text(&self.edits) == text
-            })
+                (first, (first..version).filter(|i| !unheard[..n].contains(i)).collect())
+            };
+            (0..=unheard.len()).map(without).collect::<Vec<Knew>>()
         })
+    }
+
+    /// Has the song said this lately, to me or to somebody who hadn't heard of my
+    /// last edits by then? Or to whoever had its file before me?
+    pub fn has_said(&self, text: &str) -> bool {
+        let before = self.before.iter().rev().cloned();
+        self.knew().chain(before).any(|(version, also)| self.page_in(version, &also).text(&self.edits) == text)
+    }
+
+    /// The same for whoever has the song's file after somebody from whom I have heard
+    /// everything: what the file may know. Everybody has the edits in an order of their
+    /// own, so it's how many there are of each maker.
+    pub fn known(&self) -> Vec<BTreeMap<String, usize>> {
+        let of = |(version, also): Knew| {
+            let count = |own: &Vec<usize>| own.iter().filter(|i| **i < version || also.binary_search(i).is_ok()).count();
+            self.makers.iter().map(|(who, own)| (who.clone(), count(own))).collect()
+        };
+        let mut all: Vec<BTreeMap<String, usize>> = self.knew().map(of).collect();
+        all.dedup();
+        all
+    }
+
+    /// The song's file is mine now, and it may have known this. (I have to have heard
+    /// everything from whoever says so.)
+    pub fn take_over(&mut self, known: &[BTreeMap<String, usize>]) {
+        // (what came in from the file last may have got to others only)
+        let of_file = self.makers.iter().filter(|(who, _)| called(who) == called(&self.me));
+        let of_file: Vec<_> = of_file.map(|(who, own)| (who.clone(), own.len())).collect();
+        let more = known.iter().flat_map(|known| {
+            of_file.iter().flat_map(move |(who, all)| {
+                let heard = known.get(who).copied().unwrap_or(0);
+                (heard + 1..=*all).take(4).map(move |n| {
+                    let mut more = known.clone();
+                    more.insert(who.clone(), n);
+                    more
+                })
+            })
+        });
+        let all: Vec<_> = more.chain(known.iter().cloned()).collect();
+        let has = |known: &BTreeMap<String, usize>, i: &usize| {
+            let edit = &self.edits[*i];
+            known.get(&edit.who).is_some_and(|many| edit.n <= *many)
+        };
+        let knew = |known: &BTreeMap<String, usize>| {
+            let version = (0..self.edits.len()).take_while(|i| has(known, i)).count();
+            (version, (version..self.edits.len()).filter(|i| has(known, i)).collect())
+        };
+        self.before = all.iter().rev().map(knew).collect();
+    }
+
+    /// A new file says this now. There may have been one before, and whoever has that open
+    /// can have read whatever the song has said lately.
+    pub fn save_anew(&mut self) {
+        self.past = self.recalled();
+        self.save();
     }
 
     /// Whoever has the file open may have any of these.
     fn recalled(&self) -> Past {
         let mut past = Past::default();
-        for version in self.lately() {
-            let text = self.page_in(version, &[]).text(&self.edits);
-            past.add((version, Vec::new()), &text);
+        let lately = self.lately().map(|version| (version, Vec::new()));
+        for (version, also) in self.before.iter().cloned().chain(lately) {
+            let text = self.page_in(version, &also).text(&self.edits);
+            past.add((version, also), &text);
         }
         past
     }
