@@ -48,6 +48,10 @@ const TO_BEGIN: Duration = Duration::from_secs(3);
 const MOST_SAID: usize = 1 << 18;
 /// How a line begins that says that something of one's own came in.
 const YOURS: &str = "yours: ";
+/// Said once, to whoever comes.
+const WISHES: &str = "Everybody hears a wish at the same moment, so somebody else may already be doing it. If it \
+                      leaves something open, choose. If whoever wished then writes the notes, theirs are the ones \
+                      that were meant.";
 /// If a save came to nothing.
 const NOTHING: &str = "nothing of yours has arrived: your file was saved, and says nothing new. Look into it, \
                        and if what you wrote is missing, write it again";
@@ -117,6 +121,7 @@ fn join(song: &Path, name: Option<&str>) -> Result<(), String> {
     said.say(&format!("You are {} in {song_name}. Here: {others}.", called(&news.me)));
     said.say(&format!("Your file is {}. Edit it and save: everyone hears it a moment later.", own.display()));
     said.say("What the others do appears in it, so read it again before you write. `patina songs` explains the notes.");
+    said.say(WISHES);
     told.tell(house.news(version)).iter().for_each(|line| said.say(line));
     while !STOP.load(Ordering::Relaxed) {
         if rang.recv_timeout(NOW_AND_THEN).is_ok() {
@@ -389,7 +394,12 @@ impl<'a> Told<'a> {
         for (gone, by) in self.wishes.iter().filter(|(gone, _)| !there.contains_key(*gone) && !is_answered(gone)) {
             say.push(match hands[..] {
                 _ if gone.contains('?') => format!("no longer asked: {gone}"),
-                [who] if who != called(&news.me) && who != by => format!("{who} has just done this wish: {gone}"),
+                [who] if who == by => format!("no longer wished: {gone}"),
+                // (it may have come in after they had read their file)
+                [who] if who == called(&news.me) => {
+                    format!("you took out this wish, so everybody takes it as done: {gone}. If it isn't, do it now")
+                }
+                [who] => format!("{who} has just done this wish: {gone}"),
                 _ => format!("no longer wished: {gone}"),
             });
         }
@@ -1184,6 +1194,7 @@ mod tests {
         wrens.tell(news(&wren, wrens.version, HERE));
         let mut robin = Song::join("robin.3");
         talk(&mut lark, &mut robin);
+        let mut larks = Told::new(&news(&lark, 0, HERE), "x.song", None);
         change(&mut robin, "track hum", "#? 8 only the B\n\ntrack hum");
         talk(&mut lark, &mut robin);
         talk(&mut lark, &mut wren);
@@ -1192,7 +1203,12 @@ mod tests {
             "robin wishes (whole song, bar 8): only the B. Do it and take out the line `#? 8 only the B` in the \
                     same save. lark hears this too, and whoever saves first has done it";
         assert_eq!(said.last().map(String::as_str), Some(wish));
+        larks.tell(news(&lark, larks.version, HERE));
         change(&mut lark, "#? 8 only the B\n\n", "");
+        let said = larks.tell(news(&lark, larks.version, HERE));
+        let yours =
+            "you took out this wish, so everybody takes it as done: 8 only the B (whole song). If it isn't, do it now";
+        assert_eq!(said.last().map(String::as_str), Some(yours));
         talk(&mut lark, &mut wren);
         let said = wrens.tell(news(&wren, wrens.version, &["robin.3", "lark.1"]));
         assert_eq!(said.last().map(String::as_str), Some("lark has just done this wish: 8 only the B (whole song)"));
