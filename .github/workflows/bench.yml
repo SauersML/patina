@@ -1,0 +1,16 @@
+name: tuner bench
+
+# A scratch branch: made-up singers moved by each engine, against the same
+# singer singing it there. Never merged.
+on:
+  push:
+    branches: [glottis/bench]
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: bash bench/go.sh
