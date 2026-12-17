@@ -980,7 +980,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // `patina songs`: how a song is written, for whoever has only the app
     if args.get(1).map(String::as_str) == Some("songs") {
-        println!("{}", include_str!("../docs/songs.md").trim_end());
+        // (who wants only the first lines, as `head` does, closes the pipe)
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), include_bytes!("../docs/songs.md"));
         return Ok(());
     }
     // `patina join <x.song> --as lark`: one of several who write a song, with

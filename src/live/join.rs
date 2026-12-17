@@ -181,7 +181,7 @@ fn fetch(song: &Path, name: &str) -> Result<(), String> {
         match Said::fetch(&path) {
             Ok(said) if said.is_empty() => was_there = true,
             Ok(said) => {
-                print!("{said}");
+                let _ = io::stdout().write_all(said.as_bytes());
                 return Ok(());
             }
             Err(e) if e.kind() == ErrorKind::NotFound && !was_there && since.elapsed() < TO_BEGIN => {}
@@ -353,6 +353,7 @@ fn together(places: BTreeSet<Place>) -> Vec<Place> {
     let is_there = |n: usize| all.iter().any(|(from, to, _)| (*from..=*to).contains(&n));
     let gone: Vec<Place> = places.iter().filter(|(n, _, there)| !there && !is_there(*n)).copied().collect();
     all.extend(gone);
+    all.sort_unstable();
     all
 }
 
@@ -528,6 +529,14 @@ mod tests {
         assert_eq!(said[..2], ["wren: line 3 is now  A4:1 F4:x", "no longer wished: 1-2 less busy"]);
         assert!(said[2].starts_with("the song can't be read as it is now, line 3: "), "{said:?}");
         assert_eq!(said.len(), 3);
+    }
+
+    /// A line that went is said where it was, not after all the others.
+    #[test]
+    fn what_arrived_is_said_from_top_to_bottom() {
+        let places = [(12, 12, true), (9, 9, false), (11, 11, true), (4, 4, true)];
+        assert_eq!(arrived(&together(places.into())), "yours: line 4, line 9, lines 11-12 are in");
+        assert_eq!(arrived(&together([(3, 3, true), (3, 3, false)].into())), "yours: line 3 is in");
     }
 
     /// Who fetches it gets all of it, once, and nothing is left when it's over.
