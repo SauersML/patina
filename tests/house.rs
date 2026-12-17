@@ -67,6 +67,14 @@ impl File {
         }
     }
 
+    /// Long enough for whoever saves next to have read what stands there: two seconds. A disk
+    /// that counts whole ones doesn't say it so exactly, and there it's up to four more.
+    fn can_be_read(&self) {
+        let when = std::fs::metadata(self.path()).unwrap().modified().unwrap();
+        let is_coarse = when.duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos() == 0;
+        std::thread::sleep(Duration::from_millis(if is_coarse { 6000 } else { 2100 }));
+    }
+
     /// As an editor does that puts a new file in the old one's place.
     fn replace(&self, text: &str) {
         std::fs::write(self.0.join("new"), text).unwrap();
@@ -146,7 +154,9 @@ fn the_window_and_the_file_are_two_who_have_the_song_open() {
     assert_eq!(&news.text[undone.at[0].clone()], "C4");
     wait("the step back in the file", || file.text() == news.text);
 
-    // Somebody reads that and changes the same note: nobody was faster
+    // Somebody reads that and changes the same note: nobody was faster. (That takes them
+    // more than two seconds, or they can't have read it)
+    file.can_be_read();
     file.save(&news.text.replace("C4", "A3"));
     wait("the editor's note in the window", || house.news(0).text == news.text.replace("C4", "A3"));
     assert!(house.news(0).aside.is_empty());
@@ -209,6 +219,25 @@ fn two_who_have_only_the_songs_file_are_one() {
     let [change] = &news.changes[..] else { panic!("{:?}", news.changes) };
     assert_eq!(called(&change.who), "file");
     assert!(change.gone.iter().any(|gone| gone.contains("E4 F4")), "{:?}", change.gone);
+}
+
+/// The window changes a note, and at once an editor saves another one there. It can't have
+/// read the new one, so that stands, and the editor's lies beside it. Later it has.
+#[test]
+fn who_saves_the_same_note_at_once_takes_nothing_out() {
+    let file = File::new("at-once", BASS);
+    let window = House::open(&file.path(), Some("ada")).unwrap();
+    change(&window, "C4", "E4");
+    let hers = BASS.replace("C4", "E4");
+    wait("the E4 in the file", || file.text() == hers);
+    file.save(&BASS.replace("C4", "G4"));
+    wait("the G4 beside it", || window.news(0).aside.len() == 1);
+    wait("the E4 in the file again", || file.text() == hers);
+    assert_eq!(window.news(0).text, hers);
+    file.can_be_read();
+    let theirs = BASS.replace("C4", "A4");
+    file.save(&theirs);
+    wait("their A4", || window.news(0).text == theirs);
 }
 
 /// What the hand has taken back is nobody's beginning any more.

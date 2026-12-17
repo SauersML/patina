@@ -170,9 +170,14 @@ impl Past {
         }
         let differs = |text: &str| words::apart(text, file);
         let with_text = |i: usize| (i, self.text(&self.texts[i].1));
-        // Words decide where whole lines don't
+        // Words decide where whole lines don't. But nobody has read what had only just come: they
+        // went on from an older one, even if this one has more of their words. (If all of them
+        // are as new it was the oldest, and nothing goes that nobody saw)
         let near = (0..far.len()).rev().filter(|i| far[*i] == least).map(with_text);
-        let (at, text) = near.min_by_key(|(_, text)| differs(text))?;
+        let (at, text) = near.min_by_key(|(i, text)| {
+            let is_new = self.can_have_read(*i, when) == Some(false);
+            (is_new, differs(text), if is_new { *i } else { 0 })
+        })?;
         // A line that came later and has been changed since is one more in the file and one
         // less, so whole lines speak for the text before it. But who has changed it has read it.
         // (Two that were put there at the same moment look just like that, and both have to
@@ -226,6 +231,26 @@ mod tests {
         assert_eq!(from(&past, Some(when + UNREAD * 2)), there);
         // where the file stood before, nobody has read a later one
         assert_eq!(from(&past, None), old);
+    }
+
+    /// Two change the same place at the same moment. The second one hasn't read what the first
+    /// one wrote, even if they chose some of the same words. After a while they have.
+    #[test]
+    fn who_changes_the_same_place_at_once_has_not_read_the_new_one() {
+        let old = "bpm 120\ntrack bass\nC4:1 D4\n# one\n";
+        for (place, first, second) in [("C4", "E4", "G4"), ("# one", "# x y", "# x z")] {
+            let [there, file] = [first, second].map(|new| old.replace(place, new));
+            let mut past = Past::default();
+            past.add((1, Vec::new()), old);
+            past.came(SystemTime::UNIX_EPOCH);
+            past.add((2, Vec::new()), &there);
+            let from = |past: &Past, when| past.closest_at(&file, Some(when)).unwrap().1;
+            let when = SystemTime::now();
+            // (nobody knows when it came, so the last one counts, as after a kill)
+            assert_eq!(from(&past, when), there);
+            past.came(when);
+            assert_eq!([from(&past, when + UNREAD / 2), from(&past, when + UNREAD * 2)], [old.to_string(), there.clone()]);
+        }
     }
 
     /// Somebody changes a note in the same moment in which somebody else wishes something of it.
