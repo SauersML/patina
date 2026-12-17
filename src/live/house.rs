@@ -18,6 +18,7 @@ use super::{called, fence, new_name, Aside, Change, Refused, Song, LONGEST_LINE}
 use crate::hand::{Hand, Splice};
 use parking_lot::Mutex;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
@@ -82,6 +83,8 @@ pub struct News {
     pub text: String,
     /// Since the version that was asked about. The places are in `text`.
     pub changes: Vec<Change>,
+    /// Who wrote what in it, from the first place to the last.
+    pub written: Vec<(Range<usize>, String)>,
     /// All that is set aside.
     pub aside: Vec<Aside>,
     /// Everyone else who has the song open.
@@ -98,6 +101,11 @@ pub struct News {
     /// How often my own file was saved as the song was before others changed it.
     /// That does nothing, unless it's saved once more.
     pub stale: usize,
+    /// How often my own file was saved, also if nothing came of it.
+    pub saves: usize,
+    /// The last of these saves from which something came in, and what others had changed that
+    /// wasn't in it. That stands as it did.
+    pub missed: (usize, Vec<Change>),
 }
 
 struct Inner {
@@ -114,6 +122,8 @@ struct Room {
     /// There is a file of one's own.
     own: bool,
     stale: usize,
+    saves: usize,
+    missed: (usize, Vec<usize>),
     broken: Option<String>,
     trouble: Option<String>,
     /// Files with what came too late for the song, and since when.
@@ -293,6 +303,8 @@ impl House {
             ways: Vec::new(),
             own: false,
             stale: 0,
+            saves: 0,
+            missed: (0, Vec::new()),
             broken: None,
             trouble: None,
             left: None,
@@ -388,12 +400,16 @@ impl House {
             trouble = trouble.or(theirs);
         }
         let song = &room.song;
+        let (_, edits) = &room.missed;
+        let mut missed = edits.iter().min().map_or(Vec::new(), |first| song.changes(*first));
+        missed.retain(|change| edits.contains(&change.edit));
         let is_somebody = |who: &String| ![FILE, CABLE].contains(&called(who));
         News {
             me: song.me().to_string(),
             version: song.version(),
             text: song.text().to_string(),
             changes: song.changes(since),
+            written: song.written(),
             aside: song.aside(),
             here: song.here().into_iter().filter(is_somebody).collect(),
             broken: room.broken.clone().or(broken),
@@ -402,6 +418,8 @@ impl House {
                 format!("somebody saved too late, and that isn't in the song. It's in {}", files.join(" and "))
             }),
             stale: room.stale,
+            saves: room.saves,
+            missed: (room.missed.0, missed),
         }
     }
 
@@ -675,13 +693,15 @@ impl Host {
                 }
                 _ => {}
             }
+            let is_saved = sheet.answered() || stood.is_some();
             let mut room = self.inner.room.lock();
+            room.saves += usize::from(is_saved);
             let was = room.broken.take();
             room.broken = match read.and(text) {
                 Ok(text) => take(&mut room, &mut self.old, text, stood).err().map(|refused| refused.to_string()),
                 Err(why) => Some(why),
             };
-            let is_told = was.is_some() && was == room.broken;
+            let is_told = !is_saved && was.is_some() && was == room.broken;
             self.inner.send(&mut room);
             drop(room);
             if !is_told {
@@ -689,6 +709,11 @@ impl Host {
             }
         }
         let Paper::Open(sheet) = &mut self.paper else { return };
+        if sheet.came_to_nothing() {
+            sheet.answered();
+            self.inner.room.lock().saves += 1;
+            self.inner.ring();
+        }
         let room = self.inner.room.lock();
         if sheet.is_unclear() || sheet.is_gone() || room.broken.is_some() {
             return;
@@ -713,11 +738,13 @@ impl Host {
             Ok(to) => to,
             Err(why) => return self.trouble(Some(why)),
         };
+        sheet.answered();
         let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let mut room = self.inner.room.lock();
         let (mut files, _) = room.left.take().unwrap_or((Vec::new(), Instant::now()));
         files.push(name);
         room.left = Some((files, Instant::now()));
+        room.saves += 1;
         drop(room);
         self.inner.ring();
     }
@@ -914,7 +941,8 @@ impl Host {
 /// it does nothing. But whoever saves it in their own file twice wants it back.
 fn take(room: &mut Room, old: &mut Option<String>, text: String, stood: Option<u64>) -> Result<(), Refused> {
     let song = &mut room.song;
-    let made = if old.as_ref() == Some(&text) {
+    let is_meant = old.as_ref() == Some(&text);
+    let made = if is_meant {
         let all = Splice { at: 0, old: song.text().to_string(), new: text.clone() };
         song.edit(song.version(), &[all])?
     } else if let Some(stood) = stood {
@@ -924,6 +952,10 @@ fn take(room: &mut Room, old: &mut Option<String>, text: String, stood: Option<u
     };
     let is_old = room.own && made.is_none() && text != song.text();
     room.stale += usize::from(is_old);
+    // (saved twice, so they have seen it)
+    if made.is_some() && !is_meant {
+        room.missed = (room.saves, song.missed().to_vec());
+    }
     *old = is_old.then_some(text);
     Ok(())
 }
