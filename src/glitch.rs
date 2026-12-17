@@ -395,6 +395,9 @@ pub struct Glitch {
     tape: Option<Box<TapeStop>>,
 }
 
+/// (Stutter and tape stop are built when they are first up: off, they pass everything
+/// through and remember nothing. Their buffers are large, and a song may turn them to 0
+/// while it plays.)
 impl Glitch {
     pub fn new(sample_rate: f32) -> Self {
         Self {
@@ -406,9 +409,27 @@ impl Glitch {
         }
     }
 
+    /// Take the stages from `with` that are missing here. It neither makes nor frees anything.
+    pub(crate) fn take_missing(&mut self, with: &mut Glitch) {
+        if self.stutter.is_none() {
+            std::mem::swap(&mut self.stutter, &mut with.stutter);
+        }
+        if self.reverse.is_none() {
+            std::mem::swap(&mut self.reverse, &mut with.reverse);
+        }
+        if self.tape.is_none() {
+            std::mem::swap(&mut self.tape, &mut with.tape);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stages(&self) -> [bool; 3] {
+        [self.stutter.is_some(), self.reverse.is_some(), self.tape.is_some()]
+    }
+
     /// Beat repeat of 1/`div` notes (below 1 = off).
     pub fn set_stutter(&mut self, div: f32) {
-        if !div.is_finite() {
+        if !div.is_finite() || div == 0.0 && self.stutter.is_none() {
             return;
         }
         let sr = self.sr;
@@ -426,7 +447,7 @@ impl Glitch {
 
     /// Stop the tape over `beats` (0 = running).
     pub fn set_tape_stop(&mut self, beats: f32) {
-        if !beats.is_finite() {
+        if !beats.is_finite() || beats == 0.0 && self.tape.is_none() {
             return;
         }
         let sr = self.sr;
@@ -445,7 +466,7 @@ impl Glitch {
 
     /// Halve the beat repeat every `beats` while it runs (0 = hold).
     pub fn set_stutter_halve(&mut self, beats: f32) {
-        if !beats.is_finite() {
+        if !beats.is_finite() || beats == 0.0 && self.stutter.is_none() {
             return;
         }
         let sr = self.sr;
