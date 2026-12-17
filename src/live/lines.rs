@@ -25,7 +25,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 /// two with different rules would end with two songs, and nobody would hear of it. Whoever
 /// changes what fits, or where it goes, raises this number: then the two don't meet, and
 /// both are told why.
-const RULES: &str = "2";
+const RULES: &str = "3";
 
 impl Song {
     /// Who I am, and what I have.
