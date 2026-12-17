@@ -590,6 +590,120 @@ fn two_can_write_in_one_song() {
     assert_eq!(file.text(), "track keys\nH4");
 }
 
+/// An editor still has the song from before two pulls, and saves it with a change of its
+/// own. The file is as it was saved, the window says what is missing, and both pulls can
+/// be made again in the new text, and taken back.
+#[test]
+fn a_save_from_before_your_changes_is_said_and_they_come_back() {
+    let file = File::new("stale", SONG);
+    let mut player = Player::new(file.page());
+    let pull = |player: &mut Player, beat: f64, key: f64, by: f32| {
+        let (at, by) = (player.note(beat, key).center(), player.up(by));
+        player.drag(at, by);
+    };
+    pull(&mut player, 18.0, 69.0, -2.0);
+    pull(&mut player, 4.0, 60.0, 2.0);
+    let with_mine = |text: &str| text.replace("A4:1", "G4:1").replace("(C4:1", "(D4:1");
+    assert_eq!(file.text(), with_mine(SONG));
+
+    let theirs = format!("{}# the end\n", SONG.replace("bpm 120", "bpm 100"));
+    file.write(&theirs);
+    player.look();
+    assert_eq!(file.text(), theirs);
+    assert_eq!(player.page.hand.text, theirs);
+    assert!(player.find("The file was saved without your last 2 changes.").is_some());
+    let again = Modifiers::COMMAND | Modifiers::SHIFT;
+    player.press(again, Key::Z);
+    assert_eq!(file.text(), theirs.replace("A4:1", "G4:1"));
+    player.press(again, Key::Z);
+    assert_eq!(file.text(), with_mine(&theirs));
+    for text in [theirs.replace("A4:1", "G4:1"), theirs.clone()] {
+        player.press(Modifiers::COMMAND, Key::Z);
+        assert_eq!(file.text(), text);
+    }
+
+    // a text that has them is saved without a word
+    player.press(again, Key::Z);
+    file.write(&file.text().replace("bpm 100", "bpm 90"));
+    player.look();
+    assert_eq!(player.find("The file was saved"), None);
+    player.press(again, Key::Z);
+    assert_eq!(file.text(), with_mine(&theirs).replace("bpm 100", "bpm 90"));
+}
+
+/// The same, and before the window has looked at the file the hand pulls another note, or
+/// takes the last one back: the new pull is in the file, the lost one waits, and Cmd-Z
+/// takes nothing else.
+#[test]
+fn a_change_that_was_saved_over_outlives_the_next_one() {
+    let theirs = SONG.replace("bpm 120", "bpm 100");
+    for undo in [false, true] {
+        let file = File::new(&format!("over-{undo}"), SONG);
+        let mut player = Player::new(file.page());
+        let first = player.note(5.0, 64.0).center();
+        let up = player.up(1.0);
+        player.drag(first, up);
+        let second = player.note(18.0, 69.0).center();
+        let down = player.up(-2.0);
+        player.drag(second, down);
+        let after_one = SONG.replace("[E4", "[F4");
+        assert_eq!(file.text(), after_one.replace("A4:1", "G4:1"));
+        if undo {
+            let theirs = after_one.replace("bpm 120", "bpm 100");
+            file.write(&theirs);
+            player.page.looked = Instant::now();
+            player.press(Modifiers::COMMAND, Key::Z);
+            assert_eq!(file.text(), theirs, "Cmd-Z took the pull before it");
+            player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+            assert_eq!(file.text(), theirs.replace("A4:1", "G4:1"));
+            continue;
+        }
+        file.write(&theirs);
+        let third = player.note(4.0, 60.0).center();
+        let up = player.up(2.0);
+        player.drag(third, up);
+        let theirs = theirs.replace("(C4:1", "(D4:1");
+        assert_eq!(file.text(), theirs);
+        for text in [theirs.replace("[E4", "[F4"), theirs.replace("[E4", "[F4").replace("A4:1", "G4:1")] {
+            player.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+            assert_eq!(file.text(), text);
+        }
+    }
+}
+
+/// Some editors empty a file and then write it. A look in between is no change.
+#[test]
+fn a_file_that_is_being_written_has_lost_nothing() {
+    let file = File::new("empty", SONG);
+    let mut player = Player::new(file.page());
+    let (at, down) = (player.note(18.0, 69.0).center(), player.up(-2.0));
+    player.drag(at, down);
+    let mine = file.text();
+    file.write("");
+    player.look();
+    assert_eq!(player.page.hand.text, mine);
+    file.write(&mine.replace("bpm 120", "bpm 100"));
+    player.look();
+    assert_eq!(player.find("The file was saved"), None);
+    player.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(file.text(), SONG.replace("bpm 120", "bpm 100"));
+}
+
+#[test]
+fn an_edit_is_made_again_only_where_its_place_is_certain() {
+    let edit = |at: usize, old: &str, new: &str| vec![Splice { at, old: old.into(), new: new.into() }];
+    let old = "a\nb c\nd\n";
+    for (new, then) in [
+        ("x\nb c\ny\n", Some("x\nb e\ny\n")),
+        ("a\nz b c\nd\n", Some("a\nz b e\nd\n")),
+        ("x\nb\ny\n", None),
+        ("x\nb c\nb c\ny\n", None),
+    ] {
+        let made = again(old, new, &[edit(4, "c", "e")]);
+        assert_eq!(made.map(|(_, text)| text).as_deref(), then, "{new}");
+    }
+}
+
 /// A recording the song names is opened once, whoever writes in the song after that.
 #[test]
 fn a_recording_stays_open() {
