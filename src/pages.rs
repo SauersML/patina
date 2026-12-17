@@ -1207,6 +1207,15 @@ impl Panel {
                 top,
                 strip.width(),
             );
+            if wiring.on_wheel(param) {
+                ui.painter().text(
+                    stage.at(right, top + 8.0),
+                    Align2::RIGHT_TOP,
+                    "the mod wheel turns it too",
+                    stage.font(13.5),
+                    TXT_LOW,
+                );
+            }
             let from = 2.0 * x - left;
             let width = 0.55 * (right - from - 24.0);
             let window = stage.boxed(from, top + 38.0, width, strip.height() - 42.0);
@@ -2004,6 +2013,8 @@ mod tests {
             .iter()
             .find(|patch| patch.0 == "Growler");
         crate::patch::load(&mut vm, growler.unwrap().1).unwrap();
+        let on_wheel = |param| vm.params.wiring.on_wheel(param);
+        assert!(on_wheel(Param::Macro1) && !on_wheel(Param::Macro2));
         Param::Resonance.apply(&mut vm, 0.9);
         for part in [0.0, 0.3, 0.7, 1.0] {
             Param::Macro1.apply(&mut vm, part);
