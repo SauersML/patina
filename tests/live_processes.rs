@@ -178,11 +178,12 @@ impl Table {
         self.saves.iter_mut().filter(late).for_each(|save| save.late = true);
     }
 
-    /// What those who were killed had in their files.
+    /// What those who were killed had in their files, or had just put something new in place of.
     fn left(&self) -> String {
         let files = |song: &PathBuf| std::fs::read_dir(song.parent().unwrap()).unwrap();
         let paths = self.ends.iter().flat_map(files).map(|file| file.unwrap().path());
-        paths.filter(|path| path.to_string_lossy().contains(".before")).filter_map(|path| read(&path)).collect()
+        let left = |name: &str| [".before", ".tmp", ".was"].iter().any(|what| name.contains(what));
+        paths.filter(|path| left(&path.to_string_lossy())).filter_map(|path| read(&path)).collect()
     }
 
     fn plug_in(&mut self) {
@@ -288,8 +289,12 @@ impl Table {
             let kept = there.contains(&new[..]) || gone.contains(&new[..]) || aside(word);
             let heard: Vec<_> = self.watcher.edits.values().filter(|line| line.contains(word)).collect();
             // Two changed the same line before either saw the other's. The later file says only
-            // what became of the line, so it goes for the one that stood there last.
-            let both = |other: &Save| save.gone.is_some() && other.gone == save.gone && other.who != save.who;
+            // what became of the line, so it goes for what stood there last, and that may be this.
+            let near = |a: &Save, b: &Save| a.at.max(b.at) - a.at.min(b.at) < Duration::from_millis(300);
+            let both = |a: &Save| {
+                let same = |b: &Save| a.gone.is_some() && a.gone == b.gone && a.who != b.who && near(a, b);
+                near(a, save) && self.saves.iter().any(same)
+            };
             let taken = heard.len() > 1 && self.saves.iter().any(both);
             if !kept && !taken && !(save.late && left.contains(new)) {
                 lost.push(format!("{save:?}: {heard:#?}"));
