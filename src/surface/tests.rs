@@ -697,6 +697,65 @@ fn a_round_comes_round() {
     }
 }
 
+/// A line that is longer than the round: what isn't heard is in view with it, pale. Of a
+/// long song there is a little, and one can go on to all of it.
+#[test]
+fn what_lies_behind_the_round_is_pale() {
+    let file = File::new("behind", "bpm 120\nround 2 bars\ntrack a patch=init\nA3:4 B3:4 C4:2\n");
+    let mut player = Player::new(&file);
+    let shows = |player: &Player, i: usize| {
+        let (view, band) = (player.view(), &player.page.score.bands[0]);
+        let form = player.page.form(&view, band, 0, &band.bodies[i]);
+        (form.right() < SCREEN.right(), form.rows.iter().map(|row| row[2]).fold(0.0, f32::max))
+    };
+    assert_eq!([0, 1, 2].map(|i| shows(&player, i)), [(true, 1.0), (true, 1.0), (true, paint::UNHEARD)]);
+
+    // one more bar in the round, and it is heard
+    file.write(&file.text().replace("2 bars", "3 bars"));
+    player.look();
+    assert_eq!(shows(&player, 2), (true, 1.0));
+
+    let long = File::new("far-behind", "bpm 120\nround 2 bars\ntrack a patch=init\n(A3:4)x40\n");
+    let mut player = Player::new(&long);
+    let begins = player.view().x(0.0);
+    assert!((begins - LEFT).abs() < 0.1, "the song begins at {begins}");
+    let round = (player.view().x(8.0) - player.view().x(0.0)) / SCREEN.width();
+    assert!(round > 0.6, "the round is {round} of the window");
+    (player.page.from, player.page.seen) = (1e6, None);
+    let end = player.view().x(160.0);
+    assert!((SCREEN.center().x..SCREEN.right()).contains(&end), "{end}");
+}
+
+/// Somebody writes a bar in front of my notes: each is where it is heard now, in their
+/// colour, and knows where it was. What they have written themselves was nowhere, and what
+/// I push along myself I know.
+#[test]
+fn a_note_that_others_push_along_knows_where_it_was() {
+    let mine = "bpm 120\nround 2 bars\ntrack a patch=init\nA3:1 B3:1 C4:2 (D4:0.5 E4:0.5)x2 F4:2\n";
+    let file = File::new("pushed", mine);
+    let mut player = Player::new(&file);
+    let come_from = |player: &Player, yours: bool| {
+        let all = player.page.glow.iter().filter(|(_, glow)| glow.yours == yours);
+        let mut all: Vec<(f64, Option<f64>)> = all.map(|(sign, glow)| (sign.1 as f64 / 1e4, glow.from)).collect();
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all
+    };
+    file.write(&mine.replace("A3:1", "G3:4 A3:1"));
+    player.look();
+    let pushed = [0.0, 1.0, 2.0, 4.0, 4.5, 5.0, 5.5, 6.0].map(|beat| (beat + 4.0, Some(beat)));
+    assert_eq!(come_from(&player, false), [&[(0.0, None)][..], &pushed[..]].concat());
+    let band = &player.page.score.bands[0];
+    assert_eq!(band.bodies.iter().filter(|b| !band.hears(b)).count(), 5);
+
+    // back again, by my own hand
+    player.page.glow.clear();
+    let at = file.text().find("G3:4 ").unwrap();
+    player.page.change(vec![Splice { at, old: "G3:4 ".into(), new: String::new() }]);
+    player.look();
+    let back = come_from(&player, true);
+    assert!(back.len() == 8 && back.iter().all(|(_, from)| from.is_none()), "{back:?}");
+}
+
 /// Space plays from the bar the pointer is in, close up from the beat, with the
 /// text as it is, and stops it.
 #[test]

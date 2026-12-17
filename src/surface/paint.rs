@@ -47,6 +47,12 @@ const FAR_BEAT: f32 = 8.55;
 const NEAR_BEAT: f64 = 104.0;
 /// One can go so much closer still; then only time grows.
 const CLOSER: f64 = 4.0;
+/// So much more than a round is in view with it, if the song has more.
+const BEHIND_ROUND: f64 = 1.25;
+/// So much shows of a note that isn't heard.
+pub(super) const UNHEARD: f32 = 0.3;
+/// A wake is at most so long, from afar and close up.
+const WAKE: [f32; 2] = [46.0, 150.0];
 /// A drum is a little thicker than a note.
 const DRUM: f32 = 1.35;
 
@@ -61,7 +67,7 @@ pub(super) struct Extent {
 
 impl Extent {
     pub fn of(score: &Score) -> Extent {
-        Extent { end: score.end, lanes: score.bands.len().max(1) }
+        Extent { end: score.last.min(BEHIND_ROUND * score.end), lanes: score.bands.len().max(1) }
     }
 }
 
@@ -128,7 +134,7 @@ impl View {
     /// Show this place, or the nearest that is in the song. A song that others have made
     /// longer or higher may lie `loose` points from its middle.
     pub fn go(&mut self, from: f64, top: f32, loose: f32, score: &Score) {
-        let (left, right) = (-LEFT as f64 / self.zoom, score.end + RIGHT as f64 / self.zoom);
+        let (left, right) = (-LEFT as f64 / self.zoom, score.last + RIGHT as f64 / self.zoom);
         self.from = from.min(right - self.field.width() as f64 / self.zoom).max(left);
         // From afar the song lies in the middle. Close up any note can come there, so
         // that what one goes closer to stays under the pointer
@@ -187,7 +193,7 @@ impl View {
         let semi = self.semi_of(band);
         let high = |high: f64| self.lane_y(lane) - (high - band.middle) as f32 * semi;
         let y = high(b.high);
-        if self.z >= 1.0 || band.drums {
+        if self.z >= 1.0 || band.drums || !band.hears(b) {
             return y;
         }
         let (middle, half) = self.band(band, lane, b.beat + (0.5 * (b.end - b.beat)).min(2.0));
@@ -227,7 +233,8 @@ impl View {
         let r = 0.5 * self.struck(b);
         let mut form = Form { y, r, rows: Vec::with_capacity(20), tail: Vec::new() };
         let fine = if r < 4.0 { 2 } else { 6 };
-        let mut add = |run: f32, half: f32, there: f32| form.rows.push([x + run, half, there]);
+        let shows = if band.hears(b) { 1.0 } else { UNHEARD };
+        let mut add = |run: f32, half: f32, there: f32| form.rows.push([x + run, half, shows * there]);
         if b.tail.is_some() {
             for i in 0..=2 * fine {
                 let along = 1.0 - (FRAC_PI_2 * (i as f32 / fine as f32)).cos();
@@ -270,7 +277,7 @@ impl View {
             add(wide - round * (1.0 - sin), last * cos, 1.0);
         }
         // What still sounds after it
-        if r > 5.0 {
+        if r > 5.0 && band.hears(b) {
             for i in 0..=8 {
                 let secs = off + band.envelope.release * i as f64 / 8.0;
                 let level = band.envelope.level(secs - struck, held) as f32;
@@ -479,7 +486,7 @@ impl Edges {
         let mut edges: Vec<[f32; 2]> = (0..count).map(level).collect();
         let mut more = [vec![0.0f32; count], vec![0.0f32; count]];
         let pad = lerp(1.2, 5.0, view.z);
-        for b in band.bodies.iter().filter(|b| b.end > b.beat) {
+        for b in band.bodies.iter().filter(|b| b.end > b.beat && band.hears(b)) {
             let (from, to) = ((view.x(b.beat) - left) / ACROSS, (view.x(b.end) - left) / ACROSS);
             if to < 0.0 || from > (count - 1) as f32 {
                 continue;
@@ -647,13 +654,31 @@ pub(super) fn note(mesh: &mut Mesh, view: &View, light: &Light, form: &Form, [da
     }
 }
 
+/// Light that is added to what is there, not laid over it.
+fn added(color: u32, strength: f32) -> Color32 {
+    let [r, g, b] = rgb(color).map(|c| (c * strength * 255.0).clamp(0.0, 255.0) as u8);
+    Color32::from_rgba_premultiplied(r, g, b, 0)
+}
+
+/// Behind a note that has moved: light that comes from the beat where it was. From very
+/// far it only comes from that side. (It goes on under the note to where that is thickest: a
+/// slow attack lets it through.)
+pub(super) fn wake(mesh: &mut Mesh, view: &View, form: &Form, from: f64, color: u32, strength: f32) {
+    let Some(thickest) = form.rows.iter().max_by(|a, b| a[1].total_cmp(&b[1])) else { return };
+    let (to, most) = (thickest[0], lerp(WAKE[0], WAKE[1], view.z));
+    let was = view.x(from).clamp(to - most, to + most);
+    let mut light = Strip::on(mesh);
+    for i in 0..=8 {
+        let v = i as f32 / 8.0;
+        let half = v * (0.45 * form.r).max(1.2);
+        let dark = Color32::TRANSPARENT;
+        light.column(lerp(was, to, v), [(form.y - half, dark), (form.y, added(color, v * strength)), (form.y + half, dark)]);
+    }
+}
+
 /// Light that comes from a note itself, `wide` points around it.
 pub(super) fn halo(mesh: &mut Mesh, form: &Form, color: u32, wide: f32, strength: f32) {
-    let light = |a: f32| {
-        // (added to what is there, not laid over it)
-        let [r, g, b] = rgb(color).map(|c| (c * a * strength * 255.0).clamp(0.0, 255.0) as u8);
-        Color32::from_rgba_premultiplied(r, g, b, 0)
-    };
+    let light = |a: f32| added(color, a * strength);
     let mut inside = Strip::on(mesh);
     for &[x, half, there] in &form.rows {
         inside.column(x, [(form.y - half, light(there)), (form.y + half, light(there))]);

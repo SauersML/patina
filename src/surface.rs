@@ -200,6 +200,8 @@ struct Glow {
     age: f32,
     who: Arc<str>,
     yours: bool,
+    /// The beat where it was before others pushed it along.
+    from: Option<f64>,
 }
 
 impl Glow {
@@ -345,7 +347,7 @@ impl Page {
             score,
             closer: 0.0,
             to_go: 0.0,
-            from: 0.0,
+            from: f64::NEG_INFINITY, // (from the left margin on, once there is a window)
             top: 0.0,
             seen: None,
             loose: 0.0,
@@ -456,8 +458,7 @@ impl Page {
             (self.copper, self.notes) = (None, None);
         }
         self.has(came.now);
-        let glow = came.fresh.into_iter().map(|(sign, who, yours)| (sign, Glow { age: 0.0, who, yours }));
-        self.glow.extend(glow);
+        self.glow.extend(came.fresh);
         self.others_did(&came.changes);
         if let Some((by, at)) = came.stays {
             self.others.stays(&by, at, &self.hand, &self.score);
@@ -1234,6 +1235,9 @@ impl Page {
                     metal = blend(REST, BRASS, 0.55); // (it moves along)
                 } else if let Some(glow) = glow {
                     let color = if glow.yours { 0xFFD98A } else { self.others.color(&glow.who).light };
+                    if let Some(from) = glow.from {
+                        paint::wake(&mut mesh, view, &form, from, color, 0.45 * glow.left(COLOR_S));
+                    }
                     paint::halo(&mut mesh, &form, color, 5.0 + 13.0 * view.z, 0.5 * glow.left(HALO_S));
                 }
                 paint::note(&mut mesh, view, light, &form, metal);
@@ -1353,7 +1357,8 @@ impl Page {
             let (mut names, mut without) = (Vec::new(), HashSet::new());
             for (i, b, r) in seen.iter().filter(|(i, _, r)| r.height() > HINTED && named(*i)) {
                 let Some(name) = b.key.and_then(|key| band.name_of(key)) else { continue };
-                let (mut size, mut color, mut y) = ((0.62 * r.height()).round().min(21.0), INK, r.center().y);
+                let ink = if band.hears(b) { INK } else { TXT.gamma_multiply(2.0 * paint::UNHEARD) };
+                let (mut size, mut color, mut y) = ((0.62 * r.height()).round().min(21.0), ink, r.center().y);
                 let mut text = painter.layout_no_wrap(name.clone(), FontId::proportional(size), color);
                 let left = if b.tail.is_none() {
                     let time = &self.score.time;
