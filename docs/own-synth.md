@@ -93,9 +93,7 @@ automate wind.together
 0 R:2 1:4
 ```
 
-`together` is 0 for wind and 1 for a choir; between them the six singers of a note fall into step one after the other. Without a lane a held key gets there by itself in the time `wake` says (3 s), and when you let go it falls apart into wind again. `mouth` goes from oo to ah. It is made for A1 to C5: higher up it comes close to a plain tone. And it is heavy, about a fifteenth of a server's processor core for each note. The block is `patches/hush.patch`, a piece with it `songs/hush.song`.
-
-For long low notes there is `lull`, the same block with one singer alone below about 120 Hz. Six voices that are slightly apart get louder and softer against each other down there: a held G1, A1 or D2 wanders by 7 to 19 dB between 40 and 120 Hz, and with `lull` by 1 to 4 dB. It costs about a tenth more.
+`together` is 0 for wind and 1 for a choir; between them the six singers of a note fall into step one after the other. Without a lane a held key gets there by itself in the time `wake` says (3 s), and when you let go it falls apart into wind again. `mouth` goes from oo to ah. Below about 120 Hz one singer stands alone: six voices that are slightly apart get louder and softer against each other down there, and one stays even. It is made for G1 to C5: higher up it comes close to a plain tone. And it is heavy, about a twelfth of a server's processor core for each note. The block is `patches/hush.patch`, a piece with it `songs/hush.song`.
 
 **One that comes with Patina: `synth=hull`,** a ship's hull that creaks until it sings. Nothing speeds up: the plates slip as many times a second at both ends, as often as the key says. Uneven, nearly all of those slips are too small to hear and a few carry everything; leaned on, they grow alike, and equal slips one after the other are the note. The iron changes with them: loose, every crack makes ten high plates clang, short and in tune with nothing, and the hold thumps; pressed together it rings in five broad, lower places.
 

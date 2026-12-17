@@ -1,9 +1,11 @@
 # Wind turns into a choir. Nothing is faded in and no filter opens: the same
-# puffs of air come at random first and then in step. Made for A1 to C5: higher
-# up the choir comes close to a plain tone. In a song: track wind synth=hush
+# puffs of air come at random first and then in step. Below about 120 Hz one
+# singer stands alone, so that a long low note stays even. Made for G1 to C5:
+# higher up the choir comes close to a plain tone. In a song:
+# track wind synth=hush
 #
 # tags: morph wind choir
-# keys: A1..C5
+# keys: G1..C5
 # wheel: together
 synth hush
   together = 1 0..1           # how many are in step: 0 is wind, 1 a choir
@@ -22,7 +24,7 @@ synth hush
   blur     = 0.6*noise(t*40hz, 9)
   drift(g) = noise(t*0.5hz, g + 20)
   sway(n)  = 0.006*sine(t*(4.8hz + 1.4hz*rand(n + 80)) + rand(n + 100))
-  tune(n, g)   = 1 + 0.01*(rand(n + 40) - 0.5) + sway(n) + 0.0025*drift(g) + wild(n)*blur
+  tune(n, g)   = 1 + (n == 6 ? 0 : 0.01*(rand(n + 40) - 0.5)) + sway(n) + 0.0025*drift(g) + wild(n)*blur
   singer(n, g) = saw(pitch*tune(n, g), shake(n))
 
   # Three throats, two singers in each. The wind's mouths wander about, the
@@ -35,6 +37,11 @@ synth hush
   throat(x, g, size) = even(g)*((x | lowpass(first(g)*size, 0.86) | lowpass(second(g)*size, 0.93))
     + bright(g)*(bandpass(x, 2600hz*size, 2) - 0.6*bandpass(x, 6khz*size, 2)))
 
-  out = sum(3, throat(singer(i, i) + singer(i + 3, i), i, 0.86 + 0.07*i) | pan(0.7*(i - 2)))
+  # In the deep singer 6 alone, as loud as six voices that meet by chance. That
+  # one is the fourth to fall into step, so the deep turns about when the rest does.
+  choir = sum(3, throat(singer(i, i) + singer(i + 3, i), i, 0.86 + 0.07*i) | pan(0.7*(i - 2)))
+  air   = choir | highpass(120hz) | highpass(120hz)
+  deep  = 2.4*even(6)*singer(6, 3) | lowpass(120hz) | lowpass(120hz)
+  out   = air + deep
   attack  = 250ms
   release = 1.2s
