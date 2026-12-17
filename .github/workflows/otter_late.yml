@@ -1,0 +1,15 @@
+name: lab-plug-otter-late
+# plug-otter: late blocks with 10, 10, 32, 20 and 16 voice cards, whole songs and ten held keys (lab branch only, never merged)
+on:
+  push:
+    branches: ["lab/plug-otter-8"]
+jobs:
+  late:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sysctl -n machdep.cpu.brand_string hw.ncpu
+      - run: cargo build --release --no-default-features --example live_late
+      - run: target/release/examples/live_late 3 songs/the-long-way-home.song songs/the-next-chapter.song songs/filament.song
