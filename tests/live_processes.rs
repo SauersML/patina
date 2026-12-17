@@ -513,3 +513,30 @@ fn an_old_copy_saved_after_everybody_left_is_said_once() {
     assert!(!said.contains("again in line"), "{said}");
     assert_eq!(read(&song), Some(format!("# ours\n{BASS}A4:2\n")));
 }
+
+/// The same, and the next one is there already when the editor saves.
+#[test]
+fn an_old_copy_saved_when_the_next_one_is_there_is_said() {
+    if cfg!(windows) {
+        return; // (no program can be told to leave there)
+    }
+    let folder = Folder::new("since-then");
+    let song = folder.0.join("x.song");
+    std::fs::write(&song, BASS).unwrap();
+    let come = |name: &'static str| {
+        let program = Program::start(&song, &["--as", name]).0;
+        soon(name, || program.is_ready());
+        program
+    };
+    let mut lark = come("lark");
+    patiently(|| std::fs::write(person("lark", &song).file, BASS.replace("D4", "E4"))).unwrap();
+    soon("the new note", || read(&song).is_some_and(|text| text.contains("E4")));
+    lark.leaves();
+    let wren = come("wren");
+    let says = |what: &str| wren.said.lock().unwrap().contains(what);
+    assert!(!says("again in line"));
+    let old = format!("{BASS}G4:2\n");
+    std::fs::write(&song, &old).unwrap();
+    soon("what the old copy undid", || says("`C4:1 D4` again in line 3, where lark had written `C4:1 E4`"));
+    assert_eq!(read(&person("wren", &song).file), Some(old));
+}
