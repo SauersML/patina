@@ -1,0 +1,41 @@
+name: piece
+
+# Renders the songs in src/ with the app that the last build of main made.
+on:
+  push:
+    branches: ["lab/piece-**"]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: piece-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Patina
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(cat app-run)
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n app-linux -D app
+          tar -xzf app/*.tar.gz -C app
+          sudo apt-get update -q
+          sudo apt-get install -y -q libasound2t64 ffmpeg >/dev/null
+          python3 -m pip install -q --break-system-packages numpy scipy matplotlib soundfile pyloudnorm
+          find app -type f | head -20
+      - name: Render
+        run: python3 cloud.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out
+          path: out/
+          retention-days: 14
+          if-no-files-found: warn
