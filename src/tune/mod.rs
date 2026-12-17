@@ -891,8 +891,28 @@ pub fn plan(
     (plans, warnings)
 }
 
+/// Where the quietest `long` seconds of a pause (take seconds) start. The last
+/// `kept` of it are left out; when that leaves too little, it is the start of the
+/// pause.
+///
+/// What a grain reads 5 ms before and after the piece is heard with it, and counts:
+/// a frame's level is that of the 10 ms on either side of it, so these are the
+/// frames from 5 ms inside its one end to 5 ms inside the other.
+fn quietest(track: &PitchTrack, from: f64, to: f64, long: f64, kept: f64) -> f64 {
+    let n = ((long / track.hop).ceil() as usize).max(2);
+    let (a, b) = ((from / track.hop).ceil() as usize, ((to - long - kept) / track.hop) as usize);
+    let mut sum = vec![0.0];
+    for level in track.level_db.iter().take(b + n).skip(a + 1) {
+        sum.push(sum[sum.len() - 1] + 10f64.powf(level / 10.0));
+    }
+    let loud = |j: usize| sum[j - a + n - 1] - sum[j - a];
+    let first = (a..=b).min_by(|&i, &j| loud(i).total_cmp(&loud(j)));
+    first.map_or(from, |j| j as f64 * track.hop)
+}
+
 /// The time map a plan asks for (seconds on both sides), as sample knots.
-fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
+fn time_map(an: &Analysis, plans: &[Plan], rate: f64) -> TimeMap {
+    let notes = &an.notes;
     let moved = notes
         .iter()
         .zip(plans)
@@ -910,13 +930,18 @@ fn time_map(notes: &[Note], plans: &[Plan], rate: f64) -> TimeMap {
         knots.push((o, t));
     };
     for (k, (n, p)) in notes.iter().zip(plans).enumerate() {
-        // the consonant before an unjoined note keeps its own time
         if k > 0 && !n.joined {
-            let gap_in = n.start - notes[k - 1].end;
-            let gap_out = p.out_start - plans[k - 1].out_end;
-            let c = CONSONANT.min(gap_in).min(gap_out);
-            if c > 0.005 {
-                push(p.out_start - c, n.start - c, &mut knots);
+            let (from, out) = (notes[k - 1].end, plans[k - 1].out_end);
+            let pause = n.start - from;
+            let cut = pause - (p.out_start - out);
+            // what sounds in it keeps its own time, the consonant before the note first
+            if cut > 1e-6 {
+                // shorter: it loses its quietest part, in one piece
+                let t = quietest(&an.track, from, n.start, cut, CONSONANT);
+                push(out + t - from, t, &mut knots);
+                knots.push((out + t - from, t + cut));
+            } else if pause > CONSONANT {
+                push(p.out_start - CONSONANT, n.start - CONSONANT, &mut knots);
             }
         }
         push(p.out_start, n.start, &mut knots);
@@ -1183,7 +1208,7 @@ pub fn correct(left: &[f32], right: &[f32], an: &Analysis, plans: &[Plan]) -> Co
     };
     let mono = mono_of(left, right);
     let marks: Vec<Mark> = resynth::marks(&mono, an.rate as f32, &f0_at, &runs_s);
-    let map = time_map(&an.notes, plans, rate);
+    let map = time_map(an, plans, rate);
     let lead = (-map.to_out(0.0)).round().max(0.0);
     let out_len = (lead + map.to_out(left.len() as f64)).round().max(0.0) as usize;
     let from_lead = TimeMap {
@@ -1937,6 +1962,46 @@ mod tests {
         let plans = &song.vocals[0].result.as_ref().unwrap().corrected.plans;
         assert!(near(plans[0].out_start, 0.25), "{:?}", plans);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_shorter_pause_loses_silence_and_no_consonant() {
+        // a note with an "s" right after it, 480 ms of pause in all, and a "t"
+        // 60 ms before the next note
+        let rate = 24000.0;
+        let len = |secs: f64| (secs * rate as f64).round() as usize;
+        let mut rng = crate::rng::Rng::new(3);
+        let mut pause = vec![0.0f32; len(0.48)];
+        for (a, b) in [(0.02, 0.09), (0.42, 0.45)] {
+            pause[len(a)..len(b)].iter_mut().for_each(|x| *x = 0.1 * rng.bipolar());
+        }
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend(pause);
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        // so much of it is left, one note or the other moved
+        let lefts = [0.05, 0.08, 0.12, 0.14, 0.24];
+        for (left, note) in lefts.iter().flat_map(|&left| [(left, 1), (left, 2)]) {
+            let later = if note == 1 { 0.48 - left } else { left - 0.48 };
+            let edit = format!("{} shift={:.2}", note, later / 0.5);
+            let mut req = Request::default();
+            req.read_line(&edit).unwrap();
+            let (plans, warnings) = plan(&an, &req, &|_| 0.5);
+            assert!(warnings.is_empty(), "{:?}", warnings);
+            let y = correct(&x, &x, &an, &plans).left;
+            let same = |out: f64, take: f64, long: f64| {
+                let (y, x) = (&y[len(out)..][..len(long)], &x[len(take)..][..len(long)]);
+                let loud = |v: &[f32]| v.iter().filter(|v| v.abs() > 0.02).count() as f64 / rate as f64;
+                let far = x.iter().zip(y).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
+                assert!(far < 2e-3, "{}: {:.1} ms of noise became {:.1}, {:.3} apart", edit, 1000.0 * loud(x), 1000.0 * loud(y), far);
+            };
+            let end = 0.065f64.min(left - 0.015);
+            same(0.98 - end + plans[1].out_start - an.notes[1].start, 0.98 - end, end - 0.02);
+            if left > 0.2 {
+                same(0.515 + plans[0].out_end - an.notes[0].end, 0.515, 0.08);
+            }
+        }
     }
 
     #[test]
