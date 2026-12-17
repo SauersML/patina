@@ -122,8 +122,9 @@ pub struct Oscillator {
     /// conducting (`diode_knees`).
     knees: [f32; 4],
     settled: Settled,
-    /// Another oscillator moves this one's pitch from sample to sample (FM).
-    unsteady: bool,
+    /// Half of an FM pair, the one that is bent or the one that bends it:
+    /// edges are rounded over one sample then (`lacks`).
+    in_fm: bool,
     /// The width the pulse last fell at, and how far the output jumped
     /// (`fall_jump`).
     fall: (f32, f32),
@@ -324,7 +325,7 @@ impl Oscillator {
             mix: [0.0; 4],
             knees: diode_knees(skew),
             settled: Settled::default(),
-            unsteady: false,
+            in_fm: false,
             fall: (f32::NAN, 0.0),
             last_hz: frequency,
             held: [Held::default(); 2],
@@ -819,13 +820,14 @@ impl Oscillator {
         y
     }
 
-    /// `lacking`, but over one sample on either side while the pitch is
-    /// unsteady (polyBLEP; Valimaki and Huovilainen 2007). Where an edge will
-    /// come is guessed from the pitch of now, and two samples ahead that is
-    /// too far off.
+    /// `lacking`, but over one sample on either side in FM (polyBLEP; Valimaki
+    /// and Huovilainen 2007). The one that is bent guesses its next edge from
+    /// the pitch of now, and two samples ahead that is too far off. The edges
+    /// of the one that bends it are part of the FM: spread wider, they make
+    /// it whistle.
     #[inline]
     fn lacks(&self, x: f32) -> f32 {
-        if self.unsteady {
+        if self.in_fm {
             let w = (1.0 - x).max(0.0);
             0.5 * w * w
         } else {
@@ -922,9 +924,9 @@ impl Oscillator {
         self.freq_mult = mult;
     }
 
-    /// Say when another oscillator starts and stops moving this one's pitch.
-    pub fn set_unsteady(&mut self, unsteady: bool) {
-        self.unsteady = unsteady;
+    /// Say when this one starts and stops being half of an FM pair.
+    pub fn set_in_fm(&mut self, in_fm: bool) {
+        self.in_fm = in_fm;
     }
 
     pub fn set_waveform(&mut self, waveform: Waveform) {
@@ -1206,12 +1208,12 @@ mod tests {
         }
     }
 
-    /// Under FM an edge only touches the sample before it and the one after.
+    /// In FM an edge only touches the sample before it and the one after.
     #[test]
-    fn an_unsteady_pitch_rounds_edges_over_one_sample() {
-        for (unsteady, reach) in [(true, 1.0), (false, 2.0)] {
+    fn in_fm_edges_are_rounded_over_one_sample() {
+        for (in_fm, reach) in [(true, 1.0), (false, 2.0)] {
             let mut osc = digital(Waveform::Sawtooth, 1000.7);
-            osc.set_unsteady(unsteady);
+            osc.set_in_fm(in_fm);
             let (dt, mut furthest) = (1000.7 / 48000.0, 0.0f32);
             for _ in 0..4800 {
                 let y = osc.step(0.0, 1.0, 0.5, true, Sub::Unused);
@@ -1220,7 +1222,7 @@ mod tests {
                     furthest = furthest.max(t.min(1.0 - t) / dt);
                 }
             }
-            assert!(furthest < reach && furthest > reach - 0.2, "unsteady {unsteady}: {furthest} samples from an edge");
+            assert!(furthest < reach && furthest > reach - 0.2, "FM {in_fm}: {furthest} samples from an edge");
         }
     }
 
