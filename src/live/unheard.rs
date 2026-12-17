@@ -119,10 +119,10 @@ impl<'a> Unheard<'a> {
         (knew.0, (knew.0..there.len()).filter(is_there).collect())
     }
 
-    /// The same, and what others in the `whole` have changed of that since, where the text is
-    /// closer with it. (One of these lines may have been taken out again.)
-    fn with_since(&self, knew: &Knew, these: &[usize], whole: &Knew, file: &str) -> (Knew, String) {
-        let mut more = self.with(knew, these);
+    /// The same with one more, and with what others in the `whole` have changed of that since,
+    /// where the text is closer then. (What that one needs may have been taken out again.)
+    fn with_since(&self, knew: &Knew, this: usize, whole: &Knew, file: &str) -> (Knew, String) {
+        let mut more = self.with(knew, &[this]);
         let mut text = self.says(&more);
         for i in (knew.0..self.song.edits.len()).filter(|i| knows(whole, *i)) {
             let came = |i: usize| knows(&more, i) && !knows(knew, i);
@@ -150,11 +150,18 @@ impl<'a> Unheard<'a> {
             // (of several that are as close it takes the last, which has the fewest edits)
             let (mut all, mut seen) = (Past::default(), HashSet::from([hash(text.as_bytes())]));
             let stays = |who: &str| self.stays == Some(called(who));
-            self.try_with(&mut all, (&best, first.get_or_insert_with(|| best.clone())), file);
             self.try_without((&mut all, &mut seen), &best, stays);
             all.add(best.clone(), &text);
             self.try_without((&mut all, &mut seen), &best, |who| !stays(who));
-            match all.closest(file).filter(|(knew, _)| *knew != best) {
+            let whole = first.get_or_insert_with(|| best.clone());
+            let other = |all: &Past| all.closest(file).filter(|(knew, _)| *knew != best);
+            let next = other(&all).or_else(|| {
+                let mut all = Past::default();
+                self.try_with(&mut all, (&best, whole), file);
+                all.add(best.clone(), &text);
+                other(&all)
+            });
+            match next {
                 Some((knew, text)) => past.add(knew, &text),
                 None => break,
             }
@@ -185,9 +192,11 @@ impl<'a> Unheard<'a> {
     fn try_with(&self, all: &mut Past, (knew, whole): (&Knew, &Knew), file: &str) {
         for own in self.song.makers.values() {
             let own: Vec<usize> = self.late(own, whole).into_iter().filter(|i| !knows(knew, *i)).collect();
-            for n in 1..=own.len() {
-                let (more, text) = self.with_since(knew, &own[..n], whole, file);
-                all.add(more, &text);
+            let mut more = knew.clone();
+            for this in own {
+                let (next, text) = self.with_since(&more, this, whole, file);
+                all.add(next.clone(), &text);
+                more = next;
             }
         }
     }
