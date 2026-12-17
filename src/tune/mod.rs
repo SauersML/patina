@@ -638,6 +638,9 @@ const STRETCH: f64 = 1.5;
 const CONSONANT: f64 = 0.12;
 /// A frame's level is that of the 20 ms around it, seconds.
 const LEVEL_S: f64 = 0.02;
+/// What is in a pause sounds, an s or a breath, down to so many dB below the louder
+/// of the notes beside it.
+const SOUNDS_DB: f64 = 25.0;
 /// No note is planned shorter than this, seconds.
 const SHORTEST: f64 = 0.03;
 
@@ -893,12 +896,23 @@ pub fn plan(
     (plans, warnings)
 }
 
-/// The middle of the quietest 20 ms between two times of the take.
-fn quietest(track: &PitchTrack, from: f64, to: f64) -> f64 {
-    let frame = |t: f64| t / track.hop;
-    let frames = frame(from + 0.5 * LEVEL_S).ceil() as usize..=frame(to - 0.5 * LEVEL_S) as usize;
-    let quiet = frames.min_by(|&i, &j| track.level_db[i].total_cmp(&track.level_db[j]));
-    quiet.map_or(0.5 * (from + to), |j| j as f64 * track.hop)
+/// Where a short pause before note `k` waits when it gets longer (take seconds): the
+/// quiet around its quietest 20 ms, as far as it reaches. An s without a break is no
+/// place to wait, a piece of it again and again would buzz: then all of it gets slower.
+fn waits(an: &Analysis, k: usize) -> (f64, f64) {
+    let (before, next, level) = (&an.notes[k - 1], &an.notes[k], &an.track.level_db);
+    let (from, to, hop) = (before.end, next.start, an.track.hop);
+    let quiet = before.level_db.max(next.level_db) - SOUNDS_DB;
+    let frames = ((from + 0.5 * LEVEL_S) / hop).ceil() as usize..=((to - 0.5 * LEVEL_S) / hop) as usize;
+    let at = frames.clone().min_by(|&i, &j| level[i].total_cmp(&level[j]));
+    let Some(at) = at.filter(|&j| level[j] <= quiet) else {
+        return (from, to);
+    };
+    let a = (*frames.start()..=at).rev().take_while(|&j| level[j] <= quiet).last();
+    let b = (at..=*frames.end()).take_while(|&j| level[j] <= quiet).last();
+    // a frame hears 10 ms to both sides and a grain reads 5, so 5 ms more are quiet too
+    let room = 0.25 * LEVEL_S;
+    (a.unwrap_or(at) as f64 * hop - room, b.unwrap_or(at) as f64 * hop + room)
 }
 
 /// The time map a plan asks for (seconds on both sides), as sample knots.
@@ -928,10 +942,8 @@ fn time_map(an: &Analysis, plans: &[Plan], rate: f64) -> TimeMap {
             let gap_out = p.out_start - out;
             let c = CONSONANT.min(gap_in).min(gap_out);
             if gap_out > gap_in && (LEVEL_S..CONSONANT + LEVEL_S).contains(&gap_in) {
-                // hardly more than a consonant, and longer now: the middle of its
-                // quietest 20 ms waits, where a grain reads nothing else
-                let t = quietest(&an.track, from, n.start);
-                let (a, b) = (t - 0.25 * LEVEL_S, t + 0.25 * LEVEL_S);
+                // hardly more than a consonant, and longer now
+                let (a, b) = waits(an, k);
                 push(out + a - from, a, &mut knots);
                 push(p.out_start - (n.start - b), b, &mut knots);
             } else if c > 0.005 {
@@ -1978,6 +1990,38 @@ mod tests {
             let from = len(0.56 + plans[1].out_start - an.notes[1].start) + c.lead;
             let far = x[len(0.56)..len(0.59)].iter().zip(&c.left[from..]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
             assert!(far < 2e-3, "{}: {} apart", edit, far);
+        }
+    }
+
+    #[test]
+    fn an_s_without_a_break_gets_longer_evenly() {
+        let rate = 24000.0f32;
+        let mut rng = crate::rng::Rng::new(3);
+        let mut x = sing(&|_| 6000.0, 0.5, rate);
+        x.extend((0..(0.1 * rate) as usize).map(|_| 0.1 * rng.bipolar()));
+        x.extend(sing(&|_| 6000.0, 0.6, rate));
+        let an = analyze(&x, rate as u32);
+        assert_eq!(an.notes.len(), 2, "{}", note_table(&an, None));
+        let mut req = Request::default();
+        req.read_line("2 shift=0.16").unwrap();
+        let (plans, _) = plan(&an, &req, &|_| 0.5);
+        let Corrected { map, left, .. } = correct(&x, &x, &an, &plans);
+        let (a, b) = (an.notes[0].end, an.notes[1].start);
+        let slower = (plans[1].out_start - plans[0].out_end) / (b - a);
+        for part in 0..4 {
+            let at = |i: usize| map.to_out((a + (b - a) * i as f64 / 4.0) * rate as f64) / rate as f64;
+            let here = (at(part + 1) - at(part)) / (0.25 * (b - a));
+            assert!((here - slower).abs() < 1e-3, "{here:.2} times slower in part {part}, {slower:.2} in all");
+        }
+        // 20 ms of it against what comes 2.5 to 5.5 ms later: alike is a buzz
+        let ms = |t: f64| (0.001 * t * rate as f64) as usize;
+        let (from, to) = (plans[0].out_end * rate as f64, plans[1].out_start * rate as f64);
+        // (10 ms away from the notes, which have a pitch of their own)
+        for j in (from as usize + ms(10.0)..to as usize - ms(35.5)).step_by(ms(5.0)) {
+            let dot = |p: usize, q: usize| (0..ms(20.0)).map(|i| left[p + i] * left[q + i]).sum::<f32>();
+            let alike = |d: usize| dot(j, j + d) / (dot(j, j) * dot(j + d, j + d)).sqrt();
+            let most = (ms(2.5)..=ms(5.5)).map(alike).fold(0.0, f32::max);
+            assert!(most < 0.5, "it repeats itself, {most:.2}, {:.3} s into the pause", (j as f64 - from) / rate as f64);
         }
     }
 
